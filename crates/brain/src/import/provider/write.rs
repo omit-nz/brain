@@ -20,9 +20,12 @@ pub struct Outcome {
     pub withheld: Vec<String>,
     /// As brain wrote it from a later copy of the conversation than this export holds.
     pub newer: Vec<String>,
+    /// As brain wrote it from a dated export, and this export gives no date to say it is newer.
+    pub undated: Vec<String>,
 }
 
-/// The day a note says its conversation last changed.
+/// The day a note says its conversation last changed. A note keeps the day and no finer time, so
+/// an export from the same day as the note replaces it, even an older one.
 fn modified(text: &str) -> Option<String> {
     match Split::parse(text).fm {
         Ok(Some(fm)) => text_of(fm.get("modified")),
@@ -68,11 +71,18 @@ pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
             }
             Some(bytes) if std::str::from_utf8(bytes).is_ok_and(ours) => {
                 let have = std::str::from_utf8(bytes).ok().and_then(modified);
-                if have.is_some_and(|have| modified(&n.text).is_some_and(|new| have > new)) {
-                    out.newer.push(shown);
-                    continue;
+                match (have, modified(&n.text)) {
+                    (Some(have), Some(new)) if have > new => {
+                        out.newer.push(shown);
+                        continue;
+                    }
+                    // An export that cannot be dated never replaces a note that has a date.
+                    (Some(_), None) => {
+                        out.undated.push(shown);
+                        continue;
+                    }
+                    _ => out.updated.push(shown.clone()),
                 }
-                out.updated.push(shown.clone());
             }
             Some(_) => {
                 out.kept.push(shown);
@@ -146,6 +156,23 @@ mod tests {
         assert_eq!(out.updated.len(), 1, "{out:?}");
         let text = std::fs::read_to_string(dir.path().join(&grown[0].rel)).unwrap();
         assert!(text.contains("the later answer"), "{text}");
+    }
+
+    #[test]
+    fn an_export_from_the_same_day_as_the_note_replaces_it() {
+        let dir = tempfile::tempdir().unwrap();
+        // Both 2026-01-02, UTC: the note brain wrote is an hour later than the export imported
+        // after it, but a note keeps only the day, so the day alone cannot say which is newer.
+        write(
+            dir.path(),
+            &render_updated("hello, and the later answer", 1_767_315_600),
+        )
+        .unwrap();
+        let older = render_updated("hello", 1_767_312_000);
+        let out = write(dir.path(), &older).unwrap();
+        assert_eq!(out.updated.len(), 1, "{out:?}");
+        let text = std::fs::read_to_string(dir.path().join(&older[0].rel)).unwrap();
+        assert!(!text.contains("the later answer"), "{text}");
     }
 
     #[test]

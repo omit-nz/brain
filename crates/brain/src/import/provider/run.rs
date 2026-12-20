@@ -46,6 +46,7 @@ pub fn notes(
         // The export's memory is a note of its own, so a later export never writes over what
         // the person pasted.
         // Dated by the export itself: the memory file's own time, else its latest conversation.
+        // With neither the note has no date, and then it never replaces one that has.
         if let Some(text) = &export.memory {
             let latest = export
                 .conversations
@@ -128,6 +129,10 @@ pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
     for (heading, list) in [
         ("left as you changed them:", &o.kept),
         ("left as a later export wrote them:", &o.newer),
+        (
+            "left as a dated export wrote them, this export gives no date:",
+            &o.undated,
+        ),
         (
             "not copied, they look like they hold a key or password:",
             &o.withheld,
@@ -294,6 +299,43 @@ mod tests {
         assert!(memory.contains("the newer memory"), "{memory}");
         assert!(memory.contains("modified: 2026-01-03\n"), "{memory}");
         assert_eq!(out.newer.len(), 2, "{out:?}");
+    }
+
+    #[test]
+    fn an_undated_export_leaves_the_memory_a_dated_one_wrote() {
+        let vault = tempfile::tempdir().unwrap();
+        let (dated, undated) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let dated = claude_export(dated.path(), "2026-01-03T00:00:00Z", "the dated memory");
+        write(
+            vault.path(),
+            &notes(Provider::Claude, Some(&dated), None, "me")
+                .unwrap()
+                .notes,
+        )
+        .unwrap();
+        // No time on the memory and no conversation to date it by.
+        put(undated.path(), "conversations.json", b"[]");
+        put(
+            undated.path(),
+            "memories.json",
+            br#"[{"conversations_memory":"the undated memory"}]"#,
+        );
+        let made = notes(Provider::Claude, Some(undated.path()), None, "me").unwrap();
+        let out = write(vault.path(), &made.notes).unwrap();
+        let memory = std::fs::read_to_string(
+            vault
+                .path()
+                .join("ai-history/claude/claude-export-memory.md"),
+        )
+        .unwrap();
+        assert!(memory.contains("the dated memory"), "{memory}");
+        let said = summary(Provider::Claude, &made, &out);
+        assert!(
+            said.contains(
+                "this export gives no date:\n  ai-history/claude/claude-export-memory.md"
+            ),
+            "{said}"
+        );
     }
 
     #[test]
