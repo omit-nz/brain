@@ -835,3 +835,87 @@ fn a_tag_written_after_the_last_pass_keeps_the_note_from_a_door_that_reads_the_d
     assert!(!idx.sees("notes/open.md"));
     assert!(paths(&idx, "quokka", Scope::Mine).is_empty());
 }
+
+#[test]
+fn an_index_from_before_the_tag_holds_every_note_back_from_a_model_until_a_pass_reads_it() {
+    let f = Fixture::new();
+    let before = &brain_index::db::INDEX_MIGRATIONS.first(4);
+    let conn = brain_index::db::open(&f.db(), before, brain_index::db::Durability::Normal).unwrap();
+    for (n, path) in ["notes/held.md", "notes/open.md"].into_iter().enumerate() {
+        conn.execute(
+            "INSERT INTO notes(note, path, hash, size, mtime_ns, title, tags, kind, place,
+                               disclosure, text_hash)
+             VALUES (?1, ?2, x'00', 1, 1, 't', '[]', 'knowledge', 'kept', 'private', x'00')",
+            rusqlite::params![format!("n{n}"), path],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let idx = f.index();
+    // No row an older release made says the note is untagged: it was never read for the tag.
+    assert_eq!(f.count("SELECT count(*) FROM notes WHERE no_ai = 0"), 0);
+    idx.as_caller(None).unwrap();
+    assert_eq!(idx.note_count().unwrap(), 0);
+    idx.as_person();
+    assert_eq!(idx.note_count().unwrap(), 2);
+}
+
+#[test]
+fn a_tag_written_after_the_last_pass_keeps_the_note_from_search_before_the_next() {
+    for floors in [false, true] {
+        let (f, idx) = tagged_and_not(floors);
+        idx.as_caller(None).unwrap();
+        f.put("notes/open.md", "quokka open, now #no-ai\n");
+        assert!(paths(&idx, "quokka", Scope::Mine).is_empty(), "{floors}");
+        assert!(idx.lookup("notes/open.md").unwrap().is_none(), "{floors}");
+        assert_eq!(idx.note_count().unwrap(), 0, "{floors}");
+        // The positive control: a change with no tag leaves the note found by its last row.
+        f.put("notes/open.md", "quokka open, and changed\n");
+        assert_eq!(
+            paths(&idx, "quokka", Scope::Mine),
+            ["notes/open.md"],
+            "{floors}"
+        );
+        idx.as_person();
+        f.put("notes/open.md", "quokka open, now #no-ai\n");
+        assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 2, "{floors}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_is_held_back_from_a_model() {
+    let (f, idx) = tagged_and_not(false);
+    let at = f.vault.path().join("notes/loop.md");
+    std::os::unix::fs::symlink(&at, &at).unwrap();
+    idx.as_caller(None).unwrap();
+    assert!(!idx.sees("notes/loop.md"));
+    // Nor is a path where nothing is, which a move may name as where it goes, and a folder.
+    assert!(idx.sees("notes/later.md"));
+    assert!(idx.sees("notes"));
+    idx.as_person();
+    assert!(idx.sees("notes/loop.md"));
+}
+
+#[test]
+fn a_key_in_a_tagged_note_is_not_named_to_a_model() {
+    let (f, idx) = tagged_and_not(false);
+    f.put("notes/keyed-held.md", "a key #no-ai\n");
+    f.put("notes/keyed-open.md", "a key\n");
+    let credential = brain_note::Skip::Credential.describe();
+    for path in ["notes/keyed-held.md", "notes/keyed-open.md"] {
+        f.sql()
+            .execute(
+                "INSERT INTO skipped(path, why) VALUES (?1, ?2)",
+                [path, credential.as_str()],
+            )
+            .unwrap();
+    }
+    idx.as_caller(None).unwrap();
+    assert_eq!(idx.stats().unwrap().withheld, ["notes/keyed-open.md"]);
+    idx.as_person();
+    assert_eq!(
+        idx.stats().unwrap().withheld,
+        ["notes/keyed-held.md", "notes/keyed-open.md"]
+    );
+}

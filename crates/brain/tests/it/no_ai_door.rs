@@ -456,3 +456,336 @@ fn a_slip_about_a_no_ai_post_is_written_into_no_room() {
     assert!(!listed.contains(SECRET), "{listed}");
     assert!(person(&h, &["unread-asks"]).contains(SECRET));
 }
+
+/// The files in the room `room` whose name holds `word`.
+fn named_with(h: &Home, room: &str, word: &str) -> Vec<std::path::PathBuf> {
+    let dir = h.vault.path().join("rooms").join(room);
+    let mut found: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().contains(word))
+        .collect();
+    found.sort();
+    found
+}
+
+/// Two asks of ana's, the first saying `first`, raised as slips once a tick finds them unshown.
+fn two_slips(h: &Home, first: &str) {
+    slips_room(h, "slips-inbox");
+    tick(h, START);
+    reads(h, "lane-ana", "ana", ANA_READ);
+    ask(
+        h,
+        FIRST,
+        &format!("For ana, from bo: the {SECRET} is in.{first}"),
+    );
+    ask(h, SECOND, &format!("For ana, from bo: the {PLAIN} is in."));
+    // Asks no one, and is in the window of the second ask's case.
+    ask(
+        h,
+        "2026-12-06T05:20:00Z",
+        &format!("The {TAGGED} is out. #no-ai"),
+    );
+    tick(h, "2026-12-06T07:24:36Z");
+}
+
+#[test]
+fn a_slip_about_a_no_ai_post_is_in_no_case_or_list_of_a_model_even_once_its_post_is_gone() {
+    let h = released();
+    two_slips(&h, " #no-ai");
+    let cases = said(&piped(&h, None, &["unread-asks", "cases"]));
+    assert!(cases.contains(PLAIN) && !cases.contains(SECRET), "{cases}");
+    assert!(!cases.contains(TAGGED), "{cases}");
+    assert!(person(&h, &["unread-asks", "cases"]).contains(TAGGED));
+    let into = h.home.path().join("cases.jsonl");
+    let out = piped(
+        &h,
+        None,
+        &["unread-asks", "cases", "--into", into.to_str().unwrap()],
+    );
+    assert!(out.status.success(), "{}", said(&out));
+    let kept = fs::read_to_string(&into).unwrap();
+    assert!(kept.contains(PLAIN) && !kept.contains(SECRET), "{kept}");
+    assert!(person(&h, &["unread-asks", "cases"]).contains(SECRET));
+    // The ask and its copy taken away: the slip still holds its title.
+    for room in ["lane-bo", "lane-ana"] {
+        for file in named_with(&h, room, SECRET) {
+            fs::remove_file(file).unwrap();
+        }
+    }
+    for args in [
+        vec!["unread-asks"],
+        vec!["unread-asks", "--json"],
+        vec!["unread-asks", "cases"],
+    ] {
+        let told = said(&piped(&h, None, &args));
+        assert!(!told.contains(SECRET), "{args:?}: {told}");
+    }
+    let listed = said(&piped(&h, None, &["unread-asks"]));
+    assert!(listed.contains(PLAIN), "{listed}");
+    assert!(person(&h, &["unread-asks"]).contains(SECRET));
+}
+
+#[test]
+fn a_slip_or_copy_made_before_its_post_was_tagged_is_read_by_no_model() {
+    let h = released();
+    two_slips(&h, "");
+    assert_eq!(slips_in(&h, "slips-inbox").len(), 2);
+    let [asked] = named_with(&h, "lane-bo", SECRET).try_into().unwrap();
+    let text = fs::read_to_string(&asked).unwrap();
+    fs::write(&asked, format!("{text}\nSince kept back. #no-ai\n")).unwrap();
+    for room in ["slips-inbox", "lane-ana"] {
+        let read = said(&piped(&h, None, &["room", "read", "--room", room]));
+        assert!(
+            read.contains(PLAIN) && !read.contains(SECRET),
+            "{room}: {read}"
+        );
+        assert!(person(&h, &["room", "read", "--room", room]).contains(SECRET));
+    }
+}
+
+#[test]
+fn a_post_that_cannot_be_read_is_named_to_no_model() {
+    let h = released();
+    plugin_on(&h);
+    h.run(&[
+        "room",
+        "post",
+        "--room",
+        "squads",
+        "--as",
+        "bo",
+        &format!("The {PLAIN} order is due."),
+    ]);
+    h.put(
+        &format!("rooms/squads/20261201T000000Z-{SECRET}.md"),
+        "---\ntitle: never closed #no-ai\n",
+    );
+    let mut m = Mcp::through(&h, "antigravity", &[], &[]);
+    let (read, _) = m.text("room_read", json!({"room": "squads"}));
+    let (new, _) = m.text("room_new", json!({"room": "squads", "as": "cy"}));
+    let (list, _) = m.text("room_list", json!({}));
+    for told in [&read, &new] {
+        assert!(told.contains(PLAIN) && !told.contains(SECRET), "{told}");
+    }
+    assert!(list.contains("squads: 1 post"), "{list}");
+    for args in [
+        vec!["room", "read", "--room", "squads"],
+        vec!["room", "list"],
+    ] {
+        let out = said(&piped(&h, None, &args));
+        assert!(!out.contains(SECRET) && !out.contains("2 posts"), "{out}");
+    }
+    assert!(person(&h, &["room", "read", "--room", "squads"]).contains(SECRET));
+}
+
+#[test]
+fn a_memory_index_tagged_no_ai_is_in_no_brief() {
+    let claude = super::brief::Claude::new();
+    let held = claude.memory(
+        "-held",
+        &format!("- [diary](diary.md): the {SECRET}\n\n#no-ai\n"),
+    );
+    let open = claude.memory("-open", &format!("- [plain](plain.md): the {PLAIN}\n"));
+    let h = super::brief::brain(&[&held, &open]);
+    let brief = session_start(&h, None);
+    assert!(brief.contains(PLAIN) && !brief.contains(SECRET), "{brief}");
+    let mut m = Mcp::through(&h, "antigravity", &[], &[]);
+    let told = search(&mut m, PLAIN);
+    assert!(told.contains(PLAIN) && !told.contains(SECRET), "{told}");
+}
+
+#[test]
+fn a_gap_is_never_filled_from_a_no_ai_note() {
+    let h = released();
+    h.put("notes/a.md", "orchard pruning schedule\n");
+    h.run(&["index"]);
+    for word in [SECRET, PLAIN] {
+        assert!(piped(&h, None, &["search", word]).status.success());
+    }
+    let open = || -> Vec<String> {
+        let gaps: Value = serde_json::from_str(&person(&h, &["gaps", "--json"])).unwrap();
+        let open = gaps["open"].as_array().unwrap().iter();
+        let mut open: Vec<String> = open.map(|g| g["query"].as_str().unwrap().into()).collect();
+        open.sort();
+        open
+    };
+    assert_eq!(open(), [PLAIN, SECRET]);
+    h.put(
+        "notes/held.md",
+        &format!("The {SECRET} is moored. #no-ai\n"),
+    );
+    h.put("notes/open.md", &format!("The {PLAIN} is moored.\n"));
+    h.run(&["index"]);
+    assert_eq!(open(), [SECRET]);
+}
+
+#[test]
+fn a_miss_is_read_out_to_the_person_alone() {
+    let h = released();
+    noted(&h);
+    person(
+        &h,
+        &[
+            "misses",
+            "report",
+            "--query",
+            "where it stays",
+            "--kind",
+            "missing",
+            "--expected",
+            &format!("the {SECRET}"),
+            "--truth",
+            "in the diary",
+            "--source",
+            DIARY,
+        ],
+    );
+    for args in [
+        vec!["misses"],
+        vec!["misses", "--json"],
+        vec!["misses", "cases"],
+    ] {
+        let out = piped(&h, None, &args);
+        let told = said(&out);
+        assert!(out.status.success(), "{args:?}: {told}");
+        assert!(
+            !told.contains(SECRET) && !told.contains(DIARY),
+            "{args:?}: {told}"
+        );
+    }
+    assert!(person(&h, &["misses", "--json"]).contains(SECRET));
+}
+
+/// A folder of notes to import: one tagged `no-ai` and one not, each with no source and a link
+/// to a note that is not there.
+fn to_import() -> tempfile::TempDir {
+    let src = tempfile::tempdir().unwrap();
+    fs::write(
+        src.path().join(format!("{SECRET}.md")),
+        "# Held\n\nwords [[nowhere-held]] #no-ai\n",
+    )
+    .unwrap();
+    fs::write(
+        src.path().join(format!("{PLAIN}.md")),
+        "# Plain\n\nwords [[nowhere-plain]]\n",
+    )
+    .unwrap();
+    src
+}
+
+#[test]
+fn an_import_report_names_no_no_ai_note_to_a_model() {
+    let src = to_import();
+    let from = src.path().to_str().unwrap();
+    let args = ["import", "learning-loop", "--from", from];
+    let h = released();
+    let out = piped(&h, None, &args);
+    let told = said(&out);
+    assert!(out.status.success(), "{told}");
+    assert!(told.contains("nowhere-plain"), "{told}");
+    assert!(
+        !told.contains(SECRET) && !told.contains("nowhere-held"),
+        "{told}"
+    );
+    // Both copies changed on both sides: a conflict each, named for the untagged one alone.
+    for name in [SECRET, PLAIN] {
+        let rel = format!("{name}.md");
+        let mine = fs::read_to_string(h.vault.path().join(&rel)).unwrap();
+        h.put(&rel, &format!("{mine}\nmine\n"));
+        let theirs = fs::read_to_string(src.path().join(&rel)).unwrap();
+        fs::write(src.path().join(&rel), format!("{theirs}\ntheirs\n")).unwrap();
+    }
+    let told = said(&piped(&h, None, &args));
+    assert!(told.contains(&format!("  {PLAIN}.md")), "{told}");
+    assert!(!told.contains(SECRET), "{told}");
+    let told = person(&h, &args);
+    assert!(told.contains(&format!("  {SECRET}.md")), "{told}");
+    let h = released();
+    let told = person(&h, &args);
+    assert!(told.contains("nowhere-held"), "{told}");
+}
+
+#[test]
+fn a_reply_is_copied_to_no_asker_whose_ask_is_no_ai() {
+    let h = released();
+    for room in ["lane-bo", "lane-cy"] {
+        h.run(&["room", "post", "--room", room, "--as", "dee", "up"]);
+    }
+    let asked = |from: &str, text: String| {
+        h.run(&["room", "post", "--room", "lane-ana", "--as", from, &text]);
+    };
+    asked(
+        "bo",
+        format!("For ana, from bo: is the {SECRET} in? #no-ai"),
+    );
+    asked("cy", format!("For ana, from cy: is the {PLAIN} in?"));
+    let out = said(&piped(
+        &h,
+        None,
+        &[
+            "room",
+            "post",
+            "--room",
+            "lane-ana",
+            "--as",
+            "ana",
+            "It is in.",
+        ],
+    ));
+    assert!(out.contains("lane-cy") && !out.contains("lane-bo"), "{out}");
+}
+
+#[test]
+fn an_earlier_reply_names_no_note_tagged_since_to_a_model() {
+    let h = released();
+    noted(&h);
+    let id = id_of(&h, PLAIN, OPEN);
+    let mut m = serving(&h, None);
+    assert!(search(&mut m, PLAIN).contains(&id));
+    drop(m);
+    super::calls::written(&h, 1);
+    h.put(
+        OPEN,
+        &format!("---\nowner: riley\n---\n# Plain\n\nThe {PLAIN}. #no-ai\n"),
+    );
+    h.run(&["index"]);
+    let told = said(&piped(&h, None, &["calls", "--json"]));
+    assert!(
+        told.contains("search_my_brain") && !told.contains(&id),
+        "{told}"
+    );
+    assert!(person(&h, &["calls", "--json"]).contains(&id));
+    // Nor once the note is gone.
+    fs::remove_file(h.vault.path().join(OPEN)).unwrap();
+    h.run(&["index"]);
+    h.run(&["index"]);
+    let told = said(&piped(&h, None, &["calls", "--json"]));
+    assert!(!told.contains(&id), "{told}");
+}
+
+#[test]
+fn a_model_is_told_neither_what_a_pass_counted_nor_a_tagged_notes_key() {
+    let h = released();
+    let key = format!("ghp_{}", "a1B2".repeat(9));
+    // A memory copy holding a key is withheld, and status names it.
+    h.put(
+        &format!("working-memory/{SECRET}.md"),
+        &format!("# Held\n\n{key} #no-ai\n"),
+    );
+    h.put(
+        &format!("working-memory/{PLAIN}.md"),
+        &format!("# Open\n\n{key}\n"),
+    );
+    h.put(OPEN, "# Plain\n\nwords\n");
+    let out = piped(&h, None, &["index"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "the index pass ran\n");
+    let status = said(&piped(&h, None, &["status"]));
+    assert!(
+        status.contains(PLAIN) && !status.contains(SECRET),
+        "{status}"
+    );
+    assert!(person(&h, &["status"]).contains(SECRET));
+    h.put(LATE, "# Late\n\nwords\n");
+    assert!(person(&h, &["index"]).contains("1 added"));
+}
