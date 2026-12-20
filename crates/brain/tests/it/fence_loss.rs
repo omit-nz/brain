@@ -9,6 +9,8 @@ use std::process::Output;
 #[cfg(unix)]
 use std::time::Duration;
 
+#[cfg(unix)]
+use brain_platform::clock::{Clock, SystemClock};
 use serde_json::json;
 
 use super::Home;
@@ -263,4 +265,32 @@ fn with_no_window_the_refusal_and_the_notice_name_the_terminal() {
          open brain's window, so type `brain confirm fence_loss` in a terminal on this computer \
          to say yes.";
     assert!(status.contains(notice), "{status}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_share_request_while_the_fence_window_is_open_waits_for_it() {
+    let h = lost();
+    let (answer, stub) = held_window(&h);
+    let d = asking(&h, &stub);
+    assert!(piped(&h, &[("BRAIN_TEST_DIALOG", &stub)]).status.success());
+    until("the window to open", || shown(&h).len() == 1, || d.stderr());
+    super::share::leave(&h, "3-permanent", SystemClock.now());
+    a_while();
+    assert_eq!(
+        shown(&h).len(),
+        1,
+        "the share window opened over the fence window"
+    );
+    fs::write(&answer, "").unwrap();
+    until(
+        "the share window after it",
+        || shown(&h).len() == 2,
+        || d.stderr(),
+    );
+    assert!(
+        shown(&h)[1].starts_with("run|Share these notes?|"),
+        "{:?}",
+        shown(&h)
+    );
 }

@@ -366,7 +366,7 @@ fn leave_raw(h: &Home, raw: &str) {
 
 /// A request as `brain share` writes it for this home's notes folder, asked at `at`.
 #[cfg(unix)]
-fn leave(h: &Home, folder: &str, at: jiff::Timestamp) {
+pub(crate) fn leave(h: &Home, folder: &str, at: jiff::Timestamp) {
     leave_for(h, h.vault.path(), folder, at);
 }
 
