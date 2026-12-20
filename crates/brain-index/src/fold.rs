@@ -1277,8 +1277,8 @@ fn say_lost(conn: &Connection) -> rusqlite::Result<()> {
         "brain lost its record and could not bring back all of what you had deleted or left \
              out of past sessions, or who had said no to being recorded. Past sessions are \
              paused, and `brain transcripts resume` may read again what you deleted or left out. \
-             brain lets nobody be recorded until you say that is all right: tell your AI, and on \
-             your yes it calls confirm with fence_loss.",
+             brain lets nobody be recorded until you say that is all right in a window brain \
+             opens: tell your AI, and it calls confirm with fence_loss to open it.",
     )
 }
 

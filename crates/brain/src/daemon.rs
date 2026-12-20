@@ -35,6 +35,7 @@ use notify::{EventKind, EventKindMask, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, Debouncer, NoCache};
 
 use crate::config::Config;
+use crate::fence_loss;
 use crate::held_watch::Held;
 use crate::import::wait_at_gate;
 use crate::import::{self, Archive, Followed, Written};
@@ -630,6 +631,7 @@ fn serve(
     let mut last_follow: Option<Instant> = None;
     let mut follow_said = None;
     let mut trimmer = Trimmer::default();
+    let mut fence = fence_loss::Turn::default();
     let mut trim_said = None;
     let mut hours = hours_cmd::Turn::default();
     let mut hours_said = None;
@@ -849,7 +851,11 @@ fn serve(
             }
             follow_said = said;
             let said = trimmer
-                .turn(dirs, clock.now(), asking.is_some() || hours.is_asking())
+                .turn(
+                    dirs,
+                    clock.now(),
+                    asking.is_some() || hours.is_asking() || fence.is_asking(),
+                )
                 .unwrap_or_else(|e| Some(format!("memory trim: {e:#}")));
             if said.is_some() && said != trim_said {
                 eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
@@ -876,7 +882,10 @@ fn serve(
             // taken from its window and not kept would be asked for again.
             if bridging.is_none() {
                 let said = hours
-                    .turn(dirs, asking.is_some() || trimmer.is_asking())
+                    .turn(
+                        dirs,
+                        asking.is_some() || trimmer.is_asking() || fence.is_asking(),
+                    )
                     .err()
                     .map(|e| format!("{e:#}"));
                 if said.is_some() && said != hours_said {
@@ -887,6 +896,11 @@ fn serve(
         }
         if polled {
             last_request = Some(Instant::now());
+            let others = asking.is_some() || trimmer.is_asking() || hours.is_asking();
+            let said = fence.turn(dirs, others);
+            if let Some(said) = said.unwrap_or_else(|e| Some(format!("{e:#}"))) {
+                eprintln!("{}", terminal(&said));
+            }
             // A request left since the look above waits for the next poll, and its pass.
             if request || asking.is_some() {
                 share_turn(dirs, &vault, &idx, clock.now(), &mut asking);

@@ -1,0 +1,244 @@
+//! The person's yes to the `fence_loss` notice, which lets brain record people again. Only a
+//! person gives it: at a terminal, or in a window the daemon opens. A model, a pipe or a file a
+//! model could write only asks for the window.
+
+#[cfg(unix)]
+use std::fs;
+use std::path::PathBuf;
+use std::process::Output;
+#[cfg(unix)]
+use std::time::Duration;
+
+use serde_json::json;
+
+use super::Home;
+use super::confirm::{ASKED, lost, may_record};
+#[cfg(unix)]
+use super::daemon::{Daemon, until};
+use super::mcp::Mcp;
+#[cfg(not(target_os = "macos"))]
+use super::share::daemon_lock;
+#[cfg(unix)]
+use super::share::{held_window, shown, window};
+
+const DENY: &str = r#"{"verdict":"deny","pids":[]}"#;
+const ALLOW: &str = r#"{"verdict":"allow"}"#;
+const TAKEN: &str = "brain may record people again";
+const OPENED: &str = "in a window on their screen";
+
+fn request(h: &Home) -> PathBuf {
+    h.home.path().join("data/requests/fence_loss")
+}
+
+/// `brain confirm fence_loss` with `env`: run by a pipe or a model, with no terminal.
+fn piped(h: &Home, env: &[(&str, &str)]) -> Output {
+    h.brain()
+        .args(["confirm", "fence_loss"])
+        .envs(env.iter().copied())
+        .output()
+        .unwrap()
+}
+
+fn said(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+}
+
+/// A reply that tells the person of the window, and gives them no command to type.
+#[cfg(unix)]
+fn tells_of_the_window(said: &str) {
+    assert!(said.contains(OPENED), "{said}");
+    assert!(!said.contains('`'), "{said}");
+    assert!(!said.contains("brain confirm"), "{said}");
+    assert!(!said.contains(TAKEN), "{said}");
+}
+
+/// A daemon whose window is `stub`, looking for requests every 50 milliseconds.
+#[cfg(unix)]
+fn asking(h: &Home, stub: &str) -> Daemon {
+    let d = Daemon::start_with(
+        h,
+        &[
+            ("BRAIN_TEST_DIALOG", stub),
+            ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+        ],
+    );
+    d.wait_for_passes(1);
+    d
+}
+
+/// Long enough for the daemon to look for a request many times over.
+#[cfg(unix)]
+fn a_while() {
+    std::thread::sleep(Duration::from_millis(800));
+}
+
+#[test]
+fn at_a_terminal_the_command_takes_the_yes() {
+    let h = lost();
+    let out = piped(&h, &[("BRAIN_TEST_TERMINAL", "1")]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains(TAKEN), "{}", said(&out));
+    assert_eq!(may_record(&h), ALLOW);
+    assert!(!h.run(&["status"]).contains(ASKED));
+}
+
+#[test]
+fn with_no_notice_the_command_says_none_waits() {
+    let h = lost();
+    piped(&h, &[("BRAIN_TEST_TERMINAL", "1")]);
+    let out = piped(&h, &[("BRAIN_TEST_TERMINAL", "1")]);
+    assert!(!out.status.success());
+    assert!(
+        said(&out).contains("no fence_loss notice is waiting"),
+        "{}",
+        said(&out)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn without_a_terminal_only_the_persons_click_in_the_window_is_the_yes() {
+    let h = lost();
+    let (answer, stub) = held_window(&h);
+    let d = asking(&h, &stub);
+    let out = piped(&h, &[("BRAIN_TEST_DIALOG", &stub)]);
+    assert!(out.status.success(), "{}", said(&out));
+    tells_of_the_window(&said(&out));
+    until("the window to open", || shown(&h).len() == 1, || d.stderr());
+    assert_eq!(may_record(&h), DENY, "the request was taken as the yes");
+    fs::write(&answer, "").unwrap();
+    until(
+        "the yes to be kept",
+        || may_record(&h) == ALLOW,
+        || d.stderr(),
+    );
+    let window = &shown(&h)[0];
+    assert!(window.starts_with("run|Record people again?|"), "{window}");
+    assert!(!h.run(&["status"]).contains(ASKED));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_tool_never_takes_the_yes_itself_even_beside_a_terminal() {
+    let h = lost();
+    let (answer, stub) = held_window(&h);
+    let d = asking(&h, &stub);
+    let env = [
+        ("BRAIN_TEST_DIALOG", stub.as_str()),
+        ("BRAIN_TEST_TERMINAL", "1"),
+    ];
+    let (reply, failed) =
+        Mcp::start_with(&h, &env).text("confirm", json!({"target": "fence_loss"}));
+    assert!(!failed, "{reply}");
+    tells_of_the_window(&reply);
+    until("the window to open", || shown(&h).len() == 1, || d.stderr());
+    assert_eq!(may_record(&h), DENY, "the tool's call was taken as the yes");
+    fs::write(&answer, "").unwrap();
+    until(
+        "the yes to be kept",
+        || may_record(&h) == ALLOW,
+        || d.stderr(),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_window_answered_no_leaves_recording_paused() {
+    let h = lost();
+    let d = asking(&h, &window(&h, "exit 1"));
+    let out = piped(&h, &[("BRAIN_TEST_DIALOG", &window(&h, "exit 1"))]);
+    assert!(out.status.success(), "{}", said(&out));
+    until("the window to open", || shown(&h).len() == 1, || d.stderr());
+    a_while();
+    assert_eq!(may_record(&h), DENY);
+    assert!(h.run(&["status"]).contains(ASKED));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_window_that_fails_is_no_yes() {
+    let h = lost();
+    let d = asking(&h, &window(&h, "exit 3"));
+    piped(&h, &[("BRAIN_TEST_DIALOG", &window(&h, "exit 3"))]);
+    until(
+        "the failure to be said",
+        || d.stderr().contains("fence_loss: the window did not open"),
+        || d.stderr(),
+    );
+    assert_eq!(may_record(&h), DENY);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_file_opens_the_window_and_is_never_the_answer() {
+    let h = lost();
+    let d = asking(&h, &window(&h, "exit 1"));
+    fs::create_dir_all(request(&h).parent().unwrap()).unwrap();
+    fs::write(request(&h), "yes").unwrap();
+    until("the window to open", || shown(&h).len() == 1, || d.stderr());
+    a_while();
+    assert_eq!(may_record(&h), DENY);
+    assert!(!request(&h).exists(), "the request was left");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_request_while_the_window_is_open_opens_no_second_window() {
+    let h = lost();
+    let gate = h.home.path().join("answer");
+    let then = format!(
+        "n=0; while [ ! -f '{}' ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done; exit 1",
+        gate.display()
+    );
+    let stub = window(&h, &then);
+    let d = asking(&h, &stub);
+    let env = [("BRAIN_TEST_DIALOG", stub.as_str())];
+    assert!(piped(&h, &env).status.success());
+    until("the window to open", || shown(&h).len() == 1, || d.stderr());
+    for _ in 0..2 {
+        assert!(piped(&h, &env).status.success());
+        a_while();
+    }
+    assert_eq!(shown(&h).len(), 1, "a second window opened");
+    fs::write(&gate, "").unwrap();
+    a_while();
+    assert_eq!(
+        shown(&h).len(),
+        1,
+        "a request made while it was open opened one later"
+    );
+    assert_eq!(may_record(&h), DENY);
+}
+
+#[test]
+fn with_no_daemon_the_yes_is_refused_and_recording_stays_paused() {
+    let h = lost();
+    let stub = h.home.path().join("no-window");
+    let env = [("BRAIN_TEST_DIALOG", stub.to_str().unwrap())];
+    let out = piped(&h, &env);
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(!said(&out).contains(TAKEN), "{}", said(&out));
+    let (reply, failed) =
+        Mcp::start_with(&h, &env).text("confirm", json!({"target": "fence_loss"}));
+    assert!(failed, "{reply}");
+    assert!(!reply.contains(TAKEN), "{reply}");
+    assert!(!reply.contains(OPENED), "{reply}");
+    assert!(!request(&h).exists(), "a request was left");
+    assert_eq!(may_record(&h), DENY);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn with_no_window_the_yes_is_refused_and_recording_stays_paused() {
+    let h = lost();
+    let _daemon = daemon_lock(&h);
+    let out = piped(&h, &[]);
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(!said(&out).contains(TAKEN), "{}", said(&out));
+    let (reply, failed) = Mcp::start(&h).text("confirm", json!({"target": "fence_loss"}));
+    assert!(failed, "{reply}");
+    assert!(!reply.contains(TAKEN), "{reply}");
+    assert!(!reply.contains(OPENED), "{reply}");
+    assert!(!request(&h).exists(), "a request was left");
+    assert_eq!(may_record(&h), DENY);
+}

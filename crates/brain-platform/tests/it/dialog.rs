@@ -23,6 +23,27 @@ fn the_script_does_not_depend_on_the_text() {
     );
 }
 
+/// Enter, Escape, a close and the give-up all land on "Not now": only a click on the yes button
+/// answers yes, whatever the button says.
+#[test]
+fn a_windows_default_and_its_close_are_never_yes() {
+    let args = osascript_args(&Ask::Confirm {
+        title: "t",
+        text: "x",
+        yes: "Record again",
+    })
+    .unwrap();
+    let script = &args[1];
+    assert!(
+        script.contains("buttons {\"Not now\", (item 3 of argv)}"),
+        "{script}"
+    );
+    assert!(script.contains("default button \"Not now\""), "{script}");
+    assert!(script.contains("cancel button \"Not now\""), "{script}");
+    assert!(script.contains("if gave up of the result then error number -128"));
+    assert!(!script.contains("default button (item 3"), "{script}");
+}
+
 /// What another account's `ps` shows of a window is the script and a path: no word of the window.
 #[test]
 fn no_word_of_a_window_is_an_argument_of_osascript() {

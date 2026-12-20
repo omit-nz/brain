@@ -57,6 +57,7 @@ use crate::calls;
 use crate::capture::{self, Capture};
 use crate::config::Config;
 use crate::daemon;
+use crate::fence_loss;
 use crate::import::{self, Ledger, VaultId};
 use crate::misses;
 use crate::offer;
@@ -747,7 +748,8 @@ struct CorrectArgs {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct ConfirmArgs {
-    /// The note's id, path in the vault or title, or `fence_loss` for that notice.
+    /// The note's id, path in the vault or title, or `fence_loss` to have brain ask the person
+    /// about that notice in a window.
     #[serde(serialize_with = "calls::counted")]
     target: String,
 }
@@ -1295,12 +1297,16 @@ impl Server {
     }
 
     #[tool(
-        description = "Record that the person says a note is still true, or their yes to a fence_loss notice of brain's. Only when they say so."
+        description = "Record that the person says a note is still true. Only when they say so. With fence_loss it records no yes: it has brain ask the person in a window on their screen, and only their yes there lets brain record people again."
     )]
     async fn confirm(&self, Parameters(a): Parameters<ConfirmArgs>) -> Result<String, String> {
         self.blocking("confirm", a, |s, a| {
+            // Never the yes itself: the daemon's window asks the person, and only their click is.
             if a.target == FENCE_LOSS {
-                return Ok(capture::accept_fence_loss(&s.data)?.into());
+                return Ok(fence_loss::ask(&s.dirs, || {
+                    left_stopped(&s.dirs, fence_loss::NO_DAEMON)
+                })?
+                .into());
             }
             let config = Config::load(&s.dirs)?;
             let vault = Vault::open(&config.vault)?;

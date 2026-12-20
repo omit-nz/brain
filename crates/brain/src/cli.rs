@@ -29,6 +29,7 @@ use crate::clients_cmd;
 use crate::config::Config;
 use crate::connect;
 use crate::daemon::{self, writer_lock};
+use crate::fence_loss;
 use crate::floor_cmd;
 use crate::gaps;
 use crate::hours_bridge;
@@ -138,7 +139,7 @@ enum Command {
     /// Record that a note is still true, so it is asked about later. Only when the person says so.
     Confirm {
         /// The note's id, its path in the vault, or its title; or `fence_loss` for
-        /// that notice.
+        /// that notice, whose yes is taken at a terminal and otherwise only in brain's window.
         target: String,
     },
     /// Asks posted for someone who was never shown them or never answered, newest first; or
@@ -850,8 +851,14 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             usage::count(&dirs.data, today, Event::Correction, Some(Door::Cli));
             Ok(())
         }
+        // Only a person's yes: typed at a terminal, or else their click in the daemon's window.
         Command::Confirm { target } if target == store::FENCE_LOSS => {
-            println!("{}", capture::accept_fence_loss(&dirs.data)?);
+            let said = if callers::at_terminal() {
+                capture::accept_fence_loss(&dirs.data)?
+            } else {
+                fence_loss::ask(dirs, || fence_loss::NO_DAEMON.to_string())?
+            };
+            println!("{said}");
             Ok(())
         }
         Command::Confirm { target } => {

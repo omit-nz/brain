@@ -154,6 +154,11 @@ pub fn acknowledge_loss(store: &Store) -> anyhow::Result<bool> {
     })
 }
 
+/// Whether the `fence_loss` notice waits for the person's yes. It only reads.
+pub fn loss_waiting(store: &Store) -> anyhow::Result<bool> {
+    Ok(lost(&store.conn)?)
+}
+
 /// Whether a lost record came back without all of who had said no, and the person has not yet
 /// answered that.
 fn lost(conn: &Connection) -> rusqlite::Result<bool> {

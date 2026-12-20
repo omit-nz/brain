@@ -345,7 +345,7 @@ fn a_room_post_is_refused_however_its_folder_is_written() {
 }
 
 /// A home whose record of the notes was lost with nothing left that says what it fenced.
-fn lost() -> Home {
+pub(crate) fn lost() -> Home {
     let h = home(&[(NOTE, TEXT)]);
     let cache = h.index_db();
     for name in [files::BRAIN, files::CACHE] {
@@ -358,7 +358,7 @@ fn lost() -> Home {
 }
 
 /// What the call recorder is told about someone who never said no.
-fn may_record(h: &Home) -> String {
+pub(crate) fn may_record(h: &Home) -> String {
     let out = h
         .brain()
         .args(["people", "may-record"])
@@ -368,7 +368,7 @@ fn may_record(h: &Home) -> String {
     String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
 }
 
-const ASKED: &str = "calls confirm with fence_loss";
+pub(crate) const ASKED: &str = "calls confirm with fence_loss";
 
 #[test]
 fn status_says_a_fence_loss_until_it_is_answered() {
@@ -377,28 +377,4 @@ fn status_says_a_fence_loss_until_it_is_answered() {
         let said = h.run(&["status"]);
         assert!(said.contains(ASKED), "{run}: {said}");
     }
-}
-
-#[test]
-fn confirm_fence_loss_is_the_persons_yes_to_recording_again() {
-    let h = lost();
-    assert_eq!(may_record(&h), r#"{"verdict":"deny","pids":[]}"#);
-
-    let said = confirmed(&h, TODAY, "fence_loss");
-
-    assert!(said.contains("brain may record people again"), "{said}");
-    assert_eq!(may_record(&h), r#"{"verdict":"allow"}"#);
-    let status = h.run(&["status"]);
-    assert!(!status.contains(ASKED), "{status}");
-    let (said, failed) = confirm(&h, TODAY, "fence_loss");
-    assert!(failed, "{said}");
-    assert!(said.contains("no fence_loss notice is waiting"), "{said}");
-}
-
-#[test]
-fn the_command_takes_the_persons_yes_to_a_fence_loss() {
-    let h = lost();
-    let said = h.run(&["confirm", "fence_loss"]);
-    assert!(said.contains("brain may record people again"), "{said}");
-    assert_eq!(may_record(&h), r#"{"verdict":"allow"}"#);
 }
