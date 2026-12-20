@@ -11,7 +11,8 @@ use brain_index::store::Store;
 use brain_index::{Index, activity, copies, db, files, scrub, sessions, store, upgrade};
 use rusqlite::Connection;
 
-use crate::{Fixture, now};
+use crate::{Fixture, Midnight, now};
+use brain_platform::clock::{Clock, SystemClock};
 
 // brain-index cannot depend on brain-hours, so its steps are read from where it keeps them.
 const LEGACY_HOURS: &db::Migrations = &db::Migrations {
@@ -213,6 +214,13 @@ fn of(file: &str) -> Legacy<'static> {
 
 fn run_at(data: &Path) -> anyhow::Result<Held> {
     fold::truth(data, now(), &brain(), &legacy())
+}
+
+/// A run, and the day it wrote, the clock read once as `Fixture::pass_on` reads it.
+fn run_on(data: &Path, clock: &dyn Clock) -> (Held, jiff::civil::Date) {
+    let at = clock.now();
+    let held = fold::truth(data, at, &brain(), &legacy()).unwrap();
+    (held, at.to_zoned(jiff::tz::TimeZone::system()).date())
 }
 
 fn run(f: &Fixture) -> Held {
@@ -1133,7 +1141,7 @@ fn a_lost_brain_db_is_folded_from_the_newest_copies_as_a_restore() {
             _ => {}
         }
 
-        let held = run(&f);
+        let (held, today) = run_on(f.data.path(), &SystemClock);
 
         assert!(held.read.iter().all(|r| r.lock.is_none()), "{case}");
         assert_eq!(held.read.len(), 3, "{case}");
@@ -1148,7 +1156,6 @@ fn a_lost_brain_db_is_folded_from_the_newest_copies_as_a_restore() {
             .unwrap();
         assert_eq!(shared, None, "{case}");
         let day = |at: jiff::Timestamp| at.to_zoned(jiff::tz::TimeZone::system()).date();
-        let today = day(now());
         let copied = day(jiff::Timestamp::from_second(COPIED).unwrap());
         assert_eq!(
             column(&brain, "SELECT value FROM meta WHERE key = 'restored.gap'"),
@@ -1187,15 +1194,32 @@ fn a_lost_brain_db_is_folded_from_the_newest_copies_as_a_restore() {
 }
 
 #[test]
+fn the_day_a_run_wrote_holds_across_midnight() {
+    let f = Fixture::new();
+    let garbage = "not a database ".repeat(400);
+    fs::write(f.data.path().join("activity.db"), garbage).unwrap();
+    fs::write(f.data.path().join("brain.db.unreadable-1"), "gone").unwrap();
+
+    let (_, day) = run_on(f.data.path(), &Midnight::default());
+
+    assert_eq!(
+        column(
+            &brain_db(&f),
+            "SELECT value FROM meta WHERE key = 'restored.gap'"
+        ),
+        [format!("{day} {day}")]
+    );
+}
+
+#[test]
 fn a_restore_with_no_copy_to_date_it_opens_the_gap_today() {
     let f = Fixture::new();
     let garbage = "not a database ".repeat(400);
     fs::write(f.data.path().join("activity.db"), garbage).unwrap();
     fs::write(f.data.path().join("brain.db.unreadable-1"), "gone").unwrap();
 
-    drop(run(&f));
+    let (_, today) = run_on(f.data.path(), &SystemClock);
 
-    let today = now().to_zoned(jiff::tz::TimeZone::system()).date();
     assert_eq!(
         column(
             &brain_db(&f),
@@ -2053,8 +2077,8 @@ fn a_cut_coming_forward_keeps_the_wider_gap() {
         )
     };
 
-    drop(run(&f));
-    let today = now().to_zoned(jiff::tz::TimeZone::system()).date();
+    let (held, today) = run_on(f.data.path(), &SystemClock);
+    drop(held);
     let wide = [format!("2020-01-01 {today}")];
     assert_eq!(gap(), wide);
     // As a run cut before `brain.made` is: every file is still real.
