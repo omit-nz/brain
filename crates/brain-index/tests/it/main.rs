@@ -29,12 +29,14 @@ mod vaults;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use brain_index::db::{self, Durability};
 use brain_index::{Index, Reindexed, files};
 use brain_note::Vault;
 use brain_platform::clock::{Clock, SystemClock};
 use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use rusqlite::Connection;
 
 fn now() -> Timestamp {
@@ -43,6 +45,24 @@ fn now() -> Timestamp {
 
 fn today() -> jiff::civil::Date {
     SystemClock.today()
+}
+
+/// A clock that passes midnight between its first read and any later one.
+#[derive(Default)]
+struct Midnight(AtomicBool);
+
+impl Clock for Midnight {
+    fn now(&self) -> Timestamp {
+        let at = match self.0.swap(true, Ordering::Relaxed) {
+            false => jiff::civil::date(2026, 11, 30).at(23, 59, 59, 0),
+            true => jiff::civil::date(2026, 12, 1).at(0, 0, 1, 0),
+        };
+        at.to_zoned(TimeZone::system()).unwrap().timestamp()
+    }
+
+    fn today(&self) -> jiff::civil::Date {
+        self.now().to_zoned(TimeZone::system()).date()
+    }
 }
 
 /// Makes the store and the index in `data`, as setup and the upgrade do; a reader never makes them.
@@ -115,7 +135,15 @@ impl Fixture {
     }
 
     fn pass(&self, idx: &mut Index) -> Reindexed {
-        idx.reindex(&self.vault(), now()).unwrap()
+        self.pass_on(idx, &SystemClock).0
+    }
+
+    /// A pass, and the day it wrote. The clock is read once, so a test that asserts the day holds
+    /// across midnight.
+    fn pass_on(&self, idx: &mut Index, clock: &dyn Clock) -> (Reindexed, jiff::civil::Date) {
+        let at = clock.now();
+        let done = idx.reindex(&self.vault(), at).unwrap();
+        (done, at.to_zoned(TimeZone::system()).date())
     }
 
     fn store(&self) -> Connection {
@@ -701,4 +729,9 @@ fn records_come_in_rowid_order() {
         .query_row("SELECT id FROM notes WHERE path = 'c.md'", [], |r| r.get(0))
         .unwrap();
     assert_eq!(held, id);
+}
+
+/// What `brain floor accept` does: reads the floor `folder`'s file asks for, and records it.
+fn accept(idx: &Index, vault: &Vault, folder: &str) -> anyhow::Result<()> {
+    idx.accept_floor(vault, folder, &idx.floor_file(vault, folder)?)
 }

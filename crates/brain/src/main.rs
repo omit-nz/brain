@@ -11,6 +11,7 @@ mod config;
 mod connect;
 mod daemon;
 mod extension;
+mod floor_cmd;
 mod gaps;
 mod held_watch;
 mod hook;
@@ -37,6 +38,18 @@ mod sessions;
 mod setup;
 mod share;
 mod slips;
+#[cfg(feature = "team-sync")]
+#[allow(dead_code)] // until Task 11 calls it
+mod sync;
+#[cfg(feature = "team-sync")]
+#[allow(dead_code)] // until Task 11 calls it
+mod sync_actor;
+#[cfg(feature = "team-sync")]
+#[allow(dead_code)] // until Task 11 calls it
+mod sync_http;
+#[cfg(feature = "team-sync")]
+#[allow(dead_code)] // until Task 12 calls it
+mod sync_verify;
 mod tutorial;
 mod usage;
 
