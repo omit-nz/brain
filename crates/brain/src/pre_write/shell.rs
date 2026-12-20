@@ -30,7 +30,7 @@ const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "fish"];
 const KEYWORDS: &[&str] = &[
     "{", "then", "do", "else", "elif", "if", "while", "until", "!",
 ];
-/// Shells and `eval` inside one another past this are not read.
+/// Shells, `eval` and `find` inside one another past this are not read.
 const DEPTH: usize = 8;
 
 /// The kind of folder a command line writes into by hand, none when it does not.
@@ -88,10 +88,7 @@ impl Shell<'_> {
 
     /// The same shell, one inside the other.
     fn inner(self, line: &str, state: &mut State) -> Option<Kind> {
-        let depth = self.depth + 1;
-        (depth < DEPTH)
-            .then(|| Shell { depth, ..self }.run(line, state))
-            .flatten()
+        self.deeper()?.run(line, state)
     }
 
     fn command(self, command: &Command, state: &mut State) -> Option<Kind> {
@@ -102,7 +99,7 @@ impl Shell<'_> {
         let keywords = words.iter().take_while(|w| KEYWORDS.contains(w)).count();
         words.drain(..keywords);
         if let ["for", name, "in", items @ ..] = words.as_slice() {
-            match items.iter().find(|i| self.kept(i, state).is_some()) {
+            match items.iter().find(|i| self.listed(i, state).is_some()) {
                 Some(item) => {
                     let item = substitute(item, &state.vars);
                     state.vars.insert(name.to_string(), item);
@@ -160,7 +157,7 @@ impl Shell<'_> {
                 None
             }
             "eval" => self.inner(&substitute(&rest.join(" "), &local.vars), state),
-            "find" => self.find(rest, local),
+            "find" => self.deeper()?.find(rest, local),
             "dd" => rest
                 .iter()
                 .filter_map(|a| a.strip_prefix("of="))
@@ -168,12 +165,16 @@ impl Shell<'_> {
             "tee" => self.any(&args(cmd, rest).operands, local),
             c if REMOVES.contains(&c) => {
                 let args = args(c, rest);
-                self.any(&args.operands, local)
+                self.all_listed(&args.operands, local)
                     .or_else(|| self.kept(args.target?, local))
             }
             c if COPIES.contains(&c) => {
                 let args = args(c, rest);
-                self.kept(args.target.or(args.operands.last().copied())?, local)
+                let to = args.target.or(args.operands.last().copied())?;
+                if c == "rsync" && remote(to) {
+                    return None;
+                }
+                self.kept(to, local)
             }
             c if SHELLS.contains(&c) => self.shell(rest, bodies, local),
             c => {
@@ -182,7 +183,7 @@ impl Shell<'_> {
                 let skipped = usize::from(!args.scripted);
                 let edited = args
                     .in_place
-                    .then(|| self.any(args.operands.get(skipped..)?, local))
+                    .then(|| self.all_listed(args.operands.get(skipped..)?, local))
                     .flatten();
                 edited.or_else(|| {
                     INTERPRETERS
@@ -194,31 +195,49 @@ impl Shell<'_> {
         }
     }
 
-    /// The kind of folder one argument is in.
+    /// The kind of folder one argument written to is in. A word a command's output starts is
+    /// not known: the command may only read the folder it names (`> "$(basename ~/notes/a).txt"`).
     fn kept(self, arg: &str, state: &State) -> Option<Kind> {
+        self.judged(arg, state, false)
+    }
+
+    /// The same for an argument that lists what is changed (`rm $(find ~/notes ..)`): any folder a
+    /// command's output names counts.
+    fn listed(self, arg: &str, state: &State) -> Option<Kind> {
+        self.judged(arg, state, true)
+    }
+
+    fn judged(self, arg: &str, state: &State, listed: bool) -> Option<Kind> {
         let text = self.guard.expand(&substitute(arg, &state.vars));
-        // What a command or an unknown name starts is no path yet: any folder it names counts.
         if text.is_empty() {
             return None;
         }
         if text.starts_with(['$', '`']) {
-            return self.guard.names(&text);
+            let output = text.starts_with("$(") || text.starts_with('`');
+            // An unknown name is no path yet: any folder it names counts.
+            return (listed || !output)
+                .then(|| self.guard.names(&text))
+                .flatten();
         }
         let path = match &state.dir {
             Some(dir) if !absolute(&text) => format!("{dir}/{text}"),
             _ => text,
         };
-        let path = normalise(&path);
-        // The config holds the folder a link leads to, so a path through the link is followed.
-        let followed = || {
-            let real = absolute(&path).then(|| (self.resolve)(&path))?;
-            self.guard.kind_of(&slashed(&real))
-        };
-        self.guard.kind_of(&path).or_else(followed)
+        self.guard.at(&normalise(&path), self.resolve)
     }
 
     fn any(self, args: &[&str], state: &State) -> Option<Kind> {
         args.iter().find_map(|a| self.kept(a, state))
+    }
+
+    fn all_listed(self, args: &[&str], state: &State) -> Option<Kind> {
+        args.iter().find_map(|a| self.listed(a, state))
+    }
+
+    /// The same shell a level deeper, none past `DEPTH`.
+    fn deeper(self) -> Option<Self> {
+        let depth = self.depth + 1;
+        (depth < DEPTH).then_some(Shell { depth, ..self })
     }
 
     /// Where `cd` or `pushd` with these arguments goes.
@@ -258,7 +277,7 @@ impl Shell<'_> {
             rest = after;
             match *word {
                 "-delete" => {
-                    if let Some(kind) = self.any(paths, state) {
+                    if let Some(kind) = self.all_listed(paths, state) {
                         return Some(kind);
                     }
                 }
@@ -351,7 +370,18 @@ impl Shell<'_> {
         self.guard.names(&read).or_else(|| {
             script::opened_to_write(&said)
                 .into_iter()
+                .flatten()
                 .find_map(|path| self.kept(path, state))
         })
+    }
+}
+
+/// Whether an `rsync` destination is on another machine: `host:path` or `host::module`, with the
+/// `:` before any `/` and the host longer than a drive letter.
+fn remote(to: &str) -> bool {
+    let to = slashed(to);
+    match (to.find(':'), to.find('/')) {
+        (Some(colon), slash) => colon > 1 && slash.is_none_or(|s| colon < s),
+        (None, _) => false,
     }
 }

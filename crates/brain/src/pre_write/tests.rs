@@ -1,6 +1,7 @@
 use super::*;
 
 mod commands;
+mod edges;
 
 const MEM: &str = "/home/pat/.claude/projects/-home-pat-shop/memory";
 const VAULT: &str = "/home/pat/notes";

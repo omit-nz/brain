@@ -45,7 +45,8 @@ pub struct Guard {
 
 impl Guard {
     /// The paths as text with `/` between folders, as a shell command writes them. A folder that
-    /// is reached through a link stands under both its names, and one named from `~` under home.
+    /// is reached through a link stands under both its names, and one named from `~`, or with no
+    /// root at all, under home. An empty entry names nothing.
     pub fn new(
         home: &Path,
         vault: Option<&Path>,
@@ -53,16 +54,24 @@ impl Guard {
         except: &[impl AsRef<Path>],
     ) -> Guard {
         let names = |p: &Path| {
-            let p = p
-                .strip_prefix("~")
-                .map_or_else(|_| p.into(), |p| home.join(p));
+            let p = p.strip_prefix("~").unwrap_or(p);
+            let p = if absolute(&slashed(&p.to_string_lossy())) {
+                p.into()
+            } else {
+                home.join(p)
+            };
             let text = normalise(&slashed(&p.to_string_lossy()));
             let real = normalise(&slashed(&resolved(&text)));
             let mut names = vec![text, real];
             names.dedup();
             names
         };
-        let all = |ps: &[&Path]| ps.iter().flat_map(|p| names(p)).collect::<Vec<_>>();
+        let all = |ps: &[&Path]| {
+            ps.iter()
+                .filter(|p| !p.as_os_str().is_empty())
+                .flat_map(|p| names(p))
+                .collect::<Vec<_>>()
+        };
         let more: Vec<&Path> = more.iter().map(AsRef::as_ref).collect();
         let except: Vec<&Path> = except.iter().map(AsRef::as_ref).collect();
         Guard {
@@ -104,6 +113,18 @@ impl Guard {
             let before = text[..at].char_indices().rfind(|(_, c)| ends(*c));
             before.map_or(0, |(i, c)| i + c.len_utf8())
         };
+        // The quote a path that starts at `from` stands in: inside it a space is part of a name,
+        // and only the closing quote ends the path.
+        let quote = |from: usize| {
+            text[..from]
+                .chars()
+                .next_back()
+                .filter(|c| "'\"".contains(*c))
+        };
+        let close = |from: usize, at: usize| match quote(from) {
+            Some(q) => text[at..].find(q).map_or(text.len(), |i| at + i),
+            None => end(at),
+        };
         let whole = |at: usize| {
             let before = text[..at].chars().next_back();
             before.is_none_or(|c| !(c.is_alphanumeric() || "-_.".contains(c)))
@@ -113,18 +134,31 @@ impl Guard {
                 .filter(|(at, _)| whole(*at))
                 .filter(|(at, _)| {
                     let after = text[at + root.len()..].chars().next();
-                    after.is_none_or(|c| c == '/' || ends(c))
+                    match quote(*at) {
+                        Some(q) => after.is_none_or(|c| c == '/' || c == q),
+                        None => after.is_none_or(|c| c == '/' || ends(c)),
+                    }
                 })
-                .map(|(at, _)| (at, &text[at..end(at + root.len())]))
+                .map(|(at, _)| (at, &text[at..close(at, at + root.len())]))
         });
-        let in_projects = text
-            .match_indices("projects/")
-            .map(|(at, _)| (at, &text[starts(at)..end(at)]));
+        let in_projects = text.match_indices("projects/").map(|(at, _)| {
+            let from = starts(at);
+            (at, &text[from..close(from, at)])
+        });
         in_roots
             .chain(in_projects)
             .filter_map(|(at, path)| Some((at, self.kind_of(path)?)))
             .min_by_key(|(at, _)| *at)
             .map(|(_, kind)| kind)
+    }
+
+    /// The kind of folder a written path is in, by its words and then, from a root, as the file
+    /// system names it: the config may hold the folder a link leads to, or the link.
+    fn at(&self, path: &str, resolve: &dyn Fn(&str) -> String) -> Option<Kind> {
+        self.kind_of(path).or_else(|| {
+            let real = absolute(path).then(|| resolve(path))?;
+            self.kind_of(&slashed(&real))
+        })
     }
 
     /// The kind of folder one path is in.
@@ -201,16 +235,16 @@ pub fn decide(
         .tool_input
         .get("file_path")
         .and_then(Value::as_str)
-        .map(|p| resolve(&normalise(&slashed(p))));
+        .map(|p| normalise(&slashed(p)));
     let path = path.as_deref();
     match (p.tool_name.as_str(), path) {
-        ("Write", Some(path)) => match guard.kind_of(path) {
+        ("Write", Some(path)) => match guard.at(path, &resolve) {
             None => Decision::Pass,
             Some(kind) if exists(path) => Decision::Counted(kind),
             Some(kind) => Decision::Deny(kind),
         },
         ("Edit", Some(path)) => guard
-            .kind_of(path)
+            .at(path, &resolve)
             .map_or(Decision::Pass, Decision::Counted),
         ("Bash", _) => match p.tool_input.get("command").and_then(Value::as_str) {
             Some(command) => shell::judge(guard, command, &p.cwd, &resolve)
@@ -263,9 +297,16 @@ pub fn deny_json(kind: Kind) -> String {
     .to_string()
 }
 
+/// Paths longer than this are taken as they are: no file system opens one, and following each of
+/// its parts would run out of stack.
+const LONGEST: usize = 4096;
+
 /// `path` as the file system names it: the nearest folder that exists, with what is below it as
 /// it was, so a folder reached through a link is the folder it is.
 pub fn resolved(path: &str) -> String {
+    if path.len() > LONGEST {
+        return path.to_string();
+    }
     setup::resolved(Path::new(path))
         .to_string_lossy()
         .into_owned()

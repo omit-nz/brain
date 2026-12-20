@@ -179,6 +179,7 @@ impl Lexer<'_> {
                     Some(c) => open.word.get_or_insert_default().push(c),
                 },
                 '$' if self.peek() == Some('(') => self.dollar(&mut open),
+                '$' if self.eat('\'') => self.ansi(&mut open),
                 '`' => self.substitution(&mut open, self.at - 1, '`'),
                 ';' => self.end(&mut open, false),
                 '&' if self.eat('>') => {
@@ -287,6 +288,29 @@ impl Lexer<'_> {
                 '$' if self.peek() == Some('(') => self.dollar(open),
                 '`' => self.substitution(open, self.at - 1, '`'),
                 c => open.word.get_or_insert_default().push(c),
+            }
+        }
+    }
+
+    /// After `$'`: a quote that a backslash escapes in, so `\'` does not end it.
+    fn ansi(&mut self, open: &mut Open) {
+        let word = open.word.get_or_insert_default();
+        while let Some(c) = self.text[self.at..].chars().next() {
+            self.at += c.len_utf8();
+            match c {
+                '\'' => break,
+                '\\' => {
+                    let Some(c) = self.text[self.at..].chars().next() else {
+                        break;
+                    };
+                    self.at += c.len_utf8();
+                    word.push(match c {
+                        'n' => '\n',
+                        't' => '\t',
+                        c => c,
+                    });
+                }
+                c => word.push(c),
             }
         }
     }
