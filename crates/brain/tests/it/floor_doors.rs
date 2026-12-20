@@ -153,6 +153,51 @@ fn an_id_under_a_floor_answers_a_consumer_as_an_id_that_is_no_note() {
     assert!(!err && text.contains("Saved the correction"), "{text}");
 }
 
+/// `brain confirm`, and a note named by its title or by its path without `.md`: a caller below the
+/// floor is answered as for a name no note has, is listed no floored note as near or as sharing
+/// the name, and confirms nothing.
+#[test]
+fn a_floored_note_named_any_way_is_no_note_to_a_caller_below_it() {
+    let h = firm();
+    let (low, high) = seats(&h);
+    let (mut low_m, mut high_m) = (low.served(&h), high.served(&h));
+    let floored = id_in(&search(&mut high_m, RETAINER));
+    let fees = h.vault.path().join("retainers/fees.md");
+    let before = fs::read_to_string(&fees).unwrap();
+    let random = uuid::Uuid::new_v4().to_string();
+    let names = [
+        (floored.as_str(), random.as_str()),
+        ("retainers/fees.md", "retainers/dues.md"),
+        ("retainers/fees", "retainers/dues"),
+        ("Fees", "Dues"),
+    ];
+    for (hidden, missing) in names {
+        for cmd in ["confirm", "show"] {
+            let a = said(&piped(&h, Some(&low), &[cmd, hidden]));
+            let b = said(&piped(&h, Some(&low), &[cmd, missing]));
+            assert_eq!(
+                a.replace(hidden, "NAME"),
+                b.replace(missing, "NAME"),
+                "{cmd}"
+            );
+            assert!(!a.contains("fees.md") || hidden.contains("fees.md"), "{a}");
+        }
+        let a = low_m.text("correct", json!({"target": hidden, "correction": "moved"}));
+        let b = low_m.text("correct", json!({"target": missing, "correction": "moved"}));
+        assert_eq!(a.0.replace(hidden, "NAME"), b.0.replace(missing, "NAME"));
+        assert_eq!(a.1, b.1);
+    }
+    assert_eq!(fs::read_to_string(&fees).unwrap(), before);
+    // The controls: the seat that meets the floor confirms it by its title.
+    let out = piped(&h, Some(&high), &["confirm", "Fees"]);
+    assert!(
+        said(&out).contains("Confirmed: retainers/fees.md"),
+        "{}",
+        said(&out)
+    );
+    assert_ne!(fs::read_to_string(&fees).unwrap(), before);
+}
+
 #[test]
 fn share_of_a_floored_folder_is_refused_and_a_caller_below_hears_of_a_missing_one() {
     let h = firm();
