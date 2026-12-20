@@ -142,10 +142,12 @@ pub const DOORS: &[Door] = &[
         CLI_VIEW,
         "task 8: a commercial caller's correction carries its tier",
     ),
+    door(Command, "confirm", CLI_VIEW),
     door(
         Command,
         "show",
-        "cli::reader for an id, Sight::shows for a path",
+        "cli::reader -> Index::resolve for an id, a path or a title, the person alone for a file \
+         the index does not hold; Sight::shows before any read",
     ),
     door(
         Command,
