@@ -114,8 +114,9 @@ impl Probe for WindowsProbe {
         });
         // The same window as the last sample's: the same handle, owner and app. A handle
         // another window took since, even another packaged app's under the same frame host,
-        // is a window new in front.
-        let same = seen.is_some() && self.seen.replace(seen) == seen;
+        // is a window new in front. The cell takes every sample's window, none included, so it
+        // always holds what the last sample saw.
+        let same = self.seen.replace(seen) == seen && seen.is_some();
         self.warmed
             .set(same && (self.warmed.get() || self.asked.get()));
         self.asked.set(false);
