@@ -340,8 +340,9 @@ fn post(
             .find(|r| vault.root.join(room::folder(r)).is_dir())
             .unwrap_or_else(|| slip.room.clone()),
     };
-    // A post no model may read is quoted into no room, whether floors are on or off.
-    if brain_index::file_tagged(&vault.root.join(&slip.rel)) {
+    // A post no model may read is quoted into no room, whether floors are on or off, nor is one
+    // gone or unreadable since it was found due: it may have been tagged before it went.
+    if !room::ask_open(vault, &slip.rel) {
         return Ok(Posted::Held);
     }
     // A slip names the asker, the addressee and the room and quotes the title, so it is written
@@ -402,14 +403,16 @@ pub fn report(
     sight: &Sight,
 ) -> anyhow::Result<i64> {
     room::check_room(r.room)?;
-    // A post the asker may not read is a post that is not there.
+    // A post the asker may not read is a post that is not there: to anyone but the person, one a
+    // room read would not show them, such as a copy of a post tagged since.
     let find = |room: &str, from: Timestamp, hit: &dyn Fn(&str, &room::Message) -> bool| {
         anyhow::Ok(
             room::posts_since(vault, room, from)?
                 .into_iter()
                 .find_map(|p| {
+                    let open = r.by.is_person() || room::open_to_models(vault, &p);
                     let m = p.read.ok()?;
-                    let found = sight.sees(Path::new(&p.rel)) && hit(&p.rel, &m);
+                    let found = open && sight.sees(Path::new(&p.rel)) && hit(&p.rel, &m);
                     found.then(|| (room.to_string(), p.file, p.rel, m))
                 }),
         )
@@ -435,7 +438,7 @@ pub fn report(
         let at = room::posted_at(&found.1).unwrap_or(Timestamp::MIN);
         // Whoever may not read the original is told neither where it was nor that it is one.
         found = find(&asked_in, at, &|_, m| m.id == of)?.with_context(|| {
-            if r.by.meets_every_floor() {
+            if r.by.is_person() {
                 format!(
                     "{} is a copy of {of}, which {asked_in} no longer holds",
                     r.post

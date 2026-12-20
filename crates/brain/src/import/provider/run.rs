@@ -1,13 +1,13 @@
 //! `brain import <provider>`: read the export and the pasted memory, write the notes, say what
 //! happened, and have the index read them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, bail};
 use brain_index::Index;
-use brain_note::Vault;
 use brain_note::floor::{Floor, Tier, floors_enabled};
+use brain_note::{Split, Vault, kept_from_ai, rel_key};
 use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
@@ -97,7 +97,7 @@ pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
         plural(conversations, "conversation"),
         o.new.len(),
         o.updated.len(),
-        o.unchanged
+        o.unchanged.len()
     )];
     if made.unread > 0 {
         lines.push(format!(
@@ -131,11 +131,32 @@ pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
     lines.join("\n")
 }
 
+/// `o` as anyone but the person is told it: with no note tagged `no-ai` named or counted, whether
+/// its file says so now or the note as written did, nor one that cannot be read.
+fn untagged(root: &Path, made: &Made, mut o: Outcome) -> Outcome {
+    let written_tagged: HashSet<String> = (made.notes.iter())
+        .filter(|n| kept_from_ai(&Split::parse(&n.text)))
+        .map(|n| rel_key(&n.rel))
+        .collect();
+    let open = |k: &String| !written_tagged.contains(k) && !brain_index::file_tagged(&root.join(k));
+    for list in [
+        &mut o.new,
+        &mut o.updated,
+        &mut o.unchanged,
+        &mut o.kept,
+        &mut o.withheld,
+    ] {
+        list.retain(open);
+    }
+    o
+}
+
 pub fn run(
     dirs: &Dirs,
     provider: Provider,
     file: Option<&Path>,
     pasted: Option<&Path>,
+    person: bool,
 ) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
@@ -158,7 +179,10 @@ pub fn run(
     } else {
         None
     };
-    let outcome = write(&vault.root, &made.notes)?;
+    let mut outcome = write(&vault.root, &made.notes)?;
+    if !person {
+        outcome = untagged(&vault.root, &made, outcome);
+    }
     println!("{}\n", terminal(&summary(provider, &made, &outcome)));
     let now = SystemClock.now();
     match lock {

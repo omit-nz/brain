@@ -13,7 +13,7 @@ use super::render::{MADE, Rendered, sha};
 pub struct Outcome {
     pub new: Vec<String>,
     pub updated: Vec<String>,
-    pub unchanged: usize,
+    pub unchanged: Vec<String>,
     /// Already there, and not as brain wrote it: the person's now.
     pub kept: Vec<String>,
     /// Looks like it holds a key or password, so brain did not write it.
@@ -53,7 +53,7 @@ pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
         match &existing {
             None => out.new.push(shown.clone()),
             Some(bytes) if bytes == n.text.as_bytes() => {
-                out.unchanged += 1;
+                out.unchanged.push(shown);
                 continue;
             }
             Some(bytes) if std::str::from_utf8(bytes).is_ok_and(ours) => {
@@ -113,7 +113,7 @@ mod tests {
         assert_eq!(
             again,
             Outcome {
-                unchanged: 1,
+                unchanged: first.new.clone(),
                 ..Outcome::default()
             }
         );
@@ -210,7 +210,7 @@ mod tests {
         let out = write(dir.path(), &grown).unwrap();
         assert_eq!(out.updated.len(), 1, "{out:?}");
         let out = write(dir.path(), &grown).unwrap();
-        assert_eq!(out.unchanged, 1);
+        assert_eq!(out.unchanged.len(), 1);
     }
 
     #[test]

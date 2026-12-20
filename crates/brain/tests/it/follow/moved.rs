@@ -264,7 +264,7 @@ fn a_lost_record_still_knows_its_copies_by_the_mark() {
 #[test]
 fn the_daemon_rekeys_after_its_first_pass() {
     let (h, _p, root) = followed(&["one"]);
-    h.run(&["memory", "unfollow"]);
+    h.person(&["memory", "unfollow"]);
     as_older(&h);
     let d = crate::daemon::Daemon::start_with(&h, &[]);
     let id = vault_id(&h, &root.join("old"));
@@ -278,7 +278,7 @@ fn the_daemon_rekeys_after_its_first_pass() {
 #[test]
 fn the_daemon_rekeys_once_the_import_lock_is_free() {
     let (h, _p, root) = followed(&["one"]);
-    h.run(&["memory", "unfollow"]);
+    h.person(&["memory", "unfollow"]);
     as_older(&h);
     let held = Lock::acquire(&h.home.path().join("data/import.lock")).unwrap();
     let d = crate::daemon::Daemon::start_with(&h, &[]);
@@ -357,7 +357,7 @@ fn a_memory_run_rekeys_what_it_did_not_read() {
     let (h, _p, root) = followed(&["one"]);
     let old = root.join("old");
     as_older_with_a_note(&h, &old);
-    h.run(&["memory", "run"]);
+    h.person(&["memory", "run"]);
     let ledger = read(&h, LEDGER);
     assert_eq!(
         ledger["notes/else.md"]["vault_id"],
@@ -412,7 +412,7 @@ fn a_copied_vault_takes_none_of_the_originals_records() {
 fn status_counts_nothing_it_cannot_tell_the_vault_of() {
     let (h, p, root) = followed(&["one"]);
     p.write("one", "one second");
-    assert_eq!(h.json(&["status", "--json"])["behind_source"], 1);
+    assert_eq!(h.person_json(&["status", "--json"])["behind_source"], 1);
     let id = vault_id(&h, &root.join("old"));
     rusqlite::Connection::open(h.store_db())
         .unwrap()
@@ -421,7 +421,7 @@ fn status_counts_nothing_it_cannot_tell_the_vault_of() {
             [format!("vault.{id}.was")],
         )
         .unwrap();
-    let status = h.json(&["status", "--json"]);
+    let status = h.person_json(&["status", "--json"]);
     assert_eq!(status["behind_source"], Value::Null, "{status}");
     assert_eq!(status["memories_archived"], Value::Null, "{status}");
 }

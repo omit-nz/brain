@@ -387,7 +387,7 @@ fn an_import_beside_a_running_writer_writes_ids_and_leaves_the_index_alone() {
         let id = line(&copy, "id").unwrap_or_else(|| panic!("{rel} has no id:\n{copy}"));
         uuid::Uuid::parse_str(id).unwrap();
     }
-    assert_eq!(i.h.json(&["status", "--json"])["notes"], 0);
+    assert_eq!(i.h.person_json(&["status", "--json"])["notes"], 0);
     let again = i.import(&[]);
     assert!(again.contains("0 new, 0 updated"), "{again}");
     assert!(again.contains("0 conflicts"), "{again}");
@@ -1073,7 +1073,7 @@ fn a_deleted_source_flags_nothing_and_says_nothing() {
     fs::remove_dir_all(i.mem.path()).unwrap();
     assert!(!flagged(&i.h, "heron"));
     assert!(!flagged(&i.h, "egret"));
-    let status = i.h.json(&["status", "--json"]);
+    let status = i.h.person_json(&["status", "--json"]);
     assert_eq!(status["behind_source"], 0);
     let out = i.h.brain().args(["search", "heron"]).output().unwrap();
     assert!(out.status.success());
@@ -1087,16 +1087,16 @@ fn a_deleted_source_flags_nothing_and_says_nothing() {
 #[test]
 fn status_counts_copies_behind_their_source() {
     let (i, note, memory) = imported_birds();
-    assert_eq!(i.h.json(&["status", "--json"])["behind_source"], 0);
-    assert!(!i.h.run(&["status"]).contains("behind their source"));
+    assert_eq!(i.h.person_json(&["status", "--json"])["behind_source"], 0);
+    assert!(!i.h.person(&["status"]).contains("behind their source"));
     fs::write(&note, "the heron plan, revised\n").unwrap();
     fs::write(&memory, "the egret plan, revised\n").unwrap();
-    assert_eq!(i.h.json(&["status", "--json"])["behind_source"], 2);
-    let said = i.h.run(&["status"]);
+    assert_eq!(i.h.person_json(&["status", "--json"])["behind_source"], 2);
+    let said = i.h.person(&["status"]);
     assert!(said.contains("2 copies are behind their source"), "{said}");
     // A copy that is no longer there is behind nothing.
     fs::remove_file(i.h.vault.path().join("3-permanent/heron.md")).unwrap();
-    assert_eq!(i.h.json(&["status", "--json"])["behind_source"], 1);
+    assert_eq!(i.h.person_json(&["status", "--json"])["behind_source"], 1);
 }
 
 /// A copy made before the ledger kept the source folder learns it when its source is read again.
@@ -1159,7 +1159,7 @@ fn a_moved_vaults_copies_still_say_their_source_moved_on() {
     fs::write(&memory, "the egret plan, revised\n").unwrap();
     assert!(flagged(&i.h, "heron"));
     assert!(flagged(&i.h, "egret"));
-    assert_eq!(i.h.json(&["status", "--json"])["behind_source"], 2);
+    assert_eq!(i.h.person_json(&["status", "--json"])["behind_source"], 2);
 }
 
 #[test]
@@ -1298,12 +1298,12 @@ fn a_changed_into_imports_a_second_copy_and_leaves_the_first() {
 fn a_copy_under_into_is_behind_when_its_source_changes() {
     let i = Import::new();
     i.import(&["--into", "area-a"]);
-    assert_eq!(i.h.json(&["status", "--json"])["behind_source"], 0);
+    assert_eq!(i.h.person_json(&["status", "--json"])["behind_source"], 0);
     let src = i
         .source("3-permanent/kept-idea.md")
         .replace("A kept idea", "Moved on");
     fs::write(i.src.path().join("3-permanent/kept-idea.md"), src).unwrap();
-    assert_eq!(i.h.json(&["status", "--json"])["behind_source"], 1);
+    assert_eq!(i.h.person_json(&["status", "--json"])["behind_source"], 1);
 }
 
 #[test]

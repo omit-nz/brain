@@ -2,7 +2,7 @@
 //! came back. No reply is kept, nor the words of a note being written. The notes a reply named are
 //! the call's sources, so a note that is removed takes the calls that named it with it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use brain_index::activity::{self, readable};
 use brain_index::{Asker, Index};
+use brain_note::Vault;
 use brain_note::floor::floors_enabled;
 use brain_platform::dirs::Dirs;
 use brain_reflex::TRACES;
@@ -21,7 +22,9 @@ use jiff::Timestamp;
 use serde::Serializer;
 use serde_json::{Value, json};
 
+use crate::config::Config;
 use crate::import::Archive;
+use crate::room;
 
 /// The name a tool call's run goes under, among the hooks' and the memory passes'.
 const RUN: &str = "mcp";
@@ -193,6 +196,21 @@ pub fn last(dirs: &Dirs, n: usize, reader: &Asker) -> anyhow::Result<Vec<Value>>
             _ => false,
         })
     };
+    // A post no pass has read, a room copy or a slip is in no index: it is judged where it is,
+    // with the rooms read once, and only when a note neither holds is named.
+    let mut posts: Option<HashMap<String, bool>> = None;
+    let mut kept_back = |id: &str| -> anyhow::Result<bool> {
+        if let Some(held) = index.note_kept_from_ai(id)? {
+            return Ok(held);
+        }
+        if posts.is_none() {
+            let vault = Vault::open(&Config::load(dirs)?.vault)?;
+            posts = Some(room::ids_open_to_models(&vault)?);
+        }
+        let open = posts.as_ref().and_then(|p| p.get(id)).copied();
+        // One no room holds is a note written since the last pass, or one long gone.
+        Ok(open == Some(false))
+    };
     let mut out = Vec::new();
     for run in store.runs()?.iter().filter(|r| r.name == RUN) {
         if out.len() == n {
@@ -216,7 +234,7 @@ pub fn last(dirs: &Dirs, n: usize, reader: &Asker) -> anyhow::Result<Vec<Value>>
             // A note tagged `no-ai` since, or gone with the tag, is named to the person alone.
             let mut notes = Vec::new();
             for id in span.sources.iter().filter_map(|s| s.strip_prefix("note:")) {
-                if reader.is_person() || !index.note_kept_from_ai(id)? {
+                if reader.is_person() || !kept_back(id)? {
                     notes.push(id);
                 }
             }

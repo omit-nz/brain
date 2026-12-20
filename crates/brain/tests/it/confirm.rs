@@ -135,7 +135,7 @@ fn followed() -> (Home, tempfile::TempDir, PathBuf) {
     let source = projects.path().join("-proj/memory/one.md");
     fs::create_dir_all(source.parent().unwrap()).unwrap();
     remember(&source, "egret nests");
-    h.run(&["memory", "follow", projects.path().to_str().unwrap()]);
+    h.person(&["memory", "follow", projects.path().to_str().unwrap()]);
     (h, projects, source)
 }
 
@@ -153,10 +153,10 @@ const COPY: &str = "working-memory/-proj/one.md";
 fn a_confirmed_copy_still_follows_its_source() {
     let (h, _projects, source) = followed();
     confirmed(&h, TODAY, COPY);
-    let out = h.run(&["memory", "run"]);
+    let out = h.person(&["memory", "run"]);
     assert!(out.contains("0 updated") && out.contains("0 kept"), "{out}");
     remember(&source, "egret moved");
-    let out = h.run(&["memory", "run"]);
+    let out = h.person(&["memory", "run"]);
     assert!(out.contains("1 updated") && out.contains("0 kept"), "{out}");
     let after = read(&h, COPY);
     assert!(!after.contains("review:"), "{after}");
@@ -179,7 +179,7 @@ fn a_refused_confirm_says_so_and_still_follows() {
     assert_eq!(read(&h, COPY), held);
     confirmed(&h, LATER, COPY);
     remember(&source, "egret moved");
-    let out = h.run(&["memory", "run"]);
+    let out = h.person(&["memory", "run"]);
     assert!(out.contains("1 updated") && out.contains("0 kept"), "{out}");
 }
 
@@ -275,7 +275,7 @@ fn confirm_refuses_a_withheld_stub() {
     let (h, _projects, source) = followed();
     let key = "q7".repeat(6);
     remember(&source, &format!("password: {key}"));
-    h.run(&["memory", "run"]);
+    h.person(&["memory", "run"]);
     let stub = read(&h, COPY);
     let (said, failed) = confirm(&h, TODAY, COPY);
     assert!(failed, "{said}");

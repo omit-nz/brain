@@ -114,8 +114,12 @@ impl Hidden {
             return !self.rules_now;
         };
         let at = root.join(path);
-        let now = crate::reindex::stat(&at).ok();
-        if self.rules_now && now.is_some_and(|(size, mtime)| made == (Some(size), Some(mtime))) {
+        // A row whose file is gone, or cannot be looked at, is in doubt: it may have been tagged
+        // before it went.
+        let Ok(now) = crate::reindex::stat(&at) else {
+            return true;
+        };
+        if self.rules_now && made == (Some(now.0), Some(now.1)) {
             return false;
         }
         file_tagged(&at)
@@ -327,24 +331,39 @@ impl Index {
         })
     }
 
+    /// Whether a file a pass skipped for `why` is in doubt to a model, so neither named nor
+    /// counted: one gone since, which may have been tagged before it went, and a room copy or an
+    /// unread-ask slip, which repeats a post this index cannot judge by its tag.
+    pub(crate) fn skip_in_doubt(&self, rel: &str, why: &str) -> anyhow::Result<bool> {
+        if !self.for_model() {
+            return Ok(false);
+        }
+        if why == brain_note::Skip::RoomCopy.describe() {
+            return Ok(true);
+        }
+        let Some(root) = self.model()?.root else {
+            return Ok(true);
+        };
+        Ok(std::fs::symlink_metadata(root.join(rel)).is_err())
+    }
+
     /// Whether the note `id` is kept from a model by `no-ai`, whoever this index answers: as the
-    /// view judges its row where the index holds it, else as the store last read it. An id
-    /// neither holds was never read, so brain has no words of it to keep back.
-    pub fn note_kept_from_ai(&self, id: &str) -> anyhow::Result<bool> {
+    /// view judges its row where the index holds it, else as the store last read it. None for an
+    /// id neither holds, such as a room post no pass has read, which the caller judges.
+    pub fn note_kept_from_ai(&self, id: &str) -> anyhow::Result<Option<bool>> {
         let row: Option<(String, bool, Option<i64>, Option<i64>)> = self
             .conn
             .prepare_cached("SELECT path, no_ai, size, mtime_ns FROM main.notes WHERE note = ?1")?
             .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
             .optional()?;
         if let Some((path, no_ai, size, mtime)) = row {
-            return Ok(self.model()?.kept_back(&path, no_ai, (size, mtime)));
+            return Ok(Some(self.model()?.kept_back(&path, no_ai, (size, mtime))));
         }
-        let gone: Option<bool> = self
+        Ok(self
             .conn
             .prepare_cached("SELECT no_ai FROM store.notes WHERE id = ?1")?
             .query_row([id], |r| r.get(0))
-            .optional()?;
-        Ok(gone.unwrap_or(false))
+            .optional()?)
     }
 
     /// Whether the gone note `id` is kept from the caller by `no-ai`: it has left the index, so

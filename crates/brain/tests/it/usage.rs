@@ -523,7 +523,7 @@ fn every_send_is_ledgered_byte_for_byte() {
     assert_eq!((day.as_str(), outcome.as_str()), ("2026-11-24", "sent"));
     assert_eq!(&got[0].body, body);
     assert_eq!(&got[0].signature, signature);
-    let shown = on(&h, TODAY, &["usage"]);
+    let shown = h.person(&["--now", &at(TODAY), "usage"]);
     let lines: Vec<&str> = shown.lines().collect();
     let row = lines
         .iter()

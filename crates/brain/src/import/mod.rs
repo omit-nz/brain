@@ -319,7 +319,7 @@ impl Ledger {
 pub struct ImportPlan {
     pub new: Vec<String>,
     pub updated: Vec<String>,
-    pub unchanged: usize,
+    pub unchanged: Vec<String>,
     pub conflicts: Vec<String>,
     pub skipped: Vec<(String, Skip)>,
     /// Where every source's copy goes, written this run or not.
@@ -563,7 +563,9 @@ fn classify_sources(
                 plan.new.push(rel_key(&s.dst_rel));
                 todo.push((s, dst_hash));
             }
-            Some(e) if e.src_hash == src_hash && !(ours(e) && misfit()) => plan.unchanged += 1,
+            Some(e) if e.src_hash == src_hash && !(ours(e) && misfit()) => {
+                plan.unchanged.push(rel_key(&s.dst_rel));
+            }
             Some(e) if ours(e) => {
                 plan.updated.push(rel_key(&s.dst_rel));
                 todo.push((s, dst_hash));

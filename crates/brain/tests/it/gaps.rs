@@ -8,8 +8,9 @@ use serde_json::{Value, json};
 
 use super::Home;
 
+/// The open gaps as the person reads them, each area too.
 fn open_gaps(h: &Home) -> Vec<Value> {
-    h.json(&["gaps", "--json"])["open"]
+    h.person_json(&["gaps", "--json"])["open"]
         .as_array()
         .unwrap()
         .clone()

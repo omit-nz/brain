@@ -204,7 +204,7 @@ fn with_the_surface_off_the_clients_and_hours_read_no_floor() {
     let (reply, err) = m.text("clients", json!({"action": "list"}));
     assert!(!err, "{reply}");
     // A save of the config keeps it, and reads back.
-    h.run(&["memory", "unfollow"]);
+    h.person(&["memory", "unfollow"]);
     h.run(&["clients"]);
 }
 
@@ -228,15 +228,17 @@ fn with_the_surface_off_a_memory_pass_floors_no_copy_and_names_what_it_did() {
         .success();
     h.floors = false;
     let projects = claude.projects();
-    let told = said(&h, &["memory", "follow", projects.to_str().unwrap()], "");
+    let told = h.person(&["memory", "follow", projects.to_str().unwrap()]);
     assert!(told.contains("1 copied"), "{told}");
     let copy = h.vault.path().join("working-memory/-matters");
     assert!(copy.join("wombat.md").is_file());
     assert!(!copy.join(".brain-floor.toml").exists());
     fs::remove_file(memory.join("wombat.md")).unwrap();
     fs::write(memory.join("other.md"), "other\n").unwrap();
-    said(&h, &["memory", "run"], "");
+    // A tool's shell is told only that it ran: a copy may be tagged `no-ai`.
     let told = said(&h, &["memory", "run"], "");
+    assert!(told.contains("said only at your terminal"), "{told}");
+    let told = h.person(&["memory", "run"]);
     assert!(
         told.contains("archived: working-memory/-matters/wombat.md"),
         "{told}"

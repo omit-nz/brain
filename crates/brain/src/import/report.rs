@@ -33,7 +33,6 @@ pub struct Report {
 /// but the person, a note tagged `no-ai` is neither named nor counted.
 pub fn report(dst: &Vault, today: Date, scope: &HashSet<String>, person: bool) -> Report {
     let mut r = Report::default();
-    let mut held = HashSet::new();
     let cutoff = today.checked_sub(INBOX_DAYS.days()).unwrap_or(today);
     let mut stems = HashSet::new();
     let mut links = Vec::new();
@@ -47,6 +46,10 @@ pub fn report(dst: &Vault, today: Date, scope: &HashSet<String>, person: bool) -
         };
         let note = Note::parse(&rel, &raw, place);
         let split = Split::parse(&raw);
+        // Before its name is kept: a link to it is then as broken to a model as one to no note.
+        if !person && kept_from_ai(&split) {
+            continue;
+        }
         let key = rel_key(&rel);
         if let Some(stem) = rel.file_stem() {
             stems.insert(stem.to_string_lossy().to_lowercase());
@@ -56,10 +59,6 @@ pub fn report(dst: &Vault, today: Date, scope: &HashSet<String>, person: bool) -
                 .entry(name.to_string_lossy().to_string())
                 .or_default()
                 .push(key.clone());
-        }
-        if !person && kept_from_ai(&split) {
-            held.insert(key);
-            continue;
         }
         if !scope.contains(&key) {
             continue;
@@ -96,8 +95,7 @@ pub fn report(dst: &Vault, today: Date, scope: &HashSet<String>, person: bool) -
     let mut ghosts: Vec<String> = names
         .into_values()
         .filter(|paths| {
-            paths.iter().all(|p| !held.contains(p))
-                && paths.iter().any(|p| scope.contains(p))
+            paths.iter().any(|p| scope.contains(p))
                 && paths
                     .iter()
                     .any(|p| dst.layout.place(Path::new(p)) == Place::Inbox)

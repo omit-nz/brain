@@ -176,6 +176,8 @@ impl Home {
             .command()
             .args(args)
             .env("BRAIN_TEST_CLEAR_GATE", &gate)
+            // The person, who is told what the clearing found.
+            .env("BRAIN_TEST_TERMINAL", "1")
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
@@ -190,6 +192,18 @@ impl Home {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         (child, waiting)
+    }
+
+    /// What `brain args` prints for the person at a terminal.
+    fn person(&self, args: &[&str]) -> String {
+        let mut c = self.command();
+        c.args(args);
+        at_terminal(c)
+    }
+
+    /// What `brain args` prints as JSON for the person at a terminal.
+    fn person_json(&self, args: &[&str]) -> Value {
+        serde_json::from_str(&self.person(args)).unwrap()
     }
 
     fn run(&self, args: &[&str]) -> String {

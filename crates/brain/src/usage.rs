@@ -190,7 +190,10 @@ pub fn withdraw(
 }
 
 /// `brain usage`: whether sending is on, then today's counts.
-pub fn show(dirs: &Dirs, today: Date) -> anyhow::Result<()> {
+/// What is counted today and what was sent. The bytes sent count every note due, one tagged
+/// `no-ai` too, so they are shown to the `person` alone; anyone else is told when each left and
+/// what came of it.
+pub fn show(dirs: &Dirs, today: Date, person: bool) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let mut lines = vec![if config.usage.send {
         format!("Usage sending: on, to {}", config.usage.endpoint)
@@ -208,12 +211,18 @@ pub fn show(dirs: &Dirs, today: Date) -> anyhow::Result<()> {
     }
     let sends = activity.sends()?;
     if !sends.is_empty() {
-        lines.push("Sent, each exactly as it left:".into());
+        lines.push(if person {
+            "Sent, each exactly as it left:".into()
+        } else {
+            "Sent (what each held is shown only at your terminal):".into()
+        });
     }
     for s in sends {
         lines.push(format!("{}  {}  {}", s.day, s.at, s.outcome));
-        lines.push(String::from_utf8_lossy(&s.body).into_owned());
-        lines.push(format!("signature {}", s.signature));
+        if person {
+            lines.push(String::from_utf8_lossy(&s.body).into_owned());
+            lines.push(format!("signature {}", s.signature));
+        }
     }
     println!("{}", terminal(&lines.join("\n")));
     Ok(())

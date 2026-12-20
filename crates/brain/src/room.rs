@@ -4,7 +4,7 @@
 //! tagged `no-ai`, one brain cannot read, and a slip or copy of either is read, listed and counted
 //! only for the person at a terminal.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -51,7 +51,7 @@ pub(crate) fn shown(vault: &Vault, post: &Post) -> bool {
     FOR_THE_PERSON.load(Ordering::Relaxed) || open_to_models(vault, post)
 }
 
-fn open_to_models(vault: &Vault, post: &Post) -> bool {
+pub(crate) fn open_to_models(vault: &Vault, post: &Post) -> bool {
     let Ok(m) = &post.read else {
         return false;
     };
@@ -983,13 +983,14 @@ pub fn list(vault: &Vault) -> anyhow::Result<Vec<RoomInfo>> {
         let posts = post_names(vault, &name)
             .map(|mut names| {
                 if !FOR_THE_PERSON.load(Ordering::Relaxed) {
+                    // A copy is judged by its original, found by the copy's own file name.
                     names.retain(|file| {
                         shown(
                             vault,
                             &Post {
                                 read: read_post(vault, &name, file),
-                                rel: String::new(),
-                                file: String::new(),
+                                rel: rel_key(&folder(&name).join(file)),
+                                file: file.clone(),
                             },
                         )
                     });
@@ -1000,6 +1001,33 @@ pub fn list(vault: &Vault) -> anyhow::Result<Vec<RoomInfo>> {
         RoomInfo { name, posts }
     };
     Ok(room_names(vault)?.into_iter().map(info).collect())
+}
+
+/// The id of every post in every room, and whether a model may be shown it: an id two posts hold
+/// is open only where both are. A room that cannot be listed adds nothing.
+pub(crate) fn ids_open_to_models(vault: &Vault) -> anyhow::Result<HashMap<String, bool>> {
+    let mut out: HashMap<String, bool> = HashMap::new();
+    for room in room_names(vault)? {
+        let Ok(names) = post_names(vault, &room) else {
+            continue;
+        };
+        for file in names {
+            let post = Post {
+                read: read_post(vault, &room, &file),
+                rel: rel_key(&folder(&room).join(&file)),
+                file,
+            };
+            let Ok(m) = &post.read else { continue };
+            if m.id.is_empty() {
+                continue;
+            }
+            let open = open_to_models(vault, &post);
+            out.entry(m.id.clone())
+                .and_modify(|held| *held &= open)
+                .or_insert(open);
+        }
+    }
+    Ok(out)
 }
 
 /// Every room's name, without listing what any room holds.

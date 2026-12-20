@@ -706,6 +706,8 @@ fn a_skipped_file_under_a_floor_is_not_named_or_counted_to_a_caller_below_it() {
     let (f, idx) = firm();
     let c = f.sql();
     for path in ["notes/bad.md", "retainers/bad.md"] {
+        // Still there: one gone since the pass is in doubt, and named to no caller.
+        f.put(path, "\u{ff}");
         c.execute(
             "INSERT INTO skipped(path, why) VALUES (?1, 'not utf-8')",
             [path],

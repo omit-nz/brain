@@ -922,7 +922,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             // What was sent counts the notes due under every floor.
             None => {
                 callers::need_every_floor(dirs, &asker())?;
-                usage::show(dirs, clock.today())
+                usage::show(dirs, clock.today(), asker().is_person())
             }
             Some(UsageAction::On) => usage::set(dirs, &*clock, true),
             Some(UsageAction::Off) => usage::set(dirs, &*clock, false),
@@ -1034,16 +1034,27 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 ImportFrom::LearningLoop(args) => {
                     import_learning_loop(dirs, clock.today(), args, asker().is_person())
                 }
-                ImportFrom::Chatgpt(a) => {
-                    provider_import(dirs, import::provider::Provider::ChatGpt, &a)
+                ImportFrom::Chatgpt(a) => provider_import(
+                    dirs,
+                    import::provider::Provider::ChatGpt,
+                    &a,
+                    asker().is_person(),
+                ),
+                ImportFrom::Claude(a) => provider_import(
+                    dirs,
+                    import::provider::Provider::Claude,
+                    &a,
+                    asker().is_person(),
+                ),
+                ImportFrom::Gemini(a) => provider_import(
+                    dirs,
+                    import::provider::Provider::Gemini,
+                    &a,
+                    asker().is_person(),
+                ),
+                ImportFrom::ClearReviewDates(args) => {
+                    clear_review_dates(dirs, clock.today(), args, asker().is_person())
                 }
-                ImportFrom::Claude(a) => {
-                    provider_import(dirs, import::provider::Provider::Claude, &a)
-                }
-                ImportFrom::Gemini(a) => {
-                    provider_import(dirs, import::provider::Provider::Gemini, &a)
-                }
-                ImportFrom::ClearReviewDates(args) => clear_review_dates(dirs, clock.today(), args),
             }
         }
         Command::Inbox { action } => {
@@ -1089,7 +1100,8 @@ fn memory_cmd(
                 TrimAction::Off => memory_trim::off(dirs)?,
                 TrimAction::Undo => memory_trim::undo(dirs)?,
             };
-            if asker.meets_every_floor() {
+            // It names projects and counts lines of an index, one tagged `no-ai` too.
+            if asker.is_person() {
                 println!("{}", terminal(&said));
             } else {
                 println!("done; what it moved is said only at your terminal");
@@ -1106,7 +1118,7 @@ fn memory_cmd(
     let writer = Lock::try_acquire(&writer_lock(dirs))?;
     let w = Written::for_memory(&config.me, &vault);
     let dating = |line: &str| {
-        if asker.meets_every_floor() {
+        if asker.is_person() {
             println!("{line}");
         }
     };
@@ -1129,8 +1141,9 @@ fn memory_cmd(
             .iter()
             .map(|(k, why)| format!("skipped: {k}: {why}")),
     );
-    // Each line names a project, and a count says how much is in one.
-    if !asker.meets_every_floor() {
+    // Each line names a project or a copy, one tagged `no-ai` too, and a count says how much is
+    // in one.
+    if !asker.is_person() {
         lines = vec![
             "brain made a pass over your auto-memory; what it did is said only at your terminal"
                 .to_string(),
@@ -1553,6 +1566,14 @@ fn list_gaps(
             println!("{} open; {filled} filled in the last 30 days", open.len());
         }
         return Ok(());
+    }
+    // A gap's area is the folder of the note nearest its question when it was asked. The person
+    // is shown notes tagged `no-ai`, and a tool's rows are kept as the person's, so the area is
+    // the person's alone.
+    if !asker.is_person() {
+        for g in &mut open {
+            g.area = None;
+        }
     }
     if as_json {
         let rows: Vec<_> = open
@@ -2357,8 +2378,9 @@ fn status(
     let models = infer::status(&dirs.data);
     // `None` for a count its records cannot say.
     let (mut behind, mut archived, mut unread) = (Some(0), Some(0), Vec::new());
-    // These counts take in copies under every floor, so only the person is told them.
-    if !asker.meets_every_floor() {
+    // These counts take in copies under every floor and copies tagged `no-ai`, so only the
+    // person is told them.
+    if !asker.is_person() {
         (behind, archived) = (None, None);
     } else if let Ok(vault) = Vault::open(&config.vault) {
         match VaultId::of(dirs, &vault) {
@@ -2584,8 +2606,15 @@ fn provider_import(
     dirs: &Dirs,
     provider: import::provider::Provider,
     a: &ProviderImport,
+    person: bool,
 ) -> anyhow::Result<()> {
-    import::provider::run(dirs, provider, a.file.as_deref(), a.memory.as_deref())
+    import::provider::run(
+        dirs,
+        provider,
+        a.file.as_deref(),
+        a.memory.as_deref(),
+        person,
+    )
 }
 
 fn import_learning_loop(
@@ -2659,32 +2688,33 @@ fn import_learning_loop(
             }
         }
     };
+    // A file tagged `no-ai` on either side, or one that cannot be read, is named and counted to
+    // the person alone.
+    let named = |k: &str| {
+        person
+            || !(brain_index::file_tagged(&dst.root.join(k))
+                || brain_index::file_tagged(&src.root.join(k)))
+    };
+    let counted = |keys: &[String]| keys.iter().filter(|k| named(k)).count();
+    let conflicts: Vec<_> = plan.conflicts.iter().filter(|p| named(p)).collect();
+    let skipped: Vec<_> = plan.skipped.iter().filter(|(k, _)| named(k)).collect();
     let mut lines = vec![format!(
         "{} new, {} updated, {} unchanged, {}, {} skipped{}",
-        plan.new.len(),
-        plan.updated.len(),
-        plan.unchanged,
-        plural(plan.conflicts.len(), "conflict"),
-        plan.skipped.len(),
+        counted(&plan.new),
+        counted(&plan.updated),
+        counted(&plan.unchanged),
+        plural(conflicts.len(), "conflict"),
+        skipped.len(),
         if a.dry_run {
             " (dry run: nothing written)"
         } else {
             ""
         }
     )];
-    // A file tagged `no-ai` on either side, or one that cannot be read, is named to the person
-    // alone.
-    let named = |k: &str| {
-        person
-            || !(brain_index::file_tagged(&dst.root.join(k))
-                || brain_index::file_tagged(&src.root.join(k)))
-    };
-    let conflicts: Vec<_> = plan.conflicts.iter().filter(|p| named(p)).collect();
     if !conflicts.is_empty() {
         lines.push("changed on both sides, left as they are:".into());
         lines.extend(conflicts.iter().map(|p| format!("  {p}")));
     }
-    let skipped: Vec<_> = plan.skipped.iter().filter(|(k, _)| named(k)).collect();
     if !skipped.is_empty() {
         lines.push("skipped:".into());
         lines.extend(skipped.iter().map(|(k, why)| format!("  {k}: {why:?}")));
@@ -2743,10 +2773,13 @@ fn listed(lines: &mut Vec<String>, heading: &str, paths: Vec<String>) {
     lines.extend(paths.iter().map(|p| format!("  {p}")));
 }
 
+/// Clears the review dates an import wrote. What it found is counted over every note, one tagged
+/// `no-ai` too, so only the person is told what or how many; anyone else that it ran.
 fn clear_review_dates(
     dirs: &Dirs,
     today: jiff::civil::Date,
     a: ClearReviewDates,
+    person: bool,
 ) -> anyhow::Result<()> {
     if let Some(day) = a.imported_on.iter().find(|day| **day > today) {
         anyhow::bail!("{day} is still to come, so no import ran on it; nothing changed");
@@ -2780,10 +2813,12 @@ fn clear_review_dates(
     let mut done: Vec<String> = plan.changes.iter().map(|c| c.path()).collect();
     let (mut left, mut stopped, mut indexed) = (Vec::new(), Ok(()), Ok(()));
     if a.apply {
-        println!(
-            "clearing {}; if this is interrupted, run the same command again",
-            plural(plan.changes.len(), "review date")
-        );
+        if person {
+            println!(
+                "clearing {}; if this is interrupted, run the same command again",
+                plural(plan.changes.len(), "review date")
+            );
+        }
         let out = import::write_over(
             &vault,
             &of,
@@ -2861,11 +2896,26 @@ fn clear_review_dates(
             "the index could not be updated either; run `brain index`: {e:#}"
         ));
     }
+    if !person {
+        lines = vec![if a.apply {
+            "the review dates an import wrote are cleared; what and how many is said only at your \
+             terminal"
+        } else {
+            "nothing written; what would be cleared is said only at your terminal"
+        }
+        .to_string()];
+    }
     println!("{}", terminal(&lines.join("\n")));
     stopped.context("the clearing stopped; run the same command again")?;
     indexed
         .context("the notes are written but the index could not be updated; run `brain index`")?;
-    anyhow::ensure!(undone == 0, "{} left undone", plural(undone, "note"));
+    if person {
+        anyhow::ensure!(undone == 0, "{} left undone", plural(undone, "note"));
+    }
+    anyhow::ensure!(
+        undone == 0,
+        "some notes were left undone; run it at your terminal to see which"
+    );
     Ok(())
 }
 

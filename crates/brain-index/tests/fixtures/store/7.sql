@@ -55,7 +55,7 @@ CREATE TABLE notes (
     said_from TEXT,
     confirmed_for TEXT,
     shown_under TEXT,
-    no_ai INTEGER NOT NULL DEFAULT 0
+    no_ai INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE ids (id TEXT PRIMARY KEY, note TEXT NOT NULL REFERENCES notes(id));
 CREATE TABLE history (
