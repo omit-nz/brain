@@ -1,6 +1,6 @@
 # brain CRM: people, companies and deals kept by brain
 
-Status: design, 7 December 2026, revised the same day after two cold reviews. Not planned, not built. Written against brain `origin/main` (`e478b22`, with brain hours from #110) and the people slices: slice 1 (consent) on main, slice 2 (wiring, the `person` and `person_tell` tools) on the open meet watch branch. Each decision the owner did not make is a Ruling with its reason. The owner's calls are in "Questions for the owner" at the end; the spec's own calls follow them.
+Status: design, 7 December 2026. Not planned, not built. Written against brain `origin/main` (`e478b22`, with brain hours from #110) and the people slices: slice 1 (consent) on main, slice 2 (wiring, the `person` and `person_tell` tools) on the open meet watch branch. Each decision the owner did not make is a Ruling with its reason. The owner's calls are in "Questions for the owner" at the end; the spec's own calls follow them.
 
 This spec changes the people spec (`2026-12-03-brain-people.md`) in the places listed under "What this changes in the people spec", starting with its non-goal "Deals, tasks, stages, companies. A CRM owns those." Everything else in it stands. This spec builds the parts of the people spec no plan has taken yet: handles, links, note links, proposals, merges and forget (its Q2 and Q4).
 
@@ -225,7 +225,7 @@ brain owns the records. A service that must act while the Mac is off (refusing a
   - a new person or company by handle, from a form or a reply, through Q2's create;
   - a link: the service's id for a record brain sent.
   A bridge cannot archive, merge, end an engagement, move a deal, lift anything or write a recording or `ai` fact. A line naming anything else is refused and counted, and the rest of the run is taken.
-- **Who wins.** A field brain owns is brain's, and the next run overwrites the service's copy. A fact the service learned is the service's, and brain only adds it. With the Mac off the service decides from its last copy; the gap is the bridge's clock. A stop has one owner: the service's suppression list is the only place a service's stop lives. brain sends its own declines out as lines and never clears one the service holds; lifting a stop is one action where it lives, and the lift is written back to brain as a note, not as state. A service that has not synced within a set limit refuses sends to addresses brain holds, so a stopped bridge never lets a send through that brain has stopped.
+- **Who wins.** A field brain owns is brain's, and the next run overwrites the service's copy. A fact the service learned is the service's, and brain only adds it. With the Mac off the service decides from its last copy; the gap is the bridge's clock.
 
 This is the case where brain owns the records. A person who keeps another CRM runs no bridge to it; brain holds links to its ids and nothing else.
 
