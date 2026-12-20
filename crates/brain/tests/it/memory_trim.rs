@@ -466,3 +466,40 @@ fn an_index_tagged_no_ai_moves_no_line_into_an_untagged_file() {
         "{back}"
     );
 }
+
+/// Lines put back into an index tagged since they moved are told as put back, by `undo` and by a
+/// pass, not as an index left alone.
+#[test]
+fn undo_of_a_tagged_index_says_what_it_put_back() {
+    let moved = |said: &str| -> usize {
+        let line = said.lines().find(|l| l.contains(" moved, ")).unwrap();
+        line.trim_start_matches("memory trim: ")
+            .split(' ')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let tag = |claude: &Claude| {
+        let index = claude.read("MEMORY.md").unwrap();
+        fs::write(claude.dir().join("MEMORY.md"), format!("{index}#no-ai\n")).unwrap();
+    };
+
+    let claude = Claude::new(200);
+    let h = claude.followed();
+    let n = moved(&h.person(&["memory", "trim", "on"]));
+    assert!(n > 0);
+    tag(&claude);
+    let said = h.person(&["memory", "trim", "undo"]);
+    assert!(said.contains(&format!("{n} lines put back")), "{said}");
+    assert!(!said.contains("left alone"), "{said}");
+    assert_eq!(claude.read("_brain_feedback.md"), None);
+
+    let claude = Claude::new(200);
+    let h = claude.followed();
+    let n = moved(&h.person(&["memory", "trim", "on"]));
+    tag(&claude);
+    let said = h.person(&["memory", "trim", "on"]);
+    assert!(said.contains(&format!("put back {n} lines")), "{said}");
+    assert!(!said.contains("left alone"), "{said}");
+}
