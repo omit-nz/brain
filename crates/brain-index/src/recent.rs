@@ -299,12 +299,24 @@ pub(crate) fn standing<'a>(notes: &[Named], paths: &[&'a str]) -> Vec<&'a str> {
     };
     let reached: Vec<HashSet<usize>> = places.iter().map(|&p| reach(p, false)).collect();
     let corrected: Vec<HashSet<usize>> = places.iter().map(|&p| reach(p, true)).collect();
+    // What a chain of corrections names that no note here answers to: two naming it share it too.
+    let missing: Vec<HashSet<String>> = corrected
+        .iter()
+        .map(|chain| {
+            chain
+                .iter()
+                .filter(|i| !names.get(i).is_some_and(|t| t.iter().any(|&(_, c)| c)))
+                .filter_map(|&i| notes[i].corrects.as_ref().map(|c| c.to_lowercase()))
+                .collect()
+        })
+        .collect();
     // Each path's history, by the first path found in it.
     let mut history: Vec<usize> = (0..paths.len()).collect();
     for i in 0..paths.len() {
         for j in 0..i {
             let declares = |a: usize, b: usize| places[b].is_some_and(|p| reached[a].contains(&p));
-            let one_original = !corrected[i].is_disjoint(&corrected[j]);
+            let one_original =
+                !corrected[i].is_disjoint(&corrected[j]) || !missing[i].is_disjoint(&missing[j]);
             if one_original || declares(i, j) || declares(j, i) {
                 let (from, to) = (history[i], history[j]);
                 history.iter_mut().for_each(|h| {
@@ -386,6 +398,26 @@ mod tests {
         ];
         let all = ["a.md", "b.md", "c.md"];
         assert_eq!(standing(&circle, &all), all);
+    }
+
+    #[test]
+    fn two_corrections_of_a_note_that_is_gone_are_one_history() {
+        let notes = [
+            note("b.md", 2, Some("gone.md")),
+            note("c.md", 3, Some("gone.md")),
+        ];
+        assert_eq!(standing(&notes, &["b.md", "c.md"]), ["c.md"]);
+    }
+
+    #[test]
+    fn corrections_meet_through_notes_of_another_name() {
+        let notes = [
+            note("o.md", 1, None),
+            note("c1.md", 2, Some("o.md")),
+            note("c2.md", 3, Some("o.md")),
+            note("d.md", 4, Some("c1.md")),
+        ];
+        assert_eq!(standing(&notes, &["c2.md", "d.md"]), ["d.md"]);
     }
 
     #[test]
