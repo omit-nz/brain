@@ -12,12 +12,15 @@ use brain_index::store::Store;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, remove, write_atomic};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::daemon;
 use crate::share::REQUESTS;
 
 /// The request the daemon looks for. What it holds is never read.
 pub const REQUEST: &str = "fence_loss";
+/// What came of the last window that gave no yes, said once by the next reply or `brain status`.
+const SAID: &str = "fence_loss.said";
 /// What whoever asked is told once the window is asked for.
 pub const ASKED: &str = "brain is asking the person in a window on their screen; nobody is \
     recorded until they say yes there. Say so in plain words.";
@@ -31,15 +34,24 @@ pub const NO_WINDOW: &str = "brain cannot open a window on this computer, so it 
 pub const NO_DAEMON: &str = "brain's background updating is not running, so it cannot ask the \
     person on their screen, and nobody is recorded. Say so in plain words.";
 
+/// How long after a window that gave no yes no other one opens, so a request left over and over
+/// cannot keep asking. Kept in the daemon's memory; the terminal is never held by it.
+const QUIET: SignedDuration = SignedDuration::from_mins(10);
+const NOT_OPENED: &str = "the window did not open, so recording stays paused";
+const SAID_NO: &str = "the person did not say yes in the window, so recording stays paused";
+const ASKED_ALREADY: &str = "brain asked in a window less than 10 minutes ago and was not told \
+    yes, so it has not asked again yet; recording stays paused";
+
 const TITLE: &str = "Record people again?";
 const TEXT: &str = "brain lost part of its record of who said no to being recorded. Until you \
     say yes, it records nobody.\n\nLet brain record people again, apart from those it still \
     knows said no? Past sessions stay paused.";
 const YES: &str = "Record again";
 
-/// Asks the daemon to open the window, once a notice waits and the window can open. Refused
-/// with `no_daemon` when no daemon runs; nothing is left behind then.
-pub fn ask(dirs: &Dirs, no_daemon: impl FnOnce() -> String) -> anyhow::Result<&'static str> {
+/// Asks the daemon to open the window, once a notice waits and the window can open, with what
+/// came of the last window if that is not yet said. Refused with `no_daemon` when no daemon runs;
+/// nothing is left behind then.
+pub fn ask(dirs: &Dirs, no_daemon: impl FnOnce() -> String) -> anyhow::Result<String> {
     ensure!(loss_waiting(&Store::open(&dirs.data)?)?, NONE_WAITING);
     ensure!(dialog::can_ask(), NO_WINDOW);
     if !daemon::running(dirs) {
@@ -47,7 +59,28 @@ pub fn ask(dirs: &Dirs, no_daemon: impl FnOnce() -> String) -> anyhow::Result<&'
     }
     let rel = Path::new(REQUESTS).join(REQUEST);
     write_atomic(&dirs.data, &rel, b"", Privacy::Private)?;
-    Ok(ASKED)
+    Ok(match take_said(dirs) {
+        Some(said) => format!("Last time: {said}.\n{ASKED}"),
+        None => ASKED.to_string(),
+    })
+}
+
+/// What came of the last window that gave no yes, once: it is gone when read.
+pub fn take_said(dirs: &Dirs) -> Option<String> {
+    let path = dirs.data.join(REQUESTS).join(SAID);
+    let said = std::fs::read_to_string(&path).ok()?;
+    remove(&path).ok()?;
+    Some(said.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn leave_said(dirs: &Dirs, said: &str) -> anyhow::Result<()> {
+    write_atomic(
+        &dirs.data,
+        &Path::new(REQUESTS).join(SAID),
+        said.as_bytes(),
+        Privacy::Private,
+    )?;
+    Ok(())
 }
 
 /// Whether a request is left for the daemon.
@@ -55,10 +88,15 @@ fn waiting(dirs: &Dirs) -> bool {
     std::fs::symlink_metadata(dirs.data.join(REQUESTS).join(REQUEST)).is_ok()
 }
 
-/// The daemon's side: the one window open about the notice, if any.
+fn drop_request(dirs: &Dirs) -> anyhow::Result<()> {
+    Ok(remove(&dirs.data.join(REQUESTS).join(REQUEST))?)
+}
+
+/// The daemon's side: the one window open about the notice, if any, and until when none opens.
 #[derive(Default)]
 pub struct Turn {
     asking: Option<Receiver<io::Result<Answer>>>,
+    quiet_until: Option<Timestamp>,
 }
 
 impl Turn {
@@ -66,38 +104,55 @@ impl Turn {
         self.asking.is_some()
     }
 
-    /// One look, which never waits: the open window's answer, or else the window for a waiting
-    /// request. A request left while a window is open is dropped, so it opens no second one.
-    /// Opens nothing while `another_window` is open. Says what came of a window.
-    pub fn turn(&mut self, dirs: &Dirs, another_window: bool) -> anyhow::Result<Option<String>> {
+    /// One look at `now`, which never waits: the open window's answer, or else the window for a
+    /// waiting request. A request left while a window is open is dropped, so it opens no second
+    /// one, and so is one left within `QUIET` of a window that gave no yes. Opens nothing while
+    /// `another_window` is open. Says what came of a window.
+    pub fn turn(
+        &mut self,
+        dirs: &Dirs,
+        now: Timestamp,
+        another_window: bool,
+    ) -> anyhow::Result<Option<String>> {
         if let Some(answer) = self.asking.take() {
             let got = match answer.try_recv() {
                 Err(TryRecvError::Empty) => {
                     self.asking = Some(answer);
                     if waiting(dirs) {
-                        remove(&dirs.data.join(REQUESTS).join(REQUEST))?;
+                        drop_request(dirs)?;
                     }
                     return Ok(None);
                 }
-                got => got.context("the window's thread stopped")?,
+                got => got.context("the window's thread stopped"),
             };
-            return match got.context("fence_loss: the window did not open")? {
+            let (said, line) = match got.and_then(|got| Ok(got?)) {
                 // Only the click: what the request held, or that it was left, counts for nothing.
-                Answer::Yes if acknowledge_loss(&Store::open(&dirs.data)?)? => Ok(Some(
-                    "fence_loss: the person said yes in the window; people may be recorded again"
-                        .into(),
-                )),
-                Answer::Yes => Ok(None),
-                Answer::No => Ok(Some(
-                    "fence_loss: the window was not answered yes; nobody is recorded".into(),
-                )),
+                Ok(Answer::Yes) => {
+                    return Ok(acknowledge_loss(&Store::open(&dirs.data)?)?.then(|| {
+                        "fence_loss: the person said yes in the window; people may be \
+                         recorded again"
+                            .into()
+                    }));
+                }
+                Ok(Answer::No) => (SAID_NO, format!("fence_loss: {SAID_NO}")),
+                Err(e) => (
+                    NOT_OPENED,
+                    format!("fence_loss: the window did not open: {e:#}"),
+                ),
             };
+            self.quiet_until = Some(now + QUIET);
+            leave_said(dirs, said)?;
+            return Ok(Some(line));
         }
         if another_window || !waiting(dirs) {
             return Ok(None);
         }
-        remove(&dirs.data.join(REQUESTS).join(REQUEST))?;
+        drop_request(dirs)?;
         if !dialog::can_ask() || !loss_waiting(&Store::open(&dirs.data)?)? {
+            return Ok(None);
+        }
+        if self.quiet_until.is_some_and(|until| now < until) {
+            leave_said(dirs, ASKED_ALREADY)?;
             return Ok(None);
         }
         let (tx, answer) = mpsc::channel();

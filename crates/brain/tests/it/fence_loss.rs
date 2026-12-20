@@ -57,15 +57,33 @@ fn tells_of_the_window(said: &str) {
 /// A daemon whose window is `stub`, looking for requests every 50 milliseconds.
 #[cfg(unix)]
 fn asking(h: &Home, stub: &str) -> Daemon {
-    let d = Daemon::start_with(
-        h,
-        &[
-            ("BRAIN_TEST_DIALOG", stub),
-            ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
-        ],
-    );
+    asking_with(h, stub, &[])
+}
+
+#[cfg(unix)]
+fn asking_with(h: &Home, stub: &str, more: &[(&str, &str)]) -> Daemon {
+    let mut env = vec![
+        ("BRAIN_TEST_DIALOG", stub),
+        ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+    ];
+    env.extend_from_slice(more);
+    let d = Daemon::start_with(h, &env);
     d.wait_for_passes(1);
     d
+}
+
+/// What the daemon left to be said of its last window, if anything.
+#[cfg(unix)]
+fn left_said(h: &Home) -> Option<String> {
+    fs::read_to_string(h.home.path().join("data/requests/fence_loss.said")).ok()
+}
+
+/// A clock the daemon reads from a file, set to `at`; the file is returned so it can be moved.
+#[cfg(unix)]
+fn clock_at(h: &Home, at: jiff::Timestamp) -> PathBuf {
+    let file = h.home.path().join("clock");
+    fs::write(&file, at.to_string()).unwrap();
+    file
 }
 
 /// Long enough for the daemon to look for a request many times over.
@@ -245,28 +263,6 @@ fn with_no_window_the_yes_is_refused_and_recording_stays_paused() {
     assert_eq!(may_record(&h), DENY);
 }
 
-#[cfg(not(target_os = "macos"))]
-#[test]
-fn with_no_window_the_refusal_and_the_notice_name_the_terminal() {
-    let h = lost();
-    let _daemon = daemon_lock(&h);
-    let out = piped(&h, &[]);
-    assert_eq!(
-        String::from_utf8_lossy(&out.stderr).trim_end(),
-        "brain: brain cannot open a window on this computer, so it cannot take the person's yes \
-         from here, and nobody is recorded. They can say yes by typing `brain confirm fence_loss` \
-         in a terminal on this computer. Say so in plain words."
-    );
-    let status = h.run(&["status"]);
-    let notice = "brain lost its record and could not bring back all of what you had deleted or \
-         left out of past sessions, or who had said no to being recorded. Past sessions are \
-         paused, and `brain transcripts resume` may read again what you deleted or left out. \
-         brain lets nobody be recorded until you say that is all right. This computer cannot \
-         open brain's window, so type `brain confirm fence_loss` in a terminal on this computer \
-         to say yes.";
-    assert!(status.contains(notice), "{status}");
-}
-
 #[cfg(unix)]
 #[test]
 fn a_share_request_while_the_fence_window_is_open_waits_for_it() {
@@ -293,4 +289,154 @@ fn a_share_request_while_the_fence_window_is_open_waits_for_it() {
         "{:?}",
         shown(&h)
     );
+}
+
+const NOT_OPENED: &str = "the window did not open, so recording stays paused";
+const SAID_NO: &str = "the person did not say yes in the window, so recording stays paused";
+const ASKED_ALREADY: &str = "brain asked in a window less than 10 minutes ago";
+
+#[cfg(unix)]
+#[test]
+fn a_window_that_did_not_open_is_said_once_by_the_next_status() {
+    let h = lost();
+    let stub = window(&h, "exit 3");
+    let d = asking(&h, &stub);
+    let out = piped(&h, &[("BRAIN_TEST_DIALOG", &stub)]);
+    assert!(out.status.success(), "{}", said(&out));
+    until(
+        "the result to be left",
+        || left_said(&h).is_some(),
+        || d.stderr(),
+    );
+    let status = h.run(&["status"]);
+    assert!(status.contains(NOT_OPENED), "{status}");
+    let again = h.run(&["status"]);
+    assert!(!again.contains(NOT_OPENED), "said twice: {again}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_no_is_said_once_by_the_next_reply() {
+    let h = lost();
+    let stub = window(&h, "exit 1");
+    let d = asking(&h, &stub);
+    let env = [("BRAIN_TEST_DIALOG", stub.as_str())];
+    assert!(piped(&h, &env).status.success());
+    until(
+        "the result to be left",
+        || left_said(&h).is_some(),
+        || d.stderr(),
+    );
+    let (reply, failed) =
+        Mcp::start_with(&h, &env).text("confirm", json!({"target": "fence_loss"}));
+    assert!(!failed, "{reply}");
+    assert!(reply.contains(SAID_NO), "{reply}");
+    assert!(!h.run(&["status"]).contains(SAID_NO));
+    assert_eq!(may_record(&h), DENY);
+}
+
+#[cfg(unix)]
+#[test]
+fn after_a_no_no_window_opens_for_ten_minutes() {
+    let h = lost();
+    let at = SystemClock.now();
+    let clock = clock_at(&h, at);
+    let stub = window(&h, "exit 1");
+    let d = asking_with(
+        &h,
+        &stub,
+        &[("BRAIN_TEST_CLOCK_FILE", clock.to_str().unwrap())],
+    );
+    let env = [("BRAIN_TEST_DIALOG", stub.as_str())];
+    assert!(piped(&h, &env).status.success());
+    until(
+        "the no to be kept",
+        || left_said(&h).is_some_and(|s| s.contains(SAID_NO)),
+        || d.stderr(),
+    );
+    fs::write(
+        &clock,
+        (at + jiff::SignedDuration::from_mins(9)).to_string(),
+    )
+    .unwrap();
+    assert!(piped(&h, &env).status.success());
+    until(
+        "the request to be answered as asked already",
+        || !request(&h).exists() && left_said(&h).is_some_and(|s| s.contains(ASKED_ALREADY)),
+        || d.stderr(),
+    );
+    assert_eq!(shown(&h).len(), 1, "a window opened in the cool-down");
+    fs::write(
+        &clock,
+        (at + jiff::SignedDuration::from_mins(11)).to_string(),
+    )
+    .unwrap();
+    assert!(piped(&h, &env).status.success());
+    until(
+        "a window once it is over",
+        || shown(&h).len() == 2,
+        || d.stderr(),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn after_a_window_that_did_not_open_no_window_opens_for_a_while() {
+    let h = lost();
+    let stub = window(&h, "exit 3");
+    let d = asking(&h, &stub);
+    let env = [("BRAIN_TEST_DIALOG", stub.as_str())];
+    assert!(piped(&h, &env).status.success());
+    until(
+        "the failure to be kept",
+        || left_said(&h).is_some_and(|s| s.contains(NOT_OPENED)),
+        || d.stderr(),
+    );
+    assert!(piped(&h, &env).status.success());
+    until(
+        "the request to be answered as asked already",
+        || !request(&h).exists() && left_said(&h).is_some_and(|s| s.contains(ASKED_ALREADY)),
+        || d.stderr(),
+    );
+    assert_eq!(shown(&h).len(), 1, "a window opened in the cool-down");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_cool_down_never_holds_the_person_at_a_terminal() {
+    let h = lost();
+    let stub = window(&h, "exit 1");
+    let d = asking(&h, &stub);
+    assert!(piped(&h, &[("BRAIN_TEST_DIALOG", &stub)]).status.success());
+    until(
+        "the no to be kept",
+        || left_said(&h).is_some(),
+        || d.stderr(),
+    );
+    let out = piped(&h, &[("BRAIN_TEST_TERMINAL", "1")]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains(TAKEN), "{}", said(&out));
+    assert_eq!(may_record(&h), ALLOW);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn with_no_window_the_refusal_and_the_notice_name_the_terminal() {
+    let h = lost();
+    let _daemon = daemon_lock(&h);
+    let out = piped(&h, &[]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim_end(),
+        "brain: brain cannot open a window on this computer, so it cannot take the person's yes \
+         from here, and nobody is recorded. They can say yes by typing `brain confirm fence_loss` \
+         in a terminal on this computer. Say so in plain words."
+    );
+    let status = h.run(&["status"]);
+    let notice = "brain lost its record and could not bring back all of what you had deleted or \
+         left out of past sessions, or who had said no to being recorded. Past sessions are \
+         paused, and `brain transcripts resume` may read again what you deleted or left out. \
+         brain lets nobody be recorded until you say that is all right. This computer cannot \
+         open brain's window, so type `brain confirm fence_loss` in a terminal on this computer \
+         to say yes.";
+    assert!(status.contains(notice), "{status}");
 }

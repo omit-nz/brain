@@ -799,9 +799,10 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
 }
 
 fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
-    let clock: Box<dyn Clock> = match cli.now {
-        Some(t) => Box::new(FixedClock(t)),
-        None => Box::new(SystemClock),
+    let clock: Box<dyn Clock> = match (cli.now, brain_platform::clock::moved_by_test()) {
+        (Some(t), _) => Box::new(FixedClock(t)),
+        (None, Some(moved)) => Box::new(moved),
+        (None, None) => Box::new(SystemClock),
     };
     // A launcher's variable names the caller of a command; a server or listener takes only its flag.
     let flag = cli.caller;
@@ -854,7 +855,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         // Only a person's yes: typed at a terminal, or else their click in the daemon's window.
         Command::Confirm { target } if target == store::FENCE_LOSS => {
             let said = if callers::at_terminal() {
-                capture::accept_fence_loss(&dirs.data)?
+                capture::accept_fence_loss(&dirs.data)?.to_string()
             } else {
                 fence_loss::ask(dirs, || fence_loss::NO_DAEMON.to_string())?
             };
@@ -2326,6 +2327,8 @@ fn status(
     lines.extend(aside_store_lines);
     // A store that cannot be read is named further down.
     lines.extend(share::last_failure(dirs).ok().flatten());
+    // Said once: what came of the last fence_loss window that gave no yes.
+    lines.extend(fence_loss::take_said(dirs).map(|said| format!("fence_loss: {said}")));
     lines.extend(mark);
     for (reason, n) in &s.skipped {
         lines.push(format!("skipped, {reason}: {n}"));

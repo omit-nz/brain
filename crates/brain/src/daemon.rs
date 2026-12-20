@@ -903,7 +903,7 @@ fn serve(
             }
             // After the share's turn, so a share window it just opened holds the fence's back.
             let others = asking.is_some() || trimmer.is_asking() || hours.is_asking();
-            let said = fence.turn(dirs, others);
+            let said = fence.turn(dirs, clock.now(), others);
             if let Some(said) = said.unwrap_or_else(|e| Some(format!("{e:#}"))) {
                 eprintln!("{}", terminal(&said));
             }
