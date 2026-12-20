@@ -749,6 +749,7 @@ fn a_write_that_keeps_failing_is_said_once() {
     let error = held_json(&h, &format!("{id}.json"))["error"].clone();
     let error = error.as_str().unwrap();
     assert!(error.contains("rooms/ops"), "{error}");
+    assert!(!error.contains(".md"), "{error}");
 }
 
 #[test]
@@ -860,7 +861,10 @@ fn cancelling_an_unknown_id_is_an_error() {
     let said = cancel_refused(&h, "01a2c0de-0000-7000-8000-000000000000");
     assert!(said.contains("no post"), "{said}");
     fs::write(data(&h).join("x.json"), "{}").unwrap();
-    cancel_refused(&h, "../x");
+    for id in ["../x", ".x", "a/x", "a\\x", "C:x"] {
+        let said = cancel_refused(&h, id);
+        assert!(said.contains("is not the id of a held post"), "{said}");
+    }
     assert!(data(&h).join("x.json").exists());
 }
 

@@ -447,7 +447,7 @@ pub(crate) fn cancel(data: &Path, vault_root: &Path, id: &str) -> anyhow::Result
     // It becomes a file name in the held folder: any `list` shows, and nothing outside it.
     let id = id.strip_suffix(".json").unwrap_or(id);
     anyhow::ensure!(
-        !id.is_empty() && !id.starts_with('.') && !id.contains(['/', '\\']),
+        !id.is_empty() && !id.starts_with('.') && !id.contains(['/', '\\', ':']),
         "{id:?} is not the id of a held post"
     );
     create_dir_private(data).with_context(|| format!("making {}", data.display()))?;
