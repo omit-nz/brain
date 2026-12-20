@@ -52,7 +52,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    const KEY: &'static str = "post_kind";
+    pub(crate) const KEY: &'static str = "post_kind";
 
     pub fn name(self) -> &'static str {
         match self {
@@ -169,12 +169,7 @@ pub fn post(
 ) -> anyhow::Result<Posted> {
     // A post that could never be written is refused as such, before anyone is looked up.
     check_room(room)?;
-    check_name(author)?;
-    // A session that signs as its owner is how one command forges the owner.
-    anyhow::ensure!(
-        crate::push::session().is_none() || seen_as(author) != seen_as(me),
-        "a session cannot post as {me}; pass --as <lane name>"
-    );
+    check_author(author, me)?;
     let mut homes: Vec<String> = Vec::new();
     let names = asks::addressees(text, me);
     let askers = open_askers(vault, room, author, me, now);
@@ -307,10 +302,95 @@ fn open_askers(
     askers
 }
 
+/// The name rules, and no session signs as its owner: a session that signs as its owner is how
+/// one command forges the owner.
+pub(crate) fn check_author(author: &str, me: &str) -> anyhow::Result<()> {
+    check_name(author)?;
+    anyhow::ensure!(
+        crate::push::session().is_none() || seen_as(author) != seen_as(me),
+        "a session cannot post as {me}; pass --as <lane name>"
+    );
+    Ok(())
+}
+
+/// Everything a post is made of. `write` fills `id` and `session` itself.
+pub(crate) struct Draft<'a> {
+    pub room: &'a str,
+    pub author: &'a str,
+    pub text: &'a str,
+    pub title: Option<&'a str>,
+    pub now: Timestamp,
+    pub id: uuid::Uuid,
+    pub session: Option<&'a str>,
+    pub extra: &'a [(&'a str, &'a str)],
+}
+
+/// A post as it would be written: its title, its whole note and its file name without `.md`.
+pub(crate) struct Composed {
+    pub title: String,
+    pub note: String,
+    pub base: String,
+}
+
+/// Every check `write` makes, the guard's included, and the note it would write. Writes nothing.
+pub(crate) fn compose(guard: &Guard, d: &Draft) -> anyhow::Result<Composed> {
+    check_room(d.room)?;
+    check_name(d.author)?;
+    anyhow::ensure!(!d.text.trim().is_empty(), "a post is empty");
+    let title = match d.title {
+        Some(t) => {
+            anyhow::ensure!(
+                t.chars().count() <= MAX_TITLE_CHARS && !t.chars().any(char::is_control),
+                "a title is at most 200 characters, with no line break or other control character"
+            );
+            t.to_string()
+        }
+        None => first_line(d.text),
+    };
+    let mut fm = Frontmatter::new_with("id", &d.id.to_string(), "\n")
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    for (key, value) in [
+        ("room", d.room.to_string()),
+        ("author", d.author.to_string()),
+        (POSTED, d.now.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
+        ("title", title.clone()),
+        // Until rooms have permissions, a post never reaches colleague search or a sync.
+        ("visibility", "private".to_string()),
+    ]
+    .into_iter()
+    .chain(d.extra.iter().map(|(k, v)| (*k, v.to_string())))
+    // Set last so an `extra` key cannot replace it.
+    .chain(d.session.map(|s| (SESSION, s.to_string())))
+    {
+        fm.set(key, &value)
+            .map_err(|_| anyhow::anyhow!("{key} cannot hold a line break"))?;
+    }
+    let body = format!("{}\n", d.text.trim_end());
+    let note = Split {
+        bom: false,
+        fm: Ok(Some(fm)),
+        body: &body,
+    }
+    .render();
+    anyhow::ensure!(
+        note.len() as u64 <= MAX_NOTE_BYTES,
+        "a post is at most 2 MiB"
+    );
+    let base = format!("{}-{}", d.now.strftime("%Y%m%dT%H%M%SZ"), slug(&title));
+    // All a caller chose that the post holds or is named by.
+    let said: Vec<&str> = [d.room, d.author, &title, d.text, &base]
+        .into_iter()
+        .chain(d.extra.iter().map(|(_, v)| *v))
+        .collect();
+    guard.check(d.room, &said)?;
+    Ok(Composed { title, note, base })
+}
+
 /// Writes one post file, named `<UTC time as YYYYMMDDTHHMMSSZ>-<slug of the title>.md`, then
 /// `-1`, `-2` and on, taking the first name no file holds, so two writers in one second never
 /// overwrite each other. `extra` adds frontmatter after the post's own keys. Every post brain
-/// makes is written here, so this is where `guard` is asked.
+/// makes is written here, so this is where `guard` is asked. The session is the environment's
+/// alone: no flag or argument of a caller can set who a post is from.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write(
     vault: &Vault,
@@ -322,58 +402,27 @@ pub(crate) fn write(
     title: Option<&str>,
     extra: &[(&str, &str)],
 ) -> anyhow::Result<Posted> {
-    check_room(room)?;
-    check_name(author)?;
-    anyhow::ensure!(!text.trim().is_empty(), "a post is empty");
-    let title = match title {
-        Some(t) => {
-            anyhow::ensure!(
-                t.chars().count() <= MAX_TITLE_CHARS && !t.chars().any(char::is_control),
-                "a title is at most 200 characters, with no line break or other control character"
-            );
-            t.to_string()
-        }
-        None => first_line(text),
-    };
-    let id = uuid::Uuid::now_v7();
-    let mut fm =
-        Frontmatter::new_with("id", &id.to_string(), "\n").map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    for (key, value) in [
-        ("room", room.to_string()),
-        ("author", author.to_string()),
-        (POSTED, now.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
-        ("title", title.clone()),
-        // Until rooms have permissions, a post never reaches colleague search or a sync.
-        ("visibility", "private".to_string()),
-    ]
-    .into_iter()
-    .chain(extra.iter().map(|(k, v)| (*k, v.to_string())))
-    // From the environment alone: no flag or argument of a caller can set who a post is from,
-    // and it is set last so an `extra` key cannot replace it.
-    .chain(crate::push::session().map(|s| (SESSION, s)))
-    {
-        fm.set(key, &value)
-            .map_err(|_| anyhow::anyhow!("{key} cannot hold a line break"))?;
-    }
-    let body = format!("{}\n", text.trim_end());
-    let note = Split {
-        bom: false,
-        fm: Ok(Some(fm)),
-        body: &body,
-    }
-    .render();
-    anyhow::ensure!(
-        note.len() as u64 <= MAX_NOTE_BYTES,
-        "a post is at most 2 MiB"
-    );
-    let base = format!("{}-{}", now.strftime("%Y%m%dT%H%M%SZ"), slug(&title));
-    // All a caller chose that the post holds or is named by.
-    let said: Vec<&str> = [room, author, &title, text, &base]
-        .into_iter()
-        .chain(extra.iter().map(|(_, v)| *v))
-        .collect();
-    guard.check(room, &said)?;
-    let dir = folder(room);
+    let session = crate::push::session();
+    write_draft(
+        vault,
+        guard,
+        &Draft {
+            room,
+            author,
+            text,
+            title,
+            now,
+            id: uuid::Uuid::now_v7(),
+            session: session.as_deref(),
+            extra,
+        },
+    )
+}
+
+/// `write` of a post whose id and session the caller gives: the daemon posting a held post.
+pub(crate) fn write_draft(vault: &Vault, guard: &Guard, d: &Draft) -> anyhow::Result<Posted> {
+    let Composed { title, note, base } = compose(guard, d)?;
+    let dir = folder(d.room);
     for n in 0.. {
         let name = match n {
             0 => format!("{base}.md"),
@@ -384,7 +433,7 @@ pub(crate) fn write(
             Ok(()) => {
                 return Ok(Posted {
                     rel: rel_key(&rel),
-                    id,
+                    id: d.id,
                     title,
                     copies: Vec::new(),
                     failed: Vec::new(),

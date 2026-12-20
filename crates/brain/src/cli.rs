@@ -44,6 +44,7 @@ use crate::open;
 use crate::out::terminal;
 use crate::plugin;
 use crate::room;
+use crate::scheduled;
 use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
 use crate::share;
@@ -415,6 +416,21 @@ enum RoomAction {
         /// kind counts as an ask.
         #[arg(long, value_enum)]
         kind: Option<room::Kind>,
+        /// Hold it and post it at this time instead: "YYYY-MM-DD HH:MM" in this computer's time
+        /// zone, or RFC 3339 with an offset. brain's daemon posts it then. To remind yourself,
+        /// open the text with "For <your name>": a `--named` watch hears only posts that name
+        /// its reader.
+        #[arg(long, value_name = "TIME")]
+        at: Option<String>,
+    },
+    /// The posts held for a time, soonest first, and why the last try failed for any that did.
+    Scheduled {
+        /// Only those held for this room.
+        #[arg(long)]
+        room: Option<String>,
+        /// As JSON, for other programs.
+        #[arg(long)]
+        json: bool,
     },
     /// The posts this reader has not been shown yet, oldest first.
     New {
@@ -1631,6 +1647,10 @@ fn clients_action(action: ClientsAction) -> clients_cmd::Action {
 
 fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
+    // Held posts live in the data folder, so they can be listed while the vault is away.
+    if let RoomAction::Scheduled { room, json } = &action {
+        return list_scheduled(dirs, &config, room.as_deref(), *json);
+    }
     let vault = Vault::open(&config.vault)?;
     match action {
         RoomAction::Post {
@@ -1639,6 +1659,38 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             title,
             author,
             kind,
+            at: Some(at),
+        } => {
+            let author = author.unwrap_or_else(|| config.me.clone());
+            let tz = jiff::tz::TimeZone::system();
+            let held = scheduled::schedule(
+                &vault,
+                &dirs.data,
+                &config.guard,
+                clock.now(),
+                &tz,
+                &scheduled::Ask {
+                    room: &name,
+                    author: &author,
+                    me: &config.me,
+                    text: &text,
+                    title: title.as_deref(),
+                    kind,
+                    at: &at,
+                },
+            )?;
+            println!("held {} for {}", held.id, scheduled::local(held.at, &tz));
+            if !daemon::running(dirs) {
+                println!("nothing will be posted until brain daemon is running");
+            }
+        }
+        RoomAction::Post {
+            text,
+            room: name,
+            title,
+            author,
+            kind,
+            at: None,
         } => {
             let author = author.unwrap_or_else(|| config.me.clone());
             let p = room::post(
@@ -1719,6 +1771,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 slips::read_by(&dirs.data, &reader, &page.posts);
             }
         }
+        RoomAction::Scheduled { .. } => unreachable!("listed before the vault is opened"),
         RoomAction::List => {
             let rooms = room::list(&vault)?;
             if rooms.is_empty() {
@@ -1759,6 +1812,72 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 &mut std::io::stdout().lock(),
             )?;
         }
+    }
+    Ok(())
+}
+
+/// The held posts, each with why it is not posted yet when there is a reason beyond its time.
+fn list_scheduled(
+    dirs: &Dirs,
+    config: &Config,
+    room: Option<&str>,
+    as_json: bool,
+) -> anyhow::Result<()> {
+    let tz = jiff::tz::TimeZone::system();
+    // The vault a daemon would post into now.
+    let here = brain_platform::fs::is_folder(&config.vault)
+        .then(|| brain_note::mark::read(&config.vault).ok().flatten());
+    let state = |h: &scheduled::Held| -> Option<String> {
+        h.error.clone().or_else(|| match here {
+            None => Some("the vault is missing".to_string()),
+            Some(None) => Some("the vault has no readable .brain".to_string()),
+            Some(Some(m)) if m.id != h.vault => Some(format!("waits for vault {}", h.vault)),
+            Some(Some(_)) => None,
+        })
+    };
+    let all = scheduled::list(&dirs.data)?;
+    let mut out = Vec::new();
+    let mut lines = Vec::new();
+    for entry in all {
+        match entry {
+            Ok(h) if room.is_none_or(|r| r == h.room) => {
+                let state = state(&h);
+                let title = h
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| crate::asks::first_line(&h.text).unwrap_or("").to_string());
+                let mut line = format!(
+                    "{}  {}  {}  {}  {title}",
+                    h.id,
+                    scheduled::local(h.at, &tz),
+                    h.room,
+                    h.author
+                );
+                if let Some(s) = &state {
+                    line.push_str(&format!("  ({s})"));
+                }
+                lines.push(line);
+                let mut v = serde_json::to_value(&h)?;
+                v["state"] = json!(state);
+                out.push(v);
+            }
+            Ok(_) => {}
+            Err((name, why)) if room.is_none() => {
+                lines.push(format!("{name}  unreadable: {why}"));
+                out.push(json!({ "file": name, "unreadable": why }));
+            }
+            Err(_) => {}
+        }
+    }
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
+    if lines.is_empty() {
+        println!("nothing held");
+    }
+    for line in lines {
+        println!("{}", terminal(&line));
     }
     Ok(())
 }

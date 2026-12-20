@@ -34,6 +34,7 @@ mod record;
 mod room;
 mod room_guard;
 mod room_watch;
+mod scheduled;
 mod service;
 mod sessions;
 mod setup;
