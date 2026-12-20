@@ -259,6 +259,13 @@ done
 printf 'A reply.\n' >"$work/body"
 printf 'A reply.\n\n%s\n%s\n' "$rule" "$generated" >"$work/footed"
 strip "$work/body" "$work/footed" --comment
+# A mark counts only on a comment: a body that starts with read: still loses its footer. An empty
+# comment has no first line to read.
+printf 'read: a body\n' >"$work/body"
+printf 'read: a body\n\n%s\n%s\n' "$rule" "$generated" >"$work/footed"
+strip "$work/body" "$work/footed"
+printf '' >"$work/text"
+kept "$work/text" --comment
 # Only the word and its colon mark a comment.
 for first in 'reading notes' 'marked up' 'read me: later' 'remark: no'; do
   printf '%s\n' "$first" >"$work/body"
