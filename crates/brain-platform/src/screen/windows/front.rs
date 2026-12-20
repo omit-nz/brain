@@ -44,10 +44,10 @@ pub(super) fn title(hwnd: HWND) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..wrote]))
 }
 
-/// The classes a web engine gives the windows it draws in: Chromium's top window (by prefix),
-/// the view it embeds in other apps (WebView2, CEF, Qt WebEngine), and Gecko's.
-const CHROMIUM_WINDOW: &str = "Chrome_WidgetWin_";
-const CHROMIUM_VIEW: &str = "Chrome_RenderWidgetHostHWND";
+/// The classes a web engine gives the windows it draws in: every class Chromium makes starts
+/// with the first (its top window, and the views WebView2, CEF and Qt WebEngine embed), and
+/// Gecko's is the second.
+const CHROMIUM_PREFIX: &str = "Chrome_";
 const GECKO_WINDOW: &str = "MozillaWindowClass";
 
 fn class(hwnd: HWND) -> String {
@@ -59,7 +59,7 @@ fn class(hwnd: HWND) -> String {
 }
 
 fn is_web_class(class: &str) -> bool {
-    class.starts_with(CHROMIUM_WINDOW) || class == CHROMIUM_VIEW || class == GECKO_WINDOW
+    class.starts_with(CHROMIUM_PREFIX) || class == GECKO_WINDOW
 }
 
 /// Whether a web engine draws in `hwnd` or in any window under it.
