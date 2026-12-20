@@ -163,6 +163,38 @@ fn no_door_tells(h: &Home, callers: &[Seat]) {
             due.contains(OPEN) && !due.contains(DIARY),
             "{caller:?}: {due}"
         );
+        // `brain confirm` and the resolver it names a note through: by path, id, title or near
+        // words, a tagged note is neither confirmed nor named.
+        let read = |rel: &str| fs::read_to_string(h.vault.path().join(rel)).unwrap();
+        let before = [DIARY, BY_TAGS].map(read);
+        for target in [
+            DIARY,
+            found.as_str(),
+            BY_TAGS,
+            "Diary",
+            "Tagged",
+            "diary tagged",
+        ] {
+            let out = piped(h, caller, &["confirm", target]);
+            // What was asked for is said back; nothing else names a tagged note.
+            let text = said(&out).replace(target, "TARGET");
+            assert!(!out.status.success(), "{caller:?} {target}: {text}");
+            assert!(
+                !text.contains("Confirmed") && !text.contains(DIARY) && !text.contains(BY_TAGS),
+                "{caller:?} {target}: {text}"
+            );
+        }
+        // Each beside a name of its shape that no note has: a title, and a path in the folder.
+        for (target, missing) in [("Diary", "Kumquat"), (BY_TAGS, "retainers/nothing-here.md")] {
+            let hidden = m.text("confirm", json!({"target": target}));
+            let none = m.text("confirm", json!({"target": missing}));
+            assert_eq!(
+                alike(hidden, target),
+                alike(none, missing),
+                "{caller:?} confirm {target}"
+            );
+        }
+        assert_eq!([DIARY, BY_TAGS].map(read), before, "{caller:?}");
         for tool in ["confirm", "correct"] {
             let args = |id: &str| match tool {
                 "confirm" => json!({"target": id}),
@@ -204,6 +236,8 @@ fn no_door_tells(h: &Home, callers: &[Seat]) {
     assert!(person(h, &["search", SECRET]).contains(DIARY));
     assert!(person(h, &["show", DIARY]).contains(SECRET));
     assert!(person(h, &["due"]).contains(DIARY));
+    let theirs = person(h, &["confirm", "Diary"]);
+    assert!(theirs.contains(&format!("Confirmed: {DIARY}.")), "{theirs}");
 }
 
 /// The floors gate is off in every release build, and with it every asker reads as the person
