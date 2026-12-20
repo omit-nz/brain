@@ -4,13 +4,16 @@
 //! `commercial` where floors are on.
 
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::process::{Output, Stdio};
 
 use serde_json::{Value, json};
 
 use super::Home;
-use super::callers::{config_folder, firm, said, search, seat, typed};
+// Seats are pinned through `brain connect`, whose stubs are shell scripts.
+#[cfg(unix)]
+use super::callers::{config_folder, firm, seat};
 use super::hook::{plugin_on, step};
 use super::mcp::Mcp;
 use super::slips::{ANA_READ, FIRST, SECOND, START, ask, reads, slips_in, slips_room, tick};
@@ -44,6 +47,39 @@ fn released() -> Home {
     let h = Home::new();
     h.init();
     h
+}
+
+/// `command` with a person at a terminal who types `typed`.
+fn typed(mut command: std::process::Command, typed: &str) -> Output {
+    let mut child = command
+        .env("BRAIN_TEST_TERMINAL", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(typed.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// What `out` printed, out and errors.
+fn said(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn search(m: &mut Mcp, word: &str) -> String {
+    let (text, err) = m.text("search_my_brain", json!({"query": word}));
+    assert!(!err, "{text}");
+    text
 }
 
 /// A seat's id and the config folder its tool runs on; none for a tool brain has no id for.
@@ -189,6 +225,7 @@ fn with_the_floors_gate_off_a_no_ai_note_reaches_no_mcp_hook_or_non_terminal_cli
     assert!(!err && told.contains(OPEN), "{told}");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_no_ai_note_is_found_by_the_person_at_a_terminal_and_by_no_caller_of_any_tier() {
     let h = firm();
