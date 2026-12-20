@@ -394,3 +394,11 @@ fn confirm_fence_loss_is_the_persons_yes_to_recording_again() {
     assert!(failed, "{said}");
     assert!(said.contains("no fence_loss notice is waiting"), "{said}");
 }
+
+#[test]
+fn the_command_takes_the_persons_yes_to_a_fence_loss() {
+    let h = lost();
+    let said = h.run(&["confirm", "fence_loss"]);
+    assert!(said.contains("brain may record people again"), "{said}");
+    assert_eq!(may_record(&h), r#"{"verdict":"allow"}"#);
+}

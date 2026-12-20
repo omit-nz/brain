@@ -7,7 +7,7 @@ use brain_index::activity::{Activity, Reported, readable};
 use brain_index::infer::{self, InferBusy, InferClient};
 use brain_index::rerank::{self, Reranker};
 use brain_index::store::{self, Updating};
-use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, embed, is_gap};
+use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, Unresolved, embed, is_gap};
 use brain_note::floor::floors_enabled;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
@@ -131,9 +131,15 @@ enum Command {
     },
     /// Write a note that corrects another note, which is left as it is.
     Correct {
-        /// The note's id or its path in the vault.
+        /// The note's id, its path in the vault, or its title.
         target: String,
         text: String,
+    },
+    /// Record that a note is still true, so it is asked about later. Only when the person says so.
+    Confirm {
+        /// The note's id, its path in the vault, or its title; or `fence_loss` for
+        /// that notice.
+        target: String,
     },
     /// Asks posted for someone who was never shown them or never answered, newest first; or
     /// report one, or fold them into a cases file.
@@ -247,7 +253,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Print a note, by id or by its path in the vault.
+    /// Print a note, by its id, its path in the vault, or its title.
     Show { target: String },
     /// Copy another brain's notes into this vault.
     Import {
@@ -866,6 +872,22 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             usage::count(&dirs.data, today, Event::Correction, Some(Door::Cli));
             Ok(())
         }
+        Command::Confirm { target } if target == store::FENCE_LOSS => {
+            println!("{}", capture::accept_fence_loss(&dirs.data)?);
+            Ok(())
+        }
+        Command::Confirm { target } => {
+            let config = Config::load(dirs)?;
+            let vault = Vault::open(&config.vault)?;
+            let idx = reader(dirs, &config, asking)?;
+            let days = config.review_days();
+            let today = clock.today();
+            let (note, review) =
+                capture::confirm(dirs, &vault, &idx, &config.me, today, days, &target)?;
+            let said = format!("Confirmed: {}. brain asks again on {review}.", note.path);
+            println!("{}", terminal(&said));
+            Ok(())
+        }
         Command::Room { action } => {
             if asker().is_person() {
                 room::read_as_person();
@@ -1003,7 +1025,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             println!("{}", terminal(&said));
             Ok(())
         }
-        Command::Show { target } => show(dirs, &target, asking),
+        Command::Show { target } => show(dirs, &*clock, &target, asking),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now(), asking),
         Command::Status { json } => status(dirs, clock.now(), json, asking),
         Command::Update { check, from_dir } => match from_dir {
@@ -1768,8 +1790,8 @@ fn search(
         println!(
             "{}",
             terminal(&format!(
-                "{}  ({}{said}{changed})\n    {}{overtaken}{older}{stale}",
-                h.title, h.path, h.snippet
+                "{}  ({}{said}{changed}, id {})\n    {}{overtaken}{older}{stale}",
+                h.title, h.path, h.note, h.snippet
             ))
         );
     }
@@ -2096,14 +2118,28 @@ fn due(
     Ok(())
 }
 
-fn show(dirs: &Dirs, target: &str, asking: Option<&str>) -> anyhow::Result<()> {
+fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
-    let path = match uuid::Uuid::parse_str(target) {
-        Ok(id) => reader(dirs, &config, asking)?
-            .path_of(&id)?
-            .with_context(|| format!("no indexed note has id {id}; run `brain index`"))?,
-        Err(_) => target.to_string(),
+    let resolved = reader(dirs, &config, asking).and_then(|idx| idx.resolve(target, clock.today()));
+    let path = match resolved {
+        Ok(noted) => noted.path,
+        // Whoever meets every floor is also shown a file they name that the index does not hold,
+        // or cannot yet, judged below by its bytes. Anyone else reads only what the index shows.
+        Err(e) => {
+            // A title two notes have is a name already taken, whatever file is called it.
+            if e.downcast_ref::<Unresolved>()
+                .is_some_and(|miss| !miss.same.is_empty())
+            {
+                return Err(e);
+            }
+            let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
+            let file = vault.root.join(target).symlink_metadata();
+            if !asker.meets_every_floor() || !file.is_ok_and(|m| !m.is_dir()) {
+                return Err(e);
+            }
+            target.to_string()
+        }
     };
     // What the asker may not read answers as a file that is not there.
     let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());

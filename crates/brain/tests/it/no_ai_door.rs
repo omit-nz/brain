@@ -392,6 +392,21 @@ fn a_tag_written_since_the_last_pass_is_met_by_every_door_that_reads_the_disk() 
         said(&out)
     );
     assert!(!inbox().contains("Held later"), "{}", inbox());
+    // A file no pass has read yet is judged by its bytes: shown untagged, held back tagged.
+    h.put("notes/unread.md", "# Unread\n\nplain words\n");
+    h.put(
+        "notes/unread-tagged.md",
+        &format!("# Unread\n\n{SECRET} #no-ai\n"),
+    );
+    let out = piped(&h, None, &["show", "notes/unread.md"]);
+    assert!(said(&out).contains("plain words"), "{}", said(&out));
+    let out = piped(&h, None, &["show", "notes/unread-tagged.md"]);
+    assert!(
+        !out.status.success() && !said(&out).contains(SECRET),
+        "{}",
+        said(&out)
+    );
+    assert!(person(&h, &["show", "notes/unread-tagged.md"]).contains(SECRET));
     let wrote = |rel: &str| {
         let payload = json!({
             "tool_name": "Write",
