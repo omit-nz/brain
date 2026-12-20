@@ -1547,7 +1547,7 @@ fn room_post_stdin_over_the_note_cap_posts_nothing() {
         let out = post_stdin(&h, &["--stdin"], input);
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         assert!(
-            String::from_utf8_lossy(&out.stderr).contains("at most 2 MiB"),
+            String::from_utf8_lossy(&out.stderr).contains(&format!("at most {} MiB", cap >> 20)),
             "{out:?}"
         );
         assert!(files(&h.vault.path().join("rooms")).is_empty());

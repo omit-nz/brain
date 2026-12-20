@@ -1593,7 +1593,8 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                     // Measured before the trim and the decode, which could hide a cut.
                     anyhow::ensure!(
                         bytes.len() as u64 <= brain_note::MAX_NOTE_BYTES,
-                        "a post is at most 2 MiB"
+                        "a post is at most {} MiB",
+                        brain_note::MAX_NOTE_BYTES >> 20
                     );
                     let t = String::from_utf8(bytes).context("the post on stdin is not UTF-8")?;
                     // A file saved with a byte order mark would hide its address line.
