@@ -80,12 +80,17 @@ pub fn is_memories(name: &str) -> bool {
     super::read::base(name) == "memories.json"
 }
 
-/// The memory text Claude keeps about the person: the global one, then each project's by its id.
-pub fn memory(bytes: &[u8]) -> anyhow::Result<Option<String>> {
+/// The memory text Claude keeps about the person: the global one, then each project's by its id;
+/// with the latest time the file gives a record, when it gives one.
+pub fn memory(bytes: &[u8]) -> anyhow::Result<Option<(String, Option<i64>)>> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let all: Value = serde_json::from_slice(bytes).context("memories.json is not JSON")?;
     let mut out = Vec::new();
+    let mut when = None;
     for m in all.as_array().into_iter().flatten() {
+        for key in ["updated_at", "created_at"] {
+            when = when.max(at(m.get(key)));
+        }
         if let Some(t) = m.get("conversations_memory").and_then(Value::as_str) {
             out.push(t.trim().to_string());
         }
@@ -104,7 +109,7 @@ pub fn memory(bytes: &[u8]) -> anyhow::Result<Option<String>> {
         );
     }
     out.retain(|t| !t.is_empty());
-    Ok((!out.is_empty()).then(|| out.join("\n\n")))
+    Ok((!out.is_empty()).then(|| (out.join("\n\n"), when)))
 }
 
 /// Block types that carry no words of the talk.
@@ -212,11 +217,16 @@ mod tests {
     fn the_memory_file_gives_the_global_text_then_each_project() {
         let file = json!([{"conversations_memory": " likes short reports ", "account_uuid": "x",
             "project_memories": {"p2": "two", "p1": "one"}}]);
-        let text = memory(file.to_string().as_bytes()).unwrap().unwrap();
+        let (text, when) = memory(file.to_string().as_bytes()).unwrap().unwrap();
         assert_eq!(
             text,
             "likes short reports\n\n## Project p1\n\none\n\n## Project p2\n\ntwo"
         );
+        assert_eq!(when, None);
+        let dated = json!([{"conversations_memory": "x", "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-02T00:00:00Z"}]);
+        let (_, when) = memory(dated.to_string().as_bytes()).unwrap().unwrap();
+        assert_eq!(when, Some(1_767_312_000));
         assert_eq!(memory(b"[]").unwrap(), None);
     }
 
