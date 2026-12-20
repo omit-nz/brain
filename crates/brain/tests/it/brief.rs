@@ -11,17 +11,17 @@ use serde_json::{Value, json};
 
 use super::Home;
 
-fn note(n: usize, extra: &str) -> String {
-    format!("---\nid: 0195f2e0-0000-7000-8000-{n:012x}\nowner: robin\n{extra}\n---\nbody {n}\n")
+pub(crate) fn note(n: usize, extra: &str) -> String {
+    format!("---\nid: 0195f2e0-0000-7000-8000-{n:012x}\nowner: riley\n{extra}\n---\nbody {n}\n")
 }
 
 /// A folder holding projects, as Claude Code keeps them, and a session's transcript in one.
-struct Claude {
+pub(crate) struct Claude {
     dir: tempfile::TempDir,
 }
 
 impl Claude {
-    fn new() -> Claude {
+    pub(crate) fn new() -> Claude {
         Claude {
             dir: tempfile::tempdir().unwrap(),
         }
@@ -32,7 +32,7 @@ impl Claude {
     }
 
     /// A project's memory folder holding `index` as its `MEMORY.md`.
-    fn memory(&self, project: &str, index: &str) -> PathBuf {
+    pub(crate) fn memory(&self, project: &str, index: &str) -> PathBuf {
         let dir = self
             .dir
             .path()
@@ -54,7 +54,7 @@ fn encoded(path: &Path) -> String {
 }
 
 /// A brain whose session starts show the memory folders named.
-fn brain(indexes: &[&Path]) -> Home {
+pub(crate) fn brain(indexes: &[&Path]) -> Home {
     let h = Home::new();
     h.init();
     let path = h.home.path().join("config/config.toml");
@@ -201,17 +201,17 @@ fn a_session_before_brains_record_still_gets_its_indexes() {
     h.put("due.md", &note(1, "review: 2020-01-01"));
     let data = h.home.path().join("data");
     for name in [
-        brain_index::files::STORE,
-        brain_index::files::MADE,
-        brain_index::files::INDEX,
+        brain_index::files::BRAIN,
+        brain_index::files::BRAIN_MADE,
+        brain_index::files::CACHE,
     ] {
         fs::remove_file(data.join(name)).unwrap();
     }
     let said = started(&h, &claude, Path::new("/nowhere")).expect("a brief");
     assert!(said.contains("the day rate"), "{said}");
     assert!(!said.contains("Notes due for review"), "{said}");
-    assert!(!data.join(brain_index::files::STORE).exists());
-    assert!(!data.join(brain_index::files::INDEX).exists());
+    assert!(!data.join(brain_index::files::BRAIN).exists());
+    assert!(!data.join(brain_index::files::CACHE).exists());
 }
 
 #[test]
@@ -391,7 +391,7 @@ fn a_second_init_keeps_the_session_indexes() {
     h.run(&[
         "init",
         "--me",
-        "robin",
+        "riley",
         "--vault",
         h.vault.path().to_str().unwrap(),
     ]);
@@ -521,4 +521,27 @@ fn a_locked_store_never_holds_the_session_for_the_notice() {
     assert!(said.contains("counted as shared"), "{said}");
     // The wait for a locked database is five seconds, which is all the hook is given.
     assert!(begun.elapsed().as_secs() < 4, "{:?}", begun.elapsed());
+}
+
+/// A moved notes folder shows nothing due, and the notice waiting for the session is still said,
+/// once, on the one open the brief makes.
+#[test]
+fn another_vault_still_says_the_upgrade_notice_once() {
+    let h = upgraded();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let path = h.home.path().join("config/config.toml");
+    let config: Vec<String> = fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|l| match l.starts_with("vault") {
+            true => format!("vault = {}", json!(elsewhere.path())),
+            false => l.to_string(),
+        })
+        .collect();
+    fs::write(&path, config.join("\n")).unwrap();
+    let claude = Claude::new();
+    let said = started(&h, &claude, Path::new("/nowhere")).unwrap();
+    assert!(said.contains("counted as shared"), "{said}");
+    assert!(!said.contains("<brain-notes>"), "{said}");
+    assert_eq!(started(&h, &claude, Path::new("/nowhere")), None);
 }

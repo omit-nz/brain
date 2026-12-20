@@ -5,7 +5,22 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use zeroize::Zeroizing;
+
 const OSASCRIPT: &str = "/usr/bin/osascript";
+
+/// Separates the words of a window in the file `osascript` reads them from.
+const SEPARATOR: &str = "\u{1f}";
+
+/// What runs first: the window's words are read from the file named by the one argument, so none
+/// of them is an argument another account's `ps` shows.
+const WORDS_FROM_FILE: &str = "on run args
+    set AppleScript's text item delimiters to (ASCII character 31)
+    set argv to text items of (read (POSIX file (item 1 of args)) as «class utf8»)
+    set AppleScript's text item delimiters to \"\"
+    return my main(argv)
+end run
+on main(argv)";
 
 /// Fixed: the title, text and button label arrive as `argv`, never in the script.
 const SCRIPT: &str = "on run argv
@@ -35,6 +50,19 @@ pub enum Ask<'a> {
         text: &'a str,
         yes: &'a str,
     },
+    /// Words the person copies down, such as the recovery kit. `done` is the button that closes it.
+    Show {
+        title: &'a str,
+        text: &'a str,
+        done: &'a str,
+    },
+    /// A line the person types, such as a code. `typed` takes the answer, which is never an
+    /// argument of the window's process.
+    Type {
+        title: &'a str,
+        text: &'a str,
+        ok: &'a str,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,10 +90,21 @@ pub fn can_ask() -> bool {
     supported() || stand_in().is_some()
 }
 
+/// A window of words is not the file builder's: the recovery kit and a code are in no file and no
+/// argument, so `Show` and `Type` go to `osascript_window`, which reads them on standard input.
+fn refused() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "a window of words reads them on standard input, never from a file or an argument",
+    )
+}
+
 /// Opens the window and waits for the answer. A debug build with `BRAIN_TEST_DIALOG=<program>`
-/// runs that program with the title, text and label instead.
+/// runs that program with the title, text and label instead. It asks a yes or no only: `Show` and
+/// `Type` are refused (`Unsupported`). Task 9b adds the entry point that runs a `Window`, and
+/// rewrites the test that pins this refusal.
 pub fn ask(ask: &Ask<'_>) -> io::Result<Answer> {
-    let args = osascript_args(ask);
+    let args = osascript_args(ask).ok_or_else(refused)?;
     if let Some(stub) = stand_in() {
         return run(&stub, &args[2..], true);
     }
@@ -75,6 +114,8 @@ pub fn ask(ask: &Ask<'_>) -> io::Result<Answer> {
             "windows are macOS only at first",
         ));
     }
+    // The words' file is owner-only, and goes when the window is answered.
+    let (args, _words) = osascript_command(ask)?;
     run(Path::new(OSASCRIPT), &args, false)
 }
 
@@ -107,12 +148,46 @@ pub fn private_args() -> Vec<String> {
         .to_vec()
 }
 
-/// What `osascript` is given for `ask`.
-pub fn osascript_args(ask: &Ask<'_>) -> Vec<String> {
-    let Ask::Confirm { title, text, yes } = ask;
-    ["-e", SCRIPT, title, text, yes]
-        .map(str::to_string)
-        .to_vec()
+/// What `osascript` is run with for `ask`, and the file its words are in until that is dropped.
+/// `Show` and `Type` are refused: their words are never in a file.
+pub fn osascript_command(ask: &Ask<'_>) -> io::Result<(Vec<String>, tempfile::NamedTempFile)> {
+    let args = osascript_args(ask).ok_or_else(refused)?;
+    let spaced: Vec<String> = args[2..]
+        .iter()
+        .map(|word| word.replace(SEPARATOR, " "))
+        .collect();
+    let mut words = tempfile::NamedTempFile::new()?;
+    words.write_all(spaced.join(SEPARATOR).as_bytes())?;
+    Ok((osascript_file_args(&args[1], words.path()), words))
+}
+
+/// `script`, whose `on run argv` becomes `on main(argv)`, behind the handler that reads `argv`
+/// from the file at `words`.
+pub fn osascript_file_args(script: &str, words: &Path) -> Vec<String> {
+    let (head, body) = script
+        .split_once("on run argv")
+        .expect("a window script runs with argv");
+    let body = body
+        .strip_suffix("end run")
+        .expect("a window script ends its run");
+    vec![
+        "-e".to_string(),
+        format!("{head}{WORDS_FROM_FILE}{body}end main"),
+        words.to_string_lossy().into_owned(),
+    ]
+}
+
+/// The script for `ask` and the words it takes; a stub in a window's place is given the words.
+/// `None` for `Show` and `Type`, whose words are never in a file or an argument.
+pub fn osascript_args(ask: &Ask<'_>) -> Option<Vec<String>> {
+    match ask {
+        Ask::Confirm { title, text, yes } => Some(
+            ["-e", SCRIPT, title, text, yes]
+                .map(str::to_string)
+                .to_vec(),
+        ),
+        Ask::Show { .. } | Ask::Type { .. } => None,
+    }
 }
 
 /// Runs a program that answers by exit status: 0 is the yes button; 1 is a no when it is a stub
@@ -155,4 +230,44 @@ pub fn run_with(
             said.trim()
         ))),
     }
+}
+
+/// Opens a window that takes a line and returns what was typed, or `None` when the person closed
+/// it. With no window on this system it asks at a terminal, and refuses without one.
+pub fn typed(ask: &Ask<'_>) -> io::Result<Option<Zeroizing<String>>> {
+    let _ = ask;
+    todo!("Task 9b")
+}
+
+/// The same question at a terminal: refuses to run unless standard input and output are one.
+pub fn terminal_prompt(ask: &Ask<'_>) -> io::Result<Option<Zeroizing<String>>> {
+    let _ = ask;
+    todo!("Task 9b")
+}
+
+/// A window's process as it is built: the program, its arguments and what it reads on standard
+/// input. The words are only ever in `stdin`, never in `args` or a file.
+pub struct Window {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub stdin: Vec<u8>,
+}
+
+/// The macOS window of `ask` that shows or takes words: `osascript` reads them on standard input,
+/// never from a file or an argument.
+pub fn osascript_window(ask: &Ask<'_>) -> Window {
+    let _ = ask;
+    todo!("Task 9b")
+}
+
+/// The PowerShell window of `ask`, for Windows.
+pub fn powershell_window(ask: &Ask<'_>) -> Window {
+    let _ = ask;
+    todo!("Task 9b")
+}
+
+/// The `zenity` window of `ask`, for a Linux desktop.
+pub fn zenity_window(ask: &Ask<'_>) -> Window {
+    let _ = ask;
+    todo!("Task 9b")
 }

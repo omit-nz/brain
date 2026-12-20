@@ -122,11 +122,69 @@ fn every_crate_takes_the_workspace_version() {
     }
 }
 
-/// Exactly one `[workspace]`, at the root, whose members cover `crates/*` and which excludes
-/// nothing.
+/// A dependency from crates.io, or the crate the fuzz targets fuzz, one folder up.
+fn is_crates_io_or_the_crate_above(dep: &toml::Value) -> bool {
+    match dep {
+        toml::Value::String(_) => true,
+        toml::Value::Table(dep) => {
+            !dep.contains_key("git")
+                && !dep.contains_key("registry")
+                && !dep.contains_key("registry-index")
+                && dep
+                    .get("path")
+                    .is_none_or(|path| path.as_str() == Some(".."))
+        }
+        _ => false,
+    }
+}
+
+/// Every dependency, in every target table too, is `is_crates_io_or_the_crate_above`, and nothing
+/// patches or replaces one.
+fn depends_on_crates_io_and_the_crate_above(manifest: &toml::Table) -> bool {
+    let targets = manifest
+        .get("target")
+        .and_then(|t| t.as_table())
+        .into_iter()
+        .flat_map(|t| t.values())
+        .filter_map(|t| t.as_table());
+    !manifest.contains_key("patch")
+        && !manifest.contains_key("replace")
+        && std::iter::once(manifest).chain(targets).all(|scope| {
+            ["dependencies", "dev-dependencies", "build-dependencies"]
+                .iter()
+                .all(|kind| {
+                    scope.get(*kind).is_none_or(|deps| {
+                        deps.as_table()
+                            .is_some_and(|deps| deps.values().all(is_crates_io_or_the_crate_above))
+                    })
+                })
+        })
+}
+
+/// A crate's fuzz targets, which cargo-fuzz builds outside the workspace: an empty `[workspace]`
+/// at `crates/<crate>/fuzz/Cargo.toml` of a package that says it is cargo-fuzz's, and that takes
+/// nothing but crates.io and that crate.
+fn is_fuzz_targets(root: &Path, manifest: &Path) -> bool {
+    let rel = manifest.strip_prefix(root).unwrap();
+    let parts: Vec<_> = rel.iter().collect();
+    let toml = toml_at(manifest);
+    matches!(parts[..], [crates, _, fuzz, _] if crates == "crates" && fuzz == "fuzz")
+        && toml["workspace"].as_table().is_some_and(|w| w.is_empty())
+        && toml
+            .get("package")
+            .and_then(|p| p.get("metadata"))
+            .and_then(|m| m.get("cargo-fuzz"))
+            .and_then(|f| f.as_bool())
+            == Some(true)
+        && depends_on_crates_io_and_the_crate_above(&toml)
+}
+
+/// Exactly one `[workspace]`, at the root, fuzz targets aside, whose members cover `crates/*` and
+/// which excludes nothing.
 fn one_workspace_at(root: &Path) -> Result<(), String> {
     let mut found = Vec::new();
     manifests_with_workspace(root, &mut found);
+    found.retain(|manifest| !is_fuzz_targets(root, manifest));
     if found != vec![root.join("Cargo.toml")] {
         return Err(format!(
             "exactly one [workspace], at the root; found {found:?}"
@@ -176,6 +234,63 @@ fn a_second_or_narrowed_workspace_is_caught() {
     let narrowed = "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/brain-note\"]\n";
     let (_d, excluded) = fixture(&[("Cargo.toml", narrowed)]);
     assert!(one_workspace_at(&excluded).is_err(), "a workspace exclude");
+
+    let fuzz = "[package.metadata]\ncargo-fuzz = true\n[workspace]\n";
+    let (_d, targets) = fixture(&[("Cargo.toml", ws), ("crates/x/fuzz/Cargo.toml", fuzz)]);
+    assert_eq!(one_workspace_at(&targets), Ok(()));
+    let own = format!(
+        "{fuzz}[dependencies]\nx = {{ path = \"..\" }}\nlibfuzzer-sys = \"0.4\"\n\
+         hpke = {{ version = \"0.15\", default-features = false }}\n\
+         [dev-dependencies.y]\nversion = \"1\"\n"
+    );
+    let (_d, targets) = fixture(&[("Cargo.toml", ws), ("crates/x/fuzz/Cargo.toml", &own)]);
+    assert_eq!(one_workspace_at(&targets), Ok(()));
+    // The exempt manifest depends on crates.io and on the crate it fuzzes, and on nothing else.
+    for deps in [
+        "[dependencies]\nz = { git = \"https://example.invalid/z\" }\n",
+        "[dependencies]\nz = { path = \"../../z\" }\n",
+        "[dependencies]\nz = { path = \"../..\" }\n",
+        "[dependencies]\nz = { path = \"\" }\n",
+        "[dependencies]\nz = { version = \"1\", registry = \"mine\" }\n",
+        "[dependencies]\nz = { version = \"1\", git = \"https://example.invalid/z\" }\n",
+        "[dependencies]\nz = { version = \"1\", registry-index = \"https://example.invalid/index\" }\n",
+        "[dependencies.z]\ngit = \"https://example.invalid/z\"\n",
+        "[dev-dependencies]\nz = { path = \"../y\" }\n",
+        "[build-dependencies]\nz = { git = \"https://example.invalid/z\" }\n",
+        "[target.'cfg(unix)'.dependencies]\nz = { git = \"https://example.invalid/z\" }\n",
+        "[patch.crates-io]\nz = { path = \"../z\" }\n",
+        "[replace]\n\"z:1.0.0\" = { path = \"../z\" }\n",
+    ] {
+        let manifest = format!("{fuzz}{deps}");
+        let (_d, bad) = fixture(&[("Cargo.toml", ws), ("crates/x/fuzz/Cargo.toml", &manifest)]);
+        assert!(one_workspace_at(&bad).is_err(), "{deps}");
+    }
+    for (rel, text) in [
+        ("crates/x/fuzz/Cargo.toml", "[workspace]\n"),
+        ("crates/x/other/Cargo.toml", fuzz),
+        ("fuzz/Cargo.toml", fuzz),
+        ("tools/x/fuzz/Cargo.toml", fuzz),
+        (
+            "crates/x/fuzz/Cargo.toml",
+            "[package.metadata]\ncargo-fuzz = false\n[workspace]\n",
+        ),
+        (
+            "crates/x/fuzz/Cargo.toml",
+            "[package.metadata]\ncargo-fuzz = true\n[workspace]\nmembers = [\"../y\"]\n",
+        ),
+    ] {
+        let (_d, hidden) = fixture(&[("Cargo.toml", ws), (rel, text)]);
+        assert!(one_workspace_at(&hidden).is_err(), "{rel}: {text}");
+    }
+}
+
+/// The fuzz targets of each crate, which have a manifest and a lockfile of their own.
+fn fuzz_manifests() -> Vec<PathBuf> {
+    crate_manifests()
+        .iter()
+        .map(|m| m.with_file_name("fuzz").join("Cargo.toml"))
+        .filter(|m| m.exists())
+        .collect()
 }
 
 #[test]
@@ -183,16 +298,59 @@ fn every_dependency_is_from_crates_io() {
     let root = root();
     let ours: Vec<String> = crate_manifests()
         .iter()
+        .chain(&fuzz_manifests())
         .map(|m| toml_at(m)["package"]["name"].as_str().unwrap().to_string())
         .collect();
-    let lock = toml_at(&root.join("Cargo.lock"));
-    for pkg in lock["package"].as_array().unwrap() {
-        let name = pkg["name"].as_str().unwrap();
-        let source = pkg.get("source").and_then(|s| s.as_str());
-        if ours.iter().any(|o| o == name) && source.is_none() {
-            continue;
+    let locks = fuzz_manifests()
+        .iter()
+        .map(|m| m.with_file_name("Cargo.lock"))
+        .chain([root.join("Cargo.lock")])
+        .collect::<Vec<_>>();
+    for lock in locks {
+        let lock = toml_at(&lock);
+        for pkg in lock["package"].as_array().unwrap() {
+            let name = pkg["name"].as_str().unwrap();
+            let source = pkg.get("source").and_then(|s| s.as_str());
+            if ours.iter().any(|o| o == name) && source.is_none() {
+                continue;
+            }
+            assert_eq!(source, Some(CRATES_IO), "{name} must come from crates.io");
         }
-        assert_eq!(source, Some(CRATES_IO), "{name} must come from crates.io");
+    }
+}
+
+/// A published test vector is somebody else's file, so NOTICE names it and says whose it is.
+#[test]
+fn every_copied_test_vector_is_named_in_notice() {
+    let root = root();
+    let notice = fs::read_to_string(root.join("NOTICE")).unwrap();
+    for manifest in crate_manifests() {
+        let vectors = manifest.with_file_name("tests/it/vectors");
+        for file in fs::read_dir(&vectors).into_iter().flatten() {
+            let rel = file.unwrap().path();
+            let rel = rel
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            assert!(notice.contains(&rel), "NOTICE does not name {rel}");
+        }
+    }
+}
+
+/// Fuzz targets are outside the workspace, so only a step of their own sees a change to the library
+/// that breaks one.
+#[test]
+fn every_fuzz_crate_is_built_in_ci() {
+    let ci = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    for manifest in fuzz_manifests() {
+        let rel = manifest
+            .strip_prefix(root())
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let step = format!("cargo check --locked --manifest-path {rel}");
+        assert!(ci.contains(&step), "ci.yml has no `{step}`");
     }
 }
 
@@ -260,6 +418,149 @@ fn self_hosted_labels_are_refused() {
     assert!(hosted_only(release).is_err());
     assert!(hosted_only(matrix).is_err());
     assert_eq!(hosted_only(ok), Ok(()));
+}
+
+const SAVE_FROM_MAIN: &str = "${{ github.ref == 'refs/heads/main' }}";
+
+/// The one job condition a compiling job may carry: it holds on every push.
+const PKG_IF: &str = "${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}";
+
+/// The action a step runs, lower-cased as GitHub resolves it, and the ref it is taken at.
+fn action(step: &Yaml) -> Option<(String, &str)> {
+    let (name, at) = step["uses"].as_str()?.split_once('@')?;
+    Some((name.to_lowercase(), at))
+}
+
+/// Each ci job that compiles Rust restores the compile cache before it does, and only a push to
+/// main saves it: a branch's copy would evict main's, the one every pull request and the queue can
+/// read. A cancelled job saves nothing, so a later push to main does not cancel an earlier one.
+fn compiles_from_the_cache(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let ci = &docs[0];
+    let pushes_main = ci["on"]["push"]["branches"]
+        .as_vec()
+        .is_some_and(|b| b.iter().any(|name| name.as_str() == Some("main")));
+    if !pushes_main {
+        return Err("nothing runs on main to save the cache".into());
+    }
+    if ci["concurrency"]["cancel-in-progress"].as_str()
+        != Some("${{ github.event_name != 'push' }}")
+    {
+        return Err("a push to main cancels the run that saves the cache".into());
+    }
+    for (name, job) in ci["jobs"].as_hash().ok_or("no jobs")? {
+        let name = name.as_str().ok_or("a job with no name")?;
+        let mut cached = false;
+        for step in job["steps"]
+            .as_vec()
+            .ok_or(format!("{name} has no steps"))?
+        {
+            if let Some((uses, at)) = action(step)
+                && uses == "swatinem/rust-cache"
+            {
+                if at.len() != 40 || !at.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(format!("{name} takes the cache action at a moving ref"));
+                }
+                let with = step["with"].as_hash().filter(|with| with.len() == 1);
+                if with.is_none() || step["with"]["save-if"].as_str() != Some(SAVE_FROM_MAIN) {
+                    return Err(format!("{name} may set save-if to main and nothing else"));
+                }
+                if !step["if"].is_badvalue() || !matches!(job["if"].as_str(), None | Some(PKG_IF)) {
+                    return Err(format!("{name} may skip its cache on main"));
+                }
+                cached = true;
+            }
+            if !cached && step["run"].as_str().is_some_and(|r| r.contains("cargo ")) {
+                return Err(format!("{name} compiles without restoring the cache"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The release runs these actions and no other, and the one cache holds the models.
+fn release_is_uncached(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    for (name, job) in docs[0]["jobs"].as_hash().ok_or("no jobs")? {
+        if !job["uses"].is_badvalue() {
+            return Err(format!("{name:?} calls a workflow this rule cannot read"));
+        }
+        for step in job["steps"]
+            .as_vec()
+            .ok_or(format!("{name:?} has no steps"))?
+        {
+            if step["uses"].is_badvalue() {
+                continue;
+            }
+            let allowed = match action(step) {
+                Some((uses, _)) => match uses.as_str() {
+                    "actions/checkout" | "actions/upload-artifact" => true,
+                    "actions/download-artifact" | "actions/attest" => true,
+                    "actions/cache" => step["with"]["path"].as_str() == Some(".model-cache"),
+                    _ => false,
+                },
+                None => false,
+            };
+            if !allowed {
+                return Err(format!("{:?} may carry a compile cache", step["uses"]));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `from` swapped for `to` once, so each planted fault touches one place.
+fn planted(workflow: &str, from: &str, to: &str) -> String {
+    assert!(workflow.contains(from), "nothing to plant on: {from}");
+    workflow.replacen(from, to, 1)
+}
+
+#[test]
+fn ci_compiles_from_a_cache_only_main_writes() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(compiles_from_the_cache(&workflow), Ok(()));
+    let save = "save-if: ${{ github.ref == 'refs/heads/main' }}\n";
+    let cache = "- uses: Swatinem/rust-cache@";
+    let toolchain = "run: rustup show active-toolchain || rustup toolchain install\n";
+    let missed: Vec<&str> = [
+        ("main never runs", "branches: [main]", "branches: [trunk]"),
+        ("no cache", "uses: Swatinem/rust-cache@", "uses: someone/else@"),
+        ("a branch saves", save, "save-if: true\n"),
+        ("another input", save, "save-if: ${{ github.ref == 'refs/heads/main' }}\n          lookup-only: true\n"),
+        ("a skipped step", cache, "- if: false\n        uses: Swatinem/rust-cache@"),
+        ("a skipped job", "  wasm:\n", "  wasm:\n    if: github.event_name == 'pull_request'\n"),
+        ("a second cache", "  scripts:\n    runs-on: ubuntu-24.04\n    steps:\n", "  scripts:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: swatinem/Rust-Cache@v2\n"),
+        ("an uncached job", "  repo:\n", "  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: cargo build\n  repo:\n"),
+        ("compiles first", toolchain, "run: rustup toolchain install && cargo build\n"),
+        ("a moving tag", "rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0", "rust-cache@v2"),
+        ("main runs cancelled", "cancel-in-progress: ${{ github.event_name != 'push' }}", "cancel-in-progress: true"),
+    ]
+    .into_iter()
+    .filter(|(_, from, to)| compiles_from_the_cache(&planted(&workflow, from, to)).is_ok())
+    .map(|(name, ..)| name)
+    .collect();
+    assert_eq!(missed, Vec::<&str>::new());
+}
+
+/// A release is built from nothing: no cache a branch or an earlier run wrote reaches what ships.
+#[test]
+fn release_builds_without_a_compile_cache() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert_eq!(release_is_uncached(&workflow), Ok(()));
+    let step = "      - name: Toolchain\n";
+    let add = |uses: &str| format!("      - uses: {uses}\n{step}");
+    let missed: Vec<String> = [
+        (step, add("Swatinem/rust-cache@v2")),
+        (step, add("swatinem/Rust-Cache@v2")),
+        (step, add("actions-rust-lang/setup-rust-toolchain@v1")),
+        (step, add("mozilla-actions/sccache-action@v0.0.9")),
+        ("path: .model-cache\n", "path: target\n".to_string()),
+    ]
+    .into_iter()
+    .filter(|(from, to)| release_is_uncached(&planted(&workflow, from, to)).is_ok())
+    .map(|(_, to)| to)
+    .collect();
+    assert_eq!(missed, Vec::<String>::new());
 }
 
 /// Whether any value under `node` reads the `secrets` context.
@@ -359,6 +660,7 @@ fn nothing_writes_claude_md() {
     }
     assert!(!files.is_empty());
     files.extend(plugin_files());
+    files.extend(agy_plugin_files());
     assert_eq!(naming_claude_md(&files), Vec::<String>::new());
 }
 
@@ -376,6 +678,93 @@ fn plugin_files() -> Vec<(PathBuf, String)> {
         .collect();
     assert!(!files.is_empty());
     files
+}
+
+/// Every file of the Antigravity plugin's templates, with its text.
+fn agy_plugin_files() -> Vec<(PathBuf, String)> {
+    let files: Vec<_> = fs::read_dir(root().join("plugin-agy"))
+        .expect("plugin-agy/")
+        .map(|e| e.unwrap().path())
+        .map(|p| {
+            let text = fs::read_to_string(&p).expect("plugin-agy/ holds text files only");
+            (p, text)
+        })
+        .collect();
+    assert!(!files.is_empty());
+    files
+}
+
+/// Why the Antigravity plugin is more than a door to `brain hook --door antigravity`, if it is.
+fn thick_agy_door(files: &[(PathBuf, String)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (path, text) in files {
+        let name = path.file_name().unwrap().to_string_lossy();
+        if [".js", ".mjs", ".ts", ".py", ".sh"]
+            .iter()
+            .any(|x| name.ends_with(x))
+        {
+            out.push(format!("{name}: a script"));
+        }
+        if name == "SKILL.md" && !(text.contains("Conversation ID") && text.contains("session")) {
+            out.push(
+                "SKILL.md: does not tell the agent to pass its Conversation ID as session".into(),
+            );
+        }
+        if name != "hooks.json" {
+            continue;
+        }
+        let hooks: serde_json::Value = serde_json::from_str(text).expect("hooks.json is JSON");
+        let events = hooks["brain"].as_object().expect("brain");
+        // A PreToolUse hook that answers allow would skip the person's own say-so.
+        if events.len() != 4 || events.contains_key("PreToolUse") {
+            out.push("the four events, and no PreToolUse".to_string());
+        }
+        for (event, point, matcher) in [
+            ("SessionStart", "session-start", None),
+            ("PreInvocation", "prompt", None),
+            ("Stop", "stop", None),
+            (
+                "PostToolUse",
+                "post-write",
+                Some(
+                    "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
+                ),
+            ),
+        ] {
+            // `{{caller}}` is where the staged copy of a connected tool names its caller.
+            let command = format!("'{{{{brain}}}}' hook --door antigravity{{{{caller}}}} {point}");
+            let timeout = |v: &serde_json::Value| v["timeout"].as_u64().is_some_and(|t| t <= 10);
+            let found = &events.get(event).and_then(|e| e.get(0));
+            let hook = match (matcher, found) {
+                (Some(m), Some(g)) if g["matcher"] == m => g["hooks"].get(0),
+                (None, g) => *g,
+                _ => None,
+            };
+            let ok = hook.is_some_and(|h| {
+                h["type"] == "command" && h["command"] == command.as_str() && timeout(h)
+            });
+            if !ok || events[event].as_array().is_none_or(|a| a.len() != 1) {
+                out.push(format!("{event} is not the one call `{command}`"));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn the_antigravity_plugin_is_a_thin_door() {
+    let files = agy_plugin_files();
+    assert!(files.iter().any(|(p, _)| p.ends_with("hooks.json")));
+    assert_eq!(thick_agy_door(&files), Vec::<String>::new());
+    let thick = [
+        (PathBuf::from("plugin-agy/inject.mjs"), String::new()),
+        (
+            PathBuf::from("plugin-agy/hooks.json"),
+            r#"{"brain":{"PreToolUse":[]}}"#.to_string(),
+        ),
+        (PathBuf::from("plugin-agy/SKILL.md"), "brain".to_string()),
+    ];
+    assert_eq!(thick_agy_door(&thick).len(), 7);
 }
 
 /// Why the plugin is more than a door to `brain hook`, if it is.
@@ -406,7 +795,7 @@ fn thick_door(files: &[(PathBuf, String)]) -> Vec<String> {
         }
         for (event, point, matcher) in expected {
             // `|| true`: a hook that exits 2 blocks the prompt, whatever binary answers it.
-            let command = format!("'{{{{brain}}}}' hook {point} || true");
+            let command = format!("'{{{{brain}}}}' hook{{{{caller}}}} {point} || true");
             let mut all = serde_json::json!([{ "hooks": [
                 { "type": "command", "command": command, "timeout": 5 }
             ] }]);
@@ -673,6 +1062,67 @@ fn only_main_rs_names_cargo_bin() {
     assert_eq!(names(&stray), ["crates/brain/tests/it/x.rs"]);
 }
 
+/// No test runs the tools of whoever runs it: the helper that starts brain points each at a
+/// name that is not there.
+#[test]
+fn confined_isolates_external_binaries() {
+    let main = fs::read_to_string(root().join("crates/brain/tests/it/main.rs")).unwrap();
+    let confined = main.split("fn confined").nth(1).expect("fn confined");
+    let body = confined.split("\n}\n").next().unwrap();
+    for var in ["BRAIN_LAUNCHCTL", "BRAIN_OPEN", "BRAIN_AGY"] {
+        assert!(body.contains(&format!("\"{var}\"")), "{var}");
+    }
+}
+
+/// The pages under `root` beyond the crates' sources: every Markdown file under `docs` at any
+/// depth (specs and plans are read on review), and every file under a crate's test fixtures.
+fn deep_pages(root: &Path) -> Vec<(PathBuf, String)> {
+    fn walk(dir: &Path, md_only: bool, out: &mut Vec<(PathBuf, String)>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, md_only, out);
+            } else if !md_only || path.extension().is_some_and(|e| e == "md") {
+                let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+                out.push((path, text));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&root.join("docs"), true, &mut out);
+    for krate in fs::read_dir(root.join("crates")).into_iter().flatten() {
+        walk(
+            &krate.unwrap().path().join("tests/fixtures"),
+            false,
+            &mut out,
+        );
+    }
+    out
+}
+
+#[test]
+fn the_dash_scan_reaches_nested_docs_and_fixtures() {
+    let dir = tempfile::tempdir().unwrap();
+    let put = |rel: &str, text: &str| {
+        let p = dir.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    put("docs/omit/plans/a.md", "a \u{2014} b");
+    put("docs/omit/plans/b.txt", "not read \u{2014}");
+    put("crates/x/tests/fixtures/s/c.jsonl", "{\"t\": \"\u{2013}\"}");
+    let mut found: Vec<String> = deep_pages(dir.path())
+        .into_iter()
+        .filter(|(_, t)| t.contains(['\u{2013}', '\u{2014}']))
+        .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    found.sort();
+    assert_eq!(found, ["a.md", "c.jsonl"]);
+}
+
 #[test]
 fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
     let bad = |c: char| {
@@ -687,6 +1137,7 @@ fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
         }
     }
     files.extend(plugin_files());
+    files.extend(agy_plugin_files());
     files.extend(meet_sources());
     let mut pages: Vec<PathBuf> = [
         "plugins/meet/Info.plist",
@@ -698,7 +1149,7 @@ fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
     .iter()
     .map(|page| root().join(page))
     .collect();
-    for (dir, ending) in [("docs", "md"), ("pkg/scripts", ""), ("scripts", "sh")] {
+    for (dir, ending) in [("pkg/scripts", ""), ("scripts", "sh")] {
         for entry in fs::read_dir(root().join(dir)).unwrap() {
             let path = entry.unwrap().path();
             if ending.is_empty() || path.extension().is_some_and(|e| e == ending) {
@@ -710,6 +1161,7 @@ fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
         let text = fs::read_to_string(&path).unwrap();
         (path, text)
     }));
+    files.extend(deep_pages(&root()));
     assert_eq!(holding(&files, bad), Vec::<String>::new());
     let strays = [
         (PathBuf::from("a"), "a \u{2014} b".to_string()),
@@ -733,6 +1185,7 @@ fn no_command_file_pre_allows_a_tool() {
     let files = plugin_files();
     assert!(files.iter().any(|(path, _)| path.ends_with("setup.md")));
     assert_eq!(allowing(&files), Vec::<String>::new());
+    assert_eq!(allowing(&agy_plugin_files()), Vec::<String>::new());
     let strays = [
         (
             PathBuf::from("a.md"),
@@ -842,9 +1295,9 @@ fn the_readme_says_what_stage_brain_is_at() {
     );
 }
 
-/// A release's notes are written from its pull requests, and it is published only once a step
-/// that cannot be passed over has seen its body hold them.
-fn published_with_notes(workflow: &str) -> Result<(), String> {
+/// A release's notes are written from its pull requests, a step that cannot be passed over sees
+/// its body hold them, and no job publishes it: that waits for the signed package to be checked.
+fn drafted_with_notes(workflow: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
     let steps = |job: &str| {
         docs[0]["jobs"][job]["steps"]
@@ -863,10 +1316,9 @@ fn published_with_notes(workflow: &str) -> Result<(), String> {
     {
         return Err("the notes are not written from the pull requests".into());
     }
-    if !drafted
-        .iter()
-        .any(|l| l.starts_with("gh release create ") && l.contains("$notes\""))
-    {
+    if !drafted.iter().any(|l| {
+        l.starts_with("gh release create ") && l.contains(" --draft ") && l.contains("$notes\"")
+    }) {
         return Err("the draft is not given the notes".into());
     }
     let verify = steps("verify")?;
@@ -875,19 +1327,176 @@ fn published_with_notes(workflow: &str) -> Result<(), String> {
             && s["if"].is_badvalue()
             && s["continue-on-error"].is_badvalue()
     });
-    let publish = verify
-        .iter()
-        .position(|s| lines(s).iter().any(|l| l.contains("--draft=false")));
-    match (check, publish) {
-        (Some(c), Some(p)) if c < p && verify[p]["if"].is_badvalue() => Ok(()),
-        _ => Err("the release is published without checking its body".into()),
+    if check.is_none() {
+        return Err("the draft's body is not checked".into());
+    }
+    let jobs = docs[0]["jobs"].as_hash().ok_or("no jobs")?;
+    let publishes = jobs
+        .values()
+        .filter_map(|job| job["steps"].as_vec())
+        .flatten()
+        .flat_map(&lines)
+        .any(|l| l.contains("--draft=false"));
+    if publishes {
+        return Err("the workflow publishes the release".into());
+    }
+    Ok(())
+}
+
+/// The draft waits for a job that starts the build on the last release's data folder, in a step
+/// that cannot be passed over.
+fn starts_on_the_last_releases_data(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let needs = &docs[0]["jobs"]["draft"]["needs"];
+    if !needs
+        .as_vec()
+        .is_some_and(|n| n.iter().any(|j| j.as_str() == Some("upgrade")))
+    {
+        return Err("the draft does not wait for the upgrade check".into());
+    }
+    let job = &docs[0]["jobs"]["upgrade"];
+    let checks = job["if"].is_badvalue()
+        && job["steps"].as_vec().into_iter().flatten().any(|s| {
+            s["run"].as_str().is_some_and(|run| {
+                run.lines().any(|l| {
+                    l.trim() == "bash scripts/upgrade-check.sh a/brain-*/brain b/brain-*/brain"
+                })
+            }) && s["if"].is_badvalue()
+                && s["continue-on-error"].is_badvalue()
+        });
+    if checks {
+        Ok(())
+    } else {
+        Err("no step starts the build on the last release's data folder".into())
     }
 }
 
 #[test]
-fn a_release_is_published_with_notes() {
+fn a_release_starts_on_the_last_releases_data() {
     let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
-    assert_eq!(published_with_notes(&workflow), Ok(()));
+    assert_eq!(starts_on_the_last_releases_data(&workflow), Ok(()));
+}
+
+#[test]
+fn a_release_that_skips_the_upgrade_check_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    let check = "bash scripts/upgrade-check.sh a/brain-*/brain b/brain-*/brain";
+    let ignored = format!("{check} || true");
+    for (from, to) in [
+        ("needs: [attest, upgrade]", "needs: attest"),
+        (check, ignored.as_str()),
+        ("  upgrade:\n", "  upgrade:\n    if: false\n"),
+    ] {
+        assert!(workflow.contains(from), "nothing to plant on: {from}");
+        let planted = workflow.replace(from, to);
+        assert!(
+            starts_on_the_last_releases_data(&planted).is_err(),
+            "{to} passed"
+        );
+    }
+}
+
+// ll-core reads the 33 MB bge-small model from LL_MODELS_DIR at run time and curls it when it is
+// missing, so a test job that does not restore that folder fetches it again on every run.
+fn caches_the_models_folder(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let job = &docs[0]["jobs"]["test"];
+    let dir = job["env"]["LL_MODELS_DIR"]
+        .as_str()
+        .ok_or("the test job does not set LL_MODELS_DIR")?;
+    let cached = job["steps"]
+        .as_vec()
+        .into_iter()
+        .flatten()
+        .filter(|s| {
+            s["uses"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("actions/cache@"))
+        })
+        .filter_map(|s| s["with"]["path"].as_str())
+        .any(|path| dir.contains(path));
+    if cached {
+        Ok(())
+    } else {
+        Err(format!("no cache step restores {dir}"))
+    }
+}
+
+#[test]
+fn the_test_job_restores_the_models_folder() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(caches_the_models_folder(&workflow), Ok(()));
+}
+
+#[test]
+fn a_test_job_that_refetches_the_model_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    let dir = "LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models";
+    assert!(workflow.contains(dir), "nothing to plant on");
+    let unset = workflow.replace(dir, "LL_UNRELATED: 1");
+    assert!(caches_the_models_folder(&unset).is_err());
+    let elsewhere = workflow.replace(dir, "LL_MODELS_DIR: ${{ github.workspace }}/.elsewhere");
+    assert!(caches_the_models_folder(&elsewhere).is_err());
+}
+
+const SHIPPED_CHECK: &str = "cargo test --locked -p brain-repo-rules --test source -- --ignored --exact every_shipped_step_is_released";
+
+/// The build of every target runs the ignored check that each migration step it ships is pinned,
+/// in a step that cannot be passed over, and the check is there under that name to run.
+fn checks_every_shipped_step(workflow: &str, source_rs: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let steps = docs[0]["jobs"]["build"]["steps"]
+        .as_vec()
+        .ok_or("build: no steps")?;
+    if !steps.iter().any(|s| {
+        s["run"].as_str().map(str::trim) == Some(SHIPPED_CHECK)
+            && s["if"].is_badvalue()
+            && s["continue-on-error"].is_badvalue()
+    }) {
+        return Err("the build does not check every shipped migration step".into());
+    }
+    if !source_rs.contains("#[ignore = \"run by the release workflow on its tag\"]\nfn every_shipped_step_is_released() {") {
+        return Err("source.rs has no ignored every_shipped_step_is_released to run".into());
+    }
+    Ok(())
+}
+
+fn source_rs() -> String {
+    fs::read_to_string(root().join("crates/brain-repo-rules/tests/source.rs")).unwrap()
+}
+
+#[test]
+fn the_release_checks_every_shipped_step() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert_eq!(checks_every_shipped_step(&workflow, &source_rs()), Ok(()));
+}
+
+#[test]
+fn a_release_that_skips_the_shipped_step_check_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    let run = format!("run: {SHIPPED_CHECK}");
+    let skipped = format!("if: false\n        {run}");
+    let passed_over = format!("continue-on-error: true\n        {run}");
+    let ignored = format!("{run} || true");
+    assert!(workflow.contains(&run), "nothing to plant on");
+    for to in ["run: 'true'", &skipped, &passed_over, &ignored] {
+        let planted = workflow.replace(&run, to);
+        assert!(
+            checks_every_shipped_step(&planted, &source_rs()).is_err(),
+            "{to} passed"
+        );
+    }
+    let renamed = source_rs().replace(
+        "fn every_shipped_step_is_released()",
+        "fn every_released_step_is_shipped()",
+    );
+    assert!(checks_every_shipped_step(&workflow, &renamed).is_err());
+}
+
+#[test]
+fn a_release_is_drafted_with_notes() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert_eq!(drafted_with_notes(&workflow), Ok(()));
 }
 
 #[test]
@@ -899,25 +1508,27 @@ fn a_release_published_without_notes_is_found() {
     for (from, to) in [
         ("notes=$(scripts/release-notes.sh write ", "notes=$(echo "),
         ("$notes\" dist/*", "\" dist/*"),
+        (" --draft --verify-tag", " --verify-tag"),
         (check, "run: 'true'"),
         (check, ignored.as_str()),
         (check, passed_over.as_str()),
     ] {
         assert!(workflow.contains(from), "nothing to plant on: {from}");
         let planted = workflow.replace(from, to);
-        assert!(published_with_notes(&planted).is_err(), "{to} passed");
+        assert!(drafted_with_notes(&planted).is_err(), "{to} passed");
     }
+    let publishing = format!(
+        "{workflow}      - run: gh release edit \"$GITHUB_REF_NAME\" --draft=false --prerelease\n"
+    );
+    assert!(
+        drafted_with_notes(&publishing).is_err(),
+        "a publish step passed"
+    );
 }
 
-/// The limits in `readme` that no test pins: a bullet under `## Limits` naming none in its closing
-/// brackets, and a name there that is no `#[test]` in `sources`.
-fn unpinned(readme: &str, sources: &[String]) -> Vec<String> {
-    let Some((_, rest)) = readme.split_once("\n## Limits\n") else {
-        return vec!["no `## Limits` section".into()];
-    };
-    let section = rest
-        .split_once("\n## ")
-        .map_or(rest, |(section, _)| section);
+/// The limits in `page` that no test pins: a bullet naming none in its closing brackets, and a
+/// name there that is no `#[test]` in `sources`.
+fn unpinned(page: &str, sources: &[String]) -> Vec<String> {
     let is_test = |name: &str| {
         let head = format!("fn {name}(");
         sources.iter().any(|text| {
@@ -928,7 +1539,7 @@ fn unpinned(readme: &str, sources: &[String]) -> Vec<String> {
         })
     };
     let mut out = Vec::new();
-    for bullet in section.lines().filter(|l| l.starts_with("- ")) {
+    for bullet in page.lines().filter(|l| l.starts_with("- ")) {
         let names: Vec<&str> = bullet
             .trim_end()
             .strip_suffix(')')
@@ -951,9 +1562,9 @@ fn unpinned(readme: &str, sources: &[String]) -> Vec<String> {
 #[test]
 fn a_limit_without_its_test_is_found() {
     let sources = ["#[test]\nfn kept() {}\n\nfn not_a_test() {}\n".to_string()];
-    let readme = "# x\n\n## Limits\n\n- One. (`kept`)\n- Two.\n- Three. (`gone`, `not_a_test`)\n\n## Next\n\n- Four.\n";
+    let page = "# Limits\n\nA line.\n\n- One. (`kept`)\n- Two.\n- Three. (`gone`, `not_a_test`)\n";
     assert_eq!(
-        unpinned(readme, &sources),
+        unpinned(page, &sources),
         [
             "names no test: - Two.",
             "no such test: gone",
@@ -963,8 +1574,9 @@ fn a_limit_without_its_test_is_found() {
 }
 
 #[test]
-fn every_readme_limit_names_a_test_that_exists() {
-    let readme = fs::read_to_string(root().join("README.md")).unwrap();
+fn every_limit_names_a_test_that_exists() {
+    let limits = fs::read_to_string(root().join("docs/limits.md")).unwrap();
+    assert!(limits.lines().any(|l| l.starts_with("- ")), "no limits");
     let mut files = Vec::new();
     let mut dirs = vec![root().join("crates")];
     while let Some(dir) = dirs.pop() {
@@ -976,7 +1588,7 @@ fn every_readme_limit_names_a_test_that_exists() {
             }
         }
     }
-    assert_eq!(unpinned(&readme, &files), Vec::<String>::new());
+    assert_eq!(unpinned(&limits, &files), Vec::<String>::new());
 }
 
 /// The release job checks the macOS build against what an installed brain asks of an update
@@ -1281,7 +1893,7 @@ fn the_help_command_text_names_at_most_one_command() {
 
 /// The key rule as of `RULES`: what `rule_pin` read when the two were last looked at together.
 const RULE_PIN: (u32, &str) = (
-    13,
+    15,
     "0fd5c27308e2680db1ed68523962877043b3bf70215647c396b903766cc76ec8",
 );
 
@@ -1434,7 +2046,8 @@ fn every_store_schema_has_a_fixture() {
     }
 }
 
-/// What a person told brain lives in these tables and columns of the store; no pass reads it again.
+/// What a person told brain lives in these tables and columns of `brain.db`; no pass reads it
+/// again.
 const TOLD: &[&str] = &[
     "owner",
     "confirmed",
@@ -1451,6 +2064,26 @@ const TOLD: &[&str] = &[
     "people",
     "person_names",
     "person_facts",
+    "clients",
+    "client_domains",
+    "client_contacts",
+    "projects",
+    "project_signs",
+    "settings",
+    "hour_spans",
+    "weeks",
+    "hours_meta",
+    "session_meta",
+    "session_skips",
+    "session_tombstones",
+    "session_buried",
+    "activity_meta",
+    "activity_counts",
+    "activity_sends",
+    "gaps",
+    "misses",
+    "slips",
+    "room_shown",
 ];
 
 /// Whether a store migration does anything but add: a statement may only create, add a column,
@@ -1486,21 +2119,83 @@ fn removes_told(sql: &str) -> bool {
     })
 }
 
+/// The migration directories of `brain.db`: `store`, and `brain_<namespace>` for the others.
+const BRAIN_DB_MIGRATIONS: &[&str] = &[
+    "crates/brain-index/migrations/store",
+    "crates/brain-index/migrations/brain_sessions",
+    "crates/brain-index/migrations/brain_activity",
+    "crates/brain-hours/migrations/brain_hours",
+];
+
 #[test]
 fn store_migrations_only_add() {
-    let dir = root().join("crates/brain-index/migrations/store");
-    let mut seen = 0;
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        let sql = fs::read_to_string(&path).unwrap();
-        assert!(
-            !removes_told(&sql),
-            "{} removes what was told",
-            path.display()
-        );
-        seen += 1;
+    for dir in BRAIN_DB_MIGRATIONS {
+        let mut seen = 0;
+        for entry in fs::read_dir(root().join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            let sql = fs::read_to_string(&path).unwrap();
+            assert!(
+                !removes_told(&sql),
+                "{} removes what was told",
+                path.display()
+            );
+            seen += 1;
+        }
+        assert!(seen > 0, "{dir} holds no migration");
     }
-    assert!(seen > 0);
+    for krate in fs::read_dir(root().join("crates")).unwrap() {
+        let Ok(dirs) = fs::read_dir(krate.unwrap().path().join("migrations")) else {
+            continue;
+        };
+        for dir in dirs {
+            let path = dir.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy();
+            let rel = path.strip_prefix(root()).unwrap().to_string_lossy();
+            if name == "store" || name.starts_with("brain_") {
+                assert!(
+                    BRAIN_DB_MIGRATIONS.contains(&&*rel.replace('\\', "/")),
+                    "{rel} is not checked"
+                );
+            }
+        }
+    }
+}
+
+/// The two partial indexes `brain-index` builds when a writer starts, outside the migrations so
+/// a release that has the store at its schema version keeps reading it.
+fn names_a_due_index(sql: &str) -> bool {
+    ["notes_review", "notes_said"]
+        .iter()
+        .any(|n| sql.contains(n))
+}
+
+#[test]
+fn no_migration_names_an_index_the_store_builds_at_a_writers_start() {
+    fn walk(dir: &Path, seen: &mut usize) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, seen);
+            } else {
+                *seen += 1;
+                let sql = fs::read_to_string(&path).unwrap();
+                assert!(
+                    !names_a_due_index(&sql),
+                    "{} names an index the store builds at a writer's start",
+                    path.display()
+                );
+            }
+        }
+    }
+    let mut seen = 0;
+    for krate in fs::read_dir(root().join("crates")).unwrap() {
+        let dir = krate.unwrap().path().join("migrations");
+        if dir.is_dir() {
+            walk(&dir, &mut seen);
+        }
+    }
+    assert!(seen > 0, "no migration was read");
+    assert!(names_a_due_index("CREATE INDEX notes_said ON notes(said);"));
 }
 
 #[test]
@@ -1526,8 +2221,39 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "UPDATE person_facts SET state = 'granted';",
         "UPDATE people SET kind = 'self';",
         "UPDATE person_names SET folded = '';",
+        "UPDATE clients SET name = 'x';",
+        "UPDATE session_skips SET folder = '';",
+        "UPDATE activity_counts SET n = 0;",
+        "UPDATE misses SET truth = '';",
+        "CREATE TRIGGER t AFTER INSERT ON clients BEGIN SELECT 1; END;",
     ] {
         assert!(removes_told(planted), "{planted}");
+    }
+    // What hours, sessions and activity were told, now in `brain.db` beside the store.
+    for table in [
+        "clients",
+        "client_domains",
+        "client_contacts",
+        "projects",
+        "project_signs",
+        "settings",
+        "hour_spans",
+        "weeks",
+        "hours_meta",
+        "session_meta",
+        "session_skips",
+        "session_tombstones",
+        "session_buried",
+        "activity_meta",
+        "activity_counts",
+        "activity_sends",
+        "gaps",
+        "misses",
+        "slips",
+        "room_shown",
+    ] {
+        let planted = format!("UPDATE {table} SET x = 0;");
+        assert!(removes_told(&planted), "{planted}");
     }
     for fine in [
         "ALTER TABLE notes ADD COLUMN x TEXT;",
@@ -1543,6 +2269,276 @@ fn a_migration_that_loses_what_was_told_is_caught() {
     }
 }
 
+/// A schema built from migration SQL as it lies on disk, each directory's files in name order,
+/// which `every_migration_file_is_a_declared_step` holds to the declared order. With `first`,
+/// only each directory's first step.
+fn schema(dirs: &[&str], first: bool) -> rusqlite::Connection {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    for dir in dirs {
+        let mut files: Vec<PathBuf> = fs::read_dir(root().join(dir))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "sql"))
+            .collect();
+        files.sort();
+        assert!(!files.is_empty(), "{dir} holds no migration");
+        if first {
+            files.truncate(1);
+        }
+        for file in files {
+            conn.execute_batch(&fs::read_to_string(&file).unwrap())
+                .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        }
+    }
+    conn
+}
+
+/// The words of `sql`, comments and spacing gone, with every name and quoted name passed
+/// through `name`.
+fn words(sql: &str, name: &dyn Fn(&str) -> String) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = sql.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => {}
+            '-' if chars.peek() == Some(&'-') => {
+                chars.by_ref().find(|&c| c == '\n');
+            }
+            '\'' | '"' => {
+                let mut inner = String::new();
+                while let Some(d) = chars.next() {
+                    if d == c && chars.next_if_eq(&c).is_none() {
+                        break;
+                    }
+                    inner.push(d);
+                }
+                out.push(format!("{c}{}{c}", name(&inner)));
+            }
+            c if c.is_alphanumeric() || c == '_' => {
+                let mut word = c.to_string();
+                while let Some(d) = chars.next_if(|d| d.is_alphanumeric() || *d == '_') {
+                    word.push(d);
+                }
+                out.push(name(&word));
+            }
+            c => out.push(c.to_string()),
+        }
+    }
+    out
+}
+
+/// A table's own statement, then those of its indexes and triggers, each without its own name.
+/// A word that is the second name of one of `pairs` becomes its first, unless it is one of the
+/// table's own columns.
+fn shape(conn: &rusqlite::Connection, table: &str, pairs: &[(&str, &str)]) -> Vec<String> {
+    let mut st = conn
+        .prepare("SELECT name FROM pragma_table_xinfo(?1) WHERE hidden = 0")
+        .unwrap();
+    let columns: Vec<String> = st
+        .query_map([table], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let name = |word: &str| match pairs.iter().find(|(_, from)| *from == word) {
+        Some((to, _)) if !columns.iter().any(|c| c == word) => to.to_string(),
+        _ => word.to_string(),
+    };
+    let mut st = conn
+        .prepare(
+            "SELECT type, name, sql FROM sqlite_master WHERE tbl_name = ?1 AND sql IS NOT NULL \
+             ORDER BY type <> 'table'",
+        )
+        .unwrap();
+    let rows: Vec<(String, String, String)> = st
+        .query_map([table], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(
+        rows.first().is_some_and(|r| r.0 == "table"),
+        "{table} does not exist"
+    );
+    let mut out: Vec<String> = rows
+        .into_iter()
+        .map(|(kind, own, sql)| {
+            let mut w = words(&sql, &name);
+            if kind != "table" {
+                let at = w
+                    .iter()
+                    .position(|x| *x == own)
+                    .unwrap_or_else(|| panic!("{own} is not a word of {sql}"));
+                w.remove(at);
+            }
+            format!("{kind} {}", w.join(" "))
+        })
+        .collect();
+    out[1..].sort();
+    out
+}
+
+/// What `conn`'s schema holds, by the table or view each statement belongs to; full text
+/// shadow tables are their table's own.
+fn tables(conn: &rusqlite::Connection) -> Vec<String> {
+    let mut st = conn
+        .prepare(
+            "SELECT DISTINCT m.tbl_name FROM sqlite_master m \
+             LEFT JOIN pragma_table_list t ON t.schema = 'main' AND t.name = m.tbl_name \
+             WHERE m.sql IS NOT NULL AND t.type IS NOT 'shadow' \
+             AND m.tbl_name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY 1",
+        )
+        .unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// A legacy directory and the tables it gives `brain.db` or `cache.db`.
+struct Taken {
+    dir: &'static str,
+    /// Whether its triggers carry over.
+    triggers: bool,
+    /// Each table's new name, with the name it had.
+    names: &'static [(&'static str, &'static str)],
+}
+
+const TAKEN: &[Taken] = &[
+    Taken {
+        dir: "crates/brain-index/migrations/activity",
+        triggers: true,
+        names: &[
+            ("activity_meta", "meta"),
+            ("activity_counts", "counts"),
+            ("gaps", "gaps"),
+            ("activity_sends", "sends"),
+            ("misses", "misses"),
+            ("slips", "slips"),
+            ("room_shown", "shown"),
+        ],
+    },
+    Taken {
+        dir: "crates/brain-index/migrations/sessions",
+        triggers: true,
+        names: &[
+            ("session_meta", "meta"),
+            ("session_exchanges", "exchanges"),
+            ("session_records", "records"),
+            ("session_seen", "seen"),
+            ("session_titles", "titles"),
+            ("session_exchanges_fts", "exchanges_fts"),
+            ("session_reads", "reads"),
+            ("session_tombstones", "tombstones"),
+            ("session_skips", "skips"),
+            ("session_buried", "buried"),
+        ],
+    },
+    // The directory_version triggers go: brain.db counts directory changes in Rust.
+    Taken {
+        dir: "crates/brain-hours/migrations",
+        triggers: false,
+        names: &[
+            ("hours_meta", "meta"),
+            ("clients", "clients"),
+            ("client_domains", "client_domains"),
+            ("client_contacts", "client_contacts"),
+            ("projects", "projects"),
+            ("project_signs", "project_signs"),
+            ("settings", "settings"),
+            ("hour_spans", "hour_spans"),
+            ("weeks", "weeks"),
+        ],
+    },
+    Taken {
+        dir: "crates/brain-reflex/migrations",
+        triggers: true,
+        names: &[
+            ("reflex_meta", "meta"),
+            ("reflex_verdicts", "verdicts"),
+            ("reflex_verdict_sources", "verdict_sources"),
+            ("reflex_picks", "picks"),
+        ],
+    },
+];
+
+const BRAIN_DIRS: &[&str] = &[
+    "crates/brain-index/migrations/store",
+    "crates/brain-index/migrations/brain_sessions",
+    "crates/brain-index/migrations/brain_activity",
+    "crates/brain-hours/migrations/brain_hours",
+];
+
+const CACHE_DIRS: &[&str] = &[
+    "crates/brain-index/migrations/cache_sessions",
+    "crates/brain-reflex/migrations/cache_verdicts",
+];
+
+/// The tables `cache.db` mirrors from `brain.db` to fence a restore, by their name in each.
+const FENCED: &[(&str, &str)] = &[
+    ("fence_meta", "session_meta"),
+    ("fence_session_tombstones", "session_tombstones"),
+    ("fence_session_skips", "session_skips"),
+    ("fence_session_buried", "session_buried"),
+    ("fence_declined_people", "people"),
+    ("fence_declined_person_names", "person_names"),
+    ("fence_declined_person_facts", "person_facts"),
+];
+
+/// The first step of each new namespace keeps every legacy table it takes over as it was:
+/// columns, keys, checks, indexes and triggers alike. Later steps grow under
+/// `store_migrations_only_add`, but `cache.db`'s fence mirror keeps up with what it mirrors at
+/// every step.
+#[test]
+fn new_namespaces_keep_the_tables_they_take() {
+    let (brain, cache) = (schema(BRAIN_DIRS, true), schema(CACHE_DIRS, true));
+    let cached = tables(&cache);
+    for Taken {
+        dir,
+        triggers,
+        names: pairs,
+    } in TAKEN
+    {
+        let legacy = schema(&[dir], false);
+        let mut had: Vec<String> = pairs.iter().map(|(_, old)| old.to_string()).collect();
+        had.sort();
+        assert_eq!(tables(&legacy), had, "{dir}: a table left out of TAKEN");
+        for (new, old) in *pairs {
+            let now = if cached.contains(&new.to_string()) {
+                &cache
+            } else {
+                &brain
+            };
+            let mut was = shape(&legacy, old, pairs);
+            if !triggers {
+                was.retain(|s| !s.starts_with("trigger "));
+            }
+            assert_eq!(
+                shape(now, new, &[]),
+                was,
+                "{dir}: {new} is not the {old} it takes over"
+            );
+        }
+    }
+
+    let (brain, cache) = (schema(BRAIN_DIRS, false), schema(CACHE_DIRS, false));
+    let mut fences: Vec<&str> = FENCED.iter().map(|(f, _)| *f).collect();
+    fences.sort();
+    assert_eq!(
+        tables(&cache)
+            .iter()
+            .filter(|t| t.starts_with("fence_"))
+            .collect::<Vec<_>>(),
+        fences,
+        "a fence table left out of FENCED"
+    );
+    for (fence, mirrored) in FENCED {
+        assert_eq!(
+            shape(&cache, fence, &[])[0],
+            shape(&brain, mirrored, FENCED)[0],
+            "{fence} does not mirror {mirrored}"
+        );
+    }
+}
+
 #[test]
 fn visibility_doc_names_the_shared_folder() {
     let doc = fs::read_to_string(root().join("docs/visibility.md")).unwrap();
@@ -1550,27 +2546,275 @@ fn visibility_doc_names_the_shared_folder() {
     assert!(!doc.contains("shared by default"));
 }
 
+const REACHES_OUT: [&str; 15] = [
+    "std::net",
+    "std::os::unix::net",
+    "UnixStream",
+    "UnixListener",
+    "TcpStream",
+    "TcpListener",
+    "UdpSocket",
+    "reqwest",
+    "ureq",
+    "hyper",
+    "self_update",
+    "Command::",
+    "embed",
+    "rerank",
+    "ll_core",
+];
+
 /// What answers whether brain may record is a local read: no file of it names a way to the
 /// network, to a model or to another program.
 fn reaches_out(code: &str) -> Option<&'static str> {
-    [
-        "std::net",
-        "std::os::unix::net",
-        "UnixStream",
-        "UnixListener",
-        "TcpStream",
-        "TcpListener",
-        "UdpSocket",
-        "reqwest",
-        "ureq",
-        "hyper",
-        "self_update",
-        "Command::",
-        "embed",
-        "rerank",
-    ]
-    .into_iter()
-    .find(|word| code.contains(word))
+    REACHES_OUT.into_iter().find(|word| code.contains(word))
+}
+
+/// Joins by meaning are held until a join check passes the opposites gate in brain-index's
+/// `profiles_measure` tests. So no other source file reaches the profile module, `pub mod
+/// profiles;` aside, and the module (`profiles.rs` and its children) holds no float literal, no
+/// constant but the spec's two floors and text, and no call of `cluster`. The change that brings a check lifts this rule.
+fn holds_a_join(path: &Path, code: &str) -> Option<String> {
+    let module = in_profiles(path);
+    let declares_a_constant = |line: &str| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let declared = words
+            .windows(2)
+            .find(|w| ["const", "static"].contains(&w[0]))
+            .map(|w| w[1].trim_end_matches(':'));
+        let typed = line.split('=').next().unwrap_or(line);
+        let ty = typed
+            .split_once(':')
+            .map_or("", |t| t.1)
+            .replace("static", "");
+        let text: String = ty
+            .chars()
+            .filter(|c| !"&'[](),; ".contains(*c) && !c.is_ascii_digit())
+            .collect();
+        !words.contains(&"fn")
+            && (text.is_empty() || !text.replace("str", "").is_empty())
+            && declared.is_some_and(|name| !["MIN_WORDS", "MIN_CHARS_UNSPACED"].contains(&name))
+    };
+    let calls_cluster = |line: &str| names(line, "cluster").any(|i| !line[..i].ends_with("fn "));
+    code.lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("//"))
+        .find(|line| {
+            if module {
+                calls_cluster(line) || float_literal(line) || declares_a_constant(line)
+            } else {
+                names(line, "profiles").next().is_some() && *line != "pub mod profiles;"
+            }
+        })
+        .map(String::from)
+}
+
+/// The profile module: `profiles.rs` and any child module under `profiles/`.
+fn in_profiles(path: &Path) -> bool {
+    let src = Path::new("crates/brain-index/src");
+    path.ends_with(src.join("profiles.rs"))
+        || path.ancestors().any(|a| a.ends_with(src.join("profiles")))
+}
+
+/// Where `word` stands in `line` as a whole identifier.
+fn names<'a>(line: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+    let ident = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    line.match_indices(word).map(|(i, _)| i).filter(move |&i| {
+        !ident(line[..i].chars().next_back()) && !ident(line[i + word.len()..].chars().next())
+    })
+}
+
+/// A number written as a float: `0.74`, `3.`, `74e-2`, `7f32`. A tuple index (`pair.1.0`), a range
+/// (`0..n`), a hex number and an integer suffix (`4usize`) are not.
+fn float_literal(line: &str) -> bool {
+    let b = line.as_bytes();
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    (0..b.len()).any(|i| {
+        let tuple_index = i > 0 && b[i - 1] == b'.' && !(i > 1 && b[i - 2] == b'.');
+        if !b[i].is_ascii_digit() || (i > 0 && word(b[i - 1])) || tuple_index {
+            return false;
+        }
+        let end = (i..b.len()).find(|&j| !word(b[j])).unwrap_or(b.len());
+        let digits = (i..end)
+            .find(|&j| !(b[j].is_ascii_digit() || b[j] == b'_'))
+            .unwrap_or(end);
+        let suffix = &line[digits..end];
+        let after = b.get(end).copied();
+        let point = after == Some(b'.')
+            && !b
+                .get(end + 1)
+                .is_some_and(|&c| c == b'.' || c == b'_' || c.is_ascii_alphabetic());
+        let exponent = suffix.starts_with(['e', 'E'])
+            && (suffix.len() > 1 || matches!(after, Some(b'-' | b'+')));
+        point || exponent || ["f32", "f64"].contains(&suffix)
+    })
+}
+
+#[test]
+fn profiles_hold_no_join() {
+    let mut files = Vec::new();
+    for krate in fs::read_dir(root().join("crates")).unwrap() {
+        let src = krate.unwrap().path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    let module = root().join("crates/brain-index/src/profiles.rs");
+    assert!(files.iter().any(|(p, _)| *p == module));
+    for (path, code) in &files {
+        assert_eq!(holds_a_join(path, code), None, "{}", path.display());
+    }
+    for planted in [
+        "pub const JOIN_BOUND: f32 = 0.74;",
+        "const SHARE: f64 = 0.4;",
+        "static B: f32 = 0.7;",
+        "let b = 74f32 / 100f32;",
+        "pub const JOIN_BOUND_PERMILLE: u16 = 740;",
+        "static mut SHARE_PERCENT: u8 = 40;",
+        "const B: &str = \"0.74\";",
+        "const BOUNDS: &[(&str, u16)] = &[(\"text-voice\", 740)];",
+        "if (..0.74).contains(&c) {",
+        "match c { ..0.74 => false, _ => true }",
+        "const B: (f32, f64) = (BOUND, SHARE);",
+        "fn bound() -> f32 { 0.74 }",
+        "let b = 74e-2;",
+        "let b = PERMILLE as f32 / 1e3;",
+        "pub fn patterns(l: &[(Line, Vec<f32>)]) -> Vec<Cluster> { cluster(l, b, s) }",
+        "pub fn bound() -> f32 { 37. / 50. }",
+        "let j = cluster;",
+        "let mut cluster = found.pop();",
+        "for cluster in &mut found {",
+        "std::mem::take(&mut cluster(l, b, s))",
+    ] {
+        assert!(holds_a_join(&module, planted).is_some(), "{planted}");
+    }
+    let child = root().join("crates/brain-index/src/profiles/pass.rs");
+    for planted in [
+        "pub const JOIN_BOUND: f32 = 0.74;",
+        "let found = super::cluster(&lines, JOIN_BOUND, s);",
+    ] {
+        assert!(holds_a_join(&child, planted).is_some(), "{planted}");
+    }
+    assert!(!in_profiles(
+        &root().join("crates/brain-index/src/people/mod.rs")
+    ));
+    let other = root().join("crates/brain/src/daemon.rs");
+    for planted in [
+        "let c = profiles::cluster(&l, b, s);",
+        "use brain_index::profiles::{cluster, Line};",
+        "pub use profiles::cluster as patterns_of;",
+        "use crate::profiles::{\n    Line,\n    cluster,\n};",
+        "pub use profiles::*;",
+        "pub use profiles as patterns;",
+        "pub use self::profiles::{self as p};",
+    ] {
+        assert!(holds_a_join(&other, planted).is_some(), "{planted}");
+    }
+    for fine in [
+        "bail!(\"a cluster of notes is gone\");",
+        "let cluster = pick();",
+        "pub mod profiles;",
+    ] {
+        assert_eq!(holds_a_join(&other, fine), None, "{fine}");
+    }
+    for fine in [
+        "pub const MIN_WORDS: usize = 4;",
+        "pub fn cluster(lines: &[(Line, Vec<f32>)], bound: f32) {",
+        "/// joins the cluster holding its nearest line, 0.5 apart",
+        "pub struct Cluster {",
+        "let clusters = found.len();",
+        "0x0E00..=0x0EFF",
+        "let order: Vec<usize> = (0..lines.len()).collect();",
+        "let n = 4usize + 1_000;",
+        "let x = pair.1.0;",
+        "fn lines() -> &'static [f32] {",
+        "const fn f(x: f32) -> f32 {",
+        "pub const MIN_CHARS_UNSPACED: usize = 12;",
+        "const VOICE: &str = \"[voice, \";",
+        "const KINDS: [&str; 3] = [\"a\", \"b\", \"c\"];",
+        "pub const UNREAD: (&str, &str) = (\"unread\", \"[could not read]\");",
+        "pub(crate) const EVIDENCE: &'static str = \"SELECT chat, sender FROM lines\";",
+        "pub const unsafe fn f(x: f32) -> f32 {",
+        "let n = 1.max(2);",
+    ] {
+        assert_eq!(holds_a_join(&module, fine), None, "{fine}");
+    }
+}
+
+/// The profile pass embeds through the provider it is given, as the daemon's notes do: its module
+/// names no way out of the computer, no model but that provider, and nothing that loads one.
+fn profiles_reach_out(code: &str) -> Option<&'static str> {
+    let code = code.replace("pub(crate)", "").replace("pub(super)", "");
+    let named = ["crate", "super", "brain_index", "ort", "Command"]
+        .into_iter()
+        .find(|word| code.lines().any(|line| names(line, word).next().is_some()));
+    named.or_else(|| {
+        REACHES_OUT
+            .into_iter()
+            .filter(|word| !["embed", "ll_core", "Command::"].contains(word))
+            .chain([
+                "embed::load",
+                "ensure_model",
+                "BgeSmallProvider",
+                "models::",
+                "bge_small",
+                "dylib",
+            ])
+            .find(|word| code.contains(word))
+    })
+}
+
+#[test]
+fn profiles_reach_no_network_or_other_model() {
+    let path = root().join("crates/brain-index/src/profiles.rs");
+    let mut files = vec![(path.clone(), fs::read_to_string(&path).unwrap())];
+    let children = root().join("crates/brain-index/src/profiles");
+    if children.is_dir() {
+        rust_files(&children, &mut files);
+    }
+    for (path, code) in &files {
+        assert!(in_profiles(path), "{}", path.display());
+        assert_eq!(profiles_reach_out(code), None, "{}", path.display());
+    }
+    for planted in [
+        "use crate::rerank;",
+        "let c = std::process::Command::new(\"x\");",
+        "use std::net::TcpStream;",
+        "let a = ureq::get(u);",
+        "let p = embed::load()?;",
+        "use crate::embed::{load};",
+        "let (m, t) = ensure_model()?;",
+        "let p = BgeSmallProvider::from_files(m, t)?;",
+        "use ll_core::models::bge_small;",
+        "use ll_core::{embed::EmbeddingProvider, models::bge_small};",
+        "let p = bge_small::load()?;",
+        "crate::answers(&a.text, \"\", &b.text)",
+        "use crate::search::answers;",
+        "let r = super::sessions::search(q);",
+        "use crate as c;",
+        "use ort as o;",
+        "use std::process::Command as Run;",
+        "use super::embed;",
+        "use crate::{Index, embed};",
+        "use crate::{embed as e};",
+        "ort::init();",
+    ] {
+        assert!(profiles_reach_out(planted).is_some(), "{planted}");
+    }
+    assert_eq!(
+        profiles_reach_out("let v = provider.embed_batch(&texts)?;"),
+        None
+    );
+    for fine in [
+        "use ll_core::embed::EmbeddingProvider;",
+        "/// Lines are embedded with the bundled model.",
+        "let v = provider.embed(text)?;",
+        "pub(crate) fn evidence() {}",
+        "pub(super) fn f() {}",
+        "let sorted = lines.sort();",
+    ] {
+        assert_eq!(profiles_reach_out(fine), None, "{fine}");
+    }
 }
 
 #[test]
@@ -1595,6 +2839,7 @@ fn people_reach_no_model_or_network() {
         "let v = embedder.embed(text);",
         "let r = reranker.rerank(q);",
         "reqwest::blocking::get(u);",
+        "use ll_core::{models::bge_small};",
     ] {
         assert!(reaches_out(planted).is_some(), "{planted}");
     }
@@ -1618,4 +2863,180 @@ fn people_are_asked_before_a_model_loads() {
         "runtime::prepare(&dirs)?; people::main(a)"
     ));
     assert!(!people_before_prepare("runtime::prepare(&dirs)?;"));
+}
+
+/// Each line of a page that runs the tunnel, `\` continued lines joined.
+fn tunnel_commands(page: &str) -> Vec<String> {
+    page.replace("\\\n", " ")
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.contains("tunnel-client run"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// `tunnel-client` serves a status page with no sign in: on a port unless it is given a socket,
+/// and on a socket whose mode is the shell's umask.
+fn closed(command: &str) -> bool {
+    command.starts_with("(umask 077; tunnel-client run ")
+        && command.ends_with(r#" --health.unix-socket "$HOME/.openai-tunnel.sock")"#)
+        && !command.contains('#')
+}
+
+#[test]
+fn a_documented_tunnel_opens_nothing_to_others() {
+    let page = fs::read_to_string(root().join("docs/other-tools.md")).unwrap();
+    let commands = tunnel_commands(&page);
+    assert!(!commands.is_empty(), "the page gives no tunnel command");
+    for command in commands {
+        assert!(closed(&command), "{command}");
+    }
+}
+
+#[test]
+fn an_open_tunnel_command_is_caught() {
+    let socket = r#"--health.unix-socket "$HOME/.openai-tunnel.sock")"#;
+    let good = format!("(umask 077; tunnel-client run \\\n  --a b \\\n  {socket}");
+    assert!(tunnel_commands(&good).iter().all(|c| closed(c)));
+    for bad in [
+        good.replace("(umask 077; ", ""),
+        good.replace("--a b \\", "--a b"),
+        good.replace(socket, &format!("# {socket}")),
+        good.replace(socket, r#"--health.unix-socket "")"#),
+        good.replace(socket, "--health.listen-addr 127.0.0.1:0)"),
+        "tunnel-client run --profile brain".to_string(),
+        format!("{good}\nnohup tunnel-client run --profile brain &"),
+    ] {
+        let commands = tunnel_commands(&bad);
+        assert!(commands.iter().any(|c| !closed(c)), "{bad}");
+    }
+}
+
+/// Words the captured Antigravity hook payloads may hold: made-up kiln text, nothing a person
+/// wrote.
+const KILN_WORDS: &[&str] = &[
+    "update",
+    "the",
+    "cone",
+    "celadon",
+    "glaze",
+    "firing",
+    "schedule",
+    "title",
+    "reduction",
+    "hold",
+    "minutes",
+    "cool",
+    "to",
+    "created",
+    "file",
+    "applied",
+    "edit",
+    "replacement",
+    "in",
+    "work",
+    "kiln",
+    "md",
+    "lines",
+    "100c",
+];
+
+fn only_kiln_words(text: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty() && !w.chars().all(|c| c.is_ascii_digit()))
+        .all(|w| KILN_WORDS.contains(&w.to_lowercase().as_str()))
+}
+
+fn strings<'a>(v: &'a serde_json::Value, out: &mut Vec<&'a str>) {
+    match v {
+        serde_json::Value::String(s) => out.push(s),
+        serde_json::Value::Array(a) => a.iter().for_each(|v| strings(v, out)),
+        serde_json::Value::Object(o) => o.values().for_each(|v| strings(v, out)),
+        _ => {}
+    }
+}
+
+/// What a captured payload holds that is not made up.
+fn not_made_up(line: &str) -> Vec<String> {
+    let p: serde_json::Value = serde_json::from_str(line).expect("a JSON line");
+    let id = "00000000-0000-4000-8000-000000000001";
+    let mut bad = Vec::new();
+    for key in ["conversationId", "rootConversationId"] {
+        if p[key] != id {
+            bad.push(format!("{key} is not the made-up id"));
+        }
+    }
+    if p["modelName"] != "test-model" {
+        bad.push("modelName".into());
+    }
+    let mut paths = Vec::new();
+    for key in [
+        "artifactDirectoryPath",
+        "transcriptPath",
+        "cwd",
+        "workspacePaths",
+    ] {
+        strings(&p[key], &mut paths);
+    }
+    strings(&p["toolCall"]["args"]["Path"], &mut paths);
+    bad.extend(
+        paths
+            .iter()
+            .filter(|s| !s.starts_with("/work/kiln"))
+            .map(|s| format!("a path outside /work/kiln: {s}")),
+    );
+    if let Some(call) = p["toolCall"]["id"].as_str()
+        && !(call.len() == 9
+            && call.starts_with("call_")
+            && call[5..].bytes().all(|b| b.is_ascii_digit()))
+    {
+        bad.push(format!("toolCall id {call}"));
+    }
+    let mut words = Vec::new();
+    for v in [
+        &p["lastUserInput"],
+        &p["result"],
+        &p["toolCall"]["args"]["Content"],
+        &p["toolCall"]["args"]["Target"],
+        &p["toolCall"]["args"]["Replacement"],
+        &p["toolCall"]["args"]["Edits"],
+    ] {
+        strings(v, &mut words);
+    }
+    bad.extend(
+        words
+            .iter()
+            .filter(|s| !only_kiln_words(s))
+            .map(|s| format!("words that are not kiln text: {s}")),
+    );
+    for s in line.split('"') {
+        if s.contains("/Users/")
+            || s.contains("/home/")
+            || s.contains("C:\\Users")
+            || s.contains('@')
+        {
+            bad.push(format!("a real-looking path or address: {s}"));
+        }
+    }
+    bad
+}
+
+#[test]
+fn antigravity_hook_fixture_holds_only_invented_kiln_text() {
+    let text =
+        fs::read_to_string(root().join("crates/brain/tests/fixtures/antigravity-hooks.jsonl"))
+            .unwrap();
+    assert_eq!(text.lines().count(), 7);
+    for line in text.lines() {
+        assert_eq!(not_made_up(line), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_captured_payload_with_real_looking_text_is_caught() {
+    let line = r#"{"conversationId":"x","modelName":"test-model","cwd":"/Users/pat/work","lastUserInput":"price the Acme job"}"#;
+    let bad = not_made_up(line).join("\n");
+    for needle in ["conversationId", "/Users/pat/work", "Acme"] {
+        assert!(bad.contains(needle), "{needle} in {bad}");
+    }
 }

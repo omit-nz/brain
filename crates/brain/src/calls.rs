@@ -111,7 +111,7 @@ impl Records {
     ) {
         for (key, value) in args.as_object_mut().into_iter().flatten() {
             // A refused room or name may be anything, a note's words among them.
-            let refused = failed && matches!(key.as_str(), "room" | "as");
+            let refused = failed && matches!(key.as_str(), "room" | "as" | "owes");
             // What a guest typed, a name or the note that names them, stays in brain's people, not
             // in a trace of asking about it: of the person tools only these two words are kept.
             let person = tool.starts_with("person");

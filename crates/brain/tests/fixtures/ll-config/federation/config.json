@@ -4,7 +4,7 @@
     "default": "shared",
     "rules": [
       { "pattern": "3-permanent/**", "tier": "listed" },
-      { "pattern": "**/*SEPARATION*", "tier": "private" }
+      { "pattern": "**/*LEASE*", "tier": "private" }
     ]
   },
   "hub": { "endpoint": "wss://example.invalid/ws", "key_id": "fixture" }

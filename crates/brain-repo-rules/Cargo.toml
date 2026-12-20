@@ -12,6 +12,7 @@ repository.workspace = true
 brain-platform = { path = "../brain-platform" }
 toml.workspace = true
 serde_json.workspace = true
+rusqlite.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 yaml-rust2.workspace = true

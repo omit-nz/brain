@@ -31,7 +31,7 @@ fn moved(h: &Home, root: &Path, from: &str, to: &str) {
     h.run(&[
         "init",
         "--me",
-        "robin",
+        "riley",
         "--vault",
         root.join(to).to_str().unwrap(),
     ]);
@@ -200,13 +200,13 @@ fn a_path_another_vault_holds_now_is_not_this_ones() {
     let (h, _p, root) = followed(&["one"]);
     moved(&h, &root, "old", "new");
     let old = root.join("old");
-    h.run(&["init", "--me", "robin", "--vault", old.to_str().unwrap()]);
+    h.run(&["init", "--me", "riley", "--vault", old.to_str().unwrap()]);
     h.run(&["index"]);
     as_older(&h);
     h.run(&[
         "init",
         "--me",
-        "robin",
+        "riley",
         "--vault",
         root.join("new").to_str().unwrap(),
     ]);
@@ -234,7 +234,7 @@ fn a_new_vault_at_a_path_left_behind_takes_no_records() {
     let (h, _p, root) = followed(&["one"]);
     moved(&h, &root, "old", "new");
     let old = root.join("old");
-    h.run(&["init", "--me", "robin", "--vault", old.to_str().unwrap()]);
+    h.run(&["init", "--me", "riley", "--vault", old.to_str().unwrap()]);
     let said = pass(&h);
     assert!(said.contains("1 copied"), "{said}");
     assert!(copied(&root, "old", "one").is_some());
@@ -397,7 +397,7 @@ fn a_copied_vault_takes_none_of_the_originals_records() {
     let (h, p, root) = followed(&["one"]);
     let (old, twin) = (root.join("old"), root.join("twin"));
     copy_tree(&old, &twin);
-    let init = |at: &Path| h.run(&["init", "--me", "robin", "--vault", at.to_str().unwrap()]);
+    let init = |at: &Path| h.run(&["init", "--me", "riley", "--vault", at.to_str().unwrap()]);
     init(&twin);
     p.write("one", "one second");
     pass(&h);

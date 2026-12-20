@@ -23,7 +23,7 @@ cat > "$BRAIN_NOTES/2026-12-02-1400-meeting.md" <<'END'
 ---
 kind: history
 visibility: private
-owner: robin
+owner: riley
 review: 2026-01-01
 minutes: 3
 with: ["Zebedee Quill"]

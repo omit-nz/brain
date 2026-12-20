@@ -229,7 +229,7 @@ private let unusable: [(String, Result<Reading, Error>)] = [
 
 @Test func `every clean poll writes keepUntil`() throws {
     var tracker = recording()
-    var session = Session(started: at(0), consentAt: at(0), me: "robin", with: [], notes: "/tmp")
+    var session = Session(started: at(0), consentAt: at(0), me: "riley", with: [], notes: "/tmp")
     for second in [2.0, 4, 6] {
         _ = tracker.poll(second, reading(second))
         session.vouch(try #require(tracker.watched), held: held)
@@ -375,7 +375,7 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     #expect(tracker.poll(30, reading(30), hearing: false) == .end(keepUntil: .distantPast, stop: .noSound))
     #expect(Kept(keepUntil: .distantPast, started: at(0), stop: .noSound) == .none)
     // The session is what a trim or a recovery reads.
-    var session = Session(started: at(0), consentAt: at(0), me: "robin", with: [], notes: "/tmp")
+    var session = Session(started: at(0), consentAt: at(0), me: "riley", with: [], notes: "/tmp")
     session.vouch(try #require(tracker.watched), held: held)
     #expect(session.watched?.keepUntil == .distantPast)
     #expect(session.watched?.stop == .noSound)
@@ -465,7 +465,7 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     _ = tracker.poll(2, reading(2, hold: true))
     _ = tracker.poll(4, reading(4, hold: false))
     #expect(tracker.watched?.hold == true)
-    var session = Session(started: at(0), consentAt: at(0), me: "robin", with: [], notes: "/tmp")
+    var session = Session(started: at(0), consentAt: at(0), me: "riley", with: [], notes: "/tmp")
     session.vouch(try #require(tracker.watched), held: held)
     #expect(session.watched?.hold == true)
 }
@@ -478,7 +478,7 @@ private let unusable: [(String, Result<Reading, Error>)] = [
 
 @Test func `hold moves the notes once and never back`() throws {
     var tracker = recording()
-    var session = Session(started: at(0), consentAt: at(0), me: "robin", with: [], notes: "/vault/meetings")
+    var session = Session(started: at(0), consentAt: at(0), me: "riley", with: [], notes: "/vault/meetings")
     session.vouch(try #require(tracker.watched), held: held)
     #expect(session.notes == "/vault/meetings")
     _ = tracker.poll(2, reading(2, hold: true))
@@ -502,7 +502,7 @@ private let unusable: [(String, Result<Reading, Error>)] = [
     let folders = try Folders()
     let folder = try folders.left("watched", started: at(0))
     try FileManager.default.removeItem(at: folder.appendingPathComponent("session.json"))
-    var session = Session(started: at(0), consentAt: at(0), me: "robin", with: [], notes: "/tmp")
+    var session = Session(started: at(0), consentAt: at(0), me: "riley", with: [], notes: "/tmp")
     session.watched = Watched(room: "r1", cleanUntil: at(4))
     try session.save(folder)
     #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("session.json").path))
@@ -604,7 +604,7 @@ private func refusals(of folder: URL, while asking: () -> Void) throws -> String
     let folders = try Folders()
     let folder = folders.env.work.appendingPathComponent("old")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let old = #"{"started":818000000,"consentAt":818000000,"me":"robin","with":["Ana"],"notes":"/tmp/n","youOffset":0.5}"#
+    let old = #"{"started":818000000,"consentAt":818000000,"me":"riley","with":["Ana"],"notes":"/tmp/n","youOffset":0.5}"#
     try Data(old.utf8).write(to: folder.appendingPathComponent("session.json"))
     let session = try Session.read(folder)
     #expect(session.watched == nil)
@@ -741,7 +741,7 @@ private final class Hanging: @unchecked Sendable {
 }
 
 @Test func `a request is given four seconds and brain people one`() throws {
-    var env = Env(notes: URL(fileURLWithPath: "/n"), work: URL(fileURLWithPath: "/w"), me: "robin")
+    var env = Env(notes: URL(fileURLWithPath: "/n"), work: URL(fileURLWithPath: "/w"), me: "riley")
     env.watchURL = "https://consent.example"
     env.tokenFile = "/brain/token"
     env.people = true

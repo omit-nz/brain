@@ -34,6 +34,7 @@ public func note(_ session: Session, lines: [Line], timeZone: TimeZone = .curren
     let stamp = date("yyyy-MM-dd'T'HH:mm:ssxxx", timeZone)
     let minutes = Int(((session.ended ?? session.started).timeIntervalSince(session.started) / 60).rounded())
     let speakers = Set(lines.map(\.speaker)).count
+    let unheard = session.unheard ?? []
     // How consent was had: asked aloud by a person, or watched on the source guest by guest.
     let consent: [String]
     var stopped = ""
@@ -59,8 +60,10 @@ public func note(_ session: Session, lines: [Line], timeZone: TimeZone = .curren
         + ["started: \(stamp.string(from: session.started))", "minutes: \(minutes)"]
         + consent
         + ["with: [\(session.with.map(quoted).joined(separator: ", "))]", "speakers: \(speakers)"]
+        + (unheard.isEmpty ? [] : ["unheard: [\(unheard.map(\.rawValue).joined(separator: ", "))]"])
     var text = "---\n\(front.joined(separator: "\n"))\n---\n\n"
     text += "# Meeting, \(date("d MMMM yyyy HH:mm", timeZone).string(from: session.started))\n\n" + stopped
+    if let warning = unheardLine(unheard) { text += warning + "\n\n" }
     for line in lines {
         let at = Int(line.start)
         text += "**\(line.speaker)** (\(at / 60):\(String(format: "%02d", at % 60))): \(line.text)\n\n"
@@ -86,5 +89,14 @@ public func writeNote(_ text: String, started: Date, into folder: URL, timeZone:
         }
         guard errno == EEXIST else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         nth += 1
+    }
+}
+
+private func unheardLine(_ unheard: [Side]) -> String? {
+    switch unheard {
+    case []: nil
+    case [.them]: "Nothing was heard from them, so this note holds only your side."
+    case [.you]: "Nothing was heard from you, so this note holds only their side."
+    default: "Nothing was heard from either side."
     }
 }

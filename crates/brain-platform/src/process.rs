@@ -1,6 +1,6 @@
-//! Handing this process over to another program.
+//! Handing this process over to another program, and whether whoever reads it is still there.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::Path;
 use std::process::Command;
@@ -45,5 +45,148 @@ pub fn replace_with(
             Ok(status) => std::process::exit(status.code().unwrap_or(1)),
             Err(e) => e,
         }
+    }
+}
+
+/// Whether the reader at the other end of `fd`, a pipe this process writes, has gone, asked
+/// without waiting and without writing.
+#[cfg(unix)]
+pub fn reader_gone(fd: impl std::os::fd::AsFd) -> bool {
+    use rustix::event::{PollFd, PollFlags, poll};
+    let mut fds = [PollFd::new(&fd, PollFlags::OUT)];
+    let now = rustix::event::Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    poll(&mut fds, Some(&now)).is_ok()
+        && fds[0].revents().intersects(PollFlags::HUP | PollFlags::ERR)
+}
+
+/// Windows says a reader has gone only when a write fails.
+#[cfg(not(unix))]
+pub fn reader_gone<T>(_: T) -> bool {
+    false
+}
+
+/// The process that started this one, to hand to `orphaned` later.
+#[cfg(unix)]
+pub fn parent() -> i32 {
+    rustix::process::getppid().map_or(0, |p| p.as_raw_nonzero().get())
+}
+
+/// Whether the process that started this one, as `parent` said at the start, has gone: Unix hands
+/// a process its parent's children when it dies, so the parent id changes.
+#[cfg(unix)]
+pub fn orphaned(started_under: i32) -> bool {
+    parent() != started_under
+}
+
+/// Windows leaves a child's parent id as it was, so a child never learns its parent is gone.
+#[cfg(not(unix))]
+pub fn parent() -> i32 {
+    0
+}
+
+#[cfg(not(unix))]
+pub fn orphaned(_: i32) -> bool {
+    false
+}
+
+/// A command for an AI tool found on PATH. Rust looks for `name.exe` alone on Windows, so a tool
+/// npm installs as `name.cmd` (Codex, Gemini CLI) is found here.
+pub fn tool(program: impl AsRef<OsStr>) -> Command {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let exts: &[&str] = if cfg!(windows) {
+        &["exe", "cmd", "bat"]
+    } else {
+        &[]
+    };
+    Command::new(on_path(program.as_ref(), &path, exts))
+}
+
+/// The first `program.<ext>` in a folder of `path`, trying `exts` in order, or `program` as given.
+fn on_path(program: &OsStr, path: &OsStr, exts: &[&str]) -> OsString {
+    for dir in std::env::split_paths(path) {
+        for ext in exts {
+            let mut name = program.to_os_string();
+            name.push(".");
+            name.push(ext);
+            let found = dir.join(name);
+            if found.is_file() {
+                return found.into_os_string();
+            }
+        }
+    }
+    program.to_os_string()
+}
+
+#[cfg(test)]
+mod tool_tests {
+    use super::*;
+    use crate::fs::{Privacy, write_atomic};
+
+    fn put(dir: &Path, name: &str, text: &str) {
+        write_atomic(dir, Path::new(name), text.as_bytes(), Privacy::Normal).unwrap();
+    }
+
+    const ALL: &[&str] = &["exe", "cmd", "bat"];
+
+    #[test]
+    fn a_cmd_shim_is_found_when_exe_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), "codex.cmd", "");
+        let path = std::env::join_paths([dir.path()]).unwrap();
+        let found = on_path(OsStr::new("codex"), &path, ALL);
+        assert_eq!(found, dir.path().join("codex.cmd").into_os_string());
+    }
+
+    #[test]
+    fn exe_wins_over_cmd_in_the_same_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), "codex.cmd", "");
+        put(dir.path(), "codex.exe", "");
+        let path = std::env::join_paths([dir.path()]).unwrap();
+        let found = on_path(OsStr::new("codex"), &path, ALL);
+        assert_eq!(found, dir.path().join("codex.exe").into_os_string());
+    }
+
+    #[test]
+    fn the_first_folder_on_path_wins_over_a_later_exe() {
+        let (first, later) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        put(first.path(), "codex.cmd", "");
+        put(later.path(), "codex.exe", "");
+        let path = std::env::join_paths([first.path(), later.path()]).unwrap();
+        let found = on_path(OsStr::new("codex"), &path, ALL);
+        assert_eq!(found, first.path().join("codex.cmd").into_os_string());
+    }
+
+    #[test]
+    fn a_tool_that_is_not_there_stays_its_own_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = std::env::join_paths([dir.path()]).unwrap();
+        assert_eq!(
+            on_path(OsStr::new("codex"), &path, &["exe", "cmd"]),
+            OsString::from("codex")
+        );
+    }
+
+    /// Fails if `tool` hands Rust the bare name, which finds only `codex.exe`. The program is a
+    /// full path, which `on_path` keeps whole when the folder it joins is absolute.
+    #[cfg(windows)]
+    #[test]
+    fn tool_runs_a_cmd_shim() {
+        let dir = tempfile::tempdir().unwrap();
+        let said = dir.path().join("said");
+        put(
+            dir.path(),
+            "codex.cmd",
+            &format!("@echo %* >> \"{}\"\r\n", said.display()),
+        );
+        let status = tool(dir.path().join("codex"))
+            .args(["mcp", "add"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(std::fs::read_to_string(said).unwrap().contains("mcp add"));
     }
 }

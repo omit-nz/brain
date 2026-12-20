@@ -16,26 +16,7 @@ pub struct Name {
 impl Name {
     /// `None` when folding leaves nothing to match on.
     pub fn new(raw: &str) -> Option<Name> {
-        let bare: String = raw.nfkd().filter(|c| !is_combining_mark(*c)).collect();
-        // Lower, upper, lower: each capital and small spelling of a letter ends at one.
-        let lower = bare.to_lowercase().to_uppercase().to_lowercase();
-        let mut folded = String::new();
-        for c in lower.chars() {
-            match c {
-                'ø' => folded.push('o'),
-                'ł' => folded.push('l'),
-                'đ' | 'ð' => folded.push('d'),
-                'æ' => folded.push_str("ae"),
-                'œ' => folded.push_str("oe"),
-                'þ' => folded.push_str("th"),
-                'ħ' => folded.push('h'),
-                'ŧ' => folded.push('t'),
-                'ı' => folded.push('i'),
-                'ς' => folded.push('σ'),
-                c if is_name_char(c) => folded.push(c),
-                _ => {}
-            }
-        }
+        let folded = fold_chars(raw, |_| "");
         (!folded.is_empty()).then(|| Name {
             text: raw.trim().to_owned(),
             folded,
@@ -49,6 +30,32 @@ impl Name {
     pub fn folded(&self) -> &str {
         &self.folded
     }
+}
+
+/// The folding names are matched by, with what is neither a letter nor a digit written as
+/// `other` gives it.
+pub fn fold_chars(raw: &str, other: impl Fn(char) -> &'static str) -> String {
+    let bare: String = raw.nfkd().filter(|c| !is_combining_mark(*c)).collect();
+    // Lower, upper, lower: each capital and small spelling of a letter ends at one.
+    let lower = bare.to_lowercase().to_uppercase().to_lowercase();
+    let mut folded = String::new();
+    for c in lower.chars() {
+        match c {
+            'ø' => folded.push('o'),
+            'ł' => folded.push('l'),
+            'đ' | 'ð' => folded.push('d'),
+            'æ' => folded.push_str("ae"),
+            'œ' => folded.push_str("oe"),
+            'þ' => folded.push_str("th"),
+            'ħ' => folded.push('h'),
+            'ŧ' => folded.push('t'),
+            'ı' => folded.push('i'),
+            'ς' => folded.push('σ'),
+            c if is_name_char(c) => folded.push(c),
+            c => folded.push_str(other(c)),
+        }
+    }
+    folded
 }
 
 /// A letter that is not a modifier (an okina is an apostrophe to the person typing it), or a

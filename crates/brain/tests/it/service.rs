@@ -430,6 +430,22 @@ fn another_extensions_watch_runs_with_no_consent_source() {
     assert_eq!(ran, "watch\n");
 }
 
+/// The login item of the brain under test, the one run with its `BRAIN_HOME`.
+#[cfg(unix)]
+fn scratch_agent(s: &Setup) {
+    let agent = s
+        .user
+        .path()
+        .join("Library/LaunchAgents/nz.omit.brain.plist");
+    fs::create_dir_all(agent.parent().unwrap()).unwrap();
+    let plist = brain_platform::service::plist(
+        Path::new("/Users/sam/brain"),
+        Path::new("/Users/sam/daemon.log"),
+        Some(s.h.home.path()),
+    );
+    fs::write(&agent, plist).unwrap();
+}
+
 /// The login item of the person's own brain, the one with no `BRAIN_HOME`.
 #[cfg(target_os = "macos")]
 fn own_agent(s: &Setup) -> (PathBuf, String) {
@@ -563,10 +579,30 @@ fn an_update_says_when_it_cannot_read_the_login_item() {
     assert!(said.contains(&agent.display().to_string()), "{said}");
 }
 
+/// A login item that cannot be looked at is said, not taken for none: the daemon would keep
+/// running the old release with nothing said.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_update_that_cannot_look_for_its_login_item_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Setup::new(true);
+    scratch_agent(&s);
+    let agents = s.user.path().join("Library/LaunchAgents");
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o000)).unwrap();
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_release(releases.path());
+    let out = update_from(&s, releases.path(), &hex);
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o755)).unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("did not restart"), "{said}");
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn a_failed_restart_says_what_tries_again() {
     let s = Setup::new(true);
+    scratch_agent(&s);
     fs::write(
         s.stub.path(),
         "#!/bin/sh\n[ \"$1\" != kickstart ] || exit 5\n",
@@ -594,7 +630,7 @@ fn a_scratch_init_names_only_what_it_can_do() {
     fs::copy(crate::built(), &exe).unwrap();
     for run in ["first", "second"] {
         let out = crate::confined(&exe, s.user.path())
-            .args(["init", "--me", "robin", "--vault"])
+            .args(["init", "--me", "riley", "--vault"])
             .arg(s.h.vault.path())
             .env("BRAIN_HOME", s.h.home.path())
             .env("HOME", s.user.path())
@@ -707,6 +743,7 @@ fn newer_script(s: &Setup, dir: &Path, code: u8) -> String {
 #[test]
 fn update_has_the_new_release_write_the_plugin() {
     let s = Setup::new(true);
+    scratch_agent(&s);
     fs::create_dir_all(s.h.home.path().join("data/claude-plugin")).unwrap();
     let releases = tempfile::tempdir().unwrap();
     let hex = newer_script(&s, releases.path(), 0);
@@ -731,9 +768,21 @@ fn a_plugin_the_new_release_cannot_write_does_not_fail_the_update() {
     let out = update_from(&s, releases.path(), &hex);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
-    assert!(
-        err.contains("the Claude Code plugin was not updated"),
-        "{err}"
+    assert!(err.contains("an editor plugin was not updated"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_antigravity_only_install_refreshes_on_update() {
+    let s = Setup::new(true);
+    scratch_agent(&s);
+    fs::create_dir_all(s.h.home.path().join("data/agy-plugin")).unwrap();
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_script(&s, releases.path(), 0);
+    assert!(update_from(&s, releases.path(), &hex).status.success());
+    assert_eq!(
+        s.stub.calls().first().map(String::as_str),
+        Some("plugin-refresh")
     );
 }
 
@@ -766,8 +815,23 @@ fn update_from(s: &Setup, releases: &Path, hex: &str) -> std::process::Output {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn an_update_in_a_home_with_no_login_item_restarts_no_daemon() {
+    let s = Setup::new(true);
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_release(releases.path());
+    let out = update_from(&s, releases.path(), &hex);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    assert!(stdout.contains("9.9.9 installed"), "{stdout}");
+    assert!(!stdout.contains("restarted the daemon"), "{stdout}");
+    assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn update_restarts_a_loaded_daemon() {
     let s = Setup::new(true);
+    scratch_agent(&s);
     let releases = tempfile::tempdir().unwrap();
     let hex = newer_release(releases.path());
     let out = update_from(&s, releases.path(), &hex);
@@ -853,7 +917,7 @@ fn init_starts_the_daemon_when_installed() {
             .join(brain::update::exe_name());
     fs::copy(crate::built(), &exe).unwrap();
     let out = crate::confined(&exe, s.user.path())
-        .args(["init", "--me", "robin", "--vault"])
+        .args(["init", "--me", "riley", "--vault"])
         .arg(s.h.vault.path())
         .env("BRAIN_HOME", s.h.home.path())
         .env("HOME", s.user.path())
@@ -888,7 +952,7 @@ fn init_from_a_build_outside_the_install_starts_nothing() {
     let out = s.brain(&[
         "init",
         "--me",
-        "robin",
+        "riley",
         "--vault",
         s.h.vault.path().to_str().unwrap(),
     ]);
@@ -932,7 +996,7 @@ fn installed(s: &Setup, args: &[&str]) -> String {
 #[test]
 fn setup_starts_the_daemon_on_a_new_brain_and_restarts_a_running_one() {
     let s = Setup::new(true);
-    let out = installed(&s, &["setup", "--me", "robin"]);
+    let out = installed(&s, &["setup", "--me", "riley"]);
     assert!(out.contains("brain's daemon is running"), "{out}");
     let before = s.stub.calls().len();
     let out = installed(&s, &["setup"]);
@@ -950,7 +1014,7 @@ fn setup_starts_the_daemon_on_a_new_brain_and_restarts_a_running_one() {
 fn init_over_a_stopped_brain_starts_nothing() {
     let s = Setup::new(true);
     let vault = s.h.vault.path().to_str().unwrap().to_string();
-    let init = ["init", "--me", "robin", "--vault", &vault];
+    let init = ["init", "--me", "riley", "--vault", &vault];
     installed(&s, &init);
     installed(&s, &["stop"]);
     let before = s.stub.calls().len();

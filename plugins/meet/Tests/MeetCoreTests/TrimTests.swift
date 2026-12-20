@@ -121,7 +121,7 @@ private func has(_ folder: URL, _ track: String) -> Bool {
     var tracker = Tracker()
     let read = Reading(asOf: t0, presenceAt: t0, marginMs: 6000, room: "r1", hold: false, clean: true, why: nil, guests: [])
     _ = tracker.step(read: .success(read), sent: t0, now: t0, hearing: true, people: .allow)
-    var session = Session(started: t0, consentAt: t0, me: "robin", with: [], notes: folders.env.notes.path)
+    var session = Session(started: t0, consentAt: t0, me: "riley", with: [], notes: folders.env.notes.path)
     session.vouch(try #require(tracker.watched), held: folders.root)
     let folder = folders.env.work.appendingPathComponent("s")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -215,7 +215,7 @@ private struct SilentDiariser: Diariser {
 @Test func a_recovered_held_session_stays_held() async throws {
     let folders = try Folders()
     let held = folders.root.appendingPathComponent("held")
-    var session = Session(started: t0, consentAt: t0, me: "robin", with: [], notes: folders.env.notes.path)
+    var session = Session(started: t0, consentAt: t0, me: "riley", with: [], notes: folders.env.notes.path)
     session.vouch(vouched(4, hold: true), held: held)
     _ = try left(folders, watched: session.watched, notes: URL(fileURLWithPath: session.notes))
     let finisher = Engines(transcriber: SilentTranscriber(), diariser: SilentDiariser())

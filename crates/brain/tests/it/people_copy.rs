@@ -36,9 +36,14 @@ fn decline(h: &Home, name: &str, room: &str) {
 }
 
 fn copies(h: &Home) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = fs::read_dir(h.home.path().join("data").join("store-copies"))
-        .map(|d| d.map(|e| e.unwrap().path()).collect())
-        .unwrap_or_default();
+    let mut found: Vec<PathBuf> = fs::read_dir(
+        h.home
+            .path()
+            .join("data")
+            .join(brain_index::files::BRAIN_COPIES),
+    )
+    .map(|d| d.map(|e| e.unwrap().path()).collect())
+    .unwrap_or_default();
     // A copy is `<number>.<day>.db`; a file being written beside it is no copy yet.
     found.retain(|p| {
         let name = p.file_name().unwrap().to_string_lossy();
@@ -89,7 +94,7 @@ fn a_decline_is_copied_by_the_daemon_and_a_restore_keeps_it() {
     drop(d);
     let data = h.home.path().join("data");
     for tail in ["", "-wal", "-shm"] {
-        let _ = fs::remove_file(data.join(format!("store.db{tail}")));
+        let _ = fs::remove_file(data.join(format!("brain.db{tail}")));
     }
     brain_index::store::restore(&data, SystemClock.today()).unwrap();
     assert!(!allowed(&h, "Ana Example"));
@@ -109,7 +114,11 @@ fn a_second_decline_is_copied_too() {
 #[test]
 fn many_declines_leave_the_daily_copies_alone() {
     let h = two();
-    let folder = h.home.path().join("data").join("store-copies");
+    let folder = h
+        .home
+        .path()
+        .join("data")
+        .join(brain_index::files::BRAIN_COPIES);
     fs::create_dir_all(&folder).unwrap();
     let earlier: Vec<PathBuf> = (1..=6)
         .map(|n| {
@@ -162,7 +171,11 @@ fn no_decline_makes_no_extra_copy() {
 #[test]
 fn a_copy_that_keeps_failing_is_said_once() {
     let h = two();
-    let folder = h.home.path().join("data").join("store-copies");
+    let folder = h
+        .home
+        .path()
+        .join("data")
+        .join(brain_index::files::BRAIN_COPIES);
     let _ = fs::remove_dir_all(&folder);
     fs::write(&folder, "not a folder").unwrap();
     let d = Daemon::start_with(

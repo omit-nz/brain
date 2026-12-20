@@ -21,3 +21,5 @@ Each principle below has one test. A feature passes when its test is true on the
 7. **A recall regression is a top bug.** A person who relies on brain for their memory is the first to notice it getting worse. A feature passes when it leaves search answering at least what it did, shown by the search test set, and every stale or wrong answer found becomes a case in that set.
 
 8. **Say only what a release does.** A feature passes when no public line says more than the latest release does: product copy, the README and anything stated as fact are checked against the published release, the installed binary and the merged changes, not the README's version label. Anything not yet built is described as planned.
+
+9. **Model agnostic: the harness is the moat.** "brain should be model agnostic - the harness is the moat." No feature depends on one vendor's model. What brain owns is the harness around a model: capture, retrieval, ranking, time and the checks, so any model slots in. A feature passes when it still works with the model swapped for another.

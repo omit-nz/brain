@@ -9,6 +9,7 @@ use brain_platform::fs::{Lock, Privacy, write_atomic};
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
+use crate::room_guard::Guard;
 use crate::setup::resolved;
 
 /// Days from a note's creation, or a person's "still true", to its next review, unless set.
@@ -44,6 +45,83 @@ pub struct Config {
     pub review: ReviewConfig,
     #[serde(default, skip_serializing_if = "GuardsConfig::is_default")]
     pub guards: GuardsConfig,
+    #[serde(default, skip_serializing_if = "RoomsConfig::is_default")]
+    pub rooms: RoomsConfig,
+    #[serde(default, skip_serializing_if = "HoursConfig::is_default")]
+    pub hours: HoursConfig,
+    #[serde(default, skip_serializing_if = "RerankConfig::is_default")]
+    pub rerank: RerankConfig,
+    /// Read from its own file beside this one, never written by brain.
+    #[serde(skip)]
+    pub guard: Guard,
+}
+
+/// Where the cross-encoder runs: `auto` moves it onto the Mac's GPU when it can, `cpu` keeps it on
+/// the processor.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RerankConfig {
+    pub backend: String,
+}
+
+impl Default for RerankConfig {
+    fn default() -> Self {
+        RerankConfig {
+            backend: "auto".into(),
+        }
+    }
+}
+
+impl RerankConfig {
+    fn is_default(&self) -> bool {
+        *self == RerankConfig::default()
+    }
+}
+
+/// Where brain posts in rooms of its own accord.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, from = "RawRooms")]
+pub struct RoomsConfig {
+    /// The room unread asks go to; unset, each goes to the room its asker reads. `slips` is the
+    /// old name; with both keys the new one wins.
+    pub unread_asks: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawRooms {
+    unread_asks: Option<String>,
+    slips: Option<String>,
+}
+
+impl From<RawRooms> for RoomsConfig {
+    fn from(raw: RawRooms) -> Self {
+        RoomsConfig {
+            unread_asks: raw.unread_asks.or(raw.slips),
+        }
+    }
+}
+
+impl RoomsConfig {
+    fn is_default(&self) -> bool {
+        *self == RoomsConfig::default()
+    }
+}
+
+/// Where hours come from before brain's own capture runs.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HoursConfig {
+    /// The segment file of a screen capture already running on this computer, read only.
+    pub old_capture: Option<PathBuf>,
+    /// Apps to count as a terminal, by bundle id, besides those that capture calls one.
+    pub terminals: Vec<String>,
+}
+
+impl HoursConfig {
+    fn is_default(&self) -> bool {
+        *self == HoursConfig::default()
+    }
 }
 
 /// The checks of a written note that are off until asked for.
@@ -249,6 +327,10 @@ impl Config {
             meetings: MeetingsConfig::default(),
             review: ReviewConfig::default(),
             guards: GuardsConfig::default(),
+            rooms: RoomsConfig::default(),
+            hours: HoursConfig::default(),
+            rerank: RerankConfig::default(),
+            guard: Guard::default(),
         }
     }
 
@@ -282,7 +364,15 @@ impl Config {
                     f.display()
                 )
             });
-        days.into_iter().chain(folders).collect()
+        let slips = self
+            .rooms
+            .unread_asks
+            .as_ref()
+            .filter(|r| crate::room::check_room(r).is_err());
+        let slips = slips.map(|r| {
+            format!("[rooms] unread_asks = \"{r}\" is no room name; brain posts no unread ask until it is one")
+        });
+        days.into_iter().chain(folders).chain(slips).collect()
     }
 
     /// The config, or `None` when there is none yet; one that cannot be read is an error.
@@ -293,9 +383,10 @@ impl Config {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
-        toml::from_str(&text)
-            .map(Some)
-            .with_context(|| format!("reading {}", path.display()))
+        let mut config: Config =
+            toml::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
+        config.guard = Guard::load(&dirs.config);
+        Ok(Some(config))
     }
 
     pub fn load(dirs: &Dirs) -> anyhow::Result<Config> {
@@ -347,5 +438,26 @@ fn existing(before: Option<Config>) -> anyhow::Result<Config> {
                  `brain init --me <your name>`"
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod rerank_tests {
+    use super::*;
+
+    #[test]
+    fn the_reranker_backend_is_auto_until_the_config_says_cpu() {
+        let base = "vault = \"/v\"\nme = \"t\"\n";
+        let config: Config = toml::from_str(base).unwrap();
+        assert_eq!(config.rerank.backend, "auto");
+        assert!(!toml::to_string(&config).unwrap().contains("rerank"));
+        let config: Config =
+            toml::from_str(&format!("{base}[rerank]\nbackend = \"cpu\"\n")).unwrap();
+        assert_eq!(config.rerank.backend, "cpu");
+        assert!(
+            toml::to_string(&config)
+                .unwrap()
+                .contains("backend = \"cpu\"")
+        );
     }
 }

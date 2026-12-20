@@ -2,3 +2,4 @@
 /.omit/
 .wrangler/
 mcpb/tool/node_modules/
+__pycache__/

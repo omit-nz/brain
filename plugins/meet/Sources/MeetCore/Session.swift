@@ -51,6 +51,8 @@ public struct Session: Codable, Sendable {
 
     /// The history of a meet call, which a call recorded by hand is not.
     var meetCall: Watched? { watched?.room == nil ? nil : watched }
+    /// The sides that never made a sound above the noise of an open input. Nil before the call ends.
+    public var unheard: [Side]?
 
     public init(started: Date, consentAt: Date, me: String, with: [String], notes: String) {
         self.started = started

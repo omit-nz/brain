@@ -1,2 +1,8 @@
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }
+
+# Eight threads make and remove a folder for 15 seconds; nothing runs beside it, so its load
+# turns no timing test on a small runner into a flake.
+[[profile.default.overrides]]
+filter = 'test(=room::tests::a_room_removed_while_it_is_listed_holds_no_posts)'
+threads-required = "num-cpus"

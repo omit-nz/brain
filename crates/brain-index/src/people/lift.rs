@@ -1,7 +1,7 @@
 //! Lifting a no: the person using brain says yes, in a window, and only then is anything written.
 
 use jiff::{SignedDuration, Timestamp};
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use super::Scope;
@@ -41,7 +41,18 @@ pub fn lift(
     note: &str,
     now: Timestamp,
 ) -> anyhow::Result<Lifted> {
-    let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)?;
+    crate::sessions::fenced(&store.data, &store.conn, |tx| {
+        grant(tx, people, scope, note, now)
+    })
+}
+
+fn grant(
+    tx: &Connection,
+    people: &[(String, Option<i64>)],
+    scope: Scope,
+    note: &str,
+    now: Timestamp,
+) -> anyhow::Result<Lifted> {
     for (person, read) in people {
         let held: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM people WHERE id = ?1 AND kind != 'self')",
@@ -51,7 +62,7 @@ pub fn lift(
         if !held {
             return Ok(Lifted::NoPerson);
         }
-        if newest(&tx, person)? != *read {
+        if newest(tx, person)? != *read {
             return Ok(Lifted::Newer);
         }
     }
@@ -78,6 +89,5 @@ pub fn lift(
             ],
         )?;
     }
-    tx.commit()?;
     Ok(Lifted::Granted)
 }

@@ -16,7 +16,7 @@ Before brain is set up neither a hook nor a tool call is recorded. On a brain ma
   tool, the door it came by, when it was answered, what it asked, how long the reply was, whether
   it failed, and the ids of the notes the reply named. The folder a `share` call names is kept as asked,
   as every argument is. No reply is kept. A capture, a correction,
-  a room post, their titles, the name a `person` or `person_tell` call asks about, the note a correction names and the room and session names of a call
+  a room post, their titles, the name a `person` or `person_tell` call asks about, the text of a `report_miss` call (its kind is kept as asked), the note a correction names, the name and value of a `clients` call, the post and what of a `report_slip` and the room and session names (a `report_slip`'s `owes` among them) of a call
   that failed are kept as their length, and so is anything over 2,000 characters. A question is kept as asked, so it holds whatever words were put
   in it. A call refused before it reaches its tool is not recorded, nor is one brain fails inside,
   and one can be missed when the store stays busy or brain is ended. `brain calls` reads them
@@ -47,4 +47,23 @@ that named a session it deletes.
 
 Both files can be read by you alone, and neither is ever synced or sent. The usage report holds
 counts only and reads neither. To remove everything brain has recorded, delete the two files and
-their `-wal` and `-shm` neighbours.
+their `-wal` and `-shm` neighbours, and `activity.db`, which keeps the gaps and the misses sessions
+reported, the unread asks and which asks brain showed to whom, by the ask's id
+and the session name, written at the read and dropped by the daemon after a week
+([usage.md](usage.md)). Your clients and hours are in `hours.db`, there too: each client's name, sites,
+contacts, projects and signs, and the hours counted, with a copy from each
+of the last seven days brain ran in `hours-copies`, and any record brain
+could not read set aside as `hours.db.unreadable-` and a number. To remove
+them, delete `hours-copies` and `hours.made` first, then `hours.db`, its
+neighbours and those set aside: while the copies are there, brain brings a
+missing `hours.db` back. While `config.toml` names `[hours] old_capture`, the
+daemon makes a new, empty `hours.db` at its next hourly count, so take that
+line out first.
+
+Each `new`, `join` or `watch` read of a room writes `room-readers/<hash>.read` in the data folder:
+when the reader last read, the room and the reader's name, so a post addressed to it can tell where
+it reads and whether it is still there. The file stays on your machine and is replaced at the next
+read; the daemon deletes one older than a week unless it is the newest of its reader's name. If you
+delete one yourself, brain stops counting that room as one the reader reads, and may take the
+reader's last read from an older file; delete every file of a name and brain takes it as a reader
+it has not seen.

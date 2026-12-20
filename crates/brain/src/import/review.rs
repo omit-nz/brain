@@ -10,11 +10,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use brain_note::{Entry, Split, Vault, rel_key, text_of};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, rename_within, replace_unchanged, set_modified};
+use brain_platform::fs::{Privacy, replace_unchanged, set_modified};
 use jiff::ToSpan;
 use jiff::civil::Date;
 use sha2::{Digest, Sha256};
@@ -22,6 +21,8 @@ use uuid::Uuid;
 
 use super::{Archive, Ledger, VaultId, hash};
 use crate::config::REVIEW_DAYS;
+
+pub use brain_platform::fs::wait_at_gate;
 
 /// The days an import spread its first reviews over.
 const SPREAD: u64 = 90;
@@ -176,26 +177,6 @@ fn abort_at(hook: &str, reached: usize) {
     let at = std::env::var(hook).ok().and_then(|n| n.parse().ok());
     if cfg!(debug_assertions) && at == Some(reached) {
         std::process::abort();
-    }
-}
-
-/// A test that acts while a run is part-way makes the file `var` names: the run renames it to
-/// `<name>.waiting` to say it is there, and waits until that is gone.
-pub fn wait_at_gate(var: &str) {
-    let gate = std::env::var_os(var).filter(|_| cfg!(debug_assertions));
-    let Some(gate) = gate.map(PathBuf::from) else {
-        return;
-    };
-    let waiting = gate.with_extension("waiting");
-    let (Some(folder), Some(from), Some(to)) =
-        (gate.parent(), gate.file_name(), waiting.file_name())
-    else {
-        return;
-    };
-    if rename_within(folder, Path::new(from), Path::new(to)).is_ok() {
-        while waiting.exists() {
-            std::thread::sleep(Duration::from_millis(20));
-        }
     }
 }
 

@@ -25,7 +25,7 @@
 - "A brain already set up is unaffected." (spec:325) Guard: test: `the_folder_already_set_up_is_taken_again_with_its_notes` and test: `a_folder_laid_out_by_brain_is_taken` (T2).
 - A refused run writes nothing: no config, no folder made in the refused folder, no note's bytes changed. Guard: both refusal tests compare every file's bytes and the folder's entries before and after, and assert no config (T2).
 - No em-dashes, en-dashes or emojis in code, copy, commits or the PR. Guard: none mechanical in this repo; the task reviewer reads the diff for them.
-- Commits and the PR carry no Claude attribution. Guard: Robin's commit hook denies them.
+- Commits and the PR carry no Claude attribution. Guard: the maintainer's commit hook denies them.
 
 ### Codebase care
 
@@ -71,11 +71,11 @@ none
 
 ## Live check
 
-- [after merge: Robin] the 0.2.17 release, per `docs/release.md` step 5: an update from 0.2.16 on a Mac, then `brain init --me <you> --vault <a folder with one note>` refuses with the sentence and leaves the note as it was.
+- [after merge: maintainer] the 0.2.17 release, per `docs/release.md` step 5: an update from 0.2.16 on a Mac, then `brain init --me <you> --vault <a folder with one note>` refuses with the sentence and leaves the note as it was.
 
 ## Handoffs
 
-- The sessions on `feat/guided-first-run` (#33), `feat/inbox-in-chat` (#35) and `feat/meet` (#34), via a post in room `squads` when the PR is queued: `make_vault` takes a third argument, `configured`; `init` and `setup` refuse a folder of notes brain did not make; a test that puts notes in a fresh folder before `init` now fails, and puts them after instead. #33 is asked to refuse at the folder answer in guided and auto setup.
+- The open branches (#33, #35, #34) are told: `make_vault` takes a third argument, `configured`; `init` and `setup` refuse a folder of notes brain did not make; a test that puts notes in a fresh folder before `init` now fails, and puts them after instead. #33 is asked to refuse at the folder answer in guided and auto setup.
 
 ## Library contract
 
@@ -184,7 +184,7 @@ fn init_refuses_notes_brain_did_not_make() {
             for (rel, text) in notes { h.put(rel, text); }
             let before = files(h.vault.path());
             // init named with --vault, and init run in the folder
-            let out = /* brain init --me robin [--vault <vault>], current_dir vault */;
+            let out = /* brain init --me ana [--vault <vault>], current_dir vault */;
             assert_eq!(out.status.code(), Some(1));
             let err = String::from_utf8_lossy(&out.stderr);
             assert!(err.contains(LATER) && err.contains("--vault"), "{err}");

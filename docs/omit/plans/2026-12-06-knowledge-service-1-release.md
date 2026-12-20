@@ -24,7 +24,7 @@
 Codebase care:
 - Layering: `ARCHITECTURE.md`, Layers.
 - Patterns: sign over the bytes as sent and verify before trusting anything inside, as `sign` and `accept` in `crates/brain-report/src/lib.rs` (URL-safe base64, `verify_strict`). Refusals are a `thiserror` enum.
-- Invariants: A release is verified before any field of it is used — a forged manifest steering paths or numbers — Binds: T2. The publisher and the server cut with one function — passages the server cannot rebuild — Binds: T3. Doubt withholds — a note marked `no-ai` leaving — Binds: T1.
+- Invariants: A release is verified before any field of it is used: a forged manifest steering paths or numbers. Binds: T2. The publisher and the server cut with one function: passages the server cannot rebuild. Binds: T3. Doubt withholds: a note marked `no-ai` leaving. Binds: T1.
 - Registry classes: duplicated-knowledge (the passage headline and budget are each written once; T3), speculative-abstraction (the token counter is a function because its real implementation is a model file the library must not load; T3), masked-impossible-state (T2), repeat-not-idempotent (the served release resent is accepted as current; T2).
 - Docs that move: `ARCHITECTURE.md` (T2), `docs/visibility.md` (T1).
 

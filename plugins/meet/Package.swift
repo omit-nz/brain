@@ -6,7 +6,7 @@ let package = Package(
     name: "brain-meet",
     platforms: [.macOS("26.0")],
     dependencies: [
-        // Speaker splitting only (Apache-2.0), pinned as the omit iPhone app pins it. Without the other
+        // Speaker splitting only (Apache-2.0), pinned to a known-good release. Without the other
         // traits no prebuilt text engine is linked.
         .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.2", traits: ["Diarizer"])
     ],

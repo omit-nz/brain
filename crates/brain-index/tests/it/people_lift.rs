@@ -15,17 +15,18 @@ const NOTE: &str = "0197c3a8-7b52-7000-8000-000000000001";
 fn store(data: &tempfile::TempDir) -> Store {
     drop(
         db::open(
-            &data.path().join(files::STORE),
+            &data.path().join(files::BRAIN),
             MIGRATIONS,
             Durability::Full,
         )
         .unwrap(),
     );
+    std::fs::write(data.path().join(files::BRAIN_MADE), "").unwrap();
     Store::open_current(data.path(), Duration::from_secs(5)).unwrap()
 }
 
 fn sql(data: &tempfile::TempDir) -> Connection {
-    Connection::open(data.path().join(files::STORE)).unwrap()
+    Connection::open(data.path().join(files::BRAIN)).unwrap()
 }
 
 fn ana() -> Name {

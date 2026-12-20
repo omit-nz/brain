@@ -1,10 +1,12 @@
 mod dates;
 mod exemptions;
+mod floor;
 mod gate;
 mod guard;
 mod mark;
 mod memory_trim;
 mod no_ai;
+mod norm;
 mod prose;
 mod vault;
 mod words;
@@ -169,11 +171,11 @@ fn set_changes_only_that_key() {
         .unwrap()
         .as_mut()
         .unwrap()
-        .set("owner", "robin")
+        .set("owner", "riley")
         .unwrap();
     assert_eq!(
         split.render(),
-        "---\n# keep me\ntitle: x\ntags:\n  - a\nid: new\nowner: robin\n---\nbody\n"
+        "---\n# keep me\ntitle: x\ntags:\n  - a\nid: new\nowner: riley\n---\nbody\n"
     );
 }
 
@@ -255,7 +257,7 @@ fn title_falls_back_to_heading_then_file_stem() {
 
 #[test]
 fn a_note_reads_its_fields() {
-    let raw = "---\nid: 0195f2e0-0000-7000-8000-000000000000\ntags: [a, b]\nkind: rule\nowner: robin\nreview: 2027-02-22\n---\nbody [[x]]\n";
+    let raw = "---\nid: 0195f2e0-0000-7000-8000-000000000000\ntags: [a, b]\nkind: rule\nowner: riley\nreview: 2027-02-22\n---\nbody [[x]]\n";
     let n = Note::parse(Path::new("w/r.md"), raw, Place::Kept);
     assert_eq!(
         n.id.unwrap().to_string(),
@@ -263,7 +265,7 @@ fn a_note_reads_its_fields() {
     );
     assert_eq!(n.tags, vec!["a", "b"]);
     assert_eq!(n.kind, Kind::Rule);
-    assert_eq!(n.owner.as_deref(), Some("robin"));
+    assert_eq!(n.owner.as_deref(), Some("riley"));
     assert_eq!(n.review, Some(jiff::civil::date(2027, 2, 22)));
     assert_eq!(n.key, "w/r.md");
     assert_eq!(n.links, vec!["x"]);
@@ -395,10 +397,10 @@ fn a_set_value_reads_back_as_written() {
 #[test]
 fn set_keeps_crlf_line_ends() {
     let mut split = Split::parse("---\r\ntitle: x\r\n---\r\nbody\r\n");
-    fm_of(&mut split).set("owner", "robin").unwrap();
+    fm_of(&mut split).set("owner", "riley").unwrap();
     assert_eq!(
         split.render(),
-        "---\r\ntitle: x\r\nowner: robin\r\n---\r\nbody\r\n"
+        "---\r\ntitle: x\r\nowner: riley\r\n---\r\nbody\r\n"
     );
 }
 

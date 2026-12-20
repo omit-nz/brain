@@ -3,12 +3,15 @@
 
 use std::fs;
 use std::process::{Output, Stdio};
+
+use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 use brain_reflex::{Point, REGISTRY, TRACES, decide};
 use omit_agent_trace::{Run, Store};
 
 use super::Home;
+use super::mcp::Mcp;
 
 fn hook(h: &Home, args: &[&str], payload: &str) -> Output {
     h.brain()
@@ -52,6 +55,24 @@ fn a_hook_drops_runs_past_their_age() {
     assert_eq!(aged, 0);
 }
 
+/// Codex's hooks take the door Claude Code's do: the same words, the same run, under its own name.
+#[test]
+fn a_codex_hook_runs_as_a_claude_code_hook_does() {
+    let h = Home::new();
+    h.init();
+    for args in [
+        &["--door", "codex", "prompt"][..],
+        &["--door=codex", "prompt"],
+    ] {
+        quiet(&hook(&h, args, r#"{"session_id":"s-1","prompt":"hi"}"#));
+    }
+    let db = rusqlite::Connection::open(h.home.path().join("data/traces.db")).unwrap();
+    let runs: i64 = db
+        .query_row("SELECT count(*) FROM runs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(runs, 2);
+}
+
 #[test]
 fn a_hook_records_a_run_that_replays() {
     let h = Home::new();
@@ -69,7 +90,7 @@ fn a_hook_records_a_run_that_replays() {
     let env = brain_reflex::Env {
         data: h.home.path().join("data"),
         vault: h.vault.path().into(),
-        me: "robin".into(),
+        me: "riley".into(),
         clock: std::sync::Arc::new(brain_platform::clock::SystemClock),
         indexes: Vec::new(),
         trace_wait: brain_reflex::TRACE_WAIT,
@@ -135,4 +156,471 @@ fn a_hook_error_line_holds_no_payload_text() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.starts_with("brain: hook prompt:"), "{said}");
     assert!(!said.contains("zeppelin-sentinel"), "{said}");
+}
+
+/// What Antigravity's CLI sent to each hook of one turn, scrubbed to made-up kiln text.
+fn captured(n: usize) -> String {
+    include_str!("../fixtures/antigravity-hooks.jsonl")
+        .lines()
+        .nth(n)
+        .unwrap()
+        .to_string()
+}
+
+const CONVERSATION: &str = "00000000-0000-4000-8000-000000000001";
+
+fn said(h: &Home, args: &[&str], payload: &str) -> Value {
+    let out = hook(h, args, payload);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("not JSON: {out:?}"))
+}
+
+#[test]
+fn antigravity_hook_points_emit_strict_protojson_handle_omitted_proto3_zeros_and_emit_empty_object_on_unknown_flag()
+ {
+    let h = Home::new();
+    let push = h.home.path().join("data/push");
+    // Before setup the offer is made, and nothing of a session is written.
+    let offer = said(
+        &h,
+        &["--door", "antigravity", "session-start"],
+        &captured(0),
+    );
+    let keys: Vec<_> = offer.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["injectSteps"], "{offer}");
+    let text = offer["injectSteps"][0]["systemMessage"]["systemMessage"]
+        .as_str()
+        .unwrap();
+    assert!(text.contains("setup has not run"), "{text}");
+    assert_eq!(
+        said(&h, &["--door=antigravity", "prompt"], &captured(1)),
+        json!({})
+    );
+    assert!(!push.exists());
+
+    h.init();
+    // Configured, a start marks the session running in a private folder.
+    said(
+        &h,
+        &["--door", "antigravity", "session-start"],
+        &captured(0),
+    );
+    let live = push.join(format!("{CONVERSATION}.live"));
+    assert!(live.is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&push).unwrap().permissions().mode() & 0o077, 0);
+    }
+    // A second step within the hour leaves the mark as it was.
+    let before = fs::metadata(&live).unwrap().modified().unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    for line in [1, 3] {
+        said(&h, &["--door", "antigravity", "prompt"], &captured(line));
+    }
+    let omitted = captured(1).replace(r#""invocationNum":0,"#, "");
+    assert!(!omitted.contains("invocationNum"));
+    said(&h, &["--door", "antigravity", "prompt"], &omitted);
+    assert_eq!(fs::metadata(&live).unwrap().modified().unwrap(), before);
+
+    // Unknown flags, points and the Stop point say `{}` and trace nothing.
+    let traced = traces(&h).runs().unwrap().len();
+    for args in [
+        &["--bogus", "--door", "antigravity", "prompt"][..],
+        &["--door=antigravity", "unknown-point"],
+        &["--door", "antigravity", "stop"],
+        &["--door", "antigravity"],
+        &["--door"],
+    ] {
+        let line = if args.contains(&"stop") { 6 } else { 1 };
+        let out = hook(&h, args, &captured(line));
+        assert_eq!(out.status.code(), Some(0));
+        let said = String::from_utf8_lossy(&out.stdout);
+        // `--door` alone is no door, so it is Claude Code's silence.
+        let want = if args.iter().any(|a| a.contains("antigravity")) {
+            "{}"
+        } else {
+            ""
+        };
+        assert_eq!(said.trim(), want, "{args:?}");
+    }
+    assert_eq!(traces(&h).runs().unwrap().len(), traced);
+}
+
+pub(super) fn plugin_on(h: &Home) {
+    let hooks = h
+        .user
+        .path()
+        .join(".gemini/config/plugins/brain/hooks.json");
+    fs::create_dir_all(hooks.parent().unwrap()).unwrap();
+    fs::write(hooks, "{}").unwrap();
+}
+
+fn push_files(h: &Home) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(h.home.path().join("data/push"))
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+pub(super) fn step(conversation: &str, number: u64) -> String {
+    json!({"conversationId": conversation, "hookEventName": "PreInvocation", "invocationNum": number})
+        .to_string()
+}
+
+pub(super) fn stop(conversation: &str, extra: Value) -> String {
+    let mut payload = json!({"conversationId": conversation, "hookEventName": "Stop",
+        "terminationReason": "NO_TOOL_CALL", "continuationActive": false});
+    payload
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    payload.to_string()
+}
+
+fn start(h: &Home, conversation: &str) {
+    let payload = json!({"conversationId": conversation, "hookEventName": "SessionStart"});
+    said(
+        h,
+        &["--door", "antigravity", "session-start"],
+        &payload.to_string(),
+    );
+}
+
+fn post_as(h: &Home, room: &str, author: &str, text: &str) {
+    h.run(&["room", "post", text, "--room", room, "--as", author]);
+}
+
+fn reason(said: &Value) -> &str {
+    said["reason"].as_str().unwrap_or_default()
+}
+
+#[test]
+fn room_join_asks_for_a_live_conversation_and_a_plugin_that_is_on() {
+    let h = Home::new();
+    h.init();
+    let mut m = Mcp::through(&h, "antigravity", &[], &[]);
+    let join = |m: &mut Mcp, session: Value| {
+        m.text(
+            "room_join",
+            json!({"room": "squads", "as": "agent-a", "session": session}),
+        )
+        .0
+    };
+    // No plugin: the command is the way, and nothing is written.
+    start(&h, "conv-a");
+    let said = join(&mut m, json!("conv-a"));
+    assert!(
+        said.contains("Connect Antigravity hooks with `brain connect antigravity`"),
+        "{said}"
+    );
+    plugin_on(&h);
+    // A prose slug, no session and a conversation no hook has touched are no conversation.
+    for session in [
+        json!("dont-forget-the-acme-pricing-deal"),
+        json!(null),
+        json!("conv-never"),
+    ] {
+        let said = join(&mut m, session);
+        assert!(
+            said.contains("Pass session (your Conversation ID) to room_join"),
+            "{said}"
+        );
+    }
+    assert_eq!(push_files(&h), ["conv-a.live"]);
+    // A conversation whose last step was three hours ago is not live.
+    let live = h.home.path().join("data/push/conv-a.live");
+    let old = fs::metadata(&live).unwrap().modified().unwrap() - Duration::from_secs(3 * 3600);
+    fs::File::options()
+        .write(true)
+        .open(&live)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    assert!(join(&mut m, json!("conv-a")).contains("Pass session"));
+    // A live one joins, and a later conversation taking the name is told the first lost it.
+    start(&h, "conv-a");
+    let said = join(&mut m, json!("conv-a"));
+    assert!(
+        said.contains(
+            "Joined squads as agent-a for conversation conv-a. New posts arrive automatically"
+        ),
+        "{said}"
+    );
+    assert!(h.home.path().join("data/push/conv-a.json").is_file());
+    start(&h, "conv-b");
+    let said = join(&mut m, json!("conv-b"));
+    assert!(
+        said.contains("Another session following squads as agent-a no longer hears it."),
+        "{said}"
+    );
+    // Claude Code's door has no conversation to name.
+    let mut cc = Mcp::through(&h, "claude-code", &[], &[]);
+    let said = cc
+        .text(
+            "room_join",
+            json!({"room": "other", "as": "agent-c", "session": "conv-a"}),
+        )
+        .0;
+    assert!(
+        !said.contains("conversation conv-a") && !said.contains("Pass session"),
+        "{said}"
+    );
+    assert!(
+        !fs::read_to_string(h.home.path().join("data/push/conv-a.json"))
+            .unwrap()
+            .contains("agent-c")
+    );
+}
+
+#[test]
+fn room_leave_follows_a_conversation_whose_plugin_went_off_and_makes_no_file_for_a_slug() {
+    let h = Home::new();
+    h.init();
+    plugin_on(&h);
+    let mut m = Mcp::through(&h, "antigravity", &[], &[]);
+    start(&h, "conv-a");
+    m.text(
+        "room_join",
+        json!({"room": "squads", "as": "agent-a", "session": "conv-a"}),
+    );
+    let slug = "dont-forget-the-acme-pricing-deal";
+    let said = m
+        .text(
+            "room_leave",
+            json!({"room": "squads", "as": "agent-a", "session": slug}),
+        )
+        .0;
+    assert_eq!(said, "This session was not following squads.");
+    assert!(
+        push_files(&h).iter().all(|f| !f.contains("acme")),
+        "{:?}",
+        push_files(&h)
+    );
+    fs::write(
+        h.user.path().join(".gemini/config/config.json"),
+        r#"{"plugins":{"brain":{"enabled":false}}}"#,
+    )
+    .unwrap();
+    let said = m
+        .text(
+            "room_leave",
+            json!({"room": "squads", "as": "agent-a", "session": "conv-a"}),
+        )
+        .0;
+    assert_eq!(said, "Left squads.");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_idle_watch_a_join_names_leaves_the_hooks_hearing_the_room() {
+    let h = Home::new();
+    h.init();
+    plugin_on(&h);
+    let mut m = Mcp::through(&h, "antigravity", &[], &[]);
+    start(&h, "conv-a");
+    let joined = m
+        .text(
+            "room_join",
+            json!({"room": "squads", "as": "agent-a", "session": "conv-a"}),
+        )
+        .0;
+    let command = joined
+        .split("run one background task: ")
+        .nth(1)
+        .and_then(|rest| rest.lines().next())
+        .unwrap()
+        .to_string();
+    post_as(&h, "squads", "agent-b", "woke the idle watch");
+    let woke = std::process::Command::new("sh")
+        .args(["-c", &command])
+        .env("BRAIN_HOME", h.home.path())
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&woke.stdout).contains("woke the idle watch"));
+    post_as(&h, "squads", "agent-b", "after the wake");
+    let step_said = said(&h, &["--door", "antigravity", "prompt"], &step("conv-a", 3));
+    let text = step_said["injectSteps"][0]["systemMessage"]["systemMessage"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(text.contains("after the wake"), "{step_said}");
+}
+
+#[test]
+fn a_step_and_a_stop_deliver_a_followed_rooms_posts_and_mark_them_after_they_are_out() {
+    let h = Home::new();
+    h.init();
+    plugin_on(&h);
+    let mut m = Mcp::through(&h, "antigravity", &[], &[]);
+    start(&h, "conv-a");
+    m.text(
+        "room_join",
+        json!({"room": "squads", "as": "agent-a", "session": "conv-a"}),
+    );
+    post_as(&h, "squads", "agent-a", "my own words");
+    post_as(&h, "squads", "agent-b", "word from the other");
+    let ours = |said: &Value| {
+        said["injectSteps"][0]["systemMessage"]["systemMessage"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let first = ours(&said(
+        &h,
+        &["--door", "antigravity", "prompt"],
+        &step("conv-a", 3),
+    ));
+    assert!(
+        first.contains("word from the other") && !first.contains("my own words"),
+        "{first}"
+    );
+    assert_eq!(
+        said(&h, &["--door", "antigravity", "prompt"], &step("conv-a", 4)),
+        json!({})
+    );
+
+    // A reader that is gone when the hook speaks leaves the post unmarked: it is said again.
+    post_as(&h, "squads", "agent-b", "word after the pipe broke");
+    let mut child = h
+        .command()
+        .args(["hook", "--door", "antigravity", "stop"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    {
+        use std::io::Write;
+        let _ = child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stop("conv-a", json!({})).as_bytes());
+    }
+    assert!(child.wait().unwrap().success());
+    let again = said(
+        &h,
+        &["--door", "antigravity", "stop"],
+        &stop("conv-a", json!({})),
+    );
+    assert_eq!(again["decision"], "continue");
+    assert!(
+        reason(&again).contains("word after the pipe broke"),
+        "{again}"
+    );
+    // Marked now.
+    assert_eq!(
+        said(
+            &h,
+            &["--door", "antigravity", "stop"],
+            &stop("conv-a", json!({}))
+        ),
+        json!({})
+    );
+}
+
+#[test]
+fn stop_hook_continues_on_omitted_continuation_active_and_stops_across_all_other_termination_reasons()
+ {
+    let h = Home::new();
+    h.init();
+    plugin_on(&h);
+    let mut m = Mcp::through(&h, "antigravity", &[], &[]);
+    start(&h, "conv-a");
+    m.text(
+        "room_join",
+        json!({"room": "squads", "as": "agent-a", "session": "conv-a"}),
+    );
+    post_as(&h, "squads", "agent-b", "a post for the end");
+    let args = ["--door", "antigravity", "stop"];
+    let ended = |extra: Value| said(&h, &args, &stop("conv-a", extra));
+    for reason in [
+        "MAX_INVOCATIONS",
+        "MAX_FORCED_INVOCATIONS",
+        "MAX_TOKEN_BUDGET_EXCEEDED",
+        "ERROR",
+        "USER_CANCELED",
+        "TERMINAL_STEP_TYPE",
+        "TERMINAL_CUSTOM_HOOK",
+        "INJECTED_RESPONSE",
+    ] {
+        assert_eq!(
+            ended(json!({"terminationReason": reason})),
+            json!({}),
+            "{reason}"
+        );
+    }
+    assert_eq!(ended(json!({"continuationActive": true})), json!({}));
+    let omitted = r#"{"conversationId":"conv-a","terminationReason":"NO_TOOL_CALL"}"#;
+    assert_eq!(said(&h, &args, omitted)["decision"], "continue");
+}
+
+#[test]
+fn a_followed_room_is_read_past_a_page_of_the_readers_own_posts() {
+    let h = Home::new();
+    h.init();
+    plugin_on(&h);
+    let mut m = Mcp::through(&h, "antigravity", &[], &[]);
+    start(&h, "conv-a");
+    m.text(
+        "room_join",
+        json!({"room": "squads", "as": "agent-a", "session": "conv-a"}),
+    );
+    let args = ["--door", "antigravity", "stop"];
+    let end = stop("conv-a", json!({}));
+    // More own posts than a page hold nothing to say, and all are marked.
+    for n in 0..55 {
+        post_as(&h, "squads", "agent-a", &format!("own {n}"));
+    }
+    assert_eq!(said(&h, &args, &end), json!({}));
+    // And past them, a colleague's is still heard.
+    for n in 0..55 {
+        post_as(&h, "squads", "agent-a", &format!("again {n}"));
+    }
+    post_as(&h, "squads", "agent-b", "the one that matters");
+    let said = said(&h, &args, &end);
+    assert!(reason(&said).contains("the one that matters"), "{said}");
+    assert_eq!(self::said(&h, &args, &end), json!({}));
+}
+
+#[test]
+fn a_step_writes_the_readers_stamp_at_most_every_thirty_seconds() {
+    let h = Home::new();
+    h.init();
+    plugin_on(&h);
+    let mut m = Mcp::through(&h, "antigravity", &[], &[]);
+    start(&h, "conv-a");
+    m.text(
+        "room_join",
+        json!({"room": "squads", "as": "agent-a", "session": "conv-a"}),
+    );
+    let readers = h.home.path().join("data/room-readers");
+    let stamp = || {
+        let name = fs::read_dir(&readers)
+            .unwrap()
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().ends_with(".read"))
+            .unwrap();
+        name.path()
+    };
+    let modified = |p: &std::path::Path| fs::metadata(p).unwrap().modified().unwrap();
+    said(&h, &["--door", "antigravity", "prompt"], &step("conv-a", 1));
+    let first = modified(&stamp());
+    std::thread::sleep(Duration::from_millis(30));
+    said(&h, &["--door", "antigravity", "prompt"], &step("conv-a", 2));
+    assert_eq!(modified(&stamp()), first);
+    let old = first - Duration::from_secs(60);
+    fs::File::options()
+        .write(true)
+        .open(stamp())
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    said(&h, &["--door", "antigravity", "prompt"], &step("conv-a", 3));
+    assert!(modified(&stamp()) > old + Duration::from_secs(30));
 }

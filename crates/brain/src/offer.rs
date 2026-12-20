@@ -142,10 +142,16 @@ pub fn before_setup(
     clock: &dyn Clock,
     point: Point,
 ) -> anyhow::Result<Option<String>> {
-    if point != Point::SessionStart || !take(data, clock)? {
-        return Ok(None);
-    }
-    Ok(context(point, &[OFFER.to_string()]))
+    Ok(before_setup_text(data, clock, point)?.and_then(|text| context(point, &[text.to_string()])))
+}
+
+/// The offer's words, for a door that puts them in its own JSON.
+pub fn before_setup_text(
+    data: &Path,
+    clock: &dyn Clock,
+    point: Point,
+) -> anyhow::Result<Option<&'static str>> {
+    Ok((point == Point::SessionStart && take(data, clock)?).then_some(OFFER))
 }
 
 /// Sets aside a state that cannot be read, unless another process holds the lock.

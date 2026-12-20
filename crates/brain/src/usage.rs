@@ -3,12 +3,14 @@
 //! takes text. A count is never the reason an action fails.
 
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context;
 use brain_index::activity::{self, Activity};
-use brain_index::{Found, Index, embed, is_gap};
+use brain_index::infer::InferBusy;
+use brain_index::rerank::Reranker;
+use brain_index::{Found, Index, is_gap};
 use brain_note::Place;
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
@@ -29,14 +31,13 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 /// How far back a run sends days it missed.
 const CATCH_UP_DAYS: i64 = 7;
 
-/// The activity store beside the index.
-pub fn store(dirs: &Dirs) -> PathBuf {
-    dirs.data.join("activity.db")
-}
-
-/// Runs `record` against the store; what cannot be saved prints one line and is dropped.
-fn record(store: &Path, record: impl FnOnce(&Activity) -> anyhow::Result<()>) {
-    if let Err(e) = Activity::open(store).and_then(|a| record(&a)) {
+/// Runs `record` against the activity of the data folder `data`; what cannot be saved prints one line and is dropped.
+fn record(data: &Path, record: impl FnOnce(&Activity) -> anyhow::Result<()>) {
+    if let Err(e) = Activity::open(data).and_then(|a| record(&a)) {
+        // Nothing is counted until a writer has made the store.
+        if e.is::<brain_index::store::Updating>() {
+            return;
+        }
         eprintln!(
             "{}",
             terminal(&format!("brain: a usage count was not saved: {e:#}"))
@@ -45,8 +46,8 @@ fn record(store: &Path, record: impl FnOnce(&Activity) -> anyhow::Result<()>) {
 }
 
 /// Adds one to `event` today.
-pub fn count(store: &Path, today: Date, event: Event, door: Option<Door>) {
-    record(store, |a| a.count(today, event, door));
+pub fn count(data: &Path, today: Date, event: Event, door: Option<Door>) {
+    record(data, |a| a.count(today, event, door));
 }
 
 /// A search's time as one of four buckets, so the count says how fast without saying when.
@@ -60,6 +61,7 @@ pub fn latency(ms: u128) -> Event {
 }
 
 /// A gap this process logged, kept so a save that answers it can take it back.
+#[derive(Clone)]
 pub struct Logged {
     pub id: i64,
     pub day: Date,
@@ -67,19 +69,44 @@ pub struct Logged {
     pub query: String,
 }
 
+/// The gap a search fell in: one it logged, or one already open that it asked again.
+pub struct Asked {
+    gap: Logged,
+    new: bool,
+}
+
+impl Asked {
+    /// Keeps the gap in `held` if this process logged it. Asked again, a gap it holds was last
+    /// asked now, so a save soon after the latest asking still takes it back; one another
+    /// process logged is not this one's to take back.
+    pub fn hold(self, held: &mut Vec<Logged>) {
+        match held.iter_mut().find(|h| h.id == self.gap.id) {
+            Some(h) => h.at = self.gap.at,
+            None if self.new => held.push(self.gap),
+            None => {}
+        }
+    }
+}
+
+/// Lets go of the gaps a save `judged` and did not keep. The save judged a copy, so a gap asked
+/// meanwhile is still in `held`, as it was asked.
+pub fn let_go(held: &mut Vec<Logged>, judged: &[i64], kept: &[Logged]) {
+    held.retain(|h| !judged.contains(&h.id) || kept.iter().any(|k| k.id == h.id));
+}
+
 /// What every door records after a search: the question and its speed, and either the gap (its
 /// question kept in the gap log, never in a count) or, when a kept note answered, the answer.
 pub fn searched(
-    store: &Path,
+    data: &Path,
     clock: &dyn Clock,
     door: Door,
     query: &str,
     found: &Found,
     ms: u128,
-) -> Option<Logged> {
+) -> Option<Asked> {
     let today = clock.today();
-    let mut logged = None;
-    record(store, |a| {
+    let mut asked = None;
+    record(data, |a| {
         a.count(today, Event::Question, Some(door))?;
         a.count(today, latency(ms), Some(door))?;
         if is_gap(found) {
@@ -89,14 +116,22 @@ pub fn searched(
                 &found.hits
             };
             let area = gaps::area(shown);
-            let id = a.log_gap(clock.now(), door, query, area.as_deref())?;
-            logged = Some(Logged {
-                id,
-                day: today,
-                at: clock.now(),
-                query: query.to_string(),
+            let at = clock.now();
+            let (id, new) = a.log_gap(at, door, query, area.as_deref())?;
+            asked = Some(Asked {
+                gap: Logged {
+                    id,
+                    day: today,
+                    at,
+                    query: query.to_string(),
+                },
+                new,
             });
-            a.count(today, Event::GapLogged, Some(door))
+            // A question whose gap is already open is that gap asked again, not a new one.
+            if new {
+                a.count(today, Event::GapLogged, Some(door))?;
+            }
+            Ok(())
         } else if found
             .hits
             .iter()
@@ -107,7 +142,7 @@ pub fn searched(
             Ok(())
         }
     });
-    logged
+    asked
 }
 
 /// How long after a search a save still takes its gap back: a longer wait was a real miss.
@@ -116,25 +151,38 @@ const BEFORE_A_SAVE: SignedDuration = SignedDuration::from_hours(1);
 /// Takes back each recent one of `logged` that the note just saved answers: the search before a
 /// save finds nothing because the thing is new, which is no miss.
 pub fn withdraw(
-    store: &Path,
+    data: &Path,
     now: Timestamp,
     door: Door,
     logged: &mut Vec<Logged>,
     (title, body): &(String, String),
+    reranker: Option<&dyn Reranker>,
 ) {
     logged.retain(|gap| now.duration_since(gap.at) <= BEFORE_A_SAVE);
-    if embed::runtime().is_err() {
+    let Some(reranker) = reranker else {
         return;
-    }
-    logged.retain(|gap| match brain_index::answers(&gap.query, title, body) {
-        Ok(true) => {
-            record(store, |a| a.withdraw_gap(gap.id, gap.day, door));
-            false
+    };
+    // A host with no room is asked once: the rest wait for the recheck with it.
+    let mut busy = false;
+    logged.retain(|gap| {
+        if busy {
+            return true;
         }
-        Ok(false) => true,
-        Err(e) => {
-            eprintln!("{}", terminal(&format!("brain: a gap was kept: {e:#}")));
-            true
+        match brain_index::answers(&gap.query, title, body, reranker) {
+            Ok(true) => {
+                record(data, |a| a.withdraw_gap(gap.id, gap.day, door));
+                false
+            }
+            Ok(false) => true,
+            // The hourly recheck takes it back once the host has room.
+            Err(e) if e.downcast_ref::<InferBusy>().is_some() => {
+                busy = true;
+                true
+            }
+            Err(e) => {
+                eprintln!("{}", terminal(&format!("brain: a gap was kept: {e:#}")));
+                true
+            }
         }
     });
 }
@@ -148,7 +196,7 @@ pub fn show(dirs: &Dirs, today: Date) -> anyhow::Result<()> {
         "Usage sending: off".into()
     }];
     lines.push("Today so far:".into());
-    let activity = Activity::open(&store(dirs))?;
+    let activity = Activity::open(&dirs.data)?;
     for (event, door, n) in activity.day(today)? {
         lines.push(format!(
             "{}  {}  {n}",
@@ -208,7 +256,7 @@ pub fn send_due(dirs: &Dirs, index: &Index, clock: &dyn Clock) -> anyhow::Result
         .check(&Config::load(dirs)?.vault)
         .is_ok()
         .then_some(index);
-    let activity = Activity::open(&store(dirs))?;
+    let activity = Activity::open(&dirs.data)?;
     let today = clock.today();
     // Nothing counted yet leaves nothing to send: the window starts today.
     let mut day =
@@ -251,7 +299,7 @@ pub fn send_due(dirs: &Dirs, index: &Index, clock: &dyn Clock) -> anyhow::Result
             } else if outcome.starts_with("refused") {
                 out.refused += 1;
             } else {
-                count(&store(dirs), today, Event::ErrorSend, None);
+                count(&dirs.data, today, Event::ErrorSend, None);
                 out.failed = Some(outcome);
                 break;
             }
@@ -365,7 +413,7 @@ fn install_key(dirs: &Dirs) -> anyhow::Result<SigningKey> {
 
 /// Marks a day that had sending off for part of it, so it is never sent.
 pub fn mark_switched(dirs: &Dirs, today: Date) -> anyhow::Result<()> {
-    Activity::open(&store(dirs))?.off(today)
+    Activity::open(&dirs.data)?.off(today)
 }
 
 /// `brain usage on|off`. Either way today had sending off for part of it, so it is never sent.
@@ -376,9 +424,65 @@ pub fn set(dirs: &Dirs, clock: &dyn Clock, send: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A data folder a writer has made, with every namespace of both files, for tests.
+#[cfg(test)]
+pub(crate) fn make(data: &Path) {
+    use brain_index::{activity::BRAIN_ACTIVITY_MIGRATIONS, db, files, sessions, store};
+    use brain_platform::fs::{Privacy, write_atomic};
+    let brain = data.join(files::BRAIN);
+    for migrations in [
+        store::MIGRATIONS,
+        sessions::BRAIN_SESSIONS_MIGRATIONS,
+        BRAIN_ACTIVITY_MIGRATIONS,
+        brain_hours::BRAIN_HOURS_MIGRATIONS,
+    ] {
+        drop(db::open(&brain, migrations, db::Durability::Full).unwrap());
+    }
+    let cache = data.join(files::CACHE);
+    let migrations = sessions::CACHE_SESSIONS_MIGRATIONS;
+    drop(db::open(&cache, migrations, db::Durability::Normal).unwrap());
+    let made = Path::new(files::BRAIN_MADE);
+    write_atomic(data, made, b"", Privacy::Private).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_gap_asked_again_was_last_asked_then_and_anothers_gap_is_not_held() {
+        let at = |s: &str| s.parse::<Timestamp>().unwrap();
+        let asked = |id, t, new| Asked {
+            gap: Logged {
+                id,
+                day: "2026-12-07".parse().unwrap(),
+                at: at(t),
+                query: "who signs the lease".into(),
+            },
+            new,
+        };
+        let mut held = Vec::new();
+        asked(1, "2026-12-07T10:00:00Z", true).hold(&mut held);
+        asked(1, "2026-12-07T10:30:00Z", false).hold(&mut held);
+        asked(2, "2026-12-07T10:40:00Z", false).hold(&mut held);
+        // A save judges a copy and keeps gap 1; asked again and joined by gap 3 meanwhile, the
+        // list holds both as they were asked.
+        let (judged, kept) = (vec![1], held.clone());
+        asked(1, "2026-12-07T10:50:00Z", false).hold(&mut held);
+        asked(3, "2026-12-07T10:55:00Z", true).hold(&mut held);
+        let_go(&mut held, &judged, &kept);
+        let times: Vec<_> = held.iter().map(|h| (h.id, h.at)).collect();
+        assert_eq!(
+            times,
+            vec![
+                (1, at("2026-12-07T10:50:00Z")),
+                (3, at("2026-12-07T10:55:00Z"))
+            ]
+        );
+        // One the save took back leaves.
+        let_go(&mut held, &[1, 3], &kept);
+        assert_eq!(held.len(), 1);
+    }
 
     #[test]
     fn latency_buckets_split_at_100_300_and_1000() {
@@ -416,14 +520,109 @@ mod withdrawal {
             "Unrelated".to_string(),
             "Nothing to do with it.".to_string(),
         );
+        make(dir.path());
+        withdraw(dir.path(), now, Door::Cli, &mut logged, &note, None);
+        let kept: Vec<_> = logged.iter().map(|g| g.at.to_string()).collect();
+        assert_eq!(kept, ["2026-12-05T02:00:00Z"]);
+    }
+
+    #[derive(Default)]
+    struct Busy(std::sync::atomic::AtomicUsize);
+
+    impl Reranker for Busy {
+        fn score(&self, _: &str, _: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(InferBusy { queue_depth: 16 }.into())
+        }
+
+        fn fingerprint(&self) -> &str {
+            "busy"
+        }
+    }
+
+    fn gap(query: &str) -> Logged {
+        Logged {
+            id: 1,
+            day: "2026-12-05".parse().unwrap(),
+            at: "2026-12-05T02:30:00Z".parse().unwrap(),
+            query: query.into(),
+        }
+    }
+
+    fn saved() -> (String, String) {
+        ("Kiln".into(), "The kiln shed door is green.".into())
+    }
+
+    /// The note just saved answers the gap by the reranker it is given, which is the daemon's
+    /// when one runs: this process loads none.
+    #[test]
+    fn a_save_that_answers_a_gap_takes_it_back_through_the_given_reranker() {
+        let dir = tempfile::tempdir().unwrap();
+        make(dir.path());
+        let now: Timestamp = "2026-12-05T03:00:00Z".parse().unwrap();
+        let mut logged = vec![
+            gap("what colour is the kiln shed door"),
+            gap("zeppelin dock"),
+        ];
+        let scorer = brain_index::rerank::WordOverlap;
         withdraw(
-            &dir.path().join("activity.db"),
+            dir.path(),
             now,
             Door::Cli,
             &mut logged,
-            &note,
+            &saved(),
+            Some(&scorer),
         );
-        let kept: Vec<_> = logged.iter().map(|g| g.at.to_string()).collect();
-        assert_eq!(kept, ["2026-12-05T02:00:00Z"]);
+        let kept: Vec<_> = logged.iter().map(|g| g.query.as_str()).collect();
+        assert_eq!(kept, ["zeppelin dock"]);
+    }
+
+    /// A host with no room is not asked again until the hourly recheck: the gap is kept, and the
+    /// person is told nothing.
+    #[test]
+    fn a_busy_host_keeps_the_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        make(dir.path());
+        let now: Timestamp = "2026-12-05T03:00:00Z".parse().unwrap();
+        let mut logged = vec![gap("what colour is the kiln shed door")];
+        withdraw(
+            dir.path(),
+            now,
+            Door::Cli,
+            &mut logged,
+            &saved(),
+            Some(&Busy::default()),
+        );
+        assert_eq!(logged.len(), 1);
+    }
+
+    /// A busy host is asked once, not once for every gap held.
+    #[test]
+    fn a_busy_host_is_asked_once() {
+        let dir = tempfile::tempdir().unwrap();
+        make(dir.path());
+        let now: Timestamp = "2026-12-05T03:00:00Z".parse().unwrap();
+        let mut logged = vec![gap("kiln shed door"), gap("glaze shelf"), gap("wood stack")];
+        let busy = Busy::default();
+        withdraw(
+            dir.path(),
+            now,
+            Door::Cli,
+            &mut logged,
+            &saved(),
+            Some(&busy),
+        );
+        assert_eq!(logged.len(), 3);
+        assert_eq!(busy.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn no_reranker_keeps_every_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        make(dir.path());
+        let now: Timestamp = "2026-12-05T03:00:00Z".parse().unwrap();
+        let mut logged = vec![gap("what colour is the kiln shed door")];
+        withdraw(dir.path(), now, Door::Cli, &mut logged, &saved(), None);
+        assert_eq!(logged.len(), 1);
     }
 }

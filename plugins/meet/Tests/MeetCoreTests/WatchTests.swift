@@ -515,7 +515,7 @@ private func close(_ lengths: [Double], _ seconds: Double) -> Bool {
 }
 
 @Test func `a named source that cannot be used is an error and never no source`() throws {
-    var env = Env(notes: URL(fileURLWithPath: "/n"), work: URL(fileURLWithPath: "/w"), me: "robin")
+    var env = Env(notes: URL(fileURLWithPath: "/n"), work: URL(fileURLWithPath: "/w"), me: "riley")
     let transport: (URL) -> Transport = { _ in { _ in (200, Data()) } }
     #expect(try configuredSource(env, transport: transport) == nil)
     env.tokenFile = "/brain/token"
@@ -613,7 +613,7 @@ private struct Slow: Spawned {
 }
 
 @Test func `an http source is refused`() throws {
-    var env = Env(notes: URL(fileURLWithPath: "/n"), work: URL(fileURLWithPath: "/w"), me: "robin")
+    var env = Env(notes: URL(fileURLWithPath: "/n"), work: URL(fileURLWithPath: "/w"), me: "riley")
     let transport: (URL) -> Transport = { _ in { _ in (200, Data()) } }
     #expect(throws: SourceError.unset) { try source(env, transport: transport) }
     env.tokenFile = "/brain/token"

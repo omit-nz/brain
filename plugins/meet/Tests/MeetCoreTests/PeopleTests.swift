@@ -75,7 +75,7 @@ func brainPeople(_ fake: FakePeople, brain: String? = "/usr/local/bin/brain") ->
 
 @Test func people_absent_records_on_meet_consent_alone() {
     let fake = FakePeople()
-    let env = ["BRAIN_NOTES": "/n", "BRAIN_WORK": "/w", "BRAIN_ME": "robin", "BRAIN_BIN": "/usr/local/bin/brain"]
+    let env = ["BRAIN_NOTES": "/n", "BRAIN_WORK": "/w", "BRAIN_ME": "riley", "BRAIN_BIN": "/usr/local/bin/brain"]
     #expect(BrainPeople(Env.from(env)!, terminal: FakeTerminal(), spawn: fake.spawn) == nil)
     #expect(BrainPeople(Env.from(env.merging(["BRAIN_PEOPLE": "0"]) { $1 })!, terminal: FakeTerminal(), spawn: fake.spawn) == nil)
     #expect(BrainPeople(Env.from(env.merging(["BRAIN_PEOPLE": "1"]) { $1 })!, terminal: FakeTerminal(), spawn: fake.spawn) != nil)
@@ -192,7 +192,7 @@ func brainPeople(_ fake: FakePeople, brain: String? = "/usr/local/bin/brain") ->
     let start = DispatchSemaphore(value: 0)
     let terminal = FakeTerminal()
     let begun = OSAllocatedUnfairLock(initialState: 0)
-    let env = try #require(Env.from(["BRAIN_NOTES": "/n", "BRAIN_WORK": "/w", "BRAIN_ME": "robin", "BRAIN_BIN": "/usr/local/bin/brain", "BRAIN_PEOPLE": "1"]))
+    let env = try #require(Env.from(["BRAIN_NOTES": "/n", "BRAIN_WORK": "/w", "BRAIN_ME": "riley", "BRAIN_BIN": "/usr/local/bin/brain", "BRAIN_PEOPLE": "1"]))
     let people = try #require(
         BrainPeople(env, terminal: terminal) { run in
             begun.withLock { $0 += 1 }
