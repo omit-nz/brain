@@ -15,7 +15,10 @@ use crate::config::Config;
 use crate::daemon::{self, writer_lock};
 use crate::out::terminal;
 
-use super::{Conversation, Outcome, Provider, Rendered, conversation, memory, parse_export, write};
+use super::{
+    Conversation, Outcome, Provider, Rendered, conversation, export_memory, memory, parse_export,
+    write,
+};
 
 pub struct Made {
     pub notes: Vec<Rendered>,
@@ -40,12 +43,10 @@ pub fn notes(
     if let Some(file) = file {
         let mut by_id: BTreeMap<String, Conversation> = BTreeMap::new();
         let export = parse_export(provider, file)?;
-        // What the person pasted is the memory note; the export's own only fills in when they
-        // pasted none.
-        if pasted.is_none()
-            && let Some(text) = &export.memory
-        {
-            out.push(memory(provider, text, me)?);
+        // The export's memory is a note of its own, so a later export never writes over what
+        // the person pasted.
+        if let Some(text) = &export.memory {
+            out.push(export_memory(provider, text, me)?);
         }
         for c in export.conversations {
             match by_id.get(&c.id) {
@@ -192,7 +193,7 @@ mod tests {
     }
 
     #[test]
-    fn pasted_memory_wins_over_the_exports_and_a_bad_file_is_refused() {
+    fn pasted_memory_and_the_exports_are_two_notes_and_a_bad_file_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         put(
             dir.path(),
@@ -202,13 +203,42 @@ mod tests {
         put(dir.path(), "conversations.json", b"[]");
         let pasted = put(dir.path(), "pasted.txt", b"from the person");
         let made = notes(Provider::Claude, Some(dir.path()), Some(&pasted), "me").unwrap();
-        assert_eq!(made.notes.len(), 1);
-        assert!(made.notes[0].text.contains("from the person"));
-        assert!(!made.notes[0].text.contains("from the export"));
+        assert_eq!(made.notes.len(), 2);
+        let named = |name: &str| {
+            let n = made.notes.iter().find(|n| n.rel.ends_with(name)).unwrap();
+            n.text.as_str()
+        };
+        assert!(named("claude-memory.md").contains("from the person"));
+        assert!(!named("claude-memory.md").contains("from the export"));
+        assert!(named("claude-export-memory.md").contains("from the export"));
 
         let bad = put(dir.path(), "bad.txt", b"\xff\xfe");
         assert!(notes(Provider::ChatGpt, None, Some(&bad), "me").is_err());
         let empty = put(dir.path(), "empty.txt", b"  \n");
         assert!(notes(Provider::ChatGpt, None, Some(&empty), "me").is_err());
+    }
+
+    #[test]
+    fn a_later_import_without_memory_keeps_the_pasted_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        put(
+            dir.path(),
+            "memories.json",
+            br#"[{"conversations_memory":"from the export"}]"#,
+        );
+        put(dir.path(), "conversations.json", b"[]");
+        let pasted = put(dir.path(), "pasted.txt", b"from the person");
+        let first = notes(Provider::Claude, Some(dir.path()), Some(&pasted), "me").unwrap();
+        write(vault.path(), &first.notes).unwrap();
+        let again = notes(Provider::Claude, Some(dir.path()), None, "me").unwrap();
+        write(vault.path(), &again.notes).unwrap();
+        let folder = vault.path().join("ai-history/claude");
+        let all: String = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        assert!(all.contains("from the person"), "{all}");
+        assert!(all.contains("from the export"), "{all}");
     }
 }

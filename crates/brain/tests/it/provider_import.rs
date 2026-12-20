@@ -134,7 +134,7 @@ fn a_claude_export_gives_its_conversations_and_its_memory() {
     assert!(out.contains("2 new"), "{out}");
     let notes = snapshot(&h.vault.path().join("ai-history/claude"));
     assert_eq!(notes.len(), 2, "{:?}", notes.keys());
-    let memory = String::from_utf8(notes["claude-memory.md"].clone()).unwrap();
+    let memory = String::from_utf8(notes["claude-export-memory.md"].clone()).unwrap();
     assert!(memory.contains("likes short reports"), "{memory}");
 }
 

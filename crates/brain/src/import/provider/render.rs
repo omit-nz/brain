@@ -177,20 +177,52 @@ fn conversation_in_parts(
 /// as they pasted them.
 pub fn memory(provider: Provider, pasted: &str, me: &str) -> anyhow::Result<Rendered> {
     let title = format!("{} memory and instructions", provider.assistant());
+    memory_note(
+        provider,
+        "memory",
+        &title,
+        "copied from its settings page",
+        pasted,
+        me,
+    )
+}
+
+/// The note for the memory `provider`'s own export carries. Its own file and id, so a later
+/// export never writes over the words the person pasted.
+pub fn export_memory(provider: Provider, text: &str, me: &str) -> anyhow::Result<Rendered> {
+    let title = format!("{} memory from its export", provider.assistant());
+    memory_note(
+        provider,
+        "export-memory",
+        &title,
+        "as its data export holds it",
+        text,
+        me,
+    )
+}
+
+fn memory_note(
+    provider: Provider,
+    name: &str,
+    title: &str,
+    from: &str,
+    text: &str,
+    me: &str,
+) -> anyhow::Result<Rendered> {
     let body = format!(
-        "# {title}\n\nWhat {} keeps about this person, copied from its settings page.\n\n{}\n",
+        "# {title}\n\nWhat {} keeps about this person, {from}.\n\n{}\n",
         provider.assistant(),
-        pasted.trim()
+        text.trim()
     );
-    let id = id_of(&format!("{}\0memory", provider.slug()));
+    let id = id_of(&format!("{}\0{name}", provider.slug()));
     Ok(Rendered {
         rel: PathBuf::from("ai-history")
             .join(provider.slug())
-            .join(format!("{}-memory.md", provider.slug())),
+            .join(format!("{}-{name}.md", provider.slug())),
         text: note(
             &id,
             &[
-                ("title", &title),
+                ("title", title),
                 ("kind", Kind::Knowledge.as_str()),
                 ("source", provider.slug()),
             ],
