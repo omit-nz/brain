@@ -309,6 +309,10 @@ fn a_store_busy_past_its_wait_still_records_the_call() {
     held.execute_batch("BEGIN IMMEDIATE").unwrap();
     let asked = Instant::now();
     m.text("due", json!({}));
+    // Six seconds: past the five the store's first open waits, so that open fails and only a try
+    // again can record the call, and well inside the four seconds tried again after it, each try
+    // waiting its own five. A slow runner that starts the first open late lets it see the store
+    // free and pass without the retry, which is a pass, never a false red.
     std::thread::sleep(Duration::from_secs(6).saturating_sub(asked.elapsed()));
     held.execute_batch("COMMIT").unwrap();
     // The exit waits for the record still being tried.
@@ -512,6 +516,35 @@ fn a_trace_store_that_is_a_link_is_not_tried_again() {
     };
     let took = asked.elapsed();
     assert!(said.contains("is a link"), "{said}");
+    // Tried again, it would be said after the four seconds of `AGAIN`; said at once, it takes one
+    // failed open and a line to stderr. Two seconds sits halfway, so a slow runner has two
+    // seconds of slack before a false red, and a retry two seconds before it passes.
+    assert!(took < Duration::from_secs(2), "said after {took:?}");
+}
+
+/// A trace store made by a newer release is not tried again either: it stays newer, so the call is
+/// said as not traced at once.
+#[test]
+fn a_trace_store_from_a_newer_release_is_not_tried_again() {
+    let h = one_note();
+    let data = h.home.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    db(&h).pragma_update(None, "user_version", 99).unwrap();
+    let mut m = Mcp::start(&h);
+    let asked = Instant::now();
+    let (text, err) = m.text("room_list", json!({}));
+    assert!(!err && text.starts_with("No rooms yet"), "{text}");
+    let err = h.home.path().join("mcp.err");
+    let said = loop {
+        let said = fs::read_to_string(&err).unwrap_or_default();
+        if said.contains("not traced") || asked.elapsed() > Duration::from_secs(10) {
+            break said;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let took = asked.elapsed();
+    assert!(said.contains("made by a newer release"), "{said}");
+    // The same bound as for a link, halfway to the four seconds a retry would take.
     assert!(took < Duration::from_secs(2), "said after {took:?}");
 }
 
