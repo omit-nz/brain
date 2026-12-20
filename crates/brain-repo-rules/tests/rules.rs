@@ -587,9 +587,12 @@ fn strip_footer_is_gated(workflow: &str) -> Result<(), String> {
     let jobs = doc["jobs"].as_hash().ok_or("no jobs")?;
     for (name, job) in jobs {
         let name = name.as_str().unwrap_or("?");
-        let writes = job["permissions"]
-            .as_hash()
-            .is_some_and(|p| p.values().any(|v| v.as_str() == Some("write")));
+        // A string grants every scope at once: only read-all grants no write.
+        let writes = match &job["permissions"] {
+            Yaml::Hash(p) => p.values().any(|v| v.as_str() == Some("write")),
+            Yaml::String(all) => all != "read-all",
+            _ => false,
+        };
         if writes && name != "body" && name != "comment" {
             return Err(format!("{name} can write"));
         }
@@ -618,6 +621,19 @@ fn strip_footer_is_gated(workflow: &str) -> Result<(), String> {
     });
     if !asks {
         return Err("trust does not ask for the author's permission".into());
+    }
+    // The pull_request_review_comment event names the head repository, but issue_comment does
+    // not, so trust's script asks the API and must refuse a fork before it allows a strip.
+    let skips_fork = trust["steps"].as_vec().into_iter().flatten().any(|step| {
+        step["run"].as_str().is_some_and(|r| {
+            let asked = r.find("repos/$REPO/pulls/$NUMBER\" --jq '.head.repo.full_name // \"\"'");
+            let refused = r.find("if [ \"$head\" != \"$REPO\" ]; then");
+            let allowed = r.find("echo \"strip=true\"");
+            matches!((asked, refused, allowed), (Some(a), Some(f), Some(s)) if a < f && f < s)
+        })
+    });
+    if !skips_fork {
+        return Err("trust does not skip a comment on a fork's pull request".into());
     }
     let comment = &doc["jobs"]["comment"];
     if comment["needs"].as_str() != Some("trust")
@@ -655,6 +671,9 @@ fn strip_footer_writes_only_for_trusted_comments() {
         ("workflow writes", "permissions: {}\n", "permissions:\n  pull-requests: write\n"),
         ("text in run", "run: sh scripts/strip-footer-write.sh \"repos/$REPO/$KIND/comments/$ID\"", "run: sh scripts/strip-footer-write.sh \"repos/$REPO/$KIND/comments/${{ github.event.comment.id }}\""),
         ("fork body", "    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository\n", "    if: github.event_name == 'pull_request'\n"),
+        ("trust write-all", "    permissions:\n      contents: read\n      pull-requests: read\n", "    permissions: write-all\n"),
+        ("comment fork", "          if [ \"$head\" != \"$REPO\" ]; then\n            echo \"a comment on a fork's pull request is left alone\"\n            exit 0\n          fi\n", ""),
+        ("fork check after", "          echo \"strip=true\" >>\"$GITHUB_OUTPUT\"\n", ""),
     ]
     .into_iter()
     .filter(|(_, from, to)| strip_footer_is_gated(&planted(&workflow, from, to)).is_ok())
@@ -670,6 +689,52 @@ fn strip_footer_writes_only_for_trusted_comments() {
         assert!(
             strip_footer_is_gated(&unpinned).is_err(),
             "a checkout of the pull request at byte {at} passes"
+        );
+    }
+}
+
+/// The paths under `scripts/` that a workflow's `run:` lines name and the tree does not have. A
+/// strip job passes with one line while its scripts are missing, so a moved or renamed script
+/// would leave it green for good.
+fn missing_scripts(workflow: &str) -> Result<Vec<String>, String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let mut missing = Vec::new();
+    let mut named = 0;
+    for (_, job) in docs[0]["jobs"].as_hash().ok_or("no jobs")? {
+        for step in job["steps"].as_vec().into_iter().flatten() {
+            let run = step["run"].as_str().unwrap_or("");
+            let words = run.split(|c: char| !(c.is_ascii_alphanumeric() || "_./-".contains(c)));
+            for path in words.filter(|w| w.starts_with("scripts/")) {
+                named += 1;
+                if !root().join(path).is_file() && !missing.contains(&path.to_string()) {
+                    missing.push(path.to_string());
+                }
+            }
+        }
+    }
+    if named == 0 {
+        return Err("no script named".into());
+    }
+    Ok(missing)
+}
+
+#[test]
+fn strip_footer_runs_scripts_the_tree_has() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/strip-footer.yml")).unwrap();
+    assert_eq!(missing_scripts(&workflow), Ok(Vec::new()));
+    for script in [
+        "scripts/strip-footer.py",
+        "scripts/strip-footer-write.sh",
+        "scripts/gh-retry.sh",
+    ] {
+        assert!(
+            workflow.contains(&format!("[ -f {script} ]")),
+            "the ready step does not check {script}"
+        );
+        let moved = workflow.replace(script, &script.replace("scripts/", "scripts/moved/"));
+        assert_eq!(
+            missing_scripts(&moved),
+            Ok(vec![script.replace("scripts/", "scripts/moved/")]),
         );
     }
 }
