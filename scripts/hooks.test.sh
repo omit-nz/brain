@@ -314,7 +314,11 @@ saved() {
   fi
 }
 writes() {
-  cat "$work/bin/calls" 2>/dev/null | grep -c -- '-X PATCH' || true
+  if [ -f "$work/bin/calls" ]; then
+    grep -c -- '-X PATCH' "$work/bin/calls" || true
+  else
+    echo 0
+  fi
 }
 item() {
   jq -n --arg body "$2" '{body: $body}' >"$work/bin/$1"
