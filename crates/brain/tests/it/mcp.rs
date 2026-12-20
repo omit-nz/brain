@@ -1677,6 +1677,65 @@ fn a_room_post_reaches_another_reader_once() {
     assert_eq!(text.matches("<post ").count(), 1, "{text}");
 }
 
+/// The held posts' files in `h`'s data folder.
+fn held_posts(h: &Home) -> usize {
+    fs::read_dir(h.home.path().join("data/room-scheduled")).map_or(0, |d| d.count())
+}
+
+fn posts_in(h: &Home, room: &str) -> Vec<std::path::PathBuf> {
+    fs::read_dir(h.vault.path().join("rooms").join(room))
+        .map(|d| d.map(|e| e.unwrap().path()).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn room_post_with_at_holds_and_without_it_posts_now() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start_with(&h, &[("TZ", "UTC")]);
+    let (text, err) = m.text(
+        "room_post",
+        json!({"text": "feed the pelicans", "at": "2099-01-01T09:00:00Z"}),
+    );
+    assert!(!err, "{text}");
+    assert!(text.starts_with("Held "), "{text}");
+    assert!(
+        text.contains("2099-01-01 09:00 +00:00 in squads."),
+        "{text}"
+    );
+    assert_eq!(held_posts(&h), 1);
+    assert_eq!(posts_in(&h, "squads").len(), 0);
+    let (text, err) = m.text("room_post", json!({"text": "feed the pelicans"}));
+    assert!(!err, "{text}");
+    assert!(text.starts_with("Posted to "), "{text}");
+    assert_eq!(held_posts(&h), 1);
+    assert_eq!(posts_in(&h, "squads").len(), 1);
+}
+
+#[test]
+fn room_post_with_at_refuses_a_text_that_would_not_fit_when_late() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start_with(&h, &[("TZ", "UTC")]);
+    let limit = 2 * 1024 * 1024;
+    // How much a post of this kind adds to its text, measured on one.
+    let probe = "a".repeat(limit - 1000);
+    let (text, err) = m.text("room_post", json!({"text": probe, "room": "probe"}));
+    assert!(!err, "{text}");
+    let written = fs::metadata(&posts_in(&h, "probe")[0]).unwrap().len() as usize;
+    // A few bytes under the limit as a post made now.
+    let fits = "a".repeat(probe.len() + (limit - written) - 8);
+    let (text, err) = m.text(
+        "room_post",
+        json!({"text": fits, "at": "2099-01-01T09:00:00Z"}),
+    );
+    assert!(err, "{text}");
+    assert!(text.contains("at most 2 MiB"), "{text}");
+    assert_eq!(held_posts(&h), 0);
+    // Control: made now, it fits.
+    let (text, err) = m.text("room_post", json!({"text": fits}));
+    assert!(!err, "{text}");
+    assert_eq!(posts_in(&h, "squads").len(), 1);
+}
+
 #[test]
 fn search_leaves_room_posts_out_unless_asked() {
     let h = indexed(&[(

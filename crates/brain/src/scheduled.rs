@@ -311,8 +311,7 @@ pub(crate) fn fire(
     Ok(posted)
 }
 
-/// Whether the post `held` names is one already made: an original, not a copy, in `room` since
-/// it was due.
+/// Whether `room` holds, dated since `held` was due, its original, or with `copy` a copy of it.
 fn made_in(vault: &Vault, room: &str, held: &Held, copy: bool) -> anyhow::Result<bool> {
     let id = held.id.to_string();
     Ok(room::posts_since(vault, room, held.at)?
@@ -472,13 +471,15 @@ pub(crate) fn cancel(data: &Path, vault_root: &Path, id: &str) -> anyhow::Result
             .with_context(|| format!("removing {}", file.display()))?;
         anyhow::bail!("{id} was already posted");
     }
-    match fs::remove_file(&file) {
-        Ok(()) => Ok(()),
+    // Looked at, then removed, under the lock: nothing else takes a file away meanwhile.
+    match fs::symlink_metadata(&file) {
+        Ok(_) => {}
         Err(e) if e.kind() == ErrorKind::NotFound => {
             anyhow::bail!("no post {id} is held, and none was posted")
         }
-        Err(e) => Err(e).with_context(|| format!("removing {}", file.display())),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
     }
+    brain_platform::fs::remove(&file).with_context(|| format!("removing {}", file.display()))
 }
 
 /// Whether an original post, never a copy, of the held post `id` is in any room. Only posts made
