@@ -10,7 +10,8 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GetClassNameW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    EnumChildWindows, GetClassNameW, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsWindow,
 };
 use windows_sys::core::BOOL;
 
@@ -63,7 +64,8 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-fn class(hwnd: HWND) -> String {
+/// The window's class; `None` when it cannot be read.
+fn class(hwnd: HWND) -> Option<String> {
     let mut buf = [0u16; 64];
     // SAFETY: `buf` holds `buf.len()` u16s, the count passed; a stale `hwnd` returns 0.
     let len = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
@@ -73,25 +75,28 @@ fn class(hwnd: HWND) -> String {
     } else {
         len
     };
-    let len = usize::try_from(len).unwrap_or(0);
-    String::from_utf16_lossy(&buf[..len])
+    let len = usize::try_from(len).ok().filter(|&n| n > 0)?;
+    Some(String::from_utf16_lossy(&buf[..len]))
 }
 
-fn is_web_class(class: &str) -> bool {
-    class.starts_with(CHROMIUM) || class == GECKO_WINDOW
+/// Whether a web engine may draw in a window of this class; a class that cannot be read may.
+fn is_web_class(class: Option<String>) -> bool {
+    class.is_none_or(|class| class.starts_with(CHROMIUM) || class == GECKO_WINDOW)
 }
 
-/// Whether a web engine draws in `hwnd` or in any window under it.
+/// Whether a web engine may draw in `hwnd` or in any window under it: yes when one does, and
+/// when a class cannot be read or the window is gone by the end of the walk, since a window
+/// gone mid-walk may have hidden a child the walk never reached.
 pub(super) fn is_web_host(hwnd: HWND) -> bool {
     unsafe extern "system" fn visit(child: HWND, found: LPARAM) -> BOOL {
-        if is_web_class(&class(child)) {
+        if is_web_class(class(child)) {
             // SAFETY: `found` is the `&mut bool` passed below, alive for the whole enumeration.
             unsafe { *(found as *mut bool) = true };
             return 0;
         }
         1
     }
-    if is_web_class(&class(hwnd)) {
+    if is_web_class(class(hwnd)) {
         return true;
     }
     #[cfg(test)]
@@ -101,7 +106,8 @@ pub(super) fn is_web_host(hwnd: HWND) -> bool {
     let mut found = false;
     // SAFETY: `visit` writes `found` only during this call.
     unsafe { EnumChildWindows(hwnd, Some(visit), &mut found as *mut bool as LPARAM) };
-    found
+    // SAFETY: no pointers; a stale `hwnd` answers 0.
+    found || unsafe { IsWindow(hwnd) } == 0
 }
 
 /// The app that owns `hwnd`, as the catalogue names it.

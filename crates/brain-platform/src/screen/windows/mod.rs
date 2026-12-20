@@ -28,8 +28,6 @@ pub struct WindowsProbe {
     /// the window itself (the frame host's, for a packaged app), so the rest of a sample checks
     /// that window is still in front without opening the app's process again.
     seen: Cell<Option<Seen>>,
-    /// The window in front at the last sample.
-    in_front: Cell<Option<isize>>,
     /// Whether an earlier sample since that window came to the front asked its tree.
     warmed: Cell<bool>,
     /// Whether this sample has asked the window's tree.
@@ -105,10 +103,6 @@ fn is_browser(app: &Frontmost) -> bool {
 impl Probe for WindowsProbe {
     fn frontmost(&mut self) -> Option<Frontmost> {
         let hwnd = self.foreground();
-        let same = self.in_front.replace(Some(hwnd as isize)) == Some(hwnd as isize);
-        self.warmed
-            .set(same && (self.warmed.get() || self.asked.get()));
-        self.asked.set(false);
         let app = self.resolve(hwnd);
         let seen = app.as_ref().and_then(|a| {
             Some(Seen {
@@ -117,7 +111,13 @@ impl Probe for WindowsProbe {
                 owner: front::pid(hwnd)?,
             })
         });
-        self.seen.set(seen);
+        // The same window as the last sample's: the same handle under the same process. A
+        // handle another process's window took since is a window new in front.
+        let window = |s: Seen| (s.hwnd, s.owner);
+        let same = seen.is_some() && self.seen.replace(seen).map(window) == seen.map(window);
+        self.warmed
+            .set(same && (self.warmed.get() || self.asked.get()));
+        self.asked.set(false);
         app
     }
 
