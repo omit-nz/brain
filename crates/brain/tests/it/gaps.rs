@@ -43,8 +43,7 @@ fn search_with_the_runtime_lists_only_what_answers() {
     h.run(&["index"]);
     let search = || {
         let out = h
-            .brain()
-            .env("ORT_DYLIB_PATH", &ort)
+            .brain_with_runtime(&ort)
             .args(["search", "--json", "what is the capital of France"])
             .output()
             .unwrap();
@@ -87,8 +86,7 @@ fn a_one_word_search_with_the_runtime_lists_the_note_holding_it() {
     );
     h.run(&["index"]);
     let out = h
-        .brain()
-        .env("ORT_DYLIB_PATH", &ort)
+        .brain_with_runtime(&ort)
         .args(["search", "--json", "meeting"])
         .output()
         .unwrap();
@@ -133,7 +131,7 @@ fn a_gap_names_the_closest_notes() {
     );
     h.run(&["index"]);
     let run = |args: &[&str]| {
-        let out = h.brain().env("ORT_DYLIB_PATH", &ort).args(args).output();
+        let out = h.brain_with_runtime(&ort).args(args).output();
         String::from_utf8(out.unwrap().stdout).unwrap()
     };
     let words = "orchard pruning frost spray diary harvest";
@@ -244,7 +242,7 @@ fn a_gap_is_filled_when_a_note_answers_it() {
     assert_eq!(g["open"].as_array().unwrap().len(), 0);
     assert_eq!(g["filled_last_30_days"], 1);
     assert!(h.run(&["gaps"]).contains("1 filled in the last 30 days"));
-    let activity = Activity::open(&h.home.path().join("data/activity.db")).unwrap();
+    let activity = Activity::open(&h.home.path().join("data")).unwrap();
     let today = activity.day(SystemClock.today()).unwrap();
     let filled: u64 = today
         .iter()
@@ -263,12 +261,7 @@ fn with_the_runtime_a_gap_is_filled_only_by_an_answer() {
     let h = Home::new();
     h.init();
     let run = |args: &[&str]| {
-        let out = h
-            .brain()
-            .env("ORT_DYLIB_PATH", &ort)
-            .args(args)
-            .output()
-            .unwrap();
+        let out = h.brain_with_runtime(&ort).args(args).output().unwrap();
         assert!(
             out.status.success(),
             "{}",
@@ -316,7 +309,7 @@ fn a_gap_taken_back_while_a_recheck_holds_it_is_not_counted_filled() {
         .unwrap();
     // The recheck has read the gap and is held before it searches.
     std::thread::sleep(std::time::Duration::from_millis(2500));
-    let activity = Activity::open(&h.home.path().join("data/activity.db")).unwrap();
+    let activity = Activity::open(&h.home.path().join("data")).unwrap();
     let today = SystemClock.today();
     let gap = activity.open_gaps(1).unwrap().remove(0);
     activity.withdraw_gap(gap.id, today, gap.door).unwrap();

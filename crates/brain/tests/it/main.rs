@@ -1,4 +1,6 @@
 mod brief;
+#[cfg(unix)]
+mod callers;
 mod calls;
 mod capture;
 mod clients;
@@ -17,6 +19,8 @@ mod hook;
 mod hours;
 mod hours_bridge;
 mod import;
+mod infer_host;
+mod listen;
 mod mcp;
 #[cfg(unix)]
 mod meetings;
@@ -25,9 +29,13 @@ mod misses;
 mod offer;
 mod people_cli;
 mod post_write;
+mod provider_import;
 mod record;
+mod resolve;
 mod room;
+mod room_guard;
 mod room_watch;
+mod scheduled;
 mod service;
 mod sessions;
 mod setup;
@@ -65,11 +73,19 @@ pub(crate) fn built() -> PathBuf {
 pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
     let mut c = std::process::Command::new(program);
     c.env("HOME", user)
+        // Codex's own folder wins over HOME, so a developer's would take the block a connect writes.
+        .env_remove("CODEX_HOME")
+        // Nor the seat of a Claude Code that is running the tests: an id is tied to its folder.
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env("USERPROFILE", user)
         .env("BRAIN_HOME", user.join("brain-home"))
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
         // No test opens an app of whoever runs it.
-        .env("BRAIN_OPEN", user.join("no-open"));
+        .env("BRAIN_OPEN", user.join("no-open"))
+        // Nor the `agy` of whoever runs them.
+        .env("BRAIN_AGY", user.join("no-agy"))
+        // Nor the session of a Claude Code that is running the tests.
+        .env_remove("CLAUDE_CODE_SESSION_ID");
     c
 }
 
@@ -78,6 +94,8 @@ struct Home {
     vault: tempfile::TempDir,
     /// The person's home folder, empty.
     user: tempfile::TempDir,
+    /// Whether the brains this home runs have the master floors gate on, as no release does.
+    floors: bool,
 }
 
 impl Home {
@@ -86,6 +104,16 @@ impl Home {
             home: tempfile::tempdir().unwrap(),
             vault: tempfile::tempdir().unwrap(),
             user: tempfile::tempdir().unwrap(),
+            floors: false,
+        }
+    }
+
+    /// A home whose brains run with the floors gate on, which only a debug build allows.
+    #[cfg(unix)]
+    fn with_floors() -> Home {
+        Home {
+            floors: true,
+            ..Home::new()
         }
     }
 
@@ -101,6 +129,15 @@ impl Home {
         Command::from_std(self.command())
     }
 
+    /// `brain` with the ONNX Runtime at `ort`, and the shared model linked in where this run has
+    /// one, so the first search does not fetch it into this home.
+    fn brain_with_runtime(&self, ort: impl AsRef<std::ffi::OsStr>) -> Command {
+        seed_models_from_env(self.home.path());
+        let mut c = self.brain();
+        c.env("ORT_DYLIB_PATH", ort);
+        c
+    }
+
     /// `brain` as every test runs it, for one that has to spawn it.
     fn command(&self) -> std::process::Command {
         let mut c = confined(&built(), self.user.path());
@@ -110,6 +147,9 @@ impl Home {
             .env_remove("ORT_DYLIB_PATH")
             .env_remove("LL_MODELS_DIR")
             .current_dir(self.vault.path());
+        if self.floors {
+            c.env("BRAIN_FLOORS_ON", "1");
+        }
         c
     }
 
@@ -176,7 +216,7 @@ impl Home {
 
     /// `brain init` over `vault`, sending nothing.
     fn init_at(&self, vault: &std::path::Path) {
-        self.run(&["init", "--me", "robin", "--vault", vault.to_str().unwrap()]);
+        self.run(&["init", "--me", "riley", "--vault", vault.to_str().unwrap()]);
         // No test reaches the real endpoint: only the usage tests turn sending on, at their own
         // listener.
         self.usage("send = false");
@@ -195,7 +235,7 @@ impl Home {
         self.home
             .path()
             .join("data")
-            .join(brain_index::files::INDEX)
+            .join(brain_index::files::CACHE)
     }
 
     fn put(&self, rel: &str, text: &str) {
@@ -208,7 +248,7 @@ impl Home {
         self.home
             .path()
             .join("data")
-            .join(brain_index::files::STORE)
+            .join(brain_index::files::BRAIN)
     }
 
     /// Chooses `folder` as the shared one, the empty string being the whole vault, as the
@@ -237,6 +277,91 @@ impl Home {
         names.sort();
         names
     }
+}
+
+/// brain sets ll-core's models folder to its own `data/models` under `home`, so a shared folder
+/// named by the test run's `LL_MODELS_DIR` never reaches it and every test would fetch the 33 MB
+/// model into its own home. The shared copy is linked in instead; where it cannot be linked, copied.
+pub(crate) fn seed_models(home: &Path, shared: Option<&Path>) {
+    let Some(shared) = shared else { return };
+    let (from, to) = (
+        shared.join("bge-small-en-v1.5"),
+        home.join("data/models/bge-small-en-v1.5"),
+    );
+    // Only the two files ll-core reads, and only those the shared folder has yet: on a cold cache
+    // another test may still be fetching, and a file that is not there is fetched here instead.
+    for name in ["model_quantized.onnx", "tokenizer.json"] {
+        let (src, dst) = (from.join(name), to.join(name));
+        if !src.is_file() || dst.exists() {
+            continue;
+        }
+        fs::create_dir_all(&to).unwrap();
+        if fs::hard_link(&src, &dst).is_err() {
+            let _ = fs::copy(&src, &dst);
+        }
+    }
+}
+
+/// `seed_models` from the folder this test run was given.
+pub(crate) fn seed_models_from_env(home: &Path) {
+    seed_models(
+        home,
+        std::env::var_os("LL_MODELS_DIR")
+            .map(PathBuf::from)
+            .as_deref(),
+    );
+}
+
+/// `seed_models_from_env` for a process started with `env`, only when that gives it the runtime.
+pub(crate) fn seed_models_for_runtime(home: &Path, env: &[(&str, &str)]) {
+    if env.iter().any(|(k, _)| *k == "ORT_DYLIB_PATH") {
+        seed_models_from_env(home);
+    }
+}
+
+#[test]
+fn a_shared_models_folder_is_linked_into_a_home() {
+    let shared = tempfile::tempdir().unwrap();
+    let model = shared.path().join("bge-small-en-v1.5");
+    fs::create_dir_all(&model).unwrap();
+    fs::write(model.join("model_quantized.onnx"), "model").unwrap();
+    fs::write(model.join("tokenizer.json"), "tokens").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    seed_models(home.path(), Some(shared.path()));
+    seed_models(home.path(), Some(shared.path()));
+    let seeded = home.path().join("data/models/bge-small-en-v1.5");
+    assert_eq!(
+        fs::read(seeded.join("model_quantized.onnx")).unwrap(),
+        b"model"
+    );
+    assert_eq!(fs::read(seeded.join("tokenizer.json")).unwrap(), b"tokens");
+}
+
+#[test]
+fn a_cold_shared_models_folder_seeds_only_what_it_has() {
+    let shared = tempfile::tempdir().unwrap();
+    let model = shared.path().join("bge-small-en-v1.5");
+    fs::create_dir_all(&model).unwrap();
+    fs::write(model.join("tokenizer.json"), "tokens").unwrap();
+    fs::write(model.join("model_quantized.tmp.4242"), "half").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    seed_models(home.path(), Some(shared.path()));
+    let seeded = home.path().join("data/models/bge-small-en-v1.5");
+    let mut names: Vec<_> = fs::read_dir(&seeded)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["tokenizer.json"]);
+}
+
+#[test]
+fn a_home_with_no_shared_models_folder_stays_empty() {
+    let home = tempfile::tempdir().unwrap();
+    seed_models(home.path(), None);
+    let nowhere = home.path().join("nowhere");
+    seed_models(home.path(), Some(&nowhere));
+    assert!(!home.path().join("data").exists());
 }
 
 #[test]
@@ -271,7 +396,7 @@ fn init_refuses_a_home_folder_or_a_code_repository() {
         (h.vault.path(), Some(fake_home.path())),
         (repo.path(), None),
     ] {
-        let mut args = vec!["init", "--me", "robin"];
+        let mut args = vec!["init", "--me", "riley"];
         if let Some(v) = vault {
             args.extend(["--vault", v.to_str().unwrap()]);
         }
@@ -306,7 +431,7 @@ fn a_named_vault_holding_git_is_accepted() {
         .args([
             "init",
             "--me",
-            "robin",
+            "riley",
             "--vault",
             h.vault.path().to_str().unwrap(),
         ])
@@ -336,7 +461,7 @@ fn init_never_touches_existing_notes() {
         h.put(rel, text);
     }
     let vault = h.vault.path().to_str().unwrap();
-    h.run(&["init", "--me", "robin", "--vault", vault]);
+    h.run(&["init", "--me", "riley", "--vault", vault]);
     for (rel, text) in notes {
         assert_eq!(fs::read_to_string(h.vault.path().join(rel)).unwrap(), text);
     }
@@ -358,7 +483,7 @@ fn a_second_init_keeps_every_setup_table() {
     )
     .unwrap();
     let vault = h.vault.path().to_str().unwrap();
-    h.run(&["init", "--me", "robin", "--vault", vault]);
+    h.run(&["init", "--me", "riley", "--vault", vault]);
     let config = config_of(&h);
     assert!(config.contains("ran = \"2026-01-01\""), "{config}");
     assert!(config.contains("indexes = [\"x\"]"), "{config}");
@@ -471,7 +596,7 @@ fn add_sets_owner_and_review() {
     ]);
     let name = &h.inbox()[0];
     let text = fs::read_to_string(h.vault.path().join("0-inbox").join(name)).unwrap();
-    assert!(text.contains("owner: robin\n"), "{text}");
+    assert!(text.contains("owner: riley\n"), "{text}");
     assert!(text.contains("date: 2026-11-25\n"), "{text}");
     assert!(text.contains("review: 2027-02-23\n"), "{text}");
     assert!(text.contains("kind: rule\n"), "{text}");
@@ -720,4 +845,25 @@ fn set_changed(path: &std::path::Path, at: &str) -> String {
 fn changed_at(path: &std::path::Path) -> i64 {
     let modified = std::fs::metadata(path).unwrap().modified().unwrap();
     jiff::Timestamp::try_from(modified).unwrap().as_second()
+}
+
+#[test]
+fn index_with_no_runtime_downloads_none() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "orchard pruning schedule\n");
+    let staged = h.home.path().join("ort");
+    let out = h
+        .brain()
+        .arg("index")
+        .env("LL_ORT_DIR", &staged)
+        // A download that is tried fails here at once, so this test needs no network.
+        .env("https_proxy", "http://127.0.0.1:9")
+        .env("HTTPS_PROXY", "http://127.0.0.1:9")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(!said.contains("Downloading"), "{said}");
+    assert!(!staged.exists(), "it made a folder for a runtime: {said}");
 }

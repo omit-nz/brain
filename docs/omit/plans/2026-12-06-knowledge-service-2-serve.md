@@ -54,7 +54,7 @@ none
 
 ## Live check
 
-- [after merge: the knowledge service lane] On a Mac with the models fetched, `brain_index::embed::tokens` counts a 380 token passage and the embedding model reads its last word.
+- [after merge: maintainer] On a Mac with the models fetched, `brain_index::embed::tokens` counts a 380 token passage and the embedding model reads its last word.
 
 ## Handoffs
 
@@ -69,7 +69,7 @@ none
 | What if the cross-encoder cannot load or scores nothing | `rerank` returns no results, or panics on a missing runtime; `Index::search` errors first without a runtime and reports `reranked: false` on no scores | `crates/brain-index/src/search.rs` (`search_remembering`, `judged`) |
 
 Rulings where the spec is silent:
-- Ruled by the chief (6 Dec 19:36): spec:167 wins, a restart serves nothing unverified, and spec:94 is corrected in this PR. The plan follows it: a saved release that does not verify under the configured key and id is not served (`ask` is `NoRelease`), and the next release under them is taken as a first release. `Settings` are fixed at `open`, so a change takes effect at the next `open`; there is no channel to say so beyond `open` returning the state (`Service::serving() -> Option<u64>`).
+- Ruled (6 Dec): spec:167 wins, a restart serves nothing unverified, and spec:94 is corrected in this PR. The plan follows it: a saved release that does not verify under the configured key and id is not served (`ask` is `NoRelease`), and the next release under them is taken as a first release. `Settings` are fixed at `open`, so a change takes effect at the next `open`; there is no channel to say so beyond `open` returning the state (`Service::serving() -> Option<u64>`).
 - A `served.json` that is corrupt or does not verify leaves the manifests in `manifests/` as the record: `take` refuses a release numbered at or below the highest manifest kept, so a damaged file does not reopen a replay.
 - The limit 1 to 10 and a question over 120 tokens are spec:152 and spec:161 (400); the service refuses them itself so every door gets the same refusal. Not a ruling.
 

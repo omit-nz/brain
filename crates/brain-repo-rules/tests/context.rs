@@ -14,18 +14,18 @@ const CONTRACT_MAX: usize = 40_000;
 /// disclose, and how CI runs and a Unix-only test is written (the whole Platforms paragraph).
 const KEPT: [&str; 2] = [
     "- `brain-note`: one note. Frontmatter that round-trips byte for byte, the one function that decides what a note may disclose, who the person's choice lets read it (`Sharing`), the vault's own id file `.brain` (`Mark`), ids, wikilinks, the vault walk and the promote gate.",
-    "CI builds and tests every push on macOS, Linux and Windows, on GitHub-hosted runners only. A test that means something only on Unix (file modes) asserts the Unix fact under `cfg(unix)` and the Windows fact under `cfg(windows)` inside `brain-platform`'s tests; neither is skipped. `.gitattributes` fixes LF line ends everywhere, so byte-compared files mean the same on every platform. Every job stages ONNX Runtime from NuGet with `scripts/fetch-ort.sh` and sets `ORT_DYLIB_PATH`, because GitHub's copy has been gone since November 2026.",
+    "CI builds and tests every push on macOS, Linux and Windows, on GitHub-hosted runners only. A test that means something only on Unix (file modes) asserts the Unix fact under `cfg(unix)` and the Windows fact under `cfg(windows)` inside `brain-platform`'s tests; neither is skipped. `.gitattributes` fixes LF line ends everywhere, so byte-compared files mean the same on every platform. The Linux test job also runs the screen tests on a desktop bus under Xvfb and under a headless GNOME Wayland session. Every job stages ONNX Runtime from NuGet with `scripts/fetch-ort.sh` and sets `ORT_DYLIB_PATH`, because GitHub's copy has been gone since November 2026.",
 ];
 
 /// The processes more than one crate enforces, by opening, with the crates whose code enforces
 /// each (grepped 9 Dec: `may_record` and `people.rs`; `RETRY`, `files.rs:14` and `holds_secret`;
 /// `memory_trim` in both; `take_file`, `sessions/mod.rs` and `classify.rs`; `db::open` in
-/// `daemon.rs` and `brain-hours`' store). A session in any of
+/// `daemon.rs`, `brain-hours`' store and `brain-sync`'s state, 20 Dec). A session in any of
 /// those crates must load the process.
 const SPANNING: [(&str, &[&str]); 5] = [
     (
         "The record, `store.db`, holds an id per note",
-        &["brain-index", "brain", "brain-hours"],
+        &["brain-index", "brain", "brain-hours", "brain-sync"],
     ),
     (
         "People are in the record (`brain_index::people`)",
@@ -40,7 +40,7 @@ const SPANNING: [(&str, &[&str]); 5] = [
         &["brain", "brain-note"],
     ),
     (
-        "Past Claude Code sessions are read by the daemon",
+        "Past sessions of Claude Code, Codex CLI and Antigravity CLI are read by the daemon",
         &["brain-index", "brain", "brain-hours"],
     ),
 ];

@@ -93,7 +93,7 @@ fn racing_openers_share_one_migrated_index() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(v, "2");
+    assert_eq!(v, "4");
 }
 
 /// A changed note waits for a vector of its new text; the old text's vector is kept, so changing
@@ -442,4 +442,58 @@ fn a_copy_under_a_differently_cased_memory_folder_is_withheld() {
     let r = f.pass(&mut idx);
     assert_eq!(idx.note_count().unwrap(), 0);
     assert_eq!(r.skipped.len(), 1, "{:?}", r.skipped);
+}
+
+/// An index built before posts were dated reads each post again, though its file is unchanged.
+#[test]
+fn an_old_index_rereads_an_unchanged_post() {
+    let f = Fixture::new();
+    let post = "rooms/r/20261120T100000Z-bond.md";
+    f.put(
+        post,
+        "---\nroom: r\nauthor: a\nposted: 2026-11-20T10:00:00Z\ntitle: bond\n---\nbond fee\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.store()
+        .execute("UPDATE notes SET said = NULL", [])
+        .unwrap();
+    f.sql()
+        .execute("UPDATE meta SET value = '13' WHERE key = 'rules'", [])
+        .unwrap();
+    f.pass(&mut idx);
+    let said: Option<String> = f
+        .store()
+        .query_row("SELECT said FROM notes", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(said.as_deref().map(|s| &s[..10]), Some("2026-11-20"));
+}
+
+/// An index built before reminders were left out holds them, unchanged on disk: the next pass
+/// rereads them and drops them.
+#[test]
+fn an_old_index_drops_an_unchanged_reminder() {
+    let f = Fixture::new();
+    let post = "rooms/r/20261120T100000Z-bond.md";
+    let body = |key: &str| format!("---\nroom: r\nauthor: a\n{key}: ask\n---\nbond fee\n");
+    f.put(post, &body("slip_by"));
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    assert_eq!(idx.note_count().unwrap(), 1);
+    // The same bytes and time, as the index of the old release saw them.
+    let path = f.vault.path().join(post);
+    let when = fs::metadata(&path).unwrap().modified().unwrap();
+    f.put(post, &body("slip_of"));
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(when)
+        .unwrap();
+    f.sql()
+        .execute("UPDATE meta SET value = '14' WHERE key = 'rules'", [])
+        .unwrap();
+    let r = f.pass(&mut idx);
+    assert_eq!(r.skipped.len(), 1);
+    assert_eq!(idx.note_count().unwrap(), 0);
 }

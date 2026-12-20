@@ -12,7 +12,7 @@ box=$(cd "$box" && pwd -P)
 failed=0
 
 mkdir -p "$box/bin" "$box/repo/scripts" "$box/repo/.githooks" "$box/home" "$box/elsewhere"
-cp "$here/test.sh" "$box/repo/scripts/"
+cp "$here/test.sh" "$here/no-dashes.sh" "$box/repo/scripts/"
 cp "$here/../.githooks/pre-commit" "$box/repo/.githooks/"
 
 # Each call is a line of where it ran, the runtime it was given and its arguments.

@@ -19,7 +19,7 @@ Serves, from `VISION.md` (draft PR omit-nz/brain#53):
 - **4. Make it work, then right, then fast.** This plan makes the record work end to end; speed is plan 4.
 - **7. A recall regression is a top bug.** A rename keeps the note's vector and history, so search answers what it did before the rename.
 
-Bends ruled by Robin and recorded in the spec's done lines, which this plan holds to:
+Bends ruled by the maintainer and recorded in the spec's done lines, which this plan holds to:
 
 - **Rename tracking is a 0.8.0 must** (spec done line 10). 0.5.2 gave it up for a note with no id; this plan brings it back, and 0.8.0 does not ship without it.
 - **`share`, `close` and `link` are done only with their normal path** (spec done line 9: the window the daemon opens, and agent tools behind one plain permission question). None of the three is in this plan; plans 2 and 3 carry them, and this plan's store only holds their columns.
@@ -115,8 +115,8 @@ none
 
 ## Handoffs
 
-- brain sync: the store's table and column names as built in T2 (`notes.id` is the record id, `ids`, `history.who` with `sync` allowed, `supersessions`), once T2 merges into this branch, so its seams match the record's shape. Through the chief of staff.
-- chief of staff: plans 2 to 4 follow this one, and the release waits for plan 4.
+- brain sync: the store's table and column names as built in T2 (`notes.id` is the record id, `ids`, `history.who` with `sync` allowed, `supersessions`), once T2 merges into this branch, so its seams match the record's shape.
+- maintainer: plans 2 to 4 follow this one, and the release waits for plan 4.
 
 ## Library contract
 
@@ -125,7 +125,7 @@ rustix 1.1.6 (the registry copy):
 | question | answer | library file:line |
 |---|---|---|
 | which call gives a file system's id for a path, without following a final link | `rustix::fs::statvfs(path)` follows links, so it is called on the parent folder, which the walk has already checked is no link; it returns `StatVfs { f_fsid: u64, .. }` | rustix-1.1.6/src/fs/abs.rs:288 (`statvfs`), src/backend/libc/fs/types.rs:1119 (`f_fsid`) |
-| what `f_fsid` is on macOS | the first word of `statfs`'s `f_fsid`, stable while the volume is mounted; nonzero on APFS (16777231 for `/Users/robin/dev` on the maintainer's Mac, read by the cold review) | measured, 2 December 2026 |
+| what `f_fsid` is on macOS | the first word of `statfs`'s `f_fsid`, stable while the volume is mounted; nonzero on APFS (measured on a Mac) | measured, 2 December 2026 |
 | which call names the file system | `rustix::fs::statfs(path)`, on the parent folder | rustix-1.1.6/src/fs/abs.rs:269 |
 | is `fs` a feature to enable | yes, `features = ["process", "fs"]` | rustix-1.1.6/Cargo.toml:97 |
 
@@ -146,7 +146,7 @@ windows-sys 0.61.2 (the registry copy; features `Win32_Foundation` and `Win32_St
 | how to open without following a link | `std::fs::OpenOptions` with `custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)` and `access_mode(0)` (attributes only), so a reparse point is read as itself and no read access is needed | std `os::windows::fs::OpenOptionsExt`; windows-sys-0.61.2/src/Windows/Win32/Storage/FileSystem/mod.rs:1501 (`FILE_FLAG_OPEN_REPARSE_POINT`) |
 | which call names the file system | `GetVolumeInformationByHandleW(handle, .., file_system_name, ..)`: `NTFS`, `ReFS`, `FAT`, `FAT32`, `exFAT` | windows-sys-0.61.2/src/Windows/Win32/Storage/FileSystem/mod.rs:236 |
 
-File systems with no stable file id: FAT, FAT32 and exFAT on every platform (their ids come from the directory entry, so a rename changes them), and network shares (SMB, CIFS, NFS, WebDAV), whose ids the server may not keep. On those `file_id` returns `None`: step 4 is skipped and step 3 gives a record by bytes only where its old path is empty, so two notes that swap names trade records, as in git (Robin, 3 December 2026), and as the spec allows ("A step that needs a fact the platform cannot give (birth time, a stable file id) is skipped.", spec:79). Unix names the file system with `rustix::fs::statfs` on the parent folder: macOS `f_fstypename` (`msdos`, `exfat`, `smbfs`, `nfs`, `webdav`), Linux `f_type` (`MSDOS_SUPER_MAGIC` 0x4d44, `EXFAT_SUPER_MAGIC` 0x2011bab0, `SMB_SUPER_MAGIC` 0x517b, `CIFS_SUPER_MAGIC` 0xff534d42, `SMB2_SUPER_MAGIC` 0xfe534d42, `NFS_SUPER_MAGIC` 0x6969).
+File systems with no stable file id: FAT, FAT32 and exFAT on every platform (their ids come from the directory entry, so a rename changes them), and network shares (SMB, CIFS, NFS, WebDAV), whose ids the server may not keep. On those `file_id` returns `None`: step 4 is skipped and step 3 gives a record by bytes only where its old path is empty, so two notes that swap names trade records, as in git (ruled 3 December 2026), and as the spec allows ("A step that needs a fact the platform cannot give (birth time, a stable file id) is skipped.", spec:79). Unix names the file system with `rustix::fs::statfs` on the parent folder: macOS `f_fstypename` (`msdos`, `exfat`, `smbfs`, `nfs`, `webdav`), Linux `f_type` (`MSDOS_SUPER_MAGIC` 0x4d44, `EXFAT_SUPER_MAGIC` 0x2011bab0, `SMB_SUPER_MAGIC` 0x517b, `CIFS_SUPER_MAGIC` 0xff534d42, `SMB2_SUPER_MAGIC` 0xfe534d42, `NFS_SUPER_MAGIC` 0x6969).
 
 ---
 
@@ -260,7 +260,7 @@ git commit -m "feat: add brain's own store, with a fixture for every schema and 
     - `pub fn claim(held: &[Held], seen: &[Seen], mut new_id: impl FnMut() -> Uuid) -> Vec<Claimed>`: one `Claimed` per `seen`, in `seen` order. Each step runs over what earlier steps left, in the spec's order (spec:72-77), with these readings:
       1. `SamePathSameHash`: a held record at `seen.path` with the same `file_hash`. Two held records there with that hash (a gone one and the one here): the one `here_last_pass` takes it.
       2. `FrontmatterId`: `seen.frontmatter_id` equals a held record's `id` or one of its `ids`, exactly one unclaimed `seen` carries it, and `seen.path` is not the path of a held record with `here_last_pass` (that one is left for step 5).
-      3. `SameHashElsewhere`: `seen.path` is not the record's path, `seen.size >= 64`, exactly one unclaimed `seen` and exactly one unclaimed held record share the hash, and either no `seen` file is at the record's path, or the record's `file` equals `seen.file`. One reading the spec left open, ruled by the chief of staff on 2 December 2026 under Robin's standing go (Robin can overrule): a record follows the note's identity, not its bytes. When the record's `file` is known and another unclaimed `seen` carries it, step 3 does not take the hash match, because that other file is the note itself (moved and edited) and step 4 gives it the record; a copy made before the edit is then new, as the spec's "A copy gets a new record" says.
+      3. `SameHashElsewhere`: `seen.path` is not the record's path, `seen.size >= 64`, exactly one unclaimed `seen` and exactly one unclaimed held record share the hash, and either no `seen` file is at the record's path, or the record's `file` equals `seen.file`. One reading the spec left open, ruled on 2 December 2026: a record follows the note's identity, not its bytes. When the record's `file` is known and another unclaimed `seen` carries it, step 3 does not take the hash match, because that other file is the note itself (moved and edited) and step 4 gives it the record; a copy made before the edit is then new, as the spec's "A copy gets a new record" says.
       4. `SameFileElsewhere`: `seen.path` is not the record's path, both `file` are `Some` and equal, and either no `seen` file is at the record's path, or the `seen` file at that path has a different `file_hash` from the record.
       5. `SamePath`: a held record with `here_last_pass` and `path == seen.path`.
       6. `New`: id is `seen.frontmatter_id` when it is `Some` and no held record has it as `id` or in `ids` and no earlier `Claimed` took it; else `new_id()`.
@@ -352,7 +352,7 @@ git commit -m "feat: tell who a note is by its place, id, bytes and file, in six
   | G1 | `here = 1`, `missed = 0` | `missed = 1`; its index row deleted (search stops showing a file that is not there); it gives up its path (`notes_here`) | test: `a_note_is_gone_after_two_passes` (first half), test: `a_new_file_at_the_path_of_a_missed_note_is_new` |
   | G2 | `here = 1`, `missed = 1` | `here = 0`, `gone_at = now`, history `gone`, `purge_owed_at` set unless already owed; `confirmed_words` row deleted | (same test, second half) |
 
-  `Reindexed.gone` is read from the store at the end of the pass: every record with `purge_owed_at` set, which a record takes when it goes (G2), when a read note whose index row was `shared` stops being shared, and when a shared note leaves search (W2, W3), each in the store transaction before the index changes, so a kill before the daemon purges loses nothing; `Store::mark_purged` clears it (the chief's ruling, 2026-12-02).
+  `Reindexed.gone` is read from the store at the end of the pass: every record with `purge_owed_at` set, which a record takes when it goes (G2), when a read note whose index row was `shared` stops being shared, and when a shared note leaves search (W2, W3), each in the store transaction before the index changes, so a kill before the daemon purges loses nothing; `Store::mark_purged` clears it (ruled 2026-12-02).
 
 - [ ] **Step 1: Write the failing tests** named in the tables, in `crates/brain-index/tests/it/store.rs`, with these specifics:
   - `an_unreadable_note_keeps_its_record_and_is_not_gone` (unix, skipped with a printed reason when run as root): index `a.md`; set its mtime one minute later, so the pass must read it; `chmod 000`; two passes: `skipped` holds `a.md` as `unreadable`, the record is `here = 1`, `missed = 0`, and history has only `new`.
@@ -452,7 +452,7 @@ git commit -m "feat: read notes through brain's record and its index, opened by 
   - In `crates/brain-index/tests/it/upgrade.rs`, a helper `old_brain(f: &Fixture, notes)` builds `index.db` from the two SQL files in `crates/brain-index/tests/fixtures/index-0.6.0/` and fills it as 0.6.0's reindex would: the helper writes the note files, parses each with `Note::parse`, and inserts its `note_uuid`, `path`, `hash`, title, tags and body as parsed, and an `embeddings` row per note, model `hash`, so the text the vectors were made from is the text the new pass derives:
     - `an_upgraded_vault_keeps_every_id`: six notes (three with UUID ids, one with `id: abc`, one duplicate of an id, one with none); every file's bytes and modified time recorded; `ready`: each UUID is a record id, the duplicate's original (the one `index.db` held) keeps it, the copy has a new id absent from `ids`, and every file's bytes and time are unchanged.
     - `the_upgrade_embeds_nothing`: after `ready`, `embed_pending` with a provider whose `embed_batch` panics returns `done = 0`, `pending = 0`, and `fts` finds a word of each note.
-    - `confirmations_owners_and_reviews_come_from_the_lines`: `owner: robin`, `confirmed: 2026-11-01`, `review: 2027-02-01`, `status: open`: each in `<x>` and `line_<x>`, `confirmed_hash` equals the record's `words_hash`, `confirmed_words` holds the title and body, `status_at` is today.
+    - `confirmations_owners_and_reviews_come_from_the_lines`: `owner: riley`, `confirmed: 2026-11-01`, `review: 2027-02-01`, `status: open`: each in `<x>` and `line_<x>`, `confirmed_hash` equals the record's `words_hash`, `confirmed_words` holds the title and body, `status_at` is today.
     - `a_pass_after_the_upgrade_changes_no_record`: upgrade a vault with a duplicated id, then pass: record ids, `ids` rows and history counts unchanged, and the copy keeps its new id.
     - `a_crash_mid_migration_leaves_no_store` (`store-records:3`), `a_crash_after_the_store_keeps_every_vector` (`store-renamed`, and a second run with `index-built`): each in a child process as `crates/brain-index/tests/it/main.rs` drives the existing abort (an `#[ignore]`d `upgrade_child` test run with `--exact --ignored`, its paths in env vars); after the abort, the next `ready` completes, `index.db` is gone only after `index-2.db` exists, `vectors` holds every old vector, and nothing is pending.
     - `a_reader_sees_updating_until_the_index_is_complete`: with `store.db` present and only `index-2.db.building` (the `index-built` abort), `Index::open` is `Updating`.
@@ -548,7 +548,7 @@ git commit -m "feat: say when brain saw a note change and first saw it, never a 
   - `a_gone_note_with_nothing_told_has_its_path_hashed_when_purged` (in `crates/brain-index/tests/it/store.rs`).
   - `a_hashed_record_returns_by_its_bytes`: the gone note's file put back under another name: the record returns (`returned` history), with its path set again.
 - [ ] **Step 2: Run them to see them fail.** Run: `cargo nextest run -p brain-index -p brain` Expected: FAIL.
-- [ ] **Step 3: Implement**, then update the docs: `ARCHITECTURE.md` Layers (`brain-index` holds the store beside the index; the index is still a cache and is rebuilt from the vault and the store) and Processes (a pass writes the record first; the upgrade runs under `writer.lock` before the first pass); the spec's Today bullet on `ensure_id`, and its step 3 (spec:74) gains the chief's ruling (a record follows the note's file identity; bytes decide only where the file system keeps no stable id); `docs/release.md` gains the 0.8.0 notes paragraph to paste: restart every open AI session after updating, since one started before the update reads the old index (Live check 2 records what it does); going back costs what the spec's Going back says; on FAT, exFAT and network shares a renamed and edited note is matched by its bytes.
+- [ ] **Step 3: Implement**, then update the docs: `ARCHITECTURE.md` Layers (`brain-index` holds the store beside the index; the index is still a cache and is rebuilt from the vault and the store) and Processes (a pass writes the record first; the upgrade runs under `writer.lock` before the first pass); the spec's Today bullet on `ensure_id`, and its step 3 (spec:74) gains the ruling (a record follows the note's file identity; bytes decide only where the file system keeps no stable id); `docs/release.md` gains the 0.8.0 notes paragraph to paste: restart every open AI session after updating, since one started before the update reads the old index (Live check 2 records what it does); going back costs what the spec's Going back says; on FAT, exFAT and network shares a renamed and edited note is matched by its bytes.
 - [ ] **Step 4: Run them to see them pass.** Run: `cargo nextest run --workspace` Expected: PASS.
 - [ ] **Step 5: Commit.**
 

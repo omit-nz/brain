@@ -20,17 +20,33 @@ pub enum Skip {
     Unreadable(String),
     /// A memory copy that looks like it holds a credential, or the note standing in for one.
     Credential,
-    /// A room post brain copied to the room its addressee reads: its original is searched.
+    /// A room post brain copied to the room its addressee reads, or a reminder of an ask: the
+    /// original is searched.
     RoomCopy,
+    /// The memory of a project under a folder the person left out.
+    LeftOut(PathBuf),
 }
 
 /// The frontmatter key naming the post a room copy was made of.
 pub const COPY_OF: &str = "copy_of";
 
-/// Whether the file at `rel` is a room post brain copied from another room.
-pub fn is_room_copy(rel: &Path, raw: &str) -> bool {
+/// The frontmatter key naming the ask a room reminder was written for.
+pub const SLIP_OF: &str = "slip_of";
+
+/// The frontmatter key holding the moment a post was posted.
+pub const POSTED: &str = "posted";
+
+/// Whether the file at `rel` is a room post.
+pub fn is_post(rel: &Path) -> bool {
     rel.starts_with("rooms")
-        && matches!(&crate::Split::parse(raw).fm, Ok(Some(fm)) if fm.get(COPY_OF).is_some())
+}
+
+/// Whether the file at `rel` is a room post brain wrote again from another: a copy to the room
+/// its addressee reads, or a reminder of an ask nobody has answered.
+pub fn is_room_copy(rel: &Path, raw: &str) -> bool {
+    is_post(rel)
+        && matches!(&crate::Split::parse(raw).fm,
+            Ok(Some(fm)) if fm.get(COPY_OF).is_some() || fm.get(SLIP_OF).is_some())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,8 +78,9 @@ impl Skip {
                 "credential: looks like it holds a key or password, so it is not searched".into()
             }
             Skip::RoomCopy => {
-                "room copy: a post copied to its addressee's room; the original is searched".into()
+                "room copy: a post copied to its addressee's room, or a reminder of an ask; the original is searched".into()
             }
+            Skip::LeftOut(folder) => format!("left out: {}", folder.display()),
         }
     }
 }
@@ -113,16 +130,29 @@ fn hidden(layout: &Layout, rel: &Path, name: &str, is_dir: bool) -> bool {
     name.starts_with('.') || (is_dir && name.starts_with('_')) || rel == layout.archive
 }
 
-/// Whether `rel` is `folder` or inside it, comparing each component without case.
+/// Whether `rel` is `folder` or inside it: by the one path normaliser while floors are on, a path
+/// it cannot read taken to be inside so a match that guards something fails closed; without
+/// floors, each component compared without ASCII case, as it always was.
 pub fn under(rel: &Path, folder: &Path) -> bool {
-    let mut parts = rel.components();
-    folder.components().all(|f| {
-        parts.next().is_some_and(|p| {
-            p.as_os_str()
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&f.as_os_str().to_string_lossy())
-        })
-    })
+    under_with(crate::floor::floors_enabled(), rel, folder)
+}
+
+/// `under` with the gate given, so both comparisons can be tried in one build.
+pub fn under_with(floors: bool, rel: &Path, folder: &Path) -> bool {
+    if !floors {
+        let mut parts = rel.components();
+        return folder.components().all(|f| {
+            parts.next().is_some_and(|p| {
+                p.as_os_str()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&f.as_os_str().to_string_lossy())
+            })
+        });
+    }
+    match (crate::norm::normalise(rel), crate::norm::normalise(folder)) {
+        (Some(rel), Some(folder)) => crate::norm::within(&rel, &folder),
+        _ => true,
+    }
 }
 
 pub struct Vault {

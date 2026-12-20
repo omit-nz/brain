@@ -106,13 +106,11 @@ pub fn apply(hours: &Hours, action: Action) -> anyhow::Result<String> {
             hours.contact_add(&client, &contact)?;
             format!("clients: a contact of {client} is kept, to keep it out of a model")
         }
+        // One already off the list may still be in a copy a removal failed, so it goes on.
         Action::Remove { client } => {
-            let dir = hours.directory()?;
-            let c = dir
-                .client(&client)
-                .with_context(|| format!("no client {client}"))?;
+            let name = hours.directory()?.client(&client).map(|c| c.name.clone());
             hours.client_remove(&client)?;
-            format!("clients: {} is off the list", c.name)
+            format!("clients: {} is off the list", name.unwrap_or(client))
         }
         Action::Project { id, client, name } => {
             hours.project_add(&id, &client, &name)?;
@@ -319,6 +317,7 @@ mod tests {
     #[test]
     fn a_long_list_is_cut() {
         let dir = tempfile::tempdir().unwrap();
+        crate::usage::make(dir.path());
         let hours = Hours::open(dir.path()).unwrap();
         for n in 0..400 {
             let add = Action::Add {
@@ -339,6 +338,7 @@ mod tests {
     #[test]
     fn a_long_or_empty_text_is_refused() {
         let dir = tempfile::tempdir().unwrap();
+        crate::usage::make(dir.path());
         let hours = Hours::open(dir.path()).unwrap();
         let add = |name: String| Action::Add {
             id: "c1".into(),

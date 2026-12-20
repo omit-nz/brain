@@ -76,7 +76,7 @@ fn correct_writes_a_note_that_names_its_target() {
         "kind: knowledge",
         "title: Bins\n",
         "corrects: 0195f2e0-0000-7000-8000-0000000000c1",
-        "owner: robin",
+        "owner: riley",
     ] {
         assert!(note.contains(line), "{line} missing:\n{note}");
     }
@@ -176,10 +176,10 @@ fn due_prints_mine_oldest_first() {
     let note = |owner: &str, review: &str, title: &str| {
         format!("---\ntitle: {title}\nowner: {owner}\nreview: {review}\n---\nbody\n")
     };
-    h.put("b.md", &note("robin", "2026-11-30", "Second"));
-    h.put("a.md", &note("robin", "2026-11-20", "First"));
+    h.put("b.md", &note("riley", "2026-11-30", "Second"));
+    h.put("a.md", &note("riley", "2026-11-20", "First"));
     h.put("c.md", &note("dana", "2026-11-20", "Hers"));
-    h.put("d.md", &note("robin", "2027-03-01", "Later"));
+    h.put("d.md", &note("riley", "2027-03-01", "Later"));
     h.run(&["index"]);
     let now = ["--now", "2026-11-25T03:00:00Z"];
     let out = h.run(&[now[0], now[1], "due"]);

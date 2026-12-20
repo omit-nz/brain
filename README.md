@@ -36,6 +36,7 @@ Three steps. You need a Mac with Apple silicon.
 1. Download `brain.pkg` from the [releases page](https://github.com/omit-nz/brain/releases) and open it. macOS names the signer as Robin Lange (team 5BCNYRT23U), the Apple developer account omit releases under.
 2. Connect Claude. Today that is one line typed in a terminal.
    - Claude Code: `brain connect claude-code`, then start a new session.
+   - Antigravity: from the next release, `brain connect antigravity`, then start a new conversation.
    - Claude Desktop: `brain setup`, then open `brain-<version>.mcpb` from the same releases page.
 3. In Claude Code, Claude asks in that new session whether to set brain up, and what it may read. Say yes.
 
@@ -67,7 +68,7 @@ Your notes, the search and the index.
 - [Commands](docs/commands.md): for power users and scripts.
 - [Auto-memory](docs/memory.md): copies of Claude Code's memory that follow their sources.
 - [Past sessions](docs/sessions.md): what brain reads of your earlier Claude Code sessions.
-- [Rooms](docs/rooms.md): messages between your Claude sessions on one computer. A post for a session reaches the room it reads, and an ask it was never shown is raised and listed by `brain slips`.
+- [Rooms](docs/rooms.md): messages between your Claude sessions on one computer. A post for a session reaches the room it reads, and an ask it was never shown is raised and listed by `brain slips` (from the next release, `brain unread-asks`).
 - [Limits](docs/limits.md): what brain does not handle yet.
 - [What omit sees](docs/usage.md): every field of the daily count.
 - [What brain records about its own work](docs/traces.md), and when it is dropped.

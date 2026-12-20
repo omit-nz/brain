@@ -28,15 +28,18 @@ struct Picky {
     always: bool,
     batches: Mutex<Vec<Vec<String>>>,
     inner: HashEmbedder,
+    config: ModelConfig,
 }
 
 impl Picky {
     fn new(poison: &'static str, always: bool) -> Picky {
+        let inner = HashEmbedder::new(8);
         Picky {
             poison,
             always,
             batches: Mutex::new(Vec::new()),
-            inner: HashEmbedder::new(8),
+            config: inner.config().clone(),
+            inner,
         }
     }
 }
@@ -54,7 +57,7 @@ impl EmbeddingProvider for Picky {
     }
 
     fn config(&self) -> &ModelConfig {
-        self.inner.config()
+        &self.config
     }
 }
 
@@ -82,6 +85,37 @@ fn embed_batch_embeds_one_batch_and_counts_the_rest() {
     assert_eq!((e.done, e.failed, e.pending), (10, 0, 15));
     let sizes: Vec<usize> = p.batches.lock().unwrap().iter().map(Vec::len).collect();
     assert_eq!(sizes, vec![10]);
+}
+
+/// A model pads every text of a run to the longest, so one long note among short ones made a run
+/// of 32 take 2 GB. A run is bounded by its texts times the longest, whatever `batch` is.
+#[test]
+fn a_run_is_bounded_by_its_padded_size() {
+    let f = Fixture::with_notes(30);
+    for i in 0..10 {
+        // Every byte a token, as punctuation is: an estimate that counts fewer is too low.
+        f.put(&format!("long{i}.md"), &"!".repeat(600));
+    }
+    let mut idx = f.indexed();
+    let mut p = Picky::new("never", false);
+    p.config.max_tokens = 512;
+    let e = idx.embed_pending(&p, 32, crate::today()).unwrap();
+    assert_eq!((e.done, e.failed, e.pending), (40, 0, 0));
+    let batches = p.batches.lock().unwrap();
+    for run in batches.iter() {
+        let longest = run.iter().map(|t| (t.len() + 2).min(512)).max().unwrap();
+        assert!(run.len() * longest <= 2048, "{} x {longest}", run.len());
+    }
+    assert!(
+        batches.iter().any(|run| run.len() > 4),
+        "short notes share a run"
+    );
+    assert!(
+        batches
+            .iter()
+            .any(|run| run.len() == 4 && run.iter().all(|t| t.len() > 600)),
+        "a note past the model's window counts as the window, so four share a run"
+    );
 }
 
 #[test]
@@ -190,6 +224,29 @@ fn the_index_never_byte_cuts_embed_input() {
     idx.embed_pending(&p, 10, crate::today()).unwrap();
     let batches = p.batches.lock().unwrap();
     assert_eq!(batches[0], vec![format!("Wïde\na b\n{body}")]);
+}
+
+/// The tokenizer reads all it is given before it cuts to the model's window, so a few notes of
+/// megabytes took gigabytes. It is given far more than the window holds, and no more.
+#[test]
+fn a_very_large_note_is_read_only_far_past_the_window() {
+    let f = Fixture::with_notes(0);
+    // The four bytes put the limit inside a character.
+    let body = format!("aaaa{}", "ü€😀 ".repeat(20_000));
+    f.put("huge.md", &body);
+    let mut idx = f.indexed();
+    let p = Picky::new("never", false);
+    let e = idx.embed_pending(&p, 10, crate::today()).unwrap();
+    assert_eq!((e.done, e.pending), (1, 0));
+    let batches = p.batches.lock().unwrap();
+    let given = &batches[0][0];
+    // The cut falls on a character, at most three bytes short of the limit.
+    assert!(
+        (64 * 1024 - 3..=64 * 1024).contains(&given.len()),
+        "{}",
+        given.len()
+    );
+    assert!(body.starts_with(given.split_once("\n\n").unwrap().1));
 }
 
 #[test]
@@ -397,27 +454,109 @@ fn a_failed_note_is_tried_again_after_any_edit() {
     assert_eq!(e.done, 1);
 }
 
-/// Search reads only the running model's vectors, so a note embedded by another model is pending
-/// again.
+/// A hash embedder under another model name.
+struct Renamed(HashEmbedder, ModelConfig);
+
+impl Renamed {
+    fn new(model: &str) -> Renamed {
+        let inner = HashEmbedder::new(8);
+        let mut config = inner.config().clone();
+        config.model_id = model.to_string();
+        Renamed(inner, config)
+    }
+}
+
+impl EmbeddingProvider for Renamed {
+    fn embed_batch(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
+        self.0.embed_batch(texts)
+    }
+
+    fn config(&self) -> &ModelConfig {
+        &self.1
+    }
+}
+
+/// Search reads only the running model's vectors, so a new model finds every note pending again.
 #[test]
-fn a_vector_of_another_model_is_made_again() {
+fn a_new_model_embeds_every_note_again() {
     let f = Fixture::with_notes(3);
     let mut idx = f.indexed();
     idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
         .unwrap();
-    f.sql()
-        .execute("UPDATE vectors SET model = 'an older model'", [])
-        .unwrap();
-    let e = idx
-        .embed_batch(&HashEmbedder::new(8), 2, crate::today())
-        .unwrap();
+    let newer = Renamed::new("a newer model");
+    let e = idx.embed_batch(&newer, 2, crate::today()).unwrap();
     assert_eq!((e.done, e.pending), (2, 1));
-    idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
-        .unwrap();
+    idx.embed_pending(&newer, 10, crate::today()).unwrap();
     assert_eq!(
-        f.count("SELECT count(*) FROM vectors WHERE model = 'hash'"),
+        f.count("SELECT count(*) FROM vectors WHERE model = 'a newer model'"),
         3
     );
+}
+
+/// The sweep and the model it swept for are written together: a model named without the sweep
+/// having committed, or the other way round, would leave a note marked done with no vector.
+#[test]
+fn a_model_that_cannot_be_written_sweeps_nothing() {
+    let f = Fixture::with_notes(3);
+    let mut idx = f.indexed();
+    idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
+    let swept = || -> String {
+        f.sql()
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'embedded_for'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let before = swept();
+    f.sql()
+        .execute_batch(
+            "CREATE TRIGGER no_model BEFORE INSERT ON meta WHEN NEW.key = 'model'
+             BEGIN SELECT RAISE(ABORT, 'no model'); END",
+        )
+        .unwrap();
+    let newer = Renamed::new("a newer model");
+    assert!(idx.embed_batch(&newer, 10, crate::today()).is_err());
+    assert_eq!(swept(), before);
+    assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded = 1"), 3);
+}
+
+/// A round under the same model looks only at what is pending: the sweep over every note for one
+/// with no vector runs when the model or the recipe changes, and at no other time.
+#[test]
+fn a_round_with_nothing_new_does_not_reset() {
+    let f = Fixture::with_notes(3);
+    let mut idx = f.indexed();
+    idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
+    f.sql().execute("DELETE FROM vectors", []).unwrap();
+    let e = idx
+        .embed_batch(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
+    assert_eq!((e.done, e.pending), (0, 0));
+}
+
+/// The two statements every round runs read the pending notes by their index, never the table.
+#[test]
+fn the_pending_statements_use_the_index() {
+    let f = Fixture::with_notes(3);
+    let _idx = f.indexed();
+    for sql in [embed::PENDING_SQL, embed::PENDING_COUNT_SQL] {
+        let conn = f.sql();
+        let mut st = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let params = rusqlite::params_from_iter(std::iter::repeat_n(10, st.parameter_count()));
+        let plan: Vec<String> = st
+            .query_map(params, |r| r.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|line| line.contains("notes_pending")),
+            "{sql}: {plan:?}"
+        );
+    }
 }
 
 fn copy_vault(from: &Fixture, to: &Fixture) {
@@ -463,6 +602,23 @@ fn a_retired_vector_is_not_taken() {
         .query_row("SELECT count(*) FROM vectors", [], |r| r.get(0))
         .unwrap();
     assert_eq!(held, 1);
+}
+
+/// A `cache.db` that holds no vectors, such as one only another namespace has written, gives none.
+#[test]
+fn a_cache_with_no_vectors_gives_none() {
+    let first = tempfile::tempdir().unwrap();
+    drop(
+        brain_index::db::open(
+            &first.path().join(brain_index::files::CACHE),
+            brain_index::sessions::CACHE_SESSIONS_MIGRATIONS,
+            brain_index::db::Durability::Normal,
+        )
+        .unwrap(),
+    );
+    let second = Fixture::with_notes(1);
+    let mut other = second.indexed();
+    assert_eq!(other.take_vectors(first.path(), "hash").unwrap(), 0);
 }
 
 #[test]

@@ -3,13 +3,14 @@
 use std::fs;
 use std::path::PathBuf;
 
+use brain_index::files;
 use serde_json::json;
 
 use super::mcp::Mcp;
 use super::{Home, changed_at, set_changed};
 
 const NOTE: &str = "3-permanent/a.md";
-const TEXT: &str = "---\nowner: robin\n---\negret nests\n";
+const TEXT: &str = "---\nowner: riley\n---\negret nests\n";
 const TODAY: &str = "2026-11-29T00:00:00Z";
 /// A hundred days on.
 const LATER: &str = "2027-03-09T00:00:00Z";
@@ -103,7 +104,7 @@ fn confirm_takes_a_bare_note() {
     let h = home(&[(NOTE, "egret nests\n")]);
     confirmed(&h, TODAY, NOTE);
     let after = read(&h, NOTE);
-    assert!(after.contains("owner: robin\n"), "{after}");
+    assert!(after.contains("owner: riley\n"), "{after}");
     assert!(after.ends_with("---\negret nests\n"), "{after}");
 }
 
@@ -113,7 +114,7 @@ fn confirm_refuses_what_is_not_the_persons_to_confirm() {
         ("3-permanent/theirs.md", "---\nowner: sam\n---\negret\n"),
         ("0-inbox/captured.md", TEXT),
         ("private/kept-apart.md", TEXT),
-        ("3-permanent/unclosed.md", "---\nowner: robin\negret\n"),
+        ("3-permanent/unclosed.md", "---\nowner: riley\negret\n"),
     ];
     let h = home(&notes);
     for (rel, _) in notes {
@@ -288,9 +289,9 @@ fn a_quoted_owner_is_the_same_person() {
     let notes = [
         (
             "3-permanent/double.md",
-            "---\nowner: \"robin\"\n---\negret\n",
+            "---\nowner: \"riley\"\n---\negret\n",
         ),
-        ("3-permanent/single.md", "---\nowner: 'robin'\n---\negret\n"),
+        ("3-permanent/single.md", "---\nowner: 'riley'\n---\negret\n"),
     ];
     let h = home(&notes);
     for (rel, _) in notes {
@@ -310,7 +311,7 @@ fn an_owner_of_nothing_is_nobody() {
     let h = home(&notes);
     for (rel, _) in notes {
         confirmed(&h, TODAY, rel);
-        assert!(read(&h, rel).contains("owner: robin\n"), "{rel}");
+        assert!(read(&h, rel).contains("owner: riley\n"), "{rel}");
     }
 }
 
@@ -341,4 +342,63 @@ fn a_room_post_is_refused_however_its_folder_is_written() {
     let (said, failed) = confirm(&h, TODAY, rel);
     assert!(failed && said.contains("post"), "{said}");
     assert_eq!(read(&h, rel), held);
+}
+
+/// A home whose record of the notes was lost with nothing left that says what it fenced.
+fn lost() -> Home {
+    let h = home(&[(NOTE, TEXT)]);
+    let cache = h.index_db();
+    for name in [files::BRAIN, files::CACHE] {
+        for end in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(cache.with_file_name(format!("{name}{end}")));
+        }
+    }
+    h.run(&["index"]);
+    h
+}
+
+/// What the call recorder is told about someone who never said no.
+fn may_record(h: &Home) -> String {
+    let out = h
+        .brain()
+        .args(["people", "may-record"])
+        .write_stdin(r#"{"scope":"record","who":[{"names":["Sam Example"]}]}"#)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+}
+
+const ASKED: &str = "calls confirm with fence_loss";
+
+#[test]
+fn status_says_a_fence_loss_until_it_is_answered() {
+    let h = lost();
+    for run in ["first", "second"] {
+        let said = h.run(&["status"]);
+        assert!(said.contains(ASKED), "{run}: {said}");
+    }
+}
+
+#[test]
+fn confirm_fence_loss_is_the_persons_yes_to_recording_again() {
+    let h = lost();
+    assert_eq!(may_record(&h), r#"{"verdict":"deny","pids":[]}"#);
+
+    let said = confirmed(&h, TODAY, "fence_loss");
+
+    assert!(said.contains("brain may record people again"), "{said}");
+    assert_eq!(may_record(&h), r#"{"verdict":"allow"}"#);
+    let status = h.run(&["status"]);
+    assert!(!status.contains(ASKED), "{status}");
+    let (said, failed) = confirm(&h, TODAY, "fence_loss");
+    assert!(failed, "{said}");
+    assert!(said.contains("no fence_loss notice is waiting"), "{said}");
+}
+
+#[test]
+fn the_command_takes_the_persons_yes_to_a_fence_loss() {
+    let h = lost();
+    let said = h.run(&["confirm", "fence_loss"]);
+    assert!(said.contains("brain may record people again"), "{said}");
+    assert_eq!(may_record(&h), r#"{"verdict":"allow"}"#);
 }

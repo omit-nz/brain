@@ -196,7 +196,7 @@ pub(crate) mod window {
         name_a_capture(&h);
         let slow = stub(&h, 1, 2);
         h.run(&["clients"]);
-        rusqlite::Connection::open(h.home.path().join("data/hours.db"))
+        rusqlite::Connection::open(h.home.path().join("data/brain.db"))
             .unwrap()
             .execute(
                 "INSERT INTO weeks(monday, locked_at_ms) VALUES ('2026-11-02', 1)",
@@ -358,7 +358,7 @@ fn import_old_keeps_the_persons_own_list() {
     let mut index = old_index("noAi");
     index["noAi"] = json!([
         {"companyId": "mine", "name": "Mine", "domains": ["mine.example.test"],
-         "contactNames": ["Robin Example"], "contactEmails": []},
+         "contactNames": ["Riley Example"], "contactEmails": []},
         {"companyId": "c8", "name": "Elsewhere", "domains": ["elsewhere.example.test"],
          "contactNames": [], "contactEmails": []},
     ]);

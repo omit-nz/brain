@@ -1,0 +1,9 @@
+{
+  "name": "brain",
+  "version": "{{version}}",
+  "description": "Your notes and past sessions, local and searchable, for Antigravity.",
+  "author": { "name": "omit", "url": "https://omit.nz" },
+  "homepage": "https://brain.omit.nz",
+  "repository": "https://github.com/omit-nz/brain",
+  "license": "Apache-2.0"
+}

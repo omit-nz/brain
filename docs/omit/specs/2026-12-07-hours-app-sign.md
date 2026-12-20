@@ -4,7 +4,7 @@ Status: built, not released. 7 December 2026. Amends `docs/omit/specs/2026-12-07
 
 ## Why
 
-Some apps' time is one person's or one client's whatever is in their windows: a chat app, a game, a file browser. Signs today are `repo`, `url`, `word` and `branch`, so time in such an app is unassigned unless its window title names someone. Measured on six weeks of one person's screen time in a scratch store: once their work was signed, the apps they named as personal held over a fifth of what was left unknown, and no sign could claim them.
+Some apps' time is one person's or one client's whatever is in their windows: a chat app, a game, a file browser. Signs today are `repo`, `url`, `word` and `branch`, so time in such an app is unassigned unless its window title names someone.
 
 ## What changes
 

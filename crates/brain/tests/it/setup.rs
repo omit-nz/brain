@@ -1,5 +1,6 @@
 //! `brain setup`: what it decides, in what order it writes, and what it leaves alone.
 
+use brain_index::sessions::project_name;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -22,7 +23,12 @@ fn command(h: &Home, args: &[&str]) -> std::process::Command {
 }
 
 pub(crate) fn setup(h: &Home, args: &[&str], stdin: &str) -> Output {
+    setup_with(h, args, stdin, &[])
+}
+
+fn setup_with(h: &Home, args: &[&str], stdin: &str, env: &[(&str, &Path)]) -> Output {
     let mut child = command(h, args)
+        .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -453,7 +459,7 @@ fn setup_switching_usage_off_holds_today_back() {
     ran(&h, &["--auto"], "");
     h.run(&["add", "a note"]);
     ran(&h, &["--usage", "off"], "");
-    let activity = Activity::open(&h.home.path().join("data/activity.db")).unwrap();
+    let activity = Activity::open(&h.home.path().join("data")).unwrap();
     let today = SystemClock.today();
     assert!(activity.send_from().unwrap().unwrap() > today);
 }
@@ -616,7 +622,7 @@ fn every_no_to_auto_memory_is_recorded() {
         h.run(&[
             "init",
             "--me",
-            "robin",
+            "riley",
             "--vault",
             vault_of(&h).to_str().unwrap(),
         ]);
@@ -886,9 +892,9 @@ fn guided_asks_about_sessions_before_any_is_read() {
     let at = |question: &str| said.find(question).unwrap_or_else(|| panic!("{said}"));
     let order = [
         at("Send the day's usage counts to omit?"),
-        at("Read past Claude Code sessions? (on/off) [on]"),
+        at("Read past Claude Code, Codex and Antigravity sessions? (on/off) [on]"),
         at("Days of sessions to keep (7 to 365) [90]"),
-        at("Folders to leave out, separated by commas []"),
+        at("Folders to leave out of sessions and auto-memory, separated by commas []"),
         at("Also read what agents said? 0 agent files (on/off) [off]"),
     ];
     assert!(order.is_sorted(), "{said}");
@@ -907,7 +913,7 @@ fn guided_asks_about_sessions_before_any_is_read() {
     assert_eq!(reading(&h), "off");
     let said = ran(&h, &["--guided"], "\n\n\n\n\n");
     assert!(
-        said.contains("Read past Claude Code sessions? (on/off) [off]"),
+        said.contains("Read past Claude Code, Codex and Antigravity sessions? (on/off) [off]"),
         "{said}"
     );
     assert_eq!(reading(&h), "off");
@@ -1042,28 +1048,17 @@ fn the_setup_command_asks_about_sessions() {
 }
 
 #[test]
-fn setup_over_a_store_it_cannot_read_says_so_and_finishes() {
-    let h = Home::new();
-    let data = h.home.path().join("data");
-    brain_platform::fs::create_dir_private(&data).unwrap();
-    fs::write(data.join("transcripts.db"), "not a database".repeat(300)).unwrap();
-    // Guided asks nothing of a store it cannot read.
-    let said = ran(&h, &["--guided"], "Ann Example\n\n\n\n");
-    assert!(!said.contains("Read past Claude Code sessions"), "{said}");
-    assert!(said.contains("brain transcripts reset"), "{said}");
-    assert!(set_up(&h));
-}
-
-#[test]
 fn setup_says_when_what_it_left_out_may_stay_in_the_log() {
     let h = Home::new();
     said_in(&h, "s1", &work("kiln"));
     ran(&h, &["--me", "Ann Example"], "");
     h.run(&["transcripts", "run"]);
-    let held = rusqlite::Connection::open(h.home.path().join("data/transcripts.db")).unwrap();
+    let held = rusqlite::Connection::open(h.home.path().join("data/cache.db")).unwrap();
     held.execute_batch("BEGIN").unwrap();
-    held.query_row("SELECT count(*) FROM exchanges", [], |r| r.get::<_, i64>(0))
-        .unwrap();
+    held.query_row("SELECT count(*) FROM session_exchanges", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .unwrap();
     let said = ran(&h, &["--leave-out", &work("kiln")], "");
     assert!(said.contains("may stay in its log"), "{said}");
 }
@@ -1083,7 +1078,7 @@ fn auto_asks_before_it_runs_anything() {
     let ask = step("In auto, ask before you run anything");
     for said in [
         "end your turn",
-        "reads their past Claude Code sessions",
+        "reads their past Claude Code, Codex and Antigravity sessions",
         "as soon as setup finishes",
         "brain transcripts off",
         "go, or go without reading past sessions?",
@@ -1125,7 +1120,7 @@ fn tree(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
 /// `brain init` over `vault`, run from `cwd`; `None` leaves `--vault` off.
 fn init(h: &Home, cwd: &Path, vault: Option<&Path>) -> Output {
     let mut c = h.command();
-    c.current_dir(cwd).args(["init", "--me", "robin"]);
+    c.current_dir(cwd).args(["init", "--me", "riley"]);
     if let Some(vault) = vault {
         c.arg("--vault").arg(vault);
     }
@@ -1297,4 +1292,181 @@ fn an_obsidian_vault_with_no_notes_is_refused() {
     set.init_without_setup();
     set.put(".obsidian/app.json", "{}");
     ran(&set, &["--auto"], "");
+}
+
+#[test]
+fn setup_names_what_leaving_a_folder_out_takes_in() {
+    let h = Home::new();
+    let followed = projects(&h);
+    let kiln = work("kiln");
+    let shed = format!("{}-shed", project_name(Path::new(&kiln)));
+    fs::create_dir_all(followed.join(&shed).join("memory")).unwrap();
+    let said = ran(&h, &["--auto", "--leave-out", &kiln], "");
+    let line = format!("also left out: the memory of {shed}.");
+    assert!(said.lines().any(|l| l == line), "{said}");
+}
+
+#[test]
+fn guided_asks_what_to_leave_out_when_only_memory_is_read() {
+    let h = Home::new();
+    fs::create_dir_all(h.user.path().join(".claude/projects")).unwrap();
+    // Name, folder, memory, usage, sessions, then the folders to leave out.
+    let input = format!("Ann Example\n\non\n\noff\n{}\n", work("loom"));
+    let said = ran(&h, &["--guided"], &input);
+    assert!(
+        said.contains("Folders to leave out of sessions and auto-memory"),
+        "{said}"
+    );
+    assert!(!said.contains("Days of sessions"), "{said}");
+    let status = h.run(&["transcripts", "status"]);
+    assert!(
+        status.contains(&format!("left out: {}", work("loom"))),
+        "{status}"
+    );
+}
+
+/// Antigravity's `agy` as these tests have it: it logs each call to `calls` beside it.
+#[cfg(unix)]
+fn fake_agy(h: &Home) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let agy = h.user.path().join("agy-bin/agy");
+    fs::create_dir_all(agy.parent().unwrap()).unwrap();
+    let calls = agy.with_file_name("calls");
+    fs::write(
+        &agy,
+        format!("#!/bin/sh\necho \"$@\" >> '{}'\n", calls.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&agy, fs::Permissions::from_mode(0o755)).unwrap();
+    agy
+}
+
+#[cfg(unix)]
+fn agy_calls(agy: &Path) -> String {
+    fs::read_to_string(agy.with_file_name("calls")).unwrap_or_default()
+}
+
+/// A brain installed where setup connects from, answering Antigravity's hook probe.
+#[cfg(unix)]
+fn installed_for_agy(h: &Home) {
+    use std::os::unix::fs::PermissionsExt;
+    let exe = h.home.path().join("data/bin/brain-current/brain");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, "#!/bin/sh\necho '{}'\n").unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+const AGY_HINT: &str =
+    "To connect Antigravity, run `brain connect antigravity`, then start a new session.";
+
+/// Every answer but the Antigravity one, so a guided run asks only that.
+#[cfg(unix)]
+fn answered(h: &Home) -> Vec<String> {
+    let vault = h.user.path().join("mine");
+    [
+        "--guided",
+        "--me",
+        "Ann Example",
+        "--vault",
+        vault.to_str().unwrap(),
+        "--memory",
+        "off",
+        "--usage",
+        "off",
+        "--sessions",
+        "off",
+        "--review-days",
+        "90",
+    ]
+    .map(str::to_string)
+    .to_vec()
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_ignores_a_gemini_only_home_and_never_connects_antigravity_unasked() {
+    let h = Home::new();
+    fs::create_dir_all(h.user.path().join(".gemini")).unwrap();
+    fs::write(h.user.path().join(".gemini/settings.json"), "{}").unwrap();
+    let said = ran(&h, &["--auto"], "");
+    assert!(!said.contains("Antigravity"), "{said}");
+    let args = answered(&h);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let said = ran(&h, &args, "");
+    assert!(!said.contains("Antigravity"), "{said}");
+
+    // Where it is, a bare auto only says how, and leaves a brain entry made by hand alone.
+    let h = Home::new();
+    let agy = fake_agy(&h);
+    let entry = h.user.path().join(".gemini/config/mcp_config.json");
+    fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    fs::write(&entry, r#"{"mcpServers":{"brain":{"command":"mine"}}}"#).unwrap();
+    let out = setup_with(&h, &["--auto"], "", &[("BRAIN_AGY", &agy)]);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains(AGY_HINT));
+    assert_eq!(agy_calls(&agy), "");
+    assert_eq!(
+        fs::read_to_string(&entry).unwrap(),
+        r#"{"mcpServers":{"brain":{"command":"mine"}}}"#
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_connects_antigravity_once_told_to_and_only_warns_where_it_cannot() {
+    let h = Home::new();
+    installed_for_agy(&h);
+    let agy = fake_agy(&h);
+    let out = setup_with(
+        &h,
+        &["--auto", "--connect-antigravity", "on"],
+        "",
+        &[("BRAIN_AGY", &agy)],
+    );
+    assert!(out.status.success());
+    let calls = agy_calls(&agy);
+    assert!(
+        calls.contains("mcp add") && calls.contains("plugin install"),
+        "{calls}"
+    );
+
+    // An IDE with no `agy` command: setup is done, and says so.
+    let h = Home::new();
+    fs::create_dir_all(h.user.path().join(".gemini/antigravity")).unwrap();
+    let out = setup(&h, &["--auto", "--connect-antigravity", "on"], "");
+    assert!(out.status.success());
+    assert!(set_up(&h));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("Antigravity was not connected"), "{err}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains(AGY_HINT));
+}
+
+#[cfg(unix)]
+#[test]
+fn guided_setup_takes_enter_as_no_over_a_brain_entry_and_as_yes_otherwise() {
+    let h = Home::new();
+    installed_for_agy(&h);
+    let agy = fake_agy(&h);
+    let entry = h.user.path().join(".gemini/config/mcp_config.json");
+    fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    fs::write(&entry, r#"{"mcpServers":{"brain":{"command":"mine"}}}"#).unwrap();
+    let args = answered(&h);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = setup_with(&h, &args, "\n", &[("BRAIN_AGY", &agy)]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        said.contains("replaces your existing brain entry"),
+        "{said}"
+    );
+    assert_eq!(agy_calls(&agy), "");
+
+    let h = Home::new();
+    installed_for_agy(&h);
+    let agy = fake_agy(&h);
+    let args = answered(&h);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = setup_with(&h, &args, "\n", &[("BRAIN_AGY", &agy)]);
+    assert!(out.status.success());
+    assert!(agy_calls(&agy).contains("plugin install"));
 }

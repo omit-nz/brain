@@ -19,12 +19,12 @@ fn days_ago(n: i64) -> String {
         .to_string()
 }
 
-/// A note of robin's written `ago` days ago, holding `body`.
+/// A note of riley's written `ago` days ago, holding `body`.
 fn note(ago: i64, body: &str) -> String {
-    format!("---\nowner: robin\ndate: {}\n---\n{body}\n", days_ago(ago))
+    format!("---\nowner: riley\ndate: {}\n---\n{body}\n", days_ago(ago))
 }
 
-const OPEN: &str = "## Open for Robin\n\n- a thing";
+const OPEN: &str = "## Open for Riley\n\n- a thing";
 
 fn due(h: &Home) -> String {
     let (text, err) = Mcp::start(h).text("due", json!({}));
@@ -43,7 +43,7 @@ fn recent_open_notes_are_listed_with_their_day() {
         ("open.md", note(1, OPEN)),
         ("waiting.md", note(14, "### Still waiting on the bank\n\nx")),
         ("old.md", note(15, OPEN)),
-        ("undated.md", "---\nowner: robin\n---\n## Open\n".into()),
+        ("undated.md", "---\nowner: riley\n---\n## Open\n".into()),
         ("closed.md", note(1, "## Done\n\nopen the door, then wait")),
         ("other-words.md", note(1, "## Reopened and opening hours\n")),
         ("code.md", note(1, "```sh\n# open the file\n```")),
@@ -147,13 +147,13 @@ fn a_note_another_corrects_or_supersedes_is_not_listed() {
         ("superseded.md", note(2, OPEN)),
         (
             "fix.md",
-            note(1, "x").replace("owner: robin\n", "owner: robin\ncorrects: corrected.md\n"),
+            note(1, "x").replace("owner: riley\n", "owner: riley\ncorrects: corrected.md\n"),
         ),
         (
             "new.md",
             note(1, "x").replace(
-                "owner: robin\n",
-                "owner: robin\nsupersedes: superseded.md\n",
+                "owner: riley\n",
+                "owner: riley\nsupersedes: superseded.md\n",
             ),
         ),
         ("still.md", note(2, OPEN)),
@@ -183,7 +183,7 @@ fn correcting_a_listed_note_takes_it_off() {
 #[test]
 fn only_the_persons_own_kept_notes_are_listed() {
     let h = built(&[
-        ("theirs.md", note(1, OPEN).replace("robin", "sam")),
+        ("theirs.md", note(1, OPEN).replace("riley", "sam")),
         ("private/mine.md", note(1, OPEN)),
         ("0-inbox/said.md", note(1, OPEN)),
         ("Working-Memory/-proj/copy.md", note(1, OPEN)),
@@ -195,7 +195,7 @@ fn only_the_persons_own_kept_notes_are_listed() {
 /// person's own to hear about.
 #[test]
 fn a_note_the_company_may_not_see_is_still_the_persons_own() {
-    let text = note(1, OPEN).replace("owner: robin\n", "owner: robin\nvisibility: private\n");
+    let text = note(1, OPEN).replace("owner: riley\n", "owner: riley\nvisibility: private\n");
     let h = built(&[("kept.md", text)]);
     assert!(due(&h).contains("kept.md"));
 }
@@ -222,14 +222,14 @@ fn a_full_review_queue_leaves_room_for_the_open_ones_inside_the_budget() {
     let mut notes: Vec<(String, String)> = (0..40)
         .map(|n| {
             let text =
-                format!("---\ntitle: Due {long}\nowner: robin\nreview: 2020-01-01\n---\nx\n");
+                format!("---\ntitle: Due {long}\nowner: riley\nreview: 2020-01-01\n---\nx\n");
             (format!("d{n}.md"), text)
         })
         .collect();
     notes.extend((1..=5).map(|n| {
         let text = note(n, OPEN).replace(
-            "owner: robin\n",
-            &format!("owner: robin\ntitle: Open {long}\n"),
+            "owner: riley\n",
+            &format!("owner: riley\ntitle: Open {long}\n"),
         );
         (format!("o{n}.md"), text)
     }));
@@ -251,7 +251,7 @@ fn five_long_paths_take_at_most_half_the_reply() {
     let folder = "&".repeat(200);
     let mut notes: Vec<(String, String)> = (0..40)
         .map(|n| {
-            let text = "---\nowner: robin\nreview: 2020-01-01\n---\nx\n".into();
+            let text = "---\nowner: riley\nreview: 2020-01-01\n---\nx\n".into();
             (format!("d{n}.md"), text)
         })
         .collect();
@@ -291,7 +291,7 @@ fn the_command_prints_the_open_notes_too() {
         ("open.md", note(1, OPEN)),
         (
             "due.md",
-            "---\nowner: robin\nreview: 2020-01-01\n---\nx\n".into(),
+            "---\nowner: riley\nreview: 2020-01-01\n---\nx\n".into(),
         ),
     ]);
     let said = h.run(&["due"]);
@@ -314,7 +314,7 @@ fn the_command_prints_the_open_notes_too() {
 fn the_command_lists_the_oldest_and_counts_the_rest() {
     let notes: Vec<(String, String)> = (0..22)
         .map(|n| {
-            let text = format!("---\nowner: robin\nreview: 2020-01-{:02}\n---\nx\n", n + 1);
+            let text = format!("---\nowner: riley\nreview: 2020-01-{:02}\n---\nx\n", n + 1);
             (format!("d{n:02}.md"), text)
         })
         .collect();
@@ -350,7 +350,7 @@ fn a_lost_confirmation_is_named_for_seven_days() {
     h.init();
     h.put(
         "gate.md",
-        "---\nowner: robin\nconfirmed: 2026-11-01\nreview: 2027-01-01\n---\nthe gate code is behind the mailbox\n",
+        "---\nowner: riley\nconfirmed: 2026-11-01\nreview: 2027-01-01\n---\nthe gate code is behind the mailbox\n",
     );
     h.run(&["index"]);
     std::fs::remove_file(h.vault.path().join("gate.md")).unwrap();
@@ -377,7 +377,7 @@ fn a_lost_confirmation_is_named_for_seven_days() {
     );
     assert_eq!(h.json(&["status", "--json"])["lost"][0]["path"], "gate.md");
     let store =
-        rusqlite::Connection::open(h.home.path().join("data").join(brain_index::files::STORE))
+        rusqlite::Connection::open(h.home.path().join("data").join(brain_index::files::BRAIN))
             .unwrap();
     let eight = SystemClock.now() - jiff::SignedDuration::from_hours(24 * 8);
     store
@@ -400,7 +400,7 @@ fn status_names_ten_lost_notes_and_counts_the_rest() {
     for n in 0..11 {
         h.put(
             &format!("key-{n:02}.md"),
-            &format!("---\nowner: robin\n---\nkey {n}\n"),
+            &format!("---\nowner: riley\n---\nkey {n}\n"),
         );
     }
     h.run(&["index"]);
@@ -420,4 +420,32 @@ fn status_names_ten_lost_notes_and_counts_the_rest() {
         "{status}"
     );
     assert!(h.run(&["due"]).contains("lost track of key-10.md"));
+}
+
+const NOT_BUILT: &str =
+    "search indexes not built; they build at the next `brain index` or when the daemon starts";
+
+#[test]
+fn status_says_when_the_search_indexes_are_not_built_and_the_next_pass_builds_them() {
+    let h = Home::new();
+    h.init();
+    h.put(
+        "a.md",
+        "---\nowner: riley\nreview: 2020-01-01\n---\nalpha\n",
+    );
+    h.run(&["index"]);
+    assert!(!h.run(&["status"]).contains(NOT_BUILT));
+    assert_eq!(h.json(&["status", "--json"])["search_indexes_built"], true);
+
+    let store = rusqlite::Connection::open(h.store_db()).unwrap();
+    store
+        .execute_batch("DROP INDEX notes_review; DROP INDEX notes_said;")
+        .unwrap();
+    assert!(h.run(&["status"]).contains(NOT_BUILT));
+    assert_eq!(h.json(&["status", "--json"])["search_indexes_built"], false);
+    assert!(h.run(&["due"]).contains("a.md"), "due answers without them");
+
+    h.run(&["index"]);
+    assert!(!h.run(&["status"]).contains(NOT_BUILT));
+    assert_eq!(h.json(&["status", "--json"])["search_indexes_built"], true);
 }

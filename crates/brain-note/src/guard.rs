@@ -368,6 +368,11 @@ fn unmasked(line: &str, masks: &[Range<usize>]) -> Vec<(usize, char)> {
         .collect()
 }
 
+/// How many dashes of `line` the dash rule would read.
+pub fn unmasked_dashes(line: &str) -> usize {
+    unmasked(line, &masks(line)).len()
+}
+
 /// Indented as code is, and not a list item, which is indented to nest it.
 fn may_be_code(line: &str) -> bool {
     let text = line.trim_start_matches([' ', '\t']);

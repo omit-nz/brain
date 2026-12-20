@@ -356,7 +356,7 @@ fn a_scratch_init_names_only_what_it_can_do() {
     fs::copy(crate::built(), &exe).unwrap();
     for run in ["first", "second"] {
         let out = crate::confined(&exe, s.user.path())
-            .args(["init", "--me", "robin", "--vault"])
+            .args(["init", "--me", "riley", "--vault"])
             .arg(s.h.vault.path())
             .env("BRAIN_HOME", s.h.home.path())
             .env("HOME", s.user.path())
@@ -494,9 +494,21 @@ fn a_plugin_the_new_release_cannot_write_does_not_fail_the_update() {
     let out = update_from(&s, releases.path(), &hex);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
-    assert!(
-        err.contains("the Claude Code plugin was not updated"),
-        "{err}"
+    assert!(err.contains("an editor plugin was not updated"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_antigravity_only_install_refreshes_on_update() {
+    let s = Setup::new(true);
+    scratch_agent(&s);
+    fs::create_dir_all(s.h.home.path().join("data/agy-plugin")).unwrap();
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_script(&s, releases.path(), 0);
+    assert!(update_from(&s, releases.path(), &hex).status.success());
+    assert_eq!(
+        s.stub.calls().first().map(String::as_str),
+        Some("plugin-refresh")
     );
 }
 
@@ -631,7 +643,7 @@ fn init_starts_the_daemon_when_installed() {
             .join(brain::update::exe_name());
     fs::copy(crate::built(), &exe).unwrap();
     let out = crate::confined(&exe, s.user.path())
-        .args(["init", "--me", "robin", "--vault"])
+        .args(["init", "--me", "riley", "--vault"])
         .arg(s.h.vault.path())
         .env("BRAIN_HOME", s.h.home.path())
         .env("HOME", s.user.path())
@@ -666,7 +678,7 @@ fn init_from_a_build_outside_the_install_starts_nothing() {
     let out = s.brain(&[
         "init",
         "--me",
-        "robin",
+        "riley",
         "--vault",
         s.h.vault.path().to_str().unwrap(),
     ]);
@@ -710,7 +722,7 @@ fn installed(s: &Setup, args: &[&str]) -> String {
 #[test]
 fn setup_starts_the_daemon_on_a_new_brain_and_restarts_a_running_one() {
     let s = Setup::new(true);
-    let out = installed(&s, &["setup", "--me", "robin"]);
+    let out = installed(&s, &["setup", "--me", "riley"]);
     assert!(out.contains("brain's daemon is running"), "{out}");
     let before = s.stub.calls().len();
     let out = installed(&s, &["setup"]);
@@ -728,7 +740,7 @@ fn setup_starts_the_daemon_on_a_new_brain_and_restarts_a_running_one() {
 fn init_over_a_stopped_brain_starts_nothing() {
     let s = Setup::new(true);
     let vault = s.h.vault.path().to_str().unwrap().to_string();
-    let init = ["init", "--me", "robin", "--vault", &vault];
+    let init = ["init", "--me", "riley", "--vault", &vault];
     installed(&s, &init);
     installed(&s, &["stop"]);
     let before = s.stub.calls().len();

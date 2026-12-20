@@ -1,6 +1,8 @@
 //! Every file write and move brain makes, and who a file is. Nothing here deletes a note: taking
 //! one away is a move into the archive, so nothing is lost without its owner saying so. `remove`
-//! is for brain's own files: leftovers and old copies of its stores.
+//! is for brain's own files: leftovers and old copies of its stores. The one exception is
+//! `remove_unchanged`: after a verified removal from a team, it deletes a copy of a teammate's note
+//! that sync received, and only while the file still holds the bytes sync wrote.
 
 use std::fmt;
 use std::fs;
@@ -27,6 +29,19 @@ pub fn is_link(path: &Path) -> bool {
 /// behind, and may lead anywhere.
 pub fn is_folder(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+/// Every entry of `dir` that is not a plain file: a folder, a link whatever it leads to, or
+/// anything else. A caller that needs a file in each folder misses none this way.
+pub fn entries_but_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
 }
 
 /// Refuses a relative path that leaves `root` or passes through a link on the way, so a vault
@@ -99,7 +114,7 @@ pub fn replace_unchanged(
     bytes: &[u8],
     privacy: Privacy,
 ) -> io::Result<()> {
-    write_checked(root, rel, bytes, privacy, |path| {
+    write_checked(root, rel, bytes, privacy, true, |path| {
         let now = match fs::read(path) {
             Ok(b) => Some(b),
             Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -115,17 +130,75 @@ pub fn replace_unchanged(
     })
 }
 
+/// One file of a `replace_unchanged_batch`: what `replace_unchanged` takes for a single file.
+pub struct BatchWrite<'a> {
+    pub rel: &'a Path,
+    pub unchanged: &'a dyn Fn(Option<&[u8]>) -> bool,
+    pub bytes: &'a [u8],
+}
+
+/// `replace_unchanged` over many files, with one result each: a file whose check refuses is left
+/// as it was, and the others are written. Every file reported written is durable under its name
+/// when this returns, without one flush for each.
+pub fn replace_unchanged_batch(
+    root: &Path,
+    writes: &[BatchWrite<'_>],
+    privacy: Privacy,
+) -> Vec<io::Result<()>> {
+    let _ = (root, writes, privacy);
+    todo!("Task 8")
+}
+
+/// Removes `rel` only when `unchanged` accepts the bytes it holds, after checking that no part of
+/// the path above it is a link.
+pub fn remove_unchanged(
+    root: &Path,
+    rel: &Path,
+    unchanged: &dyn Fn(&[u8]) -> bool,
+) -> io::Result<()> {
+    let _ = (root, rel, unchanged);
+    todo!("Task 14")
+}
+
+#[cfg(any(test, feature = "count-syncs"))]
+thread_local! {
+    static SYNCS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How many writes on this thread flushed their bytes to disk. A test of another crate reads it
+/// before and after a call to see whether that call wrote durably.
+#[cfg(any(test, feature = "count-syncs"))]
+#[doc(hidden)]
+pub fn syncs_on_this_thread() -> u32 {
+    SYNCS.with(std::cell::Cell::get)
+}
+
 pub fn write_atomic(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> io::Result<()> {
-    write_checked(root, rel, bytes, privacy, |_| Ok(()))
+    write_checked(root, rel, bytes, privacy, true, |_| Ok(()))
+}
+
+/// `write_atomic` without the flush to disk: the rename still lands whole or not at all, the file
+/// is as private and links are refused the same, but a crash may leave the file empty. For soft
+/// liveness stamps such as a reader's `.read`, where `asks::Readers::load` skips an empty stamp
+/// and the next read writes it again; saved reads, notes and ledgers keep using `write_atomic`.
+pub fn write_atomic_unsynced(
+    root: &Path,
+    rel: &Path,
+    bytes: &[u8],
+    privacy: Privacy,
+) -> io::Result<()> {
+    write_checked(root, rel, bytes, privacy, false, |_| Ok(()))
 }
 
 /// Writes `bytes` to a temporary file, flushes it, and renames it to `rel`. `check` is asked
-/// before any folder is made and again before each try at the rename.
+/// before any folder is made and again before each try at the rename. `sync` flushes the bytes
+/// to disk before the rename.
 fn write_checked(
     root: &Path,
     rel: &Path,
     bytes: &[u8],
     privacy: Privacy,
+    sync: bool,
     check: impl Fn(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let path = checked(root, rel)?;
@@ -141,7 +214,11 @@ fn write_checked(
     if let Some(p) = existing {
         tmp.as_file().set_permissions(p)?;
     }
-    tmp.as_file().sync_all()?;
+    if sync {
+        #[cfg(any(test, feature = "count-syncs"))]
+        SYNCS.with(|s| s.set(s.get() + 1));
+        tmp.as_file().sync_all()?;
+    }
     let (file, from) = tmp.keep().map_err(|e| e.error)?;
     drop(file);
     rename_when_free(&from, &path, || check(&path)).inspect_err(|_| {
@@ -157,8 +234,29 @@ pub fn create_new(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> io
     let mut tmp = temp_in(parent_dirs(root, &path)?, privacy)?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
-    tmp.persist_noclobber(&path).map_err(|e| e.error)?;
-    Ok(())
+    persist_new(tmp, &path)
+}
+
+/// Renames `tmp` to `path` unless a file is there (`AlreadyExists`). Windows can deny this rename
+/// for a moment with "access denied" for no cause brain can see (sixteen `brain add` processes
+/// with one title met it on CI, 10 Dec 2026), so it is tried again for up to five seconds.
+fn persist_new(mut tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+    let mut tries = 0;
+    loop {
+        let e = match injected() {
+            Err(e) => e,
+            Ok(()) => match tmp.persist_noclobber(path) {
+                Ok(_) => return Ok(()),
+                Err(e) => {
+                    tmp = e.file;
+                    e.error
+                }
+            },
+        };
+        if !wait_if_denied(&e, &mut tries) {
+            return Err(e);
+        }
+    }
 }
 
 /// A temporary file beside its target, created with the mode `privacy` asks for.
@@ -193,10 +291,8 @@ fn permissions(_: Privacy) -> Option<fs::Permissions> {
 pub fn ensure_private_file(root: &Path, rel: &Path) -> io::Result<()> {
     let path = checked(root, rel)?;
     let parent = parent_dirs(root, &path)?;
-    let tmp = temp_in(parent, Privacy::Private)?;
-    match tmp.persist_noclobber(&path) {
-        Ok(_) => Ok(()),
-        Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {
+    match persist_new(temp_in(parent, Privacy::Private)?, &path) {
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -204,8 +300,44 @@ pub fn ensure_private_file(root: &Path, rel: &Path) -> io::Result<()> {
             }
             Ok(())
         }
-        Err(e) => Err(e.error),
+        r => r,
     }
+}
+
+/// Makes the file at `path` owner-only, as `ensure_private_file` does one that is there, but never
+/// makes it: `false` when there is none. A link, at the file or at its folder, and anything that
+/// is not a file are refused. The check and the change are two steps, so a link planted between
+/// them has its target changed; brain's own folders are not shared with other users, so that race
+/// is accepted.
+pub fn tighten_private_file(path: &Path) -> io::Result<bool> {
+    for at in [path, path.parent().unwrap_or(path)] {
+        if is_link(at) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("{} is a link", at.display()),
+            ));
+        }
+    }
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+        Ok(m) if !m.is_file() => {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("{} is not a file", path.display()),
+            ));
+        }
+        Ok(_) => {}
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        match fs::set_permissions(path, fs::Permissions::from_mode(0o600)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+            r => r?,
+        }
+    }
+    Ok(true)
 }
 
 /// Creates `path` and any missing parents owner-only (`0700` on Unix) from the start, and makes an
@@ -246,6 +378,80 @@ pub fn rename_within(root: &Path, from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(src, dst)
 }
 
+#[cfg(debug_assertions)]
+thread_local! {
+    static GATES: std::cell::RefCell<Vec<(String, PathBuf)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A gate set for one thread, until it is dropped. Not `Send`: it truncates its own thread's list.
+#[cfg(debug_assertions)]
+#[must_use]
+pub struct ThreadGate(usize, std::marker::PhantomData<*const ()>);
+
+#[cfg(debug_assertions)]
+impl Drop for ThreadGate {
+    fn drop(&mut self) {
+        GATES.with(|g| g.borrow_mut().truncate(self.0));
+    }
+}
+
+#[cfg(debug_assertions)]
+/// Gates `var` for the calling thread only, to the file `gate`, so tests that share a process
+/// each hold their own run at a gate, where the environment would be every test's.
+pub fn gate_this_thread(var: &str, gate: &Path) -> ThreadGate {
+    GATES.with(|g| {
+        let mut g = g.borrow_mut();
+        g.push((var.to_string(), gate.to_path_buf()));
+        ThreadGate(g.len() - 1, std::marker::PhantomData)
+    })
+}
+
+/// A test that acts while a run is part-way makes the file `var` names: the run renames it to
+/// `<name>.waiting` to say it is there, and waits until that is gone. A gate set for the thread
+/// by `gate_this_thread` is the one a run on that thread meets; otherwise it is the environment's.
+#[cfg(debug_assertions)]
+pub fn wait_at_gate(var: &str) {
+    let here = GATES.with(|g| {
+        g.borrow()
+            .iter()
+            .rev()
+            .find(|(v, _)| v == var)
+            .map(|(_, gate)| gate.clone())
+    });
+    let Some(gate) = here.or_else(|| std::env::var_os(var).map(PathBuf::from)) else {
+        return;
+    };
+    let waiting = gate.with_extension("waiting");
+    let (Some(folder), Some(from), Some(to)) =
+        (gate.parent(), gate.file_name(), waiting.file_name())
+    else {
+        return;
+    };
+    if rename_within(folder, Path::new(from), Path::new(to)).is_ok() {
+        while waiting.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
+/// A release build has no gates: the test seam compiles, and holds nothing.
+#[cfg(not(debug_assertions))]
+#[must_use]
+pub struct ThreadGate(std::marker::PhantomData<*const ()>);
+
+#[cfg(not(debug_assertions))]
+impl Drop for ThreadGate {
+    fn drop(&mut self) {}
+}
+
+#[cfg(not(debug_assertions))]
+pub fn gate_this_thread(_var: &str, _gate: &Path) -> ThreadGate {
+    ThreadGate(std::marker::PhantomData)
+}
+
+#[cfg(not(debug_assertions))]
+pub fn wait_at_gate(_var: &str) {}
+
 /// Puts `from` in place of `to`, replacing a file there: a reader sees the old file or the new
 /// one, never a mix. A link at `to` is replaced, never followed. On Windows a file another
 /// process holds open cannot be replaced, so the rename is tried again for up to five seconds.
@@ -258,14 +464,32 @@ fn rename_when_free(from: &Path, to: &Path, check: impl Fn() -> io::Result<()>) 
     let mut tries = 0;
     loop {
         check()?;
-        match fs::rename(from, to) {
-            Err(e) if cfg!(windows) && e.kind() == ErrorKind::PermissionDenied && tries < 50 => {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
+        match injected().and_then(|()| fs::rename(from, to)) {
+            Err(e) if wait_if_denied(&e, &mut tries) => {}
             r => return r,
         }
     }
+}
+
+/// Whether a Windows "access denied" is worth another try, waiting 100 ms before it, fifty at most.
+/// A unit test stands in for Windows.
+fn wait_if_denied(e: &io::Error, tries: &mut u32) -> bool {
+    if !(cfg!(windows) || cfg!(test)) || e.kind() != ErrorKind::PermissionDenied || *tries >= 50 {
+        return false;
+    }
+    *tries += 1;
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    true
+}
+
+/// What the OS says before a rename is tried: nothing in a build; in a unit test, the denials the
+/// test asked for, one per rename.
+fn injected() -> io::Result<()> {
+    #[cfg(test)]
+    if tests::DENIALS.with(|d| d.replace(d.get().saturating_sub(1))) > 0 {
+        return Err(io::Error::from(ErrorKind::PermissionDenied));
+    }
+    Ok(())
 }
 
 /// Removes the file at `path`; one already gone is no error, so processes clearing the same
@@ -409,6 +633,26 @@ pub fn file_id(path: &Path) -> io::Result<Option<FileId>> {
         file,
         birth_ns,
     }))
+}
+
+/// Who a file is and when it last changed, read through any link to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    pub id: Option<FileId>,
+    pub modified: Option<SystemTime>,
+    pub len: u64,
+}
+
+/// The stamp of the file `path` leads to: a write in place, a file renamed over it, or a link
+/// pointed elsewhere each change it. An error when the file or a link's target is missing.
+pub fn file_stamp(path: &Path) -> io::Result<FileStamp> {
+    let meta = fs::metadata(path)?;
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    Ok(FileStamp {
+        id: file_id(&target).ok().flatten(),
+        modified: meta.modified().ok(),
+        len: meta.len(),
+    })
 }
 
 /// A folder's identity, which follows it through a rename on its volume. Its text is only ever
@@ -671,4 +915,122 @@ fn volume_and_file(path: &Path, _: &fs::Metadata) -> io::Result<(u64, u128, Stri
         u128::from_le_bytes(info.FileId.Identifier),
         String::from_utf16_lossy(&name[..len]),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn entries_but_files_keeps_folders_and_every_link() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("folder")).unwrap();
+        fs::write(root.path().join("file"), "x").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.path().join("gone"), root.path().join("dangling"))
+                .unwrap();
+            std::os::unix::fs::symlink(root.path().join("file"), root.path().join("to-file"))
+                .unwrap();
+        }
+        let mut found: Vec<String> = super::entries_but_files(root.path())
+            .unwrap()
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+        #[cfg(unix)]
+        assert_eq!(found, ["dangling", "folder", "to-file"]);
+        #[cfg(windows)]
+        assert_eq!(found, ["folder"]);
+    }
+
+    thread_local! {
+        pub(super) static DENIALS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// A rename Windows denies for a moment (see `persist_new`) is waited out and lands.
+    #[test]
+    fn a_rename_denied_for_a_moment_is_tried_again() {
+        let root = tempfile::tempdir().unwrap();
+        let writes: [fn(&Path, &Path) -> io::Result<()>; 4] = [
+            |root, rel| create_new(root, rel, b"new", Privacy::Normal),
+            ensure_private_file,
+            |root, rel| write_atomic(root, rel, b"new", Privacy::Normal),
+            |root, rel| write_atomic_unsynced(root, rel, b"new", Privacy::Normal),
+        ];
+        for (n, write) in writes.into_iter().enumerate() {
+            let rel = PathBuf::from(format!("{n}.md"));
+            DENIALS.with(|d| d.set(3));
+            write(root.path(), &rel).unwrap();
+            assert_eq!(DENIALS.with(Cell::get), 0, "write {n} never asked the OS");
+            assert!(root.path().join(&rel).is_file());
+        }
+    }
+    /// A denial that outlasts the tries is the writer's error, and leaves no temp file behind.
+    #[test]
+    fn a_rename_denied_for_good_fails_and_leaves_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let writes: [fn(&Path, &Path) -> io::Result<()>; 4] = [
+            |root, rel| create_new(root, rel, b"new", Privacy::Normal),
+            ensure_private_file,
+            |root, rel| write_atomic(root, rel, b"new", Privacy::Normal),
+            |root, rel| write_atomic_unsynced(root, rel, b"new", Privacy::Normal),
+        ];
+        std::thread::scope(|s| {
+            for (n, write) in writes.into_iter().enumerate() {
+                let root = root.path();
+                s.spawn(move || {
+                    DENIALS.with(|d| d.set(u32::MAX));
+                    let err = write(root, Path::new(&format!("{n}.md"))).unwrap_err();
+                    assert_eq!(err.kind(), ErrorKind::PermissionDenied, "write {n}");
+                });
+            }
+        });
+        let left: Vec<_> = fs::read_dir(root.path()).unwrap().collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn write_atomic_unsynced_replaces_atomically_and_refuses_links() {
+        let root = tempfile::tempdir().unwrap();
+        let rel = Path::new("sub/stamp.read");
+        SYNCS.with(|s| s.set(0));
+        write_atomic_unsynced(root.path(), rel, b"first\n", Privacy::Private).unwrap();
+        assert_eq!(
+            SYNCS.with(Cell::get),
+            0,
+            "unsynced write must not call sync_all"
+        );
+        assert_eq!(fs::read(root.path().join(rel)).unwrap(), b"first\n");
+        write_atomic_unsynced(root.path(), rel, b"second\n", Privacy::Private).unwrap();
+        assert_eq!(SYNCS.with(Cell::get), 0);
+        assert_eq!(fs::read(root.path().join(rel)).unwrap(), b"second\n");
+        // Leaves no temporary file behind.
+        let entries: Vec<_> = fs::read_dir(root.path().join("sub")).unwrap().collect();
+        assert_eq!(entries.len(), 1);
+        // Durable write_atomic still calls sync_all once.
+        write_atomic(
+            root.path(),
+            Path::new("sub/durable.txt"),
+            b"ok\n",
+            Privacy::Private,
+        )
+        .unwrap();
+        assert_eq!(SYNCS.with(Cell::get), 1);
+        #[cfg(unix)]
+        {
+            let away = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(away.path(), root.path().join("linked")).unwrap();
+            let err = write_atomic_unsynced(
+                root.path(),
+                Path::new("linked/stamp.read"),
+                b"bad\n",
+                Privacy::Private,
+            )
+            .unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        }
+    }
 }

@@ -173,6 +173,7 @@ public func record(
         return 0
     }
     session.ended = now()
+    session.unheard = [Side.you, .them].filter { !heardEver.contains($0) }
     try? session.save(folder)
     if pressed == .keep {
         terminal.say("Kept. brain meet retry writes it up.")

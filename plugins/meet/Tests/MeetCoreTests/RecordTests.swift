@@ -36,7 +36,7 @@ func noAnswerRecordsNothing(_ answers: [String]) async throws {
     _ = await run(folders, FakeTerminal(["Y", "\(name), Ana ,"]), capture, FakeFinisher())
     let session = try #require(capture.atStart)
     #expect(session.with == [name, "Ana"])
-    #expect(session.me == "robin")
+    #expect(session.me == "riley")
     #expect(session.notes == folders.env.notes.path)
 }
 
@@ -308,6 +308,15 @@ private func switchToAirPods(after events: [CaptureEvent]) async throws -> (earl
     capture.events = [.started(.you, offset: 0.25)]
     _ = await run(folders, FakeTerminal(["y", ""]), capture, FakeFinisher())
     #expect(capture.atStop?.youOffset == 0.25)
+}
+
+@Test func theSideNeverHeardIsOnTheSession() async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    capture.events = [.level(.you, 0.5), .level(.them, 0)]
+    let finisher = FakeFinisher()
+    _ = await run(folders, FakeTerminal(["y", ""]), capture, finisher)
+    #expect(finisher.finished.map(\.unheard) == [[.them]])
 }
 
 @Test func theWordsAskedAreExactly() async throws {

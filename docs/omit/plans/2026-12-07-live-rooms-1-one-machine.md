@@ -61,18 +61,13 @@ none
 
 - Push through `claude/channel` or the session inbox socket. The spec's "Not in part 1": one is a research preview, the other's wire format is undocumented.
 - Usage counts for rooms: the spec defers them to part 2.
-- Part 2: waits for sync (the chief of staff's ruling, 7 Dec 09:35).
+- Part 2: waits for sync (ruled 7 Dec).
 
 ## Live check
 
-- `room_join` then Monitor, in a real Claude Code session with this build's MCP server: a post from another terminal arrives as a Monitor event in under 1 s. Owner: this lane, Task 6.
+- `room_join` then Monitor, in a real Claude Code session with this build's MCP server: a post from another terminal arrives as a Monitor event in under 1 s. Owner: the executor, Task 6.
 - A Monitor deadline, or a session end, ends or abandons the watch. The next watch under the name takes over, and a post made in between arrives after it. Owner: Task 6.
 - The `--once` path from a Bash background command wakes the session on a post. Owner: Task 6.
-
-## Handoffs
-
-- The chief of staff gets the PR number, and the before and after figures, in chief-inbox once CI is green.
-- The lane template (`~/.claude-bot/templates/cross-account-messages.md`) and `chief-inbox-watch.sh` gain `brain room watch --once` only after a release. The chief of staff owns that change; it is posted with the PR.
 
 ## Library contract
 
@@ -219,7 +214,7 @@ none
   - `a_watch_refuses_a_bad_room_name`: `--room ../x`. Exit 1, and no `rooms` folder is made.
   - Unit, room_watch.rs: `a_failed_write_marks_only_what_was_written`. Three posts, and a writer that fails on its second line. `watch` returns Ok, and `read_new` with `keep_all` afterwards returns the second and third.
   - Unit, room.rs: `names_matches_whole_words_only`.
-    - Matches: `names("ask Ana now", "ana")` and `names("chief of staff: go", "Chief of Staff")`.
+    - Matches: `names("ask Ana now", "ana")` and `names("office manager: go", "Office Manager")`.
     - No match: `!names("banana", "ana")`.
 - [ ] **Step 2: Run them to see them fail**
   - Run: `cargo nextest run -p brain --test it room::` and `cargo nextest run -p brain --bin brain room`
@@ -256,9 +251,9 @@ none
 
 - [ ] **Step 1: Write the failing tests**
   - `room_join_gives_what_is_new_then_the_watch_command`:
-    - Post as "chief". `room_join` with `as` "lane".
-    - The reply holds the fenced post, then a line that starts `BRAIN_HOME='<the test's home>' '` and ends ` room watch --room 'squads' --as 'lane'`.
-    - A following `room_new` as "lane" says `Nothing new in squads.`
+    - Post as "manager". `room_join` with `as` "reader".
+    - The reply holds the fenced post, then a line that starts `BRAIN_HOME='<the test's home>' '` and ends ` room watch --room 'squads' --as 'reader'`.
+    - A following `room_new` as "reader" says `Nothing new in squads.`
   - `room_join_reads_as_the_server_name_by_default`: a server started `--as "board"`. The line ends `--as 'board'`.
   - `room_join_quotes_a_name_with_a_quote`: `as` = `o'brien`. The line holds `--as 'o'\''brien'`.
   - `room_join_named_adds_the_flag`: the line ends ` --named`.

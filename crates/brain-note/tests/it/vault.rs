@@ -286,3 +286,40 @@ fn the_walk_order_is_stable() {
     assert_eq!(first, vec!["C.md", "a/z.md", "a.md", "b.md", "c/a.md"]);
     assert_eq!(keys(&v), first);
 }
+
+/// What the folder match said before floors, spelled out: ASCII case folds, nothing else does.
+#[test]
+fn with_floors_off_the_folder_match_is_the_one_it_always_was() {
+    let under = |rel, folder| brain_note::under_with(false, Path::new(rel), Path::new(folder));
+    assert!(under("Clients/acme.md", "clients"));
+    assert!(!under("clients-old/acme.md", "clients"));
+    // A `..` path is read as spelled, not failed closed.
+    assert!(!under("a/../clients/acme.md", "clients"));
+    // An accented name in decomposed form is another name, and so is its capital.
+    assert!(!under("cafe\u{301}/menu.md", "caf\u{e9}"));
+    assert!(!under("\u{c9}tat/menu.md", "\u{e9}tat"));
+}
+
+#[test]
+fn with_floors_on_the_folder_match_folds_what_the_normaliser_folds() {
+    let under = |rel, folder| brain_note::under_with(true, Path::new(rel), Path::new(folder));
+    assert!(under("Clients/acme.md", "clients"));
+    assert!(!under("clients-old/acme.md", "clients"));
+    assert!(under("a/../clients/acme.md", "clients"));
+    assert!(under("cafe\u{301}/menu.md", "caf\u{e9}"));
+    assert!(under("\u{c9}tat/menu.md", "\u{e9}tat"));
+}
+
+#[test]
+fn the_folder_match_follows_the_gate() {
+    // Whatever the gate says, a note under its folder is under it.
+    assert!(brain_note::under(
+        Path::new("clients/acme.md"),
+        Path::new("clients")
+    ));
+    let spelled = Path::new("a/../clients/acme.md");
+    assert_eq!(
+        brain_note::under(spelled, Path::new("clients")),
+        brain_note::floor::floors_enabled()
+    );
+}

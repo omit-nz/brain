@@ -19,16 +19,22 @@ pub fn name(raw: &str) -> String {
     if let Some(at) = n.find(['(', '[']) {
         n.truncate(at);
     }
-    let mut n = n.trim_matches(|c: char| c.is_whitespace() || ".,;:-".contains(c));
-    if let Some((before, id)) = n.rsplit_once(' ')
+    // A bare session id at its end goes, and the marks before it: a last word of six or more hex
+    // digits, one a digit.
+    let mut n = trimmed(&n);
+    if let Some((before, id)) = n.rsplit_once(char::is_whitespace)
         && id.len() >= 6
         && id.bytes().all(|b| b.is_ascii_hexdigit())
         && id.bytes().any(|b| b.is_ascii_digit())
     {
-        n = before.trim_end();
+        n = trimmed(before);
     }
     let n = n.strip_prefix("the ").unwrap_or(n);
     n.strip_suffix(" lane").unwrap_or(n).trim().to_string()
+}
+
+fn trimmed(n: &str) -> &str {
+    n.trim_matches(|c: char| c.is_whitespace() || ".,;:-".contains(c))
 }
 
 /// A body's first non-empty line, where its address is.
@@ -38,8 +44,8 @@ pub fn first_line(body: &str) -> Option<&str> {
 
 /// The names a post's body is addressed to, normalised, each once, in order: its first
 /// non-empty line opens "For ", and the address runs to the first `:`, `. ` or " from " (the
-/// sender) and is split on `,`, `&` and " and ". What a bracket holds is an aside, and names nobody.
-/// The person's own name, `me`, is never one.
+/// sender) and is split on `,`, `&` and " and ". What a bracket holds is an aside, and names
+/// nobody. The person's own name, `me`, is never one.
 pub fn addressees(body: &str, me: &str) -> Vec<String> {
     let Some(rest) = first_line(body).and_then(|l| {
         l.get(..4)
@@ -155,7 +161,7 @@ impl Readers {
                 });
             }
         }
-        let rooms = room::list(vault)?.into_iter().map(|r| r.name).collect();
+        let rooms = room::room_names(vault)?;
         Ok(Readers { stamps, rooms })
     }
 
@@ -258,6 +264,26 @@ mod tests {
     use super::*;
     use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
 
+    /// A post to a name asks who reads what on every send, and a room can hold thousands of
+    /// posts: only the rooms' names are needed, so none is listed.
+    #[test]
+    fn who_reads_what_is_loaded_without_listing_a_room() {
+        let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let vault = Vault::open(dir.path()).unwrap();
+        create_dir_private(&vault.root.join("rooms/kiln")).unwrap();
+        let post = Path::new("rooms/kiln/20260101T000000Z-x.md");
+        write_atomic(&vault.root, post, b"x", Privacy::Private).unwrap();
+        room::LISTINGS.with(|n| n.set(0));
+        let readers = Readers::load(&vault, data.path()).unwrap();
+        assert_eq!(room::LISTINGS.with(|n| n.get()), 0);
+        assert_eq!(readers.rooms, ["kiln"]);
+    }
+
+    #[test]
+    fn a_time_in_front_of_an_ask_is_no_address() {
+        assert!(addressees("19:21 For bo: x", "riley").is_empty());
+    }
+
     #[test]
     fn an_ask_names_its_addressee() {
         assert_eq!(
@@ -270,16 +296,23 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_id_goes_after_any_space_and_takes_the_marks_before_it() {
+        for raw in ["bo - c4e2a9", "bo. c4e2a9", "bo\u{a0}c4e2a9", "Bo\tc4e2a9"] {
+            assert_eq!(name(raw), "bo", "{raw:?}");
+        }
+    }
+
+    #[test]
     fn addresses_drop_suffixes_and_punctuation() {
         for (body, want) in [
             ("For bo [c4e2a9]: x", "bo"),
             ("For the ana. two things", "ana"),
             ("For the ana.", "ana"),
-            ("For deck review 71b12df9: x", "deck review"),
+            ("For kiln review 0a1b2c3d: x", "kiln review"),
             ("For the facade team: x", "facade team"),
             ("For brain facade: x", "brain facade"),
             ("For the ana (from the review, x): y", "ana"),
-            ("For the deck lane. x", "deck"),
+            ("For the kiln lane. x", "kiln"),
         ] {
             assert_eq!(addressees(body, ""), [want], "{body}");
         }
@@ -290,7 +323,7 @@ mod tests {
         assert_eq!(addressees("For ana and the bo: x", ""), ["ana", "bo"]);
         assert_eq!(addressees("For bo and bo: x", ""), ["bo"]);
         assert_eq!(
-            addressees("For ana and Robin: x", "robin [c4e2a9]"),
+            addressees("For ana and Riley: x", "riley [c4e2a9]"),
             ["ana"]
         );
     }
@@ -312,8 +345,8 @@ mod tests {
         }
         // Words after a comma are candidates too: one nobody reads is no address.
         assert_eq!(
-            addressees("For the deck lane, ship it", ""),
-            ["deck", "ship it"]
+            addressees("For the kiln lane, ship it", ""),
+            ["kiln", "ship it"]
         );
     }
 
@@ -414,11 +447,13 @@ mod tests {
         room::post(
             &vault,
             data.path(),
+            &Default::default(),
             "inbox",
             "cy",
             "",
             now,
             "For ana and bo: x",
+            None,
             None,
         )
         .unwrap();
@@ -432,6 +467,7 @@ mod tests {
         for room in ["lane-ana", "lane-bo"] {
             crate::room::write(
                 &vault,
+                &Default::default(),
                 room,
                 "x",
                 ts("2026-11-06T04:00:00Z"),
@@ -508,6 +544,7 @@ mod tests {
         let vault = Vault::open(dir.path()).unwrap();
         crate::room::write(
             &vault,
+            &Default::default(),
             "lane-bo",
             "x",
             ts("2026-12-06T03:52:36Z"),
@@ -538,6 +575,7 @@ mod tests {
         for room in ["a-room", "b-room"] {
             crate::room::write(
                 &vault,
+                &Default::default(),
                 room,
                 "x",
                 ts("2026-12-06T03:52:36Z"),
@@ -582,5 +620,22 @@ mod tests {
     fn authors_normalise_the_same() {
         assert_eq!(name("bo [c4e2a9]"), name("The BO"));
         assert_eq!(name("ana"), "ana");
+    }
+
+    #[test]
+    fn an_empty_read_stamp_is_skipped() {
+        let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let vault = Vault::open(dir.path()).unwrap();
+        read(&vault, data.path(), "other", "bo", "2026-12-06T04:44:29Z");
+        write_atomic(
+            data.path(),
+            &crate::room::reader_file("r", "bo", "read"),
+            b"",
+            Privacy::Private,
+        )
+        .unwrap();
+        let found = readers(&vault, data.path(), "bo").unwrap();
+        let rooms: Vec<&str> = found.iter().map(|r| r.room.as_str()).collect();
+        assert_eq!(rooms, ["other"]);
     }
 }
