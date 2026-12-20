@@ -1,8 +1,8 @@
 //! What a search means: a question no note answers is logged as a gap, against the nearest
 //! area, and filled once a note answers it.
 
-use brain_index::RERANK_FLOOR;
 use brain_index::activity::Activity;
+use brain_index::{NEAR_FLOOR, RERANK_FLOOR};
 use brain_platform::clock::{Clock, SystemClock};
 use brain_report::Event;
 use serde_json::{Value, json};
@@ -118,10 +118,6 @@ fn a_search_with_nothing_above_the_floor_logs_a_gap() {
     assert_eq!(gaps[0]["query"], "zeppelin hangar");
     assert_eq!(gaps[0]["door"], "cli");
 }
-
-/// `NEAR_FLOOR` in crates/brain-index/src/search.rs, private there: with no hit, the lowest
-/// score still named as close.
-const NEAR_FLOOR: f64 = -7.0;
 
 /// A gap still names the notes on its subject, apart from the hits, at the terminal and in JSON.
 /// The question is about the orchard but not answered by the note. The reranker scores the note

@@ -107,7 +107,7 @@ pub const RERANK_FLOOR: f64 = 0.0;
 /// searches that found nothing the best note scored -6.4 or more, and on 11 about subjects the
 /// vault does not hold, -9.3 or less. It says what is on the subject, never what
 /// answers: a note near an absent fact scores as high as an answer.
-const NEAR_FLOOR: f64 = -7.0;
+pub const NEAR_FLOOR: f64 = -7.0;
 const NEAR: usize = 3;
 
 /// A search of this many words or fewer is read as a topic, not a question. The cross-encoder
