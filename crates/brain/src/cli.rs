@@ -1842,7 +1842,7 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
     );
     // A swap that did not happen leaves what was ended to be started again.
     if !matches!(newer, Ok(Some(_))) {
-        login::restart_after_update(&ended);
+        login::restart_after_update(&ended[..0]);
     }
     let newer = newer?;
     let installed = newer.unwrap_or_else(|| version.to_string());
