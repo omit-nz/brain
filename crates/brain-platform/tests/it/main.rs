@@ -4,6 +4,8 @@ mod ipc;
 mod screen_linux;
 mod screen_probe;
 #[cfg(target_os = "linux")]
+mod screen_wayland;
+#[cfg(target_os = "linux")]
 mod screen_x11;
 mod secret;
 

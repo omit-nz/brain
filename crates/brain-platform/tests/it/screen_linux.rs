@@ -1,6 +1,6 @@
 //! The Linux base of the screen probe: which session this is, the accessibility tree, logind,
-//! and the backend that is a stub until the X11 and Wayland probes fill it. Every missing
-//! source keeps capture off.
+//! and a stub backend in place of the X11 and Wayland probes, which have tests of their own.
+//! Every missing source keeps capture off.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -98,7 +98,7 @@ impl A11yBus {
 
 /// A bus of one peer: the test's end, with the other end serving what `serve` adds to it.
 #[allow(deprecated)] // `async_io_unix_stream` would need async-io named here for one call
-fn one_peer(
+pub(crate) fn one_peer(
     serve: impl FnOnce(Builder<'static>) -> Builder<'static> + Send + 'static,
 ) -> Connection {
     let (ours, theirs) = UnixStream::pair().unwrap();
@@ -135,8 +135,8 @@ fn fake_session(enabled: bool, address: &str) -> Connection {
 fn no_accessibility_bus_keeps_capture_off() {
     let dir = tempfile::tempdir().unwrap();
     let nowhere = format!("unix:path={}", dir.path().join("bus").display());
-    // A Wayland session, whose backend is still a stub, so the display is not what is missing:
-    // the X11 backend connects to its display before the bus is asked for.
+    // A Wayland session, whose backend is built after the bus, so the display is not what is
+    // missing: the X11 backend connects to its display before the bus is asked for.
     let display = [
         ("XDG_SESSION_TYPE", "wayland"),
         ("WAYLAND_DISPLAY", "wayland-0"),
@@ -287,10 +287,10 @@ fn later() -> Instant {
 }
 
 /// logind's session object as a test sets it.
-struct Session1 {
-    locked: bool,
-    idle: bool,
-    idle_since: u64,
+pub(crate) struct Session1 {
+    pub(crate) locked: bool,
+    pub(crate) idle: bool,
+    pub(crate) idle_since: u64,
 }
 
 #[zbus::interface(name = "org.freedesktop.login1.Session")]
@@ -309,7 +309,7 @@ impl Session1 {
     }
 }
 
-fn fake_logind(session: Option<Session1>) -> Connection {
+pub(crate) fn fake_logind(session: Option<Session1>) -> Connection {
     one_peer(move |b| match session {
         Some(s) => b
             .serve_at("/org/freedesktop/login1/session/auto", s)
@@ -496,10 +496,10 @@ impl Daemon {
 const APP: &str = ":1.7";
 /// A second app, whose nodes' paths start `/editor`.
 const EDITOR: &str = ":1.8";
-const URL: &str = "https://example.org/login";
+pub(crate) const URL: &str = "https://example.org/login";
 
 /// A tree to serve: each node's path, role, states, name and children's paths.
-type Tree = Vec<(
+pub(crate) type Tree = Vec<(
     &'static str,
     Role,
     StateSet,
@@ -509,7 +509,7 @@ type Tree = Vec<(
 
 /// One app with a window in the back and an active window showing a web page with a
 /// password field on it, when `field` is that role.
-fn login_page(field: Role) -> Tree {
+pub(crate) fn login_page(field: Role) -> Tree {
     let none = StateSet::empty;
     vec![
         ("/root", Role::DesktopFrame, none(), "", vec!["/app"]),
@@ -572,7 +572,7 @@ fn two_apps() -> Tree {
 }
 
 /// How often the fake accessibility bus was asked for children.
-struct Reads {
+pub(crate) struct Reads {
     /// Of the registry: once each time an app's window is looked up.
     apps: Arc<AtomicUsize>,
     /// Of every other node.
@@ -581,7 +581,7 @@ struct Reads {
 
 /// The accessibility bus of the apps that serve `tree`, each read of a node's children taking
 /// `slow`, and how often children were read.
-fn fake_tree(tree: Tree, slow: Duration) -> (Atspi, Reads) {
+pub(crate) fn fake_tree(tree: Tree, slow: Duration) -> (Atspi, Reads) {
     let reads = Reads {
         apps: Arc::default(),
         nodes: Arc::default(),

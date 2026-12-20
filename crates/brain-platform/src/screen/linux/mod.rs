@@ -6,6 +6,7 @@
 mod atspi;
 mod logind;
 pub mod session;
+mod wayland;
 mod x11;
 
 use std::ffi::OsString;
@@ -22,6 +23,7 @@ pub use self::atspi::{
 };
 pub use self::logind::Logind;
 pub use self::session::Session;
+pub use self::wayland::Wayland;
 pub use self::x11::X11;
 pub use ::atspi::{Role, State, StateSet};
 
@@ -34,6 +36,7 @@ pub enum Unavailable {
     NoAccessibilityBus,
     AccessibilityOff,
     NoLogind,
+    NoIdleSignal,
 }
 
 impl fmt::Display for Unavailable {
@@ -45,6 +48,9 @@ impl fmt::Display for Unavailable {
             }
             Unavailable::AccessibilityOff => "the desktop's accessibility switch is off",
             Unavailable::NoLogind => "logind does not know this session, so its lock can't be read",
+            Unavailable::NoIdleSignal => {
+                "neither GNOME's idle monitor nor logind says how long this session has been idle"
+            }
         })
     }
 }
@@ -74,16 +80,6 @@ impl Backend for Stub {
 
     fn idle_secs(&self) -> Option<u64> {
         None
-    }
-}
-
-/// The backend for `session`, or none for a session with no display, or an X11 display
-/// that can't be reached. Wayland is a stub until its probe is built in Task 9w.
-fn backend(session: Session, var: &impl Fn(&str) -> Option<OsString>) -> Option<Box<dyn Backend>> {
-    match session {
-        Session::X11 => Some(Box::new(X11::connect(&var("DISPLAY")?)?)),
-        Session::Wayland => Some(Box::new(Stub)),
-        Session::None => None,
     }
 }
 
@@ -125,13 +121,30 @@ impl LinuxProbe {
         kind: Session,
         var: impl Fn(&str) -> Option<OsString>,
     ) -> Result<LinuxProbe, Unavailable> {
-        let backend = backend(kind, &var).ok_or(Unavailable::NoDisplay)?;
+        // The one check for a session with no display, before any bus is asked. X11's backend
+        // connects to its display here too, so an X11 display that can't be reached is
+        // `NoDisplay` whatever the bus; Wayland's is built once the bus, the tree and logind it
+        // shares are open.
+        let x11: Option<Box<dyn Backend>> = match kind {
+            Session::None => return Err(Unavailable::NoDisplay),
+            Session::X11 => {
+                let display = var("DISPLAY").ok_or(Unavailable::NoDisplay)?;
+                Some(Box::new(
+                    X11::connect(&display).ok_or(Unavailable::NoDisplay)?,
+                ))
+            }
+            Session::Wayland => None,
+        };
         let session = session_bus(&var).ok_or(Unavailable::NoAccessibilityBus)?;
         let tree = Atspi::on_session(&session)?;
         let logind = Logind::system()
             .ok()
             .filter(Logind::answers)
             .ok_or(Unavailable::NoLogind)?;
+        let backend = match x11 {
+            Some(x11) => x11,
+            None => Box::new(Wayland::open(tree.clone(), &session, Some(logind.clone()))?),
+        };
         Ok(LinuxProbe::new(backend, Some(tree), Some(logind)))
     }
 
