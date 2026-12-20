@@ -563,6 +563,30 @@ fn release_builds_without_a_compile_cache() {
     assert_eq!(missed, Vec::<String>::new());
 }
 
+/// The whole script of the step that decides trust. Any change to it is a change to who may
+/// start a job that writes, so it is compared whole, not searched.
+const TRUST_DECIDES: &str = concat!(
+    "set -euo pipefail\n",
+    "if permission=$(sh scripts/gh-retry.sh \"repos/$REPO/collaborators/$LOGIN/permission\" --jq .permission); then\n",
+    "  :\n",
+    "else\n",
+    "  status=$?\n",
+    "  [ \"$status\" = 4 ] || exit \"$status\"\n",
+    "  permission=none\n",
+    "fi\n",
+    "echo \"$LOGIN has $permission permission on $REPO\"\n",
+    "case \"$permission\" in\n",
+    "  admin | write) ;;\n",
+    "  *) echo \"a comment by $LOGIN is left alone\"; exit 0 ;;\n",
+    "esac\n",
+    "head=$(sh scripts/gh-retry.sh \"repos/$REPO/pulls/$NUMBER\" --jq '.head.repo.full_name // \"\"')\n",
+    "if [ \"$head\" != \"$REPO\" ]; then\n",
+    "  echo \"a comment on a fork's pull request is left alone\"\n",
+    "  exit 0\n",
+    "fi\n",
+    "echo \"strip=true\" >>\"$GITHUB_OUTPUT\"\n",
+);
+
 /// The footer strip on a public repository: only the two jobs that edit may write; a comment is
 /// trusted by its author's permission on the repository, found by a read-only job the writing job
 /// needs; every job runs the default branch's scripts; forks are skipped; and no event text
@@ -612,70 +636,30 @@ fn strip_footer_is_gated(workflow: &str) -> Result<(), String> {
         }
     }
     let trust = &doc["jobs"]["trust"];
-    let asks = trust["steps"].as_vec().into_iter().flatten().any(|step| {
-        step["env"]["LOGIN"].as_str() == Some("${{ github.event.comment.user.login }}")
-            && step["run"].as_str().is_some_and(|r| {
-                r.contains("repos/$REPO/collaborators/$LOGIN/permission")
-                    && r.contains("admin | write) ;;")
-            })
-    });
-    if !asks {
-        return Err("trust does not ask for the author's permission".into());
-    }
-    // The pull_request_review_comment event names the head repository, but issue_comment does
-    // not, so trust's script asks the API and must refuse a fork before it allows a strip.
-    let skips_fork = trust["steps"].as_vec().into_iter().flatten().any(|step| {
-        step["run"].as_str().is_some_and(|r| {
-            let asked = r.find("repos/$REPO/pulls/$NUMBER\" --jq '.head.repo.full_name // \"\"'");
-            let refused = r.find("if [ \"$head\" != \"$REPO\" ]; then");
-            let allowed = r.find("echo \"strip=true\"");
-            matches!((asked, refused, allowed), (Some(a), Some(f), Some(s)) if a < f && f < s)
-        })
-    });
-    if !skips_fork {
-        return Err("trust does not skip a comment on a fork's pull request".into());
-    }
-    // Each refusal must stop the script before it allows a strip: the catch-all permission arm,
-    // and the fork check, each with its exit 0.
-    let refuses = trust["steps"].as_vec().into_iter().flatten().any(|step| {
-        step["run"].as_str().is_some_and(|r| {
-            let arm = r
-                .split_once("admin | write) ;;")
-                .and_then(|(_, rest)| rest.trim_start().strip_prefix("*)"))
-                .and_then(|rest| rest.split_once(";;"))
-                .is_some_and(|(body, _)| body.contains("exit 0"));
-            let fork = r
-                .split_once("if [ \"$head\" != \"$REPO\" ]; then")
-                .and_then(|(_, rest)| rest.split_once("\nfi\n"))
-                .is_some_and(|(body, _)| body.contains("exit 0"));
-            arm && fork
-        })
-    });
-    if !refuses {
-        return Err("trust goes on to allow a strip after a refusal".into());
-    }
-    // The job's strip output is the one the deciding step writes: the step that asks for the
-    // author's permission, fails on any error but a 404, and writes strip=true.
-    let decider = trust["steps"].as_vec().into_iter().flatten().find(|step| {
-        step["run"].as_str().is_some_and(|r| {
-            r.contains("repos/$REPO/collaborators/$LOGIN/permission")
-                && r.contains("echo \"strip=true\" >>\"$GITHUB_OUTPUT\"")
-        })
-    });
-    let decider = decider.ok_or("no trust step both asks and allows")?;
-    let run = decider["run"].as_str().unwrap_or("");
-    if !run.starts_with("set -euo pipefail\n") {
-        return Err("trust's deciding step does not stop on a failure".into());
-    }
-    if !run.contains("[ \"$status\" = 4 ] || exit \"$status\"\n") {
-        return Err("trust reads a failure other than a 404 as no permission".into());
-    }
-    let id = decider["id"]
-        .as_str()
-        .ok_or("trust's deciding step has no id")?;
-    if trust["outputs"]["strip"].as_str() != Some(&*format!("${{{{ steps.{id}.outputs.strip }}}}"))
+    // continue-on-error would turn a failed decision into a green job that strips nothing.
+    let steps = trust["steps"].as_vec().ok_or("trust has no steps")?;
+    if !matches!(trust["continue-on-error"], Yaml::BadValue)
+        || steps
+            .iter()
+            .any(|step| !matches!(step["continue-on-error"], Yaml::BadValue))
     {
-        return Err("trust's strip output is not its deciding step's".into());
+        return Err("trust may fail and pass".into());
+    }
+    // The job's strip output is its deciding step's, and that step runs exactly TRUST_DECIDES.
+    let id = trust["outputs"]["strip"]
+        .as_str()
+        .and_then(|o| o.strip_prefix("${{ steps."))
+        .and_then(|o| o.strip_suffix(".outputs.strip }}"))
+        .ok_or("trust's strip output is not a step's strip output")?;
+    let decider = steps
+        .iter()
+        .find(|step| step["id"].as_str() == Some(id))
+        .ok_or("trust's strip output names no step")?;
+    if decider["env"]["LOGIN"].as_str() != Some("${{ github.event.comment.user.login }}") {
+        return Err("trust does not ask for the commenter's permission".into());
+    }
+    if decider["run"].as_str() != Some(TRUST_DECIDES) {
+        return Err("trust's deciding step is not the script that decides trust".into());
     }
     let comment = &doc["jobs"]["comment"];
     // --comment keeps read: and mark: comments whole and an empty comment unwritten.
@@ -736,6 +720,14 @@ fn strip_footer_writes_only_for_trusted_comments() {
         ("no pipefail", "          set -euo pipefail\n", "          set -eu\n"),
         ("no errexit", "          set -euo pipefail\n", "          set -uo pipefail\n"),
         ("any failure is none", "[ \"$status\" = 4 ] || exit \"$status\"", "[ \"$status\" = 4 ] || true"),
+        ("public reads as read", "            admin | write) ;;\n", "            read | admin | write) ;;\n"),
+        ("early strip", "          set -euo pipefail\n", "          set -euo pipefail\n          echo 'strip=true' >>\"$GITHUB_OUTPUT\"\n"),
+        ("status of echo", "            status=$?\n", "            echo \"the lookup failed\"\n            status=$?\n"),
+        ("exit commented", "            [ \"$status\" = 4 ] || exit \"$status\"\n", "            # [ \"$status\" = 4 ] || exit \"$status\"\n"),
+        ("errexit off", "          set -euo pipefail\n", "          set -euo pipefail\n          set +e\n"),
+        ("trust may fail", "  trust:\n", "  trust:\n    continue-on-error: true\n"),
+        ("decider may fail", "      - name: Who wrote it\n", "      - name: Who wrote it\n        continue-on-error: true\n"),
+        ("ready may fail", "      - name: Who wrote it\n", "        continue-on-error: false\n      - name: Who wrote it\n"),
         ("fork check after", "          echo \"strip=true\" >>\"$GITHUB_OUTPUT\"\n", ""),
     ]
     .into_iter()
