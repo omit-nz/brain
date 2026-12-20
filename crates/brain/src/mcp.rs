@@ -1,11 +1,12 @@
 //! `brain mcp`: the MCP server an AI tool runs over stdio. Twenty-two tools: search my brain,
-//! search the company, capture, correct, due, list_notes, confirm, report_miss, report_slip, share and
-//! share_off, room_post, room_new, room_join, room_leave, room_read and room_list for the person's sessions to talk
-//! through a room, clients for the client list hours are placed on, hours for a week of them and
-//! the person's fixes, turn_updating_on, tutorial and setup. With no config it writes nothing and its tools say
-//! how to set brain up. Set up, it reads the index and writes new notes into the vault; the
-//! daemon alone writes the index. Note text reaches the AI only inside `<note>` fences and room
-//! posts only inside `<post>` fences, escaped, with control characters stripped.
+//! search the company, capture, correct, due, list_notes, confirm, report_miss, report_slip, share
+//! and share_off, room_post, room_new, room_join, room_leave, room_read and room_list for the
+//! person's sessions to talk through a room, clients for the client list hours are placed on, hours
+//! for a week of them and the person's fixes, turn_updating_on, tutorial and setup. With no config
+//! it writes nothing and its tools say how to set brain up. Set up, it reads the index and writes
+//! new notes into the vault; the daemon alone writes the index. Note text reaches the AI only
+//! inside `<note>` fences and room posts only inside `<post>` fences, escaped, with control
+//! characters stripped.
 
 use std::cell::Cell;
 use std::ffi::OsString;
