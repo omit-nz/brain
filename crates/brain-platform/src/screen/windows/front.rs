@@ -1,0 +1,148 @@
+//! The window in front and the app that owns it: the window's title, its process, and the
+//! process's executable or app user model id, whichever the catalogue names.
+
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
+
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, HWND, LPARAM};
+use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumChildWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+};
+use windows_sys::core::BOOL;
+
+use super::super::{Frontmost, Os, app_kind};
+
+/// The host of every packaged app's window on Windows; the app itself owns a child window.
+const FRAME_HOST: &str = "ApplicationFrameHost.exe";
+
+/// The id of the process that owns `hwnd`, or `None` for no window.
+pub(super) fn pid(hwnd: HWND) -> Option<u32> {
+    if hwnd.is_null() {
+        return None;
+    }
+    let mut pid = 0u32;
+    // SAFETY: `pid` outlives the call; a stale `hwnd` makes the call return 0.
+    let thread = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    (thread != 0 && pid != 0).then_some(pid)
+}
+
+/// The window's title as the taskbar shows it; `None` when it has none or is gone.
+pub(super) fn title(hwnd: HWND) -> Option<String> {
+    // SAFETY: a stale `hwnd` makes both calls return 0.
+    let len = unsafe { GetWindowTextLengthW(hwnd) };
+    if len <= 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; len as usize + 1];
+    // SAFETY: `buf` holds `buf.len()` u16s, the count passed.
+    let wrote = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    let wrote = usize::try_from(wrote).ok().filter(|&n| n > 0)?;
+    Some(String::from_utf16_lossy(&buf[..wrote]))
+}
+
+/// The app that owns `hwnd`, as the catalogue names it.
+pub(super) fn app(hwnd: HWND) -> Option<Frontmost> {
+    let window_pid = pid(hwnd)?;
+    let exe = exe(window_pid)?;
+    // A packaged app's window belongs to the frame host; the app is the child's process.
+    let (pid, exe) = match exe.file_name() {
+        Some(name) if name.eq_ignore_ascii_case(FRAME_HOST) => {
+            let child = hosted(hwnd, window_pid)?;
+            (child, self::exe(child)?)
+        }
+        _ => (window_pid, exe),
+    };
+    let file = exe.file_name()?.to_string_lossy().into_owned();
+    let name = exe.file_stem()?.to_string_lossy().into_owned();
+    let bundle_id = app_id(file, aumid(pid));
+    Some(Frontmost {
+        bundle_id,
+        name,
+        pid: i32::try_from(pid).ok()?,
+    })
+}
+
+/// The id the catalogue is asked about: the executable when it names it, else the app user
+/// model id when it names that, else the executable, so an uncatalogued app stays
+/// uncatalogued.
+pub(super) fn app_id(file: String, aumid: Option<String>) -> String {
+    if app_kind(Os::Windows, &file).is_some() {
+        return file;
+    }
+    match aumid {
+        Some(id) if app_kind(Os::Windows, &id).is_some() => id,
+        _ => file,
+    }
+}
+
+/// An open process handle, closed when dropped.
+struct Process(HANDLE);
+
+impl Process {
+    fn open(pid: u32) -> Option<Process> {
+        // SAFETY: no pointers; a null handle is checked before use.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        (!handle.is_null()).then_some(Process(handle))
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from `OpenProcess` and is closed once.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// The full path of the process's executable.
+fn exe(pid: u32) -> Option<PathBuf> {
+    let process = Process::open(pid)?;
+    let mut buf = vec![0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: `len` is `buf`'s length in u16s, and the call writes at most that many.
+    let ok = unsafe {
+        QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len)
+    };
+    (ok != 0).then(|| PathBuf::from(std::ffi::OsString::from_wide(&buf[..len as usize])))
+}
+
+/// The process's app user model id, which only a packaged app has.
+fn aumid(pid: u32) -> Option<String> {
+    let process = Process::open(pid)?;
+    let mut buf = vec![0u16; 256];
+    let mut len = buf.len() as u32;
+    // SAFETY: `len` is `buf`'s length in u16s, and the call writes at most that many.
+    let status = unsafe { GetApplicationUserModelId(process.0, &mut len, buf.as_mut_ptr()) };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    // `len` counts the closing nul.
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    (end > 0).then(|| String::from_utf16_lossy(&buf[..end]))
+}
+
+/// The process of the first child window that the frame host does not own.
+fn hosted(hwnd: HWND, host: u32) -> Option<u32> {
+    struct Search {
+        host: u32,
+        found: Option<u32>,
+    }
+    unsafe extern "system" fn visit(child: HWND, search: LPARAM) -> BOOL {
+        // SAFETY: `search` is the `&mut Search` passed below, alive for the whole enumeration.
+        let search = unsafe { &mut *(search as *mut Search) };
+        match pid(child) {
+            Some(p) if p != search.host => {
+                search.found = Some(p);
+                0
+            }
+            _ => 1,
+        }
+    }
+    let mut search = Search { host, found: None };
+    // SAFETY: `visit` reads `search` only during this call.
+    unsafe { EnumChildWindows(hwnd, Some(visit), &mut search as *mut Search as LPARAM) };
+    search.found
+}
