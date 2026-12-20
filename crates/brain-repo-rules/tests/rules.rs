@@ -1493,13 +1493,28 @@ fn a_release_that_skips_the_shipped_step_check_is_found() {
     assert!(checks_every_shipped_step(&workflow, &renamed).is_err());
 }
 
+/// Each package lib/ ships, and the licence files NOTICE promises beside it.
+const PROMISED: [(&str, [&str; 2]); 2] = [
+    (
+        "ONNX Runtime",
+        [
+            "ONNXRuntime-LICENSE.txt",
+            "ONNXRuntime-ThirdPartyNotices.txt",
+        ],
+    ),
+    (
+        "DirectML",
+        ["DirectML-LICENSE.txt", "DirectML-ThirdPartyNotices.txt"],
+    ),
+];
+
 const STAGES_THE_RUNTIME: &str = r#"scripts/fetch-ort.sh "$TARGET" "$dir/lib" >/dev/null"#;
 const COPIES_THE_NOTICES: &str = r#"cp NOTICE LICENSE "$dir/""#;
 
 /// Every target's archive carries brain's NOTICE and LICENSE, and the runtime with its licence
 /// files in lib/, which fetch-ort.sh stages: the Pack step does both for every target, outside any
 /// `if`, before it packs the folder, and NOTICE names what lib/ ships.
-fn carries_its_notices(workflow: &str, notice: &str) -> Result<(), String> {
+fn carries_its_notices(workflow: &str, notice: &str, fetch_ort: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
     let pack = docs[0]["jobs"]["build"]["steps"]
         .as_vec()
@@ -1536,30 +1551,96 @@ fn carries_its_notices(workflow: &str, notice: &str) -> Result<(), String> {
             "Pack does not run `{COPIES_THE_NOTICES}` for every target"
         ));
     }
-    for name in ["ONNX Runtime", "DirectML"] {
-        if !notice.contains(name) {
-            return Err(format!("NOTICE does not name {name}"));
+    notices_what_is_staged(notice, fetch_ort)
+}
+
+/// The names fetch-ort.sh stages a package member under, from its `member=name` words.
+fn staged_names(fetch_ort: &str) -> std::collections::BTreeSet<String> {
+    fetch_ort
+        .split(|c: char| c.is_whitespace() || c == '"' || c == '(' || c == ')')
+        .filter_map(|word| word.split_once('='))
+        .filter(|(member, name)| {
+            !member.is_empty()
+                && !member.contains('$')
+                && name.ends_with(".txt")
+                && !name.contains(['$', '/'])
+        })
+        .map(|(_, name)| name.to_string())
+        .collect()
+}
+
+/// NOTICE's entry for each package lib/ ships, the paragraph that says an archive carries it,
+/// lists every licence file promised for it, and the lib/ files NOTICE lists are exactly the ones
+/// fetch-ort.sh stages.
+fn notices_what_is_staged(notice: &str, fetch_ort: &str) -> Result<(), String> {
+    let entries: Vec<String> = notice
+        .split("\n\n")
+        .map(|p| p.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    let staged = staged_names(fetch_ort);
+    for (package, names) in PROMISED {
+        let carries = format!("carries {package}");
+        let entry = match entries
+            .iter()
+            .filter(|e| e.contains(&carries))
+            .collect::<Vec<_>>()[..]
+        {
+            [entry] => entry,
+            [] => {
+                return Err(format!(
+                    "NOTICE has no entry that says an archive carries {package}"
+                ));
+            }
+            _ => return Err(format!("NOTICE has more than one entry for {package}")),
+        };
+        for name in names {
+            if !entry.contains(&format!("lib/{name}")) {
+                return Err(format!("NOTICE's {package} entry does not list lib/{name}"));
+            }
+            if !staged.contains(name) {
+                return Err(format!(
+                    "fetch-ort.sh does not stage {name}, which NOTICE promises"
+                ));
+            }
         }
+    }
+    let listed: std::collections::BTreeSet<String> = notice
+        .split(|c: char| c.is_whitespace() || "(),;:".contains(c))
+        .filter_map(|word| word.strip_prefix("lib/"))
+        .map(|name| name.trim_end_matches('.'))
+        .filter(|name| name.ends_with(".txt"))
+        .map(str::to_string)
+        .collect();
+    if let Some(name) = listed.difference(&staged).next() {
+        return Err(format!(
+            "NOTICE lists lib/{name}, which fetch-ort.sh does not stage"
+        ));
+    }
+    if let Some(name) = staged.difference(&listed).next() {
+        return Err(format!(
+            "fetch-ort.sh stages {name}, which NOTICE does not list"
+        ));
     }
     Ok(())
 }
 
-fn release_and_notice() -> (String, String) {
+fn release_and_notice() -> (String, String, String) {
     (
         fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap(),
         fs::read_to_string(root().join("NOTICE")).unwrap(),
+        fs::read_to_string(root().join("scripts/fetch-ort.sh")).unwrap(),
     )
 }
 
 #[test]
 fn every_release_archive_carries_its_notices() {
-    let (workflow, notice) = release_and_notice();
-    assert_eq!(carries_its_notices(&workflow, &notice), Ok(()));
+    let (workflow, notice, fetch_ort) = release_and_notice();
+    assert_eq!(carries_its_notices(&workflow, &notice, &fetch_ort), Ok(()));
 }
 
 #[test]
 fn a_release_archive_without_its_notices_is_found() {
-    let (workflow, notice) = release_and_notice();
+    let (workflow, notice, fetch_ort) = release_and_notice();
     let windows_only = format!(
         "if [ \"$TARGET\" = x86_64-pc-windows-msvc ]; then\n            {COPIES_THE_NOTICES}\n          fi"
     );
@@ -1581,7 +1662,7 @@ fn a_release_archive_without_its_notices_is_found() {
         assert!(workflow.contains(from), "nothing to plant on: {from}");
         let planted = workflow.replacen(from, to, 1);
         assert!(
-            carries_its_notices(&planted, &notice).is_err(),
+            carries_its_notices(&planted, &notice, &fetch_ort).is_err(),
             "{to} passed"
         );
     }
@@ -1590,15 +1671,100 @@ fn a_release_archive_without_its_notices_is_found() {
         &format!("          mkdir -p dist\n          tar -czf x.tar.gz .\n          {COPIES_THE_NOTICES}\n"),
     );
     assert!(
-        carries_its_notices(&late, &notice).is_err(),
+        carries_its_notices(&late, &notice, &fetch_ort).is_err(),
         "a copy after the tar passed"
     );
     for name in ["ONNX Runtime", "DirectML"] {
         assert!(notice.contains(name), "nothing to plant on: {name}");
         let unnamed = notice.replace(name, "a library");
         assert!(
-            carries_its_notices(&workflow, &unnamed).is_err(),
+            carries_its_notices(&workflow, &unnamed, &fetch_ort).is_err(),
             "NOTICE without {name} passed"
+        );
+    }
+    // NOTICE and fetch-ort.sh planted apart: each must still promise what the other ships.
+    let notice_with = |pairs: &[(&str, &str)]| {
+        pairs.iter().fold(notice.clone(), |text, (from, to)| {
+            assert!(text.contains(from), "nothing to plant on: {from}");
+            text.replacen(from, to, 1)
+        })
+    };
+    let fetch_ort_with = |from: &str, to: &str| {
+        assert!(fetch_ort.contains(from), "nothing to plant on: {from}");
+        fetch_ort.replacen(from, to, 1)
+    };
+    let mut broken: Vec<(String, String, String)> = Vec::new();
+    for (_, names) in PROMISED {
+        for name in names {
+            let dropped = notice_with(&[(&format!("lib/{name}"), "a file beside it")]);
+            broken.push((
+                format!("NOTICE without lib/{name}"),
+                dropped,
+                fetch_ort.clone(),
+            ));
+        }
+    }
+    broken.push((
+        "NOTICE naming a file fetch-ort.sh does not stage".into(),
+        notice_with(&[(
+            "(lib/ONNXRuntime-LICENSE.txt)",
+            "(lib/ONNXRuntime-LICENSE.txt, lib/ONNXRuntime-Privacy.txt)",
+        )]),
+        fetch_ort.clone(),
+    ));
+    broken.push((
+        "fetch-ort.sh staging DirectML's licence under another name".into(),
+        notice.clone(),
+        fetch_ort_with("=DirectML-LICENSE.txt", "=DirectML-Terms.txt"),
+    ));
+    broken.push((
+        "fetch-ort.sh staging a file NOTICE does not list".into(),
+        notice.clone(),
+        fetch_ort_with(
+            "ThirdPartyNotices.txt=ONNXRuntime-ThirdPartyNotices.txt\"",
+            "ThirdPartyNotices.txt=ONNXRuntime-ThirdPartyNotices.txt Privacy.md=ONNXRuntime-Privacy.txt\"",
+        ),
+    ));
+    broken.push((
+        "DirectML's notices listed in the ONNX Runtime entry only".into(),
+        notice_with(&[
+            (
+                "and its third-party notices in\nlib/DirectML-ThirdPartyNotices.txt.",
+                "and its third-party notices beside it.",
+            ),
+            (
+                "The Windows archive carries its DirectML build.",
+                "The Windows archive carries its DirectML build. lib/DirectML-ThirdPartyNotices.txt.",
+            ),
+        ]),
+        fetch_ort.clone(),
+    ));
+    broken.push((
+        "ONNX Runtime named only outside its entry".into(),
+        notice_with(&[
+            ("carries ONNX Runtime 1.24.2", "carries a runtime"),
+            (
+                "The omit name and marks are not licensed.",
+                "The omit name and marks are not licensed. ONNX Runtime is by Microsoft.",
+            ),
+        ]),
+        fetch_ort.clone(),
+    ));
+    broken.push((
+        "DirectML named only outside its entry".into(),
+        notice_with(&[
+            (
+                "carries DirectML.dll in lib/, DirectML 1.15.4 by Microsoft",
+                "carries a library in lib/, by Microsoft",
+            ),
+            ("Machine Learning (DirectML)", "Machine Learning"),
+        ]),
+        fetch_ort.clone(),
+    ));
+    for (what, notice, fetch_ort) in broken {
+        assert!(
+            carries_its_notices(&workflow, &notice, &fetch_ort).is_err(),
+            "{what} passed"
         );
     }
 }
