@@ -9,3 +9,21 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 [[profile.default.overrides]]
 filter = 'test(=room::tests::a_room_removed_while_it_is_listed_holds_no_posts)'
 threads-required = "num-cpus"
+
+# These daemons hear of a save from the system's watcher or not at all. With the rest of the suite
+# writing beside them, macOS has held a report for 90 seconds, so nothing runs beside them. A test
+# that waits on a report belongs in this list.
+[[profile.default.overrides]]
+filter = '''
+test(=daemon::a_folder_of_notes_moved_in_is_indexed)
+| test(=daemon::a_live_watch_is_not_opened_again)
+| test(=daemon::a_note_put_back_just_after_a_miss_is_not_called_gone)
+| test(=daemon::a_note_saved_in_two_steps_ends_up_whole)
+| test(=daemon::a_save_during_a_routine_pass_is_no_deaf_watch)
+| test(=daemon::a_save_is_heard_without_a_long_debounce)
+| test(=daemon::hidden_folders_do_not_wake_it)
+| test(=daemon::the_daemon_catches_up_after_a_burst_an_atomic_save_and_a_folder_rename)
+| test(=daemon::the_daemon_follows_its_vault_away_and_back)
+| test(=daemon::the_watcher_does_not_walk_a_linked_folder)
+'''
+threads-required = "num-test-threads"

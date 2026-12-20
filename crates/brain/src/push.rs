@@ -277,8 +277,15 @@ pub(crate) fn remove_session_files(data: &Path, session: &str) {
     }
 }
 
-/// Listens for the session Claude Code started this for, until its reader goes.
-pub fn listen(dirs: &Dirs, clock: &dyn Clock, out: &mut impl Write) -> anyhow::Result<()> {
+/// Listens for the session Claude Code started this for, until its reader goes, as the caller the
+/// plugin staged it with.
+pub fn listen(
+    dirs: &Dirs,
+    clock: &dyn Clock,
+    caller: Option<&str>,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
+    crate::callers::say_if_unknown(&dirs.data, caller, "listener");
     let Some(session) = session() else {
         return idle("no session to listen for");
     };

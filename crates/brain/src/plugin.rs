@@ -8,9 +8,11 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use brain_note::floor::floors_enabled;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
 
+use crate::callers::digest;
 use crate::connect;
 use crate::daemon::test_ms;
 
@@ -83,17 +85,37 @@ fn quotable_in(exe: &Path, windows: bool) -> anyhow::Result<&str> {
     Ok(path)
 }
 
-/// Writes the plugin whose hooks call `exe`, and returns the marketplace folder.
-pub fn write(dirs: &Dirs, exe: &Path) -> anyhow::Result<PathBuf> {
-    stage(dirs, exe, FOLDER, &FILES)?;
-    Ok(dirs.data.join(FOLDER))
+/// Where a plugin for `caller` is staged under `base`: its own folder, named by a digest of the id
+/// and never by the id; the one shared folder an earlier release wrote when it has none.
+fn staged(base: &str, caller: Option<&str>) -> String {
+    match caller {
+        Some(id) => format!("{base}/{}", digest(id)),
+        None => base.to_string(),
+    }
 }
 
-/// Writes each of `files` under `folder` in the data folder, with `exe` in its place.
-fn stage(dirs: &Dirs, exe: &Path, folder: &str, files: &[(&str, &str)]) -> anyhow::Result<()> {
+/// Writes the plugin whose hooks call `exe` as `caller`, and returns the marketplace folder.
+pub fn write(dirs: &Dirs, exe: &Path, caller: Option<&str>) -> anyhow::Result<PathBuf> {
+    let folder = staged(FOLDER, caller);
+    stage(dirs, exe, &folder, &FILES, caller)?;
+    Ok(dirs.data.join(folder))
+}
+
+/// Writes each of `files` under `folder` in the data folder, with `exe` in its place and every
+/// hook and monitor command carrying `caller`.
+fn stage(
+    dirs: &Dirs,
+    exe: &Path,
+    folder: &str,
+    files: &[(&str, &str)],
+    caller: Option<&str>,
+) -> anyhow::Result<()> {
     let path = quotable(exe)?;
     let quoted = serde_json::to_string(path)?;
     let inside_json = &quoted[1..quoted.len() - 1];
+    let carries = caller
+        .map(|id| format!(" --caller {id}"))
+        .unwrap_or_default();
     // A plugin may be written before anything else of brain's is.
     create_dir_private(&dirs.data)?;
     for (rel, template) in files {
@@ -105,6 +127,7 @@ fn stage(dirs: &Dirs, exe: &Path, folder: &str, files: &[(&str, &str)]) -> anyho
         };
         let text = template
             .replace("{{brain}}", exe)
+            .replace("{{caller}}", &carries)
             .replace("{{version}}", env!("CARGO_PKG_VERSION"));
         let rel = Path::new(folder).join(rel);
         write_atomic(&dirs.data, &rel, text.as_bytes(), Privacy::Normal)
@@ -131,10 +154,46 @@ const AGY_FILES: [(&str, &str); 3] = [
     ),
 ];
 
-/// Writes the Antigravity plugin whose hooks call `exe`, and returns the folder to install.
-pub fn write_antigravity(dirs: &Dirs, exe: &Path) -> anyhow::Result<PathBuf> {
-    stage(dirs, exe, AGY_FOLDER, &AGY_FILES)?;
-    Ok(dirs.data.join(AGY_FOLDER).join("brain"))
+/// Writes the Antigravity plugin whose hooks call `exe` as `caller`, and returns the folder to
+/// install.
+pub fn write_antigravity(dirs: &Dirs, exe: &Path, caller: Option<&str>) -> anyhow::Result<PathBuf> {
+    let folder = staged(AGY_FOLDER, caller);
+    stage(dirs, exe, &folder, &AGY_FILES, caller)?;
+    Ok(dirs.data.join(folder).join("brain"))
+}
+
+/// Takes `caller`'s staged folders away: the seat it was pinned for has been replaced.
+pub fn unstage(dirs: &Dirs, caller: &str) {
+    for base in [FOLDER, AGY_FOLDER] {
+        let _ = brain_platform::fs::remove_any(&dirs.data.join(staged(base, Some(caller))));
+    }
+}
+
+/// The folder an earlier release wrote its one Claude Code plugin to, which a caller's own is
+/// inside.
+pub fn shared_folder(dirs: &Dirs) -> PathBuf {
+    dirs.data.join(FOLDER)
+}
+
+/// Whether an earlier release's shared Claude Code plugin is still the one in use: hooks that
+/// carry no caller. While floors are off no caller has a folder of its own, so the plugin's
+/// folder says it, and one only partly staged is put right.
+pub fn legacy_written(dirs: &Dirs) -> bool {
+    shared(dirs, FOLDER)
+}
+
+/// Whether an earlier release's shared Antigravity plugin is still the one in use.
+pub fn legacy_written_antigravity(dirs: &Dirs) -> bool {
+    shared(dirs, AGY_FOLDER)
+}
+
+fn shared(dirs: &Dirs, base: &str) -> bool {
+    let folder = dirs.data.join(base);
+    if floors_enabled() {
+        folder.join("brain").is_dir()
+    } else {
+        folder.is_dir()
+    }
 }
 
 /// Whether `brain connect antigravity` has staged the plugin.
@@ -148,7 +207,7 @@ pub fn any_written(dirs: &Dirs) -> bool {
 }
 
 /// Where `agy plugin install` puts brain's plugin.
-fn agy_installed(home: &Path) -> PathBuf {
+pub fn agy_installed(home: &Path) -> PathBuf {
     home.join(".gemini/config/plugins/brain")
 }
 
@@ -171,14 +230,56 @@ pub fn written(dirs: &Dirs) -> bool {
     dirs.data.join(FOLDER).is_dir()
 }
 
-/// Brings a plugin written before up to this release. Writes nothing where none was written.
+/// Brings every plugin written before up to this release: the shared folder an earlier release
+/// wrote as it was, and each live caller's own folder again from the id the store keeps. A revoked
+/// caller's folder is left alone. Writes nothing where none was written.
 pub fn refresh(dirs: &Dirs) -> anyhow::Result<()> {
-    if written(dirs) {
-        write(dirs, &connect::installed(dirs)?)?;
+    if !any_written(dirs) {
+        return Ok(());
     }
-    if written_antigravity(dirs) {
-        let staged = write_antigravity(dirs, &connect::installed(dirs)?)?;
+    let exe = connect::installed(dirs)?;
+    // A store not made yet holds no callers; one that cannot be read leaves their folders as they
+    // were, which is said, since their hooks stay as they were too.
+    // While floors are off no caller was ever pinned, so the store is not even read.
+    let rows = if floors_enabled() {
+        brain_index::store::Store::open(&dirs.data)
+            .and_then(|store| store.callers())
+            .unwrap_or_else(|e| {
+                if !e.is::<brain_index::store::Updating>() {
+                    eprintln!(
+                        "{}",
+                        crate::out::terminal(&format!(
+                            "brain: could not read the connected callers, so their plugin folders were not refreshed: {e:#}"
+                        ))
+                    );
+                }
+                Vec::new()
+            })
+    } else {
+        Vec::new()
+    };
+    let live: Vec<String> = rows
+        .into_iter()
+        .filter(|row| !row.revoked)
+        .map(|row| row.id)
+        .collect();
+    if legacy_written(dirs) {
+        write(dirs, &exe, None)?;
+    }
+    for id in &live {
+        if dirs.data.join(staged(FOLDER, Some(id))).is_dir() {
+            write(dirs, &exe, Some(id))?;
+        }
+    }
+    if legacy_written_antigravity(dirs) {
+        let staged = write_antigravity(dirs, &exe, None)?;
         reinstall_antigravity(&staged);
+    }
+    for id in &live {
+        if dirs.data.join(staged(AGY_FOLDER, Some(id))).is_dir() {
+            let staged = write_antigravity(dirs, &exe, Some(id))?;
+            reinstall_antigravity(&staged);
+        }
     }
     Ok(())
 }
@@ -254,7 +355,12 @@ mod tests {
     #[test]
     fn a_command_file_names_the_exe_as_it_is() {
         let home = tempfile::tempdir().unwrap();
-        let folder = write(&Dirs::from_home(home.path()), Path::new("/a\\b/brain")).unwrap();
+        let folder = write(
+            &Dirs::from_home(home.path()),
+            Path::new("/a\\b/brain"),
+            None,
+        )
+        .unwrap();
         let read = |rel: &str| std::fs::read_to_string(folder.join(rel)).unwrap();
         let setup = read("brain/commands/setup.md");
         assert!(setup.contains(r"'/a\b/brain' setup"), "{setup}");

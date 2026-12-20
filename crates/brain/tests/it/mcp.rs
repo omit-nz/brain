@@ -89,6 +89,7 @@ impl Mcp {
             .env_remove("ORT_DYLIB_PATH")
             .env_remove("LL_MODELS_DIR")
             .envs(env.iter().copied())
+            .envs(h.floors.then_some(("BRAIN_FLOORS_ON", "1")))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(fs::File::create(h.home.path().join(err)).unwrap())
@@ -1940,12 +1941,16 @@ fn a_hit_says_changed_and_first_seen() {
     let today = SystemClock.today().to_string();
     let said = h.run(&["search", "mailbox"]);
     assert!(
-        said.contains(&format!("a.md, said 2026-02-01, changed {today})")),
+        said.contains(&format!(
+            "a.md, said 2026-02-01, changed {today}, id 0195f2e0-0000-7000-8000-000000000001)"
+        )),
         "{said}"
     );
     let undated = h.run(&["search", "kettle"]);
     assert!(
-        undated.contains(&format!("b.md, first seen {today})")),
+        undated.contains(&format!(
+            "b.md, first seen {today}, id 0195f2e0-0000-7000-8000-000000000002)"
+        )),
         "{undated}"
     );
     let json = h.json(&["search", "--json", "mailbox"]);
@@ -3343,6 +3348,22 @@ fn an_upgraded_antigravity_server_is_started_with_the_antigravity_door() {
     install_stand_in(&bin, &v2, &[]);
     assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
     assert_eq!(read(&v2, "child.args"), "mcp --door antigravity --no-brief");
+}
+
+/// A newer brain is started as the caller that asked, so an update never turns a seat into no one.
+#[cfg(unix)]
+#[test]
+fn an_upgraded_server_is_started_with_the_callers_id() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    let id = "5a".repeat(16);
+    let (mut m, bin) = installed_server(&h, &[], &["--caller", &id, "--as", "lane-a"]);
+    let v2 = h.home.path().join("v2");
+    install_stand_in(&bin, &v2, &[]);
+    assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
+    assert_eq!(
+        read(&v2, "child.args"),
+        format!("mcp --door other --caller {id} --as=lane-a")
+    );
 }
 
 #[cfg(unix)]
