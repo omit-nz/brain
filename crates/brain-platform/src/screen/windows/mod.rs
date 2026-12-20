@@ -27,6 +27,12 @@ pub struct WindowsProbe {
     /// The window `frontmost` last read and its app's pid, so the rest of a sample checks
     /// that window is still in front without opening the app's process again.
     seen: Cell<Option<(isize, i32)>>,
+    /// The window in front at the last sample.
+    in_front: Cell<Option<isize>>,
+    /// Whether an earlier sample since that window came to the front asked its tree.
+    warmed: Cell<bool>,
+    /// Whether this sample has asked the window's tree.
+    asked: Cell<bool>,
 }
 
 impl WindowsProbe {
@@ -69,6 +75,13 @@ impl WindowsProbe {
         let hwnd = self.foreground();
         (self.seen.get() == Some((hwnd as isize, app.pid))).then_some(hwnd)
     }
+
+    /// Whether no earlier sample since the window came to the front asked its tree. A web
+    /// host builds its tree once asked, so the first ask's empty answer tells nothing.
+    fn first_ask(&self) -> bool {
+        self.asked.set(true);
+        !self.warmed.get()
+    }
 }
 
 fn is_browser(app: &Frontmost) -> bool {
@@ -81,6 +94,10 @@ fn is_browser(app: &Frontmost) -> bool {
 impl Probe for WindowsProbe {
     fn frontmost(&mut self) -> Option<Frontmost> {
         let hwnd = self.foreground();
+        let same = self.in_front.replace(Some(hwnd as isize)) == Some(hwnd as isize);
+        self.warmed
+            .set(same && (self.warmed.get() || self.asked.get()));
+        self.asked.set(false);
         let app = self.resolve(hwnd);
         self.seen.set(app.as_ref().map(|a| (hwnd as isize, a.pid)));
         app
@@ -112,7 +129,10 @@ impl Probe for WindowsProbe {
         if is_browser(app) {
             return true;
         }
-        self.window(app).is_none_or(uia::shows_web)
+        match self.window(app) {
+            Some(hwnd) => uia::shows_web(hwnd, self.first_ask()),
+            None => true,
+        }
     }
 
     fn window_title(&mut self, app: &Frontmost) -> Option<String> {
@@ -125,7 +145,10 @@ impl Probe for WindowsProbe {
     }
 
     fn password_present(&mut self, app: &Frontmost) -> bool {
-        self.window(app).is_none_or(uia::password_present)
+        match self.window(app) {
+            Some(hwnd) => uia::password_present(hwnd, self.first_ask()),
+            None => true,
+        }
     }
 
     fn window_id(&mut self, app: &Frontmost) -> Option<u64> {

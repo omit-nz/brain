@@ -53,8 +53,10 @@ fn create() -> Result<IUIAutomation> {
     if FAIL_NEXT.with(|fail| fail.replace(false)) {
         return Err(::windows::Win32::Foundation::E_FAIL.into());
     }
-    // SAFETY: COM is started once on this thread and kept for its life. A thread that
-    // already started it in the other mode can still make the client.
+    // SAFETY: each try calls CoInitializeEx, so a thread that retries after a failure calls
+    // it again; a repeat call only counts up. CoUninitialize is never called: the apartment
+    // ends with the thread. A thread that already started COM in the other mode can still
+    // make the client.
     let started = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     if started.is_err() && started != RPC_E_CHANGED_MODE {
         return Err(started.into());
@@ -104,16 +106,18 @@ fn find(
     }
 }
 
-/// Whether the window may hold an element `make` finds: yes when one is found, when the ask
-/// fails, and when the window is Chromium's and has built no page yet, since Chromium builds
-/// its tree only once something first asks for it.
+/// Whether the window may hold an element `make` finds: yes when one is found, and when the
+/// ask fails. A web host builds its tree only once something asks, and may build a password
+/// box after its page (a navigation, a frame from another site), so an empty answer from one
+/// is trusted only after its first sample in front (`first` false) and once its page is built.
 fn may_hold(
     hwnd: *mut core::ffi::c_void,
+    first: bool,
     make: impl FnOnce(&IUIAutomation) -> Result<IUIAutomationCondition>,
 ) -> bool {
     match find(hwnd, make) {
         Found::Yes | Found::Unknown => true,
-        Found::No => front::is_chromium(hwnd) && find(hwnd, document) != Found::Yes,
+        Found::No => front::is_chromium(hwnd) && (first || find(hwnd, document) != Found::Yes),
     }
 }
 
@@ -129,17 +133,19 @@ fn document(uia: &IUIAutomation) -> Result<IUIAutomationCondition> {
     unsafe { uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &document) }
 }
 
-/// Whether a password box is anywhere in the window, focused or not.
-pub(super) fn password_present(hwnd: *mut core::ffi::c_void) -> bool {
-    may_hold(hwnd, |uia| {
+/// Whether a password box is anywhere in the window, focused or not; `first` when this is
+/// the window's first sample in front.
+pub(super) fn password_present(hwnd: *mut core::ffi::c_void, first: bool) -> bool {
+    may_hold(hwnd, first, |uia| {
         // SAFETY: a property condition on a live client.
         unsafe { uia.CreatePropertyCondition(UIA_IsPasswordPropertyId, &VARIANT::from(true)) }
     })
 }
 
-/// Whether the window holds a page of web content.
-pub(super) fn shows_web(hwnd: *mut core::ffi::c_void) -> bool {
-    may_hold(hwnd, |uia| {
+/// Whether the window holds a page of web content; `first` when this is the window's first
+/// sample in front.
+pub(super) fn shows_web(hwnd: *mut core::ffi::c_void, first: bool) -> bool {
+    may_hold(hwnd, first, |uia| {
         // SAFETY: conditions built on a live client.
         unsafe {
             let framework = |name: &str| {
