@@ -64,7 +64,8 @@ fn resolve_prefix(flat: &str, canonical: impl Fn(&Path) -> std::io::Result<PathB
     }
 }
 
-fn fold(part: &str) -> String {
+/// `part` as two spellings of one name agree: its accents and its case folded.
+pub fn fold(part: &str) -> String {
     part.nfc()
         .collect::<String>()
         .to_lowercase()
