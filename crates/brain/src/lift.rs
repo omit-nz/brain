@@ -178,15 +178,16 @@ pub fn take(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Request>> {
 }
 
 /// The title, text and button of the window asking to lift the no on `name`. The name is quoted
-/// and escaped: it is what a guest typed, not the window's words.
+/// and escaped: it is what a guest typed, not the window's words. It comes last, so however long
+/// it is, what a yes does and the warning are shown.
 pub fn window(name: &str, scope: Scope) -> (&'static str, String, &'static str) {
     let about = match scope {
         Scope::Record => "recording what they say or write",
         Scope::Ai => "letting an AI read what they say or write",
     };
     let text = format!(
-        "Lift the no on {name:?}?\n\nbrain will go back to {about} when they take part, unless \
-         they say no again. Only say yes if they told you so."
+        "brain will go back to {about} when this person takes part, unless they say no again. \
+         Only say yes if they told you so.\n\nLift the no on {name:?}?"
     );
     ("Lift this no?", text, "Lift it")
 }
@@ -209,5 +210,17 @@ mod tests {
         .unwrap();
         assert!(!args.iter().any(|a| a.contains(name)), "{args:?}");
         assert!(fs::read_to_string(words.path()).unwrap().contains(name));
+    }
+
+    /// However long the name, what a yes does and the warning come before it, so it cannot push
+    /// them out of the window.
+    #[test]
+    fn a_long_name_comes_after_the_fixed_words() {
+        let name = "A".repeat(600);
+        let (_, text, _) = window(&name, Scope::Ai);
+        let at = text.find(&name).unwrap();
+        for fixed in ["letting an AI read", "Only say yes if they told you so."] {
+            assert!(text.find(fixed).unwrap() < at, "{fixed}");
+        }
     }
 }
