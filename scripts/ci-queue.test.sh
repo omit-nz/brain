@@ -66,21 +66,6 @@ waits=$(awk -v exclude="$draft_exclude" '
   /^ *(- )?include:/ {other=1}
   END {close_job()}' "$ci" | tr -d '\n')
 [ -z "$waits" ] || { echo "a draft would wait for a macOS or Windows runner: $waits" >&2; exit 1; }
-# A required check must not pass without its tests: no failure is forgiven, and no one-line cargo step
-# of the test job is held to some systems.
-if grep -E '^ +(- )?continue-on-error:' "$ci"; then
-  echo "a ci job or step forgives a failure" >&2
-  exit 1
-fi
-held=$(awk '
-  function close_step() { if (cargo && cond) print name; cargo = cond = 0 }
-  /^  [^ ]/ {close_step(); on = ($0 == "  test:"); next}
-  !on {next}
-  /^      - / {close_step()}
-  /^(      - |        )if:/ {cond=1}
-  /^(      - |        )run: cargo (fmt|clippy|nextest|test) / {cargo=1; name=$0}
-  END {close_step()}' "$ci")
-[ -z "$held" ] || { echo "a test step runs on some systems only: $held" >&2; exit 1; }
 # A job that needs another is skipped with it, so of the three that carry a condition only pkg and meet may.
 needing=$(awk '/^  [a-z-]+:$/{job=$1} /^    needs:/{print job}' "$ci" | tr -d '\n')
 [ "$needing" = "pkg:meet:" ] || { echo "a job other than pkg and meet needs another: $needing" >&2; exit 1; }
@@ -152,13 +137,7 @@ if [ -z "${CI_YML:-}" ]; then
     runs-on: macos-15\
   wasm:/' \
     's/^  wasm:$/  extra: {runs-on: macos-15, steps: []}\
-  wasm:/' \
-    's/^  test:$/&\
-    continue-on-error: true/' \
-    's/^      - run: cargo nextest run --workspace --locked$/&\
-        if: matrix.os == '"'"'ubuntu-24.04'"'"'/' \
-    's/^      - run: cargo clippy --workspace --all-targets --locked -- -D warnings$/      - if: matrix.os == '"'"'ubuntu-24.04'"'"'\
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings/'; do
+  wasm:/'; do
     sed "$skips" "$ci" >"$planted"
     ! cmp -s "$ci" "$planted" || { echo "nothing to plant on: $skips" >&2; exit 1; }
     if CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null 2>&1; then

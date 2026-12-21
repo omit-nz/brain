@@ -1439,6 +1439,62 @@ fn a_test_job_that_refetches_the_model_is_found() {
     assert!(caches_the_models_folder(&elsewhere).is_err());
 }
 
+/// A required check never passes without its tests: no job or step forgives a failure, and no
+/// one-line cargo step of the test job is held to some systems.
+fn tests_cannot_pass_unrun(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let jobs = docs[0]["jobs"].as_hash().ok_or("no jobs")?;
+    for (name, job) in jobs {
+        let name = name.as_str().unwrap_or("?");
+        let steps = job["steps"]
+            .as_vec()
+            .ok_or(format!("{name} has no steps"))?;
+        if std::iter::once(job)
+            .chain(steps)
+            .any(|y| !y["continue-on-error"].is_badvalue())
+        {
+            return Err(format!("{name} forgives a failure"));
+        }
+    }
+    let steps = docs[0]["jobs"]["test"]["steps"]
+        .as_vec()
+        .ok_or("test: no steps")?;
+    for step in steps {
+        let run = step["run"].as_str().unwrap_or("").trim();
+        let cargo = ["cargo fmt", "cargo clippy", "cargo nextest", "cargo test"]
+            .iter()
+            .any(|c| run.starts_with(c));
+        if cargo && !run.contains('\n') && !step["if"].is_badvalue() {
+            return Err(format!("test runs `{run}` on some systems only"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ci_tests_cannot_pass_unrun() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(tests_cannot_pass_unrun(&workflow), Ok(()));
+    let nextest = "- run: cargo nextest run --workspace --locked\n";
+    let doc = "- run: cargo test --doc --workspace --locked\n";
+    let held = "- if: matrix.os == 'ubuntu-24.04'\n        run: cargo test\n";
+    let missed: Vec<&str> = [
+        ("a forgiven job", "  test:\n", "  test:\n    continue-on-error: true\n"),
+        ("a forgiven step", doc, "- run: cargo test --doc --workspace --locked\n        continue-on-error: true\n"),
+        ("a quoted key", doc, "- {run: cargo test, \"continue-on-error\": true}\n"),
+        ("an inline job", "jobs:\n", "jobs:\n  extra: {continue-on-error: true, steps: []}\n"),
+        ("a held step", nextest, "- run: cargo nextest run --workspace --locked\n        if: matrix.os == 'ubuntu-24.04'\n"),
+        ("held after a comment", nextest, "# a note\n      - run: cargo nextest run\n        if: false\n"),
+        ("held before its command", doc, held),
+        ("a held flow step", doc, "- {if: false, run: \"cargo test\"}\n"),
+    ]
+    .into_iter()
+    .filter(|(_, from, to)| tests_cannot_pass_unrun(&planted(&workflow, from, to)).is_ok())
+    .map(|(name, ..)| name)
+    .collect();
+    assert_eq!(missed, Vec::<&str>::new());
+}
+
 const SHIPPED_CHECK: &str = "cargo test --locked -p brain-repo-rules --test source -- --ignored --exact every_shipped_step_is_released";
 
 /// The build of every target runs the ignored check that each migration step it ships is pinned,
