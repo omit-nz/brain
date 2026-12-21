@@ -10,8 +10,11 @@ repository.workspace = true
 [dependencies]
 anyhow.workspace = true
 brain-hours = { path = "../brain-hours" }
+brain-index = { path = "../brain-index" }
 brain-note = { path = "../brain-note" }
 brain-platform = { path = "../brain-platform" }
+rusqlite.workspace = true
+zeroize = "1"
 
 [dev-dependencies]
 tempfile.workspace = true
