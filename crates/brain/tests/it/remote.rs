@@ -225,6 +225,18 @@ fn another_host_or_origin_is_refused_on_every_path() {
         assert_eq!(r.status(), 403, "{path}");
         assert_eq!(r.text().unwrap(), "origin not allowed");
     }
+    // What the metadata names comes from --url, never from the Host a request names.
+    let named: Value = (s.http.get(format!(
+        "{}/.well-known/oauth-authorization-server",
+        s.local
+    )))
+    .header("host", "localhost")
+    .send()
+    .unwrap()
+    .json()
+    .unwrap();
+    assert_eq!(named["issuer"], PUBLIC);
+    assert_eq!(named["token_endpoint"], format!("{PUBLIC}/token"));
     // The public name, through the tunnel, and its own origin are let through.
     let r = s
         .http
@@ -267,6 +279,13 @@ fn stalled_bodies_hold_their_connections_only_for_the_read_time() {
     }
     let back = s.raw(get, Duration::from_secs(10));
     assert!(back.starts_with("HTTP/1.1 200"), "{back}");
+    // Headers that stall, and a connection that sends nothing, are closed in the same time.
+    for sent in ["GET / HTTP/1.1\r\nhost: 127.0.0.1\r\n", ""] {
+        let started = Instant::now();
+        let back = s.raw(sent, Duration::from_secs(10));
+        assert!(!back.contains("200"), "{back}");
+        assert!(started.elapsed() < Duration::from_secs(5), "{sent:?}");
+    }
 }
 
 #[test]
