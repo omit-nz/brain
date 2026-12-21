@@ -12,13 +12,26 @@ grep -qx '  merge_group:' "$ci" || { echo "ci.yml does not run on merge_group" >
 # shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
 grep -qF 'group: ci-${{ github.event_name }}-${{ github.ref }}' "$ci" || { echo "the ci concurrency group does not name the event" >&2; exit 1; }
 
-# Job-level conditions sit at four spaces; step-level ones (the title check) are deeper. Two jobs may
-# have one. meet is no required check and skips on a plain "false". pkg is one, so it can skip on a pull
-# request alone and always runs for the queue. Both run when the changes job fails or gives no answer.
-# shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
-meet_if="    if: \${{ !cancelled() && needs.changes.outputs.meet != 'false' }}"
+# A draft runs Linux alone, and marking it ready is the event that runs the rest.
 # shellcheck disable=SC2016
-pkg_if="    if: \${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}"
+grep -qxF '    types: [opened, synchronize, reopened, ready_for_review]' "$ci" \
+  || { echo "marking a draft ready does not run ci" >&2; exit 1; }
+# GitHub counts a job skipped by its condition as a passed required check, so the test matrix does not
+# skip on a draft: it leaves the macOS and Windows entries out. Their two required checks then never
+# report, and nothing merges without them.
+# shellcheck disable=SC2016
+draft_exclude='        exclude: ${{ fromJSON(github.event.pull_request.draft && '"'"'[{"os":"macos-15"},{"os":"windows-2025"}]'"'"' || '"'"'[]'"'"') }}'
+
+# Job-level conditions sit at four spaces; step-level ones (the title check) are deeper. Three jobs may
+# have one, and each skips on a draft. meet is no required check and otherwise skips on a plain "false".
+# pkg is one, so besides a draft it can skip on a pull request alone and always runs for the queue. Both
+# run when the changes job fails or gives no answer.
+# shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
+meet_if="    if: \${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.meet != 'false' }}"
+# shellcheck disable=SC2016
+pkg_if="    if: \${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}"
+# shellcheck disable=SC2016
+windows_if="    if: \${{ !github.event.pull_request.draft }}"
 # holds <job> <line>: the job carries exactly that condition.
 holds() {
   awk -v job="  $1:" '$0 == job {on=1;next} /^  [a-z-]+:$/{on=0} on' "$ci" | grep -qxF "$2" \
@@ -26,6 +39,18 @@ holds() {
 }
 holds meet "$meet_if"
 holds pkg "$pkg_if"
+holds install-windows "$windows_if"
+holds test "$draft_exclude"
+# Every job that asks for a macOS or Windows runner leaves a draft out one of those two ways.
+waits=$(awk -v exclude="$draft_exclude" '
+  function close_job() { if (job != "" && wants && !spared) print job; wants = spared = 0 }
+  /^jobs:$/ {jobs=1; next}
+  !jobs {next}
+  /^  [a-z-]+:$/ {close_job(); job=$1; next}
+  /^    runs-on: (macos|windows)/ || /^        os: .*(macos|windows)/ {wants=1}
+  /^    if: .*!github\.event\.pull_request\.draft/ || $0 == exclude {spared=1}
+  END {close_job()}' "$ci" | tr -d '\n')
+[ -z "$waits" ] || { echo "a draft would wait for a macOS or Windows runner: $waits" >&2; exit 1; }
 # A job that needs another is skipped with it, so only the two that carry a condition may.
 needing=$(awk '/^  [a-z-]+:$/{job=$1} /^    needs:/{print job}' "$ci" | tr -d '\n')
 [ "$needing" = "pkg:meet:" ] || { echo "a job other than pkg and meet needs another: $needing" >&2; exit 1; }
@@ -42,7 +67,7 @@ for job in meet pkg; do
     exit 1
   fi
 done
-if [ "$(grep -c '^    if:' "$ci")" != 2 ]; then
+if [ "$(grep -c '^    if:' "$ci")" != 3 ]; then
   echo "a ci job has a job-level condition: skipped on merge_group, its check never reports" >&2
   exit 1
 fi
@@ -71,7 +96,18 @@ if [ -z "${CI_YML:-}" ]; then
     's/^      - run: cargo build --locked -p brain$/      - if: github.event_name == '"'"'pull_request'"'"'\
         run: cargo build --locked -p brain/' \
     's/^      pkg: .*/      pkg: false/' \
-    's/changed.sh "$BASE" pkg/changed.sh "$BASE" meet/'; do
+    's/changed.sh "$BASE" pkg/changed.sh "$BASE" meet/' \
+    's/, ready_for_review\]/]/' \
+    '/^        exclude: /d' \
+    's/{"os":"macos-15"},//' \
+    's/{"os":"windows-2025"}/{"os":"ubuntu-24.04"}/' \
+    "s/github.event.pull_request.draft \&\& '/github.event.pull_request.merged \&\& '/" \
+    's/!github.event.pull_request.draft \&\& needs.changes.outputs.meet/needs.changes.outputs.meet/' \
+    's/!github.event.pull_request.draft \&\& (/(/' \
+    '/^    if: ${{ !github.event.pull_request.draft }}$/d' \
+    's/^  wasm:$/  extra:\
+    runs-on: macos-15\
+  wasm:/'; do
     sed "$skips" "$ci" >"$planted"
     ! cmp -s "$ci" "$planted" || { echo "nothing to plant on: $skips" >&2; exit 1; }
     if CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null 2>&1; then
