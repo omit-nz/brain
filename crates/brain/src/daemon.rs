@@ -44,6 +44,7 @@ use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
 use crate::{gaps, hours_bridge, hours_cmd, plugin, scheduled, slips, usage};
+use brain::chatgpt;
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -478,16 +479,18 @@ fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Optio
         return None;
     }
     let version = env!("CARGO_PKG_VERSION");
+    let hold = Some(chatgpt::update_hold(dirs));
     let installed = match from_dir {
         Some(dir) => {
             let source = || update::LocalDir(dir.to_path_buf());
-            update::newer(source, &update::release_trust(), &current, version)
+            update::newer_holding(source, &update::release_trust(), &current, version, hold)
         }
-        None => update::newer(
+        None => update::newer_holding(
             || update::GitHub,
             &update::release_trust(),
             &current,
             version,
+            hold,
         ),
     };
     installed

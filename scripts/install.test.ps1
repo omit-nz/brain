@@ -89,6 +89,14 @@ try {
     Check 'a second install adds no second PATH entry' (((Get-UserPath) -split ';').Count -eq $before)
     Check 'a second install leaves no staging folder' (@(Get-ChildItem (Split-Path $dest) -Filter '.brain-new-*').Count -eq 0)
 
+    # ChatGPT is offered only by a brain that can connect it, and 0.11.1 cannot, so even at a
+    # console nothing is asked.
+    $script:offered = 0
+    function Read-Host { $script:offered++; 'no' }
+    function Test-Interactive { $true }
+    $err = Run $box $home1
+    Check 'a brain that cannot connect ChatGPT is not asked about it' (($null -eq $err) -and ($script:offered -eq 0))
+
     # A swap that fails (a running program has its working folder inside the old install) leaves
     # the old install in place.
     $holder = Start-Process "$env:SystemRoot\System32\ping.exe" -ArgumentList '-n', '30', '127.0.0.1' -WorkingDirectory $dest -PassThru -WindowStyle Hidden
