@@ -1,11 +1,11 @@
 //! Slips: an ask its addressee was never shown. brain finds them itself from the rooms and each
 //! reader's seen set, so no session has to remember to check that an ask reached anyone.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use anyhow::Context;
-use brain_index::activity::{Activity, NewSlip, Slip};
+use brain_index::activity::{Activity, NewSlip, Slip, SlipState};
 use brain_note::Vault;
 use brain_platform::fs::Lock;
 use jiff::{SignedDuration, Timestamp};
@@ -30,6 +30,9 @@ pub const WINDOW: SignedDuration = SignedDuration::from_hours(7 * 24);
 pub const EVERY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 /// The most slips one tick posts; the rest wait for the next.
 pub const MOST_POSTED: usize = 10;
+/// How many ticks may fail to read the room a slip was being posted to before it is given up. A
+/// count of ticks, not of time: at one tick each `EVERY`, most of an hour.
+pub const MOST_UNREAD_TICKS: u32 = 5;
 /// Held across a whole tick, so two never run at once.
 const LOCK: &str = "slips.lock";
 
@@ -274,7 +277,8 @@ pub fn tick(data: &Path, vault: &Vault, config: &Config, now: Timestamp) -> anyh
 
 /// Posts `slip` to the slips room, unless the room an earlier tick was posting it to holds it
 /// already: true when it wrote. The room is kept before the write, so a crash between posting and
-/// marking never posts it twice, and a room that cannot be looked in holds the slip back.
+/// marking never posts it twice. A room that cannot be looked in holds the slip back, and on the
+/// `MOST_UNREAD_TICKS`th such tick fails it for good.
 fn post(
     vault: &Vault,
     data: &Path,
@@ -286,11 +290,23 @@ fn post(
 ) -> anyhow::Result<bool> {
     let key = Some((slip.ask.clone(), slip.owes.clone()));
     if let Some(r) = &slip.posting {
-        for p in room::posts_since(vault, r, slip.asked_at)? {
+        let there = match room::posts_since(vault, r, slip.asked_at) {
+            Ok(there) => there,
+            Err(e) => {
+                if activity.slip_unread(slip.id)? < MOST_UNREAD_TICKS {
+                    return Err(e);
+                }
+                activity.mark_slip_failed(slip.id, r)?;
+                return Err(e.context(format!("given up after {MOST_UNREAD_TICKS} ticks")));
+            }
+        };
+        for p in there {
             if p.read.is_ok_and(|m| m.slip_of == key) {
                 return Ok(false);
             }
         }
+        // It was never written there, so its room is picked afresh.
+        activity.mark_slip_posting(slip.id, None)?;
     }
     // Where the asker hears it: the room it read last that is still there.
     let to = match &config.rooms.unread_asks {
@@ -326,6 +342,22 @@ fn post(
         activity.mark_slip_posting(slip.id, None)?;
     }
     written.map(|_| true)
+}
+
+/// How many slips were given up and why, for `brain status`: nothing when none was.
+pub fn failed_line(activity: &Activity) -> anyhow::Result<Option<String>> {
+    let mut slips = activity.slips()?;
+    slips.retain(|s| s.state == SlipState::Failed);
+    if slips.is_empty() {
+        return Ok(None);
+    }
+    let rooms: BTreeSet<&str> = slips.iter().filter_map(|s| s.posting.as_deref()).collect();
+    let rooms: Vec<&str> = rooms.into_iter().collect();
+    Ok(Some(format!(
+        "{} failed and will not be posted: brain could not read {} on {MOST_UNREAD_TICKS} tries",
+        crate::cli::plural(slips.len(), "unread ask"),
+        rooms.join(", ")
+    )))
 }
 
 /// An ask a session says slipped.

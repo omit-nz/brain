@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context;
-use brain_index::activity::{self, Activity};
+use brain_index::activity::{self, Activity, SendState};
 use brain_index::infer::InferBusy;
 use brain_index::rerank::Reranker;
 use brain_index::{Found, Index, is_gap};
@@ -291,17 +291,16 @@ pub fn send_due(dirs: &Dirs, index: &Index, clock: &dyn Clock) -> anyhow::Result
                     .context("the usage ledger lost the row just written")?
             }
         };
-        if row.outcome == "pending" || row.outcome.starts_with("failed") {
+        if matches!(row.state, SendState::Pending | SendState::Failed) {
             let outcome = post(&client, &config.usage.endpoint, &row);
-            activity.outcome(day, &outcome)?;
-            if outcome == "sent" {
-                out.sent += 1;
-            } else if outcome.starts_with("refused") {
-                out.refused += 1;
-            } else {
-                count(&dirs.data, today, Event::ErrorSend, None);
-                out.failed = Some(outcome);
-                break;
+            match activity.outcome(day, &outcome)? {
+                SendState::Sent => out.sent += 1,
+                SendState::Refused => out.refused += 1,
+                SendState::Failed | SendState::Pending => {
+                    count(&dirs.data, today, Event::ErrorSend, None);
+                    out.failed = Some(outcome);
+                    break;
+                }
             }
         }
         day = day.tomorrow()?;

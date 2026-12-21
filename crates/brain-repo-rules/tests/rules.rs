@@ -1965,8 +1965,8 @@ const TOLD: &[&str] = &[
 ];
 
 /// Whether a store migration does anything but add: a statement may only create, add a column,
-/// insert a row that replaces none, or update columns no person told. A trigger is refused: what
-/// it does later is not a migration's to decide.
+/// insert a row that replaces none, or update columns no person told, one the file itself has
+/// just added among them. A trigger is refused: what it does later is not a migration's to decide.
 fn removes_told(sql: &str) -> bool {
     let sql: String = sql
         .lines()
@@ -1974,6 +1974,8 @@ fn removes_told(sql: &str) -> bool {
         .collect::<Vec<_>>()
         .join("\n")
         .to_lowercase();
+    // The tables and columns added so far.
+    let mut added = Vec::new();
     sql.split(';').any(|statement| {
         let words: Vec<&str> = statement
             .split(|c: char| !(c.is_alphanumeric() || c == '_'))
@@ -1982,7 +1984,13 @@ fn removes_told(sql: &str) -> bool {
         let adds = match words.first() {
             None | Some(&"create") => true,
             // `alter table [schema.]name add`.
-            Some(&"alter") => words.get(3..5).is_some_and(|w| w.contains(&"add")),
+            Some(&"alter") => {
+                if let Some(["table", table, "add", "column", column]) = words.get(1..6) {
+                    added.push((table.to_string(), column.to_string()));
+                }
+                words.get(3..5).is_some_and(|w| w.contains(&"add"))
+            }
+            Some(&"update") if fills_added(statement, &added) => true,
             Some(&"insert") => {
                 matches!(words.get(1..3), Some(["into", _] | ["or", "ignore"]))
                     && !words.contains(&"update")
@@ -1995,6 +2003,22 @@ fn removes_told(sql: &str) -> bool {
         };
         !adds
     })
+}
+
+/// Whether `statement` is `update t set c = ..` with `c` a column in `added` and no other column
+/// set: nobody can have told what it writes over.
+fn fills_added(statement: &str, added: &[(String, String)]) -> bool {
+    let words: Vec<&str> = statement.split_whitespace().collect();
+    let ["update", table, "set", column, "=", value @ ..] = &words[..] else {
+        return false;
+    };
+    // A comma outside every bracket would set a second column.
+    let mut depth = 0;
+    let one = value.join(" ").chars().all(|c| {
+        depth += i32::from(c == '(') - i32::from(c == ')');
+        c != ',' || depth > 0
+    });
+    one && added.iter().any(|(t, c)| t == table && c == column)
 }
 
 /// The migration directories of `brain.db`: `store`, and `brain_<namespace>` for the others.
@@ -2104,6 +2128,12 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "UPDATE activity_counts SET n = 0;",
         "UPDATE misses SET truth = '';",
         "CREATE TRIGGER t AFTER INSERT ON clients BEGIN SELECT 1; END;",
+        // Only a column added just before may be filled, in its own table, and nothing beside it.
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET posted = NULL;",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = 1, posted = NULL;",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE gaps SET x = 1;",
+        "UPDATE slips SET x = 1; ALTER TABLE slips ADD COLUMN x TEXT;",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE OR REPLACE slips SET x = 1;",
     ] {
         assert!(removes_told(planted), "{planted}");
     }
@@ -2139,6 +2169,8 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "INSERT INTO meta(key, value) VALUES ('a', 'b');",
         "INSERT OR IGNORE INTO meta(key, value) VALUES ('a', 'b');",
         "ALTER TABLE main.notes ADD COLUMN y TEXT;",
+        "ALTER TABLE slips ADD COLUMN x TEXT;
+         UPDATE slips SET x = CASE WHEN kind IN ('a', 'b') THEN 'a' ELSE 'b' END;",
         "UPDATE OR IGNORE notes SET size = 0;",
         "INSERT INTO meta(key, value) VALUES ('a', 'b') ON CONFLICT DO NOTHING;",
         "-- drop nothing\nCREATE INDEX a ON notes(path);",
