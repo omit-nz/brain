@@ -240,6 +240,29 @@ fn no_door_tells(h: &Home, callers: &[Seat]) {
             assert_eq!(hidden, none, "{caller:?} show {rel}");
         }
     }
+    // A tag written since the pass, at the same size and time, so the index still names the note
+    // and the file alone says it: `show` by its title or id answers as the miss too.
+    let late = h.vault.path().join(LATE);
+    h.put(LATE, "# Late\n\nquiet words.\n");
+    h.run(&["index"]);
+    let id = id_of(h, "quiet", LATE);
+    let at = fs::metadata(&late).unwrap().modified().unwrap();
+    h.put(LATE, "# Late\n\nquiet #no-ai\n");
+    fs::File::options()
+        .write(true)
+        .open(&late)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+    let random = uuid::Uuid::new_v4().to_string();
+    for &caller in callers {
+        for (hidden, missing) in [("Late", "Kumquat"), (id.as_str(), random.as_str())] {
+            let a = said(&piped(h, caller, &["show", hidden])).replace(hidden, "NAME");
+            let b = said(&piped(h, caller, &["show", missing])).replace(missing, "NAME");
+            assert_eq!(a, b, "{caller:?} show {hidden}");
+        }
+    }
+    assert!(person(h, &["show", LATE]).contains("#no-ai"));
     assert!(person(h, &["search", SECRET]).contains(DIARY));
     assert!(person(h, &["show", DIARY]).contains(SECRET));
     assert!(person(h, &["due"]).contains(DIARY));
