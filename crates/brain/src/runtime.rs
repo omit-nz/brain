@@ -16,7 +16,9 @@ pub fn prepare(dirs: &Dirs) {
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
         .map(|dir| match dir.parent() {
-            Some(contents) if dir.ends_with("Contents/MacOS") => contents.join("Frameworks"),
+            Some(contents) if dir.ends_with("Contents/MacOS") && in_app(contents) => {
+                contents.join("Frameworks")
+            }
             _ => dir.join("lib"),
         })
         .map(|libs| libs.join(runtime_name()))
@@ -29,4 +31,13 @@ pub fn prepare(dirs: &Dirs) {
             std::env::set_var("ORT_DYLIB_PATH", lib);
         }
     }
+}
+
+/// Whether `contents` is an app bundle's `Contents`: a folder of that name could sit anywhere, and
+/// only a bundle's is laid out by a release.
+fn in_app(contents: &Path) -> bool {
+    contents
+        .parent()
+        .and_then(Path::extension)
+        .is_some_and(|ext| ext == "app")
 }

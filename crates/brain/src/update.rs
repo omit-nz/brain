@@ -67,15 +67,13 @@ pub fn program(bin: &Path) -> PathBuf {
     installed_binary(bin, exe_name())
 }
 
-/// The installed tray, beside `program`.
-pub fn tray_program(bin: &Path) -> PathBuf {
-    installed_binary(bin, format!("brain-tray{EXE_SUFFIX}"))
-}
-
+/// A binary of the install, inside its app bundle when it holds one. A `Brain.app` that is a link
+/// is not the release's bundle (a swap replaces the folder whole, never a link in it), so it is
+/// refused and the binary is looked for at the root.
 fn installed_binary(bin: &Path, name: String) -> PathBuf {
     let install = install_dir(bin);
     let bundle = install.join(BUNDLE);
-    if bundle.is_dir() {
+    if std::fs::symlink_metadata(&bundle).is_ok_and(|m| m.is_dir()) {
         bundle.join("Contents/MacOS").join(name)
     } else {
         install.join(name)
