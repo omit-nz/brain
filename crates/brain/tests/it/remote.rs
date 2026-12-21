@@ -634,3 +634,64 @@ fn each_sign_in_step_takes_twenty_a_minute() {
     }
     assert_eq!(s.post_form("/authorize", &denied).status(), 429);
 }
+
+#[test]
+fn a_wrong_pairing_code_is_said_on_the_page_and_a_used_one_is_refused() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let client = s.client(CALLBACK);
+    let mut wrong = asked(&client).to_vec();
+    wrong.extend([
+        ("pairing_code", "AAAA-AAAA".into()),
+        ("answer", "allow".into()),
+    ]);
+    let r = s.post_form("/authorize", &wrong);
+    assert_eq!(r.status(), 200);
+    assert!(r.text().unwrap().contains("That is not the pairing code"));
+    let used = s.code();
+    assert_eq!(s.allow(&client, &used).len(), 43);
+    let mut again = asked(&client).to_vec();
+    again.extend([("pairing_code", used), ("answer", "allow".into())]);
+    let r = s.post_form("/authorize", &again);
+    assert_eq!(r.status(), 200);
+    assert!(r.headers().get("location").is_none());
+}
+
+#[test]
+fn another_apps_redirect_is_allowed_only_once_named() {
+    let h = gardened();
+    let app = "https://app.example/oauth/callback";
+    let s = Serving::start(&h, &["--url", PUBLIC, "--allow-redirect", app], &[], READY);
+    let client = s.client(app);
+    let mut q: Vec<(&str, String)> = asked(&client).to_vec();
+    q.retain(|(k, _)| *k != "redirect_uri");
+    q.push(("redirect_uri", app.into()));
+    let query = form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(q)
+        .finish();
+    let page = s.get(&format!("/authorize?{query}"));
+    let csp = page.headers()["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains(&format!("'self' {CALLBACK} {app};")), "{csp}");
+    // Its origin is one a browser may send from.
+    let r = s
+        .http
+        .get(format!("{}/.well-known/oauth-protected-resource", s.local))
+        .header("origin", "https://app.example")
+        .send()
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let out = h
+        .brain()
+        .args([
+            "remote",
+            "on",
+            "--url",
+            PUBLIC,
+            "--allow-redirect",
+            "https://app.example/a;b",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not an https address"));
+}

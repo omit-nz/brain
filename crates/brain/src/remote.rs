@@ -1057,4 +1057,70 @@ mod tests {
             assert!(!redirect_allowed(bad), "{bad:?}");
         }
     }
+
+    #[test]
+    fn a_resource_compares_as_rfc_8707_canonical() {
+        assert_eq!(
+            canonical("HTTPS://Brain.Example:443/mcp/"),
+            "https://brain.example/mcp"
+        );
+        assert_ne!(
+            canonical("https://brain.example/other"),
+            canonical("https://brain.example/mcp")
+        );
+    }
+
+    #[test]
+    fn an_origin_is_an_https_host_with_no_user() {
+        assert_eq!(
+            origin_of("https://App.Example/cb?x#y").as_deref(),
+            Some("https://app.example")
+        );
+        for bad in [
+            "http://app.example/cb",
+            "https:///cb",
+            "https://u@app.example/",
+        ] {
+            assert_eq!(origin_of(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_pairing_code_is_read_as_a_person_types_it() {
+        let code = new_pairing_code();
+        assert_eq!(code.len(), 8);
+        assert!(code.bytes().all(|b| CODE_LETTERS.contains(&b)));
+        let typed = format!(" {} ", show_code(&code).to_lowercase());
+        assert_eq!(typed_code(&typed), code);
+    }
+
+    #[test]
+    fn a_window_refuses_past_its_count_and_says_how_long_to_wait() {
+        let mut limits = Limits::default();
+        let now = Instant::now();
+        for _ in 0..3 {
+            assert!(limits.take("k", 3, now).is_ok());
+        }
+        let wait = limits
+            .take("k", 3, now + Duration::from_secs(20))
+            .unwrap_err();
+        assert_eq!(wait, Duration::from_secs(40));
+        assert!(limits.take("other", 3, now).is_ok());
+        assert!(limits.take("k", 3, now + MINUTE).is_ok());
+    }
+
+    #[test]
+    fn html_is_escaped_on_the_pairing_page() {
+        assert_eq!(
+            escape_html("<b a=\"x\">'&\u{7}"),
+            "&lt;b a=&quot;x&quot;&gt;&#39;&amp;"
+        );
+    }
+
+    #[test]
+    fn a_name_given_twice_in_a_form_is_kept_empty() {
+        let f = form(b"code=a&code=b&state=s");
+        assert_eq!(f["code"], "");
+        assert_eq!(f["state"], "s");
+    }
 }
