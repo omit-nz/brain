@@ -67,7 +67,7 @@ Named before any new code, as Robin's rule of 21 December asks.
 
 | Need | Reuse | New code |
 |---|---|---|
-| Batches, changes, undo, version check, guarded requests | PR 369's Q6 and Q7, as written; its tables take `record_kind = 'work'` | none; see "Shared write door" below for the one decision |
+| Batches, changes, undo, version check, guarded requests | PR 369's Q6 and Q7, as written; its tables take `record_kind = 'work'` | none of its design; see "Shared write door" below |
 | Typed truth tables with CHECK enums, migration namespace, upgrade fixture | the `brain-hours` crate shape | `crates/brain-work/` migration `brain_work/0001` |
 | Timers for follow-ups and external waits | the held room post (`brain room post --at`), merged | none: a blocked node with a `follow_up_at` schedules one post at the moment it blocks |
 | Browser view, session, caps, views table | PR 395's host | one `views.rs` entry and its static files |
@@ -81,9 +81,13 @@ Searched and found nothing to reuse: the retired apps in the monorepo's history 
 
 ## Shared write door (a reconciliation, not an open question)
 
-PR 369 and this spec both need the same thing: a write door that makes a batch, checks versions and can undo. Two copies would drift. Ruling: one door, generic over `record_kind`, owned by whichever plan lands first, in a crate both use (`brain-records`), with the tables exactly as PR 369's Q6 names them. This spec writes no second `batches` or `changes`. What it asks of PR 369: one paragraph saying the door is generic and that `record_kind` also takes `work`. What it asks of its own plan: task 1 builds the door if 369's plan has not, to 369's text, so the CRM plan then deletes its copy of the task. Owner of the 369 edit: the CRM spec's author; settle by Tue 22 Dec 18:00 so the plan can start.
+PR 369 and this spec both need a write door that makes a batch, checks versions and can undo. Two copies would drift, so there is one: PR 369's Q6 and Q7 as written, nothing new. Neither is built. What that means for this spec:
 
-Not reused from 369: its Tasks non-goal stands for people's own to-dos, which stay notes. A work node is an owed outcome with a date or a place in a chain to one; the spec says so in the README so the two are not confused.
+- `batches`, `changes` (the only one of the two that carries `record_kind`), the writer rule and the guard table are 369's. `work` takes `record_kind = 'work'`; its verbs join 369's guard table (Q7: a verb not named is refused to agents); the repo rule that holds every write to `crm::write` is extended to the `work_*` tables, or an identical rule is added for them. The door's tables migrate where 369's plan puts them (the `store` namespace); this spec's `brain_work/0001` creates only `work_*` and `ruling_links`.
+- If 369's plan has not landed when this one starts, task 1 builds the Q6 slice to 369's text (batches, changes, the version check, undo, the writer rule) and the CRM plan deletes its copy. The outbox, requests and approver are not part of that slice. Phase 1 needs none of them, because Phase 1 has no guarded verb.
+- What this spec asks of PR 369: one paragraph saying the door serves more than the CRM and that `record_kind` also takes `work`. Owner: the CRM spec's author. Settle by Tue 22 Dec 18:00 so the plan can start.
+
+Not reused from 369: its Tasks non-goal stands for people's own to-dos, which stay notes. A work node is an owed outcome with a date or a place in a chain to one; the README says so.
 
 ## The design
 
@@ -110,11 +114,12 @@ CREATE TABLE work_nodes(
   target        TEXT NOT NULL DEFAULT '',     -- what the work touches: a quote, an account, a document, a branch
   target_date   INTEGER,                      -- ms; the owner's own date
   due           INTEGER,                      -- ms; a hard date owed. A node with a due date is a promise.
-  done_check    TEXT NOT NULL DEFAULT '',
+  done_check    TEXT NOT NULL DEFAULT '',     -- trimmed on write
   blocker_class TEXT CHECK (blocker_class IN
                 ('owner_decision','external_wait','dependency','missing_ruling','tooling_ci','tooling_access')),
-  blocker_ref   TEXT NOT NULL DEFAULT '',
+  blocker_ref   TEXT NOT NULL DEFAULT '',     -- the blocking node's id, or a reason for the tooling classes
   follow_up_at  INTEGER,
+  follow_up_post TEXT NOT NULL DEFAULT '',    -- id of the held room post that nudges at follow_up_at
   adapter_kind  TEXT NOT NULL DEFAULT '',
   adapter_ref   TEXT NOT NULL DEFAULT '',
   extensions    TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(extensions)),
@@ -123,8 +128,8 @@ CREATE TABLE work_nodes(
   -- the invariants, as the database's own, not a code path:
   CHECK (state NOT IN ('locked','active','blocked')
          OR (owner <> '' AND target <> '' AND target_date IS NOT NULL)),
-  CHECK (state NOT IN ('active','blocked','done') OR done_check <> ''),
-  CHECK (state <> 'blocked' OR (blocker_class IS NOT NULL AND follow_up_at IS NOT NULL)),
+  CHECK (state NOT IN ('active','blocked','done') OR trim(done_check) <> ''),
+  CHECK (state <> 'blocked' OR (blocker_class IS NOT NULL AND follow_up_at IS NOT NULL AND blocker_ref <> '')),
   CHECK (state = 'blocked' OR blocker_class IS NULL)
 );
 
@@ -133,14 +138,15 @@ CREATE TABLE work_edges(
   from_node TEXT NOT NULL REFERENCES work_nodes(id),
   to_node   TEXT NOT NULL REFERENCES work_nodes(id),
   kind      TEXT NOT NULL CHECK (kind IN ('serves','blocks')),
-  UNIQUE (from_node, to_node, kind)
+  UNIQUE (from_node, to_node, kind),
+  CHECK (from_node <> to_node)
 );
 
 CREATE TABLE work_moves(                       -- append only; the source of every duration
   id            TEXT PRIMARY KEY,
   node          TEXT NOT NULL REFERENCES work_nodes(id),
-  from_state    TEXT NOT NULL,
-  to_state      TEXT NOT NULL,
+  from_state    TEXT NOT NULL CHECK (from_state IN ('queued','locked','active','blocked','done','dropped')),
+  to_state      TEXT NOT NULL CHECK (to_state IN ('queued','locked','active','blocked','done','dropped')),
   blocker_class TEXT,                          -- the class in force on the side being left
   at            INTEGER NOT NULL,
   batch         TEXT NOT NULL
@@ -153,17 +159,19 @@ CREATE TABLE ruling_links(
 );
 ```
 
-- `serves`: this node is part of that one (a task serves a promise, or a larger task). `blocks`: this node must finish before that one starts. An outside wait (a supplier, a client's reply) is a node in an `external` pool that `blocks` the work, so it needs no field of its own and its duration is measured like any other.
+- `serves`: this node is part of that one (a task serves a promise, or a larger task). `blocks`: this node must finish before that one starts. An outside wait is a node in an `external` pool, measured like any other (see decisions below).
 - A **promise** is a node with `due` set that other nodes serve. A node with no `due` and no `serves` edge is unattached work and ages out (Phase 3 hygiene; until then it is only listed).
 - `done_check` is required before `active` on every tier, `direct` included (spike C: the one non-code misroute in the sample was a missing check, not a wrong tier).
-- Every write is `UPDATE ... WHERE id = ? AND version = ?`, then `version + 1`. Zero rows changed means the node moved: the write is refused with the node as it is now (PR 369 Q6's rule). A move writes one `work_moves` row in the same transaction. A `blocks` edge that would close a cycle is refused in the same transaction (a recursive query over `blocks`).
-- An answer time is not a field. A decision is a node blocked with class `owner_decision`; the move out of `blocked` is its `answered_at`. Active time, blocked time by class and bounce count (moves back to an earlier state) all fall out of `work_moves`. Nothing is stored twice.
+- **States.** `queued` is unclaimed. `locked` is claimed by an owner for a target and date, not yet started. `active` is being worked. The allowed moves, enforced by the door and tested: `queued` to `locked`; `locked` to `queued` (release) or `active`; `active` to `blocked` or `done`; `blocked` to `active`; any open state to `dropped`. `done` and `dropped` are final: a reopened item is a new node. `work start` is `queued` to `locked` to `active` in one batch, so every node that ran has a `locked` move.
+- `state` on the node is the truth; `work_moves` is the log the door writes in the same transaction, and health reads durations from it. A test asserts the two never differ after any verb. The log is append only to every writer except undo, which removes the rows its own batch added, as PR 369's Q6 does; nothing else deletes, and a dropped node stays.
+- Every write is `UPDATE ... WHERE id = ? AND version = ?`, then `version + 1`. Zero rows changed means the node moved: the write is refused with the node as it is now (PR 369 Q6's rule). A move writes one `work_moves` row in the same transaction. An edge that would close a cycle, over `blocks` or over `serves`, is refused in the same transaction (a recursive query).
+- **A decision is a node.** A question for a person is a `direct` node in that person's human pool, `owner` the person who must answer, `done_check` "answer recorded", and it `blocks` the work that waits on it. The same holds for any dependency and for an outside wait (a supplier, a client's reply): the blocker is a node, in a pool of kind `human` or `external`. `work block` takes the blocking node's id (`blocker_ref`) and writes the `blocks` edge in the same batch; the classes `owner_decision`, `external_wait` and `dependency` must name a node, the others name a reason. So "decisions waiting on this person" is the open decision nodes they own, and an answer time is the decision node's `done` move minus its creation. Spike C's gap (16 of 111 answers recorded) cannot recur, because the answer is the node closing.
 - `extensions` is JSON the core stores and returns and never reads. A repo rule in `crates/brain-repo-rules` (in the shape of `only_the_daemon_grants_a_share`) fails any read of that column outside the adapter-facing API, and a scoped vocabulary test fails the words `repo`, `branch`, `pr`, `merge`, `deploy`, `commit` in `crates/brain-work/` schemas, enums and view files. The test is scoped to that crate because brain-sync legitimately says "commit" and "merge" (`crates/brain-sync/src/merge.rs:1`).
 - Names: the proposal's `commitment`, `ruling` and `opportunity` are not tables. In views a promise reads "Promise", a node "Active task", a rule "Standing rule".
 
 ### Rules (decisions) stay notes
 
-A rule is a `kind: rule` note. A node is bound by it through `ruling_links`, keyed by the note's stable id, not its file stem (a stem that two notes answer silently links nothing: `recent.rs:199-205,222-228`). A node is **stale-ruled** when any linked rule is overtaken. That is computed at read time with the existing `overtakers` logic. No trigger and no push in Phase 1: spike A found that `overtaken_by` is a read-time mark with no event, and building the push is its own work. Phase 2 posts one exception to the node's owner when a read finds a node newly stale-ruled; until then it appears in the "needs you" band. Open point to verify in the plan's first task: the stable id a note carries in `store.notes`; if it is only the path, `ruling_links` stores the path and re-resolves on a move.
+A rule is a `kind: rule` note. A node is bound by it through `ruling_links`, keyed by the note's stable id, not its file stem (a stem that two notes answer silently links nothing: `recent.rs:199-205,222-228`). A node is **stale-ruled** when any linked rule is overtaken. That is computed at read time with the existing `overtakers` logic. No trigger and no push in Phase 1: spike A found that `overtaken_by` is a read-time mark with no event, and building the push is its own work. Phase 2 posts one exception to the node's owner when a read finds a node newly stale-ruled; until then it appears in the "needs you" band. `rule_note` is `store.notes.id` (`store/0001_store.sql:29`), settled here because it is a column of the first migration.
 
 An executor checks `stale_rulings` before starting a node and stops when it is not empty. That is a rule in the agent verbs (`work start` refuses with the rule named), not an honour system.
 
@@ -171,7 +179,7 @@ An executor checks `stale_rulings` before starting a node and stops when it is n
 
 Health is never edited. It is a function `health(nodes, edges, moves, now)` with its constants in one place.
 
-**Samples.** A node's cycle time is its first move into `locked` to `done`, minus any time spent blocked on `tooling_ci` or `external_wait` (outages and other people's waits are invisible to a quantile, spike B finding 8, and must not poison it). Samples are grouped by `(pool, tier)`.
+**Samples.** A node's cycle time is the time it spent `active`, summed over its intervals. Time `locked` or `blocked` is waiting, not work: it is already the predecessor's chain time, so counting it would add the same hours twice, and outages and other people's waits would poison the quantile (spike B finding 8). Samples are grouped by `(pool, tier)`.
 
 **Forecast, three stages (spike B findings 5 to 7).**
 
@@ -179,7 +187,7 @@ Health is never edited. It is a function `health(nodes, edges, moves, now)` with
 2. 10 to 29: the pooled all-tier P90 of the pool.
 3. 30 or more: the own-tier P80, taken as the larger of the P80 over the last 10 days and over the last 20 days.
 
-**A promise's finish.** Take the open nodes that serve it, transitively. For each, remaining time is its forecast minus time already spent `active`, floored at zero. The finish is now plus the longest `blocks` chain of remaining times. The chain is a longest path over a DAG, written inline.
+**A promise's finish.** Take the open nodes that serve it, transitively. For each, remaining time is its forecast minus its `active` time so far, floored at zero; a node past its forecast is flagged on its own as over forecast. The finish is now plus the longest `blocks` chain of remaining times. The chain is a longest path over a DAG, written inline.
 
 **Status** (My call on the tri-level, built on spike B's rule that a flag fires at P80 and a promise sits at 1.5 times P80):
 
@@ -187,11 +195,11 @@ Health is never edited. It is a function `health(nodes, edges, moves, now)` with
 - **Watch**: now plus the chain is no later than `due`, but now plus 1.5 times the chain is not.
 - **At risk**: now plus the chain is later than `due`.
 - **Needs date**: a node on the chain is uncalibrated and has no `target_date`.
-- **Recalibrating**: more than 40 percent of a pool's completions in the last 7 days exceeded the P80 in force. The pool's promises show this, never red, because a rolling P80 alone goes red on everything after a regime change (spike B finding 4: 66 percent over, weekly P80 moved tenfold in two weeks).
+- **Recalibrating**: more than 40 percent of a pool's completions in the last 7 days exceeded the forecast in force for them, whichever stage. The pool's promises show this, never red, because a rolling P80 alone goes red on everything after a regime change (spike B finding 4: 66 percent over, weekly P80 moved tenfold in two weeks).
 
-Any node on a promise's chain blocked on `tooling_ci` adds the line "waiting on tooling" to the root cause and never turns the promise red by itself. Every flag carries one plain line of root cause (which node, which class), shown in the view and returned by the tool. The plan's acceptance test re-runs spike B's backtest on a committed fixture: zero missed promises and no more than 20 percent of flags false-red in the steady regime. If the tri-level fails that test the plan changes the status rule, not the test. Auto-tuning of the quantile and buffer per pool is Phase 3 and starts from these constants.
+Any node on a promise's chain blocked on `tooling_ci` adds the line "waiting on tooling" to the root cause and never turns the promise red by itself. Every flag carries one plain line of root cause (which node, which class), shown in the view and returned by the tool. Two tests hold it. Spike B measured per-PR times, not chains, so the first re-runs its per-node method on a committed fixture of anonymised durations: flag at P80, promise at 1.5 times, zero missed and no more than 20 percent false-red in the steady regime, and the drift guard on the shifting one. The second is unit tests of the chain arithmetic on hand-made graphs. No real chain data exists yet, so the tri-level status rule is a prior, and the plan reviews it against the graph's own first 30 days. If it fails either test the plan changes the status rule, not the test. Auto-tuning of the quantile and buffer per pool is Phase 3 and starts from these constants.
 
-**Pool load.** Active nodes in a pool over its `cap`: Calm under 60 percent, Full to 100, Squeezed over. A human pool's `cap` defaults to 3 and is set by hand until Phase 3 calibrates it.
+**Pool load.** Active nodes in a pool over its `cap` (an `external` pool, cap 0, shows no load): Calm under 60 percent, Full to 100, Squeezed over. A human pool's `cap` defaults to 3 and is set by hand until Phase 3 calibrates it.
 
 ### Tiers
 
@@ -201,7 +209,7 @@ Tier is a field in Phase 1, set by whoever adds the node. Phase 2 adds the intak
 
 - **CLI and MCP.** `brain work` with `add`, `show`, `list`, `lock`, `start`, `block`, `unblock`, `done`, `drop`, `link`, `health`, `undo`, and a read tool `work` for agents. Agent writes in Phase 1 are all free and all undoable by batch; the guarded set (changing a promise's `due`, dropping a node that serves one) uses PR 369's requests once they exist, in Phase 2. `show` prints the node, its chain, its stale rules and its root cause as text, so the answerer sessions and a person in a terminal read the same thing.
 - **The view** on PR 395's host, one `views.rs` entry. Three bands, one layout for every vault. *Needs you*: decisions waiting on this person, promises At risk, stale-ruled nodes, follow-ups past due, at most 5 shown with a count of the rest. *Promises*: each promise, its status in plain words, its one-line root cause. *Bandwidth*: each pool Calm, Full or Squeezed. Engine terms live one click away in a "Why?" drawer. Titles and notes are text, never markup, as PR 395 requires. A hand edit of the data never reaches the page except through the same read.
-- **Rooms.** A post that is about the graph names `work:<id>` or `rule:<note id>` and carries only an exception, a tradeoff or a question. Status recaps and schedules stop being posted; a person or the answerer reads `brain work show`. A node that becomes blocked on `owner_decision` or `external_wait` schedules one held post at its `follow_up_at`; it is cancelled when the node leaves `blocked`. Nothing polls.
+- **Rooms.** A post that is about the graph names `work:<id>` or `rule:<note id>` and carries only an exception, a tradeoff or a question. Status recaps and schedules stop being posted; a person or the answerer reads `brain work show`. A node that becomes blocked schedules one held post at its `follow_up_at` after its batch commits and stores the post's id in `follow_up_post`; leaving `blocked` cancels it by that id. `follow_up_at` must be in the future when a node blocks (a held post cannot be in the past), or the write is refused. If scheduling fails the node stays blocked, the view lists it as "follow-up not scheduled", and the read counts any `follow_up_at` past due as needing attention, so the post is the nudge and the read is the safety net. Nothing polls.
 - **Notification budget.** One daily digest at most (five decisions, three stale checks) and two interrupts a day: a promise flipping to At risk and a stale rule halting running work. A burst of child slips collapses to one root-cause line. Phase 1 sends neither (read only); Phase 2 adds them.
 
 ### Adapters (thin, outside the core)
@@ -219,12 +227,12 @@ An adapter writes through the same verbs and keeps its own data under `extension
 | 1a | `brain_work/0001` migration, the write door (shared), CLI and the read tool, invariant tests | before 28 Dec |
 | 1b | health function, backtest fixture, `work health`, ruling links with read-time staleness | 31 Dec |
 | 1c | the read-only view on the web host | 4 Jan, if PR 395's host has merged by 28 Dec; otherwise `brain work show --html` writes a static page and the host entry follows |
-| 2 | editable view, tier intake, brief cards, exception posts, guarded changes through requests, roadmap and factory adapters | 11 Jan for the editable view with four one-tap actions (approve a brief, defer 48 hours, mark blocked with a reason, add a standing rule); the rest after |
+| 2 | editable view, tier intake, brief cards, exception posts, guarded changes through requests, roadmap and factory adapters | 11 Jan for the editable view with four one-tap actions (approve a brief, defer 48 hours, mark blocked with a reason, add a standing rule); the rest after. Their model: approve adds `brief` (the card) and `approved_at` to the node in `0002`; defer moves `target_date` by 48 hours (the owner's own date, never `due`, which stays a guarded change); mark blocked is `work block`; add a standing rule writes a rule note and a `ruling_links` row |
 | 3 | auto-tuning, passive human capacity, efficiency pass, opportunity nodes and momentum, calendar density | its own spec, after a spike on sparse human data |
 
 Why the free-text box ("say what you need") and the intake classifier are not on 11 January: they need a model call whose output is a schema-checked mutation preview, and a cheap model route that this spec does not own. They add risk to a date set by the view, not by the engine. The plan can pull either forward if the model route is ready.
 
-Sizing (agent time, from the pieces above, to be corrected by the plan): 1a about two days, 1b about two, 1c about one to two once the host exists, Phase 2 about five. The dependency that can move 4 January is not this spec's code but PR 395's host and the shared write door.
+Sizing (agent time, from the pieces above, to be corrected by the plan): 1a about three days (the door included), 1b about two, 1c about one to two once the host exists, Phase 2 about five. The dependency that can move 4 January is not this spec's code but PR 395's host and the shared write door.
 
 ## Tests (red first, in `crates/brain-work/tests/`)
 
@@ -235,7 +243,7 @@ Sizing (agent time, from the pieces above, to be corrected by the plan): 1a abou
 5. Health: under 10 samples is uncalibrated; 10 to 29 uses pooled P90; 30 and over uses the larger of the two P80 windows; the drift guard turns a regime change into Recalibrating, not red; a `tooling_ci` block adds the line and is excluded from samples. The backtest fixture holds the steady-regime bound.
 6. A rule linked to a node and then overtaken marks that node stale-ruled on the next read, and `work start` refuses with the rule named. Control: a rule overtaken that no node links marks nothing.
 7. The zero-code fixture: a service business with a quote, a supplier wait, an onboarding checklist and a human pool exercises every Phase 1 capability with no adapter loaded, and the vocabulary lint passes on the crate.
-8. The view and `show` print a title containing markup as text; a node with a hand-edited `state` that the CHECK would refuse never reaches the page (the write is refused first).
+8. The view and `show` print a title containing markup as text; `show --html` and the view share one escaping function, and the test covers both.
 9. A node blocked with a follow-up schedules one held post; unblocking cancels it; it fires once.
 
 ## What is left to the builder
