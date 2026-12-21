@@ -10,10 +10,10 @@ repository.workspace = true
 [features]
 # Counts the writes that flush to disk, for a test in another crate to read.
 count-syncs = []
-# The system's own secret store, for the device seed of team sync (Task 9). Off in a build with no
-# team sync, so that build links none of the three stores.
+# The system's own secret store: a feed's key (Zernio) now, the device seed of team sync later.
 secret = [
     "dep:keyring-core",
+    "dep:sha2",
     "dep:apple-native-keyring-store",
     "dep:windows-native-keyring-store",
     "dep:zbus-secret-service-keyring-store",
@@ -28,6 +28,7 @@ zeroize = "1"
 # Not the `keyring` crate: its default feature uses the old macOS file keychain, which has no
 # access policy. One store crate a system, each behind `secret`.
 keyring-core = { version = "1.1", optional = true }
+sha2 = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1.0.3", features = ["protected"], optional = true }
