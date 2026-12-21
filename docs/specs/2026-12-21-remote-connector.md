@@ -124,11 +124,11 @@ A remote server never hands a call on to a newer installed brain, as the stdio s
 Each line has a test in the pull request that brings it.
 
 - A `no-ai` note and a `no-ai` post never appear through `/mcp`: search, with rooms and past sessions, `due`, the closest notes of a gap, the brief and the replies to a save. A private note never appears through `search_company`.
-- A request's headers arrive within 10 seconds, which also closes an idle connection, and its body within 10 seconds more.
+- A request's headers arrive within 10 seconds, which also closes an idle connection, and its body within 10 seconds more. Headers that stall and a body that stalls are each cut off.
 - A failed `accept` is logged and serving goes on.
 - A redirect address is compared as an exact string, at `/register` and at `/authorize`.
 - `Host` is checked on every route. `Origin` is checked when sent.
-- Each limit under "Limits" refuses one past its figure: 120 and 20 a minute, 256 KiB and 16 KiB bodies, 32 connections, 32 registered apps.
+- Each limit under "Limits" refuses one past its figure: 120 and 20 a minute, 256 KiB and 16 KiB bodies, a 33rd connection, a 33rd registered app.
 - The sign-in page's `Content-Security-Policy` names each allowed callback in `form-action`.
 - A one-time code lasts 1 minute and is used once. The pairing code lasts 10 minutes, then a new one is printed.
 - An access token lasts an hour. A refresh token is used once and lasts no longer than the serving process, the newest 64 being kept; using one again revokes its family.
