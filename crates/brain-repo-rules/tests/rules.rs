@@ -1493,19 +1493,31 @@ fn a_release_that_skips_the_shipped_step_check_is_found() {
     assert!(checks_every_shipped_step(&workflow, &renamed).is_err());
 }
 
-/// Each package lib/ ships, and the licence files NOTICE promises beside it.
-const PROMISED: [(&str, [&str; 2]); 2] = [
-    (
-        "ONNX Runtime",
-        [
+/// A package lib/ ships: the NuGet ids fetch-ort.sh may take it from, and the licence files NOTICE
+/// promises beside it.
+struct Promise {
+    package: &'static str,
+    ids: &'static [&'static str],
+    files: [&'static str; 2],
+}
+
+const PROMISED: [Promise; 2] = [
+    Promise {
+        package: "ONNX Runtime",
+        ids: &[
+            "microsoft.ml.onnxruntime",
+            "microsoft.ml.onnxruntime.directml",
+        ],
+        files: [
             "ONNXRuntime-LICENSE.txt",
             "ONNXRuntime-ThirdPartyNotices.txt",
         ],
-    ),
-    (
-        "DirectML",
-        ["DirectML-LICENSE.txt", "DirectML-ThirdPartyNotices.txt"],
-    ),
+    },
+    Promise {
+        package: "DirectML",
+        ids: &["microsoft.ai.directml"],
+        files: ["DirectML-LICENSE.txt", "DirectML-ThirdPartyNotices.txt"],
+    },
 ];
 
 const STAGES_THE_RUNTIME: &str = r#"scripts/fetch-ort.sh "$TARGET" "$dir/lib" >/dev/null"#;
@@ -1559,33 +1571,58 @@ fn library_package(library: &str) -> Option<&'static str> {
     let library = library.to_lowercase();
     match PROMISED
         .iter()
-        .filter(|(p, _)| library.contains(&p.replace(' ', "").to_lowercase()))
+        .filter(|p| library.contains(&p.package.replace(' ', "").to_lowercase()))
         .collect::<Vec<_>>()[..]
     {
-        [(package, _)] => Some(package),
+        [p] => Some(p.package),
         _ => None,
     }
 }
 
-/// The PROMISED package a NuGet id is for: the first of its dotted parts that names one. Later
-/// parts name a build of it, so microsoft.ml.onnxruntime.directml is ONNX Runtime's DirectML build.
+/// The PROMISED package whose row lists this NuGet id, exactly.
 fn id_package(id: &str) -> Option<&'static str> {
-    id.to_lowercase().split('.').find_map(|part| {
-        PROMISED
-            .iter()
-            .find(|(p, _)| p.replace(' ', "").to_lowercase() == part)
-            .map(|(p, _)| *p)
-    })
+    PROMISED
+        .iter()
+        .find(|p| p.ids.contains(&id))
+        .map(|p| p.package)
 }
 
-/// What fetch-ort.sh stages, entry by entry: each string of a `files=(...)` array is a package
-/// variable, its library, then `member=name` words, given in place or through a variable. Only
-/// those strings stage anything, so a variable no array uses stages nothing. Each entry comes back
-/// as its library's file name and the names it stages beside it. Every package variable must be
-/// for a PROMISED package, and each entry's package must be the one its library is named for.
-fn staged_entries(
-    fetch_ort: &str,
-) -> Result<Vec<(String, std::collections::BTreeSet<String>)>, String> {
+/// What fetch-ort.sh stages: each library with the names staged beside it, and each package
+/// variable an entry uses as (variable, package, version).
+struct Staged {
+    libraries: Vec<(String, std::collections::BTreeSet<String>)>,
+    packages: Vec<(String, &'static str, String)>,
+}
+
+/// Where `name` is written in `text` outside comments: `name=`, `name+=` or `name[`, at the start
+/// of a word. `${name[@]}` and `$name` are reads, not writes.
+fn writes<'a>(text: &'a str, name: &str) -> Vec<(usize, &'a str)> {
+    let mut at = 0;
+    let mut found = Vec::new();
+    for line in text.split_inclusive('\n') {
+        if !line.trim_start().starts_with('#') {
+            for (i, _) in line.match_indices(name) {
+                let before = line[..i].chars().next_back();
+                let after = &line[i + name.len()..];
+                if before.is_none_or(|c| c.is_whitespace() || ";&|(".contains(c))
+                    && (after.starts_with('=') || after.starts_with("+=") || after.starts_with('['))
+                {
+                    found.push((at + i, after));
+                }
+            }
+        }
+        at += line.len();
+    }
+    found
+}
+
+/// What fetch-ort.sh stages, entry by entry, read as bash reads it. `files` is written only as
+/// `files=(...)` arrays holding nothing but double-quoted strings. Each string is an entry: a
+/// package variable, then libraries and `member=name` words, given in place or through a
+/// variable. Only entries stage anything, so a variable no entry uses stages nothing. Every
+/// package variable is for a PROMISED id, every library in an entry is named for that entry's
+/// package, and a package variable or a variable an entry uses is assigned once.
+fn staged_entries(fetch_ort: &str) -> Result<Staged, String> {
     let vars: std::collections::BTreeMap<&str, &str> = fetch_ort
         .lines()
         .filter_map(|l| l.trim().split_once("=\""))
@@ -1596,8 +1633,17 @@ fn staged_entries(
         let words: Vec<&str> = value.split_whitespace().collect();
         words.len() == 3 && words[2].len() == 64 && words[2].chars().all(|c| c.is_ascii_hexdigit())
     };
+    let once = |var: &str| {
+        let times = writes(fetch_ort, var).len();
+        if times > 1 {
+            Err(format!("fetch-ort.sh: ${var} is assigned {times} times"))
+        } else {
+            Ok(())
+        }
+    };
     for (var, value) in &vars {
         if is_package(value) {
+            once(var)?;
             let id = value.split_whitespace().next().unwrap_or_default();
             if id_package(id).is_none() {
                 return Err(format!(
@@ -1606,74 +1652,127 @@ fn staged_entries(
             }
         }
     }
-    let mut entries = Vec::new();
-    for array in fetch_ort.split("files=(").skip(1) {
-        let array = array.split(')').next().unwrap_or_default();
-        for entry in array.split('"').skip(1).step_by(2) {
-            let mut words = entry.split_whitespace();
-            let package = words
-                .next()
-                .and_then(|w| w.strip_prefix('$'))
-                .filter(|v| vars.get(v).is_some_and(|value| is_package(value)))
-                .ok_or(format!(
-                    "fetch-ort.sh: `{entry}` does not start with a package"
-                ))?;
-            let mut expanded = Vec::new();
-            for word in words {
-                match word.strip_prefix('$') {
-                    Some(var) => expanded.extend(
-                        vars.get(var)
-                            .ok_or(format!(
-                                "fetch-ort.sh: `{entry}` uses ${var}, which is not set"
-                            ))?
-                            .split_whitespace(),
-                    ),
-                    None => expanded.push(word),
-                }
+    let mut strings = Vec::new();
+    for (at, after) in writes(fetch_ort, "files") {
+        if !after.starts_with("=(") {
+            let line = after.lines().next().unwrap_or_default();
+            return Err(format!(
+                "fetch-ort.sh: files{line} writes files other than as a files=(...) array"
+            ));
+        }
+        let mut rest = &fetch_ort[at + "files=(".len()..];
+        loop {
+            rest = rest.trim_start();
+            if rest.starts_with(')') {
+                break;
             }
-            let library = expanded
-                .iter()
-                .find(|w| !w.contains('='))
-                .and_then(|m| m.rsplit('/').next())
-                .ok_or(format!(
-                    "fetch-ort.sh: ${package}'s entry stages no library"
-                ))?;
-            let id = vars[package].split_whitespace().next().unwrap_or_default();
-            if library_package(library) != id_package(id) {
+            let Some(quoted) = rest.strip_prefix('"') else {
+                let word = rest.split_whitespace().next().unwrap_or(rest);
                 return Err(format!(
-                    "fetch-ort.sh: ${package} is {id}, which does not ship {library}"
+                    "fetch-ort.sh: a files=(...) array holds {word}, not a double-quoted string"
                 ));
-            }
-            let names = expanded
-                .iter()
-                .filter_map(|w| w.split_once('=').map(|(_, name)| name.to_string()))
-                .collect();
-            entries.push((library.to_string(), names));
+            };
+            let (string, after) = quoted
+                .split_once('"')
+                .ok_or("fetch-ort.sh: a files=(...) string is not closed")?;
+            strings.push(string);
+            rest = after;
         }
     }
-    if entries.is_empty() {
+    let mut staged = Staged {
+        libraries: Vec::new(),
+        packages: Vec::new(),
+    };
+    for entry in strings {
+        let mut words = entry.split_whitespace();
+        let var = words
+            .next()
+            .and_then(|w| w.strip_prefix('$'))
+            .filter(|v| vars.get(v).is_some_and(|value| is_package(value)))
+            .ok_or(format!(
+                "fetch-ort.sh: `{entry}` does not start with a package"
+            ))?;
+        let mut expanded = Vec::new();
+        for word in words {
+            match word.strip_prefix('$') {
+                Some(used) => {
+                    once(used)?;
+                    expanded.extend(
+                        vars.get(used)
+                            .ok_or(format!(
+                                "fetch-ort.sh: `{entry}` uses ${used}, which is not set"
+                            ))?
+                            .split_whitespace(),
+                    );
+                }
+                None => expanded.push(word),
+            }
+        }
+        let (id, version) = {
+            let mut words = vars[var].split_whitespace();
+            (
+                words.next().unwrap_or_default(),
+                words.next().unwrap_or_default(),
+            )
+        };
+        let package = id_package(id).ok_or(format!(
+            "fetch-ort.sh: ${var} is {id}, a package the release-notices rule does not know"
+        ))?;
+        let names: std::collections::BTreeSet<String> = expanded
+            .iter()
+            .filter_map(|w| w.split_once('=').map(|(_, name)| name.to_string()))
+            .collect();
+        let libraries: Vec<&str> = expanded
+            .iter()
+            .filter(|w| !w.contains('='))
+            .map(|m| m.rsplit('/').next().unwrap_or(m))
+            .collect();
+        if libraries.is_empty() {
+            return Err(format!("fetch-ort.sh: ${var}'s entry stages no library"));
+        }
+        for library in libraries {
+            if library_package(library) != Some(package) {
+                return Err(format!(
+                    "fetch-ort.sh: ${var} is {id}, which does not ship {library}"
+                ));
+            }
+            staged.libraries.push((library.to_string(), names.clone()));
+        }
+        staged
+            .packages
+            .push((var.to_string(), package, version.to_string()));
+    }
+    if staged.libraries.is_empty() {
         return Err("fetch-ort.sh has no files=(...) entry".into());
     }
-    Ok(entries)
+    Ok(staged)
 }
 
 /// NOTICE's entry for each package lib/ ships, the paragraph that says an archive carries it,
-/// lists every licence file promised for it; fetch-ort.sh stages those files beside every library
-/// of that package and beside no other; and the lib/ files NOTICE lists are exactly the ones
-/// fetch-ort.sh stages.
+/// lists every licence file promised for it and the version of every package of it fetch-ort.sh
+/// stages; fetch-ort.sh stages those files beside every library of that package and beside no
+/// other; and the lib/ files NOTICE lists are exactly the ones fetch-ort.sh stages.
 fn notices_what_is_staged(notice: &str, fetch_ort: &str) -> Result<(), String> {
     let entries: Vec<String> = notice
         .split("\n\n")
         .map(|p| p.split_whitespace().collect::<Vec<_>>().join(" "))
         .collect();
-    let staged_by = staged_entries(fetch_ort)?;
+    let Staged {
+        libraries: staged_by,
+        packages,
+    } = staged_entries(fetch_ort)?;
     let staged: std::collections::BTreeSet<String> = staged_by
         .iter()
         .flat_map(|(_, names)| names.clone())
         .collect();
-    // An entry is a package's when its library is named for it: libonnxruntime.so, DirectML.dll.
+    // A library is a package's when it is named for it: libonnxruntime.so, DirectML.dll.
     let of = |package: &str, library: &str| library_package(library) == Some(package);
-    for (package, names) in PROMISED {
+    for Promise {
+        package,
+        files: names,
+        ..
+    } in PROMISED
+    {
         let carries = format!("carries {package}");
         let entry = match entries
             .iter()
@@ -1691,6 +1790,17 @@ fn notices_what_is_staged(notice: &str, fetch_ort: &str) -> Result<(), String> {
         for name in names {
             if !entry.contains(&format!("lib/{name}")) {
                 return Err(format!("NOTICE's {package} entry does not list lib/{name}"));
+            }
+        }
+        let words: Vec<&str> = entry
+            .split_whitespace()
+            .map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric()))
+            .collect();
+        for (var, _, version) in packages.iter().filter(|(_, p, _)| *p == package) {
+            if !words.contains(&version.as_str()) {
+                return Err(format!(
+                    "NOTICE's {package} entry does not name {version}, the version of ${var}"
+                ));
             }
         }
         let mut found = false;
@@ -1784,7 +1894,7 @@ fn a_release_archive_without_its_notices_is_found() {
         carries_its_notices(&late, &notice, &fetch_ort).is_err(),
         "a copy after the tar passed"
     );
-    for (name, _) in PROMISED {
+    for Promise { package: name, .. } in PROMISED {
         assert!(notice.contains(name), "nothing to plant on: {name}");
         let unnamed = notice.replace(name, "a library");
         assert!(
@@ -1804,7 +1914,7 @@ fn a_release_archive_without_its_notices_is_found() {
         fetch_ort.replacen(from, to, 1)
     };
     let mut broken: Vec<(String, String, String)> = Vec::new();
-    for (_, names) in PROMISED {
+    for Promise { files: names, .. } in PROMISED {
         for name in names {
             let dropped = notice_with(&[(&format!("lib/{name}"), "a file beside it")]);
             broken.push((
@@ -1892,13 +2002,14 @@ fn a_release_archive_without_its_notices_is_found() {
         notice.clone(),
         fetch_ort.replace(" $ort_notices\"", "\""),
     ));
+    let crossed = fetch_ort_with(
+        "\"$directml bin/x64-win/DirectML.dll",
+        "\"$cpu bin/x64-win/DirectML.dll",
+    );
     broken.push((
         "the ONNX Runtime package staging DirectML.dll".into(),
         notice.clone(),
-        fetch_ort_with(
-            "\"$directml bin/x64-win/DirectML.dll",
-            "\"$cpu bin/x64-win/DirectML.dll",
-        ),
+        crossed.clone(),
     ));
     let fourth = format!("example=\"example.ml.runtime 1.0.0 {}\"\n", "0".repeat(64));
     let windows = "\"$directml bin/x64-win/DirectML.dll $directml_notices\")";
@@ -1906,13 +2017,97 @@ fn a_release_archive_without_its_notices_is_found() {
         fetch_ort.contains(windows),
         "nothing to plant on: {windows}"
     );
-    broken.push((
-        "a fourth package with its own entry".into(),
-        notice.clone(),
-        fetch_ort_with("target=${1:?", &format!("{fourth}target=${{1:?")).replacen(
+    let fourth_package = fetch_ort_with("target=${1:?", &format!("{fourth}target=${{1:?"))
+        .replacen(
             windows,
             &windows.replace(")", "\n      \"$example lib/example.dll\")"),
             1,
+        );
+    broken.push((
+        "a fourth package with its own entry".into(),
+        notice.clone(),
+        fourth_package.clone(),
+    ));
+    let linux = "\"$cpu runtimes/linux-x64/native/libonnxruntime.so $ort_notices\"";
+    broken.push((
+        "the Linux entry also staging DirectML.dll".into(),
+        notice.clone(),
+        fetch_ort_with(
+            linux,
+            &linux.replace(".so ", ".so bin/x64-win/DirectML.dll "),
+        ),
+    ));
+    broken.push((
+        "the Windows archive as one entry".into(),
+        notice.clone(),
+        fetch_ort_with(
+            "files=(\"$directml_ort runtimes/win-x64/native/onnxruntime.dll $ort_notices\"\n      \"$directml bin/x64-win/DirectML.dll $directml_notices\")",
+            "files=(\"$directml bin/x64-win/DirectML.dll runtimes/win-x64/native/onnxruntime.dll $directml_notices\")",
+        ),
+    ));
+    broken.push((
+        "a files+= entry after the arrays".into(),
+        notice.clone(),
+        fetch_ort_with(
+            "\nesac\n",
+            "\nesac\nfiles+=(\"$cpu bin/x64-win/DirectML.dll\")\n",
+        ),
+    ));
+    broken.push((
+        "a single-quoted entry in an array".into(),
+        notice.clone(),
+        fetch_ort_with(
+            windows,
+            &windows.replace(
+                ")",
+                &format!(
+                    "\n      'example.ml.runtime 1.0.0 {} lib/example.dll')",
+                    "0".repeat(64)
+                ),
+            ),
+        ),
+    ));
+    broken.push((
+        "an ONNX Runtime id with a dotted part added".into(),
+        notice.clone(),
+        fetch_ort_with(
+            "cpu=\"microsoft.ml.onnxruntime ",
+            "cpu=\"microsoft.ml.onnxruntime.extensions ",
+        ),
+    ));
+    broken.push((
+        "an id that only ends in directml".into(),
+        notice.clone(),
+        fetch_ort_with(
+            "directml=\"microsoft.ai.directml ",
+            "directml=\"evil.directml ",
+        ),
+    ));
+    let real_cpu = fetch_ort
+        .lines()
+        .find(|l| l.starts_with("cpu=\""))
+        .expect("nothing to plant on: cpu=");
+    let stray_cpu = format!("cpu=\"example.ml.runtime 1.0.0 {}\"", "0".repeat(64));
+    broken.push((
+        "cpu set to a stray package first and to the real one after the arrays".into(),
+        notice.clone(),
+        fetch_ort_with(&format!("{real_cpu}\n"), &format!("{stray_cpu}\n")).replacen(
+            "\nesac\n",
+            &format!("\nesac\n{real_cpu}\n"),
+            1,
+        ),
+    ));
+    broken.push((
+        "cpu set to the real package first and to a stray one after the arrays".into(),
+        notice.clone(),
+        fetch_ort_with("\nesac\n", &format!("\nesac\n{stray_cpu}\n")),
+    ));
+    broken.push((
+        "DirectML staged at a version NOTICE does not name".into(),
+        notice.clone(),
+        fetch_ort_with(
+            "directml=\"microsoft.ai.directml 1.15.4 ",
+            "directml=\"microsoft.ai.directml 1.15.2 ",
         ),
     ));
     for (what, notice, fetch_ort) in broken {
@@ -1921,6 +2116,17 @@ fn a_release_archive_without_its_notices_is_found() {
             "{what} passed"
         );
     }
+    // The two package refusals name what they refuse.
+    let refused = carries_its_notices(&workflow, &notice, &fourth_package).unwrap_err();
+    assert!(
+        refused.contains("$example") && refused.contains("example.ml.runtime"),
+        "{refused}"
+    );
+    let refused = carries_its_notices(&workflow, &notice, &crossed).unwrap_err();
+    assert!(
+        refused.contains("$cpu") && refused.contains("DirectML.dll"),
+        "{refused}"
+    );
 }
 
 #[test]
