@@ -1554,10 +1554,35 @@ fn carries_its_notices(workflow: &str, notice: &str, fetch_ort: &str) -> Result<
     notices_what_is_staged(notice, fetch_ort)
 }
 
+/// The PROMISED package a library is named for: libonnxruntime.so, DirectML.dll.
+fn library_package(library: &str) -> Option<&'static str> {
+    let library = library.to_lowercase();
+    match PROMISED
+        .iter()
+        .filter(|(p, _)| library.contains(&p.replace(' ', "").to_lowercase()))
+        .collect::<Vec<_>>()[..]
+    {
+        [(package, _)] => Some(package),
+        _ => None,
+    }
+}
+
+/// The PROMISED package a NuGet id is for: the first of its dotted parts that names one. Later
+/// parts name a build of it, so microsoft.ml.onnxruntime.directml is ONNX Runtime's DirectML build.
+fn id_package(id: &str) -> Option<&'static str> {
+    id.to_lowercase().split('.').find_map(|part| {
+        PROMISED
+            .iter()
+            .find(|(p, _)| p.replace(' ', "").to_lowercase() == part)
+            .map(|(p, _)| *p)
+    })
+}
+
 /// What fetch-ort.sh stages, entry by entry: each string of a `files=(...)` array is a package
 /// variable, its library, then `member=name` words, given in place or through a variable. Only
 /// those strings stage anything, so a variable no array uses stages nothing. Each entry comes back
-/// as its library's file name and the names it stages beside it.
+/// as its library's file name and the names it stages beside it. Every package variable must be
+/// for a PROMISED package, and each entry's package must be the one its library is named for.
 fn staged_entries(
     fetch_ort: &str,
 ) -> Result<Vec<(String, std::collections::BTreeSet<String>)>, String> {
@@ -1571,6 +1596,16 @@ fn staged_entries(
         let words: Vec<&str> = value.split_whitespace().collect();
         words.len() == 3 && words[2].len() == 64 && words[2].chars().all(|c| c.is_ascii_hexdigit())
     };
+    for (var, value) in &vars {
+        if is_package(value) {
+            let id = value.split_whitespace().next().unwrap_or_default();
+            if id_package(id).is_none() {
+                return Err(format!(
+                    "fetch-ort.sh: ${var} is {id}, a package the release-notices rule does not know"
+                ));
+            }
+        }
+    }
     let mut entries = Vec::new();
     for array in fetch_ort.split("files=(").skip(1) {
         let array = array.split(')').next().unwrap_or_default();
@@ -1603,6 +1638,12 @@ fn staged_entries(
                 .ok_or(format!(
                     "fetch-ort.sh: ${package}'s entry stages no library"
                 ))?;
+            let id = vars[package].split_whitespace().next().unwrap_or_default();
+            if library_package(library) != id_package(id) {
+                return Err(format!(
+                    "fetch-ort.sh: ${package} is {id}, which does not ship {library}"
+                ));
+            }
             let names = expanded
                 .iter()
                 .filter_map(|w| w.split_once('=').map(|(_, name)| name.to_string()))
@@ -1631,11 +1672,7 @@ fn notices_what_is_staged(notice: &str, fetch_ort: &str) -> Result<(), String> {
         .flat_map(|(_, names)| names.clone())
         .collect();
     // An entry is a package's when its library is named for it: libonnxruntime.so, DirectML.dll.
-    let of = |package: &str, library: &str| {
-        library
-            .to_lowercase()
-            .contains(&package.replace(' ', "").to_lowercase())
-    };
+    let of = |package: &str, library: &str| library_package(library) == Some(package);
     for (package, names) in PROMISED {
         let carries = format!("carries {package}");
         let entry = match entries
@@ -1854,6 +1891,29 @@ fn a_release_archive_without_its_notices_is_found() {
         "ONNX Runtime's notices in a variable no files= array uses".into(),
         notice.clone(),
         fetch_ort.replace(" $ort_notices\"", "\""),
+    ));
+    broken.push((
+        "the ONNX Runtime package staging DirectML.dll".into(),
+        notice.clone(),
+        fetch_ort_with(
+            "\"$directml bin/x64-win/DirectML.dll",
+            "\"$cpu bin/x64-win/DirectML.dll",
+        ),
+    ));
+    let fourth = format!("example=\"example.ml.runtime 1.0.0 {}\"\n", "0".repeat(64));
+    let windows = "\"$directml bin/x64-win/DirectML.dll $directml_notices\")";
+    assert!(
+        fetch_ort.contains(windows),
+        "nothing to plant on: {windows}"
+    );
+    broken.push((
+        "a fourth package with its own entry".into(),
+        notice.clone(),
+        fetch_ort_with("target=${1:?", &format!("{fourth}target=${{1:?")).replacen(
+            windows,
+            &windows.replace(")", "\n      \"$example lib/example.dll\")"),
+            1,
+        ),
     ));
     for (what, notice, fetch_ort) in broken {
         assert!(
