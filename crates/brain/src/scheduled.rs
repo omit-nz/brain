@@ -214,7 +214,7 @@ pub(crate) fn schedule(
 }
 
 /// Every held post, soonest first; one that cannot be read comes after them all, as its file's
-/// name and why.
+/// name and why. Read without `LOCK`, so a file posted or cancelled since the listing is left out.
 pub(crate) fn list(data: &Path) -> anyhow::Result<Vec<Result<Held, (String, String)>>> {
     let dir = data.join(HELD);
     let entries = match fs::read_dir(&dir) {
@@ -233,7 +233,12 @@ pub(crate) fn list(data: &Path) -> anyhow::Result<Vec<Result<Held, (String, Stri
         if name.starts_with('.') || !name.ends_with(".json") {
             continue;
         }
-        let read = fs::read(e.path())
+        let bytes = match fs::read(e.path()) {
+            // Posted or cancelled since the listing: gone, not broken.
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            read => read,
+        };
+        let read = bytes
             .map_err(|e| e.to_string())
             .and_then(|b| serde_json::from_slice::<Held>(&b).map_err(|e| e.to_string()))
             // Posting it removes `<id>.json`: a file under another name would be posted again.
@@ -427,6 +432,10 @@ fn post_one(
     if let Err(e) = original {
         missed.insert(0, format!("{e:#}"));
         return Err(missed.join("; "));
+    }
+    // A test widens the gap between the post and its file going, which a reader can always meet.
+    if let Some(gap) = crate::daemon::test_ms("BRAIN_TEST_HELD_REMOVE_MS") {
+        std::thread::sleep(gap);
     }
     if let Err(e) = brain_platform::fs::remove(&file) {
         // The next look finds the post and removes the file then.

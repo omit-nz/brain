@@ -6,8 +6,8 @@ use std::fs;
 
 use serde_json::json;
 
-use super::Home;
 use super::mcp::Mcp;
+use super::{Home, texts_in};
 
 pub(super) const ANA_READ: &str = "2026-12-06T04:44:29Z";
 pub(super) const FIRST: &str = "2026-12-06T05:13:42Z";
@@ -70,16 +70,7 @@ pub(super) fn tick(h: &Home, now: &str) -> String {
 
 /// The posts in `room`, as text, oldest first.
 fn posts(h: &Home, room: &str) -> Vec<String> {
-    let dir = h.vault.path().join("rooms").join(room);
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut names: Vec<_> = entries.map(|e| e.unwrap().path()).collect();
-    names.sort();
-    names
-        .iter()
-        .map(|p| fs::read_to_string(p).unwrap())
-        .collect()
+    texts_in(&h.vault.path().join("rooms").join(room))
 }
 
 pub(super) fn slips_in(h: &Home, room: &str) -> Vec<String> {

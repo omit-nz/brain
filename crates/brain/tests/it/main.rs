@@ -78,6 +78,30 @@ fn at_terminal(mut command: std::process::Command) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
+/// The text of each file in `dir`, by name; none when there is no `dir`. A writer's temporary
+/// file, named with a leading dot, is passed over as brain's own readers pass it: it is not a post
+/// until it is renamed into place. A file gone between the listing and its read is left out,
+/// since a running daemon may move it; any other read fails.
+pub(crate) fn texts_in(dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<_> = entries
+        .map(|e| e.unwrap())
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| e.path())
+        .collect();
+    names.sort();
+    names
+        .iter()
+        .filter_map(|p| match fs::read_to_string(p) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => panic!("{}: {e}", p.display()),
+        })
+        .collect()
+}
+
 /// The binary under test.
 pub(crate) fn built() -> PathBuf {
     PathBuf::from(assert_cmd::cargo::cargo_bin!("brain"))

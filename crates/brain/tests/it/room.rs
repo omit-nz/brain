@@ -341,8 +341,24 @@ fn new_shows_each_post_once_per_reader() {
     );
 }
 
+/// The closed pipe is made in a process that runs nothing else: under `cargo test` a child another
+/// test starts can keep its read end open (macOS marks a new pipe close-on-exec only after making
+/// it), and the post then prints.
 #[test]
 fn new_leaves_a_post_unseen_when_it_could_not_be_printed() {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["room::unprinted_post_child", "--exact", "--ignored"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("1 passed"), "the child ran no test: {said}");
+}
+
+/// Run by `new_leaves_a_post_unseen_when_it_could_not_be_printed`.
+#[test]
+#[ignore = "run by new_leaves_a_post_unseen_when_it_could_not_be_printed"]
+fn unprinted_post_child() {
     let h = home();
     room(&h, T, &["post", "a", "--title", "A"]);
     let (reader, closed) = std::io::pipe().unwrap();
@@ -1461,4 +1477,141 @@ fn read_shows_the_session_beside_the_author_and_unstamped_where_there_is_none() 
     let out = room(&h, T, &["read"]);
     assert!(out.contains("manager [0a1b2c3d]  signed"), "{out}");
     assert!(out.contains("[unstamped]"), "{out}");
+}
+
+/// `brain --now T room post <args>` with `input` on stdin.
+fn post_stdin(h: &Home, args: &[&str], input: impl Into<Vec<u8>>) -> std::process::Output {
+    let mut all = vec!["--now", T, "room", "post"];
+    all.extend_from_slice(args);
+    h.brain().args(&all).write_stdin(input).output().unwrap()
+}
+
+#[test]
+fn room_post_stdin_reads_the_text() {
+    let h = home();
+    let out = post_stdin(
+        &h,
+        &["--stdin", "--room", "lane-bo", "--as", "bo"],
+        "Release go\nship it tonight\n",
+    );
+    assert!(out.status.success(), "{out:?}");
+    let shown = room(&h, T, &["read", "--room", "lane-bo"]);
+    assert!(shown.contains("bo [unstamped]  Release go"), "{shown}");
+    assert!(shown.contains("ship it tonight"), "{shown}");
+}
+
+#[test]
+fn room_post_stdin_drops_a_leading_byte_order_mark() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-11-26T07:00:00Z");
+    let out = post_stdin(
+        &h,
+        &["--stdin", "--room", "lane-bo", "--as", "bo"],
+        "\u{feff}For ana: is the catalogue in?",
+    );
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(said.lines().any(|l| l == "copied to lane-ana"), "{said}");
+}
+
+#[test]
+fn room_post_stdin_not_utf8_posts_nothing() {
+    let h = home();
+    let out = post_stdin(&h, &["--stdin"], vec![0xff, 0xfe, b'a']);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(files(&h.vault.path().join("rooms")).is_empty());
+}
+
+#[test]
+fn room_post_text_dash_is_posted_as_given() {
+    let h = home();
+    let rel = room(&h, T, &["post", "-", "--as", "bo"]);
+    let note = read(&h, rel.trim());
+    assert!(note.ends_with("---\n-\n"), "{note}");
+}
+
+#[test]
+fn room_post_stdin_with_text_is_refused() {
+    let h = home();
+    let out = post_stdin(&h, &["x", "--stdin"], "y");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(files(&h.vault.path().join("rooms")).is_empty());
+}
+
+#[test]
+fn room_post_without_text_or_stdin_is_refused() {
+    let h = home();
+    let out = post_stdin(&h, &["--as", "bo"], "");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(files(&h.vault.path().join("rooms")).is_empty());
+}
+
+#[test]
+fn room_post_stdin_empty_posts_nothing() {
+    let h = home();
+    for input in ["", "  \n"] {
+        let out = post_stdin(&h, &["--stdin"], input);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("empty"),
+            "{out:?}"
+        );
+    }
+    assert!(files(&h.vault.path().join("rooms")).is_empty());
+}
+
+#[test]
+fn room_post_stdin_over_the_note_cap_posts_nothing() {
+    let cap = brain_note::MAX_NOTE_BYTES as usize;
+    let mut cut_in_spaces = vec![b'a'; cap - 2000];
+    cut_in_spaces.extend(vec![b' '; 4000]);
+    cut_in_spaces.extend(b"the tail");
+    let inputs: [Vec<u8>; 3] = [
+        vec![b'a'; cap + 1],
+        cut_in_spaces,
+        "\u{e9}".repeat(cap / 2 + 1).into_bytes(),
+    ];
+    for input in inputs {
+        let h = home();
+        let out = post_stdin(&h, &["--stdin"], input);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(&format!("at most {} MiB", cap >> 20)),
+            "{out:?}"
+        );
+        assert!(files(&h.vault.path().join("rooms")).is_empty());
+    }
+}
+
+#[test]
+fn room_post_stdin_stops_reading_at_the_cap() {
+    use std::io::Write;
+    let h = home();
+    let mut child = h
+        .command()
+        .args(["--now", T, "room", "post", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // Past the cap, and the pipe stays open: only a bounded read can end.
+    let mut stdin = child.stdin.take().unwrap();
+    stdin
+        .write_all(&vec![b'a'; brain_note::MAX_NOTE_BYTES as usize + 1])
+        .unwrap();
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if started.elapsed().as_secs() >= 30 {
+            let _ = child.kill();
+            panic!("it kept reading past the cap");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    drop(stdin);
+    assert_eq!(status.code(), Some(1));
+    assert!(files(&h.vault.path().join("rooms")).is_empty());
 }
