@@ -296,3 +296,59 @@ fn a_pass_forgets_the_version_it_pushed_and_not_a_later_write() {
     state.forget_agent_write("n/a.md", [2; 32]).unwrap();
     assert!(!state.is_agent_write("n/a.md", [2; 32]).unwrap());
 }
+
+#[test]
+fn an_unwritten_row_takes_a_new_intent_of_its_own_or_an_older_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    let mut crashed = intent(FILE, "a.md", 3);
+    crashed.replaces_hash = Some([8; 32]);
+    state.intend(LOG, &[crashed]).unwrap();
+
+    // The pass died before the write was marked: the next pass reads the disk again and intends
+    // again, and the row must take that, not refuse it and hold the cursor.
+    for (version, replaces) in [(3, [9; 32]), (2, [7; 32])] {
+        let mut again = intent(FILE, "a.md", version);
+        again.replaces_hash = Some(replaces);
+        state.intend(LOG, &[again]).unwrap();
+        let row = state.file(LOG, FILE).unwrap().unwrap();
+        assert_eq!(
+            (row.version, row.replaces_hash, row.written),
+            (version, Some(replaces), false)
+        );
+    }
+}
+
+#[test]
+fn unsettling_a_written_row_makes_its_text_what_the_file_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    let mut first = intent(FILE, "a.md", 3);
+    first.replaces_hash = Some([8; 32]);
+    state.intend(LOG, &[first]).unwrap();
+    state.written(LOG, &[FILE], None).unwrap();
+
+    state.unsettle(LOG, FILE).unwrap();
+    let row = state.file(LOG, FILE).unwrap().unwrap();
+    assert_eq!((row.replaces_hash, row.written), (Some([9; 32]), false));
+}
+
+#[test]
+fn unsettling_an_unwritten_row_keeps_what_it_says_the_file_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    let mut first = intent(FILE, "a.md", 3);
+    first.replaces_hash = Some([8; 32]);
+    state.intend(LOG, &[first]).unwrap();
+
+    state.unsettle(LOG, FILE).unwrap();
+    let row = state.file(LOG, FILE).unwrap().unwrap();
+    assert_eq!((row.replaces_hash, row.written), (Some([8; 32]), false));
+}
+
+#[test]
+fn unsettling_a_file_with_no_row_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    assert!(state.unsettle(LOG, FILE).is_err());
+}
