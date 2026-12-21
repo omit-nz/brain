@@ -58,10 +58,13 @@ CREATE TABLE consent (
     accepted_ms INTEGER NOT NULL
 ) STRICT;
 
--- A wipe in progress: its counts, and the paths it deleted until the receipt is taken.
+-- The last wipe of a log: the removal it is for, its counts, and the paths it deleted until the
+-- receipt is taken. `phase` is `Running` until then and `Finished` after. A finished row stays, so
+-- its removal never starts again; only a later removal takes the row over.
 CREATE TABLE wipes (
     log         TEXT PRIMARY KEY,
     removal_seq INTEGER NOT NULL,
+    phase       TEXT NOT NULL CHECK (phase IN ('Running', 'Finished')),
     deleted     INTEGER NOT NULL DEFAULT 0,
     "left"      INTEGER NOT NULL DEFAULT 0,
     waiting     INTEGER NOT NULL DEFAULT 0
