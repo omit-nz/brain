@@ -7,7 +7,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use brain_note::{COPY_OF, Vault, mark};
+use brain_note::{COPY_OF, Split, Vault, kept_from_ai, mark};
 use brain_platform::fs::{Lock, Privacy, create_dir_private, create_new, is_folder, write_atomic};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -437,6 +437,28 @@ fn post_one(
         eprintln!("{}", terminal(&said));
     }
     Ok(true)
+}
+
+impl Held {
+    /// Whether the held post says `no-ai`, or may, in its title or its text: then it reaches no
+    /// model, as the post it becomes would not.
+    pub(crate) fn kept_from_ai(&self) -> bool {
+        let says = |text: &str| kept_from_ai(&Split::parse(text));
+        says(&self.text) || self.title.as_deref().is_some_and(says)
+    }
+}
+
+/// Whether the held post `id` is one a model is told nothing of: its file is there and says
+/// `no-ai`, or may, or cannot be read. One that is not held is not, so it answers as not held.
+pub(crate) fn kept_from_models(data: &Path, id: &str) -> bool {
+    let id = id.strip_suffix(".json").unwrap_or(id);
+    if id.is_empty() || id.starts_with('.') || id.contains(['/', '\\', ':']) {
+        return false;
+    }
+    match fs::read(data.join(held_file(id))) {
+        Ok(bytes) => serde_json::from_slice::<Held>(&bytes).map_or(true, |h| h.kept_from_ai()),
+        Err(e) => e.kind() != ErrorKind::NotFound,
+    }
 }
 
 /// Takes back the held post `id` before it is posted. `id` is a held file's name, with or without

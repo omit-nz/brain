@@ -62,6 +62,18 @@ fn ok(h: &Home, args: &[&str]) -> String {
     ok_in(h, UTC, T, args)
 }
 
+/// What a command that must succeed printed to the person at a terminal, who is shown a held
+/// file brain cannot read: a model is not, since it may say `no-ai`.
+fn ok_as_person(h: &Home, args: &[&str]) -> String {
+    let out = brain_in(h, UTC, T, args, &[("BRAIN_TEST_TERMINAL", "1")]);
+    assert!(
+        out.status.success(),
+        "brain {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
 /// What a command that must exit 1 said on stderr.
 fn refused_with(h: &Home, tz: &str, args: &[&str], env: &[(&str, &str)]) -> String {
     let out = brain_in(h, tz, T, args, env);
@@ -759,8 +771,10 @@ fn a_held_file_that_cannot_be_read_stops_nothing() {
     fs::write(data(&h).join("room-scheduled/x.json"), "{").unwrap();
     let d = daemon_at(&h, DUE, &[]);
     wait_for_post(&h, &d, "squads", "pelicans");
-    let listed = ok(&h, &["room", "scheduled"]);
+    let listed = ok_as_person(&h, &["room", "scheduled"]);
     assert!(listed.contains("x.json"), "{listed}");
+    let told = ok(&h, &["room", "scheduled"]);
+    assert!(!told.contains("x.json"), "{told}");
 }
 
 #[test]
@@ -773,7 +787,7 @@ fn a_held_file_under_another_name_is_not_posted() {
     let d = daemon_at(&h, DUE, &[]);
     witness(&h, &d, "a look after");
     assert_eq!(posts(&h, "squads"), Vec::<String>::new());
-    let listed = ok(&h, &["room", "scheduled"]);
+    let listed = ok_as_person(&h, &["room", "scheduled"]);
     assert!(
         listed.contains("copy.json  unreadable: its name is not the id it holds"),
         "{listed}"
@@ -808,7 +822,16 @@ fn cancel(h: &Home, id: &str) -> Output {
 }
 
 fn cancelled(h: &Home, id: &str) {
-    let out = cancel(h, id);
+    cancelled_with(h, id, &[]);
+}
+
+/// `cancelled`, by the person at a terminal, who may cancel a held file brain cannot read.
+fn cancelled_as_person(h: &Home, id: &str) {
+    cancelled_with(h, id, &[("BRAIN_TEST_TERMINAL", "1")]);
+}
+
+fn cancelled_with(h: &Home, id: &str, env: &[(&str, &str)]) {
+    let out = brain_in(h, UTC, T, &["room", "cancel", id], env);
     assert!(
         out.status.success(),
         "{}",
@@ -873,8 +896,9 @@ fn an_unreadable_held_file_is_cancelled_by_the_name_scheduled_shows() {
     let h = home();
     fs::create_dir_all(data(&h).join("room-scheduled")).unwrap();
     fs::write(data(&h).join("room-scheduled/x.json"), "{").unwrap();
-    assert!(ok(&h, &["room", "scheduled"]).contains("x.json  unreadable"));
-    cancelled(&h, "x.json");
+    assert!(ok_as_person(&h, &["room", "scheduled"]).contains("x.json  unreadable"));
+    assert!(!ok(&h, &["room", "scheduled"]).contains("x.json"));
+    cancelled_as_person(&h, "x.json");
     assert_eq!(held(&h), Vec::<String>::new());
     // Put back, so a refusal that took it would be seen. Only the one `.json` the listing adds
     // comes off, and nothing outside the folder is a held post.
@@ -891,8 +915,8 @@ fn a_held_file_copied_by_hand_can_be_cancelled() {
     let h = home();
     fs::create_dir_all(data(&h).join("room-scheduled")).unwrap();
     fs::write(data(&h).join("room-scheduled/x copy.json"), "{").unwrap();
-    assert!(ok(&h, &["room", "scheduled"]).contains("x copy.json  unreadable"));
-    cancelled(&h, "x copy.json");
+    assert!(ok_as_person(&h, &["room", "scheduled"]).contains("x copy.json  unreadable"));
+    cancelled_as_person(&h, "x copy.json");
     assert_eq!(held(&h), Vec::<String>::new());
 }
 

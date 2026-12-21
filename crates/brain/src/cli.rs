@@ -910,7 +910,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             if asker().is_person() {
                 room::read_as_person();
             }
-            room_cmd(dirs, &*clock, action)
+            room_cmd(dirs, &*clock, action, asker().is_person())
         }
         Command::Listen => crate::push::listen(
             dirs,
@@ -1864,14 +1864,24 @@ fn clients_action(action: ClientsAction) -> clients_cmd::Action {
     }
 }
 
-fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Result<()> {
+fn room_cmd(
+    dirs: &Dirs,
+    clock: &dyn Clock,
+    action: RoomAction,
+    person: bool,
+) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     // Held posts live in the data folder, so they can be listed while the vault is away.
     match &action {
         RoomAction::Scheduled { room, json } => {
-            return list_scheduled(dirs, &config, room.as_deref(), *json);
+            return list_scheduled(dirs, &config, room.as_deref(), *json, person);
         }
         RoomAction::Cancel { id } => {
+            // A held post a model is told nothing of is, to it, a post that is not held.
+            if !person && scheduled::kept_from_models(&dirs.data, id) {
+                let id = id.strip_suffix(".json").unwrap_or(id);
+                anyhow::bail!("no post {id} is held, and none was posted");
+            }
             scheduled::cancel(&dirs.data, &config.vault, id)?;
             println!("cancelled {}", terminal(id));
             return Ok(());
@@ -2051,6 +2061,7 @@ fn list_scheduled(
     config: &Config,
     room: Option<&str>,
     as_json: bool,
+    person: bool,
 ) -> anyhow::Result<()> {
     let tz = jiff::tz::TimeZone::system();
     // The vault a daemon would post into now.
@@ -2071,6 +2082,9 @@ fn list_scheduled(
     let mut lines = Vec::new();
     for entry in all {
         match entry {
+            // A held post that says `no-ai`, or one that cannot be read, is the person's alone.
+            Ok(h) if !person && h.kept_from_ai() => {}
+            Err(_) if !person => {}
             Ok(h) if room.is_none_or(|r| r == h.room) => {
                 let state = state(&h);
                 let title = h
