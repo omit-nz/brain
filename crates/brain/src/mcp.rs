@@ -887,9 +887,9 @@ struct HoursArgs {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct MoneyArgs {
-    /// The first month, as 2026-07: every month held unless given.
+    /// The first whole month, as 2026-07: every month held unless given.
     from: Option<String>,
-    /// The last month, as 2026-12.
+    /// The last whole month, as 2026-12.
     to: Option<String>,
 }
 
@@ -1856,7 +1856,7 @@ impl Server {
     }
 
     #[tool(
-        description = "This person's money, from the bank exports they imported on this computer: per month, money in, money out and how many transactions, each by category, in integer cents. Call it when they ask what came in, what went out, or where it went. It gives totals and counts only, never a transaction line or a description: those the person reads in a terminal. Uncategorised is what no rule of theirs placed.",
+        description = "This person's money, from the bank exports they imported on this computer: per whole calendar month and currency, money in, money out and how many transactions, each by category, in integer minor units of the currency. Call it when they ask what came in, what went out, or where it went. It answers whole months only, never a window of days or weeks. It gives totals and counts only, never a transaction line or a description: those the person reads in a terminal. A month of fewer than 3 transactions is left out and categories of fewer are folded into other. Uncategorised is what no rule of theirs placed; transfers between their own accounts are counted apart.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

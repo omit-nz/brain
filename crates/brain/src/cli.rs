@@ -540,24 +540,7 @@ enum MoneyAction {
     /// Stop importing; what was imported stays until removed.
     Off,
     /// Read one bank CSV export; name its columns the first time brain meets its layout.
-    Import {
-        file: PathBuf,
-        /// The label these records go under, as everyday: never the account number.
-        #[arg(long)]
-        account: Option<String>,
-        /// The date's column, by its header.
-        #[arg(long)]
-        date: Option<String>,
-        /// The signed amount's column.
-        #[arg(long)]
-        amount: Option<String>,
-        /// The description's column, or several joined by commas.
-        #[arg(long, value_delimiter = ',')]
-        description: Vec<String>,
-        /// d/m/y, d/m/yy, d-m-y, y-m-d or y/m/d.
-        #[arg(long)]
-        date_format: Option<String>,
-    },
+    Import(Box<MoneyImport>),
     /// Remove records, here and from brain's daily copies.
     Remove {
         #[arg(long)]
@@ -565,6 +548,40 @@ enum MoneyAction {
         #[arg(long)]
         all: bool,
     },
+}
+
+#[derive(clap::Args)]
+struct MoneyImport {
+    file: PathBuf,
+    /// The label these records go under, as everyday: never the account number.
+    #[arg(long)]
+    account: Option<String>,
+    /// The date's column, by its header.
+    #[arg(long)]
+    date: Option<String>,
+    /// d/m/y, d/m/yy, d-m-y, y-m-d or y/m/d.
+    #[arg(long)]
+    date_format: Option<String>,
+    /// The signed amount's column, money in positive.
+    #[arg(long)]
+    amount: Option<String>,
+    /// The amount's column prints spending positive, as a card export does.
+    #[arg(long)]
+    spend_positive: bool,
+    /// The debit's column, in place of --amount, with --credit.
+    #[arg(long)]
+    debit: Option<String>,
+    #[arg(long)]
+    credit: Option<String>,
+    /// The description's column, or several joined by commas.
+    #[arg(long, value_delimiter = ',')]
+    description: Vec<String>,
+    /// The column of the bank's own transaction id, where the export has one.
+    #[arg(long)]
+    id: Option<String>,
+    /// The ISO 4217 code of the file's amounts, as NZD.
+    #[arg(long)]
+    currency: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -1697,19 +1714,30 @@ fn money(dirs: &Dirs, clock: &dyn Clock, action: MoneyAction) -> anyhow::Result<
     match action {
         MoneyAction::On => money_cmd::on(dirs),
         MoneyAction::Off => money_cmd::off(dirs),
-        MoneyAction::Import {
-            file,
-            account,
-            date,
-            amount,
-            description,
-            date_format,
-        } => {
+        MoneyAction::Import(import) => {
+            let MoneyImport {
+                file,
+                account,
+                date,
+                date_format,
+                amount,
+                spend_positive,
+                debit,
+                credit,
+                description,
+                id,
+                currency,
+            } = *import;
             let columns = money_cmd::Columns {
                 date,
-                amount,
-                description,
                 date_format,
+                amount,
+                spend_positive,
+                debit,
+                credit,
+                description,
+                id,
+                currency,
             };
             let now = clock.now().as_millisecond();
             money_cmd::import(dirs, now, &file, account.as_deref(), columns)

@@ -1,5 +1,6 @@
-//! Categories: words the person names place a transaction whose description holds them together,
-//! tried in the order they were added; the first wins, and what none places stays uncategorised.
+//! Rules the person sets: words a description holds together place it in a category, or mark it
+//! a transfer between their own accounts. Tried in the order they were added; the first wins, and
+//! what none places stays uncategorised. Nothing is guessed.
 
 use anyhow::bail;
 use rusqlite::params;
@@ -10,7 +11,16 @@ use crate::store::Money;
 pub struct Rule {
     pub position: i64,
     pub words: String,
-    pub category: String,
+    /// `None` marks a transfer between the person's own accounts.
+    pub category: Option<String>,
+}
+
+/// Where a rule puts a transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Placed<'a> {
+    Category(&'a str),
+    Transfer,
+    Uncategorised,
 }
 
 /// The words of `text`, lower case, with punctuation and spacing gone.
@@ -22,27 +32,33 @@ fn folded(text: &str) -> Vec<String> {
 }
 
 /// The rules, folded, in the order they are tried.
-pub(crate) struct Placer(Vec<(Vec<String>, String)>);
+pub(crate) struct Placer(Vec<(Vec<String>, Option<String>)>);
 
 impl Placer {
-    /// The category of the first rule whose words stand together in `description`, if any.
-    pub(crate) fn place(&self, description: &str) -> Option<&str> {
+    /// What the first rule whose words stand together in `description` says.
+    pub(crate) fn place(&self, description: &str) -> Placed<'_> {
         let words = folded(description);
-        self.0
+        let first = self
+            .0
             .iter()
-            .find(|(rule, _)| words.windows(rule.len()).any(|w| w == rule.as_slice()))
-            .map(|(_, category)| category.as_str())
+            .find(|(rule, _)| words.windows(rule.len()).any(|w| w == rule.as_slice()));
+        match first {
+            Some((_, Some(category))) => Placed::Category(category),
+            Some((_, None)) => Placed::Transfer,
+            None => Placed::Uncategorised,
+        }
     }
 }
 
 impl Money {
-    /// Adds a rule after every other: one already there places first.
-    pub fn rule_add(&self, words: &str, category: &str) -> anyhow::Result<Rule> {
-        let (words, category) = (words.trim(), category.trim());
+    /// Adds a rule after every other: one already there places first. `None` marks what it
+    /// places as a transfer between the person's own accounts.
+    pub fn rule_add(&self, words: &str, category: Option<&str>) -> anyhow::Result<Rule> {
+        let (words, category) = (words.trim(), category.map(str::trim));
         if folded(words).is_empty() {
             bail!("a rule needs a word to look for");
         }
-        if category.is_empty() {
+        if category == Some("") {
             bail!("a rule needs a category");
         }
         self.conn.execute(
@@ -52,7 +68,7 @@ impl Money {
         Ok(Rule {
             position: self.conn.last_insert_rowid(),
             words: words.to_string(),
-            category: category.to_string(),
+            category: category.map(String::from),
         })
     }
 

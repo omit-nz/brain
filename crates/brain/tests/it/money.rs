@@ -71,6 +71,8 @@ fn import(h: &Home) -> std::process::Output {
             "Description",
             "--date-format",
             "d/m/y",
+            "--currency",
+            "NZD",
         ])
         .output()
         .unwrap()
@@ -135,22 +137,32 @@ fn no_figure_in_any_log_or_note() {
 fn ai_tool_returns_totals_not_lines() {
     let h = on();
     assert!(import(&h).status.success());
-    grocer(&h);
     let mut m = Mcp::start(&h);
-    let (said, failed) = m.text("money", json!({"from": "2026-11"}));
-    assert!(!failed, "{said}");
-    let reply: Value = serde_json::from_str(&said).unwrap();
-    assert_eq!(
-        reply["months"],
-        json!([{
-            "month": "2026-11", "in_cents": 125_000, "out_cents": 8420 + 550 + 550 + 9215,
-            "count": 5,
-            "categories": [
-                {"category": null, "in_cents": 125_000, "out_cents": 550 + 550 + 9215, "count": 4},
-                {"category": "groceries", "in_cents": 0, "out_cents": 8420, "count": 1},
-            ],
-        }])
-    );
+    let november = |m: &mut Mcp| {
+        let (said, failed) = m.text("money", json!({"from": "2026-11"}));
+        assert!(!failed, "{said}");
+        let reply: Value = serde_json::from_str(&said).unwrap();
+        (said, reply["months"].clone())
+    };
+    let flow = json!({"money_in": 125_000, "money_out": 8420 + 550 + 550 + 9215, "count": 5});
+    let (said, months) = november(&mut m);
+    let mut want = json!({"period": "2026-11", "currency": "NZD", "transfers": 0});
+    want.as_object_mut()
+        .unwrap()
+        .extend(flow.as_object().unwrap().clone());
+    let mut uncategorised = json!({"category": null});
+    uncategorised
+        .as_object_mut()
+        .unwrap()
+        .extend(flow.as_object().unwrap().clone());
+    let mut shown = want.clone();
+    shown["categories"] = json!([uncategorised]);
+    assert_eq!(months, json!([shown]));
+    // One grocer is too few to be shown alone: it is folded, with the next smallest, into other.
+    grocer(&h);
+    let (_, months) = november(&mut m);
+    want["other"] = flow;
+    assert_eq!(months, json!([want]));
     for word in [
         "EXAMPLE",
         "COFFEE",
@@ -171,6 +183,31 @@ fn ai_tool_returns_totals_not_lines() {
     assert!(!failed);
     assert!(said.starts_with("money is off"), "{said}");
     assert_eq!(holds(&said), Vec::<&str>::new());
+}
+
+/// The tool answers whole calendar months: a window of days or a week is refused, so no two
+/// windows can be set to differ by one transaction.
+#[test]
+fn custom_window_is_refused() {
+    let h = on();
+    assert!(import(&h).status.success());
+    let mut m = Mcp::start(&h);
+    for args in [
+        json!({"from": "2026-11-02", "to": "2026-11-03"}),
+        json!({"from": "2026-11", "to": "2026-11-03"}),
+        json!({"from": "2026-W45"}),
+    ] {
+        let (said, failed) = m.text("money", args.clone());
+        assert!(
+            failed && said.contains("not a whole month"),
+            "{args}: {said}"
+        );
+        assert_eq!(holds(&said), Vec::<&str>::new());
+    }
+    for args in [json!({"days": 7}), json!({"week": "2026-W45"})] {
+        let (said, failed) = m.text("money", args.clone());
+        assert!(failed && said.contains("unknown field"), "{args}: {said}");
+    }
 }
 
 #[test]

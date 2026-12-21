@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use anyhow::{Context, bail};
-use brain_money::{Mapping, Money, Switch};
+use brain_money::{Amount, FEWEST, Mapping, Money, Switch};
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
 use serde_json::json;
@@ -44,34 +44,54 @@ pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
 #[derive(Default)]
 pub struct Columns {
     pub date: Option<String>,
-    pub amount: Option<String>,
-    pub description: Vec<String>,
     pub date_format: Option<String>,
+    pub amount: Option<String>,
+    /// The amount's column prints spending positive, as a card export does.
+    pub spend_positive: bool,
+    pub debit: Option<String>,
+    pub credit: Option<String>,
+    pub description: Vec<String>,
+    pub id: Option<String>,
+    pub currency: Option<String>,
 }
 
 impl Columns {
-    /// A mapping when any column is named, all of them then needed.
+    /// A mapping when any column is named, all it needs then named too.
     fn mapping(self, account: Option<&str>) -> anyhow::Result<Option<Mapping>> {
-        let Columns {
-            date,
-            amount,
-            description,
-            date_format,
-        } = self;
-        let named =
-            date.is_some() || amount.is_some() || !description.is_empty() || date_format.is_some();
+        let c = self;
+        let named = c.date.is_some()
+            || c.date_format.is_some()
+            || c.amount.is_some()
+            || c.debit.is_some()
+            || c.credit.is_some()
+            || !c.description.is_empty()
+            || c.id.is_some()
+            || c.currency.is_some();
         if !named {
             return Ok(None);
         }
-        if description.is_empty() {
+        if c.description.is_empty() {
             bail!("name the description's column with --description");
         }
+        let amount = match (c.amount, c.debit, c.credit) {
+            (Some(a), None, None) if c.spend_positive => Amount::SpendPositive(a),
+            (Some(a), None, None) => Amount::Signed(a),
+            (None, Some(debit), Some(credit)) if !c.spend_positive => {
+                Amount::Split { debit, credit }
+            }
+            _ => bail!("name the amount's column with --amount, or --debit and --credit"),
+        };
         Ok(Some(Mapping {
-            date: date.context("name the date's column with --date")?,
-            amount: amount.context("name the signed amount's column with --amount")?,
-            description,
-            date_format: date_format
+            date: c.date.context("name the date's column with --date")?,
+            date_format: c
+                .date_format
                 .context("name the date's format with --date-format, as d/m/y")?,
+            amount,
+            description: c.description,
+            id: c.id,
+            currency: c
+                .currency
+                .context("name the file's currency with --currency, as NZD")?,
             account: account
                 .context("name the account these records go under with --account")?
                 .to_string(),
@@ -118,17 +138,23 @@ pub fn remove(dirs: &Dirs, account: Option<&str>, all: bool) -> anyhow::Result<S
     ))
 }
 
-/// The `money` tool: totals and counts by month and category, never a line, a description or an
-/// account. Nothing while money is off.
+/// The `money` tool: totals and counts by whole month, currency and category, folded so no
+/// figure stands for fewer than `FEWEST` transactions; never a line, a description or an account.
+/// Nothing while money is off.
 pub fn tool(dirs: &Dirs, from: Option<&str>, to: Option<&str>) -> anyhow::Result<String> {
     let money = Money::open(&dirs.data)?;
     if money.switch()? != Switch::On {
         return Ok("money is off: brain keeps money records only after the person's yes in a window, which they give with brain money on".into());
     }
-    let months = money.months(from, to)?;
+    let months: Vec<_> = money
+        .months(from, to)?
+        .into_iter()
+        .filter_map(|t| t.folded())
+        .collect();
     Ok(serde_json::to_string(&json!({
         "months": months,
-        "cents": "amounts are integer cents; in and out are both positive",
+        "amounts": "integer minor units of each currency, in and out both positive; never summed across currencies; a transfer between the person's own accounts is in neither, and a refund nets against its category",
+        "folded": format!("a month of fewer than {FEWEST} transactions in a currency is left out, and categories of fewer are folded into other"),
         "lines": "not given to an assistant; the person sees them in a terminal",
     }))?)
 }

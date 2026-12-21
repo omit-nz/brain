@@ -8,8 +8,8 @@ use anyhow::{Context, bail};
 use jiff::civil::Date;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
+use crate::currency;
 use crate::store::Money;
 
 /// How far down a file its header row may be: banks put account lines above it.
@@ -23,13 +23,28 @@ pub const DATE_FORMATS: [&str; 5] = ["d/m/y", "d/m/yy", "d-m-y", "y-m-d", "y/m/d
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mapping {
     pub date: String,
-    /// One signed column, money in positive.
-    pub amount: String,
-    /// Joined with a space, the empty ones left out.
-    pub description: Vec<String>,
     /// One of `DATE_FORMATS`.
     pub date_format: String,
+    pub amount: Amount,
+    /// Joined with a space, the empty ones left out.
+    pub description: Vec<String>,
+    /// The bank's own id for a transaction, where the export has one: the key it is kept by.
+    pub id: Option<String>,
+    /// The ISO 4217 code of every amount in the file, as NZD.
+    pub currency: String,
     pub account: String,
+}
+
+/// How a layout gives the amount; each is read to one signed figure, money in positive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Amount {
+    /// One column, money in positive.
+    Signed(String),
+    /// One column with spending positive, as card exports print it.
+    SpendPositive(String),
+    /// A debit and a credit column, each read as a positive figure.
+    Split { debit: String, credit: String },
 }
 
 /// The day `cell` names in `format`, one of `DATE_FORMATS`.
@@ -65,8 +80,8 @@ impl fmt::Display for Unknown {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(
             "brain does not know this file's layout and will not guess it: name its columns once \
-             with --date, --amount, --description, --date-format and --account, and the next \
-             file with this header is read as it",
+             with --date, --date-format, --amount, --description, --currency and --account, and \
+             the next file with this header is read as it",
         )
     }
 }
@@ -79,15 +94,16 @@ pub struct Imported {
     /// Rows under the header that were not blank.
     pub read: usize,
     pub added: usize,
-    /// Already kept from an earlier import, or twice in this one.
+    /// Already kept from an earlier import.
     pub held: usize,
     /// The file's line numbers of rows that could not be read.
     pub refused: Vec<u64>,
 }
 
-/// A figure in integer cents: an optional sign, an optional `$`, digits with optional thousands
-/// commas, and up to two decimals. Anything else is `None`; no float is used.
-pub fn cents(cell: &str) -> Option<i64> {
+/// A figure in integer minor units of a currency with `decimals` places: an optional sign, an
+/// optional `$`, digits with optional thousands commas, and a fraction of at most `decimals`
+/// digits past which only zeros may stand. Anything else is `None`; no float is used.
+pub fn minor_units(cell: &str, decimals: u32) -> Option<i64> {
     let mut s = cell.trim();
     let mut negative = false;
     if let Some(rest) = s.strip_prefix('-') {
@@ -100,27 +116,47 @@ pub fn cents(cell: &str) -> Option<i64> {
         (negative, s) = (true, rest);
     }
     let (whole, fraction) = match s.split_once('.') {
-        Some((whole, fraction)) if (1..=2).contains(&fraction.len()) => (whole, fraction),
-        Some(_) => return None,
+        Some((_, "")) => return None,
+        Some(split) => split,
         None => (s, ""),
     };
     let groups: Vec<&str> = whole.split(',').collect();
     let grouped = groups.len() == 1
         || ((1..=3).contains(&groups[0].len()) && groups[1..].iter().all(|g| g.len() == 3));
     let digits: String = groups.concat();
+    let (kept, past) = fraction.split_at(fraction.len().min(decimals as usize));
     if digits.is_empty()
         || !grouped
-        || !digits
-            .bytes()
-            .chain(fraction.bytes())
-            .all(|b| b.is_ascii_digit())
+        || !(digits.bytes().chain(kept.bytes())).all(|b| b.is_ascii_digit())
+        || !past.bytes().all(|b| b == b'0')
     {
         return None;
     }
-    let whole: i64 = digits.parse().ok()?;
-    let fraction: i64 = format!("{fraction:0<2}").parse().ok()?;
-    let value = whole.checked_mul(100)?.checked_add(fraction)?;
+    let width = decimals as usize;
+    let fraction: i64 = format!("0{kept:0<width$}").parse().ok()?;
+    let value = digits
+        .parse::<i64>()
+        .ok()?
+        .checked_mul(10_i64.checked_pow(decimals)?)?
+        .checked_add(fraction)?;
     Some(if negative { -value } else { value })
+}
+
+/// The description as duplicates are matched by: lower case, one space between words, and a
+/// masked card number (four or more of digits, `*`, `x` and `-`, with a `*` or an `x`) left out,
+/// since banks print it differently from one export to the next.
+pub(crate) fn matched(description: &str) -> String {
+    let card = |w: &str| {
+        w.len() >= 4
+            && w.contains(['*', 'x'])
+            && w.chars().all(|c| c.is_ascii_digit() || "*x-".contains(c))
+    };
+    let words: Vec<String> = description
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .filter(|w| !card(w))
+        .collect();
+    words.join(" ")
 }
 
 /// The cells of a header row as a layout is kept under.
@@ -130,8 +166,17 @@ fn header_key(cells: &[String]) -> String {
 
 struct Columns {
     date: usize,
-    amount: usize,
+    amount: (usize, Option<usize>, bool),
     description: Vec<usize>,
+    id: Option<usize>,
+}
+
+/// One row read: its day, signed amount, description and the bank's id.
+struct Row {
+    day: Date,
+    amount: i64,
+    description: String,
+    id: Option<String>,
 }
 
 impl Columns {
@@ -139,20 +184,48 @@ impl Columns {
         let at = |name: &String| header.iter().position(|c| c == name);
         Some(Columns {
             date: at(&m.date)?,
-            amount: at(&m.amount)?,
+            amount: match &m.amount {
+                Amount::Signed(c) => (at(c)?, None, false),
+                Amount::SpendPositive(c) => (at(c)?, None, true),
+                Amount::Split { debit, credit } => (at(credit)?, Some(at(debit)?), false),
+            },
             description: m.description.iter().map(at).collect::<Option<_>>()?,
+            id: m.id.as_ref().map(at).map_or(Some(None), |i| i.map(Some))?,
         })
     }
 
-    /// `(day, cents, description)`, or `None` for a row that cannot be read.
-    fn row(&self, cells: &[String], format: &str) -> Option<(Date, i64, String)> {
+    /// The row, or `None` for one that cannot be read.
+    fn row(&self, cells: &[String], m: &Mapping, decimals: u32) -> Option<Row> {
         let cell = |i: usize| cells.get(i).map(String::as_str);
-        let (day, amount) = (day(format, cell(self.date)?)?, cents(cell(self.amount)?)?);
+        let figure = |i: usize| minor_units(cell(i)?, decimals);
+        let amount = match self.amount {
+            (at, None, spend) => figure(at)? * if spend { -1 } else { 1 },
+            // An empty side is none; both empty is no figure at all.
+            (credit, Some(debit), _) => {
+                let side = |i| match cell(i)? {
+                    "" => Some(None),
+                    _ => figure(i).map(|f| Some(f.abs())),
+                };
+                match (side(credit)?, side(debit)?) {
+                    (None, None) => return None,
+                    (c, d) => c.unwrap_or(0) - d.unwrap_or(0),
+                }
+            }
+        };
         let mut words = Vec::new();
         for &i in &self.description {
             words.extend(cell(i)?.split_whitespace());
         }
-        Some((day, amount, words.join(" ")))
+        let id = match self.id {
+            Some(i) => Some(cell(i)?).filter(|c| !c.is_empty()).map(String::from),
+            None => None,
+        };
+        Some(Row {
+            day: day(&m.date_format, cell(self.date)?)?,
+            amount,
+            description: words.join(" "),
+            id,
+        })
     }
 }
 
@@ -176,6 +249,22 @@ fn records(bytes: &[u8]) -> anyhow::Result<Vec<(u64, Vec<String>)>> {
     Ok(out)
 }
 
+/// `m` with its currency in capitals, or why it cannot be used.
+fn checked(mut m: Mapping) -> anyhow::Result<Mapping> {
+    if !DATE_FORMATS.contains(&m.date_format.as_str()) {
+        bail!(
+            "{} is not a date format: {}",
+            m.date_format,
+            DATE_FORMATS.join(", ")
+        );
+    }
+    m.currency = m.currency.trim().to_uppercase();
+    if currency::decimals(&m.currency).is_none() {
+        bail!("{} is not an ISO 4217 currency code, as NZD", m.currency);
+    }
+    Ok(m)
+}
+
 impl Money {
     /// The mapping kept against this header row, if any.
     fn kept_layout(&self, cells: &[String]) -> anyhow::Result<Option<Mapping>> {
@@ -193,6 +282,11 @@ impl Money {
     /// Reads one export: by `mapping`, which is kept against the file's header row, or else by
     /// a header row a mapping was kept against before. `account` names the account its records
     /// go under in place of the mapping's. All of it is kept, or none.
+    ///
+    /// A row with the bank's id is kept once per account and id. A row without one is matched
+    /// on its account, day, currency, amount and `matched` description: of the rows this file
+    /// holds alike, only as many as the record does not already hold are added, so exports that
+    /// overlap come to the same record whatever their order, or the order of a day's rows.
     pub fn import(
         &self,
         bytes: &[u8],
@@ -201,15 +295,7 @@ impl Money {
         now_ms: i64,
     ) -> anyhow::Result<Imported> {
         self.must_be_on()?;
-        if let Some(m) = &mapping
-            && !DATE_FORMATS.contains(&m.date_format.as_str())
-        {
-            bail!(
-                "{} is not a date format: {}",
-                m.date_format,
-                DATE_FORMATS.join(", ")
-            );
-        }
+        let mapping = mapping.map(checked).transpose()?;
         let records = records(bytes)?;
         // The row the header is on, its mapping, and whether the mapping is new.
         let mut found = None;
@@ -232,49 +318,69 @@ impl Money {
             }
             return Err(Unknown.into());
         };
-        let header = &records[at].1;
         let account = account.unwrap_or(&kept.account).trim().to_string();
         anyhow::ensure!(!account.is_empty(), "an account label cannot be blank");
-        let source: String = Sha256::digest(bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let decimals = currency::decimals(&kept.currency).context("the kept currency")?;
+        let mut done = Imported::default();
+        let mut rows = Vec::new();
+        for (line, cells) in &records[at + 1..] {
+            if cells.iter().all(String::is_empty) {
+                continue;
+            }
+            done.read += 1;
+            match columns.row(cells, &kept, decimals) {
+                Some(row) => rows.push(row),
+                None => done.refused.push(*line),
+            }
+        }
+        let key = |r: &Row| (r.day, r.amount, matched(&r.description));
         self.transaction(|| {
             if new {
                 self.conn.execute(
                     "INSERT INTO money_layouts(header, mapping) VALUES (?1, ?2)
                      ON CONFLICT(header) DO UPDATE SET mapping = excluded.mapping",
-                    params![header_key(header), serde_json::to_string(&kept)?],
+                    params![header_key(&records[at].1), serde_json::to_string(&kept)?],
                 )?;
             }
-            let mut done = Imported::default();
-            let mut seen: HashMap<(Date, i64, String), i64> = HashMap::new();
-            for (line, cells) in &records[at + 1..] {
-                if cells.iter().all(String::is_empty) {
-                    continue;
-                }
-                done.read += 1;
-                let Some((day, amount, description)) = columns.row(cells, &kept.date_format) else {
-                    done.refused.push(*line);
-                    continue;
-                };
-                let nth = seen.entry((day, amount, description.clone())).or_default();
-                *nth += 1;
-                let added = self.conn.execute(
-                    "INSERT OR IGNORE INTO money_transactions
-                     (account, day, cents, description, nth, source, imported_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![
-                        account,
-                        day.to_string(),
-                        amount,
-                        description,
-                        *nth,
-                        source,
-                        now_ms
-                    ],
+            // How many more of each match there is room for: this file's count less the held.
+            let mut room: HashMap<_, i64> = HashMap::new();
+            for row in rows.iter().filter(|r| r.id.is_none()) {
+                *room.entry(key(row)).or_default() += 1;
+            }
+            for ((day, amount, matched), n) in &mut room {
+                *n -= self.conn.query_row(
+                    "SELECT count(*) FROM money_transactions WHERE account = ?1 AND day = ?2
+                     AND currency = ?3 AND amount = ?4 AND matched = ?5 AND bank_id IS NULL",
+                    params![account, day.to_string(), kept.currency, amount, matched],
+                    |r| r.get::<_, i64>(0),
                 )?;
-                if added == 1 {
+            }
+            for row in &rows {
+                let add = match &row.id {
+                    Some(_) => true,
+                    None => {
+                        let n = room.get_mut(&key(row)).context("a row's match")?;
+                        *n -= 1;
+                        *n >= 0
+                    }
+                };
+                let added = add
+                    && self.conn.execute(
+                        "INSERT OR IGNORE INTO money_transactions(account, day, currency, amount,
+                         description, matched, bank_id, imported_ms)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        params![
+                            account,
+                            row.day.to_string(),
+                            kept.currency,
+                            row.amount,
+                            row.description,
+                            matched(&row.description),
+                            row.id,
+                            now_ms
+                        ],
+                    )? == 1;
+                if added {
                     done.added += 1;
                 } else {
                     done.held += 1;

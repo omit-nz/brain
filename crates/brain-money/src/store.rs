@@ -22,6 +22,10 @@ const BUSY: Duration = Duration::from_secs(5);
 
 const SWITCH: &str = "money";
 
+/// Folders a file sync or a cloud drive keeps, by the start of a name in their path. A guard on
+/// names, not a wall: a sync tool that keeps a folder of another name is not seen.
+const SYNCED: &str = "Mobile Documents|CloudStorage|Dropbox|Google Drive|iCloudDrive|OneDrive";
+
 pub struct Money {
     pub(crate) conn: Connection,
     data: PathBuf,
@@ -96,10 +100,24 @@ impl Money {
         })
     }
 
-    /// Refuses with `Off` unless the person said yes.
+    /// Refuses with `Off` unless the person said yes, and in a synced folder.
     pub(crate) fn must_be_on(&self) -> anyhow::Result<()> {
         if self.switch()? != Switch::On {
             return Err(Off.into());
+        }
+        self.must_not_sync()
+    }
+
+    /// Refuses when brain's data folder is inside a folder that is synced off this computer.
+    fn must_not_sync(&self) -> anyhow::Result<()> {
+        for part in self.data.components() {
+            let name = part.as_os_str().to_string_lossy();
+            if let Some(sync) = SYNCED.split('|').find(|s| name.starts_with(s)) {
+                anyhow::bail!(
+                    "brain's data folder is inside {sync}, which is synced off this computer: \
+                     money records stay on it, so set BRAIN_HOME to a folder outside it first"
+                );
+            }
         }
         Ok(())
     }
@@ -107,6 +125,9 @@ impl Money {
     /// Keeps the person's answer. Off reaches every copy too, so a restored record never turns
     /// money back on. What was imported stays until it is removed.
     pub fn set_switch(&self, switch: Switch) -> anyhow::Result<()> {
+        if switch == Switch::On {
+            self.must_not_sync()?;
+        }
         let value = match switch {
             Switch::Unasked => None,
             Switch::On => Some("on"),
