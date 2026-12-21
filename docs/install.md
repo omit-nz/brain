@@ -37,8 +37,8 @@ Install and set up brain first (above), then pick your app. On a Mac, if Termina
 
 - **You need:** a Mac and Claude Desktop.
 - **Do this:** download `brain-<version>.mcpb` from the [releases page](https://github.com/omit-nz/brain/releases), open it and click Install.
-- **It worked when:** brain is listed under Settings, Extensions, and Claude can answer from your notes.
-- **Undo:** remove brain under Settings, Extensions.
+- **It worked when:** "brain, by omit" is listed under Settings, Extensions, and Claude can answer from your notes.
+- **Undo:** remove "brain, by omit" under Settings, Extensions.
 
 ### Claude Code
 
@@ -49,17 +49,17 @@ Install and set up brain first (above), then pick your app. On a Mac, if Termina
 
 ### Codex
 
-- **You need:** Codex.
+- **You need:** Codex, with its `codex` command.
 - **Do this:** run `brain connect codex`, then start a new session.
 - **It worked when:** you see "Codex can now search your brain".
 - **Undo:** run `brain connect codex --remove`, then `codex mcp remove brain`.
 
 ### ChatGPT
 
-- **You need:** a plan that allows your own connector (Business, Enterprise or Edu; we tried Business on the web). What brain returns goes to OpenAI.
+- **You need:** a plan that allows your own connector (Business, Enterprise or Edu; in Business, as owner or admin; we tried Business on the web). What brain returns goes to OpenAI.
 - **Do this:** follow the [ChatGPT steps](other-tools.md#chatgpt). They take more than one command.
 - **It worked when:** a new chat answers a question from your notes.
-- **Undo:** stop `tunnel-client`, then remove the plugin and the custom instructions in ChatGPT, and delete the tunnel and key at OpenAI.
+- **Undo:** stop `tunnel-client`, then remove the plugin and custom instructions in ChatGPT, delete the tunnel and key at OpenAI, and delete the saved key file.
 
 ### Antigravity (next release)
 
