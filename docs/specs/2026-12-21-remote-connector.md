@@ -71,7 +71,7 @@ This reverses part of `docs/omit/specs/2026-12-10-other-ai-tools-design.md`, whi
 
 - `brain remote on --tailscale` (or `--url https://<host>` for another tunnel) serves until Ctrl-C or `brain remote off`. `--port` picks the local port (8787). `--writes` adds saving. `--allow-redirect <url>` lets another app's sign-in callback register beside claude.ai's; it must be an `https` address with a host and no user name, fragment, white space, `;`, comma or line break, because it goes into the page's `Content-Security-Policy` and the `Origin` check.
 - `brain remote off` stops it, which signs every app out, and turns off a Funnel brain left on. `brain remote status` says whether it runs.
-- Funnel lasts no longer than `brain remote on`: it runs in the foreground as a child process, never with `--bg`, so a reboot does not bring it back. A killed or crashed `brain remote on` can leave it up with the port free for another program, so brain marks that it turned Funnel on, and the daemon, finding the mark with no serving process, turns Funnel off. A Serve or Funnel config that was already there is left alone, and `--tailscale` says so and stops.
+- Funnel runs in the foreground as a child of `brain remote on`, never with `--bg`: a clean stop turns it off and a reboot does not bring it back. A killed or crashed `brain remote on` can leave it up with the port free for another program, so brain marks that it turned Funnel on. Finding the mark with no serving process, the daemon, `brain remote on` and `brain remote off` each turn Funnel off. A Serve or Funnel config that was already there is left alone, and `--tailscale` says so and stops.
 - Code: `crates/brain/src/remote.rs` (the HTTP server, the sign-in, the tunnel), and `mcp::Remote` in `crates/brain/src/mcp.rs`, which serves the existing tools through rmcp's Streamable HTTP service, stateless and in JSON, with every tool but the chosen ones removed from its router.
 
 ### Dependencies
@@ -104,7 +104,7 @@ A remote server never hands a call on to a newer installed brain, as the stdio s
 
 ### Limits
 
-- 120 MCP requests a minute per token; 20 a minute for each sign-in step (register, authorize, token) in all, not counting a `/token` request that carries a live refresh token, so junk cannot stop a signed-in app's refresh; 429 with `Retry-After` past either.
+- 120 MCP requests a minute per token; 20 a minute for each sign-in step (register, authorize, token) in all, not counting a `/token` request that carries a live refresh token, so junk requests cannot use up a signed-in app's refresh budget; 429 with `Retry-After` past either.
 - 256 KiB per MCP request body, 16 KiB per sign-in body; 32 connections at once; 10 seconds to send headers.
 - A browser's `Origin`, when sent, must be brain's own address or an allowed app's; `Host` must be the public name or loopback.
 
@@ -119,7 +119,7 @@ A remote server never hands a call on to a newer installed brain, as the stdio s
 
 - A remote app is a model. A note or room post tagged `no-ai` is as though it were not there, in every reply, whatever the build's features.
 - That floor is not on `main` yet: `brain_note::kept_from_ai` has no caller there. It arrives with #379 and the pull requests under it, which make every tool caller a model. `/mcp` resolves as such a caller and does not land before #379. No earlier pull request here serves a note.
-- `search_company` answers from shared notes only. `search_my_brain` and `due` answer from all the person's other notes, private ones included, with past sessions and room posts, as for any AI tool of theirs: signing an app in is the yes principle 5 asks for. `docs/visibility.md` says a private note never leaves the person's machine; pull request 7 amends it to name this door.
+- `search_company` answers from shared notes only. `search_my_brain` and `due` answer from all the person's other notes, private ones included, with past sessions and room posts, as for any AI tool of theirs: signing an app in is the yes principle 5 asks for. `docs/visibility.md` says a private note never leaves the person's machine; pull request 7 amends it to name this door, there and where it says past session text is never sent.
 - `due` names no lost note through `/mcp`: a deleted note has no text left to read for the tag.
 - Every app holding a token is treated alike.
 
@@ -141,12 +141,14 @@ Each line has a test in the pull request that brings it.
 - `Host` is checked on every route. `Origin` is checked when sent.
 - Each limit under "Limits" refuses one past its figure: 120 and 20 a minute, 256 KiB and 16 KiB bodies, a 33rd connection, a 33rd app when all 32 have a token.
 - A 33rd app replaces the oldest without a token. A live refresh token is served when the `/token` limit is used up.
-- After the serving process is killed, the daemon turns Funnel off.
+- After the serving process is killed, a running daemon turns Funnel off, and so does the next `brain remote on` or `off`.
 - The sign-in page's `Content-Security-Policy` names each allowed callback in `form-action`.
 - A one-time code lasts 1 minute and is used once. The pairing code lasts 10 minutes, then a new one is printed.
 - An access token lasts an hour. A refresh token is used once and lasts no longer than the serving process, the newest 64 being kept; using one again revokes its family.
 
 Accepted for the first version, from someone who knows the address. They can delay a new sign-in, by using up a 20 a minute limit, replacing the pairing code with five wrong tries, or registering apps until a waiting one is pushed out. They can stop every request, signed-in apps included, for as long as they hold all 32 connections open. They cannot get in.
+
+Also accepted: the daemon is a managed service on macOS only. Where none is running (Linux or Windows without `brain daemon`, or a stopped one), a Funnel left by a killed `brain remote on` stays up until the person runs `brain remote on` or `off`.
 
 ## Landing order
 
