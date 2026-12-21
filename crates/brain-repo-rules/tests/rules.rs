@@ -624,6 +624,53 @@ fn a_secret_outside_the_release_environment_is_found() {
     assert!(secrets_stay_in_release(top).is_err());
 }
 
+/// A registry listing is permanent, so only a release marked latest, or main by hand, publishes.
+fn publishes_from_release_or_main(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let triggers: Vec<_> = docs[0]["on"]
+        .as_hash()
+        .ok_or("no triggers")?
+        .keys()
+        .filter_map(Yaml::as_str)
+        .collect();
+    if triggers != ["release", "workflow_dispatch"] {
+        return Err(format!("triggers are {triggers:?}"));
+    }
+    if docs[0]["on"]["release"]["types"][0].as_str() != Some("released") {
+        return Err("release must mean released".into());
+    }
+    if !docs[0]["permissions"]["id-token"].is_badvalue() {
+        return Err("every job may ask for a token".into());
+    }
+    let guard = "github.event_name == 'release' || github.ref == 'refs/heads/main'";
+    for (name, job) in docs[0]["jobs"].as_hash().ok_or("no jobs")? {
+        if job["permissions"]["id-token"].as_str() == Some("write")
+            && job["if"].as_str() != Some(guard)
+        {
+            return Err(format!("{name:?} publishes without the guard"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_registry_publishes_only_from_a_release_or_main() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/registry.yml")).unwrap();
+    assert_eq!(publishes_from_release_or_main(&workflow), Ok(()));
+    for (from, to) in [
+        ("    if: github.event_name", "    name: github.event_name"),
+        (
+            "  workflow_dispatch:\n",
+            "  pull_request:\n  workflow_dispatch:\n",
+        ),
+        ("[released]", "[published]"),
+    ] {
+        let planted = workflow.replacen(from, to, 1);
+        assert_ne!(planted, workflow, "{from:?} is not in registry.yml");
+        assert!(publishes_from_release_or_main(&planted).is_err(), "{to:?}");
+    }
+}
+
 /// Every `.rs` file under `dir`, as (path, text).
 fn rust_files(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
     for entry in fs::read_dir(dir).unwrap() {

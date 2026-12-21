@@ -15,6 +15,10 @@ cat >"$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 case "$1 $2" in
   "api repos/example/repo/releases/latest") cat "$FIXTURES/latest.json" ;;
+  "attestation verify")
+    [[ "$*" == *"--signer-workflow example/repo/.github/workflows/release.yml --source-ref refs/tags/v1.2.3" ]] &&
+      [ ! -f "$FIXTURES/unattested" ]
+    ;;
   "release download")
     names=()
     while [ $# -gt 0 ]; do
@@ -100,6 +104,10 @@ sum=$(sha "$FIXTURES/assets/brain-1.2.3.mcpb")
 echo "$sum  brain-1.2.3.mcpb" >"$FIXTURES/assets/SHA256SUMS"
 edit ".assets[0].digest = \"sha256:$sum\""
 refuses "the bundle holds another version" v1.2.3 "disagree"
+
+release
+touch "$FIXTURES/unattested"
+refuses "a bundle the release workflow did not build" v1.2.3 "not attested"
 
 release
 edit '.assets = []'

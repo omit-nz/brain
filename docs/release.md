@@ -56,7 +56,18 @@ A release that fails any job is not published. Delete the draft, if one was made
 
 ## The MCP Registry listing
 
-Marking a release the latest runs `.github/workflows/registry.yml`, which lists it in the official MCP Registry as `io.github.omit-nz/brain`. The text is `registry/server.json`; the version, link and checksum come from the release (`scripts/registry-entry.sh`), which refuses a release that is not the latest or whose bundle disagrees with its checksums or manifest. A failed run changes nothing in the release. Run it again by hand with `gh workflow run registry.yml --repo omit-nz/brain -f tag=v<version>`. Releases that are only pre-releases are not listed.
+`.github/workflows/registry.yml` lists a release in the official MCP Registry as `io.github.omit-nz/brain`. It runs when a pre-release of a tag that holds the file is marked the latest. The text is `registry/server.json`; the version, link and checksum come from the release (`scripts/registry-entry.sh`), which refuses a release that is not the latest, a bundle that disagrees with its checksums or manifest, or one the release workflow did not attest. A failed run changes nothing in the release. Releases that are only pre-releases are not listed.
+
+It does not run for a release tagged without the file (v0.13.0 and earlier among them), or one marked latest when it already was not a pre-release, and nothing shows that. Run it by hand then, and to retry a listing that failed: `gh workflow run registry.yml --repo omit-nz/brain -f tag=v<version>`.
+
+A listing is permanent: the registry keeps every version, and none can be edited. A change to `registry/server.json`, or to a listed release's assets, reaches the registry with the next version only. A release that is withdrawn (see Rolling back) must be withdrawn there too, or the registry goes on offering its link. An owner of the `omit-nz` organisation does that with the registry's `mcp-publisher`, signed in with a classic token that has `read:org`:
+
+```bash
+mcp-publisher login github --token <token>
+mcp-publisher status --status deleted io.github.omit-nz/brain <version>
+```
+
+Any workflow in any `omit-nz` repository that may ask for an OIDC token can publish under `io.github.omit-nz/`, so the conditions on `registry.yml` prevent mistakes and are not a security boundary.
 
 ## The version
 
@@ -88,6 +99,8 @@ The release key's public half is `crates/brain/src/keys/release.pub`, 32 bytes, 
 `brain.pkg` installs a release into the current person's home only, with no admin password: the release folder becomes `brain-current` in brain's data folder (`~/Library/Application Support/nz.omit.brain/bin/`), and its postinstall links `~/.local/bin/brain` to the binary, the same link `scripts/install.sh` makes, and adds `~/.local/bin` to the PATH in `~/.zprofile` once (a profile it cannot change is said, never a failed install; `scripts/postinstall.test.sh` pins it, and CI's `pkg` job checks the line after the install). It starts nothing; `brain setup` or `brain init`, run from the installed brain, starts the daemon. `pkg/distribution.xml` and `pkg/scripts/postinstall` define it, `scripts/build-pkg.sh` builds it, and CI's `pkg` job builds it unsigned, checks its payload carries no `._` files, installs it into the runner's home as an unprivileged user, checks the PATH line and runs the installed `brain`. A repository rule keeps the package home-only (`the_pkg_installs_for_the_user_only`). Every release from v0.2.0 carries it signed, notarised and stapled, made by `macos-sign` above; there is no unsigned package on a release page.
 
 ## Rolling back
+
+If the release was listed in the MCP Registry, withdraw it there as well ([The MCP Registry listing](#the-mcp-registry-listing)).
 
 `brain update` only moves to a newer version. To roll back, cut a new release from the last good commit with the next patch version after the bad one, so every install moves forward onto it. Its notes list only what is new since the bad tag, so say in its pull request what was taken out. To take a bad release away before many installs reach it, mark it a draft again in GitHub; installs and updates then see the release before it as the newest.
 

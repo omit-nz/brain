@@ -2,7 +2,8 @@ name: registry
 
 # Lists a release in the official MCP Registry once it is marked the latest, which is after it is
 # out: a failure here shows on its own run and holds no release back. Run by hand, with the
-# latest release's tag, to list it again. GitHub's own sign in (OIDC) proves the
+# latest release's tag, to retry a listing that failed. A listed version cannot be changed;
+# docs/release.md says how to withdraw one. GitHub's own sign in (OIDC) proves the
 # io.github.omit-nz name, so there is no secret to hold.
 
 on:
@@ -23,6 +24,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      attestations: read
       id-token: write
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}

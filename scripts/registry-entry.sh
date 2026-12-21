@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Writes the MCP Registry entry for a release from registry/server.json: version, link and
 # checksum come from the release itself. Only the release marked latest is listed, and only when
-# the bundle, its SHA256SUMS line, GitHub's digest and its manifest version agree.
+# the bundle, its SHA256SUMS line, GitHub's digest and its manifest version agree and the release
+# workflow attested the bundle.
 #
 # Usage: registry-entry.sh <tag> <out>
 set -euo pipefail
@@ -31,6 +32,9 @@ digest=$(jq -r .digest <<<"$asset")
 inside=$(unzip -p "$work/$bundle" manifest.json | jq -r .version)
 [ "$listed" = "$sum" ] && [ "$digest" = "sha256:$sum" ] && [ "$inside" = "$version" ] ||
   die "$bundle disagrees: file $sum, SHA256SUMS $listed, GitHub $digest, manifest $inside"
+gh attestation verify "$work/$bundle" --repo "$GITHUB_REPOSITORY" \
+  --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --source-ref "refs/tags/$tag" ||
+  die "$bundle is not attested as built by the release of $tag"
 
 jq --arg v "$version" --arg url "$(jq -r .browser_download_url <<<"$asset")" --arg sum "$sum" '
   .version = $v
