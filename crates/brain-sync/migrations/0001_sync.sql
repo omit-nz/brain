@@ -28,9 +28,8 @@ CREATE TABLE folders (
 -- One row a file of a log. `body_hash` is what is being written and `replaces_hash` what the file
 -- held when the intent was recorded (none when there was no file). `body` is the plaintext merge
 -- base. `written` is 0 from the intent until the file is on disk, and an unwritten row is never
--- read as a delete. A written row goes back to 0 only for a later version (`intend`) or before its
--- file is moved away (`unsettle`). `origin` is `Received` only where sync itself created the file,
--- `Edited` once this computer has sent its own change to one.
+-- read as a delete. `origin` is `Received` only where sync itself created the file, `Edited` once
+-- this computer has sent its own change to one.
 CREATE TABLE files (
     log           TEXT NOT NULL,
     file          TEXT NOT NULL,
@@ -58,13 +57,10 @@ CREATE TABLE consent (
     accepted_ms INTEGER NOT NULL
 ) STRICT;
 
--- The last wipe of a log: the removal it is for, its counts, and the paths it deleted until the
--- receipt is taken. `phase` is `Running` until then and `Finished` after. A finished row stays, so
--- its removal never starts again; only a later removal takes the row over.
+-- A wipe in progress: its counts, and the paths it deleted until the receipt is taken.
 CREATE TABLE wipes (
     log         TEXT PRIMARY KEY,
     removal_seq INTEGER NOT NULL,
-    phase       TEXT NOT NULL CHECK (phase IN ('Running', 'Finished')),
     deleted     INTEGER NOT NULL DEFAULT 0,
     "left"      INTEGER NOT NULL DEFAULT 0,
     waiting     INTEGER NOT NULL DEFAULT 0
@@ -81,12 +77,10 @@ CREATE TABLE settings (
     value INTEGER NOT NULL
 ) STRICT;
 
--- The last refusal a log got, how many times in a row, and whether it has stopped, which it has
--- when the count is `STOP_AFTER` and not before.
+-- The last refusal a log got, how many times in a row, and whether it has stopped.
 CREATE TABLE refusals (
     log     TEXT PRIMARY KEY,
     status  INTEGER NOT NULL,
     count   INTEGER NOT NULL,
-    stopped INTEGER NOT NULL CHECK (stopped IN (0, 1)),
-    CHECK (stopped = (count >= 5))
+    stopped INTEGER NOT NULL CHECK (stopped IN (0, 1))
 ) STRICT;

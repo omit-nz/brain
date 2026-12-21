@@ -64,7 +64,9 @@ fn the_state_is_the_sync_namespace_of_its_own_file() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(ids, ["0001_sync"]);
+    let mut ids = ids;
+    ids.sort();
+    assert_eq!(ids, ["0001_sync", "0002_state_machines"]);
     assert_eq!(MIGRATIONS.namespace, "sync");
 }
 
@@ -394,4 +396,51 @@ fn a_mark_never_makes_or_migrates_the_file() {
         .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
         .unwrap();
     assert_eq!(tables, 1);
+}
+
+/// A file made by the first step alone, as the signed demo build left it: a wipe row without a
+/// phase, and a refusal row whose `stopped` does not match its count.
+#[test]
+fn a_file_made_by_the_first_step_gets_the_phase_and_the_held_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sync.db");
+    {
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(include_str!("../../migrations/0001_sync.sql"))
+            .unwrap();
+        old.execute_batch(
+            "CREATE TABLE schema_migrations (
+                 namespace TEXT NOT NULL, id TEXT NOT NULL, applied_at TEXT NOT NULL,
+                 PRIMARY KEY (namespace, id)
+             );
+             INSERT INTO schema_migrations VALUES ('sync', '0001_sync', '2026-12-20T00:00:00Z');",
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO wipes(log, removal_seq, deleted) VALUES (?1, 7, 2)",
+            [LOG.hex()],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO refusals(log, status, count, stopped) VALUES (?1, 403, 2, 1), (?2, 403, 5, 1)",
+            [LOG.hex(), OTHER.hex()],
+        )
+        .unwrap();
+    }
+
+    let state = State::open(&path).unwrap();
+    // The old row is the wipe in progress: it takes saves for its removal, and no other removal
+    // starts over it.
+    let running = state.wipe(LOG).unwrap().unwrap();
+    assert_eq!((running.removal_seq, running.deleted), (7, 2));
+    state.start_wipe(LOG, 7).unwrap();
+    assert!(state.start_wipe(LOG, 8).is_err());
+    state.finish_wipe(LOG, 7).unwrap();
+    assert!(
+        state.start_wipe(LOG, 7).is_err(),
+        "a finished removal starts again"
+    );
+    // The stopped mark follows the count, not the old row's word.
+    assert_eq!(state.stopped(LOG).unwrap(), None);
+    assert_eq!(state.stopped(OTHER).unwrap(), Some(5));
 }

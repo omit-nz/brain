@@ -13,11 +13,17 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 pub const MIGRATIONS: &Migrations = &Migrations {
     namespace: "sync",
-    steps: &[("0001_sync", include_str!("../migrations/0001_sync.sql"))],
+    steps: &[
+        ("0001_sync", include_str!("../migrations/0001_sync.sql")),
+        (
+            "0002_state_machines",
+            include_str!("../migrations/0002_state_machines.sql"),
+        ),
+    ],
 };
 
 /// How many times in a row a log may get the same refusal before it stops. The CHECK of `refusals`
-/// in `0001_sync.sql` holds the same number.
+/// in `0002_state_machines.sql` holds the same number.
 pub const STOP_AFTER: u32 = 5;
 
 /// How long a write of the mark hook waits for `sync.db`.
