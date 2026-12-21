@@ -6,7 +6,7 @@ use anyhow::Context;
 use brain_index::activity::{Activity, Reported, readable};
 use brain_index::infer::{self, InferBusy, InferClient};
 use brain_index::rerank::{self, Reranker};
-use brain_index::store::{self, Updating};
+use brain_index::store::{self, RecordGone, Updating};
 use brain_index::{
     Index, NOTHING_SHARED, OtherVault, Query, Scope, Scores, Unresolved, embed, is_gap,
 };
@@ -808,9 +808,18 @@ fn index(dirs: &Dirs) -> anyhow::Result<Index> {
 /// The index, to answer `asking` from: refused while it holds another vault's notes. With no id a
 /// person at a terminal is read as themselves, and a pipe as no one in particular.
 fn reader(dirs: &Dirs, config: &Config, asking: Option<&str>) -> anyhow::Result<Index> {
+    reader_for(
+        dirs,
+        config,
+        &callers::resolve(&dirs.data, asking, callers::at_terminal()),
+    )
+}
+
+/// `reader`, for an asker already resolved.
+fn reader_for(dirs: &Dirs, config: &Config, asker: &callers::Asker) -> anyhow::Result<Index> {
     let idx = index(dirs)?;
     idx.check(&config.vault)?;
-    callers::resolve(&dirs.data, asking, callers::at_terminal()).apply(&idx)?;
+    asker.apply(&idx)?;
     Ok(idx)
 }
 
@@ -2270,16 +2279,26 @@ fn due(
 fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
-    let resolved = reader(dirs, &config, asking).and_then(|idx| idx.resolve(target, clock.today()));
-    let person = matches!(
-        callers::resolve(&dirs.data, asking, callers::at_terminal()),
-        callers::Asker::Person
-    );
-    // An index brain cannot read tells the person why; anyone else is answered as a name no note
-    // has, so a broken index says nothing of what a name would have found. An index of another
-    // vault is refused to every door alike, and names no note.
+    // Who asks, read once for the whole answer.
+    let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    let person = matches!(asker, callers::Asker::Person);
+    let resolved =
+        reader_for(dirs, &config, &asker).and_then(|idx| idx.resolve(target, clock.today()));
+    // Only a failure to read the index is hidden: for anyone but the person it answers as a name
+    // no note has. Its near list is empty by design, since a model that cannot read the index is
+    // told nothing of the vault. What names no note passes as it is: a miss, an index of another
+    // vault, and an index that is being made or brought up to date or is busy, which are states to
+    // ask again in. A record whose file is not there is a failure, and is hidden.
     let plain = |e: anyhow::Error| -> anyhow::Error {
+        let updating =
+            e.downcast_ref::<Updating>().is_some() && e.downcast_ref::<RecordGone>().is_none();
+        let busy = e.chain().any(|c| {
+            c.downcast_ref::<rusqlite::Error>()
+                .is_some_and(|r| r.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy))
+        });
         if person
+            || updating
+            || busy
             || e.downcast_ref::<Unresolved>().is_some()
             || e.chain().any(|c| c.is::<OtherVault>())
         {
@@ -2305,7 +2324,6 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
             {
                 return Err(e);
             }
-            let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
             let file = vault.root.join(target).symlink_metadata();
             if !asker.meets_every_floor() || !file.is_ok_and(|m| !m.is_dir()) {
                 return Err(plain(e));
@@ -2316,17 +2334,18 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
     };
     // What the asker may not read answers as a file that is not there: as the miss, when the
     // name missed, so a tagged file is not told from no file.
-    let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
     let sight = Sight::of(&dirs.data, &asker, &config.vault);
     // A name the index answered, for a file the asker may not read now: the same miss, with that
     // note left out of the near ones.
     let miss = |missed: Option<anyhow::Error>| -> anyhow::Error {
         match missed {
             Some(e) => e,
-            None => match reader(dirs, &config, asking).and_then(|idx| idx.missed(target, &path)) {
-                Ok(miss) => miss.into(),
-                Err(e) => plain(e),
-            },
+            None => {
+                match reader_for(dirs, &config, &asker).and_then(|idx| idx.missed(target, &path)) {
+                    Ok(miss) => miss.into(),
+                    Err(e) => plain(e),
+                }
+            }
         }
     };
     if !sight.shows(&vault, Path::new(&path)) {

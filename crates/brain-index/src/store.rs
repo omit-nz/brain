@@ -183,6 +183,23 @@ impl fmt::Display for Updating {
 
 impl std::error::Error for Updating {}
 
+/// Context on an `Updating` whose file is not there at all, rather than being made or brought up
+/// to date: a door that keeps the index's state from a model can tell the two apart by type.
+/// Shown as `Updating` is, so nothing a reader says changes.
+#[derive(Debug)]
+pub struct RecordGone;
+
+impl fmt::Display for RecordGone {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&Updating, f)
+    }
+}
+
+/// `Updating`, for a file of the record that is not there.
+pub(crate) fn record_gone() -> anyhow::Error {
+    anyhow::Error::new(Updating).context(RecordGone)
+}
+
 /// How long a gone note that held what the person told brain is named before its paths are
 /// hashed.
 pub const NAMED_FOR: SignedDuration = SignedDuration::from_hours(24 * 7);

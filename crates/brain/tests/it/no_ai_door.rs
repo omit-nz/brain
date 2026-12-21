@@ -268,8 +268,43 @@ fn no_door_tells(h: &Home, callers: &[Seat]) {
     assert!(person(h, &["due"]).contains(DIARY));
     let theirs = person(h, &["confirm", "Diary"]);
     assert!(theirs.contains(&format!("Confirmed: {DIARY}.")), "{theirs}");
+    // An index that is updating or busy is a state to try again in, not a miss: a model asking
+    // for an existing note by its id is told what the person is told.
+    let open = id_of(h, PLAIN, OPEN);
+    let miss = said(&piped(h, callers[0], &["show", "Kumquat"])).replace("Kumquat", "NAME");
+    let theirs = || {
+        let mut c = h.command();
+        c.args(["show", &open]);
+        said(&typed(c, ""))
+    };
+    let conn = rusqlite::Connection::open(h.index_db()).unwrap();
+    conn.execute("DELETE FROM meta WHERE key = 'index_ready'", [])
+        .unwrap();
+    drop(conn);
+    let updating = theirs();
+    assert!(updating.contains("update its record"), "{updating}");
+    for &caller in callers {
+        let told = said(&piped(h, caller, &["show", &open]));
+        assert_ne!(told.replace(&open, "NAME"), miss, "{caller:?} updating");
+        assert_eq!(told, updating, "{caller:?} updating");
+    }
+    h.run(&["index"]);
+    let holder = rusqlite::Connection::open(h.index_db()).unwrap();
+    holder
+        .execute_batch(
+            "PRAGMA locking_mode = EXCLUSIVE; INSERT INTO meta(key, value) VALUES ('held', '1');",
+        )
+        .unwrap();
+    let busy = theirs();
+    assert!(busy.contains("locked"), "{busy}");
+    for &caller in callers {
+        let told = said(&piped(h, caller, &["show", &open]));
+        assert_ne!(told.replace(&open, "NAME"), miss, "{caller:?} busy");
+        assert_eq!(told, busy, "{caller:?} busy");
+    }
+    drop(holder);
     // With no index to read, `show` tells a model nothing new: a tagged file and a name no note
-    // has both answer as a plain miss does.
+    // has both answer as a plain miss does, which names no near note, and no index is read.
     let plain: Vec<String> = callers
         .iter()
         .map(|&caller| said(&piped(h, caller, &["show", "Kumquat"])).replace("Kumquat", "NAME"))
@@ -279,6 +314,11 @@ fn no_door_tells(h: &Home, callers: &[Seat]) {
         for name in [DIARY, "Kumquat"] {
             let told = said(&piped(h, caller, &["show", name])).replace(name, "NAME");
             assert_eq!(&told, plain, "{caller:?} show {name} with no index");
+            // The plain miss with nothing after it: no near note is listed.
+            assert!(
+                !told.contains("Near notes") && told.lines().count() == 1,
+                "{told}"
+            );
         }
     }
     assert!(person(h, &["show", DIARY]).contains(SECRET));

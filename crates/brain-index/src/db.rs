@@ -204,7 +204,7 @@ pub fn open_current(
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = match Connection::open_with_flags(path, flags) {
         Ok(conn) => conn,
-        Err(e) if gone(&e, path) => return Err(crate::store::Updating.into()),
+        Err(e) if gone(&e, path) => return Err(crate::store::record_gone()),
         Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
     };
     conn.busy_timeout(busy)?;
@@ -245,7 +245,7 @@ pub fn attach(
     wait_at_gate(GATE);
     match conn.execute("ATTACH DATABASE ?1 AS ?2", [uri(path), schema.to_string()]) {
         Ok(_) => {}
-        Err(e) if gone(&e, path) => return Err(crate::store::Updating.into()),
+        Err(e) if gone(&e, path) => return Err(crate::store::record_gone()),
         Err(e) => return Err(e).with_context(|| format!("attaching {}", path.display())),
     }
     conn.pragma_update(Some(schema), "synchronous", "FULL")?;
@@ -264,7 +264,11 @@ const GATE: &str = "BRAIN_TEST_OPEN_EXISTING_GATE";
 fn current_there(path: &Path) -> anyhow::Result<()> {
     let there = tighten_private_file(path)
         .with_context(|| format!("making {} owner-only", path.display()))?;
-    if !there || !std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0) {
+    // Not there at all is a record gone; there and empty is one a writer is still making.
+    if !there {
+        return Err(crate::store::record_gone());
+    }
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0) {
         return Err(crate::store::Updating.into());
     }
     Ok(())
