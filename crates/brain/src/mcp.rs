@@ -21,14 +21,13 @@ use anyhow::Context;
 use brain::brief;
 use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
 use brain::update;
-use brain_index::OtherVault;
 use brain_index::activity::{Activity, Reported};
 use brain_index::db::Newer;
 use brain_index::infer::{InferBusy, InferClient};
-use brain_index::people::acknowledge_loss;
 use brain_index::rerank::Reranker;
-use brain_index::store::{FENCE_LOSS, Lost, Store, Updating};
+use brain_index::store::{FENCE_LOSS, Lost, Updating};
 use brain_index::{Due, Hit, Index, NOTHING_SHARED, Query, Scope, embed, is_gap, sessions};
+use brain_index::{OtherVault, Unresolved};
 use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::Clock;
@@ -66,6 +65,7 @@ use crate::out::terminal;
 use crate::plugin;
 use crate::post_write::{capped, quoted};
 use crate::room::{self, Post};
+use crate::scheduled;
 use crate::share;
 use crate::slips;
 use crate::tutorial;
@@ -717,9 +717,26 @@ struct CaptureArgs {
     kind: Option<KindArg>,
 }
 
+/// The notes a name could have meant, each in its fence: their titles are data.
+fn fenced(miss: &Unresolved) -> String {
+    let mut said = cut(&miss.said(), ERROR_BYTES);
+    let listed: Vec<_> = miss.listed().collect();
+    for (at, n) in listed.iter().enumerate() {
+        let note = fence_ref(n.note, &n.path, &n.title, Some(n.kind));
+        // A list of notes, so it has a reply's room, not an error's.
+        if said.len() + note.len() + MORE_BYTES >= REPLY_BYTES {
+            said.push_str(&format!("\nand {} more", listed.len() - at));
+            break;
+        }
+        said.push('\n');
+        said.push_str(&note);
+    }
+    said
+}
+
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct CorrectArgs {
-    /// The id, or the path in the vault, of the wrong or replaced note.
+    /// The wrong or replaced note: its id, its path in the vault, or its title.
     #[serde(serialize_with = "calls::counted")]
     target: String,
     /// What is true now, with whatever of that note still holds.
@@ -729,7 +746,7 @@ struct CorrectArgs {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct ConfirmArgs {
-    /// The note's id or its path in the vault, or `fence_loss` for that notice.
+    /// The note's id, path in the vault or title, or `fence_loss` for that notice.
     #[serde(serialize_with = "calls::counted")]
     target: String,
 }
@@ -794,6 +811,10 @@ struct RoomPostArgs {
     /// Who is posting, when this session posts under a name of its own.
     #[serde(rename = "as")]
     author: Option<String>,
+    /// Post it then instead of now: "YYYY-MM-DD HH:MM" in this computer's time, or RFC 3339.
+    /// Open a reminder to yourself with "For <your name>".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -1105,7 +1126,8 @@ impl Server {
                     Some(other) => rebuilding(&state.dirs, other),
                     None => newer_message(&e).unwrap_or_else(|| format!("{e:#}")),
                 };
-                cut(&said, ERROR_BYTES)
+                e.downcast_ref::<Unresolved>()
+                    .map_or_else(|| cut(&said, ERROR_BYTES), fenced)
             };
             let updating = || {
                 Ok(crate::out::updating(&state.dirs, || {
@@ -1285,16 +1307,7 @@ impl Server {
     async fn confirm(&self, Parameters(a): Parameters<ConfirmArgs>) -> Result<String, String> {
         self.blocking("confirm", a, |s, a| {
             if a.target == FENCE_LOSS {
-                let store = Store::open(&s.data)?;
-                anyhow::ensure!(
-                    acknowledge_loss(&store)?,
-                    "no fence_loss notice is waiting for a yes"
-                );
-                return Ok(
-                    "Noted: brain may record people again, apart from those it knows said no. \
-                     Past sessions stay as they are."
-                        .into(),
-                );
+                return Ok(capture::accept_fence_loss(&s.data)?.into());
             }
             let config = Config::load(&s.dirs)?;
             let vault = Vault::open(&config.vault)?;
@@ -1384,7 +1397,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Post a message to a room (squads unless named) for this person's other sessions to read."
+        description = "Post a message to a room (squads unless named) for this person's other sessions to read. With at, it is posted later: use it to be reminded, or to have another session woken, at a time."
     )]
     async fn room_post(&self, Parameters(a): Parameters<RoomPostArgs>) -> Result<String, String> {
         self.blocking("room_post", a, |s, a| {
@@ -1395,6 +1408,34 @@ impl Server {
                 .author
                 .as_deref()
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
+            if let Some(at) = &a.at {
+                let tz = jiff::tz::TimeZone::system();
+                let held = scheduled::schedule(
+                    &vault,
+                    &s.data,
+                    &guard,
+                    s.clock.now(),
+                    &tz,
+                    &scheduled::Ask {
+                        room: name,
+                        author,
+                        me: &me,
+                        text: &a.text,
+                        title: a.title.as_deref(),
+                        kind: None,
+                        at,
+                    },
+                )?;
+                let mut reply = format!(
+                    "Held {} for {} in {name}.",
+                    held.id,
+                    scheduled::local(held.at, &tz)
+                );
+                if !daemon::running(&s.dirs) {
+                    reply.push_str("\nNothing will be posted until brain's daemon is running.");
+                }
+                return Ok(reply);
+            }
             let p = room::post(
                 &vault,
                 &s.data,

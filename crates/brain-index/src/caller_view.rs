@@ -70,6 +70,18 @@ pub(crate) fn view(floors: bool) -> &'static str {
 }
 
 impl Index {
+    /// Whether the index holds a note under the folder `key`, in normal form.
+    pub(crate) fn holds_under(&self, key: &str) -> anyhow::Result<bool> {
+        let under = [key.to_string()];
+        let mut st = self.conn.prepare("SELECT path FROM main.notes")?;
+        for path in st.query_map([], |r| r.get::<_, String>(0))? {
+            if held(&under, &HashSet::new(), &path?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Every folder with a floor in force, for `floored`; read at open, so a share never meets a
     /// floored note whoever asks.
     pub(crate) fn load_floored(&self) -> anyhow::Result<()> {
