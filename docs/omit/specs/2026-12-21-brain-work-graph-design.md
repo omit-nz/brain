@@ -26,7 +26,9 @@ The same mechanics run any workload: a hard date, things that must happen before
 - Principle 3 (no commands for the person). The person reads promises and answers decisions in a browser view; an agent does the rest through tools.
 - Principle 5 (local first). The graph lives in `brain.db` on the person's computer. Nothing leaves it.
 - Principle 6 (consent). Nothing is hard-deleted: a dropped node stays in history, and every write is a batch that can be undone.
-- Model agnostic. Health, tier and every threshold are rules in code. A model may fill a node in; it never decides a state, a health or a tier.
+- Principle 9 (model agnostic). Health, tier and every threshold are rules in code. A model may fill a node in; it never decides a state, a health or a tier.
+
+Bends principle 3 until the view ships: in Phase 1a and 1b the person has only the `brain work` commands and the agent's read tool, and the browser view arrives in 1c (4 Jan, or a static page before the host exists) and the editable one in Phase 2. It bends nothing else. Principle 1 is not touched because the graph adds no second list of anything a person already keeps: rules stay their notes and roadmap items stay the map's files. Principle 2 because health is computed on read, with no daemon pass, and the only background work is a held room post. Principle 4 because Phase 1 ships the whole path (write, health, view) before any tuning. Principle 7 because the graph changes no search, index or note path. Principle 8 because the spec is design only and no public line changes until a release carries it.
 
 ## Goals
 
