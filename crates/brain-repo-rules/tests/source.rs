@@ -1150,7 +1150,8 @@ const HTTP_CLIENTS: [&str; 8] = [
 
 /// Only `brain` lists an HTTP client, and only the one its usage report is held to, by its name
 /// or renamed, in its own manifest or the workspace's table. A client another dependency brings
-/// along (self_update's, in `brain`) is not read here.
+/// along (self_update's, in `brain`) is not read here. `hyper` with its defaults off and no
+/// `client` feature is a server only (`brain remote`'s), so it is not a client.
 fn http_clients(workspace: &toml::Table, manifests: &[(String, toml::Table)]) -> Vec<String> {
     fn listed(workspace: &toml::Table, table: &toml::Table, out: &mut Vec<String>) {
         for (key, value) in table {
@@ -1166,7 +1167,20 @@ fn http_clients(workspace: &toml::Table, manifests: &[(String, toml::Table)]) ->
                         _ => spec,
                     };
                     let package = declared.get("package").and_then(toml::Value::as_str);
-                    package.unwrap_or(dep).to_string()
+                    let package = package.unwrap_or(dep);
+                    let features = declared.get("features").and_then(toml::Value::as_array);
+                    let defaults = declared
+                        .get("default-features")
+                        .and_then(toml::Value::as_bool);
+                    let server_only = package == "hyper"
+                        && defaults == Some(false)
+                        && features
+                            .is_some_and(|f| !f.iter().any(|f| f.as_str() == Some("client")));
+                    if server_only {
+                        "a hyper server".to_string()
+                    } else {
+                        package.to_string()
+                    }
                 }));
             } else {
                 listed(workspace, inner, out);
@@ -1215,9 +1229,20 @@ fn only_brain_lists_an_http_client() {
     assert_eq!(http_clients(&workspace, &planted).len(), 6);
     let kept = [manifest(
         "brain",
-        "[dependencies]\nreqwest.workspace = true\nserde = \"1\"",
+        "[dependencies]\nreqwest.workspace = true\nserde = \"1\"\nhyper = { version = \"1\", default-features = false, features = [\"server\"] }",
     )];
     assert_eq!(http_clients(&workspace, &kept), Vec::<String>::new());
+    let clients = [
+        manifest(
+            "brain",
+            "[dependencies]\nhyper = { version = \"1\", default-features = false, features = [\"server\", \"client\"] }",
+        ),
+        manifest(
+            "brain",
+            "[dependencies]\nhyper = { version = \"1\", features = [\"server\"] }",
+        ),
+    ];
+    assert_eq!(http_clients(&workspace, &clients).len(), 2);
 }
 
 #[test]
