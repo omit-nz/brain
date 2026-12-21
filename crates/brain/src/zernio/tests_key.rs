@@ -9,7 +9,7 @@ use brain_platform::fs::create_dir_private;
 
 use super::client::Client;
 use super::tests::{
-    API, BASE, BASE2, Fake, FakeSecrets, KEY, POSTS_1, chosen, fake, note_text, run,
+    API, BASE, BASE2, Fake, FakeSecrets, POSTS_1, chosen, fake, note_text, run, test_key,
 };
 use super::{Key, connect};
 use crate::config::Config;
@@ -68,14 +68,15 @@ fn holds(bytes: &[u8], key: &str) -> bool {
 
 #[test]
 fn key_is_stored_in_the_secret_store_not_a_file() {
+    let k = test_key();
     let (dir, dirs) = home();
     let s = FakeSecrets::default();
-    let (r, said) = connect_with(&dirs, &fake(), &s, &format!("{KEY}\n1 2\n"));
+    let (r, said) = connect_with(&dirs, &fake(), &s, &format!("{k}\n1 2\n"));
     assert_eq!(r.unwrap(), chosen(), "{said}");
-    assert_eq!(s.kept.borrow().as_deref(), Some(KEY));
+    assert_eq!(s.kept.borrow().as_deref(), Some(k.as_str()));
     assert_eq!(Config::load(&dirs).unwrap().feed.zernio.accounts, chosen());
     for (path, bytes) in every_file(dir.path()) {
-        assert!(!holds(&bytes, KEY), "the key is in {}", path.display());
+        assert!(!holds(&bytes, &k), "the key is in {}", path.display());
     }
     assert!(
         said.contains("1. instagram: @garden.notes (Garden Notes), 1520 followers"),
@@ -89,26 +90,27 @@ fn key_is_stored_in_the_secret_store_not_a_file() {
 
 #[test]
 fn bad_key_stores_nothing() {
+    let k = test_key();
     let (_dir, dirs) = home();
     let s = FakeSecrets::default();
     let t = Fake::default().on(
         "/accounts",
         401,
-        &format!(r#"{{"error":"invalid key {KEY}"}}"#),
+        &format!(r#"{{"error":"invalid key {k}"}}"#),
     );
-    let (r, said) = connect_with(&dirs, &t, &s, &format!("{KEY}\nall\n"));
+    let (r, said) = connect_with(&dirs, &t, &s, &format!("{k}\nall\n"));
     let e = format!("{:#}", r.unwrap_err());
     assert_eq!(e, "Zernio did not accept this key. Nothing was kept.");
     assert!(s.kept.borrow().is_none());
     assert!(Config::load(&dirs).unwrap().feed.zernio.accounts.is_empty());
-    assert!(!said.contains(KEY));
+    assert!(!said.contains(k.as_str()));
 
     // No store on this computer: refused, and nothing written anywhere else.
     let refusing = FakeSecrets {
         refuse: true,
         ..FakeSecrets::default()
     };
-    let (r, _) = connect_with(&dirs, &fake(), &refusing, &format!("{KEY}\nall\n"));
+    let (r, _) = connect_with(&dirs, &fake(), &refusing, &format!("{k}\nall\n"));
     let e = format!("{:#}", r.unwrap_err());
     assert!(
         e.contains("only in this computer's secret store") && e.ends_with("Nothing was kept."),
@@ -119,17 +121,18 @@ fn bad_key_stores_nothing() {
 
 #[test]
 fn reconnect_replaces_key_and_choice() {
+    let k = test_key();
     let (_dir, dirs) = home();
     let s = FakeSecrets::default();
-    connect_with(&dirs, &fake(), &s, &format!("{KEY}\nall\n"))
+    connect_with(&dirs, &fake(), &s, &format!("{k}\nall\n"))
         .0
         .unwrap();
     assert_eq!(Config::load(&dirs).unwrap().feed.zernio.accounts.len(), 3);
-    let second = "zk_live_SECONDfakeKEY9876543210";
+    let second = ["zk", "live", "SECONDfake", "KEY", "9876543210"].join("_");
     connect_with(&dirs, &fake(), &s, &format!("{second}\n2\n"))
         .0
         .unwrap();
-    assert_eq!(s.kept.borrow().as_deref(), Some(second));
+    assert_eq!(s.kept.borrow().as_deref(), Some(second.as_str()));
     assert_eq!(
         Config::load(&dirs).unwrap().feed.zernio.accounts,
         ["acc_yt"]
@@ -138,9 +141,10 @@ fn reconnect_replaces_key_and_choice() {
 
 #[test]
 fn no_plaintext_key_on_disk() {
+    let k = test_key();
     let (dir, dirs) = home();
     let s = FakeSecrets::default();
-    connect_with(&dirs, &fake(), &s, &format!("{KEY}\n1 2\n"))
+    connect_with(&dirs, &fake(), &s, &format!("{k}\n1 2\n"))
         .0
         .unwrap();
     let vault = dir.path().join("vault");
@@ -151,18 +155,19 @@ fn no_plaintext_key_on_disk() {
     assert!(files.iter().any(|(p, _)| p.ends_with("config.toml")));
     assert!(files.iter().any(|(p, _)| p.ends_with("2026-W51.md")));
     for (path, bytes) in files {
-        assert!(!holds(&bytes, KEY), "the key is in {}", path.display());
+        assert!(!holds(&bytes, &k), "the key is in {}", path.display());
     }
 }
 
 #[test]
 fn key_never_appears_in_errors_or_notes() {
+    let k = test_key();
     // A failing call whose body and network error both echo the key.
-    let echo = format!(r#"{{"error":"bad request for {KEY}"}}"#);
+    let echo = format!(r#"{{"error":"bad request for {k}"}}"#);
     let p1_fails = fake().on("/analytics?postId=p1", 500, &echo);
     let p = run(&p1_fails, &chosen());
     let failing = Fake::default().on("/accounts", 500, &echo);
-    let key = Key::parse(KEY).unwrap();
+    let key = Key::parse(&k).unwrap();
     let client = Client::new(&failing, API, &key, &failing);
     let error = client.accounts().unwrap_err().to_string();
     let nothing = Fake::default();
@@ -172,7 +177,7 @@ fn key_never_appears_in_errors_or_notes() {
     let echoed = fake().on(
         "/posts?limit=100&page=1",
         200,
-        &POSTS_1.replace("Seed swap", KEY),
+        &POSTS_1.replace("Seed swap", &k),
     );
     let ok = run(&echoed, &chosen());
     let mut said = vec![
@@ -192,19 +197,20 @@ fn key_never_appears_in_errors_or_notes() {
     );
     assert!(note_text(&p).contains("Not read:"), "{}", note_text(&p));
     for s in &said {
-        assert!(!s.contains(KEY), "the key is in: {s}");
+        assert!(!s.contains(k.as_str()), "the key is in: {s}");
     }
     // The key went to Zernio's base alone, as the bearer, every time.
     let calls = echoed.calls.borrow();
     assert!(
         calls
             .iter()
-            .all(|(u, k, _)| (u.starts_with(BASE) || u.starts_with(BASE2)) && k == KEY)
+            .all(|(u, sent, _)| (u.starts_with(BASE) || u.starts_with(BASE2)) && *sent == k)
     );
 }
 
 #[test]
 fn client_makes_no_write_call() {
+    let k = test_key();
     // The transport brain hands a key to has one method, a GET, and the real one asks its HTTP client for
     // nothing else.
     let source = include_str!("client.rs");
@@ -221,7 +227,7 @@ fn client_makes_no_write_call() {
     // A whole connect and pull asks only for paths that read.
     let (_dir, dirs) = home();
     let t = fake();
-    connect_with(&dirs, &t, &FakeSecrets::default(), &format!("{KEY}\nall\n"))
+    connect_with(&dirs, &t, &FakeSecrets::default(), &format!("{k}\nall\n"))
         .0
         .unwrap();
     run(&t, &chosen());
@@ -240,13 +246,14 @@ fn client_makes_no_write_call() {
 
 #[test]
 fn bad_config_save_keeps_no_key() {
+    let k = test_key();
     let (_dir, dirs) = home();
     let s = FakeSecrets::default();
     // A folder where the config file goes: it can be neither read nor saved.
     let config = dirs.config.join("config.toml");
     brain_platform::fs::remove(&config).unwrap();
     create_dir_private(&config).unwrap();
-    let (r, _) = connect_with(&dirs, &fake(), &s, &format!("{KEY}\n1 2\n"));
+    let (r, _) = connect_with(&dirs, &fake(), &s, &format!("{k}\n1 2\n"));
     assert!(
         r.is_err(),
         "a connect whose config cannot be saved succeeded"

@@ -15,7 +15,10 @@ use super::pull::{Ask, Got, Origin, Week, pull};
 use super::{Key, Secrets};
 use crate::import::provider::write;
 
-pub(super) const KEY: &str = "zk_live_Q7fakeKEYdoNotUse0123456789";
+/// The fake key, put together at run time so no key shaped text sits in the repository.
+pub(super) fn test_key() -> String {
+    ["zk", "live", "Q7fake", "KEY", "doNotUse", "0123456789"].join("_")
+}
 pub(super) const BASE: &str = "https://zernio.invalid/api/v1";
 pub(super) const BASE2: &str = "https://api.zernio.invalid/v2";
 pub(super) const API: Api<'static> = Api {
@@ -188,7 +191,7 @@ pub(super) fn chosen() -> Vec<String> {
 }
 
 pub(super) fn run(t: &Fake, chosen: &[String]) -> super::pull::Pulled {
-    let key = Key::parse(KEY).unwrap();
+    let key = Key::parse(&test_key()).unwrap();
     pull(&Ask {
         client: Client::new(t, API, &key, t),
         chosen,
@@ -435,7 +438,7 @@ fn analytics_calls_stay_under_the_rate_limit() {
 
     // Twice in a row: the pull says try again later.
     let t = fake().at(&format!("{BASE}/accounts"), vec![(429, busy.into())]);
-    let key = Key::parse(KEY).unwrap();
+    let key = Key::parse(&test_key()).unwrap();
     let e = Client::new(&t, API, &key, &t).accounts().unwrap_err();
     assert_eq!(e.to_string(), "Zernio is busy; try again later");
     assert_eq!(t.calls.borrow().len(), 2);
