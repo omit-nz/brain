@@ -26,6 +26,10 @@ const READS: &[&str] = &[
     "Windows.Graphics.Capture",
     "GraphicsCaptureItem",
     "IGraphicsCaptureItemInterop",
+    "BitBlt",
+    "StretchBlt",
+    "GetDIBits",
+    "PrintWindow",
     // Linux: the accessibility tree's text, an X11 window's pixels, and a Wayland desktop's
     // screenshot and screen cast doors.
     "TextProxy",
@@ -115,6 +119,40 @@ fn no_screen_code_reads_text_or_pixels() {
         "use windows::Graphics::Capture::Session;",
     );
     assert_eq!(screen_reads(&[path]).len(), 1);
+}
+
+#[test]
+fn windows_pixel_reads_are_refused() {
+    let dir = "crates/brain-platform/src/screen/windows/";
+    for (name, line) in [
+        (
+            "BitBlt",
+            "unsafe { BitBlt(dc, 0, 0, w, h, screen, 0, 0, SRCCOPY) };",
+        ),
+        (
+            "StretchBlt",
+            "use windows_sys::Win32::Graphics::Gdi::StretchBlt;",
+        ),
+        (
+            "GetDIBits",
+            "let rows = unsafe { Gdi::GetDIBits(dc, bitmap, 0, h, bits, info, 0) };",
+        ),
+        (
+            "PrintWindow",
+            "unsafe { PrintWindow(hwnd, dc, PW_RENDERFULLCONTENT) };",
+        ),
+    ] {
+        let planted = src("brain-platform", &format!("{dir}planted.rs"), line);
+        assert_eq!(
+            screen_reads(&[planted]),
+            [format!("{dir}planted.rs: {name}")],
+            "{name}"
+        );
+    }
+    for harmless in ["PrintWindowTitle", "bitblt_count", "GetDIBitsLater"] {
+        let planted = src("brain-platform", &format!("{dir}planted.rs"), harmless);
+        assert_eq!(screen_reads(&[planted]), Vec::<String>::new(), "{harmless}");
+    }
 }
 
 #[test]
