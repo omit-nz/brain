@@ -51,7 +51,7 @@ waits=$(awk -v exclude="$draft_exclude" '
   }
   /^jobs:$/ {jobs=1; next}
   !jobs || /^ *#/ {next}
-  /^  [^ ].*:$/ {close_job(); job=$1; next}
+  /^  [^ ]/ {close_job(); job=$1}
   /^    if: .*!github\.event\.pull_request\.draft/ {skips=1}
   $0 == exclude {excludes=1; next}
   {
@@ -66,7 +66,22 @@ waits=$(awk -v exclude="$draft_exclude" '
   /^ *(- )?include:/ {other=1}
   END {close_job()}' "$ci" | tr -d '\n')
 [ -z "$waits" ] || { echo "a draft would wait for a macOS or Windows runner: $waits" >&2; exit 1; }
-# A job that needs another is skipped with it, so only the two that carry a condition may.
+# A required check must not pass without its tests: no failure is forgiven, and no one-line cargo step
+# of the test job is held to some systems.
+if grep -E '^ +(- )?continue-on-error:' "$ci"; then
+  echo "a ci job or step forgives a failure" >&2
+  exit 1
+fi
+held=$(awk '
+  function close_step() { if (cargo && cond) print name; cargo = cond = 0 }
+  /^  [^ ]/ {close_step(); on = ($0 == "  test:"); next}
+  !on {next}
+  /^      - / {close_step()}
+  /^(      - |        )if:/ {cond=1}
+  /^(      - |        )run: cargo (fmt|clippy|nextest|test) / {cargo=1; name=$0}
+  END {close_step()}' "$ci")
+[ -z "$held" ] || { echo "a test step runs on some systems only: $held" >&2; exit 1; }
+# A job that needs another is skipped with it, so of the three that carry a condition only pkg and meet may.
 needing=$(awk '/^  [a-z-]+:$/{job=$1} /^    needs:/{print job}' "$ci" | tr -d '\n')
 [ "$needing" = "pkg:meet:" ] || { echo "a job other than pkg and meet needs another: $needing" >&2; exit 1; }
 if awk '/^  pkg:$/{on=1;next} /^  [a-z-]+:$/{on=0} on' "$ci" | grep -E '^ {6,}(- )?if:'; then
@@ -132,7 +147,18 @@ if [ -z "${CI_YML:-}" ]; then
     's/^        os: \[macos-15, ubuntu-24.04, windows-2025\]$/        os: [macos-15, ubuntu-24.04, windows-2025, macos-26]/' \
     's/^        exclude: .*/&\
         include: [{os: macos-15}]/' \
-    '/^    types: /{h;d;}; /^  merge_group:$/{p;x;}'; do
+    '/^    types: /{h;d;}; /^  merge_group:$/{p;x;}' \
+    's/^  wasm:$/  extra: # a comment\
+    runs-on: macos-15\
+  wasm:/' \
+    's/^  wasm:$/  extra: {runs-on: macos-15, steps: []}\
+  wasm:/' \
+    's/^  test:$/&\
+    continue-on-error: true/' \
+    's/^      - run: cargo nextest run --workspace --locked$/&\
+        if: matrix.os == '"'"'ubuntu-24.04'"'"'/' \
+    's/^      - run: cargo clippy --workspace --all-targets --locked -- -D warnings$/      - if: matrix.os == '"'"'ubuntu-24.04'"'"'\
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings/'; do
     sed "$skips" "$ci" >"$planted"
     ! cmp -s "$ci" "$planted" || { echo "nothing to plant on: $skips" >&2; exit 1; }
     if CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null 2>&1; then
