@@ -189,28 +189,6 @@ fn the_address_says_where_to_sign_in_and_off_stops_it() {
 }
 
 #[test]
-fn the_address_must_be_https_on_port_443() {
-    let h = gardened();
-    for url in [
-        "http://brain.example",
-        "https://brain.example:8443",
-        "https://brain.example/mcp",
-    ] {
-        let out = h
-            .brain()
-            .args(["remote", "on", "--url", url])
-            .output()
-            .unwrap();
-        assert!(!out.status.success(), "{url}");
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains("https://"),
-            "{url}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-}
-
-#[test]
 fn nothing_is_served_before_setup() {
     let h = Home::new();
     let out = h

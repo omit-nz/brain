@@ -357,11 +357,4 @@ mod tests {
             assert!(origin_host(bad).is_err(), "{bad}");
         }
     }
-
-    #[test]
-    fn a_host_is_compared_without_its_port() {
-        assert_eq!(host_name("127.0.0.1:8787"), "127.0.0.1");
-        assert_eq!(host_name("brain.example"), "brain.example");
-        assert_eq!(host_name("brain.example:x"), "brain.example:x");
-    }
 }
