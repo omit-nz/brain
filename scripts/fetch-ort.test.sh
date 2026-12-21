@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests for fetch-ort.sh with curl stubbed to serve packages made here, the script's pins rewritten
 # to those packages' hashes, and a PATH that holds no working unzip: the Windows runner image of
-# 7 Dec 2026 has none in Git Bash, and the script must stage the libraries without it. Runs on Linux
-# and macOS.
+# 7 Dec 2026 has none in Git Bash, and the script must stage the libraries without it. What the real
+# script stages is also held to NOTICE: the licence files it lists under lib/, and the version of
+# every package downloaded. Runs on Linux and macOS.
 #
 # Usage: fetch-ort.test.sh
 # The stubs are written with single quotes on purpose: their dollar signs are the stubs' own.
@@ -61,7 +62,27 @@ PY
 for tool in mktemp rm mkdir basename cut cp python3 sha256sum shasum; do
   if found=$(command -v "$tool"); then ln -s "$found" "$box/bin/$tool"; fi
 done
-printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; url=$1; shift; done\ncp "%s/${url##*/}" "$out"\n' "$box/served" >"$box/bin/curl"
+# The packages the stub serves, each with the NOTICE entry that covers it. Every URL the script asks
+# for is recorded, and any other download fails, as curl -f fails on a 404.
+known=(
+  "microsoft.ml.onnxruntime 1.24.2 ONNX Runtime"
+  "microsoft.ml.onnxruntime.directml 1.24.2 ONNX Runtime"
+  "microsoft.ai.directml 1.15.4 DirectML"
+)
+for package in "${known[@]}"; do
+  read -r id version _ <<<"$package"
+  echo "https://api.nuget.org/v3-flatcontainer/$id/$version/$id.$version.nupkg"
+done >"$box/known-urls"
+cat >"$box/bin/curl" <<STUB
+#!/bin/sh
+while [ \$# -gt 0 ]; do [ "\$1" = -o ] && out=\$2; url=\$1; shift; done
+echo "\$url" >>"$box/urls"
+while read -r known; do
+  if [ "\$known" = "\$url" ]; then exec cp "$box/served/\${url##*/}" "\$out"; fi
+done <"$box/known-urls"
+echo "curl: (22) not a package this test serves: \$url" >&2
+exit 22
+STUB
 printf '#!/bin/sh\necho "unzip: command not found" >&2\nexit 127\n' >"$box/bin/unzip"
 chmod +x "$box/bin/curl" "$box/bin/unzip"
 
@@ -86,6 +107,7 @@ stages() {
 }
 
 # Each library with the licence and notices of the package it came from, and nothing else.
+: >"$box/urls"
 stages aarch64-apple-darwin libonnxruntime.dylib libonnxruntime.dylib=MAC-BYTES \
   ONNXRuntime-LICENSE.txt=CPU-ORT-LICENSE ONNXRuntime-ThirdPartyNotices.txt=CPU-ORT-NOTICES
 stages x86_64-unknown-linux-gnu libonnxruntime.so libonnxruntime.so=LINUX-BYTES \
@@ -103,6 +125,36 @@ for target in aarch64-apple-darwin x86_64-unknown-linux-gnu; do
   done
   echo "ok: $target stages no DirectML file"
 done
+
+# What lib/ carries across the three targets is exactly what NOTICE lists under lib/.
+staged=$(cd "$box" && for f in out-*/*.txt; do basename "$f"; done | LC_ALL=C sort -u)
+listed=$(grep -o 'lib/[A-Za-z0-9._-]*\.txt' "$here/../NOTICE" | sed 's|^lib/||' | LC_ALL=C sort -u)
+[ "$staged" = "$listed" ] || fail "the targets stage '$staged', and NOTICE lists '$listed'"
+echo "ok: NOTICE lists under lib/ exactly the licence files the targets stage"
+
+# Every package version the targets download is named in NOTICE's entry for that package: the one
+# paragraph that says an archive carries it.
+python3 - "$here/../NOTICE" "$box/urls" "${known[@]}" <<'PY' || exit 1
+import sys
+notice, urls, known = open(sys.argv[1]).read(), open(sys.argv[2]).read().split(), sys.argv[3:]
+package = {k.split()[0]: " ".join(k.split()[2:]) for k in known}
+entries = [" ".join(p.split()) for p in notice.split("\n\n")]
+for url in sorted(set(urls)):
+    _, id, version, _ = url.rsplit("/", 3)
+    name = package[id]
+    entry = [e for e in entries if f"carries {name}" in e]
+    words = {w.strip(",.;:()") for w in entry[0].split()} if len(entry) == 1 else set()
+    if version not in words:
+        sys.exit(f"FAIL: {id} {version} is downloaded, and NOTICE's {name} entry does not name {version}")
+    print(f"ok: NOTICE's {name} entry names {id} {version}")
+PY
+
+# A package the stub does not know is not served.
+if PATH="$box/bin" curl -fsSL -o "$box/other.nupkg" \
+  "https://api.nuget.org/v3-flatcontainer/example.ml.runtime/1.0.0/example.ml.runtime.1.0.0.nupkg" 2>/dev/null; then
+  fail "the stub served a package it does not know"
+fi
+echo "ok: the stub serves no other package"
 
 # without <package> <member> <target>: that package served without that member, under a pin that
 # matches it, fails the target.
