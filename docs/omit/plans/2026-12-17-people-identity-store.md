@@ -41,6 +41,15 @@ Codebase care:
 - Registry classes (`CODING_STANDARDS.md`): an older binary reading a newer store or config; Task 5's upgrade-order note handles it.
 - Docs that move with the code: `docs/visibility.md` (people floor), the README tool list, the release note line.
 
+## Requirements from the CRM move (22 Dec)
+
+The owner ruled on 22 Dec that the old CRM is retiring and brain's people replace it, so the rules its lifecycles held become requirements here. This plan stores identity and builds no stage, engagement or relationship status (see Not Built), so these bind the task that first adds one. Each names its guard; the guard is written with that task, and the task does not ship without it.
+
+- A finished engagement is never reopened: no write moves it out of its final state, and a new engagement is a new record. Guard: `test: a_finished_engagement_cannot_be_reopened`, red on any writer that moves it back.
+- A record holding a real client's facts (a signed agreement, a paid engagement) never goes back to prospect: the relationship state only moves forward along its table, and a refused move is an error the caller sees, not a silent no-op. Guard: `test: a_real_client_cannot_become_a_prospect`.
+- The relationship state is derived from real client facts, never set by a status click: no door, tool, line or terminal verb writes it directly; it is computed from the facts that earn it (an engagement with evidence, a payment fact). Guard: `test: no_door_writes_the_relationship_state` (a repo rule over the writer, as `only_crm_write_changes_crm_tables` does for the tables) and `test: the_state_follows_the_facts`.
+- Reuse: each transition is one match in the owning module with a guarded UPDATE that names its source states and checks rows changed, the shape of the slips and sends state machine PR, not a new framework.
+
 ## Review Focus
 
 1. A caller that is not the person reads a client address or phone through `person`, `crm` or `search_my_brain`. Expected: nothing, the same reply as an empty table (Task 1, Task 7). Note links are stored here but nothing reads them in this plan (Not Built).
@@ -55,7 +64,7 @@ none
 
 ## Not Built
 
-- Deals, pipelines, stages, engagements, relations (spec slice 4): the service keeps them and links by id. Spec non-goal "Sending mail, pitches, marketing or agreements".
+- Deals, pipelines, stages, engagements, relations (spec slice 4): the service keeps them and links by id. Spec non-goal "Sending mail, pitches, marketing or agreements". With the old CRM retiring (22 Dec) these move into brain's people in a later plan, which must meet the requirements above; this plan builds none of them.
 - Requests, the window path and the approver (spec slice 2): every guarded verb in this plan is refused to agents and done by the person at a terminal. A request path is a later plan.
 - Pairs, merge, unmerge and forget (spec slice 3): the first backfill carries no pair. Duplicates already in the service are carried as separate records with separate links.
 - Removing a person or company record: archive is the only way out here; removal belongs with forget (slice 3).
