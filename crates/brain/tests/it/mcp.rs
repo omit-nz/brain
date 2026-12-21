@@ -5,13 +5,14 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use brain_platform::clock::{Clock, SystemClock};
 use serde_json::{Value, json};
 
-use super::Home;
 use super::brief::{Claude, brain as brain_showing, note};
 use super::sessions::{ago, session, turn};
+use super::{Home, modelled};
 
 const INSTRUCTIONS: &str = "brain holds this person's own notes, kept on this computer.
 Before you answer or write about their work, their business, their clients or how something is done here, call search_my_brain (or search_company for only the folder they chose to share), answer from the notes you find, and name the note you used.
@@ -30,6 +31,8 @@ pub(crate) struct Mcp {
     stdout: BufReader<ChildStdout>,
     next: u64,
     init: Value,
+    /// The server's stderr, when it was given the runtime and so must load the models.
+    modelled: Option<std::path::PathBuf>,
 }
 
 impl Mcp {
@@ -37,7 +40,8 @@ impl Mcp {
         Mcp::start_with(h, &[])
     }
 
-    /// `start` with extra environment; the server's stderr goes to `mcp.err` in the brain home.
+    /// `start` with extra environment; the server's stderr goes to `mcp.err` in the brain home, or with
+    /// the runtime to a file of its own.
     pub(crate) fn start_with(h: &Home, env: &[(&str, &str)]) -> Mcp {
         Mcp::spawn(h, env, &[])
     }
@@ -82,6 +86,14 @@ impl Mcp {
         err: &str,
     ) -> Mcp {
         crate::seed_models_for_runtime(h.home.path(), env);
+        let runtime = env.iter().any(|(k, _)| *k == "ORT_DYLIB_PATH");
+        // A file of its own, so no other server in this home writes what this one is judged by.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let err = if runtime && err == "mcp.err" {
+            format!("mcp-models-{}.err", NEXT.fetch_add(1, Ordering::Relaxed))
+        } else {
+            err.to_string()
+        };
         let mut child = crate::confined(exe, h.user.path())
             .args(["mcp", "--door", door])
             .args(extra)
@@ -92,7 +104,7 @@ impl Mcp {
             .envs(h.floors.then_some(("BRAIN_FLOORS_ON", "1")))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(fs::File::create(h.home.path().join(err)).unwrap())
+            .stderr(fs::File::create(h.home.path().join(&err)).unwrap())
             .spawn()
             .unwrap();
         let stdin = child.stdin.take().unwrap();
@@ -103,6 +115,7 @@ impl Mcp {
             stdout,
             next: 1,
             init: Value::Null,
+            modelled: runtime.then(|| h.home.path().join(&err)),
         };
         m.init = m.request(
             "initialize",
@@ -225,14 +238,27 @@ impl Drop for Mcp {
         // Hung up on, not killed: a server asked to go finishes the records it is still writing,
         // and a test reads them next. One that will not go is killed.
         self.hang_up();
-        for _ in 0..500 {
-            if !matches!(self.child.try_wait(), Ok(None)) {
-                return;
+        let gone = (0..500).any(|_| {
+            let gone = !matches!(self.child.try_wait(), Ok(None));
+            if !gone {
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            gone
+        });
+        if !gone {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let Some(said) = &self.modelled else { return };
+        let err = fs::read_to_string(said).unwrap_or_default();
+        if err.contains(crate::WORDS_ONLY) {
+            // A test already failing keeps its own panic, with the cause printed beside it.
+            if std::thread::panicking() {
+                eprintln!("the server's stderr: {err}");
+            } else {
+                panic!("the server could not load a model: {err}");
+            }
+        }
     }
 }
 
@@ -2083,15 +2109,7 @@ fn an_older_note_names_the_newer_to_the_ai_and_the_terminal() {
     let (text, _) = m.text("search_my_brain", json!({"query": asked}));
     assert!(text.contains("older_than=\"r&amp;d.md\""), "{text}");
     let ort = std::env::var("ORT_DYLIB_PATH").unwrap();
-    let search = |args: &[&str]| {
-        let out = h.brain_with_runtime(&ort).args(args).output().unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout).unwrap()
-    };
+    let search = |args: &[&str]| modelled(h.brain_with_runtime(&ort).args(args).output().unwrap());
     let json: Value = serde_json::from_str(&search(&["search", "--json", asked])).unwrap();
     assert_eq!(json["hits"][0]["path"], "r&d.md", "{json}");
     assert_eq!(json["hits"][0]["older_than"], Value::Null);
