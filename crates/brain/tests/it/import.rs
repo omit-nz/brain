@@ -555,7 +555,6 @@ fn dry_run_writes_nothing() {
 }
 
 impl Import {
-    /// Runs an import expected to fail; returns its stderr.
     /// `import`, by the person at a terminal, who is named what a tool is not: a project or file
     /// passed over unread, which may say `no-ai`.
     fn import_as_person(&self, extra: &[&str]) -> String {
@@ -571,6 +570,7 @@ impl Import {
         self.h.person(&args)
     }
 
+    /// Runs an import expected to fail; returns its stderr.
     fn import_fails(&self, extra: &[&str]) -> String {
         let mut args = vec![
             "--now",
