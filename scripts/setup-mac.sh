@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# Sets brain up on a Mac with Apple silicon from one line pasted into Terminal:
+#
+#   curl --proto '=https' -fsSL https://raw.githubusercontent.com/omit-nz/brain/main/scripts/setup-mac.sh | bash -s -- <version>
+#
+# Six steps, each said on one line before it starts: check this Mac; download brain.pkg for the
+# named release and check it against SHA256SUMS and its Developer ID signature; install it for this
+# person alone, with no admin password; run `brain setup` over a new notes folder at ~/brain with
+# usage counts, past sessions and auto-memory off; download and check the Claude Desktop extension,
+# keep it in brain's data folder and open it, so Claude Desktop asks for the one click no script
+# can make; and read `brain status` back as PASS or FAIL lines, exiting non-zero on any FAIL.
+#
+# It writes only to ~/brain, ~/.local, brain's data folder and a temp folder removed on exit.
+# brain.pkg itself also adds a PATH line to ~/.zprofile (pkg/scripts/postinstall). A folder at
+# ~/brain that brain did not make stops it before anything is downloaded.
+#
+# Everything is in main, so bash has read the whole script before anything runs, and every
+# command that could read stdin is given /dev/null: under `curl | bash` stdin is this script.
+set -euo pipefail
+
+repo=omit-nz/brain
+# The Apple team a release's brain.pkg is signed by (crates/brain/src/keys/team_id).
+team=5BCNYRT23U
+one_line="curl --proto '=https' -fsSL https://raw.githubusercontent.com/$repo/main/scripts/setup-mac.sh | bash -s -- 0.13.0"
+again="paste the same line again in Terminal on this Mac"
+
+say() { printf '%s\n' "$*"; }
+stop() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+fetch() { curl --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 -fsSL "$@" </dev/null; }
+sha256() {
+  if command -v shasum >/dev/null; then shasum -a 256 "$1"; else sha256sum "$1"; fi | cut -d' ' -f1
+}
+
+# The release's file $1, saved as $2 and checked against the release's SHA256SUMS in $3.
+download() {
+  fetch -o "$2" "$base/$1" ||
+    stop "$1 for brain $version could not be downloaded; check this Mac is online, then $again."
+  local expected
+  expected=$(awk -v n="$1" '$2 == n || $2 == "*" n { print $1 }' "$3")
+  [ -n "$expected" ] && [ "$(sha256 "$2")" = "$expected" ] ||
+    stop "$1 does not match SHA256SUMS for brain $version, so it was not used; $again."
+}
+
+# The value of a top-level key in `brain status --json`, which prints one key a line.
+field() {
+  printf '%s\n' "$status_json" | sed -n "s/^  \"$1\": //p" | sed 's/,$//; s/^"//; s/"$//'
+}
+
+main() {
+  say "step 1 of 6: checking this Mac"
+  version=${1:-}
+  [ -n "$version" ] ||
+    stop "Put the brain version at the end of the line you paste in Terminal on this Mac, as in: $one_line."
+  version=${version#v}
+  case "$version" in
+    *[!0-9A-Za-z.+-]* | "" | [!0-9]*) stop "$1 is not a brain version; $again with one such as 0.13.0." ;;
+    [0-9]*.[0-9]*.[0-9]*) ;;
+    *) stop "$1 is not a brain version; $again with one such as 0.13.0." ;;
+  esac
+  local arm macos
+  arm=$(sysctl -n hw.optional.arm64 2>/dev/null || true)
+  if [ "$(uname -s)" != Darwin ] || [ "$arm" != 1 ]; then
+    stop "brain runs only on a Mac with Apple silicon (M1 or later), and this computer has another processor."
+  fi
+  macos=$(sw_vers -productVersion)
+  case "${macos%%.*}" in
+    *[!0-9]* | "") stop "This Mac did not say which macOS it runs, and brain needs macOS 13 or later." ;;
+  esac
+  [ "${macos%%.*}" -ge 13 ] ||
+    stop "brain needs macOS 13 or later and this Mac has macOS $macos; update macOS in System Settings, then $again."
+  vault="$HOME/brain"
+  if [ -e "$vault" ] || [ -L "$vault" ]; then
+    if [ -L "$vault" ] || ! grep -qx 'made = true' "$vault/.brain" 2>/dev/null; then
+      stop "There is already a folder at $vault that brain did not make, so setup stopped without touching it; rename or move it, then $again."
+    fi
+  fi
+
+  base="https://github.com/$repo/releases/download/v$version"
+  work=$(mktemp -d "${TMPDIR:-/tmp}/brain-setup.XXXXXX")
+  trap 'rm -rf "$work"' EXIT
+
+  say "step 2 of 6: downloading brain $version, about 36 MB, shows nothing for up to three minutes"
+  fetch -o "$work/SHA256SUMS" "$base/SHA256SUMS" ||
+    stop "brain $version could not be downloaded; check this Mac is online and the version is right, then $again."
+  download brain.pkg "$work/brain.pkg" "$work/SHA256SUMS"
+  local signature
+  if ! signature=$(pkgutil --check-signature "$work/brain.pkg" 2>&1 </dev/null) ||
+    ! grep -q 'Status: signed by a developer certificate issued by Apple for distribution' <<<"$signature" ||
+    ! grep -q "Developer ID Installer: .* ($team)" <<<"$signature"; then
+    stop "brain.pkg does not carry the signature of omit's Apple developer account (team $team), so nothing was installed."
+  fi
+
+  say "step 3 of 6: installing brain for you alone, with no password, about 30 seconds"
+  installer -pkg "$work/brain.pkg" -target CurrentUserHomeDirectory >"$work/installer.log" 2>&1 </dev/null || {
+    sed 's/^/  /' "$work/installer.log" >&2
+    stop "macOS did not install brain.pkg; what it said is above."
+  }
+  # The PATH line brain.pkg adds reaches a new Terminal window only, so this one is told here.
+  export PATH="$HOME/.local/bin:$PATH"
+  [ -x "$HOME/.local/bin/brain" ] || stop "brain.pkg installed, but brain is not in $HOME/.local/bin; $again."
+
+  say "step 4 of 6: setting up your notes folder at $vault, up to a minute"
+  local name=${BRAIN_NAME:-}
+  while [ -z "$name" ]; do
+    printf 'Type your name, as brain writes it on your notes, then press Return: '
+    read -r name </dev/tty || stop "setup could not ask for your name; $again."
+  done
+  brain setup --me "$name" --vault "$vault" --usage off --sessions off --memory off \
+    >"$work/setup.log" 2>&1 </dev/null || {
+    sed 's/^/  /' "$work/setup.log" >&2
+    stop "brain setup did not finish; what it said is above."
+  }
+
+  local data="$HOME/Library/Application Support/nz.omit.brain"
+  local mcpb="brain-$version.mcpb"
+  say "step 5 of 6: connecting Claude Desktop, about 27 MB, shows nothing for up to two minutes"
+  download "$mcpb" "$work/$mcpb" "$work/SHA256SUMS"
+  # Kept where Claude Desktop can still read it once the temp folder is gone.
+  mkdir -p "$data"
+  mv -f "$work/$mcpb" "$data/$mcpb"
+  say "If Claude Desktop is not installed, get it from claude.com/download first, then $again."
+  local opened=PASS
+  open "$data/$mcpb" </dev/null || opened=FAIL
+  if [ "$opened" = PASS ]; then
+    say "Claude Desktop now shows a window for brain. Click Install in that window. This one click is yours: no script can make it."
+  fi
+
+  say "step 6 of 6: checking brain, up to 30 seconds"
+  status_json=
+  local tries=0
+  while [ "$tries" -lt 15 ]; do
+    status_json=$(brain status --json 2>/dev/null </dev/null || true)
+    [ "$(field daemon)" = true ] && [ "$(field search_indexes_built)" = true ] && break
+    tries=$((tries + 1))
+    sleep 2
+  done
+  local failed=0 line
+  for line in \
+    "$([ "$(field daemon)" = true ] && echo PASS || echo FAIL) daemon running" \
+    "$([ "$(field search_indexes_built)" = true ] && echo PASS || echo FAIL) index built" \
+    "$([ "$(field vault)" = "$vault" ] && echo PASS || echo FAIL) notes folder $vault" \
+    "$([ "$(field version)" = "$version" ] && echo PASS || echo FAIL) brain $version" \
+    "$opened Claude Desktop opened the extension"; do
+    say "$line"
+    case "$line" in FAIL*) failed=1 ;; esac
+  done
+  [ "$failed" = 0 ] ||
+    stop "brain is not ready yet: each FAIL line above says what did not work; $again."
+  say "Now in Claude Desktop, ask: what is in my brain?"
+}
+
+main "$@"
