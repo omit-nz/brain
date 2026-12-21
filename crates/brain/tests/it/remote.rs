@@ -695,3 +695,62 @@ fn another_apps_redirect_is_allowed_only_once_named() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("not an https address"));
 }
+
+/// An app trades its code, with its verifier, for tokens, and a refresh token for new ones.
+#[test]
+fn an_app_trades_its_code_for_tokens_and_refreshes_them() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let client = s.client(CALLBACK);
+    let code = s.code();
+    let code = s.allow(&client, &code);
+    let trade = |code: &str, verifier: &str| {
+        s.post_form(
+            "/token",
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", CALLBACK),
+                ("client_id", &client),
+                ("code_verifier", verifier),
+                ("resource", &format!("{PUBLIC}/mcp")),
+            ],
+        )
+    };
+    let r = trade(&code, VERIFIER);
+    assert_eq!(r.status(), 200);
+    let tokens: Value = r.json().unwrap();
+    assert_eq!(tokens["token_type"], "Bearer");
+    assert_eq!(tokens["expires_in"], 3600);
+    assert_eq!(trade(&code, VERIFIER).status(), 400, "a code is used once");
+
+    let refresh = |token: &str, resource: &str| {
+        s.post_form(
+            "/token",
+            &[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", token),
+                ("client_id", &client),
+                ("resource", resource),
+            ],
+        )
+    };
+    let old = tokens["refresh_token"].as_str().unwrap();
+    let r = refresh(old, "https://elsewhere.example/mcp");
+    assert_eq!(r.status(), 400);
+    assert_eq!(r.json::<Value>().unwrap()["error"], "invalid_target");
+    let r = refresh(old, &format!("{PUBLIC}/mcp"));
+    assert_eq!(r.status(), 200);
+    let next: Value = r.json().unwrap();
+    let r = refresh(old, "");
+    assert_eq!(r.status(), 400);
+    assert_eq!(r.json::<Value>().unwrap()["error"], "invalid_grant");
+    // That second use ended the family, so the token it replaced is dead too.
+    let r = refresh(next["refresh_token"].as_str().unwrap(), "");
+    assert_eq!(r.status(), 400);
+    let r = s.post_form("/token", &[("grant_type", "password")]);
+    assert_eq!(
+        r.json::<Value>().unwrap()["error"],
+        "unsupported_grant_type"
+    );
+}

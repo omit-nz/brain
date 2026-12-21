@@ -10,7 +10,9 @@
 //! The sign-in is the smallest authorization server the connector specs ask for: dynamic client
 //! registration (RFC 7591) for the redirect addresses the person allows, and the authorization
 //! code grant with PKCE S256 behind a pairing code this command prints on the person's own
-//! screen, so the address alone opens nothing and no secret is ever part of it.
+//! screen, so the address alone opens nothing and no secret is ever part of it. `/token` trades
+//! a code for an access token (an hour) and a refresh token that rotates; both are held in this
+//! process alone, as SHA-256 digests, so stopping it signs every app out.
 //!
 //! A request names the public host or loopback, and its Origin, if any, is allowed. Its headers,
 //! then its whole body (at most `BODY`), each arrive within `read_time`, so a stalled client
@@ -59,6 +61,9 @@ const CONNECTIONS: usize = 32;
 /// How long a pairing code works, and an authorization code after it.
 const PAIRING_LIFE: Duration = Duration::from_secs(10 * 60);
 const CODE_LIFE: Duration = Duration::from_secs(60);
+const ACCESS_LIFE: Duration = Duration::from_secs(60 * 60);
+/// Refresh tokens kept at once, the oldest dropped past it.
+const GRANTS: usize = 64;
 /// Wrong pairing codes before the code is replaced with a new one on the person's screen.
 const WRONG_CODES: u8 = 5;
 /// The most apps registered in a run; more is refused, so registering cannot fill memory.
@@ -383,9 +388,49 @@ struct Pairing {
     wrong: u8,
 }
 
-/// An authorization code given out, kept by its digest until it is used or runs out.
+/// PKCE S256 (RFC 7636): the challenge is the base64url SHA-256 of the verifier.
+fn pkce_matches(verifier: &str, challenge: &str) -> bool {
+    (43..=128).contains(&verifier.len())
+        && verifier
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+        && same(
+            &URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())),
+            challenge,
+        )
+}
+
+/// An authorization code given out, kept by its digest until it is used or runs out, with what
+/// the request that earns it must repeat.
 struct Code {
+    client: String,
+    redirect: String,
+    challenge: String,
+    /// The resource the sign-in named, canonical; `None` when it named none.
+    resource: Option<String>,
     until: Instant,
+}
+
+/// What a token request carries, as the token endpoint reads it.
+struct Redeem<'a> {
+    code: &'a str,
+    client: &'a str,
+    redirect: &'a str,
+    verifier: &'a str,
+    resource: Option<String>,
+}
+
+/// An access token's life and the sign-in it came from.
+struct Access {
+    until: Instant,
+    family: String,
+}
+
+/// A refresh token's app, the sign-in it came from (its family) and when it was made.
+struct Grant {
+    client: String,
+    family: String,
+    made: Instant,
 }
 
 /// Counts in fixed windows, per key.
@@ -417,6 +462,11 @@ struct Auth {
     clients: HashMap<String, Client>,
     pairing: Pairing,
     codes: HashMap<String, Code>,
+    access: HashMap<String, Access>,
+    refresh: HashMap<String, Grant>,
+    /// Refresh tokens already traded, by digest, with their family: one shown again is stolen
+    /// or replayed, and ends the family.
+    used: HashMap<String, (String, Instant)>,
     limits: Limits,
 }
 
@@ -430,6 +480,9 @@ impl Auth {
                 wrong: 0,
             },
             codes: HashMap::new(),
+            access: HashMap::new(),
+            refresh: HashMap::new(),
+            used: HashMap::new(),
             limits: Limits::default(),
         }
     }
@@ -466,6 +519,93 @@ impl Auth {
             self.next_code(now);
         }
         false
+    }
+
+    /// A one-time code for the sign-in `asked`, kept with what its trade must repeat.
+    fn issue(&mut self, asked: &Asked, now: Instant) -> String {
+        let code = new_token();
+        self.codes.retain(|_, c| c.until > now);
+        self.codes.insert(
+            digest(&code),
+            Code {
+                client: asked.client.clone(),
+                redirect: asked.redirect.clone(),
+                challenge: asked.challenge.clone(),
+                resource: asked.resource.clone(),
+                until: now + CODE_LIFE,
+            },
+        );
+        code
+    }
+
+    /// Tokens for a code, which is used up whatever the answer: only for the same app, redirect
+    /// and resource, with the verifier of its challenge, within its life.
+    fn redeem(&mut self, r: &Redeem<'_>, now: Instant) -> Option<Value> {
+        let code = self.codes.remove(&digest(r.code))?;
+        let good = code.until > now
+            && code.client == r.client
+            && code.redirect == r.redirect
+            && code.resource == r.resource
+            && pkce_matches(r.verifier, &code.challenge);
+        good.then(|| self.tokens(r.client, &new_token(), now))
+    }
+
+    /// New tokens for `refresh`, which is used up: only for its own app. A token traded before
+    /// ends its whole family, every refresh and access token of that sign-in.
+    fn rotate(&mut self, refresh: &str, client: &str, now: Instant) -> Option<Value> {
+        let key = digest(refresh);
+        if let Some((family, _)) = self.used.get(&key).cloned() {
+            self.refresh.retain(|_, g| g.family != family);
+            self.access.retain(|_, a| a.family != family);
+            return None;
+        }
+        if self.refresh.get(&key)?.client != client {
+            return None;
+        }
+        let grant = self.refresh.remove(&key)?;
+        if self.used.len() >= 4 * GRANTS
+            && let Some(oldest) = (self.used.iter())
+                .min_by_key(|(_, (_, at))| *at)
+                .map(|(k, _)| k.clone())
+        {
+            self.used.remove(&oldest);
+        }
+        self.used.insert(key, (grant.family.clone(), now));
+        Some(self.tokens(client, &grant.family, now))
+    }
+
+    fn tokens(&mut self, client: &str, family: &str, now: Instant) -> Value {
+        let access = new_token();
+        let refresh = new_token();
+        self.access.retain(|_, a| a.until > now);
+        self.access.insert(
+            digest(&access),
+            Access {
+                until: now + ACCESS_LIFE,
+                family: family.to_string(),
+            },
+        );
+        if self.refresh.len() >= GRANTS
+            && let Some(oldest) = (self.refresh.iter())
+                .min_by_key(|(_, g)| g.made)
+                .map(|(k, _)| k.clone())
+        {
+            self.refresh.remove(&oldest);
+        }
+        self.refresh.insert(
+            digest(&refresh),
+            Grant {
+                client: client.to_string(),
+                family: family.to_string(),
+                made: now,
+            },
+        );
+        json!({
+            "access_token": access,
+            "token_type": "Bearer",
+            "expires_in": ACCESS_LIFE.as_secs(),
+            "refresh_token": refresh,
+        })
     }
 
     /// Registers `client` under a new id, unless `CLIENTS` are already registered.
@@ -608,6 +748,9 @@ struct Asked {
     client: String,
     redirect: String,
     state: Option<String>,
+    challenge: String,
+    /// The resource it named, canonical, kept with the code.
+    resource: Option<String>,
 }
 
 /// A refusal after which the connection is closed, since what is left of its body is unread.
@@ -726,6 +869,7 @@ impl App {
                 }
             }
             (&Method::POST, "/authorize") => self.authorize(&form(&body)),
+            (&Method::POST, "/token") => self.token(&form(&body)),
             _ => reply(StatusCode::NOT_FOUND, "text/plain", "not found"),
         }
     }
@@ -821,6 +965,8 @@ impl App {
             client: client.to_string(),
             redirect: redirect.to_string(),
             state: q.get("state").cloned(),
+            challenge: get("code_challenge").to_string(),
+            resource: (!resource.is_empty()).then(|| canonical(resource)),
         })
     }
 
@@ -911,17 +1057,52 @@ impl App {
                 Some("That is not the pairing code brain remote on shows. Look again on your computer."),
             );
         }
-        let code = new_token();
-        let mut auth = self.auth();
-        auth.codes.retain(|_, c| c.until > now);
-        auth.codes.insert(
-            digest(&code),
-            Code {
-                until: now + CODE_LIFE,
-            },
-        );
-        drop(auth);
+        let code = self.auth().issue(&asked, now);
         self.back_to(&asked, &[("code", &code)])
+    }
+
+    fn token(&self, f: &HashMap<String, String>) -> Response<Body> {
+        if let Some(r) = self.refused("token") {
+            return r;
+        }
+        let get = |k: &str| f.get(k).map(String::as_str).unwrap_or_default();
+        let resource = get("resource");
+        if !resource.is_empty() && canonical(resource) != canonical(&self.resource) {
+            return oauth_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_target",
+                "brain serves only its own address",
+            );
+        }
+        let now = Instant::now();
+        let given = match get("grant_type") {
+            "authorization_code" => self.auth().redeem(
+                &Redeem {
+                    code: get("code"),
+                    client: get("client_id"),
+                    redirect: get("redirect_uri"),
+                    verifier: get("code_verifier"),
+                    resource: (!resource.is_empty()).then(|| canonical(resource)),
+                },
+                now,
+            ),
+            "refresh_token" => (self.auth()).rotate(get("refresh_token"), get("client_id"), now),
+            _ => {
+                return oauth_error(
+                    StatusCode::BAD_REQUEST,
+                    "unsupported_grant_type",
+                    "brain takes authorization_code and refresh_token",
+                );
+            }
+        };
+        match given {
+            Some(tokens) => json_reply(StatusCode::OK, &tokens),
+            None => oauth_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "the code or refresh token is unknown, used, expired or not this app's; sign in again",
+            ),
+        }
     }
 }
 
@@ -1122,5 +1303,111 @@ mod tests {
         let f = form(b"code=a&code=b&state=s");
         assert_eq!(f["code"], "");
         assert_eq!(f["state"], "s");
+    }
+
+    /// RFC 7636, appendix B.
+    #[test]
+    fn pkce_takes_the_rfc_example_and_refuses_a_plain_challenge() {
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+        assert!(pkce_matches(verifier, challenge));
+        assert!(!pkce_matches(verifier, verifier));
+        assert!(!pkce_matches("short", challenge));
+    }
+
+    const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+
+    fn signed_in(auth: &mut Auth, client: &str, now: Instant) -> String {
+        let asked = Asked {
+            client: client.into(),
+            redirect: CLAUDE_CALLBACK.into(),
+            state: None,
+            challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into(),
+            resource: Some("https://brain.example/mcp".into()),
+        };
+        auth.issue(&asked, now)
+    }
+
+    fn redeem<'a>(code: &'a str, client: &'a str) -> Redeem<'a> {
+        Redeem {
+            code,
+            client,
+            redirect: CLAUDE_CALLBACK,
+            verifier: VERIFIER,
+            resource: Some("https://brain.example/mcp".into()),
+        }
+    }
+
+    #[test]
+    fn a_code_is_used_once_by_its_own_sign_in_within_a_minute() {
+        let now = Instant::now();
+        let mut auth = Auth::new(now);
+        let code = signed_in(&mut auth, "c", now);
+        assert!(auth.redeem(&redeem(&code, "c"), now).is_some());
+        assert!(auth.redeem(&redeem(&code, "c"), now).is_none(), "used once");
+        let late = signed_in(&mut auth, "c", now);
+        assert!(auth.redeem(&redeem(&late, "c"), now + CODE_LIFE).is_none());
+        let wrongs: [fn(&mut Redeem<'_>); 5] = [
+            |r| r.client = "another",
+            |r| r.redirect = "https://claude.ai/api/mcp/auth_callback/",
+            |r| r.resource = None,
+            |r| r.resource = Some("https://elsewhere.example/mcp".into()),
+            |r| r.verifier = "another-verifier-of-forty-three-characters-x",
+        ];
+        for wrong in wrongs {
+            let code = signed_in(&mut auth, "c", now);
+            let mut r = redeem(&code, "c");
+            wrong(&mut r);
+            assert!(auth.redeem(&r, now).is_none());
+            // A wrong try uses the code up.
+            assert!(auth.redeem(&redeem(&code, "c"), now).is_none());
+        }
+    }
+
+    #[test]
+    fn a_refresh_token_is_its_apps_once_and_a_second_use_ends_its_family() {
+        let now = Instant::now();
+        let mut auth = Auth::new(now);
+        let code = signed_in(&mut auth, "c", now);
+        let first = auth.redeem(&redeem(&code, "c"), now).unwrap();
+        assert_eq!(first["expires_in"], 3600);
+        let old = first["refresh_token"].as_str().unwrap();
+        assert!(
+            auth.rotate(old, "another", now).is_none(),
+            "not another app's"
+        );
+        let next = auth.rotate(old, "c", now).unwrap();
+        let second = signed_in(&mut auth, "c", now);
+        let other = auth.redeem(&redeem(&second, "c"), now);
+        assert_eq!(auth.access.len(), 3);
+        // The old one again: the family that holds it is ended, and no other.
+        assert!(auth.rotate(old, "c", now).is_none());
+        let newest = next["refresh_token"].as_str().unwrap();
+        assert!(auth.rotate(newest, "c", now).is_none());
+        assert_eq!(auth.access.len(), 1);
+        let kept = other.unwrap();
+        assert!(
+            auth.rotate(kept["refresh_token"].as_str().unwrap(), "c", now)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn tokens_are_kept_as_digests_and_the_newest_refresh_tokens_alone() {
+        let start = Instant::now();
+        let mut auth = Auth::new(start);
+        let first = auth.tokens("c", "f", start);
+        let (access, refresh) = (&first["access_token"], &first["refresh_token"]);
+        assert!(!auth.access.contains_key(access.as_str().unwrap()));
+        assert!(!auth.refresh.contains_key(refresh.as_str().unwrap()));
+        for n in 1..=GRANTS as u64 {
+            auth.tokens("c", "f", start + Duration::from_millis(n));
+        }
+        assert_eq!(auth.refresh.len(), GRANTS);
+        assert!(
+            !auth
+                .refresh
+                .contains_key(&digest(refresh.as_str().unwrap()))
+        );
     }
 }
