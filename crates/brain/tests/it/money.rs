@@ -218,10 +218,13 @@ fn import_is_refused_until_the_yes() {
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("money is off"), "{err}");
-    // No window here: on says it cannot ask, and stays off.
-    let out = h.brain().args(["money", "on"]).output().unwrap();
-    assert!(!out.status.success());
-    assert!(!import(&h).status.success());
+    // Where brain opens no window, on says it cannot ask, and stays off. A Mac opens one, and
+    // `money_turns_on_only_with_the_yes_in_a_window` answers it there.
+    if !cfg!(target_os = "macos") {
+        let out = h.brain().args(["money", "on"]).output().unwrap();
+        assert!(!out.status.success());
+        assert!(!import(&h).status.success());
+    }
 }
 
 #[cfg(unix)]
