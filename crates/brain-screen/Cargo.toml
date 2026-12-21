@@ -1,6 +1,6 @@
 [package]
 name = "brain-screen"
-description = "The screen store: what brain keeps of what was on screen, encrypted under a key in the system's secret store. Nothing here reads a window's text or pixels."
+description = "The screen store: what brain keeps of what was on screen, encrypted under a key in the system's secret store, and the gates a window passes before its metadata is kept. Nothing here reads a window's text or pixels."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,9 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+brain-hours = { path = "../brain-hours" }
 brain-index = { path = "../brain-index" }
+brain-note = { path = "../brain-note" }
 brain-platform = { path = "../brain-platform", features = ["secret"] }
 getrandom.workspace = true
 rusqlite.workspace = true

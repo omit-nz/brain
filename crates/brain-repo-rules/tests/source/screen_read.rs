@@ -84,7 +84,9 @@ fn screen_reads(sources: &[Source]) -> Vec<String> {
 #[test]
 fn no_screen_code_reads_text_or_pixels() {
     let sources = repo_sources();
-    assert!(sources.iter().any(|s| s.path.starts_with(DIRS[0])));
+    for dir in DIRS {
+        assert!(sources.iter().any(|s| s.path.starts_with(dir)), "{dir}");
+    }
     assert_eq!(screen_reads(&sources), Vec::<String>::new());
 
     for dir in DIRS {
