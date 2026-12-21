@@ -2,6 +2,7 @@ mod gate;
 mod rules;
 mod scrub;
 mod store;
+mod stretch;
 
 use brain_hours::{Directory, DirectoryClient};
 use brain_platform::screen::{FakeProbe, Frontmost, Os, Privacy};

@@ -8,6 +8,7 @@ mod keys;
 mod rules;
 mod scrub;
 mod store;
+mod stretch;
 mod types;
 
 pub use gate::{Context, Gated, IDLE_SECS, Window, read};
@@ -15,4 +16,5 @@ pub use keys::{Keys, SystemKeys};
 pub use rules::{Lists, Rules, Unreadable};
 pub use scrub::{scrub_title, scrub_url};
 pub use store::{MIGRATIONS, Store};
+pub use stretch::{AWAY_SECS, LONGEST_SECS, Place, Step, Stretch, Stretches};
 pub use types::{Kind, Never, NewSegment};
