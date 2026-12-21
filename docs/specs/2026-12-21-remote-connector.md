@@ -70,8 +70,8 @@ This reverses part of `docs/omit/specs/2026-12-10-other-ai-tools-design.md`, whi
 ## What will be built
 
 - `brain remote on --tailscale` (or `--url https://<host>` for another tunnel) serves until Ctrl-C or `brain remote off`. `--port` picks the local port: 8787 with `--url`, and with `--tailscale` a port the system picks each run. `--writes` adds saving. `--allow-redirect <url>` lets another app's sign-in callback register beside claude.ai's; it must be an `https` address with a host and no user name, fragment, white space, `;`, comma or line break, because it goes into the page's `Content-Security-Policy` and the `Origin` check.
-- `brain remote off` stops it, which signs every app out and ends Funnel. `brain remote status` says whether it runs.
-- Funnel runs in the foreground as a child of `brain remote on`, never with `--bg`, in brain's own process group: Ctrl-C and closing the terminal reach it too, and a reboot does not bring it back. brain treats Ctrl-C, `brain remote off`, SIGTERM, SIGHUP and the Windows console close alike, and ends the child. On macOS brain takes the app's own `tailscale` before the PATH, which may hold a shell script around it. After ending the child brain reads `funnel status --json`, and says so if its port is still served. A killed or crashed `brain remote on` can leave the child running, and nothing hunts it down: its port was picked at random, so the address then reaches nothing. A Serve or Funnel config that was already there, foreground sessions included, is left alone, and `--tailscale` says so and stops, naming a left `tailscale` process as one cause.
+- `brain remote off` stops it, which signs every app out and ends Funnel. `brain remote status` says whether it runs. Both speak only of a running `brain remote on`: after a kill neither sees a Funnel that was left.
+- Funnel runs in the foreground as a child of `brain remote on`, never with `--bg`, in brain's own process group: Ctrl-C and closing the terminal reach it too, and a reboot does not bring it back. brain treats Ctrl-C, `brain remote off`, SIGTERM, SIGHUP and the Windows console close alike, and ends the child. On macOS brain takes the app's own `tailscale` before the PATH, which may hold a shell script around it. brain ends the child before it prints anything, so a closed terminal cannot cut the stop short, then reads `funnel status --json` and, where there is still a screen, says if its port is still served, naming the `tailscale funnel <port>` process to end. A killed or crashed `brain remote on` can leave the child running, and nothing hunts it down: unless `--port` was given its port was picked at random, so the address reaches nothing unless another program is later given that port. A Serve or Funnel config that was already there, foreground sessions included, is left alone, and `--tailscale` says so and stops, naming a left `tailscale` process as one cause.
 - Code: `crates/brain/src/remote.rs` (the HTTP server, the sign-in, the tunnel), and `mcp::Remote` in `crates/brain/src/mcp.rs`, which serves the existing tools through rmcp's Streamable HTTP service, stateless and in JSON, with every tool but the chosen ones removed from its router.
 
 ### Dependencies
@@ -141,7 +141,7 @@ Each line has a test in the pull request that brings it.
 - `Host` is checked on every route. `Origin` is checked when sent.
 - Each limit under "Limits" refuses one past its figure: 120 and 20 a minute, 256 KiB and 16 KiB bodies, a 33rd connection, a 33rd app when all 32 have a token.
 - A 33rd app replaces the oldest without a token. A live refresh token is served when the `/token` limit is used up.
-- Ctrl-C, a closed terminal, SIGTERM and `brain remote off` each leave no Funnel client running. A port still served after that is reported.
+- With a `tailscale` that is the client itself, Ctrl-C, a closed terminal, SIGTERM and `brain remote off` each leave no Funnel client running. A port still served after that is reported, except to a closed terminal.
 - With `--tailscale` and no `--port`, the port is one the system picked, not a fixed one.
 - With a `tailscale` that is a wrapper script without `exec`, a `brain remote off` that leaves the port served says so.
 - `--tailscale` refuses when a Serve or Funnel config exists, a foreground session included.
@@ -151,7 +151,7 @@ Each line has a test in the pull request that brings it.
 
 Accepted for the first version, from someone who knows the address. For as long as they keep at it, they can delay a new sign-in, by using up a 20 a minute limit, replacing the pairing code with five wrong tries, or registering apps until a waiting one is pushed out. They can stop every request, signed-in apps included, for as long as they hold all 32 connections open. They cannot get in.
 
-Also accepted: a `brain remote on` that is killed or crashes can leave its Funnel up until the person ends the `tailscale` process or restarts the computer, and `--tailscale` refuses until then. It points at a port picked at random, which another program could be given later by chance, or at the person's own `--port`, which anything may take. A `tailscale` that is a wrapper script outside macOS can outlive `brain remote off` the same way, and brain says so.
+Also accepted: a `brain remote on` that is killed or crashes can leave its Funnel up until the person ends the `tailscale funnel <port>` process (on macOS it runs from the Tailscale app's own binary) or restarts the computer, and `--tailscale` refuses until then. It points at a port picked at random, which another program could be given later by chance, or at the person's own `--port`, which anything may take. A `tailscale` that is a wrapper script outside macOS can outlive `brain remote off`, or a SIGTERM sent to brain alone, the same way, and brain says so.
 
 ## Landing order
 
@@ -193,4 +193,4 @@ Numbers are `VISION.md`'s.
 - Not tried against claude.ai itself, a real Tailscale Funnel, or Cloudflare. The tests drive the HTTP surface the way the documents describe Claude's client, and stand a fake `tailscale` in for the real one.
 - Whether Funnel names publish the IPv4 A record Claude needs.
 - What `Origin`, if any, Claude's servers send: brain accepts none, or claude.ai's.
-- That ending the Tailscale client drops its Funnel: read in Tailscale's source (v1.90.0, the session is deleted when its client disconnects), not run. That a closed terminal ends the real client. Which installs put a wrapper on the PATH.
+- That ending the Tailscale client drops its Funnel: read in Tailscale's source (v1.90.0, the session is deleted when its client disconnects), not run. That a closed terminal ends the real client. That `funnel status --json` lists foreground sessions. Which installs put a wrapper on the PATH.
