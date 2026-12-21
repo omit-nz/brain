@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         # This branch, the commit before #279, and the branch before its fix with rusqlite 0.42.
-        at: [rusqlite-042]
+        at: [old, before-279, fixed]
     runs-on: windows-2025
     timeout-minutes: 120
     defaults:
@@ -30,7 +30,7 @@ jobs:
         if: matrix.at == 'before-279'
         run: git checkout --detach cce1fdd5ed403fac3baa55a541039bba560fa733 && git log -1 --oneline
       - name: The branch before its fix
-        if: matrix.at == 'rusqlite-042'
+        if: matrix.at == 'old'
         run: git checkout --detach f7480a8722de3801c9d6f3a685eb82eeb2fac2aa && git log -1 --oneline
       - name: Toolchain
         run: rustup show active-toolchain || rustup toolchain install
@@ -65,18 +65,26 @@ jobs:
           cargo tree -i libsqlite3-sys --depth 1
       - name: Build
         run: cargo nextest run -p brain --features team-sync --no-run
-      - name: Loop
+      # The test failed only with the suite beside it, so it runs beside itself and busy cores.
+      - name: Loop under load
         run: |
-          failed=0
-          for i in $(seq 60); do
-            if ! cargo nextest run -p brain --features team-sync -E 'test(=daemon::a_second_daemon_waits_for_the_first)' >"$RUNNER_TEMP/out" 2>&1; then
-              failed=$((failed + 1))
-              echo "== round $i failed"; grep -E 'waiting for|brain: |panicked|no pass' "$RUNNER_TEMP/out" || tail -30 "$RUNNER_TEMP/out"
-            fi
+          exe=$(cargo nextest list -p brain --features team-sync --message-format json 2>/dev/null |
+            python3 -c 'import json,sys; print(json.load(sys.stdin)["rust-suites"]["brain::it"]["binary-path"])')
+          export NEXTEST_RUN_ID=x
+          for _ in 1 2 3; do python3 -c 'while True: pass' & done
+          cd crates/brain
+          for slot in $(seq 8); do
+            (
+              for i in $(seq 40); do
+                if ! "$exe" --exact daemon::a_second_daemon_waits_for_the_first --nocapture >"$RUNNER_TEMP/out-$slot" 2>&1; then
+                  echo "== slot $slot round $i failed"
+                  grep -E 'brain: |no pass|no the wait|panicked' "$RUNNER_TEMP/out-$slot" || tail -20 "$RUNNER_TEMP/out-$slot"
+                fi
+              done
+            ) >"$RUNNER_TEMP/slot-$slot" &
+            pids="$pids $!"
           done
-          echo "RATE ${{ matrix.at }}: $failed of 60 failed"
-      - name: Held mapping
-        if: matrix.at != 'before-279'
-        run: |
-          cargo nextest run -p brain-index --no-fail-fast -E 'test(/^opening::/)' || echo "HELD ${{ matrix.at }}: brain-index failed"
-          cargo nextest run -p brain --features team-sync -E 'test(/firsts_shared_memory/)' || echo "HELD ${{ matrix.at }}: daemon failed"
+          wait $pids
+          cat "$RUNNER_TEMP"/slot-*
+          echo "LOADED ${{ matrix.at }}: $(cat "$RUNNER_TEMP"/slot-* | grep -c '^== ') of 320 failed, $(cat "$RUNNER_TEMP"/slot-* | grep -c 'Error code 1546') with 1546"
+          taskkill //F //IM python.exe //IM python3.exe || true
