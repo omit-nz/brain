@@ -576,3 +576,46 @@ fn the_reply_does_not_say_the_window_is_up_before_it_is() {
         "{said}"
     );
 }
+
+/// `brain status`, failing the test if it has not finished within 20 seconds.
+#[cfg(unix)]
+fn status_within_a_limit(h: &Home) -> String {
+    let mut child = h
+        .command()
+        .arg("status")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(20) {
+            let _ = child.kill();
+            panic!("brain status hung on the result file");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_result_that_is_a_fifo_is_dropped_unread() {
+    let h = lost();
+    let path = h.home.path().join("data/requests/fence_loss.said");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let status = status_within_a_limit(&h);
+    assert!(!status.contains("fence_loss:"), "{status}");
+    assert!(fs::symlink_metadata(&path).is_err(), "the fifo was left");
+}

@@ -11,7 +11,7 @@ use brain_index::people::{acknowledge_loss, loss_waiting};
 use brain_index::store::Store;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, is_link, remove, write_atomic};
+use brain_platform::fs::{Privacy, read_regular, remove, remove_any, write_atomic};
 use jiff::{SignedDuration, Timestamp};
 
 use crate::daemon;
@@ -36,6 +36,8 @@ pub const NO_WINDOW: &str = "brain cannot open a window on this computer, so it 
 pub const NO_DAEMON: &str = "brain's background updating is not running, so it cannot ask the \
     person on their screen, and nobody is recorded. Say so in plain words.";
 
+/// The most of `SAID` that is read: what the daemon writes there is one short line.
+const SAID_BYTES: u64 = 4096;
 /// How long after a window that gave no yes no other one opens, so a request left over and over
 /// cannot keep asking. Kept in the daemon's memory; the terminal is never held by it.
 const QUIET: SignedDuration = SignedDuration::from_mins(10);
@@ -70,14 +72,12 @@ pub fn ask(dirs: &Dirs, no_daemon: impl FnOnce() -> String) -> anyhow::Result<St
 /// What came of the last window that gave no yes, once: it is gone when read.
 pub fn take_said(dirs: &Dirs) -> Option<String> {
     let path = dirs.data.join(REQUESTS).join(SAID);
-    // Only the daemon's own file is said: a link there is dropped, never followed.
-    if is_link(&path) {
-        let _ = remove(&path);
-        return None;
-    }
-    let said = std::fs::read_to_string(&path).ok()?;
-    remove(&path).ok()?;
-    Some(said.trim().to_string()).filter(|s| !s.is_empty())
+    // Only the daemon's own file is said. A link, a pipe or anything else there is dropped unread,
+    // and the read never waits.
+    let read = read_regular(&path, SAID_BYTES);
+    remove_any(&path).ok()?;
+    let said = String::from_utf8_lossy(&read.ok()??).trim().to_string();
+    Some(said).filter(|s| !s.is_empty())
 }
 
 fn leave_said(dirs: &Dirs, said: &str) -> anyhow::Result<()> {

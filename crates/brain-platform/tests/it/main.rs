@@ -1115,3 +1115,32 @@ fn a_thread_gate_guard_cannot_cross_threads() {
     assert!(plain, "the probe sees a Send type");
     assert!(!guard);
 }
+
+/// Only a regular file is read, and only up to the limit: a link, a pipe or a folder there gives
+/// nothing, and a pipe with no writer is answered at once, never waited on.
+#[cfg(unix)]
+#[test]
+fn read_regular_reads_a_file_and_nothing_else() {
+    use brain_platform::fs::read_regular;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    fs::write(&file, "one short line").unwrap();
+    assert_eq!(
+        read_regular(&file, 3).unwrap().as_deref(),
+        Some(&b"one"[..])
+    );
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    assert_eq!(read_regular(&link, 100).unwrap(), None);
+    let fifo = dir.path().join("fifo");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(read_regular(&fifo, 100).unwrap(), None);
+    assert_eq!(read_regular(dir.path(), 100).unwrap(), None);
+    assert_eq!(read_regular(&dir.path().join("gone"), 100).unwrap(), None);
+}
