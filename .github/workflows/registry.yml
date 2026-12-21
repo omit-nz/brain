@@ -1,0 +1,49 @@
+name: registry
+
+# Lists a release in the official MCP Registry once it is marked the latest, which is after it is
+# out: a failure here shows on its own run and holds no release back. Run by hand, with the
+# latest release's tag, to list it again. GitHub's own sign in (OIDC) proves the
+# io.github.omit-nz name, so there is no secret to hold.
+
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The latest release, such as v0.8.0
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  list:
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: The entry, from the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/registry-entry.sh "$TAG" "$RUNNER_TEMP/server.json"
+      - name: The publisher
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --retry 5 --retry-all-errors --proto '=https' -fsSL -o publisher.tgz \
+            https://github.com/modelcontextprotocol/registry/releases/download/v1.8.41/mcp-publisher_linux_amd64.tar.gz
+          echo "19c312e8ca959461cdcd66dd64439a0cbfba0ba0ad546faf9ab2b69d66955821  publisher.tgz" | sha256sum -c -
+          tar -xzf publisher.tgz mcp-publisher
+      - name: Publish
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/mcp-publisher" login github-oidc
+          "$RUNNER_TEMP/mcp-publisher" publish --skip-existing "$RUNNER_TEMP/server.json"

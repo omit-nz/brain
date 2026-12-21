@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Writes the MCP Registry entry for a release from registry/server.json: version, link and
+# checksum come from the release itself. Only the release marked latest is listed, and only when
+# the bundle, its SHA256SUMS line, GitHub's digest and its manifest version agree.
+#
+# Usage: registry-entry.sh <tag> <out>
+set -euo pipefail
+
+tag=$1 out=$2
+template=$(cd "$(dirname "$0")/.." && pwd)/registry/server.json
+die() { echo "registry-entry: $*" >&2; exit 1; }
+
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "$tag is not a release tag"
+version=${tag#v}
+bundle=brain-$version.mcpb
+
+latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")
+[ "$(jq -r .tag_name <<<"$latest")" = "$tag" ] || die "$tag is not the latest release"
+asset=$(jq -e --arg n "$bundle" '.assets[] | select(.name == $n)' <<<"$latest") ||
+  die "$tag has no $bundle"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$bundle" --pattern SHA256SUMS \
+  --dir "$work"
+
+if command -v sha256sum >/dev/null; then hash=(sha256sum); else hash=(shasum -a 256); fi
+sum=$("${hash[@]}" "$work/$bundle" | cut -d' ' -f1)
+listed=$(awk -v n="$bundle" '$2 == n { print $1 }' "$work/SHA256SUMS")
+digest=$(jq -r .digest <<<"$asset")
+inside=$(unzip -p "$work/$bundle" manifest.json | jq -r .version)
+[ "$listed" = "$sum" ] && [ "$digest" = "sha256:$sum" ] && [ "$inside" = "$version" ] ||
+  die "$bundle disagrees: file $sum, SHA256SUMS $listed, GitHub $digest, manifest $inside"
+
+jq --arg v "$version" --arg url "$(jq -r .browser_download_url <<<"$asset")" --arg sum "$sum" '
+  .version = $v
+  | .packages = [{ registryType: "mcpb", identifier: $url, fileSha256: $sum,
+      transport: { type: "stdio" } }]' "$template" >"$out"

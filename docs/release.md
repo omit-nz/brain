@@ -54,6 +54,10 @@ The Apple secrets there are `MACOS_APP_CERT_P12` and `MACOS_APP_CERT_PASSWORD` (
 
 A release that fails any job is not published. Delete the draft, if one was made, and the tag, fix, and tag again.
 
+## The MCP Registry listing
+
+Marking a release the latest runs `.github/workflows/registry.yml`, which lists it in the official MCP Registry as `io.github.omit-nz/brain`. The text is `registry/server.json`; the version, link and checksum come from the release (`scripts/registry-entry.sh`), which refuses a release that is not the latest or whose bundle disagrees with its checksums or manifest. A failed run changes nothing in the release. Run it again by hand with `gh workflow run registry.yml --repo omit-nz/brain -f tag=v<version>`. Releases that are only pre-releases are not listed.
+
 ## The version
 
 Before 1.0, a feature (`feat`) or a breaking change bumps the minor and anything else the patch. From 1.0 a breaking change bumps the major, a feature the minor and anything else the patch. A change is breaking when its subject has `!` before the colon (`feat!: ...`) or its body has a `BREAKING CHANGE:` line, and each one becomes a `Breaking:` line in the release's notes. Going to 1.0 itself is a change to `scripts/semver.sh`.
