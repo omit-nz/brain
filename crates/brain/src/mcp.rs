@@ -534,7 +534,7 @@ impl State {
     /// The exchanges of past sessions that answer `query`, to go after the notes: only ones the
     /// cross-encoder judged, and none unless reading was switched on. A store that cannot be
     /// read is said, and takes nothing from the notes.
-    fn past(&self, query: &str) -> Vec<String> {
+    fn past(&self, query: &str, withhold: bool) -> Vec<String> {
         let found = crate::sessions::open(&self.dirs, self.clock.now()).and_then(|store| {
             if store.settings()?.switch != Some(sessions::Switch::On) {
                 return Ok(Vec::new());
@@ -552,6 +552,13 @@ impl State {
         };
         // Words alone would put any shared word in the reply.
         let hits: Vec<_> = hits.into_iter().filter(|h| h.score.is_some()).collect();
+        // An exchange that names the no-ai tag is held back from a remote app with the notes.
+        let tagged =
+            |h: &sessions::Hit| brain_note::kept_from_ai(&brain_note::Split::parse(&h.text));
+        let hits: Vec<_> = hits
+            .into_iter()
+            .filter(|h| !(withhold && tagged(h)))
+            .collect();
         let mut out = vec![SESSIONS.to_string()];
         let mut bytes = SESSIONS.len() + 1;
         for (i, hit) in hits.iter().enumerate() {
@@ -938,6 +945,16 @@ struct TurnUpdatingOnArgs {
 struct Call<'a> {
     state: &'a State,
     index: Cell<Option<Index>>,
+    /// The app a call through `/mcp` comes from, to which a note tagged no-ai is not there.
+    signed: Option<Arc<Signed>>,
+}
+
+/// Whether the note or post at `path` in `root`, or its indexed `body`, is tagged no-ai, read
+/// from the file now; one that cannot be read is held back too. The remote door's own check,
+/// until every tool caller is judged a model and the index leaves such notes out.
+fn kept_from_models(root: &Path, path: &str, body: &str) -> bool {
+    let tagged = |raw: &str| brain_note::kept_from_ai(&brain_note::Split::parse(raw));
+    std::fs::read_to_string(root.join(path)).map_or(true, |raw| tagged(&raw) || tagged(body))
 }
 
 impl std::ops::Deref for Call<'_> {
@@ -1029,7 +1046,8 @@ impl Call<'_> {
         let started = std::time::Instant::now();
         let (vault, _) = self.current()?;
         // Notes that are not private never have a session's words beside them.
-        let (found, past) = {
+        let withhold = self.signed.is_some();
+        let (mut found, past) = {
             let index = self.index_of(&vault)?;
             if matches!(scope, Scope::SharedOnly) && index.shared_folder()?.is_none() {
                 return Ok(NOTHING_SHARED.into());
@@ -1038,9 +1056,19 @@ impl Call<'_> {
             run_search(
                 matches!(scope, Scope::Mine) && q.rerank,
                 || self.find(&index, &q),
-                || state.past(query),
+                || state.past(query, withhold),
             )?
         };
+        if withhold {
+            let kept = |path: &str, body: &str| kept_from_models(&vault.root, path, body);
+            found.hits.retain(|h| !kept(&h.path, &h.body));
+            found.near.retain(|h| !kept(&h.path, &h.body));
+            // Nor is it named as what replaced or is newer than a note shown.
+            for hit in found.hits.iter_mut().chain(&mut found.near) {
+                hit.overtaken_by.take_if(|p| kept(p, ""));
+                hit.older_than.take_if(|p| kept(p, ""));
+            }
+        }
         let ms = started.elapsed().as_millis();
         let gap = usage::searched(&self.activity, &*self.clock, self.door, query, &found, ms);
         // A save lands in the inbox, which a shared-only search may never read.
@@ -1167,6 +1195,7 @@ impl Server {
             let call = |index| Call {
                 state: &state,
                 index: Cell::new(index),
+                signed: signed.clone(),
             };
             let out = match opened {
                 // Turning updating on is how a record that needs updating gets made. A report
@@ -1308,9 +1337,17 @@ impl Server {
             let (vault, me) = s.current()?;
             let config = Config::load(&s.dirs)?;
             let (correction, told) = kept_to_dash_rule(&config, a.correction);
+            let index = s.index_of(&vault)?;
+            // A remote app corrects only a note it could be shown, and is not told of another.
+            if s.signed.is_some() {
+                let named = index.resolve(&a.target, s.clock.today()).ok();
+                if named.is_none_or(|n| kept_from_models(&vault.root, &n.path, "")) {
+                    anyhow::bail!("no one note answers to that; search for it and use its id");
+                }
+            }
             let (w, wrong) = capture::correct(
                 &vault,
-                &s.index_of(&vault)?,
+                &index,
                 &me,
                 s.clock.today(),
                 config.review_days(),
@@ -1418,9 +1455,16 @@ impl Server {
             let by = today.checked_add(within.days())?;
             let (vault, me) = s.current()?;
             let index = s.index_of(&vault)?;
-            let due = index.due(&me, by)?;
-            let open = open::notes(&index, &vault, &me, today)?;
-            let lost = index.lost_told(s.clock.now())?;
+            let mut due = index.due(&me, by)?;
+            let mut open = open::notes(&index, &vault, &me, today)?;
+            let mut lost = index.lost_told(s.clock.now())?;
+            if s.signed.is_some() {
+                // A note gone from the disk cannot be read for its tag, so none is named.
+                due.retain(|d| !kept_from_models(&vault.root, &d.path, ""));
+                open.notes
+                    .retain(|n| !kept_from_models(&vault.root, &n.path, ""));
+                lost.clear();
+            }
             Ok(due_reply(&due, today, within, &open, &lost))
         })
         .await
