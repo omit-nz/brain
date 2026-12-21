@@ -238,8 +238,10 @@ pub fn create_new(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> io
 }
 
 /// Renames `tmp` to `path` unless a file is there (`AlreadyExists`). Windows can deny this rename
-/// for a moment with "access denied" for no cause brain can see (sixteen `brain add` processes
-/// with one title met it on CI, 10 Dec 2026), so it is tried again for up to five seconds.
+/// for a moment with "access denied" or a sharing violation while another writer's rename of the
+/// same name is in flight (sixteen `brain add` processes with one title met it on CI, 10 Dec
+/// 2026), so it is tried again for up to five seconds. A denial that outlasts the tries while a
+/// file is at `path` means the name is taken, so it is `AlreadyExists` and the writer moves on.
 fn persist_new(mut tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
     let mut tries = 0;
     loop {
@@ -254,6 +256,9 @@ fn persist_new(mut tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> 
             },
         };
         if !wait_if_denied(&e, &mut tries) {
+            if denied(&e) && fs::symlink_metadata(path).is_ok() {
+                return Err(io::Error::new(ErrorKind::AlreadyExists, e));
+            }
             return Err(e);
         }
     }
@@ -471,15 +476,22 @@ fn rename_when_free(from: &Path, to: &Path, check: impl Fn() -> io::Result<()>) 
     }
 }
 
-/// Whether a Windows "access denied" is worth another try, waiting 100 ms before it, fifty at most.
-/// A unit test stands in for Windows.
+/// Whether a Windows denial is worth another try, waiting 100 ms before it, fifty at most.
 fn wait_if_denied(e: &io::Error, tries: &mut u32) -> bool {
-    if !(cfg!(windows) || cfg!(test)) || e.kind() != ErrorKind::PermissionDenied || *tries >= 50 {
+    if !denied(e) || *tries >= 50 {
         return false;
     }
     *tries += 1;
     std::thread::sleep(std::time::Duration::from_millis(100));
     true
+}
+
+/// Whether Windows refused a rename for now: "access denied" (os error 5), or a sharing violation
+/// (os error 32), which std gives no kind of its own. A unit test stands in for Windows.
+fn denied(e: &io::Error) -> bool {
+    const SHARING_VIOLATION: i32 = 32;
+    (cfg!(windows) || cfg!(test))
+        && (e.kind() == ErrorKind::PermissionDenied || e.raw_os_error() == Some(SHARING_VIOLATION))
 }
 
 /// What the OS says before a rename is tried: nothing in a build; in a unit test, the denials the
