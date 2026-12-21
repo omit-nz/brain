@@ -98,6 +98,43 @@ fn a_new_intent_over_a_row_replaces_it_and_leaves_it_unwritten() {
 }
 
 #[test]
+fn a_written_row_does_not_go_back_to_unwritten_at_its_own_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    let mut first = intent(FILE, "a.md", 3);
+    first.replaces_hash = Some([8; 32]);
+    state.intend(LOG, &[first]).unwrap();
+    state.written(LOG, &[FILE], None).unwrap();
+    let landed = state.file(LOG, FILE).unwrap().unwrap();
+
+    let mut again = intent(FILE, "a.md", 3);
+    again.replaces_hash = Some([9; 32]);
+    again.body = None;
+    state.intend(LOG, &[again]).unwrap();
+    assert_eq!(state.file(LOG, FILE).unwrap().unwrap(), landed);
+}
+
+#[test]
+fn a_written_row_does_not_go_to_other_text_of_its_version_or_to_an_older_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    state.intend(LOG, &[intent(FILE, "a.md", 3)]).unwrap();
+    state.written(LOG, &[FILE], None).unwrap();
+    let landed = state.file(LOG, FILE).unwrap().unwrap();
+
+    let mut other_text = intent(FILE, "a.md", 3);
+    other_text.body_hash = [6; 32];
+    let other_path = intent(FILE, "b.md", 3);
+    let older = intent(FILE, "a.md", 2);
+    for refused in [other_text, other_path, older] {
+        // The batch is all or none, so the good row beside it is not recorded either.
+        let batch = [intent(FILE_2, "c.md", 4), refused];
+        assert!(state.intend(LOG, &batch).is_err(), "{:?}", batch[1]);
+        assert_eq!(state.files(LOG).unwrap(), std::slice::from_ref(&landed));
+    }
+}
+
+#[test]
 fn a_batch_with_a_row_it_cannot_take_records_none_of_it() {
     let dir = tempfile::tempdir().unwrap();
     let state = open(dir.path());

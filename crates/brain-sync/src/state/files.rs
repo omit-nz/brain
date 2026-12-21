@@ -66,16 +66,35 @@ pub struct FileRow {
 }
 
 impl State {
-    /// Records every row, unwritten, in one transaction: a row of a file already held replaces it.
+    /// Records every row, unwritten, in one transaction. What is held of a file decides what an
+    /// intent does to it:
+    ///
+    /// - Unwritten: merged. The row takes the new intent and stays unwritten. Refusing it would
+    ///   leave the row of a crashed pass holding the cursor for good. `replaces_hash` is taken too,
+    ///   so it must be what the caller has just read on disk: the crashed write may have landed.
+    /// - Written, and the intent is of a later version: the file is about to be written again.
+    /// - Written, and the intent is of the same version, path and text: it has landed, and the row
+    ///   stays as it is.
+    /// - Written, and the intent is of an older version, or of another path or text at the same
+    ///   one: refused, and none of the batch is recorded.
     pub fn intend(&self, log: Id, rows: &[Intent]) -> Result<()> {
         self.write(|tx| {
             let mut put = tx.prepare(
-                "INSERT OR REPLACE INTO files
+                "INSERT INTO files
                  (log, file, path, version, body_hash, replaces_hash, body, origin, written)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)
+                 ON CONFLICT(log, file) DO UPDATE SET
+                     path = excluded.path, version = excluded.version,
+                     body_hash = excluded.body_hash, replaces_hash = excluded.replaces_hash,
+                     body = excluded.body, origin = excluded.origin, written = 0
+                 WHERE written = 0 OR excluded.version > version",
+            )?;
+            let mut landed = tx.prepare(
+                "SELECT 1 FROM files WHERE log = ?1 AND file = ?2 AND written = 1
+                 AND version = ?3 AND path = ?4 AND body_hash = ?5",
             )?;
             for row in rows {
-                put.execute(params![
+                let recorded = put.execute(params![
                     log.hex(),
                     row.file.hex(),
                     row.path,
@@ -85,9 +104,35 @@ impl State {
                     row.body,
                     row.origin.name(),
                 ])?;
+                ensure!(
+                    recorded == 1
+                        || landed.exists(params![
+                            log.hex(),
+                            row.file.hex(),
+                            int(row.version)?,
+                            row.path,
+                            row.body_hash,
+                        ])?,
+                    "file {} is written at this version or a later one",
+                    row.file.hex()
+                );
             }
             Ok(())
         })
+    }
+
+    /// Marks a file's row unwritten before the file is moved away, so that a death in between
+    /// sends nothing of it. A written row's file holds its text, and that becomes what it held; a
+    /// row already unwritten keeps what it says the file held.
+    pub fn unsettle(&self, log: Id, file: Id) -> Result<()> {
+        let marked = self.conn.execute(
+            "UPDATE files SET written = 0,
+                 replaces_hash = CASE written WHEN 1 THEN body_hash ELSE replaces_hash END
+             WHERE log = ?1 AND file = ?2",
+            [log.hex(), file.hex()],
+        )?;
+        ensure!(marked == 1, "no row for file {} to unsettle", file.hex());
+        Ok(())
     }
 
     /// Marks the rows of `files` written in one transaction, and moves the applied cursor to

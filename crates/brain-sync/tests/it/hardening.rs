@@ -286,17 +286,7 @@ fn a_death_after_a_batch_and_before_the_mark_makes_no_conflict_copy() {
 /// A pass that renamed `a.md` to `to` and died before recording where.
 fn died_moving(p: &Pass, to: &str) {
     p.arrive(vec![put(1, FILE, "a.md", "one\n")]);
-    let row = p.state.file(LOG, FILE).unwrap().unwrap();
-    let unsettled = Intent {
-        file: FILE,
-        path: row.path,
-        version: row.version,
-        body_hash: row.body_hash,
-        replaces_hash: Some(row.body_hash),
-        body: row.body,
-        origin: row.origin,
-    };
-    p.state.intend(LOG, &[unsettled]).unwrap();
+    p.state.unsettle(LOG, FILE).unwrap();
     fs::rename(p.folder.join("a.md"), p.folder.join(to)).unwrap();
 }
 
@@ -433,17 +423,7 @@ fn a_rename_that_cannot_be_finished_is_named_and_stops_no_other() {
     p.arrive(vec![put(1, FILE, "s/a.md", "one\n")]);
     let folder = p.folder.join("s");
     let by = folder.join(format!(".brain-rename-{}", FILE.hex()));
-    let row = p.state.file(LOG, FILE).unwrap().unwrap();
-    let unsettled = Intent {
-        file: FILE,
-        path: row.path,
-        version: row.version,
-        body_hash: row.body_hash,
-        replaces_hash: Some(row.body_hash),
-        body: row.body,
-        origin: row.origin,
-    };
-    p.state.intend(LOG, &[unsettled]).unwrap();
+    p.state.unsettle(LOG, FILE).unwrap();
     fs::rename(folder.join("a.md"), by).unwrap();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
     // As root the folder takes the write and there is nothing to see.

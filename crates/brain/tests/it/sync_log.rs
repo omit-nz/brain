@@ -1300,6 +1300,7 @@ fn a_received_note_edited_and_sent_is_edited() {
         body: row().body,
         origin: Origin::Received,
     };
+    state.forget_file(FOLDER, Id([1; 16])).unwrap();
     state.intend(FOLDER, &[received]).unwrap();
     state.written(FOLDER, &[Id([1; 16])], None).unwrap();
 

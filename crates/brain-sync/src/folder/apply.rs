@@ -206,7 +206,7 @@ impl Run<'_> {
         match read(&self.vault.root.join(&rel))? {
             None => {}
             Some(now) if left_by_sync(&row, &now) => {
-                self.unsettle(&row)?;
+                self.state.unsettle(self.log, row.file)?;
                 archive(&self.vault.root, &rel, &self.vault.layout.archive)?;
             }
             Some(now) => {
@@ -332,21 +332,6 @@ impl Run<'_> {
         if self.names.get(&name) == Some(&file) {
             self.names.remove(&name);
         }
-    }
-
-    /// Marks a row unwritten before its file is moved away, so that a death in between sends
-    /// nothing of it.
-    fn unsettle(&self, row: &FileRow) -> Result<(), FolderError> {
-        let intent = Intent {
-            file: row.file,
-            path: row.path.clone(),
-            version: row.version,
-            body_hash: row.body_hash,
-            replaces_hash: Some(row.body_hash),
-            body: row.body.clone(),
-            origin: row.origin,
-        };
-        Ok(self.state.intend(self.log, &[intent])?)
     }
 
     /// Records `body`, this computer's own text, at `path` as a file no log entry holds yet. A row already made for it, by a
@@ -533,7 +518,7 @@ impl Run<'_> {
         }
         match read(&self.vault.root.join(&from))? {
             Some(now) if left_by_sync(row, &now) => {
-                self.unsettle(row)?;
+                self.state.unsettle(self.log, row.file)?;
                 match rename_within(&self.vault.root, &from, to) {
                     Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e.into()),
                     // Something is at the new name: the old file is archived, and the new name
@@ -558,7 +543,7 @@ impl Run<'_> {
         if read(&self.vault.root.join(from))?.is_none() {
             return Ok(());
         }
-        self.unsettle(row)?;
+        self.state.unsettle(self.log, row.file)?;
         let by = from.with_file_name(by_name(row.file));
         rename_within(&self.vault.root, from, &by)?;
         let Err(e) = rename_within(&self.vault.root, &by, to) else {

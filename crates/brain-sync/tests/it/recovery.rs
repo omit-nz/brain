@@ -184,6 +184,31 @@ fn a_death_before_a_delete_of_an_unwritten_row_sends_the_old_text_to_nobody() {
     assert!(p.changes().is_empty());
 }
 
+/// The row of a crashed write says what the file held before it. A delete that starts and cannot
+/// finish does not put the text that was never written in its place, or the old text would pass
+/// for an edit made here and go out as a new file.
+#[test]
+fn an_unwritten_row_does_not_lose_what_its_file_held_to_a_move_that_fails() {
+    let p = pass();
+    p.arrive(vec![put(1, FILE, "a.md", "old\n")]);
+    intend_over(&p, Some("old\n"), "new\n");
+    let archive = p.vault.root.join(&p.vault.layout.archive);
+    std::fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    std::fs::write(&archive, "in the way").unwrap();
+    let got = p.arrive(vec![deleted(3, FILE)]);
+    assert_eq!(got.left_out.len(), 1);
+    let row = p.state.file(LOG, FILE).unwrap().unwrap();
+    assert_eq!(
+        (row.replaces_hash, row.written),
+        (Some(sha("old\n")), false)
+    );
+
+    std::fs::remove_file(&archive).unwrap();
+    p.arrive(vec![deleted(3, FILE)]);
+    assert!(p.files().is_empty());
+    assert!(p.changes().is_empty());
+}
+
 #[test]
 fn an_unwritten_row_whose_next_version_is_left_out_holds_nothing_back() {
     let p = pass();
