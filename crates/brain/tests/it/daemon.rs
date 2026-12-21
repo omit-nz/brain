@@ -1089,6 +1089,40 @@ fn installed_home() -> (Home, std::path::PathBuf) {
     (h, exe)
 }
 
+/// An update from a release that knew no bundle leaves a login item naming the root brain. The
+/// daemon it starts is the bundle's, and names the bundle in the item for the next login.
+#[cfg(unix)]
+#[test]
+fn a_daemon_started_by_an_old_login_item_points_it_at_the_bundle() {
+    let (h, root) = installed_home();
+    let bin = h.home.path().join("data/bin");
+    let bundle = brain::update::install_dir(&bin).join("Brain.app/Contents/MacOS");
+    std::fs::create_dir_all(&bundle).unwrap();
+    let program = brain::update::program(&bin);
+    std::fs::copy(crate::built(), &program).unwrap();
+    let agent = h
+        .user
+        .path()
+        .join("Library/LaunchAgents/nz.omit.brain.plist");
+    std::fs::create_dir_all(agent.parent().unwrap()).unwrap();
+    let log = h.user.path().join("Library/Logs/brain/daemon.log");
+    let item =
+        |exe: &std::path::Path| brain_platform::service::plist(exe, &log, Some(h.home.path()));
+    std::fs::write(&agent, item(&root)).unwrap();
+
+    let releases = tempfile::tempdir().unwrap();
+    let _daemon = updating_daemon(&h, &root, releases.path(), "");
+    let started = std::time::Instant::now();
+    while std::fs::read_to_string(&agent).unwrap() != item(&program) {
+        assert!(
+            started.elapsed().as_secs() < 60,
+            "{}",
+            std::fs::read_to_string(h.home.path().join("daemon.err")).unwrap()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// A release folder with 9.9.9 signed by `signer`, and the hex of the key the daemon trusts. The
 /// release's brain writes the arguments it was started with to `started` in the brain home.
 fn releases(signer: u8) -> (tempfile::TempDir, String) {

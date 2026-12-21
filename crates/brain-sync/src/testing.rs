@@ -25,8 +25,12 @@ pub struct FakeTransport {
 
 impl Transport for FakeTransport {
     fn send(&self, req: Request) -> Result<Response, Offline> {
-        let _ = req;
-        todo!("Task 7")
+        self.sent.lock().expect("lock").push(req);
+        let mut replies = self.replies.lock().expect("lock");
+        if replies.is_empty() {
+            return Err(Offline);
+        }
+        replies.remove(0)
     }
 }
 
@@ -64,8 +68,11 @@ impl FakePushes {
 
 impl Pushes for FakePushes {
     fn prove(&self, proof: Prove) -> Result<(), Offline> {
-        let _ = proof;
-        todo!("Task 11")
+        if self.is_closed() {
+            return Err(Offline);
+        }
+        self.proved.lock().expect("lock").push(proof);
+        Ok(())
     }
 
     fn next(&self) -> Result<ServerMsg, Offline> {
@@ -94,30 +101,68 @@ impl Pushes for FakePushes {
     }
 }
 
+/// Long enough that only a thread that will never wait is past it, so its test fails and says so.
+const HUNG: Duration = Duration::from_secs(10);
+
 /// A waiter that moves only when the test says: it counts every wake and every wait, and `advance`
 /// ends the waits whose timeout has passed.
 #[derive(Default)]
 pub struct InjectedWaiter {
     pub wakes: Mutex<usize>,
     pub waits: Mutex<Vec<Option<Duration>>>,
+    time: Mutex<Time>,
+    moved: Condvar,
+}
+
+#[derive(Default)]
+struct Time {
+    now: Duration,
+    woken: bool,
+    began: usize,
 }
 
 impl InjectedWaiter {
     /// Moves time forward by `by`.
     pub fn advance(&self, by: Duration) {
-        let _ = by;
-        todo!("Task 11")
+        self.time.lock().expect("lock").now += by;
+        self.moved.notify_all();
+    }
+
+    /// Blocks the test until the `n`th wait has begun, and returns the timeout it was given.
+    pub fn await_wait(&self, n: usize) -> Option<Duration> {
+        let time = self.time.lock().expect("lock");
+        let (time, late) = self
+            .moved
+            .wait_timeout_while(time, HUNG, |time| time.began < n)
+            .expect("lock");
+        drop(time);
+        assert!(!late.timed_out(), "wait {n} never began");
+        self.waits.lock().expect("lock")[n - 1]
     }
 }
 
 impl Waiter for InjectedWaiter {
     fn wait(&self, timeout: Option<Duration>) -> Woken {
-        let _ = timeout;
-        todo!("Task 11")
+        let mut time = self.time.lock().expect("lock");
+        let until = timeout.map(|t| time.now + t);
+        self.waits.lock().expect("lock").push(timeout);
+        time.began += 1;
+        self.moved.notify_all();
+        loop {
+            if std::mem::take(&mut time.woken) {
+                return Woken::Signalled;
+            }
+            if until.is_some_and(|until| time.now >= until) {
+                return Woken::TimedOut;
+            }
+            time = self.moved.wait(time).expect("lock");
+        }
     }
 
     fn wake(&self) {
-        todo!("Task 11")
+        *self.wakes.lock().expect("lock") += 1;
+        self.time.lock().expect("lock").woken = true;
+        self.moved.notify_all();
     }
 }
 
@@ -129,17 +174,20 @@ pub struct MemorySecrets {
 
 impl Secrets for MemorySecrets {
     fn store(&self, name: &str, secret: &[u8]) -> io::Result<()> {
-        let _ = (name, secret);
-        todo!("Task 9")
+        self.items
+            .lock()
+            .expect("no holder panicked")
+            .insert(name.to_string(), secret.to_vec());
+        Ok(())
     }
 
     fn load(&self, name: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-        let _ = name;
-        todo!("Task 9")
+        let items = self.items.lock().expect("no holder panicked");
+        Ok(items.get(name).cloned().map(Zeroizing::new))
     }
 
     fn forget(&self, name: &str) -> io::Result<()> {
-        let _ = name;
-        todo!("Task 9")
+        self.items.lock().expect("no holder panicked").remove(name);
+        Ok(())
     }
 }

@@ -84,7 +84,13 @@ fn a_window_of_words_is_refused_not_given_a_file() {
         text: "type it",
         ok: "Continue",
     };
-    for window in [&show, &take] {
+    let carry = Ask::Copy {
+        title: "Your invite",
+        text: "send it",
+        value: "brain1-secret",
+        done: "Done",
+    };
+    for window in [&show, &take, &carry] {
         let err = ask(window).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
         let err = osascript_command(window).unwrap_err();
@@ -251,5 +257,661 @@ mod frozen {
             stdin: b"words".to_vec(),
         };
         assert_eq!(window.stdin, b"words");
+    }
+}
+
+/// Words that must reach a window and no argument of its process: a teammate's name, a code and
+/// a line of the recovery kit.
+mod words {
+    use brain_platform::dialog::{Ask, Window, osascript_window, powershell_window, zenity_window};
+
+    const TITLE: &str = "Join Dana Fox's team";
+    const TEXT: &str = "Type the code 4817-2290 that Dana sent you\nKIT WORD ORBIT";
+
+    fn asks(title: &'static str, text: &'static str) -> [Ask<'static>; 4] {
+        [
+            Ask::Confirm {
+                title,
+                text,
+                yes: "Join",
+            },
+            Ask::Show {
+                title,
+                text,
+                done: "Done",
+            },
+            Ask::Type {
+                title,
+                text,
+                ok: "Continue",
+            },
+            Ask::Copy {
+                title,
+                text,
+                value: text,
+                done: "Done",
+            },
+        ]
+    }
+
+    type Build = fn(&Ask<'_>) -> Window;
+
+    /// Each backend's window as it is built for the same three questions.
+    fn backends() -> Vec<(&'static str, Build)> {
+        vec![
+            ("osascript", osascript_window),
+            ("powershell", powershell_window),
+            ("zenity", zenity_window),
+        ]
+    }
+
+    fn contains(haystack: &[u8], needle: &str) -> bool {
+        haystack
+            .windows(needle.len())
+            .any(|w| w == needle.as_bytes())
+    }
+
+    const CARRIED: Ask<'static> = Ask::Copy {
+        title: "Your invite",
+        text: "Send this",
+        value: "brain1-abc-def",
+        done: "Done",
+    };
+
+    /// A `displayDialog` window's words cannot be selected, so a value to carry to another
+    /// computer sits in a field and has a button. The script runs against a stand-in `app` and a
+    /// pasteboard of this test's own, so no window opens and the clipboard is not touched. Another
+    /// process reads it back: the value pastes, and clipboard managers are told to leave it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_copy_button_puts_a_concealed_value_on_the_clipboard_and_done_does_not() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        const GENERAL: &str = "$.NSPasteboard.generalPasteboard";
+        for (pressed, copied) in [("Copy", true), ("Done", false)] {
+            let window = osascript_window(&CARRIED);
+            let name = format!("brain-test-{}-{pressed}", std::process::id());
+            let board = format!("$.NSPasteboard.pasteboardWithName('{name}')");
+            assert!(window.args[3].contains(GENERAL), "{}", window.args[3]);
+            assert!(
+                window.args[3].contains(
+                    "prepareForNewContentsWithOptions($.NSPasteboardContentsCurrentHostOnly)"
+                ),
+                "the value stays on this computer: {}",
+                window.args[3]
+            );
+            let script = window.args[3].replace(GENERAL, &board).replace(
+                "Application.currentApplication()",
+                &format!(
+                    "({{displayDialog: function (t, o) {{ console.log('field:' + o.defaultAnswer); \
+                     return {{buttonReturned: '{pressed}'}}; }}}})"
+                ),
+            );
+            let mut child = Command::new(&window.program)
+                .args(&window.args[..3])
+                .arg(script)
+                .stdin(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(&window.stdin)
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{said}");
+            assert!(said.contains("field:brain1-abc-def"), "{said}");
+
+            let read = format!(
+                "ObjC.import('AppKit'); const b = {board}; \
+                 const s = b.stringForType($.NSPasteboardTypeString); \
+                 const t = ObjC.deepUnwrap(b.types) || []; b.releaseGlobally; \
+                 (s.isNil() ? '' : s.js) + '|' + t.includes('org.nspasteboard.ConcealedType')"
+            );
+            let out = Command::new(&window.program)
+                .args(["-l", "JavaScript", "-e", &read])
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim_end(),
+                if copied {
+                    "brain1-abc-def|true"
+                } else {
+                    "|false"
+                },
+                "{pressed}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_copy_the_pasteboard_refuses_is_an_error() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        const GENERAL: &str = "$.NSPasteboard.generalPasteboard";
+        let window = osascript_window(&CARRIED);
+        // Without it the replace does nothing, and the test writes the real clipboard.
+        assert!(window.args[3].contains(GENERAL), "{}", window.args[3]);
+        let script = window.args[3]
+            .replace(
+                GENERAL,
+                "({prepareForNewContentsWithOptions: function () {}, \
+                 setStringForType: function () { return false; }})",
+            )
+            .replace(
+                "Application.currentApplication()",
+                "({displayDialog: function () { return {buttonReturned: 'Copy'}; }})",
+            );
+        let mut child = Command::new(&window.program)
+            .args(&window.args[..3])
+            .arg(script)
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&window.stdin)
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{said}");
+        assert!(said.contains("not copied"), "{said}");
+    }
+
+    /// Runs the form itself and presses Copy, on a CI runner only: it takes the clipboard. Another
+    /// process reads it back, as whatever the person pastes into would.
+    #[cfg(windows)]
+    #[test]
+    fn the_copy_button_keeps_the_value_out_of_history_and_the_cloud() {
+        const READ: &str = r#"Add-Type -AssemblyName System.Windows.Forms
+$out = [Windows.Forms.Clipboard]::GetText()
+foreach ($n in 'ExcludeClipboardContentFromMonitorProcessing', 'CanIncludeInClipboardHistory', 'CanUploadToCloudClipboard') {
+    $b = [Windows.Forms.Clipboard]::GetData($n).ToArray()
+    $out += "|$n=$($b.Length -ge 4),$(($b | Measure-Object -Sum).Sum)"
+}
+[Console]::Out.Write($out)
+"#;
+        if std::env::var_os("CI").is_none() {
+            return;
+        }
+        let out = press_copy(&CARRIED);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+
+        let out = std::process::Command::new(powershell_window(&CARRIED).program)
+            .args(["-NoProfile", "-NonInteractive", "-Sta", "-EncodedCommand"])
+            .arg(encoded(READ))
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "brain1-abc-def|ExcludeClipboardContentFromMonitorProcessing=True,0\
+             |CanIncludeInClipboardHistory=True,0|CanUploadToCloudClipboard=True,0",
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// `SetText` throws on an empty value.
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_the_clipboard_refuses_is_an_error() {
+        if std::env::var_os("CI").is_none() {
+            return;
+        }
+        let out = press_copy(&Ask::Copy {
+            title: "Your invite",
+            text: "Send this",
+            value: "",
+            done: "Done",
+        });
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(said.contains("did not reach the clipboard"), "{said}");
+    }
+
+    #[cfg(windows)]
+    fn press_copy(ask: &Ask<'_>) -> std::process::Output {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        const SHOW: &str = "if ($f.ShowDialog() -ne 'OK') { exit 3 }";
+        let window = powershell_window(ask);
+        let script = decoded(window.args.last().unwrap());
+        assert!(script.contains(SHOW), "{script}");
+        let script = script.replace(
+            SHOW,
+            &format!("$f.Add_Shown({{ $c.PerformClick() }})\n{SHOW}"),
+        );
+        let mut child = Command::new(&window.program)
+            .args(["-NoProfile", "-NonInteractive", "-Sta", "-EncodedCommand"])
+            .arg(encoded(&script))
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&window.stdin)
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    #[test]
+    fn the_windows_form_offers_the_value_in_a_field_with_a_copy_button() {
+        let script = decoded(powershell_window(&CARRIED).args.last().unwrap());
+        for part in [
+            "$e.ReadOnly = $true",
+            "$e.Text = $w[3]",
+            "[Windows.Forms.Clipboard]::SetDataObject($d, $true)",
+            "catch { $script:failed = $true }",
+            "if ($script:failed) { throw",
+        ] {
+            assert!(script.contains(part), "{part}: {script}");
+        }
+        let [_, show, ..] = asks(TITLE, TEXT);
+        let kit = decoded(powershell_window(&show).args.last().unwrap());
+        assert!(
+            !kit.contains("Clipboard"),
+            "the kit is never copied out: {kit}"
+        );
+    }
+
+    /// A Return nobody aimed at a yes window must not say yes. `zenity`'s is run below.
+    #[test]
+    fn a_yes_window_defaults_to_not_now() {
+        let [ask, ..] = asks(TITLE, TEXT);
+        let mac = osascript_window(&ask);
+        assert!(
+            mac.args[3].contains("defaultButton: 'Not now'"),
+            "{}",
+            mac.args[3]
+        );
+
+        let windows = powershell_window(&ask);
+        let script = decoded(windows.args.last().unwrap());
+        let not_now = script
+            .find("$f.AcceptButton = $no\n")
+            .expect("Not now is the accept button");
+        assert!(
+            not_now > script.find("$f.AcceptButton = $ok\n").unwrap(),
+            "{script}"
+        );
+        assert!(
+            script.contains("$no.Select()"),
+            "a focused button takes Enter: {script}"
+        );
+    }
+
+    #[cfg(windows)]
+    fn encoded(script: &str) -> String {
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        // A script may end in spaces, so whole groups of three need no padding.
+        while !bytes.len().is_multiple_of(6) {
+            bytes.extend([b' ', 0]);
+        }
+        let mut out = String::new();
+        for c in bytes.chunks(3) {
+            let n = u32::from(c[0]) << 16 | u32::from(c[1]) << 8 | u32::from(c[2]);
+            out.extend([18, 12, 6, 0].map(|at| char::from(ALPHABET[(n >> at & 63) as usize])));
+        }
+        out
+    }
+
+    /// The script behind `-EncodedCommand`: base64 of UTF-16, little endian.
+    fn decoded(coded: &str) -> String {
+        const ALPHABET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let (mut bytes, mut held, mut bits) = (Vec::new(), 0u32, 0);
+        for c in coded.trim_end_matches('=').chars() {
+            held = held << 6 | ALPHABET.find(c).expect("base64") as u32;
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                bytes.push((held >> bits) as u8);
+            }
+        }
+        let units: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&b| u16::from_le_bytes(b))
+            .collect();
+        String::from_utf16(&units).unwrap()
+    }
+
+    /// What another account's `ps` shows of a window is its program and fixed arguments: every
+    /// word of the title and text goes to the process on standard input, and nothing names a file.
+    #[test]
+    fn the_words_of_a_window_are_in_no_file_and_no_argument() {
+        for (name, build) in backends() {
+            let other = asks("another title", "another text");
+            for (ask, other) in asks(TITLE, TEXT).iter().zip(other.iter()) {
+                let window = build(ask);
+                for word in ["Dana", "4817-2290", "ORBIT", "Join Dana"] {
+                    assert!(
+                        !window.args.iter().any(|a| a.contains(word)),
+                        "{name}: {word} is an argument"
+                    );
+                    assert!(
+                        !window.program.to_string_lossy().contains(word),
+                        "{name}: {word} names the program"
+                    );
+                    assert!(contains(&window.stdin, word), "{name}: {word} is not read");
+                }
+                // PowerShell's script is an encoded argument, where `contains` sees no word: that it
+                // is the same for other words is what shows none of them is in it.
+                assert_eq!(
+                    window.args,
+                    build(other).args,
+                    "{name}: the arguments do not depend on the words"
+                );
+                for arg in &window.args {
+                    assert!(
+                        !std::path::Path::new(arg).is_file(),
+                        "{name}: {arg} names a file"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The terminal prompt refuses when standard input or output is not a terminal, such as a tool
+/// call's pipes, before it prints a word or reads a byte. The test runs itself again as a child
+/// whose standard input and output are pipes, with a code waiting on standard input.
+mod terminal {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+
+    use brain_platform::dialog::{Ask, terminal_prompt};
+
+    const CHILD: &str = "BRAIN_TEST_PROMPT_CHILD";
+    const WAITING: &str = "4817-2290\n";
+
+    #[test]
+    fn a_code_prompt_without_a_terminal_is_refused() {
+        if std::env::var_os(CHILD).is_some() {
+            return refused_here();
+        }
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "dialog::terminal::a_code_prompt_without_a_terminal_is_refused",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(WAITING.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(said.contains("1 passed"), "the child ran no test: {said}");
+        assert!(!said.contains("Join Dana"), "a word was printed: {said}");
+    }
+
+    fn refused_here() {
+        for ask in [
+            Ask::Type {
+                title: "Join Dana's team",
+                text: "Type the code",
+                ok: "Continue",
+            },
+            Ask::Show {
+                title: "Join Dana's team",
+                text: "KIT WORD ORBIT",
+                done: "Done",
+            },
+            Ask::Confirm {
+                title: "Join Dana's team",
+                text: "Join?",
+                yes: "Join",
+            },
+        ] {
+            let err = terminal_prompt(&ask).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::Unsupported, "{err}");
+        }
+        let mut left = String::new();
+        std::io::stdin().read_to_string(&mut left).unwrap();
+        assert_eq!(left, WAITING, "the prompt read what was waiting");
+    }
+}
+
+/// A stand-in in a window's place is told which question it is and given the words on standard
+/// input, and answers on standard output.
+#[cfg(all(unix, debug_assertions))]
+mod stand_in {
+    use std::os::unix::fs::PermissionsExt;
+
+    use brain_platform::dialog::{Ask, typed};
+
+    #[test]
+    fn a_stand_in_reads_the_words_and_answers_on_standard_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let got = dir.path().join("got");
+        let program = dir.path().join("stub");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nprintf '%s|' \"$@\" > '{0}'\ncat >> '{0}'\nprintf '4817-2290\\n'\n",
+                got.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: nothing else in this process reads or writes the environment.
+        unsafe { std::env::set_var("BRAIN_TEST_DIALOG", &program) };
+        let answer = typed(&Ask::Type {
+            title: "Join Dana's team",
+            text: "Type the code",
+            ok: "Continue",
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(answer.as_str(), "4817-2290");
+        assert_eq!(
+            std::fs::read_to_string(&got).unwrap(),
+            "type|Join Dana's team\u{1f}Type the code\u{1f}Continue"
+        );
+    }
+
+    #[test]
+    fn a_stand_in_that_says_no_is_no_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("stub");
+        std::fs::write(&program, "#!/bin/sh\ncat > /dev/null\nexit 1\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: nothing else in this process reads or writes the environment.
+        unsafe { std::env::set_var("BRAIN_TEST_DIALOG", &program) };
+        let answer = typed(&Ask::Show {
+            title: "Your kit",
+            text: "KIT WORD ORBIT",
+            done: "Done",
+        })
+        .unwrap();
+        assert!(answer.is_none());
+    }
+}
+
+/// The `zenity` window's script run against a stand-in `zenity` on `PATH`: the words reach it on
+/// standard input, the line typed is the answer, and a cancel or a give-up is a no.
+#[cfg(unix)]
+mod zenity {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+
+    use brain_platform::dialog::{Ask, zenity_window};
+
+    /// Runs the window with a `zenity` that keeps its arguments and input, and exits with
+    /// `text_exit` from the text window and `entry_exit` from the entry, which prints a code.
+    fn run(ask: &Ask<'_>, text_exit: i32, entry_exit: i32) -> (Option<i32>, String, String) {
+        run_saying(ask, "shown", text_exit, entry_exit)
+    }
+
+    /// The text window prints `text_says`, as `zenity` prints the label of an extra button.
+    fn run_saying(
+        ask: &Ask<'_>,
+        text_says: &str,
+        text_exit: i32,
+        entry_exit: i32,
+    ) -> (Option<i32>, String, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let zenity = dir.path().join("zenity");
+        std::fs::write(
+            &zenity,
+            format!(
+                "#!/bin/sh\nprintf '%s|' \"$@\" >> '{log}'\ncase \"$1\" in\n\
+                 --text-info) cat >> '{log}'; echo '{text_says}'; exit {text_exit} ;;\n\
+                 *) echo 4817-2290; exit {entry_exit} ;;\nesac\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&zenity, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let window = zenity_window(ask);
+        let mut child = Command::new(&window.program)
+            .args(&window.args)
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&window.stdin)
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.code(),
+            String::from_utf8(out.stdout).unwrap(),
+            std::fs::read_to_string(&log).unwrap_or_default(),
+        )
+    }
+
+    const TYPE: Ask<'static> = Ask::Type {
+        title: "Join Dana's team",
+        text: "Type the code Dana sent",
+        ok: "Continue",
+    };
+
+    #[test]
+    fn the_line_typed_is_the_answer_and_the_words_came_on_standard_input() {
+        let (code, said, log) = run(&TYPE, 0, 0);
+        assert_eq!(code, Some(0), "{log}");
+        assert_eq!(said, "4817-2290\n", "only the entry's line is printed");
+        assert!(
+            log.contains("--ok-label=Continue|--cancel-label=Not now|Join Dana's team\n\nType the code Dana sent\n"),
+            "{log}"
+        );
+        assert!(
+            log.contains("--entry|--title=brain|--text=Type it here:|"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn a_cancel_or_a_give_up_is_a_no_and_a_failure_is_not() {
+        for (text_exit, entry_exit, want) in
+            [(1, 0, 3), (5, 0, 3), (0, 1, 3), (0, 5, 3), (255, 0, 2)]
+        {
+            let (code, _, log) = run(&TYPE, text_exit, entry_exit);
+            assert_eq!(code, Some(want), "{text_exit} {entry_exit}: {log}");
+        }
+    }
+
+    /// Enter presses OK in a text window, so OK is the no, and only the extra button, which
+    /// prints its label and exits 1, is the yes.
+    #[test]
+    fn a_question_is_a_yes_only_from_its_own_button() {
+        let ask = Ask::Confirm {
+            title: "Join Dana's team",
+            text: "Join?",
+            yes: "Join",
+        };
+        for (says, exit, want) in [
+            ("Join", 1, 0),
+            ("", 0, 3),
+            ("", 1, 3),
+            ("", 5, 3),
+            ("", 255, 2),
+        ] {
+            let (code, said, log) = run_saying(&ask, says, exit, 0);
+            assert_eq!(code, Some(want), "{says:?} {exit}: {log}");
+            assert_eq!(said, "", "the label is not the window's output");
+            assert!(
+                log.contains("|--ok-label=Not now|--cancel-label=Close|--extra-button=Join|"),
+                "{log}"
+            );
+        }
+    }
+
+    #[test]
+    fn words_to_copy_down_ask_for_a_tick_and_take_no_line() {
+        let (code, said, log) = run(
+            &Ask::Show {
+                title: "Your kit",
+                text: "orbit lamp",
+                done: "Done",
+            },
+            0,
+            0,
+        );
+        assert_eq!(code, Some(0));
+        assert_eq!(said, "");
+        assert!(
+            log.contains("|--checkbox=I have copied them down|"),
+            "{log}"
+        );
+        assert!(!log.contains("--entry"), "{log}");
+    }
+
+    /// The value is read from standard input by the window, and is no argument of `zenity`.
+    #[test]
+    fn a_value_to_copy_is_no_argument_of_zenity() {
+        let (code, _, log) = run(
+            &Ask::Copy {
+                title: "Your invite",
+                text: "Send this",
+                value: "brain1-abc-def",
+                done: "Done",
+            },
+            0,
+            0,
+        );
+        assert_eq!(code, Some(0), "{log}");
+        let (args, read) = log
+            .split_once("Your invite\n")
+            .expect("the words were read");
+        assert!(!args.contains("brain1"), "{log}");
+        assert!(read.contains("brain1-abc-def"), "{log}");
     }
 }

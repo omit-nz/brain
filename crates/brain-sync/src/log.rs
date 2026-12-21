@@ -1,7 +1,16 @@
 //! A log as the client keeps it: pulled, verified and applied in order, and pushed in sealed
 //! batches. Nothing here writes a folder; `folder` does.
 
-use brain_seal::{ActorKind, Change};
+mod pull;
+mod push;
+mod read;
+mod relay;
+mod replay;
+
+pub(crate) use relay::{Relay, now_ms};
+pub(crate) use replay::Roster;
+
+use brain_seal::{ActorKind, Change, Op, Team, WrapPublic};
 use brain_wire::Id;
 
 use crate::keys::{Access, Keys};
@@ -9,7 +18,7 @@ use crate::state::State;
 use crate::transport::Transport;
 
 /// What the folder says of one file, in plaintext. `push` seals each body under the log's current
-/// epoch, uploads the blobs in batches on eight parallel requests, then commits entries of up to
+/// epoch, uploads the blobs in batches on twenty parallel requests, then commits entries of up to
 /// `brain_seal::MOST_CHANGES` changes, as many entries in one commit as `brain_wire::MOST_BLOB_BYTES`
 /// holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,7 +26,7 @@ pub struct Local {
     pub file: Id,
     pub base: Option<u64>,
     pub path: String,
-    /// None for a delete.
+    /// None for a delete, and for a move, which `moved` tells apart.
     pub body: Option<Vec<u8>>,
     pub moved: bool,
     pub actor: ActorKind,
@@ -28,6 +37,8 @@ pub struct Local {
 pub struct Applied {
     pub seq: u64,
     pub device: Id,
+    /// The clock of the computer that wrote it, from its payload. It orders nothing.
+    pub at_ms: u64,
     pub change: Change,
     pub body: Option<Vec<u8>>,
 }
@@ -67,7 +78,7 @@ pub enum SkipReason {
     DoesNotOpen,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SyncError {
     /// A 409 or a new epoch: the caller pulls, applies, recomputes its changes and tries again, at
     /// most 5 times.
@@ -88,6 +99,9 @@ pub enum SyncError {
     Removed,
     #[error("the relay refused with {0}")]
     Refused(u16),
+    /// `sync.db` could not be read or written, with what it said. Nothing to do with the relay.
+    #[error("the sync state could not be read or written: {0}")]
+    Store(String),
 }
 
 /// Everything after the applied cursor, which it does not move: `folder::apply` hands
@@ -102,12 +116,46 @@ pub fn pull(
     log: Id,
     keys: &Keys,
 ) -> Result<Pulled, SyncError> {
-    let _ = (state, transport, access, log, keys);
-    todo!("Task 7")
+    let relay = Relay {
+        transport,
+        access,
+        org: keys.org,
+        log,
+    };
+    counted(state, log, || pull::pull(state, &relay, keys, true))
 }
 
-/// Seals and sends `changes`, returning the sequence of each entry made. `Conflict` on a 409 or a
-/// new epoch, never resealing by itself.
+/// Takes `log`'s new control entries and fetches no file, as a pass over its members needs. True
+/// where the log is held back until the team log has been read further.
+pub(crate) fn pull_control(
+    state: &State,
+    transport: &dyn Transport,
+    access: &Access,
+    log: Id,
+    keys: &Keys,
+) -> Result<bool, SyncError> {
+    let relay = Relay {
+        transport,
+        access,
+        org: keys.org,
+        log,
+    };
+    counted(state, log, || pull::pull(state, &relay, keys, false)).map(|pulled| pulled.held)
+}
+
+/// What a push made, and which of the changes passed to it the relay would not take.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pushed {
+    /// The sequence of each entry made.
+    pub seqs: Vec<u64>,
+    /// The file of each change left out because the relay answered 413 to it on its own, at the
+    /// upload of its blob or at its commit.
+    pub left_out: Vec<Id>,
+}
+
+/// Seals and sends `changes`. `Conflict` on a 409 or a new epoch, never resealing by itself. A
+/// change the relay answers 413 to on its own is named in `Pushed::left_out` and the rest are
+/// committed, so that 413 is not `Refused(413)`.
 pub fn push(
     state: &State,
     transport: &dyn Transport,
@@ -115,7 +163,69 @@ pub fn push(
     log: Id,
     keys: &Keys,
     changes: &[Local],
-) -> Result<Vec<u64>, SyncError> {
-    let _ = (state, transport, access, log, keys, changes);
-    todo!("Task 7")
+) -> Result<Pushed, SyncError> {
+    let relay = Relay {
+        transport,
+        access,
+        org: keys.org,
+        log,
+    };
+    counted(state, log, || push::push(state, &relay, keys, changes))
+}
+
+/// Says what a control operation is, and who is new to the log's key, given the state it is made on.
+pub(crate) type Make<'a> = dyn Fn(&Roster) -> Result<(Op, Vec<WrapPublic>), SyncError> + 'a;
+
+/// The team log as held, once read.
+pub(crate) fn team(state: &State, keys: &Keys) -> Result<Option<Team>, SyncError> {
+    pull::team(state, keys)
+}
+
+/// One control operation on `log`, with the access list it leaves; see `push::control`. The log
+/// is pulled first by the caller.
+pub(crate) fn commit_control(
+    state: &State,
+    transport: &dyn Transport,
+    access: &Access,
+    log: Id,
+    keys: &Keys,
+    rotate: bool,
+    make: &Make<'_>,
+) -> Result<u64, SyncError> {
+    let relay = Relay {
+        transport,
+        access,
+        org: keys.org,
+        log,
+    };
+    counted(state, log, || {
+        push::control(state, &relay, keys, rotate, make)
+    })
+}
+
+/// `sync.db` could not be read or written: said as that, with every cause.
+fn store(error: anyhow::Error) -> SyncError {
+    SyncError::Store(format!("{error:#}"))
+}
+
+/// Runs a pass unless the log has stopped, and counts how the relay refused it: the same refusal
+/// five times in a row stops the log, which then sends nothing until it is restarted. A 429, which
+/// the caller retries, and a 404, which a blob not served yet answers, are not counted.
+fn counted<T>(
+    state: &State,
+    log: Id,
+    pass: impl FnOnce() -> Result<T, SyncError>,
+) -> Result<T, SyncError> {
+    if let Some(status) = state.stopped_status(log).map_err(store)? {
+        return Err(SyncError::Refused(status));
+    }
+    let done = pass();
+    match &done {
+        Ok(_) => state.clear_refusals(log).map_err(store)?,
+        Err(SyncError::Refused(status)) if !matches!(status, 404 | 429) => {
+            state.record_refusal(log, *status).map_err(store)?;
+        }
+        Err(_) => {}
+    }
+    done
 }

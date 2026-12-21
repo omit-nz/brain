@@ -1230,6 +1230,20 @@ fn the_signer_a_person_sees_is_named() {
     assert_eq!(missing, Vec::<&str>::new());
 }
 
+/// No release carries team sync before its review: it is behind a feature that is not a default
+/// one, and the client crate is linked only through it.
+#[test]
+fn the_default_build_has_no_team_sync() {
+    let brain = toml_at(&root().join("crates/brain/Cargo.toml"));
+    let features = &brain["features"];
+    let default = features.get("default").and_then(|d| d.as_array());
+    assert!(!default.is_some_and(|d| d.iter().any(|f| f.as_str() == Some("team-sync"))));
+    let sync = &brain["dependencies"]["brain-sync"];
+    assert_eq!(sync.get("optional").and_then(|o| o.as_bool()), Some(true));
+    let behind = features["team-sync"].as_array().unwrap();
+    assert!(behind.iter().any(|f| f.as_str() == Some("dep:brain-sync")));
+}
+
 /// The README is read as what brain does. What is not built is named only under its own heading,
 /// until the part that builds it moves it out.
 #[test]
@@ -1606,6 +1620,21 @@ fn the_release_checks_what_an_update_checks() {
         assert!(
             text.contains(r#"-R=identifier \"nz.omit.brain\" and $developer_id"#),
             "{file} does not ask for brain's identifier"
+        );
+        assert!(
+            text.contains(
+                r#"codesign --verify --strict --deep "-R=identifier \"nz.omit.brain\" and $developer_id""#
+            ),
+            "{file} does not check the bundle as an update does"
+        );
+    }
+    let sign = fs::read_to_string(root().join("scripts/sign-macos.sh")).unwrap();
+    for id in ["tray", "runtime"] {
+        assert!(
+            sign.contains(&format!(
+                r#"-R=identifier \"nz.omit.brain.{id}\" and $developer_id"#
+            )),
+            "sign-macos.sh does not check the bundle's {id} as an update does"
         );
     }
 }

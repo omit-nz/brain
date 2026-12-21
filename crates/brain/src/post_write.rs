@@ -1,6 +1,7 @@
 //! `brain hook post-write`: what a `Write` or an `Edit` put wrong in a note, said to the AI that
 //! made it with the fix. The file is already saved, so nothing here can refuse it. Not a reflex:
-//! nothing is recorded, because the payload holds whole files, most of them not notes.
+//! nothing of the payload is recorded, because it holds whole files, most of them not notes. Built
+//! with `team-sync`, a note's path and hash are marked in `sync.db` once the words are out.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -81,6 +82,38 @@ pub fn say(dirs: &Dirs, payload: &str) -> anyhow::Result<Option<String>> {
         })
         .to_string()
     }))
+}
+
+/// Marks the note a post-write payload of either tool names as an agent's, for team sync. It
+/// runs after the hook's words are out, so it takes nothing from the time they have.
+#[cfg(feature = "team-sync")]
+pub fn mark(dirs: &Dirs, payload: &str) {
+    let Ok(payload) = serde_json::from_str::<Value>(payload) else {
+        return;
+    };
+    let path = match payload["tool_input"]["file_path"].as_str() {
+        Some(path) => path.to_string(),
+        None => {
+            let args = match &payload["toolCall"]["args"] {
+                Value::String(s) => serde_json::from_str(s).unwrap_or_default(),
+                args => args.clone(),
+            };
+            let failed = payload["error"].as_str().is_some_and(|e| !e.is_empty());
+            match text_arg(&args, &["Path", "TargetFile"]).filter(|_| !failed) {
+                Some(path) => unquote(&path),
+                None => return,
+            }
+        }
+    };
+    let Ok(Some(config)) = Config::find(dirs) else {
+        return;
+    };
+    let Ok(vault) = Vault::open(&config.vault) else {
+        return;
+    };
+    if let Some(rel) = note_at(&vault, Path::new(&path)) {
+        crate::sync_actor::mark(dirs, &vault, &rel);
+    }
 }
 
 /// Where `path` is in the vault, when it is a note the walk would read and no memory copy.

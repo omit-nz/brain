@@ -13,16 +13,24 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 pub const MIGRATIONS: &Migrations = &Migrations {
     namespace: "sync",
-    steps: &[("0001_sync", include_str!("../migrations/0001_sync.sql"))],
+    steps: &[
+        ("0001_sync", include_str!("../migrations/0001_sync.sql")),
+        (
+            "0002_state_machines",
+            include_str!("../migrations/0002_state_machines.sql"),
+        ),
+    ],
 };
 
-/// How many times in a row a log may get the same refusal before it stops.
+/// How many times in a row a log may get the same refusal before it stops. The CHECK of `refusals`
+/// in `0002_state_machines.sql` holds the same number.
 pub const STOP_AFTER: u32 = 5;
 
 /// How long a write of the mark hook waits for `sync.db`.
 const MARK_WAIT: Duration = Duration::from_millis(50);
 
 const OFF: &str = "off";
+const RESETS: &str = "resets";
 
 mod files;
 mod wipe;
@@ -63,12 +71,12 @@ impl State {
         Ok(State { conn })
     }
 
-    /// `open` for the hook that marks a write brain made: a write waits at most 50 ms for the file,
-    /// so a first sync holding it leaves the mark dropped and the save unheld.
+    /// `open` for the hook that marks a write brain made: it never makes or migrates the file,
+    /// and waits at most 50 ms for it, so a first sync holding it leaves the mark dropped and the
+    /// save unheld. A `sync.db` that is not there is an error.
     pub fn open_for_mark(path: &Path) -> Result<State> {
-        let state = State::open(path)?;
-        state.conn.busy_timeout(MARK_WAIT)?;
-        Ok(state)
+        let conn = db::open_for_note(path, MARK_WAIT)?.context("there is no sync.db")?;
+        Ok(State { conn })
     }
 
     /// A write that is all of its statements or none.
@@ -173,6 +181,16 @@ impl State {
         .collect()
     }
 
+    /// Every log with control entries held here, the team log among them, in id order. A folder a
+    /// teammate granted is one of them once it has been pulled, mapped to a folder or not.
+    pub fn logs(&self) -> Result<Vec<Id>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT log FROM control ORDER BY log")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.map(|log| id(&log?)).collect()
+    }
+
     /// Maps `log` to the folder it is on this computer, replacing the folder it had.
     pub fn set_folder(&self, log: Id, path: &Path) -> Result<()> {
         self.conn.execute(
@@ -234,6 +252,27 @@ impl State {
         Ok(())
     }
 
+    /// Counts a folder set aside, so that a running sync sees it and starts over.
+    pub fn count_reset(&self) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings(key, value) VALUES (?1, 1)
+             ON CONFLICT(key) DO UPDATE SET value = value + 1",
+            params![RESETS],
+        )?;
+        Ok(())
+    }
+
+    /// How many folders have been set aside.
+    pub fn resets(&self) -> Result<i64> {
+        let value: Option<i64> = self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [RESETS], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(value.unwrap_or(0))
+    }
+
     pub fn is_off(&self) -> Result<bool> {
         let value: Option<i64> = self
             .conn
@@ -248,27 +287,18 @@ impl State {
     /// starts it at 1. The log stops at `STOP_AFTER` and stays stopped, its count as it was, until
     /// `restart`. Returns the count.
     pub fn record_refusal(&self, log: Id, status: u16) -> Result<u32> {
-        self.write(|tx| {
-            tx.execute(
-                "INSERT INTO refusals(log, status, count, stopped) VALUES (?1, ?2, 1, 0)
-                 ON CONFLICT(log) DO UPDATE SET
-                     count = CASE WHEN stopped = 1 THEN count
-                                  WHEN status = excluded.status THEN count + 1
-                                  ELSE 1 END,
-                     status = excluded.status",
-                params![log.hex(), status],
-            )?;
-            let n: u32 = tx.query_row(
-                "SELECT count FROM refusals WHERE log = ?1",
-                [log.hex()],
-                |r| r.get(0),
-            )?;
-            tx.execute(
-                "UPDATE refusals SET stopped = ?2 WHERE log = ?1",
-                params![log.hex(), n >= STOP_AFTER],
-            )?;
-            Ok(n)
-        })
+        Ok(self.conn.query_row(
+            "INSERT INTO refusals(log, status, count, stopped) VALUES (?1, ?2, 1, 0)
+             ON CONFLICT(log) DO UPDATE SET
+                 count = CASE WHEN stopped = 1 THEN count
+                              WHEN status = excluded.status THEN count + 1
+                              ELSE 1 END,
+                 stopped = stopped = 1 OR (status = excluded.status AND count + 1 >= ?3),
+                 status = excluded.status
+             RETURNING count",
+            params![log.hex(), status, STOP_AFTER],
+            |r| r.get(0),
+        )?)
     }
 
     /// A good answer: the count starts again. A log that has stopped stays stopped until `restart`.
@@ -286,6 +316,18 @@ impl State {
             .conn
             .query_row(
                 "SELECT count FROM refusals WHERE log = ?1 AND stopped = 1",
+                [log.hex()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The refusal that stopped `log`, if it has stopped.
+    pub(crate) fn stopped_status(&self, log: Id) -> Result<Option<u16>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT status FROM refusals WHERE log = ?1 AND stopped = 1",
                 [log.hex()],
                 |r| r.get(0),
             )

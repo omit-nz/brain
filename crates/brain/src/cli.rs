@@ -312,6 +312,49 @@ enum Command {
     /// session joined, which wakes it.
     #[command(hide = true)]
     Listen,
+    /// Team sync: each action that sends asks first in a window, or at this terminal.
+    #[cfg(feature = "team-sync")]
+    #[command(hide = true)]
+    Sync {
+        #[command(subcommand)]
+        action: SyncAction,
+    },
+}
+
+#[cfg(feature = "team-sync")]
+#[derive(Subcommand)]
+enum SyncAction {
+    /// Make a team, with its recovery kit.
+    Create,
+    /// Show an invite to send to a person joining.
+    Invite,
+    /// Ask to join a team, with the invite you were sent.
+    Join,
+    /// Approve a computer asking to join.
+    Approve,
+    /// Share a folder of your notes with people of the team.
+    Share {
+        folder: String,
+        /// A person the folder is shared with; repeat for each.
+        #[arg(long = "with", required = true)]
+        people: Vec<String>,
+    },
+    /// Keep a folder a teammate shared with you.
+    Accept,
+    /// Replace an expired ticket.
+    Ticket,
+    /// Set a folder aside and pull it afresh.
+    Reset { folder: String },
+    /// Stop syncing; every file stays.
+    Off,
+    /// Sync again.
+    On,
+    /// Leave the team, keeping every file.
+    Leave,
+    /// What sync is doing.
+    Status,
+    /// Answer each waiting request here, in a window or at this terminal.
+    Answer,
 }
 
 #[derive(Args)]
@@ -800,6 +843,37 @@ fn reader(dirs: &Dirs, config: &Config, asking: Option<&str>) -> anyhow::Result<
     Ok(idx)
 }
 
+/// `brain sync`: the `team_sync` tool's actions, and `answer`, which asks about each waiting one.
+#[cfg(feature = "team-sync")]
+fn team_sync(dirs: &Dirs, action: SyncAction) -> anyhow::Result<()> {
+    use crate::sync::{Action, TeamSync};
+    let (action, folder, people) = match action {
+        SyncAction::Answer => return crate::sync_asks::serve(dirs),
+        SyncAction::Create => (Action::Create, None, None),
+        SyncAction::Invite => (Action::Invite, None, None),
+        SyncAction::Join => (Action::Join, None, None),
+        SyncAction::Approve => (Action::Approve, None, None),
+        SyncAction::Share { folder, people } => (Action::Share, Some(folder), Some(people)),
+        SyncAction::Accept => (Action::Accept, None, None),
+        SyncAction::Ticket => (Action::Ticket, None, None),
+        SyncAction::Reset { folder } => (Action::Reset, Some(folder), None),
+        SyncAction::Off => (Action::Off, None, None),
+        SyncAction::On => (Action::On, None, None),
+        SyncAction::Leave => (Action::Leave, None, None),
+        SyncAction::Status => (Action::Status, None, None),
+    };
+    let said = crate::sync::team_sync(
+        dirs,
+        &TeamSync {
+            action,
+            folder,
+            people,
+        },
+    )?;
+    println!("{}", terminal(&said));
+    Ok(())
+}
+
 /// Whether brain has a command of its own called `name`, which no extension may take over.
 pub fn is_command(name: &str) -> bool {
     use clap::CommandFactory;
@@ -857,6 +931,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             };
             let days = config.review_days();
             let w = capture::write(&vault, &config.me, clock.today(), days, &c)?;
+            #[cfg(feature = "team-sync")]
+            crate::sync_actor::mark(dirs, &vault, w.rel.as_ref());
             println!("{}", terminal(&w.rel));
             let cli = Some(Door::Cli);
             usage::count(&dirs.data, clock.today(), Event::CaptureWritten, cli);
@@ -869,6 +945,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let idx = reader(dirs, &config, asking)?;
             let days = config.review_days();
             let (w, _) = capture::correct(&vault, &idx, &config.me, today, days, &target, &text)?;
+            #[cfg(feature = "team-sync")]
+            crate::sync_actor::mark(dirs, &vault, w.rel.as_ref());
             println!("{}", terminal(&w.rel));
             usage::count(&dirs.data, today, Event::Correction, Some(Door::Cli));
             Ok(())
@@ -885,6 +963,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let today = clock.today();
             let (note, review) =
                 capture::confirm(dirs, &vault, &idx, &config.me, today, days, &target)?;
+            #[cfg(feature = "team-sync")]
+            crate::sync_actor::mark(dirs, &vault, note.path.as_ref());
             let said = format!("Confirmed: {}. brain asks again on {review}.", note.path);
             println!("{}", terminal(&said));
             Ok(())
@@ -1004,6 +1084,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Show { target } => show(dirs, &*clock, &target, asking),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
         Command::Status { json } => status(dirs, clock.now(), json, asking),
+        #[cfg(feature = "team-sync")]
+        Command::Sync { action } => team_sync(dirs, action),
         Command::Update { check, from_dir } => match from_dir {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
             None => update(dirs, check, update::GitHub),
@@ -1050,7 +1132,13 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let (result, event) = match action {
                 None => return inbox::list(&vault),
                 Some(InboxAction::Keep { target, to }) => {
-                    (inbox::keep(&vault, &target, to), Event::CaptureKept)
+                    let kept = inbox::keep(&vault, &target, to).map(|(from, to)| {
+                        #[cfg(feature = "team-sync")]
+                        crate::sync_actor::moved(dirs, &vault, &from, &to);
+                        #[cfg(not(feature = "team-sync"))]
+                        let _ = (from, to);
+                    });
+                    (kept, Event::CaptureKept)
                 }
                 Some(InboxAction::Skip { target }) => {
                     (inbox::skip(&vault, &target), Event::CaptureSkipped)
@@ -2143,6 +2231,25 @@ fn launchctl() -> anyhow::Result<Launchctl> {
     })
 }
 
+/// The login item that runs the installed brain's daemon, and the log it names.
+fn login_item(dirs: &Dirs, agent: &Launchctl) -> (String, PathBuf) {
+    let log = agent.home.join("Library/Logs/brain/daemon.log");
+    let exe = update::program(&dirs.bin);
+    let plist = service::plist(&exe, &log, agent.brain_home.as_deref());
+    (plist, log)
+}
+
+/// Has the login item name the brain an update installed: one written before the app bundle names
+/// the root brain. The daemon calls this as it starts, whichever release or process updated it. A
+/// build run from outside the install changes nothing.
+pub(crate) fn repoint_login_item(dirs: &Dirs) -> anyhow::Result<()> {
+    if update::runs_from(&update::install_dir(&dirs.bin)) {
+        let agent = launchctl()?;
+        agent.repoint(&login_item(dirs, &agent).0)?;
+    }
+    Ok(())
+}
+
 /// Loads the daemon as a launchd agent, once everything it needs is in place, so launchd is never
 /// handed a daemon that exits at once and restarts every ten seconds. Returns its log and prints
 /// nothing, for the caller to say: the MCP server's standard output is its protocol.
@@ -2151,7 +2258,7 @@ pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
         service::SUPPORTED,
         "brain start runs the daemon as a launchd agent, which is macOS only in this release; run `brain daemon` in a terminal instead"
     );
-    let exe = update::install_dir(&dirs.bin).join(update::exe_name());
+    let exe = update::program(&dirs.bin);
     anyhow::ensure!(
         exe.is_file(),
         "no install at {}; {} first",
@@ -2165,8 +2272,8 @@ pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
         daemon::writer_index(dirs, &Vault::open(&config.vault)?, SystemClock.now())?;
     }
     let agent = launchctl()?;
-    let log = agent.home.join("Library/Logs/brain/daemon.log");
-    agent.start(&service::plist(&exe, &log, agent.brain_home.as_deref()))?;
+    let (plist, log) = login_item(dirs, &agent);
+    agent.start(&plist)?;
     offer::updating_started(&dirs.data);
     Ok(log)
 }
@@ -2204,7 +2311,7 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
     }
     let current = update::install_dir(&dirs.bin);
     anyhow::ensure!(
-        current.join(update::exe_name()).is_file(),
+        update::program(&dirs.bin).is_file(),
         "no install at {}; brain updates only an installed brain, so {} first",
         current.display(),
         service::HOW_TO_INSTALL
@@ -2218,7 +2325,7 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
     } else {
         println!("brain {installed} installed over {version}.");
         if plugin::any_written(dirs)
-            && let Err(e) = refresh_with(&current.join(update::exe_name()))
+            && let Err(e) = refresh_with(&update::program(&dirs.bin))
         {
             eprintln!(
                 "{}",
@@ -2311,6 +2418,8 @@ fn status(
             eprintln!("{}", terminal(line));
         }
     })?;
+    let today = now.to_zoned(jiff::tz::TimeZone::UTC).date();
+    let profile = brain::status_profile::warning(&update::install_dir(&dirs.bin), today);
     let idx = index(dirs)?;
     // Another vault's counts are not this one's.
     let other = idx.check(&config.vault).err().map(|e| e.to_string());
@@ -2385,6 +2494,7 @@ fn status(
                 "index": why,
                 "search_indexes_built": s.search_indexes_built,
                 "notices": notices,
+                "profile_lapses": profile,
                 "setup_unreadable": aside,
                 "hours_unreadable": aside_hours,
                 "store_unreadable": aside_stores,
@@ -2402,6 +2512,7 @@ fn status(
                 lines.push(NOT_BUILT.into());
             }
             lines.extend(notices.iter().map(|n| n.to_string()));
+            lines.extend(profile);
             lines.extend(aside_store_lines);
             lines.extend(aside_lines);
             println!("{}", terminal(&lines.join("\n")));
@@ -2437,6 +2548,7 @@ fn status(
             "mark": mark,
             "shared_folder": folder,
             "notices": notices,
+            "profile_lapses": profile,
             "setup_unreadable": aside,
             "hours_unreadable": aside_hours,
             "store_unreadable": aside_stores,
@@ -2479,10 +2591,16 @@ fn status(
     ];
     lines.push(shared_line(&config.vault, folder.as_deref()));
     lines.extend(notices.iter().map(|n| n.to_string()));
+    lines.extend(profile);
     lines.extend(aside_store_lines);
     // A store that cannot be read is named further down.
     lines.extend(share::last_failure(dirs).ok().flatten());
     lines.extend(mark);
+    #[cfg(feature = "team-sync")]
+    match crate::sync::status_lines(dirs) {
+        Ok(team) => lines.extend(team),
+        Err(e) => lines.push(format!("team sync cannot be read: {e:#}")),
+    }
     for (reason, n) in &s.skipped {
         lines.push(format!("skipped, {reason}: {n}"));
     }

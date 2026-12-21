@@ -98,6 +98,43 @@ fn a_new_intent_over_a_row_replaces_it_and_leaves_it_unwritten() {
 }
 
 #[test]
+fn a_written_row_does_not_go_back_to_unwritten_at_its_own_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    let mut first = intent(FILE, "a.md", 3);
+    first.replaces_hash = Some([8; 32]);
+    state.intend(LOG, &[first]).unwrap();
+    state.written(LOG, &[FILE], None).unwrap();
+    let landed = state.file(LOG, FILE).unwrap().unwrap();
+
+    let mut again = intent(FILE, "a.md", 3);
+    again.replaces_hash = Some([9; 32]);
+    again.body = None;
+    state.intend(LOG, &[again]).unwrap();
+    assert_eq!(state.file(LOG, FILE).unwrap().unwrap(), landed);
+}
+
+#[test]
+fn a_written_row_does_not_go_to_other_text_of_its_version_or_to_an_older_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    state.intend(LOG, &[intent(FILE, "a.md", 3)]).unwrap();
+    state.written(LOG, &[FILE], None).unwrap();
+    let landed = state.file(LOG, FILE).unwrap().unwrap();
+
+    let mut other_text = intent(FILE, "a.md", 3);
+    other_text.body_hash = [6; 32];
+    let other_path = intent(FILE, "b.md", 3);
+    let older = intent(FILE, "a.md", 2);
+    for refused in [other_text, other_path, older] {
+        // The batch is all or none, so the good row beside it is not recorded either.
+        let batch = [intent(FILE_2, "c.md", 4), refused];
+        assert!(state.intend(LOG, &batch).is_err(), "{:?}", batch[1]);
+        assert_eq!(state.files(LOG).unwrap(), std::slice::from_ref(&landed));
+    }
+}
+
+#[test]
 fn a_batch_with_a_row_it_cannot_take_records_none_of_it() {
     let dir = tempfile::tempdir().unwrap();
     let state = open(dir.path());
@@ -258,4 +295,60 @@ fn a_pass_forgets_the_version_it_pushed_and_not_a_later_write() {
     assert!(state.is_agent_write("n/a.md", [2; 32]).unwrap());
     state.forget_agent_write("n/a.md", [2; 32]).unwrap();
     assert!(!state.is_agent_write("n/a.md", [2; 32]).unwrap());
+}
+
+#[test]
+fn an_unwritten_row_takes_a_new_intent_of_its_own_or_an_older_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    let mut crashed = intent(FILE, "a.md", 3);
+    crashed.replaces_hash = Some([8; 32]);
+    state.intend(LOG, &[crashed]).unwrap();
+
+    // The pass died before the write was marked: the next pass reads the disk again and intends
+    // again, and the row must take that, not refuse it and hold the cursor.
+    for (version, replaces) in [(3, [9; 32]), (2, [7; 32])] {
+        let mut again = intent(FILE, "a.md", version);
+        again.replaces_hash = Some(replaces);
+        state.intend(LOG, &[again]).unwrap();
+        let row = state.file(LOG, FILE).unwrap().unwrap();
+        assert_eq!(
+            (row.version, row.replaces_hash, row.written),
+            (version, Some(replaces), false)
+        );
+    }
+}
+
+#[test]
+fn unsettling_a_written_row_makes_its_text_what_the_file_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    let mut first = intent(FILE, "a.md", 3);
+    first.replaces_hash = Some([8; 32]);
+    state.intend(LOG, &[first]).unwrap();
+    state.written(LOG, &[FILE], None).unwrap();
+
+    state.unsettle(LOG, FILE).unwrap();
+    let row = state.file(LOG, FILE).unwrap().unwrap();
+    assert_eq!((row.replaces_hash, row.written), (Some([9; 32]), false));
+}
+
+#[test]
+fn unsettling_an_unwritten_row_keeps_what_it_says_the_file_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    let mut first = intent(FILE, "a.md", 3);
+    first.replaces_hash = Some([8; 32]);
+    state.intend(LOG, &[first]).unwrap();
+
+    state.unsettle(LOG, FILE).unwrap();
+    let row = state.file(LOG, FILE).unwrap().unwrap();
+    assert_eq!((row.replaces_hash, row.written), (Some([8; 32]), false));
+}
+
+#[test]
+fn unsettling_a_file_with_no_row_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    assert!(state.unsettle(LOG, FILE).is_err());
 }

@@ -1,7 +1,15 @@
 //! What a computer keeps of its team in the system's secret store: one item, in one encoding.
 
-use brain_seal::{DeviceSeed, Folder, Team};
+use brain_seal::{
+    Clear, Device, DeviceSeed, Folder, Op, Position, Proposable, SignedOp, Team, TeamOp,
+};
 use brain_sync::Keys;
+#[cfg(target_os = "macos")]
+use brain_sync::{
+    Secrets,
+    keys::{KEYS_ITEM, TICKET_ITEM},
+    testing::MemorySecrets,
+};
 use brain_wire::Id;
 
 fn keys(relay: &str) -> Keys {
@@ -101,4 +109,100 @@ fn bytes_that_are_not_keys_are_refused() {
     lying[147] = 9;
     assert!(Keys::decode(&lying).is_err(), "a length past the bytes");
     assert!(Keys::decode(&expected(&[0xff, 0xfe])).is_err(), "not UTF-8");
+}
+
+/// A computer the team removed still signs its receipt, so it still finds its own id.
+#[test]
+fn a_removed_computer_still_finds_its_id_in_the_team() {
+    let mine = keys("https://relay.example");
+    let org = mine.org.0;
+    let owner = DeviceSeed::from_bytes(&[7; 32]);
+    let device = |seed: &DeviceSeed, n: u8| Device {
+        id: [n; 16],
+        computer: "desk".into(),
+        identity: seed.identity(org).public(),
+        wrap: seed.wrap_key(org).1,
+        access: seed.access(org).verifying_key().to_bytes(),
+    };
+    let entry = |seq: u64, op: TeamOp, wraps: usize| {
+        let position = Position {
+            org,
+            log: org,
+            seq,
+            prev: [seq as u8 - 1; 32],
+            epoch: 1,
+        };
+        let clear = Clear {
+            wraps: vec![Vec::new(); wraps],
+            back: None,
+        };
+        let key = owner.identity(org);
+        let signed = SignedOp::new(Op::Team(op), [1; 16], &key, &position, &clear);
+        (signed, position, clear, [seq as u8; 32])
+    };
+    let (op, position, clear, hash) = entry(
+        1,
+        TeamOp::Genesis {
+            person: [9; 16],
+            name: "Ada".into(),
+            recovery: device(&DeviceSeed::from_bytes(&[8; 32]), 8),
+            first: device(&owner, 1),
+        },
+        2,
+    );
+    let mut team = Team::from_genesis(&op, &position, &clear, hash).unwrap();
+    let add = Proposable::AddDevice {
+        person: [6; 16],
+        name: "Bo".into(),
+        device: device(&mine.seed, 2),
+    };
+    let remove = Proposable::RemoveDevice { device: [2; 16] };
+    for (seq, change, wraps) in [(2, add, 1), (3, remove, 0)] {
+        let (op, position, clear, hash) = entry(seq, TeamOp::Change(change), wraps);
+        team.apply(&op, &position, &clear, hash).unwrap();
+        assert_eq!(mine.device_in_team(&team), Some([2; 16]));
+    }
+}
+
+/// Keys as a join on this computer writes them.
+/// Only macOS has a machine hash on this branch; the other stores bring theirs.
+#[cfg(target_os = "macos")]
+fn keys_of_this_computer() -> Keys {
+    Keys {
+        machine: brain_platform::secret::machine_hash(),
+        ..keys("https://relay.example")
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn saved_keys_come_back_and_are_forgotten_with_the_ticket() {
+    let secrets = MemorySecrets::default();
+    assert!(Keys::load(&secrets).unwrap().is_none());
+    let mine = keys_of_this_computer();
+    mine.save(&secrets).unwrap();
+    secrets.store(TICKET_ITEM, b"a ticket").unwrap();
+    let held = Keys::load(&secrets).unwrap().expect("what was saved");
+    assert_eq!(*held.encode().unwrap(), *mine.encode().unwrap());
+
+    Keys::forget(&secrets).unwrap();
+    assert!(secrets.load(KEYS_ITEM).unwrap().is_none());
+    assert!(secrets.load(TICKET_ITEM).unwrap().is_none());
+    Keys::forget(&secrets).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_copied_seed_pauses_sync() {
+    let secrets = MemorySecrets::default();
+    keys("https://relay.example").save(&secrets).unwrap();
+    let err = Keys::load(&secrets)
+        .err()
+        .expect("keys of another computer");
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(err.to_string().contains("join again"), "{err}");
+    assert!(
+        secrets.load(KEYS_ITEM).unwrap().is_some(),
+        "nothing is lost"
+    );
 }

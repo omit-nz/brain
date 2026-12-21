@@ -11,6 +11,8 @@ pub const BRAIN_MADE: &str = "brain.made";
 /// There while a fence of `BRAIN`'s may be missing from its copy in `CACHE`, which is then not
 /// trusted to hold them all.
 pub const MIRROR_OWED: &str = "mirror.owed";
+/// Team sync's state, in a file of its own so a release before it keeps working on the folder.
+pub const SYNC: &str = "sync.db";
 /// Where the stores of a release before `BRAIN` are kept once folded into it, never deleted.
 pub const LEGACY_ARCHIVE: &str = "legacy-pre-brain-db";
 /// The store of a release before `BRAIN`'s: a writer's start makes nothing over it.

@@ -40,14 +40,16 @@ mod setup;
 mod share;
 mod slips;
 #[cfg(feature = "team-sync")]
-#[allow(dead_code)] // until Task 11 calls it
 mod sync;
 #[cfg(feature = "team-sync")]
-#[allow(dead_code)] // until Task 11 calls it
+#[allow(dead_code)] // `actor_of` until the sync pass calls it
 mod sync_actor;
 #[cfg(feature = "team-sync")]
-#[allow(dead_code)] // until Task 11 calls it
+mod sync_asks;
+#[cfg(feature = "team-sync")]
 mod sync_http;
+#[cfg(feature = "team-sync")]
+mod sync_run;
 #[cfg(feature = "team-sync")]
 #[allow(dead_code)] // until Task 12 calls it
 mod sync_verify;
@@ -56,10 +58,28 @@ mod usage;
 
 use std::process::ExitCode;
 
-use brain::{brief, out};
+use brain::{brief, out, update};
 
 use brain_platform::dirs::Dirs;
 use clap::Parser;
+
+/// Runs the app bundle's brain in place of the root one, which the keychain does not answer. An
+/// update stays here: a bundle whose profile has lapsed does not start, and an update replaces it.
+/// Returns when this is the brain to run.
+fn hand_over(dirs: &Dirs) {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a| a == "update") {
+        return;
+    }
+    if let Some(program) = update::bundle_beside(&dirs.bin) {
+        let e = brain_platform::process::replace(&program, &args);
+        // All but the team keys work from here too.
+        eprintln!(
+            "{}",
+            out::terminal(&format!("starting {}: {e}", program.display()))
+        );
+    }
+}
 
 fn main() -> ExitCode {
     // A hook, and the call recorder's questions about people, are taken before anything that
@@ -73,6 +93,7 @@ fn main() -> ExitCode {
         _ => {}
     }
     let result = Dirs::resolve().and_then(|dirs| {
+        hand_over(&dirs);
         runtime::prepare(&dirs);
         // An extension takes its own arguments, so it is looked for before they are parsed.
         let mut args = std::env::args_os().skip(1);

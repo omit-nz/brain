@@ -97,6 +97,12 @@ fn a_next_after_a_close_is_offline_whatever_is_queued() {
 }
 
 #[test]
+fn a_transport_is_shared_by_the_threads_that_upload() {
+    fn shared<T: ?Sized + Sync>() {}
+    shared::<dyn Transport>();
+}
+
+#[test]
 fn a_transport_that_cannot_reach_the_relay_says_offline() {
     let _ = |transport: &dyn Transport, req: Request| -> Result<Response, Offline> {
         transport.send(req)

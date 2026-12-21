@@ -346,6 +346,82 @@ signed_op.signature = 010072e19bbfab481a43efcc6d2de0757a685b24ee9ad66f18a18c7bf0
 signed_changes.signature = 019cfb183451d0b5b0403c5d96590c711b3ce28219438b6f516c7770859bbad0ebe3906f22cc8e0ec04572c8ebda3833a5a8af5449ca7349fcb267a1f1f525a10928d20b4aa537dd1f6953e44249fade25ac67a666a1737bd0f7eb12b14dcc697d7f7c10ca677855a636789f1ee59f083d80a43cc071df89f126059e907fd4e0c0ef56b929e3d55cdb8205989d2786cd4c56c96644d7d3ef6a7269d9fad034bceb7ae3b99425398fbc49c1a84e0e877320cc1f36251117323241d0eab2a8c18259d9141c7e184888a4a1ab028a5775f2e3422546698de44b89b9897e757f6b72de949981f52329e6f3b075e1eb7c885fa4caef94b2431bfc56797fcbd0770b38e89ad186e6245c8aa24850455f166275da61ab942527afaf29aa0e9bc077d79235a454157d256cd833deb7221d09adfc702f6ccbfcc6761641426b59471f31186e7efc7b7e738b39e8c897c1cecf269a3415d28f853bad89423c38f2e022a0dcd0b13855e7274c66658893c4badb2e588807d4a60c8a2275ca7eb7952d93d3099bd5576d41da6521fa848d3b73eea03bae33b76e450d41e3e8cf39119f9889ca8d543846eadc9ac2de49cb1c04b3b7bad8fdb7e704fd8270ba56b3d89953c7f2f02f74415290fbde709f1de404370c5804322d1b581d850e335cc0856ce9e9a1c7c07be08c6a6da5091fb4221128e491431456c04fb70d703955e5dcddef65a80ff1d631dc2d03958764adf042b35bddb0d209067b372dc18154476b19d99f20a0ef4c53c3b258bc7d88c78140cf15783ca36a7b56597ad1a199175bd28b9ae31ca262c1661c7f95c5c2e3b1e619cc55f2911039a5c99fabc94f09e05e3a6a23483c468c734a9aebae297ba1d5fa232e6cb740ba9c0e18a4d7138dd29674333bb7ab4b062f03bfd529295de1a7bab44000b019d1e3a96daf66c9d7403e239783efc22645538c238b082c4ee1e053db826b199629d977fbbe33c37f000f4a6f953f072b9fbabf0e91766d432c2a1ab2fb070db04e21e43586d554d0a2e178ba2f1784d7361c9539b0ce6eef15838c7f24e470a605944944b7b8c05ba5d50bac876cd51236f9fa5678778a747414ccce93d40fcf7c2d132fd85cf9b667f31eb5513df6c3af9f4fbf67e5b3fb0b55985d3ce5f9ace4b58ddf818bc6cb4c88c90f9f54f9b2fbdd908e847081e6d6877af32f15657b8a6bcec8be58e31989d8bfeee2812fc4e4d2b62cd7768e31468102d1ec375b0a2463fc09579eb858146acc923c57d82a922ebf0de41a1b44d9f30f3722360f0bfae84a61b4494b0e141e9e36f1772916451f3a1d6fcb285e6ba2aa81a05748437131c3a69b830e7de6a3d1306c317b69449e9b26c36da7ca7a90fbbb0aa6f4a0dd701c3d42073b6cb4064d0768e50ae7153d8c93488b73f70b0962f613a3c03def265a1ed483688115fc22abc17a43c2a3f719641559e7efa3dbde7cb55234019ad0f8a68228a91266336bf2d19d5f2f19b82eec0b0d894986281305b43b9dd9af0d5149c003dd51df0fc31f82daeaadc592947491b1a47db186c8b6b71e685bd74765b2014909ebea29b079e774655bf601c9265cbc5a45038332cb53fa75c8123eecfa7980ad92210e68e7cb83c86d6ae93e48a98b956e36ed7f5f2841e6e7e437e2320278c5780b5ec400a1b678cc5d305fb1434afca173d777bd71a2d0df7ba3448bfe87ceb0d529096841ebcb4b75968859b67b6e3b08cdd7f6d63314601974609f1a10203cc7524f6e1f896e9393843f400cb07daf32745ed8dd41cb5e5de5caa2b8306dbefd62c32d84e7ff9bf3a6c6486caf10088e0133d2b2742b002c6cf855955623ad70a1607893b0e45fa700dd9bc200449ee79ffe183f2df7c76646e4f1280bb0c6f7eb264ac0b246925ee19504e6f3d35f038accce7fc726f058e2c5e0256d54c362191e74317af3ff32fb967b2ebd2c9f289c634eefeb840aedb31c0e2469336946f548b5164dcd5b8f46815855523ae742b8e2ee7a14c857f76520c94bbc14f9a0173933eb117ea464ebfb3fea7fbb008fef6855ac415fc8676a2d404fba6254c29dfe5d304ef78d47e93bd5a67de1d1ed05c67e06e23b70bb14e0e8204f593e8845068a7bab38f9f142f78bc22c03a89bbf5d435499163a49dc03d9c474253f9a82c78b577a9d29c8538ea8da6cfa0d456c05f30dd7147515f0de040d62e88e334da916787011bebcbf5ef67b403c91aef16e13b60716e97a21e58f6028caa0344be20278841118f7dd151819a80d015b9b1667fd643e591d6deab19caa23148254e400a2c7191ce36ed20800cc5e0b2cbc2bdc280acb33b0cbd470b6de2393d4169c2b2b452177b1c445827843bf8a2f408432070775c1a5bc5e4bf1f95837589f42c33c8980ca52c37883ff47eec086b6217901b26de9fcb3bd9fcda24aaf1e2c0d7fcc4a9acbae92646fd71da2709400c72cd5058138274bb704c32f084799c95413fdb4798e01d954838ce57cdaa91dd06ed5ee47ef2690885c5a55737fae5a174a259e792f0cfa14db4ea213c9f6cbaf8012ceb225e30a1aee056f0c863c3fa85f97b7839b0e370591bd7e2c8e17dd37d828b1f1be58f34988d7560e601f518b2c2399a759e71cc30ac4537ba4b87c09de6cf49cda7c2bef082d97ef847115f2b2af0f9597b89dee50e733d1cfd485a926969c6f395122f4f122eacb5649da9bf3640c877353c940bc7e3f04359c027ad5d61cf5618cb270d8ba74e3e8efc8de433129a9f1fdbf31be433c82c1378520659fad1a8bb202868402e9be842ca31ab7131dea103cc04a59de1eba90de842d2dfdb260e7a59a46b505d1f4670c349435ebbf82789aa9e4e8c94d3fecd00d4058d7f2bc89e8530fa51625b192c4c0747dc96ff9e98d7ea0464e08413f521cd0707f3d9cd1acecb84935d6425f3ceb93a4c288a11398330ede15f0383cab1479e7030ff02b6723d703a88a535a64da12606ac16cdbbb9550767aa62f3d32a3eb6780e651702c98d187352225de6077ac205a4f94ce95288f34efe3be1017be87b20df888b0c7f52a888d31669ba922bbdfeb991538091e338891836f238a12159abf7200f3a45f3463b84e0d657289ba133216ecb6705b4769d897f32782cb94ed6de8ce7bedec466986356d695991d4d069abc4298f7b1df1cfa37277e470334a32686eff5cd4381e4fc1699b0b1e6fd6bf982bca43cf82f3689623026a4d8baf02c7f1c1a9a0d823216043505fafea98c7bd5769adb10251f45bcd70a11cc792b56d25beaef693ee746e11610d5197aac30647936b388f491a481f37b587daf1d68baa77a68a5e3e52a0974868b7acce91d62d7b45c0ab6aef363def1055f017803b23c558a18fc3c5b1440713c78785e316a129afcc00419cc1c6fb7cee7e29f80ac4e88909a1a82370e0de912f502b631d6e24be4b798c03af40e90d89efc3f659c2fe43dfa9b4e7408baa1650d5216292e52d632542a87c435f47645cd019f5585d2c01aa56110d0ab972940aebe2cfb4ec342d5f9be99c91d52f8a88d8df1eaf9a733d698f925bae351d6bb921d062a8dc4ae5286a539265da11bfea5a4939ce225097d4832ec25e30de43048336868f25d43335b024ff9bb81b42508550d2aa4391902a8d01144546613a21df5ef5124a6357510366c21d00a0387d4732c25efa455a219979f8f2c6444a6778b59d16ead0f35ad955a9df7c375d7dade05067c44d36869b870f974d6715ed57ad5858ff43e0dc1b2f504223de00499c00465e20c4fee1c3b12ef61f3c77c1abb64755809653855ba2dd72ecda3218f21c3bfa25c535a283ed468f93608201cea316a5dfcf019fc9df780486639eb6130db8a175ef036f58e6188d6f041cc7b6baf4185993260e002ec66326ebc8dfe5a52a3868cf86007be8d7df0c61e184b82705c375f4710044184b8d4e2d2b1e4ef44464b3f74159ce2ddda8e79bf959ef45cf1b6f4eb68274d46392e37884dfced6076f1688d4e4d24426e2aacc79b9422ca6a233c6a17509fb6363c10ef25ef67d26ba182609b18ddebc4300df4b7c11d8eb209bae30eaeef13670743c480a4bd81be4c492a493a83a8e39073921c0dcecc8905b6739e0e457abf77f25dd0c4b6333b4fb604c9b110e839257e3cc6edf8e0137008e9c2f0a6f7d90fbfbd389a00c6258c50f6700c5ef78ed8a65aa82fa96a3313148e35e920bf8ae8e5443a280ff2ccb5601562c72b7c3b392ade6b1a0506366c4cc720b031b00251ea4ca368dde7ddaca744bdd76a0e47c80834c3c3cf01906ec522cb9720c5aa270b3cffed25a385f42c27e95dd7803cf2be96405a6bb79a73e5343fcfa7f4957f91f02a6fcfaefb815458e05eb70b86d4220aaf5482b86c43da04a9687b8b9dc211b9988c429fe25ea73b363c855a43e7b57665e7860882d41ea4173c3bb9427ef83f7e53c0a12812858f1bc67db7862114eec42957de4822f564125bdc4be49057ea19fa091c5a1ef06c45ec69e6e3db034194ef9f757508e36e24b385b47f7abc451c7bd2376b372c0b1a412ba23cd41b120f33f50019bb3caf27538c5c72c95de0c1aacd210ac025081a2c03dc15552a0af3bbbfbe7e903cb7dd3fe23be237df7a48fba8319ea146f4cfa9562141331834cd3387f45b3a4d4dea96531b588b27e4e07b106a89142438dacbcc9d107838f061920378f939cb8bdd8de1c7a9294bccaccd7f0fa0250657ebafe132d374465888eb1c8e8f300000000000000070a151f2530
 ```
 
+## The rules of a log
+
+A reader replays a log in order and judges each control entry by the state the entries before it
+left. An entry it refuses changes nothing, and the log goes on. Each refusal names its rule.
+
+- `position`: the entry is of this organisation and log, and later than the last one taken. The
+  very next one names that entry's hash as `prev`. A genesis is entry 1 with a zero `prev`. The
+  caller checks the whole hash chain and passes every control entry: an entry it leaves out is
+  only a gap to these rules.
+- `unlisted`, `signature`: the signer is listed in the state, and both halves of its signature hold.
+- `epoch`: a `NewEpoch` has its entry's epoch, higher than the log's. Every other entry has the
+  log's epoch, which starts at 1.
+- `back link`: a `NewEpoch`, and no other entry, has a back link, and it links the log's epoch.
+- `wraps`: the clear part holds one wrap for each new recipient. A `NewEpoch` of a team log wraps
+  to every computer not removed and to the recovery kit; a genesis to the kit and the first
+  computer; adding a computer or replacing the kit to the new one.
+
+Who may write:
+
+- `not an owner`: a member writes nothing.
+- An owner, for every rule here, is a person with the role and a confirmed computer. The relay
+  list gives Admin to a confirmed owner computer and Read to one not yet confirmed.
+- `recovery key`: the kit only adds a computer to a person who is an owner, replaces itself and
+  approves. It is never removed, only replaced.
+- `second yes`: with two or more owners (as above), adding a computer, a
+  new kit, a change of who is an owner and the removal of another owner's computer are not written
+  alone, unless the kit signs them. An adder takes back its unconfirmed computer alone.
+- `unconfirmed`: a computer nobody has confirmed writes nothing, so whoever was added cannot
+  remove its adder or replace the kit before it is vouched for.
+- `confirm`: a confirmed owner computer confirms another. The first computer and those the kit adds
+  are born confirmed.
+- `listed`: no id or key is listed twice, or again after it was removed.
+- `full`, `unknown computer`, `unknown person`, `last owner`: 200 computers at most, a removal or a
+  role names one the team has, and the last owner is neither demoted nor left
+  without a computer.
+
+A second yes:
+
+- `proposal`: a `Propose` holds at least one change, each possible now, and is named by its entry's
+  hash. An `Approve` or a `Withdraw` names pending ones, each once, and takes all or none. A
+  proposal also lapses when one of its changes can no longer be made.
+  It also lapses when its proposer is no longer an owner's computer. It holds at most 32 changes,
+  and one computer has at most 8 pending.
+- `approver`: a computer of an owner who did not propose it and whom none of its changes
+  is about, or the recovery kit where the team has no such owner.
+- `withdrawer`: the proposer, or an owner whom none of its changes is about.
+- A computer added by an approved proposal is unconfirmed, and its adder is the proposer.
+
+A folder log follows the rules above for `position`, `signature`, `epoch` and `back link`, and takes
+no view of the team log after its first entry.
+
+- `Create` is entry 1 with a zero `prev`, at epoch 1, and lists at most 100 computers (`full`), each once, one wrap each. Its
+  signer is listed in it as an admin, with the keys the team log has for it (`creator`), and was once
+  a confirmed owner's computer there. A signer the reader does not yet see as one holds the log. A partner instead pins the entry's hash
+  (`pinned`).
+- `not an admin`: only an admin writes control entries, and the recovery key only a `Grant` or a
+  `NewEpoch` (`recovery key`). A folder that lists a recovery key keeps one, and every folder
+  keeps an admin or a recovery key (`last admin`). A new kit is granted before the old is revoked.
+- A folder lists at most 400 computers that are not revoked (`full`), so a `NewEpoch` fits one
+  entry.
+- A `Grant` to a listed computer replaces its right and has no wrap. To a new or revoked one it has
+  one. A computer's keys never change under its id (`listed`).
+- A `NewEpoch` wraps to every computer not revoked.
+- A batch of changes is taken from a computer with `Write` or `Admin` (`not a writer`), under the
+  log's epoch, with an empty clear part.
+
+A computer rebuilds a log's keys from its seed and the log's control entries, in order from entry 1
+(`position`). File entries may be left out; neighbouring entries are held to the hash chain, and the
+caller checks the whole chain as entries arrive. A key from a clear wrap that opens with its wrap key, or from a back link,
+is a candidate only if the entry it came with is an operation sealed under it, so a writer's junk
+adds at most one an entry. The log is then verified forward: a candidate counts only once it opens
+an entry's `SignedOp` and that operation is taken, and from then no other key is tried for its
+epoch. A `NewEpoch` whose back link does not open to the key of the epoch before is skipped. `apply`
+holds no key and does not check this. A log whose first entry opens under no candidate was never
+given to the computer.
+
 ## The receipt of a wipe
 
 A computer that is removed from a team deletes the copies it received and posts one receipt of
@@ -393,19 +469,130 @@ receipt.signed.sha256 = 117ea9106ed204326554c47a6951d8780c0e6897d5add655c2ed9a0b
 
 ## Joining
 
+A new computer joins by two codes, one typed on each side. Every message passes through the relay,
+which holds it sealed and reads none of it. The joiner holds the invite, so it knows the hash of the
+inviter's identity. In order:
+
+1. The joiner sends its commitment and a one use X-Wing public key, the *joiner's reply key*.
+2. The approver seals to the joiner's reply key a challenge it signs: its identity, a one use
+   X-Wing public key of its own (the *approver's reply key*) and its number.
+3. The joiner checks the challenge, seals its reveal to the approver's reply key and shows the
+   approve code.
+4. The approver opens the reveal, checks it against the commitment and the request's key, takes the
+   approve code from the person and shows the finish code.
+5. After adding the computer, the approver seals the welcome to the joiner's wrap key.
+6. The joiner takes the finish code, checks the welcome and sends its proof.
+
+Each sealed message is a wrap (above) of the message's encoding, of kind 1 (challenge), 2 (reveal)
+or 3 (welcome), for the organisation, the log the request is on and epoch 0.
+
 Three messages of a join are signed by an identity: the inviter's challenge under
 `brain challenge v1`, the inviter's welcome under `brain welcome v1`, and the joiner's proof that it
-typed the finish code under `brain done v1`. Each domain is used for nothing else. What the
-challenge and the proof cover, and how, is not written here yet.
+typed the finish code under `brain done v1`. Each domain is used for nothing else.
+
+A number is 32 bytes. Below, `framed(domain, body)` is one byte of the domain's length, the domain
+and the body, `string` is a u32 length and UTF-8 bytes, and `Device` is as in the control
+operations.
+
+### The commitment and the codes
+
+The joiner commits before it has seen the approver's number:
+
+```text
+commitment  = SHA-256(framed("brain join commit v1",
+                  Device | joiner's reply key (1216) | old name (option of string) | joiner's number (32)))
+code body   = organisation (16) | Device | joiner's reply key (1216) | joiner's number (32) | approver's number (32)
+approve     = SHA-256(framed("brain join approve v1", code body)), first 5 bytes
+finish      = SHA-256(framed("brain join finish v1", code body)), first 5 bytes
+```
+
+The approver gets the codes of a request only from a reveal whose commitment is the request's and
+whose `Device.access` is the opener's key (`Reveal::check`). The joiner gets its own the same way,
+from its own reveal and request and the challenge's number. It lists the committed `Device` as it
+is: the name is inside both codes, so a computer name already in the team is not changed by the
+approver.
+
+A code is its 5 bytes in base32 (RFC 4648, upper case, no padding): 8 characters, shown as two
+groups of four with a dash between. Its one normalised spelling is the 8 characters. What a person
+types matches with whitespace and dashes removed, lower case read as upper case, and 0, 1 and 8
+read as O, I and B, since none of the three is in the alphabet. L is in it, so it is never read as
+I. A dash is U+002D, U+2010 to U+2015 or U+2212, since an editor rewrites one as another. The
+approve code is shown by the joiner and typed on the approver; the finish code goes the other way.
+A wrong approve code ends the request.
+
+The approver keeps one secret for a request, a fresh 32 byte *join seed*, which is no computer's
+device seed and shares no label with one. Both of its keys are HKDF-SHA256 with the join seed as
+input and the organisation as salt. Its reply key is the X-Wing seed under the info
+`brain/v1/join/reply`, and its number is under `brain/v1/join/number`, the log (16) and the request
+number (u64). Beside the seed the approver keeps the request's commitment, so an approval resumed
+after a restart checks the reveal against what it first saw and makes the codes again.
+
+### The challenge
+
+```text
+signed     = organisation (16) | log (16) | request (u64) | commitment (32) | joiner's reply key (1216)
+             | inviter (1984) | approver's reply key (1216) | approver's number (32)
+Challenge  = inviter (1984) | approver's reply key (1216) | approver's number (32) | signature (3374)
+```
+
+The signature is under `brain challenge v1` over `signed`. The joiner takes the challenge only if
+`SHA-256(inviter)` is the invite's inviter hash and the signature holds over its own organisation,
+log, request number, commitment and reply key. The relay therefore cannot open a challenge made for
+one request and seal it again to another computer: the other computer's commitment and reply key
+are not in the signature. A joiner that refuses a challenge reveals nothing.
+
+### The reveal
+
+```text
+Reveal = Device | old name (option of string) | joiner's number (32)
+```
+
+It is sealed to the approver's reply key and is not signed. What ties it to the request is the
+commitment, sent before the approver's number existed, and the typed codes. That the joiner holds
+the identity it names is proven by its `done`.
+
+A reveal comes from whoever holds a ticket, so reading one refuses a `Device.computer` that is not
+as the team spells a computer name (lower case letters, digits and single dashes inside, at most
+30) and an old name that is not a person's name: 1 to 60 characters, with a letter or number, no
+space at either end, no control or format character but the two joiners, no line end, variation
+selector, combining grapheme joiner, Hangul or Khitan filler, Khmer inherent vowel, code point reserved
+as ignorable, blank braille pattern or null notehead, and no joiner at an end or beside an ASCII
+character, a space or another joiner, except that one after the Malayalam virama (U+0D4D) may end
+a word. A joiner between two other letters and a long run of combining marks are not refused.
+
+### The proof of `done`
+
+```text
+done message = organisation (16) | log (16) | request (u64) | approver's number (32) | finish code (string, normalised)
+```
+
+The proof is the joiner's identity signature (3374 bytes) under `brain done v1` over the done message. Checking a
+proof needs the joiner's identity and the approver's number, which only the two ends hold, so
+nobody else can test guesses at the code.
+
+### The recovery kit
+
+```text
+kit body = version (1 byte, value 1) | seed (32) | organisation (16) | genesis hash (32)
+           | relay address (string) | ticket (string)
+kit bytes = kit body | first 4 bytes of SHA-256(framed("brain kit v1", kit body))
+```
+
+The text is the kit in base32 (RFC 4648, upper case, no padding) in groups of four with dashes
+between, the last group possibly shorter. Reading it removes whitespace and dashes (as for a
+code), reads
+lower case as upper case and 0, 1 and 8 as O, I and B, and refuses any other character, nonzero trailing bits, another version,
+a check that does not hold, an empty relay address and any byte left over. The check finds a typing
+mistake; it is no defence against a kit someone else made.
 
 ### The welcome
 
 The welcome says where the team log stands when the inviter has added the joiner, and for whom: the
 SHA-256 of the joiner's identity (`IdentityPublic::hash`: the 1984 bytes of its encoding, with
 no request number or length in front) and the request number beside it, so a welcome cannot be
-replayed to another joiner or for another request. It is written as above, and the inviter signs its encoding under
+replayed to another joiner or for another request. The inviter signs its encoding under
 `brain welcome v1`. The signed welcome is the welcome and then the signature. Sealing it to the
-joiner is not written here yet.
+joiner is the wrap of kind 3 above.
 
 ```text
 Welcome       team_seq (u64) | team_hash (32) | joiner (32) | request (u64)
@@ -422,4 +609,39 @@ welcome.signature = 01910c3e61d453f0c0ced0feece65de198f17da24bc34297b7da4f3df412
 signed_welcome.length = 0d7e
 signed_welcome.start = 000000000000000c6161616161616161616161616161616161616161616161616161616161616161717171717171717171717171717171717171717171717171
 signed_welcome.sha256 = 5b12e3e840664be24b24a8235e122a87651a61c51e863919dec7b82c94b02aaa
+```
+
+### Join and kit vectors
+
+The vectors are built by `vector-tools/gen_join_vectors.py`. The organisation is `22`, the log `33`,
+the request is 4, the joiner's number is `91`, the approver's join seed `a1`, whose reply key the
+program derives, and the joiner's reply key `93`. The `Device` is id `51`, name `laptop`, identity
+`52` then `53`, wrap `54` and access `55`, and the old name is `Ada`. The inviter is the identity of
+the section on identity signatures. The kit's seed is `device_seed`, its organisation `22`, its
+genesis hash `61`, its relay `https://relay.example` and its ticket `dGlja2V0.c2lnbmF0dXJl`. A code
+and the kit's text are written as the hex of their ASCII spelling.
+
+```text
+join.approver_number = d3715631109bcc90b3cdb1f35fd5420915b1e067b13ff74c7bd500d4b90fc51e
+join.commitment = d60130e8cc9320c74def2e22b590a8e5e74261ee01d992d43817bf2d85abc9c7
+join.commitment_unnamed = 67c8dd5d7a301589e6ff7e387116f41becfb19b88ecdebeb9508359d45597bdb
+join.approve_code = 354c324f4f484457
+join.finish_code = 454a504f37573651
+reveal.length = 0ce2
+reveal.start = 51515151515151515151515151515151000000066c6170746f705252525252525252525252525252525252525252525252525252525252525252535353535353
+reveal.sha256 = 574af0aa6234f03e21cd751e544ce73a649ce61f63c4bd0824b785afddbfa632
+reveal.unnamed.length = 0cdb
+reveal.unnamed.start = 51515151515151515151515151515151000000066c6170746f705252525252525252525252525252525252525252525252525252525252525252535353535353
+reveal.unnamed.sha256 = ed9f3bfa43bc0c191e88b82e0b3509192812310242006b8e2b0f0711f319e3f8
+join.approver_reply.sha256 = e68a6c47c0aa9ac051bc40ce7addc39041281b7a8b47b7d1cd990062bec2c764
+done = 22222222222222222222222222222222333333333333333333333333333333330000000000000004d3715631109bcc90b3cdb1f35fd5420915b1e067b13ff74c7bd500d4b90fc51e00000008454a504f37573651
+done.signature = 017d98c71dd3267694a7e1533115b78269453d728d66100ed58bc85ef517df0e5acd5ddf8da89d1970998e80a5ab65095972884ff5a20f089f6b792c9effb32a0289d8013764eb5400c83b4d64edc45e91789bfbde4a01e3c615874f0ed0cf82cd7e8a0d750d2cbc118ebefd7a3e53d085b6da993e9594a72516e670436583494df3e42a25979ec40bbd9e5a30dccabdcc6330451186aeeb48bd30cbe83e922448dac55b815373a1ebba3cae52f6cc28a8ef134064254b5325fa91b47fb810ae7701b0b3ec59bfcc57341b903a68047f963e2a32c45e7d6b65e86e0a30c584a610cda16e9fa59d8930a39e9dec2503f271dfde1a26c4ffb68ba7f8d75a1419a6b2617ca984677a13ddc959343c23a36c6e0c62a3bc1f4aa4b3dee1341dc2025b076c9c46bc9d248f59c11404fdb72f3f61d6970e60acc2c2497d87afb6c2699c55174005a7fbf8f5b7462dc4897eb319ffef6739c475a59d3bf779a1abb4e85584fcee96660226daf22100491962e3253ea3b4d0efbf4e25cb3fc71f3fb393c61ec751dc9bef9950a8c0fa78c3bd775ca1c018b4307c824fa83c5a4b20a5d0743da9a343b54cb4f7392d368efe8e59113251dcf919d71a1e16bb344aed2caf6d35e83f82ffba3d7262bb5bd76f1bcc636130e5f181245e436e39a32bbdb797c25611f504b74026cea0d4ec913b3484d5722c2c69250fbbd87a0bbe2faa1ae72df7138f90a98e62f9a3a50952e77d0abb324a6d338b5355f8b38876c39ba5b77bd37d3d795e878db38581046b9d78036505a27b3c834303e1f341473fc0143ce375b829a96e85225c886cf226446cfdcd611c6720fc28f3ef446ece539d4772bac1b5be36ee80deb16a212f72be8274f9d3c4e8ea1e24c3b3d5e70c00aba16d9badbacf4b603c67664764d23418720086e7911f15f34f03b67046adb8752b1675c7357de15b16899b8a308e8f59de4fb4797596048b38c9fd01a55a67be6e255818ffa54e9fc0424af1ffa5247ddb8c6445a90e861f5c0ff05123d533fbd9bf1b8886d606fc3ec4dd60ce88e5d7eb4b3f2f9d25e578a35ace3d74404464be26072ef67e3834de8ee9ae2b3cc3e9e6af75fa6ac0b93285f109c22defc2e2eb480b9a7c3413e862a068132f23cc05f10d8b25e12f6f663532ee130310cae8f0763ed52d478eb5437b8a3e58ba91b71e53cc5569c3317ae35f59dbb918a5efb9354e36f1baa191d7a5b0d3c1eb93338345f843ef5b00f824aa0e9e590d9e24213790960e79c65f545450939d79a599c8388d85960c5faa36ec1ea0b5f7809132718b0c1df11c258db76e465e60a75853adfa13a3769a03c5f66178fbfa20970920bfd5dabba78897029b938e28bcbcfc981d63b3de09f50e2fd625800652c9ad225814f99301bb563a807e1b48234d83b800deb47563d19d9292bd1b2f2b8e4f2160486f2eef976f7ac852b807c0465a1f620a71fb2ec3e032de38981829185cfaeb74c3c7a3fd6aa1c6762396bb2472e1bfe0407dc62a7e81460430fb4f7d71d35fccb927618eb2b0a3ccb8304ededce6aeff454e50cdb8ac247f29ab71b2ec616e70dc9cd6faa6cc05a404fd3d02029fb505aa2a178b92d2c4e9a4c832e5d739f300a314c849e052f0f02614e9efbc365171008fe561727542e4d1fdb9423ddc3fab15dd7480c9da802405fc84fce5772a57c6f1a861fa6333ec58b38da25f644cee965a9492de668626ea4d37018c48f1595f0d3f5ab95dbb22d3b841a7382a763d3682907dbc4ac55563b43f5b0a574de6d840d2c5079dc8b8f8387120fad130c53684a711453ac0389aee83e12d5b7b1f676f37f12e0da1b2e65431f444b8d14ee137511eef53f32d06736c82e3af555342b7ae7ba574e5d28ae0b8e8c4e19b5f5ccc6d194032676359718b575d7840f887e51761f8300534dd11450b6d8628f2c76e32110ea3b9b438f5a2b817a17c8e4ea836cc2c05cca1b8dfd5ecbc1f8522f812972aaf2d780fc1cc19af1caa2d0e4c2cf6595603e9e143e8e297785e6659f01c0ea1b8a2d865d1a025d1d023098a1a58151abe1467329887a625267f8419003d3999f9e9c7d3bdd97058f5f82474933cc9bf6aad64d250e70666840ce71b4479e96dc512397374c8ea8f37e54bb2f809711ef67a655b9ebe5fea95fbf11b6e8460bd2a9c1f8aacae16882d6206fefcde28d4ef139ef391f0e70ac8c3ea8b7562ee508e4da681340d67091a4a4802392cb9d33951f6e4ad6ee04148f05801217dd98e1ea354978c2eaee3acec38c1df0156c843de26fa92e22f7c623c99193b2d58f48da0f7d30b3aab2ac3d862407f0953cdde69f775aeee4800349b2f07c7c8d73309f924826460155ea4a64d9faf6b6ba4e4b902e9a3afd4c915745270249ffb0c2722c7fed8598922055a59d2ac10fff1307244762b18e73b2f0aa3ebf95f00e78229d61c60d0622e90ae6c3578f99463b3ce344b43d63fdd36afca35318b68ef12f5c6e177cac87db0ae093740255737e2b472d46e5977b104872918a0d7b3176a684e5411f93c0ed3b5d5988383432877bb90cbe4777306fb46913ffc0f0f2d5188a5399d6ae112dc94c95ce671d9be0487cd19da54255f22291fa92d40abf0ee53b46f45cf1c0c0397233f9dcd5d007e1c7e605b151cd400c3d1eb6d6b9538100c05168d079cb88dcc9b5c5fd35da27012b6f5876dab0dbd702ad978bf13c1c0624be86d546163d9d7616d3a12b8864c3405068e12032bf98e7c422294a2eaea9b26e0b43db5de3f59e3cc588d5ad83853245374e422b4994310c44b83464e9daf36d6b65144d48f876f46dd1b32222ac9420cc68633062afbedf0d1a099d32b1cda5601ebbc06ff60f7b6e94ba2935c9e47563720540a248d84fd86adcfe6fe486ea3e8e4f7d24abe604fd26883f96770c10e27203954fedf60acfa8b9447138e5229369852d4b3faaf5a9701fbdf8352d754131e1cea3b76ffa3d09a880412f880882af6682540268a56ce4d62cfa0ca10ae9a8f37b404757269e97e6d70b549e9ec49661e799c4c94fc8a46e9e5871ecb9056e53cc19898cf5629dd6f9fdb6293ec0ac180c048d53849f3f8ad85c445ac9ba622fe8dd73339bae40a5fb3e31af159b093352d5cf7e94a066b8602a2e588818589101cdc87781efcb5a6d8339146d2912f82ed791297a50ac18e73c482d6eb88187a19a79f91208836d53d171493d7dae9eac4881208b5bc5968bf0435778d62acbe40028fa174f3812623d9cd0fcb2f3b0b3df9e40c8349d6db373974b5e9124a70f1f4e40183dbd6a2489b88d1b60aeab14c22c0d5dc0c99bad762a421ce864b6b8906c86d0b73817fdc9b5f9cbb492c0ab2b19b7384b6523f8365f8071b770eeea196f0abf7fd13c28893482344154c0c7f517a801108a0e40cb36d5e8ec8f650e2fe2aee187d8770b8510126d8af935fba8b9747c1b84e189806b9662b3d787489ec429077f245119aa2baec133b7ec3bfe2b169dba5cdec29ecd439642bba3a3f8cf267eb4f3f8dfe98b5b36ae9c8e508be5b7d29bb723def6d2fd7f280a2ff72fa856de338bce90cbad53efe1f6e6d4d6533ebec6d2e616c86ab52971b193a195b39452a976c8330cea272a3573217b7396f930d5d4ab6397e2f31d9acdebff587c2a7795e1dad4ea92569e7213c597ea15e9e862652545fd870b694ff40e30bafe4d5401b9517d341f206facec9564a85cbd89ab140baae272e3692ab0dfefbaa3648f58dde3ed53a5393d8c1e04b7dd99228ff45c1ee095fdccc2830e875d73b6a67e5cd6980efcb717b031177d914dd59b2dc55b3a130a22622bafcb04eb0d6d994c002bc29bd6a4b91caa7593c2f6e0a61eb5455eb11b68bdcbf2ac13d67a7a28a562683a38e4937d21a64cdca4ee748fb68a8eed762be4d692bc1ceef9bd918eaf227fa6a874b7759ee6272f7fc3ee54f45b6645f25bdea26d0d4367c3406ae1c020cdec63b2095abfc69c6d36eb7806d1f6e426b16ae7d343da4ab618a70e44c00b543840f6604ba916ed9e93acb606bc054b895a94d90301ddd87428cec2adafc95f364c6c2c773f8b36d673a4427958eedc7667445ce1a36ca08aa2b3c4b42e5d5f755ad5fac8e5e6257c890589312285a412eb23bd53893546586ff668310c7204460c2671218d7ff9655bebfdec3e8a42d49b29aa2e60765beb888069edef38b5a818f303aa6474518c776bb5d17e3203a4733e75d1fbc9986131f1e34039737a9ae81a1e9e25d6c37dc6ff2dcd6a56e602b4749293d952dbf3874e0450c824edb4cb30a42565ae05f4004b826b7e70b98448f218547af26f4692dcfe092004e5eae2ced0290ac0946fba6e0d5d7bf8b2df9a302fbb45653de7ac9e836823ceb526b37b07a42d3e4334e787544f112fa9fa946797e986d1bf0305b1458acebe679999729867d473dad8c2d44a1e4caebbf70d3ba8e622437e58d0ff02e881450ee9dbb95bc79fc1f5af43c8ab115c23c13002267cf8475189ac76b3191749b5b7679e04ae00773e27a65d372436d11862c128a7a045f06630c36f47b9abd41811fcc558312a4f105a27bcfcb500f728e974f20ef07480c0a2c24749717c36f10d00ea67564fde44dfa13de023be4b9f987fd8cb289eb8cfd90a41c6457b67f09351b603acf579b26ae43315667cc703b3f445157718cdef5f9fe1f2896a5c6d3282fcd0e252c7581eceff2f7262f384c74788adee2ec2b545c787aa5aab6ff000000000000000b11141d2730
+challenge.signed.length = 11a8
+challenge.signed.start = 22222222222222222222222222222222333333333333333333333333333333330000000000000004d60130e8cc9320c74def2e22b590a8e5e74261ee01d992d4
+challenge.signed.sha256 = 70e581188b2daaf19b99c34d99b0148803c626819c4e0abbc4edb891a4e343b4
+challenge.signature = 01ae2ca60af837076f118ded5922edfb1cd57364932fcb46bdc7feb6b0d9515dd41a3eaefa333a0ab213a2501eadb0f1d5b022fc131826e7a74483dccd4501ee007b85724afbcc92524afa272ea0630e2eb9ecec580d2300b43d975c92152304fce2d7bc0e23b758785785dd92dc56164afb1ba74da6af8f340445283b2ab55ef5a30574f4f4fb6cd16fbc1ed0d47a4492ff0db0c4be127d0941f2395f924db16b3fb0534f06b5fe945247129139d1ac8135ace3f76c673aa3d6d8e7c33fa3906a520d07eb1de9b820c8fdfb254d52a439d69f00ef47a9b61414f6e6528d156236f3121c6a5f0aa84009c43d34f9fe4bceecc9da9d0a5d4398cd046ef2f4e5933a47b0abe90d26538741cda1d7e6ed830ca7bb13022ea1885dc921c2094bd154112c367cc3ff7f7db208836b11f789257fd4bc68d77cf866813fba7f3c3088740a5382db874507351082c4cd73bac1571734577f108bf8ac1b98e007253284f3988b730264e43751ba3b34baed047478dcb381c561a8dc1120efe016b3203b9cf1c25c4eceac6801d5efb84a057193a362152eee1c551e5a236530e6c9780c5edb72c6d1169e328aaa7ad499d0be4d642bf584b1c2c0c06366872431d24ea95b2fc6074d36de56a1bcb24524fae9afe0568ad833c2a9fb629501822a5d13aa7e3af48f774020cb5e580392d61df40ca1bca08639a52e6fa67e3ebebc5199babc2d484381cb8d8f6873884f5004927e204622c4f26a5b1f467290ae7d1937b7937634cd77c6d8e4cddc50665cd1b99deaa75aadad15ec865e24aeac05e1686644ca2bc2c51ad641b4b975aa12d3d52cc240411d8ec50a204b0891489a5c3847e28cf45432dcc16d5914374d600a185a1b56e22fd52e9da4598ed1953bf58ac69dcb3e828fa65f15f33df58064dfe7b097d922f70fbad1148d8b5e44cc6f79e29353a2422657efa6c6c742fddc242ea64a55b6b6946d05af23e8ede697f932dbf0d93fac78a3e738bdbb2ac9c343f2b3e68ce66de0a4fc008156a958c7057673fd514a00c679376cb2afd2b0b0f37e299940884b35252b13ddc3141ce1a8958cdfb46e245151aba6510e6a44100d4eb438ec51107543ca74e50420b477907c9baa9853fbc82195f17daf26463081924b6a79d8d711d1cf45c94c58d97aa59138fa9cdd2cc46605e8dfb3408337a29f6655f56114d2804cdf3f927573d3a0ac30cfa562bdace0b1ef0bc6e86c1e0a2915cca118aeb0588b454e0388c48d5f6569ae8b854580b924692b8df64fe21f073687038c3b7d6cd5b34535a3d73d6d3dff807274b4d5e640c35d1b950b905513d2616fae4c5cf04ba183ae8c02b5f96550702cd38aed7ad9e7f432f028812676b400f30b0a88c63e5caf99b1f37adb97a9c6272af3e7e0cc9aee9c147c0f2cf9411e8c590805da3dca3ea7b3fe1c6f05f9e938b72b6d9d3f0c4af3e6d2ea0255dc3bd057e3334e7dadc9ebf47a0c0e7a886b2e9bc520e8ebe721f0604a7d1fb8b1f3811ef9593aaed8d307e6ab82319a84d06a561666841098a0d8adf01dda83996e272a7d6895fe7dba9b0cefdb0648cb72b0f1a6c9d4444db755d8b58d75126a634baae2c888c9d10ea43eaf9fb95be230bc60e94e99e816337a678e08c3ecfaf15a91346d2d22dfed782dfab7056c4dd4eec67ef8803f6fe05ad0fae8091c35b12f60965208bfeae20c82b3394127f714dfabe56847c545d2a61353c58a9396b0875c2d9abfcdeec3030208e48cdce08a761b492cfd5eaf1942cab825084baa2ce527dc31b7b84fdf3eae6b442a58eb27826dd489ee71f4ed000f2ec05e689ded048cc0c013e406705e52f1c5903ca7ecdba343fac13d21adb3283280b1f98318b03671f9677c3674ea7228ce77313fa99e2306068dc610263d4690fbae40b65910f173b26d65391bd100c79e914f8320aeee9e21d0793d84fa30362ab46c25dbc84f94311b33b0461ec5b4f95a86f02798f852585482f98418015da6b690286e2b08032ffa861833257540263da6b7ea9a2dbea1afc0998e55dd3f46640b012757a10a22a0cdf765c5b421d4543f110d76db6cf5af395de3f5754e428ca962146a4cbecd3f83e7f352cef809559d8b50b74a63e0d25d311b932b9bbd45bb434608c72f14cd5d74f0b48628b55792efc516a333d5a42ee8bd07ca4df50dbc838b314533b98000a2b680767ba83c042e75ee679d9491eb04d5c4a0d201b2a4ac9c61752bafbb26dad12f060471e5ca2a4413d4214dad8b19d4feeff2b9a7b167a43fda0c3be8f3d76c17526a250a7438270903d574730a2528ffce5476782e117b17813176e63d4bbaec14f19ddbf7e39663f456a23df81a471ab9f100326ccc036502777649b1b5a59b3b07e3561f629743ac81411142e6aa9cb136d8fc68e0a93e0f3cf9d71c293d0373d914fdc875b1c296a48e4ef6c8b54b27a4d82b3fdee26934fc99e846c9171462dda03560854c10c9d58110337a4a1568f4e24fad1e2638834bd792662baadb02cc088b0045f811d056f6915cc685ff903fdf6e92d9a8951f7952630956df888352d4f0588a1f4437cbbaf03a8cb945215a2aec51e32fdb3725d989208fc6425b4bf92ad68d9978b71f6805f41fd9a21cb17ac99313491d77b7b28b895b64d8a222eb294948fc38bdb65e78b1a9c566026275a8adb0d9254eee8aceec60d098f05101cad023995c673ac893f8cb4fdb4de62d0b3cd09a4c6d2b3f77ad797de588cc4b57b7f1181a5ef5e4b2dd18943165692cf86095bdf74b7e80ed3b51edd492e796885b61af5565de59c256e3bb7ee370ede20f9b73fc9cc80bc47f67ec8508265234f94d5d5ffa59f865a9ce2526a637bde24316e931409324e33fd37f03bc640e6056eaf16ed3ff012ecc8b6e02cc2c5d821defced5653c63dc178eed3837ffc03840e1a091465a090ec38a99aec4b4be46a65f0f8863e280c6302cfd0b4ea6a9a71fb13899c267993623bff9a6bea3ab0fb1c50a556a65b871950816c60d8c8cbc196f709e36346d3fdd0e09c7f74f85408f341d6e060aef3c857f95f9eec87779cf5965bd7bbbc648d41da51078390b98a23489f0f82123f1605a28a24083746ddf3f3a1a946abc0d044bf6b8f0f17971475d613cc73075db62bccdc5167e3ddbc6b0d4ae60df83eab3f8138b6a5e91e7ca177bc806b70f95cf93aaf07de8020d68f0ed7b6b7422ae67630a40a703dbe8506193a556e79d770dbad5d91e96f76eca3789037b824e54404f33862fc98b3e0f022d68411f1e10b00cec65a3245c2224a86dc57bfde6bd104974ae102bbefe4bd9b8d1a69467b5a0c0d44b9213793462542f1abf43d3dad39aca62b853b7b12058ef8486f5cf074297cdb41e36a4b58450276623e1f6deed2bac89448d05d016e6545fb01b92566859313bff1e7468f4df2bc5cc35adcbf4f5871c8b8297e36e14979c714e0046a929c33cf444b0e5f2f8d4561f9c9ae68a80242287edcc38af60b309a04f29b1348c21feb95cf10d0b8e9fe12889d360257c70bb7dba425b338c510a13ec74b290d0db75b57377c914912ca200a5717f28c6b439b02483a3e2081800ab1a320394876e9fe9fd29ca523226ee151d84ef1be5b984479bbc0571ddded8e1b7b5794ff6f0ca2fe86739dd605502cf818186b955f5ba2b91fb8d4ba2fecb17e069e721040efb5a1144fda58835e45b9e9d3c1d0956e94fbc7bcb67061c39c7350c5dd6c5f705662aa453f1732836028f1fa0bfecd8bc11305555cfd6ad1adab8ab7bbb6dd8f571bd548564a0eb6a39bfc78d3f1f93860595c7052f52414080a45b73fbdc3faa07cddbb3217101e8d86d66c14a1d9b7e2373351ef9fa5cdf8334ad2c0db81190176f8bc34c9142cf271592c1d0c7406f226e2283a43d5327f369169bf806e863c92d8a4442fe2350624dc4b2ed8aa936694ad39ff248be4a7574607d7011c16bc1c46e1a7fc465ebfeb66aa84353deec19fa3a49a722e82850f481a8a8e653c1d352c15e2421f780f9924977f209e25d2327e9f2b6eea295eaacf848dae1c8f74693a6a62a3baa7121c2d174f554640d2d9f4c5f56557b578543832bef9469c3912036c6d2068910a54fdc5e1d4575d3e93804128773915eaa32b6a2278bb105917369fef6178881bde90ec97a06c66e075e3bb1e507b0cb24519e79d1fec3da3538f51bb349ff9725b042ce15ab60c051dc61af9d346ae9c3798faeb62ee4272f4393d7019f8d76dcd36d74fa569fbb5a356e8e854236a608c876e0c659a736ad9aaf1809081f1efc182f1d2856f5c20cbc4c65003b05b52654c6e5765ba38048d724dfaed12d818005a98458f4fe9a62e83eef10bd9f62083a35b129644155d2fac4d382f4a782e7a220e70d476b10ccd756388e5375dc4bb18aa04579f8fc1d4720371a991b77dc22f1c9a269b22702860702abf77cd0e1ff6ce81f5c20639cfb653647f7c3847e62e9ca811fb70e0ef6edd99d733938ab332550fe265e65f4d087dd5a89c05df03061b97bf2e85a2f451355a7469cfc4347431a0e4ee995288ff209faa4bfceb5c3690c6bfa4639dc6fadd60c1774d3b35ba1512b89490ef2719d43a9c1740770f2408a7904b967f9aa04db0789eadd82ae4e23ec59f0a5eeed2c59b19d4bafcc6dc196f90a38d1dcc1a10d9d1ad6eb0a364ac0e4e8ea5aa8abcff824323f4d5a6577c4e7fb021b3e4d6ea5cbe0e729303e416c899dadb5b7bec1f30109181e376062a5b6bd00070c161f2c36
+challenge.length = 19ce
+challenge.start = 0c5edc33c750b18cd5873ab1773b56c1416ec67219e3e97833a8dab4d787eefb6a21df3ed028140fb3be5c3e38819c0366a33184792547042c92859c249b9888
+challenge.sha256 = ead3c89810e73e04ae53ccc581513c4a4f459d82ebfa4757b36ea1febdfa2254
+kit = 414541512d454159452d415544412d4f43414a2d424946512d5944494f2d423449422d434551542d43514b522d4d4659592d44454e422d574841352d445950532d414952432d454952432d454952432d454952432d454952432d454952432d454954422d4d4651572d43594c422d4d4651572d43594c422d4d4651572d43594c422d4d4651572d43594c422d4d4651572d43594c422d4d4651572d43594c422d4d4541412d414141562d4e4232482d493444542d484958532d363454462d4e5251582d534c54462d504251572d3234444d2d4d5541412d414141562d4d5244572d593254422d474a4c442d414c54442d474a57472d3459544e2d495959472d4957434b2d4e5245492d3344595a
 ```

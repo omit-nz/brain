@@ -43,7 +43,7 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
-use crate::{gaps, hours_bridge, hours_cmd, plugin, scheduled, slips, usage};
+use crate::{cli, gaps, hours_bridge, hours_cmd, plugin, scheduled, slips, usage};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -509,6 +509,12 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
             terminal(&format!("an editor plugin was not updated: {e:#}"))
         );
     }
+    if let Err(e) = cli::repoint_login_item(dirs) {
+        eprintln!(
+            "{}",
+            terminal(&format!("the login item was not updated: {e:#}"))
+        );
+    }
     // A `brain init` over another folder ends one service and starts the next on that vault.
     let v = loop {
         if let Some(v) = serve(dirs, &clock, from_dir)? {
@@ -516,7 +522,7 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
         }
     };
     eprintln!("installed brain {v}; starting it");
-    let exe = update::install_dir(&dirs.bin).join(update::exe_name());
+    let exe = update::program(&dirs.bin);
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     Err(anyhow::Error::new(process::replace(&exe, &args))
         .context(format!("starting {}", exe.display())))
@@ -660,6 +666,10 @@ fn serve(
     let mut owed = Vec::new();
     let retries_every = test_ms("BRAIN_TEST_RETRIES_EVERY_MS").unwrap_or(BACKSTOP);
     let mut rekeyed = false;
+    #[cfg(feature = "team-sync")]
+    let mut sync = crate::sync_run::Running::default();
+    #[cfg(feature = "team-sync")]
+    let mut asks = crate::sync_run::Asking::default();
     // A doubt may be left by an earlier daemon, so the first pass that goes through takes it back.
     let mut doubted = true;
     loop {
@@ -669,6 +679,12 @@ fn serve(
             eprintln!("the vault has changed; starting over on it");
             return Ok(None);
         }
+        #[cfg(feature = "team-sync")]
+        if asks.turn(dirs) {
+            sync.look_again();
+        }
+        #[cfg(feature = "team-sync")]
+        sync.turn(dirs, &vault.root);
         // Before any pass: a folder that moved is followed, not read as gone.
         let away = !is_folder(&vault.root);
         if away {
@@ -745,6 +761,10 @@ fn serve(
                     // command holds the ledger.
                     if !rekeyed {
                         rekeyed = import::rekey_if_free(dirs, &vault);
+                    }
+                    #[cfg(feature = "team-sync")]
+                    if found {
+                        sync.saved();
                     }
                     routine = r.removed == 0;
                     let wait = backstop(took, std::mem::replace(&mut took_before, took));

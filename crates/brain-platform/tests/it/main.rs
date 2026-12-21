@@ -1,3 +1,4 @@
+mod fs_batch;
 mod fs_frozen;
 mod ipc;
 #[cfg(target_os = "linux")]
@@ -6,6 +7,8 @@ mod screen_probe;
 #[cfg(target_os = "linux")]
 mod screen_wayland;
 mod secret;
+#[cfg(target_os = "macos")]
+mod secret_macos;
 
 use std::cell::RefCell;
 use std::fs;
@@ -574,6 +577,51 @@ fn plist_value<'a>(plist: &'a str, key: &str) -> &'a str {
     rest[..end].trim()
 }
 
+/// A home with the login item `item`, and what `repoint` makes of it for a brain at `/new & on`.
+fn repointed(item: Option<&str>, brain_home: Option<&Path>) -> (bool, Option<String>) {
+    let home = tempfile::tempdir().unwrap();
+    let at = home.path().join("Library/LaunchAgents/nz.omit.brain.plist");
+    if let Some(item) = item {
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(&at, item).unwrap();
+    }
+    let agent = brain_platform::service::Launchctl {
+        program: home.path().join("never-run"),
+        home: home.path().into(),
+        brain_home: brain_home.map(Path::to_path_buf),
+    };
+    let wrote = agent
+        .repoint(&plist(
+            Path::new("/new & on"),
+            Path::new("/log"),
+            brain_home,
+        ))
+        .unwrap();
+    (wrote, fs::read_to_string(&at).ok())
+}
+
+#[test]
+fn a_login_item_is_repointed_only_when_it_is_this_brains_and_names_another_program() {
+    let item = |exe: &str, home: Option<&Path>| plist(Path::new(exe), Path::new("/log"), home);
+    for home in [None, Some(Path::new("/scratch"))] {
+        assert_eq!(
+            repointed(Some(&item("/old", home)), home),
+            (true, Some(item("/new & on", home)))
+        );
+    }
+    let scratch = Some(Path::new("/scratch"));
+    let edited = item("/new & on", None).replace("Background", "Standard");
+    for (held, home) in [
+        (item("/old", None), scratch),
+        (item("/old", scratch), None),
+        (item("/old", Some(Path::new("/other"))), scratch),
+        (edited, None),
+    ] {
+        assert_eq!(repointed(Some(&held), home), (false, Some(held.clone())));
+    }
+    assert_eq!(repointed(None, None), (false, None));
+}
+
 #[test]
 fn the_plist_runs_the_daemon_and_restarts_it_on_a_crash() {
     let p = plist(
@@ -795,6 +843,8 @@ fn file_systems_without_stable_ids_fall_back_to_bytes() {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod codesign;
 mod dialog;
 
 #[test]

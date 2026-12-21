@@ -1,14 +1,16 @@
 //! A request, checked and answered, against the storage of one log.
 
 pub mod access;
+mod commit;
 pub mod cut;
 pub mod entries;
 pub mod removed;
+pub(crate) mod store;
 
-use brain_wire::{Id, Request, Response};
+use brain_wire::{Id, Refused, Request, Response};
 use sha2::{Digest, Sha256};
 
-use crate::route::Route;
+use crate::route::{Route, What};
 use crate::sql::{Result, Sql};
 
 /// A blob to put in R2 under `key()`. The hash is made from the bytes when the blob is built, so
@@ -44,9 +46,13 @@ impl Blob {
     /// `o/{org}/b/{sha256}`, both in lowercase hex, so one organisation's blobs can be counted and
     /// deleted by their prefix.
     pub fn key(&self) -> String {
-        let hash: String = self.sha256.iter().map(|b| format!("{b:02x}")).collect();
-        format!("o/{}/b/{hash}", self.org.hex())
+        blob_key(self.org, &self.sha256)
     }
+}
+
+fn blob_key(org: Id, sha256: &[u8; 32]) -> String {
+    let hash: String = sha256.iter().map(|b| format!("{b:02x}")).collect();
+    format!("o/{}/b/{hash}", org.hex())
 }
 
 /// What the shell does next with a request the library has judged.
@@ -71,12 +77,42 @@ pub fn handle(
     req: &Request,
     creator_is_team_admin: bool,
 ) -> Result<Then> {
-    let _ = (db, now_ms, route, req, creator_is_team_admin);
-    todo!("Task 5")
+    // A request is judged only as the operation its own signed path names.
+    if crate::route::route(req) != Ok(*route) {
+        return Ok(access::refuse(Refused::NotFound));
+    }
+    match route.what {
+        What::PostEntries => entries::post_entries(db, now_ms, route, req, creator_is_team_admin),
+        What::GetEntries => entries::get_entries(db, now_ms, route, req),
+        What::GetAccess => access::get_access(db, now_ms, route, req),
+        What::PostBlobs => entries::post_blobs(db, now_ms, route, req),
+        What::GetBlobs => entries::get_blobs(db, now_ms, route, req),
+        What::PostRemoved => removed::post_receipt(db, now_ms, route, req),
+        What::GetRemoved => removed::get_receipts(db, now_ms, route, req),
+        What::Socket => access::open_socket(db, now_ms, req),
+        What::PostJoin
+        | What::GetJoinList
+        | What::GetJoin(_)
+        | What::PostChallenge(_)
+        | What::PostReveal(_)
+        | What::PostWelcome(_)
+        | What::PostDone(_)
+        | What::PostRefuse(_)
+        | What::HoldJoin(_) => crate::join::serve(db, now_ms, route.what, req),
+        // Nothing is taken on these yet.
+        _ => Ok(match access::signed(db, now_ms, req)? {
+            Ok(_) => access::refuse(Refused::Unlisted),
+            Err(refused) => access::refuse(refused),
+        }),
+    }
 }
 
 /// Records that the log holds these blobs, once R2 has them.
 pub fn record_blobs(db: &dyn Sql, hashes: &[[u8; 32]]) -> Result<()> {
-    let _ = (db, hashes);
-    todo!("Task 5")
+    store::ensure(db)?;
+    for hash in hashes {
+        let args = [store::blob(hash)];
+        db.exec("INSERT OR IGNORE INTO blobs(id) VALUES(?)", &args)?;
+    }
+    Ok(())
 }

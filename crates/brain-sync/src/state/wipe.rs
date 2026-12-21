@@ -1,6 +1,6 @@
 //! The person's yes to a wipe, and the wipe in progress.
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use brain_wire::Id;
 use rusqlite::{OptionalExtension, params};
 
@@ -39,23 +39,37 @@ impl State {
             .transpose()
     }
 
-    /// Records that a wipe of `log` has started, for the removal at `removal_seq`. A wipe already
-    /// recorded is left as it is.
+    /// Records that a wipe of `log` has started, for the removal at `removal_seq`. The wipe of that
+    /// removal already running is left as it is. It is refused while another removal's wipe runs,
+    /// and once a wipe has finished for that removal or a later one: a finished removal never
+    /// starts again.
     pub fn start_wipe(&self, log: Id, removal_seq: u64) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR IGNORE INTO wipes(log, removal_seq) VALUES (?1, ?2)",
+        let started = self.conn.execute(
+            "INSERT INTO wipes(log, removal_seq, phase) VALUES (?1, ?2, 'Running')
+             ON CONFLICT(log) DO UPDATE SET
+                 removal_seq = excluded.removal_seq, phase = excluded.phase,
+                 deleted = excluded.deleted, \"left\" = excluded.\"left\", waiting = excluded.waiting
+             WHERE phase = 'Finished' AND excluded.removal_seq > removal_seq",
             params![log.hex(), int(removal_seq)?],
         )?;
+        ensure!(
+            started == 1
+                || self
+                    .wipe(log)?
+                    .is_some_and(|running| running.removal_seq == removal_seq),
+            "a wipe of this log has finished for this removal, or runs for another"
+        );
         Ok(())
     }
 
-    /// Replaces a wipe's counts and deleted paths.
+    /// Replaces the counts and deleted paths of the running wipe of `record.removal_seq`, and is
+    /// refused when that wipe is not running.
     pub fn save_wipe(&self, record: &WipeRecord) -> Result<()> {
         self.write(|tx| {
             let log = record.log.hex();
-            tx.execute(
-                "INSERT OR REPLACE INTO wipes(log, removal_seq, deleted, \"left\", waiting)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            let saved = tx.execute(
+                "UPDATE wipes SET deleted = ?3, \"left\" = ?4, waiting = ?5
+                 WHERE log = ?1 AND removal_seq = ?2 AND phase = 'Running'",
                 params![
                     log,
                     int(record.removal_seq)?,
@@ -64,6 +78,7 @@ impl State {
                     record.waiting
                 ],
             )?;
+            ensure!(saved == 1, "no wipe runs for this removal to save");
             tx.execute("DELETE FROM wiped_paths WHERE log = ?1", [&log])?;
             let mut put = tx.prepare("INSERT INTO wiped_paths(log, path) VALUES (?1, ?2)")?;
             for path in &record.paths {
@@ -73,11 +88,13 @@ impl State {
         })
     }
 
+    /// The wipe of `log` that is running, none once it has finished.
     pub fn wipe(&self, log: Id) -> Result<Option<WipeRecord>> {
         let head: Option<(i64, u32, u32, u32)> = self
             .conn
             .query_row(
-                "SELECT removal_seq, deleted, \"left\", waiting FROM wipes WHERE log = ?1",
+                "SELECT removal_seq, deleted, \"left\", waiting FROM wipes
+                 WHERE log = ?1 AND phase = 'Running'",
                 [log.hex()],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
@@ -103,7 +120,9 @@ impl State {
 
     /// Every wipe not yet finished.
     pub fn wipes(&self) -> Result<Vec<WipeRecord>> {
-        let mut stmt = self.conn.prepare("SELECT log FROM wipes ORDER BY log")?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT log FROM wipes WHERE phase = 'Running' ORDER BY log")?;
         let logs: Vec<String> = stmt
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
@@ -112,11 +131,18 @@ impl State {
             .collect()
     }
 
-    /// Drops a wipe's record, once the relay has taken its receipt.
-    pub fn finish_wipe(&self, log: Id) -> Result<()> {
+    /// Finishes the running wipe of `removal_seq`, once the relay has taken its receipt: its paths
+    /// are dropped, and its row stays so that the removal cannot start again. Refused when that
+    /// wipe is not running.
+    pub fn finish_wipe(&self, log: Id, removal_seq: u64) -> Result<()> {
         self.write(|tx| {
+            let finished = tx.execute(
+                "UPDATE wipes SET phase = 'Finished'
+                 WHERE log = ?1 AND removal_seq = ?2 AND phase = 'Running'",
+                params![log.hex(), int(removal_seq)?],
+            )?;
+            ensure!(finished == 1, "no wipe runs for this removal to finish");
             tx.execute("DELETE FROM wiped_paths WHERE log = ?1", [log.hex()])?;
-            tx.execute("DELETE FROM wipes WHERE log = ?1", [log.hex()])?;
             Ok(())
         })
     }

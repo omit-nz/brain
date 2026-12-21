@@ -7,8 +7,8 @@ use anyhow::Result;
 use brain_note::Vault;
 use brain_seal::codes::JoinCode;
 use brain_seal::join::Welcome;
-use brain_seal::{DeviceSeed, Folder, Receipt, Team};
-use brain_sync::join::{Approved, Approving, Invite, JoinError, Joining, Pending, Polled};
+use brain_seal::{Folder, JoinSeed, Receipt, Team};
+use brain_sync::join::{Approved, Approving, Invite, JoinError, Joining, Pending, Polled, Whose};
 use brain_sync::keys::{Access, Keys};
 use brain_sync::recovery;
 use brain_sync::remove::{Finding, Removal, audit, remove_device, remove_from_folder};
@@ -52,11 +52,13 @@ fn joining_has_two_sides_and_a_welcome_at_the_end() {
     };
 }
 
-/// What the secret store keeps of an approval that waits for a second owner: the request number
-/// and the ephemeral seed, as the plan says, so `resume` can answer after a restart.
+/// What the secret store keeps of an approval that waits for a second owner: the request number,
+/// the join seed and the commitment, so `resume` can answer after a restart.
 #[test]
-fn a_waiting_approval_keeps_its_request_and_its_ephemeral_seed() {
-    let _ = |pending: Pending| -> (u64, DeviceSeed) { (pending.request, pending.ephemeral) };
+fn a_waiting_approval_keeps_its_request_its_seed_and_the_commitment() {
+    let _ = |pending: Pending| -> (u64, JoinSeed, [u8; 32]) {
+        (pending.request, pending.ephemeral, pending.commitment)
+    };
 }
 
 /// Fails to compile when `$ty` implements `$tr`: a type that does is ambiguous between the two
@@ -122,4 +124,30 @@ fn a_recovery_is_started_vetoed_and_released() {
     let _ = recovery::veto;
     let _ = recovery::release;
     let _: fn(&dyn Transport, &Access) -> Result<RecoveryState> = recovery::status;
+}
+
+/// The bytes the secret store keeps, and a later version or a cut one refused.
+#[test]
+fn a_waiting_approval_has_one_spelling_in_the_secret_store() {
+    let mut bytes = vec![1, 0, 0, 0, 0, 0, 0, 0, 4];
+    bytes.extend([0xa1; 32]);
+    bytes.extend([0xc0; 32]);
+    bytes.extend([0xd0; 32]);
+    let pending = Pending::from_bytes(&bytes).unwrap();
+    assert_eq!(pending.request, 4);
+    assert_eq!(*pending.ephemeral.to_bytes(), [0xa1; 32]);
+    assert_eq!(pending.commitment, [0xc0; 32]);
+    assert_eq!(pending.proposal, [0xd0; 32]);
+    assert_eq!(*pending.to_bytes(), bytes);
+    let mut later = bytes.clone();
+    later[0] = 2;
+    for wrong in [&later[..], &bytes[..104], &[&bytes[..], &[0]].concat(), &[]] {
+        assert!(Pending::from_bytes(wrong).is_err());
+    }
+}
+
+#[test]
+fn an_owner_says_whose_computer_is_joining() {
+    let _: fn(&mut Approving, Whose) = Approving::whose;
+    let _ = [Whose::Existing([1; 16]), Whose::New("Ada".into())];
 }
