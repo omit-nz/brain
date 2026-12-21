@@ -182,7 +182,9 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     // never asked, so nothing they run waits for input.
     let at_terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let interactive = guided || (!args.auto && at_terminal);
-    // Codex is connected only on a yes: it writes into Codex's own folder.
+    // Connecting writes into Codex's own folder, so it is only ever done by an answer to this
+    // question. Enter takes the default, which is on, shown as [on] in the question, like the
+    // Antigravity prompt; no more input connects nothing.
     let codex = brain_platform::process::found("codex").is_some();
     let connect_codex = match codex && interactive {
         true => {

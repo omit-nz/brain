@@ -1723,3 +1723,15 @@ fn bare_setup_at_a_terminal_offers_codex_and_the_guided_import() {
     assert!(!said.contains(IMPORT_LATER), "{said}");
     assert!(!calls.iter().any(|c| c.starts_with("mcp add")), "{calls:?}");
 }
+
+/// Enter takes the default the question shows, which is on.
+#[cfg(unix)]
+#[test]
+fn enter_at_the_codex_question_takes_the_default_and_connects_it() {
+    let h = Home::new();
+    let (said, calls) = bare_setup_at_a_terminal(&h, &format!("\n{ENTERS}"));
+    let asked = format!("{} (on/off) [on]: ", this_brain("connect codex"));
+    assert!(said.contains(&asked), "{said}");
+    let adds = calls.iter().filter(|c| c.starts_with("mcp add")).count();
+    assert_eq!(adds, 1, "{calls:?}\n{said}");
+}
