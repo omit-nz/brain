@@ -436,6 +436,8 @@ struct State {
     clock: Box<dyn Clock>,
     records: calls::Records,
     gaps: Mutex<Vec<usage::Logged>>,
+    /// What the AI is told of brain when it connects.
+    instructions: String,
 }
 
 impl State {
@@ -1926,7 +1928,7 @@ impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("brain", env!("CARGO_PKG_VERSION")))
-            .with_instructions(INSTRUCTIONS.to_string())
+            .with_instructions(self.state.instructions.clone())
     }
 
     /// The newer brain's tools after an update, asked again when it goes mid-list, which changes
@@ -2190,30 +2192,19 @@ pub fn run(
         Ok(stamp) if update::runs_from(&install) => Some((exe, stamp)),
         _ => None,
     };
-    let state = State {
-        ledger: Mutex::new(None),
-        infer: InferClient::new(&dirs.data),
-        fell_back_for: Mutex::new(None),
-        dirs: Dirs {
-            config: dirs.config.clone(),
-            data: dirs.data.clone(),
-            models: dirs.models.clone(),
-            bin: dirs.bin.clone(),
-        },
-        name,
-        caller,
-        data: dirs.data.clone(),
-        activity: dirs.data.clone(),
-        door,
-        door_name,
-        brief_sent: AtomicBool::new(no_brief),
-        installed_exe,
-        upgrade_failures: Mutex::new(None),
-        upgraded: Mutex::new(None),
+    let state = state(
+        dirs,
         clock,
-        records: calls::Records::start()?,
-        gaps: Mutex::default(),
-    };
+        Opened {
+            door,
+            door_name,
+            name,
+            no_brief,
+            caller,
+            installed_exe,
+            instructions: INSTRUCTIONS.to_string(),
+        },
+    )?;
     let server = Server {
         state: Arc::new(state),
         tool_router: Server::tool_router(),
@@ -2240,6 +2231,55 @@ pub fn run(
     state.records.flush();
     audit(&state.infer);
     Ok(())
+}
+
+/// How a server was started, beside the folders and the clock.
+struct Opened {
+    door: Door,
+    door_name: String,
+    name: Option<String>,
+    no_brief: bool,
+    caller: Option<String>,
+    installed_exe: Option<(PathBuf, FileStamp)>,
+    instructions: String,
+}
+
+/// A server's state, as `run` starts it.
+fn state(dirs: &Dirs, clock: Box<dyn Clock>, o: Opened) -> anyhow::Result<State> {
+    let Opened {
+        door,
+        door_name,
+        name,
+        no_brief,
+        caller,
+        installed_exe,
+        instructions,
+    } = o;
+    Ok(State {
+        ledger: Mutex::new(None),
+        infer: InferClient::new(&dirs.data),
+        fell_back_for: Mutex::new(None),
+        dirs: Dirs {
+            config: dirs.config.clone(),
+            data: dirs.data.clone(),
+            models: dirs.models.clone(),
+            bin: dirs.bin.clone(),
+        },
+        name,
+        caller,
+        data: dirs.data.clone(),
+        activity: dirs.data.clone(),
+        door,
+        door_name,
+        brief_sent: AtomicBool::new(no_brief),
+        installed_exe,
+        upgrade_failures: Mutex::new(None),
+        upgraded: Mutex::new(None),
+        clock,
+        records: calls::Records::start()?,
+        gaps: Mutex::default(),
+        instructions,
+    })
 }
 
 #[cfg(test)]
