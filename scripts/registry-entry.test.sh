@@ -15,6 +15,9 @@ cat >"$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 case "$1 $2" in
   "api repos/example/repo/releases/latest") cat "$FIXTURES/latest.json" ;;
+  "api repos/example/repo/actions/workflows/release.yml/runs?branch=v1.2.3&status=success")
+    if [ -f "$FIXTURES/unverified" ]; then echo '{"total_count":0}'; else echo '{"total_count":1}'; fi
+    ;;
   "attestation verify")
     [[ "$*" == *"--signer-workflow example/repo/.github/workflows/release.yml --source-ref refs/tags/v1.2.3" ]] &&
       [ ! -f "$FIXTURES/unattested" ]
@@ -108,6 +111,10 @@ refuses "the bundle holds another version" v1.2.3 "disagree"
 release
 touch "$FIXTURES/unattested"
 refuses "a bundle the release workflow did not build" v1.2.3 "not attested"
+
+release
+touch "$FIXTURES/unverified"
+refuses "a release whose release run did not pass" v1.2.3 "did not pass"
 
 release
 edit '.assets = []'

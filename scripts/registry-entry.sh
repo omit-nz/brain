@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Writes the MCP Registry entry for a release from registry/server.json: version, link and
 # checksum come from the release itself. Only the release marked latest is listed, and only when
-# the bundle, its SHA256SUMS line, GitHub's digest and its manifest version agree and the release
-# workflow attested the bundle.
+# the tag's release run passed, the bundle, its SHA256SUMS line, GitHub's digest and its manifest
+# version agree, and the release workflow attested the bundle.
 #
 # Usage: registry-entry.sh <tag> <out>
 set -euo pipefail
@@ -19,6 +19,9 @@ latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")
 [ "$(jq -r .tag_name <<<"$latest")" = "$tag" ] || die "$tag is not the latest release"
 asset=$(jq -e --arg n "$bundle" '.assets[] | select(.name == $n)' <<<"$latest") ||
   die "$tag has no $bundle"
+# release.yml attests before it verifies, so only a run that passed says the bundle was checked.
+runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?branch=$tag&status=success")
+[ "$(jq -r .total_count <<<"$runs")" != 0 ] || die "the release run of $tag did not pass"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
