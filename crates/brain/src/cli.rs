@@ -963,6 +963,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let today = clock.today();
             let (note, review) =
                 capture::confirm(dirs, &vault, &idx, &config.me, today, days, &target)?;
+            #[cfg(feature = "team-sync")]
+            crate::sync_actor::mark(dirs, &vault, note.path.as_ref());
             let said = format!("Confirmed: {}. brain asks again on {review}.", note.path);
             println!("{}", terminal(&said));
             Ok(())

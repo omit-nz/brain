@@ -170,6 +170,22 @@ fn a_correction_at_a_terminal_is_marked_as_an_agents() {
 }
 
 #[test]
+fn a_confirm_at_a_terminal_is_marked_as_an_agents() {
+    let (h, db) = in_a_team();
+    h.put("plans/plan.md", "---\nowner: riley\n---\nmonday\n");
+    h.brain().args(["index"]).assert().success();
+    let out = h
+        .brain()
+        .args(["confirm", "plans/plan.md"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let note = fs::read(h.vault.path().join("plans/plan.md")).unwrap();
+    assert!(String::from_utf8_lossy(&note).contains("confirmed: "));
+    assert!(marked(&db, "plans/plan.md", &note));
+}
+
+#[test]
 fn a_note_outside_every_synced_folder_is_not_written_down() {
     let (h, db) = in_a_team();
     h.put("private/a.md", "one\n");
