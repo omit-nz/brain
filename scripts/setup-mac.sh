@@ -40,8 +40,9 @@ download() {
     stop "$1 for brain $version could not be downloaded; check this Mac is online, then $again."
   local expected
   expected=$(awk -v n="$1" '$2 == n || $2 == "*" n { print $1 }' "$3")
-  [ -n "$expected" ] && [ "$(sha256 "$2")" = "$expected" ] ||
+  if [ -z "$expected" ] || [ "$(sha256 "$2")" != "$expected" ]; then
     stop "$1 does not match SHA256SUMS for brain $version, so it was not used; $again."
+  fi
 }
 
 # The value of a top-level key in `brain status --json`, which prints one key a line.
