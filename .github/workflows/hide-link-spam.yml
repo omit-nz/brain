@@ -1,0 +1,44 @@
+name: hide-link-spam
+
+# Minimizes as spam a comment that holds a link when its author has no write access. It posts,
+# labels and notifies nothing. It reads the event's payload and the default branch's copy of the
+# script, and never checks out or runs a pull request's code.
+on:
+  issue_comment:
+    types: [created, edited]
+  pull_request_review_comment:
+    types: [created, edited]
+
+permissions: {}
+
+jobs:
+  hide:
+    # A review comment on a fork's pull request gets a read-only token, which cannot minimize it.
+    if: github.event_name == 'issue_comment' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: none
+      issues: write
+      pull-requests: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+          BODY: ${{ github.event.comment.body }}
+          ASSOCIATION: ${{ github.event.comment.author_association }}
+          LOGIN: ${{ github.event.comment.user.login }}
+          NODE: ${{ github.event.comment.node_id }}
+          MINIMIZE: >-
+            mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: SPAM})
+            { minimizedComment { isMinimized } } }
+        run: |
+          set -eu
+          # An anonymous clone with no working tree, and the one file read from it.
+          git clone -q --depth 1 --filter=blob:none --no-checkout --branch "$BRANCH" \
+            "https://github.com/$REPO" "$RUNNER_TEMP/repo"
+          git -C "$RUNNER_TEMP/repo" show HEAD:scripts/hide-link-spam.sh >"$RUNNER_TEMP/hide-link-spam.sh"
+          verdict=$(printf '%s' "$BODY" | sh "$RUNNER_TEMP/hide-link-spam.sh" "$ASSOCIATION")
+          echo "$LOGIN ($ASSOCIATION): $verdict"
+          [ "$verdict" = hide ] || exit 0
+          gh api graphql -f id="$NODE" -f query="$MINIMIZE" -q '.data.minimizeComment.minimizedComment.isMinimized'
