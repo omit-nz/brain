@@ -5,7 +5,9 @@ cut from `main` and is never merged; it is updated after each branch is pushed.
 
 ## Status
 
-In progress. Branches 2 to 5, and 5b, are pushed; branch 6 is next.
+All eight branches are pushed (the six asked for, and `5b` and `7b`, which hold tests that would
+have taken 5 and 7 over 800 lines). The full suite on every branch head, as a non-root user with
+ONNX Runtime, is running; its results go under "Full suite on each branch" when it ends.
 
 On 21 December a second brief changed the work: review fixes on PR #406 (branch 2), and the spec
 on `docs/remote-connector-spec` as the authority. Where the spec and the first brief differ, the
@@ -15,13 +17,19 @@ spec is followed, and each place is named under its branch below.
 
 | Branch | Head | Added + removed | Build, clippy, tests |
 | --- | --- | --- | --- |
-| remote/2-mcp-state | 4b21def | 130 (106 + 24) | fmt, clippy (workspace, all targets) clean; the brain crate's MCP tests and unit tests pass |
+| remote/2-mcp-state | 4b21def | 122 (98 + 24) | fmt, clippy (workspace, all targets) clean; brain's MCP and unit tests pass |
 | remote/3-serve | f57ddc3 | 799 (795 + 4) | fmt, clippy clean; remote tests and brain-repo-rules pass |
-| remote/4-tailscale | 4fd9633, then merges | 269 (255 + 14) | fmt, clippy clean; remote tests and brain-repo-rules pass |
+| remote/4-tailscale | 5acf94a | 269 (255 + 14) | fmt, clippy clean; remote tests and brain-repo-rules pass |
 | remote/5-authorize | 414a51b | 797 (789 + 8) | fmt, clippy clean; remote tests pass |
 | remote/5b-authorize-tests | b563109 | 127 (127 + 0) | fmt, clippy clean; remote tests pass |
-| remote/6-token | not yet | | |
-| remote/7-mcp-route | not yet | | |
+| remote/6-token | 50d8225 | 370 (358 + 12) | fmt, clippy clean; remote tests pass |
+| remote/7-mcp-route | 242a060 | 775 (745 + 30) | fmt, clippy clean; remote tests and brain-repo-rules pass |
+| remote/7b-mcp-tests | b1beb10 | 30 (30 + 0) | fmt, clippy clean; its test passes |
+
+Line counts are `git diff --shortstat` against the branch below (main for 2). Branches 3 and 4
+hold merge commits that bring in the later commits of 2 and 3; each was merged, none rebased or
+force-pushed. Each later branch is cut from the one before: 3 from 2, 4 from 3, 5 from 4, 5b from
+5, 6 from 5b, 7 from 6, 7b from 7. The spec file is on none of them.
 
 ## Findings and their fixes
 
@@ -112,6 +120,105 @@ is run on the top branch at the end.
   twice, the wrong-code page, the `--allow-redirect` app) moved to `remote/5b-authorize-tests`,
   cut from 5; branch 6 is cut from 5b.
 
+### Branch 6, remote/6-token
+
+- `/token` takes form bodies. A code lasts a minute and is used once, right or wrong, and gives
+  tokens only to the same `client_id` with the same `redirect_uri`, the same `resource` (kept with
+  the code at `/authorize`) and the verifier of its S256 challenge:
+  `remote::tests::a_code_is_used_once_by_its_own_sign_in_within_a_minute`, which also holds **the
+  one-time code past its life** from the first brief's branch 5 item (it can only be tested where
+  a code is redeemed).
+- **Refresh reuse did not revoke the family.** Each sign-in starts a family; a refresh token is
+  used once, only by its own `client_id`, and one shown again removes every refresh and access
+  token of its family. `remote::tests::a_refresh_token_is_its_apps_once_and_a_second_use_ends_its_family`
+  and, over HTTP, `remote::an_app_trades_its_code_for_tokens_and_refreshes_them`. Removing either
+  revocation, or the client check, fails one of them.
+- **Refresh bound to its client_id**: in the first test above (another app's `client_id` is
+  refused and the token still works for its own).
+- A resource other than brain's own is `invalid_target` (HTTP test). The newest 64 refresh tokens
+  are kept, as digests (`tokens_are_kept_as_digests_and_the_newest_refresh_tokens_alone`).
+- A refresh request may leave `resource` out; one that names a resource must name brain's own.
+  Only brain's resource exists, so "only for its own resource" holds through `invalid_target`.
+
+### Branch 7, remote/7-mcp-route, and 7b
+
+Three commits: `5b200f9` the route and `mcp::Remote`, `44d27c9` the door's own no-ai filter,
+`242a060` the docs.
+
+- **Floors and `caller: None` (the main finding).** What I found: floors are folder tiers in
+  `.brain-floor.toml`, behind a master gate, `brain_note::floor::floors_enabled()`, which is true
+  only in a debug build with `BRAIN_FLOORS_ON=1`, so false in every release build. With the gate
+  off, `callers::resolve` returns `Asker::Person` for every caller, `caller: None` included, and
+  `Index::as_caller` returns at once: a release build hides nothing from anyone. With the gate on,
+  `None` is `Asker::Unknown`, which meets only open floors. Neither path ever looked at the no-ai
+  tag: on main `brain_note::kept_from_ai` has no caller at all (the 0.9.0 notes say search still
+  gives a tagged note to the AI). So the prototype served no-ai notes, posts and the brief over
+  `/mcp` in every build, and floors could not have stopped it.
+- **The fix.** Per the second brief, the no-ai floor for every tool caller comes with #379, which
+  makes any non-terminal caller `Asker::Model`, gate on or off, and hides tagged rows in
+  `visible_notes`. I did not rebuild it. Until it lands, `44d27c9` is the door's own filter, in
+  one commit to revert when #379 lands: a call carrying `mcp::Signed` reads each note it would
+  show from its file (and its indexed text) and leaves out one tagged no-ai or unreadable, from
+  the hits and the closest notes of a gap (room posts included), from `overtaken_by` and
+  `older_than`, from `due` and the open notes, and as the target of `correct`; it drops the list of
+  gone notes (whose tag cannot be read) and past-session exchanges that name the tag. Tests,
+  each red on `5b200f9` (checked by putting that commit's `mcp.rs` back):
+  `remote::a_no_ai_note_or_post_never_reaches_a_signed_in_app` (search with rooms, `due`,
+  `correct`), `a_no_ai_note_is_not_among_the_closest_notes_of_a_gap` (with the test embedder),
+  `past_sessions_hold_back_the_tag_and_the_company_search_private_notes` (needs ONNX Runtime; also
+  holds that `search_company` never reads a private note). When the commit is reverted, keep its
+  three tests: #379 must keep them green.
+- **What a signed-in app may read** follows the spec, not the first brief: the first brief asked
+  that a note that is not shared never reach `/mcp`; the spec says `search_my_brain` and `due`
+  answer from all the person's notes, private ones included, with past sessions and room posts,
+  and only `search_company` is shared-only. The spec is followed.
+- **Should the connector be a registered caller?** Not now. A registered caller (`brain connect`)
+  carries a tier the person states for the tool's account; with the gate off it changes nothing,
+  and the tier of a claude.ai account cannot be known from the sign-in. With #379, `caller: None`
+  from a process with no terminal resolves as a model, which is what `/mcp` is. If floors ship,
+  the place to give an app a tier is the pairing page, keyed on `mcp::Signed`.
+- **The caller type.** `mcp::Signed { client, origin }`: the `client_id` the access token was
+  given to and the origin of the redirect it signed in through. It is made in `Auth::redeem`
+  (`remote.rs`) and kept on every `Access` and `Grant` of the family; `App::mcp` gets it from
+  `Auth::admits` and `mcp::Remote::handle` puts it in the HTTP request's extensions; rmcp carries
+  the request's `Parts` into the call's context, where `Server::call_tool` reads it into
+  `Server::signed`; `Server::blocking` passes it to `Call::signed`. It is read in `Server::blocking`
+  (no brief for a signed call, and a line on the terminal naming the app and the tool) and, in the
+  filter commit, in `Call::search`, `due` and `correct`.
+- **No brief.** `brief_sent` starts set (`no_brief: true`), and a signed call never asks for one.
+  `remote::a_signed_in_app_reads_with_the_reading_tools_alone` has a due note in the home, so a
+  brief would carry it; it fails with both guards taken out.
+- **The read-only test called capture with the wrong arguments.** It now calls `capture` with
+  `{"text": ...}`, the argument capture takes (the `--writes` test saves with the same call), and
+  expects the JSON-RPC error `tool not found`.
+- **120 a minute, 256 KiB.** `remote::a_token_has_120_requests_a_minute_of_at_most_256_kib`: a
+  body at 256 KiB is read, one byte more is 413, the 121st request in the minute is 429, and a
+  300 KiB body with a bad token is 401 (the token is checked before the body is read). Changing
+  either figure fails it.
+- **docs/remote.md** is rewritten: no line about omit or about how the tests were built; it says
+  what was not tried, as the spec asks, and what leaves the computer as the spec has it.
+- **Over 800**: the 2026-07-28 protocol test is in `remote/7b-mcp-tests`.
+
+### Dependencies
+
+No crate is new to the tree; three enter `Cargo.lock` as dependencies of features turned on:
+`httpdate` (hyper's server writes the `Date` header), `sse-stream` and `tokio-stream` (rmcp's HTTP
+server). What brain names, and why:
+
+| Crate or feature | For |
+| --- | --- |
+| `hyper`, defaults off, `server` and `http1` | the HTTP/1.1 listener; no `client`, no HTTP/2 |
+| `hyper-util`, defaults off, `tokio` | `TokioIo` (a tokio stream as hyper's IO) and `TokioTimer` (the header time limit) |
+| `http-body-util` | `Limited` (body caps), `Full` and `BoxBody` (replies), `collect` |
+| `form_urlencoded` | the sign-in's query strings and form bodies, and the redirect's query |
+| `base64` (already a workspace dependency) | tokens, codes and the PKCE challenge, base64url |
+| tokio `net`, `signal`, `sync`, `time` | the listener, Ctrl-C, the connection semaphore, the read time limits |
+| rmcp `transport-streamable-http-server` | `/mcp` as rmcp's stateless Streamable HTTP service |
+
+Nothing here is platform-specific; the code builds the same on macOS, Windows and Linux. Only
+Linux was built and run here; CI runs the other two. The accept-error test runs on Linux only
+(`prlimit`), and the Tailscale tests on Unix only (a shell stand-in).
+
 ## Test failures on main and on the prototype
 
 Run on 21 December with `cargo nextest run --workspace` from a test archive, as the non-root user
@@ -130,6 +237,17 @@ proxy's CA bundle, which the environment names in `SSL_CERT_FILE` and `CURL_CA_B
 `/root` where that user could not read it, so the embedding model could not be fetched and no
 HTTPS client loaded a certificate. With the bundle readable, all passed.
 
-## Not done
+## Not done, and why
 
-Nothing yet.
+- The comment on PR #406 ends with a "Generated by Claude Code" footer that the GitHub tool in
+  this session appends; I removed it from the body and patched the comment, and the tool put it
+  back. It needs taking out by hand, against the brief's rule.
+- The filter commit's message says "the tests stay"; reverting the commit removes them with it,
+  so whoever reverts it should keep its three tests.
+- Two items of the first brief are not done because the spec, as the second brief's authority,
+  rules otherwise: wrong guesses still replace the pairing code after five tries, and the sign-in
+  limits are per step in all, not per app (the spec accepts both as a delay that lets no one in).
+  A 33rd app is refused, as the spec says, not made room for.
+- That the 100 ms pause after an accept error stops a spin is not tested; the test holds that the
+  error is said once and the server answers after.
+- Nothing was tried against claude.ai, a real Tailscale Funnel, Cloudflare, macOS or Windows.
