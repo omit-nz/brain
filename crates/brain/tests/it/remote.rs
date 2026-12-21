@@ -7,12 +7,17 @@ use std::process::{Child, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reqwest::blocking::{Client, Response};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::Home;
 
 const PUBLIC: &str = "https://brain.example";
+pub(crate) const CALLBACK: &str = "https://claude.ai/api/mcp/auth_callback";
+pub(crate) const VERIFIER: &str = "a-verifier-of-forty-three-or-more-characters.~_";
 
 /// A `brain remote on` running in the background, and what it printed.
 pub(crate) struct Serving {
@@ -115,6 +120,62 @@ impl Serving {
         String::from_utf8_lossy(&back).into_owned()
     }
 
+    /// The pairing code on the person's screen now.
+    pub(crate) fn code(&self) -> String {
+        let shown = self.said.iter().rev().find_map(|l| {
+            l.strip_prefix("Pairing code to type when it asks: ")
+                .or_else(|| l.strip_prefix("Pairing code for the next app: "))
+        });
+        shown.expect("a pairing code was shown").to_string()
+    }
+
+    pub(crate) fn post_form<K: AsRef<str>, V: AsRef<str>>(
+        &self,
+        path: &str,
+        pairs: &[(K, V)],
+    ) -> Response {
+        let body = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(pairs)
+            .finish();
+        self.http
+            .post(format!("{}{path}", self.local))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(body)
+            .send()
+            .unwrap()
+    }
+
+    pub(crate) fn register(&self, redirect: &str) -> Response {
+        self.http
+            .post(format!("{}/register", self.local))
+            .json(&json!({"client_name": "Claude", "redirect_uris": [redirect]}))
+            .send()
+            .unwrap()
+    }
+
+    /// A registered app's id, sent back to `redirect`.
+    pub(crate) fn client(&self, redirect: &str) -> String {
+        let r = self.register(redirect);
+        assert_eq!(r.status(), 201);
+        r.json::<Value>().unwrap()["client_id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    /// An allowed sign-in of `client` with `code`, as the page posts it: the app's code.
+    pub(crate) fn allow(&mut self, client: &str, code: &str) -> String {
+        let mut allowed = asked(client).to_vec();
+        allowed.extend([("pairing_code", code.into()), ("answer", "allow".into())]);
+        let r = self.post_form("/authorize", &allowed);
+        assert_eq!(r.status(), 303);
+        let back = location_query(&r);
+        assert_eq!(back["iss"], PUBLIC);
+        assert_eq!(back["state"], "the-apps-state");
+        self.wait_for("Pairing code for the next app: ");
+        back["code"].clone()
+    }
+
     pub(crate) fn stopped_within(&mut self, wait: Duration) -> bool {
         let until = Instant::now() + wait;
         while Instant::now() < until {
@@ -132,6 +193,34 @@ impl Drop for Serving {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// The challenge of `VERIFIER`, as PKCE S256 makes it.
+pub(crate) fn challenge() -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER.as_bytes()))
+}
+
+/// What an authorization request of `client` carries, as claude.ai sends it.
+pub(crate) fn asked(client: &str) -> [(&'static str, String); 7] {
+    [
+        ("response_type", "code".into()),
+        ("client_id", client.into()),
+        ("redirect_uri", CALLBACK.into()),
+        ("code_challenge", challenge()),
+        ("code_challenge_method", "S256".into()),
+        ("state", "the-apps-state".into()),
+        ("resource", format!("{PUBLIC}/mcp")),
+    ]
+}
+
+/// Where a redirect to claude.ai's callback sends the app, and with what.
+pub(crate) fn location_query(r: &Response) -> std::collections::HashMap<String, String> {
+    let at = r.headers()["location"].to_str().unwrap();
+    let (to, query) = at.split_once('?').unwrap();
+    assert_eq!(to, CALLBACK);
+    form_urlencoded::parse(query.as_bytes())
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }
 
 /// A home with one note, which nothing in it reaches before a sign-in.
@@ -294,14 +383,14 @@ fn a_body_past_the_cap_is_refused() {
     let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
     let r = s
         .http
-        .post(format!("{}/register", s.local))
+        .post(format!("{}/elsewhere", s.local))
         .body(vec![b'a'; 16 * 1024 + 1])
         .send()
         .unwrap();
     assert_eq!(r.status(), 413);
     let r = s
         .http
-        .post(format!("{}/register", s.local))
+        .post(format!("{}/elsewhere", s.local))
         .body(vec![b'a'; 16 * 1024])
         .send()
         .unwrap();
@@ -455,4 +544,93 @@ fn a_funnel_already_serving_is_left_alone() {
     assert!(!asked.contains("--bg") && !asked.contains("off"), "{asked}");
     let status = h.run(&["remote", "off"]);
     assert!(!status.contains("Funnel"), "no marker is left: {status}");
+}
+
+#[test]
+fn a_sign_in_goes_back_only_to_an_allowed_app_and_only_with_the_code_on_screen() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    for redirects in [json!(["https://elsewhere.example/callback"]), json!([])] {
+        let r = s
+            .http
+            .post(format!("{}/register", s.local))
+            .json(&json!({"client_name": "Claude", "redirect_uris": redirects}))
+            .send()
+            .unwrap();
+        assert_eq!(r.status(), 400, "{redirects}");
+        assert_eq!(r.json::<Value>().unwrap()["error"], "invalid_redirect_uri");
+    }
+
+    let client = s.client(CALLBACK);
+    let query = form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(asked(&client))
+        .finish();
+    let page = s.get(&format!("/authorize?{query}"));
+    assert_eq!(page.status(), 200);
+    assert_eq!(page.headers()["x-frame-options"], "DENY");
+    // The form's redirect back to the app is held to form-action, so each callback is named.
+    let csp = page.headers()["content-security-policy"].to_str().unwrap();
+    assert!(
+        csp.contains(&format!("form-action 'self' {CALLBACK};")),
+        "{csp}"
+    );
+    let page = page.text().unwrap();
+    assert!(page.contains("Let Claude reach your brain?"), "{page}");
+    assert!(
+        page.contains("It signs in for https://claude.ai."),
+        "{page}"
+    );
+    assert!(page.contains("It cannot change anything."), "{page}");
+
+    // The app's own request is checked, and what is wrong is said on the page, never sent on.
+    let changed = |k: &'static str, v: Option<&str>| {
+        let mut q: Vec<(&str, String)> = asked(&client)
+            .into_iter()
+            .filter(|(n, _)| *n != k)
+            .collect();
+        q.extend(v.map(|v| (k, v.to_string())));
+        q.extend([("pairing_code", s.code()), ("answer", "allow".into())]);
+        q
+    };
+    for (k, v) in [
+        ("code_challenge_method", None),
+        ("code_challenge_method", Some("plain")),
+        (
+            "redirect_uri",
+            Some("https://claude.ai/api/mcp/auth_callback/"),
+        ),
+        ("resource", Some("https://elsewhere.example/mcp")),
+    ] {
+        let r = s.post_form("/authorize", &changed(k, v));
+        assert_eq!(r.status(), 400, "{k} {v:?}");
+        assert!(r.headers().get("location").is_none());
+    }
+
+    let mut denied = asked(&client).to_vec();
+    denied.push(("answer", "deny".into()));
+    let back = location_query(&s.post_form("/authorize", &denied));
+    assert_eq!(back["error"], "access_denied");
+    assert!(!back.contains_key("code"));
+
+    // The code typed is used up, and the next is printed.
+    let used = s.code();
+    s.allow(&client, &used);
+    assert_ne!(s.code(), used);
+}
+
+/// Each sign-in step takes twenty a minute, in all, and then says how long to wait.
+#[test]
+fn each_sign_in_step_takes_twenty_a_minute() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let clients: Vec<String> = (0..20).map(|_| s.client(CALLBACK)).collect();
+    let r = s.register(CALLBACK);
+    assert_eq!(r.status(), 429);
+    assert!(r.headers().contains_key("retry-after"));
+    let mut denied = asked(&clients[0]).to_vec();
+    denied.push(("answer", "deny".into()));
+    for _ in 0..20 {
+        assert_eq!(s.post_form("/authorize", &denied).status(), 303);
+    }
+    assert_eq!(s.post_form("/authorize", &denied).status(), 429);
 }

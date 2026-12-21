@@ -546,6 +546,9 @@ enum RemoteAction {
         /// The port on 127.0.0.1 the tunnel forwards to.
         #[arg(long, default_value_t = crate::remote::PORT)]
         port: u16,
+        /// Another app's sign-in redirect address to allow beside claude.ai's (repeatable).
+        #[arg(long = "allow-redirect")]
+        redirects: Vec<String>,
     },
     /// Stop serving.
     Off,
@@ -930,12 +933,14 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 url,
                 tailscale,
                 port,
+                redirects,
             } => crate::remote::on(
                 dirs,
                 crate::remote::On {
                     url,
                     tailscale,
                     port,
+                    redirects,
                 },
             ),
             RemoteAction::Off => {
