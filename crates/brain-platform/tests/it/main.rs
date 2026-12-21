@@ -3,6 +3,8 @@ mod ipc;
 #[cfg(target_os = "linux")]
 mod screen_linux;
 mod screen_probe;
+#[cfg(target_os = "linux")]
+mod screen_wayland;
 mod secret;
 
 use std::cell::RefCell;
@@ -18,9 +20,26 @@ use brain_platform::fs::{
     tighten_private_file, write_atomic,
 };
 
+/// macOS marks a new pipe close-on-exec only after making it, and `cargo test` runs this binary's
+/// tests on threads of one process, so a child another test starts can keep the read end open.
+/// The pipe is made in a process that runs nothing else.
 #[cfg(unix)]
 #[test]
 fn a_closed_pipe_reader_is_gone() {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["closed_pipe_child", "--exact", "--ignored"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("1 passed"), "the child ran no test: {said}");
+}
+
+/// Run by `a_closed_pipe_reader_is_gone`.
+#[cfg(unix)]
+#[test]
+#[ignore = "run by a_closed_pipe_reader_is_gone"]
+fn closed_pipe_child() {
     let (reader, writer) = std::io::pipe().unwrap();
     assert!(!brain_platform::process::reader_gone(&writer));
     drop(reader);
