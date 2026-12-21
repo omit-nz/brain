@@ -62,13 +62,19 @@ fn digest(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// The text of each file in `dir`, by name; none when there is no `dir`. A file gone between the
-/// listing and its read is left out, since a running daemon may move it; any other read fails.
+/// The text of each file in `dir`, by name; none when there is no `dir`. A writer's temporary
+/// file, named with a leading dot, is passed over as brain's own readers pass it: it is not a post
+/// until it is renamed into place. A file gone between the listing and its read is left out,
+/// since a running daemon may move it; any other read fails.
 pub(crate) fn texts_in(dir: &Path) -> Vec<String> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut names: Vec<_> = entries.map(|e| e.unwrap().path()).collect();
+    let mut names: Vec<_> = entries
+        .map(|e| e.unwrap())
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| e.path())
+        .collect();
     names.sort();
     names
         .iter()

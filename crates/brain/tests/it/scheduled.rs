@@ -69,13 +69,14 @@ fn refused_with(h: &Home, tz: &str, args: &[&str], env: &[(&str, &str)]) -> Stri
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
-/// The held files, by name, sorted.
+/// The held files, by name, sorted: not a writer's temporary file, which starts with a dot.
 fn held(h: &Home) -> Vec<String> {
     let Ok(entries) = fs::read_dir(data(h).join("room-scheduled")) else {
         return Vec::new();
     };
     let mut names: Vec<String> = entries
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| !name.starts_with('.'))
         .collect();
     names.sort();
     names
@@ -248,10 +249,14 @@ fn a_session_cannot_schedule_as_the_owner() {
 /// Three minutes after `T1`: due, and not late.
 const DUE: &str = "2026-11-26T09:03:00Z";
 const EVERY: (&str, &str) = ("BRAIN_TEST_SCHEDULED_EVERY_MS", "100");
+/// A posted post's held file is removed after it: this wide gap makes a test that reads the held
+/// folder as soon as it sees the post fail every time, not once in a while.
+const REMOVE_GAP: (&str, &str) = ("BRAIN_TEST_HELD_REMOVE_MS", "500");
 
-/// A daemon whose clock stands at `now`, in UTC, looking for due posts every 100 ms.
+/// A daemon whose clock stands at `now`, in UTC, looking for due posts every 100 ms, and slow to
+/// remove a posted post's held file.
 fn daemon_at(h: &Home, now: &str, env: &[(&str, &str)]) -> Daemon {
-    let mut all = vec![EVERY, ("TZ", UTC)];
+    let mut all = vec![EVERY, REMOVE_GAP, ("TZ", UTC)];
     all.extend_from_slice(env);
     Daemon::start_at(h, now, &all)
 }
@@ -289,6 +294,19 @@ fn a_post_gone_before_it_is_read_is_left_out() {
     fs::create_dir_all(&room).unwrap();
     fs::write(room.join("a.md"), "ana was here\n").unwrap();
     std::os::unix::fs::symlink(root.path().join("moved"), room.join("b.md")).unwrap();
+    assert_eq!(posts_at(root.path(), "squads"), vec!["ana was here\n"]);
+}
+
+/// A writer's temporary file holds the whole post before it is renamed into place, and is gone
+/// for good if the writer is killed first: a wait that took it as the post would wait for a post
+/// that may never be made.
+#[test]
+fn a_writer_s_temporary_file_is_not_a_post() {
+    let root = tempfile::tempdir().unwrap();
+    let room = root.path().join("rooms").join("squads");
+    fs::create_dir_all(&room).unwrap();
+    fs::write(room.join("a.md"), "ana was here\n").unwrap();
+    fs::write(room.join(".brain-a1b2c3"), "For ana: feed the pelicans\n").unwrap();
     assert_eq!(posts_at(root.path(), "squads"), vec!["ana was here\n"]);
 }
 
@@ -407,7 +425,12 @@ fn a_post_not_yet_due_waits() {
     wait_for_post(&h, &d, "squads", "kiln");
     witness(&h, &d, "a later look");
     assert_eq!(posts_with(&h, "squads", "pelicans"), Vec::<String>::new());
-    assert_eq!(held(&h).len(), 1);
+    // The witness's file goes only after its post is seen.
+    until(
+        "the witness's held file to go",
+        || held(&h).len() == 1,
+        || d.stderr(),
+    );
 }
 
 #[test]
@@ -575,7 +598,12 @@ fn another_vault_leaves_it_held() {
     assert_eq!(all.len(), 1, "{all:?}");
     assert!(all[0].contains("the kiln is hot"));
     assert_eq!(posts(&h, "squads"), Vec::<String>::new());
-    assert_eq!(held(&h), [format!("{first}.json")]);
+    // The witness's file goes only after its post is seen.
+    until(
+        "the witness's held file to go",
+        || held(&h) == [format!("{first}.json")],
+        || d.stderr(),
+    );
     let listed = ok(&h, &["room", "scheduled"]);
     assert!(
         listed.contains(&format!("waits for vault {first_vault}")),

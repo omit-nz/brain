@@ -433,6 +433,10 @@ fn post_one(
         missed.insert(0, format!("{e:#}"));
         return Err(missed.join("; "));
     }
+    // A test widens the gap between the post and its file going, which a reader can always meet.
+    if let Some(gap) = crate::daemon::test_ms("BRAIN_TEST_HELD_REMOVE_MS") {
+        std::thread::sleep(gap);
+    }
     if let Err(e) = brain_platform::fs::remove(&file) {
         // The next look finds the post and removes the file then.
         missed.push(format!("posted, and its file stays: {e}"));
