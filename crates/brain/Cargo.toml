@@ -28,6 +28,7 @@ team-sync = [
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
 brain-hours = { path = "../brain-hours" }
 brain-index = { path = "../brain-index" }
 brain-note = { path = "../brain-note" }
@@ -40,14 +41,19 @@ brain-wire = { path = "../brain-wire", optional = true }
 clap.workspace = true
 ed25519-dalek.workspace = true
 getrandom.workspace = true
+form_urlencoded.workspace = true
 globset.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 jiff.workspace = true
 ll-core.workspace = true
 notify.workspace = true
 notify-debouncer-full.workspace = true
 regex.workspace = true
 reqwest.workspace = true
-rmcp.workspace = true
+# The streamable HTTP server is the remote connector's (`brain remote`).
+rmcp = { workspace = true, features = ["transport-streamable-http-server"] }
 rusqlite.workspace = true
 rustls.workspace = true
 schemars.workspace = true
@@ -56,7 +62,8 @@ self_update.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 socket2 = { version = "0.6", features = ["all"], optional = true }
-tokio.workspace = true
+# net and signal: the remote connector's listener, and its stop on Ctrl-C.
+tokio = { workspace = true, features = ["net", "signal", "sync", "time"] }
 toml.workspace = true
 tungstenite = { version = "0.30", optional = true }
 unicode-normalization = "0.1"
