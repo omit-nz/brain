@@ -619,3 +619,18 @@ fn a_result_that_is_a_fifo_is_dropped_unread() {
     assert!(!status.contains("fence_loss:"), "{status}");
     assert!(fs::symlink_metadata(&path).is_err(), "the fifo was left");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_control_byte_in_the_result_is_not_in_the_tool_reply() {
+    let h = lost();
+    let (_answer, stub) = held_window(&h);
+    let _d = asking(&h, &stub);
+    leave_said_raw(&h, "the window \u{1b}[2Jdid not open");
+    let env = [("BRAIN_TEST_DIALOG", stub.as_str())];
+    let (reply, failed) =
+        Mcp::start_with(&h, &env).text("confirm", json!({"target": "fence_loss"}));
+    assert!(!failed, "{reply}");
+    assert!(reply.contains("did not open"), "{reply}");
+    assert!(!reply.contains('\u{1b}'), "{reply:?}");
+}

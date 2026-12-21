@@ -15,6 +15,7 @@ use brain_platform::fs::{Privacy, read_regular, remove, remove_any, write_atomic
 use jiff::{SignedDuration, Timestamp};
 
 use crate::daemon;
+use crate::out::terminal;
 use crate::share::REQUESTS;
 
 /// The request the daemon looks for. What it holds is never read.
@@ -76,8 +77,9 @@ pub fn take_said(dirs: &Dirs) -> Option<String> {
     // and the read never waits.
     let read = read_regular(&path, SAID_BYTES);
     remove_any(&path).ok()?;
-    let said = String::from_utf8_lossy(&read.ok()??).trim().to_string();
-    Some(said).filter(|s| !s.is_empty())
+    // Stripped once here, as `brain status` strips its lines, so every door says the same text.
+    let said = terminal(String::from_utf8_lossy(&read.ok()??).trim());
+    Some(said.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 fn leave_said(dirs: &Dirs, said: &str) -> anyhow::Result<()> {
