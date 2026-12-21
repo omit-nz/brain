@@ -483,11 +483,14 @@ fn wait_if_denied(e: &io::Error, tries: &mut u32) -> bool {
 }
 
 /// What the OS says before a rename is tried: nothing in a build; in a unit test, the denials the
-/// test asked for, one per rename.
+/// test asked for, one per rename, as "access denied" or as the raw OS error the test names.
 fn injected() -> io::Result<()> {
     #[cfg(test)]
     if tests::DENIALS.with(|d| d.replace(d.get().saturating_sub(1))) > 0 {
-        return Err(io::Error::from(ErrorKind::PermissionDenied));
+        return Err(match tests::DENIED_AS.with(std::cell::Cell::get) {
+            Some(code) => io::Error::from_raw_os_error(code),
+            None => io::Error::from(ErrorKind::PermissionDenied),
+        });
     }
     Ok(())
 }
@@ -948,6 +951,7 @@ mod tests {
 
     thread_local! {
         pub(super) static DENIALS: Cell<u32> = const { Cell::new(0) };
+        pub(super) static DENIED_AS: Cell<Option<i32>> = const { Cell::new(None) };
     }
 
     /// A rename Windows denies for a moment (see `persist_new`) is waited out and lands.
@@ -990,6 +994,36 @@ mod tests {
         });
         let left: Vec<_> = fs::read_dir(root.path()).unwrap().collect();
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// Racing writers on one name: Windows can answer a no-clobber rename with "access denied"
+    /// (os error 5) or a sharing violation (os error 32) instead of "exists". Once the tries run
+    /// out and a file is at the name, the name is taken, so the writer is told `AlreadyExists` and
+    /// picks the next one; the file there keeps its bytes.
+    #[test]
+    fn a_name_denied_for_good_but_taken_is_already_exists() {
+        let root = tempfile::tempdir().unwrap();
+        let sharing_violation = 32;
+        std::thread::scope(|s| {
+            for (n, denied_as) in [None, Some(sharing_violation)].into_iter().enumerate() {
+                let root = root.path();
+                s.spawn(move || {
+                    let rel = PathBuf::from(format!("{n}.md"));
+                    fs::write(root.join(&rel), b"first").unwrap();
+                    DENIED_AS.with(|d| d.set(denied_as));
+                    DENIALS.with(|d| d.set(51));
+                    let err = create_new(root, &rel, b"second", Privacy::Normal).unwrap_err();
+                    assert_eq!(err.kind(), ErrorKind::AlreadyExists, "{denied_as:?}: {err}");
+                    assert_eq!(fs::read(root.join(&rel)).unwrap(), b"first");
+                });
+            }
+        });
+        let mut left: Vec<_> = fs::read_dir(root.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["0.md", "1.md"], "no temp file is left behind");
     }
 
     #[test]

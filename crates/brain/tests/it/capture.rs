@@ -40,6 +40,45 @@ fn two_captures_with_one_title_both_land() {
     assert_eq!(bodies.len(), 16, "no capture was written over another");
 }
 
+/// A capture whose name is held open by another program, with deleting not shared as Windows
+/// lets one hold it, still lands under the next name with its words.
+#[test]
+fn a_name_held_open_moves_capture_to_the_next_name() {
+    let h = Home::new();
+    h.init();
+    let held = h.vault.path().join("0-inbox").join("same.md");
+    fs::write(&held, "held\n").unwrap();
+    let _holder = hold(&held);
+    assert_eq!(
+        h.run(&["add", "the gate code", "--title", "Same"]),
+        "0-inbox/same-1.md\n"
+    );
+    let landed = fs::read_to_string(h.vault.path().join("0-inbox/same-1.md")).unwrap();
+    assert_eq!(landed.lines().last(), Some("the gate code"));
+    assert_eq!(fs::read_to_string(&held).unwrap(), "held\n");
+}
+
+/// Opens `path` as a holder Windows lets nothing delete or rename over: reading and writing
+/// shared, deleting not.
+#[cfg(windows)]
+fn hold(path: &std::path::Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (read_shared, write_shared) = (1, 2);
+    fs::File::options()
+        .read(true)
+        .write(true)
+        .share_mode(read_shared | write_shared)
+        .open(path)
+        .unwrap()
+}
+
+/// Unix has no share modes: an open file never stops a rename beside it, so the holder is a
+/// plain open handle.
+#[cfg(unix)]
+fn hold(path: &std::path::Path) -> fs::File {
+    fs::File::open(path).unwrap()
+}
+
 #[test]
 fn add_output_is_unchanged() {
     let h = Home::new();
