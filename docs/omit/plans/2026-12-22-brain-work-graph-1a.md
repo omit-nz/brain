@@ -39,6 +39,14 @@ Codebase care applies to every task. Values below are the spec's, by line.
 - A plan replaced twice: the first is overtaken by the second's chain, `room read` shows both marked, none dropped (T1).
 - `room read` over a room with no `supersedes` anywhere returns exactly what it returned before the change (T1; principle 7).
 
+## Three misses this plan must name (chief of staff, 22 Dec)
+
+Each is a thing open, past or near its date, that nobody is moving. Names made up in tests.
+
+- **A fix sent to a cloud session with a due time and nobody watching.** 1a catches it when the send is a node with `target_date` and an owner: `work open` marks it `past its date` (a plain compare of `target_date` with `now_ms`, no forecast) and shows how long since it last moved. Nobody has to look first only from 1b, whose At risk flip posts the interrupt. Until 1b the event that would have caught it is the sender's own `work block --waits-on-room` with a follow-up time, whose held post wakes the sender.
+- **A lane given work while its seat was out of quota.** 1a does not catch it. The event is "seat out of quota", and it belongs to fleet tooling, which would mark that lane's nodes `blocked` with class `tooling_access` through `work block`; 1a stores the class and `work open` shows it, 1b adds "waiting on tooling" to the root cause. Handoff below.
+- **Twenty approvals waiting on a person since 16 Dec.** 1a catches it when each approval is a decision node owned by that person: `work open --owner <person>` sorts oldest-moved first and prints `N open, oldest last moved <date>` on its first line. An adapter that creates a decision node when an approval is raised, and closes it with `work done --evidence adapter:...` when it is answered, is the missing piece. Handoff below.
+
 ## Second executor
 
 none
@@ -58,6 +66,7 @@ none
 ## Handoffs
 
 - To the CRM spec's author: "the door is `records::write` with a per-kind applier, and its CRM caller is a thin one; `record_kind` takes `work`", one paragraph in PR 369, due Tue 22 Dec 18:00; if no answer, T2 is built here (chief of staff, 22 Dec 12:01). 369 has no plan yet, so the paragraph names this API so two doors cannot result.
+- To fleet tooling: raise `work block --class tooling_access` on a lane's nodes when its seat runs out of quota, and an adapter that makes a decision node per approval raised and closes it with `adapter:` evidence when answered, after T4 merges.
 - To the final reviewer: the search regression gate (`scripts/eval-search.py`, private cases, Mac only, `docs/release.md:38`) runs on T1's branch before merge; a cloud session cannot run it.
 - To fleet tooling: the evidence prefixes (`room:`, `adapter:`, `hand:`) the push slice should write when it calls `work done`, after T5 merges.
 
@@ -112,10 +121,10 @@ T1, T2, T3 start together on separate Max-seat cloud sessions after the spec wal
 
 **Interfaces:**
 - `crates/brain-work/Cargo.toml` depends on `rusqlite`, `uuid`, `serde_json` and `brain-index`; it reads no clock, so every caller passes `now_ms`. All stored times are milliseconds except a room post's time and `since`, which are whole seconds and are converted in the sweep. `Work::open_in` follows `Hours::open_in` (`crates/brain-hours/src/store.rs:59`) for opening the store.
-- Produces: the tables of spec:100-169 with their CHECKs (SQL comments reworded so the vocabulary lint passes: no `branch`, `merge`, `repo`, `pr`, `deploy`, `commit`); `open::open_for(conn: &Connection, owner: &str) -> Vec<OpenNode>` with `OpenNode { id, title, state, blocker_class: Option<String>, blocker_ref: String, last_moved: i64 }` where `last_moved` is the newest `work_moves.at`; `open::show(conn, id) -> Option<NodeView>`.
+- Produces: the tables of spec:100-169 with their CHECKs (SQL comments reworded so the vocabulary lint passes: no `branch`, `merge`, `repo`, `pr`, `deploy`, `commit`); `open::open_for(conn: &Connection, owner: &str, now_ms: i64) -> OpenList` with `OpenList { nodes: Vec<OpenNode>, oldest_moved: Option<i64> }`, nodes sorted oldest-moved first, `OpenNode { id, title, state, blocker_class: Option<String>, blocker_ref: String, last_moved: i64, past_date: bool }` where `past_date` is `target_date < now_ms` for an open node where `last_moved` is the newest `work_moves.at`; `open::show(conn, id) -> Option<NodeView>`.
 - Consumes: nothing from T1 or T2; tests insert rows by raw SQL.
 
-- [ ] **Step 1: Write the failing tests:** `locked_without_owner_is_refused_by_the_database` (and target, date), `active_without_done_check_is_refused`, `whitespace_done_check_is_refused`, `blocked_without_class_or_follow_up_or_ref_is_refused`, `class_left_after_leaving_blocked_is_refused`, `self_edge_is_refused`, `work_core_has_no_software_vocabulary` plus its planted-word case, `open_for_returns_current_open_rows_only`, `last_moved_is_newest_move`, and the upgrade fixture.
+- [ ] **Step 1: Write the failing tests:** `locked_without_owner_is_refused_by_the_database` (and target, date), `active_without_done_check_is_refused`, `whitespace_done_check_is_refused`, `blocked_without_class_or_follow_up_or_ref_is_refused`, `class_left_after_leaving_blocked_is_refused`, `self_edge_is_refused`, `work_core_has_no_software_vocabulary` plus its planted-word case, `open_for_returns_current_open_rows_only`, `last_moved_is_newest_move`, `open_marks_a_node_past_its_target_date`, `open_sorts_oldest_moved_first_and_counts`, and the upgrade fixture.
 - [ ] **Step 2: Run to see them fail.** `cargo nextest run -p brain-work` expects FAIL.
 - [ ] **Step 3: Implement** the migration and the two queries; no writer exists in this task.
 - [ ] **Step 4: Run `cargo nextest run -p brain-work -p brain-repo-rules`; expect PASS. Commit** `feat: the work graph tables, their invariants and a read of what is open`.
