@@ -334,8 +334,24 @@ fn new_shows_each_post_once_per_reader() {
     );
 }
 
+/// The closed pipe is made in a process that runs nothing else: under `cargo test` a child another
+/// test starts can keep its read end open (macOS marks a new pipe close-on-exec only after making
+/// it), and the post then prints.
 #[test]
 fn new_leaves_a_post_unseen_when_it_could_not_be_printed() {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["room::unprinted_post_child", "--exact", "--ignored"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("1 passed"), "the child ran no test: {said}");
+}
+
+/// Run by `new_leaves_a_post_unseen_when_it_could_not_be_printed`.
+#[test]
+#[ignore = "run by new_leaves_a_post_unseen_when_it_could_not_be_printed"]
+fn unprinted_post_child() {
     let h = home();
     room(&h, T, &["post", "a", "--title", "A"]);
     let (reader, closed) = std::io::pipe().unwrap();
