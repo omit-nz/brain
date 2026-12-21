@@ -1,0 +1,24 @@
+[package]
+name = "brain-screen"
+description = "The screen store: what brain keeps of what was on screen, encrypted under a key in the system's secret store. Nothing here reads a window's text or pixels."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+brain-index = { path = "../brain-index" }
+brain-platform = { path = "../brain-platform", features = ["secret"] }
+getrandom.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+zeroize = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

@@ -46,6 +46,8 @@ pub const DAEMON_LOCK: &str = "daemon.lock";
 pub const SCREEN_DIR: &str = "screen";
 /// The screen record, keyed: segments and stretches.
 pub const SCREEN: &str = "screen/screen.db";
+/// Held while the screen record's first key is made.
+pub const SCREEN_KEY_LOCK: &str = "screen/key.lock";
 /// Held by `brain-tray` while it shows that capture is on.
 pub const TRAY_LOCK: &str = "tray.lock";
 

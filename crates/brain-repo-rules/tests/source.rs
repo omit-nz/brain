@@ -14,6 +14,7 @@ const LAYERS: &[&str] = &[
     "brain-note",
     "brain-index",
     "brain-hours",
+    "brain-screen",
     "brain-release",
     "brain-serve",
     "brain-reflex",
@@ -339,6 +340,9 @@ fn one_connection_opener() {
     let home = [src("brain-index", DB_RS, "Connection::open(path)")];
     assert_eq!(connection_openers(&home), Vec::<String>::new());
 }
+
+#[path = "source/screen.rs"]
+mod screen;
 
 const FILES_RS: &str = "crates/brain-index/src/files.rs";
 
