@@ -154,6 +154,15 @@ pub fn name(what: &str, word: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The refusal of what only the person at a terminal may do, said before anything is read for it.
+pub fn need_terminal(terminal: bool) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        terminal,
+        "this changes who may read your notes, so it asks you at a terminal: run it yourself in one"
+    );
+    Ok(())
+}
+
 /// What the person is asked to allow, and how the prompt reads what they type back.
 pub fn confirm(
     terminal: bool,
@@ -162,10 +171,7 @@ pub fn confirm(
     shows: &str,
     label: &str,
 ) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        terminal,
-        "this changes who may read your notes, so it asks you at a terminal: run it yourself in one"
-    );
+    need_terminal(terminal)?;
     writeln!(out, "{}", plain(shows))?;
     write!(
         out,
