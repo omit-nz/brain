@@ -469,6 +469,7 @@ dependencies = [
  "tungstenite",
  "unicode-normalization",
  "uuid",
+ "zeroize",
  "zip",
  "zipsign-api",
 ]

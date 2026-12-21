@@ -109,6 +109,11 @@ impl Secrets for FakeSecrets {
             .as_deref()
             .map(|k| Key::parse(k).unwrap()))
     }
+
+    fn forget(&self) -> io::Result<()> {
+        *self.kept.borrow_mut() = None;
+        Ok(())
+    }
 }
 
 const ACCOUNTS: &str = r#"{"accounts":[
@@ -224,7 +229,7 @@ fn pull_maps_posts_and_numbers_from_recorded_responses() {
         "{text}"
     );
     assert!(
-        text.contains("- youtube acc_yt: followers no data"),
+        text.contains("- youtube Garden Notes Video: followers no data"),
         "{text}"
     );
     assert!(!text.contains("Only on another network"), "{text}");
@@ -434,4 +439,48 @@ fn analytics_calls_stay_under_the_rate_limit() {
     let e = Client::new(&t, API, &key, &t).accounts().unwrap_err();
     assert_eq!(e.to_string(), "Zernio is busy; try again later");
     assert_eq!(t.calls.borrow().len(), 2);
+}
+
+#[test]
+fn status_pending_renders_pending() {
+    let pending = r#"{"platformAnalytics":[
+      {"platform":"instagram","status":"pending","accountId":"acc_ig","analytics":{}}]}"#;
+    let p = run(&fake().on("/analytics?postId=p1", 200, pending), &chosen());
+    let ig = p
+        .rows
+        .iter()
+        .find(|r| r.post == "p1" && r.platform == "instagram")
+        .unwrap();
+    assert_eq!(ig.got, Got::Pending, "{:?}", p.rows);
+    let text = note_text(&p);
+    let line = text
+        .lines()
+        .find(|l| l.contains("| instagram | booked") && l.contains("Planting"))
+        .unwrap();
+    assert!(
+        line.ends_with("| pending | pending | pending | pending | pending |"),
+        "{line}"
+    );
+}
+
+#[test]
+fn unmatched_native_and_booked_both_shown() {
+    // The booked post carries no platformPostId, so its native copy cannot be matched by id.
+    let unmatched = POSTS_1.replace(r#","platformPostId":"ig1""#, "");
+    let p = run(
+        &fake().on("/posts?limit=100&page=1", 200, &unmatched),
+        &chosen(),
+    );
+    let planting: Vec<(&str, Origin)> = p
+        .rows
+        .iter()
+        .filter(|r| r.excerpt.contains("winter beds") && r.platform == "instagram")
+        .map(|r| (r.post.as_str(), r.origin))
+        .collect();
+    assert_eq!(
+        planting,
+        [("p1", Origin::Booked), ("n_dup", Origin::Native)],
+        "{:?}",
+        p.rows
+    );
 }

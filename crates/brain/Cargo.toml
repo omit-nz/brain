@@ -62,6 +62,8 @@ toml.workspace = true
 tungstenite = { version = "0.30", optional = true }
 unicode-normalization = "0.1"
 uuid.workspace = true
+# Already in the lockfile: a pasted key is wiped from memory when dropped.
+zeroize = "1"
 zip.workspace = true
 
 [dev-dependencies]

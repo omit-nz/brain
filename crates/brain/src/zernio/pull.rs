@@ -174,6 +174,13 @@ fn got_from(entry: Option<&PlatformNumbers>) -> Got {
     if !numbers.is_empty() {
         return Got::Numbers(numbers);
     }
+    // A 200 whose platform says it is still collecting is pending, not no data.
+    if e.status
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case("pending"))
+    {
+        return Got::Pending;
+    }
     Got::NoData(e.error.clone().or_else(|| e.status.clone()))
 }
 
@@ -376,10 +383,8 @@ fn body(
         ask.now.to_zoned(ask.tz.clone()).date()
     );
     for a in accounts {
-        let name = a
-            .username
-            .as_ref()
-            .map_or(a.id.clone(), |u| format!("@{u}"));
+        let name = a.username.as_ref().map(|u| format!("@{u}"));
+        let name = name.or(a.display_name.clone()).unwrap_or(a.id.clone());
         b.push_str(&format!(
             "- {} {name}: followers {}\n",
             a.platform,

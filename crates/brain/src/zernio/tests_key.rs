@@ -237,3 +237,22 @@ fn client_makes_no_write_call() {
         );
     }
 }
+
+#[test]
+fn bad_config_save_keeps_no_key() {
+    let (_dir, dirs) = home();
+    let s = FakeSecrets::default();
+    // A folder where the config file goes: it can be neither read nor saved.
+    let config = dirs.config.join("config.toml");
+    brain_platform::fs::remove(&config).unwrap();
+    create_dir_private(&config).unwrap();
+    let (r, _) = connect_with(&dirs, &fake(), &s, &format!("{KEY}\n1 2\n"));
+    assert!(
+        r.is_err(),
+        "a connect whose config cannot be saved succeeded"
+    );
+    assert!(
+        s.kept.borrow().is_none(),
+        "the key was kept with no choice saved"
+    );
+}

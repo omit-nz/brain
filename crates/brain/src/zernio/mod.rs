@@ -16,6 +16,7 @@ use std::fmt;
 use std::io::{self, BufRead, Write};
 
 use brain_platform::dirs::Dirs;
+use zeroize::Zeroizing;
 
 use crate::config::Config;
 use client::{Account, Answer, Api, Client, Error, Pace, Transport, redact};
@@ -23,9 +24,10 @@ use client::{Account, Answer, Api, Client, Error, Pace, Transport, redact};
 /// The name the key is kept under in the system's secret store.
 const SECRET: &str = "zernio-key";
 
-/// A Zernio API key. It shows as `Key(..)`, so no `{:?}` or error can print it.
+/// A Zernio API key. It shows as `Key(..)`, so no `{:?}` or error can print it, and its memory is
+/// wiped when it is dropped.
 #[derive(Clone)]
-pub(crate) struct Key(String);
+pub(crate) struct Key(Zeroizing<String>);
 
 impl Key {
     /// The key as the person pasted it: one line, no spaces, printable.
@@ -37,7 +39,7 @@ impl Key {
             "that does not look like a Zernio key: it should be one line of letters, digits and \
              signs, with no spaces"
         );
-        Ok(Key(key.to_string()))
+        Ok(Key(Zeroizing::new(key.to_string())))
     }
 
     pub(crate) fn expose(&self) -> &str {
@@ -55,6 +57,7 @@ impl fmt::Debug for Key {
 pub(crate) trait Secrets {
     fn store(&self, key: &Key) -> io::Result<()>;
     fn load(&self) -> io::Result<Option<Key>>;
+    fn forget(&self) -> io::Result<()>;
 }
 
 /// The system's own store, through `brain_platform::secret`. With none, both refuse.
@@ -74,6 +77,44 @@ impl Secrets for SystemSecrets<'_> {
         Key::parse(text)
             .map(Some)
             .map_err(|_| io::Error::other("the kept Zernio key is not one brain can use"))
+    }
+
+    fn forget(&self) -> io::Result<()> {
+        brain_platform::secret::forget(self.0, SECRET)
+    }
+}
+
+/// What the person types at `connect`: the key, read hidden on a terminal, then the answer.
+pub(crate) trait Input {
+    fn key(&mut self) -> io::Result<Zeroizing<String>>;
+    fn line(&mut self) -> io::Result<String>;
+}
+
+/// Lines from a reader, as tests and piped input give them.
+impl<R: BufRead> Input for R {
+    fn key(&mut self) -> io::Result<Zeroizing<String>> {
+        let mut line = Zeroizing::new(String::new());
+        self.read_line(&mut line)?;
+        Ok(line)
+    }
+
+    fn line(&mut self) -> io::Result<String> {
+        let mut line = String::new();
+        self.read_line(&mut line)?;
+        Ok(line)
+    }
+}
+
+/// Standard input: the key with the terminal's echo off.
+struct Typed;
+
+impl Input for Typed {
+    fn key(&mut self) -> io::Result<Zeroizing<String>> {
+        brain_platform::console::read_line_hidden()
+    }
+
+    fn line(&mut self) -> io::Result<String> {
+        io::stdin().lock().line()
     }
 }
 
@@ -121,17 +162,18 @@ fn stopped(why: impl fmt::Display) -> anyhow::Error {
     anyhow::anyhow!("{why}. Nothing was kept.")
 }
 
-/// Takes the key from the first line of `input`, checks it with Zernio, shows the accounts it
-/// sees and takes which to read from the next line. Only once all of that is right is the key
-/// kept in `secrets` and the choice saved in the config, so a bad key, a refused store or a wrong
-/// answer keeps nothing. A second connect replaces both.
+/// Takes the key from `input`, checks it with Zernio, shows the accounts it sees and takes which
+/// to read. Only once all of that is right is the key kept in `secrets` and the choice saved in
+/// the config; a config that cannot be saved has the key forgotten again. So a bad key, a refused
+/// store, a wrong answer or a failed save keeps nothing. A second connect replaces both, and one
+/// that fails at the save leaves no key, old or new: connect again.
 pub(crate) fn connect(
     dirs: &Dirs,
     transport: &dyn Transport,
     api: Api,
     pace: &dyn Pace,
     secrets: &dyn Secrets,
-    input: &mut dyn BufRead,
+    input: &mut dyn Input,
     out: &mut dyn Write,
 ) -> anyhow::Result<Vec<String>> {
     writeln!(
@@ -140,9 +182,7 @@ pub(crate) fn connect(
          then kept in this computer's secret store."
     )?;
     out.flush()?;
-    let mut line = String::new();
-    input.read_line(&mut line)?;
-    let key = Key::parse(&line).map_err(stopped)?;
+    let key = Key::parse(&input.key()?).map_err(stopped)?;
     let client = Client::new(transport, api, &key, pace);
     let accounts = match client.accounts() {
         Ok(Answer::Ready(a)) => a,
@@ -175,15 +215,23 @@ pub(crate) fn connect(
         "Which should brain read? Type their numbers, such as 1 3, or all, and press Enter."
     )?;
     out.flush()?;
-    let mut answer = String::new();
-    input.read_line(&mut answer)?;
-    let chosen = ticked(&answer, &accounts).map_err(stopped)?;
+    let chosen = ticked(&input.line()?, &accounts).map_err(stopped)?;
     secrets.store(&key).map_err(|e| {
         stopped(format!(
             "brain keeps a key only in this computer's secret store, and it could not: {e}"
         ))
     })?;
-    Config::edit(dirs, |c| c.feed.zernio.accounts = chosen.clone())?;
+    if let Err(e) = Config::edit(dirs, |c| c.feed.zernio.accounts = chosen.clone()) {
+        return Err(match secrets.forget() {
+            Ok(()) => stopped(format!(
+                "the choice could not be saved in the config: {e:#}"
+            )),
+            Err(f) => anyhow::anyhow!(
+                "the choice could not be saved in the config ({e:#}), and the key could not be \
+                 taken out of the secret store again ({f}); connect again"
+            ),
+        });
+    }
     writeln!(
         out,
         "Connected. brain reads {} of {} accounts.",
@@ -193,7 +241,8 @@ pub(crate) fn connect(
     Ok(chosen)
 }
 
-/// `brain feed zernio connect`: the key from standard input, the choice from the next line.
+/// `brain feed zernio connect`: the key from standard input, hidden on a terminal, the choice
+/// from the next line.
 pub(crate) fn run_connect(dirs: &Dirs) -> anyhow::Result<()> {
     Config::load(dirs)?;
     let pace = client::RealPace(std::time::Instant::now());
@@ -203,7 +252,7 @@ pub(crate) fn run_connect(dirs: &Dirs) -> anyhow::Result<()> {
         client::ZERNIO,
         &pace,
         &SystemSecrets(dirs),
-        &mut io::stdin().lock(),
+        &mut Typed,
         &mut io::stdout(),
     )?;
     Ok(())

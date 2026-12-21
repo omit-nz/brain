@@ -254,7 +254,7 @@ impl<'a> Client<'a> {
                     .as_bool()?
                     .then(|| match d.get("resetsAt") {
                         Some(Value::String(s)) => redact(s, self.key),
-                        Some(other) => other.to_string(),
+                        Some(other) => redact(&other.to_string(), self.key),
                         None => "an unknown time".to_string(),
                     })
             });
