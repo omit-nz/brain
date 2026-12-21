@@ -92,7 +92,7 @@ T1, T2, T3 start together on separate Max-seat cloud sessions after the spec wal
 **Files:**
 - Create: `crates/brain-index/migrations/store/NNNN_batches.sql`, `crates/brain-index/src/records.rs`
 - Modify: `crates/brain-index/src/store.rs:98-110` (register the migration), `crates/brain-index/src/lib.rs`, `crates/brain-repo-rules/tests/rules.rs` (the store migration list)
-- Test: Create `crates/brain-index/tests/it/records.rs` (beside `fold.rs`)
+- Create: `crates/brain-index/tests/it/records.rs` (beside `fold.rs`)
 
 **Interfaces:**
 - Produces: the door is the log, the version check and the transaction; it never touches a record table itself. `trait Applier { fn current(&self, tx: &Transaction, record: &str) -> Result<RecordState>; fn apply(&self, tx: &Transaction, change: &Change) -> Result<()>; fn invert(&self, change: &Change) -> Change; }` supplied per `record_kind` by the crate that owns the table (`brain-index` cannot depend on `brain-work`, `tests/it/fold.rs:23`). `records::write(conn: &mut Connection, applier: &dyn Applier, writer: Writer, label: &str, changes: Vec<Change>) -> Result<BatchId, WriteError>`; `records::undo(conn, applier, batch: &BatchId, by: Writer) -> Result<BatchId, WriteError>`. `Writer { Person, Agent(String), Bridge(String), Import, Daemon }`; `BatchId(String)` a uuid v7. `Change { record_kind, record, verb, expect_version: Option<i64>, before: Option<String>, after: Option<String> }`. `WriteError::{Stale { record, current: RecordState }, LaterBatchTouched { record }, Refused(String)}`. Tables `batches` and `changes` exactly as 369 Q6 names them.
