@@ -1700,7 +1700,8 @@ const FETCH_ORT_TEST: &str = "bash scripts/fetch-ort.test.sh";
 /// What lib/ stages, and that NOTICE names it, is judged by running fetch-ort.sh, in
 /// scripts/fetch-ort.test.sh. CI runs it on every pull request and in the merge queue whatever
 /// files changed: ci.yml runs on pull_request and merge_group with no filter, the scripts job has
-/// no condition and needs no other job, and its step cannot be passed over.
+/// no condition, needs no other job and cannot pass when it fails, and its step cannot be passed
+/// over.
 fn runs_the_fetch_ort_test(ci: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(ci).map_err(|e| e.to_string())?;
     let on = &docs[0]["on"];
@@ -1717,6 +1718,9 @@ fn runs_the_fetch_ort_test(ci: &str) -> Result<(), String> {
     }
     if !job["needs"].is_badvalue() {
         return Err("the scripts job needs another job, and is skipped with it".into());
+    }
+    if !job["continue-on-error"].is_badvalue() {
+        return Err("the scripts job passes when it fails".into());
     }
     let steps = job["steps"].as_vec().ok_or("scripts: no steps")?;
     if steps.iter().any(|s| {
@@ -1757,6 +1761,7 @@ fn ci_that_skips_the_fetch_ort_test_is_found() {
             format!("{job}    if: github.event_name == 'pull_request'\n"),
         ),
         (job, format!("{job}    needs: changes\n")),
+        (job, format!("{job}    continue-on-error: true\n")),
         (
             "  pull_request:\n",
             "  pull_request:\n    paths: ['crates/**']\n".to_string(),
