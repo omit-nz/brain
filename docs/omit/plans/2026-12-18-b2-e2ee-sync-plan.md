@@ -96,6 +96,7 @@ Spec: none in the repository, so the question is asked here. Could something bra
 - Nothing a relay stores or names holds a file name, path, folder name, note text, plaintext hash, person or computer name, or client time. The design's words: "zero plaintext paths/names/mtimes or convergent hashes on server". Guard: test: `nothing_the_relay_holds_is_readable` (Task 12).
 - A member learns nothing about a folder it was not granted: not that it exists, not when it is written, not how many there are. Guard: test: `a_socket_is_told_only_of_logs_its_proven_keys_may_read` (Task 5), test: `a_member_learns_nothing_of_an_ungranted_folder` (Task 11).
 - No release carries team sync before the review in Task 19: the tool, the commands, the daemon thread and the crate link sit behind the `team-sync` cargo feature of `brain`, off by default until Task 20. Guard: test: `the_default_build_has_no_team_sync` (Task 7).
+- Team sync needs no terminal left open: the installed brain's daemon, which runs it, starts by itself and comes back after a restart or a crash, on every system a team runs on, before anyone outside the project makes a team (ruled 22 December). Guard: Task 19b.
 - Every blob and the sealed part of every payload is padded with Padmé and a 4096 byte floor: the padded size is the stored length less the fixed envelope. Guard: test: `a_one_byte_note_and_a_four_thousand_byte_note_store_the_same_size` (Task 2), and Task 12's proof asserts it of every stored blob and sealed part.
 - Every public key encryption uses the hybrid KEM. No wrap or join message is ever sealed to X25519 alone, and an unknown suite byte is refused. Guard: test: `an_x_wing_wrap_matches_the_published_vector` (Task 2), test: `an_unknown_wrap_suite_is_refused` (Task 2).
 - No secret prints through `Debug` and every key type zeroes on drop. Guard: test: `secrets_do_not_print` (Task 2), test: `join_secrets_do_not_print` (Task 10).
@@ -1000,6 +1001,23 @@ Ports the branch's RFC 8628 device flow (`Account::start` and the poll) and its 
 - [ ] **Step 2:** The maintainer asks readers outside the project. In parallel, adversarial passes by models over `brain-seal` and the relay checks, with the fuzz targets run for hours.
 - [ ] **Step 3:** Record who read which commit, and each finding with its severity and what was done. `brain-seal` may be published once this passes, labelled not independently audited.
 - [ ] **Step 4:** Commit `docs: the review of team sync`.
+
+### Task 19b: The daemon runs itself
+
+Due Wednesday 6 January, before the public release. It does not wait for Task 19.
+
+Today only macOS has this: `brain_platform::service` writes a launch agent with `RunAtLoad` and `KeepAlive`, and the installed brain starts it. `service::SUPPORTED` is false elsewhere, so Windows and Linux are told to run `brain daemon` in a terminal.
+
+Reuse first: the shape of `service.rs` (one login item, its program passed by the caller) and the stubbed tests in `crates/brain/tests/it/service.rs`. Read what the `service-manager` crate covers before writing either system's half by hand (not checked yet).
+
+**Files:**
+- Modify: `crates/brain-platform/src/service.rs`, `crates/brain/src/cli.rs`, `crates/brain-platform/tests/it/main.rs`, `crates/brain/tests/it/service.rs`
+
+- [ ] **Step 1:** Linux: a systemd user unit that starts at login and restarts on failure. A red test on the unit's text and on `brain start` and `brain stop` against a stub.
+- [ ] **Step 2:** Windows: a per user logon entry that restarts after a failure, with the same two tests.
+- [ ] **Step 3:** A test that a daemon started the way the installed one is runs team sync: a save reaches a second home with no `brain daemon` typed.
+- [ ] **Step 4:** On each system, from a real install: log out and in, then kill the daemon; a save still syncs both times. Record the result in `docs/team-sync-design.md`.
+- [ ] **Step 5:** Commit `feat: brain's daemon starts itself on Windows and Linux`.
 
 ### Task 20: Review and release
 
