@@ -2219,6 +2219,15 @@ pub fn run(
         tool_router: Server::tool_router(),
     };
     let state = server.state.clone();
+    // A client that is killed can leave this server's input open (a pipe another of its children
+    // still holds), so the end of input never comes; the client's own going ends the server too.
+    // Held weakly, so a server that ends the usual way still drops its state, and a child with it.
+    let ending = Arc::downgrade(&state);
+    brain_platform::process::end_with_parent(brain_platform::process::PARENT_EVERY, move || {
+        if let Some(state) = ending.upgrade() {
+            state.records.flush();
+        }
+    })?;
     // A configured server whose vault is gone is refused here, not at its first call. One whose
     // record a writer has still to make, or a newer brain has moved on, opens it at a later call,
     // which says so.

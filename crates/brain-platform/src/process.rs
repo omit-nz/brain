@@ -4,6 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 /// Runs `program` with `args` in place of this process, so whoever started this one (an AI app
 /// speaking MCP over stdin and stdout) talks to `program` directly. On Unix the process image is
@@ -53,28 +54,169 @@ pub fn reader_gone<T>(_: T) -> bool {
     false
 }
 
-/// The process that started this one, to hand to `orphaned` later.
+/// The process that started this one, as it was when `Parent::now` asked.
+pub struct Parent(sys::Parent);
+
+impl Parent {
+    /// The process that started this one, to ask later whether it has gone.
+    pub fn now() -> Parent {
+        Parent(sys::Parent::now())
+    }
+
+    /// Whether the process `now` found has gone. Unix hands a process its parent's children when
+    /// it dies, so the parent id changes; Windows keeps the id, so the parent itself is held open
+    /// and asked whether it has ended.
+    pub fn gone(&self) -> bool {
+        self.0.gone()
+    }
+}
+
+/// How often a helper looks for its parent: a syscall each time, so cheap, and seldom enough to
+/// cost nothing while it waits.
+pub const PARENT_EVERY: Duration = Duration::from_secs(2);
+
+/// Ends this process with code 0 once the process that started it has gone, looked at every
+/// `every` on a thread of its own, after running `last`. An AI app that quits or is killed does not
+/// always close what its helpers read, so a helper that waits only for its input to end can wait
+/// for ever.
+pub fn end_with_parent(every: Duration, last: impl FnOnce() + Send + 'static) -> io::Result<()> {
+    let parent = Parent::now();
+    std::thread::Builder::new()
+        .name("parent".into())
+        .spawn(move || {
+            while !parent.gone() {
+                std::thread::sleep(every);
+            }
+            last();
+            std::process::exit(0)
+        })
+        .map(drop)
+}
+
 #[cfg(unix)]
-pub fn parent() -> i32 {
-    rustix::process::getppid().map_or(0, |p| p.as_raw_nonzero().get())
+mod sys {
+    pub struct Parent(i32);
+
+    impl Parent {
+        pub fn now() -> Parent {
+            Parent(id())
+        }
+
+        pub fn gone(&self) -> bool {
+            id() != self.0
+        }
+    }
+
+    fn id() -> i32 {
+        rustix::process::getppid().map_or(0, |p| p.as_raw_nonzero().get())
+    }
 }
 
-/// Whether the process that started this one, as `parent` said at the start, has gone: Unix hands
-/// a process its parent's children when it dies, so the parent id changes.
-#[cfg(unix)]
-pub fn orphaned(started_under: i32) -> bool {
-    parent() != started_under
-}
+#[cfg(windows)]
+mod sys {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
-/// Windows leaves a child's parent id as it was, so a child never learns its parent is gone.
-#[cfg(not(unix))]
-pub fn parent() -> i32 {
-    0
-}
+    use windows_sys::Win32::Foundation::{
+        ERROR_INVALID_PARAMETER, FILETIME, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+        WAIT_OBJECT_0,
+    };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, OpenProcess,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
 
-#[cfg(not(unix))]
-pub fn orphaned(_: i32) -> bool {
-    false
+    /// The parent held open, so its id cannot pass to another process while it is asked about.
+    pub enum Parent {
+        Held(OwnedHandle),
+        /// Gone before it could be held.
+        Gone,
+        /// Not found or not ours to open: never said gone.
+        Unknown,
+    }
+
+    impl Parent {
+        pub fn now() -> Parent {
+            let Some(id) = parent_id() else {
+                return Parent::Unknown;
+            };
+            // SAFETY: plain call; a null handle is a failure, checked below.
+            let raw = unsafe {
+                OpenProcess(
+                    PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                    0,
+                    id,
+                )
+            };
+            if raw.is_null() {
+                // SAFETY: plain call, right after the one that failed.
+                return match unsafe { GetLastError() } {
+                    ERROR_INVALID_PARAMETER => Parent::Gone,
+                    _ => Parent::Unknown,
+                };
+            }
+            // SAFETY: `raw` is a process handle just opened and owned by nothing else.
+            let held = unsafe { OwnedHandle::from_raw_handle(raw) };
+            // An id taken by a process started after this one is not the parent: it has gone.
+            // SAFETY: the pseudo handle of this process needs no closing.
+            match (started(raw), started(unsafe { GetCurrentProcess() })) {
+                (Some(theirs), Some(ours)) if theirs > ours => Parent::Gone,
+                _ => Parent::Held(held),
+            }
+        }
+
+        pub fn gone(&self) -> bool {
+            match self {
+                // SAFETY: the handle is open for as long as `self` holds it.
+                Parent::Held(h) => unsafe {
+                    WaitForSingleObject(h.as_raw_handle(), 0) == WAIT_OBJECT_0
+                },
+                Parent::Gone => true,
+                Parent::Unknown => false,
+            }
+        }
+    }
+
+    /// When the process behind `h` started, in Windows' own ticks.
+    fn started(h: HANDLE) -> Option<u64> {
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut made, mut ended, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: `h` is a process handle and each out pointer is a valid FILETIME.
+        let ok = unsafe { GetProcessTimes(h, &mut made, &mut ended, &mut kernel, &mut user) };
+        (ok != 0).then(|| (u64::from(made.dwHighDateTime) << 32) | u64::from(made.dwLowDateTime))
+    }
+
+    /// This process's parent id, from a list of every process.
+    fn parent_id() -> Option<u32> {
+        // SAFETY: plain call; failure is INVALID_HANDLE_VALUE, checked below.
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        // SAFETY: `snapshot` was just opened and is owned by nothing else.
+        let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+        // SAFETY: plain call.
+        let me = unsafe { GetCurrentProcessId() };
+        // SAFETY: an all-zero PROCESSENTRY32W is a valid value of plain integers.
+        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        // SAFETY: `snapshot` is open and `entry` is sized as the call asks.
+        let mut more = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) } != 0;
+        while more {
+            if entry.th32ProcessID == me {
+                return Some(entry.th32ParentProcessID);
+            }
+            // SAFETY: as above.
+            more = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } != 0;
+        }
+        None
+    }
 }
 
 /// A command for an AI tool found on PATH. Rust looks for `name.exe` alone on Windows, so a tool
