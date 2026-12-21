@@ -1313,13 +1313,21 @@ fn the_release_checks_what_an_update_checks() {
             "{file} does not check the bundle as an update does"
         );
     }
-    let sign = fs::read_to_string(root().join("scripts/sign-macos.sh")).unwrap();
-    for id in ["tray", "runtime"] {
-        assert!(
-            sign.contains(&format!(
+    let checks = |file: &str, id: &str| {
+        fs::read_to_string(root().join(file))
+            .unwrap()
+            .contains(&format!(
                 r#"-R=identifier \"nz.omit.brain.{id}\" and $developer_id"#
-            )),
-            "sign-macos.sh does not check the bundle's {id} as an update does"
+            ))
+    };
+    for (file, id) in [
+        ("scripts/sign-macos.sh", "tray"),
+        ("scripts/sign-macos.sh", "runtime"),
+        (".github/workflows/release.yml", "tray"),
+    ] {
+        assert!(
+            checks(file, id),
+            "{file} does not check the bundle's {id} as an update does"
         );
     }
 }
