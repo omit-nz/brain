@@ -12,8 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # This branch, the commit before #279, and this branch with rusqlite 0.42 throughout.
-        at: [branch, before-279, rusqlite-042]
+        # This branch, the commit before #279, and the branch before its fix with rusqlite 0.42.
+        at: [fixed, before-279, rusqlite-042]
     runs-on: windows-2025
     timeout-minutes: 120
     defaults:
@@ -28,7 +28,10 @@ jobs:
           fetch-depth: 0
       - name: The commit before 279
         if: matrix.at == 'before-279'
-        run: git checkout --detach cce1fdd3 && git log -1 --oneline
+        run: git checkout --detach cce1fdd5ed403fac3baa55a541039bba560fa733 && git log -1 --oneline
+      - name: The branch before its fix
+        if: matrix.at == 'rusqlite-042'
+        run: git checkout --detach f7480a8722de3801c9d6f3a685eb82eeb2fac2aa && git log -1 --oneline
       - name: Toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -53,8 +56,8 @@ jobs:
       - name: rusqlite 0.42 throughout
         if: matrix.at == 'rusqlite-042'
         run: |
-          curl -sSfL https://static.crates.io/crates/ll-core/ll-core-0.2.3.crate | tar xz -C "$RUNNER_TEMP"
-          mv "$RUNNER_TEMP/ll-core-0.2.3" ../ll-core-042
+          curl -sSfL https://static.crates.io/crates/ll-core/ll-core-0.2.3.crate | tar xz -C ..
+          mv ../ll-core-0.2.3 ../ll-core-042
           python3 - <<'PY'
           import pathlib, re
           p = pathlib.Path("../ll-core-042/Cargo.toml")
