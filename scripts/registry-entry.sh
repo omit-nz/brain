@@ -30,7 +30,7 @@ sum=$("${hash[@]}" "$work/$bundle" | cut -d' ' -f1)
 listed=$(awk -v n="$bundle" '$2 == n { print $1 }' "$work/SHA256SUMS")
 digest=$(jq -r .digest <<<"$asset")
 inside=$(unzip -p "$work/$bundle" manifest.json | jq -r .version)
-[ "$listed" = "$sum" ] && [ "$digest" = "sha256:$sum" ] && [ "$inside" = "$version" ] ||
+[[ $listed = "$sum" && $digest = "sha256:$sum" && $inside = "$version" ]] ||
   die "$bundle disagrees: file $sum, SHA256SUMS $listed, GitHub $digest, manifest $inside"
 gh attestation verify "$work/$bundle" --repo "$GITHUB_REPOSITORY" \
   --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --source-ref "refs/tags/$tag" ||

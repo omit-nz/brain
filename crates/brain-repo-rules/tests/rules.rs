@@ -636,17 +636,20 @@ fn publishes_from_release_or_main(workflow: &str) -> Result<(), String> {
     if triggers != ["release", "workflow_dispatch"] {
         return Err(format!("triggers are {triggers:?}"));
     }
-    if docs[0]["on"]["release"]["types"][0].as_str() != Some("released") {
-        return Err("release must mean released".into());
+    let types = docs[0]["on"]["release"]["types"].as_vec();
+    if types.map(Vec::as_slice) != Some(&[Yaml::String("released".into())]) {
+        return Err(format!("release means {types:?}"));
     }
-    if !docs[0]["permissions"]["id-token"].is_badvalue() {
+    let may_ask = |permissions: &Yaml| {
+        permissions.as_str() == Some("write-all")
+            || permissions["id-token"].as_str() == Some("write")
+    };
+    if may_ask(&docs[0]["permissions"]) {
         return Err("every job may ask for a token".into());
     }
     let guard = "github.event_name == 'release' || github.ref == 'refs/heads/main'";
     for (name, job) in docs[0]["jobs"].as_hash().ok_or("no jobs")? {
-        if job["permissions"]["id-token"].as_str() == Some("write")
-            && job["if"].as_str() != Some(guard)
-        {
+        if may_ask(&job["permissions"]) && job["if"].as_str() != Some(guard) {
             return Err(format!("{name:?} publishes without the guard"));
         }
     }
@@ -657,6 +660,7 @@ fn publishes_from_release_or_main(workflow: &str) -> Result<(), String> {
 fn the_registry_publishes_only_from_a_release_or_main() {
     let workflow = fs::read_to_string(root().join(".github/workflows/registry.yml")).unwrap();
     assert_eq!(publishes_from_release_or_main(&workflow), Ok(()));
+    let top = "permissions:\n  contents: read\n\njobs:";
     for (from, to) in [
         ("    if: github.event_name", "    name: github.event_name"),
         (
@@ -664,6 +668,13 @@ fn the_registry_publishes_only_from_a_release_or_main() {
             "  pull_request:\n  workflow_dispatch:\n",
         ),
         ("[released]", "[published]"),
+        ("[released]", "[released, published]"),
+        (top, "permissions:\n  id-token: write\n\njobs:"),
+        (top, "permissions: write-all\n\njobs:"),
+        (
+            "jobs:\n",
+            "jobs:\n  other:\n    permissions: write-all\n    steps: []\n",
+        ),
     ] {
         let planted = workflow.replacen(from, to, 1);
         assert_ne!(planted, workflow, "{from:?} is not in registry.yml");
