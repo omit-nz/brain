@@ -91,16 +91,17 @@ fail() {
   exit 1
 }
 
-# stages <target> <library> <file=bytes>...: the directory holds exactly the files named, and the
-# one path printed is the library's.
+# stages <target> <library> <file=bytes>...: the directory holds exactly the files named, dotfiles
+# too, and the one path printed is the library's.
 stages() {
   local target=$1 library=$2
   shift 2
+  echo "$target" >>"$box/ran"
   local out="$box/out-$target" printed
   printed=$(PATH="$box/bin" "$(command -v bash)" "$box/fetch-ort.sh" "$target" "$out") || fail "$target did not stage"
   [ "$printed" = "$out/$library" ] || fail "$target printed '$printed', expected $out/$library"
   local held want
-  held=$(cd "$out" && for f in *; do echo "$f=$(cat "$f")"; done | LC_ALL=C sort)
+  held=$(cd "$out" && shopt -s dotglob && for f in *; do echo "$f=$(cat "$f")"; done | LC_ALL=C sort)
   want=$(printf '%s\n' "$@" | LC_ALL=C sort)
   [ "$held" = "$want" ] || fail "$target staged '$held', expected '$want'"
   echo "ok: $target"
@@ -108,6 +109,7 @@ stages() {
 
 # Each library with the licence and notices of the package it came from, and nothing else.
 : >"$box/urls"
+: >"$box/ran"
 stages aarch64-apple-darwin libonnxruntime.dylib libonnxruntime.dylib=MAC-BYTES \
   ONNXRuntime-LICENSE.txt=CPU-ORT-LICENSE ONNXRuntime-ThirdPartyNotices.txt=CPU-ORT-NOTICES
 stages x86_64-unknown-linux-gnu libonnxruntime.so libonnxruntime.so=LINUX-BYTES \
@@ -118,43 +120,80 @@ stages x86_64-pc-windows-msvc onnxruntime.dll \
   DirectML.dll=DIRECTML-BYTES \
   DirectML-LICENSE.txt=DIRECTML-LICENSE DirectML-ThirdPartyNotices.txt=DIRECTML-NOTICES
 
-# DirectML is Windows' alone.
-for target in aarch64-apple-darwin x86_64-unknown-linux-gnu; do
-  for f in "$box/out-$target"/*; do
-    case "$(basename "$f")" in DirectML*) fail "$target staged $(basename "$f")" ;; esac
-  done
-  echo "ok: $target stages no DirectML file"
-done
+# The targets this test runs are every target fetch-ort.sh handles and every target the release
+# builds, so a new target cannot ship unjudged.
+handled=$(sed -n '/^case "\$target" in$/,/^esac$/p' "$here/fetch-ort.sh" | grep -oE '^ +[a-z0-9_|-]+\)' |
+  tr -d ' )' | tr '|' '\n' | LC_ALL=C sort -u)
+released=$(grep -oE 'target=[a-z0-9_]+(-[a-z0-9_]+)+' "$here/../.github/workflows/release.yml" |
+  sed 's/^target=//' | LC_ALL=C sort -u)
+ran=$(LC_ALL=C sort -u "$box/ran")
+[ "$handled" = "$ran" ] || fail "fetch-ort.sh handles '$handled', and this test runs '$ran'"
+[ "$released" = "$ran" ] || fail "the release builds '$released', and this test runs '$ran'"
+echo "ok: the targets run are the ones fetch-ort.sh handles and the release builds"
 
-# What lib/ carries across the three targets is exactly what NOTICE lists under lib/.
-staged=$(cd "$box" && for f in out-*/*.txt; do basename "$f"; done | LC_ALL=C sort -u)
-listed=$(grep -o 'lib/[A-Za-z0-9._-]*\.txt' "$here/../NOTICE" | sed 's|^lib/||' | LC_ALL=C sort -u)
-[ "$staged" = "$listed" ] || fail "the targets stage '$staged', and NOTICE lists '$listed'"
-echo "ok: NOTICE lists under lib/ exactly the licence files the targets stage"
+# Beside every library a target stages lie the licence and notices of the package it came from,
+# byte for byte, whatever the expected lists above say.
+python3 - "$box" <<'PY' || exit 1
+import os, re, sys, zipfile
+box = sys.argv[1]
+served = {n: zipfile.ZipFile(os.path.join(box, "served", n)) for n in os.listdir(os.path.join(box, "served"))}
+library = re.compile(r"\.(dll|dylib|so)(\.[0-9]+)*$")
+for out in sorted(d for d in os.listdir(box) if d.startswith("out-")):
+    held = {f: open(os.path.join(box, out, f), "rb").read() for f in os.listdir(os.path.join(box, out))}
+    for name, data in held.items():
+        if not library.search(name):
+            continue
+        came = [n for n, z in served.items() if any(z.read(m) == data for m in z.namelist())]
+        if len(came) != 1:
+            sys.exit(f"FAIL: {out[4:]} staged {name} from {came or 'no package served'}")
+        package = served[came[0]]
+        for want in (("LICENSE", "LICENSE.txt"), ("ThirdPartyNotices.txt",)):
+            member = next((m for m in package.namelist() if m in want), None)
+            if member is None or package.read(member) not in held.values():
+                sys.exit(f"FAIL: {out[4:]} staged {name} without the {want[0]} of {came[0]} beside it")
+    print(f"ok: {out[4:]} stages each library with its package's licence and notices")
+PY
 
-# Every package version the targets download is named in NOTICE's entry for that package: the one
+# notice_holds <NOTICE>: judged on what the targets staged. Every staged file that is not a library,
+# whatever its name, dotfiles too, is listed in NOTICE under lib/; every lib/ file NOTICE lists is
+# staged; and every package version downloaded is named in NOTICE's entry for that package, the one
 # paragraph that says an archive carries it.
-python3 - "$here/../NOTICE" "$box/urls" "${known[@]}" <<'PY' || exit 1
-import sys
-notice, urls, known = open(sys.argv[1]).read(), open(sys.argv[2]).read().split(), sys.argv[3:]
+notice_holds() {
+  python3 - "$1" "$box" "${known[@]}" <<'PY'
+import os, re, sys
+notice, box, known = open(sys.argv[1]).read(), sys.argv[2], sys.argv[3:]
+library = re.compile(r"\.(dll|dylib|so)(\.[0-9]+)*$")
+staged = {f for d in os.listdir(box) if d.startswith("out-") for f in os.listdir(os.path.join(box, d)) if not library.search(f)}
+listed = {m.rstrip(".") for m in re.findall(r"lib/([A-Za-z0-9._-]+)", notice)}
+if staged != listed:
+    sys.exit(f"FAIL: the targets stage {sorted(staged)} beside the libraries, and NOTICE lists {sorted(listed)} under lib/")
 package = {k.split()[0]: " ".join(k.split()[2:]) for k in known}
 entries = [" ".join(p.split()) for p in notice.split("\n\n")]
-for url in sorted(set(urls)):
+for url in sorted(set(open(os.path.join(box, "urls")).read().split())):
     _, id, version, _ = url.rsplit("/", 3)
     name = package[id]
     entry = [e for e in entries if f"carries {name}" in e]
     words = {w.strip(",.;:()") for w in entry[0].split()} if len(entry) == 1 else set()
     if version not in words:
         sys.exit(f"FAIL: {id} {version} is downloaded, and NOTICE's {name} entry does not name {version}")
-    print(f"ok: NOTICE's {name} entry names {id} {version}")
 PY
+}
 
-# A package the stub does not know is not served.
-if PATH="$box/bin" curl -fsSL -o "$box/other.nupkg" \
-  "https://api.nuget.org/v3-flatcontainer/example.ml.runtime/1.0.0/example.ml.runtime.1.0.0.nupkg" 2>/dev/null; then
-  fail "the stub served a package it does not know"
-fi
-echo "ok: the stub serves no other package"
+notice_holds "$here/../NOTICE" || exit 1
+echo "ok: NOTICE lists what the targets stage beside the libraries and names each version downloaded"
+
+# refused <what> <python replacing text in NOTICE>: a NOTICE so changed fails notice_holds.
+refused() {
+  python3 -c "import sys; t = open(sys.argv[1]).read(); u = $2; assert u != t, 'nothing to plant on'; open(sys.argv[2], 'w').write(u)" \
+    "$here/../NOTICE" "$box/NOTICE" || fail "no NOTICE to plant $1 on"
+  if notice_holds "$box/NOTICE" >/dev/null 2>&1; then
+    fail "a NOTICE with $1 passed"
+  fi
+  echo "ok: a NOTICE with $1 fails"
+}
+refused "a version it does not download" "t.replace('DirectML 1.15.4', 'DirectML 1.15.2')"
+refused "a lib/ file nothing stages" "t.replace('(lib/ONNXRuntime-LICENSE.txt)', '(lib/ONNXRuntime-LICENSE.txt, lib/ONNXRuntime-Privacy.md)')"
+refused "a staged file it does not list" "t.replace('lib/DirectML-ThirdPartyNotices.txt', 'a file beside it')"
 
 # without <package> <member> <target>: that package served without that member, under a pin that
 # matches it, fails the target.

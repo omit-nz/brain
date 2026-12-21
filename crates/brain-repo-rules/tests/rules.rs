@@ -1698,12 +1698,27 @@ fn a_release_archive_without_its_notices_is_found() {
 const FETCH_ORT_TEST: &str = "bash scripts/fetch-ort.test.sh";
 
 /// What lib/ stages, and that NOTICE names it, is judged by running fetch-ort.sh, in
-/// scripts/fetch-ort.test.sh: CI's scripts job runs that test in a step that cannot be passed over.
+/// scripts/fetch-ort.test.sh. CI runs it on every pull request and in the merge queue whatever
+/// files changed: ci.yml runs on pull_request and merge_group with no filter, the scripts job has
+/// no condition and needs no other job, and its step cannot be passed over.
 fn runs_the_fetch_ort_test(ci: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(ci).map_err(|e| e.to_string())?;
-    let steps = docs[0]["jobs"]["scripts"]["steps"]
-        .as_vec()
-        .ok_or("scripts: no steps")?;
+    let on = &docs[0]["on"];
+    for event in ["pull_request", "merge_group"] {
+        match &on[event] {
+            Yaml::Null => {}
+            Yaml::BadValue => return Err(format!("ci.yml does not run on {event}")),
+            _ => return Err(format!("ci.yml runs on {event} only for some changes")),
+        }
+    }
+    let job = &docs[0]["jobs"]["scripts"];
+    if !job["if"].is_badvalue() {
+        return Err("the scripts job has a condition".into());
+    }
+    if !job["needs"].is_badvalue() {
+        return Err("the scripts job needs another job, and is skipped with it".into());
+    }
+    let steps = job["steps"].as_vec().ok_or("scripts: no steps")?;
     if steps.iter().any(|s| {
         s["run"].as_str().map(str::trim) == Some(FETCH_ORT_TEST)
             && s["if"].is_badvalue()
@@ -1725,14 +1740,31 @@ fn ci_runs_the_fetch_ort_test() {
 fn ci_that_skips_the_fetch_ort_test_is_found() {
     let ci = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
     let run = format!("- run: {FETCH_ORT_TEST}");
-    assert!(ci.contains(&run), "nothing to plant on: {run}");
-    for to in [
-        "- run: 'true'".to_string(),
-        format!("{run} || true"),
-        format!("- if: false\n        run: {FETCH_ORT_TEST}"),
-        format!("- continue-on-error: true\n        run: {FETCH_ORT_TEST}"),
+    let job = "  scripts:\n    runs-on: ubuntu-24.04\n";
+    for (from, to) in [
+        (run.as_str(), "- run: 'true'".to_string()),
+        (run.as_str(), format!("{run} || true")),
+        (
+            run.as_str(),
+            format!("- if: false\n        run: {FETCH_ORT_TEST}"),
+        ),
+        (
+            run.as_str(),
+            format!("- continue-on-error: true\n        run: {FETCH_ORT_TEST}"),
+        ),
+        (
+            job,
+            format!("{job}    if: github.event_name == 'pull_request'\n"),
+        ),
+        (job, format!("{job}    needs: changes\n")),
+        (
+            "  pull_request:\n",
+            "  pull_request:\n    paths: ['crates/**']\n".to_string(),
+        ),
+        ("  merge_group:\n", String::new()),
     ] {
-        let planted = ci.replacen(&run, &to, 1);
+        assert!(ci.contains(from), "nothing to plant on: {from}");
+        let planted = ci.replacen(from, &to, 1);
         assert!(runs_the_fetch_ort_test(&planted).is_err(), "{to} passed");
     }
 }
