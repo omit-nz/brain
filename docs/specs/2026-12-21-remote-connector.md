@@ -45,9 +45,9 @@ From Anthropic's connector pages and the MCP specification. Every line names its
 `brain remote on` serves Streamable HTTP and a small OAuth 2.1 authorization server on `127.0.0.1`. The person's tunnel, Tailscale Funnel by default, gives it a public HTTPS name. claude.ai registers itself (DCR), opens the sign-in page, and the person types the pairing code `brain remote on` printed on their own screen. brain sends a one-time code back to claude.ai's callback, and claude.ai trades it, with its PKCE verifier, for an access token (an hour) and a refresh token (used once).
 
 - Works with every app that speaks the connector spec, not only Claude.
-- No secret is ever in a URL or stored outside the serving process.
+- No long-lived secret is ever in a URL, and no token is stored outside the serving process.
 - Funnel keeps TLS on the person's computer, so no relay reads a note.
-- Costs the most code of the three: about 2,400 lines with its tests and docs.
+- Costs the most code of the three: about 3,000 lines with its tests and docs (the table under "Landing order").
 
 ### B. A static key in a header
 
@@ -77,7 +77,7 @@ This reverses part of `docs/omit/specs/2026-12-10-other-ai-tools-design.md`, whi
 
 No crate brain names is new to the tree. `hyper` (server side, HTTP/1.1), `hyper-util`, `http-body-util` and `form_urlencoded` were already built for `reqwest`; brain will name them, with only the server features the listener needs, the same on macOS, Windows and Linux. `base64` was already a workspace dependency. rmcp's `transport-streamable-http-server` feature and tokio's `net`, `signal`, `sync` and `time` features will be turned on. Three crates enter `Cargo.lock` as their dependencies: `httpdate` (hyper's server), and `sse-stream` and `tokio-stream` (rmcp's HTTP server).
 
-The repo rule `only_brain_lists_an_http_client` (`crates/brain-repo-rules/tests/source.rs`) counts `hyper` as a client. The third pull request changes it: `brain` may list `hyper` with default features off and no `client` feature, and a planted `client` feature still fails. The same pull request adds the listener to `ARCHITECTURE.md`.
+The repo rule `only_brain_lists_an_http_client` (`crates/brain-repo-rules/tests/source.rs`) counts `hyper` as a client. The third pull request changes it: `brain` may list `hyper` with default features off and no `client` feature, and a planted `client` feature still fails. The same pull request adds the listener to `ARCHITECTURE.md` and notes at the head of `docs/omit/specs/2026-12-10-other-ai-tools-design.md` that this document supersedes its "no port, no listener, no OAuth" lines for apps with no tunnel of their own.
 
 ### Sign-in
 
@@ -103,7 +103,7 @@ A remote server never hands a call on to a newer installed brain, as the stdio s
 
 - 120 MCP requests a minute per token; 20 a minute for each sign-in step (register, authorize, token) in all; 429 with `Retry-After` past either.
 - 256 KiB per MCP request body, 16 KiB per sign-in body; 32 connections at once; 10 seconds to send headers.
-- A browser's `Origin`, when sent, must be brain's own address or an allowed app's; the MCP service checks `Host` against the public name and loopback.
+- A browser's `Origin`, when sent, must be brain's own address or an allowed app's; `Host` must be the public name or loopback.
 
 ### What leaves the machine and what does not
 
@@ -128,9 +128,10 @@ Each line has a test in the pull request that brings it.
 - A failed `accept` is logged and serving goes on.
 - A redirect address is compared as an exact string, at `/register` and at `/authorize`.
 - `Host` is checked on every route. `Origin` is checked when sent.
+- Each limit under "Limits" refuses one past its figure: 120 and 20 a minute, 256 KiB and 16 KiB bodies, 32 connections, 32 registered apps.
 - The sign-in page's `Content-Security-Policy` names each allowed callback in `form-action`.
 - A one-time code lasts 1 minute and is used once. The pairing code lasts 10 minutes, then a new one is printed.
-- An access token lasts an hour. A refresh token is used once and lasts no longer than the serving process; using one again revokes its family.
+- An access token lasts an hour. A refresh token is used once and lasts no longer than the serving process, the newest 64 being kept; using one again revokes its family.
 
 Accepted for the first version: someone who knows the address can use up the 20 a minute sign-in limit, or replace the pairing code with five wrong tries, and so delay a sign-in. They cannot get in.
 
