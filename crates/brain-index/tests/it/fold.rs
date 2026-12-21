@@ -780,6 +780,27 @@ fn a_file_unreadable_after_the_upgrade_stops_sharing() {
     assert_eq!(shared, None);
 }
 
+/// brain 0.9.0 left the time a note went on it once it was back, and `brain.db` refuses that: it is
+/// mended on the way in, and every other row and column arrives as it was.
+#[test]
+fn a_note_that_came_back_under_an_earlier_release_is_folded_with_no_gone_time() {
+    let f = Fixture::new();
+    let c = old(&f, "store.db", 3);
+    c.execute_batch(
+        "UPDATE notes SET gone_at = 'went', purge_owed_at = 'owed' WHERE id = 'n1';
+         UPDATE notes SET gone_at = 'went', here = 0 WHERE id = 'n2';",
+    )
+    .unwrap();
+    drop(c);
+
+    drop(run(&f));
+
+    let brain = brain_db(&f);
+    let state = "SELECT id || ' ' || here || ' ' || ifnull(gone_at, '-') || ' '
+                     || ifnull(purge_owed_at, '-') FROM notes ORDER BY id";
+    assert_eq!(column(&brain, state), ["n1 1 - owed", "n2 0 went -"]);
+}
+
 #[test]
 fn a_06_folder_keeps_its_store_and_activity() {
     let f = Fixture::new();

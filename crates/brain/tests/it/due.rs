@@ -381,7 +381,10 @@ fn a_lost_confirmation_is_named_for_seven_days() {
             .unwrap();
     let eight = SystemClock.now() - jiff::SignedDuration::from_hours(24 * 8);
     store
-        .execute("UPDATE notes SET gone_at = ?1", [eight.to_string()])
+        .execute(
+            "UPDATE notes SET gone_at = ?1 WHERE here = 0",
+            [eight.to_string()],
+        )
         .unwrap();
     h.run(&["index"]);
     for text in [due(&h), h.run(&["due"]), h.run(&["status"])] {

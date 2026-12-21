@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 use crate::embed::{RECIPE, input};
 use crate::identity::{Held, Seen, Step, claim, hashed_path};
+use crate::store::{Move, make};
 use crate::vaults::Recognised;
 use crate::{Index, store, vaults};
 
@@ -77,7 +78,8 @@ const RECORDS_SQL: &str = "SELECT id, path, path_hashed, file_hash, words_hash, 
          line_status, shown_under
      FROM store.notes NOT INDEXED WHERE source = ?1 ORDER BY rowid";
 
-/// The records of one source owed a purge. `NOT INDEXED`, as `RECORDS_SQL`.
+/// The records of one source owed a purge, here or gone: one that left sharing is here and owes it.
+/// `NOT INDEXED`, as `RECORDS_SQL`.
 const OWED_SQL: &str = "SELECT id FROM store.notes NOT INDEXED
      WHERE source = ?1 AND purge_owed_at IS NOT NULL ORDER BY id";
 
@@ -378,33 +380,26 @@ impl Index {
         for &i in &missed {
             let (rec, id) = (&records[i], records[i].id.to_string());
             if rec.missed {
-                tx.execute(
-                    "UPDATE store.notes SET here = 0, missed = 0, gone_at = ?1, shown_under = NULL
-                     WHERE id = ?2",
-                    params![at, id],
-                )?;
-                owe(&tx, &rec.id, &at)?;
+                make(&tx, "store.notes", &id, &Move::Gone(&at))?;
                 tx.execute("DELETE FROM store.confirmed_words WHERE note = ?1", [&id])?;
                 history(&tx, &id, &at, "gone", Some(&rec.path), None)?;
             } else {
-                tx.execute("UPDATE store.notes SET missed = 1 WHERE id = ?1", [&id])?;
+                make(&tx, "store.notes", &id, &Move::Missed)?;
                 out.removed += 1;
             }
         }
         for &(r, _) in &moves {
-            tx.execute(
-                "UPDATE store.notes SET path = char(0) || id WHERE id = ?1",
-                [records[r].id.to_string()],
+            make(
+                &tx,
+                "store.notes",
+                &records[r].id.to_string(),
+                &Move::Lifted,
             )?;
         }
         for &(r, s) in &moves {
             let (rec, to) = (&records[r], &seen[s].path);
             let id = rec.id.to_string();
-            tx.execute(
-                "UPDATE store.notes SET path = ?1, path_hashed = 0, here = 1, missed = 0
-                 WHERE id = ?2",
-                params![to, id],
-            )?;
+            make(&tx, "store.notes", &id, &Move::Here(to))?;
             if !rec.here {
                 history(&tx, &id, &at, "returned", None, Some(to))?;
             }
@@ -444,7 +439,7 @@ impl Index {
                 };
                 then.effective(Path::new(path), own) != Disclosure::Shared
             }) {
-                owe(&tx, &c.id, &at)?;
+                make(&tx, "store.notes", &c.id.to_string(), &Move::Owed(&at))?;
             }
             let now = shown_as(path, own);
             if r.shown != now {
@@ -456,7 +451,7 @@ impl Index {
         for id in &unsearched {
             let shown = records[record_of[id]].shown.is_some();
             if shown || unworded.contains(id) && indexed_before.contains_key(&id.to_string()) {
-                owe(&tx, id, &at)?;
+                make(&tx, "store.notes", &id.to_string(), &Move::Owed(&at))?;
                 show(&tx, id, None)?;
             }
         }
@@ -771,15 +766,6 @@ fn show(tx: &Transaction<'_>, id: &Uuid, under: Option<&str>) -> anyhow::Result<
     tx.execute(
         "UPDATE store.notes SET shown_under = ?1 WHERE id = ?2",
         params![under, id.to_string()],
-    )?;
-    Ok(())
-}
-
-/// Records that the traces of a record are owed a purge, from `at` unless already owed.
-fn owe(tx: &Transaction<'_>, id: &Uuid, at: &str) -> anyhow::Result<()> {
-    tx.execute(
-        "UPDATE store.notes SET purge_owed_at = coalesce(purge_owed_at, ?1) WHERE id = ?2",
-        params![at, id.to_string()],
     )?;
     Ok(())
 }

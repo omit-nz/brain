@@ -10,7 +10,9 @@ use brain_note::mark;
 use brain_platform::fs::FileId;
 use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
+};
 use uuid::Uuid;
 
 pub use crate::copies::Restored;
@@ -122,8 +124,20 @@ pub const MIGRATIONS: &db::Migrations = &db::Migrations {
             "0006_callers_tool",
             include_str!("../migrations/store/0006_callers_tool.sql"),
         ),
+        (
+            "0007_gone_times",
+            include_str!("../migrations/store/0007_gone_times.sql"),
+        ),
+        (
+            "0008_gone_has_a_time",
+            include_str!("../migrations/store/0008_gone_has_a_time.sql"),
+        ),
     ],
 };
+
+/// The step that mends the gone times earlier releases left, which the fold runs on its copy of
+/// brain 0.9.0's store: `brain.db` refuses the rows as that release left them.
+pub(crate) const GONE_TIMES: &str = MIGRATIONS.steps[6].1;
 
 /// The steps of brain 0.9.0's own store: the first of `MIGRATIONS`, which a copy of one is
 /// brought up to before it is folded.
@@ -205,6 +219,67 @@ impl Gone {
     pub(crate) fn named(&self, now: Timestamp) -> bool {
         !self.lost.what.is_empty() && now < self.lost.gone_at + NAMED_FOR
     }
+}
+
+/// A move of a note's record. A record is here, then missed once, then gone, and may come back from
+/// either. Beside that it may owe a purge of its traces, here or gone, and a gone one that owes none
+/// may have its path hashed.
+pub(crate) enum Move<'a> {
+    /// No pass saw its file: here, and not missed yet.
+    Missed,
+    /// Missed a second time: gone at this time, and owed a purge from then unless already owed.
+    Gone(&'a str),
+    /// Gives up its path, from any state, so another record can take it before this one has its
+    /// next.
+    Lifted,
+    /// Lifted, and now here at this path. A purge it is owed stays owed: that is for the traces of
+    /// what it was, and may be for a secret or for text that was shared.
+    Here(&'a str),
+    /// Gone and purged: its path becomes this hash.
+    Hashed(&'a str),
+    /// Its traces are owed a purge from this time. One already owed keeps its first time.
+    Owed(&'a str),
+    /// Its traces were purged. One owed nothing stays so.
+    Purged,
+}
+
+/// Makes `to` of the record `id` in `notes` (the store's table as `conn` names it). It is the one
+/// writer of `here`, `missed`, `gone_at`, `purge_owed_at`, `path` and `path_hashed` once a record is
+/// made. A record in no state `to` is made from is left as it is and is an error, so the write it is
+/// part of is taken back.
+pub(crate) fn make(conn: &Connection, notes: &str, id: &str, to: &Move<'_>) -> anyhow::Result<()> {
+    let (set, from, value) = match *to {
+        Move::Missed => ("missed = 1", "here = 1 AND missed = 0", None),
+        Move::Gone(at) => (
+            "here = 0, missed = 0, gone_at = ?2, shown_under = NULL,
+             purge_owed_at = coalesce(purge_owed_at, ?2)",
+            "here = 1 AND missed = 1",
+            Some(at),
+        ),
+        Move::Lifted => ("path = char(0) || id", "path <> char(0) || id", None),
+        Move::Here(path) => (
+            "path = ?2, path_hashed = 0, here = 1, missed = 0, gone_at = NULL",
+            "path = char(0) || id",
+            Some(path),
+        ),
+        Move::Hashed(path) => (
+            "path = ?2, path_hashed = 1",
+            "here = 0 AND path_hashed = 0 AND purge_owed_at IS NULL",
+            Some(path),
+        ),
+        Move::Owed(at) => ("purge_owed_at = ?2", "purge_owed_at IS NULL", Some(at)),
+        Move::Purged => ("purge_owed_at = NULL", "purge_owed_at IS NOT NULL", None),
+    };
+    let rows = conn.execute(
+        &format!("UPDATE {notes} SET {set} WHERE id = ?1 AND {from}"),
+        params_from_iter([Some(id), value].into_iter().flatten()),
+    )?;
+    let settled = matches!(to, Move::Owed(_) | Move::Purged);
+    anyhow::ensure!(
+        rows == 1 || settled,
+        "the record {id} is not one where {from}"
+    );
+    Ok(())
 }
 
 /// `NOT INDEXED`: the path index would walk every record to return the few gone ones.
@@ -507,10 +582,7 @@ impl Store {
     pub fn mark_purged(&self, ids: &[Uuid]) -> anyhow::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         for id in ids {
-            tx.execute(
-                "UPDATE notes SET purge_owed_at = NULL WHERE id = ?1",
-                [id.to_string()],
-            )?;
+            make(&tx, "notes", &id.to_string(), &Move::Purged)?;
         }
         tx.commit()?;
         Ok(())
@@ -538,10 +610,7 @@ impl Store {
             .collect();
         for lost in &due {
             let id = lost.id.to_string();
-            tx.execute(
-                "UPDATE notes SET path = ?1, path_hashed = 1 WHERE id = ?2",
-                params![hashed_path(&lost.path), id],
-            )?;
+            make(&tx, "notes", &id, &Move::Hashed(&hashed_path(&lost.path)))?;
             let paths: Vec<(i64, Option<String>, Option<String>)> = tx
                 .prepare("SELECT id, old_path, new_path FROM history WHERE note = ?1")?
                 .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -707,9 +776,118 @@ pub fn file_from_columns(
 mod tests {
     use std::time::Duration;
 
-    use super::{MIGRATIONS, due_indexes_present, ensure_due_indexes};
+    use rusqlite::Connection;
+
+    use super::{MIGRATIONS, Move, due_indexes_present, ensure_due_indexes, make};
     use crate::db::{self, Durability};
     use crate::files;
+
+    /// A store of one record, `n`, with `set` made true of it.
+    fn one_record(set: &str) -> Connection {
+        let conn = db::open_memory().unwrap();
+        for (_, sql) in MIGRATIONS.steps {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(&format!(
+            "INSERT INTO vaults VALUES ('v', '/v', NULL, 'saved', NULL, 0);
+             INSERT INTO sources(id, vault, kind, name, path) VALUES (1, 'v', 'home', 'home', '');
+             INSERT INTO notes(id, source, path, size, mtime_ns, file_hash, words_hash, here,
+                               first_seen)
+             VALUES ('n', 1, 'a.md', 1, 1, x'00', x'00', 1, '2026-01-01');
+             UPDATE notes SET {set};"
+        ))
+        .unwrap();
+        conn
+    }
+
+    /// The record's path, here, missed, gone time and purge owed, each after a space.
+    fn state(conn: &Connection) -> String {
+        conn.query_row(
+            "SELECT path || ' ' || here || ' ' || missed || ' ' || ifnull(gone_at, '-') || ' '
+                 || ifnull(purge_owed_at, '-') FROM notes",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    fn refused(set: &str, to: &Move<'_>) {
+        let conn = one_record(set);
+        let before = state(&conn);
+        assert!(make(&conn, "notes", "n", to).is_err(), "{set}");
+        assert_eq!(state(&conn), before, "{set}");
+    }
+
+    const MISSED: &str = "missed = 1";
+    const GONE: &str = "here = 0, gone_at = 'went'";
+
+    #[test]
+    fn a_note_is_missed_then_gone_then_here_again() {
+        let conn = one_record("size = 1");
+        let mut states = Vec::new();
+        for to in [
+            Move::Missed,
+            Move::Gone("t1"),
+            Move::Lifted,
+            Move::Here("b.md"),
+            Move::Owed("t2"),
+            Move::Purged,
+            Move::Purged,
+        ] {
+            make(&conn, "notes", "n", &to).unwrap();
+            states.push(state(&conn).replace('\0', "lifted:"));
+        }
+        assert_eq!(
+            states,
+            [
+                "a.md 1 1 - -",
+                "a.md 0 0 t1 t1",
+                "lifted:n 0 0 t1 t1",
+                "b.md 1 0 - t1",
+                "b.md 1 0 - t1",
+                "b.md 1 0 - -",
+                "b.md 1 0 - -",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_note_never_missed_is_not_made_gone() {
+        refused("size = 1", &Move::Gone("t"));
+    }
+
+    #[test]
+    fn a_gone_note_is_not_made_gone_again() {
+        refused(GONE, &Move::Gone("t"));
+    }
+
+    #[test]
+    fn a_note_missed_once_is_not_missed_again() {
+        refused(MISSED, &Move::Missed);
+    }
+
+    #[test]
+    fn a_gone_note_is_not_made_missed() {
+        refused(GONE, &Move::Missed);
+    }
+
+    #[test]
+    fn a_note_that_kept_its_path_is_not_put_at_another() {
+        refused(GONE, &Move::Here("b.md"));
+    }
+
+    #[test]
+    fn a_note_that_is_here_never_has_its_path_hashed() {
+        refused("size = 1", &Move::Hashed("sha256:x"));
+    }
+
+    #[test]
+    fn a_gone_note_owed_a_purge_never_has_its_path_hashed() {
+        refused(
+            "here = 0, gone_at = 'went', purge_owed_at = 'went'",
+            &Move::Hashed("sha256:x"),
+        );
+    }
 
     #[test]
     fn a_read_only_store_is_left_without_the_due_indexes() {

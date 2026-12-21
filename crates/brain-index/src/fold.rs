@@ -209,7 +209,11 @@ fn fold(
         let (number, copy) = newest(&archive, l.file)?.context("a file read has a copy")?;
         let whole = read_whole_copy(&copy)?;
         holdings.push((number, contents(&whole)?));
-        upgrading.push(bring_up(data, l, &whole)?);
+        let path = bring_up(data, l, &whole)?;
+        if l.file == files::STORE {
+            db::open_copy(&path)?.execute_batch(store::GONE_TIMES)?;
+        }
+        upgrading.push(path);
     }
 
     // One that holds nothing is built beside its name and put in place with its rows, so no door

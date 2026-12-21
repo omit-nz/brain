@@ -402,6 +402,8 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("store", "0004_narrow_indexes"),
             ("store", "0005_floors_callers_stamps"),
             ("store", "0006_callers_tool"),
+            ("store", "0007_gone_times"),
+            ("store", "0008_gone_has_a_time"),
         ])
     );
     assert_eq!(
@@ -1309,6 +1311,118 @@ fn a_note_is_gone_after_two_passes() {
         "put back, it returns"
     );
     assert_eq!(whats(&f, &id), ["new", "gone", "returned"]);
+}
+
+/// A note put back is here again: it no longer has a time it went, and the purge it is owed for
+/// what it was before stays owed.
+#[test]
+fn a_note_that_came_back_keeps_no_gone_time() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    let id = f.record_of("a.md").unwrap();
+    fs::remove_file(f.vault.path().join("a.md")).unwrap();
+    pass(&f);
+    pass(&f);
+    f.put("a.md", "a note\n");
+    pass(&f);
+    let state: (i64, i64, Option<String>, bool) = f
+        .store()
+        .query_row(
+            "SELECT here, missed, gone_at, purge_owed_at IS NOT NULL FROM notes WHERE id = ?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(state, (1, 0, None, true));
+}
+
+/// What the store says to `set` on the record of a note that is here.
+fn setting(set: &str) -> rusqlite::Result<usize> {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    f.store().execute(&format!("UPDATE notes SET {set}"), [])
+}
+
+fn refused(set: &str) {
+    let said = setting(set).expect_err(set).to_string();
+    assert!(said.contains("notes_gone_has_a_time"), "{said}");
+}
+
+#[test]
+fn a_note_gone_without_a_time_is_refused() {
+    refused("here = 0");
+}
+
+#[test]
+fn a_note_here_with_a_gone_time_is_refused() {
+    refused("gone_at = '2026-12-01T00:00:00Z'");
+}
+
+#[test]
+fn a_gone_note_still_missed_is_refused() {
+    refused("here = 0, gone_at = '2026-12-01T00:00:00Z', missed = 1");
+}
+
+/// A note that is here can owe a purge, for leaving sharing or for coming back before it ran.
+#[test]
+fn a_note_here_may_owe_a_purge() {
+    assert_eq!(setting("purge_owed_at = '2026-12-01T00:00:00Z'"), Ok(1));
+}
+
+/// A store from before the check holds a gone time on each note that came back, and nothing kept
+/// it from holding a gone note without one: both are mended, and nothing else of a row changes.
+#[test]
+fn a_store_from_before_the_check_has_its_gone_times_mended() {
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().join(files::BRAIN);
+    let conn = db::open(&path, &MIGRATIONS.first(6), Durability::Full).unwrap();
+    conn.execute_batch(
+        "INSERT INTO vaults VALUES ('v', '/v', NULL, 'saved', NULL, 0);
+         INSERT INTO sources(id, vault, kind, name, path) VALUES (1, 'v', 'home', 'home', '');
+         INSERT INTO notes(id, source, path, size, mtime_ns, file_hash, words_hash, first_seen,
+                           owner, here, missed, gone_at, purge_owed_at)
+         VALUES ('back', 1, 'a', 1, 1, x'00', x'00', '2026-01-01', 'riley', 1, 0, 'went', 'owed'),
+                ('gone', 1, 'b', 1, 1, x'00', x'00', '2026-01-01', 'riley', 0, 0, 'went', NULL),
+                ('here', 1, 'c', 1, 1, x'00', x'00', '2026-01-01', 'riley', 1, 0, NULL, NULL),
+                ('missed', 1, 'd', 1, 1, x'00', x'00', '2026-01-01', 'riley', 1, 1, NULL, NULL),
+                ('untimed', 1, 'e', 1, 1, x'00', x'00', '2026-01-01', 'riley', 0, 1, NULL, NULL);",
+    )
+    .unwrap();
+    drop(conn);
+    fs::write(data.path().join(files::BRAIN_MADE), "").unwrap();
+    let before = told(&path);
+
+    drop(Store::open(data.path()).unwrap());
+
+    assert_eq!(told(&path), before);
+    let conn = Connection::open(&path).unwrap();
+    let mut st = conn
+        .prepare("SELECT id, here, missed, gone_at, purge_owed_at FROM notes ORDER BY id")
+        .unwrap();
+    type Row = (String, i64, i64, Option<String>, Option<String>);
+    let mut rows: Vec<Row> = st
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let untimed = rows.pop().unwrap();
+    let some = |s: &str| Some(s.to_string());
+    assert_eq!(
+        rows,
+        [
+            ("back".into(), 1, 0, None, some("owed")),
+            ("gone".into(), 0, 0, some("went"), None),
+            ("here".into(), 1, 0, None, None),
+            ("missed".into(), 1, 1, None, None),
+        ]
+    );
+    assert_eq!((untimed.1, untimed.2), (0, 0));
+    let went: Option<jiff::Timestamp> = untimed.3.and_then(|at| at.parse().ok());
+    assert!(went.is_some(), "a time the store can read back");
 }
 
 /// The ids a record keeps are only those no record holds: a file's own record id is not one, nor
