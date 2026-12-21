@@ -69,7 +69,7 @@ This reverses part of `docs/omit/specs/2026-12-10-other-ai-tools-design.md`, whi
 
 ## What will be built
 
-- `brain remote on --tailscale` (or `--url https://<host>` for another tunnel) serves until Ctrl-C or `brain remote off`. `--port` picks the local port (8787). `--writes` adds saving. `--allow-redirect <url>` lets another app's sign-in callback register beside claude.ai's.
+- `brain remote on --tailscale` (or `--url https://<host>` for another tunnel) serves until Ctrl-C or `brain remote off`. `--port` picks the local port (8787). `--writes` adds saving. `--allow-redirect <url>` lets another app's sign-in callback register beside claude.ai's; it must be an `https` address with a host and no user name, fragment, white space, `;`, comma or line break, because it goes into the page's `Content-Security-Policy` and the `Origin` check.
 - `brain remote off` stops it, which signs every app out, and turns off a Funnel brain left on. `brain remote status` says whether it runs.
 - Code: `crates/brain/src/remote.rs` (the HTTP server, the sign-in, the tunnel), and `mcp::Remote` in `crates/brain/src/mcp.rs`, which serves the existing tools through rmcp's Streamable HTTP service, stateless and in JSON, with every tool but the chosen ones removed from its router.
 
@@ -83,7 +83,7 @@ The repo rule `only_brain_lists_an_http_client` (`crates/brain-repo-rules/tests/
 
 - `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp`: `resource` is `https://<host>/mcp`, the one authorization server is `https://<host>`.
 - `/.well-known/oauth-authorization-server` (and the OpenID path, with the same body): S256 only, `none` as the only client authentication, `authorization_response_iss_parameter_supported`. CIMD is not advertised, so Claude registers with DCR.
-- `/register`: JSON; refused unless every redirect address is one the person allowed (claude.ai's, and any named with `--allow-redirect`). At most 32 apps a run.
+- `/register`: JSON; refused unless every redirect address is one the person allowed (claude.ai's, and any named with `--allow-redirect`). The list of redirect addresses must not be empty, and each app keeps its own. At most 32 apps a run.
 - `/authorize`: a page naming the app and where it signs in for, and what it may do; it asks for the pairing code. The page cannot be framed and posts only to itself. Allow with the right code redirects with `code`, `state` and `iss`; Deny redirects with `access_denied`. An error in the app's own request is shown on the page and never sent to an address.
 - The pairing code is 8 characters from 30 letters and digits that are not mistaken for one another (about 6.6 x 10^11 codes). It is used once; ten minutes or five wrong tries replace it. Each new one is printed only on the person's screen.
 - `/token`: authorization code with PKCE S256 (the code lasts a minute and is used once, right or wrong), and refresh tokens that rotate; a resource other than brain's own is `invalid_target`.
@@ -95,9 +95,11 @@ The repo rule `only_brain_lists_an_http_client` (`crates/brain-repo-rules/tests/
 |---|---|---|
 | `search_my_brain`, `search_company`, `due` | yes | yes |
 | `capture`, `correct` | no | yes |
-| every other tool (rooms, share, hours, clients, setup, confirm, reports, turning updating on) | no | no |
+| every other tool (rooms, share and share off, hours, clients, setup, tutorial, confirm, reports, turning updating on) | no | no |
 
 A remote server never hands a call on to a newer installed brain, as the stdio server does after an update, because that server would list every tool. The AI is given instructions that name only the tools it has.
+
+`/mcp` sends no session brief. The brief holds due notes and memory indexes that no shared or `no-ai` check filters, and a stateless server has no first call of a session to put it on, so `brief_sent` starts set and no reply carries it.
 
 ### Limits
 
@@ -107,7 +109,7 @@ A remote server never hands a call on to a newer installed brain, as the stdio s
 
 ### What leaves the machine and what does not
 
-- Leaves, to the app that asked and its vendor: the question the AI searched for, and what brain answers it with: notes that match (title, path, dates, text, within the 32,000 byte reply cap), the "closest notes" of a gap, matching lines of past sessions and, if asked, room posts, and the brief brain gives a session's first call. With `--writes`, what the app saves goes the other way, into the inbox.
+- Leaves, to the app that asked and its vendor: the question the AI searched for, and what brain answers it with: notes that match (title, path, dates, text, within the 32,000 byte reply cap), the "closest notes" of a gap, matching lines of past sessions and, if asked, room posts. No session brief. With `--writes`, what the app saves goes the other way, into the inbox.
 - Leaves, through the tunnel: the same bytes. With Funnel they are encrypted end to end to this computer. With Cloudflare or ngrok, that company can read them.
 - Stays: the notes folder, the index, the record, every other note, the pairing code (shown only on screen), the tokens (in memory, as digests).
 - Counted: a remote call is counted as door `other` in brain's own daily usage counts, which hold no note text or question and stop with `brain usage off`. Nothing new is sent, and no new report field was added.
@@ -123,10 +125,14 @@ A remote server never hands a call on to a newer installed brain, as the stdio s
 
 Each line has a test in the pull request that brings it.
 
-- A `no-ai` note and a `no-ai` post never appear through `/mcp`: search, with rooms and past sessions, `due`, the closest notes of a gap, the brief and the replies to a save. A private note never appears through `search_company`.
+- A `no-ai` note and a `no-ai` post never appear through `/mcp`: search, with rooms and past sessions, `due`, the closest notes of a gap, and the replies to a save. A private note never appears through `search_company`.
 - A request's headers arrive within 10 seconds, which also closes an idle connection, and its body within 10 seconds more. Headers that stall and a body that stalls are each cut off.
 - A failed `accept` is logged and serving goes on.
-- A redirect address is compared as an exact string, at `/register` and at `/authorize`.
+- No reply from `/mcp` carries the session brief.
+- `/register` refuses an empty list of redirect addresses, and `--allow-redirect` refuses an address outside the rule under "What will be built".
+- `/authorize` needs a `redirect_uri` equal, as an exact string, to one the same app registered, and PKCE with S256: a missing or `plain` method is refused.
+- `/token` gives tokens for a code only to the same `client_id`, with the same `redirect_uri` and `resource` and the matching verifier. A refresh token works only for its own `client_id` and `resource`.
+- The addresses in both metadata documents and `iss` come from `--url` or the tunnel's name, never from the `Host` header.
 - `Host` is checked on every route. `Origin` is checked when sent.
 - Each limit under "Limits" refuses one past its figure: 120 and 20 a minute, 256 KiB and 16 KiB bodies, a 33rd connection, a 33rd registered app.
 - The sign-in page's `Content-Security-Policy` names each allowed callback in `form-action`.
