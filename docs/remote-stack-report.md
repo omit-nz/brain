@@ -5,9 +5,9 @@ cut from `main` and is never merged; it is updated after each branch is pushed.
 
 ## Status
 
-All eight branches are pushed (the six asked for, and `5b` and `7b`, which hold tests that would
-have taken 5 and 7 over 800 lines). The full suite on every branch head, as a non-root user with
-ONNX Runtime, is running; its results go under "Full suite on each branch" when it ends.
+Done. All eight branches are pushed (the six asked for, and `5b` and `7b`, which hold tests that
+would have taken 5 and 7 over 800 lines), and each head passes the full workspace suite as a
+non-root user with ONNX Runtime (see "Full suite on each branch").
 
 On 21 December a second brief changed the work: review fixes on PR #406 (branch 2), and the spec
 on `docs/remote-connector-spec` as the authority. Where the spec and the first brief differ, the
@@ -17,14 +17,14 @@ spec is followed, and each place is named under its branch below.
 
 | Branch | Head | Added + removed | Build, clippy, tests |
 | --- | --- | --- | --- |
-| remote/2-mcp-state | 4b21def | 122 (98 + 24) | fmt, clippy (workspace, all targets) clean; brain's MCP and unit tests pass |
-| remote/3-serve | f57ddc3 | 799 (795 + 4) | fmt, clippy clean; remote tests and brain-repo-rules pass |
-| remote/4-tailscale | 5acf94a | 269 (255 + 14) | fmt, clippy clean; remote tests and brain-repo-rules pass |
-| remote/5-authorize | 414a51b | 797 (789 + 8) | fmt, clippy clean; remote tests pass |
-| remote/5b-authorize-tests | b563109 | 127 (127 + 0) | fmt, clippy clean; remote tests pass |
-| remote/6-token | 50d8225 | 370 (358 + 12) | fmt, clippy clean; remote tests pass |
-| remote/7-mcp-route | 242a060 | 775 (745 + 30) | fmt, clippy clean; remote tests and brain-repo-rules pass |
-| remote/7b-mcp-tests | b1beb10 | 30 (30 + 0) | fmt, clippy clean; its test passes |
+| remote/2-mcp-state | 4b21def | 122 (98 + 24) | fmt, clippy (workspace, all targets) clean; full suite 3426 passed |
+| remote/3-serve | ef1ad4d | 799 (795 + 4) | fmt, clippy clean; full suite 3433 passed |
+| remote/4-tailscale | 02c0778 | 269 (255 + 14) | fmt, clippy clean; full suite 3437 passed |
+| remote/5-authorize | 892bd6d | 797 (789 + 8) | fmt, clippy clean; full suite 3442 passed |
+| remote/5b-authorize-tests | 458134f | 127 (127 + 0) | fmt, clippy clean; full suite 3450 passed |
+| remote/6-token | e90132c | 370 (358 + 12) | fmt, clippy clean; full suite 3455 passed |
+| remote/7-mcp-route | cb22fe3 | 776 (745 + 31) | fmt, clippy clean; full suite 3462 passed |
+| remote/7b-mcp-tests | 32a8d1d | 30 (30 + 0) | fmt, clippy clean; full suite 3463 passed |
 
 Line counts are `git diff --shortstat` against the branch below (main for 2). Branches 3 and 4
 hold merge commits that bring in the later commits of 2 and 3; each was merged, none rebased or
@@ -218,6 +218,15 @@ server). What brain names, and why:
 Nothing here is platform-specific; the code builds the same on macOS, Windows and Linux. Only
 Linux was built and run here; CI runs the other two. The accept-error test runs on Linux only
 (`prlimit`), and the Tailscale tests on Unix only (a shell stand-in).
+
+## Full suite on each branch
+
+`cargo nextest run --workspace --locked` from a test archive, as `ubuntu` with ONNX Runtime, on
+each head in the table: no failures, 12 skipped on each. A first round found one failure on
+branches 3 to 6, `cli::tests::the_docs_name_the_commands_the_cli_has`, because `docs/commands.md`
+listed `brain remote` only from branch 7; the line moved to branch 3 (`ef1ad4d`, a comment was
+dropped to stay under 800) and was merged up through every branch, and the second round is the
+one in the table. Branch 2's figure is from its head `4b21def`, unchanged since.
 
 ## Test failures on main and on the prototype
 
