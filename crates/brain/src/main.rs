@@ -29,6 +29,7 @@ mod open;
 mod people;
 mod plugin;
 mod post_write;
+mod pre_write;
 mod push;
 mod room;
 mod room_guard;

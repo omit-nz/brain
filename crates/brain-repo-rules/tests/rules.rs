@@ -787,11 +787,12 @@ fn thick_door(files: &[(PathBuf, String)]) -> Vec<String> {
             ("UserPromptSubmit", "prompt", None),
             ("Stop", "stop", None),
             ("SessionEnd", "session-end", None),
+            ("PreToolUse", "pre-write", Some("Write|Edit|MultiEdit|Bash")),
             ("PostToolUse", "post-write", Some("Write|Edit")),
         ];
         let events = hooks["hooks"].as_object().expect("hooks");
         if events.len() != expected.len() {
-            out.push("the five events, and no other".to_string());
+            out.push("the six events, and no other".to_string());
         }
         for (event, point, matcher) in expected {
             // `|| true`: a hook that exits 2 blocks the prompt, whatever binary answers it.
@@ -822,7 +823,7 @@ fn the_plugin_is_a_thin_door() {
             r#"{"hooks":{"SessionStart":[]}}"#.to_string(),
         ),
     ];
-    assert_eq!(thick_door(&thick).len(), 7);
+    assert_eq!(thick_door(&thick).len(), 8);
 }
 
 #[test]

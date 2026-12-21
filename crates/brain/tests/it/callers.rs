@@ -461,7 +461,7 @@ fn refresh_keeps_every_staged_hook_caller() {
         let hooks = fs::read_to_string(plugin_of(&h, id).join("brain/hooks/hooks.json")).unwrap();
         assert_eq!(
             hooks.matches(&format!("--caller {id}")).count(),
-            5,
+            6,
             "{hooks}"
         );
         assert!(!hooks.contains(other.as_str()), "{hooks}");
