@@ -324,3 +324,116 @@ fn a_connection_that_cannot_be_taken_does_not_end_the_server() {
         "{err}"
     );
 }
+
+#[test]
+fn an_address_or_tailscale_is_named() {
+    let h = gardened();
+    let out = h.brain().args(["remote", "on"]).output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--url, or use --tailscale"), "{err}");
+}
+
+/// A stand-in `tailscale` that answers as one signed in, with `funnel` as its Funnel's status,
+/// and keeps what it was asked.
+#[cfg(unix)]
+fn fake_tailscale(h: &Home, funnel: &str) -> (String, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let log = h.user.path().join("tailscale.log");
+    let bin = h.user.path().join("tailscale");
+    std::fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in\n  'status --json') echo '{{\"Self\":{{\"DNSName\":\"desk.tail1.ts.net.\"}}}}' ;;\n  'funnel status --json') echo '{funnel}' ;;\nesac\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (bin.to_str().unwrap().to_string(), log)
+}
+
+#[cfg(unix)]
+#[test]
+fn tailscale_funnel_is_turned_on_and_off_with_it() {
+    let h = gardened();
+    let (bin, log) = fake_tailscale(&h, "{}");
+    let mut s = Serving::start(&h, &["--tailscale"], &[("BRAIN_TAILSCALE", &bin)], READY);
+    assert!(
+        s.said
+            .iter()
+            .any(|l| l == "brain is reachable at https://desk.tail1.ts.net/mcp"),
+        "{:?}",
+        s.said
+    );
+    let asked = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        asked.contains(&format!("funnel --bg {}", s.port)),
+        "{asked}"
+    );
+    let off = h
+        .brain()
+        .env("BRAIN_TAILSCALE", &bin)
+        .args(["remote", "off"])
+        .output()
+        .unwrap();
+    assert!(off.status.success());
+    assert!(s.stopped_within(Duration::from_secs(5)));
+    let asked = std::fs::read_to_string(&log).unwrap();
+    assert!(asked.ends_with("funnel --https=443 off\n"), "{asked}");
+    assert_eq!(asked.matches("off").count(), 1, "{asked}");
+}
+
+/// A server that ended without turning its Funnel off leaves the marker, and off turns it off.
+#[cfg(unix)]
+#[test]
+fn a_funnel_left_on_by_a_crash_is_turned_off_by_off() {
+    let h = gardened();
+    let (bin, log) = fake_tailscale(&h, "{}");
+    let mut s = Serving::start(&h, &["--tailscale"], &[("BRAIN_TAILSCALE", &bin)], READY);
+    s.child.kill().unwrap();
+    s.child.wait().unwrap();
+    assert!(!std::fs::read_to_string(&log).unwrap().contains("off"));
+    let off = h
+        .brain()
+        .env("BRAIN_TAILSCALE", &bin)
+        .args(["remote", "off"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&off.stdout);
+    assert!(
+        said.contains("was not reachable remotely. Tailscale Funnel is off."),
+        "{said}"
+    );
+    assert!(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .ends_with("funnel --https=443 off\n")
+    );
+    // The marker is gone, so a second off asks nothing of Tailscale.
+    let again = h.run(&["remote", "off"]);
+    assert!(!again.contains("Funnel"), "{again}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_funnel_already_serving_is_left_alone() {
+    let h = gardened();
+    let (bin, log) = fake_tailscale(&h, r#"{"Web":{"desk.tail1.ts.net:443":{}}}"#);
+    let out = h
+        .brain()
+        .env("BRAIN_TAILSCALE", &bin)
+        .args(["remote", "on", "--tailscale", "--port", "0"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("which brain leaves alone"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let asked = std::fs::read_to_string(&log).unwrap();
+    assert!(!asked.contains("--bg") && !asked.contains("off"), "{asked}");
+    let status = h.run(&["remote", "off"]);
+    assert!(!status.contains("Funnel"), "no marker is left: {status}");
+}

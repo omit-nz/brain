@@ -85,6 +85,8 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("BRAIN_OPEN", user.join("no-open"))
         // Nor the `agy` of whoever runs them.
         .env("BRAIN_AGY", user.join("no-agy"))
+        // Nor their `tailscale`, which would open a Funnel on their computer.
+        .env("BRAIN_TAILSCALE", user.join("no-tailscale"))
         // Nor the session of a Claude Code that is running the tests.
         .env_remove("CLAUDE_CODE_SESSION_ID");
     c

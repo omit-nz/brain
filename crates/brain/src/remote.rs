@@ -2,7 +2,8 @@
 //! connectors (claude.ai first), while the notes stay on this computer.
 //!
 //! `brain remote on` serves HTTP on `127.0.0.1` only, for as long as it runs. A tunnel the person
-//! owns carries it to the public HTTPS address they name with `--url`. It answers the protected
+//! owns carries it to a public HTTPS address: Tailscale Funnel, which `--tailscale` turns on and
+//! off, or any other they name with `--url`. It answers the protected
 //! resource metadata (RFC 9728) and the authorization server metadata (RFC 8414), which say where
 //! a connector signs in.
 //!
@@ -14,7 +15,8 @@
 use std::convert::Infallible;
 use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -37,6 +39,8 @@ pub const PORT: u16 = 8787;
 const LOCK: &str = "remote.lock";
 /// Left by `brain remote off` for the serving process to find.
 const STOP: &str = "remote.stop";
+/// Written while Funnel serves for brain, so `off` turns it off even after a crash.
+const FUNNEL: &str = "remote.funnel";
 
 /// The largest request body taken.
 const BODY: usize = 16 * 1024;
@@ -53,7 +57,9 @@ fn read_time() -> Duration {
 /// What `brain remote on` was asked for.
 pub struct On {
     /// The public HTTPS address the person's own tunnel serves, origin only.
-    pub url: String,
+    pub url: Option<String>,
+    /// Turn Tailscale Funnel on for the time this runs, and take the address from it.
+    pub tailscale: bool,
     pub port: u16,
 }
 
@@ -63,11 +69,20 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
         Config::find(dirs)?.is_some(),
         "brain is not set up on this computer yet; run brain setup first"
     );
-    let host = origin_host(&on.url)?;
+    anyhow::ensure!(
+        on.url.is_some() != on.tailscale,
+        "name the public address with --url, or use --tailscale, and not both"
+    );
     let Some(_held) = Lock::try_acquire(&dirs.data.join(LOCK))? else {
         anyhow::bail!("brain is already reachable remotely; brain remote off stops it");
     };
     brain_platform::fs::remove(&dirs.data.join(STOP))?;
+    let funnel = on.tailscale.then(Tailscale::find).transpose()?;
+    let host = match (&on.url, &funnel) {
+        (Some(url), _) => origin_host(url)?,
+        (None, Some(ts)) => ts.host()?,
+        (None, None) => unreachable!("one of the two is checked above"),
+    };
     let base = format!("https://{host}");
     let app = Arc::new(App {
         resource: format!("{base}/mcp"),
@@ -84,19 +99,31 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
             on.port,
         ))))
         .with_context(|| format!("listening on 127.0.0.1:{}", on.port))?;
+    if let Some(ts) = &funnel {
+        // Written first, so a Funnel left on by a crash after it starts is still turned off.
+        write_atomic(&dirs.data, Path::new(FUNNEL), b"on\n", Privacy::Private)?;
+        if let Err(e) = ts.start(listener.local_addr()?.port()) {
+            brain_platform::fs::remove(&dirs.data.join(FUNNEL))?;
+            return Err(e);
+        }
+    }
     println!("brain is reachable at {}", app.resource);
     println!("Stop with Ctrl-C or brain remote off.");
     let _ = std::io::stdout().flush();
     let served = runtime.block_on(serve(listener, app, &dirs.data));
+    if let Some(ts) = &funnel {
+        ts.stop()?;
+        brain_platform::fs::remove(&dirs.data.join(FUNNEL))?;
+    }
     brain_platform::fs::remove(&dirs.data.join(STOP))?;
     println!("brain is no longer reachable remotely.");
     served
 }
 
-/// Asks the serving process to stop and waits for it.
+/// Asks the serving process to stop and waits for it; turns off a Funnel one left on.
 pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
     let lock = dirs.data.join(LOCK);
-    let said = if Lock::is_held(&lock) {
+    let mut said = if Lock::is_held(&lock) {
         write_atomic(&dirs.data, Path::new(STOP), b"stop\n", Privacy::Private)?;
         let until = Instant::now() + Duration::from_secs(10);
         while Lock::is_held(&lock) {
@@ -106,12 +133,18 @@ pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
-        "brain is no longer reachable remotely."
+        "brain is no longer reachable remotely.".to_string()
     } else {
-        "brain was not reachable remotely."
+        "brain was not reachable remotely.".to_string()
     };
+    // A process that ended without turning its Funnel off left this behind.
+    if dirs.data.join(FUNNEL).is_file() {
+        Tailscale::find()?.stop()?;
+        brain_platform::fs::remove(&dirs.data.join(FUNNEL))?;
+        said.push_str(" Tailscale Funnel is off.");
+    }
     brain_platform::fs::remove(&dirs.data.join(STOP))?;
-    Ok(said.to_string())
+    Ok(said)
 }
 
 pub fn status(dirs: &Dirs) -> String {
@@ -119,6 +152,82 @@ pub fn status(dirs: &Dirs) -> String {
         "brain is reachable remotely; brain remote off stops it.".into()
     } else {
         "brain is not reachable remotely.".into()
+    }
+}
+
+/// The `tailscale` command: the one `BRAIN_TAILSCALE` names (so no test runs the real one), else
+/// the first on the PATH, else the Mac app's.
+struct Tailscale(PathBuf);
+
+impl Tailscale {
+    fn find() -> anyhow::Result<Tailscale> {
+        if let Some(named) = std::env::var_os("BRAIN_TAILSCALE") {
+            return Ok(Tailscale(PathBuf::from(named)));
+        }
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&path)
+            .flat_map(|dir| [dir.join("tailscale"), dir.join("tailscale.exe")])
+            .chain([PathBuf::from(
+                "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+            )])
+            .find(|p| p.is_file())
+            .map(Tailscale)
+            .context("Tailscale is not on this computer; install it, or name your own tunnel's address with --url")
+    }
+
+    fn run(&self, args: &[&str]) -> anyhow::Result<String> {
+        let out = Command::new(&self.0)
+            .args(args)
+            .output()
+            .with_context(|| format!("running {}", self.0.display()))?;
+        anyhow::ensure!(
+            out.status.success(),
+            "tailscale {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// This computer's name on the tailnet, which Funnel serves.
+    fn host(&self) -> anyhow::Result<String> {
+        let status: Value = serde_json::from_str(&self.run(&["status", "--json"])?)
+            .context("tailscale status --json did not answer in JSON")?;
+        let name = status["Self"]["DNSName"]
+            .as_str()
+            .unwrap_or_default()
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        anyhow::ensure!(
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)),
+            "Tailscale gave this computer no name; sign in to Tailscale and turn on MagicDNS and HTTPS"
+        );
+        Ok(name)
+    }
+
+    /// Funnel on 443, to brain's port. A Funnel already serving something is left alone.
+    fn start(&self, port: u16) -> anyhow::Result<()> {
+        let serving: Value =
+            serde_json::from_str(&self.run(&["funnel", "status", "--json"])?).unwrap_or_default();
+        let busy = ["TCP", "Web"].iter().any(|k| {
+            serving
+                .get(k)
+                .and_then(Value::as_object)
+                .is_some_and(|o| !o.is_empty())
+        });
+        anyhow::ensure!(
+            !busy,
+            "Tailscale already serves something on this computer, which brain leaves alone; name a tunnel of your own with --url"
+        );
+        self.run(&["funnel", "--bg", &port.to_string()])?;
+        Ok(())
+    }
+
+    fn stop(&self) -> anyhow::Result<()> {
+        self.run(&["funnel", "--https=443", "off"]).map(drop)
     }
 }
 

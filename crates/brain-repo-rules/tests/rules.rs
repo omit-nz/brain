@@ -1069,7 +1069,12 @@ fn confined_isolates_external_binaries() {
     let main = fs::read_to_string(root().join("crates/brain/tests/it/main.rs")).unwrap();
     let confined = main.split("fn confined").nth(1).expect("fn confined");
     let body = confined.split("\n}\n").next().unwrap();
-    for var in ["BRAIN_LAUNCHCTL", "BRAIN_OPEN", "BRAIN_AGY"] {
+    for var in [
+        "BRAIN_LAUNCHCTL",
+        "BRAIN_OPEN",
+        "BRAIN_AGY",
+        "BRAIN_TAILSCALE",
+    ] {
         assert!(body.contains(&format!("\"{var}\"")), "{var}");
     }
 }

@@ -538,8 +538,11 @@ enum RemoteAction {
     /// Serve brain to web chat apps for as long as this runs.
     On {
         /// The public https address your own tunnel serves (host name only, port 443).
+        #[arg(long, conflicts_with = "tailscale")]
+        url: Option<String>,
+        /// Turn Tailscale Funnel on while this runs, and serve at this computer's ts.net name.
         #[arg(long)]
-        url: String,
+        tailscale: bool,
         /// The port on 127.0.0.1 the tunnel forwards to.
         #[arg(long, default_value_t = crate::remote::PORT)]
         port: u16,
@@ -923,9 +926,18 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Remote { action } => match action.unwrap_or(RemoteAction::Status) {
-            RemoteAction::On { url, port } => {
-                crate::remote::on(dirs, crate::remote::On { url, port })
-            }
+            RemoteAction::On {
+                url,
+                tailscale,
+                port,
+            } => crate::remote::on(
+                dirs,
+                crate::remote::On {
+                    url,
+                    tailscale,
+                    port,
+                },
+            ),
             RemoteAction::Off => {
                 println!("{}", terminal(&crate::remote::off(dirs)?));
                 Ok(())
