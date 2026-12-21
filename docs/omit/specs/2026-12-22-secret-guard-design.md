@@ -25,7 +25,7 @@ A person who pastes a secret into an AI app has it taken out before the prompt i
 | Codex CLI and app | No | Yes, command hook the person trusts | Stop. Clean text goes to the clipboard. | Docs and 0.179.0 source. Not measured. |
 | Gemini CLI | No | Yes, `BeforeAgent` deny | Same. brain installs no Gemini hook today, so this is new. | Docs only. Not measured. |
 | Antigravity | No | Not shown. `PreInvocation` can end the turn, after the message is already in the conversation. | No guard claimed until measured. | Docs only |
-| Claude Desktop chat, claude.ai, ChatGPT, phone apps | No prompt hook | No | No guard. Say so. | brain reaches these only as tools |
+| Claude Desktop chat, claude.ai, ChatGPT, phone apps | No prompt hook | No | No prompt guard. See Layers. | brain reaches these only as tools |
 | Cowork | Unclear | Unclear | No guard claimed. Reports say plugin hooks miss messages before the first tool call. | Third party reports only |
 
 ### Claude Code, measured
@@ -152,6 +152,51 @@ The sync design already has `ReplaceRecovery` and runs it when an owner is remov
 Limits to state in `docs/limits.md`: what a thief fetched before the replacement stays fetched; the relay ticket inside the old kit is not revoked; a team with one owner who has lost the old kit cannot replace it.
 
 This action belongs to the sync plan. This spec sets the need, not the task.
+
+## Layers
+
+The prompt guard is one layer and covers some apps. These are the others, judged on 22 December 2026. None of them stops a paste into a phone app.
+
+| Layer | Stops | Misses | Cost to the person | Already exists | Verdict |
+|---|---|---|---|---|---|
+| A. brain never shows its secrets as text to copy | A kit reaching the clipboard at all | A kit typed out, photographed, or pasted from the file they saved it to. Invites and tickets, which are made to be sent. | None, or less than today | Saving to a file or password manager | Do it, in the sync plan's kit page |
+| B. Prompt guard (sections 1 and 2) | Send-level secrets in Claude Code, Codex and Gemini CLI | Every app with no hook | One repeat on a false alarm | brain's hooks and detector | First slice: Claude Code |
+| C. Leak notice | Nothing. It shortens how long a leaked secret stays good. | Chats brain never sees | None | Past-session reading and export import | Second |
+| D. Mac clipboard watch | A paste into any Mac app or site, if it acts before the paste | Typing, drag and drop, file upload, phones, a fast paste | A system permission to read everything they copy; their clipboard changes under them | Small tools, none ready | Third, after a probe |
+| E. Browser extension | A paste or send on claude.ai and ChatGPT | Desktop and phone apps, typing outside the page | Installing something that can read their chats | Several open source ones | Do not build yet |
+
+### A. brain's secrets
+
+The kit goes to a file or password manager without appearing as selectable text, and is typed back only in brain's window. Where brain must put a secret on the clipboard (an invite), it marks it `org.nspasteboard.ConcealedType` so clipboard managers that honour the convention skip it, writes it for this Mac only so it does not reach a phone by Universal Clipboard, and clears it after 90 seconds if nothing else has been copied since (1Password's default). Marking and clearing are writes; that they raise no prompt is inferred, not tested.
+
+### C. Leak notice
+
+brain already sees past Claude Code, Codex and Antigravity sessions, and the ChatGPT, Claude and Gemini exports a person imports. Both already leave out text that looks like a key, and the import lists what it left out. The change: on a send-level hit, record the kind, the app and the date (never the text), and show section 4's "already sent" message at session start and in `due`, with the one step that replaces the secret. It does not see live claude.ai or ChatGPT chats. An export is something the person has to ask for and import, so for phone and web chats this can be weeks late.
+
+### D. Clipboard watch
+
+- Apple says macOS will alert the person when an app reads the general pasteboard without a paste action. The controls shipped in macOS 15.4 under Privacy & Security, Paste from Other Apps. Whether the alert is on by default in 26 or 27 is not confirmed, so build as if it is.
+- The calls that raise no alert (`detectPatterns`, `detectMetadata`) know addresses, numbers and the like, not secrets. brain would have to read the text, which in practice means asking for "always allow".
+- Clearing or replacing needs no read, but clearing blind destroys harmless text.
+- If built: act on brain's own markers at once; act on common keys only while a chat app is in front, since developers copy keys into terminals all day; say what was done.
+- Telling which website is in front needs more than the app name that brain's screen probe reads.
+- First step: a throwaway app on macOS 27 that records which prompt appears, and when.
+
+### E. Browser extension
+
+Secret Sanitizer, BeforeYouPaste, AirLock and Privacy Guardrail are open source and say they detect in the browser; none knows brain's markers, none was tested or read, and none covers Safari. Extensions that harvest AI chats have reached hundreds of thousands of installs, so brain names none until a pinned version's source has been read. That reading comes before any decision to build one.
+
+### On a phone
+
+Nothing brain can ship stops a paste into the ChatGPT or Claude app. iOS does not let a background app read the clipboard. A third party keyboard, or an Android accessibility service, could catch some, and asks far more trust than the risk earns. What helps: A keeps brain's secrets off the phone, and C finds a leak later, only through an imported export.
+
+### Order
+
+1. B for Claude Code, proposed by Tuesday 29 December.
+2. C, proposed by Thursday 7 January 2027: no permission, no new surface, and it is the only layer that reaches phone and web chats at all.
+3. D's probe, then D if the prompt is one a person would accept.
+
+A travels with the sync plan's kit page. The build dates are proposals until a build slot is given.
 
 ## Not covered
 
