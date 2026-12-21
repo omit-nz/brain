@@ -4,6 +4,8 @@
 
 mod gate;
 mod rules;
+mod stretch;
 
 pub use gate::{Context, Gated, IDLE_SECS, Window, read};
 pub use rules::{Kind, Lists, Never, Rules, Unreadable};
+pub use stretch::{AWAY_SECS, LONGEST_SECS, Place, Step, Stretch, Stretches};
