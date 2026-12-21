@@ -1,6 +1,6 @@
 # brain money: money as a kind, read from the person's own bank exports
 
-Status: designed, 21 December 2026. Slice 1 is built on `feat-money-kind`; slices 2 and 3 are not built. Written against `origin/main` at `af08b99`. This repository is public: every name, amount and account number here and in the fixtures is invented.
+Status: designed, 21 December 2026. Slice 1 is built on `feat-money-kind` (draft); slices 2 and 3 are not built. Written against `origin/main` at `af08b99`. This repository is public: every name, amount and account number here and in the fixtures is invented.
 
 ## Vision
 
@@ -8,7 +8,7 @@ The numbers are the principles of `VISION.md`.
 
 - Joins what the person already uses (1): the person's bank already gives them a CSV export. brain reads that file where the person keeps it and moves nothing. It sets up no ledger the person has to keep.
 - Never in the way (2): an import is one short transaction over one file. Nothing runs in a hook, a save or a session start, and nothing is said until someone asks.
-- No commands for the person (3), bent until slice 3: slice 1's normal path to read is the `money` agent tool, but importing, the yes and the rules are `brain money` commands. Slice 3 gives each an agent tool or a window. The feature is not done until slice 3 lands, and the PR says so.
+- No commands for the person (3), bent until slice 3: slice 1's normal path to read is the `money` agent tool, but importing, the yes and removal are `brain money` commands, and rules are set in slice 2's. Slice 3 gives each an agent tool or a window. The feature is not done until slice 3 lands, and the PR says so.
 - Make it work first (4): the generic mapped parser and the record come first, proven end to end on invented files. Named bank layouts come after, one at a time, each with its own fixture.
 - Local first (5): records live in brain's own record (`brain.db`), never in a note, and never leave the computer. omit never sees a figure. The `money` tool gives the person's own AI vendor totals and counts only; a transaction line reaches it only on the person's yes in a window (slice 3).
 - Consent first (6): money is off until the person says yes in a window, as hours are. Off is written into every daily copy, so a restore never turns it back on. A removal is the person's own command and scrubs every copy.
@@ -52,7 +52,7 @@ This is recorded under Open with the recommendation to keep it.
 `brain money import <file> [--account <label>]` reads one CSV.
 
 - **Detect by header, refuse what is unknown.** brain looks through the first 20 lines for a header row it knows: a named layout's (slice 2) or one the person or their agent mapped before. A file whose header matches nothing is refused with what to do, and nothing is written. It never guesses a column.
-- **The generic mapped parser first.** `--date <column> --amount <column> --description <column>[,<column>]` (or `--debit <column> --credit <column>` in place of `--amount`) and `--date-format` (one of `d/m/y`, `d/m/yy`, `y-m-d`, `y/m/d`, `d-m-y`) name the columns by their header text. The mapping is kept against the exact header row, with the account label as its default, so the next file with that header is detected with no flags. Preamble lines above the header are passed over.
+- **The generic mapped parser first.** `--date <column> --amount <column> --description <column>[,<column>]` (slice 2 adds `--debit <column> --credit <column>` in place of `--amount`) and `--date-format` (one of `d/m/y`, `d/m/yy`, `y-m-d`, `y/m/d`, `d-m-y`) name the columns by their header text. The mapping is kept against the exact header row, with the account label as its default, so the next file with that header is detected with no flags. Preamble lines above the header are passed over.
 - **Amounts.** An optional sign, digits with optional thousands commas, an optional point and one or two decimals, an optional leading currency sign. Anything else refuses the row. With debit and credit columns, the amount is credit less debit, each read as a positive figure.
 - **Never counted twice.** Each record's key is the account label, the day, the amount, the description and a counter of the same four within the day, in file order. The same rows imported again, alone or inside a wider export, give the same keys and add nothing. Two same-day coffees for the same amount are two records, since the counter tells them apart.
 - **What it says.** Rows read, added, already held, refused; never an amount or a description. A refused row is named by its line number only.
@@ -68,7 +68,7 @@ Rules the person sets: a word or words in the description place a transaction in
 
 ### Read side
 
-- `brain money` prints totals by month and category to the person at the keyboard. `brain money lines [--month 2026-11]` prints the transaction lines, and only to a terminal: piped or captured, it refuses. That keeps an agent's shell from reading lines by the back door; it is a guard, not a wall, and the spec says so.
+- `brain money` (slice 2) prints totals by month and category to the person at the keyboard. `brain money lines [--month 2026-11]` (slice 2) prints the transaction lines, and only to a terminal: piped or captured, it refuses. That keeps an agent's shell from reading lines by the back door; it is a guard, not a wall, and the spec says so.
 - The `money` tool, read only, returns per month: money in, money out and the count, each by category, with uncategorised counted apart. Never a line, a description or an account label's transactions one by one.
 - Money figures never go into a note by themselves. Nothing in brain writes a money figure to the vault, a log, stderr, the activity record or the call record (the call record keeps a tool's arguments, never its reply).
 
@@ -99,10 +99,10 @@ Recommended, and taken: the tool returns totals by period and category, and coun
 
 ## Slices
 
-Each slice is at most 800 lines of source (tests and fixtures apart), merges on its own, and its tests fail on the code before it.
+Each slice is at most 800 lines of source, merges on its own, and its tests fail on the code before it. Lines of source: Rust and SQL a slice adds under `src` and `migrations`, wiring in other crates included, blank lines, comments, tests and fixtures apart.
 
 | # | Slice | Source | Tests that fail on the code before it |
 |---|---|---|---|
-| 1 | The record and the mapped import: `brain-money` crate (namespace, switch, mapped parser, keys, rules, totals, `numbers`), the writer migrating it, `brain money` (on, off, import, rule, remove, lines), the `money` tool returning totals | about 800 | `duplicate_import_counts_once`, `unknown_layout_is_refused_not_guessed`, `amounts_are_signed_integers_in_cents`, `off_until_the_yes`, `removal_scrubs_every_copy`, `uncategorised_stays_uncategorised`, `ai_tool_returns_totals_not_lines`, `no_figure_in_any_log_or_note`, `a_mapped_header_is_known_next_time`, `preamble_lines_are_passed_over`, `debit_and_credit_make_one_signed_amount`, `first_rule_wins`, `off_reaches_every_copy`, `numbers_are_plain_integers_by_week_and_month`, `lines_print_only_to_a_terminal` |
-| 2 | Named layouts: BNZ business Full data, with its invented fixture; a layout table so each later bank is one entry and one fixture | about 250 | `bnz_full_data_is_read_by_its_header`, `bnz_reports_preamble_and_footer_are_passed_over`, `a_named_layout_wins_over_a_mapped_one_with_the_same_header` |
+| 1 | The record and the mapped import: `brain-money` crate (namespace, switch, mapped parser with one signed amount column, keys, rules, totals, `numbers`), the writer migrating it, `brain money on`, `off`, `import` and `remove`, the `money` tool returning totals | 794 | `duplicate_import_counts_once`, `unknown_layout_is_refused_not_guessed`, `amounts_are_signed_integers_in_cents`, `off_until_the_yes`, `removal_scrubs_every_copy`, `uncategorised_stays_uncategorised`, `ai_tool_returns_totals_not_lines`, `no_figure_in_any_log_or_note`, `a_mapped_header_is_known_next_time`, `preamble_lines_are_passed_over`, `a_day_is_read_in_its_named_format_only`, `first_rule_wins`, `off_reaches_every_copy`, `numbers_are_plain_integers_by_week_and_month`, `a_brain_without_money_still_opens_the_record`, `import_is_refused_until_the_yes`, `money_turns_on_only_with_the_yes_in_a_window` |
+| 2 | The person's side and named layouts: `brain money` totals (text and `--json`), `brain money lines` to a terminal only, `brain money rule add`, `list` and `remove`; debit and credit columns; BNZ business Full data with its invented fixture, in a layout table so each later bank is one entry and one fixture | about 400 | `lines_print_only_to_a_terminal`, `rules_are_set_listed_and_removed_by_the_person`, `debit_and_credit_make_one_signed_amount`, `bnz_full_data_is_read_by_its_header`, `bnz_reports_preamble_and_footer_are_passed_over`, `a_named_layout_wins_over_a_mapped_one_with_the_same_header` |
 | 3 | The normal path: the daemon asks the yes in a window when the agent asks to turn money on; a `money_import` tool for a file the person names; a `money_rules` tool; lines for one reply on a yes in a window | about 600 | `the_yes_comes_from_a_window_the_daemon_opens`, `import_tool_reads_the_file_the_person_named`, `rules_tool_places_and_uncategorised_stays`, `lines_reach_the_ai_only_after_a_yes` |
