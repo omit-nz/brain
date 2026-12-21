@@ -6,7 +6,7 @@ use anyhow::Context;
 use brain_index::activity::{Activity, Reported, readable};
 use brain_index::infer::{self, InferBusy, InferClient};
 use brain_index::rerank::{self, Reranker};
-use brain_index::store::{self, RecordGone, Updating};
+use brain_index::store::{self, Updating};
 use brain_index::{
     Index, NOTHING_SHARED, OtherVault, Query, Scope, Scores, Unresolved, embed, is_gap,
 };
@@ -2288,10 +2288,10 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
     // no note has. Its near list is empty by design, since a model that cannot read the index is
     // told nothing of the vault. What names no note passes as it is: a miss, an index of another
     // vault, and an index that is being made or brought up to date or is busy, which are states to
-    // ask again in. A record whose file is not there is a failure, and is hidden.
+    // ask again in. A record whose file is not there (`Updating::gone`) is a failure, and is
+    // hidden.
     let plain = |e: anyhow::Error| -> anyhow::Error {
-        let updating =
-            e.downcast_ref::<Updating>().is_some() && e.downcast_ref::<RecordGone>().is_none();
+        let updating = e.downcast_ref::<Updating>().is_some_and(|u| !u.gone);
         let busy = e.chain().any(|c| {
             c.downcast_ref::<rusqlite::Error>()
                 .is_some_and(|r| r.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy))

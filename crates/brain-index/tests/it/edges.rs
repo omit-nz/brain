@@ -497,3 +497,21 @@ fn an_old_index_drops_an_unchanged_reminder() {
     assert_eq!(r.skipped.len(), 1);
     assert_eq!(idx.note_count().unwrap(), 0);
 }
+
+/// A record whose file is not there says it is updating once, however the error is printed: as
+/// the one line `{e}` gives and as the whole chain `{e:#}` gives.
+#[test]
+fn a_missing_record_says_it_is_updating_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = db::open_current(
+        &dir.path().join("cache.db"),
+        db::INDEX_MIGRATIONS,
+        db::Durability::Normal,
+        std::time::Duration::from_millis(10),
+    )
+    .expect_err("no file to open");
+    let sentence = "brain is updating its record of your notes";
+    for shown in [format!("{e}"), format!("{e:#}")] {
+        assert_eq!(shown.matches(sentence).count(), 1, "{shown}");
+    }
+}

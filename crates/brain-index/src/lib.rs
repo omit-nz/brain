@@ -117,7 +117,7 @@ impl Index {
 
     fn opened(data: &Path, reader: bool) -> anyhow::Result<Index> {
         if !data.join(files::BRAIN_MADE).exists() {
-            return Err(store::Updating.into());
+            return Err(store::Updating::MAKING.into());
         }
         let conn = db::open_current(
             &data.join(files::CACHE),
@@ -126,7 +126,7 @@ impl Index {
             Duration::from_millis(db::BUSY_MS),
         )?;
         if !index_ready(&conn)? {
-            return Err(store::Updating.into());
+            return Err(store::Updating::MAKING.into());
         }
         Index::with_store(conn, data, reader)
     }

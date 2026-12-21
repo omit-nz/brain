@@ -322,6 +322,32 @@ fn no_door_tells(h: &Home, callers: &[Seat]) {
         }
     }
     assert!(person(h, &["show", DIARY]).contains(SECRET));
+    // The person is told the record is missing in one sentence, said once.
+    let theirs = said(&{
+        let mut c = h.command();
+        c.args(["show", "Kumquat"]);
+        typed(c, "")
+    });
+    assert_eq!(
+        theirs.matches("its record of your notes").count(),
+        1,
+        "{theirs}"
+    );
+    // An index file that is there and empty is one a writer is still making: a model is told
+    // what the person is told, not a miss.
+    fs::write(h.index_db(), "").unwrap();
+    let making = said(&{
+        let mut c = h.command();
+        c.args(["show", &open]);
+        typed(c, "")
+    });
+    assert!(making.contains("update its record"), "{making}");
+    for &caller in callers {
+        let told = said(&piped(h, caller, &["show", &open]));
+        assert_ne!(told.replace(&open, "NAME"), miss, "{caller:?} empty index");
+        assert_eq!(told, making, "{caller:?} empty index");
+    }
+    fs::remove_file(h.index_db()).unwrap();
     h.run(&["index"]);
 }
 

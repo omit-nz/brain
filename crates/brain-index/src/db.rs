@@ -212,7 +212,7 @@ pub fn open_current(
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "secure_delete", "ON")?;
     if Applied::read(&conn, "main", migrations)?.behind() {
-        return Err(crate::store::Updating.into());
+        return Err(crate::store::Updating::MAKING.into());
     }
     Ok(conn)
 }
@@ -227,7 +227,7 @@ pub fn open_made(
     busy: Duration,
 ) -> anyhow::Result<Connection> {
     if !data.join(crate::files::BRAIN_MADE).exists() {
-        return Err(crate::store::Updating.into());
+        return Err(crate::store::Updating::MAKING.into());
     }
     open_current(&data.join(file), migrations, durability, busy)
 }
@@ -250,7 +250,7 @@ pub fn attach(
     }
     conn.pragma_update(Some(schema), "synchronous", "FULL")?;
     if Applied::read(conn, schema, migrations)?.behind() {
-        return Err(crate::store::Updating.into());
+        return Err(crate::store::Updating::MAKING.into());
     }
     Ok(())
 }
@@ -269,7 +269,7 @@ fn current_there(path: &Path) -> anyhow::Result<()> {
         return Err(crate::store::record_gone());
     }
     if !std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0) {
-        return Err(crate::store::Updating.into());
+        return Err(crate::store::Updating::MAKING.into());
     }
     Ok(())
 }
