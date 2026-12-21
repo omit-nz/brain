@@ -2231,6 +2231,25 @@ fn launchctl() -> anyhow::Result<Launchctl> {
     })
 }
 
+/// The login item that runs the installed brain's daemon, and the log it names.
+fn login_item(dirs: &Dirs, agent: &Launchctl) -> (String, PathBuf) {
+    let log = agent.home.join("Library/Logs/brain/daemon.log");
+    let exe = update::program(&dirs.bin);
+    let plist = service::plist(&exe, &log, agent.brain_home.as_deref());
+    (plist, log)
+}
+
+/// Has the login item name the brain an update installed: one written before the app bundle names
+/// the root brain. The daemon calls this as it starts, whichever release or process updated it. A
+/// build run from outside the install changes nothing.
+pub(crate) fn repoint_login_item(dirs: &Dirs) -> anyhow::Result<()> {
+    if update::runs_from(&update::install_dir(&dirs.bin)) {
+        let agent = launchctl()?;
+        agent.repoint(&login_item(dirs, &agent).0)?;
+    }
+    Ok(())
+}
+
 /// Loads the daemon as a launchd agent, once everything it needs is in place, so launchd is never
 /// handed a daemon that exits at once and restarts every ten seconds. Returns its log and prints
 /// nothing, for the caller to say: the MCP server's standard output is its protocol.
@@ -2253,8 +2272,8 @@ pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
         daemon::writer_index(dirs, &Vault::open(&config.vault)?, SystemClock.now())?;
     }
     let agent = launchctl()?;
-    let log = agent.home.join("Library/Logs/brain/daemon.log");
-    agent.start(&service::plist(&exe, &log, agent.brain_home.as_deref()))?;
+    let (plist, log) = login_item(dirs, &agent);
+    agent.start(&plist)?;
     offer::updating_started(&dirs.data);
     Ok(log)
 }

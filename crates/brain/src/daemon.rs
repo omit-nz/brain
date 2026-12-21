@@ -43,7 +43,7 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
-use crate::{gaps, hours_bridge, hours_cmd, plugin, scheduled, slips, usage};
+use crate::{cli, gaps, hours_bridge, hours_cmd, plugin, scheduled, slips, usage};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -507,6 +507,12 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
         eprintln!(
             "{}",
             terminal(&format!("an editor plugin was not updated: {e:#}"))
+        );
+    }
+    if let Err(e) = cli::repoint_login_item(dirs) {
+        eprintln!(
+            "{}",
+            terminal(&format!("the login item was not updated: {e:#}"))
         );
     }
     // A `brain init` over another folder ends one service and starts the next on that vault.

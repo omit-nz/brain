@@ -95,6 +95,22 @@ pub fn runs_from(install: &Path) -> bool {
         .is_some_and(|(exe, install)| exe.starts_with(install))
 }
 
+/// The app bundle's brain, when this process is the root brain of the install beside it. Only the
+/// bundle's may read the keychain, and a login item or a command link made before the bundle, or
+/// by the package, names the root one.
+pub fn bundle_beside(bin: &Path) -> Option<PathBuf> {
+    let root = install_dir(bin).join(exe_name());
+    let program = program(bin);
+    if program == root {
+        return None;
+    }
+    let real = |path: &Path| path.canonicalize().ok();
+    let this = std::env::current_exe().ok().and_then(|exe| real(&exe))?;
+    // A bundle whose brain is this same file has nothing to hand over to.
+    (Some(&this) == real(&root).as_ref() && real(&program).is_some_and(|p| p != this))
+        .then_some(program)
+}
+
 /// The binary's file name inside a release folder.
 pub fn exe_name() -> String {
     format!("brain{EXE_SUFFIX}")

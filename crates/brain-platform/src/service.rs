@@ -27,9 +27,23 @@ pub const HOW_TO_START: &str = if SUPPORTED {
     "run brain daemon in a terminal"
 };
 
-/// What precedes `BRAIN_HOME` in the property list, written by `plist` and read back by
-/// `Launchctl::check_owner`.
+/// What precedes `BRAIN_HOME` in the property list, written by `plist` and read back by `owner`.
 const HOME_KEY: &str = "<key>BRAIN_HOME</key>\n    <string>";
+
+/// What precedes the program in the property list.
+const PROGRAM_KEY: &str = "<key>ProgramArguments</key>\n  <array>\n    <string>";
+
+/// The string after `key` in a property list `plist` wrote, still escaped.
+fn after<'a>(plist: &'a str, key: &str) -> Option<&'a str> {
+    let (_, rest) = plist.split_once(key)?;
+    rest.split_once("</string>").map(|(found, _)| found)
+}
+
+/// The `BRAIN_HOME` a property list runs under. As a path, so a trailing slash or `.` is the same
+/// brain.
+fn owner(plist: &str) -> Option<&Path> {
+    after(plist, HOME_KEY).map(Path::new)
+}
 
 fn xml(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -55,9 +69,7 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
 <dict>
   <key>Label</key>
   <string>{LABEL}</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>{exe}</string>
+  {PROGRAM_KEY}{exe}</string>
     <string>daemon</string>
   </array>
   <key>RunAtLoad</key>
@@ -110,11 +122,7 @@ impl Launchctl {
             }
         };
         let mine = xml(&brain_home.to_string_lossy());
-        let theirs = found
-            .split_once(HOME_KEY)
-            .and_then(|(_, rest)| rest.split_once("</string>"));
-        // As paths, so a trailing slash or `.` is the same brain.
-        if theirs.is_some_and(|(theirs, _)| Path::new(theirs) == Path::new(&mine)) {
+        if owner(&found) == Some(Path::new(&mine)) {
             Ok(())
         } else {
             Err(io::Error::other(format!(
@@ -142,6 +150,26 @@ impl Launchctl {
                     "{e}. If this ran outside your desktop login (a background or SSH session, or one started before you last logged in), run `brain start` in a new Terminal window"
                 ))
             })
+    }
+
+    /// Puts `plist` in place of a login item of the same brain that names another program, for the
+    /// next login, and says whether it did. The job launchd has loaded stays as it is, so the
+    /// daemon may call this of itself. An item that is not there, or is another brain's, is left.
+    pub fn repoint(&self, plist: &str) -> io::Result<bool> {
+        let rel = agent();
+        let path = self.home.join(&rel);
+        let found = match std::fs::read_to_string(&path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+            read => {
+                read.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?
+            }
+        };
+        if owner(&found) != owner(plist) || after(&found, PROGRAM_KEY) == after(plist, PROGRAM_KEY)
+        {
+            return Ok(false);
+        }
+        write_atomic(&self.home, &rel, plist.as_bytes(), Privacy::Normal)?;
+        Ok(true)
     }
 
     /// Unloads the agent and keeps it from starting at the next login.

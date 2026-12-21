@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Signs a macOS release folder with omit's Developer ID and makes the two assets people install
 # from: the update archive and brain.pkg. The folder gets Brain.app beside its root brain and
-# lib/, which stay for an installed brain that knows no bundle: the bundle's brain carries the
-# keychain entitlement and the provisioning profile, the root copy neither. Everything is signed
-# inside out with the hardened runtime and notarised, the bundle stapled; the archive packs those
-# bytes; brain.pkg holds the same folder, signed with the Developer ID Installer identity,
-# notarised and stapled. Every identity must be omit's team (crates/brain/src/keys/team_id), and
-# the files must meet what an installed brain asks of an update (the_release_checks_what_an_update_checks keeps the two the same).
+# lib/, which stay for an installed brain that knows no bundle, for the command link, which the
+# root brain hands over to the bundle's, and for replacing a bundle that no longer starts. The
+# bundle's brain carries the keychain entitlement and the provisioning profile, the root copy
+# neither. Everything is signed inside out with the hardened runtime and notarised, the bundle
+# stapled; the archive packs those bytes; brain.pkg holds the same folder, signed with the
+# Developer ID Installer identity, notarised and stapled. Every identity must be omit's team
+# (crates/brain/src/keys/team_id), and the files must meet what an installed brain asks of an update
+# (the_release_checks_what_an_update_checks keeps the two the same).
 #
 # Usage: scripts/sign-macos.sh <release-folder> <version> <out-dir>
 # The release folder is named brain-<version> and holds brain and lib/libonnxruntime.dylib, and
