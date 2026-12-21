@@ -69,6 +69,8 @@ brain-platform = { path = "../brain-platform", features = ["count-syncs"] }
 assert_cmd.workspace = true
 flate2.workspace = true
 omit-agent-trace.workspace = true
+# A terminal for the tests of what setup asks at one; the lock has it for `brain-platform`.
+rustix = { version = "1.1", features = ["pty"] }
 serde_json.workspace = true
 sha2.workspace = true
 tar.workspace = true

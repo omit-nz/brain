@@ -1650,3 +1650,76 @@ fn auto_setup_with_codex_on_path_prints_the_command_and_runs_nothing() {
     let calls = fs::read_to_string(codex.path().join("calls")).unwrap_or_default();
     assert!(!calls.lines().any(|l| l.starts_with("mcp add")), "{calls}");
 }
+
+/// A bare `brain setup` at a terminal of its own, a stand-in `codex` first on its PATH, with
+/// `typed` typed into it: what the terminal showed, and the calls `codex` got.
+#[cfg(unix)]
+fn bare_setup_at_a_terminal(h: &Home, typed: &str) -> (String, Vec<String>) {
+    use rustix::fs::{Mode, OFlags};
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+
+    super::connect::install(h);
+    let codex = super::connect::stub("codex");
+    let old = std::env::var_os("PATH").unwrap();
+    let path = std::iter::once(codex.path().to_path_buf()).chain(std::env::split_paths(&old));
+
+    let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    grantpt(&ours).unwrap();
+    unlockpt(&ours).unwrap();
+    let name = ptsname(&ours, Vec::new()).unwrap();
+    let theirs = rustix::fs::open(name, OFlags::RDWR | OFlags::NOCTTY, Mode::empty()).unwrap();
+    let mut child = command(h, &[])
+        .env("PATH", std::env::join_paths(path).unwrap())
+        .stdin(theirs.try_clone().unwrap())
+        .stdout(theirs.try_clone().unwrap())
+        .stderr(theirs.try_clone().unwrap())
+        .spawn()
+        .unwrap();
+    let mut ours = fs::File::from(ours);
+    let mut shown = ours.try_clone().unwrap();
+    // Read as it comes, so a full terminal never holds setup up. Once nothing has the other end
+    // open, Linux says so with an error and macOS with an end of file.
+    let reader = std::thread::spawn(move || {
+        let mut said = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut shown, &mut said);
+        String::from_utf8_lossy(&said).into_owned()
+    });
+    ours.write_all(typed.as_bytes()).unwrap();
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if started.elapsed().as_secs() >= 120 {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    drop(theirs);
+    let said = reader.join().unwrap();
+    let status = status.unwrap_or_else(|| panic!("setup waited for more input: {said}"));
+    assert!(status.success(), "{said}");
+    (said, super::connect::calls(codex.path()))
+}
+
+/// Enter at each question of the guided import; what is left over is never read.
+#[cfg(unix)]
+const ENTERS: &str = "\n\n\n\n\n\n\n\n";
+
+/// With no flag at all, a terminal is enough to be asked, and a no connects nothing.
+#[cfg(unix)]
+#[test]
+fn bare_setup_at_a_terminal_offers_codex_and_the_guided_import() {
+    let h = Home::new();
+    let (said, calls) = bare_setup_at_a_terminal(&h, &format!("off\n{ENTERS}"));
+    let asked = format!(
+        "Connect Codex to brain? It runs {}",
+        this_brain("connect codex")
+    );
+    assert!(said.contains(&asked), "{said}");
+    assert!(said.contains("step 1 of 2"), "{said}");
+    assert!(!said.contains(IMPORT_LATER), "{said}");
+    assert!(!calls.iter().any(|c| c.starts_with("mcp add")), "{calls:?}");
+}
