@@ -57,6 +57,20 @@ fn wait(h: &Home, n: usize, whole: bool) -> Vec<Value> {
     }
 }
 
+/// The server's stderr once it says a call was not traced, or as it stands ten seconds after
+/// `asked`, and how long after `asked` that was.
+fn untraced(h: &Home, asked: Instant) -> (String, Duration) {
+    let err = h.home.path().join("mcp.err");
+    let said = loop {
+        let said = fs::read_to_string(&err).unwrap_or_default();
+        if said.contains("not traced") || asked.elapsed() > Duration::from_secs(10) {
+            break said;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    (said, asked.elapsed())
+}
+
 /// The trace files' bytes, the log beside them included.
 fn kept(h: &Home) -> String {
     let mut bytes = Vec::new();
@@ -506,15 +520,7 @@ fn a_trace_store_that_is_a_link_is_not_tried_again() {
     let asked = Instant::now();
     let (text, err) = m.text("room_list", json!({}));
     assert!(!err && text.starts_with("No rooms yet"), "{text}");
-    let err = h.home.path().join("mcp.err");
-    let said = loop {
-        let said = fs::read_to_string(&err).unwrap_or_default();
-        if said.contains("not traced") || asked.elapsed() > Duration::from_secs(10) {
-            break said;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    let took = asked.elapsed();
+    let (said, took) = untraced(&h, asked);
     assert!(said.contains("is a link"), "{said}");
     // Tried again, it would be said after the four seconds of `AGAIN`; said at once, it takes one
     // failed open and a line to stderr. Two seconds sits halfway, so a slow runner has two
@@ -534,15 +540,7 @@ fn a_trace_store_from_a_newer_release_is_not_tried_again() {
     let asked = Instant::now();
     let (text, err) = m.text("room_list", json!({}));
     assert!(!err && text.starts_with("No rooms yet"), "{text}");
-    let err = h.home.path().join("mcp.err");
-    let said = loop {
-        let said = fs::read_to_string(&err).unwrap_or_default();
-        if said.contains("not traced") || asked.elapsed() > Duration::from_secs(10) {
-            break said;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    let took = asked.elapsed();
+    let (said, took) = untraced(&h, asked);
     assert!(said.contains("made by a newer release"), "{said}");
     // The same bound as for a link, halfway to the four seconds a retry would take.
     assert!(took < Duration::from_secs(2), "said after {took:?}");
