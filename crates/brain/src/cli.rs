@@ -7,7 +7,9 @@ use brain_index::activity::{Activity, Reported, readable};
 use brain_index::infer::{self, InferBusy, InferClient};
 use brain_index::rerank::{self, Reranker};
 use brain_index::store::{self, Updating};
-use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, Unresolved, embed, is_gap};
+use brain_index::{
+    Index, NOTHING_SHARED, OtherVault, Query, Scope, Scores, Unresolved, embed, is_gap,
+};
 use brain_note::floor::floors_enabled;
 use brain_note::{Kind, Split, Vault, kept_from_ai};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
@@ -2269,6 +2271,27 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
     let resolved = reader(dirs, &config, asking).and_then(|idx| idx.resolve(target, clock.today()));
+    let person = matches!(
+        callers::resolve(&dirs.data, asking, callers::at_terminal()),
+        callers::Asker::Person
+    );
+    // An index brain cannot read tells the person why; anyone else is answered as a name no note
+    // has, so a broken index says nothing of what a name would have found. An index of another
+    // vault is refused to every door alike, and names no note.
+    let plain = |e: anyhow::Error| -> anyhow::Error {
+        if person
+            || e.downcast_ref::<Unresolved>().is_some()
+            || e.chain().any(|c| c.is::<OtherVault>())
+        {
+            return e;
+        }
+        Unresolved {
+            target: target.to_string(),
+            same: Vec::new(),
+            near: Vec::new(),
+        }
+        .into()
+    };
     // The answer a name no note has gets, which a file the asker may not read gets too.
     let mut missed = None;
     let path = match resolved {
@@ -2285,9 +2308,9 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
             let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
             let file = vault.root.join(target).symlink_metadata();
             if !asker.meets_every_floor() || !file.is_ok_and(|m| !m.is_dir()) {
-                return Err(e);
+                return Err(plain(e));
             }
-            missed = Some(e);
+            missed = Some(plain(e));
             target.to_string()
         }
     };
@@ -2302,7 +2325,7 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
             Some(e) => e,
             None => match reader(dirs, &config, asking).and_then(|idx| idx.missed(target, &path)) {
                 Ok(miss) => miss.into(),
-                Err(e) => e,
+                Err(e) => plain(e),
             },
         }
     };

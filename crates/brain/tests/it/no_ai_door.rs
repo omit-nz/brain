@@ -268,6 +268,21 @@ fn no_door_tells(h: &Home, callers: &[Seat]) {
     assert!(person(h, &["due"]).contains(DIARY));
     let theirs = person(h, &["confirm", "Diary"]);
     assert!(theirs.contains(&format!("Confirmed: {DIARY}.")), "{theirs}");
+    // With no index to read, `show` tells a model nothing new: a tagged file and a name no note
+    // has both answer as a plain miss does.
+    let plain: Vec<String> = callers
+        .iter()
+        .map(|&caller| said(&piped(h, caller, &["show", "Kumquat"])).replace("Kumquat", "NAME"))
+        .collect();
+    fs::remove_file(h.index_db()).unwrap();
+    for (&caller, plain) in callers.iter().zip(&plain) {
+        for name in [DIARY, "Kumquat"] {
+            let told = said(&piped(h, caller, &["show", name])).replace(name, "NAME");
+            assert_eq!(&told, plain, "{caller:?} show {name} with no index");
+        }
+    }
+    assert!(person(h, &["show", DIARY]).contains(SECRET));
+    h.run(&["index"]);
 }
 
 /// The floors gate is off in every release build, and with it every asker reads as the person
