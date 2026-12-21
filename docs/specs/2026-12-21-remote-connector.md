@@ -13,7 +13,7 @@ A person who uses Claude in a browser, or on their phone, cannot reach brain tod
 | A token only after the person types a pairing code shown on their own screen | Knowing the address opens nothing |
 | Reading by default; saving only with `--writes` | A web app that can be talked into a write can only read unless the person chose otherwise |
 | Tokens live in the serving process only, as digests | Turning it off signs every app out, and nothing about them is on disk |
-| No hosted service, no new telemetry | The task's rules, and principle 5 |
+| No hosted service, no new telemetry | A third party would read notes; principle 5 |
 | One command on, one command off | `brain remote on --tailscale`, then Ctrl-C or `brain remote off` |
 
 ## What a web chat app needs (read 21 December 2026)
@@ -59,7 +59,7 @@ brain prints a long random key; the person pastes it as the connector's API key,
 brain opens a WebSocket to a relay that serves the public address, so the person installs no tunnel.
 
 - Easiest for the person.
-- But someone has to run the relay, which the task rules out, and the relay reads every request unless it only forwards TLS to a certificate brain holds, which is a large build of its own.
+- But someone has to run the relay, which this design rules out, and the relay reads every request unless it only forwards TLS to a certificate brain holds, which is a large build of its own.
 
 **Recommendation: A, with Tailscale Funnel as the tunnel brain turns on and off itself, and `--url` for any other tunnel the person runs.**
 

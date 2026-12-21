@@ -29,7 +29,7 @@ No other brain tool is reachable from outside.
 - The words Claude searches for, and what brain answers with: the notes that match, lines of past sessions that match, and the short brief brain gives at the start. They go to Claude and so to Anthropic, as anything you show Claude does.
 - Nothing else: your notes folder, the index and every other note stay here.
 - With Tailscale Funnel, the connection is encrypted all the way to this computer; Tailscale's servers carry it without reading it.
-- omit looks at usage, never at notes. brain's daily count of its own use counts these calls like any other app's; `brain usage off` stops it.
+- brain's daily count of its own use counts these calls like any other app's; `brain usage off` stops it.
 
 ## Turn it off
 

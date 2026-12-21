@@ -258,16 +258,16 @@ fn location_query(r: &Response) -> std::collections::HashMap<String, String> {
         .collect()
 }
 
-fn priced() -> Home {
+fn watered() -> Home {
     indexed(&[(
-        "prices.md",
-        "---\ndate: 2026-12-01\n---\n# Website price\n\nA small website costs 4000 dollars.\n",
+        "garden.md",
+        "---\ndate: 2026-12-01\n---\n# Tomato watering\n\nThe tomatoes get 4000 millilitres a week.\n",
     )])
 }
 
 #[test]
 fn a_web_chat_app_signs_in_with_the_pairing_code_and_only_reads() {
-    let h = priced();
+    let h = watered();
     let mut s = Serving::start(&h, &["--url", PUBLIC], &[]);
     assert!(
         s.said
@@ -357,12 +357,12 @@ fn a_web_chat_app_signs_in_with_the_pairing_code_and_only_reads() {
     let found = s.rpc(
         access,
         "tools/call",
-        json!({"name": "search_my_brain", "arguments": {"query": "website price"}}),
+        json!({"name": "search_my_brain", "arguments": {"query": "tomato watering"}}),
     );
     let text = found["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or_default();
-    assert!(text.contains("4000 dollars"), "{found}");
+    assert!(text.contains("4000 millilitres"), "{found}");
     let saved = s.rpc(
         access,
         "tools/call",
@@ -410,7 +410,7 @@ fn a_web_chat_app_signs_in_with_the_pairing_code_and_only_reads() {
 
 #[test]
 fn saving_is_served_only_once_turned_on() {
-    let h = priced();
+    let h = watered();
     let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &[]);
     let tokens = s.sign_in();
     assert_eq!(
@@ -428,7 +428,7 @@ fn saving_is_served_only_once_turned_on() {
 /// Claude asks `server/discover` first and keeps no session, as the 2026-07-28 protocol has it.
 #[test]
 fn the_newest_protocol_is_answered_without_a_session() {
-    let h = priced();
+    let h = watered();
     let mut s = Serving::start(&h, &["--url", PUBLIC], &[]);
     let tokens = s.sign_in();
     let access = tokens["access_token"].as_str().unwrap();
@@ -460,7 +460,7 @@ fn the_newest_protocol_is_answered_without_a_session() {
 
 #[test]
 fn a_code_is_used_once_and_only_with_its_verifier() {
-    let h = priced();
+    let h = watered();
     let s = Serving::start(&h, &["--url", PUBLIC], &[]);
     let client = s.register(CALLBACK).json::<Value>().unwrap()["client_id"]
         .as_str()
@@ -502,7 +502,7 @@ fn a_code_is_used_once_and_only_with_its_verifier() {
 
 #[test]
 fn the_address_must_be_https_on_port_443() {
-    let h = priced();
+    let h = watered();
     for url in [
         "http://brain.example",
         "https://brain.example:8443",
@@ -555,7 +555,7 @@ fn fake_tailscale(h: &Home) -> (std::path::PathBuf, std::path::PathBuf) {
 #[cfg(unix)]
 #[test]
 fn tailscale_funnel_is_turned_on_and_off_with_it() {
-    let h = priced();
+    let h = watered();
     let (bin, log) = fake_tailscale(&h);
     let bin = bin.to_str().unwrap().to_string();
     let mut s = Serving::start(&h, &["--tailscale"], &[("BRAIN_TAILSCALE", &bin)]);
@@ -585,7 +585,7 @@ fn tailscale_funnel_is_turned_on_and_off_with_it() {
 #[test]
 fn a_funnel_already_serving_is_left_alone() {
     use std::os::unix::fs::PermissionsExt;
-    let h = priced();
+    let h = watered();
     let bin = h.user.path().join("tailscale");
     std::fs::write(
         &bin,
