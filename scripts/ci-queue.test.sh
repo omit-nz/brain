@@ -12,13 +12,15 @@ grep -qx '  merge_group:' "$ci" || { echo "ci.yml does not run on merge_group" >
 # shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
 grep -qF 'group: ci-${{ github.event_name }}-${{ github.ref }}' "$ci" || { echo "the ci concurrency group does not name the event" >&2; exit 1; }
 
-# Job-level conditions sit at four spaces; step-level ones (the title check) are deeper. Two jobs may
+# Job-level conditions sit at four spaces; step-level ones (the title check) are deeper. Three jobs may
 # have one. meet is no required check and skips on a plain "false". pkg is one, so it can skip on a pull
 # request alone and always runs for the queue. Both run when the changes job fails or gives no answer.
+# gitleaks scans a pull request's or the queue's own commits, so it skips on a push to main alone.
 # shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
 meet_if="    if: \${{ !cancelled() && needs.changes.outputs.meet != 'false' }}"
 # shellcheck disable=SC2016
 pkg_if="    if: \${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}"
+gitleaks_if="    if: github.event_name != 'push'"
 # holds <job> <line>: the job carries exactly that condition.
 holds() {
   awk -v job="  $1:" '$0 == job {on=1;next} /^  [a-z-]+:$/{on=0} on' "$ci" | grep -qxF "$2" \
@@ -26,6 +28,7 @@ holds() {
 }
 holds meet "$meet_if"
 holds pkg "$pkg_if"
+holds gitleaks "$gitleaks_if"
 # A job that needs another is skipped with it, so only the two that carry a condition may.
 needing=$(awk '/^  [a-z-]+:$/{job=$1} /^    needs:/{print job}' "$ci" | tr -d '\n')
 [ "$needing" = "pkg:meet:" ] || { echo "a job other than pkg and meet needs another: $needing" >&2; exit 1; }
@@ -42,7 +45,7 @@ for job in meet pkg; do
     exit 1
   fi
 done
-if [ "$(grep -c '^    if:' "$ci")" != 2 ]; then
+if [ "$(grep -c '^    if:' "$ci")" != 3 ]; then
   echo "a ci job has a job-level condition: skipped on merge_group, its check never reports" >&2
   exit 1
 fi
@@ -71,7 +74,8 @@ if [ -z "${CI_YML:-}" ]; then
     's/^      - run: cargo build --locked -p brain$/      - if: github.event_name == '"'"'pull_request'"'"'\
         run: cargo build --locked -p brain/' \
     's/^      pkg: .*/      pkg: false/' \
-    's/changed.sh "$BASE" pkg/changed.sh "$BASE" meet/'; do
+    's/changed.sh "$BASE" pkg/changed.sh "$BASE" meet/' \
+    "s/^    if: github.event_name != 'push'$/    if: github.event_name == 'pull_request'/"; do
     sed "$skips" "$ci" >"$planted"
     ! cmp -s "$ci" "$planted" || { echo "nothing to plant on: $skips" >&2; exit 1; }
     if CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null 2>&1; then
