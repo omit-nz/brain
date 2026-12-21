@@ -1168,6 +1168,84 @@ fn a_file_too_large_to_read_is_named_to_no_model() {
     assert!(person(&h, &args).contains("quokkahuge"));
 }
 
+/// Holds a post as the person at a terminal, and gives the held post's id.
+fn hold(h: &Home, text: &str) -> String {
+    let said = person(
+        h,
+        &[
+            "room",
+            "post",
+            text,
+            "--as",
+            "ana",
+            "--at",
+            "2099-01-01T09:00:00Z",
+        ],
+    );
+    let id = said
+        .strip_prefix("held ")
+        .unwrap_or_else(|| panic!("{said}"));
+    id.split_whitespace().next().unwrap().to_string()
+}
+
+/// A home with an indexed note, so the vault has its mark and a post can be held in it.
+fn holding() -> Home {
+    let h = released();
+    h.put(OPEN, "# Plain\n\nwords\n");
+    h.run(&["index"]);
+    h
+}
+
+/// A post held for a time that says `no-ai` is a post like any other: a model's list of held
+/// posts names nothing of it, not its words, its id or a count with it in, and nothing of an
+/// entry brain cannot read. The person sees both.
+#[test]
+fn a_held_post_tagged_no_ai_is_in_no_list_of_a_model() {
+    let h = holding();
+    let tagged = hold(&h, &format!("For bo: the {SECRET} order #no-ai"));
+    let plain = hold(&h, &format!("For bo: the {PLAIN} order"));
+    let held = h.home.path().join("data/room-scheduled");
+    fs::write(held.join("quokkajunk.json"), "not json").unwrap();
+    let out = piped(&h, None, &["room", "scheduled"]);
+    let told = said(&out);
+    assert!(out.status.success(), "{told}");
+    assert_eq!(told.lines().count(), 1, "{told}");
+    assert!(told.contains(PLAIN) && told.contains(&plain), "{told}");
+    let out = piped(&h, None, &["room", "scheduled", "--json"]);
+    let json = String::from_utf8_lossy(&out.stdout).into_owned();
+    let listed: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(listed.as_array().map(Vec::len), Some(1), "{json}");
+    for told in [told, json] {
+        assert!(
+            !told.contains(SECRET) && !told.contains(&tagged) && !told.contains("quokkajunk"),
+            "{told}"
+        );
+    }
+    let theirs = person(&h, &["room", "scheduled"]);
+    for word in [SECRET, tagged.as_str(), PLAIN, "quokkajunk"] {
+        assert!(theirs.contains(word), "{word}: {theirs}");
+    }
+}
+
+/// A model cancelling a tagged held post is answered as for an id that is not held, and nothing
+/// is cancelled. The person at a terminal cancels it.
+#[test]
+fn a_held_post_tagged_no_ai_is_cancelled_by_no_model() {
+    let h = holding();
+    let tagged = hold(&h, &format!("For bo: the {SECRET} order #no-ai"));
+    let file = h
+        .home
+        .path()
+        .join(format!("data/room-scheduled/{tagged}.json"));
+    let missing = uuid::Uuid::new_v4().to_string();
+    let hidden = said(&piped(&h, None, &["room", "cancel", &tagged])).replace(&tagged, "ID");
+    let none = said(&piped(&h, None, &["room", "cancel", &missing])).replace(&missing, "ID");
+    assert_eq!(hidden, none);
+    assert!(file.is_file());
+    assert!(person(&h, &["room", "cancel", &tagged]).contains("cancelled"));
+    assert!(!file.exists());
+}
+
 #[test]
 fn a_gap_the_person_logged_near_a_no_ai_note_names_no_area_to_a_model() {
     let h = released();
