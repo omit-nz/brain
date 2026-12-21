@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use brain_note::norm::fold;
+use brain_note::norm;
 
 use crate::{Index, Noted, recent};
 
@@ -62,6 +62,11 @@ impl fmt::Display for Unresolved {
 }
 
 impl std::error::Error for Unresolved {}
+
+/// A name as `recent` matches it, its accents composed as well.
+fn fold(name: &str) -> String {
+    recent::fold(&norm::fold(name))
+}
 
 impl Index {
     /// The indexed note `target` names; an `Unresolved` error when it names none or several.

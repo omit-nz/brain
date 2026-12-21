@@ -81,6 +81,15 @@ fn a_title_names_a_note_whatever_its_case() {
 }
 
 #[test]
+fn either_sigma_names_a_note() {
+    let text = TEXT.replace("Heron Bins", "ΛΟΓΟΣ");
+    let h = home(&[("3-permanent/ΟΔΟΣ.md", &text)]);
+    for target in ["3-permanent/οδοσ", "λογοσ"] {
+        assert_eq!(h.run(&["show", target]), text, "show {target}");
+    }
+}
+
+#[test]
 fn confirm_moves_the_review_date_and_writes_no_second_note() {
     let h = home(&[(NOTE, TEXT)]);
     let before = files(&h);

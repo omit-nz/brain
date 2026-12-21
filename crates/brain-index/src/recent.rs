@@ -139,7 +139,7 @@ pub(crate) fn stem(path: &str) -> String {
 
 /// A name as notes are matched by it: lowercased, with the final sigma written as the plain one,
 /// since a name typed either way means the same note.
-fn fold(name: &str) -> String {
+pub(crate) fn fold(name: &str) -> String {
     name.to_lowercase().replace('ς', "σ")
 }
 
