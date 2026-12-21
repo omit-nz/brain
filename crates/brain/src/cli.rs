@@ -45,6 +45,7 @@ use crate::out::terminal;
 use crate::plugin;
 use crate::room;
 use crate::scheduled;
+use crate::screen_here;
 use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
 use crate::share;
@@ -290,6 +291,18 @@ enum Command {
         /// Read releases from this folder instead of GitHub (for tests).
         #[arg(long, hide = true)]
         from_dir: Option<PathBuf>,
+    },
+    /// Keep a private record of what is on screen: the switch, pauses, deletes and marks.
+    #[command(hide = !brain::screen_cmd::ready())]
+    Screen {
+        #[command(subcommand)]
+        action: brain::screen_cmd::ScreenAction,
+    },
+    /// Show or hide the tray, which screen context records only beside.
+    #[command(hide = !brain::screen_cmd::ready())]
+    Tray {
+        #[command(subcommand)]
+        action: brain::screen_cmd::TrayAction,
     },
     /// Run the daemon at every login, and now (macOS).
     Start,
@@ -1003,6 +1016,17 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
             None => update(dirs, check, update::GitHub),
         },
+        Command::Screen { action } => {
+            println!(
+                "{}",
+                terminal(&screen_here::screen(dirs, action, clock.now())?)
+            );
+            Ok(())
+        }
+        Command::Tray { action } => {
+            println!("{}", terminal(&screen_here::tray(action)?));
+            Ok(())
+        }
         Command::Start => {
             println!("{}", terminal(&started(&start(dirs)?)));
             Ok(())
@@ -2137,6 +2161,7 @@ pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
     let agent = launchctl()?;
     let log = agent.home.join("Library/Logs/brain/daemon.log");
     agent.start(&service::plist(&exe, &log, agent.brain_home.as_deref()))?;
+    screen_here::tray_with_brain(false);
     offer::updating_started(&dirs.data);
     Ok(log)
 }
@@ -2196,6 +2221,7 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
             );
         }
         // The new release is in place either way, so a daemon left as it was is only said.
+        screen_here::tray_with_brain(true);
         match launchctl().and_then(|agent| Ok(agent.restart_if_loaded()?)) {
             Ok(true) => println!("restarted the daemon"),
             Ok(false) => {}

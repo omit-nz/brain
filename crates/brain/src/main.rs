@@ -35,6 +35,7 @@ mod room_guard;
 mod room_watch;
 mod runtime;
 mod scheduled;
+mod screen_here;
 mod sessions;
 mod setup;
 mod share;

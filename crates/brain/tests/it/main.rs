@@ -36,6 +36,7 @@ mod room;
 mod room_guard;
 mod room_watch;
 mod scheduled;
+mod screen;
 mod service;
 mod sessions;
 mod setup;
@@ -84,6 +85,8 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("BRAIN_OPEN", user.join("no-open"))
         // Nor the `agy` of whoever runs them.
         .env("BRAIN_AGY", user.join("no-agy"))
+        // Nor a screen context released by whoever runs them.
+        .env_remove("BRAIN_TEST_SCREEN_READY")
         // Nor the session of a Claude Code that is running the tests.
         .env_remove("CLAUDE_CODE_SESSION_ID");
     c
