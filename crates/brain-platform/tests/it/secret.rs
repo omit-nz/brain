@@ -1,5 +1,5 @@
-//! The secret store's interface as the plan freezes it. These pin names and signatures only: the
-//! behaviour comes with Task 9, and none of it is called here.
+//! The secret store's interface as the plan freezes it, and on macOS one round trip through the
+//! real login keychain, which a store that needs a provisioning profile could not make.
 
 use std::io;
 
@@ -20,4 +20,27 @@ fn the_secret_store_keeps_its_four_signatures() {
 #[test]
 fn every_secret_lives_under_one_service() {
     assert_eq!(SERVICE, "nz.omit.brain.sync");
+}
+
+/// The test binary is not signed with a provisioning profile, as brain is not: Apple's protected
+/// store refuses both with -34018, the login keychain takes them.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_mac_keychain_keeps_and_forgets_a_feed_key() {
+    use secret::Service;
+    let home = tempfile::tempdir().unwrap();
+    let dirs = Dirs::from_home(home.path());
+    let name = "round-trip-test";
+    secret::store_in(Service::Feed, &dirs, name, b"not a real key").unwrap();
+    let back = secret::load_in(Service::Feed, &dirs, name).unwrap();
+    secret::forget_in(Service::Feed, &dirs, name).unwrap();
+    assert_eq!(
+        back.as_deref().map(Vec::as_slice),
+        Some(&b"not a real key"[..])
+    );
+    assert!(
+        secret::load_in(Service::Feed, &dirs, name)
+            .unwrap()
+            .is_none()
+    );
 }

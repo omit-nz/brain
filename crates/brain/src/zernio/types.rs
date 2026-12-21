@@ -16,6 +16,21 @@ pub(crate) struct Account {
     pub followers: Option<f64>,
 }
 
+impl Account {
+    /// `@name`, however Zernio wrote it: its examples carry the `@`, so one is never doubled.
+    pub(crate) fn handle(&self) -> Option<String> {
+        let name = self.username.as_deref()?.trim_start_matches('@');
+        (!name.is_empty()).then(|| format!("@{name}"))
+    }
+
+    /// The handle, else the display name, else the id.
+    pub(crate) fn name(&self) -> String {
+        self.handle()
+            .or_else(|| self.display_name.clone())
+            .unwrap_or_else(|| self.id.clone())
+    }
+}
+
 /// An account as a post names it: its id, or the account itself.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
@@ -43,6 +58,10 @@ pub(crate) struct Target {
     /// The platform's own id once it went out, when Zernio gives it.
     #[serde(rename = "platformPostId")]
     pub platform_post_id: Option<String>,
+    /// This platform's own state: pending, processing, uploading, published, failed, cancelled.
+    pub status: Option<String>,
+    #[serde(rename = "publishedAt")]
+    pub published_at: Option<String>,
 }
 
 /// A post booked through Zernio.
@@ -53,6 +72,11 @@ pub(crate) struct Post {
     pub content: Option<String>,
     #[serde(rename = "scheduledFor")]
     pub scheduled_for: Option<String>,
+    /// Set once the post went out; a post published at once may have no `scheduledFor`.
+    #[serde(rename = "publishedAt")]
+    pub published_at: Option<String>,
+    /// draft, pending_approval, scheduled, publishing, published, partial, failed, cancelled.
+    pub status: Option<String>,
     #[serde(default)]
     pub platforms: Vec<Target>,
 }
@@ -73,7 +97,11 @@ pub(crate) struct ExternalPost {
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct PlatformNumbers {
     pub platform: String,
+    /// `published` or `failed`: whether the post went out here.
     pub status: Option<String>,
+    /// `synced`, `pending` or `unavailable`: whether the numbers are in yet.
+    #[serde(rename = "syncStatus")]
+    pub sync_status: Option<String>,
     #[serde(rename = "accountId")]
     pub account: Option<AccountRef>,
     #[serde(rename = "errorMessage")]

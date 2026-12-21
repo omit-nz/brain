@@ -1,77 +1,129 @@
 //! Reading a line the person types without showing it, such as a key pasted into a terminal.
 
-use std::io::{self, BufRead, IsTerminal};
+use std::io::{self, BufRead, IsTerminal, Read};
 
 use zeroize::Zeroizing;
 
-/// One line of standard input, its buffer wiped when dropped. When standard input is a terminal
-/// the typing is not shown, and echo comes back however the read ends; piped input is read as it
-/// is.
+/// One line of standard input, held in a buffer that is zeroed when it is dropped (copies the
+/// system or the terminal made along the way are not). When standard input is a terminal the
+/// typing is not shown, and the terminal is put back as it was however the read ends: Enter,
+/// end of input, an error, or Ctrl-C, which ends the read with `ErrorKind::Interrupted` instead of
+/// stopping the process with echo still off. Piped input is read as it is.
 pub fn read_line_hidden() -> io::Result<Zeroizing<String>> {
     let stdin = io::stdin();
-    let mut line = Zeroizing::new(String::new());
     if !stdin.is_terminal() {
+        let mut line = Zeroizing::new(String::new());
         stdin.lock().read_line(&mut line)?;
         return Ok(line);
     }
-    let echo = EchoOff::new()?;
-    let read = stdin.lock().read_line(&mut line);
-    drop(echo);
+    let quiet = Quiet::new(&stdin)?;
+    let read = take_line(stdin.lock());
+    drop(quiet);
     // The Enter that ended the line was not shown either.
     eprintln!();
-    read?;
-    Ok(line)
+    read
 }
 
-/// Echo off on standard input until dropped.
+/// Bytes up to Enter, read one at a time as a terminal with line editing off sends them. Backspace
+/// takes back one character and Ctrl-U the whole line; Ctrl-C stops the read.
+fn take_line(mut from: impl Read) -> io::Result<Zeroizing<String>> {
+    let mut bytes = Zeroizing::new(Vec::new());
+    let mut one = [0u8; 1];
+    loop {
+        match from.read(&mut one) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+        match one[0] {
+            b'\r' | b'\n' => break,
+            0x03 => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "stopped with Ctrl-C",
+                ));
+            }
+            0x04 if bytes.is_empty() => break,
+            0x7f | 0x08 => {
+                // One character, which in UTF-8 is its continuation bytes and the byte before.
+                while bytes.last().is_some_and(|b| b & 0xc0 == 0x80) {
+                    bytes.pop();
+                }
+                bytes.pop();
+            }
+            0x15 => bytes.clear(),
+            b => bytes.push(b),
+        }
+        one[0] = 0;
+    }
+    let text = String::from_utf8(std::mem::take(&mut *bytes)).map_err(|e| {
+        // Zeroed before it is dropped, as `bytes` would have been.
+        let _ = Zeroizing::new(e.into_bytes());
+        io::Error::new(io::ErrorKind::InvalidData, "the line typed is not UTF-8")
+    })?;
+    Ok(Zeroizing::new(text))
+}
+
+/// The terminal on `fd` with echo, line editing and signal keys off until dropped, so a Ctrl-C
+/// reaches `take_line` as a byte and the terminal is put back by this drop, not left as it was.
 #[cfg(unix)]
-struct EchoOff(rustix::termios::Termios);
+struct Quiet<F: rustix::fd::AsFd> {
+    fd: F,
+    before: rustix::termios::Termios,
+}
 
 #[cfg(unix)]
-impl EchoOff {
-    fn new() -> io::Result<EchoOff> {
-        use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
-        let before = tcgetattr(io::stdin())?;
+impl<F: rustix::fd::AsFd> Quiet<F> {
+    fn new(fd: F) -> io::Result<Quiet<F>> {
+        use rustix::termios::{
+            LocalModes, OptionalActions, SpecialCodeIndex, tcgetattr, tcsetattr,
+        };
+        let before = tcgetattr(&fd)?;
         let mut quiet = before.clone();
-        quiet.local_modes.remove(LocalModes::ECHO);
-        tcsetattr(io::stdin(), OptionalActions::Now, &quiet)?;
-        Ok(EchoOff(before))
+        quiet
+            .local_modes
+            .remove(LocalModes::ECHO | LocalModes::ICANON | LocalModes::ISIG);
+        quiet.special_codes[SpecialCodeIndex::VMIN] = 1;
+        quiet.special_codes[SpecialCodeIndex::VTIME] = 0;
+        tcsetattr(&fd, OptionalActions::Now, &quiet)?;
+        Ok(Quiet { fd, before })
     }
 }
 
 #[cfg(unix)]
-impl Drop for EchoOff {
+impl<F: rustix::fd::AsFd> Drop for Quiet<F> {
     fn drop(&mut self) {
         use rustix::termios::{OptionalActions, tcsetattr};
-        let _ = tcsetattr(io::stdin(), OptionalActions::Now, &self.0);
+        let _ = tcsetattr(&self.fd, OptionalActions::Now, &self.before);
     }
 }
 
 #[cfg(windows)]
-struct EchoOff(windows_sys::Win32::Foundation::HANDLE, u32);
+struct Quiet(windows_sys::Win32::Foundation::HANDLE, u32);
 
 #[cfg(windows)]
-impl EchoOff {
-    fn new() -> io::Result<EchoOff> {
+impl Quiet {
+    fn new(_: &io::Stdin) -> io::Result<Quiet> {
         use windows_sys::Win32::System::Console::{
-            ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+            ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT, GetConsoleMode,
+            GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
         };
+        let off = ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT;
         // SAFETY: the standard input handle of this process, and a mode read into a local.
         unsafe {
             let handle = GetStdHandle(STD_INPUT_HANDLE);
             let mut mode = 0;
-            if GetConsoleMode(handle, &mut mode) == 0
-                || SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT) == 0
-            {
+            if GetConsoleMode(handle, &mut mode) == 0 || SetConsoleMode(handle, mode & !off) == 0 {
                 return Err(io::Error::last_os_error());
             }
-            Ok(EchoOff(handle, mode))
+            Ok(Quiet(handle, mode))
         }
     }
 }
 
 #[cfg(windows)]
-impl Drop for EchoOff {
+impl Drop for Quiet {
     fn drop(&mut self) {
         use windows_sys::Win32::System::Console::SetConsoleMode;
         // SAFETY: the handle and mode `new` read.
@@ -83,11 +135,73 @@ impl Drop for EchoOff {
 
 /// A system with no way brain knows to turn echo off: the line is read as it is typed.
 #[cfg(not(any(unix, windows)))]
-struct EchoOff;
+struct Quiet;
 
 #[cfg(not(any(unix, windows)))]
-impl EchoOff {
-    fn new() -> io::Result<EchoOff> {
-        Ok(EchoOff)
+impl Quiet {
+    fn new(_: &io::Stdin) -> io::Result<Quiet> {
+        Ok(Quiet)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_ends_at_enter_and_takes_back_what_was_rubbed_out() {
+        let got = take_line(&b"ab\x7fc\xc3\xa9\x7fd\rrest"[..]).unwrap();
+        assert_eq!(got.as_str(), "acd");
+        let got = take_line(&b"wrong\x15right\n"[..]).unwrap();
+        assert_eq!(got.as_str(), "right");
+    }
+
+    #[test]
+    fn ctrl_c_stops_the_read() {
+        let e = take_line(&b"half a key\x03more\n"[..]).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::Interrupted);
+    }
+
+    /// The old guard turned echo off and left Ctrl-C to the terminal, whose signal ends the process
+    /// before any drop runs. Here Ctrl-C is a byte the read stops at, and the drop that follows
+    /// puts every mode back, on a real terminal's modes.
+    #[cfg(unix)]
+    #[test]
+    fn ctrl_c_at_the_hidden_prompt_puts_echo_back() {
+        use rustix::fs::{Mode, OFlags, open};
+        use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+        use rustix::termios::{LocalModes, tcgetattr};
+
+        let main = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        grantpt(&main).unwrap();
+        unlockpt(&main).unwrap();
+        let name = ptsname(&main, Vec::new()).unwrap();
+        let side = open(
+            name.as_c_str(),
+            OFlags::RDWR | OFlags::NOCTTY,
+            Mode::empty(),
+        )
+        .unwrap();
+        let before = tcgetattr(&side).unwrap();
+        let on = LocalModes::ECHO | LocalModes::ICANON | LocalModes::ISIG;
+        assert!(before.local_modes.contains(on), "{:?}", before.local_modes);
+
+        let quiet = Quiet::new(&side).unwrap();
+        let during = tcgetattr(&side).unwrap();
+        assert!(
+            !during.local_modes.intersects(on),
+            "{:?}",
+            during.local_modes
+        );
+        rustix::io::write(&main, b"zk_half\x03").unwrap();
+        let read = take_line(std::fs::File::from(side.try_clone().unwrap()));
+        assert_eq!(read.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        drop(quiet);
+
+        let after = tcgetattr(&side).unwrap();
+        assert_eq!(
+            after.local_modes, before.local_modes,
+            "the terminal was not put back"
+        );
     }
 }

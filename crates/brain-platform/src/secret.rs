@@ -11,15 +11,35 @@ use zeroize::Zeroizing;
 
 use crate::dirs::Dirs;
 
-/// The service every item is kept under. The account name carries a hash of the data folder, so a
-/// scratch `BRAIN_HOME` never reads the real seed.
+/// The service sync's items are kept under. The account name carries a hash of the data folder, so
+/// a scratch `BRAIN_HOME` never reads the real seed.
 pub const SERVICE: &str = "nz.omit.brain.sync";
+
+/// The service a feed's keys are kept under, apart from sync's, so neither can read or replace
+/// the other's item, even under the same name.
+pub const FEED_SERVICE: &str = "nz.omit.brain.feed";
+
+/// Which of brain's services an item lives under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    Sync,
+    Feed,
+}
+
+impl Service {
+    pub fn name(self) -> &'static str {
+        match self {
+            Service::Sync => SERVICE,
+            Service::Feed => FEED_SERVICE,
+        }
+    }
+}
 
 /// This system's store, or why there is none.
 fn system_store() -> io::Result<Arc<CredentialStore>> {
     #[cfg(target_os = "macos")]
     let made =
-        apple_native_keyring_store::protected::Store::new().map(|s| s as Arc<CredentialStore>);
+        apple_native_keyring_store::keychain::Store::new().map(|s| s as Arc<CredentialStore>);
     #[cfg(windows)]
     let made = windows_native_keyring_store::Store::new().map(|s| s as Arc<CredentialStore>);
     #[cfg(target_os = "linux")]
@@ -46,35 +66,116 @@ fn refused(e: Error) -> io::Error {
     io::Error::new(kind, format!("the system's secret store: {why}"))
 }
 
-/// The item `name` of this data folder.
-fn entry(dirs: &Dirs, name: &str) -> io::Result<Entry> {
+/// The item `name` of this data folder under `service`, in `store`.
+fn entry(
+    store: &Arc<CredentialStore>,
+    service: Service,
+    dirs: &Dirs,
+    name: &str,
+) -> io::Result<Entry> {
     let folder: String = Sha256::digest(dirs.data.to_string_lossy().as_bytes())[..8]
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    Entry::new_in_store(&system_store()?, SERVICE, &format!("{name}.{folder}")).map_err(refused)
+    Entry::new_in_store(store, service.name(), &format!("{name}.{folder}")).map_err(refused)
 }
 
-pub fn store(dirs: &Dirs, name: &str, secret: &[u8]) -> io::Result<()> {
-    entry(dirs, name)?.set_secret(secret).map_err(refused)
+fn set(e: &Entry, secret: &[u8]) -> io::Result<()> {
+    e.set_secret(secret).map_err(refused)
 }
 
-pub fn load(dirs: &Dirs, name: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    match entry(dirs, name)?.get_secret() {
+fn get(e: &Entry) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    match e.get_secret() {
         Ok(bytes) => Ok(Some(Zeroizing::new(bytes))),
         Err(Error::NoEntry) => Ok(None),
         Err(e) => Err(refused(e)),
     }
 }
 
-pub fn forget(dirs: &Dirs, name: &str) -> io::Result<()> {
-    match entry(dirs, name)?.delete_credential() {
+fn delete(e: &Entry) -> io::Result<()> {
+    match e.delete_credential() {
         Ok(()) | Err(Error::NoEntry) => Ok(()),
         Err(e) => Err(refused(e)),
     }
 }
 
+pub fn store(dirs: &Dirs, name: &str, secret: &[u8]) -> io::Result<()> {
+    store_in(Service::Sync, dirs, name, secret)
+}
+
+pub fn load(dirs: &Dirs, name: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    load_in(Service::Sync, dirs, name)
+}
+
+pub fn forget(dirs: &Dirs, name: &str) -> io::Result<()> {
+    forget_in(Service::Sync, dirs, name)
+}
+
+pub fn store_in(service: Service, dirs: &Dirs, name: &str, secret: &[u8]) -> io::Result<()> {
+    set(&entry(&system_store()?, service, dirs, name)?, secret)
+}
+
+pub fn load_in(
+    service: Service,
+    dirs: &Dirs,
+    name: &str,
+) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    get(&entry(&system_store()?, service, dirs, name)?)
+}
+
+pub fn forget_in(service: Service, dirs: &Dirs, name: &str) -> io::Result<()> {
+    delete(&entry(&system_store()?, service, dirs, name)?)
+}
+
 /// A hash of this machine's id. A seed whose stored hash is not this one was copied here.
 pub fn machine_hash() -> [u8; 32] {
     todo!("Task 9")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dirs() -> Dirs {
+        Dirs::from_home(std::path::Path::new("/nowhere/brain-home"))
+    }
+
+    #[test]
+    fn feed_and_sync_never_read_each_other() {
+        let store: Arc<CredentialStore> = keyring_core::mock::Store::new().unwrap();
+        let d = dirs();
+        let at = |service| entry(&store, service, &d, "same-name").unwrap();
+        set(&at(Service::Feed), b"feed secret").unwrap();
+        assert_eq!(
+            get(&at(Service::Sync)).unwrap(),
+            None,
+            "sync read the feed's item"
+        );
+        set(&at(Service::Sync), b"sync secret").unwrap();
+        assert_eq!(
+            get(&at(Service::Feed)).unwrap().unwrap().as_slice(),
+            b"feed secret"
+        );
+        delete(&at(Service::Sync)).unwrap();
+        assert_eq!(
+            get(&at(Service::Feed)).unwrap().unwrap().as_slice(),
+            b"feed secret"
+        );
+        assert_ne!(Service::Feed.name(), Service::Sync.name());
+        assert_eq!(Service::Sync.name(), SERVICE);
+    }
+
+    #[test]
+    fn each_brain_home_has_its_own_item() {
+        let store: Arc<CredentialStore> = keyring_core::mock::Store::new().unwrap();
+        let real = dirs();
+        let scratch = Dirs::from_home(std::path::Path::new("/nowhere/scratch-home"));
+        set(&entry(&store, Service::Feed, &real, "k").unwrap(), b"real").unwrap();
+        let other = entry(&store, Service::Feed, &scratch, "k").unwrap();
+        assert_eq!(
+            get(&other).unwrap(),
+            None,
+            "a scratch home read the real home's item"
+        );
+    }
 }

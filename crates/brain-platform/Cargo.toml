@@ -25,13 +25,16 @@ directories.workspace = true
 jiff.workspace = true
 tempfile.workspace = true
 zeroize = "1"
-# Not the `keyring` crate: its default feature uses the old macOS file keychain, which has no
-# access policy. One store crate a system, each behind `secret`.
+# Not the `keyring` crate: one store crate a system, each behind `secret`.
 keyring-core = { version = "1.1", optional = true }
 sha2 = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-apple-native-keyring-store = { version = "1.0.3", features = ["protected"], optional = true }
+# The login keychain (`keychain`), not Apple's protected data store (`protected`): that one needs an
+# app signed with a provisioning profile and refuses a command-line tool with -34018 (a required
+# entitlement is missing). brain is signed with a Developer ID and no entitlements, so a keychain
+# item's access list trusts the signed brain that wrote it.
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"], optional = true }
@@ -51,6 +54,10 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 
 [dev-dependencies]
 brain-platform = { path = ".", features = ["secret"] }
+
+# The hidden prompt's test reads through a pseudo-terminal, so its terminal modes are real ones.
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1.1", features = ["pty"] }
 
 # The screen tests answer as logind and the accessibility launcher do, over a socket pair.
 [target.'cfg(target_os = "linux")'.dev-dependencies]

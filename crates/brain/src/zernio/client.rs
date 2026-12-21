@@ -18,7 +18,7 @@ use super::Key;
 use super::types::Cursor;
 pub(crate) use super::types::{
     Account, Accounts, Analytics, ExternalPost, ExternalPosts, Numbers, PlatformNumbers, Post,
-    Posts,
+    Posts, Target,
 };
 
 /// Where Zernio's API is. API v1 is supported until 7 Mar 2027; native posts are read from v2.
@@ -134,8 +134,11 @@ impl Pace for RealPace {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Answer<T> {
     Ready(T),
-    /// Zernio is still collecting the numbers (202 or 424): not zero, not yet.
+    /// Zernio is still collecting the numbers, or the post is still going out (202): not zero,
+    /// not yet.
     Pending,
+    /// The post failed to go out on every platform, so it has no numbers (424).
+    Failed,
     /// The quota is used up until this time, as Zernio wrote it.
     Quota(String),
 }
@@ -167,10 +170,19 @@ impl std::error::Error for Error {}
 
 /// `text` with every copy of the key taken out.
 pub(crate) fn redact(text: &str, key: &Key) -> String {
-    if key.expose().is_empty() {
+    let key = key.expose();
+    if key.is_empty() {
         return text.to_string();
     }
-    text.replace(key.expose(), "[key]")
+    let mut text = text.replace(key, "[key]");
+    // A JSON value turned back into text escapes a quote or backslash in the key, so the key
+    // as typed is no longer in it; take that form out too.
+    let json = serde_json::to_string(key).unwrap_or_default();
+    let json = json.trim_matches('"');
+    if json != key && !json.is_empty() {
+        text = text.replace(json, "[key]");
+    }
+    text
 }
 
 /// A path or query value with everything but letters, digits and `-_.~` escaped.
@@ -237,6 +249,12 @@ impl<'a> Client<'a> {
         sent.push_back(now);
     }
 
+    /// An answer brain could not read, with the key taken out where the text is built: serde
+    /// quotes the value it could not read, and that value can be anything Zernio sent.
+    fn shape(&self, why: &str) -> Error {
+        Error::Shape(redact(why, self.key))
+    }
+
     /// The body at `base` + `path`, read as JSON, or why there is none.
     fn get(&self, base: &str, path: &str) -> Result<Answer<Value>, Error> {
         let url = format!("{}{path}", base.trim_end_matches('/'));
@@ -272,11 +290,12 @@ impl<'a> Client<'a> {
                     self.pace.wait_ms(wait * 1000);
                 }
                 429 => return Err(Error::Busy),
-                202 | 424 => return Ok(Answer::Pending),
+                202 => return Ok(Answer::Pending),
+                424 => return Ok(Answer::Failed),
                 200..=299 => {
                     return json
                         .map(Answer::Ready)
-                        .ok_or_else(|| Error::Shape(format!("{path} did not answer JSON")));
+                        .ok_or_else(|| self.shape(&format!("{path} did not answer JSON")));
                 }
                 status => {
                     return Err(Error::Status {
@@ -294,9 +313,10 @@ impl<'a> Client<'a> {
     fn read<T: DeserializeOwned>(&self, base: &str, path: &str) -> Result<Answer<T>, Error> {
         Ok(match self.get(base, path)? {
             Answer::Ready(v) => Answer::Ready(
-                serde_json::from_value(v).map_err(|e| Error::Shape(format!("{path}: {e}")))?,
+                serde_json::from_value(v).map_err(|e| self.shape(&format!("{path}: {e}")))?,
             ),
             Answer::Pending => Answer::Pending,
+            Answer::Failed => Answer::Failed,
             Answer::Quota(at) => Answer::Quota(at),
         })
     }
@@ -306,6 +326,7 @@ impl<'a> Client<'a> {
             match self.read::<Accounts>(self.api.v1, &accounts_path())? {
                 Answer::Ready(a) => Answer::Ready(a.accounts),
                 Answer::Pending => Answer::Pending,
+                Answer::Failed => Answer::Failed,
                 Answer::Quota(at) => Answer::Quota(at),
             },
         )
@@ -318,6 +339,7 @@ impl<'a> Client<'a> {
             let got = match self.read::<Posts>(self.api.v1, &posts_path(page))? {
                 Answer::Ready(p) => p,
                 Answer::Pending => return Ok(Answer::Pending),
+                Answer::Failed => return Ok(Answer::Failed),
                 Answer::Quota(at) => return Ok(Answer::Quota(at)),
             };
             all.extend(got.posts);
@@ -337,6 +359,7 @@ impl<'a> Client<'a> {
             let got = match self.read::<ExternalPosts>(self.api.v2, &path)? {
                 Answer::Ready(p) => p,
                 Answer::Pending => return Ok(Answer::Pending),
+                Answer::Failed => return Ok(Answer::Failed),
                 Answer::Quota(at) => return Ok(Answer::Quota(at)),
             };
             all.extend(got.data);
@@ -357,6 +380,7 @@ impl<'a> Client<'a> {
             match self.read::<Analytics>(self.api.v1, &analytics_path(post))? {
                 Answer::Ready(a) => Answer::Ready(a.platforms),
                 Answer::Pending => Answer::Pending,
+                Answer::Failed => Answer::Failed,
                 Answer::Quota(at) => Answer::Quota(at),
             },
         )

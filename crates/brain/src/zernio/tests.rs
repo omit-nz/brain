@@ -119,54 +119,77 @@ impl Secrets for FakeSecrets {
     }
 }
 
-const ACCOUNTS: &str = r#"{"accounts":[
-  {"_id":"acc_ig","platform":"instagram","username":"garden.notes","displayName":"Garden Notes","followersCount":1520},
-  {"_id":"acc_yt","platform":"youtube","displayName":"Garden Notes Video"},
-  {"_id":"acc_other","platform":"instagram","username":"side.project","followersCount":80}]}"#;
+/// Shapes as Zernio's published OpenAPI gives them (v1 for accounts, posts and analytics, v2 for
+/// external posts); every value is invented. Usernames carry their `@`, as the spec's examples do.
+pub(super) const ACCOUNTS: &str = r#"{"accounts":[
+  {"_id":"acc_ig","platform":"instagram","profileId":{"_id":"prof_1","name":"Garden","slug":"garden"},
+   "username":"@garden.notes","displayName":"Garden Notes","isActive":true,"followersCount":1520},
+  {"_id":"acc_yt","platform":"youtube","profileId":{"_id":"prof_1","name":"Garden","slug":"garden"},
+   "displayName":"Garden Notes Video","isActive":true},
+  {"_id":"acc_other","platform":"instagram","profileId":{"_id":"prof_2","name":"Side","slug":"side"},
+   "username":"@side.project","isActive":true,"followersCount":80}],
+ "hasAnalyticsAccess":true}"#;
 
 /// Two pages. Page 1: a post to Instagram and YouTube, one to Instagram that Zernio is still
-/// counting, one on an account not ticked. Page 2: a LinkedIn only post, one with no slot, and
-/// one the week after.
+/// counting, one on an account not ticked. Page 2: a LinkedIn only post, a draft with no time,
+/// and one booked for the week after.
 pub(super) const POSTS_1: &str = r#"{"posts":[
-  {"_id":"p1","content":"Planting the | winter beds today","scheduledFor":"2026-12-15T09:00:00.000Z",
-   "platforms":[{"platform":"instagram","status":"published","accountId":"acc_ig","platformPostId":"ig1"},
-                {"platform":"youtube","status":"published","accountId":{"_id":"acc_yt"}}]},
-  {"_id":"p2","content":"Seed swap this weekend","scheduledFor":"2026-12-17T18:30:00.000Z",
+  {"_id":"p1","content":"Planting the | winter beds today","status":"published",
+   "scheduledFor":"2026-12-15T09:00:00.000Z","publishedAt":"2026-12-15T09:00:05.000Z",
+   "platforms":[{"platform":"instagram","status":"published","accountId":"acc_ig","platformPostId":"ig1",
+                 "publishedAt":"2026-12-15T09:00:05.000Z"},
+                {"platform":"youtube","status":"published","publishedAt":"2026-12-15T09:00:06.000Z",
+                 "accountId":{"_id":"acc_yt","platform":"youtube","profileId":"prof_1","isActive":true}}]},
+  {"_id":"p2","content":"Seed swap this weekend","status":"published",
+   "scheduledFor":"2026-12-17T18:30:00.000Z","publishedAt":"2026-12-17T18:30:04.000Z",
    "platforms":[{"platform":"instagram","status":"published","accountId":"acc_ig"}]},
-  {"_id":"p3","content":"Side project","scheduledFor":"2026-12-16T10:00:00.000Z",
+  {"_id":"p3","content":"Side project","status":"published","scheduledFor":"2026-12-16T10:00:00.000Z",
    "platforms":[{"platform":"instagram","status":"published","accountId":"acc_other"}]}],
- "pagination":{"pages":2}}"#;
-const POSTS_2: &str = r#"{"posts":[
-  {"_id":"p4","content":"Only on another network","scheduledFor":"2026-12-16T10:00:00.000Z",
+ "pagination":{"page":1,"limit":100,"total":6,"pages":2}}"#;
+pub(super) const POSTS_2: &str = r#"{"posts":[
+  {"_id":"p4","content":"Only on another network","status":"published","scheduledFor":"2026-12-16T10:00:00.000Z",
    "platforms":[{"platform":"linkedin","status":"published","accountId":"acc_ig"}]},
-  {"_id":"p5","content":"No slot","platforms":[{"platform":"instagram","accountId":"acc_ig"}]},
-  {"_id":"p6","content":"Next week","scheduledFor":"2026-12-22T10:00:00.000Z",
-   "platforms":[{"platform":"instagram","accountId":"acc_ig"}]}],
- "pagination":{"pages":2}}"#;
-/// Metric names as invented here: Instagram's `likes`, `comments`, `reach`, `saved`, `views`
-/// as null; YouTube's `likeCount`, `commentCount`, `viewCount`.
-const P1_NUMBERS: &str = r#"{"platformAnalytics":[
-  {"platform":"instagram","status":"published","accountId":"acc_ig","platformPostId":"ig1",
-   "analytics":{"likes":42,"comments":5,"reach":610,"saved":7,"views":null}},
-  {"platform":"youtube","status":"published","accountId":"acc_yt","platformPostId":"yt1",
-   "analytics":{"likeCount":9,"commentCount":0,"viewCount":233}}]}"#;
+  {"_id":"p5","content":"An idea for later","status":"draft",
+   "platforms":[{"platform":"instagram","status":"pending","accountId":"acc_ig"}]},
+  {"_id":"p6","content":"Next week","status":"scheduled","scheduledFor":"2026-12-22T10:00:00.000Z",
+   "platforms":[{"platform":"instagram","status":"pending","accountId":"acc_ig"}]}],
+ "pagination":{"page":2,"limit":100,"total":6,"pages":2}}"#;
+/// The single post answer: each platform's `status` (published or failed) and `syncStatus`
+/// (synced, pending or unavailable). Instagram's `views` is null.
+pub(super) const P1_NUMBERS: &str = r#"{"postId":"p1","status":"published","syncStatus":"synced","platformAnalytics":[
+  {"platform":"instagram","status":"published","syncStatus":"synced","accountId":"acc_ig",
+   "platformPostId":"ig1","errorMessage":null,
+   "analytics":{"likes":42,"comments":5,"reach":610,"saves":7,"views":null}},
+  {"platform":"youtube","status":"published","syncStatus":"synced","accountId":"acc_yt",
+   "platformPostId":"yt1","errorMessage":null,
+   "analytics":{"likes":9,"comments":0,"views":233}}]}"#;
+/// What a 202 holds: the post still syncing.
+pub(super) const P2_SYNCING: &str = r#"{"postId":"p2","status":"published","syncStatus":"pending",
+ "message":"Analytics are being synced.","platformAnalytics":[
+  {"platform":"instagram","status":"published","syncStatus":"pending","accountId":"acc_ig","analytics":null}]}"#;
 
-/// Native posts, API v2 shape as Zernio's docs give it (no example body was published, so this is
-/// written from the field list). `n_dup` is the Instagram copy of booked p1 (same
-/// `platformPostId`), `n1` is published natively this week, `n_old` the week before.
-const NATIVE_IG: &str = r#"{"data":[
+/// Native posts, API v2, every field the spec requires. `n_dup` is the Instagram copy of booked
+/// p1 (same `platformPostId`), `n1` is published natively this week, `n_old` the week before.
+pub(super) const NATIVE_IG: &str = r#"{"data":[
   {"id":"n_dup","platform":"instagram","platformPostId":"ig1","platformPostUrl":null,
-   "content":"Planting the winter beds today","publishedAt":"2026-12-15T09:00:05.000Z","mediaItems":[]},
+   "content":"Planting the winter beds today","publishedAt":"2026-12-15T09:00:05.000Z",
+   "mediaType":null,"thumbnailUrl":null,"mediaItems":[],"mediaProductType":null,
+   "isAiGenerated":null,"isSharedToFeed":null,"mediaAudioType":null},
   {"id":"n1","platform":"instagram","platformPostId":"ig9","platformPostUrl":null,
-   "content":"Frost on the kale this morning","publishedAt":"2026-12-18T07:15:00.000Z","mediaItems":[]}],
+   "content":"Frost on the kale this morning","publishedAt":"2026-12-18T07:15:00.000Z",
+   "mediaType":null,"thumbnailUrl":null,"mediaItems":[],"mediaProductType":null,
+   "isAiGenerated":null,"isSharedToFeed":null,"mediaAudioType":null}],
  "pagination":{"nextCursor":"c2","hasMore":true}}"#;
-const NATIVE_IG_2: &str = r#"{"data":[
+pub(super) const NATIVE_IG_2: &str = r#"{"data":[
   {"id":"n_old","platform":"instagram","platformPostId":"ig8","platformPostUrl":null,
-   "content":"Last week","publishedAt":"2026-12-09T07:15:00.000Z","mediaItems":[]}],
+   "content":"Last week","publishedAt":"2026-12-09T07:15:00.000Z",
+   "mediaType":null,"thumbnailUrl":null,"mediaItems":[],"mediaProductType":null,
+   "isAiGenerated":null,"isSharedToFeed":null,"mediaAudioType":null}],
  "pagination":{"nextCursor":null,"hasMore":false}}"#;
-const NONE_V2: &str = r#"{"data":[],"pagination":{"nextCursor":null,"hasMore":false}}"#;
-const N1_NUMBERS: &str = r#"{"platformAnalytics":[
-  {"platform":"instagram","accountId":"acc_ig","analytics":{"likes":30,"comments":2,"reach":400}}]}"#;
+pub(super) const NONE_V2: &str = r#"{"data":[],"pagination":{"nextCursor":null,"hasMore":false}}"#;
+pub(super) const N1_NUMBERS: &str = r#"{"postId":"n1","status":"published","syncStatus":"synced","isExternal":true,
+ "platformAnalytics":[{"platform":"instagram","status":"published","syncStatus":"synced",
+  "accountId":"acc_ig","analytics":{"likes":30,"comments":2,"reach":400}}]}"#;
 
 pub(super) fn fake() -> Fake {
     Fake::default()
@@ -174,7 +197,7 @@ pub(super) fn fake() -> Fake {
         .on("/posts?limit=100&page=1", 200, POSTS_1)
         .on("/posts?limit=100&page=2", 200, POSTS_2)
         .on("/analytics?postId=p1", 200, P1_NUMBERS)
-        .on("/analytics?postId=p2", 202, r#"{"message":"syncing"}"#)
+        .on("/analytics?postId=p2", 202, P2_SYNCING)
         .on("/analytics?postId=n1", 200, N1_NUMBERS)
         .on_v2("/accounts/acc_ig/external-posts?limit=100", 200, NATIVE_IG)
         .on_v2(
@@ -237,15 +260,17 @@ fn pull_maps_posts_and_numbers_from_recorded_responses() {
     );
     assert!(!text.contains("Only on another network"), "{text}");
     assert!(!text.contains("Next week"), "{text}");
-    assert!(
-        text.contains("1 booked posts have no scheduled time"),
-        "{text}"
-    );
+    // A draft with no time is in no week, and is not a post that lost its time.
+    assert!(!text.contains("An idea for later"), "{text}");
+    assert!(!text.contains("have no time"), "{text}");
+    assert!(!text.contains("@@"), "{text}");
 }
 
 #[test]
 fn unsynced_analytics_say_pending_not_zero() {
-    let p = run(&fake().on("/analytics?postId=p1", 424, "{}"), &chosen());
+    // 202 is the one answer that means still syncing; its body says so too.
+    let syncing = P2_SYNCING.replace("\"p2\"", "\"p1\"");
+    let p = run(&fake().on("/analytics?postId=p1", 202, &syncing), &chosen());
     assert!(
         p.rows
             .iter()
@@ -447,7 +472,8 @@ fn analytics_calls_stay_under_the_rate_limit() {
 #[test]
 fn status_pending_renders_pending() {
     let pending = r#"{"platformAnalytics":[
-      {"platform":"instagram","status":"pending","accountId":"acc_ig","analytics":{}}]}"#;
+      {"platform":"instagram","status":"published","syncStatus":"pending","accountId":"acc_ig",
+       "analytics":null}]}"#;
     let p = run(&fake().on("/analytics?postId=p1", 200, pending), &chosen());
     let ig = p
         .rows

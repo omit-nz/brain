@@ -5,17 +5,23 @@
 //! file.
 
 pub(crate) mod client;
+mod note;
 pub(crate) mod pull;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_answers;
+#[cfg(test)]
 mod tests_key;
+#[cfg(test)]
+mod tests_spec;
 mod types;
 
 use std::fmt;
 use std::io::{self, BufRead, Write};
 
 use brain_platform::dirs::Dirs;
+use brain_platform::secret;
 use zeroize::Zeroizing;
 
 use crate::config::Config;
@@ -23,9 +29,13 @@ use client::{Account, Answer, Api, Client, Error, Pace, Transport, redact};
 
 /// The name the key is kept under in the system's secret store.
 const SECRET: &str = "zernio-key";
+/// The key lives under the feed's own service, never sync's, so neither reads the other's item.
+const STORED_UNDER: secret::Service = secret::Service::Feed;
 
-/// A Zernio API key. It shows as `Key(..)`, so no `{:?}` or error can print it, and its memory is
-/// wiped when it is dropped.
+/// A Zernio API key. It shows as `Key(..)`, so no `{:?}` or error can print it. This one buffer
+/// is zeroed when it is dropped; copies made on the way (the terminal, standard input's buffer,
+/// the HTTP client's headers, the secret store) are not, so this narrows how long the key sits in
+/// memory and promises no more.
 #[derive(Clone)]
 pub(crate) struct Key(Zeroizing<String>);
 
@@ -65,11 +75,11 @@ pub(crate) struct SystemSecrets<'a>(pub &'a Dirs);
 
 impl Secrets for SystemSecrets<'_> {
     fn store(&self, key: &Key) -> io::Result<()> {
-        brain_platform::secret::store(self.0, SECRET, key.expose().as_bytes())
+        secret::store_in(STORED_UNDER, self.0, SECRET, key.expose().as_bytes())
     }
 
     fn load(&self) -> io::Result<Option<Key>> {
-        let Some(bytes) = brain_platform::secret::load(self.0, SECRET)? else {
+        let Some(bytes) = secret::load_in(STORED_UNDER, self.0, SECRET)? else {
             return Ok(None);
         };
         let text = std::str::from_utf8(&bytes)
@@ -80,7 +90,7 @@ impl Secrets for SystemSecrets<'_> {
     }
 
     fn forget(&self) -> io::Result<()> {
-        brain_platform::secret::forget(self.0, SECRET)
+        secret::forget_in(STORED_UNDER, self.0, SECRET)
     }
 }
 
@@ -120,9 +130,9 @@ impl Input for Typed {
 
 /// One account as the person is shown it to tick.
 pub(crate) fn account_line(n: usize, a: &Account) -> String {
-    let name = match (&a.username, &a.display_name) {
-        (Some(u), Some(d)) if u != d => format!("@{u} ({d})"),
-        (Some(u), _) => format!("@{u}"),
+    let name = match (a.handle(), &a.display_name) {
+        (Some(h), Some(d)) if h.trim_start_matches('@') != d => format!("{h} ({d})"),
+        (Some(h), _) => h,
         (None, Some(d)) => d.clone(),
         (None, None) => a.id.clone(),
     };
@@ -157,16 +167,21 @@ pub(crate) fn ticked(answer: &str, accounts: &[Account]) -> anyhow::Result<Vec<S
     Ok(ids)
 }
 
-/// Why a connect stopped, said with what was kept: nothing.
+/// Why a connect stopped, said with what was kept: nothing new.
 fn stopped(why: impl fmt::Display) -> anyhow::Error {
     anyhow::anyhow!("{why}. Nothing was kept.")
+}
+
+/// Why a connect stopped while a key from an earlier connect is still kept, as it was.
+fn stopped_kept(why: impl fmt::Display) -> anyhow::Error {
+    anyhow::anyhow!("{why}. Nothing changed: the key connected before is still kept.")
 }
 
 /// Takes the key from `input`, checks it with Zernio, shows the accounts it sees and takes which
 /// to read. Only once all of that is right is the key kept in `secrets` and the choice saved in
 /// the config; a config that cannot be saved has the key forgotten again. So a bad key, a refused
-/// store, a wrong answer or a failed save keeps nothing. A second connect replaces both, and one
-/// that fails at the save leaves no key, old or new: connect again.
+/// store, a wrong answer or a failed save keeps nothing new. A second connect replaces both, and
+/// one that fails on the way leaves the key and choice of the first as they were.
 pub(crate) fn connect(
     dirs: &Dirs,
     transport: &dyn Transport,
@@ -182,12 +197,30 @@ pub(crate) fn connect(
          then kept in this computer's secret store."
     )?;
     out.flush()?;
-    let key = Key::parse(&input.key()?).map_err(stopped)?;
+    // A key kept from an earlier connect, so a connect that fails half way leaves it as it was
+    // and says so.
+    let before = secrets.load().ok().flatten();
+    let stopped = |why: String| match before {
+        Some(_) => stopped_kept(why),
+        None => stopped(why),
+    };
+    let typed = input.key().map_err(|e| match e.kind() {
+        io::ErrorKind::Interrupted => stopped("stopped with Ctrl-C".into()),
+        _ => e.into(),
+    })?;
+    let key = Key::parse(&typed).map_err(|e| stopped(e.to_string()))?;
     let client = Client::new(transport, api, &key, pace);
     let accounts = match client.accounts() {
         Ok(Answer::Ready(a)) => a,
         Ok(Answer::Pending) => {
-            return Err(stopped("Zernio is still getting ready; try again soon"));
+            return Err(stopped(
+                "Zernio is still getting ready; try again soon".into(),
+            ));
+        }
+        Ok(Answer::Failed) => {
+            return Err(stopped(
+                "Zernio answered that it could not; try again later".into(),
+            ));
         }
         Ok(Answer::Quota(at)) => {
             return Err(stopped(format!(
@@ -197,38 +230,48 @@ pub(crate) fn connect(
         Err(Error::Status {
             status: 401 | 403, ..
         }) => {
-            return Err(stopped("Zernio did not accept this key"));
+            return Err(stopped("Zernio did not accept this key".into()));
         }
         Err(e) => return Err(stopped(redact(&e.to_string(), &key))),
     };
     if accounts.is_empty() {
         return Err(stopped(
-            "This key sees no connected accounts in Zernio; connect one there first",
+            "This key sees no connected accounts in Zernio; connect one there first".into(),
         ));
     }
     writeln!(out, "Zernio holds these accounts:")?;
     for (n, a) in accounts.iter().enumerate() {
-        writeln!(out, "{}", redact(&account_line(n + 1, a), &key))?;
+        // Names come from Zernio: shown as text, never as terminal controls.
+        let line = redact(&account_line(n + 1, a), &key);
+        writeln!(out, "{}", crate::out::terminal(&line))?;
     }
     writeln!(
         out,
         "Which should brain read? Type their numbers, such as 1 3, or all, and press Enter."
     )?;
     out.flush()?;
-    let chosen = ticked(&input.line()?, &accounts).map_err(stopped)?;
+    let chosen = ticked(&input.line()?, &accounts).map_err(|e| stopped(e.to_string()))?;
     secrets.store(&key).map_err(|e| {
         stopped(format!(
             "brain keeps a key only in this computer's secret store, and it could not: {e}"
         ))
     })?;
     if let Err(e) = Config::edit(dirs, |c| c.feed.zernio.accounts = chosen.clone()) {
-        return Err(match secrets.forget() {
-            Ok(()) => stopped(format!(
-                "the choice could not be saved in the config: {e:#}"
+        let put_back = match &before {
+            Some(old) => secrets.store(old),
+            None => secrets.forget(),
+        };
+        return Err(match (put_back, before.is_some()) {
+            (Ok(()), true) => anyhow::anyhow!(
+                "the choice could not be saved in the config: {e:#}. The new key was not kept; \
+                 the key that worked before is kept, with the accounts chosen before"
+            ),
+            (Ok(()), false) => stopped(format!(
+                "the choice could not be saved in the config ({e:#}); connect again once it can be"
             )),
-            Err(f) => anyhow::anyhow!(
-                "the choice could not be saved in the config ({e:#}), and the key could not be \
-                 taken out of the secret store again ({f}); connect again"
+            (Err(f), _) => anyhow::anyhow!(
+                "the choice could not be saved in the config ({e:#}), and the secret store could \
+                 not be put back as it was ({f}); connect again"
             ),
         });
     }
@@ -301,20 +344,33 @@ pub(crate) fn run_pull(
         let booked = pulled.rows.len() - native;
         println!("{booked} booked through Zernio, {native} published natively.");
     }
-    let Some(note) = pulled.note else {
+    if pulled.note.is_none() {
         return Ok(());
-    };
+    }
     let lock = Lock::try_acquire(&writer_lock(dirs))?;
-    let out = crate::import::provider::write(&vault.root, std::slice::from_ref(&note))?;
-    let shown = brain_note::rel_key(&note.rel);
-    let said = if !out.kept.is_empty() {
-        format!("{shown}: left as you changed it")
-    } else if !out.withheld.is_empty() {
-        format!("{shown}: not written, it looks like it holds a key or password")
-    } else {
-        format!("{shown}: written")
+    let saved = note::save(&vault.root, &pulled)?;
+    let shown = pulled
+        .note
+        .as_ref()
+        .map(|n| brain_note::rel_key(&n.rel))
+        .unwrap_or_default();
+    let said = match &saved {
+        note::Saved::KeptFuller => format!(
+            "{shown}: kept as it was; it holds more numbers than this pull, which was cut short"
+        ),
+        note::Saved::Written(out) if !out.kept.is_empty() => {
+            format!("{shown}: left as you changed it")
+        }
+        note::Saved::Written(out) if !out.withheld.is_empty() => {
+            format!("{shown}: not written, it looks like it holds a key or password")
+        }
+        note::Saved::Written(_) => format!("{shown}: written"),
+        note::Saved::Nothing => return Ok(()),
     };
     println!("{}", terminal(&said));
+    if !matches!(saved, note::Saved::Written(_)) {
+        return Ok(());
+    }
     match lock {
         Some(_) => {
             let r = daemon::writer_index(dirs, &vault, now)

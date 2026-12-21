@@ -16,7 +16,7 @@ use crate::config::Config;
 use crate::import::provider::write;
 
 /// A home with a config, as `brain init` leaves one.
-fn home() -> (tempfile::TempDir, Dirs) {
+pub(super) fn home() -> (tempfile::TempDir, Dirs) {
     let dir = tempfile::tempdir().unwrap();
     let dirs = Dirs::from_home(&dir.path().join("home"));
     create_dir_private(&dirs.data).unwrap();
@@ -27,7 +27,7 @@ fn home() -> (tempfile::TempDir, Dirs) {
     (dir, dirs)
 }
 
-fn connect_with(
+pub(super) fn connect_with(
     dirs: &Dirs,
     t: &Fake,
     s: &FakeSecrets,
@@ -262,4 +262,98 @@ fn bad_config_save_keeps_no_key() {
         s.kept.borrow().is_none(),
         "the key was kept with no choice saved"
     );
+}
+
+/// A key with a quote in it, so its JSON form (`\"`) is not the key as typed.
+fn quoted_key() -> String {
+    ["zk", "live", "Q7\"fake", "doNotUse", "0123456789"].join("_")
+}
+
+#[test]
+fn quota_reset_that_is_not_a_string_is_redacted() {
+    let (dir, dirs) = home();
+    let s = FakeSecrets::default();
+    let k = quoted_key();
+    let escaped = serde_json::to_string(&k).unwrap();
+    let escaped = escaped.trim_matches('"');
+    let quota = serde_json::json!({"details": {"quotaExhausted": true, "resetsAt": {"at": k}}});
+    let t = Fake::default().on("/accounts", 429, &quota.to_string());
+    let (r, said) = connect_with(&dirs, &t, &s, &format!("{k}\nall\n"));
+    let e = format!("{:#}", r.unwrap_err());
+    assert!(e.contains("try again after"), "{e}");
+    for text in [&e, &said] {
+        assert!(!text.contains(&k), "the key is in: {text}");
+        assert!(
+            !text.contains(escaped),
+            "the key, as JSON writes it, is in: {text}"
+        );
+    }
+    for (path, bytes) in every_file(dir.path()) {
+        assert!(
+            !holds(&bytes, &k) && !holds(&bytes, escaped),
+            "{}",
+            path.display()
+        );
+    }
+    assert!(s.kept.borrow().is_none());
+}
+
+#[test]
+fn failed_reconnect_keeps_the_working_key() {
+    let (_dir, dirs) = home();
+    let s = FakeSecrets::default();
+    let k = test_key();
+    connect_with(&dirs, &fake(), &s, &format!("{k}\n1 2\n"))
+        .0
+        .unwrap();
+    let config = dirs.config.join("config.toml");
+    brain_platform::fs::remove(&config).unwrap();
+    create_dir_private(&config).unwrap();
+    let second = ["zk", "live", "SECONDfake", "KEY", "9876543210"].join("_");
+    let (r, _) = connect_with(&dirs, &fake(), &s, &format!("{second}\nall\n"));
+    let e = format!("{:#}", r.unwrap_err());
+    assert_eq!(
+        s.kept.borrow().as_deref(),
+        Some(k.as_str()),
+        "the working key was not kept"
+    );
+    assert!(e.contains("the key that worked before is kept"), "{e}");
+}
+
+#[test]
+fn zernio_key_lives_under_the_feed_service() {
+    assert_eq!(super::STORED_UNDER, brain_platform::secret::Service::Feed);
+    assert_ne!(
+        super::STORED_UNDER.name(),
+        brain_platform::secret::SERVICE,
+        "the feed key would share sync's service"
+    );
+}
+
+/// Typing that ends in Ctrl-C at the hidden prompt, as `console::read_line_hidden` reports it.
+struct CtrlC;
+
+impl super::Input for CtrlC {
+    fn key(&mut self) -> std::io::Result<zeroize::Zeroizing<String>> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "stopped with Ctrl-C",
+        ))
+    }
+
+    fn line(&mut self) -> std::io::Result<String> {
+        panic!("asked for a choice after Ctrl-C")
+    }
+}
+
+#[test]
+fn ctrl_c_at_the_key_prompt_stops_and_keeps_nothing() {
+    let (_dir, dirs) = home();
+    let s = FakeSecrets::default();
+    let t = fake();
+    let mut out = Vec::new();
+    let e = connect(&dirs, &t, API, &t, &s, &mut CtrlC, &mut out).unwrap_err();
+    assert_eq!(format!("{e:#}"), "stopped with Ctrl-C. Nothing was kept.");
+    assert!(t.calls.borrow().is_empty(), "Zernio was asked after Ctrl-C");
+    assert!(s.kept.borrow().is_none());
 }
