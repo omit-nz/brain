@@ -32,7 +32,7 @@ From Anthropic's connector pages and the MCP specification. Every line names its
 
 | Way | Who sees the traffic | Fit |
 |---|---|---|
-| Tailscale Funnel | Funnel's relays carry TLS they cannot decrypt; the Tailscale client on the person's computer terminates it ([Funnel](https://tailscale.com/kb/1223/funnel), page validated January 2026) | Port 443 is one of its three ports; `tailscale funnel <port>` in the foreground and `tailscale funnel --https=443 off`; with `--bg` it resumes after a reboot, without it it does not ([CLI](https://tailscale.com/kb/1311/tailscale-funnel)). Needs MagicDNS and HTTPS on the tailnet. Whether a Funnel name has an IPv4 A record is not documented: check with `dig +short A` before relying on it |
+| Tailscale Funnel | Funnel's relays carry TLS they cannot decrypt; the Tailscale client on the person's computer terminates it ([Funnel](https://tailscale.com/kb/1223/funnel), page validated January 2026) | Port 443 is one of its three ports; `tailscale funnel <port>` in the foreground lasts as long as that process, and `tailscale funnel --https=443 off` does not reach it ([source, v1.90.0](https://github.com/tailscale/tailscale/blob/v1.90.0/cmd/tailscale/cli/serve_v2.go)); with `--bg` it resumes after a reboot, without it it does not ([CLI](https://tailscale.com/kb/1311/tailscale-funnel)). Needs MagicDNS and HTTPS on the tailnet. Whether a Funnel name has an IPv4 A record is not documented: check with `dig +short A` before relying on it |
 | Cloudflare Tunnel | Cloudflare's edge sees requests and replies in plain text (it applies its WAF to them, [Tunnel](https://developers.cloudflare.com/tunnel/index.md); an inference, not a stated fact) | Works; a quick tunnel's name changes each run, so the connector must be added again. Cloudflare's "Block AI Bots" rule blocks Claude ([issue 80](https://github.com/anthropics/claude-ai-mcp/issues/80)) |
 | ngrok | ngrok's cloud terminates TLS unless agent TLS termination is set up ([TLS termination](https://ngrok.com/docs/gateway/tls-termination.md)) | Works; the free plan has one fixed domain and 20,000 requests a month |
 | A hosted relay (omit's or anyone's) | The operator, unless it only passes TLS through | Ruled out: a new hosted service, and a third party reading notes |
@@ -71,7 +71,7 @@ This reverses part of `docs/omit/specs/2026-12-10-other-ai-tools-design.md`, whi
 
 - `brain remote on --tailscale` (or `--url https://<host>` for another tunnel) serves until Ctrl-C or `brain remote off`. `--port` picks the local port (8787). `--writes` adds saving. `--allow-redirect <url>` lets another app's sign-in callback register beside claude.ai's; it must be an `https` address with a host and no user name, fragment, white space, `;`, comma or line break, because it goes into the page's `Content-Security-Policy` and the `Origin` check.
 - `brain remote off` stops it, which signs every app out, and turns off a Funnel brain left on. `brain remote status` says whether it runs.
-- Funnel runs in the foreground as a child of `brain remote on`, never with `--bg`: a clean stop turns it off and a reboot does not bring it back. A killed or crashed `brain remote on` can leave it up with the port free for another program, so brain marks that it turned Funnel on. Finding the mark with no serving process, the daemon, `brain remote on` and `brain remote off` each turn Funnel off. A Serve or Funnel config that was already there is left alone, and `--tailscale` says so and stops.
+- Funnel runs in the foreground as a child of `brain remote on`, never with `--bg`: a clean stop ends the child and a reboot does not bring it back. A killed or crashed `brain remote on` can leave the child running with the port free for another program, so brain marks the child's process id and start time as soon as it starts it. Finding the mark with no serving process, the daemon, `brain remote on` and `brain remote off` each end that exact process, and clear the mark alone when it is gone. None of them runs `tailscale funnel ... off`, which cannot reach a foreground Funnel and could remove the person's own config. A Serve or Funnel config that was already there, foreground sessions included, is left alone, and `--tailscale` says so and stops.
 - Code: `crates/brain/src/remote.rs` (the HTTP server, the sign-in, the tunnel), and `mcp::Remote` in `crates/brain/src/mcp.rs`, which serves the existing tools through rmcp's Streamable HTTP service, stateless and in JSON, with every tool but the chosen ones removed from its router.
 
 ### Dependencies
@@ -141,14 +141,15 @@ Each line has a test in the pull request that brings it.
 - `Host` is checked on every route. `Origin` is checked when sent.
 - Each limit under "Limits" refuses one past its figure: 120 and 20 a minute, 256 KiB and 16 KiB bodies, a 33rd connection, a 33rd app when all 32 have a token.
 - A 33rd app replaces the oldest without a token. A live refresh token is served when the `/token` limit is used up.
-- After the serving process is killed, a running daemon turns Funnel off, and so does the next `brain remote on` or `off`.
+- After the serving process is killed, a running daemon ends the Funnel child it left, and so does the next `brain remote on` or `off`. A mark whose process is gone is cleared and nothing else changes: the person's own Serve or Funnel config is left as it was. The fake `tailscale` refuses `off` for a foreground session.
+- `--tailscale` refuses when a Serve or Funnel config exists, a foreground session included.
 - The sign-in page's `Content-Security-Policy` names each allowed callback in `form-action`.
 - A one-time code lasts 1 minute and is used once. The pairing code lasts 10 minutes, then a new one is printed.
 - An access token lasts an hour. A refresh token is used once and lasts no longer than the serving process, the newest 64 being kept; using one again revokes its family.
 
-Accepted for the first version, from someone who knows the address. They can delay a new sign-in, by using up a 20 a minute limit, replacing the pairing code with five wrong tries, or registering apps until a waiting one is pushed out. They can stop every request, signed-in apps included, for as long as they hold all 32 connections open. They cannot get in.
+Accepted for the first version, from someone who knows the address. For as long as they keep at it, they can delay a new sign-in, by using up a 20 a minute limit, replacing the pairing code with five wrong tries, or registering apps until a waiting one is pushed out. They can stop every request, signed-in apps included, for as long as they hold all 32 connections open. They cannot get in.
 
-Also accepted: the daemon is a managed service on macOS only. Where none is running (Linux or Windows without `brain daemon`, or a stopped one), a Funnel left by a killed `brain remote on` stays up until the person runs `brain remote on` or `off`.
+Also accepted: the daemon is a managed service on macOS only. Where none is running (Linux or Windows without `brain daemon`, or a stopped one), a Funnel left by a killed `brain remote on` stays up until the person runs `brain remote on` or `off`. So does one from a kill in the instant between starting the child and marking it, which no command then finds.
 
 ## Landing order
 
@@ -159,7 +160,7 @@ Each pull request is green on its own and under 800 changed lines; tests that wo
 | 1 | This document | 190 |
 | 2 | A refactor in `mcp.rs` that the remote server needs, behaviour unchanged | 110 |
 | 3 | `brain remote on\|off\|status` with `--url`, the server loop, the metadata routes; `/mcp` answers 404 | 650 |
-| 4 | `--tailscale` | 250 |
+| 4 | `--tailscale`: the Funnel child, its mark and the daemon's cleanup | 450 |
 | 5 | `/register`, `/authorize`, the pairing code, the rate limits | 750 |
 | 6 | `/token`: PKCE, access and refresh tokens | 450 |
 | 7 | `/mcp` with the tools, `--writes`, the person-facing page; after #379 | 750 |
@@ -190,4 +191,4 @@ Numbers are `VISION.md`'s.
 - Not tried against claude.ai itself, a real Tailscale Funnel, or Cloudflare. The tests drive the HTTP surface the way the documents describe Claude's client, and stand a fake `tailscale` in for the real one.
 - Whether Funnel names publish the IPv4 A record Claude needs.
 - What `Origin`, if any, Claude's servers send: brain accepts none, or claude.ai's.
-- Whether `tailscale funnel --https=443 off` ends a foreground Funnel that outlived `brain remote on`.
+- That ending the child process drops its Funnel: read in Tailscale's source (v1.90.0, the session is deleted when its client disconnects), not run.
