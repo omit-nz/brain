@@ -53,6 +53,7 @@ mod sync_http;
 mod sync_verify;
 mod tutorial;
 mod usage;
+mod zernio;
 
 use std::process::ExitCode;
 

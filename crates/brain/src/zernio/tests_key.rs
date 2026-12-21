@@ -1,0 +1,239 @@
+//! Connecting a key, where it is kept, and that it is never written, shown or sent anywhere but
+//! Zernio. Every reply is invented, as in `tests`.
+
+use std::io::Cursor;
+use std::path::Path;
+
+use brain_platform::dirs::Dirs;
+use brain_platform::fs::create_dir_private;
+
+use super::client::Client;
+use super::tests::{
+    API, BASE, BASE2, Fake, FakeSecrets, KEY, POSTS_1, chosen, fake, note_text, run,
+};
+use super::{Key, connect};
+use crate::config::Config;
+use crate::import::provider::write;
+
+/// A home with a config, as `brain init` leaves one.
+fn home() -> (tempfile::TempDir, Dirs) {
+    let dir = tempfile::tempdir().unwrap();
+    let dirs = Dirs::from_home(&dir.path().join("home"));
+    create_dir_private(&dirs.data).unwrap();
+    Config::update(&dirs, |_| {
+        Ok(Config::new(dir.path().join("vault"), "me".into()))
+    })
+    .unwrap();
+    (dir, dirs)
+}
+
+fn connect_with(
+    dirs: &Dirs,
+    t: &Fake,
+    s: &FakeSecrets,
+    typed: &str,
+) -> (anyhow::Result<Vec<String>>, String) {
+    let mut out = Vec::new();
+    let r = connect(
+        dirs,
+        t,
+        API,
+        t,
+        s,
+        &mut Cursor::new(typed.as_bytes()),
+        &mut out,
+    );
+    (r, String::from_utf8(out).unwrap())
+}
+
+/// Every file under `dir`, as bytes.
+fn every_file(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).unwrap().map(Result::unwrap) {
+            if e.file_type().unwrap().is_dir() {
+                dirs.push(e.path());
+            } else {
+                out.push((e.path(), std::fs::read(e.path()).unwrap()));
+            }
+        }
+    }
+    out
+}
+
+fn holds(bytes: &[u8], key: &str) -> bool {
+    bytes.windows(key.len()).any(|w| w == key.as_bytes())
+}
+
+#[test]
+fn key_is_stored_in_the_secret_store_not_a_file() {
+    let (dir, dirs) = home();
+    let s = FakeSecrets::default();
+    let (r, said) = connect_with(&dirs, &fake(), &s, &format!("{KEY}\n1 2\n"));
+    assert_eq!(r.unwrap(), chosen(), "{said}");
+    assert_eq!(s.kept.borrow().as_deref(), Some(KEY));
+    assert_eq!(Config::load(&dirs).unwrap().feed.zernio.accounts, chosen());
+    for (path, bytes) in every_file(dir.path()) {
+        assert!(!holds(&bytes, KEY), "the key is in {}", path.display());
+    }
+    assert!(
+        said.contains("1. instagram: @garden.notes (Garden Notes), 1520 followers"),
+        "{said}"
+    );
+    assert!(
+        said.contains("2. youtube: Garden Notes Video, followers: no data"),
+        "{said}"
+    );
+}
+
+#[test]
+fn bad_key_stores_nothing() {
+    let (_dir, dirs) = home();
+    let s = FakeSecrets::default();
+    let t = Fake::default().on(
+        "/accounts",
+        401,
+        &format!(r#"{{"error":"invalid key {KEY}"}}"#),
+    );
+    let (r, said) = connect_with(&dirs, &t, &s, &format!("{KEY}\nall\n"));
+    let e = format!("{:#}", r.unwrap_err());
+    assert_eq!(e, "Zernio did not accept this key. Nothing was kept.");
+    assert!(s.kept.borrow().is_none());
+    assert!(Config::load(&dirs).unwrap().feed.zernio.accounts.is_empty());
+    assert!(!said.contains(KEY));
+
+    // No store on this computer: refused, and nothing written anywhere else.
+    let refusing = FakeSecrets {
+        refuse: true,
+        ..FakeSecrets::default()
+    };
+    let (r, _) = connect_with(&dirs, &fake(), &refusing, &format!("{KEY}\nall\n"));
+    let e = format!("{:#}", r.unwrap_err());
+    assert!(
+        e.contains("only in this computer's secret store") && e.ends_with("Nothing was kept."),
+        "{e}"
+    );
+    assert!(Config::load(&dirs).unwrap().feed.zernio.accounts.is_empty());
+}
+
+#[test]
+fn reconnect_replaces_key_and_choice() {
+    let (_dir, dirs) = home();
+    let s = FakeSecrets::default();
+    connect_with(&dirs, &fake(), &s, &format!("{KEY}\nall\n"))
+        .0
+        .unwrap();
+    assert_eq!(Config::load(&dirs).unwrap().feed.zernio.accounts.len(), 3);
+    let second = "zk_live_SECONDfakeKEY9876543210";
+    connect_with(&dirs, &fake(), &s, &format!("{second}\n2\n"))
+        .0
+        .unwrap();
+    assert_eq!(s.kept.borrow().as_deref(), Some(second));
+    assert_eq!(
+        Config::load(&dirs).unwrap().feed.zernio.accounts,
+        ["acc_yt"]
+    );
+}
+
+#[test]
+fn no_plaintext_key_on_disk() {
+    let (dir, dirs) = home();
+    let s = FakeSecrets::default();
+    connect_with(&dirs, &fake(), &s, &format!("{KEY}\n1 2\n"))
+        .0
+        .unwrap();
+    let vault = dir.path().join("vault");
+    create_dir_private(&vault).unwrap();
+    let p = run(&fake(), &chosen());
+    write(&vault, &[p.note.unwrap()]).unwrap();
+    let files = every_file(dir.path());
+    assert!(files.iter().any(|(p, _)| p.ends_with("config.toml")));
+    assert!(files.iter().any(|(p, _)| p.ends_with("2026-W51.md")));
+    for (path, bytes) in files {
+        assert!(!holds(&bytes, KEY), "the key is in {}", path.display());
+    }
+}
+
+#[test]
+fn key_never_appears_in_errors_or_notes() {
+    // A failing call whose body and network error both echo the key.
+    let echo = format!(r#"{{"error":"bad request for {KEY}"}}"#);
+    let p1_fails = fake().on("/analytics?postId=p1", 500, &echo);
+    let p = run(&p1_fails, &chosen());
+    let failing = Fake::default().on("/accounts", 500, &echo);
+    let key = Key::parse(KEY).unwrap();
+    let client = Client::new(&failing, API, &key, &failing);
+    let error = client.accounts().unwrap_err().to_string();
+    let nothing = Fake::default();
+    let lost = Client::new(&nothing, API, &key, &nothing);
+    let network = format!("{}", lost.posts().unwrap_err());
+    // A successful pull whose post text holds the key.
+    let echoed = fake().on(
+        "/posts?limit=100&page=1",
+        200,
+        &POSTS_1.replace("Seed swap", KEY),
+    );
+    let ok = run(&echoed, &chosen());
+    let mut said = vec![
+        error,
+        network,
+        format!("{key:?}"),
+        note_text(&p),
+        note_text(&ok),
+    ];
+    said.extend(p.lines.clone());
+    said.extend(ok.lines.clone());
+    said.extend(p.rows.iter().chain(&ok.rows).map(|r| format!("{r:?}")));
+    assert!(
+        said[0].contains("Zernio answered 500") && said[0].contains("[key]"),
+        "{}",
+        said[0]
+    );
+    assert!(note_text(&p).contains("Not read:"), "{}", note_text(&p));
+    for s in &said {
+        assert!(!s.contains(KEY), "the key is in: {s}");
+    }
+    // The key went to Zernio's base alone, as the bearer, every time.
+    let calls = echoed.calls.borrow();
+    assert!(
+        calls
+            .iter()
+            .all(|(u, k, _)| (u.starts_with(BASE) || u.starts_with(BASE2)) && k == KEY)
+    );
+}
+
+#[test]
+fn client_makes_no_write_call() {
+    // The transport brain hands a key to has one method, a GET, and the real one asks its HTTP client for
+    // nothing else.
+    let source = include_str!("client.rs");
+    for write in [
+        ".post(",
+        ".put(",
+        ".patch(",
+        ".delete(",
+        ".request(",
+        "Method::",
+    ] {
+        assert!(!source.contains(write), "the client names {write}");
+    }
+    // A whole connect and pull asks only for paths that read.
+    let (_dir, dirs) = home();
+    let t = fake();
+    connect_with(&dirs, &t, &FakeSecrets::default(), &format!("{KEY}\nall\n"))
+        .0
+        .unwrap();
+    run(&t, &chosen());
+    let calls = t.calls.borrow();
+    assert!(calls.len() > 5);
+    for (url, _, _) in calls.iter() {
+        let path = url.trim_start_matches(BASE2).trim_start_matches(BASE);
+        let reads = ["/accounts", "/posts?", "/analytics?postId="];
+        assert!(reads.iter().any(|r| path.starts_with(r)), "{url}");
+        assert!(
+            !path.contains("/syncs") && !path.contains("billing"),
+            "{url}"
+        );
+    }
+}

@@ -1,0 +1,364 @@
+//! The Zernio calls brain makes, all reads (GET): the accounts a key sees, the posts booked
+//! through Zernio, the posts an account published natively, and one post's numbers. This is the
+//! one place the base urls and paths live. The network is behind `Transport`, which can only GET,
+//! so tests answer from recorded replies and never reach it, and no write call can be made. The
+//! key goes in the `Authorization` header and nowhere else: every text that comes back from
+//! Zernio or the network has it taken out before brain keeps or shows it. Calls are paced under
+//! Zernio's free tier limits, and a 429 is waited out and tried once more.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::fmt;
+use std::time::{Duration, Instant};
+
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use super::Key;
+use super::types::Cursor;
+pub(crate) use super::types::{
+    Account, Accounts, Analytics, ExternalPost, ExternalPosts, Numbers, PlatformNumbers, Post,
+    Posts,
+};
+
+/// Where Zernio's API is. API v1 is supported until 7 Mar 2027; native posts are read from v2.
+#[derive(Clone, Copy)]
+pub(crate) struct Api<'a> {
+    pub v1: &'a str,
+    pub v2: &'a str,
+}
+
+pub(crate) const ZERNIO: Api<'static> = Api {
+    v1: "https://zernio.com/api/v1",
+    v2: "https://api.zernio.com/v2",
+};
+
+fn accounts_path() -> String {
+    "/accounts".into()
+}
+fn posts_path(page: u64) -> String {
+    format!("/posts?limit=100&page={page}")
+}
+fn external_posts_path(account: &str, cursor: Option<&str>) -> String {
+    let mut p = format!("/accounts/{}/external-posts?limit=100", escaped(account));
+    if let Some(c) = cursor {
+        p.push_str(&format!("&cursor={}", escaped(c)));
+    }
+    p
+}
+fn analytics_path(post: &str) -> String {
+    format!("/analytics?postId={}", escaped(post))
+}
+
+/// How much of an error's body brain shows.
+const BODY_SHOWN: usize = 300;
+/// More pages than any account holds, so a reply that never says it is the last cannot loop.
+const MOST_PAGES: u64 = 200;
+/// Calls in any minute, under the free tier's 60 (analytics share it, and their own 60 in ten
+/// seconds is then never reached).
+pub(crate) const PER_MINUTE: usize = 55;
+const MINUTE_MS: u64 = 60_000;
+/// How long a 429 with no time in it is waited out, and the longest any is.
+const RETRY_DEFAULT_S: u64 = 10;
+const RETRY_MOST_S: u64 = 60;
+
+/// One HTTP answer.
+pub(crate) struct Reply {
+    pub status: u16,
+    pub body: String,
+    /// The `Retry-After` header, in seconds.
+    pub retry_after: Option<u64>,
+}
+
+/// A GET with the key as a bearer token, and nothing else: there is no other method. `Err` is a
+/// call that got no answer.
+pub(crate) trait Transport {
+    fn get(&self, url: &str, key: &str) -> Result<Reply, String>;
+}
+
+/// The network, through the HTTP client brain already ships. Redirects are not followed, so the
+/// key is never sent to another host.
+pub(crate) struct Http(reqwest::blocking::Client);
+
+impl Http {
+    pub(crate) fn new() -> anyhow::Result<Http> {
+        Ok(Http(
+            reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(30))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
+        ))
+    }
+}
+
+impl Transport for Http {
+    fn get(&self, url: &str, key: &str) -> Result<Reply, String> {
+        let reply = self
+            .0
+            .get(url)
+            .bearer_auth(key)
+            .send()
+            .map_err(|e| e.without_url().to_string())?;
+        let status = reply.status().as_u16();
+        let retry_after = reply
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()?.trim().parse().ok());
+        let body = reply.text().map_err(|e| e.without_url().to_string())?;
+        Ok(Reply {
+            status,
+            body,
+            retry_after,
+        })
+    }
+}
+
+/// Time for the pacing: a clock that only goes forward, and a wait.
+pub(crate) trait Pace {
+    fn now_ms(&self) -> u64;
+    fn wait_ms(&self, ms: u64);
+}
+
+pub(crate) struct RealPace(pub Instant);
+
+impl Pace for RealPace {
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.0.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+    fn wait_ms(&self, ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+}
+
+/// What a call gave, when it is not an error.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Answer<T> {
+    Ready(T),
+    /// Zernio is still collecting the numbers (202 or 424): not zero, not yet.
+    Pending,
+    /// The quota is used up until this time, as Zernio wrote it.
+    Quota(String),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Error {
+    /// Any other status than success, with the start of the body.
+    Status { status: u16, body: String },
+    /// A 429 twice in a row.
+    Busy,
+    /// No answer at all.
+    Network(String),
+    /// An answer brain could not read.
+    Shape(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Status { status, body } => write!(f, "Zernio answered {status}: {body}"),
+            Error::Busy => write!(f, "Zernio is busy; try again later"),
+            Error::Network(why) => write!(f, "Zernio could not be reached: {why}"),
+            Error::Shape(why) => write!(f, "Zernio's answer could not be read: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// `text` with every copy of the key taken out.
+pub(crate) fn redact(text: &str, key: &Key) -> String {
+    if key.expose().is_empty() {
+        return text.to_string();
+    }
+    text.replace(key.expose(), "[key]")
+}
+
+/// A path or query value with everything but letters, digits and `-_.~` escaped.
+fn escaped(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// `details` at the top of a body (v1) or under `error` (v2).
+fn details(json: &Value) -> Option<&Value> {
+    json.get("details")
+        .or_else(|| json.get("error")?.get("details"))
+}
+
+pub(crate) struct Client<'a> {
+    pub transport: &'a dyn Transport,
+    pub api: Api<'a>,
+    pub key: &'a Key,
+    pub pace: &'a dyn Pace,
+    /// When each call of the last minute was sent.
+    pub sent: RefCell<VecDeque<u64>>,
+}
+
+impl<'a> Client<'a> {
+    pub(crate) fn new(
+        transport: &'a dyn Transport,
+        api: Api<'a>,
+        key: &'a Key,
+        pace: &'a dyn Pace,
+    ) -> Client<'a> {
+        Client {
+            transport,
+            api,
+            key,
+            pace,
+            sent: RefCell::new(VecDeque::new()),
+        }
+    }
+
+    /// Waits until a call keeps the last minute at `PER_MINUTE`, and counts it.
+    fn paced(&self) {
+        let mut sent = self.sent.borrow_mut();
+        let mut now = self.pace.now_ms();
+        while sent
+            .front()
+            .is_some_and(|t| now.saturating_sub(*t) >= MINUTE_MS)
+        {
+            sent.pop_front();
+        }
+        if sent.len() >= PER_MINUTE
+            && let Some(oldest) = sent.front()
+        {
+            self.pace.wait_ms(oldest + MINUTE_MS - now);
+            now = self.pace.now_ms();
+            sent.pop_front();
+        }
+        sent.push_back(now);
+    }
+
+    /// The body at `base` + `path`, read as JSON, or why there is none.
+    fn get(&self, base: &str, path: &str) -> Result<Answer<Value>, Error> {
+        let url = format!("{}{path}", base.trim_end_matches('/'));
+        let mut tries = 0;
+        loop {
+            self.paced();
+            let reply = self
+                .transport
+                .get(&url, self.key.expose())
+                .map_err(|why| Error::Network(redact(&why, self.key)))?;
+            let json: Option<Value> = serde_json::from_str(&reply.body).ok();
+            let details = json.as_ref().and_then(details);
+            let quota = details.and_then(|d| {
+                d.get("quotaExhausted")?
+                    .as_bool()?
+                    .then(|| match d.get("resetsAt") {
+                        Some(Value::String(s)) => redact(s, self.key),
+                        Some(other) => other.to_string(),
+                        None => "an unknown time".to_string(),
+                    })
+            });
+            if let Some(at) = quota {
+                return Ok(Answer::Quota(at));
+            }
+            match reply.status {
+                429 if tries == 0 => {
+                    tries += 1;
+                    let wait = reply
+                        .retry_after
+                        .or_else(|| details?.get("retryAfterSeconds")?.as_u64())
+                        .unwrap_or(RETRY_DEFAULT_S)
+                        .min(RETRY_MOST_S);
+                    self.pace.wait_ms(wait * 1000);
+                }
+                429 => return Err(Error::Busy),
+                202 | 424 => return Ok(Answer::Pending),
+                200..=299 => {
+                    return json
+                        .map(Answer::Ready)
+                        .ok_or_else(|| Error::Shape(format!("{path} did not answer JSON")));
+                }
+                status => {
+                    return Err(Error::Status {
+                        status,
+                        body: redact(&reply.body, self.key)
+                            .chars()
+                            .take(BODY_SHOWN)
+                            .collect(),
+                    });
+                }
+            }
+        }
+    }
+
+    fn read<T: DeserializeOwned>(&self, base: &str, path: &str) -> Result<Answer<T>, Error> {
+        Ok(match self.get(base, path)? {
+            Answer::Ready(v) => Answer::Ready(
+                serde_json::from_value(v).map_err(|e| Error::Shape(format!("{path}: {e}")))?,
+            ),
+            Answer::Pending => Answer::Pending,
+            Answer::Quota(at) => Answer::Quota(at),
+        })
+    }
+
+    pub(crate) fn accounts(&self) -> Result<Answer<Vec<Account>>, Error> {
+        Ok(
+            match self.read::<Accounts>(self.api.v1, &accounts_path())? {
+                Answer::Ready(a) => Answer::Ready(a.accounts),
+                Answer::Pending => Answer::Pending,
+                Answer::Quota(at) => Answer::Quota(at),
+            },
+        )
+    }
+
+    /// Every post booked through Zernio, page by page until Zernio says there are no more.
+    pub(crate) fn posts(&self) -> Result<Answer<Vec<Post>>, Error> {
+        let mut all = Vec::new();
+        for page in 1..=MOST_PAGES {
+            let got = match self.read::<Posts>(self.api.v1, &posts_path(page))? {
+                Answer::Ready(p) => p,
+                Answer::Pending => return Ok(Answer::Pending),
+                Answer::Quota(at) => return Ok(Answer::Quota(at)),
+            };
+            all.extend(got.posts);
+            if page >= got.pagination.and_then(|p| p.pages).unwrap_or(1) {
+                break;
+            }
+        }
+        Ok(Answer::Ready(all))
+    }
+
+    /// Every post `account` published natively that Zernio's sync holds, cursor by cursor.
+    pub(crate) fn external_posts(&self, account: &str) -> Result<Answer<Vec<ExternalPost>>, Error> {
+        let mut all = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MOST_PAGES {
+            let path = external_posts_path(account, cursor.as_deref());
+            let got = match self.read::<ExternalPosts>(self.api.v2, &path)? {
+                Answer::Ready(p) => p,
+                Answer::Pending => return Ok(Answer::Pending),
+                Answer::Quota(at) => return Ok(Answer::Quota(at)),
+            };
+            all.extend(got.data);
+            match got.pagination {
+                Some(Cursor {
+                    next: Some(next),
+                    more: true,
+                }) => cursor = Some(next),
+                _ => break,
+            }
+        }
+        Ok(Answer::Ready(all))
+    }
+
+    /// One post's numbers: a booked post's id or a native post's.
+    pub(crate) fn analytics(&self, post: &str) -> Result<Answer<Vec<PlatformNumbers>>, Error> {
+        Ok(
+            match self.read::<Analytics>(self.api.v1, &analytics_path(post))? {
+                Answer::Ready(a) => Answer::Ready(a.platforms),
+                Answer::Pending => Answer::Pending,
+                Answer::Quota(at) => Answer::Quota(at),
+            },
+        )
+    }
+}

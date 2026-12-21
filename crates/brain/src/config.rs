@@ -51,6 +51,8 @@ pub struct Config {
     pub hours: HoursConfig,
     #[serde(default, skip_serializing_if = "RerankConfig::is_default")]
     pub rerank: RerankConfig,
+    #[serde(default, skip_serializing_if = "FeedConfig::is_default")]
+    pub feed: FeedConfig,
     /// Read from its own file beside this one, never written by brain.
     #[serde(skip)]
     pub guard: Guard,
@@ -122,6 +124,27 @@ impl HoursConfig {
     fn is_default(&self) -> bool {
         *self == HoursConfig::default()
     }
+}
+
+/// The services brain reads on the person's behalf, each with what they chose to have read.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FeedConfig {
+    pub zernio: ZernioConfig,
+}
+
+impl FeedConfig {
+    fn is_default(&self) -> bool {
+        *self == FeedConfig::default()
+    }
+}
+
+/// `[feed.zernio]`: the ids of the Zernio accounts the person ticked at `connect`. The key is in
+/// the system's secret store, never here.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ZernioConfig {
+    pub accounts: Vec<String>,
 }
 
 /// The checks of a written note that are off until asked for.
@@ -320,6 +343,7 @@ impl Config {
             rooms: RoomsConfig::default(),
             hours: HoursConfig::default(),
             rerank: RerankConfig::default(),
+            feed: FeedConfig::default(),
             guard: Guard::default(),
         }
     }
