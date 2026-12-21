@@ -35,7 +35,8 @@ check meet true plugins/meet/Sources/main.swift .github/workflows/ci.yml scripts
 check meet false crates/brain/src/cli.rs plugins/other/file pkg/distribution.xml Cargo.lock
 check pkg true pkg/scripts/postinstall scripts/build-pkg.sh scripts/sign-macos.sh scripts/sign-macos.test.sh \
   crates/brain/src/keys/team_id Cargo.toml Cargo.lock crates/brain/Cargo.toml rust-toolchain.toml rust-toolchain \
-  .cargo/config.toml .gitattributes .github/workflows/ci.yml scripts/changed.sh
+  .cargo/config.toml .gitattributes .github/workflows/ci.yml scripts/changed.sh scripts/setup-mac.sh \
+  scripts/setup-mac.test.sh
 check pkg false crates/brain/src/cli.rs other/pkg plugins/meet/Package.swift
 for base in '' 0000000000000000000000000000000000000000; do
   got=$(sh "$here/changed.sh" "$base" pkg)
