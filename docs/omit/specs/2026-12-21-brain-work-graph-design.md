@@ -113,7 +113,7 @@ CREATE TABLE work_nodes(
                 CHECK (state IN ('queued','locked','active','blocked','done','dropped')),
   pool          TEXT REFERENCES work_pools(id),
   owner         TEXT NOT NULL DEFAULT '',
-  target        TEXT NOT NULL DEFAULT '',     -- what the work touches: a quote, an account, a document, a branch
+  target        TEXT NOT NULL DEFAULT '',     -- what the work touches: a quote, an account, a document, a folder
   target_date   INTEGER,                      -- ms; the owner's own date
   due           INTEGER,                      -- ms; a hard date owed. A node with a due date is a promise.
   done_check    TEXT NOT NULL DEFAULT '',     -- trimmed on write
@@ -151,7 +151,7 @@ CREATE TABLE work_moves(                       -- append only; the source of eve
   to_state      TEXT NOT NULL CHECK (to_state IN ('queued','locked','active','blocked','done','dropped')),
   blocker_class TEXT,                          -- the class in force on the side being left
   at            INTEGER NOT NULL,
-  evidence      TEXT NOT NULL DEFAULT '',     -- what closed it: a room post id, a merge, a file hash
+  evidence      TEXT NOT NULL DEFAULT '',     -- what closed it: a room post id, an adapter reference, a file hash
   batch         TEXT NOT NULL
 );
 

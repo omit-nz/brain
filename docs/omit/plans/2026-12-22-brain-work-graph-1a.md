@@ -4,7 +4,7 @@
 
 **Goal:** `brain work open --owner <person>` answers what is open with a person from current rows, nodes close on events, and a replaced plan in a room shows as overtaken.
 
-**Architecture:** Five tasks, each one branch, one PR, no shared files between the first three so they build side by side in separate cloud sessions. T1 (`room post --replaces`) needs neither the write door nor the tables. T2 builds the write door to PR 369's Q6 text. T3 creates the `brain_work/` tables and read queries. T4 (verbs through the door) and T5 (room-post clearing, read tool, acceptance test) follow in order.
+**Architecture:** Six tasks, each one branch and one PR. T1, T2 and T3 touch different code and build side by side in separate cloud sessions; they share only two additive files (`crates/brain-repo-rules/tests/rules.rs`, `Cargo.lock`) in different hunks, and whichever merges second resolves the trivial conflict. T1 (`room post --replaces`) needs neither the write door nor the tables. T2 builds the write door to PR 369's Q6 text as a generic log, version check and transaction around a per-kind applier. T3 creates the `brain_work/` tables, their namespace registration and read queries. T4 (verbs and the applier), T5 (CLI and follow-up posts) and T6 (room-post clearing, read tool, acceptance test) follow in order.
 
 **Tech Stack:** Rust workspace (`rusqlite`, `uuid`, `serde_json`, already in `Cargo.lock`), SQLite in `brain.db`, `cargo nextest`.
 
@@ -20,22 +20,22 @@ Codebase care applies to every task. Values below are the spec's, by line.
 
 - Invariants are SQL CHECKs on `work_nodes`, not code paths (spec:128-135). Guard: test: `locked_without_owner_is_refused_by_the_database`, added in T3.
 - Every write is `UPDATE ... WHERE id = ? AND version = ?`; zero rows changed refuses with the node as it is (spec:177). Guard: test: `stale_version_write_is_refused_with_current_row`, added in T4.
-- A post clears a node only when room, author, time (whole seconds, after `since`) and `work:<node id>` in its text all match (spec:230). Guard: test: `post_naming_another_node_clears_nothing`, added in T5.
-- `extensions` is never read by the core, and the words `repo`, `branch`, `pr`, `merge`, `deploy`, `commit` do not appear in `crates/brain-work/` schemas, enums or views (spec:179-181). Guard: test: `work_core_has_no_software_vocabulary`, added in T3, in `crates/brain-repo-rules`.
+- A post clears a node only when room, author, time (whole seconds, after `since`) and `work:<node id>` in its text all match (spec:230). Guard: test: `post_naming_another_node_clears_nothing`, added in T6.
+- `extensions` is never read by the core, and the words `repo`, `branch`, `pr`, `merge`, `deploy`, `commit` do not appear in `crates/brain-work/` schemas, enums or views (spec:179-181). Guard: test: `work_core_has_no_software_vocabulary`, added in T3, in `crates/brain-repo-rules`, with a planted-word case so it cannot pass on an empty scan.
 - Public repo: no client names or figures in code, tests or fixtures; people in tests are made up. Guard: the repo's existing public-word check on the PR.
 
 **Codebase care**
 - Layering doc: `docs/rooms.md` for room posts; the CRM design spec of 7 December is not on main, read it with `git show pr369:<its path>` (Q6, Q7).
 - Pattern: typed truth crate beside the notes, `crates/brain-hours/migrations/brain_hours/0001_hours_truth.sql`; writes in `BEGIN IMMEDIATE` as `crates/brain-index/src/store.rs:323`; one-shot held post in `crates/brain/src/scheduled.rs`.
-- Invariant: only the door writes `work_*` tables. Rule: a repo test in the shape of `only_the_daemon_grants_a_share` holds every `INSERT`, `UPDATE`, `DELETE` on them to the door. Prevents a second write path that skips the version check. Binds: T2, T3, T4, T5.
+- Invariant: only `crates/brain-work/src/applier.rs`, called from the door's transaction, writes `work_*` tables. Rule: a repo test in the shape of `only_the_daemon_grants_a_share` (`rules.rs:984`) holds every `INSERT`, `UPDATE`, `DELETE` on them to that one file, and plants a string in a fixture inside the test to prove it fires. Prevents a second write path that skips the version check. Binds: T2, T3, T4, T5, T6.
 - Registry classes: none of `CODING_STANDARDS.md` is bound beyond its general test rules; the implementer reads it.
-- Docs that move: `docs/rooms.md` (the `--replaces` flag), a `docs/work.md` page (new, T4), the README's command list.
+- Docs that move: `docs/rooms.md` (the `--replaces` flag), a `docs/work.md` page (new, T4), `docs/commands.md`.
 
 ## Review Focus
 
-- A post by the right author that names no node, or a node other than the waiting one, must not close it (T5).
-- A reviewer who owes two nodes in one room: clearing one leaves the other open (T5).
-- A `queued` node an event tries to close is refused with its state named, not closed (T4).
+- A post by the right author that names no node, or a node other than the waiting one, must not close it (T6).
+- A reviewer who owes two nodes in one room: clearing one leaves the other open (T6).
+- A `queued` node an event tries to close is refused with its state named and the sweep goes on to the next node (T4, T6).
 - A plan replaced twice: the first is overtaken by the second's chain, `room read` shows both marked, none dropped (T1).
 - `room read` over a room with no `supersedes` anywhere returns exactly what it returned before the change (T1; principle 7).
 
@@ -47,6 +47,7 @@ none
 
 - Health, the view, tiers, the intake classifier: phases 1b to 3 of the spec.
 - Guarded verbs and requests: Phase 2 (PR 369's Q7).
+- A separate `work list` of all nodes: `work open` and `work show` cover phase 1a; `list` follows with the view.
 - An adapter for merges and file changes: those events reach the graph by `work done --evidence adapter:<name>:<ref>` calls until the push slice (fleet tooling's S5) lands.
 - The outbox, requests and approver from PR 369: not part of the door slice (spec:90).
 
@@ -56,7 +57,8 @@ none
 
 ## Handoffs
 
-- To the CRM spec's author: "the door serves `work` too, `record_kind` takes `work`", one paragraph in PR 369, due Tue 22 Dec 18:00; if no answer, T2 is built here (chief of staff, 22 Dec 12:01).
+- To the CRM spec's author: "the door is `records::write` with a per-kind applier, and its CRM caller is a thin one; `record_kind` takes `work`", one paragraph in PR 369, due Tue 22 Dec 18:00; if no answer, T2 is built here (chief of staff, 22 Dec 12:01). 369 has no plan yet, so the paragraph names this API so two doors cannot result.
+- To the final reviewer: the search regression gate (`scripts/eval-search.py`, private cases, Mac only, `docs/release.md:38`) runs on T1's branch before merge; a cloud session cannot run it.
 - To fleet tooling: the evidence prefixes (`room:`, `adapter:`, `hand:`) the push slice should write when it calls `work done`, after T5 merges.
 
 ## Library contract
@@ -67,85 +69,96 @@ none
 
 ## Order and what sets each date
 
-T1, T2, T3 start together on separate Max-seat cloud sessions after the spec walk; T4 starts when T2 and T3 are merged; T5 when T4 is. Each is one branch, pushed as a draft. Migration numbers are the next free on the executing branch, taken after any merge the plan names (T2 in `store`, T3 as `brain_work/0001`).
+T1, T2, T3 start together on separate Max-seat cloud sessions after the spec walk; T4 starts when T1, T2 and T3 are merged (T1 changes `scheduled::Ask`, which T5 uses); T5 when T4 is; T6 when T5 is. Each is one branch, pushed as a draft. Migration numbers are the next free on the executing branch (the next `store` one on this branch is `0007`), taken after any merge the plan names.
 
 ### Task 1: `room post --replaces` and the overtaken mark in `room read`
 
 **Files:**
-- Modify: `crates/brain/src/room.rs`, `crates/brain/src/cli.rs:409-430`, `crates/brain/src/scheduled.rs`, `crates/brain/src/mcp.rs` (the `room_post` tool), `docs/rooms.md`
+- Modify: `crates/brain/src/room.rs` (`post`, `read_post`, `Message`), `crates/brain/src/cli.rs:409-430` and `post_lines` (`cli.rs:1625`, `1740`), `crates/brain/src/scheduled.rs` (`Ask`, `Held`), `crates/brain/src/mcp.rs` (`room_post`, `room_read` at `1634`, `fence_post` at `381`), callers of `room::post` (`asks.rs:447`, `slips.rs:562`), `crates/brain-index/src/recent.rs` (make `overtakers` `pub`), `docs/rooms.md`, `docs/commands.md`
 - Test: `crates/brain/tests/it/` (the room tests)
 
 **Interfaces:**
-- Produces: `brain room post ... --replaces <post id>`; MCP `room_post` takes optional `replaces`; the post writes `supersedes: <post id>` in its frontmatter; `room post` prints the new post's id (its file stem).
-- Consumes: the existing `overtakers` logic at `crates/brain-index/src/recent.rs:255-274`; mark stands only when the view holds both notes (`recent.rs:264`).
+- Produces: `brain room post ... --replaces <post uuid>`; MCP `room_post` takes optional `replaces`; the post writes `supersedes: <that uuid>` in its frontmatter; `room post` and the MCP reply print the new post's frontmatter uuid (not its file stem: an addressee copy has the same time and title and so the same stem in another room, and `recent::declarations` links a stem only when exactly one note answers, `recent.rs:222-228`). `Held.replaces: Option<String>` with `#[serde(default)]` so a held file written before this change still parses.
+- Consumes: `recent::overtakers` over the posts `room read` lists (one implementation of "overtaken", not two); the mark stands only when the view holds both notes (`recent.rs:264`).
 
-- [ ] **Step 1: Write the failing tests** in the room integration tests: `replaced_plan_is_shown_overtaken_in_room_read` (post A, post B with `--replaces A`; `room read` marks A overtaken and names B), `replaced_twice_marks_both_older`, `room_read_without_supersedes_is_unchanged` (golden output over a room with ordinary posts, same bytes as before), `held_post_keeps_replaces_when_fired`, `addressee_copies_carry_supersedes`, and `search_with_rooms_shows_overtaken_post` as a control that must pass with `supersedes` present and is not claimed red.
-- [ ] **Step 2: Run them to see the first four fail.** `cargo nextest run -p brain room_` expects FAIL on the four.
-- [ ] **Step 3: Implement.** `room::post` takes `replaces: Option<&str>` and writes the key; `scheduled::Ask` gains `replaces` stored in the held file's JSON; `room read` reads `supersedes` from the posts it lists and marks the named one; copies a post writes into addressee rooms carry the key. A copy of the old post is marked only if copies record the id of the post they copy; if they do not, only the original is marked, and `docs/rooms.md` says so.
-- [ ] **Step 4: Run the room tests and the search regression gate.** `cargo nextest run -p brain` and the repo's search gate; expect PASS and the same results for queries with no `supersedes`.
+- [ ] **Step 1: Write the failing tests** in the room tests: `room::replaced_plan_is_shown_overtaken_in_room_read` (A, then B with `--replaces <A uuid>`; `room read` marks A overtaken and names B; the marker text is `overtaken by <uuid>`), `room::replaced_twice_marks_both_older`, `scheduled::held_post_keeps_replaces_and_old_held_file_still_parses`, `room::addressee_copies_carry_supersedes`, `room::replacing_a_post_that_has_a_copy_still_marks_the_original`. Controls that pass before and after, not claimed red: `room::room_read_without_supersedes_is_unchanged` (golden bytes over a room of ordinary posts), `room::search_with_rooms_shows_overtaken_post`, and `room::search_without_supersedes_unchanged` (committed, replaces the private search gate for cloud).
+- [ ] **Step 2: Run them.** `cargo nextest run -p brain -E 'test(/replaced|replaces|supersedes|overtaken/)'` expects the five named tests FAIL and the controls PASS.
+- [ ] **Step 3: Implement** `room::post(..., replaces: Option<&str>)` writing the key and printing the uuid; `scheduled` stores `replaces`; `room read` reads `supersedes` from the posts it lists and marks via `recent::overtakers`. A copy of the old post is marked only by a rule added to `declarations` that follows `copy_of`; this task does not add it, and `docs/rooms.md` says a copy of the old post stays unmarked.
+- [ ] **Step 4: Run `cargo nextest run -p brain`; expect PASS.** The Mac search gate is a handoff to the final reviewer.
 - [ ] **Step 5: Commit** `feat: a room post can replace an earlier one and room read marks it overtaken`.
 
 ### Task 2: the write door, to PR 369's Q6
 
 **Files:**
 - Create: `crates/brain-index/migrations/store/NNNN_batches.sql`, `crates/brain-index/src/records.rs`
-- Modify: `crates/brain-index/src/store.rs:98-110` (register the migration), `crates/brain-index/src/lib.rs`, `crates/brain-repo-rules/tests/rules.rs`
-- Test: `crates/brain-index/tests/`
+- Modify: `crates/brain-index/src/store.rs:98-110` (register the migration), `crates/brain-index/src/lib.rs`, `crates/brain-repo-rules/tests/rules.rs` (the store migration list)
+- Test: Create `crates/brain-index/tests/it/records.rs` (beside `fold.rs`)
 
 **Interfaces:**
-- Produces: `records::write(conn: &mut Connection, writer: Writer, label: &str, changes: Vec<Change>) -> Result<BatchId, WriteError>`; `records::undo(conn, batch: &BatchId, by: Writer) -> Result<BatchId, WriteError>`; `Change { record_kind: String, record: String, verb: String, expect_version: Option<i64>, before: Option<String>, after: Option<String> }`; `WriteError::Stale { record, current }` and `WriteError::LaterBatchTouched`. Tables `batches(id, writer_kind, writer, at, label, request, undoes)` and `changes(id, batch, record_kind, record, verb, before, after)` exactly as `pr369` Q6 names them.
+- Produces: the door is the log, the version check and the transaction; it never touches a record table itself. `trait Applier { fn current(&self, tx: &Transaction, record: &str) -> Result<RecordState>; fn apply(&self, tx: &Transaction, change: &Change) -> Result<()>; fn invert(&self, change: &Change) -> Change; }` supplied per `record_kind` by the crate that owns the table (`brain-index` cannot depend on `brain-work`, `tests/it/fold.rs:23`). `records::write(conn: &mut Connection, applier: &dyn Applier, writer: Writer, label: &str, changes: Vec<Change>) -> Result<BatchId, WriteError>`; `records::undo(conn, applier, batch: &BatchId, by: Writer) -> Result<BatchId, WriteError>`. `Writer { Person, Agent(String), Bridge(String), Import, Daemon }`; `BatchId(String)` a uuid v7. `Change { record_kind, record, verb, expect_version: Option<i64>, before: Option<String>, after: Option<String> }`. `WriteError::{Stale { record, current: RecordState }, LaterBatchTouched { record }, Refused(String)}`. Tables `batches` and `changes` exactly as 369 Q6 names them.
 - Consumes: nothing from earlier tasks.
 
-- [ ] **Step 1: Write the failing tests:** `write_makes_one_batch_with_its_changes`, `stale_expect_version_is_refused_and_writes_nothing`, `undo_writes_inverse_batch_in_reverse_order`, `undo_is_refused_when_a_later_batch_touched_the_record`, `two_connections_racing_one_record_give_one_winner`, and the upgrade fixture for the new migration. Assertions use the spec's values: a refused write leaves zero rows in `batches`.
-- [ ] **Step 2: Run to see them fail.** `cargo nextest run -p brain-index records` expects FAIL, "not found".
-- [ ] **Step 3: Implement** `records.rs` in one `BEGIN IMMEDIATE` per write; undo removes the rows a batch added and writes the inverses as a new batch with `undoes` set (the spec's undo rule, spec:176). The outbox, requests and approver are not built.
-- [ ] **Step 4: Add the repo rule** `only_the_door_writes_work_tables`, in the shape of `only_the_daemon_grants_a_share`, over the `work_*` table names; it passes now with no writers and fails when T3 plants one in a fixture.
+- [ ] **Step 1: Write the failing tests** against a fixture table `fixture_records(id, version, body)` and a fixture applier in the test file: `write_makes_one_batch_with_its_changes`, `stale_expect_version_is_refused_and_writes_nothing` (zero rows in `batches`), `undo_writes_inverse_batch_in_reverse_order`, `undo_is_refused_when_a_later_batch_touched_the_record`, `two_connections_racing_one_record_give_one_winner`, `agent_may_undo_only_its_own_batch`, `person_may_undo_any_batch`, and the upgrade fixture following the convention at `store/0001_store.sql:1-3`.
+- [ ] **Step 2: Run to see them fail.** `cargo nextest run -p brain-index -E 'test(/records/)'` expects FAIL, "not found".
+- [ ] **Step 3: Implement** `records.rs` in one `BEGIN IMMEDIATE` per write: check each `expect_version` through `applier.current`, call `apply`, log `changes`. Undo applies `invert` in reverse order as a new batch with `undoes` set. Outbox, requests and approver are not built.
+- [ ] **Step 4: Add the repo rule** `only_the_work_applier_writes_work_tables` in `rules.rs`: the allowlist is `crates/brain-work/src/applier.rs`; the test itself plants a fixture string writing `work_nodes` from another file and asserts the rule flags it; it passes on the real tree because no `work_*` writer exists yet.
 - [ ] **Step 5: Run `cargo nextest run -p brain-index -p brain-repo-rules`; expect PASS. Commit** `feat: a write door that makes batches and can undo them`.
 
-### Task 3: `brain_work/` tables, read queries and the invariants
+### Task 3: `brain_work/` tables, namespace registration, read queries and the invariants
 
 **Files:**
-- Create: `crates/brain-work/Cargo.toml`, `crates/brain-work/src/lib.rs`, `crates/brain-work/src/open.rs`, `crates/brain-work/migrations/brain_work/0001_work.sql`
-- Modify: root `Cargo.toml` (workspace member), `crates/brain-index/src/store.rs` (register the namespace, as `brain_hours/` is), `crates/brain-repo-rules/tests/rules.rs`
-- Create: `crates/brain-work/tests/invariants.rs`
+- Create: `crates/brain-work/Cargo.toml`, `crates/brain-work/src/lib.rs`, `crates/brain-work/src/store.rs` (`BRAIN_WORK_MIGRATIONS`, as `crates/brain-hours/src/store.rs:21`), `crates/brain-work/src/open.rs`, `crates/brain-work/migrations/brain_work/0001_work.sql`, `crates/brain-work/tests/invariants.rs`
+- Modify: root `Cargo.toml` (workspace member), `Cargo.lock`, `crates/brain-repo-rules/tests/rules.rs` (`BRAIN_DB_MIGRATIONS` and `BRAIN_DIRS`, so `store_migrations_only_add` checks the new namespace)
 
 **Interfaces:**
-- Produces: the tables of spec:99-160 (`work_pools`, `work_nodes`, `work_edges`, `work_moves`, `work_clears`, `ruling_links`) with their CHECKs; `open::open_for(conn: &Connection, owner: &str) -> Vec<OpenNode>` where `OpenNode { id, title, state, blocker_class: Option<String>, blocker_ref: String, last_moved: i64 }`; `open::show(conn, id) -> Option<NodeView>`.
-- Consumes: nothing from T1 or T2; tests insert rows by raw SQL, since the door is not yet merged.
+- Produces: the tables of spec:100-169 with their CHECKs (SQL comments reworded so the vocabulary lint passes: no `branch`, `merge`, `repo`, `pr`, `deploy`, `commit`); `open::open_for(conn: &Connection, owner: &str) -> Vec<OpenNode>` with `OpenNode { id, title, state, blocker_class: Option<String>, blocker_ref: String, last_moved: i64 }` where `last_moved` is the newest `work_moves.at`; `open::show(conn, id) -> Option<NodeView>`.
+- Consumes: nothing from T1 or T2; tests insert rows by raw SQL.
 
-- [ ] **Step 1: Write the failing tests:** `locked_without_owner_is_refused_by_the_database` (and the same for target, date), `active_without_done_check_is_refused`, `blocked_without_class_or_follow_up_or_ref_is_refused`, `class_left_after_leaving_blocked_is_refused`, `self_edge_is_refused`, `work_core_has_no_software_vocabulary` (the scoped lint over the crate's schema, enums and view files), `open_for_returns_current_open_rows_only` (done and dropped excluded, blocked row shows its class), `last_moved_is_newest_move`, and the upgrade fixture.
+- [ ] **Step 1: Write the failing tests:** `locked_without_owner_is_refused_by_the_database` (and target, date), `active_without_done_check_is_refused`, `whitespace_done_check_is_refused`, `blocked_without_class_or_follow_up_or_ref_is_refused`, `class_left_after_leaving_blocked_is_refused`, `self_edge_is_refused`, `work_core_has_no_software_vocabulary` plus its planted-word case, `open_for_returns_current_open_rows_only`, `last_moved_is_newest_move`, and the upgrade fixture.
 - [ ] **Step 2: Run to see them fail.** `cargo nextest run -p brain-work` expects FAIL.
-- [ ] **Step 3: Implement** the migration as written in the spec, `open_for` and `show` as plain queries.
+- [ ] **Step 3: Implement** the migration and the two queries; no writer exists in this task.
 - [ ] **Step 4: Run `cargo nextest run -p brain-work -p brain-repo-rules`; expect PASS. Commit** `feat: the work graph tables, their invariants and a read of what is open`.
 
-### Task 4: verbs through the door
+### Task 4: verbs and the applier
 
 **Files:**
-- Create: `crates/brain-work/src/verbs.rs`, `crates/brain/src/work_cmd.rs`, `docs/work.md`
-- Modify: `crates/brain/src/cli.rs` (one dispatch line), `README.md`
-- Create: `crates/brain-work/tests/verbs.rs`
+- Create: `crates/brain-work/src/applier.rs` (the only writer of `work_*`), `crates/brain-work/src/verbs.rs`, `crates/brain-work/tests/verbs.rs`
 
 **Interfaces:**
-- Consumes: T2's `records::write`, `records::undo`, `Change`, `WriteError`; T3's tables and `open_for`.
-- Produces: `verbs::{add, lock, start, block, unblock, done, drop_node, link, undo}` each taking `&mut Connection`, the writer and the node's expected version, each returning the batch id; CLI `brain work add|show|open|lock|start|block|unblock|done|drop|link|undo`. `verbs::done(conn, writer, id, evidence: &str)` takes `room:<id>`, `adapter:<name>:<ref>` or `hand:<session>` and refuses anything else.
+- Consumes: T2's `records::{write, undo}`, `Applier`, `Change`, `Writer`, `BatchId`, `WriteError`; T3's tables and `open_for`.
+- Produces: `WorkApplier` implementing `Applier` for `record_kind = "work"` (node UPDATE with `WHERE version = ?`, the `work_moves` row, edges); `verbs::{add, lock, start, block, unblock, done, drop_node, link, undo}`, each `(conn: &mut Connection, writer: Writer, id: &str, expect_version: i64, ...) -> Result<BatchId, WriteError>`; `verbs::done(..., evidence: &str)` accepts `room:<post uuid>`, `adapter:<name>:<ref>` or `hand:<session id>` (the id `crate::push::session()` gives) and refuses anything else; `block` returns a `Followup { at: i64, node: String }` for the caller to schedule.
 
-- [ ] **Step 1: Write the failing tests:** `stale_version_write_is_refused_with_current_row`, `start_is_queued_to_locked_to_active_in_one_batch`, `done_from_locked_active_or_blocked_only`, `done_on_queued_node_is_refused_naming_its_state`, `blocks_cycle_is_refused`, `serves_cycle_is_refused`, `block_takes_a_node_id_and_writes_the_edge_in_one_batch`, `block_with_past_follow_up_is_refused`, `moves_log_matches_state_after_every_verb`, `undo_restores_node_and_removes_its_move`, `done_evidence_prefix_is_checked`.
-- [ ] **Step 2: Run to see them fail.** `cargo nextest run -p brain-work verbs` expects FAIL.
-- [ ] **Step 3: Implement** each verb as one `records::write` call that updates the node with `WHERE version = ?`, appends the `work_moves` row and returns. Transitions are the table in spec:175; a node that ran has a `locked` move. After commit a blocked node schedules its held room post (`scheduled.rs`) and stores the id in `follow_up_post`; leaving `blocked` cancels it.
-- [ ] **Step 4: Run `cargo nextest run -p brain-work -p brain`; expect PASS. Commit** `feat: brain work verbs write through the door`.
+- [ ] **Step 1: Write the failing tests:** `stale_version_write_is_refused_with_current_row`, `start_is_queued_to_locked_to_active_in_one_batch`, `done_from_locked_active_or_blocked_only`, `done_on_queued_node_is_refused_naming_its_state`, `blocks_cycle_is_refused`, `serves_cycle_is_refused`, `block_with_node_class_must_name_an_existing_node`, `block_with_tooling_class_takes_a_reason`, `block_with_past_follow_up_is_refused`, `moves_log_matches_state_after_every_verb`, `undo_restores_node_and_removes_its_move`, `done_evidence_prefix_is_checked`.
+- [ ] **Step 2: Run to see them fail.** `cargo nextest run -p brain-work -E 'test(/verbs/)'` expects FAIL.
+- [ ] **Step 3: Implement** each verb as one `records::write` with `WorkApplier`; transitions are the table at spec:175.
+- [ ] **Step 4: Run `cargo nextest run -p brain-work -p brain-repo-rules`; expect PASS (the T2 rule now sees a real writer in the allowlisted file). Commit** `feat: work verbs write through the door`.
 
-### Task 5: room-post clearing, the read tool and the acceptance test
+### Task 5: the CLI, registration and follow-up posts
 
 **Files:**
-- Create: `crates/brain-work/src/clears.rs`
-- Modify: `crates/brain/src/daemon.rs` (the existing rooms tick), `crates/brain/src/mcp.rs` (a `work` read tool), `crates/brain/src/work_cmd.rs`
-- Create: `crates/brain/tests/it/work_open.rs`
+- Create: `crates/brain/src/work_cmd.rs`, `docs/work.md`, `crates/brain/tests/it/work_cmd.rs`
+- Modify: `crates/brain/Cargo.toml`, `crates/brain/src/main.rs` (`mod work_cmd`), `crates/brain/src/cli.rs` (one dispatch line), `crates/brain/src/daemon.rs:355` (`writer_index`), `crates/brain/src/usage.rs:437`, `docs/commands.md`
 
 **Interfaces:**
-- Consumes: T4's `verbs::done`; T3's `work_clears`; T1's room posts.
-- Produces: `clears::sweep(conn, rooms: &RoomsView, now: i64) -> Vec<BatchId>` closing every node whose `work_clears` row matches a post; `brain work open --owner`; MCP tool `work` with `open` and `show`.
+- Consumes: T4's verbs and `Followup`; T1's `scheduled::Ask` with `replaces`; `scheduled::schedule` and `scheduled::cancel` (`scheduled.rs:446`).
+- Produces: `brain work add|show|open|lock|start|block|unblock|done|drop|link|undo`; a bookkeeping door call that stores the held post's id in `follow_up_post` as its own batch labelled `follow-up`; cancelling it on `unblock`.
 
-- [ ] **Step 1: Write the failing tests**, in `work_open.rs`, with made-up names. `sam_sees_only_the_two_steps_still_open`: five `locked` steps for Sam, one of the open two `blocked` on a reviewer decision with a `work_clears` row; three close (a reviewer post naming one, two `adapter:` calls); `work open --owner sam` returns exactly the two, with state and the blocker on the blocked one, and a call a minute before returned five. Controls, each closing nothing: `wrong_author_clears_nothing`, `post_before_since_clears_nothing`, `post_naming_no_node_clears_nothing`, `post_naming_another_node_clears_nothing`; and `second_node_waiting_on_same_reviewer_stays_open`, `post_synced_from_another_computer_is_seen_by_the_sweep`.
-- [ ] **Step 2: Run to see them fail.** `cargo nextest run -p brain work_open` expects FAIL.
-- [ ] **Step 3: Implement** `sweep` reading room posts newer than the last sweep, matching room, author, `at_s > since_s` and `work:<id>` in the text, closing through `verbs::done` with evidence `room:<post id>`; the daemon calls it on the tick it already runs over the rooms folder, with no new timer. A node in `queued` is refused, not closed.
+- [ ] **Step 1: Write the failing tests:** `work_cmd::block_schedules_one_held_post_and_unblock_cancels_it`, `work_cmd::block_with_failed_schedule_leaves_node_blocked_and_lists_it`, `work_cmd::work_tables_exist_in_a_real_brain_db_after_daemon_start`, `work_cmd::open_prints_what_the_query_returns`.
+- [ ] **Step 2: Run to see them fail.** `cargo nextest run -p brain -E 'test(/work_cmd/)'` expects FAIL.
+- [ ] **Step 3: Implement** `work_cmd.rs` calling the verbs and, after commit, scheduling and recording the follow-up; register `BRAIN_WORK_MIGRATIONS` at `daemon.rs:355` and `usage.rs:437`.
+- [ ] **Step 4: Run `cargo nextest run -p brain`; expect PASS. Commit** `feat: brain work commands and follow-up posts`.
+
+### Task 6: room-post clearing, the read tool and the acceptance test
+
+**Files:**
+- Create: `crates/brain-work/src/clears.rs`, `crates/brain/tests/it/work_open.rs`
+- Modify: `crates/brain/src/daemon.rs` (the 30 second scheduled-post tick, `post_scheduled`), `crates/brain/src/mcp.rs` (a `work` read tool with `open` and `show`)
+
+**Interfaces:**
+- Consumes: T4's `verbs::done`; T3's `work_clears`; `room::posts_since`.
+- Produces: `trait RoomPosts { fn posts_since(&self, room: &str, since_s: i64) -> Vec<RoomPost> }` with `RoomPost { uuid, author, text, at_s }`, implemented in `brain` over `room::posts_since`; `clears::sweep(conn: &mut Connection, rooms: &dyn RoomPosts, now_s: i64) -> Vec<(String, Result<BatchId, WriteError>)>`. No cursor: each sweep reads, for every open `work_clears` row, that room's posts after its `since` (whole seconds, a post at exactly `since` does not count), so a post synced late is still seen; a closed node has its row removed in the same batch; a refused close is blamed on its node and the sweep goes on.
+
+- [ ] **Step 1: Write the failing tests** in `work_open.rs`, made-up names. `sam_sees_only_the_two_steps_still_open`: five `locked` steps for Sam, one of the two that stay open `blocked` on a reviewer decision with a `work_clears` row; three close (a reviewer post naming one, two `adapter:` calls); `work open --owner sam` returns exactly the two with state and blocker, and a call before the events returned five. Each control matches in every way except the one it varies: `wrong_author_clears_nothing`, `post_at_exactly_since_clears_nothing`, `post_before_since_clears_nothing`, `post_naming_no_node_clears_nothing`, `post_naming_another_node_clears_nothing`, `second_node_waiting_on_same_reviewer_stays_open`, `post_synced_late_with_an_old_time_is_seen`, `queued_node_with_a_clears_row_is_refused_and_the_next_node_still_closes`, `sweeping_twice_closes_once`.
+- [ ] **Step 2: Run to see them fail.** `cargo nextest run -p brain -E 'test(/work_open/)'` expects FAIL.
+- [ ] **Step 3: Implement** `sweep` and call it from the 30 second scheduled-post tick with the real `RoomPosts`; the read tool wraps `open_for` and `show`.
 - [ ] **Step 4: Run `cargo nextest run -p brain -p brain-work`; expect PASS. Commit** `feat: a node closes when its answer is posted and brain work open answers what is left`.
