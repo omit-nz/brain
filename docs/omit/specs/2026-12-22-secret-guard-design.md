@@ -180,7 +180,8 @@ brain already sees past Claude Code, Codex and Antigravity sessions, and the Cha
 - Clearing or replacing needs no read, but clearing blind destroys harmless text.
 - If built: act on brain's own markers at once; act on common keys only while a chat app is in front, since developers copy keys into terminals all day; say what was done.
 - Telling which website is in front needs more than the app name that brain's screen probe reads.
-- First step: a throwaway app on macOS 27 that records which prompt appears, and when.
+- Probe, 22 December, macOS 27.0.1, a throwaway app that read no clipboard content: a new app reports `accessBehavior` always allow as shipped, and default (would ask) with Apple's preview setting turned on for it. So the alert appears to be off on this version; no read has confirmed that. The app could also tell which app was in front with no permission.
+- Still to run, with the person at the Mac: the reads themselves, any dialog and how often, whether the concealed mark shows without a read, and clearing only while a chat app is in front.
 
 ### E. Browser extension
 
@@ -194,7 +195,7 @@ Nothing brain can ship stops a paste into the ChatGPT or Claude app. iOS does no
 
 1. B for Claude Code, proposed by Tuesday 29 December.
 2. C, proposed by Thursday 7 January 2027: no permission, no new surface, and it is the only layer that reaches phone and web chats at all.
-3. D's probe, then D if the prompt is one a person would accept.
+3. D if the probe shows a prompt a person would accept. The probe runs now; the order of C and D is set on its result.
 
 A travels with the sync plan's kit page. The build dates are proposals until a build slot is given.
 
