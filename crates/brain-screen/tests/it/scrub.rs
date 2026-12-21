@@ -1,0 +1,495 @@
+//! The port's scrub tests, for a title and an address. Its tests of window text and of the strict
+//! mode OCR used are part 2's.
+
+use brain_screen::{scrub_title, scrub_url};
+
+#[test]
+fn cards_need_a_valid_luhn_sum() {
+    assert_eq!(scrub_title("card 4111 1111 1111 1111 ok"), "card [CARD] ok");
+    assert_eq!(scrub_title("4111 1111 1111 1112"), "4111 1111 1111 1112");
+    assert_eq!(scrub_title("4111-1111-1111-1111"), "[CARD]");
+    assert_eq!(scrub_title("4111111111111111"), "[CARD]");
+    assert_eq!(scrub_title("ref 12 4111 1111 1111 1111"), "ref 12 [CARD]");
+}
+
+#[test]
+fn known_prefixes_are_secrets() {
+    assert_eq!(
+        scrub_title("key sk-ant-api03-abcDEF123456789xyz"),
+        "key [SECRET]"
+    );
+    for t in [
+        "ghp_aB3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3",
+        "xoxb-1234-5678-abcdEFGH",
+        "AKIAIOSFODNN7EXAMPLE",
+        "sk_live_51HxYz",
+        "sk_test_51HxYz",
+        "rk_live_51HxYz",
+    ] {
+        assert_eq!(scrub_title(t), "[SECRET]");
+    }
+    assert_eq!(
+        scrub_title("see ~/dev/task-runner-notes.md"),
+        "see ~/dev/task-runner-notes.md"
+    );
+}
+
+#[test]
+fn long_hex_and_high_entropy_runs_are_secrets() {
+    assert_eq!(scrub_title(&"a1".repeat(16)), "[SECRET]");
+    assert_eq!(scrub_title(&"0f".repeat(32)), "[SECRET]");
+    assert_eq!(
+        scrub_title("aws_secret wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+        "aws_secret [SECRET]"
+    );
+    assert_eq!(
+        scrub_title("token dGhpcyBpcyBhIHNlY3JldCt2YWx1ZS9oZXJl=="),
+        "token [SECRET]"
+    );
+    assert_eq!(scrub_title("id 9fK2xQ7mP4vL8nR3zT6w"), "id [SECRET]");
+    assert_eq!(
+        scrub_title("getUserAccountSettings"),
+        "getUserAccountSettings"
+    );
+    assert_eq!(
+        scrub_title("/Users/sam/dev/garden-planner"),
+        "/Users/sam/dev/garden-planner"
+    );
+}
+
+/// A PEM armour line, `-----<edge> <kind>PRIVATE KEY-----`, built at run time so no source line
+/// holds one for a secret scanner to take for a key.
+fn armour(edge: &str, kind: &str) -> String {
+    let dashes = "-".repeat(5);
+    format!("{dashes}{edge} {kind}{} KEY{dashes}", "PRIVATE")
+}
+
+#[test]
+fn private_keys_go_whole() {
+    let (begin, end) = (armour("BEGIN", "OPENSSH "), armour("END", "OPENSSH "));
+    assert_eq!(scrub_title(&format!("{begin}\nabc\n{end}")), "[SECRET]");
+    let (begin, end) = (armour("BEGIN", "RSA "), armour("END", "RSA "));
+    assert_eq!(
+        scrub_title(&format!("a\n{begin}\nabc\n{end}\nb")),
+        "a\n[SECRET]\nb"
+    );
+    let begin = armour("BEGIN", "");
+    assert_eq!(scrub_title(&format!("x {begin}\nabc")), "x [SECRET]");
+    assert_eq!(
+        scrub_title("-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----"),
+        "-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----"
+    );
+}
+
+#[test]
+fn assignments_hide_the_value_only() {
+    assert_eq!(
+        scrub_title("DATABASE_PASSWORD=hunter2"),
+        "DATABASE_PASSWORD=[SECRET]"
+    );
+    assert_eq!(
+        scrub_title(r#""password": "hunter2", "user": "bob""#),
+        r#""password": "[SECRET]", "user": "bob""#
+    );
+    assert_eq!(scrub_title("api_token: 'a b c'"), "api_token: '[SECRET]'");
+    assert_eq!(scrub_title("password="), "password=");
+    assert_eq!(scrub_title("user=bob"), "user=bob");
+    assert_eq!(
+        scrub_title("Authorization: Bearer abc123def456"),
+        "Authorization: Bearer [SECRET]"
+    );
+}
+
+#[test]
+fn jwts_are_secrets() {
+    assert_eq!(
+        scrub_title("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl"),
+        "[SECRET]"
+    );
+}
+
+#[test]
+fn one_time_codes_need_a_code_word_nearby() {
+    assert_eq!(
+        scrub_title("Your verification code is 482913"),
+        "Your verification code is [CODE]"
+    );
+    assert_eq!(scrub_title("invoice 482913 paid"), "invoice 482913 paid");
+    assert_eq!(scrub_title("Your code is 482913."), "Your code is [CODE].");
+    assert_eq!(
+        scrub_title("482913 is your Acme login code"),
+        "[CODE] is your Acme login code"
+    );
+    assert_eq!(scrub_title("OTP: 7712"), "OTP: [CODE]");
+    assert_eq!(
+        scrub_title("code version 1.482913"),
+        "code version 1.482913"
+    );
+    assert_eq!(scrub_title("code abc482913"), "code abc482913");
+}
+
+#[test]
+fn urls_inside_text_are_scrubbed_as_urls() {
+    assert_eq!(
+        scrub_title("open https://u:p@a.com/reset/8d7f6a?token=x now."),
+        "open https://a.com/reset now."
+    );
+    assert_eq!(
+        scrub_title("DATABASE_URL=postgres://omit:hunter2@localhost:5432/omit"),
+        "DATABASE_URL=postgres://localhost:5432/omit"
+    );
+    assert_eq!(
+        scrub_title("see https://a.com/docs/a/b/c/d/e"),
+        "see https://a.com/docs/a/b/c/d/e"
+    );
+}
+
+#[test]
+fn titles_are_scrubbed_as_text() {
+    assert_eq!(
+        scrub_title("Code 4111 1111 1111 1111 - Safari"),
+        "Code [CARD] - Safari"
+    );
+}
+
+#[test]
+fn multibyte_text_survives() {
+    assert_eq!(
+        scrub_title("café 🔑 password=héllo wörld 4111 1111 1111 1111 ñ"),
+        "café 🔑 password=[SECRET] wörld [CARD] ñ"
+    );
+    let got = scrub_title("“token”: “héllo wörld ñ” ‘secret’ = ‘é’");
+    assert_eq!(got, "“token”: “[SECRET]” ‘secret’ = ‘[SECRET]’");
+    assert!(!got.contains('é') && !got.contains("héllo"));
+}
+
+#[test]
+fn smart_quotes_wrap_names_and_values() {
+    assert_eq!(
+        scrub_title("“password”: “hunter2”"),
+        "“password”: “[SECRET]”"
+    );
+}
+
+const RANDOM_TOKENS: &[&str] = &[
+    "U8JZpDE0iGXlD6gNCFba",
+    "EPFjbD0kH8Oool8DklZD",
+    "OCj2ISaJiHkTj0rLGlko",
+    "MXGjtEkDnNfribxUdl7d",
+    "XTPyLsxPFkThf4VucSmE",
+    "HgaKwVJ7faC9qEwjky40",
+    "UVsWmflzdE1F8ResqEDu",
+    "sTpkr0cStY4qWB8dWKnH",
+    "fDNxSIvPZZ63fFKcZjR4",
+    "I0b3jRtaWr4Y9OJFLJOq",
+    "OAf1lLQSAJaiXnkU8Is2",
+    "g8nprvDd53x83rzjZZZZ",
+    "8XnBE3NnYJoQ9WmXeHH2",
+    "fdeeTFJGvVvQe1sKhBN8",
+    "8hXJsi6BwhTp3Fs2QhX6",
+    "KWxOiixgVoOnzyw2MzP0",
+    "ZvzOMhfWuBByReQMsm9W",
+    "cz7uW9XFOGOeMVNen5n1",
+    "Ae6pWzpF1qH6YytwMe4L",
+    "byoVFz8uZdZv8FuKKIBJ",
+    "l5dzpJn0meq7WJjjIBAz",
+    "upGhv7Ib3M03NBQNSgPw",
+    "lUQia1ID6vW5dql05ha0",
+    "64gIiJhgB3cxLmAxzJLJ",
+];
+
+#[test]
+fn random_looking_tokens_all_redact() {
+    for t in RANDOM_TOKENS {
+        assert_eq!(scrub_title(t), "[SECRET]", "{t}");
+        assert_eq!(
+            scrub_title(&format!("id {t} end")),
+            "id [SECRET] end",
+            "{t}"
+        );
+    }
+}
+
+#[test]
+fn userinfo_with_delimiters_never_leaks() {
+    assert_eq!(
+        scrub_title("postgres://admin:p/ss+w0rd@db.example.com:5432/app"),
+        "postgres://db.example.com:5432/app"
+    );
+    assert_eq!(
+        scrub_title("postgres://admin:pa#ss@db/app"),
+        "postgres://db"
+    );
+    assert_eq!(scrub_title("postgres://u:pa?ss@db/app"), "postgres://db");
+    assert_eq!(
+        scrub_url("postgres://admin:/ss@db/app"),
+        "postgres://db/app"
+    );
+    assert_eq!(
+        scrub_url("postgres://admin:p/ss@x@y/app"),
+        "postgres://y/app"
+    );
+    assert_eq!(
+        scrub_url("https://medium.com/@user/post"),
+        "https://medium.com/@user/post"
+    );
+    assert_eq!(scrub_url("https://a.com:8080/@x"), "https://a.com:8080/@x");
+    assert_eq!(scrub_url("postgres://admin:p/ss@"), "[SECRET]");
+}
+
+#[test]
+fn compound_token_segments_cut() {
+    assert_eq!(
+        scrub_url("https://a.com/reset-password/8d7f6a9b-1c2d-4e5f-8a9b-0c1d2e3f4a5b"),
+        "https://a.com/reset-password"
+    );
+    assert_eq!(
+        scrub_url("https://a.com/accept-invite/k3j4"),
+        "https://a.com/accept-invite"
+    );
+    assert_eq!(
+        scrub_url("https://a.com/auth/magic_link/k3j4"),
+        "https://a.com/auth/magic_link"
+    );
+    assert_eq!(scrub_url("https://a.com/login/x"), "https://a.com/login");
+    assert_eq!(scrub_url("https://a.com/token/x"), "https://a.com/token");
+    assert_eq!(
+        scrub_url("https://a.com/account/x"),
+        "https://a.com/account/x"
+    );
+    assert_eq!(scrub_url("https://a.com/email/x"), "https://a.com/email/x");
+}
+
+#[test]
+fn basic_auth_and_password_codes() {
+    assert_eq!(
+        scrub_title("Your one-time password is 482913"),
+        "Your one-time password is [CODE]"
+    );
+    assert_eq!(
+        scrub_title("Authorization: Basic dXNlcjpodW50ZXIy"),
+        "Authorization: Basic [SECRET]"
+    );
+}
+
+#[test]
+fn card_separators_may_be_wide_or_dotted() {
+    assert_eq!(scrub_title("4111\u{a0}1111\u{a0}1111\u{a0}1111"), "[CARD]");
+    assert_eq!(scrub_title("4111  1111  1111  1111"), "[CARD]");
+    assert_eq!(scrub_title("4111.1111.1111.1111"), "[CARD]");
+    assert_eq!(scrub_title("4111- 1111- 1111- 1111"), "[CARD]");
+}
+
+#[test]
+fn more_provider_prefixes() {
+    assert_eq!(scrub_title("ASIAIOSFODNN7EXAMPLE"), "[SECRET]");
+    assert_eq!(scrub_title("glpat-xxxxxxxxxxxxxxxxxxxx"), "[SECRET]");
+}
+
+#[test]
+fn urls() {
+    assert_eq!(
+        scrub_url("https://user:pw@a.com/p?token=x#f"),
+        "https://a.com/p"
+    );
+    assert_eq!(
+        scrub_url("https://a.com/reset/8d7f6a/confirm"),
+        "https://a.com/reset"
+    );
+    assert_eq!(
+        scrub_url("https://a.com/auth/callback/xyz"),
+        "https://a.com/auth/callback"
+    );
+    assert_eq!(
+        scrub_url("https://a.com/s/Xk29fQpL7mZt4RwB8nVc"),
+        "https://a.com/s"
+    );
+    assert_eq!(
+        scrub_url("https://a.com/docs/getting-started"),
+        "https://a.com/docs/getting-started"
+    );
+    assert_eq!(
+        scrub_url("https://a.com/Xk29fQpL7mZt4RwB8nVc"),
+        "https://a.com"
+    );
+    assert_eq!(scrub_url("https://a.com/docs/"), "https://a.com/docs/");
+    assert_eq!(scrub_url("https://a.com?x=1"), "https://a.com");
+    assert_eq!(
+        scrub_url("https://a.com/p;jsessionid=ABC"),
+        "https://a.com/p"
+    );
+    assert_eq!(
+        scrub_url("https://a.com/order/4111111111111111"),
+        "https://a.com/order"
+    );
+    assert_eq!(
+        scrub_url("file:///Users/sam/notes.md"),
+        "file:///Users/sam/notes.md"
+    );
+    assert_eq!(scrub_url("about:blank"), "about:blank");
+}
+
+const LONG_TOKENS: &[&str] = &[
+    "C3J27XDCG2LmlZGEONYlgCtj",
+    "fIZ4SOcMz9CPVNPkNa1Hedcm",
+    "4pMbXDuCL1mHoOsFaQfDPrAJ71fTquWoGsbeKXgzg2sye9b2Rann76dEyTzAeKOm",
+    "XRrvftva9AW7hipTgadDZFlRJmCGmUXiAPyhzAnar3ZLt4bnlz2MPKgcjnCqaXNv",
+    "1syeefnLOpaMxxNDi9LE1Ki3ylOjt6o0NpUmkVO8JmR8y4EMfAdggcG9qpVTzqA05MFsHl7UeioEJP2NNern66nV",
+    "berACpdclsxHKifxi5CvQUSHL8iLc7bE6wSt9cbMOeEeUtuieeCIxVc57VVTiY96vwfRE5e32A8Yb3FKaNQyyLaM",
+    "effOhq4AUvy7VSLDCD1IfHWGbtMfEbo9ShFXNQ6Fq5axtjRNmHkW5vQ7CF5puzQqmOBZZW6m4nyoL6uniiFw152cTe8r0khCEr7n1AyOHFRuT11NCue1cr3McRTrKwtP",
+    "YKbPizDmbX1rpXjYdOhCgOIPOZx9eRmm0EqlTaWEITclorXwIS8HGNWkz2YS5ofA75UyiCDmO46ayJKP4GY08vDuPngU30ZP7Thnp5yftIY7uq6T2bwGfcCvJAXrF6bn",
+    "Z3eBZclIvRY6iEjH5UH1RSC84FL8SfWoCHJs1UJOkHG16JqtQy9235Nnt2j9IHrKFmAIhGaMybIcH6zIZKhFfSke7IDA69Z7zrpEFivB50756EHugmANb7qiSXbcmjoaRsuUwpNFgFULh2GNqTmSH4BbyOA0HNkIn3OIOnHn2INL2io6VOZw5luMu57mnXm4gi4piUfq",
+    "ygB18AIYTimzORZbgmKRw609xhTGOWvGR1mZeEgbcWJNG5KEjmlhnl1ks7RgLdi8RDeWguzDBGwBnMxaOSc2mlADxVxz6mMkgGYau5fZ1T436O8zKMmGLvZWqr6hVVXk07zi5v4ISxXBWlznUleZvtEga4wO5Ndor89QtvnQzKlIeyGFPnShWzKbhNgVpqCzGdWmPyag",
+    "HGJR1m4jfXuX8v/h2/1KZNUK",
+    "9IKLdbFfu0XgOYgOjC29GFfm",
+    "7sFog16pAgTtpU4r16H1UrLqE9oNTJIyJEyFzfhbIH2denCJjluEV99TARR/rjp5",
+    "B42HXtVtPLx2Vm7Pkk3+7MbjNBkM/PKsCTPUpP4J4N6OCZFkUUdUYXyVXtwwl6Kc",
+    "ChuLc2iNkQkJnOkdsm2FC+R6YSRQr/+jf0SaWl7dUbo11sFuWvPAX2LJh8NoMtwh6c9eOnzxTBE8C4xJZwN9H+ZR",
+    "l9CZgBrXJhEb8V5F1u1uPsHqIgtwaAtqkTIm97kMcy1yl4Ae0/uNONZjN7iUjrnY7p4bW8ELo6bAtLWMRYlGyzWo",
+    "QNJ8Q5WlnsmqwxyZe7lmDeup30jR2rAsX9Q0bZOFcHQyRN4nWAQLnuGMDTszzdzkrF91QQlUI7p5rEiHvQspaKUEUvxj6eZxrNWcuz07esXpZwRqHFQgesZ/n8S00K+7",
+    "03poQ31dPgL3WPNiFp5FYg8nENYEiV1vC1pjmqp6aLFMdPwi45YsTDfNd6ONP/s8AzLhzOT8cwzEygnNOJ1rQ41kvCNpzIxELIVoDMxCJql7j4jfaKG2lvKyFwJdxte7",
+    "Xa/hxiUP9eLwvo3E4GEH+C/Hezg5xPtc/34HdjowEsgN2fOH/lvWGFu/6hO07UBfq+rs6faE0slYM82jeDLGpE17lDUNRBfuZhRw7YBWWgB1SFxu9AZB7N85+x+AX1jgJUJcxHYBInUhtUrEpcPX5kWPGhMYE+fytqeAN029rHO5WsAJ5ZrXTCnLVSBrfd9bMiBTpVEH",
+    "l2pY/h+XQK/JCuZz8vSElR2t9GNcYpUiZIgW/M8PGjdeSPVMHx8XRUdBjg01iJi75WXerIN/U8ctyIDHCEaYaE/kQHSncOAYuyuuQ+LV1KU/EFUPwqiinNo59fu09gSGYYGGVPxQAq1qIuqzWLDxb8rII1GYXrgupfyKTpZQd9vViN4KCY0sXBKs4wnG+3ptPcIsJZJP",
+];
+
+#[test]
+fn long_random_tokens_redact() {
+    for t in LONG_TOKENS {
+        assert_eq!(scrub_title(t), "[SECRET]", "{}", t.len());
+        assert_eq!(
+            scrub_title(&format!("x {t} y")),
+            "x [SECRET] y",
+            "{}",
+            t.len()
+        );
+    }
+    assert_eq!(
+        scrub_title("getUserAccountSettings"),
+        "getUserAccountSettings"
+    );
+}
+
+#[test]
+fn unparseable_authority_redacts_the_url() {
+    assert_eq!(scrub_url("postgres://admin:pa ss/x"), "[SECRET]");
+    assert_eq!(
+        scrub_title("see postgres://adm!n:x/y now"),
+        "see [SECRET] now"
+    );
+    assert_eq!(
+        scrub_title("http://localhost:3000/x"),
+        "http://localhost:3000/x"
+    );
+    assert_eq!(scrub_url("http://[::1]:8080/x"), "http://[::1]:8080/x");
+}
+
+#[test]
+fn urls_cut_inside_a_password_still_hide_it() {
+    for pw in ["pa\"ss", "pa'ss", "pa<ss", "pa>ss", "pa\"ss/x"] {
+        let got = scrub_title(&format!("postgres://admin:{pw}@db/app"));
+        assert_eq!(got, "postgres://db/app", "{pw}");
+    }
+    for (pw, want) in [
+        ("9'X'ZX#cb", "postgres://db.internal:5432"),
+        ("u'1?x", "postgres://db.internal:5432"),
+        ("1'\"<X", "postgres://db.internal:5432/app"),
+        ("9>!!X90<", "postgres://db.internal:5432/app"),
+        ("12\"34", "postgres://db.internal:5432/app"),
+    ] {
+        let got = scrub_title(&format!("x postgres://admin:{pw}@db.internal:5432/app y"));
+        assert_eq!(got, format!("x {want} y"), "{pw}");
+    }
+    assert_eq!(
+        scrub_title("postgres://admin:pa\"ss@db/app\nnext line @ here"),
+        "postgres://db/app\nnext line @ here"
+    );
+    assert_eq!(
+        scrub_title("see http://a.com:80 \n mail me@x.com"),
+        "see http://a.com:80 \n mail me@x.com"
+    );
+}
+
+#[test]
+fn numeric_password_before_a_delimiter_still_routes_via_the_last_at() {
+    assert_eq!(scrub_url("postgres://u:123/x@host"), "postgres://host");
+    assert_eq!(scrub_url("postgres://u:5432#x@db/app"), "postgres://db");
+    assert_eq!(scrub_url("postgres://u:5432?x@db"), "postgres://db");
+    assert_eq!(
+        scrub_url("https://a.com:8080/users/@bob/x"),
+        "https://a.com:8080/users/@bob/x"
+    );
+}
+
+#[test]
+fn log_lines_with_a_later_email_are_left_alone() {
+    for line in [
+        "GET http://localhost:8080/login 200 user=alice@corp.com",
+        "Local:   http://localhost:5173/   by sam@x.com",
+        "http://[::1]:8080/x me@x.com",
+        "see http://localhost:3000 and mail me@x.com",
+        "GET http://localhost:5173/@vite/client 200",
+    ] {
+        assert_eq!(scrub_title(line), line);
+    }
+}
+
+#[test]
+fn a_routing_at_inside_the_query_drops_the_path() {
+    assert_eq!(
+        scrub_url("http://localhost:3000/p?next=me@x.com/hunter2"),
+        "http://x.com"
+    );
+    assert_eq!(
+        scrub_url("http://localhost:3000/p?email=bob@example.com/Sam-Doe-private"),
+        "http://example.com"
+    );
+}
+
+#[test]
+fn an_email_after_a_port_url_with_no_whitespace_is_read_as_userinfo() {
+    let got = scrub_title(r#"{"url":"http://localhost:3000","email":"a@b.com"}"#);
+    assert_eq!(got, r#"{"url":"http://b.com"}"#);
+    assert!(!got.contains("a@b.com"));
+}
+
+#[test]
+fn a_slash_before_the_at_is_a_path_only_after_a_clean_host() {
+    for line in [
+        "GET http://localhost:5173/@vite/client 200",
+        "https://a.com:8080/@x",
+        "https://a.com:8080/users/@bob/x",
+    ] {
+        assert_eq!(scrub_title(line), line);
+    }
+    for (pw, want) in [
+        ("9'X/", "postgres://db.internal:5432/app"),
+        ("pa\"ss/", "postgres://db.internal:5432/app"),
+        ("hunter2/", "postgres://db.internal:5432/app"),
+        ("p/ss/", "postgres://db.internal:5432/app"),
+        ("9#'X/", "postgres://db.internal:5432"),
+    ] {
+        let got = scrub_title(&format!("x postgres://admin:{pw}@db.internal:5432/app y"));
+        assert_eq!(got, format!("x {want} y"), "{pw}");
+    }
+    for (line, want) in [
+        (
+            "x postgres://admin:12/x\"y/@db.internal:5432/app y",
+            "x postgres://db.internal:5432/app y",
+        ),
+        ("x postgres://admin:9/p'ss/@db y", "x postgres://db y"),
+    ] {
+        assert_eq!(scrub_title(line), want, "{line}");
+    }
+    assert_eq!(
+        scrub_url("postgres://admin:12/x\"y/@db/app"),
+        "postgres://db/app"
+    );
+}
+
+#[test]
+fn residual_numeric_password_ending_in_a_slash_reads_as_a_port() {
+    assert_eq!(
+        scrub_url("postgres://admin:123/@db"),
+        "postgres://admin:123/@db"
+    );
+}

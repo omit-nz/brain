@@ -36,3 +36,14 @@ pub struct Never {
     pub key: String,
     pub names: Vec<String>,
 }
+
+/// A segment as the capture saw it; the store scrubs its title and address before writing them.
+#[derive(Clone, Debug)]
+pub struct NewSegment {
+    pub bundle_id: String,
+    pub title: String,
+    pub url: String,
+    pub started_at: i64,
+    pub private: bool,
+    pub stretch_id: Option<i64>,
+}

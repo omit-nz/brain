@@ -3,9 +3,11 @@
 //! pixels, and nothing here hands a title, an address or an app name to a door.
 
 mod keys;
+mod scrub;
 mod store;
 mod types;
 
 pub use keys::{Keys, SystemKeys};
+pub use scrub::{scrub_title, scrub_url};
 pub use store::{MIGRATIONS, Store};
-pub use types::{Kind, Never};
+pub use types::{Kind, Never, NewSegment};

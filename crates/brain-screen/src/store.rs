@@ -11,7 +11,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use zeroize::Zeroizing;
 
 use crate::keys::Keys;
-use crate::types::{Kind, Never};
+use crate::scrub::{scrub_title, scrub_url};
+use crate::types::{Kind, Never, NewSegment};
 
 pub const MIGRATIONS: &Migrations = &Migrations {
     namespace: "screen",
@@ -105,6 +106,31 @@ impl Store {
             [now],
             |r| r.get(0),
         )
+    }
+
+    /// Writes a segment, its title and address scrubbed first, and gives its id.
+    pub fn open_segment(&self, s: &NewSegment) -> rusqlite::Result<i64> {
+        self.conn.execute(
+            "INSERT INTO screen_segments (bundle_id, title, url, started_at, private, stretch_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                s.bundle_id,
+                scrub_title(&s.title),
+                scrub_url(&s.url),
+                s.started_at,
+                s.private,
+                s.stretch_id
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn close_segment(&self, id: i64, ended_at: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE screen_segments SET ended_at = ?2 WHERE id = ?1",
+            [id, ended_at],
+        )?;
+        Ok(())
     }
 
     /// Adds `row` to the never list, or writes its names again. A site is kept as its domain.

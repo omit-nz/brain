@@ -8,7 +8,7 @@ use std::sync::{Arc, Barrier, Mutex};
 
 use brain_index::{db, files};
 use brain_platform::dirs::Dirs;
-use brain_screen::{Keys, Kind, MIGRATIONS, Never, Store};
+use brain_screen::{Keys, Kind, MIGRATIONS, Never, NewSegment, Store};
 use rusqlite::Connection;
 use zeroize::Zeroizing;
 
@@ -78,6 +78,17 @@ fn file(dirs: &Dirs) -> PathBuf {
 
 fn raw(o: &Opened) -> Connection {
     db::open_keyed(&file(&o.dirs), MIGRATIONS, &o.keys.key().unwrap()).unwrap()
+}
+
+fn segment(title: &str, url: &str, at: i64) -> NewSegment {
+    NewSegment {
+        bundle_id: NOTES.into(),
+        title: title.into(),
+        url: url.into(),
+        started_at: at,
+        private: false,
+        stretch_id: Some(7),
+    }
 }
 
 #[test]
@@ -260,6 +271,62 @@ fn a_never_row_that_does_not_read_is_an_error_not_a_shorter_list() {
         )
         .unwrap();
     assert!(o.store.never().is_err());
+}
+
+#[test]
+fn a_segment_is_kept_scrubbed_and_closes() {
+    let o = open();
+    let id = o
+        .store
+        .open_segment(&segment(
+            "Card 4111 1111 1111 1111 - Checkout",
+            "https://user:pw@shop.example/pay?token=x",
+            100,
+        ))
+        .unwrap();
+    o.store.close_segment(id, 160).unwrap();
+    let row: (String, String, i64, Option<i64>, Option<i64>, i64) = raw(&o)
+        .query_row(
+            "SELECT title, url, started_at, ended_at, stretch_id, marked FROM screen_segments",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        row,
+        (
+            "Card [CARD] - Checkout".into(),
+            "https://shop.example/pay".into(),
+            100,
+            Some(160),
+            Some(7),
+            0
+        )
+    );
+}
+
+#[test]
+fn the_file_holds_no_title_in_plain_text() {
+    let o = open();
+    o.store
+        .open_segment(&segment("pelican canary title", "", 1))
+        .unwrap();
+    drop(o.store);
+    let mut bytes = std::fs::read(file(&o.dirs)).unwrap();
+    if let Ok(wal) = std::fs::read(file(&o.dirs).with_extension("db-wal")) {
+        bytes.extend(wal);
+    }
+    let found = bytes.windows(7).any(|w| w == b"pelican");
+    assert!(!found, "the title is in the file in plain text");
 }
 
 #[test]
