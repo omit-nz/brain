@@ -237,7 +237,6 @@ fn another_host_or_origin_is_refused_on_every_path() {
     .unwrap();
     assert_eq!(named["issuer"], PUBLIC);
     assert_eq!(named["token_endpoint"], format!("{PUBLIC}/token"));
-    // The public name, through the tunnel, and its own origin are let through.
     let r = s
         .http
         .get(format!("{}{resource}", s.local))
