@@ -151,7 +151,15 @@ CREATE TABLE work_moves(                       -- append only; the source of eve
   to_state      TEXT NOT NULL CHECK (to_state IN ('queued','locked','active','blocked','done','dropped')),
   blocker_class TEXT,                          -- the class in force on the side being left
   at            INTEGER NOT NULL,
+  evidence      TEXT NOT NULL DEFAULT '',     -- what closed it: a room post id, a merge, a file hash
   batch         TEXT NOT NULL
+);
+
+CREATE TABLE work_clears(                      -- a node that closes itself when an event arrives
+  node   TEXT PRIMARY KEY REFERENCES work_nodes(id),
+  room   TEXT NOT NULL,                        -- the room to watch
+  author TEXT NOT NULL,                        -- the post that clears it must come from this author
+  since  INTEGER NOT NULL                      -- only a post after this counts
 );
 
 CREATE TABLE ruling_links(
@@ -214,6 +222,15 @@ Tier is a field in Phase 1, set by whoever adds the node. Phase 2 adds the intak
 - **Rooms.** A post that is about the graph names `work:<id>` or `rule:<note id>` and carries only an exception, a tradeoff or a question. Status recaps and schedules stop being posted; a person or the answerer reads `brain work show`. A node that becomes blocked schedules one held post at its `follow_up_at` after its batch commits and stores the post's id in `follow_up_post`; leaving `blocked` cancels it by that id. `follow_up_at` must be in the future when a node blocks (a held post cannot be in the past), or the write is refused. If scheduling fails the node stays blocked, the view lists it as "follow-up not scheduled", and the read counts any `follow_up_at` past due as needing attention, so the post is the nudge and the read is the safety net. Nothing polls.
 - **Notification budget.** One daily digest at most (five decisions, three stale checks) and two interrupts a day: a promise flipping to At risk and a stale rule halting running work. A burst of child slips collapses to one root-cause line. Phase 1b sends the two interrupts only, as plain room posts from the daemon through the existing room post code, so the graph is a producer for whatever push mechanism sessions use (a room post wakes a watcher today; the push slice is fleet tooling's S5 spec, due Wed 23 Dec 18:00 and built 28 to 30 Dec). The digest and the rest are Phase 2.
 
+### What is open with this person
+
+The question a person asks most is "what is left for me", and the answer must come from the graph, not from a plan written earlier. A plan is a document that goes stale the moment a step is done; a node is closed by the thing that does the step. So:
+
+- `brain work open --owner <person>` (and the read tool's same call) returns every node that person owns in a state other than `done` or `dropped`, with its state, its blocker and the date it was last moved. It reads current rows only. It never returns a document.
+- **Nodes close on events, not by hand.** A decision for a person carries a `work_clears` row: the room to watch and the author whose next post answers it. The daemon, which already sees every room post, closes the node with that post's id as `evidence` when it arrives. Closing is an ordinary write through the door, so it is undoable and writes its move. For anything that is not a room post (a merge, a file changing), the adapter that sees the event calls the same `work done --evidence <what>`; the core never learns what a merge is. Until the push slice exists, a session may make that call by hand, and the evidence field makes the difference visible.
+- **Acceptance test for 1a**, written red first, with made-up names: Sam is asked what is left. A plan lists five steps for Sam. Three are done by three different events, a post by the reviewer in the review room, a merge reported by the adapter, and a file changing reported by the adapter. `work open --owner sam` returns exactly the two steps not closed, each with its blocker, and none of the three closed ones. The same call a minute before the events returned five. Control: a post in the right room by the wrong author, and a post by the right author before `since`, close nothing.
+- **An older plan shown as overtaken.** A plan's steps are nodes, so a replaced plan is its old nodes `dropped` and new ones added, and `work open` never serves the old ones. For a plan written as prose in a room, `brain room post --replaces <post id>` writes `supersedes: <that post>` in the new post's frontmatter, and the existing `overtaken_by` mark (`recent.rs:255-274`) then shows the old post as overtaken. Two limits found in the code and to be closed in the same task: a mark stands only when the view holds both notes (`recent.rs:263`) and room posts are left out of default search, so the mark must be applied in `room read` and in search with rooms included, and a search hit on an overtaken post must carry the mark and name its replacement. The test: post a plan, post its replacement with `--replaces`, then `room read` and `search` with rooms each show the first as overtaken.
+
 ### Adapters (thin, outside the core)
 
 An adapter writes through the same verbs and keeps its own data under `extensions[<adapter_kind>]` and in `adapter_ref`.
@@ -226,7 +243,7 @@ An adapter writes through the same verbs and keeps its own data under `extension
 
 | Phase | Carries | Target |
 |---|---|---|
-| 1a | `brain_work/0001` migration, the write door (shared), CLI and the read tool, invariant tests | before 28 Dec |
+| 1a | `brain_work/0001` migration, the write door (shared), CLI and the read tool, invariant tests, `work open`, room-post clearing, `room post --replaces` and its overtaken mark | Mon 28 Dec at the earliest, see below |
 | 1b | health function, backtest fixture, `work health`, ruling links with read-time staleness, and the two interrupt posts (At risk flip, stale rule halting work) | 31 Dec |
 | 1c | the read-only view on the web host | 4 Jan, if PR 395's host has merged by 28 Dec; otherwise `brain work show --html` writes a static page and the host entry follows |
 | 2 | editable view, tier intake, brief cards, the digest, guarded changes through requests, roadmap and factory adapters | 11 Jan for the editable view with four one-tap actions (approve a brief, defer 48 hours, mark blocked with a reason, add a standing rule); the rest after. Their model: approve adds `brief` (the card) and `approved_at` to the node in `0002`; defer moves `target_date` by 48 hours (the owner's own date, never `due`, which stays a guarded change); mark blocked is `work block`; add a standing rule writes a rule note and a `ruling_links` row |
@@ -234,7 +251,7 @@ An adapter writes through the same verbs and keeps its own data under `extension
 
 Why the free-text box ("say what you need") and the intake classifier are not on 11 January: they need a model call whose output is a schema-checked mutation preview, and a cheap model route that this spec does not own. They add risk to a date set by the view, not by the engine. The plan can pull either forward if the model route is ready.
 
-Sizing (agent time, from the pieces above, to be corrected by the plan): 1a about three days (the door included), 1b about two, 1c about one to two once the host exists, Phase 2 about five. The dependency that can move 4 January is not this spec's code but PR 395's host and the shared write door.
+Sizing (agent time, from the pieces above, to be corrected by the plan): 1a about three to four days (the door and the room-post clearing included), and it can be walked and used on its own, ahead of health and the view. What waits for it: health (1b), the view (1c), and merge and file events (they reach the graph by hand with `--evidence` until the push slice lands, 28 to 30 Dec). The plan cannot start before Robin approves the spec at the Thu 24 walk, so with cloud agents working through the holiday 1a lands Mon 28 Dec at the earliest, and a walk of the spec sooner moves that date by the same days. Until then the stand-in is one hand kept file. Sizing continued: 1b about two, 1c about one to two once the host exists, Phase 2 about five. The dependency that can move 4 January is not this spec's code but PR 395's host and the shared write door.
 
 ## Tests (red first, in `crates/brain-work/tests/`)
 
@@ -247,6 +264,7 @@ Sizing (agent time, from the pieces above, to be corrected by the plan): 1a abou
 7. The zero-code fixture: a service business with a quote, a supplier wait, an onboarding checklist and a human pool exercises every Phase 1 capability with no adapter loaded, and the vocabulary lint passes on the crate.
 8. The view and `show` print a title containing markup as text; `show --html` and the view share one escaping function, and the test covers both.
 9. A node blocked with a follow-up schedules one held post; unblocking cancels it; it fires once.
+10. The 1a acceptance test and the replaced-plan test from "What is open with this person", red first.
 
 ## What is left to the builder
 
