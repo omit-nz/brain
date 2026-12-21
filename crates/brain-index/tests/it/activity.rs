@@ -1,5 +1,5 @@
 use brain_index::activity::{
-    Activity, BRAIN_ACTIVITY_MIGRATIONS, LEGACY_ACTIVITY_MIGRATIONS, NewSlip, Reported,
+    Activity, BRAIN_ACTIVITY_MIGRATIONS, LEGACY_ACTIVITY_MIGRATIONS, NewSlip, Reported, SlipState,
 };
 use brain_index::db::{self, Durability};
 use brain_index::files;
@@ -543,4 +543,37 @@ fn a_posted_slip_cannot_go_back_to_posting() {
     assert!(a.slip_unread(id).is_err());
     let slip = a.slips().unwrap().remove(0);
     assert_eq!((slip.posting, slip.posted), (None, Some(at)));
+}
+
+#[test]
+fn a_waiting_or_failed_slip_cannot_be_marked_posted() {
+    let (_d, a) = store();
+    let at: Timestamp = "2026-12-06T07:30:00Z".parse().unwrap();
+    let id = a
+        .record_slip(at, &slip("ask-1", "unshown"))
+        .unwrap()
+        .unwrap();
+    let state = || a.slips().unwrap().remove(0).state;
+    assert!(a.mark_slip_posted(id, at).is_err());
+    assert_eq!(state(), SlipState::Pending);
+    a.mark_slip_posting(id, Some("room")).unwrap();
+    a.mark_slip_failed(id, "room").unwrap();
+    assert!(a.mark_slip_posted(id, at).is_err());
+    assert!(a.mark_slip_posting(id, Some("room")).is_err());
+    assert!(a.mark_slip_posting(id, None).is_err());
+    assert_eq!(state(), SlipState::Failed);
+}
+
+#[test]
+fn a_day_in_a_state_brain_does_not_know_is_an_error() {
+    let (dir, a) = ledgered(&["sent"]);
+    let raw = rusqlite::Connection::open(dir.path().join(files::BRAIN)).unwrap();
+    raw.execute_batch("PRAGMA ignore_check_constraints = ON")
+        .unwrap();
+    for unknown in ["lost", "Sent", "refused: 400", ""] {
+        raw.execute("UPDATE activity_sends SET state = ?1", [unknown])
+            .unwrap();
+        assert!(a.send(SENT_ON).is_err(), "{unknown:?}");
+        assert!(a.sends().is_err(), "{unknown:?}");
+    }
 }

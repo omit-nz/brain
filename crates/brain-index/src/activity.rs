@@ -62,14 +62,29 @@ pub const BRAIN_ACTIVITY_MIGRATIONS: &db::Migrations = &db::Migrations {
     ],
 };
 
-/// Runs the backfills of the steps after the first again, on rows a fold has just brought in from
-/// a release that had none of those steps: the steps themselves ran before the rows were there.
+/// Reads `state` from the outcome each day kept before there were states.
+const FILL_SEND_STATES: &str = "UPDATE activity_sends SET state = CASE
+    WHEN outcome = 'sent' THEN 'sent'
+    WHEN outcome GLOB 'refused*' THEN 'refused'
+    WHEN outcome GLOB 'failed*' THEN 'failed'
+    ELSE 'pending' END;";
+
+/// Reads `state` from the columns each slip kept before there were states.
+const FILL_SLIP_STATES: &str = "UPDATE slips SET state = CASE
+    WHEN posted IS NOT NULL THEN 'posted'
+    WHEN posting IS NOT NULL THEN 'posting'
+    WHEN kind <> 'unshown' THEN 'kept'
+    ELSE 'pending' END;";
+
+/// Every statement of the steps after the first that writes rows, word for word and in order. A
+/// test holds the steps to this list.
+const FILLS: &[&str] = &[FILL_SEND_STATES, FILL_SLIP_STATES];
+
+/// Runs `FILLS` again, on rows a fold has just brought in from a release that had none of those
+/// steps: the steps themselves ran before the rows were there.
 pub(crate) fn backfill(conn: &Connection) -> rusqlite::Result<()> {
-    let later = BRAIN_ACTIVITY_MIGRATIONS.steps[1..].iter();
-    for statement in later.flat_map(|(_, sql)| sql.split(';')).map(str::trim) {
-        if statement.starts_with("UPDATE ") {
-            conn.execute(statement, [])?;
-        }
+    for fill in FILLS {
+        conn.execute(fill, [])?;
     }
     Ok(())
 }
@@ -203,6 +218,13 @@ pub enum SendState {
 }
 
 impl SendState {
+    const ALL: [SendState; 4] = [
+        SendState::Pending,
+        SendState::Sent,
+        SendState::Refused,
+        SendState::Failed,
+    ];
+
     /// The state an outcome's text says, read as migration `0002_send_states` reads it.
     fn of(outcome: &str) -> SendState {
         match outcome {
@@ -322,7 +344,11 @@ impl Activity {
                 r.get::<_, Vec<u8>>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
+                {
+                    let state: String = r.get(5)?;
+                    let known = SendState::ALL.into_iter().find(|s| s.as_str() == state);
+                    known.ok_or(rusqlite::Error::InvalidColumnType(5, state, Type::Text))?
+                },
             ))
         })?;
         let mut out = Vec::new();
@@ -333,7 +359,7 @@ impl Activity {
                 at: at.parse()?,
                 body,
                 signature,
-                state: SendState::of(&state),
+                state,
                 outcome,
             });
         }
@@ -764,5 +790,52 @@ impl Activity {
             |r| r.get(0),
         )?;
         Ok(n as usize)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether `sql`, once the `fills` it holds are taken out, still has a word that writes rows.
+    /// Comments count too, so nothing here has to tell a comment from a statement.
+    fn writes_beside(sql: &str, fills: &[&str]) -> bool {
+        let mut rest = sql.to_string();
+        for fill in fills {
+            rest = rest.replace(fill, "");
+        }
+        rest.to_lowercase()
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|w| matches!(w, "update" | "insert" | "replace" | "delete"))
+    }
+
+    #[test]
+    fn every_backfill_of_a_later_step_is_run_on_a_fold() {
+        let later = &BRAIN_ACTIVITY_MIGRATIONS.steps[1..];
+        for (name, sql) in later {
+            assert!(
+                !writes_beside(sql, FILLS),
+                "{name} writes rows, or says so in a comment, outside FILLS"
+            );
+        }
+        let all: String = later.iter().map(|(_, sql)| *sql).collect();
+        let at: Vec<_> = FILLS.iter().map(|fill| all.find(fill)).collect();
+        assert!(at.iter().all(Option::is_some) && at.is_sorted(), "{at:?}");
+    }
+
+    #[test]
+    fn a_backfill_left_off_the_list_is_caught_however_it_is_written() {
+        let add = "ALTER TABLE slips ADD COLUMN x TEXT;";
+        for planted in [
+            "-- why it is filled\nupdate slips set x = 'a';",
+            "UPDATE\n slips SET x = 'a';",
+            "-- one; two\nUPDATE slips SET x = 'a';",
+            "/* a; b */ Update slips SET x = ';';",
+            "INSERT INTO slips(x) VALUES ('a');",
+        ] {
+            let step = format!("{add}\n{FILL_SLIP_STATES}\n{planted}");
+            assert!(writes_beside(&step, FILLS), "{planted}");
+        }
+        assert!(!writes_beside(&format!("{add}\n{FILL_SLIP_STATES}"), FILLS));
     }
 }
