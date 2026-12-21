@@ -125,12 +125,12 @@ A remote server never hands a call on to a newer installed brain, as the stdio s
 
 Each line has a test in the pull request that brings it.
 
-- A `no-ai` note and a `no-ai` post never appear through `/mcp`: search, with rooms and past sessions, `due`, the closest notes of a gap, and the replies to a save. A private note never appears through `search_company`.
+- A `no-ai` note and a `no-ai` post never appear through `/mcp`: search, with rooms and past sessions, `due`, the closest notes of a gap, and the replies to a save. Without `--writes`, `capture` and `correct` are not there to reply. A private note never appears through `search_company`.
 - A request's headers arrive within 10 seconds, which also closes an idle connection, and its body within 10 seconds more. Headers that stall and a body that stalls are each cut off.
 - A failed `accept` is logged and serving goes on.
 - No reply from `/mcp` carries the session brief.
 - `/register` refuses an empty list of redirect addresses, and `--allow-redirect` refuses an address outside the rule under "What will be built".
-- `/authorize` needs a `redirect_uri` equal, as an exact string, to one the same app registered, and PKCE with S256: a missing or `plain` method is refused.
+- `/authorize` needs a `redirect_uri` equal, as an exact string, to one the same app registered, and PKCE with S256: a missing or `plain` method is refused. It keeps the `resource` with the code and refuses one that is not brain's own, and returns `state` unchanged.
 - `/token` gives tokens for a code only to the same `client_id`, with the same `redirect_uri` and `resource` and the matching verifier. A refresh token works only for its own `client_id` and `resource`.
 - The addresses in both metadata documents and `iss` come from `--url` or the tunnel's name, never from the `Host` header.
 - `Host` is checked on every route. `Origin` is checked when sent.
