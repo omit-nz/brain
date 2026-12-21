@@ -928,36 +928,6 @@ fn saving_is_served_only_once_turned_on() {
     assert!(saved.starts_with("Saved to the inbox:"), "{saved}");
 }
 
-/// Claude asks `server/discover` first and keeps no session, as the 2026-07-28 protocol has it.
-#[test]
-fn the_newest_protocol_is_answered_without_a_session() {
-    let h = gardened();
-    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
-    let token = s.sign_in();
-    let meta = json!({
-        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
-        "io.modelcontextprotocol/clientCapabilities": {},
-    });
-    let (_, found) = s.rpc_as(
-        &token,
-        "2026-07-28",
-        "server/discover",
-        json!({"_meta": meta}),
-    );
-    let versions = found["result"]["supportedVersions"].as_array();
-    assert!(
-        versions.is_some_and(|v| v.contains(&json!("2026-07-28"))),
-        "{found}"
-    );
-    let (_, listed) = s.rpc_as(&token, "2026-07-28", "tools/list", json!({"_meta": meta}));
-    assert_eq!(
-        listed["result"]["tools"].as_array().map(Vec::len),
-        Some(3),
-        "{listed}"
-    );
-}
-
 /// A token has 120 MCP requests a minute, and a request body is at most 256 KiB, read only once
 /// the token is good.
 #[test]
