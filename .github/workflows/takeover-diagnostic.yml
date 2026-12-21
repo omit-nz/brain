@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         # This branch, the commit before #279, and the branch before its fix with rusqlite 0.42.
-        at: [fixed, before-279, rusqlite-042]
+        at: [rusqlite-042]
     runs-on: windows-2025
     timeout-minutes: 120
     defaults:
@@ -56,21 +56,12 @@ jobs:
       - name: rusqlite 0.42 throughout
         if: matrix.at == 'rusqlite-042'
         run: |
-          curl -sSfL https://static.crates.io/crates/ll-core/ll-core-0.2.3.crate | tar xz -C ..
-          mv ../ll-core-0.2.3 ../ll-core-042
-          python3 - <<'PY'
-          import pathlib, re
-          p = pathlib.Path("../ll-core-042/Cargo.toml")
-          t = p.read_text(encoding="utf-8")
-          n = t.replace('[dependencies.rusqlite]\nversion = "0.41"', '[dependencies.rusqlite]\nversion = "0.42"')
-          assert n != t
-          p.write_text(n, encoding="utf-8")
-          p = pathlib.Path("Cargo.toml")
-          t = p.read_text(encoding="utf-8")
-          n = t.replace('rusqlite = { version = "0.41"', 'rusqlite = { version = "0.42"')
-          assert n != t
-          p.write_text(n + '\n[patch.crates-io]\nll-core = { path = "../ll-core-042" }\n', encoding="utf-8")
-          PY
+          for c in ll-core-0.2.3 omit-agent-trace-0.1.0; do
+            curl -sSfL "https://static.crates.io/crates/${c%-*}/$c.crate" | tar xz -C ..
+            sed -i '/dependencies.rusqlite\]/{n;s/0.41/0.42/}' "../$c/Cargo.toml"
+          done
+          sed -i 's/rusqlite = { version = "0.41"/rusqlite = { version = "0.42"/' Cargo.toml
+          printf '\n[patch.crates-io]\nll-core = { path = "../ll-core-0.2.3" }\nomit-agent-trace = { path = "../omit-agent-trace-0.1.0" }\n' >>Cargo.toml
           cargo tree -i libsqlite3-sys --depth 1
       - name: Build
         run: cargo nextest run -p brain --features team-sync --no-run

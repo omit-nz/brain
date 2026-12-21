@@ -7,7 +7,7 @@
 //! (`winZeroSharedMemory`), which makes every reader build the index again from the log; the
 //! 3.53.4 inside SQLCipher 4.19 returns the error, and the open fails. This is 3.54's answer, put
 //! in through the system call table SQLite keeps for it. Remove it once the bundled SQLite is
-//! 3.54 or later: rusqlite 0.42, which `ll-core` has to allow first.
+//! 3.54 or later: rusqlite 0.42, which `ll-core` and `omit-agent-trace` have to allow first.
 
 /// A system call as SQLite's `xSetSystemCall` takes one.
 pub type SystemCall = unsafe extern "C" fn();
