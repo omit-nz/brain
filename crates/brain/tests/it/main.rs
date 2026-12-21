@@ -27,6 +27,7 @@ mod meetings;
 mod memory_trim;
 mod misses;
 mod offer;
+mod parent_gone;
 mod people_cli;
 mod post_write;
 mod provider_import;
