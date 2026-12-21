@@ -19,9 +19,11 @@ latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")
 [ "$(jq -r .tag_name <<<"$latest")" = "$tag" ] || die "$tag is not the latest release"
 asset=$(jq -e --arg n "$bundle" '.assets[] | select(.name == $n)' <<<"$latest") ||
   die "$tag has no $bundle"
-# release.yml attests before it verifies, so only a run that passed says the bundle was checked.
-runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?branch=$tag&status=success")
-[ "$(jq -r .total_count <<<"$runs")" != 0 ] || die "the release run of $tag did not pass"
+# release.yml attests before it verifies, so only a passed run says the bundle was checked: the
+# tag's newest, since a tag made again has an older one.
+runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?branch=$tag&event=push&per_page=1")
+jq -es '.[0].workflow_runs[0].conclusion == "success"' <<<"$runs" >/dev/null 2>&1 ||
+  die "the release run of $tag did not pass"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

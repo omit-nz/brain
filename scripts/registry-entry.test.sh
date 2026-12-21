@@ -15,8 +15,8 @@ cat >"$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 case "$1 $2" in
   "api repos/example/repo/releases/latest") cat "$FIXTURES/latest.json" ;;
-  "api repos/example/repo/actions/workflows/release.yml/runs?branch=v1.2.3&status=success")
-    if [ -f "$FIXTURES/unverified" ]; then echo '{"total_count":0}'; else echo '{"total_count":1}'; fi
+  "api repos/example/repo/actions/workflows/release.yml/runs?branch=v1.2.3&event=push&per_page=1")
+    cat "$FIXTURES/runs.json"
     ;;
   "attestation verify")
     [[ "$*" == *"--signer-workflow example/repo/.github/workflows/release.yml --source-ref refs/tags/v1.2.3" ]] &&
@@ -52,6 +52,7 @@ release() {
   jq -n --arg d "sha256:$sum" '{tag_name: "v1.2.3", assets: [{name: "brain-1.2.3.mcpb",
     browser_download_url: "https://example.invalid/v1.2.3/brain-1.2.3.mcpb", digest: $d}]}' \
     >"$FIXTURES/latest.json"
+  echo '{"workflow_runs":[{"conclusion":"success"}]}' >"$FIXTURES/runs.json"
 }
 
 edit() { jq "$1" "$FIXTURES/latest.json" >"$work/edited" && mv "$work/edited" "$FIXTURES/latest.json"; }
@@ -113,8 +114,14 @@ touch "$FIXTURES/unattested"
 refuses "a bundle the release workflow did not build" v1.2.3 "not attested"
 
 release
-touch "$FIXTURES/unverified"
-refuses "a release whose release run did not pass" v1.2.3 "did not pass"
+echo '{"workflow_runs":[{"conclusion":"failure"},{"conclusion":"success"}]}' >"$FIXTURES/runs.json"
+refuses "a newest release run that failed after an older pass" v1.2.3 "did not pass"
+
+for answer in '' '{}' 'not json' '{"workflow_runs":[]}'; do
+  release
+  echo "$answer" >"$FIXTURES/runs.json"
+  refuses "a run list answered '$answer'" v1.2.3 "did not pass"
+done
 
 release
 edit '.assets = []'
