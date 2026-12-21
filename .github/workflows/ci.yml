@@ -83,7 +83,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            at-spi2-core dbus-x11 gnome-keyring libsecret-1-0 xvfb gnome-shell gjs
+            at-spi2-core dbus dbus-x11 gnome-keyring libsecret-1-0 xvfb gnome-shell gjs
       - name: Screen tests under X11
         if: matrix.os == 'ubuntu-24.04'
         run: |
@@ -123,8 +123,6 @@ jobs:
       # its own, set before the bus starts so that a service the bus starts has it too.
       - if: matrix.os == 'ubuntu-24.04'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq dbus gnome-keyring
           throwaway() {
             scratch=$(mktemp -d)
             env CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
