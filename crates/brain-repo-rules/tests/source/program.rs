@@ -18,12 +18,43 @@ fn without_fn(text: &str, name: &str) -> String {
     format!("{}{}", &text[..start], &text[end..])
 }
 
+/// Whether the file at `path` is a module only tests build: its parent declares it as
+/// `#[cfg(test)] mod <name>;`. A test binary's own path is not brain's binary.
+fn test_only(sources: &[Source], path: &str) -> bool {
+    let Some((dir, file)) = path.rsplit_once('/') else {
+        return false;
+    };
+    let Some(name) = file.strip_suffix(".rs") else {
+        return false;
+    };
+    if ["mod", "lib", "main"].contains(&name) {
+        return false;
+    }
+    let declared = format!("#[cfg(test)]mod{name};");
+    let parents = [
+        format!("{dir}/mod.rs"),
+        format!("{dir}.rs"),
+        format!("{dir}/lib.rs"),
+        format!("{dir}/main.rs"),
+    ];
+    sources
+        .iter()
+        .filter(|s| parents.contains(&s.path))
+        .any(|s| {
+            let squashed: String = s.text.split_whitespace().collect();
+            squashed.contains(&declared)
+        })
+}
+
 /// Every naming of the binary's file name or of this process's path, however it is written: a
 /// call, an import or a function passed on, and every way to write the name again: joined as a
 /// literal, or built with the platform's suffix.
 fn path_readers(sources: &[Source]) -> Vec<String> {
     let mut out = Vec::new();
-    for s in sources.iter().filter(|s| s.path != UPDATE_RS) {
+    for s in sources
+        .iter()
+        .filter(|s| s.path != UPDATE_RS && !test_only(sources, &s.path))
+    {
         for name in ["exe_name", "EXE_SUFFIX"] {
             if mentions(&s.text, name) {
                 out.push(format!("{}: {name}", s.path));
@@ -94,6 +125,28 @@ fn every_reader_of_the_binary_path_uses_program() {
     assert_eq!(caught(MCP_RS, beside), [format!("{MCP_RS}: current_exe")]);
     let watch = "fn watch_command() {\n    current_exe();\n}\n";
     assert_eq!(caught(MCP_RS, watch), Vec::<String>::new());
+    let parent = "crates/brain-platform/src/screen/windows/mod.rs";
+    let tests = "crates/brain-platform/src/screen/windows/tests.rs";
+    let in_tests = |declared: &str| {
+        path_readers(&[
+            src("brain-platform", parent, declared),
+            src(
+                "brain-platform",
+                tests,
+                "fn this_exe() {\n    current_exe();\n}\n",
+            ),
+        ])
+    };
+    assert_eq!(
+        in_tests("mod front;\n#[cfg(test)]\nmod tests;\n"),
+        Vec::<String>::new()
+    );
+    let caught_in_tests = [format!("{tests}: current_exe")];
+    assert_eq!(in_tests("mod front;\nmod tests;\n"), caught_in_tests);
+    assert_eq!(
+        in_tests("#[cfg(test)]\nmod front;\nmod tests;\n"),
+        caught_in_tests
+    );
     assert_eq!(
         caught(RUNTIME_RS, "std::env::current_exe()"),
         Vec::<String>::new()
