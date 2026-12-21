@@ -623,6 +623,38 @@ fn a_second_daemon_waits_for_the_first() {
     wait_for_notes(&h, &second, 1);
 }
 
+/// `a_second_daemon_waits_for_the_first`, with the first's shared memory still mapped when the
+/// second takes over, as Windows can leave it for a moment after a kill.
+#[test]
+fn a_second_daemon_takes_over_while_the_firsts_shared_memory_is_mapped() {
+    let h = Home::new();
+    h.init();
+    let mut first = Daemon::start(&h);
+    first.wait_for_passes(1);
+    let second = Daemon::start(&h);
+    until(
+        "the wait line",
+        || second.stderr().contains("waiting for another brain writer"),
+        || second.stderr(),
+    );
+    let mapped = [h.store_db(), h.index_db()].map(|db| {
+        let mut name = db.into_os_string();
+        name.push("-shm");
+        let file = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&name)
+            .unwrap();
+        // SAFETY: the bytes are never read or written through the mapping.
+        unsafe { memmap2::MmapMut::map_mut(&file) }.unwrap()
+    });
+    first.kill();
+    second.wait_for_passes(1);
+    h.put("a.md", &note_with_id(1, "after the hand-over"));
+    wait_for_notes(&h, &second, 1);
+    drop(mapped);
+}
+
 #[test]
 fn a_killed_daemon_leaves_no_lock_behind() {
     let h = Home::new();

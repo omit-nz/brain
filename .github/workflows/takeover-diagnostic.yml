@@ -1,0 +1,88 @@
+# Temporary: measures how often a daemon that takes over fails on Windows. Removed before review.
+name: takeover diagnostic
+on:
+  push:
+    branches: [fix/windows-takeover-truncate]
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  loop:
+    strategy:
+      fail-fast: false
+      matrix:
+        # This branch, the commit before #279, and this branch with rusqlite 0.42 throughout.
+        at: [branch, before-279, rusqlite-042]
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache
+      LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+      - name: The commit before 279
+        if: matrix.at == 'before-279'
+        run: git checkout --detach cce1fdd3 && git log -1 --oneline
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+          shared-key: takeover
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+        with:
+          tool: cargo-nextest
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .model-cache
+          key: ll-core-models-0.2.3-bge-small
+      - name: Temporary files on D
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force D:\t | Out-Null
+          "TMP=D:\t" >> $env:GITHUB_ENV
+          "TEMP=D:\t" >> $env:GITHUB_ENV
+      - name: Perl for OpenSSL
+        run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >>"$GITHUB_ENV"
+      - name: rusqlite 0.42 throughout
+        if: matrix.at == 'rusqlite-042'
+        run: |
+          curl -sSfL https://static.crates.io/crates/ll-core/ll-core-0.2.3.crate | tar xz -C "$RUNNER_TEMP"
+          mv "$RUNNER_TEMP/ll-core-0.2.3" ../ll-core-042
+          python3 - <<'PY'
+          import pathlib, re
+          p = pathlib.Path("../ll-core-042/Cargo.toml")
+          t = p.read_text(encoding="utf-8")
+          n = t.replace('[dependencies.rusqlite]\nversion = "0.41"', '[dependencies.rusqlite]\nversion = "0.42"')
+          assert n != t
+          p.write_text(n, encoding="utf-8")
+          p = pathlib.Path("Cargo.toml")
+          t = p.read_text(encoding="utf-8")
+          n = t.replace('rusqlite = { version = "0.41"', 'rusqlite = { version = "0.42"')
+          assert n != t
+          p.write_text(n + '\n[patch.crates-io]\nll-core = { path = "../ll-core-042" }\n', encoding="utf-8")
+          PY
+          cargo tree -i libsqlite3-sys --depth 1
+      - name: Build
+        run: cargo nextest run -p brain --features team-sync --no-run
+      - name: Loop
+        run: |
+          failed=0
+          for i in $(seq 60); do
+            if ! cargo nextest run -p brain --features team-sync -E 'test(=daemon::a_second_daemon_waits_for_the_first)' >"$RUNNER_TEMP/out" 2>&1; then
+              failed=$((failed + 1))
+              echo "== round $i failed"; grep -E 'waiting for|brain: |panicked|no pass' "$RUNNER_TEMP/out" || tail -30 "$RUNNER_TEMP/out"
+            fi
+          done
+          echo "RATE ${{ matrix.at }}: $failed of 60 failed"
+      - name: Held mapping
+        if: matrix.at != 'before-279'
+        run: |
+          cargo nextest run -p brain-index --no-fail-fast -E 'test(/^opening::/)' || echo "HELD ${{ matrix.at }}: brain-index failed"
+          cargo nextest run -p brain --features team-sync -E 'test(/firsts_shared_memory/)' || echo "HELD ${{ matrix.at }}: daemon failed"
