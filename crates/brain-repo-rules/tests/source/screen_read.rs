@@ -51,6 +51,17 @@ const READS: &[&str] = &[
     "zwlr_export_dmabuf_manager_v1",
     "pipewiresrc",
     "pw_stream_connect",
+    // macOS: a window's or display's pixels by ScreenCaptureKit or Quartz, the accessibility
+    // tree's text under the names the probe writes itself, and Vision's text reading.
+    "SCStream",
+    "SCContentFilter",
+    "CGDisplayCreateImage",
+    "kAXSelectedTextAttribute",
+    "AXValue",
+    "AXSelectedText",
+    "AXStringForRange",
+    "AXAttributedStringForRange",
+    "VNRecognizeTextRequest",
 ];
 
 /// Whether `text` holds `name` as a whole identifier, not as part of a longer one.
@@ -170,6 +181,44 @@ fn wayland_reads_of_pixels_are_caught() {
         let planted = src(
             "brain-platform",
             "crates/brain-platform/src/screen/linux/wayland.rs",
+            harmless,
+        );
+        assert_eq!(screen_reads(&[planted]), Vec::<String>::new(), "{harmless}");
+    }
+}
+
+#[test]
+fn mac_reads_of_text_or_pixels_are_caught() {
+    for line in [
+        "let stream = unsafe { SCStream::initWithFilter_configuration_delegate(alloc, &f, &c, None) };",
+        "let filter = SCContentFilter::initWithDesktopIndependentWindow(alloc, &window);",
+        "let image = CGDisplayCreateImage(display);",
+        "let name = CFString::from_static_str(kAXSelectedTextAttribute);",
+        "const VALUE: &str = \"AXValue\";",
+        "self.mac.attribute(&field, \"AXSelectedText\")",
+        "copy_parameterized_attribute_value(&CFString::from_str(\"AXStringForRange\"), range, out)",
+        "\"AXAttributedStringForRange\"",
+        "let request = VNRecognizeTextRequest::new();",
+    ] {
+        let planted = src(
+            "brain-platform",
+            "crates/brain-platform/src/screen/mac/x.rs",
+            line,
+        );
+        assert!(!screen_reads(&[planted]).is_empty(), "{line}");
+    }
+    for harmless in [
+        "pub const ROLE: &str = \"AXRole\";",
+        "pub const SECURE_TEXT_FIELD: &str = \"AXSecureTextField\";",
+        "const DOCUMENT: &str = \"AXDocument\";",
+        "AXValueGetType(value)",
+        "copy_attribute_value(&name, out)",
+        "CGWindowListCopyWindowInfo(options, kCGNullWindowID)",
+        "SCStreamConfiguration",
+    ] {
+        let planted = src(
+            "brain-platform",
+            "crates/brain-platform/src/screen/mac/x.rs",
             harmless,
         );
         assert_eq!(screen_reads(&[planted]), Vec::<String>::new(), "{harmless}");
