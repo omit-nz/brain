@@ -181,7 +181,7 @@ fn a_writer_start_has_every_namespace() {
     };
     assert_eq!(
         namespaces(brain_index::files::BRAIN),
-        ["activity", "hours", "sessions", "store"]
+        ["activity", "hours", "money", "sessions", "store"]
     );
     assert_eq!(
         namespaces(brain_index::files::CACHE),
