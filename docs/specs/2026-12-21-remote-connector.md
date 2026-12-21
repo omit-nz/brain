@@ -11,7 +11,7 @@ A person who uses Claude in a browser, or on their phone, cannot reach brain tod
 | Held to | Why |
 |---|---|
 | brain listens on `127.0.0.1` only; a tunnel the person owns carries it out | Nothing on their network or the internet reaches brain except through a door they opened |
-| No secret is ever part of an address | A URL is copied, logged and shared; a header and a form body are not |
+| No long-lived secret is ever part of an address | A URL is copied, logged and shared; a header and a form body are not |
 | A token only after the person types a pairing code shown on their own screen | Knowing the address opens nothing |
 | Reading by default; saving only with `--writes` | A web app that can be talked into a write can only read unless the person chose otherwise |
 | Tokens live in the serving process only, as digests | Turning it off signs every app out, and nothing about them is on disk |
@@ -65,6 +65,8 @@ brain opens a WebSocket to a relay that serves the public address, so the person
 
 **Recommendation: A, with Tailscale Funnel as the tunnel brain turns on and off itself, and `--url` for any other tunnel the person runs.**
 
+This reverses part of `docs/omit/specs/2026-12-10-other-ai-tools-design.md`, which says brain opens no port and gains no listener or OAuth. That spec reaches ChatGPT through its vendor's own tunnel, and that way stays as it is. Claude on the web and on a phone offers no such tunnel, so for apps like it brain listens on `127.0.0.1`, and only while `brain remote on` runs.
+
 ## What will be built
 
 - `brain remote on --tailscale` (or `--url https://<host>` for another tunnel) serves until Ctrl-C or `brain remote off`. `--port` picks the local port (8787). `--writes` adds saving. `--allow-redirect <url>` lets another app's sign-in callback register beside claude.ai's.
@@ -75,13 +77,15 @@ brain opens a WebSocket to a relay that serves the public address, so the person
 
 No crate brain names is new to the tree. `hyper` (server side, HTTP/1.1), `hyper-util`, `http-body-util` and `form_urlencoded` were already built for `reqwest`; brain will name them, with only the server features the listener needs, the same on macOS, Windows and Linux. `base64` was already a workspace dependency. rmcp's `transport-streamable-http-server` feature and tokio's `net`, `signal`, `sync` and `time` features will be turned on. Three crates enter `Cargo.lock` as their dependencies: `httpdate` (hyper's server), and `sse-stream` and `tokio-stream` (rmcp's HTTP server).
 
+The repo rule `only_brain_lists_an_http_client` (`crates/brain-repo-rules/tests/source.rs`) counts `hyper` as a client. The third pull request changes it: `brain` may list `hyper` with default features off and no `client` feature, and a planted `client` feature still fails. The same pull request adds the listener to `ARCHITECTURE.md`.
+
 ### Sign-in
 
 - `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp`: `resource` is `https://<host>/mcp`, the one authorization server is `https://<host>`.
 - `/.well-known/oauth-authorization-server` (and the OpenID path, with the same body): S256 only, `none` as the only client authentication, `authorization_response_iss_parameter_supported`. CIMD is not advertised, so Claude registers with DCR.
 - `/register`: JSON; refused unless every redirect address is one the person allowed (claude.ai's, and any named with `--allow-redirect`). At most 32 apps a run.
 - `/authorize`: a page naming the app and where it signs in for, and what it may do; it asks for the pairing code. The page cannot be framed and posts only to itself. Allow with the right code redirects with `code`, `state` and `iss`; Deny redirects with `access_denied`. An error in the app's own request is shown on the page and never sent to an address.
-- The pairing code is 8 characters from 30 letters and digits that are not mistaken for one another (about 6.6 x 10^11 codes). It is used once; five wrong tries replace it. Each new one is printed only on the person's screen.
+- The pairing code is 8 characters from 30 letters and digits that are not mistaken for one another (about 6.6 x 10^11 codes). It is used once; ten minutes or five wrong tries replace it. Each new one is printed only on the person's screen.
 - `/token`: authorization code with PKCE S256 (the code lasts a minute and is used once, right or wrong), and refresh tokens that rotate; a resource other than brain's own is `invalid_target`.
 - `/mcp`: a bearer token from this run, or 401 with the `resource_metadata` pointer. The token is taken off the request before it reaches the MCP service.
 
@@ -108,25 +112,41 @@ A remote server never hands a call on to a newer installed brain, as the stdio s
 - Stays: the notes folder, the index, the record, every other note, the pairing code (shown only on screen), the tokens (in memory, as digests).
 - Counted: a remote call is counted as door `other` in brain's own daily usage counts, which hold no note text or question and stop with `brain usage off`. Nothing new is sent, and no new report field was added.
 
+### What a signed-in app may read
+
+- A remote app is a model. A note or room post tagged `no-ai` is as though it were not there, in every reply, whatever the build's features.
+- That floor is not on `main` yet: `brain_note::kept_from_ai` has no caller there. It arrives with #379 and the pull requests under it, which make every tool caller a model. `/mcp` resolves as such a caller and does not land before #379. No earlier pull request here serves a note.
+- `search_company` answers from shared notes only. `search_my_brain` and `due` answer from all the person's other notes, private ones included, with past sessions and room posts, as for any AI tool of theirs: signing an app in is the yes principle 5 asks for.
+- Every app holding a token is treated alike.
+
 ### What must hold
 
-- A note tagged no-ai, and a note that is not shared, never reach `/mcp`, and a test shows it before the `/mcp` route lands. A remote app is not a known local caller, so this cannot rest on who is asking.
-- A request body that stalls is cut off by a time limit, not only the headers, so held connections cannot shut the app out.
-- A failed `accept` is logged and serving goes on; it never ends the server and signs everyone out.
-- The sign-in page's `Content-Security-Policy` lets its form redirect to each allowed callback (`form-action` names those origins), with a test.
-- A one-time code past its minute is refused, with a test.
+Each line has a test in the pull request that brings it.
+
+- A `no-ai` note and a `no-ai` post never appear through `/mcp`: search, with rooms and past sessions, `due`, the closest notes of a gap, the brief and the replies to a save. A private note never appears through `search_company`.
+- A request's headers arrive within 10 seconds, which also closes an idle connection, and its body within 10 seconds more.
+- A failed `accept` is logged and serving goes on.
+- A redirect address is compared as an exact string, at `/register` and at `/authorize`.
+- `Host` is checked on every route. `Origin` is checked when sent.
+- The sign-in page's `Content-Security-Policy` names each allowed callback in `form-action`.
+- A one-time code lasts 1 minute and is used once. The pairing code lasts 10 minutes, then a new one is printed.
+- An access token lasts an hour. A refresh token is used once and lasts no longer than the serving process; using one again revokes its family.
+
+Accepted for the first version: someone who knows the address can use up the 20 a minute sign-in limit, or replace the pairing code with five wrong tries, and so delay a sign-in. They cannot get in.
 
 ## Landing order
 
-Each pull request is green on its own.
+Each pull request is green on its own and under 800 changed lines; tests that would push one over go in a further pull request on top.
 
-1. This document.
-2. A refactor in `mcp.rs` that the remote server needs, with behaviour unchanged.
-3. `brain remote on|off|status` with `--url`, the server loop and the metadata routes; `/mcp` answers 404.
-4. `--tailscale`.
-5. `/register`, `/authorize` and the pairing code, with the rate limits.
-6. `/token`: PKCE, access and refresh tokens.
-7. `/mcp` with the tools, `--writes` and the person-facing page.
+| | Pull request | About |
+|---|---|---|
+| 1 | This document | 190 |
+| 2 | A refactor in `mcp.rs` that the remote server needs, behaviour unchanged | 110 |
+| 3 | `brain remote on\|off\|status` with `--url`, the server loop, the metadata routes; `/mcp` answers 404 | 650 |
+| 4 | `--tailscale` | 250 |
+| 5 | `/register`, `/authorize`, the pairing code, the rate limits | 750 |
+| 6 | `/token`: PKCE, access and refresh tokens | 450 |
+| 7 | `/mcp` with the tools, `--writes`, the person-facing page; after #379 | 750 |
 
 4 and 5 follow 3 in either order.
 
@@ -144,7 +164,7 @@ Numbers are `VISION.md`'s.
 - **1, joins what the person already uses:** the person's own chat app and their own tunnel; no new account with omit.
 - **2, never in the way:** the stdio server is unchanged; the remote one runs only while the person runs it.
 - **3, no commands (bent for the first version):** the normal path is a command, `brain remote on`. Opening one's notes to the internet should be a deliberate act at the person's own computer, and the pairing code has to be seen there anyway. A window the daemon opens behind one yes, which shows the code, is the follow-up, and the feature is not done until it exists.
-- **5, local first:** the notes stay put; what leaves goes only to the app the person signed in, and with Funnel no one in between can read it. Cloudflare and ngrok are named as reading the traffic.
+- **5, local first:** the notes stay put; what leaves goes only to the app the person signed in, and with Funnel no one in between can read it. Cloudflare and ngrok are named as reading the traffic. Content tagged `no-ai` reaches no model: see "What a signed-in app may read".
 - **6, consent first:** nothing is reachable until the person runs the command and types the code; saving needs a second, separate choice.
 - **8, say only what a release does:** the docs page will say "from the next release" and name what was not tried against claude.ai.
 - **9, model agnostic:** the sign-in follows the MCP specification, not one vendor's API, so any app that takes remote connectors can use it with `--allow-redirect`.
