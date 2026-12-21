@@ -6,6 +6,7 @@ use super::{Source, mentions, repo_sources, src};
 const UPDATE_RS: &str = "crates/brain/src/update.rs";
 const RUNTIME_RS: &str = "crates/brain/src/runtime.rs";
 const MCP_RS: &str = "crates/brain/src/mcp.rs";
+const SCREEN_WINDOWS_TESTS_RS: &str = "crates/brain-platform/src/screen/windows/tests.rs";
 
 /// `text` without the body of its top-level function `name`; rustfmt closes one at column 0.
 fn without_fn(text: &str, name: &str) -> String {
@@ -35,10 +36,12 @@ fn path_readers(sources: &[Source]) -> Vec<String> {
                 out.push(format!("{}: {join}", s.path));
             }
         }
-        // The runtime library sits beside this process, and a room watch runs this process.
+        // The runtime library sits beside this process, and a room watch runs this process. The
+        // Windows screen tests read the test binary's own name, the app their window belongs to.
         let own = match s.path.as_str() {
             RUNTIME_RS => String::new(),
             MCP_RS => without_fn(&s.text, "watch_command"),
+            SCREEN_WINDOWS_TESTS_RS => without_fn(&s.text, "this_exe"),
             _ => s.text.clone(),
         };
         if mentions(&own, "current_exe") {
@@ -94,6 +97,16 @@ fn every_reader_of_the_binary_path_uses_program() {
     assert_eq!(caught(MCP_RS, beside), [format!("{MCP_RS}: current_exe")]);
     let watch = "fn watch_command() {\n    current_exe();\n}\n";
     assert_eq!(caught(MCP_RS, watch), Vec::<String>::new());
+    let test_exe = "fn this_exe() {\n    std::env::current_exe();\n}\n";
+    assert_eq!(
+        caught(SCREEN_WINDOWS_TESTS_RS, test_exe),
+        Vec::<String>::new()
+    );
+    let beside = format!("{test_exe}fn run() {{\n    current_exe();\n}}\n");
+    assert_eq!(
+        caught(SCREEN_WINDOWS_TESTS_RS, &beside),
+        [format!("{SCREEN_WINDOWS_TESTS_RS}: current_exe")]
+    );
     assert_eq!(
         caught(RUNTIME_RS, "std::env::current_exe()"),
         Vec::<String>::new()
