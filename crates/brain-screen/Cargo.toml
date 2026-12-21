@@ -1,0 +1,23 @@
+[package]
+name = "brain-screen"
+description = "The screen store: what brain keeps of what was on screen, and the hours its closed segments become. Nothing here reads it back as text."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+brain-hours = { path = "../brain-hours" }
+brain-index = { path = "../brain-index" }
+brain-platform = { path = "../brain-platform" }
+rusqlite.workspace = true
+
+[dev-dependencies]
+jiff.workspace = true
+tempfile.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

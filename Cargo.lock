@@ -438,6 +438,7 @@ dependencies = [
  "brain-reflex",
  "brain-relay",
  "brain-report",
+ "brain-screen",
  "brain-seal",
  "brain-sync",
  "brain-wire",
@@ -613,6 +614,19 @@ dependencies = [
  "jiff",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "brain-screen"
+version = "0.9.0"
+dependencies = [
+ "anyhow",
+ "brain-hours",
+ "brain-index",
+ "brain-platform",
+ "jiff",
+ "rusqlite",
+ "tempfile",
 ]
 
 [[package]]

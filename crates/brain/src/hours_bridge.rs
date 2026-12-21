@@ -1,7 +1,8 @@
 //! The bridge: hours from the segments a capture already running on this computer keeps in its
 //! own file, until brain's own capture takes over. That file is opened to read only, and of it
 //! only the segment rows and the kind of each app: a title or an address is held for the pass
-//! and written nowhere.
+//! and written nowhere. Once brain's own capture has closed a segment the bridge reads nothing
+//! more: the older capture's rows are moved into the screen store and counted there, once.
 
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -116,6 +117,8 @@ pub enum Passed {
     Unnamed,
     /// Hours are off, so the file was not opened.
     Off,
+    /// brain's own capture counts hours, so the file was not opened.
+    Retired,
     Gap(Gap),
     Counted(Counted),
 }
@@ -125,6 +128,10 @@ impl Passed {
         match self {
             Passed::Unnamed => "hours: no capture's file is named to count from".into(),
             Passed::Off => "hours: off; nothing is counted".into(),
+            Passed::Retired => {
+                "hours: brain's own capture counts them; the older capture's file is not read"
+                    .into()
+            }
             Passed::Gap(gap) => format!("hours: nothing counted: {}", gap.why()),
             Passed::Counted(c) => {
                 let Counted {
@@ -180,6 +187,10 @@ pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed
     if !hours.is_on()? {
         return Ok(Passed::Off);
     }
+    if brain_screen::took_over(&hours)?.is_some() {
+        hours.set_setting(GAP, None)?;
+        return Ok(Passed::Retired);
+    }
     let Some(old) = &config.hours.old_capture else {
         hours.set_setting(GAP, Some(Gap::Unnamed.word()))?;
         return Ok(Passed::Gap(Gap::Unnamed));
@@ -221,9 +232,12 @@ pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed
         let now_ms = now.as_millisecond();
         wait_at_gate("BRAIN_TEST_BRIDGE_GATE");
         hours.transaction(|| {
-            // Switched off while the pass read: nothing is written, so it is no pass.
+            // Switched off, or taken over, while the pass read: nothing is written.
             if !hours.is_on()? {
                 return Ok(Passed::Off);
+            }
+            if brain_screen::took_over(&hours)?.is_some() {
+                return Ok(Passed::Retired);
             }
             let mut counted = Counted {
                 segments: segments.len(),
