@@ -16,7 +16,8 @@ pub const MIGRATIONS: &Migrations = &Migrations {
     steps: &[("0001_sync", include_str!("../migrations/0001_sync.sql"))],
 };
 
-/// How many times in a row a log may get the same refusal before it stops.
+/// How many times in a row a log may get the same refusal before it stops. The CHECK of `refusals`
+/// in `0001_sync.sql` holds the same number.
 pub const STOP_AFTER: u32 = 5;
 
 /// How long a write of the mark hook waits for `sync.db`.
@@ -280,27 +281,18 @@ impl State {
     /// starts it at 1. The log stops at `STOP_AFTER` and stays stopped, its count as it was, until
     /// `restart`. Returns the count.
     pub fn record_refusal(&self, log: Id, status: u16) -> Result<u32> {
-        self.write(|tx| {
-            tx.execute(
-                "INSERT INTO refusals(log, status, count, stopped) VALUES (?1, ?2, 1, 0)
-                 ON CONFLICT(log) DO UPDATE SET
-                     count = CASE WHEN stopped = 1 THEN count
-                                  WHEN status = excluded.status THEN count + 1
-                                  ELSE 1 END,
-                     status = excluded.status",
-                params![log.hex(), status],
-            )?;
-            let n: u32 = tx.query_row(
-                "SELECT count FROM refusals WHERE log = ?1",
-                [log.hex()],
-                |r| r.get(0),
-            )?;
-            tx.execute(
-                "UPDATE refusals SET stopped = ?2 WHERE log = ?1",
-                params![log.hex(), n >= STOP_AFTER],
-            )?;
-            Ok(n)
-        })
+        Ok(self.conn.query_row(
+            "INSERT INTO refusals(log, status, count, stopped) VALUES (?1, ?2, 1, 0)
+             ON CONFLICT(log) DO UPDATE SET
+                 count = CASE WHEN stopped = 1 THEN count
+                              WHEN status = excluded.status THEN count + 1
+                              ELSE 1 END,
+                 stopped = stopped = 1 OR (status = excluded.status AND count + 1 >= ?3),
+                 status = excluded.status
+             RETURNING count",
+            params![log.hex(), status, STOP_AFTER],
+            |r| r.get(0),
+        )?)
     }
 
     /// A good answer: the count starts again. A log that has stopped stays stopped until `restart`.

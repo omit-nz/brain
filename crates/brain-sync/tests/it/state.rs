@@ -200,6 +200,26 @@ fn a_stopped_log_stays_stopped_whatever_comes_next() {
     assert_eq!(state.stopped(LOG).unwrap(), None);
 }
 
+/// The database itself holds `stopped` to its count, whoever writes the row.
+#[test]
+fn a_log_is_not_stopped_below_its_count_or_running_at_it() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(open(dir.path()));
+    let conn = Connection::open(dir.path().join("sync.db")).unwrap();
+    let put = |count: u32, stopped: bool| {
+        conn.execute(
+            "INSERT OR REPLACE INTO refusals(log, status, count, stopped) VALUES (?1, 403, ?2, ?3)",
+            rusqlite::params![LOG.hex(), count, stopped],
+        )
+    };
+    for (count, stopped) in [(1, true), (STOP_AFTER - 1, true), (STOP_AFTER, false)] {
+        let refused = put(count, stopped).unwrap_err().to_string();
+        assert!(refused.contains("CHECK"), "{count} {stopped}: {refused}");
+    }
+    put(STOP_AFTER - 1, false).unwrap();
+    put(STOP_AFTER, true).unwrap();
+}
+
 #[test]
 fn a_different_entry_at_a_held_sequence_is_not_taken() {
     let dir = tempfile::tempdir().unwrap();

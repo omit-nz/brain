@@ -81,10 +81,12 @@ CREATE TABLE settings (
     value INTEGER NOT NULL
 ) STRICT;
 
--- The last refusal a log got, how many times in a row, and whether it has stopped.
+-- The last refusal a log got, how many times in a row, and whether it has stopped, which it has
+-- when the count is `STOP_AFTER` and not before.
 CREATE TABLE refusals (
     log     TEXT PRIMARY KEY,
     status  INTEGER NOT NULL,
     count   INTEGER NOT NULL,
-    stopped INTEGER NOT NULL CHECK (stopped IN (0, 1))
+    stopped INTEGER NOT NULL CHECK (stopped IN (0, 1)),
+    CHECK (stopped = (count >= 5))
 ) STRICT;
