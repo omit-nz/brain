@@ -1,0 +1,174 @@
+# Secret guard: keep a pasted secret out of an AI chat
+
+Date: 2026-12-22. Status: design, no code.
+
+## Goal
+
+A person who pastes a secret into an AI app has it taken out before the prompt is sent, where the app allows that. Where it does not, brain says so. brain stores no secret it can recognise. Every check runs on the person's computer and nothing is sent anywhere. The best outcome is still that nobody ever needs to paste a kit.
+
+## Vision
+
+- 2, never in the way: the check is a few patterns in process, and a false alarm costs one repeat.
+- 3, no commands: the guard is on once the app is connected, and replacing a kit is a request in chat followed by windows.
+- 4, order: this is a privacy hole, so it may jump the order.
+- 5, local first: all checks are local, and no file the person made is edited.
+- 8, say only what a release does: an app with no working guard is named as unguarded.
+- 9, model agnostic: one detector, with a thin adapter per app.
+- Bent: 2, slightly. A stopped prompt is in the way on purpose.
+
+## 1. What each app allows
+
+| App | Can change the text | Can stop it | What brain does | Evidence |
+|---|---|---|---|---|
+| Claude Code (terminal, Desktop Code tab, VS Code panel) | Yes, with a mod (2.1.287 or later) | Yes | Mod: stop, then refill the box with the secret taken out. One Enter sends. | Measured on 2.1.354 in the terminal; other two from docs |
+| Claude Code, mods off or older | No | Yes, command hook | Stop. Clean text goes to the clipboard. | Measured on 2.1.354 |
+| Codex CLI and app | No | Yes, command hook the person trusts | Stop. Clean text goes to the clipboard. | Docs and 0.179.0 source. Not measured. |
+| Gemini CLI | No | Yes, `BeforeAgent` deny | Same. brain installs no Gemini hook today, so this is new. | Docs only. Not measured. |
+| Antigravity | No | Not shown. `PreInvocation` can end the turn, after the message is already in the conversation. | No guard claimed until measured. | Docs only |
+| Claude Desktop chat, claude.ai, ChatGPT, phone apps | No prompt hook | No | No guard. Say so. | brain reaches these only as tools |
+| Cowork | Unclear | Unclear | No guard claimed. Reports say plugin hooks miss messages before the first tool call. | Third party reports only |
+
+### Claude Code, measured
+
+Fake key, isolated config, a local listener in place of the API.
+
+- A blocked prompt (command hook) made no request at all. A harmless control prompt did.
+- Nothing reached prompt history, the transcript or the paste cache, typed or pasted. The docs say it can, so treat this as true of 2.1.354 only and keep it as a release check.
+- A blocked or dropped prompt returns to the input box with the secret still in it. `suppressOriginalPrompt` keeps it out of the block message.
+- Mod, `prompt.submit` returns `drop`: filling the box before returning leaves the original text under the clean copy. Filling 500 ms after returning leaves only the clean text.
+- Mod, rewrite with `next({...e, text})`: the request and history held only the clean text.
+- A mod runs before command hooks. After a drop they do not run; after a rewrite they see the clean text. So other plugins' prompt hooks do not get the secret.
+
+### The mod
+
+`guard.js` sits in the plugin `brain connect claude-code` already writes, named under `modules` beside the existing `hooks` in `hooks.json`.
+
+1. `prompt.submit` passes `e.text` on stdin (never as an argument) to `brain hook guard`.
+2. Nothing found: `next(e)`.
+3. Typed by the person: `drop` with the message of section 4, then wait until the box holds the dropped text and replace it with the clean text. No fixed delay. If that has not happened in 2 s, leave the box and tell them to delete it.
+4. Not typed (another session, a scheduled prompt): rewrite, never fill their box.
+5. The check fails or times out: let the prompt through, as brain's hooks do. One exception: the mod itself holds the marker pattern of section 2 and stops those without the binary. The two share test vectors.
+
+The alternative to step 3 is to rewrite and send with no keypress. It is not chosen: the person should see what was taken out before anything goes, and a false alarm then sends nothing.
+
+### The command hook (backstop and other apps)
+
+`brain hook prompt`, already installed for Claude Code and Codex, runs the guard first, before any reflex records the prompt. On a hit it returns `decision: block` (Claude Code also gets `suppressOriginalPrompt`), puts the clean text on the clipboard and says: "Clear the box, paste, press Enter." This also replaces a secret that was on the clipboard. It stays inside the 250 ms budget with no daemon and no network.
+
+Codex writes prompt history when the person submits, before the hook answers (source, `input_submission.rs`). The message says that the text is still in Codex's history on this computer. brain does not edit that file.
+
+### Sending a false alarm anyway
+
+Sending the same text a second time within two minutes lets it through. brain keeps a salted digest for that, never the text. Recovery kits, invites and tickets are never let through.
+
+## 2. What is caught
+
+One detector in `brain-note/src/disclosure.rs`, extending `SECRETS` and `holds_secret`. It gains a function that returns the spans to replace with `[secret removed]` and their kinds. If `holds_secret` fires but no span can be placed (a name and value split over lines), the prompt is stopped and nothing is refilled.
+
+### brain's own, exact
+
+| Secret | Marker | Without the marker |
+|---|---|---|
+| Recovery kit | `brain-kit1:` | 12 or more dashed base32 groups of four |
+| Invite | `brain-invite1:` (replaces `brain1-`) | `brain1-` and hex |
+| Ticket | `brain-ticket1:` | 32 base64url characters, a dot, 86 more |
+
+Every form a person can copy, save or print starts with the marker. Parsers strip it before decoding (the kit reader turns `1` into `I`) and accept a kit typed without it. It is outside what is signed or hashed. The sync plan was asked on 22 December to carry these into its kit page. The formats are unreleased, so nothing old needs migrating.
+
+A kit copied in part, under 12 groups and with no marker, passes.
+
+### Common keys and cards
+
+- brain's current fixed shapes, private keys, passwords in addresses and bearer tokens.
+- Fixed-prefix rules brain lacks, ported from the gitleaks default rules that CI already runs (v8.28.0, no custom config): for example SendGrid, Shopify, PyPI and Google OAuth client secrets. Each with a test. No gitleaks binary ships.
+- Card numbers: 13 to 19 digits, a known issuer range and a passing Luhn check. New.
+
+### Two levels
+
+- Stop at send: brain's three, fixed shapes, private keys, cards.
+- Leave out of storage only: a name given a value (`password: ...`), today's rule. It is too loose to interrupt someone for.
+
+### False alarms, measured
+
+44,634 distinct prompts typed or pasted into Claude Code on one developer's Mac, 6.6 MB. Counts only. Hits were not inspected, so real secrets are among them and each rate is an upper bound.
+
+| Rule | Prompts hit | Rate |
+|---|---|---|
+| Current fixed shapes, bearer and address passwords | 20 | 0.045% |
+| Name and value only (not stopped at send) | 76 | 0.17% |
+| Card, issuer and Luhn | 0 | 0% |
+| Card, Luhn alone (rejected) | 12 | 0.027% |
+| Kit groups | 0 | 0% |
+
+gitleaks default 8.30.1 on the same text gave 42 findings, 32 from its generic key rule, so that rule is not ported. The ported rules and the marker-less ticket and invite shapes need the same measurement before they ship. One developer's prompts are not everyone's.
+
+## 3. What is already saved
+
+Today:
+
+| Store | What happens to a pasted secret |
+|---|---|
+| Past sessions (`transcripts.db`) | A turn `holds_secret` matches is left out. A kit, invite or ticket matches nothing, so it is kept up to 90 days and can be searched. |
+| Traces (`traces.db`) | Scrubbed by `omit-agent-trace`, which does not know brain's shapes. 30 days. |
+| Questions in tool calls and the gap log | Kept as asked. |
+| `capture`, `correct`, room posts | No check found. |
+| The person's notes | Indexed as written. Memory copies that match get a stub. |
+
+Change:
+
+- Past sessions: extending `holds_secret` covers new reading, and the existing scrub on a version change drops stored rows that now match (`secure_delete` is on, the log is truncated). Turns are dropped whole, as now.
+- Traces and the gap log: brain masks with its own detector before it hands text over, and on upgrade purges runs holding the new shapes.
+- `capture`, `correct` and room posts refuse text with a send-level hit and say why. This is the only help in apps with no hook, and it comes after the model has seen the text.
+- Notes: never edited. A send-level hit is masked in what brain returns, and `brain status` names the file.
+- The AI app's own session files are not brain's to change.
+
+## 4. After a real one is pasted
+
+The message depends on whether it left the computer.
+
+Stopped:
+
+> brain took your recovery kit out before it was sent. Press Enter to send the rest.
+
+Already sent (found in a past session on upgrade, refused by a tool, or in an app with no guard), shown once at session start and in `due`:
+
+> Your recovery kit was pasted into a chat on 22 December, so the AI service has it. Replace it now: ask brain to "make a new recovery kit".
+
+| Kind | What to tell them |
+|---|---|
+| Recovery kit | Make a new one. |
+| Invite | Approve no computer you do not know. Both codes are still needed to join. |
+| Ticket | It cannot be revoked today and works until it expires. Tell whoever runs your relay. |
+| API key or token | Revoke it where it was made and create a new one. |
+| Card | Ring your bank and have it replaced. |
+| Password | Change it, and anywhere else you used it. |
+
+The message never repeats the secret.
+
+### A replaceable kit
+
+The sync design already has `ReplaceRecovery` and runs it when an owner is removed. It needs two authorities. A person needs it on its own: a `new_kit` action that shows the new kit, takes the old kit typed in a brain window (or a second owner's yes), commits `ReplaceRecovery` and then rotates the folder keys.
+
+Limits to state in `docs/limits.md`: what a thief fetched before the replacement stays fetched; the relay ticket inside the old kit is not revoked; a team with one owner who has lost the old kit cannot replace it.
+
+This action belongs to the sync plan. This spec sets the need, not the task.
+
+## Not covered
+
+Files the model reads, tool output, images, attachments and files named with `@`. A secret written in prose with no known shape. Cloud sessions, unless the plugin reaches them.
+
+## Not measured, so first in the plan
+
+1. Codex: does a blocked prompt stay in the input box, and what reaches disk.
+2. Gemini CLI: the same, and that `deny` sends nothing.
+3. Antigravity: whether an ended turn's message goes out with the next one.
+4. Claude Code: the refill in the Desktop Code tab and VS Code, with a long collapsed paste, and what Claude Code older than 2.1.287 does with `modules`.
+
+## Done when
+
+- A fake of each send-level kind, typed and pasted into Claude Code, is out of the request a local listener records, and out of history, transcript, traces and `transcripts.db`.
+- The same with mods off, through the command hook.
+- A store seeded with a fake kit before the upgrade holds none after it.
+- A harmless corpus passes unchanged, and the false alarm table is redone with the shipped rules.
+- `brain status` says, per connected app, whether pasted secrets are guarded.
+- All fixtures are made up and built at run time, so CI's gitleaks job stays clean.
