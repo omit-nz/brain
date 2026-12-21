@@ -1193,18 +1193,22 @@ fn a_file_too_large_to_read_is_named_to_no_model() {
 
 /// Holds a post as the person at a terminal, and gives the held post's id.
 fn hold(h: &Home, text: &str) -> String {
-    let said = person(
-        h,
-        &[
-            "room",
-            "post",
-            text,
-            "--as",
-            "ana",
-            "--at",
-            "2099-01-01T09:00:00Z",
-        ],
-    );
+    hold_with(h, text, &[])
+}
+
+/// `hold`, with `extra` arguments to `room post`.
+fn hold_with(h: &Home, text: &str, extra: &[&str]) -> String {
+    let mut args = vec![
+        "room",
+        "post",
+        text,
+        "--as",
+        "ana",
+        "--at",
+        "2099-01-01T09:00:00Z",
+    ];
+    args.extend_from_slice(extra);
+    let said = person(h, &args);
     let id = said
         .strip_prefix("held ")
         .unwrap_or_else(|| panic!("{said}"));
@@ -1267,6 +1271,45 @@ fn a_held_post_tagged_no_ai_is_cancelled_by_no_model() {
     assert!(file.is_file());
     assert!(person(&h, &["room", "cancel", &tagged]).contains("cancelled"));
     assert!(!file.exists());
+}
+
+/// A held post whose title alone says `no-ai` is held back as one whose text says it: a model's
+/// list names nothing of it and its cancel answers as for an id not held. The person sees it.
+#[test]
+fn a_held_post_titled_no_ai_is_listed_and_cancelled_by_no_model() {
+    let h = holding();
+    let title = format!("the {SECRET} order #no-ai");
+    let tagged = hold_with(&h, "For bo: the kumquat crates", &["--title", &title]);
+    let plain = hold(&h, &format!("For bo: the {PLAIN} order"));
+    let file = h
+        .home
+        .path()
+        .join(format!("data/room-scheduled/{tagged}.json"));
+    let out = piped(&h, None, &["room", "scheduled"]);
+    let told = said(&out);
+    assert!(out.status.success(), "{told}");
+    assert_eq!(told.lines().count(), 1, "{told}");
+    assert!(told.contains(&plain), "{told}");
+    let out = piped(&h, None, &["room", "scheduled", "--json"]);
+    let json = String::from_utf8_lossy(&out.stdout).into_owned();
+    let listed: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(listed.as_array().map(Vec::len), Some(1), "{json}");
+    for told in [told, json] {
+        assert!(
+            !told.contains(SECRET) && !told.contains(&tagged) && !told.contains("kumquat"),
+            "{told}"
+        );
+    }
+    let missing = uuid::Uuid::new_v4().to_string();
+    let hidden = said(&piped(&h, None, &["room", "cancel", &tagged])).replace(&tagged, "ID");
+    let none = said(&piped(&h, None, &["room", "cancel", &missing])).replace(&missing, "ID");
+    assert_eq!(hidden, none);
+    assert!(file.is_file());
+    let theirs = person(&h, &["room", "scheduled"]);
+    assert!(
+        theirs.contains(SECRET) && theirs.contains(&tagged),
+        "{theirs}"
+    );
 }
 
 #[test]
