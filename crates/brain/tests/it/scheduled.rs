@@ -767,6 +767,24 @@ fn a_held_file_that_cannot_be_read_stops_nothing() {
     assert!(listed.contains("x.json"), "{listed}");
 }
 
+/// A held file posted or cancelled between the listing and its read is gone, not broken: it is
+/// neither held nor unreadable. A link to nothing lists but cannot be read, as that file does.
+/// Control: a file that is there and not a held post is still said.
+#[cfg(unix)]
+#[test]
+fn a_held_file_gone_before_it_is_read_is_not_said_to_be_unreadable() {
+    let h = home();
+    hold(&h, "the pelicans are fed", T1, &[]);
+    let dir = data(&h).join("room-scheduled");
+    let gone = "01a29660-0000-7000-8000-000000000000.json";
+    std::os::unix::fs::symlink(dir.join("posted"), dir.join(gone)).unwrap();
+    fs::write(dir.join("x.json"), "{").unwrap();
+    let listed = ok(&h, &["room", "scheduled"]);
+    assert!(listed.contains("the pelicans are fed"), "{listed}");
+    assert!(!listed.contains(gone), "{listed}");
+    assert!(listed.contains("x.json  unreadable"), "{listed}");
+}
+
 #[test]
 fn a_held_file_under_another_name_is_not_posted() {
     let h = home();
