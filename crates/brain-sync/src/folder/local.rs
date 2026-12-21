@@ -42,7 +42,8 @@ pub fn local_changes(
     let pending: HashSet<[u8; 32]> = rows
         .values()
         .filter(|r| !r.written && r.version > 0 && is_gone(&shared, &r.path))
-        .map(|r| r.body_hash)
+        .flat_map(|r| [Some(r.body_hash), r.replaces_hash])
+        .flatten()
         .collect();
 
     let mut changes = Vec::new();
@@ -121,7 +122,8 @@ pub fn local_changes(
                 actor,
             }),
             Some(_) => {}
-            // A file a pass renamed and died before recording: the next apply settles it.
+            // A file a pass renamed, or found renamed, and died before recording: the next apply
+            // settles it.
             None if pending.contains(&sha(&body)) => {}
             None => new.push((path, body, actor)),
         }
@@ -214,7 +216,7 @@ fn log_of(state: &State, shared: &Shared) -> Result<Id, FolderError> {
 
 /// Only a file that is certainly not there is a delete: one that cannot be looked at, or that
 /// sits behind a link, is still the person's.
-fn is_gone(shared: &Shared, path: &str) -> bool {
+pub(super) fn is_gone(shared: &Shared, path: &str) -> bool {
     let mut at = shared.at.clone();
     for part in path.split('/') {
         at.push(part);

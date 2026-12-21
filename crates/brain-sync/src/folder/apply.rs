@@ -1,11 +1,11 @@
 //! Writing a pull into the folder, so that a death at any point loses no edit and sends nothing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use brain_note::Vault;
+use brain_note::{Entry, Vault};
 use brain_platform::fs::{
     BatchWrite, Privacy, archive, can_name, create_new, is_folder, rename_within,
     replace_unchanged_batch,
@@ -14,8 +14,8 @@ use brain_seal::Act;
 use brain_wire::Id;
 
 use super::Conflict;
-use super::local::new_id;
-use super::names::{Shared, conflict_name, fold, in_vault, numbered, sha, shared, spells};
+use super::local::{is_gone, new_id};
+use super::names::{Shared, conflict_name, fold, in_vault, key, numbered, sha, shared, spells};
 use super::{Arrived, Excluded, FolderError, Here, LeftOut, Why, excluded, safe_path};
 use crate::log::{Applied, Pulled};
 use crate::state::{FileRow, Intent, Origin, State};
@@ -78,6 +78,7 @@ pub fn apply(
             .map(|row| (row.file, row))
             .collect(),
         names: HashMap::new(),
+        renamed: HashMap::new(),
         writes: Vec::new(),
         settled: Vec::new(),
         conflicts: Vec::new(),
@@ -92,7 +93,9 @@ pub fn apply(
         .collect();
     run.settle_renames()?;
     run.settle_copies()?;
-    for (file, last) in last_of_each(&pulled.applied) {
+    let changed = last_of_each(&pulled.applied);
+    run.find_renamed(&changed)?;
+    for (file, last) in changed {
         let held = run.rows.get(&file);
         // This computer's own change coming back, or one already applied.
         if held.is_some_and(|row| row.written && last.seq <= row.version) {
@@ -158,6 +161,8 @@ struct Run<'a> {
     rows: HashMap<Id, FileRow>,
     /// The folded form of every name promised to a file, and which.
     names: HashMap<String, Id>,
+    /// Where the person renamed a file to, before this computer has sent the rename.
+    renamed: HashMap<Id, String>,
     writes: Vec<Write>,
     /// Rows whose file already holds what they say.
     settled: Vec<Intent>,
@@ -201,8 +206,10 @@ impl Run<'_> {
         let Some(row) = self.rows.remove(&file) else {
             return Ok(());
         };
-        let rel = in_vault(&self.shared, &row.path);
         self.release(file, &row.path);
+        let path = self.renamed.remove(&file).unwrap_or(row.path.clone());
+        self.release(file, &path);
+        let rel = in_vault(&self.shared, &path);
         match read(&self.vault.root.join(&rel))? {
             None => {}
             Some(now) if left_by_sync(&row, &now) => {
@@ -210,10 +217,65 @@ impl Run<'_> {
                 archive(&self.vault.root, &rel, &self.vault.layout.archive)?;
             }
             Some(now) => {
-                self.record_copy(&row.path, &now)?;
+                self.record_copy(&path, &now)?;
             }
         }
         self.state.forget_file(self.log, file)?;
+        Ok(())
+    }
+
+    /// Finds the files of `changed` that the person renamed since the last pass, by the text sync
+    /// left in them, as `local_changes` tells a move: the old name is gone, one file no row names
+    /// holds that text, and no other missing file had it. Anything less certain is no rename.
+    fn find_renamed(&mut self, changed: &[(Id, Last)]) -> Result<(), FolderError> {
+        let texts = |row: &FileRow| -> HashSet<[u8; 32]> {
+            let before = row.replaces_hash.filter(|_| !row.written);
+            HashSet::from_iter([Some(row.body_hash), before].into_iter().flatten())
+        };
+        let gone: HashMap<Id, HashSet<[u8; 32]>> = self
+            .rows
+            .values()
+            .filter(|row| row.version > 0 && is_gone(&self.shared, &row.path))
+            .map(|row| (row.file, texts(row)))
+            .collect();
+        if !changed.iter().any(|(file, _)| gone.contains_key(file)) {
+            return Ok(());
+        }
+        let mut went: HashMap<[u8; 32], u32> = HashMap::new();
+        for text in gone.values().flatten() {
+            *went.entry(*text).or_default() += 1;
+        }
+        let mut came: Vec<(String, [u8; 32])> = Vec::new();
+        for entry in Vault::open(&self.shared.at)?.walk() {
+            let Entry::Note { rel, .. } = entry else {
+                continue;
+            };
+            let path = key(&rel);
+            let Ok(body) = fs::read(self.shared.at.join(&rel)) else {
+                continue;
+            };
+            let rel = in_vault(&self.shared, &path);
+            // `local_changes` sends none of an excluded file, so it is no rename to it either.
+            if went.contains_key(&sha(&body))
+                && excluded(self.vault, &self.here.save, &rel, &body).is_none()
+            {
+                came.push((path, sha(&body)));
+            }
+        }
+        for (file, texts) in gone {
+            let mut found = came
+                .iter()
+                .filter(|(path, text)| texts.contains(text) && !self.taken(file, path));
+            if let (Some((path, text)), None) = (found.next(), found.next())
+                && went[text] == 1
+            {
+                self.renamed.insert(file, path.clone());
+            }
+        }
+        // No other file of this pull is given a name the person gave one.
+        for (file, path) in &self.renamed {
+            self.names.insert(fold(path), *file);
+        }
         Ok(())
     }
 
@@ -402,12 +464,13 @@ impl Run<'_> {
         let Some(row) = self.rows.get(&file).filter(|row| !row.written).cloned() else {
             return Ok(());
         };
-        match read(&self.vault.root.join(in_vault(&self.shared, &row.path)))? {
+        let at = self.renamed.get(&file).unwrap_or(&row.path).clone();
+        match read(&self.vault.root.join(in_vault(&self.shared, &at)))? {
             Some(now) if left_by_sync(&row, &now) => {
                 self.record(file, &row.path, seq, &now, row.origin)
             }
             Some(now) => {
-                self.record_copy(&row.path, &now)?;
+                self.record_copy(&at, &now)?;
                 Ok(self.state.forget_file(self.log, file)?)
             }
             None => Ok(self.state.forget_file(self.log, file)?),
@@ -416,7 +479,7 @@ impl Run<'_> {
 
     /// Where a put or a move of `file` goes, and what it leaves on disk.
     fn place(&mut self, file: Id, last: Last) -> Result<(), FolderError> {
-        let row = self.rows.get(&file).cloned();
+        let mut row = self.rows.get(&file).cloned();
         let Ok(safe) = safe_path(&last.path) else {
             let why = Why::Excluded(Excluded::Outside);
             return self.leave(file, last.seq, shown(&last.path).into(), why);
@@ -425,6 +488,11 @@ impl Run<'_> {
             return self.leave(file, last.seq, safe, Why::CannotWrite);
         }
         let own = row.as_ref().map(|row| row.path.clone());
+        // From here the row says where its file is, which is where the person renamed it to.
+        if let (Some(row), Some(to)) = (&mut row, self.renamed.get(&file)) {
+            row.path = to.clone();
+        }
+        let here = row.as_ref().map(|row| row.path.clone());
         let path = match &own {
             // A number sync gave it stays while another file still holds the plain name.
             Some(own)
@@ -435,14 +503,20 @@ impl Run<'_> {
             }
             _ => (1..)
                 .map(|n| numbered(&last.path, n))
-                .find(|p| !self.taken(file, p) && !self.spelled_otherwise(p, own.as_deref()))
+                .find(|p| !self.taken(file, p) && !self.spelled_otherwise(p, here.as_deref()))
                 .unwrap_or_else(|| last.path.clone()),
         };
-        let rel = in_vault(&self.shared, &path);
+        // The team kept the name, so the text lands on the file where the person renamed it to. The
+        // row keeps the team's name, and `local_changes` sends the rename.
+        let at = match &here {
+            Some(here) if own.as_ref() == Some(&path) => here.clone(),
+            _ => path.clone(),
+        };
+        let rel = in_vault(&self.shared, &at);
         if !path.split('/').all(can_name) || self.blocked(&rel) {
             return self.leave(file, last.seq, path.into(), Why::CannotWrite);
         }
-        let old = row.as_ref().filter(|row| row.path != path);
+        let old = row.as_ref().filter(|row| row.path != at);
         // A move with no new text carries the text of the file it moves.
         let carried = match row.as_ref().filter(|_| !last.put) {
             Some(held) => match held.body.clone() {
@@ -458,6 +532,9 @@ impl Run<'_> {
         };
         if let Some(why) = excluded(self.vault, &self.here.save, &rel, &body) {
             return self.leave(file, last.seq, path.into(), Why::Excluded(why));
+        }
+        if let Some(own) = own.filter(|own| *own != path) {
+            self.release(file, &own);
         }
         if let Some(old) = old {
             self.move_away(old, &rel)?;
@@ -486,7 +563,7 @@ impl Run<'_> {
                 })
         };
         if let Some(now) = now.as_deref().filter(|now| !ours(now)) {
-            self.keep_copy(file, &path, now, last.at_ms)?;
+            self.keep_copy(file, &at, now, last.at_ms)?;
         }
         self.names.insert(fold(&path), file);
         let intent = Intent {

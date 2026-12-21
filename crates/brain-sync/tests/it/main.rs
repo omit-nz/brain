@@ -9,6 +9,7 @@ mod local;
 mod log;
 mod pass;
 mod recovery;
+mod renamed;
 mod state;
 mod support;
 mod threads;
