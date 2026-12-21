@@ -14,7 +14,8 @@ grep -qF 'group: ci-${{ github.event_name }}-${{ github.ref }}' "$ci" || { echo 
 
 # A draft runs Linux alone, and marking it ready is the event that runs the rest.
 # shellcheck disable=SC2016
-grep -qxF '    types: [opened, synchronize, reopened, ready_for_review]' "$ci" \
+grep -qxF '    types: [opened, synchronize, reopened, ready_for_review]' \
+  <<<"$(awk '/^  pull_request:$/{on=1;next} /^ ? ?[^ #]/{on=0} on' "$ci")" \
   || { echo "marking a draft ready does not run ci" >&2; exit 1; }
 # GitHub counts a job skipped by its condition as a passed required check, so the test matrix does not
 # skip on a draft: it leaves the macOS and Windows entries out. Their two required checks then never
@@ -34,21 +35,35 @@ pkg_if="    if: \${{ !cancelled() && !github.event.pull_request.draft && (github
 windows_if="    if: \${{ !github.event.pull_request.draft }}"
 # holds <job> <line>: the job carries exactly that condition.
 holds() {
-  awk -v job="  $1:" '$0 == job {on=1;next} /^  [a-z-]+:$/{on=0} on' "$ci" | grep -qxF "$2" \
+  grep -qxF "$2" <<<"$(awk -v job="  $1:" '$0 == job {on=1;next} /^  [a-z-]+:$/{on=0} on' "$ci")" \
     || { echo "$1 does not skip the one way it may" >&2; exit 1; }
 }
 holds meet "$meet_if"
 holds pkg "$pkg_if"
 holds install-windows "$windows_if"
 holds test "$draft_exclude"
-# Every job that asks for a macOS or Windows runner leaves a draft out one of those two ways.
+# Every job that names a macOS or Windows runner label, under any key, leaves a draft out one of those
+# two ways. The exclude leaves out its own two labels only, and an include would put one back.
 waits=$(awk -v exclude="$draft_exclude" '
-  function close_job() { if (job != "" && wants && !spared) print job; wants = spared = 0 }
+  function close_job() {
+    if (job != "" && !skips && (excludes ? other : wants)) print job
+    wants = other = skips = excludes = 0
+  }
   /^jobs:$/ {jobs=1; next}
-  !jobs {next}
-  /^  [a-z-]+:$/ {close_job(); job=$1; next}
-  /^    runs-on: (macos|windows)/ || /^        os: .*(macos|windows)/ {wants=1}
-  /^    if: .*!github\.event\.pull_request\.draft/ || $0 == exclude {spared=1}
+  !jobs || /^ *#/ {next}
+  /^  [^ ].*:$/ {close_job(); job=$1; next}
+  /^    if: .*!github\.event\.pull_request\.draft/ {skips=1}
+  $0 == exclude {excludes=1; next}
+  {
+    line = $0
+    while (match(line, /(macos|windows)-([0-9]+|latest)[a-z0-9-]*/)) {
+      label = substr(line, RSTART, RLENGTH)
+      wants = 1
+      if (label != "macos-15" && label != "windows-2025") other = 1
+      line = substr(line, RSTART + RLENGTH)
+    }
+  }
+  /^ *(- )?include:/ {other=1}
   END {close_job()}' "$ci" | tr -d '\n')
 [ -z "$waits" ] || { echo "a draft would wait for a macOS or Windows runner: $waits" >&2; exit 1; }
 # A job that needs another is skipped with it, so only the two that carry a condition may.
@@ -82,12 +97,15 @@ grep -q "if: github.event_name == 'pull_request'" "$ci" || { echo "the title che
 
 # A bare `push:` runs the whole matrix a second time for every commit on a pull request's branch
 # and for the queue's own branch; the pull_request and merge_group runs already cover them.
-awk '/^on:/{on=1;next} /^[a-z]/{on=0} on' "$ci" | grep -A1 -x '  push:' | grep -qx '    branches: \[main\]' \
+grep -qx '    branches: \[main\]' <<<"$(awk '/^  push:$/{getline; print}' "$ci")" \
   || { echo "ci.yml runs on push to any branch, not main alone" >&2; exit 1; }
 # The rule itself: each planted way to lose a required check in the queue is refused.
 if [ -z "${CI_YML:-}" ]; then
   planted=$(mktemp)
   trap 'rm -f "$planted"' EXIT
+  # A job's section longer than a pipe holds still passes: no check may stop reading early.
+  awk '{print} /^        exclude: /{for (i = 0; i < 3000; i++) print "        # a line that makes the section long"}' "$ci" >"$planted"
+  CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null || { echo "a long job section fails the check" >&2; exit 1; }
   # shellcheck disable=SC2016  # sed programs naming the workflow's own $BASE
   for skips in "s/(github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false')/needs.changes.outputs.pkg == 'true'/" \
     "s/github.event_name != 'pull_request'/github.event_name == 'push'/" \
@@ -107,7 +125,14 @@ if [ -z "${CI_YML:-}" ]; then
     '/^    if: ${{ !github.event.pull_request.draft }}$/d' \
     's/^  wasm:$/  extra:\
     runs-on: macos-15\
-  wasm:/'; do
+  wasm:/' \
+    's/^  wasm:$/  extra_2:\
+    runs-on: "macos-latest"\
+  wasm:/' \
+    's/^        os: \[macos-15, ubuntu-24.04, windows-2025\]$/        os: [macos-15, ubuntu-24.04, windows-2025, macos-26]/' \
+    's/^        exclude: .*/&\
+        include: [{os: macos-15}]/' \
+    '/^    types: /{h;d;}; /^  merge_group:$/{p;x;}'; do
     sed "$skips" "$ci" >"$planted"
     ! cmp -s "$ci" "$planted" || { echo "nothing to plant on: $skips" >&2; exit 1; }
     if CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null 2>&1; then
