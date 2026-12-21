@@ -1719,6 +1719,44 @@ fn a_memory_file_skipped_unread_is_named_to_no_model() {
     }
 }
 
+/// A memory project whose folder cannot be listed is passed over unread: it is neither named
+/// nor counted to a model. The person is told of it. Root lists any folder, so this needs a user.
+#[cfg(unix)]
+#[test]
+fn a_memory_project_that_cannot_be_listed_is_named_to_no_model() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = tempfile::tempdir().unwrap();
+    let projects = tempfile::tempdir().unwrap();
+    let memory = projects.path().join("quokkaproj/memory");
+    fs::create_dir_all(&memory).unwrap();
+    fs::write(memory.join("plain.md"), "# Plain\n\nno tag here\n").unwrap();
+    let args = [
+        "import",
+        "learning-loop",
+        "--from",
+        src.path().to_str().unwrap(),
+        "--memory",
+        projects.path().to_str().unwrap(),
+        "--dry-run",
+    ];
+    let h = released();
+    fs::set_permissions(&memory, fs::Permissions::from_mode(0o000)).unwrap();
+    let out = piped(&h, None, &args);
+    let theirs = said(&{
+        let mut c = h.command();
+        c.args(args);
+        typed(c, "")
+    });
+    fs::set_permissions(&memory, fs::Permissions::from_mode(0o700)).unwrap();
+    let told = said(&out);
+    assert!(out.status.success(), "{told}");
+    assert!(
+        !told.contains("quokkaproj") && told.contains(" 0 skipped"),
+        "{told}"
+    );
+    assert!(theirs.contains("memory/quokkaproj"), "{theirs}");
+}
+
 #[test]
 fn a_dry_run_into_a_folder_counts_no_tagged_source_to_a_model() {
     let src = to_import();
