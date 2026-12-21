@@ -143,7 +143,7 @@ Each line has a test in the pull request that brings it.
 - A 33rd app replaces the oldest without a token. A live refresh token is served when the `/token` limit is used up.
 - Ctrl-C, a closed terminal, SIGTERM and `brain remote off` each leave no Funnel client running. A port still served after that is reported.
 - With `--tailscale` and no `--port`, the port is one the system picked, not a fixed one.
-- With a `tailscale` that is a wrapper script without `exec`, a clean stop and the cleanup after a kill each end the client too.
+- With a `tailscale` that is a wrapper script without `exec`, a `brain remote off` that leaves the port served says so.
 - `--tailscale` refuses when a Serve or Funnel config exists, a foreground session included.
 - The sign-in page's `Content-Security-Policy` names each allowed callback in `form-action`.
 - A one-time code lasts 1 minute and is used once. The pairing code lasts 10 minutes, then a new one is printed.
