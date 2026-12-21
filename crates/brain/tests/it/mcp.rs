@@ -2250,6 +2250,7 @@ fn no_tool_can_flood_a_session() {
             json!({"action": "add", "client": "c1", "name": huge}),
         ),
         ("clients", json!({"action": "list"})),
+        ("money", json!({"from": huge, "to": huge})),
         ("hours", json!({"action": "week", "week": huge})),
         ("hours", json!({"action": huge})),
         (
