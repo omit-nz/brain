@@ -7,13 +7,18 @@ use std::path::{Path, PathBuf};
 use brain_index::Index;
 use brain_index::sessions::project_name;
 use brain_index::store::{Door, Updating};
+use brain_platform::clock::Clock;
+use brain_platform::dirs::Dirs;
 use brain_platform::fs::is_link;
 use brain_reflex::{Cx, Point, Standing};
+use brain_screen::SystemKeys;
 use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::fence::{TITLE_CHARS, escape, fence_ref};
+use crate::screen;
 
 pub const BRIEF: Standing = Standing {
     name: "brief",
@@ -114,11 +119,14 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
         })?;
         indexes.extend(text.map(|t| (file.display().to_string(), t)));
     }
+    let marks: Option<String> = cx.read("marks", &Value::Null, |env| {
+        Ok((marks(&env.data, env.clock.now()), Vec::new()))
+    })?;
     // Read last, so nothing after it can fail the brief once it is marked as said.
     let notice: Option<String> = cx.read("notice", &Value::Null, |env| {
         Ok((unsaid_notice(&mut opened, &env.data)?, Vec::new()))
     })?;
-    Ok(compose(notice, &due, &indexes))
+    Ok(compose(with_marks(notice, marks), &due, &indexes))
 }
 
 /// What a tool with no session start hook is given with its first call: what a Claude Code
@@ -127,11 +135,11 @@ pub fn first_call(
     data: &Path,
     vault: &Path,
     me: &str,
-    today: Date,
+    clock: &dyn Clock,
     indexes: &[PathBuf],
 ) -> anyhow::Result<Option<String>> {
     let mut opened = Opened::No;
-    let due = due_notes(&mut opened, data, vault, me, today)?;
+    let due = due_notes(&mut opened, data, vault, me, clock.today())?;
     let indexes: Vec<(String, String)> = indexes
         .iter()
         .filter_map(|folder| {
@@ -139,7 +147,25 @@ pub fn first_call(
             Some((folder.join("MEMORY.md").display().to_string(), text))
         })
         .collect();
-    Ok(compose(unsaid_notice(&mut opened, data)?, &due, &indexes))
+    Ok(compose(
+        with_marks(unsaid_notice(&mut opened, data)?, marks(data, clock.now())),
+        &due,
+        &indexes,
+    ))
+}
+
+/// The marks line of the screen record in `data`, the data folder this brain runs on.
+fn marks(data: &Path, now: jiff::Timestamp) -> Option<String> {
+    let dirs = Dirs::resolve().ok().filter(|d| d.data == data)?;
+    screen::marks_line(&dirs, now, &TimeZone::system(), &SystemKeys(&dirs))
+}
+
+/// What brain has to tell, then the marks the person has not tagged, which the agent asks about.
+fn with_marks(notice: Option<String>, marks: Option<String>) -> Option<String> {
+    match (notice, marks) {
+        (Some(notice), Some(marks)) => Some(format!("{notice}\n\n{marks}")),
+        (notice, marks) => notice.or(marks),
+    }
 }
 
 fn due_notes(
@@ -331,7 +357,7 @@ mod tests {
 
     use brain_index::store::{DOUBT, Store};
     use brain_note::Vault;
-    use brain_platform::clock::{Clock, SystemClock};
+    use brain_platform::clock::{FixedClock, SystemClock};
     use brain_platform::fs::create_dir_private;
 
     use super::*;
@@ -355,9 +381,76 @@ mod tests {
     }
 
     #[test]
+    fn an_untagged_mark_is_raised_in_due_and_the_brief() {
+        use brain_platform::screen::{FakeProbe, Frontmost, Privacy};
+        use brain_screen::{Capturer, Keys};
+        use zeroize::Zeroizing;
+
+        struct TestKey;
+        impl Keys for TestKey {
+            fn load(&self) -> std::io::Result<Option<Zeroizing<Vec<u8>>>> {
+                Ok(Some(Zeroizing::new(vec![9; 32])))
+            }
+        }
+        let tz = TimeZone::UTC;
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(home.path());
+        let at = |h: i8, m: i8| {
+            jiff::civil::date(2026, 12, 21)
+                .at(h, m, 0, 0)
+                .to_zoned(tz.clone())
+                .unwrap()
+                .timestamp()
+                .as_second()
+        };
+        let now = jiff::Timestamp::from_second(at(16, 0)).unwrap();
+        // Never turned on: nothing to raise.
+        assert_eq!(screen::marks_line(&dirs, now, &tz, &TestKey), None);
+        let store = brain_screen::Store::open(&dirs, &TestKey).unwrap();
+        store.set_enabled(true).unwrap();
+        // A canary window the marks fall on: its title and app never reach the line.
+        let app = Frontmost {
+            bundle_id: "org.example.CanaryLedger".into(),
+            name: "Canary Ledger".into(),
+            pid: 4,
+        };
+        let mut capturer = Capturer::new(brain_screen::Store::open(&dirs, &TestKey).unwrap());
+        for t in [at(9, 14), at(15, 2)] {
+            store.mark(t, None).unwrap();
+            let mut probe = FakeProbe {
+                frontmost: [Some(app.clone()), Some(app.clone())].into(),
+                window_title: [Some("Canary quarterly accounts".to_string())].into(),
+                privacy: [Privacy::Normal].into(),
+                web_area: [false].into(),
+                ..FakeProbe::default()
+            };
+            let directory = Ok(brain_hours::Directory::default());
+            capturer.tick(&mut probe, t, true, &directory).unwrap();
+        }
+        // Tagged at the time, or before four in the morning (yesterday's), it is not raised.
+        store.mark(at(11, 0), Some("pricing")).unwrap();
+        store.mark(at(3, 30), None).unwrap();
+        let line = screen::marks_line(&dirs, now, &tz, &TestKey).unwrap();
+        assert_eq!(
+            line,
+            "2 marks today have no tag (09:14, 15:02): ask what they were for"
+        );
+        assert!(!line.contains("Canary"));
+        // The brief carries it, with nothing due and no index, and after brain's own notice.
+        let brief = compose(with_marks(None, Some(line.clone())), &Due::default(), &[]);
+        assert_eq!(brief.as_deref(), Some(line.as_str()));
+        let brief = compose(
+            with_marks(Some("n".into()), Some(line.clone())),
+            &Due::default(),
+            &[],
+        );
+        assert_eq!(brief, Some(format!("n\n\n{line}")));
+    }
+
+    #[test]
     fn a_brief_opens_the_index_once_for_due_and_notice() {
         let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let today = jiff::civil::date(2026, 12, 12);
+        let clock = FixedClock("2026-12-12T09:00:00Z".parse().unwrap());
         let dir = tempfile::tempdir().unwrap();
         let (data, vault, other) = (
             dir.path().join("data"),
@@ -370,7 +463,7 @@ mod tests {
         // Not yet made: the open says it is updating, and asking for the notice does not open it again.
         assert_eq!(
             opens(|| assert!(
-                first_call(&data, &vault, "riley", today, &[])
+                first_call(&data, &vault, "riley", &clock, &[])
                     .unwrap()
                     .is_none()
             )),
@@ -385,13 +478,13 @@ mod tests {
             .unwrap();
         assert_eq!(
             opens(|| {
-                let said = first_call(&data, &other, "riley", today, &[]).unwrap();
+                let said = first_call(&data, &other, "riley", &clock, &[]).unwrap();
                 assert_eq!(said.as_deref(), Some("doubt notice"));
             }),
             1
         );
         assert!(
-            first_call(&data, &other, "riley", today, &[])
+            first_call(&data, &other, "riley", &clock, &[])
                 .unwrap()
                 .is_none()
         );

@@ -12,10 +12,16 @@ use crate::rules::{Kind, Lists, Never};
 
 pub const MIGRATIONS: &Migrations = &Migrations {
     namespace: "screen",
-    steps: &[(
-        "0001_screen",
-        include_str!("../migrations/screen/0001_screen.sql"),
-    )],
+    steps: &[
+        (
+            "0001_screen",
+            include_str!("../migrations/screen/0001_screen.sql"),
+        ),
+        (
+            "0002_capture",
+            include_str!("../migrations/screen/0002_capture.sql"),
+        ),
+    ],
 };
 
 /// What brain keeps of what was on screen. Nothing here returns a title, an address or an app

@@ -20,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::Context;
 use brain::brief;
 use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
+use brain::screen;
 use brain::update;
 use brain_index::activity::{Activity, Reported};
 use brain_index::db::Newer;
@@ -488,7 +489,7 @@ impl State {
                 &self.data,
                 &config.vault,
                 &config.me,
-                self.clock.today(),
+                &*self.clock,
                 &config.session.indexes,
             )
         });
@@ -1387,7 +1388,13 @@ impl Server {
             let due = index.due(&me, by)?;
             let open = open::notes(&index, &vault, &me, today)?;
             let lost = index.lost_told(s.clock.now())?;
-            Ok(due_reply(&due, today, within, &open, &lost))
+            let mut reply = due_reply(&due, today, within, &open, &lost);
+            let tz = jiff::tz::TimeZone::system();
+            let keys = brain_screen::SystemKeys(&s.dirs);
+            if let Some(marks) = screen::marks_line(&s.dirs, s.clock.now(), &tz, &keys) {
+                reply.push_str(&format!("\n{marks}"));
+            }
+            Ok(reply)
         })
         .await
     }

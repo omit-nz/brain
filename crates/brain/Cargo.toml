@@ -33,6 +33,7 @@ brain-index = { path = "../brain-index" }
 brain-note = { path = "../brain-note" }
 brain-platform = { path = "../brain-platform" }
 brain-reflex = { path = "../brain-reflex" }
+brain-screen = { path = "../brain-screen" }
 brain-report = { path = "../brain-report" }
 brain-seal = { path = "../brain-seal", optional = true }
 brain-sync = { path = "../brain-sync", optional = true }
@@ -61,6 +62,7 @@ toml.workspace = true
 tungstenite = { version = "0.30", optional = true }
 unicode-normalization = "0.1"
 uuid.workspace = true
+zeroize = "1"
 zip.workspace = true
 
 [dev-dependencies]

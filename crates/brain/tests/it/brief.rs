@@ -308,7 +308,10 @@ fn the_brief_is_traced_with_what_it_read() {
         .filter(|s| s.parent.as_ref() == Some(&brief.id))
         .map(|s| s.name.as_str())
         .collect();
-    assert_eq!(reads, ["today", "due", "indexes", "index", "notice"]);
+    assert_eq!(
+        reads,
+        ["today", "due", "indexes", "index", "marks", "notice"]
+    );
     let sources: Vec<_> = spans.iter().flat_map(|s| s.sources.clone()).collect();
     assert!(sources.contains(&"note:0195f2e0-0000-7000-8000-000000000001".to_string()));
     let index = format!("file:{}", global.join("MEMORY.md").display());

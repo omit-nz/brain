@@ -39,6 +39,7 @@ mod sessions;
 mod setup;
 mod share;
 mod slips;
+mod status_screen;
 #[cfg(feature = "team-sync")]
 #[allow(dead_code)] // until Task 11 calls it
 mod sync;

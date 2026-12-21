@@ -45,6 +45,8 @@ use crate::setup::resolved;
 use crate::share;
 use crate::{gaps, hours_bridge, hours_cmd, plugin, scheduled, slips, usage};
 
+mod screen;
+
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
 /// cheap (`backstop`), and no sooner than `BACKSTOP_FLOOR`.
@@ -538,6 +540,7 @@ fn serve(
     };
     // The daemon's own first: it runs while it waits for the writer's.
     let _daemon = wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
+    screen::start(dirs, Arc::clone(clock));
     let _lock = wait_for(&writer_lock(dirs))?;
     // A vault on a disk not yet mounted at login is waited for, not exited on, so launchd never
     // restarts the daemon into the same failure every few seconds.
