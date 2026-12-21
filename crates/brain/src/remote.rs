@@ -6,10 +6,9 @@
 //! resource metadata (RFC 9728) and the authorization server metadata (RFC 8414), which say where
 //! a connector signs in.
 //!
-//! Every request must name the public host or this computer's own, and a browser's Origin must be
-//! the address itself. Its headers and its whole body are each read within `read_time`, and its
-//! body is at most `BODY` bytes, so a client that stalls holds its connection no longer than
-//! that. At most `CONNECTIONS` are open at once; one more is closed unanswered.
+//! A request names the public host or loopback, and its Origin, if any, is allowed. Its headers,
+//! then its whole body (at most `BODY`), each arrive within `read_time`, so a stalled client
+//! holds a connection no longer; one past `CONNECTIONS` is closed unanswered.
 
 use std::convert::Infallible;
 use std::io::Write as _;

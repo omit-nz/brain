@@ -2,6 +2,8 @@
 
 Status: design, 10 Dec 2026. Nothing here is built. This spec holds only what brain itself does.
 
+Superseded in part by `docs/specs/2026-12-21-remote-connector.md`: for apps with no tunnel of their own, such as Claude on the web, brain does listen on `127.0.0.1` and signs apps in with OAuth while `brain remote on` runs, so this spec's "no port, no listener, no OAuth" lines hold only for the ChatGPT and Codex ways in.
+
 ## Intent
 
 Two things.
