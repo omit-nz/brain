@@ -17,7 +17,7 @@ use anyhow::Context;
 use brain_note::Vault;
 use brain_note::floor::{self, FILE, Floor, Tier};
 use brain_note::norm::{normalise, within};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 use crate::Index;
@@ -32,10 +32,27 @@ pub struct InForce {
     pub floor: Floor,
 }
 
-/// What a floor file says as it stands on disk.
+/// What a floor file says as it stands on disk; no floor for one brain cannot read, which is
+/// owner only.
 struct File {
     hash: Vec<u8>,
-    floor: Floor,
+    floor: Option<Floor>,
+}
+
+/// How a folder's floor file has come apart from what the person accepted for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Drift {
+    /// A floor file, and no record of an accepted floor for the folder.
+    Unaccepted,
+    /// The file asks for another floor, or holds another id.
+    Changed,
+    /// The file is gone; the record holds.
+    Removed,
+    /// A link, too large, not a floor file, folders of one name whose files differ, or in a
+    /// place brain cannot read.
+    Unreadable,
+    /// The folder is gone; the record holds for what was in it.
+    Gone,
 }
 
 fn read_file(folder: &Path) -> Option<File> {
@@ -43,21 +60,17 @@ fn read_file(folder: &Path) -> Option<File> {
     let meta = fs::symlink_metadata(&file).ok()?;
     if meta.file_type().is_symlink() || meta.len() > MAX_FILE {
         let hash = Sha256::digest(format!("unreadable:{}", meta.len()).as_bytes()).to_vec();
-        return Some(File {
-            hash,
-            floor: Floor::owner_only(),
-        });
+        return Some(File { hash, floor: None });
     }
     let Ok(bytes) = fs::read(&file) else {
         return Some(File {
             hash: Sha256::digest(b"unreadable").to_vec(),
-            floor: Floor::owner_only(),
+            floor: None,
         });
     };
     let floor = std::str::from_utf8(&bytes)
         .ok()
-        .and_then(|text| floor::parse(text).ok())
-        .unwrap_or_else(Floor::owner_only);
+        .and_then(|text| floor::parse(text).ok());
     Some(File {
         hash: Sha256::digest(&bytes).to_vec(),
         floor,
@@ -74,9 +87,24 @@ fn read_key(folders: &[PathBuf]) -> Option<File> {
     } else {
         File {
             hash: Sha256::digest(b"differ").to_vec(),
-            floor: Floor::owner_only(),
+            floor: None,
         }
     })
+}
+
+/// The folder whose key is `key`, spelled as the disk has it; none where it is gone.
+fn on_disk(root: &Path, key: &str) -> Option<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut at = root.to_path_buf();
+    for part in key.split('/').filter(|p| !p.is_empty()) {
+        let found = fs::read_dir(&at).ok()?.flatten().find(|e| {
+            e.file_type().is_ok_and(|t| t.is_dir())
+                && self::key(&e.file_name().to_string_lossy()) == part
+        })?;
+        names.push(found.file_name().to_string_lossy().into_owned());
+        at = found.path();
+    }
+    Some(names.join("/"))
 }
 
 /// A folder with no normal form is keyed as the whole vault, which fails closed.
@@ -168,6 +196,49 @@ fn find_floors(root: &Path) -> Found {
     out
 }
 
+/// Writes down `file` as the floor file of the folder `key`, as a pass does.
+fn see(conn: &Connection, vault: &str, key: &str, file: File) -> anyhow::Result<()> {
+    let File { hash, floor } = file;
+    let floor = floor.unwrap_or_else(Floor::owner_only);
+    let before: Option<Option<String>> = conn
+        .query_row(
+            "SELECT id FROM store.floor_seen WHERE vault = ?1 AND folder = ?2",
+            params![vault, key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    // A file's id binds a folder to the record only where nothing had seen the folder: one moved
+    // or copied since keeps its floor, one already waiting to be accepted waits for its own yes,
+    // and a hand edit cannot borrow a looser record.
+    let new = before.is_none();
+    // The row keeps the id the folder was first seen under, no id included, so every later pass
+    // reads the same edit the same way.
+    let held = before.unwrap_or_else(|| floor.id.clone());
+    conn.execute(
+        "INSERT INTO store.floor_seen(vault, folder, hash, id, tier, providers, people)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(vault, folder) DO UPDATE SET hash = excluded.hash, id = excluded.id,
+             tier = excluded.tier, providers = excluded.providers, people = excluded.people",
+        params![
+            vault,
+            key,
+            hash,
+            held,
+            floor.tier.map(Tier::as_str),
+            list(&floor.providers),
+            list(&floor.people),
+        ],
+    )?;
+    if let (Some(id), true) = (&floor.id, new) {
+        conn.execute(
+            "INSERT OR IGNORE INTO store.floor_paths(vault, id, folder)
+             SELECT ?1, id, ?3 FROM store.floors_accepted WHERE id = ?2",
+            params![vault, id, key],
+        )?;
+    }
+    Ok(())
+}
+
 impl Index {
     /// The vault id and folder this index answers for, once a pass has named them.
     fn vault_here(&self) -> anyhow::Result<Option<(String, std::path::PathBuf)>> {
@@ -196,46 +267,11 @@ impl Index {
         let tx = self.conn.unchecked_transaction()?;
         let mut kept = HashSet::new();
         for (folder, disk) in &found.folders {
-            let Some(File { hash, floor }) = read_key(disk) else {
+            let Some(file) = read_key(disk) else {
                 continue;
             };
             kept.insert(folder.clone());
-            // A file's id binds the folder to the record only where the folder was not held
-            // under another id: a hand edit cannot borrow a looser accepted record.
-            let before: Option<Option<String>> = tx
-                .query_row(
-                    "SELECT id FROM store.floor_seen WHERE vault = ?1 AND folder = ?2",
-                    params![id, folder],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            // The row keeps the id the folder was first seen under, no id included, so every
-            // later pass reads the same edit the same way.
-            let held = before.unwrap_or_else(|| floor.id.clone());
-            let may_bind = held == floor.id;
-            tx.execute(
-                "INSERT INTO store.floor_seen(vault, folder, hash, id, tier, providers, people)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT(vault, folder) DO UPDATE SET hash = excluded.hash, id = excluded.id,
-                     tier = excluded.tier, providers = excluded.providers,
-                     people = excluded.people",
-                params![
-                    id,
-                    folder,
-                    hash,
-                    held,
-                    floor.tier.map(Tier::as_str),
-                    list(&floor.providers),
-                    list(&floor.people),
-                ],
-            )?;
-            if let (Some(fid), true) = (&floor.id, may_bind) {
-                tx.execute(
-                    "INSERT OR IGNORE INTO store.floor_paths(vault, id, folder)
-                     SELECT ?1, id, ?3 FROM store.floors_accepted WHERE id = ?2",
-                    params![id, fid, folder],
-                )?;
-            }
+            see(&tx, &id, folder, file)?;
         }
         let stale: Vec<String> = {
             let mut st = tx.prepare("SELECT folder FROM store.floor_seen WHERE vault = ?1")?;
@@ -254,24 +290,39 @@ impl Index {
         self.load_floored()
     }
 
-    /// The person accepts the floor file in `folder` as it stands: its id names the record, which
-    /// holds this floor from now on and every folder the id is seen at. A file with no id, or
-    /// one that does not parse, is refused.
-    pub fn accept_floor(&self, vault: &Vault, folder: &str) -> anyhow::Result<()> {
-        if !self.floors {
-            return Ok(());
-        }
-        anyhow::ensure!(
-            Path::new(folder)
-                .components()
-                .all(|c| matches!(c, Component::Normal(_))),
-            "{folder} is not a folder of the vault"
-        );
-        let key = key(folder);
+    /// The vault this index answers for, which a floor's record is kept under.
+    fn here(&self) -> anyhow::Result<(String, PathBuf)> {
+        self.vault_here()?
+            .context("the index has not seen this vault yet; run `brain index`")
+    }
+
+    /// The floors accepted for the folder `key`, each with the id it is recorded under.
+    fn floor_records(&self, vault: &str, key: &str) -> anyhow::Result<Vec<Floor>> {
+        let mut st = self.conn.prepare(
+            "SELECT a.tier, a.providers, a.people, a.id FROM store.floor_paths p
+             JOIN store.floors_accepted a ON a.id = p.id
+             WHERE p.vault = ?1 AND p.folder = ?2",
+        )?;
+        let rows = st.query_map(params![vault, key], |r| {
+            Ok(floor_of(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The floor the person accepted for `folder`, if any, whatever its file says now.
+    pub fn accepted_floor(&self, folder: &str) -> anyhow::Result<Option<Floor>> {
+        let (vault, _) = self.here()?;
+        let records = self.floor_records(&vault, &key(folder))?;
+        Ok(records.into_iter().reduce(|a, b| floor::strictest(&a, &b)))
+    }
+
+    /// The floor `folder`'s file asks for as it stands: what the person is shown before they
+    /// accept it. Folders of one name whose files differ ask for no one floor.
+    pub fn floor_file(&self, vault: &Vault, folder: &str) -> anyhow::Result<Floor> {
         let found = find_floors(&vault.root);
         let mut texts = found
             .folders
-            .get(&key)
+            .get(&key(folder))
             .into_iter()
             .flatten()
             .map(|f| fs::read_to_string(f.join(FILE)));
@@ -283,15 +334,156 @@ impl Index {
             texts.all(|t| t.is_ok_and(|t| t == text)),
             "{folder} names folders whose floor files differ"
         );
-        let parsed = floor::parse(&text)?;
-        let id = parsed
-            .id
-            .clone()
-            .context("the floor file holds no id; use brain floor set")?;
-        let tier = parsed.tier.context("the floor file holds no tier")?;
-        let Some((vault_id, _)) = self.vault_here()? else {
-            anyhow::bail!("the index has not seen this vault yet");
+        Ok(floor::parse(&text)?)
+    }
+
+    /// The folders other than `folder` that hold `floor`'s id at another floor. The record of an
+    /// id is one floor, so writing this one from `folder` would change theirs.
+    pub fn held_elsewhere(&self, folder: &str, floor: &Floor) -> anyhow::Result<Vec<String>> {
+        let (vault, _) = self.here()?;
+        let Some(id) = &floor.id else {
+            return Ok(Vec::new());
         };
+        let same: Option<bool> = self
+            .conn
+            .query_row(
+                "SELECT tier IS ?2 AND providers IS ?3 AND people IS ?4
+                 FROM store.floors_accepted WHERE id = ?1",
+                params![
+                    id,
+                    floor.tier.map(Tier::as_str),
+                    list(&floor.providers),
+                    list(&floor.people)
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if same != Some(false) {
+            return Ok(Vec::new());
+        }
+        let mut st = self.conn.prepare(
+            "SELECT DISTINCT folder FROM store.floor_paths
+             WHERE id = ?1 AND NOT (vault = ?2 AND folder = ?3) ORDER BY folder",
+        )?;
+        let rows = st.query_map(params![id, vault, key(folder)], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Refuses a floor for `folder` with no id, or whose record other folders hold at another
+    /// floor: what the person says of one folder changes no other.
+    pub fn refuse_shared_id(&self, folder: &str, floor: &Floor) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            floor.id.is_some(),
+            "the floor file holds no id; use brain floor set"
+        );
+        let others = self.held_elsewhere(folder, floor)?;
+        let named = |f: &String| match f.as_str() {
+            "" => ".".to_string(),
+            f => f.replace(char::is_control, " "),
+        };
+        anyhow::ensure!(
+            others.is_empty(),
+            "the floor file there holds the id of {}, accepted at another floor, and accepting it here would change that; `brain floor set` gives this folder a floor of its own",
+            others.iter().map(named).collect::<Vec<_>>().join(", ")
+        );
+        Ok(())
+    }
+
+    /// Sees, as a pass would, the folders that hold `id` and nothing has seen yet. What the person
+    /// then says of one folder does not reach them as newcomers: each is bound to the record as it
+    /// stood, or waits to be accepted itself.
+    pub fn see_copies(&self, vault: &Vault, id: &str) -> anyhow::Result<()> {
+        if !self.floors {
+            return Ok(());
+        }
+        let (vault_id, _) = self.here()?;
+        let tx = self.conn.unchecked_transaction()?;
+        for (folder, disk) in &find_floors(&vault.root).folders {
+            let seen: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM store.floor_seen WHERE vault = ?1 AND folder = ?2)",
+                params![vault_id, folder],
+                |r| r.get(0),
+            )?;
+            let file = read_key(disk)
+                .filter(|file| file.floor.as_ref().and_then(|f| f.id.as_deref()) == Some(id));
+            if let (false, Some(file)) = (seen, file) {
+                see(&tx, &vault_id, folder, file)?;
+            }
+        }
+        Ok(tx.commit()?)
+    }
+
+    /// Whether `accept` would take the floor file `folder` holds: it has an id, and no other
+    /// folder holds that id at another floor.
+    pub fn accept_takes(&self, folder: &str) -> anyhow::Result<bool> {
+        let (_, root) = self.here()?;
+        let found = find_floors(&root);
+        let file = found.folders.get(&key(folder)).and_then(|at| read_key(at));
+        match file.and_then(|file| file.floor) {
+            Some(floor) if floor.id.is_some() => {
+                Ok(self.held_elsewhere(folder, &floor)?.is_empty())
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Whether the floor accepted for `folder` may be forgotten: the folder is gone, and the
+    /// index holds no note from it. Until a pass drops them, the floor is what hides them.
+    pub fn may_forget(&self, folder: &str) -> anyhow::Result<()> {
+        let gone = key(folder);
+        anyhow::ensure!(
+            self.floor_drift()?
+                .iter()
+                .any(|(f, how)| *how == Drift::Gone && key(f) == gone),
+            "{folder} is not a folder that is gone"
+        );
+        anyhow::ensure!(
+            !self.holds_under(&gone)?,
+            "the index still holds notes from {folder}, which its floor keeps back; run `brain index`, then `brain floor accept` again"
+        );
+        Ok(())
+    }
+
+    /// The person forgets what they accepted for a folder that is gone. The record of its id
+    /// stays, so the folder brought back, or found where it was moved, has its floor again.
+    pub fn forget_floor(&self, folder: &str) -> anyhow::Result<()> {
+        self.may_forget(folder)?;
+        let gone = key(folder);
+        let (vault, _) = self.here()?;
+        let tx = self.conn.unchecked_transaction()?;
+        for sql in [
+            "DELETE FROM store.floor_paths WHERE vault = ?1 AND folder = ?2",
+            "DELETE FROM store.floor_seen WHERE vault = ?1 AND folder = ?2",
+        ] {
+            tx.execute(sql, params![vault, gone])?;
+        }
+        tx.commit()?;
+        self.load_floored()
+    }
+
+    /// The person accepts `shown`, the floor they were shown for `folder`: its id names the
+    /// record, which holds this floor from now on and every folder the id is seen at, and takes
+    /// the place of what was accepted for `folder` before. No file is read for it, so what is
+    /// recorded is what was on the screen. A floor with no id is refused, and so is one whose
+    /// record another folder holds at another floor.
+    pub fn accept_floor(&self, vault: &Vault, folder: &str, shown: &Floor) -> anyhow::Result<()> {
+        if !self.floors {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            Path::new(folder)
+                .components()
+                .all(|c| matches!(c, Component::Normal(_))),
+            "{folder} is not a folder of the vault"
+        );
+        if let Some(id) = &shown.id {
+            self.see_copies(vault, id)?;
+        }
+        self.refuse_shared_id(folder, shown)?;
+        let id = shown.id.as_deref().context("the floor holds no id")?;
+        let tier = shown.tier.context("the floor holds no tier")?;
+        let (vault_id, _) = self.here()?;
+        let key = key(folder);
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO store.floors_accepted(id, tier, providers, people)
@@ -301,21 +493,78 @@ impl Index {
             params![
                 id,
                 tier.as_str(),
-                list(&parsed.providers),
-                list(&parsed.people)
+                list(&shown.providers),
+                list(&shown.people)
             ],
+        )?;
+        tx.execute(
+            "DELETE FROM store.floor_paths WHERE vault = ?1 AND folder = ?2 AND id != ?3",
+            params![vault_id, key, id],
         )?;
         tx.execute(
             "INSERT OR IGNORE INTO store.floor_paths(vault, id, folder) VALUES (?1, ?2, ?3)",
             params![vault_id, id, key],
         )?;
-        // What the person accepts is read afresh, whatever id the folder was held under.
+        // What the person accepts is read afresh, whatever id the folder was held under. Only
+        // this folder is: a pass over the others would forget what the index may still hold.
         tx.execute(
             "DELETE FROM store.floor_seen WHERE vault = ?1 AND folder = ?2",
             params![vault_id, key],
         )?;
+        let found = find_floors(&vault.root);
+        if let Some(file) = found.folders.get(&key).and_then(|at| read_key(at)) {
+            see(&tx, &vault_id, &key, file)?;
+        }
         tx.commit()?;
-        self.refresh_floors(vault)
+        self.load_floored()
+    }
+
+    /// Every folder the store holds a floor file or a record for, by key.
+    fn recorded(&self, vault: &str) -> anyhow::Result<BTreeSet<String>> {
+        let mut st = self.conn.prepare(
+            "SELECT folder FROM store.floor_seen WHERE vault = ?1
+             UNION SELECT folder FROM store.floor_paths WHERE vault = ?1",
+        )?;
+        let rows = st.query_map([vault], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The folders whose floor file is not what the person accepted, in order, each named as the
+    /// disk spells it (its key once it is gone). Empty before a pass has named the vault, and
+    /// while floors are off.
+    pub fn floor_drift(&self) -> anyhow::Result<Vec<(String, Drift)>> {
+        if !self.floors {
+            return Ok(Vec::new());
+        }
+        let Some((vault, root)) = self.vault_here()? else {
+            return Ok(Vec::new());
+        };
+        let Found {
+            folders: disk,
+            unread,
+        } = find_floors(&root);
+        let mut folders = self.recorded(&vault)?;
+        folders.extend(disk.keys().chain(&unread).cloned());
+        let mut out = Vec::new();
+        for folder in folders {
+            let records = self.floor_records(&vault, &folder)?;
+            let there = on_disk(&root, &folder);
+            let at = disk.get(&folder).map(Vec::as_slice).unwrap_or_default();
+            let how = match read_key(at) {
+                // What is under a place brain cannot read is not gone: it cannot be seen.
+                _ if unread.iter().any(|u| within(&folder, u)) => Some(Drift::Unreadable),
+                None if records.is_empty() => None,
+                None if there.is_some() => Some(Drift::Removed),
+                None => Some(Drift::Gone),
+                Some(File { floor: None, .. }) => Some(Drift::Unreadable),
+                Some(_) if records.is_empty() => Some(Drift::Unaccepted),
+                Some(File {
+                    floor: Some(file), ..
+                }) => (records != [file]).then_some(Drift::Changed),
+            };
+            out.extend(how.map(|how| (there.unwrap_or(folder), how)));
+        }
+        Ok(out)
     }
 
     /// The floors in force, one per folder that has any: the stricter of an accepted record for
@@ -333,29 +582,14 @@ impl Index {
             folders: disk,
             unread,
         } = find_floors(&root);
-        let mut folders: BTreeSet<String> = disk.keys().chain(&unread).cloned().collect();
-        let mut st = self.conn.prepare(
-            "SELECT folder FROM store.floor_seen WHERE vault = ?1
-             UNION SELECT folder FROM store.floor_paths WHERE vault = ?1",
-        )?;
-        for f in st.query_map([&id], |r| r.get::<_, String>(0))? {
-            folders.insert(f?);
-        }
+        let mut folders = self.recorded(&id)?;
+        folders.extend(disk.keys().chain(&unread).cloned());
         let mut out = Vec::new();
         for folder in folders {
-            let mut floor = Floor::open();
-            let mut st = self.conn.prepare(
-                "SELECT a.tier, a.providers, a.people, a.id FROM store.floor_paths p
-                 JOIN store.floors_accepted a ON a.id = p.id
-                 WHERE p.vault = ?1 AND p.folder = ?2",
-            )?;
-            let rows = st.query_map(params![id, folder], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })?;
-            for row in rows {
-                let (tier, providers, people, rid) = row?;
-                floor = floor::strictest(&floor, &floor_of(tier, providers, people, rid));
-            }
+            let mut floor = self
+                .floor_records(&id, &folder)?
+                .iter()
+                .fold(Floor::open(), |all, record| floor::strictest(&all, record));
             let now = read_key(disk.get(&folder).map(Vec::as_slice).unwrap_or_default());
             let seen = self
                 .conn

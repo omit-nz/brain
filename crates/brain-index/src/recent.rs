@@ -137,6 +137,12 @@ pub(crate) fn stem(path: &str) -> String {
         .unwrap_or_default()
 }
 
+/// A name as notes are matched by it: lowercased, with the final sigma written as the plain one,
+/// since a name typed either way means the same note.
+fn fold(name: &str) -> String {
+    name.to_lowercase().replace('ς', "σ")
+}
+
 /// What a line of `supersedes` may name, the line itself first and then the link inside it: `[[x]]`,
 /// or the `[x]` the flow list parser leaves of an unquoted one.
 fn written_names(written: &str) -> impl Iterator<Item = &str> {
@@ -163,9 +169,14 @@ pub(crate) fn named_by(notes: &[Named]) -> (Vec<String>, Vec<String>) {
         // A stem is lowercased as a whole name too, since Greek has a final sigma: the name is
         // lowercased before its stem or after it, as it is looked up either way.
         let lower = name.to_lowercase();
-        stems.insert(stem(name));
-        stems.insert(stem(&lower));
-        stems.insert(lower.clone());
+        for found in [stem(name), stem(&lower), lower.clone()] {
+            // A stored stem ends in the final sigma its file name was lowercased to.
+            if let Some(plain) = found.strip_suffix('σ') {
+                stems.insert(format!("{plain}ς"));
+            }
+            stems.insert(found.replace('ς', "σ"));
+            stems.insert(found);
+        }
         if let Some(file) = Path::new(name).file_name() {
             stems.insert(file.to_string_lossy().to_lowercase());
         }
@@ -193,34 +204,33 @@ fn only(found: &[usize]) -> Option<usize> {
     }
 }
 
-/// Which note each overtaken note is overtaken by, by path: the newest of those that declare it.
-/// Names are resolved over every note, so they mean the same in each view, and a mark stands only
-/// when the view holds both its notes.
-pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
+/// Every declaration in `notes`, as the declaring note's place and the place of the one it names,
+/// and whether it is a correction.
+fn declarations(notes: &[Named]) -> HashMap<(usize, usize), bool> {
     let mut exact: HashMap<String, Vec<usize>> = HashMap::new();
     let mut files: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, n) in notes.iter().enumerate() {
         for name in [Some(&n.path), n.id.as_ref()].into_iter().flatten() {
-            exact.entry(name.to_lowercase()).or_default().push(i);
+            exact.entry(fold(name)).or_default().push(i);
         }
         let path = Path::new(&n.path);
         for name in [path.file_name(), path.file_stem()].into_iter().flatten() {
-            let name = name.to_string_lossy().to_lowercase();
+            let name = fold(&name.to_string_lossy());
             files.entry(name).or_default().push(i);
         }
     }
-    let id_or_path = |name: &str| only(exact.get(&name.to_lowercase())?);
+    let id_or_path = |name: &str| only(exact.get(&fold(name))?);
     // An id or a path first: a note at the vault root has its file name as its path.
     let named = |name: &str| {
-        let key = name.to_lowercase();
+        let key = fold(name);
         only(exact.get(&key).or_else(|| files.get(&key))?)
     };
     let superseded = |written: &str| written_names(written).find_map(named);
-    let mut declared: HashSet<(usize, usize)> = HashSet::new();
+    let mut declared: HashMap<(usize, usize), bool> = HashMap::new();
     for (over, n) in notes.iter().enumerate() {
         // A correction is by construction the later note, whatever the two dates say.
         if let Some(target) = n.corrects.as_deref().and_then(id_or_path) {
-            declared.insert((over, target));
+            declared.insert((over, target), true);
         }
         for target in n
             .supersedes
@@ -230,21 +240,32 @@ pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
         {
             let earlier = matches!((n.said, notes[target].said), (Some(a), Some(b)) if a < b);
             if !earlier {
-                declared.insert((over, target));
+                declared.entry((over, target)).or_insert(false);
             }
         }
     }
+    declared
+}
+
+/// Of one day's notes the later written wins, then by path.
+fn rank(n: &Named) -> (Option<Date>, (i64, Option<uuid::Uuid>), &str) {
+    (n.said, n.written(), &n.path)
+}
+
+/// Which note each overtaken note is overtaken by, by path: the newest of those that declare it.
+/// Names are resolved over every note, so they mean the same in each view, and a mark stands only
+/// when the view holds both its notes.
+pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
+    let declared = declarations(notes);
     let mut marks: HashMap<usize, usize> = HashMap::new();
-    for &(over, target) in &declared {
+    for &(over, target) in declared.keys() {
         // A pair naming each other marks neither, and so does a note naming itself.
-        let mutual = declared.contains(&(target, over));
+        let mutual = declared.contains_key(&(target, over));
         if mutual || !(notes[over].seen && notes[target].seen) {
             continue;
         }
-        // Of one day's notes the later written wins, then by path.
-        let rank = |i: usize| (notes[i].said, notes[i].written(), &notes[i].path);
         let held = marks.entry(target).or_insert(over);
-        if rank(over) > rank(*held) {
+        if rank(&notes[over]) > rank(&notes[*held]) {
             *held = over;
         }
     }
@@ -254,9 +275,182 @@ pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
         .collect()
 }
 
+/// The notes of `paths` that stand now. One that declares another, directly or through notes of
+/// any name, shares its history, and so do two that correct one note. The newest that none of them
+/// declares stands for a history. Superseding a common note outside `paths` joins nothing.
+pub(crate) fn standing<'a>(notes: &[Named], paths: &[&'a str]) -> Vec<&'a str> {
+    let at: HashMap<&str, usize> = notes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.seen)
+        .map(|(i, n)| (n.path.as_str(), i))
+        .collect();
+    let declared = declarations(notes);
+    let mut names: HashMap<usize, Vec<(usize, bool)>> = HashMap::new();
+    for (&(over, target), &correction) in &declared {
+        if !declared.contains_key(&(target, over)) && notes[over].seen && notes[target].seen {
+            names.entry(over).or_default().push((target, correction));
+        }
+    }
+    let places: Vec<Option<usize>> = paths.iter().map(|p| at.get(p).copied()).collect();
+    // Each path's note and every note it declares, or only corrects, directly or through others.
+    let reach = |place: Option<usize>, corrections_only: bool| {
+        let mut seen = HashSet::new();
+        let mut left: Vec<usize> = place.into_iter().collect();
+        while let Some(i) = left.pop() {
+            if seen.insert(i) {
+                left.extend(
+                    (names.get(&i).into_iter().flatten())
+                        .filter(|(_, correction)| *correction || !corrections_only)
+                        .map(|&(target, _)| target),
+                );
+            }
+        }
+        seen
+    };
+    let reached: Vec<HashSet<usize>> = places.iter().map(|&p| reach(p, false)).collect();
+    let corrected: Vec<HashSet<usize>> = places.iter().map(|&p| reach(p, true)).collect();
+    // Each path's history, by the first path found in it.
+    let mut history: Vec<usize> = (0..paths.len()).collect();
+    for i in 0..paths.len() {
+        for j in 0..i {
+            let declares = |a: usize, b: usize| places[b].is_some_and(|p| reached[a].contains(&p));
+            let one_original = !corrected[i].is_disjoint(&corrected[j]);
+            if one_original || declares(i, j) || declares(j, i) {
+                let (from, to) = (history[i], history[j]);
+                history.iter_mut().for_each(|h| {
+                    if *h == from {
+                        *h = to;
+                    }
+                });
+            }
+        }
+    }
+    let overtaken = |i: usize| {
+        places[i].is_some_and(|p| (0..paths.len()).any(|j| j != i && reached[j].contains(&p)))
+    };
+    let mut stands: HashMap<usize, usize> = HashMap::new();
+    for i in (0..paths.len()).filter(|&i| !overtaken(i)) {
+        let held = stands.entry(history[i]).or_insert(i);
+        if places[i].map(|p| rank(&notes[p])) > places[*held].map(|p| rank(&notes[p])) {
+            *held = i;
+        }
+    }
+    // A history that declares itself round has no newest, so all of it stands.
+    (0..paths.len())
+        .filter(|&i| stands.get(&history[i]).is_none_or(|&s| s == i))
+        .map(|i| paths[i])
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{about_past, latest};
+    use super::{Named, about_past, latest, standing};
+
+    /// A note at `path`, written at `ns`, that declares it corrects `corrects`.
+    fn note(path: &str, ns: i64, corrects: Option<&str>) -> Named {
+        Named {
+            path: path.into(),
+            id: None,
+            said: None,
+            corrects: corrects.map(Into::into),
+            supersedes: None,
+            seen: true,
+            file_ns: ns * 1_000_000,
+        }
+    }
+
+    #[test]
+    fn a_superseding_note_stands_for_what_it_supersedes() {
+        let mut new = note("new.md", 2, None);
+        new.supersedes = Some("old.md".into());
+        let notes = [note("old.md", 1, None), new];
+        assert_eq!(standing(&notes, &["new.md", "old.md"]), ["new.md"]);
+    }
+
+    #[test]
+    fn a_history_runs_through_a_note_of_another_name() {
+        let notes = [
+            note("a.md", 1, None),
+            note("between.md", 2, Some("a.md")),
+            note("c.md", 3, Some("between.md")),
+        ];
+        assert_eq!(standing(&notes, &["a.md", "c.md"]), ["c.md"]);
+    }
+
+    #[test]
+    fn one_note_declaring_two_of_a_name_does_not_join_them() {
+        let mut over = note("over.md", 3, None);
+        over.supersedes = Some("a.md\nb.md".into());
+        let notes = [note("a.md", 1, None), note("b.md", 2, None), over];
+        assert_eq!(standing(&notes, &["a.md", "b.md"]), ["a.md", "b.md"]);
+    }
+
+    #[test]
+    fn notes_that_declare_each_other_or_a_circle_all_stand() {
+        let pair = [note("a.md", 1, Some("b.md")), note("b.md", 2, Some("a.md"))];
+        assert_eq!(standing(&pair, &["a.md", "b.md"]), ["a.md", "b.md"]);
+        let circle = [
+            note("a.md", 1, Some("c.md")),
+            note("b.md", 2, Some("a.md")),
+            note("c.md", 3, Some("b.md")),
+        ];
+        let all = ["a.md", "b.md", "c.md"];
+        assert_eq!(standing(&circle, &all), all);
+    }
+
+    #[test]
+    fn corrections_of_a_placeholder_stay_two() {
+        let notes = [note("a.md", 1, Some("")), note("b.md", 2, Some(""))];
+        assert_eq!(standing(&notes, &["a.md", "b.md"]), ["a.md", "b.md"]);
+    }
+
+    #[test]
+    fn corrections_meet_through_notes_of_another_name() {
+        let notes = [
+            note("o.md", 1, None),
+            note("c1.md", 2, Some("o.md")),
+            note("c2.md", 3, Some("o.md")),
+            note("d.md", 4, Some("c1.md")),
+        ];
+        assert_eq!(standing(&notes, &["c2.md", "d.md"]), ["d.md"]);
+    }
+
+    #[test]
+    fn a_hidden_correction_stands_for_nothing() {
+        let mut between = note("between.md", 2, Some("a.md"));
+        between.seen = false;
+        let notes = [
+            note("a.md", 1, None),
+            between,
+            note("c.md", 3, Some("between.md")),
+        ];
+        assert_eq!(standing(&notes, &["a.md", "c.md"]), ["a.md", "c.md"]);
+    }
+
+    #[test]
+    fn two_notes_that_supersede_a_third_of_another_name_stay_two() {
+        let mut one = note("one.md", 2, None);
+        one.supersedes = Some("card.md".into());
+        let mut two = note("two.md", 3, None);
+        two.supersedes = Some("card.md".into());
+        let notes = [note("card.md", 1, None), one, two];
+        assert_eq!(
+            standing(&notes, &["one.md", "two.md"]),
+            ["one.md", "two.md"]
+        );
+    }
+
+    #[test]
+    fn a_pair_declaring_each_other_overtakes_neither() {
+        let mut a = note("a.md", 2, None);
+        a.supersedes = Some("b.md\nd.md".into());
+        let notes = [a, note("b.md", 3, Some("a.md")), note("d.md", 1, None)];
+        assert_eq!(
+            standing(&notes, &["a.md", "b.md", "d.md"]),
+            ["a.md", "b.md"]
+        );
+    }
 
     #[test]
     fn only_the_trigger_phrases_trigger() {
