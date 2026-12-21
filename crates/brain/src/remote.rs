@@ -12,7 +12,8 @@
 //! code grant with PKCE S256 behind a pairing code this command prints on the person's own
 //! screen, so the address alone opens nothing and no secret is ever part of it. `/token` trades
 //! a code for an access token (an hour) and a refresh token that rotates; both are held in this
-//! process alone, as SHA-256 digests, so stopping it signs every app out.
+//! process alone, as SHA-256 digests, so stopping it signs every app out. `/mcp` serves the
+//! reading tools to a bearer of an access token, and saving too with `--writes` (`mcp::Remote`).
 //!
 //! A request names the public host or loopback, and its Origin, if any, is allowed. Its headers,
 //! then its whole body (at most `BODY`), each arrive within `read_time`, so a stalled client
@@ -30,6 +31,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, write_atomic};
 use http_body_util::combinators::BoxBody;
@@ -42,6 +44,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::config::Config;
+use crate::mcp::{self, Signed};
 
 /// The port on `127.0.0.1` a tunnel forwards to, unless `--port` names another.
 pub const PORT: u16 = 8787;
@@ -54,8 +57,11 @@ const STOP: &str = "remote.stop";
 /// Written while Funnel serves for brain, so `off` turns it off even after a crash.
 const FUNNEL: &str = "remote.funnel";
 
-/// The largest request body taken.
+/// The largest request body taken: a sign-in step's, and an MCP request's.
 const BODY: usize = 16 * 1024;
+const MCP_BODY: usize = 256 * 1024;
+/// MCP requests a minute for each access token.
+const MCP_PER_MINUTE: u32 = 120;
 /// Connections open at once; one more is closed unanswered.
 const CONNECTIONS: usize = 32;
 /// How long a pairing code works, and an authorization code after it.
@@ -86,12 +92,14 @@ pub struct On {
     /// Turn Tailscale Funnel on for the time this runs, and take the address from it.
     pub tailscale: bool,
     pub port: u16,
+    /// Serve `capture` and `correct` too.
+    pub writes: bool,
     /// Redirect addresses an app may register beside claude.ai's.
     pub redirects: Vec<String>,
 }
 
 /// Serves until `brain remote off`, Ctrl-C or the end of the process.
-pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
+pub fn on(dirs: &Dirs, clock: Box<dyn Clock>, on: On) -> anyhow::Result<()> {
     anyhow::ensure!(
         Config::find(dirs)?.is_some(),
         "brain is not set up on this computer yet; run brain setup first"
@@ -123,13 +131,17 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     origins.push(base.clone());
     origins.sort();
     origins.dedup();
+    let hosts = vec![host, "127.0.0.1".into(), "localhost".into()];
+    let mcp = mcp::Remote::new(dirs, clock, on.writes, hosts.clone(), origins.clone())?;
     let app = Arc::new(App {
         resource: format!("{base}/mcp"),
         origins,
-        hosts: vec![host, "127.0.0.1".into(), "localhost".into()],
+        hosts,
         base,
         redirects,
+        writes: on.writes,
         auth: Mutex::new(Auth::new(Instant::now())),
+        mcp,
     });
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -150,11 +162,20 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     }
     let code = app.auth().pairing.code.clone();
     println!("brain is reachable at {}", app.resource);
+    println!(
+        "It serves {} for as long as this runs.",
+        if app.writes {
+            "search, due, capture and correct"
+        } else {
+            "search and due, reading only"
+        }
+    );
     println!("Add it as a custom connector in claude.ai.");
     println!("Pairing code to type when it asks: {}", show_code(&code));
     println!("Stop with Ctrl-C or brain remote off.");
     let _ = std::io::stdout().flush();
-    let served = runtime.block_on(serve(listener, app, &dirs.data));
+    let served = runtime.block_on(serve(listener, app.clone(), &dirs.data));
+    app.mcp.finish();
     if let Some(ts) = &funnel {
         ts.stop()?;
         brain_platform::fs::remove(&dirs.data.join(FUNNEL))?;
@@ -420,15 +441,16 @@ struct Redeem<'a> {
     resource: Option<String>,
 }
 
-/// An access token's life and the sign-in it came from.
+/// An access token's life, its app and the sign-in it came from.
 struct Access {
     until: Instant,
+    app: Signed,
     family: String,
 }
 
 /// A refresh token's app, the sign-in it came from (its family) and when it was made.
 struct Grant {
-    client: String,
+    app: Signed,
     family: String,
     made: Instant,
 }
@@ -547,7 +569,11 @@ impl Auth {
             && code.redirect == r.redirect
             && code.resource == r.resource
             && pkce_matches(r.verifier, &code.challenge);
-        good.then(|| self.tokens(r.client, &new_token(), now))
+        let app = Signed {
+            client: code.client,
+            origin: origin_of(&code.redirect)?,
+        };
+        good.then(|| self.tokens(app, &new_token(), now))
     }
 
     /// New tokens for `refresh`, which is used up: only for its own app. A token traded before
@@ -559,7 +585,7 @@ impl Auth {
             self.access.retain(|_, a| a.family != family);
             return None;
         }
-        if self.refresh.get(&key)?.client != client {
+        if self.refresh.get(&key)?.app.client != client {
             return None;
         }
         let grant = self.refresh.remove(&key)?;
@@ -571,10 +597,17 @@ impl Auth {
             self.used.remove(&oldest);
         }
         self.used.insert(key, (grant.family.clone(), now));
-        Some(self.tokens(client, &grant.family, now))
+        Some(self.tokens(grant.app, &grant.family, now))
     }
 
-    fn tokens(&mut self, client: &str, family: &str, now: Instant) -> Value {
+    /// The app `token` was given to, while it is a live access token.
+    fn admits(&self, token: &str, now: Instant) -> Option<Signed> {
+        (self.access.get(&digest(token)))
+            .filter(|a| a.until > now)
+            .map(|a| a.app.clone())
+    }
+
+    fn tokens(&mut self, app: Signed, family: &str, now: Instant) -> Value {
         let access = new_token();
         let refresh = new_token();
         self.access.retain(|_, a| a.until > now);
@@ -582,6 +615,7 @@ impl Auth {
             digest(&access),
             Access {
                 until: now + ACCESS_LIFE,
+                app: app.clone(),
                 family: family.to_string(),
             },
         );
@@ -595,7 +629,7 @@ impl Auth {
         self.refresh.insert(
             digest(&refresh),
             Grant {
-                client: client.to_string(),
+                app,
                 family: family.to_string(),
                 made: now,
             },
@@ -635,7 +669,9 @@ struct App {
     origins: Vec<String>,
     /// The redirect addresses an app may register.
     redirects: Vec<String>,
+    writes: bool,
     auth: Mutex<Auth>,
+    mcp: mcp::Remote,
 }
 
 type Body = BoxBody<Bytes, Infallible>;
@@ -847,6 +883,9 @@ impl App {
             return closing(StatusCode::FORBIDDEN, "origin not allowed");
         }
         let (parts, body) = req.into_parts();
+        if parts.uri.path() == "/mcp" {
+            return self.mcp(parts, body).await;
+        }
         let body = match read(body, BODY).await {
             Ok(body) => body,
             Err((status, said)) => return closing(status, said),
@@ -872,6 +911,63 @@ impl App {
             (&Method::POST, "/token") => self.token(&form(&body)),
             _ => reply(StatusCode::NOT_FOUND, "text/plain", "not found"),
         }
+    }
+
+    fn unauthorized(&self, presented: bool) -> Response<Body> {
+        let mut r = oauth_error(
+            StatusCode::UNAUTHORIZED,
+            "invalid_token",
+            "sign in to brain first",
+        );
+        let error = if presented {
+            ", error=\"invalid_token\""
+        } else {
+            ""
+        };
+        r.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_str(&format!(
+                "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\"{error}",
+                self.base
+            ))
+            .expect("an ascii header"),
+        );
+        r
+    }
+
+    /// An MCP request: a live access token, within its minute's share, before the body is read.
+    async fn mcp(&self, mut parts: hyper::http::request::Parts, body: Incoming) -> Response<Body> {
+        let token = (parts.headers.get(header::AUTHORIZATION))
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| {
+                v.strip_prefix("Bearer ")
+                    .or_else(|| v.strip_prefix("bearer "))
+            })
+            .map(|t| t.trim().to_string());
+        let Some(token) = token else {
+            return self.unauthorized(false);
+        };
+        let now = Instant::now();
+        let app = {
+            let mut auth = self.auth();
+            let Some(app) = auth.admits(&token, now) else {
+                return self.unauthorized(true);
+            };
+            let key = format!("mcp {}", digest(&token));
+            if let Err(wait) = auth.limits.take(&key, MCP_PER_MINUTE, now) {
+                return too_many(wait);
+            }
+            app
+        };
+        let body = match read(body, MCP_BODY).await {
+            Ok(body) => body,
+            Err((status, said)) => return closing(status, said),
+        };
+        // The token is brain's own and goes no further.
+        parts.headers.remove(header::AUTHORIZATION);
+        self.mcp
+            .handle(Request::from_parts(parts, Full::new(body)), app)
+            .await
     }
 
     fn register(&self, body: &[u8]) -> Response<Body> {
@@ -1002,9 +1098,14 @@ impl App {
         page(
             StatusCode::OK,
             &format!(
-                "<h1>Let {} reach your brain?</h1><p>It signs in for {}. It may search your notes and list what is due. It cannot change anything. Your notes stay on your computer; what it searches for and the notes it is shown go to that app.</p>{wrong}<form method=\"post\" action=\"/authorize\">{hidden}<p><label>Pairing code from <code>brain remote on</code><br><input name=\"pairing_code\" autocomplete=\"off\" autofocus required size=\"12\"></label></p><p><button name=\"answer\" value=\"allow\">Allow</button> <button name=\"answer\" value=\"deny\" formnovalidate>Deny</button></p></form>",
+                "<h1>Let {} reach your brain?</h1><p>It signs in for {}. It may {}. Your notes stay on your computer; what it searches for and the notes it is shown go to that app.</p>{wrong}<form method=\"post\" action=\"/authorize\">{hidden}<p><label>Pairing code from <code>brain remote on</code><br><input name=\"pairing_code\" autocomplete=\"off\" autofocus required size=\"12\"></label></p><p><button name=\"answer\" value=\"allow\">Allow</button> <button name=\"answer\" value=\"deny\" formnovalidate>Deny</button></p></form>",
                 escape_html(&name),
                 escape_html(&to),
+                if self.writes {
+                    "search your notes, list what is due, save new notes and correct them"
+                } else {
+                    "search your notes and list what is due. It cannot change anything"
+                },
             ),
             &self.redirects,
         )
@@ -1317,6 +1418,13 @@ mod tests {
 
     const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
+    fn app() -> Signed {
+        Signed {
+            client: "c".into(),
+            origin: "https://claude.ai".into(),
+        }
+    }
+
     fn signed_in(auth: &mut Auth, client: &str, now: Instant) -> String {
         let asked = Asked {
             client: client.into(),
@@ -1396,12 +1504,12 @@ mod tests {
     fn tokens_are_kept_as_digests_and_the_newest_refresh_tokens_alone() {
         let start = Instant::now();
         let mut auth = Auth::new(start);
-        let first = auth.tokens("c", "f", start);
+        let first = auth.tokens(app(), "f", start);
         let (access, refresh) = (&first["access_token"], &first["refresh_token"]);
         assert!(!auth.access.contains_key(access.as_str().unwrap()));
         assert!(!auth.refresh.contains_key(refresh.as_str().unwrap()));
         for n in 1..=GRANTS as u64 {
-            auth.tokens("c", "f", start + Duration::from_millis(n));
+            auth.tokens(app(), "f", start + Duration::from_millis(n));
         }
         assert_eq!(auth.refresh.len(), GRANTS);
         assert!(
@@ -1409,5 +1517,16 @@ mod tests {
                 .refresh
                 .contains_key(&digest(refresh.as_str().unwrap()))
         );
+    }
+
+    #[test]
+    fn an_access_token_lets_its_app_in_for_an_hour() {
+        let now = Instant::now();
+        let mut auth = Auth::new(now);
+        let tokens = auth.tokens(app(), "f", now);
+        let access = tokens["access_token"].as_str().unwrap();
+        assert_eq!(auth.admits(access, now), Some(app()));
+        assert_eq!(auth.admits(access, now + ACCESS_LIFE), None);
+        assert_eq!(auth.admits("not-a-token", now), None);
     }
 }

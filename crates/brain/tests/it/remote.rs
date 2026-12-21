@@ -37,6 +37,7 @@ impl Serving {
             .local_addr()
             .unwrap()
             .port();
+        super::seed_models_for_runtime(h.home.path(), env);
         let mut child = h
             .command()
             .args(["remote", "on", "--port", &port.to_string()])
@@ -174,6 +175,96 @@ impl Serving {
         assert_eq!(back["state"], "the-apps-state");
         self.wait_for("Pairing code for the next app: ");
         back["code"].clone()
+    }
+
+    /// Signs in as claude.ai does, typing the code on screen; the access token.
+    pub(crate) fn sign_in(&mut self) -> String {
+        let client = self.client(CALLBACK);
+        let code = self.code();
+        let code = self.allow(&client, &code);
+        let r = self.post_form(
+            "/token",
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("redirect_uri", CALLBACK),
+                ("client_id", &client),
+                ("code_verifier", VERIFIER),
+                ("resource", &format!("{PUBLIC}/mcp")),
+            ],
+        );
+        assert_eq!(r.status(), 200);
+        r.json::<Value>().unwrap()["access_token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    /// One JSON-RPC request to `/mcp` with `token` in protocol `version`, with the headers the
+    /// 2026-07-28 transport asks for, which older servers ignore: the status and the reply.
+    pub(crate) fn rpc_as(
+        &self,
+        token: &str,
+        version: &str,
+        method: &str,
+        params: Value,
+    ) -> (u16, Value) {
+        let mut req = (self.http.post(format!("{}/mcp", self.local)))
+            .bearer_auth(token)
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", version)
+            .header("mcp-method", method);
+        if let Some(name) = params["name"].as_str() {
+            req = req.header("mcp-name", name);
+        }
+        let r = req
+            .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
+            .send()
+            .unwrap();
+        let status = r.status().as_u16();
+        let text = r.text().unwrap();
+        // An event stream carries the reply on its data line.
+        let body = text
+            .lines()
+            .find_map(|l| l.strip_prefix("data: "))
+            .unwrap_or(&text);
+        (status, serde_json::from_str(body).unwrap_or(json!(text)))
+    }
+
+    pub(crate) fn rpc(&self, token: &str, method: &str, params: Value) -> Value {
+        let (status, reply) = self.rpc_as(token, "2025-11-25", method, params);
+        assert_eq!(status, 200, "{method}: {reply}");
+        reply
+    }
+
+    /// What a tool call answered, as text.
+    pub(crate) fn call(&self, token: &str, tool: &str, args: Value) -> String {
+        let r = self.rpc(
+            token,
+            "tools/call",
+            json!({"name": tool, "arguments": args}),
+        );
+        r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{r}"))
+            .to_string()
+    }
+
+    pub(crate) fn tools(&self, token: &str) -> Vec<String> {
+        let hello = json!({
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"},
+        });
+        self.rpc(token, "initialize", hello);
+        let listed = self.rpc(token, "tools/list", json!({}));
+        let mut names: Vec<String> = (listed["result"]["tools"].as_array())
+            .unwrap_or_else(|| panic!("{listed}"))
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        names.sort();
+        names
     }
 
     pub(crate) fn stopped_within(&mut self, wait: Duration) -> bool {
@@ -753,4 +844,150 @@ fn an_app_trades_its_code_for_tokens_and_refreshes_them() {
         r.json::<Value>().unwrap()["error"],
         "unsupported_grant_type"
     );
+}
+
+/// A signed-in app reaches the reading tools and nothing else, and no reply carries the brief.
+#[test]
+fn a_signed_in_app_reads_with_the_reading_tools_alone() {
+    let h = gardened();
+    h.put(
+        "due.md",
+        "---\nowner: riley\nreview: 2020-01-01\n---\n# Lease\n\nCheck it.\n",
+    );
+    h.run(&["index"]);
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    assert!(
+        s.said
+            .iter()
+            .any(|l| l.contains("search and due, reading only"))
+    );
+    let r = s
+        .http
+        .post(format!("{}/mcp", s.local))
+        .body("{}")
+        .send()
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    let asks = r.headers()["www-authenticate"].to_str().unwrap();
+    let pointer =
+        format!("resource_metadata=\"{PUBLIC}/.well-known/oauth-protected-resource/mcp\"");
+    assert!(
+        asks.contains(&pointer) && !asks.contains("error="),
+        "{asks}"
+    );
+    let (status, _) = s.rpc_as("not-a-token", "2025-11-25", "tools/list", json!({}));
+    assert_eq!(status, 401);
+
+    let token = s.sign_in();
+    assert_eq!(
+        s.tools(&token),
+        ["due", "search_company", "search_my_brain"]
+    );
+    let found = s.call(
+        &token,
+        "search_my_brain",
+        json!({"query": "watering tomato beds"}),
+    );
+    assert!(found.contains("watered on Tuesdays"), "{found}");
+    assert!(!found.contains("brain-notes"), "no brief: {found}");
+    // A save with arguments capture would take is refused as a tool this server does not have.
+    let saved = s.rpc(
+        &token,
+        "tools/call",
+        json!({"name": "capture", "arguments": {"text": "Water the beans on Fridays."}}),
+    );
+    assert_eq!(saved["error"]["message"], "tool not found", "{saved}");
+    let due = s.call(&token, "due", json!({}));
+    assert!(
+        due.contains("due.md") && !due.contains("brain-notes"),
+        "{due}"
+    );
+}
+
+#[test]
+fn saving_is_served_only_once_turned_on() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &[], READY);
+    let token = s.sign_in();
+    let tools = s.tools(&token);
+    assert_eq!(
+        tools,
+        [
+            "capture",
+            "correct",
+            "due",
+            "search_company",
+            "search_my_brain"
+        ]
+    );
+    let saved = s.call(
+        &token,
+        "capture",
+        json!({"text": "Water the beans on Fridays."}),
+    );
+    assert!(saved.starts_with("Saved to the inbox:"), "{saved}");
+}
+
+/// Claude asks `server/discover` first and keeps no session, as the 2026-07-28 protocol has it.
+#[test]
+fn the_newest_protocol_is_answered_without_a_session() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let token = s.sign_in();
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    let (_, found) = s.rpc_as(
+        &token,
+        "2026-07-28",
+        "server/discover",
+        json!({"_meta": meta}),
+    );
+    let versions = found["result"]["supportedVersions"].as_array();
+    assert!(
+        versions.is_some_and(|v| v.contains(&json!("2026-07-28"))),
+        "{found}"
+    );
+    let (_, listed) = s.rpc_as(&token, "2026-07-28", "tools/list", json!({"_meta": meta}));
+    assert_eq!(
+        listed["result"]["tools"].as_array().map(Vec::len),
+        Some(3),
+        "{listed}"
+    );
+}
+
+/// A token has 120 MCP requests a minute, and a request body is at most 256 KiB, read only once
+/// the token is good.
+#[test]
+fn a_token_has_120_requests_a_minute_of_at_most_256_kib() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let token = s.sign_in();
+    let post = |token: &str, body: Vec<u8>| {
+        (s.http.post(format!("{}/mcp", s.local)))
+            .bearer_auth(token)
+            .header("accept", "application/json, text/event-stream")
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .unwrap()
+    };
+    assert_eq!(post("not-a-token", vec![b' '; 300 * 1024]).status(), 401);
+    let mut padded = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#.to_vec();
+    padded.resize(256 * 1024, b' ');
+    assert_eq!(
+        post(&token, padded.clone()).status(),
+        200,
+        "a body at the cap is read"
+    );
+    padded.push(b' ');
+    assert_eq!(post(&token, padded).status(), 413);
+    for _ in 2..120 {
+        let (status, _) = s.rpc_as(&token, "2025-11-25", "tools/list", json!({}));
+        assert_eq!(status, 200);
+    }
+    let (status, _) = s.rpc_as(&token, "2025-11-25", "tools/list", json!({}));
+    assert_eq!(status, 429);
 }

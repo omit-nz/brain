@@ -535,7 +535,7 @@ enum HoursAction {
 
 #[derive(Subcommand)]
 enum RemoteAction {
-    /// Serve brain to web chat apps for as long as this runs.
+    /// Serve brain to web chat apps for as long as this runs. Reading only unless --writes.
     On {
         /// The public https address your own tunnel serves (host name only, port 443).
         #[arg(long, conflicts_with = "tailscale")]
@@ -546,6 +546,9 @@ enum RemoteAction {
         /// The port on 127.0.0.1 the tunnel forwards to.
         #[arg(long, default_value_t = crate::remote::PORT)]
         port: u16,
+        /// Let a connected app save new notes and correct notes too.
+        #[arg(long)]
+        writes: bool,
         /// Another app's sign-in redirect address to allow beside claude.ai's (repeatable).
         #[arg(long = "allow-redirect")]
         redirects: Vec<String>,
@@ -933,13 +936,16 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 url,
                 tailscale,
                 port,
+                writes,
                 redirects,
             } => crate::remote::on(
                 dirs,
+                clock,
                 crate::remote::On {
                     url,
                     tailscale,
                     port,
+                    writes,
                     redirects,
                 },
             ),
