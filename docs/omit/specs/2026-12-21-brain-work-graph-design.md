@@ -1,0 +1,257 @@
+# brain work graph: promises, work and rules kept by brain, with schedule health computed
+
+Status: design, 21 December 2026. Not planned, not built. Written against brain `origin/main` (`af08b995`) and the open specs for the CRM (PR 369) and the local web host (PR 395), read as they stood that day. Grounded in three spikes run on 21 December: the read of brain's own code (A), a backtest over real pull request cycle times (B) and a rubric test over merged tasks and coordination history (C). The evidence is quoted where it decides something; nothing in this spec names a client or carries a figure from one.
+
+Public-repo safe: examples are a made-up service business and a software team, never a real vault.
+
+## Container check
+
+Does the existing container do this with near-zero code?
+
+- **Notes with frontmatter** (the container brain is built on). Ruled out for the mutable part by spike A. The parser never fails and keeps unknown keys byte for byte (`crates/brain-note/src/frontmatter.rs:1-2`, `note.rs:124-127`), so a closed schema cannot be enforced there. It cannot read or write a nested map (`frontmatter.rs:24,155,296-299`). `status` is a two-state CHECK (`store/0001_store.sql:46`). A lock check done read-then-write is a race across processes, because the compare-and-swap is two steps (`crates/brain-platform/src/fs.rs:108-109`) and sync resolves two writers of one line as a conflict copy (`crates/brain-sync/src/merge.rs:1-2`). A rule, though, is exactly a note, so rules stay notes (below).
+- **Separate vaults or an OS boundary for client isolation.** Used: isolation is per vault, as brain does today. Floors are off in every release build (`crates/brain-note/src/floor.rs:13-29`), so no tenant column is added and none is promised.
+- **A new database file or a derived cache.** Ruled out. The graph is a namespace (`brain_work/`) in the existing `brain.db`, as `brain_hours/` is. Health is computed on read from those rows; a projection in `cache.db` waits for a measured trace that shows the read is slow. The proposal put health in `cache.db`; this spec does not, because a graph of some hundreds of nodes is read in one query.
+- **Deleting code instead of adding it.** The proposal's four node types collapse to two tables, and its Phase 3 engine is not specified here (see Scope). A commitment is not a second kind of node: it is a node with a due date that other nodes serve. The special case disappears.
+
+So the answer is: one new truth table set in `brain.db`, rules stay notes, nothing derived is stored.
+
+## Why
+
+A plan is hand-edited in three places that drift: a roadmap file, prose rulings in coordination rooms, and a schedule one person carries in their head. Spike B counted about 8 dated promises that slipped in three weeks (a lower bound): about 5 were tooling or CI outages, 2 a dependency, 1 an owner decision, none an external wait. Spike C found that a person was asked about 12 things a day of which about 2.6 were real decisions, and that only 16 of 111 past decisions had a recorded answer time. Non-code work misses for the same reason code work does: a missing completion check ("approval queued" counted as "sent"), not a wrong size estimate.
+
+The same mechanics run any workload: a hard date, things that must happen before it, a decision someone must make, finite attention. So the graph is domain-agnostic, and software delivery is one adapter beside others.
+
+## Vision
+
+- Principle 3 (no commands for the person). The person reads promises and answers decisions in a browser view; an agent does the rest through tools.
+- Principle 5 (local first). The graph lives in `brain.db` on the person's computer. Nothing leaves it.
+- Principle 6 (consent). Nothing is hard-deleted: a dropped node stays in history, and every write is a batch that can be undone.
+- Model agnostic. Health, tier and every threshold are rules in code. A model may fill a node in; it never decides a state, a health or a tier.
+
+## Goals
+
+- Promises with hard dates, the work that serves them, and the order it must happen in, held once.
+- Health ("on track", "watch", "at risk") computed from observed durations and never typed.
+- Invariants the database enforces: no lock without an owner, no block without a reason, no active work without a way to know it is done.
+- Active rules (decisions) linked to the work they bind, so a superseded rule marks that work.
+- A read-only view of promises, decisions waiting and load by 4 January, and an editable one by 11 January (Scope says what the second carries).
+- Rooms stop carrying schedules and status: they carry exceptions and node ids.
+
+## Non-goals
+
+- Story points, timesheets or any estimate a person types. Durations are observed.
+- Auto-tuned thresholds, human capacity calibration, an efficiency pass, momentum auto-slotting, calendar density and the opportunity node (Phase 3, its own spec after a spike on sparse human data).
+- A tenant column or sync of the graph between computers (the CRM spec makes the same cut; ids are uuid v7 so sync can carry them later).
+- A model-written classification of tier or health.
+- Building the software adapter inside brain: it is a thin client of the graph API and lives with the repo it serves.
+
+## Anti-goals
+
+- A health or date that a hand edit can contradict.
+- Two lists of the same items both edited by hand (the failure the CRM spec names for companies, repeated here for roadmap items).
+- A coding word in the core: if the graph only works for repositories, it has failed even if it ships.
+- A person notified more than once a day by default.
+
+## What exists (read, not built)
+
+- **The store.** `brain.db` truth and `cache.db` rebuildable (`crates/brain-index/src/files.rs:4-6`); migrations add only, with an upgrade fixture per release (`store/0001_store.sql:1-3`); namespaces `brain_activity/`, `brain_sessions/`, `brain_hours/`. Writes use `BEGIN IMMEDIATE` (`store.rs:323` and six more) and WAL with a 5000 ms busy timeout (`db.rs:101,453,479`).
+- **A typed crate beside the notes.** `brain-hours` holds typed tables with closed CHECK enums (`crates/brain-hours/migrations/brain_hours/0001_hours_truth.sql`). The work graph copies its shape.
+- **Rules as notes.** `kind: rule` (`crates/brain-note/src/note.rs:16-31`). A superseded rule is marked by `overtaken_by`, computed at read time over kept notes (`crates/brain-index/src/recent.rs:209-274`, `search.rs:1008-1045`). The `supersessions` table has no writer. There is no event when a rule is overtaken.
+- **Rooms.** `rooms/<name>/`, a private note per post, post kinds `status`, `ask`, `red`, `person` (`crates/brain/src/room.rs:44-55`). A post can be held for a time with `--at` (`2026-12-16-dated-room-post-design.md`, merged): the daemon posts it, once, when it is due.
+- **The CRM spec (PR 369).** One write door `crm::write` in one transaction; `batches(writer_kind, writer, at, label, request, undoes)` and `changes(batch, record_kind, record, verb, before, after)`; a `version` per record, a stale write refused with the record as it is; undo as a new batch of inverses; guarded changes as `requests` the person answers. It lists "Tasks" as a non-goal ("a task is a note"). Its batch and change tables are already generic over `record_kind`.
+- **The web host spec (PR 395).** The daemon serves local views on loopback, behind a one-time launch code and a bearer session; a view is one entry in `crates/brain/src/web/views.rs` with its files and the routes it may call, each marked read or change; every change is a `POST` with a session; note text is shown as text.
+
+## Reuse
+
+Named before any new code, as Robin's rule of 21 December asks.
+
+| Need | Reuse | New code |
+|---|---|---|
+| Batches, changes, undo, version check, guarded requests | PR 369's Q6 and Q7, as written; its tables take `record_kind = 'work'` | none; see "Shared write door" below for the one decision |
+| Typed truth tables with CHECK enums, migration namespace, upgrade fixture | the `brain-hours` crate shape | `crates/brain-work/` migration `brain_work/0001` |
+| Timers for follow-ups and external waits | the held room post (`brain room post --at`), merged | none: a blocked node with a `follow_up_at` schedules one post at the moment it blocks |
+| Browser view, session, caps, views table | PR 395's host | one `views.rs` entry and its static files |
+| Ids, JSON, SQLite | `uuid`, `serde_json`, `rusqlite`, already in `Cargo.lock` | none |
+| Longest path over a DAG; nearest-rank quantile | none worth a crate: `petgraph` is not in the lockfile and the two functions are about 20 and 10 lines | inline, with tests |
+| Backtest of health thresholds | spike B's method (rolling P80, 1.5 times promise buffer, 40 percent drift guard) | the plan commits a small fixture of anonymised durations and re-runs the method as the acceptance test |
+| A reader for "where did X get to" | the answerer sessions the fleet-tooling lane specs (a room post that starts a bounded read-only session) | none here: the graph only gives them `brain work show` and a read tool |
+| Roadmap items | the codebase-health feature map (one file per item, status computed, never stored) | an adapter in the repo that owns the map, not in brain |
+
+Searched and found nothing to reuse: the retired apps in the monorepo's history hold no kanban, roadmap or critical-path code, and the lockfile holds no graph or statistics crate.
+
+## Shared write door (a reconciliation, not an open question)
+
+PR 369 and this spec both need the same thing: a write door that makes a batch, checks versions and can undo. Two copies would drift. Ruling: one door, generic over `record_kind`, owned by whichever plan lands first, in a crate both use (`brain-records`), with the tables exactly as PR 369's Q6 names them. This spec writes no second `batches` or `changes`. What it asks of PR 369: one paragraph saying the door is generic and that `record_kind` also takes `work`. What it asks of its own plan: task 1 builds the door if 369's plan has not, to 369's text, so the CRM plan then deletes its copy of the task. Owner of the 369 edit: the CRM spec's author; settle by Tue 22 Dec 18:00 so the plan can start.
+
+Not reused from 369: its Tasks non-goal stands for people's own to-dos, which stay notes. A work node is an owed outcome with a date or a place in a chain to one; the spec says so in the README so the two are not confused.
+
+## The design
+
+### Storage: `brain_work/` in `brain.db`
+
+Two kinds of thing exist, work and pools. Rulings stay notes.
+
+```sql
+CREATE TABLE work_pools(
+  id   TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('agent','human','external')),
+  cap  INTEGER NOT NULL CHECK (cap >= 0)      -- concurrent active nodes; external has no cap (0)
+);
+
+CREATE TABLE work_nodes(
+  id            TEXT PRIMARY KEY,             -- uuid v7
+  title         TEXT NOT NULL,
+  tier          TEXT NOT NULL DEFAULT 'brief' CHECK (tier IN ('direct','brief','full')),
+  state         TEXT NOT NULL DEFAULT 'queued'
+                CHECK (state IN ('queued','locked','active','blocked','done','dropped')),
+  pool          TEXT REFERENCES work_pools(id),
+  owner         TEXT NOT NULL DEFAULT '',
+  target        TEXT NOT NULL DEFAULT '',     -- what the work touches: a quote, an account, a document, a branch
+  target_date   INTEGER,                      -- ms; the owner's own date
+  due           INTEGER,                      -- ms; a hard date owed. A node with a due date is a promise.
+  done_check    TEXT NOT NULL DEFAULT '',
+  blocker_class TEXT CHECK (blocker_class IN
+                ('owner_decision','external_wait','dependency','missing_ruling','tooling_ci','tooling_access')),
+  blocker_ref   TEXT NOT NULL DEFAULT '',
+  follow_up_at  INTEGER,
+  adapter_kind  TEXT NOT NULL DEFAULT '',
+  adapter_ref   TEXT NOT NULL DEFAULT '',
+  extensions    TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(extensions)),
+  version       INTEGER NOT NULL DEFAULT 0,
+  created_at    INTEGER NOT NULL,
+  -- the invariants, as the database's own, not a code path:
+  CHECK (state NOT IN ('locked','active','blocked')
+         OR (owner <> '' AND target <> '' AND target_date IS NOT NULL)),
+  CHECK (state NOT IN ('active','blocked','done') OR done_check <> ''),
+  CHECK (state <> 'blocked' OR (blocker_class IS NOT NULL AND follow_up_at IS NOT NULL)),
+  CHECK (state = 'blocked' OR blocker_class IS NULL)
+);
+
+CREATE TABLE work_edges(
+  id        TEXT PRIMARY KEY,
+  from_node TEXT NOT NULL REFERENCES work_nodes(id),
+  to_node   TEXT NOT NULL REFERENCES work_nodes(id),
+  kind      TEXT NOT NULL CHECK (kind IN ('serves','blocks')),
+  UNIQUE (from_node, to_node, kind)
+);
+
+CREATE TABLE work_moves(                       -- append only; the source of every duration
+  id            TEXT PRIMARY KEY,
+  node          TEXT NOT NULL REFERENCES work_nodes(id),
+  from_state    TEXT NOT NULL,
+  to_state      TEXT NOT NULL,
+  blocker_class TEXT,                          -- the class in force on the side being left
+  at            INTEGER NOT NULL,
+  batch         TEXT NOT NULL
+);
+
+CREATE TABLE ruling_links(
+  rule_note TEXT NOT NULL,                     -- the rule note's stable id, never a file stem
+  node      TEXT NOT NULL REFERENCES work_nodes(id),
+  PRIMARY KEY (rule_note, node)
+);
+```
+
+- `serves`: this node is part of that one (a task serves a promise, or a larger task). `blocks`: this node must finish before that one starts. An outside wait (a supplier, a client's reply) is a node in an `external` pool that `blocks` the work, so it needs no field of its own and its duration is measured like any other.
+- A **promise** is a node with `due` set that other nodes serve. A node with no `due` and no `serves` edge is unattached work and ages out (Phase 3 hygiene; until then it is only listed).
+- `done_check` is required before `active` on every tier, `direct` included (spike C: the one non-code misroute in the sample was a missing check, not a wrong tier).
+- Every write is `UPDATE ... WHERE id = ? AND version = ?`, then `version + 1`. Zero rows changed means the node moved: the write is refused with the node as it is now (PR 369 Q6's rule). A move writes one `work_moves` row in the same transaction. A `blocks` edge that would close a cycle is refused in the same transaction (a recursive query over `blocks`).
+- An answer time is not a field. A decision is a node blocked with class `owner_decision`; the move out of `blocked` is its `answered_at`. Active time, blocked time by class and bounce count (moves back to an earlier state) all fall out of `work_moves`. Nothing is stored twice.
+- `extensions` is JSON the core stores and returns and never reads. A repo rule in `crates/brain-repo-rules` (in the shape of `only_the_daemon_grants_a_share`) fails any read of that column outside the adapter-facing API, and a scoped vocabulary test fails the words `repo`, `branch`, `pr`, `merge`, `deploy`, `commit` in `crates/brain-work/` schemas, enums and view files. The test is scoped to that crate because brain-sync legitimately says "commit" and "merge" (`crates/brain-sync/src/merge.rs:1`).
+- Names: the proposal's `commitment`, `ruling` and `opportunity` are not tables. In views a promise reads "Promise", a node "Active task", a rule "Standing rule".
+
+### Rules (decisions) stay notes
+
+A rule is a `kind: rule` note. A node is bound by it through `ruling_links`, keyed by the note's stable id, not its file stem (a stem that two notes answer silently links nothing: `recent.rs:199-205,222-228`). A node is **stale-ruled** when any linked rule is overtaken. That is computed at read time with the existing `overtakers` logic. No trigger and no push in Phase 1: spike A found that `overtaken_by` is a read-time mark with no event, and building the push is its own work. Phase 2 posts one exception to the node's owner when a read finds a node newly stale-ruled; until then it appears in the "needs you" band. Open point to verify in the plan's first task: the stable id a note carries in `store.notes`; if it is only the path, `ruling_links` stores the path and re-resolves on a move.
+
+An executor checks `stale_rulings` before starting a node and stops when it is not empty. That is a rule in the agent verbs (`work start` refuses with the rule named), not an honour system.
+
+### Health, computed
+
+Health is never edited. It is a function `health(nodes, edges, moves, now)` with its constants in one place.
+
+**Samples.** A node's cycle time is its first move into `locked` to `done`, minus any time spent blocked on `tooling_ci` or `external_wait` (outages and other people's waits are invisible to a quantile, spike B finding 8, and must not poison it). Samples are grouped by `(pool, tier)`.
+
+**Forecast, three stages (spike B findings 5 to 7).**
+
+1. Fewer than 10 samples: the node is **uncalibrated**. It needs a `target_date` from its owner and is judged on that date, labelled "by the owner's date". A new pool, a client's ops team for example, sits here for months, and that is the honest answer.
+2. 10 to 29: the pooled all-tier P90 of the pool.
+3. 30 or more: the own-tier P80, taken as the larger of the P80 over the last 10 days and over the last 20 days.
+
+**A promise's finish.** Take the open nodes that serve it, transitively. For each, remaining time is its forecast minus time already spent `active`, floored at zero. The finish is now plus the longest `blocks` chain of remaining times. The chain is a longest path over a DAG, written inline.
+
+**Status** (My call on the tri-level, built on spike B's rule that a flag fires at P80 and a promise sits at 1.5 times P80):
+
+- **On track**: now plus 1.5 times the chain is no later than `due`.
+- **Watch**: now plus the chain is no later than `due`, but now plus 1.5 times the chain is not.
+- **At risk**: now plus the chain is later than `due`.
+- **Needs date**: a node on the chain is uncalibrated and has no `target_date`.
+- **Recalibrating**: more than 40 percent of a pool's completions in the last 7 days exceeded the P80 in force. The pool's promises show this, never red, because a rolling P80 alone goes red on everything after a regime change (spike B finding 4: 66 percent over, weekly P80 moved tenfold in two weeks).
+
+Any node on a promise's chain blocked on `tooling_ci` adds the line "waiting on tooling" to the root cause and never turns the promise red by itself. Every flag carries one plain line of root cause (which node, which class), shown in the view and returned by the tool. The plan's acceptance test re-runs spike B's backtest on a committed fixture: zero missed promises and no more than 20 percent of flags false-red in the steady regime. If the tri-level fails that test the plan changes the status rule, not the test. Auto-tuning of the quantile and buffer per pool is Phase 3 and starts from these constants.
+
+**Pool load.** Active nodes in a pool over its `cap`: Calm under 60 percent, Full to 100, Squeezed over. A human pool's `cap` defaults to 3 and is set by hand until Phase 3 calibrates it.
+
+### Tiers
+
+Tier is a field in Phase 1, set by whoever adds the node. Phase 2 adds the intake function from the proposal and spike C: five yes/no questions evaluated in order (R1 irreversible or high blast radius, R2 undefined outcome or conflicting rules, R3 new external exposure, R4 crosses two boundaries, R5 outside a standing playbook). `full` is a yes on R1 or R2, or on all of R3 to R5; `direct` is five no; the rest are `brief`; doubt answers yes; a mixed ask splits into linked nodes. Irreversibility is an explicit trigger because size alone would send a 16-line irreversible release to `direct` (spike C finding 11), and the function is code, not a model. A `brief` carries a five-field card (outcome, boundaries, constraints, done check, rollback) of at most 940 characters, validated on write; a card that overflows is split or becomes `full`. A `full` node is a set of checkpoints, not a frozen plan: real full-tier work re-planned twice in an hour in the sample.
+
+### Surfaces
+
+- **CLI and MCP.** `brain work` with `add`, `show`, `list`, `lock`, `start`, `block`, `unblock`, `done`, `drop`, `link`, `health`, `undo`, and a read tool `work` for agents. Agent writes in Phase 1 are all free and all undoable by batch; the guarded set (changing a promise's `due`, dropping a node that serves one) uses PR 369's requests once they exist, in Phase 2. `show` prints the node, its chain, its stale rules and its root cause as text, so the answerer sessions and a person in a terminal read the same thing.
+- **The view** on PR 395's host, one `views.rs` entry. Three bands, one layout for every vault. *Needs you*: decisions waiting on this person, promises At risk, stale-ruled nodes, follow-ups past due, at most 5 shown with a count of the rest. *Promises*: each promise, its status in plain words, its one-line root cause. *Bandwidth*: each pool Calm, Full or Squeezed. Engine terms live one click away in a "Why?" drawer. Titles and notes are text, never markup, as PR 395 requires. A hand edit of the data never reaches the page except through the same read.
+- **Rooms.** A post that is about the graph names `work:<id>` or `rule:<note id>` and carries only an exception, a tradeoff or a question. Status recaps and schedules stop being posted; a person or the answerer reads `brain work show`. A node that becomes blocked on `owner_decision` or `external_wait` schedules one held post at its `follow_up_at`; it is cancelled when the node leaves `blocked`. Nothing polls.
+- **Notification budget.** One daily digest at most (five decisions, three stale checks) and two interrupts a day: a promise flipping to At risk and a stale rule halting running work. A burst of child slips collapses to one root-cause line. Phase 1 sends neither (read only); Phase 2 adds them.
+
+### Adapters (thin, outside the core)
+
+An adapter writes through the same verbs and keeps its own data under `extensions[<adapter_kind>]` and in `adapter_ref`.
+
+- **Roadmap adapter** (lives in the repo that owns the codebase-health feature map, its own spec there). The map's files declare items: slug, title, `done when`, plans and PRs. The graph holds dates and state. Mapping: slug becomes `adapter_ref`; title becomes `title`; `done when` becomes `done_check`; plans and PRs go to `extensions.roadmap`; a milestone file becomes a promise (`due`) and each item it lists gets a `serves` edge to it. The adapter creates nodes from files and never writes a date into a file, and the map's status is read from the graph. That removes the second hand-edited list, and it is why the feature map's "status is computed, never stored" and this spec's health agree: there is one computation and it is here. The Jan 4 and Jan 11 data contract between that map and this API is the first thing the adapter spec settles; it must not need a change to the core.
+- **Factory adapter** (omit's own factory runs). Pushes stage changes onto linked nodes and refuses to start a stage while the node is stale-ruled. Its binding to a branch and PR is in `extensions.omit_run`. Its own spec.
+- **Human-work adapters** (a client's quote, onboarding or follow-up flow): playbook checklists that add nodes with a `done_check` and an external wait. The zero-code contract fixture below is these in miniature.
+
+## Scope and phases (dates for the chiefs to assign owners)
+
+| Phase | Carries | Target |
+|---|---|---|
+| 1a | `brain_work/0001` migration, the write door (shared), CLI and the read tool, invariant tests | before 28 Dec |
+| 1b | health function, backtest fixture, `work health`, ruling links with read-time staleness | 31 Dec |
+| 1c | the read-only view on the web host | 4 Jan, if PR 395's host has merged by 28 Dec; otherwise `brain work show --html` writes a static page and the host entry follows |
+| 2 | editable view, tier intake, brief cards, exception posts, guarded changes through requests, roadmap and factory adapters | 11 Jan for the editable view with four one-tap actions (approve a brief, defer 48 hours, mark blocked with a reason, add a standing rule); the rest after |
+| 3 | auto-tuning, passive human capacity, efficiency pass, opportunity nodes and momentum, calendar density | its own spec, after a spike on sparse human data |
+
+Why the free-text box ("say what you need") and the intake classifier are not on 11 January: they need a model call whose output is a schema-checked mutation preview, and a cheap model route that this spec does not own. They add risk to a date set by the view, not by the engine. The plan can pull either forward if the model route is ready.
+
+Sizing (agent time, from the pieces above, to be corrected by the plan): 1a about two days, 1b about two, 1c about one to two once the host exists, Phase 2 about five. The dependency that can move 4 January is not this spec's code but PR 395's host and the shared write door.
+
+## Tests (red first, in `crates/brain-work/tests/`)
+
+1. Each invariant fails at the database: insert or update to `locked` without owner, target or date; to `active` without a `done_check`; to `blocked` without a class or follow-up; a class left behind after leaving `blocked`. Each is one assertion on the CHECK, not a code path.
+2. A stale version is refused with the current row; two writers racing on one node yield one winner (two connections, `BEGIN IMMEDIATE`).
+3. A `blocks` cycle is refused; a self-edge is refused.
+4. A batch undoes cleanly, and undo is refused when a later batch changed the node.
+5. Health: under 10 samples is uncalibrated; 10 to 29 uses pooled P90; 30 and over uses the larger of the two P80 windows; the drift guard turns a regime change into Recalibrating, not red; a `tooling_ci` block adds the line and is excluded from samples. The backtest fixture holds the steady-regime bound.
+6. A rule linked to a node and then overtaken marks that node stale-ruled on the next read, and `work start` refuses with the rule named. Control: a rule overtaken that no node links marks nothing.
+7. The zero-code fixture: a service business with a quote, a supplier wait, an onboarding checklist and a human pool exercises every Phase 1 capability with no adapter loaded, and the vocabulary lint passes on the crate.
+8. The view and `show` print a title containing markup as text; a node with a hand-edited `state` that the CHECK would refuse never reaches the page (the write is refused first).
+9. A node blocked with a follow-up schedules one held post; unblocking cancels it; it fires once.
+
+## What is left to the builder
+
+Column indexes, the exact query shapes, the view's CSS and copy within the vocabulary above, the wording of root-cause lines, and the order of tasks inside a phase. The constants in the health section are priors from spike B; the plan may move them only through the backtest.
+
+## Calls made here (check these while reading)
+
+- One node table, not four: a promise is a node with a due date; opportunities wait for Phase 3.
+- Invariants are SQL CHECKs plus a version column, not a validator.
+- Rules stay notes, linked by note id, stale at read time; no trigger in Phase 1.
+- Health is computed on read; no `cache.db` projection until a trace asks for one.
+- The tri-level status rule (on track, watch, at risk) is mine, built on spike B's P80 and 1.5 times; the backtest can overturn it.
+- The editable view on 11 January carries four one-tap actions; the free-text box and the tier classifier follow it.
+- The software and roadmap adapters live outside brain.
+
+## Open question
+
+Open question: For Robin, by the walk on Thu 24 Dec: is an editable view with four one-tap actions on 11 January right, with the free-text box and the tier classifier after it, or must either be on 11 January even at the cost of the date?
