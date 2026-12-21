@@ -883,6 +883,16 @@ struct HoursArgs {
     to: Option<String>,
 }
 
+// An argument it does not take is refused, so no agent believes it was shown lines.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MoneyArgs {
+    /// The first month, as 2026-07: every month held unless given.
+    from: Option<String>,
+    /// The last month, as 2026-12.
+    to: Option<String>,
+}
+
 // An argument it does not take is refused, so no agent believes brain kept it.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1841,6 +1851,21 @@ impl Server {
                 "reopen" => hours_cmd::tool_reopen(&s.dirs, now, a.week.as_deref()),
                 other => anyhow::bail!("{other} is not an action: week, move or reopen"),
             }
+        })
+        .await
+    }
+
+    #[tool(
+        description = "This person's money, from the bank exports they imported on this computer: per month, money in, money out and how many transactions, each by category, in integer cents. Call it when they ask what came in, what went out, or where it went. It gives totals and counts only, never a transaction line or a description: those the person reads in a terminal. Uncategorised is what no rule of theirs placed.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn money(&self, Parameters(a): Parameters<MoneyArgs>) -> Result<String, String> {
+        self.blocking("money", a, |s, a| {
+            crate::money_cmd::tool(&s.dirs, a.from.as_deref(), a.to.as_deref())
         })
         .await
     }

@@ -28,6 +28,8 @@ serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 omit-agent-trace = "0.1"
 toml = "0.9"
 sha2 = "0.11"
+# Bank exports: quoted fields, embedded commas, ragged preamble lines.
+csv = "1"
 globset = "0.4"
 yaml-rust2 = "0.10"
 regex = "1"

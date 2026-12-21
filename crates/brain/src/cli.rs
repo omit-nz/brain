@@ -39,6 +39,7 @@ use crate::mcp;
 use crate::meetings;
 use crate::memory_trim;
 use crate::misses;
+use crate::money_cmd;
 use crate::offer;
 use crate::open;
 use crate::out::terminal;
@@ -175,6 +176,11 @@ enum Command {
         /// For another program: minutes per client per day, by source, and the accuracy counts.
         #[arg(long)]
         json: bool,
+    },
+    /// Money from your bank's CSV exports, kept on this computer: turn it on, import, remove.
+    Money {
+        #[command(subcommand)]
+        action: MoneyAction,
     },
     /// What brain counts about its own use, and whether the day's counts go to omit.
     Usage {
@@ -525,6 +531,40 @@ enum HoursAction {
     Off,
     /// Count hours now from the capture's file the config names; the daemon does this hourly.
     Bridge,
+}
+
+#[derive(Subcommand)]
+enum MoneyAction {
+    /// Ask, in a window, whether to keep money records.
+    On,
+    /// Stop importing; what was imported stays until removed.
+    Off,
+    /// Read one bank CSV export; name its columns the first time brain meets its layout.
+    Import {
+        file: PathBuf,
+        /// The label these records go under, as everyday: never the account number.
+        #[arg(long)]
+        account: Option<String>,
+        /// The date's column, by its header.
+        #[arg(long)]
+        date: Option<String>,
+        /// The signed amount's column.
+        #[arg(long)]
+        amount: Option<String>,
+        /// The description's column, or several joined by commas.
+        #[arg(long, value_delimiter = ',')]
+        description: Vec<String>,
+        /// d/m/y, d/m/yy, d-m-y, y-m-d or y/m/d.
+        #[arg(long)]
+        date_format: Option<String>,
+    },
+    /// Remove records, here and from brain's daily copies.
+    Remove {
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -909,6 +949,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                     hours_bridge::pass(dirs, &vault, clock.now())?.said()
                 }
             };
+            println!("{}", terminal(&said));
+            Ok(())
+        }
+        Command::Money { action } => {
+            let said = money(dirs, &*clock, action)?;
             println!("{}", terminal(&said));
             Ok(())
         }
@@ -1645,6 +1690,32 @@ fn post_lines(page: &room::Page) -> Vec<String> {
     // Each line alone: an escape string one post leaves open must not eat the ones after it,
     // which count as shown.
     lines.iter().map(|l| terminal(l)).collect()
+}
+
+/// `brain money` and its actions.
+fn money(dirs: &Dirs, clock: &dyn Clock, action: MoneyAction) -> anyhow::Result<String> {
+    match action {
+        MoneyAction::On => money_cmd::on(dirs),
+        MoneyAction::Off => money_cmd::off(dirs),
+        MoneyAction::Import {
+            file,
+            account,
+            date,
+            amount,
+            description,
+            date_format,
+        } => {
+            let columns = money_cmd::Columns {
+                date,
+                amount,
+                description,
+                date_format,
+            };
+            let now = clock.now().as_millisecond();
+            money_cmd::import(dirs, now, &file, account.as_deref(), columns)
+        }
+        MoneyAction::Remove { account, all } => money_cmd::remove(dirs, account.as_deref(), all),
+    }
 }
 
 fn clients_action(action: ClientsAction) -> clients_cmd::Action {

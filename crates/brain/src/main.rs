@@ -24,6 +24,7 @@ mod mcp;
 mod meetings;
 mod memory_trim;
 mod misses;
+mod money_cmd;
 mod offer;
 mod open;
 mod people;

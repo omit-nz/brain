@@ -1,0 +1,10 @@
+Created date / time : 21 December 2026 / 09:00:00
+Bank 99; Branch 0000; Account 0000000-00 (Business Cheque)
+From date 20261101
+To date 20261130
+
+Transaction Date,Details,Reference,Amount
+2026/11/04,SAMPLE GROCER,CARD 0000,-42.10
+2026/11/06,TRANSFER FROM SAVINGS,,500.00
+2026/11/07,REFUND SAMPLE GROCER,,"10.00"
+2026/11/08,NOT A FIGURE,,abc

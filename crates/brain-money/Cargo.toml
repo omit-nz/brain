@@ -1,0 +1,25 @@
+[package]
+name = "brain-money"
+description = "Money as a kind: transaction records read from the person's own bank CSV exports, kept in brain.db."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+brain-index = { path = "../brain-index" }
+csv.workspace = true
+jiff.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

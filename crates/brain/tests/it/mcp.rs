@@ -273,7 +273,7 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
 }
 
 #[test]
-fn the_server_lists_the_twenty_one_tools() {
+fn the_server_lists_the_twenty_two_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
     let r = m.request("tools/list", json!({}));
@@ -289,6 +289,7 @@ fn the_server_lists_the_twenty_one_tools() {
             "correct",
             "due",
             "hours",
+            "money",
             "report_miss",
             "report_slip",
             "room_join",
@@ -322,6 +323,7 @@ fn the_server_lists_the_twenty_one_tools() {
         read_only(tools),
         [
             "due",
+            "money",
             "room_list",
             "search_company",
             "search_my_brain",
@@ -2309,7 +2311,7 @@ const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup`
 const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 17] {
+fn each_tool(word: &str) -> [(&'static str, Value); 18] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
@@ -2319,6 +2321,7 @@ fn each_tool(word: &str) -> [(&'static str, Value); 17] {
         ("room_post", json!({"room": word, "text": word})),
         ("room_new", json!({"room": word})),
         ("room_list", json!({})),
+        ("money", json!({})),
         ("room_read", json!({"room": word, "as": "bo"})),
         ("setup", json!({})),
         ("confirm", json!({"target": "a.md"})),

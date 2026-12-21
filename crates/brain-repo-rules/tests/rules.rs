@@ -1938,6 +1938,10 @@ const TOLD: &[&str] = &[
     "misses",
     "slips",
     "room_shown",
+    "money_settings",
+    "money_transactions",
+    "money_layouts",
+    "money_rules",
 ];
 
 /// Whether a store migration does anything but add: a statement may only create, add a column,
@@ -1979,6 +1983,7 @@ const BRAIN_DB_MIGRATIONS: &[&str] = &[
     "crates/brain-index/migrations/brain_sessions",
     "crates/brain-index/migrations/brain_activity",
     "crates/brain-hours/migrations/brain_hours",
+    "crates/brain-money/migrations/brain_money",
 ];
 
 #[test]
@@ -2319,6 +2324,7 @@ const BRAIN_DIRS: &[&str] = &[
     "crates/brain-index/migrations/brain_sessions",
     "crates/brain-index/migrations/brain_activity",
     "crates/brain-hours/migrations/brain_hours",
+    "crates/brain-money/migrations/brain_money",
 ];
 
 const CACHE_DIRS: &[&str] = &[
