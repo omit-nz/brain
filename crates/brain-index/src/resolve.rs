@@ -69,18 +69,7 @@ impl Index {
         if let Some(noted) = self.lookup(target)? {
             return Ok(noted);
         }
-        let mut st = self
-            .conn
-            .prepare("SELECT path, title, path LIKE 'rooms/%' FROM known ORDER BY path")?;
-        let notes = st
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, bool>(2)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        let notes = self.known_names()?;
         let wanted = fold(target);
         // Paths whose title is the name only once an old correction's label is off it.
         let mut labelled: HashSet<&str> = HashSet::new();
@@ -142,6 +131,40 @@ impl Index {
             near: named(near)?,
         }
         .into())
+    }
+
+    /// What `resolve` says of `target` when no note answers to it, `without` being a note this
+    /// asker may not read after all: the same miss, its near notes leaving that one out.
+    pub fn missed(&self, target: &str, without: &str) -> anyhow::Result<Unresolved> {
+        let mut notes = self.known_names()?;
+        notes.retain(|(path, ..)| path != without);
+        let mut out = Vec::new();
+        for path in near(&notes, &fold(target)) {
+            out.extend(self.lookup(path)?);
+        }
+        Ok(Unresolved {
+            target: target.to_string(),
+            same: Vec::new(),
+            near: out,
+        })
+    }
+
+    /// Every note the asker may read, as a name is matched against it: its path, its title, and
+    /// whether it is a room post.
+    fn known_names(&self) -> anyhow::Result<Vec<(String, String, bool)>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT path, title, path LIKE 'rooms/%' FROM known ORDER BY path")?;
+        let notes = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(notes)
     }
 
     /// The note at `path`, which was just read from the index.

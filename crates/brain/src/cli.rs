@@ -9,7 +9,7 @@ use brain_index::rerank::{self, Reranker};
 use brain_index::store::{self, Updating};
 use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, Unresolved, embed, is_gap};
 use brain_note::floor::floors_enabled;
-use brain_note::{Kind, Vault};
+use brain_note::{Kind, Split, Vault, kept_from_ai};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
@@ -2295,14 +2295,28 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
     // name missed, so a tagged file is not told from no file.
     let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
     let sight = Sight::of(&dirs.data, &asker, &config.vault);
+    // A name the index answered, for a file the asker may not read now: the same miss, with that
+    // note left out of the near ones.
+    let miss = |missed: Option<anyhow::Error>| -> anyhow::Error {
+        match missed {
+            Some(e) => e,
+            None => match reader(dirs, &config, asking).and_then(|idx| idx.missed(target, &path)) {
+                Ok(miss) => miss.into(),
+                Err(e) => e,
+            },
+        }
+    };
     if !sight.shows(&vault, Path::new(&path)) {
-        return Err(missed.unwrap_or_else(|| {
-            anyhow::anyhow!("cannot show {path}: no note there that this tool may read")
-        }));
+        return Err(miss(missed));
     }
     let text = vault
         .read(Path::new(&path))
         .map_err(|why| anyhow::anyhow!("cannot show {path}: {why:?}"))?;
+    // The bytes read out are judged too: a tag written since the index last read the file, at
+    // the same size and time, is met here.
+    if !matches!(sight, Sight::All) && kept_from_ai(&Split::parse(&text)) {
+        return Err(miss(missed));
+    }
     print!("{}", terminal(&text));
     Ok(())
 }
