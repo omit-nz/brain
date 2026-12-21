@@ -57,14 +57,13 @@ fn the_state_is_the_sync_namespace_of_its_own_file() {
     let dir = tempfile::tempdir().unwrap();
     drop(open(dir.path()));
     let conn = Connection::open(dir.path().join("sync.db")).unwrap();
-    let ids: Vec<String> = conn
+    let mut ids: Vec<String> = conn
         .prepare("SELECT id FROM schema_migrations WHERE namespace = 'sync'")
         .unwrap()
         .query_map([], |r| r.get(0))
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    let mut ids = ids;
     ids.sort();
     assert_eq!(ids, ["0001_sync", "0002_state_machines"]);
     assert_eq!(MIGRATIONS.namespace, "sync");
@@ -399,7 +398,7 @@ fn a_mark_never_makes_or_migrates_the_file() {
 }
 
 /// A file made by the first step alone, as the signed demo build left it: a wipe row without a
-/// phase, and a refusal row whose `stopped` does not match its count.
+/// phase, a log still counting refusals and one that has stopped, as the old code wrote them.
 #[test]
 fn a_file_made_by_the_first_step_gets_the_phase_and_the_held_count() {
     let dir = tempfile::tempdir().unwrap();
@@ -422,7 +421,7 @@ fn a_file_made_by_the_first_step_gets_the_phase_and_the_held_count() {
         )
         .unwrap();
         old.execute(
-            "INSERT INTO refusals(log, status, count, stopped) VALUES (?1, 403, 2, 1), (?2, 403, 5, 1)",
+            "INSERT INTO refusals(log, status, count, stopped) VALUES (?1, 403, 4, 0), (?2, 403, 5, 1)",
             [LOG.hex(), OTHER.hex()],
         )
         .unwrap();
@@ -440,7 +439,11 @@ fn a_file_made_by_the_first_step_gets_the_phase_and_the_held_count() {
         state.start_wipe(LOG, 7).is_err(),
         "a finished removal starts again"
     );
-    // The stopped mark follows the count, not the old row's word.
+    // Both refusal rows come through as they were: one still counting, which the next refusal
+    // stops, and one stopped, which another refusal leaves at its count.
     assert_eq!(state.stopped(LOG).unwrap(), None);
+    assert_eq!(state.record_refusal(LOG, 403).unwrap(), 5);
+    assert_eq!(state.stopped(LOG).unwrap(), Some(5));
     assert_eq!(state.stopped(OTHER).unwrap(), Some(5));
+    assert_eq!(state.record_refusal(OTHER, 429).unwrap(), 5);
 }
