@@ -2,7 +2,7 @@
 
 Status: design, not yet on main. 21 December 2026. Written against `origin/main` at `af08b99` (workspace 0.9.0). A prototype branch exists and lands as the pull requests under "Landing order". Not yet tried against claude.ai itself: see "Not verified".
 
-**To rule first (principle 3, no commands):** the normal path here is a command, `brain remote on`. See "Vision".
+**Ruled by the maintainer, 21 December 2026.** (a) `brain remote on` as a command is fine for the first version; a window behind one yes/no question stays the follow-up, and the feature does not count as done until it exists (principle 3). (b) The `source.rs` rule that only brain lists an HTTP client is relaxed for a server-only `hyper`, with the smallest footprint that works on macOS, Windows and Linux: the fewest new crates and features, and nothing beyond the listener.
 
 A person who uses Claude in a browser, or on their phone, cannot reach brain today: brain's MCP server speaks only over stdio to an app on the same computer. claude.ai takes remote MCP servers as custom connectors, so brain can serve one. The notes stay where they are; only what a search returns, at the moment it is asked for, goes to the app that asked.
 
@@ -73,7 +73,7 @@ brain opens a WebSocket to a relay that serves the public address, so the person
 
 ### Dependencies
 
-No crate brain names is new to the tree. `hyper` (server side, HTTP/1.1), `hyper-util`, `http-body-util` and `form_urlencoded` were already built for `reqwest`; brain will name them, with the server features turned on. `base64` was already a workspace dependency. rmcp's `transport-streamable-http-server` feature and tokio's `net`, `signal`, `sync` and `time` features will be turned on. Three crates enter `Cargo.lock` as their dependencies: `httpdate` (hyper's server), and `sse-stream` and `tokio-stream` (rmcp's HTTP server).
+No crate brain names is new to the tree. `hyper` (server side, HTTP/1.1), `hyper-util`, `http-body-util` and `form_urlencoded` were already built for `reqwest`; brain will name them, with only the server features the listener needs, the same on macOS, Windows and Linux. `base64` was already a workspace dependency. rmcp's `transport-streamable-http-server` feature and tokio's `net`, `signal`, `sync` and `time` features will be turned on. Three crates enter `Cargo.lock` as their dependencies: `httpdate` (hyper's server), and `sse-stream` and `tokio-stream` (rmcp's HTTP server).
 
 ### Sign-in
 
@@ -143,7 +143,7 @@ Numbers are `VISION.md`'s.
 
 - **1, joins what the person already uses:** the person's own chat app and their own tunnel; no new account with omit.
 - **2, never in the way:** the stdio server is unchanged; the remote one runs only while the person runs it.
-- **3, no commands (bent):** the normal path is a command, `brain remote on`. Opening one's notes to the internet should be a deliberate act at the person's own computer, and the pairing code has to be seen there anyway. A window the daemon opens behind one yes, which shows the code, is the natural next step. **This is a question for the maintainer, to be answered before the code lands.**
+- **3, no commands (bent for the first version):** the normal path is a command, `brain remote on`. Opening one's notes to the internet should be a deliberate act at the person's own computer, and the pairing code has to be seen there anyway. A window the daemon opens behind one yes, which shows the code, is the follow-up, and the feature is not done until it exists.
 - **5, local first:** the notes stay put; what leaves goes only to the app the person signed in, and with Funnel no one in between can read it. Cloudflare and ngrok are named as reading the traffic.
 - **6, consent first:** nothing is reachable until the person runs the command and types the code; saving needs a second, separate choice.
 - **8, say only what a release does:** the docs page will say "from the next release" and name what was not tried against claude.ai.
