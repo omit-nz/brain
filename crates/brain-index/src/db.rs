@@ -12,9 +12,10 @@ use brain_platform::fs::{
     create_dir_private, ensure_private_file, remove, replace_file, tighten_private_file,
     wait_at_gate,
 };
+use brain_platform::shared_memory::system_calls;
 use rusqlite::config::DbConfig;
 use rusqlite::functions::FunctionFlags;
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, ffi};
 
 mod keyed;
 pub use keyed::open_keyed;
@@ -95,7 +96,26 @@ fn connect(path: &Path) -> anyhow::Result<Connection> {
     };
     create_dir_private(dir)?;
     ensure_private_file(dir, Path::new(name))?;
-    opened(Connection::open(path), path)
+    opened(open_file(path, OpenFlags::default()), path)
+}
+
+/// SQLite's own open of the file at `path`, once it makes the system calls brain answers for it.
+fn open_file(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
+    static SYSTEM_CALLS: LazyLock<()> = LazyLock::new(|| {
+        for (name, call) in system_calls() {
+            // SAFETY: the default VFS lives as long as the process, `name` is SQLite's own name
+            // for a call of that shape, and no file is open yet to be making it.
+            let set = unsafe {
+                let vfs = ffi::sqlite3_vfs_find(std::ptr::null());
+                (*vfs)
+                    .xSetSystemCall
+                    .map(|set| set(vfs, name.as_ptr(), Some(call)))
+            };
+            assert_eq!(set, Some(ffi::SQLITE_OK), "SQLite has no call {name:?}");
+        }
+    });
+    LazyLock::force(&SYSTEM_CALLS);
+    Connection::open_with_flags(path, flags)
 }
 
 /// `result`, an open of `path`, its error naming the file and the system's own error.
@@ -115,7 +135,7 @@ pub(crate) fn named<T>(
 ) -> anyhow::Result<T> {
     result.map_err(|e| {
         // SAFETY: the handle is `conn`'s own, open for as long as `conn` is borrowed.
-        let system = unsafe { rusqlite::ffi::sqlite3_system_errno(conn.handle()) };
+        let system = unsafe { ffi::sqlite3_system_errno(conn.handle()) };
         failed(e, call, path, Some(system))
     })
 }
@@ -199,7 +219,7 @@ fn open_never_making(path: &Path) -> anyhow::Result<Option<Connection>> {
     }
     wait_at_gate(GATE);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    match Connection::open_with_flags(path, flags) {
+    match open_file(path, flags) {
         Err(e) if gone(&e, path) => Ok(None),
         result => opened(result, path).map(Some),
     }
@@ -247,7 +267,7 @@ pub fn open_current(
     current_there(path)?;
     wait_at_gate(GATE);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = match Connection::open_with_flags(path, flags) {
+    let conn = match open_file(path, flags) {
         Err(e) if gone(&e, path) => return Err(crate::store::Updating.into()),
         result => opened(result, path)?,
     };
@@ -362,7 +382,7 @@ fn uri(path: &Path) -> String {
 /// migrated, and a log beside it stays as it was found.
 pub(crate) fn quick_check(path: &Path) -> rusqlite::Result<String> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(path, flags)?;
+    let conn = open_file(path, flags)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     conn.query_row("PRAGMA quick_check", [], |r| r.get(0))
 }
@@ -373,7 +393,7 @@ pub fn open_read_only(path: &Path) -> anyhow::Result<Option<Connection>> {
         return Ok(None);
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    opened(Connection::open_with_flags(path, flags), path).map(Some)
+    opened(open_file(path, flags), path).map(Some)
 }
 
 /// A daily copy opened to change in place, as it is: never made, migrated or switched to WAL,
@@ -381,7 +401,7 @@ pub fn open_read_only(path: &Path) -> anyhow::Result<Option<Connection>> {
 /// is waited for as long as rusqlite waits on any open, five seconds.
 pub fn open_copy(path: &Path) -> rusqlite::Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(path, flags)?;
+    let conn = open_file(path, flags)?;
     conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
     Ok(conn)
 }
