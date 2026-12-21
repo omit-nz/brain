@@ -278,13 +278,21 @@ fn hold_with(h: &Home, text: &str, at: &str, args: &[&str], env: &[(&str, &str)]
     out.split_whitespace().nth(1).unwrap().to_string()
 }
 
-/// The posts in `room` of the vault at `root`, as text, oldest first.
+/// The posts in `room` of the vault at `root`, as text, oldest first. A daemon's temporary
+/// `.brain-` file is not a post yet: it holds the words before the rename puts the post in place,
+/// so a test that took it for the post could kill the daemon before there is one.
 fn posts_at(root: &Path, room: &str) -> Vec<String> {
     let dir = root.join("rooms").join(room);
     let Ok(entries) = fs::read_dir(&dir) else {
         return Vec::new();
     };
-    let mut names: Vec<_> = entries.map(|e| e.unwrap().path()).collect();
+    let mut names: Vec<_> = entries
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            !p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+        })
+        .collect();
     names.sort();
     names
         .iter()
