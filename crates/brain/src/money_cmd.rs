@@ -43,7 +43,7 @@ pub fn on(dirs: &Dirs) -> anyhow::Result<String> {
     })
     .context("the window did not open")?;
     let yes = answer == Answer::Yes;
-    money.set_switch(if yes { Switch::On } else { Switch::Off })?;
+    money.set_switch(yes)?;
     if yes {
         on(&money)
     } else {
@@ -90,7 +90,7 @@ pub fn assistant_off(dirs: &Dirs) -> anyhow::Result<String> {
 }
 
 pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
-    Money::open(&dirs.data)?.set_switch(Switch::Off)?;
+    Money::open(&dirs.data)?.set_switch(false)?;
     Ok("money: off; nothing more is imported, your assistant reads no totals, and what was imported stays until you remove it".into())
 }
 
@@ -209,12 +209,8 @@ pub fn import(
 pub fn remove(dirs: &Dirs, account: Option<&str>, all: bool) -> anyhow::Result<String> {
     let money = Money::open(&dirs.data)?;
     // A test holding a reader sets a short wait; release builds never do.
-    if cfg!(debug_assertions)
-        && let Some(ms) = std::env::var("BRAIN_TEST_BUSY_MS")
-            .ok()
-            .and_then(|ms| ms.parse().ok())
-    {
-        money.set_busy(std::time::Duration::from_millis(ms))?;
+    if let Some(wait) = crate::daemon::test_ms("BRAIN_TEST_BUSY_MS") {
+        money.set_busy(wait)?;
     }
     let removed = match (account, all) {
         (Some(account), false) => money.remove(Some(account))?,
@@ -227,8 +223,8 @@ pub fn remove(dirs: &Dirs, account: Option<&str>, all: bool) -> anyhow::Result<S
     );
     if !removed.log_emptied {
         said.push_str(
-            "\nTheir old pages are still in brain's files while another brain process reads \
-             them; run this again in a minute.",
+            "\nOld pages of removed records may still be in brain's files while another brain \
+             process reads them; run this again in a minute.",
         );
     }
     if removed.records > 0 {

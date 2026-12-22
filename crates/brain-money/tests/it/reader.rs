@@ -465,9 +465,25 @@ fn a_shifted_row_with_an_empty_last_column_is_refused() {
     assert_eq!(amounts(data.path()), [-550]);
     let trailing = b"Date,Description,Amount\n02/11/2026,A,-1.00,\n03/11/2026,B,-2.00,\n";
     let done = money
-        .import(trailing, Some(mapping), "trailing", NOW)
+        .import(trailing, Some(mapping.clone()), "trailing", NOW)
         .unwrap();
     assert_eq!((done.added, done.refused.len()), (2, 0));
+    // A header that ends with a comma where a row does not: the shifted row is as long as the
+    // header, but a row that stops short of the header's comma says the bank does not end its
+    // rows so, so the shifted one is refused.
+    let header_comma = b"Date,Description,Amount,Reference,\n02/11/2026,SMITH, 2,-84.20,\n02/11/2026,COFFEE CART,-5.50,R1\n";
+    let done = money
+        .import(header_comma, Some(mapping), "header", NOW)
+        .unwrap();
+    assert_eq!(done.refused, [2]);
+    assert_eq!(
+        records(data.path())
+            .into_iter()
+            .filter(|r| r.1 == "header")
+            .map(|r| r.2)
+            .collect::<Vec<_>>(),
+        [-550]
+    );
 }
 
 #[test]
@@ -513,7 +529,7 @@ fn a_second_layout_over_held_days_is_refused() {
         .unwrap_err();
     let said = format!("{refused}");
     assert!(
-        said.contains("on 1 day from 2026-11-05 to 2026-11-05")
+        said.contains("another layout on 2026-11-05, inside")
             && said.contains("Import only files whose days do not overlap"),
         "{said}"
     );
@@ -769,6 +785,15 @@ fn a_line_is_named_right_whatever_ends_it() {
     let gaps = b"Date,Description,Amount\n\n\n02/11/2026,A,-1.00\r\n\r\n03/11/2026,B,abc\n";
     let done = money.import(gaps, Some(everyday()), "gaps", NOW).unwrap();
     assert_eq!(done.refused, [6]);
+    // An old Mac export ends each line with a carriage return alone.
+    let mac = String::from_utf8(unix).unwrap().replace('\n', "\r");
+    let done = money
+        .import(mac.as_bytes(), Some(preamble()), "mac", NOW)
+        .unwrap();
+    assert_eq!(done.refused, [10]);
+    let short = b"Date,Description,Amount\r02/11/2026,A,-1.00\r03/11/2026,B,abc\r";
+    let done = money.import(short, Some(everyday()), "short", NOW).unwrap();
+    assert_eq!(done.refused, [3]);
 }
 
 /// A bank that ends every row, and its header, with a comma: one row shifted by an unquoted
@@ -805,7 +830,7 @@ fn a_file_with_an_empty_id_is_refused() {
     let refused = money.import(file, Some(ids), "everyday", NOW).unwrap_err();
     let said = format!("{refused}");
     assert!(
-        said.starts_with("line 3:") && said.contains("without --id"),
+        said.starts_with("line 3:") && said.contains("Name its columns again, leaving out --id"),
         "{said}"
     );
     assert_eq!(amounts(data.path()), Vec::<i64>::new());
@@ -814,6 +839,15 @@ fn a_file_with_an_empty_id_is_refused() {
         .import(file, Some(everyday()), "everyday", NOW)
         .unwrap();
     assert_eq!(done.added, 2);
+    // Over a kept mapping with an id, imported with no flags at all, the advice is still one
+    // that can be followed: name the columns again, without --id.
+    let good = b"Id,Date,Description,Amount\nA1,02/11/2026,SHOP,-1.00\n";
+    money.import(good, Some(layouts().1), "kept", NOW).unwrap();
+    let said = format!("{}", money.import(file, None, "kept", NOW).unwrap_err());
+    assert!(
+        said.contains("Name its columns again, leaving out --id"),
+        "{said}"
+    );
 }
 
 /// A first file whose dates read the same either way keeps its mapping unwarned; the warning
@@ -843,4 +877,191 @@ fn the_warning_waits_for_a_file_it_can_be_about() {
         .import(&file("03/04/2026"), None, "settled", NOW)
         .unwrap();
     assert!(!settled.both_ways);
+}
+
+/// A day past the 12th settles the order of the layout that read it, not of another: a new
+/// layout whose dates read both ways is warned about though the old one holds such a day.
+#[test]
+fn a_new_layout_is_warned_about_whatever_another_layout_holds() {
+    let (_data, money) = made();
+    let mut november = String::from("Date,Description,Amount\n");
+    for day in 1..=30 {
+        november.push_str(&format!("{day:02}/11/2026,SHOP {day},-1.00\n"));
+    }
+    money
+        .import(november.as_bytes(), Some(everyday()), "everyday", NOW)
+        .unwrap();
+    let two = Mapping {
+        date: "Posted".into(),
+        description: vec!["Payee".into()],
+        ..everyday()
+    };
+    let mut december = String::from("Posted,Payee,Amount\n");
+    for day in 1..=9 {
+        december.push_str(&format!("12/{day:02}/2026,SHOP,-2.00\n"));
+    }
+    let done = money
+        .import(december.as_bytes(), Some(two), "everyday", NOW)
+        .unwrap();
+    assert!(done.both_ways);
+}
+
+/// A removal unmarks the warning with the records it asked about, for one account or all:
+/// the layout read again is warned about again.
+#[test]
+fn a_removed_account_is_warned_about_again() {
+    let (_data, money) = made();
+    let file = |day: &str| format!("Date,Description,Amount\n{day},A,-1.00\n").into_bytes();
+    for (account, all) in [("everyday", false), ("savings", true)] {
+        let first = money
+            .import(&file("03/04/2026"), Some(everyday()), account, NOW)
+            .unwrap();
+        assert!(first.both_ways);
+        money
+            .remove(if all { None } else { Some(account) })
+            .unwrap();
+        let again = money
+            .import(&file("04/03/2026"), None, account, NOW)
+            .unwrap();
+        assert!(again.both_ways, "{account}");
+    }
+}
+
+/// A mapping changed for a layout is judged by that layout's records only: an account that
+/// holds only another layout's records takes it.
+#[test]
+fn a_changed_mapping_is_taken_where_only_another_layout_is_held() {
+    let (data, money) = made();
+    let one = b"Date,Description,Amount\n02/11/2026,A,-1.00\n";
+    money
+        .import(one, Some(everyday()), "everyday", NOW)
+        .unwrap();
+    money.remove(Some("everyday")).unwrap();
+    let two = Mapping {
+        date: "Posted".into(),
+        description: vec!["Payee".into()],
+        ..everyday()
+    };
+    money
+        .import(
+            b"Posted,Payee,Amount\n20/11/2026,B,-2.00\n",
+            Some(two),
+            "everyday",
+            NOW,
+        )
+        .unwrap();
+    let card = Mapping {
+        amount: Amount::SpendPositive("Amount".into()),
+        ..everyday()
+    };
+    let done = money
+        .import(
+            b"Date,Description,Amount\n02/12/2026,C,3.00\n",
+            Some(card),
+            "everyday",
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(done.added, 1);
+    assert_eq!(amounts(data.path()), [-200, -300]);
+}
+
+/// One byte that is not UTF-8 is read as Windows-1252 alone: the rest of the file reads as it
+/// did, so a payee held from an earlier export is matched, not added again.
+#[test]
+fn one_broken_byte_does_not_count_the_other_rows_twice() {
+    let (data, money) = made();
+    money
+        .import(
+            "Date,Description,Amount\n02/11/2026,CAF\u{c9},-5.50\n".as_bytes(),
+            Some(everyday()),
+            "everyday",
+            NOW,
+        )
+        .unwrap();
+    let mut next = "Date,Description,Amount\n02/11/2026,CAF\u{c9},-5.50\n03/11/2026,M"
+        .as_bytes()
+        .to_vec();
+    next.extend(b"\xC4NUKA,-3.00\n");
+    let done = money.import(&next, None, "everyday", NOW).unwrap();
+    assert_eq!((done.added, done.held), (1, 1));
+    assert_eq!(
+        records(data.path())
+            .into_iter()
+            .map(|r| r.3)
+            .collect::<Vec<_>>(),
+        ["CAF\u{c9}", "M\u{c4}NUKA"]
+    );
+}
+
+/// A quote left open in the header row joins the rows after it into the header: the file is
+/// refused by the header's line, and no layout is kept.
+#[test]
+fn a_stray_quote_in_the_header_is_refused() {
+    let (data, money) = made();
+    let closed = b"Date,Description,Amount,\"Notes\n02/11/2026,COFFEE CART,-5.50,\"\n03/11/2026,FUEL,-9.00,\n";
+    let never = b"Date,Description,Amount,\"\n02/11/2026,A,-1.00\n";
+    for file in [&closed[..], &never[..]] {
+        let refused = money
+            .import(file, Some(everyday()), "everyday", NOW)
+            .unwrap_err();
+        let said = format!("{refused}");
+        assert!(said.starts_with("line 1:"), "{said}");
+    }
+    assert_eq!(amounts(data.path()), Vec::<i64>::new());
+    assert_eq!(count(data.path(), "SELECT count(*) FROM money_layouts"), 0);
+}
+
+/// A bank's corrected row refuses the file, and the advice works: a fresh download holds the
+/// corrected row only, so after the removal every file imports.
+#[test]
+fn the_advice_on_a_corrected_row_can_be_followed() {
+    let (data, money) = made();
+    let (_, ids) = layouts();
+    let file = |a7: &str, days: &[u32]| {
+        let mut f = String::from("Id,Date,Description,Amount\n");
+        for day in days {
+            let amount = if *day == 5 { a7 } else { "-1.00" };
+            let id = if *day == 5 {
+                "A7".into()
+            } else {
+                format!("T{day}")
+            };
+            f.push_str(&format!("{id},{day:02}/11/2026,SHOP,{amount}\n"));
+        }
+        f.into_bytes()
+    };
+    let one = |a7| file(a7, &[1, 5, 30]);
+    let two = file("-6.50", &[5, 20, 30]);
+    money
+        .import(&one("-5.50"), Some(ids.clone()), "everyday", NOW)
+        .unwrap();
+    let said = format!("{}", money.import(&two, None, "everyday", NOW).unwrap_err());
+    assert!(
+        said.contains(
+            "download the account's files from the bank again, so that none holds the old row"
+        ),
+        "{said}"
+    );
+    money.remove(Some("everyday")).unwrap();
+    money.import(&one("-6.50"), None, "everyday", NOW).unwrap();
+    let done = money.import(&two, None, "everyday", NOW).unwrap();
+    assert_eq!((done.added, done.held), (1, 2));
+    assert_eq!(amounts(data.path()), [-100, -650, -100, -100]);
+}
+
+/// Every row's amount is unreadable and the last line is a footer: the refusal does not say a
+/// number of cells is the cause.
+#[test]
+fn a_file_of_bad_amounts_does_not_blame_its_footer() {
+    let (_data, money) = made();
+    let file = b"Date,Description,Amount\n02/11/2026,A,5.50 CR\n03/11/2026,B,6.00 CR\nTotal\n";
+    let said = format!(
+        "{}",
+        money
+            .import(file, Some(everyday()), "everyday", NOW)
+            .unwrap_err()
+    );
+    assert!(said.starts_with("no row could be read"), "{said}");
+    assert!(!said.contains("number of cells"), "{said}");
 }

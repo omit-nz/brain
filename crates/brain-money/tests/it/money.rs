@@ -34,7 +34,7 @@ pub(crate) fn made_at(data: &Path) -> Money {
 pub(crate) fn made() -> (tempfile::TempDir, Money) {
     let data = tempfile::tempdir().unwrap();
     let money = made_at(data.path());
-    money.set_switch(Switch::On).unwrap();
+    money.set_switch(true).unwrap();
     (data, money)
 }
 
@@ -141,9 +141,13 @@ pub(crate) fn copy(data: &Path) -> std::path::PathBuf {
 
 #[test]
 fn off_until_the_yes() {
-    let (data, money) = made();
+    let data = tempfile::tempdir().unwrap();
+    let money = made_at(data.path());
     for switch in [Switch::Unasked, Switch::Off] {
-        money.set_switch(switch).unwrap();
+        if switch == Switch::Off {
+            money.set_switch(false).unwrap();
+        }
+        assert_eq!(money.switch().unwrap(), switch);
         let refused = money
             .import(
                 &fixture("mapped-everyday.csv"),
@@ -158,7 +162,7 @@ fn off_until_the_yes() {
             assert_eq!(held, 0, "{table} was written while money was {switch:?}");
         }
     }
-    money.set_switch(Switch::On).unwrap();
+    money.set_switch(true).unwrap();
     let done = money
         .import(
             &fixture("mapped-everyday.csv"),
@@ -257,7 +261,7 @@ fn removal_scrubs_every_copy() {
 fn off_reaches_every_copy() {
     let (data, money) = made();
     let copied = copy(data.path());
-    money.set_switch(Switch::Off).unwrap();
+    money.set_switch(false).unwrap();
     let said: String = Connection::open(&copied)
         .unwrap()
         .query_row(
@@ -570,7 +574,7 @@ fn money_lives_outside_a_synced_folder() {
     let data = root.path().join("Dropbox (Personal)").join("brain");
     fs::create_dir_all(&data).unwrap();
     let money = made_at(&data);
-    let refused = money.set_switch(Switch::On).unwrap_err();
+    let refused = money.set_switch(true).unwrap_err();
     assert!(format!("{refused}").contains("synced"), "{refused}");
     assert_eq!(money.switch().unwrap(), Switch::Unasked);
 }
@@ -809,11 +813,11 @@ fn a_linked_folder_into_a_synced_one_is_refused() {
     let home = root.path().join("home");
     std::os::unix::fs::symlink(&synced, &home).unwrap();
     let money = made_at(&home.join("brain"));
-    let refused = money.set_switch(Switch::On).unwrap_err();
+    let refused = money.set_switch(true).unwrap_err();
     assert!(format!("{refused}").contains("synced"), "{refused}");
     let lower = root.path().join("dropbox (work)").join("brain");
     fs::create_dir_all(&lower).unwrap();
-    assert!(made_at(&lower).set_switch(Switch::On).is_err());
+    assert!(made_at(&lower).set_switch(true).is_err());
 }
 
 /// Two rows of 0.00 and one payment: the payment would be the month's net, so rows of nothing
@@ -950,4 +954,84 @@ fn a_log_that_will_not_empty_still_scrubs_the_copies() {
         .query_row("SELECT count(*) FROM money_transactions", [], |r| r.get(0))
         .unwrap();
     assert_eq!(held, 0);
+}
+
+/// A second numbered copy of the live record, as an older day's would be.
+fn second_copy(data: &Path) -> std::path::PathBuf {
+    let path = data.join(files::BRAIN_COPIES).join("2.2026-12-20.db");
+    Connection::open(data.join(files::BRAIN))
+        .unwrap()
+        .execute("VACUUM INTO ?1", [path.to_str().unwrap()])
+        .unwrap();
+    path
+}
+
+fn setting(copy: &Path, key: &str) -> Option<String> {
+    Connection::open(copy)
+        .unwrap()
+        .query_row(
+            "SELECT value FROM money_settings WHERE key = ?1",
+            [key],
+            |r| r.get(0),
+        )
+        .ok()
+}
+
+/// One copy that cannot be changed does not keep money's off, or the assistant's, from any
+/// other: both keys go in one pass.
+#[test]
+fn money_off_reaches_the_other_copies_when_one_fails() {
+    let (data, money) = made();
+    money.set_assistant(true).unwrap();
+    let held = copy(data.path());
+    let other = second_copy(data.path());
+    let lock = Connection::open(&held).unwrap();
+    lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    assert!(money.set_switch(false).is_err());
+    assert_eq!(setting(&other, "money").as_deref(), Some("off"));
+    assert_eq!(setting(&other, "assistant").as_deref(), Some("off"));
+    assert_eq!(money.switch().unwrap(), Switch::Off);
+    money.set_switch(true).unwrap();
+    assert!(!money.assistant().unwrap());
+}
+
+/// The assistant's yes is refused once money is off, and money on again does not make it one.
+#[test]
+fn a_yes_given_after_money_went_off_is_refused() {
+    let (_data, money) = made();
+    money.set_switch(false).unwrap();
+    let refused = money.set_assistant(true).unwrap_err();
+    assert!(refused.is::<Off>(), "{refused:#}");
+    money.set_switch(true).unwrap();
+    assert!(!money.assistant().unwrap());
+}
+
+/// Copies that cannot be scrubbed are said, with the count removed here, and so is a live log
+/// another reader holds.
+#[test]
+fn copies_that_cannot_be_reached_are_said() {
+    let (data, money) = made();
+    money
+        .import(
+            &fixture("mapped-everyday.csv"),
+            Some(everyday()),
+            "everyday",
+            NOW,
+        )
+        .unwrap();
+    let held = copy(data.path());
+    let lock = Connection::open(&held).unwrap();
+    lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let reader = Connection::open(data.path().join(files::BRAIN)).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT count(*) FROM money_transactions", [], |r| r.get(0))
+        .unwrap();
+    money
+        .set_busy(std::time::Duration::from_millis(100))
+        .unwrap();
+    let said = format!("{}", money.remove(Some("everyday")).unwrap_err());
+    assert!(said.starts_with("5 records were removed here"), "{said}");
+    assert!(said.contains("could not reach its daily copies"), "{said}");
+    assert!(said.contains("still in its live log"), "{said}");
 }

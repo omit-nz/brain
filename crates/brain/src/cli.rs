@@ -543,7 +543,7 @@ enum HoursAction {
 enum MoneyAction {
     /// Ask, in a window, whether to keep money records.
     On,
-    /// Stop importing; what was imported stays until removed.
+    /// Stop importing; your assistant reads no totals; what was imported stays until removed.
     Off,
     /// Read one bank CSV export; name its columns the first time brain meets its layout.
     Import(Box<MoneyImport>),

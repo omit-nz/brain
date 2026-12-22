@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use brain_index::db::{self, Durability};
 use brain_index::{files, scrub};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension};
 
 /// The money namespace of `files::BRAIN`.
 pub const BRAIN_MONEY_MIGRATIONS: &db::Migrations = &db::Migrations {
@@ -154,61 +154,52 @@ impl Money {
         Ok(self.switch()? == Switch::On && self.setting(ASSISTANT)?.as_deref() == Some("on"))
     }
 
-    /// Keeps the person's answer on the assistant reading totals. Yes is refused while money is
-    /// off; off reaches every copy, so a restored record never turns it back on.
+    /// Keeps the person's answer on the assistant reading totals. A yes is refused unless
+    /// money is on, checked in the same change that keeps it, so an off between the window and
+    /// the yes wins. Off reaches every copy, so a restored record never turns it back on.
     pub fn set_assistant(&self, on: bool) -> anyhow::Result<()> {
-        if on {
-            self.must_be_on()?;
-        }
-        let value = if on { "on" } else { "off" };
-        self.conn.execute(
-            "INSERT INTO money_settings(key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![ASSISTANT, value],
-        )?;
         if !on {
-            self.off_in_every_copy(ASSISTANT)?;
+            return self.off(&[ASSISTANT]);
         }
-        Ok(())
-    }
-
-    /// Writes `key` off into every copy and archived store.
-    fn off_in_every_copy(&self, key: &str) -> anyhow::Result<usize> {
-        self.in_every_copy("money_settings", |copy| {
-            copy.execute(
-                "INSERT INTO money_settings(key, value) VALUES (?1, 'off')
+        self.transaction(|| {
+            self.must_be_on()?;
+            self.conn.execute(
+                "INSERT INTO money_settings(key, value) VALUES (?1, 'on')
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                [key],
-            )
+                [ASSISTANT],
+            )?;
+            Ok(())
         })
     }
 
-    /// Keeps the person's answer. Off reaches every copy too, so a restored record never turns
-    /// money back on, and turns the assistant off with it, so money on again does not bring it
-    /// back. What was imported stays until it is removed.
-    pub fn set_switch(&self, switch: Switch) -> anyhow::Result<()> {
-        if switch == Switch::On {
-            self.must_not_sync()?;
+    /// Writes each of `keys` off in one statement here, then in one pass over every copy and
+    /// archived store: one that cannot be changed does not keep the rest from it.
+    fn off(&self, keys: &[&str]) -> anyhow::Result<()> {
+        let sql = format!(
+            "INSERT INTO money_settings(key, value) VALUES {}
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            vec!["(?, 'off')"; keys.len()].join(", ")
+        );
+        self.conn.execute(&sql, rusqlite::params_from_iter(keys))?;
+        self.in_every_copy("money_settings", |copy| {
+            copy.execute(&sql, rusqlite::params_from_iter(keys))
+        })?;
+        Ok(())
+    }
+
+    /// Keeps the person's answer. Off takes the assistant's yes with it, in one statement, so
+    /// money on again does not bring it back, and both reach every copy, so a restored record
+    /// never turns either back on. What was imported stays until it is removed.
+    pub fn set_switch(&self, on: bool) -> anyhow::Result<()> {
+        if !on {
+            return self.off(&[SWITCH, ASSISTANT]);
         }
-        let value = match switch {
-            Switch::Unasked => None,
-            Switch::On => Some("on"),
-            Switch::Off => Some("off"),
-        };
-        match value {
-            None => self
-                .conn
-                .execute("DELETE FROM money_settings WHERE key = ?1", [SWITCH])?,
-            Some(value) => self.conn.execute(
-                "INSERT INTO money_settings(key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![SWITCH, value],
-            )?,
-        };
-        if switch == Switch::Off {
-            self.set_assistant(false)?;
-            self.off_in_every_copy(SWITCH)?;
-        }
+        self.must_not_sync()?;
+        self.conn.execute(
+            "INSERT INTO money_settings(key, value) VALUES (?1, 'on')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [SWITCH],
+        )?;
         Ok(())
     }
 
@@ -234,13 +225,19 @@ impl Money {
         let log = empty_log(&self.conn);
         let copies = self.in_every_copy("money_transactions", |copy| remove_in(copy, account));
         let mut not_done = Vec::new();
-        if let Err(e) = &log {
-            not_done.push(format!("brain could not empty its live log ({e:#})"));
+        match &log {
+            Err(e) => not_done.push(format!("brain could not empty its live log ({e:#})")),
+            Ok(false) => not_done.push(
+                "old pages of removed records are still in its live log while another brain \
+                 process reads it"
+                    .into(),
+            ),
+            Ok(true) => {}
         }
         if let Err(e) = &copies {
             not_done.push(format!("brain could not reach its daily copies ({e:#})"));
         }
-        if !not_done.is_empty() {
+        if copies.is_err() || log.is_err() {
             anyhow::bail!(
                 "{records} records were removed here, but {}; run this again to finish",
                 not_done.join(", and ")
@@ -280,12 +277,23 @@ pub fn account_label(said: &str) -> anyhow::Result<String> {
     Ok(label.to_lowercase())
 }
 
+/// Removes the records, and the mark that a layout of theirs was warned about, so a layout
+/// read again is warned about again.
 fn remove_in(conn: &Connection, account: Option<&str>) -> rusqlite::Result<usize> {
     match account {
-        Some(account) => conn.execute(
-            "DELETE FROM money_transactions WHERE account = ?1",
-            [account],
-        ),
-        None => conn.execute("DELETE FROM money_transactions", []),
+        Some(account) => {
+            conn.execute(
+                "UPDATE money_layouts SET warned = 0 WHERE account = ?1",
+                [account],
+            )?;
+            conn.execute(
+                "DELETE FROM money_transactions WHERE account = ?1",
+                [account],
+            )
+        }
+        None => {
+            conn.execute("UPDATE money_layouts SET warned = 0", [])?;
+            conn.execute("DELETE FROM money_transactions", [])
+        }
     }
 }

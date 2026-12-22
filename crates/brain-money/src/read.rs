@@ -341,8 +341,9 @@ impl Columns {
             bail!(
                 "line {line}: its id is empty, though the mapping names an id column, so it \
                  could not be told from the same row given an id later; nothing was kept. \
-                 Import it without --id: where the account already holds this layout read \
-                 with --id, that is a changed mapping, refused until the account is removed"
+                 Name its columns again, leaving out --id: where the account already holds \
+                 this layout read with --id, that is a changed mapping, refused until the \
+                 account is removed"
             );
         }
         Ok(self
@@ -382,7 +383,7 @@ impl Columns {
             words.extend(cell(i)?.split_whitespace());
         }
         let id = match self.id {
-            Some(i) => Some(cell(i)?).filter(|c| !c.is_empty()).map(String::from),
+            Some(i) => Some(cell(i)?.to_string()),
             None => None,
         };
         Some((amount, words.join(" "), id))
@@ -396,9 +397,21 @@ fn text(bytes: &[u8]) -> anyhow::Result<Cow<'_, str>> {
         bail!("this file is saved as UTF-16: save it as CSV in UTF-8 and import that");
     }
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    // Only the bytes that are not UTF-8 are read as Windows-1252: one broken byte does not
+    // change how every other payee in the file reads, which would match nothing held.
     Ok(match std::str::from_utf8(bytes) {
         Ok(text) => Cow::Borrowed(text),
-        Err(_) => Cow::Owned(bytes.iter().map(|&b| windows_1252(b)).collect()),
+        Err(_) => Cow::Owned(
+            bytes
+                .utf8_chunks()
+                .flat_map(|chunk| {
+                    chunk
+                        .valid()
+                        .chars()
+                        .chain(chunk.invalid().iter().map(|&b| windows_1252(b)))
+                })
+                .collect(),
+        ),
     })
 }
 
@@ -425,7 +438,8 @@ fn records(bytes: &[u8]) -> anyhow::Result<Vec<(u64, Vec<String>)>> {
         .from_reader(text.as_bytes());
     let bytes = text.as_bytes();
     // The line a record starts on, counted from its byte: the reader's own count runs one short
-    // after a Windows line end, and names a record after blank lines too early.
+    // after a Windows line end, names a record after blank lines too early, and does not count
+    // a carriage return alone, which an old Mac export ends its lines with.
     let (mut at, mut line) = (0, 1u64);
     let mut out = Vec::new();
     for record in reader.records() {
@@ -434,9 +448,11 @@ fn records(bytes: &[u8]) -> anyhow::Result<Vec<(u64, Vec<String>)>> {
         while bytes.get(start).is_some_and(|b| *b == b'\r' || *b == b'\n') {
             start += 1;
         }
-        line += bytes[at.min(start)..start]
+        let skipped = &bytes[at.min(start)..start];
+        line += skipped
             .iter()
-            .filter(|b| **b == b'\n')
+            .enumerate()
+            .filter(|&(i, b)| *b == b'\n' || (*b == b'\r' && skipped.get(i + 1) != Some(&b'\n')))
             .count() as u64;
         at = start;
         // A line break is kept, so a quote left open is seen in the cell it joined.
@@ -506,35 +522,61 @@ impl Money {
         account: &str,
         now_ms: i64,
     ) -> anyhow::Result<Imported> {
-        self.must_be_on()?;
         let account = account_label(account)?;
         let mapping = mapping.map(checked).transpose()?;
         let records = records(bytes)?;
-        // The row the header is on, its mapping, and whether the mapping is new.
+        // The file is read first; then one change, taken at the start, looks up the switch, the
+        // kept mapping and everything held, once, so nothing it judges can change under it.
+        self.transaction(|| self.import_in(&records, mapping, &account, now_ms))
+    }
+
+    fn import_in(
+        &self,
+        records: &[(u64, Vec<String>)],
+        mapping: Option<Mapping>,
+        account: &str,
+        now_ms: i64,
+    ) -> anyhow::Result<Imported> {
+        self.must_be_on()?;
+        // The row the header is on, its mapping, and the mapping kept for it before, if any.
         let mut found = None;
         for (at, (_, cells)) in records.iter().take(HEADER_WITHIN).enumerate() {
-            let (m, new) = match &mapping {
-                Some(m) => (m.clone(), true),
-                None => match self.kept_layout(cells, &account)? {
-                    Some(m) => (m, false),
+            let (m, before) = match &mapping {
+                Some(m) => (m.clone(), None),
+                None => match self.kept_layout(cells, account)? {
+                    Some(m) => (m.clone(), Some(m)),
                     None => continue,
                 },
             };
             if let Some(columns) = Columns::find(cells, &m) {
-                found = Some((at, m, columns, new));
+                found = Some((at, m, columns, before));
                 break;
             }
         }
-        let Some((at, kept, columns, new)) = found else {
+        let Some((at, kept, mut columns, before)) = found else {
             if mapping.is_some() {
                 bail!("no row in the first {HEADER_WITHIN} records holds every column named");
             }
             return Err(Unknown.into());
         };
-        let header = header_key(&records[at].1);
+        let (header_line, header_cells) = &records[at];
+        // A quote left open in the header joins the rows after it into the header.
+        if header_cells.iter().any(|c| c.contains(['\n', '\r'])) {
+            bail!(
+                "line {header_line}: a quote opened in the header is closed on a later line, or \
+                 never, so rows are joined in one cell; nothing was kept, the mapping neither"
+            );
+        }
+        let header = header_key(header_cells);
+        let new = mapping.is_some();
+        let before = if new {
+            self.kept_layout(header_cells, account)?
+        } else {
+            before
+        };
         if let Some(twice) = kept_columns(&kept)
             .into_iter()
-            .find(|name| records[at].1.iter().filter(|c| c == name).count() > 1)
+            .find(|name| header_cells.iter().filter(|c| c == name).count() > 1)
         {
             bail!(
                 "the header names the column {twice} twice, so brain cannot tell which to read; \
@@ -543,7 +585,7 @@ impl Money {
         }
         let decimals = currency::decimals(&kept.currency).context("the kept currency")?;
         let mut done = Imported {
-            account: account.clone(),
+            account: account.to_string(),
             currency: kept.currency.clone(),
             ..Imported::default()
         };
@@ -555,6 +597,14 @@ impl Money {
             .first()
             .map(|(_, c)| c.len())
             .filter(|len| data.iter().all(|(_, c)| c.len() == *len));
+        // The header's own trailing commas count only where no row stops short of them: a row
+        // that does is from a bank that does not end its rows so, and a longer one is shifted.
+        if data
+            .iter()
+            .any(|(_, c)| c.len() >= columns.width && c.len() < columns.cells)
+        {
+            columns.cells = columns.width;
+        }
         let mut rows = Vec::new();
         for (line, cells) in &data {
             done.read += 1;
@@ -565,8 +615,13 @@ impl Money {
             }
         }
         if rows.is_empty() && !done.refused.is_empty() {
+            // Said only where a row was longer than the header and empty past it: a trailing
+            // comma with no common length is then the likely cause, not the amounts.
+            let ends = data.iter().any(|(_, c)| {
+                c.len() > columns.width && c[columns.width..].iter().all(String::is_empty)
+            });
             let odd = data.windows(2).find(|w| w[0].1.len() != w[1].1.len());
-            let because = odd.map_or(String::new(), |w| {
+            let because = odd.filter(|_| ends).map_or(String::new(), |w| {
                 format!(
                     " Line {} has another number of cells than line {}, so no common end of row \
                      could be found.",
@@ -585,14 +640,15 @@ impl Money {
             {
                 bail!(
                     "lines {first} and {}: the same id twice in one file, so its column may not \
-                     be the bank's transaction id; nothing was kept. Map this layout without \
-                     --id, or with the column that names each transaction once",
+                     be the bank's transaction id; nothing was kept. Name this file's columns \
+                     again, leaving out --id, or naming as --id the column that names each \
+                     transaction once",
                     row.line
                 );
             }
         }
         // Whether every date would also read month first: said once for a layout, and only while
-        // the account holds no day past the 12th that would settle it.
+        // that layout holds no day past the 12th that would settle it.
         let date = columns.date;
         let both_ways = kept.date_format.starts_with('d') && !rows.is_empty() && {
             let cells: HashMap<u64, &str> = records
@@ -604,126 +660,122 @@ impl Money {
         };
         let key = |r: &Row| (r.day, r.amount, matched(&r.description));
         let quoted = format!("\"{account}\"");
-        // Every check of what is held runs inside the change, so two imports at once cannot both
-        // pass it.
-        self.transaction(|| {
-            let before = self.kept_layout(&records[at].1, &account)?;
-            if new
-                && let Some(before) = &before
-                && *before != kept
-                && self.holds(&account)?
-            {
-                bail!(
-                    "{quoted} already holds records read by another mapping of this layout, so \
-                     these would sit beside them; nothing was kept. To read them again another \
-                     way, remove that account first (brain money remove --account {quoted}), \
-                     which removes everything it holds, and import its files again"
-                );
-            }
-            // A row read by another layout may differ in its words, sign or id from the same
-            // transaction read by this one, so it is matched by nothing: no file is read over a
-            // day the account holds from another layout, whichever was first.
-            if let (Some(first), Some(last)) = (
-                rows.iter().map(|r| r.day).min(),
-                rows.iter().map(|r| r.day).max(),
-            ) && let Some((from, to, days)) =
-                self.other_layout(&account, &header, first, last)?
-            {
-                let unit = if days == 1 { "day" } else { "days" };
-                bail!(
-                    "{quoted} holds records read by another layout on {days} {unit} from {from} \
-                     to {to}, inside this file's days, so its rows would be counted twice; nothing \
-                     was kept. Import only files whose days do not overlap the days held from \
-                     another layout; a day held in part needs a look against the bank. To start \
-                     over in one layout, remove the account (brain money remove --account \
-                     {quoted}) and import files whose days do not overlap one another"
-                );
-            }
-            let warned: bool = before.is_some()
-                && self.conn.query_row(
-                    "SELECT warned FROM money_layouts WHERE header = ?1 AND account = ?2",
-                    params![header, account],
-                    |r| r.get(0),
-                )?;
-            if new {
-                self.conn.execute(
-                    "INSERT INTO money_layouts(header, account, mapping) VALUES (?1, ?2, ?3)
-                     ON CONFLICT(header, account) DO UPDATE SET mapping = excluded.mapping,
-                     warned = CASE WHEN mapping = excluded.mapping THEN warned ELSE 0 END",
-                    params![header, account, serde_json::to_string(&kept)?],
-                )?;
-            }
-            let changed = new && before.as_ref() != Some(&kept);
-            if both_ways && (changed || !warned) && !self.past_the_12th(&account)? {
-                done.both_ways = true;
-                self.conn.execute(
-                    "UPDATE money_layouts SET warned = 1 WHERE header = ?1 AND account = ?2",
-                    params![header, account],
-                )?;
-            }
-            // How many more of each match there is room for: this file's count less the held.
-            let mut room: HashMap<_, i64> = HashMap::new();
-            for row in rows.iter().filter(|r| r.id.is_none()) {
-                *room.entry(key(row)).or_default() += 1;
-            }
-            for ((day, amount, matched), n) in &mut room {
-                *n -= self.conn.query_row(
-                    "SELECT count(*) FROM money_transactions WHERE account = ?1 AND day = ?2
-                     AND currency = ?3 AND amount = ?4 AND matched = ?5 AND bank_id IS NULL",
-                    params![account, day.to_string(), kept.currency, amount, matched],
-                    |r| r.get::<_, i64>(0),
-                )?;
-            }
-            for row in &rows {
-                let add = match &row.id {
-                    Some(id) => {
-                        let held: Option<(String, String, i64)> = self
-                            .conn
-                            .query_row(
-                                "SELECT day, currency, amount FROM money_transactions
-                                 WHERE account = ?1 AND bank_id = ?2",
-                                params![account, id],
-                                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                            )
-                            .optional()?;
-                        let this = (row.day.to_string(), kept.currency.clone(), row.amount);
-                        match held {
-                            Some(held) if held != this => bail!(clash(row.line)),
-                            Some(_) => false,
-                            None => true,
-                        }
+        if let Some(before) = &before
+            && *before != kept
+            && self.holds(account, &header)?
+        {
+            bail!(
+                "{quoted} already holds records read by another mapping of this layout, so these \
+                 would sit beside them; nothing was kept. To read them again another way, remove \
+                 that account first (brain money remove --account {quoted}), which removes \
+                 everything it holds, and import its files again"
+            );
+        }
+        // A row read by another layout may differ in its words, sign or id from the same
+        // transaction read by this one, so it is matched by nothing: no file is read over a day
+        // the account holds from another layout, whichever was first.
+        if let (Some(first), Some(last)) = (
+            rows.iter().map(|r| r.day).min(),
+            rows.iter().map(|r| r.day).max(),
+        ) && let Some((from, to, days)) = self.other_layout(account, &header, first, last)?
+        {
+            let held = if days == 1 {
+                format!("on {from}")
+            } else {
+                format!("on {days} days from {from} to {to}")
+            };
+            bail!(
+                "{quoted} holds records read by another layout {held}, inside this file's days, \
+                 so its rows would be counted twice; nothing was kept. Import only files whose \
+                 days do not overlap the days held from another layout; a day held in part needs \
+                 a look against the bank. To start over in one layout, remove the account (brain \
+                 money remove --account {quoted}) and import the new layout's files first, then \
+                 older files whose days do not overlap them"
+            );
+        }
+        if new {
+            self.conn.execute(
+                "INSERT INTO money_layouts(header, account, mapping) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(header, account) DO UPDATE SET mapping = excluded.mapping",
+                params![header, account, serde_json::to_string(&kept)?],
+            )?;
+        }
+        // A layout marked warned holds records of its own, which removal unmarks and a changed
+        // mapping cannot be taken over, so the mark is read as it stands now.
+        let warned: bool = self.conn.query_row(
+            "SELECT warned FROM money_layouts WHERE header = ?1 AND account = ?2",
+            params![header, account],
+            |r| r.get(0),
+        )?;
+        if both_ways && !warned && !self.past_the_12th(account, &header)? {
+            done.both_ways = true;
+            self.conn.execute(
+                "UPDATE money_layouts SET warned = 1 WHERE header = ?1 AND account = ?2",
+                params![header, account],
+            )?;
+        }
+        // How many more of each match there is room for: this file's count less the held.
+        let mut room: HashMap<_, i64> = HashMap::new();
+        for row in rows.iter().filter(|r| r.id.is_none()) {
+            *room.entry(key(row)).or_default() += 1;
+        }
+        for ((day, amount, matched), n) in &mut room {
+            *n -= self.conn.query_row(
+                "SELECT count(*) FROM money_transactions WHERE account = ?1 AND day = ?2
+                 AND currency = ?3 AND amount = ?4 AND matched = ?5 AND bank_id IS NULL",
+                params![account, day.to_string(), kept.currency, amount, matched],
+                |r| r.get::<_, i64>(0),
+            )?;
+        }
+        for row in &rows {
+            let add = match &row.id {
+                Some(id) => {
+                    let held: Option<(String, String, i64)> = self
+                        .conn
+                        .query_row(
+                            "SELECT day, currency, amount FROM money_transactions
+                             WHERE account = ?1 AND bank_id = ?2",
+                            params![account, id],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        )
+                        .optional()?;
+                    let this = (row.day.to_string(), kept.currency.clone(), row.amount);
+                    match held {
+                        Some(held) if held != this => bail!(clash(row.line)),
+                        Some(_) => false,
+                        None => true,
                     }
-                    None => {
-                        let n = room.get_mut(&key(row)).context("a row's match")?;
-                        *n -= 1;
-                        *n >= 0
-                    }
-                };
-                let added = add
-                    && self.conn.execute(
-                        "INSERT OR IGNORE INTO money_transactions(account, day, currency, amount,
-                         description, matched, bank_id, layout, imported_ms)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                        params![
-                            account,
-                            row.day.to_string(),
-                            kept.currency,
-                            row.amount,
-                            row.description,
-                            matched(&row.description),
-                            row.id,
-                            header,
-                            now_ms
-                        ],
-                    )? == 1;
-                if added {
-                    done.added += 1;
-                } else {
-                    done.held += 1;
                 }
+                None => {
+                    let n = room.get_mut(&key(row)).context("a row's match")?;
+                    *n -= 1;
+                    *n >= 0
+                }
+            };
+            let added = add
+                && self.conn.execute(
+                    "INSERT OR IGNORE INTO money_transactions(account, day, currency, amount,
+                     description, matched, bank_id, layout, imported_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        account,
+                        row.day.to_string(),
+                        kept.currency,
+                        row.amount,
+                        row.description,
+                        matched(&row.description),
+                        row.id,
+                        header,
+                        now_ms
+                    ],
+                )? == 1;
+            if added {
+                done.added += 1;
+            } else {
+                done.held += 1;
             }
-            Ok(done)
-        })
+        }
+        Ok(done)
     }
 
     /// The first and last day, and how many days, `account` holds a record read by a layout
@@ -747,21 +799,22 @@ impl Money {
         })
     }
 
-    /// Whether `account` holds a record on a day past the 12th, which reads one way only.
-    fn past_the_12th(&self, account: &str) -> anyhow::Result<bool> {
+    /// Whether `account` holds a record read by the layout `header` on a day past the 12th,
+    /// which settles that layout's order of day and month; another layout's says nothing of it.
+    fn past_the_12th(&self, account: &str, header: &str) -> anyhow::Result<bool> {
         Ok(self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM money_transactions WHERE account = ?1
+            "SELECT EXISTS(SELECT 1 FROM money_transactions WHERE account = ?1 AND layout = ?2
              AND CAST(substr(day, 9, 2) AS INTEGER) > 12)",
-            [account],
+            params![account, header],
             |r| r.get(0),
         )?)
     }
 
-    /// Whether `account` holds a record.
-    fn holds(&self, account: &str) -> anyhow::Result<bool> {
+    /// Whether `account` holds a record read by the layout `header`.
+    fn holds(&self, account: &str, header: &str) -> anyhow::Result<bool> {
         Ok(self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM money_transactions WHERE account = ?1)",
-            [account],
+            "SELECT EXISTS(SELECT 1 FROM money_transactions WHERE account = ?1 AND layout = ?2)",
+            params![account, header],
             |r| r.get(0),
         )?)
     }
@@ -771,8 +824,9 @@ impl Money {
 fn clash(line: u64) -> String {
     format!(
         "line {line}: its id is the id of a held transaction with another day, amount or \
-         currency; nothing was kept. If the bank corrected the row, remove the account and \
-         import its files again"
+         currency; nothing was kept. If the bank corrected the row, download the account's \
+         files from the bank again, so that none holds the old row, then remove the account \
+         and import those"
     )
 }
 

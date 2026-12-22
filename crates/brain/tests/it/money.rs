@@ -562,7 +562,7 @@ fn the_both_ways_reply_names_only_what_exists() {
 /// Money is named to an assistant only once the person has turned it on and let the assistant
 /// read its totals, and the off reply does not name the command that turns it on.
 #[test]
-fn the_money_tool_is_listed_only_while_money_is_on() {
+fn the_money_tool_is_listed_only_while_money_and_the_assistant_are_on() {
     let h = Home::new();
     h.init();
     let mut m = Mcp::start(&h);
@@ -697,8 +697,8 @@ fn a_removal_says_when_the_log_is_still_held() {
         assert!(
             said.starts_with(&format!("money: {removed} records removed"))
                 && said.contains(
-                    "Their old pages are still in brain's files while another brain process \
-                     reads them; run this again in a minute."
+                    "Old pages of removed records may still be in brain's files while another \
+                     brain process reads them; run this again in a minute."
                 ),
             "{said}"
         );
