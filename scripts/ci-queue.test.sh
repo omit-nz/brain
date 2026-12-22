@@ -147,6 +147,8 @@ if [ -z "${CI_YML:-}" ]; then
     's/^        exclude: .*/&\
         "include": [{os: macos-15}]/' \
     's/^        exclude: .*/&\
+        '"'"'include'"'"' : [{os: macos-15}]/' \
+    's/^        exclude: .*/&\
     container: macos-26/' \
     '/^    types: /{h;d;}; /^  merge_group:$/{p;x;}' \
     's/^  wasm:$/  extra: # a comment\
