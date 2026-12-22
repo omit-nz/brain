@@ -1,3 +1,4 @@
+mod forget;
 mod gate;
 mod rules;
 mod scrub;

@@ -5,7 +5,7 @@ use anyhow::{Context, bail};
 use brain_index::db::{self, Migrations};
 use brain_index::files;
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Lock, create_dir_private};
+use brain_platform::fs::{Lock, create_dir_private, exclude_from_backup};
 use brain_platform::screen::normalise_host;
 use rusqlite::{Connection, OptionalExtension, params};
 use zeroize::Zeroizing;
@@ -13,6 +13,8 @@ use zeroize::Zeroizing;
 use crate::keys::Keys;
 use crate::scrub::{scrub_title, scrub_url};
 use crate::types::{Kind, Never, NewSegment};
+
+mod forget;
 
 pub const MIGRATIONS: &Migrations = &Migrations {
     namespace: "screen",
@@ -31,13 +33,23 @@ pub struct Store {
 impl Store {
     /// Opens the store in the data folder of `dirs`, under its key in `keys`. The first open makes
     /// the key and keeps it before the file is made; a key that cannot be read, or a store whose
-    /// key is gone, opens nothing and makes no file.
+    /// key is gone, opens nothing and makes no file. Before the file is first made its folder is
+    /// kept out of backups, so the file and every WAL made beside it later are covered.
     pub fn open(dirs: &Dirs, keys: &impl Keys) -> anyhow::Result<Store> {
         let path = dirs.data.join(files::SCREEN);
         let key = match load(keys)? {
             Some(key) => key,
             None => first_key(dirs, keys)?,
         };
+        if !path
+            .try_exists()
+            .with_context(|| format!("looking for {}", path.display()))?
+        {
+            let dir = dirs.data.join(files::SCREEN_DIR);
+            create_dir_private(&dir)?;
+            exclude_from_backup(&dir)
+                .with_context(|| format!("keeping {} out of backups", dir.display()))?;
+        }
         let conn = db::open_keyed(&path, MIGRATIONS, &key)?;
         Ok(Store { conn })
     }
@@ -224,11 +236,19 @@ fn first_key(dirs: &Dirs, keys: &impl Keys) -> anyhow::Result<Zeroizing<Vec<u8>>
 }
 
 fn never_key(kind: Kind, key: &str) -> anyhow::Result<String> {
+    // A site written as its hosts, `*.bank.example` or `.bank.example`, is its domain: a rule
+    // covers the hosts under it.
     let key = match kind {
-        Kind::Site => normalise_host(key.trim()),
+        Kind::Site => {
+            let key = key.trim();
+            let key = key.strip_prefix('*').unwrap_or(key);
+            normalise_host(key.strip_prefix('.').unwrap_or(key))
+        }
         _ => key.trim().to_string(),
     };
-    if key.is_empty() || (kind == Kind::Site && !key.contains('.')) {
+    // A site is its domain alone: an address, a path or a wildcard would match no host.
+    let not_a_domain = !key.contains('.') || key.contains(['/', '?', '#', '@', ' ', '*']);
+    if key.is_empty() || (kind == Kind::Site && not_a_domain) {
         bail!("{key:?} names no {}", kind.as_str());
     }
     Ok(key)

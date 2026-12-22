@@ -19,6 +19,10 @@ serde_json.workspace = true
 zeroize = "1"
 
 [dev-dependencies]
+# The forget tests decrypt the store's pages to look for a deleted row's bytes, as SQLCipher
+# writes them: AES-256-CBC under the raw key.
+aes = "0.9"
+cbc = "0.2"
 tempfile.workspace = true
 
 [[test]]

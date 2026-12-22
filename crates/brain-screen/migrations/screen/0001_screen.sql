@@ -22,7 +22,9 @@ CREATE TABLE screen_pauses (
 );
 CREATE TABLE screen_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 -- A delete whose bytes a reader kept in the file: the next checkpoint finishes it.
-CREATE TABLE screen_purges (id INTEGER PRIMARY KEY, requested_at INTEGER NOT NULL);
+-- AUTOINCREMENT: an id is never used twice, so a row written during a checkpoint is never taken
+-- for one the checkpoint finished.
+CREATE TABLE screen_purges (id INTEGER PRIMARY KEY AUTOINCREMENT, requested_at INTEGER NOT NULL);
 
 -- A request to mark the moment, which the daemon folds onto the stretch it falls in.
 CREATE TABLE screen_marks (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, tag TEXT);
