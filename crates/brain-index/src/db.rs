@@ -450,7 +450,8 @@ pub(crate) fn copy_pages(path: &Path, to: &Path) -> anyhow::Result<()> {
     })
 }
 
-/// Has `write` fill a private file beside `to`, then puts it in `to`'s place.
+/// Has `write` fill a private file beside `to`, then puts it in `to`'s place. One that fails
+/// takes its file away again; a start clears what a cut run left.
 fn beside(to: &Path, write: impl FnOnce(&Path) -> anyhow::Result<()>) -> anyhow::Result<()> {
     let mut tmp = to.as_os_str().to_owned();
     tmp.push(format!(".tmp.{}", std::process::id()));
@@ -458,7 +459,10 @@ fn beside(to: &Path, write: impl FnOnce(&Path) -> anyhow::Result<()>) -> anyhow:
     let (dir, name) = (tmp.parent().unwrap_or(Path::new(".")), tmp.file_name());
     remove(&tmp)?;
     ensure_private_file(dir, Path::new(name.context("a database path has a name")?))?;
-    write(&tmp)?;
+    if let Err(e) = write(&tmp) {
+        let _ = remove(&tmp);
+        return Err(e);
+    }
     replace_file(&tmp, to)?;
     Ok(())
 }
@@ -708,4 +712,21 @@ fn migrate(
     }
     tx.commit()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A write that fails leaves nothing beside where it was going.
+    #[test]
+    fn a_write_that_fails_leaves_no_file_beside() {
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("copy.db");
+
+        assert!(beside(&to, |_| anyhow::bail!("cut short")).is_err());
+
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
 }
