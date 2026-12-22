@@ -57,6 +57,7 @@ windows = { version = "0.62", default-features = false, features = ["Win32_Found
 
 [dev-dependencies]
 brain-platform = { path = ".", features = ["secret"] }
+memmap2.workspace = true
 
 # The hidden prompt's test reads through a pseudo-terminal, so its terminal modes are real ones.
 [target.'cfg(unix)'.dev-dependencies]
