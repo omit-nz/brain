@@ -559,6 +559,7 @@ Open: `brain hours` prints the same spans, and an AI with a shell can run it. Re
 
 - [ ] Step 1: the script runs spec section 7's steps, each printing `reached <n>` and pass or fail, counts only; on Linux it starts Xvfb, an AT-SPI bus, a tray host and gnome-keyring first, and runs once under Xvfb and once under headless GNOME. It times a mark from the click to its `screen_marks` row (Done means 5).
 - [ ] Step 2: run on the Mac, the Windows machine and a Linux cloud session through the real install path; ledger `Live check: real screen <machine>: <result>`.
+- [ ] Step 2b: on the Windows machine also settle what source reading could not (PR 281's second read): `brain stop` leaves no `brain.exe` under `conhost.exe` and a stop followed at once by a start leaves it running; a daemon run update swaps `brain-current` while its own daemon runs from it; no console window flashes from the tray's commands.
 - [ ] Step 3: set `brain_screen::READY` true, add the screen bullets to `docs/limits.md` with their tests, and move the README lines from planned to the release; commit `feat: screen context is released after the real-screen check on three machines`.
 
 ## Library contract tables
