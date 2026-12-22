@@ -465,13 +465,23 @@ fn a_named_watch_under_a_suffixed_name_keeps_a_post_for_it() {
     assert!(w.next(BOUND).unwrap().contains("For ana, from bo"));
 }
 
+/// A slip that says `says`, ending as brain ends each: with the path of its ask, which is open.
+fn put_slip(h: &Home, name: &str, id: &str, says: &str) {
+    let ask = "rooms/lane-bo/20261206T051342Z-ask.md";
+    h.put(ask, "For ana: the export is in.\n");
+    let of = "slip_of: 0193a000-0000-7000-8000-000000000002";
+    let slip = format!("---\nid: {id}\nauthor: brain\n{of}\nowes: ana\n---\n{says} Post: {ask}\n");
+    put(h, name, slip.as_bytes());
+}
+
 #[test]
 fn a_named_watch_keeps_a_slip_for_an_earlier_session_of_its_name() {
     let h = home();
-    put(
+    put_slip(
         &h,
         "20261206T072436Z-slip.md",
-        b"---\nid: 0193a000-0000-7000-8000-000000000001\nauthor: brain\nslip_of: 0193a000-0000-7000-8000-000000000002\nowes: ana\n---\nSlip: bo [c4e2a9] asked ana in lane-bo at 2026-12-06T05:13:42Z, and ana has not been shown it.\n",
+        "0193a000-0000-7000-8000-000000000001",
+        "Slip: bo [c4e2a9] asked ana in lane-bo at 2026-12-06T05:13:42Z, and ana has not been shown it.",
     );
     let w = Watch::start(&h, &["--as", "bo [d1e2f3]", "--named"], &[]);
     assert!(
@@ -484,10 +494,11 @@ fn a_named_watch_keeps_a_slip_for_an_earlier_session_of_its_name() {
 #[test]
 fn a_named_watch_whose_name_is_only_a_suffix_keeps_no_slip() {
     let h = home();
-    put(
+    put_slip(
         &h,
         "20261206T072436Z-slip.md",
-        b"---\nid: 0193a000-0000-7000-8000-000000000001\nauthor: brain\nslip_of: 0193a000-0000-7000-8000-000000000002\nowes: ana\n---\nSlip: bo [c4e2a9] asked ana in lane-bo at 2026-12-06T05:13:42Z, and ana has not been shown it.\n",
+        "0193a000-0000-7000-8000-000000000001",
+        "Slip: bo [c4e2a9] asked ana in lane-bo at 2026-12-06T05:13:42Z, and ana has not been shown it.",
     );
     let w = Watch::start(&h, &["--as", "[d1e2f3]", "--named"], &[]);
     assert_eq!(w.next(Duration::from_secs(2)), None);
@@ -497,15 +508,17 @@ fn a_named_watch_whose_name_is_only_a_suffix_keeps_no_slip() {
 #[test]
 fn a_watch_as_brain_hears_a_slip_that_names_it_and_no_other() {
     let h = home();
-    put(
+    put_slip(
         &h,
         "20261206T072436Z-other.md",
-        b"---\nid: 0193a000-0000-7000-8000-000000000001\nauthor: brain\nslip_of: 0193a000-0000-7000-8000-000000000002\nowes: ana\n---\nSlip: bo asked ana in lane-bo at 2026-12-06T05:13:42Z, and ana has not been shown it.\n",
+        "0193a000-0000-7000-8000-000000000001",
+        "Slip: bo asked ana in lane-bo at 2026-12-06T05:13:42Z, and ana has not been shown it.",
     );
-    put(
+    put_slip(
         &h,
         "20261206T072437Z-mine.md",
-        b"---\nid: 0193a000-0000-7000-8000-000000000003\nauthor: brain\nslip_of: 0193a000-0000-7000-8000-000000000004\nowes: ana\n---\nSlip: brain asked ana in lane-brain at 2026-12-06T05:13:42Z, and ana has not been shown it.\n",
+        "0193a000-0000-7000-8000-000000000003",
+        "Slip: brain asked ana in lane-brain at 2026-12-06T05:13:42Z, and ana has not been shown it.",
     );
     let w = Watch::start(&h, &["--as", "brain", "--named"], &[]);
     let line = w.next(BOUND).expect("its own slip was not printed");

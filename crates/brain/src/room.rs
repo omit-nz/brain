@@ -18,8 +18,8 @@ use brain_note::{
     COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, Split, Vault, kept_from_ai, rel_key, text_of,
 };
 use brain_platform::fs::{
-    Lock, Privacy, create_dir_private, create_new, is_folder, is_link, write_atomic,
-    write_atomic_unsynced,
+    Lock, Privacy, create_dir_private, create_new, entries_but_files, is_folder, is_link,
+    write_atomic, write_atomic_unsynced,
 };
 use clap::ValueEnum;
 use jiff::Timestamp;
@@ -59,10 +59,10 @@ pub(crate) fn open_to_models(vault: &Vault, post: &Post) -> bool {
         return false;
     }
     if m.slip_of.is_some() {
-        // A slip that quotes its ask's title ends `Post: <the ask's path>`; one from before slips
-        // quoted it names only who asked whom, where and when.
+        // A slip ends `Post: <the ask's path>`. One that does not was changed by hand, and names
+        // no ask to judge it by.
         return (m.body.trim_end().rsplit_once("Post: "))
-            .is_none_or(|(_, rel)| ask_open(vault, rel));
+            .is_some_and(|(_, rel)| ask_open(vault, rel));
     }
     match &m.copy_of {
         Some(of) => original_open(vault, &post.file, m, of),
@@ -83,7 +83,8 @@ pub(crate) fn ask_open(vault: &Vault, rel: &str) -> bool {
 }
 
 /// Whether the original `of` of the copy `m` in `file` reads and is not tagged: in the room the
-/// copy names, written in the same second and, unless that name was taken, under the same name.
+/// copy names, written in the same second and, unless that name was taken, under the same name. A
+/// copy or a slip is no original, since either repeats a post it is not judged by here.
 fn original_open(vault: &Vault, file: &str, m: &Message, of: &str) -> bool {
     let (Some(room), Some(second)) = (&m.posted_in, file.get(..16)) else {
         return false;
@@ -91,16 +92,21 @@ fn original_open(vault: &Vault, file: &str, m: &Message, of: &str) -> bool {
     if check_room(room).is_err() {
         return false;
     }
-    let open = |name: &str| read_post(vault, room, name).is_ok_and(|o| o.id == *of && !o.no_ai);
-    if open(file) {
-        return true;
+    // Whether the post `name` is open, where it is the original.
+    let judged = |name: &str| {
+        (read_post(vault, room, name).ok())
+            .filter(|o| o.id == *of)
+            .map(|o| !o.no_ai && o.copy_of.is_none() && o.slip_of.is_none())
+    };
+    if let Some(open) = judged(file) {
+        return open;
     }
     let Ok(names) = post_names(vault, room) else {
         return false;
     };
     (names.iter())
         .filter(|n| n.starts_with(second) && *n != file)
-        .any(|n| open(n))
+        .any(|n| judged(n) == Some(true))
 }
 pub(crate) const ROOMS: &str = "rooms";
 /// Where each reader of a room keeps its lock, its watch mark and its last-read stamp.
@@ -1079,8 +1085,9 @@ pub fn list(vault: &Vault) -> anyhow::Result<Vec<RoomInfo>> {
 /// hold is open only where both are.
 pub(crate) struct PostIds {
     pub open: HashMap<String, bool>,
-    /// Whether every room was listed, every post read, and every post kept from models said its
-    /// id. Where one did not, an id this does not hold may be that post's, which may say `no-ai`.
+    /// Whether every room was listed, every post read, none was a link, which no room reads, and
+    /// every post kept from models said its id. Where one was not or did not, an id this does not
+    /// hold may be that post's, which may say `no-ai`.
     pub whole: bool,
 }
 
@@ -1088,11 +1095,19 @@ pub(crate) struct PostIds {
 pub(crate) fn ids_open_to_models(vault: &Vault) -> anyhow::Result<PostIds> {
     let mut out: HashMap<String, bool> = HashMap::new();
     let mut whole = true;
-    for room in room_names(vault)? {
+    for (room, at) in named(vault)? {
+        if is_link(&at) {
+            whole = false;
+            continue;
+        }
+        if !is_folder(&at) {
+            continue;
+        }
         let Ok(names) = post_names(vault, &room) else {
             whole = false;
             continue;
         };
+        whole &= entries_but_files(&at).is_ok_and(|odd| !odd.iter().any(|at| is_link(at)));
         for file in names {
             let post = Post {
                 read: read_post(vault, &room, &file),

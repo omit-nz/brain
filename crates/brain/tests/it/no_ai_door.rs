@@ -2594,3 +2594,84 @@ fn a_name_whose_correction_is_tagged_since_shows_a_model_the_note_it_may_read() 
     let told = shown(&h, "Rose order");
     assert!(told.contains(PLAIN) && !told.contains(SECRET), "{told}");
 }
+
+/// A post at `rel` under the rooms, as another program or a hand would write it.
+fn put_post(h: &Home, rel: &str, front: &str, body: &str) {
+    h.put(
+        &format!("rooms/{rel}"),
+        &format!("---\n{front}\n---\n{body}\n"),
+    );
+}
+
+/// A slip that names no ask, or a copy whose original is itself a copy, cannot be judged by the
+/// post it repeats: only a hand makes one, and it is read to the person alone.
+#[test]
+fn a_slip_or_copy_that_names_no_post_to_judge_is_read_by_no_model() {
+    let h = released();
+    let name = "20260101T000000Z-order.md";
+    let ids: Vec<String> = (0..4).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+    put_post(
+        &h,
+        "squads/20260101T000001Z-slip.md",
+        &format!(
+            "id: {}\nauthor: brain\nslip_of: {}\nowes: ana",
+            ids[0], ids[1]
+        ),
+        &format!("Slip: the {SECRET} was not shown."),
+    );
+    put_post(
+        &h,
+        &format!("lane-bo/{name}"),
+        &format!(
+            "id: {}\nauthor: bo\ncopy_of: {}\nposted_in: squads",
+            ids[2], ids[1]
+        ),
+        &format!("the {SECRET}"),
+    );
+    put_post(
+        &h,
+        &format!("squads/{name}"),
+        &format!(
+            "id: {}\nauthor: bo\ncopy_of: {}\nposted_in: lane-bo",
+            ids[3], ids[2]
+        ),
+        &format!("the {SECRET}"),
+    );
+    h.run(&["room", "post", "--as", "bo", &format!("the {PLAIN}")]);
+    let read = ["room", "read", "--room", "squads"];
+    let told = said(&piped(&h, None, &read));
+    assert!(told.contains(PLAIN) && !told.contains(SECRET), "{told}");
+    let theirs = person(&h, &read);
+    for word in ["was not shown", "bo [unstamped]  the quokkasecret"] {
+        assert!(theirs.contains(word), "{word}: {theirs}");
+    }
+}
+
+/// A room that is a link is read by no one, so the post an earlier reply named may be in it,
+/// tagged since: its id is named to the person alone.
+#[cfg(unix)]
+#[test]
+fn an_earlier_reply_names_no_post_of_a_room_made_a_link_to_a_model() {
+    for whole in [true, false] {
+        let h = released();
+        h.run(&["room", "post", "--as", "bo", &format!("The {PLAIN} order.")]);
+        let [post] = named_with(&h, "squads", PLAIN).try_into().unwrap();
+        let id = post_id(&post);
+        let mut m = serving(&h, None);
+        let (read, _) = m.text("room_read", json!({"room": "squads"}));
+        assert!(read.contains(&id), "{read}");
+        drop(m);
+        super::calls::written(&h, 1);
+        let moved = if whole {
+            h.vault.path().join("rooms/squads")
+        } else {
+            post
+        };
+        let away = h.home.path().join("away");
+        fs::rename(&moved, &away).unwrap();
+        std::os::unix::fs::symlink(&away, &moved).unwrap();
+        let told = said(&piped(&h, None, &["calls", "--json"]));
+        assert!(told.contains("room_read") && !told.contains(&id), "{told}");
+        assert!(person(&h, &["calls", "--json"]).contains(&id));
+    }
+}
