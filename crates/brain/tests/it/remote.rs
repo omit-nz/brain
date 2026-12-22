@@ -115,6 +115,14 @@ impl Serving {
         String::from_utf8_lossy(&back).into_owned()
     }
 
+    #[cfg(unix)]
+    pub(crate) fn signal(&self, name: &str) {
+        let kill = std::process::Command::new("kill")
+            .args([format!("-{name}"), self.child.id().to_string()])
+            .status();
+        assert!(kill.unwrap().success());
+    }
+
     pub(crate) fn stopped_within(&mut self, wait: Duration) -> bool {
         let until = Instant::now() + wait;
         while Instant::now() < until {
@@ -341,6 +349,19 @@ fn a_connection_that_cannot_be_taken_does_not_end_the_server() {
         1,
         "{err}"
     );
+}
+
+/// Ctrl-C, SIGTERM and a closed terminal end it as `brain remote off` does, not where it stands.
+#[cfg(unix)]
+#[test]
+fn every_stop_signal_ends_it_in_order() {
+    let h = gardened();
+    for signal in ["INT", "TERM", "HUP"] {
+        let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+        s.signal(signal);
+        s.wait_for("brain is no longer reachable remotely.");
+        assert!(s.child.wait().unwrap().success(), "{signal}");
+    }
 }
 
 #[test]

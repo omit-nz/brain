@@ -62,7 +62,7 @@ pub struct On {
     pub port: u16,
 }
 
-/// Serves until `brain remote off`, Ctrl-C or the end of the process.
+/// Serves until `brain remote off` or a stop signal (`brain_platform::stop`).
 pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     anyhow::ensure!(
         Config::find(dirs)?.is_some(),
@@ -106,10 +106,14 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
             return Err(e);
         }
     }
+    let stop = {
+        let _in_runtime = runtime.enter();
+        brain_platform::stop::asked()?
+    };
     println!("brain is reachable at {}", app.resource);
     println!("Stop with Ctrl-C or brain remote off.");
     let _ = std::io::stdout().flush();
-    let served = runtime.block_on(serve(listener, app, &dirs.data));
+    let served = runtime.block_on(serve(listener, app, &dirs.data, stop));
     if let Some(ts) = &funnel {
         ts.stop()?;
         brain_platform::fs::remove(&dirs.data.join(FUNNEL))?;
@@ -389,12 +393,12 @@ async fn serve(
     listener: tokio::net::TcpListener,
     app: Arc<App>,
     data: &Path,
+    asked: impl Future<Output = ()>,
 ) -> anyhow::Result<()> {
     let open = Arc::new(tokio::sync::Semaphore::new(CONNECTIONS));
     let mut look = tokio::time::interval(Duration::from_millis(250));
     let stop = data.join(STOP);
-    let ctrl_c = tokio::signal::ctrl_c();
-    tokio::pin!(ctrl_c);
+    tokio::pin!(asked);
     // Whether the failure to take a connection has been said since one was last taken.
     let mut said = false;
     loop {
@@ -433,7 +437,7 @@ async fn serve(
                     drop(permit);
                 });
             }
-            _ = &mut ctrl_c => return Ok(()),
+            _ = &mut asked => return Ok(()),
             _ = look.tick() => {
                 if stop.is_file() {
                     return Ok(());
