@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use brain_index::gpu::{self, SwappableEmbedder, cache_dir};
-use brain_index::rerank::{self, GpuReranker, LocalReranker, Reranker, Swappable, WordOverlap};
+use brain_index::rerank::{self, GpuReranker, LocalReranker, Reranker, Swappable};
 use brain_index::{HashEmbedder, embed};
 use brain_platform::Gpu;
 use ll_core::embed::EmbeddingProvider;
@@ -198,7 +198,7 @@ fn a_linked_models_folder_does_not_keep_the_gpu_from_being_asked() {
     let real = dir.path().join("elsewhere");
     fs::create_dir(&real).unwrap();
     std::os::unix::fs::symlink(&real, dir.path().join("models")).unwrap();
-    let pool = || -> anyhow::Result<Arc<dyn Reranker>> { Ok(Arc::new(WordOverlap)) };
+    let pool = || -> anyhow::Result<Arc<dyn Reranker>> { Ok(Arc::new(rerank::WordOverlap)) };
     let slot = Swappable::new(pool().unwrap(), Box::new(pool));
     let root = dir.path().join("models/directml");
     let made = gpu::run(&slot, &embedder(), Gpu::DirectMl, &root);
