@@ -129,7 +129,15 @@ pub fn sync(
     if let Some(why) = refusal.as_ref().filter(|_| left_out.is_empty()) {
         bail!("{why}");
     }
-    all = memory::hold(dirs, vault, followed, all, &mut skipped)?;
+    // What a pass passes over is told to the person alone, so nothing asks which are held.
+    all = memory::hold(
+        dirs,
+        vault,
+        followed,
+        all,
+        &mut skipped,
+        &mut HashSet::new(),
+    )?;
     let found: Vec<String> = all.iter().map(|s| s.key.clone()).collect();
     let mut archive = Archive::load(dirs)?;
     let mut out = Followed {

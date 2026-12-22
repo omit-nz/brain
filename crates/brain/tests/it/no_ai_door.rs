@@ -2286,6 +2286,60 @@ fn show_tells_a_model_to_update_brain_and_nothing_of_a_damaged_record() {
     }
 }
 
+/// A file passed over because it is a link is followed by no pass and no import, so no model is
+/// told of it: not in status's counts, and not in an import's report. A link to a pipe hangs
+/// neither. The person is told of each.
+#[cfg(unix)]
+#[test]
+fn a_link_passed_over_is_named_and_counted_to_no_model() {
+    use std::os::unix::fs::symlink;
+    let outside = tempfile::tempdir().unwrap();
+    let plain = outside.path().join("plain.md");
+    fs::write(&plain, "# Plain\n\nwords\n").unwrap();
+    let pipe = outside.path().join("pipe.md");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let h = released();
+    h.put(OPEN, "# Plain\n\nwords\n");
+    symlink(&plain, h.vault.path().join("quokkalink.md")).unwrap();
+    symlink(&pipe, h.vault.path().join("quokkapipe.md")).unwrap();
+    h.run(&["index"]);
+    let status = said(&piped(&h, None, &["status"]));
+    assert!(!status.contains("skipped"), "{status}");
+    let theirs = person(&h, &["status"]);
+    assert!(
+        theirs.contains("skipped") && theirs.contains(": 2"),
+        "{theirs}"
+    );
+
+    let src = tempfile::tempdir().unwrap();
+    symlink(&plain, src.path().join("quokkalink.md")).unwrap();
+    symlink(&pipe, src.path().join("quokkapipe.md")).unwrap();
+    let projects = tempfile::tempdir().unwrap();
+    let memory = projects.path().join("-proj/memory");
+    fs::create_dir_all(&memory).unwrap();
+    symlink(&plain, memory.join("quokkamemory.md")).unwrap();
+    symlink(outside.path().join("gone.md"), memory.join("quokkagone.md")).unwrap();
+    let args = [
+        "import",
+        "learning-loop",
+        "--from",
+        src.path().to_str().unwrap(),
+        "--memory",
+        projects.path().to_str().unwrap(),
+        "--dry-run",
+    ];
+    let told = said(&piped(&h, None, &args));
+    assert!(
+        !told.contains("quokka") && told.contains(" 0 skipped"),
+        "{told}"
+    );
+    let theirs = person(&h, &args);
+    for name in ["quokkalink", "quokkapipe", "quokkamemory", "quokkagone"] {
+        assert!(theirs.contains(name), "{name}: {theirs}");
+    }
+}
+
 /// A note an earlier reply named, tagged since and then gone, or made one no pass reads, before a
 /// pass read the tag: the store still says untagged, and its id is named to the person alone.
 #[test]

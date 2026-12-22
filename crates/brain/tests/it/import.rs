@@ -758,13 +758,25 @@ fn a_linked_memory_file_is_skipped_and_named() {
     )
     .unwrap();
     let mem = i.mem.path().to_str().unwrap().to_string();
+    // Named to the person: a model is told of no link, which brain follows no more to look for a
+    // tag than to copy it.
     let out = i.import(&["--memory", &mem]);
+    assert!(!out.contains("reference_twin.md"), "{out}");
     assert!(
         !i.h.vault
             .path()
             .join("working-memory/solo/reference_twin.md")
             .exists()
     );
+    let args = [
+        "import",
+        "learning-loop",
+        "--from",
+        i.src(),
+        "--memory",
+        &mem,
+    ];
+    let out = i.h.person(&args);
     assert!(out.contains("reference_twin.md"), "{out}");
 }
 

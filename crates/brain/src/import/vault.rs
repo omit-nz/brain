@@ -7,10 +7,10 @@ use brain_note::{Entry, Frontmatter, Place, Skip, Split, Vault, rel_key};
 use std::collections::HashSet;
 use std::path::Path;
 
-use super::{Source, Written};
+use super::{Source, Written, memory::held_unread_or_tagged};
 
 /// Every note of `src` to copy. A file passed over is in `skipped`, and in `held` too when it says
-/// `no-ai` or may, read where it is in `src`.
+/// `no-ai` or may, as `held_unread_or_tagged` judges it where it is in `src`.
 pub fn sources(
     src: &Vault,
     into: &Path,
@@ -20,7 +20,7 @@ pub fn sources(
     let mut out = Vec::new();
     let mut skip = |rel: &Path, why: Skip| {
         let key = format!("vault/{}", rel_key(&into.join(rel)));
-        if brain_index::file_tagged(&src.root.join(rel)) {
+        if held_unread_or_tagged(&src.root.join(rel), &why) {
             held.insert(key.clone());
         }
         skipped.push((key, why));

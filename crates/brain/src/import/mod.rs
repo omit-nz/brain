@@ -637,7 +637,7 @@ pub fn apply(
     let mut plan = ImportPlan::default();
     let mut all = sources(src, memory, dst, left_out, w.into, &mut plan)?;
     if let Some(root) = memory {
-        all = memory::hold(dirs, dst, root, all, &mut plan.skipped)?;
+        all = memory::hold(dirs, dst, root, all, &mut plan.skipped, &mut plan.held)?;
     }
     // A record from before the ledger kept where a source was found learns it here.
     for s in &all {

@@ -1221,6 +1221,47 @@ fn a_memory_whose_copy_folder_is_held_looser_is_not_copied() {
     assert!(!copied(&h, "-retainers-work", "plans.md"));
 }
 
+/// An import run by a tool that meets every floor names no project whose memory it could not hold
+/// at its floor: nothing of it was read, so any of it may say `no-ai`.
+#[cfg(unix)]
+#[test]
+fn a_project_whose_floor_cannot_be_held_is_named_by_an_import_to_no_model() {
+    use super::callers::{config_folder, seat};
+    use super::connect::install;
+    let claude = Claude::new();
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    let h = indexing(&[&secret]);
+    set(&h, secret.to_str().unwrap());
+    follow(&h, &claude);
+    let copy = "working-memory/-retainers-work";
+    let out = floored(&h, &["set", copy, "--min-tier", "consumer"], copy);
+    assert!(out.status.success(), "{}", said(&out));
+    let from = tempfile::tempdir().unwrap();
+    let projects = claude.projects();
+    let args = [
+        "import",
+        "learning-loop",
+        "--from",
+        from.path().to_str().unwrap(),
+        "--memory",
+        projects.to_str().unwrap(),
+    ];
+    let config = config_folder("held-own");
+    install(&h);
+    let id = seat(&h, "owner", config.path());
+    let mut tool = h.command();
+    tool.args(args)
+        .env("BRAIN_CALLER", &id)
+        .env("CLAUDE_CONFIG_DIR", config.path())
+        .stdin(std::process::Stdio::null());
+    let told = said(&tool.output().unwrap());
+    assert!(
+        told.contains(" 0 skipped") && !told.contains("retainers-work"),
+        "{told}"
+    );
+    assert!(owner(&h, &args).contains("memory/-retainers-work"));
+}
+
 /// A copy folder whose floor file is gone is not written back looser than the memory's floor
 /// because a looser one was accepted for it.
 #[test]

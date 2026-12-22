@@ -51,13 +51,15 @@ pub(super) fn leads_into(from: &Path, path: &Path) -> Option<(String, PathBuf)> 
 /// `all` once the folder under the notes of each project holds the floor the person put on its
 /// memory: the one on its memory index, and for a renamed project the one its old copies are
 /// under. It is written and accepted before a copy is, so no copy of a floored memory is open. A
-/// project whose folder cannot hold it is named in `skipped`, and none of its memory is copied.
+/// project whose folder cannot hold it is named in `skipped`, and in `held` since nothing of it
+/// was judged, and none of its memory is copied.
 pub(super) fn hold(
     dirs: &Dirs,
     vault: &Vault,
     followed: &Path,
     mut all: Vec<Source>,
     skipped: &mut Vec<(String, Skip)>,
+    held: &mut HashSet<String>,
 ) -> anyhow::Result<Vec<Source>> {
     if !floors_enabled() {
         return Ok(all);
@@ -84,7 +86,9 @@ pub(super) fn hold(
         let folder = copies.join(&project);
         if let Err(e) = hold_one(&index, vault, &rel_key(&folder), floor) {
             let why = format!("not copied, under a floor: {e:#}");
-            skipped.push((format!("memory/{project}"), Skip::Unreadable(why)));
+            let key = format!("memory/{project}");
+            held.insert(key.clone());
+            skipped.push((key, Skip::Unreadable(why)));
             held_back.push(folder);
         }
     }
@@ -244,16 +248,13 @@ pub fn sources(
     Ok(out)
 }
 
-/// Whether a memory file passed over as `why` may say `no-ai`. One under a folder the person left
-/// out is never read, nor one larger than a note may be: either is held. Any other is read, within
-/// that size, for the tag.
-fn held_unread_or_tagged(file: &Path, why: &Skip) -> bool {
+/// Whether a source file passed over as `why` may say `no-ai`. One under a folder the person left
+/// out is never read, nor is a link followed, nor is one read that could not be or that is larger
+/// than a note may be: each is held. Any other is read for the tag.
+pub(super) fn held_unread_or_tagged(file: &Path, why: &Skip) -> bool {
     match why {
-        Skip::LeftOut(_) => true,
-        _ => fs::metadata(file).map_or_else(
-            |_| brain_index::file_tagged(file),
-            |m| m.len() > MAX_NOTE_BYTES || brain_index::file_tagged(file),
-        ),
+        Skip::LeftOut(_) | Skip::Link | Skip::Unreadable(_) | Skip::TooLarge(_) => true,
+        _ => brain_index::file_tagged(file),
     }
 }
 
