@@ -198,9 +198,11 @@ impl<M: Mac> MacProbe<M> {
             // On a later sample an empty web area gates whatever follows, so the walk stops.
             Ok(has(ax::SECURE_TEXT_FIELD) || (earlier && empty.get()))
         });
-        // An ask the app did not act on is made again, not latched for the window. Its answer
-        // is not read: an older Electron answers an error from a set that works.
+        // An ask the app did not act on is made again, not latched for the window, and the
+        // tree it builds waits a sample from this ask. Its answer is not read: an older
+        // Electron answers an error from a set that works.
         if earlier && !web.get() && engine == Some(Embedded::Electron) {
+            self.asked = Some((id, sample));
             self.mac.ask_for_tree(app.pid);
         }
         !(matches!(found, Found::No) && web.get() && !empty.get() && earlier)

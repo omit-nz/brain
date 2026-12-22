@@ -45,6 +45,8 @@ struct FakeMac {
     web: Result<Option<Embedded>, Unread>,
     /// How many times the app was asked to build its tree.
     asks: Arc<AtomicUsize>,
+    /// How many asks the app takes to build its tree; until then its window has no children.
+    builds_on: usize,
     /// How long reading the window's own children takes, to run a walk past its deadline.
     slow: Duration,
     /// The elements whose children were read, in order.
@@ -63,6 +65,7 @@ impl Default for FakeMac {
             focused: Arc::new(AtomicUsize::new(0)),
             web: Ok(None),
             asks: Arc::new(AtomicUsize::new(0)),
+            builds_on: 0,
             slow: Duration::ZERO,
             read: Arc::default(),
         }
@@ -111,6 +114,9 @@ impl Mac for FakeMac {
             std::thread::sleep(self.slow);
         }
         self.read.lock().unwrap().push(*e);
+        if *e == 0 && self.asks.load(Ordering::SeqCst) < self.builds_on {
+            return Ok(Vec::new());
+        }
         let n = &self.nodes[*e];
         if n.unreadable || n.children_unreadable {
             return Err(Unread);

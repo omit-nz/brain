@@ -223,3 +223,34 @@ fn a_later_walk_stops_at_an_empty_web_area() {
     let read = read.lock().unwrap().clone();
     assert!(!read.contains(&2), "read past the empty web area: {read:?}");
 }
+
+#[test]
+fn a_tree_built_after_a_second_ask_waits_a_sample_of_its_own() {
+    // The app builds its tree only at the second ask, made on the second sample; a second
+    // look in that sample sees it built, and still does not believe it until a later sample.
+    let a = app("com.example.Chat");
+    let mac = FakeMac {
+        front: Some(a.clone()),
+        nodes: vec![
+            node(&[("AXRole", "AXWindow")], &[1]),
+            node(&[("AXRole", "AXWebArea")], &[2]),
+            node(&[("AXRole", "AXStaticText")], &[]),
+        ],
+        web: Ok(Some(Embedded::Electron)),
+        builds_on: 2,
+        ..FakeMac::default()
+    };
+    let asks = mac.asks.clone();
+    let mut p = probe(mac);
+    p.screen_locked();
+    assert!(p.password_present(&a));
+    p.screen_locked();
+    assert!(p.password_present(&a));
+    assert_eq!(asks.load(Ordering::SeqCst), 2);
+    assert!(
+        p.password_present(&a),
+        "the same sample, built after its ask"
+    );
+    p.screen_locked();
+    assert!(!p.password_present(&a));
+}
