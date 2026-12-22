@@ -178,6 +178,7 @@ enum Command {
         json: bool,
     },
     /// Money from your bank's CSV exports, kept on this computer: turn it on, import, remove.
+    #[command(hide = true)]
     Money {
         #[command(subcommand)]
         action: MoneyAction,
@@ -558,9 +559,10 @@ enum MoneyAction {
 #[derive(clap::Args)]
 struct MoneyImport {
     file: PathBuf,
-    /// The label these records go under, as everyday: never the account number.
+    /// The label these records go under, as everyday: never the account number. Every import
+    /// names it, and a layout is mapped once for each account.
     #[arg(long)]
-    account: Option<String>,
+    account: String,
     /// The date's column, by its header.
     #[arg(long)]
     date: Option<String>,
@@ -587,6 +589,9 @@ struct MoneyImport {
     /// The ISO 4217 code of the file's amounts, as NZD.
     #[arg(long)]
     currency: Option<String>,
+    /// The column and the word by which the bank marks a row pending, as Status=Pending.
+    #[arg(long)]
+    pending: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -1732,6 +1737,7 @@ fn money(dirs: &Dirs, clock: &dyn Clock, action: MoneyAction) -> anyhow::Result<
                 description,
                 id,
                 currency,
+                pending,
             } = *import;
             let columns = money_cmd::Columns {
                 date,
@@ -1743,9 +1749,10 @@ fn money(dirs: &Dirs, clock: &dyn Clock, action: MoneyAction) -> anyhow::Result<
                 description,
                 id,
                 currency,
+                pending,
             };
             let now = clock.now().as_millisecond();
-            money_cmd::import(dirs, now, &file, account.as_deref(), columns)
+            money_cmd::import(dirs, now, &file, &account, columns)
         }
         MoneyAction::Remove { account, all } => money_cmd::remove(dirs, account.as_deref(), all),
     }

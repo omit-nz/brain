@@ -22,8 +22,9 @@ const BUSY: Duration = Duration::from_secs(5);
 
 const SWITCH: &str = "money";
 
-/// Folders a file sync or a cloud drive keeps, by the start of a name in their path. A guard on
-/// names, not a wall: a sync tool that keeps a folder of another name is not seen.
+/// Folders a file sync or a cloud drive keeps, by the start of a name in their path, in any case,
+/// once links are followed. A guard on names, not a wall: a sync tool that keeps a folder of
+/// another name is not seen.
 const SYNCED: &str = "Mobile Documents|CloudStorage|Dropbox|Google Drive|iCloudDrive|OneDrive";
 
 pub struct Money {
@@ -108,11 +109,16 @@ impl Money {
         self.must_not_sync()
     }
 
-    /// Refuses when brain's data folder is inside a folder that is synced off this computer.
+    /// Refuses when brain's data folder is inside a folder that is synced off this computer,
+    /// by its path or by where a link in it leads.
     fn must_not_sync(&self) -> anyhow::Result<()> {
-        for part in self.data.components() {
-            let name = part.as_os_str().to_string_lossy();
-            if let Some(sync) = SYNCED.split('|').find(|s| name.starts_with(s)) {
+        let real = std::fs::canonicalize(&self.data).unwrap_or_else(|_| self.data.clone());
+        for part in self.data.components().chain(real.components()) {
+            let name = part.as_os_str().to_string_lossy().to_lowercase();
+            let synced = SYNCED
+                .split('|')
+                .find(|s| name.starts_with(&s.to_lowercase()));
+            if let Some(sync) = synced {
                 anyhow::bail!(
                     "brain's data folder is inside {sync}, which is synced off this computer: \
                      money records stay on it, so set BRAIN_HOME to a folder outside it first"
@@ -159,6 +165,8 @@ impl Money {
     /// every daily copy and archived store. Rules and mappings hold no figure and stay. The
     /// records removed here.
     pub fn remove(&self, account: Option<&str>) -> anyhow::Result<usize> {
+        let account = account.map(account_label).transpose()?;
+        let account = account.as_deref();
         let removed = self.transaction(|| Ok(remove_in(&self.conn, account)?))?;
         self.in_every_copy("money_transactions", |copy| remove_in(copy, account))?;
         Ok(removed)
@@ -182,6 +190,14 @@ impl Money {
         })?;
         Ok(outcome.changed)
     }
+}
+
+/// An account label as records are kept under it: lower case, one space between words, so
+/// `Everyday` and `everyday ` are one account. A blank label is refused.
+pub fn account_label(said: &str) -> anyhow::Result<String> {
+    let label = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    anyhow::ensure!(!label.is_empty(), "an account label cannot be blank");
+    Ok(label.to_lowercase())
 }
 
 fn remove_in(conn: &Connection, account: Option<&str>) -> rusqlite::Result<usize> {

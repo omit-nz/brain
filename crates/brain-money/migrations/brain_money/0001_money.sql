@@ -7,6 +7,7 @@ CREATE TABLE money_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 CREATE TABLE money_transactions(
     id          INTEGER PRIMARY KEY,
+    -- The person's label, folded to lower case.
     account     TEXT NOT NULL,
     day         TEXT NOT NULL,
     -- ISO 4217, as NZD.
@@ -26,10 +27,13 @@ CREATE INDEX money_transactions_match
     ON money_transactions(account, day, currency, amount, matched);
 CREATE INDEX money_transactions_day ON money_transactions(day);
 
--- A layout the person or their agent mapped, by its exact header row.
+-- A layout the person or their agent mapped, by its exact header row and the account it was
+-- mapped for: another account with the same header is mapped apart, never read by this one.
 CREATE TABLE money_layouts(
-    header  TEXT PRIMARY KEY,
-    mapping TEXT NOT NULL
+    header  TEXT NOT NULL,
+    account TEXT NOT NULL,
+    mapping TEXT NOT NULL,
+    PRIMARY KEY(header, account)
 );
 
 -- Words in a description that place it, tried in position order; the first wins. A rule with no

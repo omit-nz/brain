@@ -5,8 +5,8 @@ use brain_index::copies::{self, Copied};
 use brain_index::db::{self, Durability};
 use brain_index::files;
 use brain_money::{
-    Amount, BRAIN_MONEY_MIGRATIONS, FEWEST, Flow, Mapping, Money, Off, Switch, Totals, Unknown,
-    minor_units,
+    Amount, BRAIN_MONEY_MIGRATIONS, FEWEST, Flow, Folded, Mapping, Money, Off, Pending, Switch,
+    Totals, Unknown, Unreadable, minor_units,
 };
 use jiff::civil::date;
 use rusqlite::Connection;
@@ -47,7 +47,7 @@ fn everyday() -> Mapping {
         description: vec!["Description".into()],
         id: None,
         currency: "NZD".into(),
-        account: "everyday".into(),
+        pending: None,
     }
 }
 
@@ -59,7 +59,7 @@ fn preamble() -> Mapping {
         description: vec!["Details".into(), "Reference".into()],
         id: None,
         currency: "nzd".into(),
-        account: "business".into(),
+        pending: None,
     }
 }
 
@@ -68,7 +68,6 @@ fn card() -> Mapping {
     Mapping {
         description: vec!["Details".into()],
         amount: Amount::SpendPositive("Amount".into()),
-        account: "card".into(),
         ..everyday()
     }
 }
@@ -147,7 +146,12 @@ fn off_until_the_yes() {
     for switch in [Switch::Unasked, Switch::Off] {
         money.set_switch(switch).unwrap();
         let refused = money
-            .import(&fixture("mapped-everyday.csv"), Some(everyday()), None, NOW)
+            .import(
+                &fixture("mapped-everyday.csv"),
+                Some(everyday()),
+                "everyday",
+                NOW,
+            )
             .unwrap_err();
         assert!(refused.is::<Off>(), "{refused:#}");
         for table in ["money_transactions", "money_layouts"] {
@@ -157,7 +161,12 @@ fn off_until_the_yes() {
     }
     money.set_switch(Switch::On).unwrap();
     let done = money
-        .import(&fixture("mapped-everyday.csv"), Some(everyday()), None, NOW)
+        .import(
+            &fixture("mapped-everyday.csv"),
+            Some(everyday()),
+            "everyday",
+            NOW,
+        )
         .unwrap();
     assert_eq!(done.added, 5);
 }
@@ -166,7 +175,9 @@ fn off_until_the_yes() {
 fn unknown_layout_is_refused_not_guessed() {
     let (data, money) = made();
     for file in ["unknown.csv", "mapped-everyday.csv"] {
-        let refused = money.import(&fixture(file), None, None, NOW).unwrap_err();
+        let refused = money
+            .import(&fixture(file), None, "everyday", NOW)
+            .unwrap_err();
         assert!(refused.is::<Unknown>(), "{file}: {refused:#}");
     }
     // A mapping naming a column the file lacks is refused too, not matched to the nearest.
@@ -176,7 +187,12 @@ fn unknown_layout_is_refused_not_guessed() {
     };
     assert!(
         money
-            .import(&fixture("mapped-everyday.csv"), Some(wrong), None, NOW)
+            .import(
+                &fixture("mapped-everyday.csv"),
+                Some(wrong),
+                "everyday",
+                NOW
+            )
             .is_err()
     );
     for table in ["money_transactions", "money_layouts"] {
@@ -216,7 +232,12 @@ fn amounts_are_signed_integers_in_cents() {
     }
     let (data, money) = made();
     money
-        .import(&fixture("mapped-everyday.csv"), Some(everyday()), None, NOW)
+        .import(
+            &fixture("mapped-everyday.csv"),
+            Some(everyday()),
+            "everyday",
+            NOW,
+        )
         .unwrap();
     assert_eq!(amounts(data.path()), [-8420, -550, -550, 125_000, -9215]);
     let typed = "SELECT count(*) FROM money_transactions WHERE typeof(amount) <> 'integer'";
@@ -227,26 +248,36 @@ fn amounts_are_signed_integers_in_cents() {
 fn duplicate_import_counts_once() {
     let (data, money) = made();
     let first = money
-        .import(&fixture("mapped-everyday.csv"), Some(everyday()), None, NOW)
+        .import(
+            &fixture("mapped-everyday.csv"),
+            Some(everyday()),
+            "everyday",
+            NOW,
+        )
         .unwrap();
     assert_eq!((first.read, first.added, first.held), (5, 5, 0));
     let again = money
-        .import(&fixture("mapped-everyday.csv"), None, None, NOW)
+        .import(&fixture("mapped-everyday.csv"), None, "everyday", NOW)
         .unwrap();
     assert_eq!((again.read, again.added, again.held), (5, 0, 5));
     // A wider export holding the same rows adds only what is new; the two coffees of one day
     // stay two, and a third on another day is its own.
     let wider = money
-        .import(&fixture("mapped-overlap.csv"), None, None, NOW)
+        .import(&fixture("mapped-overlap.csv"), None, "everyday", NOW)
         .unwrap();
     assert_eq!((wider.read, wider.added, wider.held), (6, 2, 4));
     assert_eq!(
         amounts(data.path()),
         [-8420, -550, -550, 125_000, -9215, -550, -6100]
     );
-    // The same rows under another account are that account's.
+    // The same rows under another account, mapped for it, are that account's.
     let other = money
-        .import(&fixture("mapped-everyday.csv"), None, Some("savings"), NOW)
+        .import(
+            &fixture("mapped-everyday.csv"),
+            Some(everyday()),
+            "savings",
+            NOW,
+        )
         .unwrap();
     assert_eq!(other.added, 5);
 }
@@ -255,11 +286,16 @@ fn duplicate_import_counts_once() {
 fn a_mapped_header_is_known_next_time() {
     let (data, money) = made();
     money
-        .import(&fixture("mapped-everyday.csv"), Some(everyday()), None, NOW)
+        .import(
+            &fixture("mapped-everyday.csv"),
+            Some(everyday()),
+            "everyday",
+            NOW,
+        )
         .unwrap();
     assert_eq!(count(data.path(), "SELECT count(*) FROM money_layouts"), 1);
     let next = money
-        .import(&fixture("mapped-overlap.csv"), None, None, NOW)
+        .import(&fixture("mapped-overlap.csv"), None, "everyday", NOW)
         .unwrap();
     assert_eq!(next.refused, Vec::<u64>::new());
     let accounts: Vec<String> = records(data.path()).into_iter().map(|r| r.1).collect();
@@ -270,7 +306,12 @@ fn a_mapped_header_is_known_next_time() {
 fn preamble_lines_are_passed_over() {
     let (data, money) = made();
     let done = money
-        .import(&fixture("preamble-signed.csv"), Some(preamble()), None, NOW)
+        .import(
+            &fixture("preamble-signed.csv"),
+            Some(preamble()),
+            "business",
+            NOW,
+        )
         .unwrap();
     assert_eq!((done.read, done.added, done.held), (4, 3, 0));
     // The row with no figure is refused by its line number, not guessed.
@@ -293,7 +334,7 @@ fn preamble_lines_are_passed_over() {
             }
         })
         .collect();
-    let again = money.import(&crlf, None, None, NOW).unwrap();
+    let again = money.import(&crlf, None, "business", NOW).unwrap();
     assert_eq!((again.added, again.held), (0, 3));
 }
 
@@ -301,10 +342,20 @@ fn preamble_lines_are_passed_over() {
 fn removal_scrubs_every_copy() {
     let (data, money) = made();
     money
-        .import(&fixture("mapped-everyday.csv"), Some(everyday()), None, NOW)
+        .import(
+            &fixture("mapped-everyday.csv"),
+            Some(everyday()),
+            "everyday",
+            NOW,
+        )
         .unwrap();
     money
-        .import(&fixture("preamble-signed.csv"), Some(preamble()), None, NOW)
+        .import(
+            &fixture("preamble-signed.csv"),
+            Some(preamble()),
+            "business",
+            NOW,
+        )
         .unwrap();
     let copied = copy(data.path());
     let in_copy = |sql: &str| -> i64 {
@@ -352,7 +403,12 @@ fn off_reaches_every_copy() {
 fn uncategorised_stays_uncategorised() {
     let (_data, money) = made();
     money
-        .import(&fixture("mapped-everyday.csv"), Some(everyday()), None, NOW)
+        .import(
+            &fixture("mapped-everyday.csv"),
+            Some(everyday()),
+            "everyday",
+            NOW,
+        )
         .unwrap();
     // No rule, no category: nothing is guessed.
     assert_eq!(placed(&money), [(None, 5)]);
@@ -371,7 +427,12 @@ fn uncategorised_stays_uncategorised() {
 fn first_rule_wins() {
     let (_data, money) = made();
     money
-        .import(&fixture("mapped-everyday.csv"), Some(everyday()), None, NOW)
+        .import(
+            &fixture("mapped-everyday.csv"),
+            Some(everyday()),
+            "everyday",
+            NOW,
+        )
         .unwrap();
     money.rule_add("coffee", Some("treats")).unwrap();
     let cafe = money.rule_add("Coffee  Cart", Some("cafe")).unwrap();
@@ -390,7 +451,12 @@ fn first_rule_wins() {
 fn numbers_are_plain_integers_by_week_and_month() {
     let (_data, money) = made();
     money
-        .import(&fixture("mapped-overlap.csv"), Some(everyday()), None, NOW)
+        .import(
+            &fixture("mapped-overlap.csv"),
+            Some(everyday()),
+            "everyday",
+            NOW,
+        )
         .unwrap();
     money.rule_add("coffee", Some("cafe")).unwrap();
     // A Wednesday: the week is Monday 2 to Sunday 8 November.
@@ -426,23 +492,48 @@ fn numbers_are_plain_integers_by_week_and_month() {
     assert_eq!(cats[1]["money_out"], 1100);
 }
 
+/// A day is read in the mapping's format alone: a cell in any other is no day.
 #[test]
 fn a_day_is_read_in_its_named_format_only() {
     let (data, money) = made();
-    let file = b"Date,Description,Amount\n02/11/26,A,1\n2/1/2026,B,1\n02/257/2026,C,1\n31/02/2026,D,1\n2026-11-02,E,1\n";
     let named = |f: &str| Mapping {
         date_format: f.into(),
         ..everyday()
     };
-    let done = money.import(file, Some(named("d/m/y")), None, NOW).unwrap();
-    assert_eq!((done.added, done.refused), (1, vec![2, 4, 5, 6]));
-    let done = money
-        .import(file, Some(named("d/m/yy")), None, NOW)
-        .unwrap();
-    assert_eq!((done.added, done.refused), (1, vec![3, 4, 5, 6]));
-    let days: Vec<String> = records(data.path()).into_iter().map(|r| r.0).collect();
-    assert_eq!(days, ["2026-01-02", "2026-11-02"]);
-    assert!(money.import(file, Some(named("m/d/y")), None, NOW).is_err());
+    for (format, cell, read) in [
+        ("d/m/y", "02/11/2026", Some("2026-11-02")),
+        ("d/m/y", "2/1/2026", Some("2026-01-02")),
+        ("d/m/y", "02/11/26", None),
+        ("d/m/y", "02/257/2026", None),
+        ("d/m/y", "31/02/2026", None),
+        ("d/m/y", "2026-11-02", None),
+        ("d/m/yy", "02/11/26", Some("2026-11-02")),
+        ("d/m/yy", "02/11/2026", None),
+        ("y-m-d", "2026-11-02", Some("2026-11-02")),
+    ] {
+        let file = format!("Date,Description,Amount\n{cell},A,1\n");
+        let done = money.import(file.as_bytes(), Some(named(format)), format, NOW);
+        let kept: Vec<String> = records(data.path())
+            .into_iter()
+            .filter(|r| r.1 == format)
+            .map(|r| r.0)
+            .collect();
+        match read {
+            Some(day) => assert_eq!((done.is_ok(), kept), (true, vec![day.to_string()])),
+            None => assert!(done.unwrap_err().is::<Unreadable>(), "{format} {cell}"),
+        }
+        money.remove(Some(format)).unwrap();
+    }
+    assert!(
+        money
+            .import(
+                b"Date,Description,Amount\n02/11/2026,A,1\n",
+                Some(named("m/d/y")),
+                "x",
+                NOW
+            )
+            .is_err()
+    );
 }
 
 /// A brain that knows no money namespace, as the last release, opens `brain.db` as before once
@@ -464,7 +555,7 @@ fn a_brain_without_money_still_opens_the_record() {
 fn overlapping_exports_converge() {
     let read = |money: &Money, file: &str| {
         let done = money
-            .import(&fixture(file), Some(card()), None, NOW)
+            .import(&fixture(file), Some(card()), "card", NOW)
             .unwrap();
         (done.read, done.added, done.held, done.refused)
     };
@@ -500,10 +591,10 @@ fn a_bank_id_is_the_key_where_the_export_has_one() {
     };
     // Two alike but for their ids are two; the same id read again, its words drifted, is one.
     let file = b"Id,Date,Description,Amount\nA1,02/11/2026,COFFEE CART,-5.50\nA2,02/11/2026,COFFEE CART,-5.50\n";
-    let done = money.import(file, Some(with_ids), None, NOW).unwrap();
+    let done = money.import(file, Some(with_ids), "everyday", NOW).unwrap();
     assert_eq!((done.added, done.held), (2, 0));
     let file = b"Id,Date,Description,Amount\nA2,02/11/2026,Coffee Cart Ltd,-5.50\nA3,02/11/2026,COFFEE CART,-5.50\n";
-    let done = money.import(file, None, None, NOW).unwrap();
+    let done = money.import(file, None, "everyday", NOW).unwrap();
     assert_eq!((done.added, done.held), (1, 1));
     assert_eq!(amounts(data.path()), [-550, -550, -550]);
 }
@@ -518,8 +609,8 @@ fn debit_and_credit_make_one_signed_amount() {
         },
         ..everyday()
     };
-    let file = b"Date,Description,Debit,Credit\n02/11/2026,A,5.50,\n02/11/2026,B,,100.00\n02/11/2026,C,-7.00,0.00\n02/11/2026,D,,\n";
-    let done = money.import(file, Some(split), None, NOW).unwrap();
+    let file = b"Date,Description,Debit,Credit\n02/11/2026,A,5.50,\n02/11/2026,B,,100.00\n02/11/2026,C,7.00,0.00\n02/11/2026,D,,\n";
+    let done = money.import(file, Some(split), "everyday", NOW).unwrap();
     assert_eq!(done.refused, [5]);
     assert_eq!(amounts(data.path()), [-550, 10_000, -700]);
 }
@@ -528,15 +619,19 @@ fn debit_and_credit_make_one_signed_amount() {
 fn no_sum_across_currencies() {
     let (_data, money) = made();
     money
-        .import(&fixture("mapped-everyday.csv"), Some(everyday()), None, NOW)
+        .import(
+            &fixture("mapped-everyday.csv"),
+            Some(everyday()),
+            "everyday",
+            NOW,
+        )
         .unwrap();
     let file = b"Date,Description,Amount\n02/11/2026,SAMPLE HOSTING,-1200\n";
     let yen = Mapping {
         currency: "JPY".into(),
-        account: "travel".into(),
         ..everyday()
     };
-    money.import(file, Some(yen), None, NOW).unwrap();
+    money.import(file, Some(yen), "travel", NOW).unwrap();
     assert_eq!(
         months(&money),
         [
@@ -557,7 +652,7 @@ fn no_sum_across_currencies() {
         currency: "ZZZ".into(),
         ..everyday()
     };
-    assert!(money.import(file, Some(unknown), None, NOW).is_err());
+    assert!(money.import(file, Some(unknown), "travel", NOW).is_err());
 }
 
 /// The week of a day is the ISO week of the calendar date the bank printed. In New Zealand
@@ -567,7 +662,9 @@ fn no_sum_across_currencies() {
 fn week_boundary_is_calendar_not_utc() {
     let (_data, money) = made();
     let file = b"Date,Description,Amount\n06/12/2026,A,-1.00\n07/12/2026,B,-2.00\n27/12/2026,C,-4.00\n28/12/2026,D,-8.00\n01/01/2027,E,-16.00\n03/01/2027,F,-32.00\n04/01/2027,G,-64.00\n";
-    money.import(file, Some(everyday()), None, NOW).unwrap();
+    money
+        .import(file, Some(everyday()), "everyday", NOW)
+        .unwrap();
     for (today, week, monday, out) in [
         (date(2026, 12, 6), "2026-W49", "2026-11-30", 100),
         (date(2026, 12, 7), "2026-W50", "2026-12-07", 200),
@@ -592,7 +689,12 @@ fn week_boundary_is_calendar_not_utc() {
 fn transfer_is_left_out_of_in_and_out() {
     let (_data, money) = made();
     money
-        .import(&fixture("preamble-signed.csv"), Some(preamble()), None, NOW)
+        .import(
+            &fixture("preamble-signed.csv"),
+            Some(preamble()),
+            "business",
+            NOW,
+        )
         .unwrap();
     let november = |money: &Money| {
         let t = &money.months(None, None).unwrap()[0];
@@ -610,11 +712,7 @@ fn transfer_is_left_out_of_in_and_out() {
 /// other is never fewer than three, and a period of fewer than three is not shown.
 #[test]
 fn small_bucket_folds_into_other() {
-    let flow = |count| Flow {
-        money_in: 0,
-        money_out: 100 * count,
-        count,
-    };
+    let flow = |count| Flow::of(-100 * count, count);
     let cat = |name: Option<&str>, count| brain_money::Category {
         category: name.map(String::from),
         flow: flow(count),
@@ -627,7 +725,6 @@ fn small_bucket_folds_into_other() {
             flow: flow(count),
             transfers: 0,
             categories,
-            other: None,
         }
     };
     let shown = |t: Totals| {
@@ -675,10 +772,472 @@ fn money_lives_in_owner_only_files() {
     use std::os::unix::fs::PermissionsExt;
     let (data, money) = made();
     money
-        .import(&fixture("mapped-everyday.csv"), Some(everyday()), None, NOW)
+        .import(
+            &fixture("mapped-everyday.csv"),
+            Some(everyday()),
+            "everyday",
+            NOW,
+        )
         .unwrap();
     let copied = copy(data.path());
     let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&data.path().join(files::BRAIN)), 0o600);
     assert_eq!(mode(copied.parent().unwrap()), 0o700);
+}
+
+fn split() -> Mapping {
+    Mapping {
+        amount: Amount::Split {
+            debit: "Debit".into(),
+            credit: "Credit".into(),
+        },
+        ..everyday()
+    }
+}
+
+/// A month's totals of uncategorised `amounts` and of `categories`, each a name and its
+/// transactions' amounts, as `Money::months` adds them up.
+fn month(uncategorised: &[i64], categories: &[(&str, &[i64])]) -> Totals {
+    let mut all = Vec::new();
+    let mut flow = Flow::default();
+    for &a in uncategorised {
+        flow.add(Flow::of(a, 1));
+    }
+    if flow.count > 0 {
+        all.push(brain_money::Category {
+            category: None,
+            flow,
+        });
+    }
+    for (name, amounts) in categories {
+        all.push(brain_money::Category {
+            category: Some(name.to_string()),
+            flow: Flow::of(amounts.iter().sum(), amounts.len() as i64),
+        });
+    }
+    let mut total = Flow::default();
+    all.iter().for_each(|c| total.add(c.flow));
+    Totals {
+        period: "2026-11".into(),
+        currency: "NZD".into(),
+        flow: total,
+        transfers: 0,
+        categories: all,
+    }
+}
+
+/// Every figure an assistant is shown for the month: the month's and each bucket's.
+fn figures(f: &Folded) -> Vec<(Option<i64>, Option<i64>, Option<i64>)> {
+    let mut shown = vec![f.shown];
+    shown.extend(f.categories.iter().map(|c| c.shown));
+    shown.extend(f.other);
+    shown
+        .iter()
+        .map(|s| (s.money_in, s.money_out, s.net))
+        .collect()
+}
+
+/// One payment in and four out: money in would be that one payment, so the month and its
+/// buckets give the net and the count alone.
+#[test]
+fn a_side_of_fewer_than_three_is_never_shown() {
+    let one_in = month(&[125_000, -8420, -550, -550, -9215], &[])
+        .folded()
+        .unwrap();
+    assert_eq!(
+        figures(&one_in),
+        [(None, None, Some(106_265)), (None, None, Some(106_265))]
+    );
+    assert_eq!(one_in.shown.count, 5);
+    // Three in and three out: both sides are shown.
+    let three = month(&[100, 200, 300, -1, -2, -3], &[]).folded().unwrap();
+    assert_eq!(figures(&three)[0], (Some(600), Some(6), None));
+    // A category's refund nets within it, so its one side stands for all of it.
+    let netted = month(&[-1, -2, -3], &[("books", &[-4500, 4500, -800])])
+        .folded()
+        .unwrap();
+    assert_eq!(figures(&netted)[0], (Some(0), Some(806), None));
+}
+
+/// Each bucket's sides hold three, but the month's money in less the one category's would be
+/// the single payment the uncategorised side holds: every figure gives its net instead.
+#[test]
+fn a_side_is_never_found_by_subtraction() {
+    let t = month(
+        &[125_000, -1, -2, -3],
+        &[("sales", &[10_000, 20_000, 30_000])],
+    );
+    assert_eq!((t.flow.count_in, t.flow.count_out), (4, 3));
+    let f = t.folded().unwrap();
+    assert_eq!(f.categories.len(), 2);
+    for (money_in, money_out, net) in figures(&f) {
+        assert_eq!((money_in, money_out), (None, None));
+        assert!(net.is_some());
+    }
+    let shown = serde_json::to_value(&f).unwrap();
+    assert!(!shown.to_string().contains("125000"), "{shown}");
+}
+
+/// Two accounts at one bank give the same header: each is read by its own mapping, and an
+/// account with no mapping of its own is refused, not read by the other's.
+#[test]
+fn a_second_account_with_the_same_header_is_not_read_by_the_first_ones_mapping() {
+    let (data, money) = made();
+    money
+        .import(
+            &fixture("mapped-everyday.csv"),
+            Some(everyday()),
+            "everyday",
+            NOW,
+        )
+        .unwrap();
+    let refused = money
+        .import(&fixture("mapped-everyday.csv"), None, "savings", NOW)
+        .unwrap_err();
+    assert!(refused.is::<Unknown>(), "{refused:#}");
+    // A card account whose export has the same header reads spending positive, by its own.
+    let card = Mapping {
+        amount: Amount::SpendPositive("Amount".into()),
+        currency: "AUD".into(),
+        ..everyday()
+    };
+    let done = money
+        .import(&fixture("mapped-everyday.csv"), Some(card), "card", NOW)
+        .unwrap();
+    assert_eq!((&*done.account, &*done.currency), ("card", "AUD"));
+    let next = money
+        .import(&fixture("mapped-overlap.csv"), None, "everyday", NOW)
+        .unwrap();
+    assert_eq!(
+        (&*next.account, &*next.currency, next.added, next.held),
+        ("everyday", "NZD", 2, 4)
+    );
+    let card = "SELECT count(*) FROM money_transactions WHERE account = 'card' AND amount = 550";
+    assert_eq!(count(data.path(), card), 2);
+    assert_eq!(count(data.path(), "SELECT count(*) FROM money_layouts"), 2);
+}
+
+/// A card export read first as signed, then mapped again with spending positive: the second
+/// writes nothing, since its rows would sit beside the first's with the other sign.
+#[test]
+fn a_corrected_mapping_is_refused_not_added_beside_the_wrong_rows() {
+    let (data, money) = made();
+    let signed = Mapping {
+        amount: Amount::Signed("Amount".into()),
+        ..card()
+    };
+    money
+        .import(
+            &fixture("card-first.csv"),
+            Some(signed.clone()),
+            "card",
+            NOW,
+        )
+        .unwrap();
+    let refused = money
+        .import(&fixture("card-first.csv"), Some(card()), "card", NOW)
+        .unwrap_err();
+    assert!(
+        format!("{refused}").contains("remove that account first"),
+        "{refused}"
+    );
+    assert_eq!(amounts(data.path()), [4500, 550, 550]);
+    // The same mapping again is no change; the corrected one reads once the account is gone.
+    money
+        .import(&fixture("card-first.csv"), Some(signed), "card", NOW)
+        .unwrap();
+    money.remove(Some("card")).unwrap();
+    money
+        .import(&fixture("card-first.csv"), Some(card()), "card", NOW)
+        .unwrap();
+    assert_eq!(amounts(data.path()), [-4500, -550, -550]);
+}
+
+/// An unquoted comma in a payee moves the figures right: the row is refused, not read short.
+#[test]
+fn a_row_with_more_cells_than_the_header_is_refused() {
+    let (data, money) = made();
+    let file = b"Date,Description,Amount\n02/11/2026,SAMPLE, 2,-84.20\n02/11/2026,SHORT\n02/11/2026,COFFEE CART,-5.50,\n";
+    let done = money
+        .import(file, Some(everyday()), "everyday", NOW)
+        .unwrap();
+    assert_eq!(done.refused, [2, 3]);
+    assert_eq!(amounts(data.path()), [-550]);
+}
+
+/// Month first dates read with a day first mapping: one that will not read refuses the file,
+/// and nothing is kept, the mapping neither. A file whose every date reads both ways says so.
+#[test]
+fn one_unreadable_date_refuses_the_whole_file() {
+    let (data, money) = made();
+    let file = b"Date,Description,Amount\n03/04/2026,A,-1.00\n03/15/2026,B,-2.00\n";
+    let refused = money
+        .import(file, Some(everyday()), "everyday", NOW)
+        .unwrap_err();
+    assert_eq!(refused.downcast_ref::<Unreadable>().unwrap().line, 3);
+    for table in ["money_transactions", "money_layouts"] {
+        let held = count(data.path(), &format!("SELECT count(*) FROM {table}"));
+        assert_eq!(held, 0, "{table}");
+    }
+    // Every row refused keeps no mapping either.
+    let none = b"Date,Description,Amount\n03/04/2026,A,x\n";
+    assert!(
+        money
+            .import(none, Some(everyday()), "everyday", NOW)
+            .is_err()
+    );
+    assert_eq!(count(data.path(), "SELECT count(*) FROM money_layouts"), 0);
+    let both = money
+        .import(
+            b"Date,Description,Amount\n03/04/2026,A,-1.00\n05/05/2026,B,-1.00\n",
+            Some(everyday()),
+            "everyday",
+            NOW,
+        )
+        .unwrap();
+    assert!(both.both_ways);
+    // A day past the 12th reads one way only.
+    let one = b"Date,Description,Amount\n03/04/2026,A,-1.00\n25/11/2026,B,-1.00\n";
+    let one = money.import(one, Some(everyday()), "plain", NOW).unwrap();
+    assert!(!one.both_ways);
+}
+
+/// An id column that names more than one transaction, or a row the bank reissued with another
+/// amount, refuses the file by its line: never silently held as the first.
+#[test]
+fn a_repeated_id_with_another_amount_is_refused_not_dropped() {
+    let (data, money) = made();
+    let ids = Mapping {
+        id: Some("Reference".into()),
+        ..everyday()
+    };
+    let rent = b"Reference,Date,Description,Amount\nRENT,01/11/2026,RENT,-500.00\nRENT,01/12/2026,RENT,-500.00\n";
+    let refused = money
+        .import(rent, Some(ids.clone()), "everyday", NOW)
+        .unwrap_err();
+    assert!(format!("{refused}").starts_with("line 3:"), "{refused}");
+    assert_eq!(amounts(data.path()), Vec::<i64>::new());
+    let first = b"Reference,Date,Description,Amount\nA1,01/11/2026,SHOP,-5.50\n";
+    money.import(first, Some(ids), "everyday", NOW).unwrap();
+    let reissued =
+        b"Reference,Date,Description,Amount\nA2,02/11/2026,SHOP,-1.00\nA1,01/11/2026,SHOP,-6.00\n";
+    let refused = money.import(reissued, None, "everyday", NOW).unwrap_err();
+    assert!(format!("{refused}").starts_with("line 3:"), "{refused}");
+    assert_eq!(amounts(data.path()), [-550]);
+}
+
+/// A row the bank marks pending is left out and counted; the posted row a later export holds,
+/// on its own day and with its own words, is the one kept.
+#[test]
+fn a_pending_row_is_not_kept() {
+    let (data, money) = made();
+    let marked = Mapping {
+        pending: Some(Pending {
+            column: "Status".into(),
+            word: "pending".into(),
+        }),
+        ..everyday()
+    };
+    let today = b"Date,Description,Amount,Status\n03/11/2026,CARD PURCHASE,-12.00,Pending\n02/11/2026,COFFEE CART,-5.50,Posted\n";
+    let done = money.import(today, Some(marked), "everyday", NOW).unwrap();
+    assert_eq!((done.read, done.added, done.pending), (2, 1, 1));
+    let later = b"Date,Description,Amount,Status\n04/11/2026,EXAMPLE SHOP,-12.00,Posted\n02/11/2026,COFFEE CART,-5.50,Posted\n";
+    let done = money.import(later, None, "everyday", NOW).unwrap();
+    assert_eq!((done.added, done.held, done.pending), (1, 1, 0));
+    assert_eq!(amounts(data.path()), [-550, -1200]);
+}
+
+/// Money turned on, then brain's data folder found inside a synced one: an import is refused.
+#[test]
+fn import_is_refused_once_the_data_folder_is_synced() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("Dropbox").join("brain");
+    fs::create_dir_all(&data).unwrap();
+    let money = made_at(&data);
+    Connection::open(data.join(files::BRAIN))
+        .unwrap()
+        .execute(
+            "INSERT INTO money_settings(key, value) VALUES ('money', 'on')",
+            [],
+        )
+        .unwrap();
+    let refused = money
+        .import(
+            &fixture("mapped-everyday.csv"),
+            Some(everyday()),
+            "everyday",
+            NOW,
+        )
+        .unwrap_err();
+    assert!(format!("{refused}").contains("synced"), "{refused}");
+    assert_eq!(count(&data, "SELECT count(*) FROM money_transactions"), 0);
+}
+
+#[test]
+fn a_blank_account_or_rule_is_refused() {
+    let (data, money) = made();
+    for account in ["", "  "] {
+        let refused = money
+            .import(
+                &fixture("mapped-everyday.csv"),
+                Some(everyday()),
+                account,
+                NOW,
+            )
+            .unwrap_err();
+        assert!(format!("{refused}").contains("blank"), "{refused}");
+    }
+    assert!(money.remove(Some(" ")).is_err());
+    for (words, category) in [
+        ("", Some("cafe")),
+        (" !! ", Some("cafe")),
+        ("coffee", Some(" ")),
+    ] {
+        assert!(
+            money.rule_add(words, category).is_err(),
+            "{words:?} {category:?}"
+        );
+    }
+    assert_eq!(count(data.path(), "SELECT count(*) FROM money_rules"), 0);
+    assert_eq!(
+        count(data.path(), "SELECT count(*) FROM money_transactions"),
+        0
+    );
+}
+
+/// A header on line 20 is found; one on line 21 is past where brain looks.
+#[test]
+fn a_header_past_line_20_is_unknown() {
+    let (_data, money) = made();
+    let file = |above: usize| {
+        let mut f = "Account summary\n".repeat(above);
+        f.push_str("Date,Description,Amount\n02/11/2026,A,-1.00\n");
+        f
+    };
+    let done = money
+        .import(file(19).as_bytes(), Some(everyday()), "everyday", NOW)
+        .unwrap();
+    assert_eq!(done.added, 1);
+    assert!(
+        money
+            .import(file(19).as_bytes(), None, "everyday", NOW)
+            .is_ok()
+    );
+    let refused = money
+        .import(file(20).as_bytes(), None, "everyday", NOW)
+        .unwrap_err();
+    assert!(refused.is::<Unknown>(), "{refused:#}");
+    assert!(
+        money
+            .import(file(20).as_bytes(), Some(everyday()), "everyday", NOW)
+            .is_err()
+    );
+}
+
+/// Where a point groups thousands, `1.000` is a thousand: no figure in two decimals.
+#[test]
+fn a_three_digit_fraction_is_not_read_as_cents() {
+    for (cell, decimals, want) in [
+        ("1.000", 2, None),
+        ("1.000", 0, None),
+        ("0,500", 2, None),
+        ("01,000", 2, None),
+        ("1.000", 3, Some(1000)),
+        ("1,000.00", 2, Some(100_000)),
+        ("0.50", 2, Some(50)),
+    ] {
+        assert_eq!(minor_units(cell, decimals), want, "{cell:?} in {decimals}");
+    }
+}
+
+/// A spreadsheet on Windows saves a CSV in Windows-1252: its accented payee reads as the same
+/// words as the UTF-8 file's, so the row is held once and a rule with the accent places it.
+#[test]
+fn a_windows_1252_payee_matches_its_utf8_self() {
+    let (_data, money) = made();
+    let utf8 = "Date,Description,Amount\n02/11/2026,CAF\u{c9} M\u{c4}NUKA,-5.50\n";
+    let cp1252 = b"Date,Description,Amount\n02/11/2026,CAF\xC9 M\xC4NUKA,-5.50\n";
+    let done = money
+        .import(utf8.as_bytes(), Some(everyday()), "everyday", NOW)
+        .unwrap();
+    assert_eq!(done.added, 1);
+    let done = money.import(cp1252, None, "everyday", NOW).unwrap();
+    assert_eq!((done.added, done.held), (0, 1));
+    money.rule_add("caf\u{e9}", Some("cafe")).unwrap();
+    let placed: Vec<_> = money.months(None, None).unwrap()[0]
+        .categories
+        .iter()
+        .map(|c| c.category.clone())
+        .collect();
+    assert_eq!(placed, [Some("cafe".to_string())]);
+    let utf16 = b"\xFF\xFED\x00a\x00";
+    let refused = money.import(utf16, None, "everyday", NOW).unwrap_err();
+    assert!(format!("{refused}").contains("UTF-16"), "{refused}");
+}
+
+/// A file with a Currency column of its own: a row in another currency than the mapping names
+/// is refused, never read as it.
+#[test]
+fn a_row_in_another_currency_is_refused() {
+    let (data, money) = made();
+    let file = b"Date,Description,Amount,Currency\n02/11/2026,A,-5.50,NZD\n02/11/2026,B,-9.00,usd\n02/11/2026,C,-1.00,nzd\n";
+    let done = money
+        .import(file, Some(everyday()), "everyday", NOW)
+        .unwrap();
+    assert_eq!(done.refused, [3]);
+    assert_eq!(amounts(data.path()), [-550, -100]);
+}
+
+#[test]
+fn an_account_label_matches_whatever_its_case() {
+    let (data, money) = made();
+    money
+        .import(
+            &fixture("mapped-everyday.csv"),
+            Some(everyday()),
+            "Everyday",
+            NOW,
+        )
+        .unwrap();
+    let again = money
+        .import(&fixture("mapped-everyday.csv"), None, " everyday ", NOW)
+        .unwrap();
+    assert_eq!(
+        (again.account.as_str(), again.added, again.held),
+        ("everyday", 0, 5)
+    );
+    assert_eq!(money.remove(Some("EVERYDAY ")).unwrap(), 5);
+    assert_eq!(
+        count(data.path(), "SELECT count(*) FROM money_transactions"),
+        0
+    );
+}
+
+/// In a debit and a credit column each figure is positive: a negative one is a reversal whose
+/// meaning brain does not guess, so the row is refused.
+#[test]
+fn a_negative_debit_is_refused() {
+    let (data, money) = made();
+    let file = b"Date,Description,Debit,Credit\n02/11/2026,A,-7.00,\n02/11/2026,B,,-3.00\n02/11/2026,C,5.50,\n";
+    let done = money.import(file, Some(split()), "everyday", NOW).unwrap();
+    assert_eq!(done.refused, [2, 3]);
+    assert_eq!(amounts(data.path()), [-550]);
+}
+
+/// A data folder that is a link into a synced folder, or a synced folder's name in another
+/// case, is refused as the synced folder is.
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_into_a_synced_one_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let synced = root.path().join("Dropbox");
+    fs::create_dir_all(synced.join("brain")).unwrap();
+    let home = root.path().join("home");
+    std::os::unix::fs::symlink(&synced, &home).unwrap();
+    let money = made_at(&home.join("brain"));
+    let refused = money.set_switch(Switch::On).unwrap_err();
+    assert!(format!("{refused}").contains("synced"), "{refused}");
+    let lower = root.path().join("dropbox (work)").join("brain");
+    fs::create_dir_all(&lower).unwrap();
+    assert!(made_at(&lower).set_switch(Switch::On).is_err());
 }

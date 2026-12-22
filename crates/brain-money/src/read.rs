@@ -1,6 +1,7 @@
 //! Reading one bank export: its layout found by its header row, never guessed, and each row turned
 //! into a record keyed so the same row read again adds nothing.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 
@@ -10,7 +11,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::currency;
-use crate::store::Money;
+use crate::store::{Money, account_label};
 
 /// How far down a file its header row may be: banks put account lines above it.
 const HEADER_WITHIN: usize = 20;
@@ -18,8 +19,8 @@ const HEADER_WITHIN: usize = 20;
 /// The date formats a mapping may name.
 pub const DATE_FORMATS: [&str; 5] = ["d/m/y", "d/m/yy", "d-m-y", "y-m-d", "y/m/d"];
 
-/// Which columns of a layout hold what, named by their header text, and the account label its
-/// records go under unless an import names another.
+/// Which columns of a layout hold what, named by their header text. It is kept for one header
+/// row and one account together, so another account with the same header is never read by it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mapping {
     pub date: String,
@@ -32,7 +33,16 @@ pub struct Mapping {
     pub id: Option<String>,
     /// The ISO 4217 code of every amount in the file, as NZD.
     pub currency: String,
-    pub account: String,
+    /// The column and the word in it by which the bank marks a row pending, where it does.
+    pub pending: Option<Pending>,
+}
+
+/// A row whose `column` reads `word` (case and spacing aside) is pending: not yet posted, so it
+/// is left out, and the posted row a later export holds is the one kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pending {
+    pub column: String,
+    pub word: String,
 }
 
 /// How a layout gives the amount; each is read to one signed figure, money in positive.
@@ -72,6 +82,22 @@ pub(crate) fn day(format: &str, cell: &str) -> Option<Date> {
     Date::new(year, month as i8, day as i8).ok()
 }
 
+/// The day `cell` names in `format` with its day and month the other way round, as a file in
+/// the other order would mean it.
+fn swapped(format: &str, cell: &str) -> Option<Date> {
+    let sep = if format.contains('-') { '-' } else { '/' };
+    let mut parts: Vec<&str> = cell.split(sep).collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    if format.starts_with('y') {
+        parts.swap(1, 2);
+    } else {
+        parts.swap(0, 1);
+    }
+    day(format, &parts.join(&sep.to_string()))
+}
+
 /// A file whose header row is no layout brain knows: nothing was read or written.
 #[derive(Debug)]
 pub struct Unknown;
@@ -79,9 +105,9 @@ pub struct Unknown;
 impl fmt::Display for Unknown {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(
-            "brain does not know this file's layout and will not guess it: name its columns once \
-             with --date, --date-format, --amount, --description, --currency and --account, and \
-             the next file with this header is read as it",
+            "brain does not know this file's layout for this account and will not guess it: name \
+             its columns once with --date, --date-format, --amount, --description and \
+             --currency, and the next file with this header for this account is read as it",
         )
     }
 }
@@ -91,18 +117,29 @@ impl std::error::Error for Unknown {}
 /// What an import did, in counts: never a figure or a description.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Imported {
+    /// The account label the records went under, folded.
+    pub account: String,
+    /// The ISO 4217 code they were read in.
+    pub currency: String,
     /// Rows under the header that were not blank.
     pub read: usize,
     pub added: usize,
     /// Already kept from an earlier import.
     pub held: usize,
+    /// Rows the bank marks pending, left out.
+    pub pending: usize,
     /// The file's line numbers of rows that could not be read.
     pub refused: Vec<u64>,
+    /// Every date would also read with its day and month the other way round, which the file
+    /// cannot tell: the person checks one against their bank.
+    pub both_ways: bool,
 }
 
 /// A figure in integer minor units of a currency with `decimals` places: an optional sign, an
-/// optional `$`, digits with optional thousands commas, and a fraction of at most `decimals`
-/// digits past which only zeros may stand. Anything else is `None`; no float is used.
+/// optional `$`, digits with optional thousands commas (the first group not led by a 0), and a
+/// fraction of at most `decimals` digits past which only zeros may stand, never longer than two
+/// digits or `decimals`. So `1.000`, a thousand where a point groups thousands, is no figure in
+/// a currency of two decimals. Anything else is `None`; no float is used.
 pub fn minor_units(cell: &str, decimals: u32) -> Option<i64> {
     let mut s = cell.trim();
     let mut negative = false;
@@ -122,7 +159,12 @@ pub fn minor_units(cell: &str, decimals: u32) -> Option<i64> {
     };
     let groups: Vec<&str> = whole.split(',').collect();
     let grouped = groups.len() == 1
-        || ((1..=3).contains(&groups[0].len()) && groups[1..].iter().all(|g| g.len() == 3));
+        || ((1..=3).contains(&groups[0].len())
+            && !groups[0].starts_with('0')
+            && groups[1..].iter().all(|g| g.len() == 3));
+    if fraction.len() > (decimals as usize).max(2) {
+        return None;
+    }
     let digits: String = groups.concat();
     let (kept, past) = fraction.split_at(fraction.len().min(decimals as usize));
     if digits.is_empty()
@@ -169,14 +211,54 @@ struct Columns {
     amount: (usize, Option<usize>, bool),
     description: Vec<usize>,
     id: Option<usize>,
+    pending: Option<(usize, String)>,
+    /// A column the header names `Currency`: each row's must be the mapping's code.
+    currency: Option<usize>,
+    /// The header's cells up to its last that is not empty: a row has these and no more.
+    width: usize,
 }
 
-/// One row read: its day, signed amount, description and the bank's id.
+/// One row read: its line, day, signed amount, description and the bank's id.
 struct Row {
+    line: u64,
     day: Date,
     amount: i64,
     description: String,
     id: Option<String>,
+}
+
+/// What became of one row.
+enum Read {
+    Row(Row),
+    Pending,
+    Refused,
+}
+
+/// A row with a date in another format than its mapping's: the whole file is refused.
+#[derive(Debug)]
+pub struct Unreadable {
+    pub line: u64,
+}
+
+impl fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "line {}: its date does not read as the mapping's date format, so the file may be in \
+             another order of day and month; nothing was kept, the mapping neither",
+            self.line
+        )
+    }
+}
+
+impl std::error::Error for Unreadable {}
+
+/// The cell folded for comparing a word: lower case, one space between words.
+fn fold(cell: &str) -> String {
+    cell.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 impl Columns {
@@ -191,20 +273,75 @@ impl Columns {
             },
             description: m.description.iter().map(at).collect::<Option<_>>()?,
             id: m.id.as_ref().map(at).map_or(Some(None), |i| i.map(Some))?,
+            pending: match &m.pending {
+                Some(p) => Some((at(&p.column)?, fold(&p.word))),
+                None => None,
+            },
+            currency: header.iter().position(|c| fold(c) == "currency"),
+            width: header
+                .iter()
+                .rposition(|c| !c.is_empty())
+                .map_or(0, |i| i + 1),
         })
     }
 
-    /// The row, or `None` for one that cannot be read.
-    fn row(&self, cells: &[String], m: &Mapping, decimals: u32) -> Option<Row> {
+    /// What the row at `line` is. A date in another format refuses the whole file.
+    fn row(
+        &self,
+        line: u64,
+        cells: &[String],
+        m: &Mapping,
+        decimals: u32,
+    ) -> Result<Read, Unreadable> {
+        let cell = |i: usize| cells.get(i).map(String::as_str);
+        // A cell past the header's last, or one short of it, is a row the header does not fit:
+        // an unquoted comma would move every figure after it.
+        if cells.len() < self.width || cells[self.width..].iter().any(|c| !c.is_empty()) {
+            return Ok(Read::Refused);
+        }
+        if let Some((at, word)) = &self.pending
+            && cell(*at).is_some_and(|c| fold(c) == *word)
+        {
+            return Ok(Read::Pending);
+        }
+        let date = cell(self.date).unwrap_or("");
+        let Some(day) = day(&m.date_format, date) else {
+            return if date.is_empty() {
+                Ok(Read::Refused)
+            } else {
+                Err(Unreadable { line })
+            };
+        };
+        if let Some(at) = self.currency
+            && cell(at).is_some_and(|c| c.to_uppercase() != m.currency)
+        {
+            return Ok(Read::Refused);
+        }
+        Ok(self
+            .figures(cells, decimals)
+            .map_or(Read::Refused, |(amount, description, id)| {
+                Read::Row(Row {
+                    line,
+                    day,
+                    amount,
+                    description,
+                    id,
+                })
+            }))
+    }
+
+    /// The row's signed amount, description and id, or `None` for a row that cannot be read.
+    fn figures(&self, cells: &[String], decimals: u32) -> Option<(i64, String, Option<String>)> {
         let cell = |i: usize| cells.get(i).map(String::as_str);
         let figure = |i: usize| minor_units(cell(i)?, decimals);
         let amount = match self.amount {
             (at, None, spend) => figure(at)? * if spend { -1 } else { 1 },
-            // An empty side is none; both empty is no figure at all.
+            // An empty side is none; both empty is no figure at all. A side is a positive
+            // figure: a negative debit is a reversal brain does not guess the meaning of.
             (credit, Some(debit), _) => {
                 let side = |i| match cell(i)? {
                     "" => Some(None),
-                    _ => figure(i).map(|f| Some(f.abs())),
+                    _ => figure(i).filter(|f| *f >= 0).map(Some),
                 };
                 match (side(credit)?, side(debit)?) {
                     (None, None) => return None,
@@ -220,30 +357,49 @@ impl Columns {
             Some(i) => Some(cell(i)?).filter(|c| !c.is_empty()).map(String::from),
             None => None,
         };
-        Some(Row {
-            day: day(&m.date_format, cell(self.date)?)?,
-            amount,
-            description: words.join(" "),
-            id,
-        })
+        Some((amount, words.join(" "), id))
+    }
+}
+
+/// The file as text: UTF-8, or else Windows-1252, as a spreadsheet saves a CSV on Windows. A
+/// UTF-16 file is refused with what to do, since its bytes read as neither.
+fn text(bytes: &[u8]) -> anyhow::Result<Cow<'_, str>> {
+    if bytes.starts_with(b"\xFF\xFE") || bytes.starts_with(b"\xFE\xFF") {
+        bail!("this file is saved as UTF-16: save it as CSV in UTF-8 and import that");
+    }
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    Ok(match std::str::from_utf8(bytes) {
+        Ok(text) => Cow::Borrowed(text),
+        Err(_) => Cow::Owned(bytes.iter().map(|&b| windows_1252(b)).collect()),
+    })
+}
+
+/// The letter a Windows-1252 byte stands for, by the WHATWG table: 0x80 to 0x9F differ from
+/// Latin-1, the five it leaves free stand for themselves.
+fn windows_1252(b: u8) -> char {
+    const HIGH: [u32; 32] = [
+        0x20AC, 0x81, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039,
+        0x152, 0x8D, 0x17D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+        0x2DC, 0x2122, 0x161, 0x203A, 0x153, 0x9D, 0x17E, 0x178,
+    ];
+    match b {
+        0x80..=0x9F => char::from_u32(HIGH[usize::from(b - 0x80)]).unwrap_or('\u{FFFD}'),
+        _ => char::from(b),
     }
 }
 
 /// Every record of the file, with its line number, each cell trimmed.
 fn records(bytes: &[u8]) -> anyhow::Result<Vec<(u64, Vec<String>)>> {
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let text = text(bytes)?;
     let mut reader = csv::ReaderBuilder::new()
         .has_headers(false)
         .flexible(true)
-        .from_reader(bytes);
+        .from_reader(text.as_bytes());
     let mut out = Vec::new();
-    for record in reader.byte_records() {
+    for record in reader.records() {
         let record = record.context("reading the file as CSV")?;
         let line = record.position().map_or(0, |p| p.line());
-        let cells = record
-            .iter()
-            .map(|c| String::from_utf8_lossy(c).trim().to_string())
-            .collect();
+        let cells = record.iter().map(|c| c.trim().to_string()).collect();
         out.push((line, cells));
     }
     Ok(out)
@@ -258,6 +414,9 @@ fn checked(mut m: Mapping) -> anyhow::Result<Mapping> {
             DATE_FORMATS.join(", ")
         );
     }
+    if m.pending.as_ref().is_some_and(|p| fold(&p.word).is_empty()) {
+        bail!("name the word that marks a row pending, as Status=Pending");
+    }
     m.currency = m.currency.trim().to_uppercase();
     if currency::decimals(&m.currency).is_none() {
         bail!("{} is not an ISO 4217 currency code, as NZD", m.currency);
@@ -266,35 +425,39 @@ fn checked(mut m: Mapping) -> anyhow::Result<Mapping> {
 }
 
 impl Money {
-    /// The mapping kept against this header row, if any.
-    fn kept_layout(&self, cells: &[String]) -> anyhow::Result<Option<Mapping>> {
+    /// The mapping kept for this header row and account, if any.
+    fn kept_layout(&self, cells: &[String], account: &str) -> anyhow::Result<Option<Mapping>> {
         let kept: Option<String> = self
             .conn
             .query_row(
-                "SELECT mapping FROM money_layouts WHERE header = ?1",
-                [header_key(cells)],
+                "SELECT mapping FROM money_layouts WHERE header = ?1 AND account = ?2",
+                params![header_key(cells), account],
                 |r| r.get(0),
             )
             .optional()?;
         Ok(kept.map(|m| serde_json::from_str(&m)).transpose()?)
     }
 
-    /// Reads one export: by `mapping`, which is kept against the file's header row, or else by
-    /// a header row a mapping was kept against before. `account` names the account its records
-    /// go under in place of the mapping's. All of it is kept, or none.
+    /// Reads one export into `account`: by `mapping`, which is kept for the file's header row
+    /// and that account, or else by the mapping kept for them before. All of it is kept, or none.
     ///
-    /// A row with the bank's id is kept once per account and id. A row without one is matched
-    /// on its account, day, currency, amount and `matched` description: of the rows this file
-    /// holds alike, only as many as the record does not already hold are added, so exports that
-    /// overlap come to the same record whatever their order, or the order of a day's rows.
+    /// A row with the bank's id is kept once per account and id; the same id with another day,
+    /// amount or currency refuses the file. A row without one is matched on its account, day,
+    /// currency, amount and `matched` description: of the rows this file holds alike, only as
+    /// many as the record does not already hold are added, so exports that overlap come to the
+    /// same record whatever their order, or the order of a day's rows.
+    ///
+    /// A mapping that differs from the one kept, for an account that holds records, writes
+    /// nothing: the rows it would add sit beside the ones read the other way.
     pub fn import(
         &self,
         bytes: &[u8],
         mapping: Option<Mapping>,
-        account: Option<&str>,
+        account: &str,
         now_ms: i64,
     ) -> anyhow::Result<Imported> {
         self.must_be_on()?;
+        let account = account_label(account)?;
         let mapping = mapping.map(checked).transpose()?;
         let records = records(bytes)?;
         // The row the header is on, its mapping, and whether the mapping is new.
@@ -302,7 +465,7 @@ impl Money {
         for (at, (_, cells)) in records.iter().take(HEADER_WITHIN).enumerate() {
             let (m, new) = match &mapping {
                 Some(m) => (m.clone(), true),
-                None => match self.kept_layout(cells)? {
+                None => match self.kept_layout(cells, &account)? {
                     Some(m) => (m, false),
                     None => continue,
                 },
@@ -318,28 +481,65 @@ impl Money {
             }
             return Err(Unknown.into());
         };
-        let account = account.unwrap_or(&kept.account).trim().to_string();
-        anyhow::ensure!(!account.is_empty(), "an account label cannot be blank");
+        let header = header_key(&records[at].1);
+        if new
+            && let Some(before) = self.kept_layout(&records[at].1, &account)?
+            && before != kept
+            && self.holds(&account)?
+        {
+            bail!(
+                "{account} already holds records read by another mapping of this layout, so \
+                 these would sit beside them; nothing was kept. To read them again another way, \
+                 remove that account first (brain money remove --account {account})"
+            );
+        }
         let decimals = currency::decimals(&kept.currency).context("the kept currency")?;
-        let mut done = Imported::default();
+        let mut done = Imported {
+            account: account.clone(),
+            currency: kept.currency.clone(),
+            ..Imported::default()
+        };
         let mut rows = Vec::new();
         for (line, cells) in &records[at + 1..] {
             if cells.iter().all(String::is_empty) {
                 continue;
             }
             done.read += 1;
-            match columns.row(cells, &kept, decimals) {
-                Some(row) => rows.push(row),
-                None => done.refused.push(*line),
+            match columns.row(*line, cells, &kept, decimals)? {
+                Read::Row(row) => rows.push(row),
+                Read::Pending => done.pending += 1,
+                Read::Refused => done.refused.push(*line),
+            }
+        }
+        if rows.is_empty() && !done.refused.is_empty() {
+            bail!("no row could be read by this mapping; nothing was kept, the mapping neither");
+        }
+        let date = columns.date;
+        done.both_ways = !rows.is_empty() && {
+            let cells: HashMap<u64, &str> = records
+                .iter()
+                .map(|(line, cells)| (*line, cells.get(date).map_or("", String::as_str)))
+                .collect();
+            let other = |r: &Row| swapped(&kept.date_format, cells[&r.line]);
+            rows.iter().all(|r| other(r).is_some()) && rows.iter().any(|r| other(r) != Some(r.day))
+        };
+        // One id is one transaction: the same id on another day or amount is no duplicate.
+        let mut ids: HashMap<&str, &Row> = HashMap::new();
+        for row in &rows {
+            if let Some(id) = &row.id
+                && let Some(first) = ids.insert(id, row)
+                && (first.day, first.amount) != (row.day, row.amount)
+            {
+                bail!(clash(row.line));
             }
         }
         let key = |r: &Row| (r.day, r.amount, matched(&r.description));
         self.transaction(|| {
             if new {
                 self.conn.execute(
-                    "INSERT INTO money_layouts(header, mapping) VALUES (?1, ?2)
-                     ON CONFLICT(header) DO UPDATE SET mapping = excluded.mapping",
-                    params![header_key(&records[at].1), serde_json::to_string(&kept)?],
+                    "INSERT INTO money_layouts(header, account, mapping) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(header, account) DO UPDATE SET mapping = excluded.mapping",
+                    params![header, account, serde_json::to_string(&kept)?],
                 )?;
             }
             // How many more of each match there is room for: this file's count less the held.
@@ -357,7 +557,23 @@ impl Money {
             }
             for row in &rows {
                 let add = match &row.id {
-                    Some(_) => true,
+                    Some(id) => {
+                        let held: Option<(String, String, i64)> = self
+                            .conn
+                            .query_row(
+                                "SELECT day, currency, amount FROM money_transactions
+                                 WHERE account = ?1 AND bank_id = ?2",
+                                params![account, id],
+                                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                            )
+                            .optional()?;
+                        let this = (row.day.to_string(), kept.currency.clone(), row.amount);
+                        match held {
+                            Some(held) if held != this => bail!(clash(row.line)),
+                            Some(_) => false,
+                            None => true,
+                        }
+                    }
                     None => {
                         let n = room.get_mut(&key(row)).context("a row's match")?;
                         *n -= 1;
@@ -389,4 +605,23 @@ impl Money {
             Ok(done)
         })
     }
+
+    /// Whether `account` holds a record.
+    fn holds(&self, account: &str) -> anyhow::Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM money_transactions WHERE account = ?1)",
+            [account],
+            |r| r.get(0),
+        )?)
+    }
+}
+
+/// Why a row's id refuses the file: never its figure.
+fn clash(line: u64) -> String {
+    format!(
+        "line {line}: its id is the id of a transaction with another day, amount or currency, \
+         in this file or already held; nothing was kept. An id column must name each \
+         transaction once: if the bank corrected a row, remove the account and import its \
+         files again"
+    )
 }

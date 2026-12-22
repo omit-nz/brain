@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use anyhow::{Context, bail};
-use brain_money::{Amount, FEWEST, Mapping, Money, Switch};
+use brain_money::{Amount, FEWEST, Mapping, Money, Pending, Switch};
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
 use serde_json::json;
@@ -53,11 +53,13 @@ pub struct Columns {
     pub description: Vec<String>,
     pub id: Option<String>,
     pub currency: Option<String>,
+    /// `Status=Pending`: the column and the word by which the bank marks a row pending.
+    pub pending: Option<String>,
 }
 
 impl Columns {
     /// A mapping when any column is named, all it needs then named too.
-    fn mapping(self, account: Option<&str>) -> anyhow::Result<Option<Mapping>> {
+    fn mapping(self) -> anyhow::Result<Option<Mapping>> {
         let c = self;
         let named = c.date.is_some()
             || c.date_format.is_some()
@@ -66,7 +68,8 @@ impl Columns {
             || c.credit.is_some()
             || !c.description.is_empty()
             || c.id.is_some()
-            || c.currency.is_some();
+            || c.currency.is_some()
+            || c.pending.is_some();
         if !named {
             return Ok(None);
         }
@@ -81,6 +84,16 @@ impl Columns {
             }
             _ => bail!("name the amount's column with --amount, or --debit and --credit"),
         };
+        let pending = match c.pending {
+            Some(said) => match said.split_once('=') {
+                Some((column, word)) => Some(Pending {
+                    column: column.trim().to_string(),
+                    word: word.to_string(),
+                }),
+                None => bail!("name the pending mark as its column and word, as Status=Pending"),
+            },
+            None => None,
+        };
         Ok(Some(Mapping {
             date: c.date.context("name the date's column with --date")?,
             date_format: c
@@ -92,35 +105,44 @@ impl Columns {
             currency: c
                 .currency
                 .context("name the file's currency with --currency, as NZD")?,
-            account: account
-                .context("name the account these records go under with --account")?
-                .to_string(),
+            pending,
         }))
     }
 }
 
-/// `brain money import`: one file, read on this computer; what it says is counts.
+/// `brain money import`: one file into one account, read on this computer; what it says is the
+/// account, the currency and counts.
 pub fn import(
     dirs: &Dirs,
     now_ms: i64,
     file: &Path,
-    account: Option<&str>,
+    account: &str,
     columns: Columns,
 ) -> anyhow::Result<String> {
     let money = Money::open(&dirs.data)?;
-    let mapping = columns.mapping(account)?;
+    let mapping = columns.mapping()?;
     let bytes = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
     let done = money.import(&bytes, mapping, account, now_ms)?;
     let mut said = format!(
-        "money: {} rows read, {} added, {} already held, {} refused",
+        "money: {} in {}: {} rows read, {} added, {} already held, {} pending left out, {} refused",
+        done.account,
+        done.currency,
         done.read,
         done.added,
         done.held,
+        done.pending,
         done.refused.len()
     );
     if !done.refused.is_empty() {
         let lines: Vec<String> = done.refused.iter().map(u64::to_string).collect();
         said.push_str(&format!(" (lines {})", lines.join(", ")));
+    }
+    if done.both_ways {
+        said.push_str(
+            "\nEvery date in this file would also read with its day and month swapped, which \
+             the file cannot tell: check one against your bank. If it is the other way round, \
+             remove this account and import it again with the other --date-format.",
+        );
     }
     Ok(said)
 }
@@ -154,7 +176,7 @@ pub fn tool(dirs: &Dirs, from: Option<&str>, to: Option<&str>) -> anyhow::Result
     Ok(serde_json::to_string(&json!({
         "months": months,
         "amounts": "integer minor units of each currency, in and out both positive; never summed across currencies; a transfer between the person's own accounts is in neither, and a refund nets against its category",
-        "folded": format!("a month of fewer than {FEWEST} transactions in a currency is left out, and categories of fewer are folded into other"),
+        "folded": format!("a month of fewer than {FEWEST} transactions in a currency is left out, and categories of fewer are folded into other; where money in or out of the month or a bucket would stand for fewer than {FEWEST}, the month and every bucket give only the net (in less out) and the count"),
         "lines": "not given to an assistant; the person sees them in a terminal",
     }))?)
 }

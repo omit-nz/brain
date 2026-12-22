@@ -113,7 +113,10 @@ fn no_figure_in_any_log_or_note() {
     assert!(out.status.success(), "{err}");
     assert_eq!(
         said.trim(),
-        "money: 5 rows read, 5 added, 0 already held, 0 refused"
+        "money: everyday in NZD: 5 rows read, 5 added, 0 already held, 0 pending left out, 0 refused\n\
+         Every date in this file would also read with its day and month swapped, which the file \
+         cannot tell: check one against your bank. If it is the other way round, remove this \
+         account and import it again with the other --date-format."
     );
     assert_eq!(holds(&said), Vec::<&str>::new());
     assert_eq!(holds(&err), Vec::<&str>::new());
@@ -133,6 +136,8 @@ fn no_figure_in_any_log_or_note() {
     }
 }
 
+/// The month holds one payment in and four out: money in would be that one payment, so the
+/// tool gives the net and the count alone, for the month and each bucket.
 #[test]
 fn ai_tool_returns_totals_not_lines() {
     let h = on();
@@ -144,24 +149,24 @@ fn ai_tool_returns_totals_not_lines() {
         let reply: Value = serde_json::from_str(&said).unwrap();
         (said, reply["months"].clone())
     };
-    let flow = json!({"money_in": 125_000, "money_out": 8420 + 550 + 550 + 9215, "count": 5});
+    let net = json!({"net": 125_000 - (8420 + 550 + 550 + 9215), "count": 5});
     let (said, months) = november(&mut m);
     let mut want = json!({"period": "2026-11", "currency": "NZD", "transfers": 0});
     want.as_object_mut()
         .unwrap()
-        .extend(flow.as_object().unwrap().clone());
+        .extend(net.as_object().unwrap().clone());
     let mut uncategorised = json!({"category": null});
     uncategorised
         .as_object_mut()
         .unwrap()
-        .extend(flow.as_object().unwrap().clone());
+        .extend(net.as_object().unwrap().clone());
     let mut shown = want.clone();
     shown["categories"] = json!([uncategorised]);
     assert_eq!(months, json!([shown]));
     // One grocer is too few to be shown alone: it is folded, with the next smallest, into other.
     grocer(&h);
     let (_, months) = november(&mut m);
-    want["other"] = flow;
+    want["other"] = net;
     assert_eq!(months, json!([want]));
     for word in [
         "EXAMPLE",
@@ -170,6 +175,8 @@ fn ai_tool_returns_totals_not_lines() {
         "everyday",
         "description",
         "2026-11-02",
+        "125000",
+        "money_in",
     ] {
         assert!(!said.contains(word), "{word}: {said}");
     }
@@ -255,4 +262,186 @@ fn money_turns_on_only_with_the_yes_in_a_window() {
     assert_eq!(String::from_utf8_lossy(&said.stdout).trim(), "money: on");
     assert!(shown(&h)[0].starts_with("Let brain keep the transactions"));
     assert!(import(&h).status.success());
+}
+
+/// `brain money import` with `args`, from a file of `text`.
+fn import_text(h: &Home, text: &str, args: &[&str]) -> std::process::Output {
+    let file = h.home.path().join("export.csv");
+    fs::write(&file, text).unwrap();
+    h.brain()
+        .args(["money", "import"])
+        .arg(&file)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn amounts(h: &Home) -> Vec<i64> {
+    let conn = rusqlite::Connection::open(h.store_db()).unwrap();
+    let mut st = conn
+        .prepare("SELECT amount FROM money_transactions ORDER BY id")
+        .unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// Each flag of a mapping reaches the record as itself, and a mapping missing one is refused
+/// with the flag to give.
+#[test]
+fn every_mapping_flag_reaches_the_record() {
+    let h = on();
+    let split = "Id,Day,Payee,Ref,Debit,Credit,Status\n\
+                 A1,2026-11-02,COFFEE,CART,5.50,,Posted\n\
+                 A2,2026-11-03,EXAMPLE,WIDGETS,,100.00,Posted\n\
+                 A3,2026-11-04,HELD,,9.00,,PENDING\n";
+    let full = [
+        "--account",
+        "Business",
+        "--date",
+        "Day",
+        "--date-format",
+        "y-m-d",
+        "--debit",
+        "Debit",
+        "--credit",
+        "Credit",
+        "--description",
+        "Payee,Ref",
+        "--id",
+        "Id",
+        "--currency",
+        "aud",
+        "--pending",
+        "Status=pending",
+    ];
+    for (left_out, says) in [
+        ("--date", "--date"),
+        ("--date-format", "--date-format"),
+        ("--debit", "--amount"),
+        ("--description", "--description"),
+        ("--currency", "--currency"),
+    ] {
+        let at = full.iter().position(|f| *f == left_out).unwrap();
+        let mut args = full.to_vec();
+        args.drain(at..at + 2);
+        let out = import_text(&h, split, &args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(says),
+            "{left_out}: {err}"
+        );
+    }
+    let out = import_text(&h, split, &full);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        said.starts_with("money: business in AUD: 3 rows read, 2 added, 0 already held, 1 pending left out, 0 refused"),
+        "{said}"
+    );
+    assert_eq!(amounts(&h), [-550, 10_000]);
+    let conn = rusqlite::Connection::open(h.store_db()).unwrap();
+    let kept: (String, String, String, String) = conn
+        .query_row(
+            "SELECT account, currency, description, bank_id FROM money_transactions ORDER BY id",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        kept,
+        (
+            "business".into(),
+            "AUD".into(),
+            "COFFEE CART".into(),
+            "A1".into()
+        )
+    );
+    // A card export: spending printed positive.
+    let card = "Date,Details,Amount\n02/11/2026,COFFEE,5.50\n";
+    let out = import_text(
+        &h,
+        card,
+        &[
+            "--account",
+            "card",
+            "--date",
+            "Date",
+            "--date-format",
+            "d/m/y",
+            "--amount",
+            "Amount",
+            "--spend-positive",
+            "--description",
+            "Details",
+            "--currency",
+            "NZD",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(amounts(&h), [-550, 10_000, -550]);
+    // No account is no import.
+    let out = import_text(&h, card, &[]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--account"));
+}
+
+#[test]
+fn remove_takes_one_account_or_all() {
+    let h = on();
+    assert!(import(&h).status.success());
+    let both = h
+        .brain()
+        .args(["money", "remove", "--account", "everyday", "--all"])
+        .output()
+        .unwrap();
+    let neither = h.brain().args(["money", "remove"]).output().unwrap();
+    for out in [both, neither] {
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--account <label> or --all"));
+    }
+    assert_eq!(amounts(&h).len(), 5);
+    let other = h
+        .brain()
+        .args(["money", "remove", "--account", "savings"])
+        .output()
+        .unwrap();
+    assert!(other.status.success());
+    assert_eq!(amounts(&h).len(), 5);
+    let out = h
+        .brain()
+        .args(["money", "remove", "--account", "Everyday"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "money: 5 records removed, here and from brain's daily copies"
+    );
+    assert!(import(&h).status.success());
+    let out = h
+        .brain()
+        .args(["money", "remove", "--all"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(amounts(&h), Vec::<i64>::new());
+}
+
+/// Nothing public names money until the slice that makes it public: not the help.
+#[test]
+fn money_is_not_in_the_help() {
+    let h = Home::new();
+    let out = h.brain().arg("--help").output().unwrap();
+    let help = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && help.contains("hours"), "{help}");
+    assert!(!help.to_lowercase().contains("money"), "{help}");
 }

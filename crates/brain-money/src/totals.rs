@@ -15,29 +15,88 @@ use crate::store::Money;
 /// The fewest transactions a figure an assistant is shown may stand for.
 pub const FEWEST: i64 = 3;
 
-/// Money in and out, both positive, in minor units, and how many transactions.
+/// Money in and out, both positive, in minor units, how many transactions, and how many of them
+/// each side stands for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Flow {
     pub money_in: i64,
     pub money_out: i64,
     pub count: i64,
+    pub count_in: i64,
+    pub count_out: i64,
 }
 
 impl Flow {
-    /// One transaction, or a category's net of `count` of them.
-    fn of(amount: i64, count: i64) -> Flow {
+    /// One transaction, or a category's net of `count` of them: the side the net falls on
+    /// stands for all of them.
+    pub fn of(amount: i64, count: i64) -> Flow {
         Flow {
             money_in: amount.max(0),
             money_out: (-amount).max(0),
             count,
+            count_in: if amount > 0 { count } else { 0 },
+            count_out: if amount < 0 { count } else { 0 },
         }
     }
 
-    fn add(&mut self, other: Flow) {
+    pub fn add(&mut self, other: Flow) {
         self.money_in += other.money_in;
         self.money_out += other.money_out;
         self.count += other.count;
+        self.count_in += other.count_in;
+        self.count_out += other.count_out;
     }
+
+    /// Each side that is not zero stands for at least `FEWEST` transactions.
+    fn sides_hold(&self) -> bool {
+        !(1..FEWEST).contains(&self.count_in) && !(1..FEWEST).contains(&self.count_out)
+    }
+
+    /// As an assistant is shown it: both sides, or the net alone.
+    fn shown(&self, split: bool) -> Shown {
+        Shown {
+            money_in: split.then_some(self.money_in),
+            money_out: split.then_some(self.money_out),
+            net: (!split).then_some(self.money_in - self.money_out),
+            count: self.count,
+        }
+    }
+}
+
+/// A flow as an assistant sees it: money in and out, or only their net where a side would
+/// stand for fewer than `FEWEST` transactions, and the count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Shown {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub money_in: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub money_out: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub net: Option<i64>,
+    pub count: i64,
+}
+
+/// A category as an assistant sees it; `None` is what no rule placed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShownCategory {
+    pub category: Option<String>,
+    #[serde(flatten)]
+    pub shown: Shown,
+}
+
+/// A month in one currency as an assistant sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Folded {
+    pub period: String,
+    pub currency: String,
+    #[serde(flatten)]
+    pub shown: Shown,
+    pub transfers: i64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<ShownCategory>,
+    /// The categories folded together.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub other: Option<Shown>,
 }
 
 /// A category's flow; `None` is what no rule placed.
@@ -59,32 +118,48 @@ pub struct Totals {
     pub transfers: i64,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub categories: Vec<Category>,
-    /// The categories folded together for an assistant.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub other: Option<Flow>,
 }
 
 impl Totals {
-    /// As an assistant may see it, so that no difference of figures it is shown stands for
-    /// fewer than `FEWEST` transactions: `None` when the period holds fewer. A category of fewer
-    /// is folded into `other`, and while `other` holds fewer the next smallest joins it.
-    pub fn folded(mut self) -> Option<Totals> {
+    /// As an assistant may see it, so that no figure it is shown, and no difference of them,
+    /// stands for fewer than `FEWEST` transactions: `None` when the period holds fewer. A
+    /// category of fewer is folded into `other`, and while `other` holds fewer the next smallest
+    /// joins it. Where a side of the period or of any bucket that is not zero stands for fewer,
+    /// the period and every bucket give the net alone, since a side shown anywhere else would
+    /// give that one by subtraction.
+    pub fn folded(self) -> Option<Folded> {
         if self.flow.count < FEWEST {
             return None;
         }
-        let mut by_count = std::mem::take(&mut self.categories);
+        let mut by_count = self.categories;
         by_count.sort_by_key(|c| c.flow.count);
-        let mut other = Flow::default();
+        let (mut kept, mut other) = (Vec::new(), Flow::default());
         for c in by_count {
             if c.flow.count < FEWEST || (1..FEWEST).contains(&other.count) {
                 other.add(c.flow);
             } else {
-                self.categories.push(c);
+                kept.push(c);
             }
         }
-        self.categories.sort_by(|a, b| a.category.cmp(&b.category));
-        self.other = (other.count > 0).then_some(other);
-        Some(self)
+        kept.sort_by(|a, b| a.category.cmp(&b.category));
+        let other = (other.count > 0).then_some(other);
+        let split = self.flow.sides_hold()
+            && kept.iter().all(|c| c.flow.sides_hold())
+            && other.is_none_or(|o| o.sides_hold());
+        Some(Folded {
+            period: self.period,
+            currency: self.currency,
+            shown: self.flow.shown(split),
+            transfers: self.transfers,
+            categories: kept
+                .into_iter()
+                .map(|c| ShownCategory {
+                    category: c.category,
+                    shown: c.flow.shown(split),
+                })
+                .collect(),
+            other: other.map(|o| o.shown(split)),
+        })
     }
 }
 
@@ -168,7 +243,6 @@ impl Money {
                     flow,
                     transfers: sums.transfers,
                     categories,
-                    other: None,
                 }
             })
             .collect())
