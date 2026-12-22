@@ -422,7 +422,8 @@ fn self_hosted_labels_are_refused() {
 
 const SAVE_FROM_MAIN: &str = "${{ github.ref == 'refs/heads/main' }}";
 
-/// The one job condition a compiling job may carry: it holds on every push.
+/// The two job conditions a compiling job may carry: each holds on every push.
+const TEST_IF: &str = "${{ !cancelled() }}";
 const PKG_IF: &str = "${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}";
 
 /// The action a step runs, lower-cased as GitHub resolves it, and the ref it is taken at.
@@ -465,7 +466,9 @@ fn compiles_from_the_cache(workflow: &str) -> Result<(), String> {
                 if with.is_none() || step["with"]["save-if"].as_str() != Some(SAVE_FROM_MAIN) {
                     return Err(format!("{name} may set save-if to main and nothing else"));
                 }
-                if !step["if"].is_badvalue() || !matches!(job["if"].as_str(), None | Some(PKG_IF)) {
+                if !step["if"].is_badvalue()
+                    || !matches!(job["if"].as_str(), None | Some(TEST_IF | PKG_IF))
+                {
                     return Err(format!("{name} may skip its cache on main"));
                 }
                 cached = true;
@@ -2968,4 +2971,98 @@ fn every_daemon_test_that_waits_on_a_report_runs_alone() {
         run_alone(&read(".config/nextest.toml")),
         "the daemon group in .config/nextest.toml holds exactly the tests that wait on a report"
     );
+}
+
+/// What a crate's source and tests read outside the crate: each path in a string that climbs out of the
+/// crate and exists, taken from the file for an `include_str!` and from the crate for a path built on
+/// `CARGO_MANIFEST_DIR`. A path put together some other way is not seen.
+fn reads_outside(root: &Path, krate: &str) -> std::collections::BTreeSet<String> {
+    let dir = root.join("crates").join(krate);
+    let mut files = Vec::new();
+    for sub in ["src", "tests"] {
+        if dir.join(sub).is_dir() {
+            rust_files(&dir.join(sub), &mut files);
+        }
+    }
+    let mut out = std::collections::BTreeSet::new();
+    for (path, text) in &files {
+        for (at, _) in text.match_indices("\"..") {
+            let named = text[at + 1..].split('"').next().unwrap();
+            // Dots alone are a part of any path, unless they climb from the crate's own folder.
+            let line = text[..at].lines().last().unwrap_or("");
+            if named.split('/').all(|part| part == "..") && !line.contains("CARGO_MANIFEST_DIR") {
+                continue;
+            }
+            for from in [path.parent().unwrap(), &dir] {
+                let Ok(read) = from.join(named).canonicalize() else {
+                    continue;
+                };
+                let (Ok(rel), Err(_)) = (read.strip_prefix(root), read.strip_prefix(&dir)) else {
+                    continue;
+                };
+                out.insert(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    out
+}
+
+/// A pull request runs only the tests `scripts/changed.sh` says its change can reach, so a test that
+/// reads outside its crate is one that script has to know of. A new entry here needs its place there,
+/// and a line in `scripts/changed.test.sh`. This crate reads the whole tree and always runs.
+#[test]
+fn every_read_outside_a_crate_is_one_changed_sh_knows() {
+    const KNOWN: &[(&str, &[&str])] = &[
+        (
+            "brain",
+            &[
+                "README.md",
+                "crates/brain-index/tests/fixtures/index-0.6.0",
+                "docs/commands.md",
+                "docs/features.md",
+                "docs/install.md",
+                "docs/limits.md",
+                "docs/memory.md",
+                "docs/rooms.md",
+                "docs/sessions.md",
+                "mcpb/manifest.json",
+                "plugin-agy/SKILL.md",
+                "plugin-agy/hooks.json",
+                "plugin-agy/plugin.json",
+                "plugin/SKILL.md",
+                "plugin/help.md",
+                "plugin/hooks.json",
+                "plugin/marketplace.json",
+                "plugin/monitors.json",
+                "plugin/plugin.json",
+                "plugin/setup.md",
+                "plugin/tutorial.md",
+                "scripts/clearing-rollback-check.py",
+            ],
+        ),
+        (
+            "brain-index",
+            &[
+                "crates",
+                "crates/brain-hours/migrations/0001_hours.sql",
+                "crates/brain-hours/migrations/brain_hours/0001_hours_truth.sql",
+                "crates/brain-reflex/migrations/0001_verdicts.sql",
+                "crates/brain-reflex/migrations/cache_verdicts/0001_verdicts_cache.sql",
+            ],
+        ),
+    ];
+    let mut seen = Vec::new();
+    for manifest in crate_manifests() {
+        let krate = manifest.parent().unwrap().file_name().unwrap();
+        let krate = krate.to_string_lossy().to_string();
+        if krate != "brain-repo-rules" {
+            let reads = reads_outside(&root(), &krate);
+            seen.extend(reads.into_iter().map(|read| (krate.clone(), read)));
+        }
+    }
+    let known: Vec<(String, String)> = KNOWN
+        .iter()
+        .flat_map(|(krate, reads)| reads.iter().map(|r| (krate.to_string(), r.to_string())))
+        .collect();
+    assert_eq!(seen, known);
 }

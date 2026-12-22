@@ -24,7 +24,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
+  # A pull request runs the tests its change can reach, and every one when that cannot be told. The queue
+  # and main always run them all.
   test:
+    needs: scope
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -39,6 +43,7 @@ jobs:
     env:
       LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache
       LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models
+      TESTS: ${{ github.event_name == 'pull_request' && needs.scope.outputs.tests || 'all()' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Toolchain
@@ -79,7 +84,7 @@ jobs:
         run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >>"$GITHUB_ENV"
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo nextest run --workspace --locked
+      - run: cargo nextest run --workspace --locked -E "$TESTS"
       # The screen probe's Linux desktops, reusing the build above: a session bus with the
       # accessibility bus switched on and an unlocked keyring, under Xvfb, then under a headless
       # GNOME Wayland session.
@@ -122,7 +127,7 @@ jobs:
       # Team sync is off by default until its review is recorded, so the feature is its own lint and
       # test, and the default build above is the one that ships.
       - run: cargo clippy --workspace --all-targets --locked --features team-sync -- -D warnings
-      - run: cargo nextest run -p brain --locked --features team-sync
+      - run: cargo nextest run -p brain --locked --features team-sync -E "$TESTS"
       # The dropped-asks proof needs the brain nextest just built, so it runs here, not in scripts.
       - if: matrix.os != 'windows-2025'
         run: python3 -I scripts/slips-replay.test.py target/debug/brain
@@ -201,6 +206,21 @@ jobs:
             echo "meet=$(sh scripts/changed.sh "$BASE" meet)"
             echo "pkg=$(sh scripts/changed.sh "$BASE" pkg)"
           } >>"$GITHUB_OUTPUT"
+
+  # The tests a pull request's change can reach. A job of its own, not an answer of changes, so that the
+  # queue's tests do not wait for a runner to tell them to run everything.
+  scope:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      tests: ${{ steps.diff.outputs.tests }}
+    steps:
+      # The pull request merged into its base, and the base.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 2
+      - id: diff
+        run: echo "tests=$(sh scripts/changed.sh HEAD^1 test)" >>"$GITHUB_OUTPUT"
 
   # brain-meet, the Swift extension. This builds it and tests its logic only: the microphone, the
   # system audio tap, the transcriber and the speaker splitter on real audio are never run here.

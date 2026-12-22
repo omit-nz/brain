@@ -23,8 +23,8 @@ grep -qxF '    types: [opened, synchronize, reopened, ready_for_review]' \
 # shellcheck disable=SC2016
 draft_exclude='        exclude: ${{ fromJSON(github.event.pull_request.draft && '"'"'[{"os":"macos-15"},{"os":"windows-2025"}]'"'"' || '"'"'[]'"'"') }}'
 
-# Job-level conditions sit at four spaces; step-level ones (the title check) are deeper. Three jobs may
-# have one, and each skips on a draft. meet is no required check and otherwise skips on a plain "false".
+# Job-level conditions sit at four spaces; step-level ones (the title check) are deeper. Five jobs may
+# have one, and pkg, meet and install-windows skip on a draft. meet is no required check and otherwise skips on a plain "false".
 # pkg is one, so besides a draft it can skip on a pull request alone and always runs for the queue. Both
 # run when the changes job fails or gives no answer.
 # shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
@@ -33,15 +33,38 @@ meet_if="    if: \${{ !cancelled() && !github.event.pull_request.draft && needs.
 pkg_if="    if: \${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}"
 # shellcheck disable=SC2016
 windows_if="    if: \${{ !github.event.pull_request.draft }}"
-# holds <job> <line>: the job carries exactly that condition.
+# scope says which tests a pull request can reach, and no other event asks it: the queue would wait for
+# its runner and then run every test regardless. test runs whatever becomes of scope.
+# shellcheck disable=SC2016
+scope_if="    if: \${{ github.event_name == 'pull_request' }}"
+# shellcheck disable=SC2016
+test_if="    if: \${{ !cancelled() }}"
+# A pull request alone runs fewer than every test, and it runs them all when scope gave no answer.
+# shellcheck disable=SC2016
+tests_env="      TESTS: \${{ github.event_name == 'pull_request' && needs.scope.outputs.tests || 'all()' }}"
+# holds <job> <line>: the job carries exactly that line.
 holds() {
   grep -qxF "$2" <<<"$(awk -v job="  $1:" '$0 == job {on=1;next} /^  [a-z-]+:$/{on=0} on' "$ci")" \
-    || { echo "$1 does not skip the one way it may" >&2; exit 1; }
+    || { echo "$1 does not hold its line: $2" >&2; exit 1; }
 }
 holds meet "$meet_if"
 holds pkg "$pkg_if"
 holds install-windows "$windows_if"
 holds test "$draft_exclude"
+holds test "$test_if"
+holds test "$tests_env"
+# shellcheck disable=SC2016
+holds test '      - run: cargo nextest run --workspace --locked -E "$TESTS"'
+# shellcheck disable=SC2016
+holds test '      - run: cargo nextest run -p brain --locked --features team-sync -E "$TESTS"'
+holds scope "$scope_if"
+# shellcheck disable=SC2016
+holds scope '      tests: ${{ steps.diff.outputs.tests }}'
+# The pull request is checked out merged into its base, so the base is the first parent.
+# shellcheck disable=SC2016
+holds scope '        run: echo "tests=$(sh scripts/changed.sh HEAD^1 test)" >>"$GITHUB_OUTPUT"'
+holds scope '          fetch-depth: 2'
+[ "$(grep -c 'TESTS:' "$ci")" = 1 ] || { echo "a step changes which tests the test job runs" >&2; exit 1; }
 # Every job that names a macOS or Windows runner label, under any key, leaves a draft out one of those
 # two ways. The exclude leaves out its own two labels only, and an include would put one back.
 waits=$(awk -v exclude="$draft_exclude" '
@@ -66,9 +89,9 @@ waits=$(awk -v exclude="$draft_exclude" '
   /^ *(- )?include:/ {other=1}
   END {close_job()}' "$ci" | tr -d '\n')
 [ -z "$waits" ] || { echo "a draft would wait for a macOS or Windows runner: $waits" >&2; exit 1; }
-# A job that needs another is skipped with it, so of the three that carry a condition only pkg and meet may.
+# A job that needs another is skipped with it, unless its condition says !cancelled(), as these three do.
 needing=$(awk '/^  [a-z-]+:$/{job=$1} /^    needs:/{print job}' "$ci" | tr -d '\n')
-[ "$needing" = "pkg:meet:" ] || { echo "a job other than pkg and meet needs another: $needing" >&2; exit 1; }
+[ "$needing" = "test:pkg:meet:" ] || { echo "a job other than test, pkg and meet needs another: $needing" >&2; exit 1; }
 if awk '/^  pkg:$/{on=1;next} /^  [a-z-]+:$/{on=0} on' "$ci" | grep -E '^ {6,}(- )?if:'; then
   echo "a pkg step has a condition: pkg would pass the queue without building" >&2
   exit 1
@@ -82,7 +105,7 @@ for job in meet pkg; do
     exit 1
   fi
 done
-if [ "$(grep -c '^    if:' "$ci")" != 3 ]; then
+if [ "$(grep -c '^    if:' "$ci")" != 5 ]; then
   echo "a ci job has a job-level condition: skipped on merge_group, its check never reports" >&2
   exit 1
 fi
@@ -114,6 +137,13 @@ if [ -z "${CI_YML:-}" ]; then
     's/^      - run: cargo build --locked -p brain$/      - if: github.event_name == '"'"'pull_request'"'"'\
         run: cargo build --locked -p brain/' \
     's/^      pkg: .*/      pkg: false/' \
+    's/^    if: ${{ !cancelled() }}$/    if: ${{ success() }}/' \
+    "s/github.event_name == 'pull_request' \&\& needs.scope/github.event_name != 'push' \&\& needs.scope/" \
+    "s/|| 'all()' }}/|| 'none()' }}/" \
+    's/changed.sh HEAD^1 test/changed.sh HEAD test/' \
+    's/^      - run: cargo nextest run --workspace .*/&\
+        env: {TESTS: none()}/' \
+    's/--features team-sync -E "$TESTS"/--features team-sync -E "none()"/' \
     's/changed.sh "$BASE" pkg/changed.sh "$BASE" meet/' \
     's/, ready_for_review\]/]/' \
     '/^        exclude: /d' \
