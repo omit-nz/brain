@@ -883,6 +883,14 @@ fn page(status: StatusCode, inner: &str, to: &[String]) -> Response<Body> {
     r
 }
 
+/// The bearer token of a request, taken off it: the token is brain's own and goes no further.
+fn bearer(headers: &mut header::HeaderMap) -> Option<String> {
+    let sent = headers.remove(header::AUTHORIZATION)?;
+    let sent = sent.to_str().ok()?;
+    let token = (sent.strip_prefix("Bearer ")).or_else(|| sent.strip_prefix("bearer "))?;
+    Some(token.trim().to_string())
+}
+
 fn refused_page(said: &str) -> Response<Body> {
     page(
         StatusCode::BAD_REQUEST,
@@ -1056,14 +1064,7 @@ impl App {
 
     /// An MCP request: a live access token, within its minute's share, before the body is read.
     async fn mcp(&self, mut parts: hyper::http::request::Parts, body: Incoming) -> Response<Body> {
-        let token = (parts.headers.get(header::AUTHORIZATION))
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| {
-                v.strip_prefix("Bearer ")
-                    .or_else(|| v.strip_prefix("bearer "))
-            })
-            .map(|t| t.trim().to_string());
-        let Some(token) = token else {
+        let Some(token) = bearer(&mut parts.headers) else {
             return self.unauthorized(false);
         };
         let now = Instant::now();
@@ -1082,8 +1083,6 @@ impl App {
             Ok(body) => body,
             Err((status, said)) => return closing(status, said),
         };
-        // The token is brain's own and goes no further.
-        parts.headers.remove(header::AUTHORIZATION);
         self.mcp
             .handle(Request::from_parts(parts, Full::new(body)), app)
             .await
@@ -1706,5 +1705,16 @@ mod tests {
         assert_eq!(auth.admits(access, now), Some(app()));
         assert_eq!(auth.admits(access, now + ACCESS_LIFE), None);
         assert_eq!(auth.admits("not-a-token", now), None);
+    }
+
+    #[test]
+    fn a_bearer_token_is_taken_off_the_request() {
+        let mut headers = header::HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer t"));
+        headers.append(header::AUTHORIZATION, HeaderValue::from_static("Bearer u"));
+        assert_eq!(bearer(&mut headers).as_deref(), Some("t"));
+        assert!(headers.is_empty());
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Basic t"));
+        assert_eq!(bearer(&mut headers), None);
     }
 }
