@@ -410,6 +410,15 @@ fn installed_gives_up_on_a_stuck_brain() {
     assert!(asked.elapsed() < Duration::from_secs(10));
 }
 
+/// `brain start` leaves the daemon behind, which may still hold the output it was given.
+#[cfg(unix)]
+#[test]
+fn installed_does_not_wait_for_what_the_command_left_running() {
+    let script = "echo made-up; sleep 5 2>/dev/null &";
+    let out = installed("/bin/sh").run(&["-c".into(), script.into()]);
+    assert_eq!(out.unwrap().trim(), "made-up");
+}
+
 /// It opens a window, and a person may take longer than a command does.
 #[cfg(unix)]
 #[test]

@@ -14,7 +14,7 @@ use crate::Brain;
 pub const LIMIT: Duration = Duration::from_secs(30);
 /// The same for a command that opens a window, which gives up after 300 seconds itself.
 const ASKING: Duration = Duration::from_secs(360);
-/// How long the output may trail the exit, when something the command started still holds it.
+/// How long to read on after the exit, when something the command started still holds the output.
 const TRAILING: Duration = Duration::from_secs(1);
 
 /// The `brain` at `program`, each command stopped after `limit`.
@@ -43,9 +43,10 @@ impl Brain for Installed {
         let mut stdout = child.stdout.take()?;
         let (say, said) = mpsc::channel();
         std::thread::spawn(move || {
-            let mut out = Vec::new();
-            if stdout.read_to_end(&mut out).is_ok() {
-                let _ = say.send(out);
+            let mut chunk = [0; 4096];
+            // Read to the end even once nobody listens: what still holds the output may write.
+            while let Ok(read @ 1..) = stdout.read(&mut chunk) {
+                let _ = say.send(chunk[..read].to_vec());
             }
         });
         let end = Instant::now() + limit;
@@ -61,7 +62,13 @@ impl Brain for Installed {
                 }
             }
         };
-        let out = said.recv_timeout(TRAILING).ok()?;
+        let end = Instant::now() + TRAILING;
+        let mut out = Vec::new();
+        while let Some(left) = end.checked_duration_since(Instant::now())
+            && let Ok(chunk) = said.recv_timeout(left)
+        {
+            out.extend(chunk);
+        }
         status
             .success()
             .then(|| String::from_utf8_lossy(&out).into())
