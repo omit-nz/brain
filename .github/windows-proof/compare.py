@@ -6,6 +6,7 @@ Each library embeds the notes from nothing into a home of its own. The old one r
 differs between two runs of one library is known.
 """
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -16,6 +17,7 @@ import sqlite3
 import struct
 import sys
 import tempfile
+from contextlib import closing
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("gate", ROOT / "scripts/eval-search.py")
@@ -74,6 +76,11 @@ def ask(brain, library, notes, box):
     counts = re.search(r"^(\d+) embedded, 0 failed, 0 pending$", said, re.MULTILINE)
     if not counts or counts[1] == "0":
         sys.exit(f"{library} did not embed every note: {said}")
+    # What brain says it loaded, so two runs of one library cannot pass for a comparison.
+    loaded = re.search(r"^ONNX Runtime: (.+)$", gate.run(brain, env, "status"), re.MULTILINE)
+    if not loaded or not os.path.samefile(loaded[1].strip(), library):
+        sys.exit(f"brain loaded {loaded and loaded[1]}, not {library}")
+    print("loaded", loaded[1].strip(), hashlib.sha256(pathlib.Path(library).read_bytes()).hexdigest())
     titles = [re.search(r"^# (.+)$", p.read_text("utf-8"), re.MULTILINE) for p in sorted(notes.rglob("*.md"))]
     questions = ASKED + [t[1] for t in titles if t]
     questions = questions[: int(os.environ.get("QUESTIONS", len(questions)))]
@@ -84,7 +91,7 @@ def ask(brain, library, notes, box):
 
 
 def vectors(data):
-    with sqlite3.connect(data / "index-2.db") as c:
+    with closing(sqlite3.connect(data / "index-2.db")) as c:
         return {key: struct.unpack(f"<{len(v) // 4}f", v) for key, v in c.execute("SELECT text_hash, data FROM vectors")}
 
 
@@ -111,6 +118,8 @@ def compare(name, one, two):
         if q not in differ:
             a, b = dict(numbers(one[1][q])), dict(numbers(two[1][q]))
             apart = max([apart, *(abs(a[k] - b[k]) for k in a.keys() & b.keys())])
+    found = sum(bool(a["hits"]) for a in one[1].values())
+    print(f"{found} of {len(one[1])} questions found notes")
     print(f"{name}: {one[0]} and {two[0]} notes or parts embedded, {len(one[1])} questions, "
           f"{len(one[1]) - len(differ)} with the same notes in the same order, "
           f"largest difference of a score {apart:.3g}")
