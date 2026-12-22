@@ -49,9 +49,9 @@ Fake key, isolated config, a local listener in place of the API.
 
 1. `prompt.submit` passes `e.text` on stdin (never as an argument) to `brain hook guard`.
 2. Nothing found: `next(e)`.
-3. Typed by the person: `drop` with the message of section 4, then wait until the box holds the dropped text and replace it with the clean text. No fixed delay. If that has not happened in 2 s, leave the box and tell them to delete it.
+3. Typed by the person: `drop` with a message that says only that it was stopped and nothing was sent, then wait until the box holds the dropped text and replace it with the clean text. Say afterwards which happened: the clean text is in the box, or the person must delete the text there.
 4. Not typed (another session, a scheduled prompt): rewrite, never fill their box.
-5. The check fails or times out: let the prompt through, as brain's hooks do. One exception: the mod itself holds the marker pattern of section 2 and stops those without the binary. The two share test vectors.
+5. The check fails or times out: let the prompt through, as brain's hooks do. One exception: the mod itself holds the marker pattern of section 2 and stops those without the binary. The two share test vectors. The check always answers, so silence counts as failed.
 
 The alternative to step 3 is to rewrite and send with no keypress. It is not chosen: the person should see what was taken out before anything goes, and a false alarm then sends nothing.
 
@@ -63,7 +63,7 @@ Codex writes prompt history when the person submits, before the hook answers (so
 
 ### Sending a false alarm anyway
 
-Sending the same text a second time within two minutes lets it through. brain keeps a salted digest for that, never the text. Recovery kits, invites and tickets are never let through.
+A prompt that begins `send anyway:` is let through, prefix and all. Stopping it is the default and nothing is remembered: repeating the same prompt stops it again, so doing what the message says can never send the secret. A kit, invite or ticket that carries its marker is never let through.
 
 ## 2. What is caught
 
@@ -84,7 +84,7 @@ A kit copied in part, under 12 groups and with no marker, passes.
 ### Common keys and cards
 
 - brain's current fixed shapes, private keys, passwords in addresses and bearer tokens.
-- Fixed-prefix rules brain lacks, ported from the gitleaks default rules that CI already runs (v8.28.0, no custom config): for example SendGrid, Shopify, PyPI and Google OAuth client secrets. Each with a test. No gitleaks binary ships.
+- A short list of fixed-prefix rules brain lacks, from the gitleaks default rules that CI already runs (v8.28.0): SendGrid, Shopify, PyPI, DigitalOcean, Linear and Postman. Google OAuth client secrets (`GOCSPX-`), which gitleaks has no rule for. Each with a test. No gitleaks binary ships.
 - Card numbers: 13 to 19 digits, a known issuer range and a passing Luhn check. New.
 
 ### Two levels
@@ -120,7 +120,7 @@ Today:
 
 Change:
 
-- Past sessions: extending `holds_secret` covers new reading, and the existing scrub on a version change drops stored rows that now match (`secure_delete` is on, the log is truncated). Turns are dropped whole, as now.
+- Past sessions: extending `holds_secret` covers new reading, and the existing scrub on a version change drops stored rows that now match (`secure_delete` is on, the log is truncated). Turns are dropped whole, as now. The scrub keeps the kind and date of what it dropped, never the text, for the leak notice.
 - Traces and the gap log: brain masks with its own detector before it hands text over, and on upgrade purges runs holding the new shapes.
 - `capture`, `correct` and room posts refuse text with a send-level hit and say why. This is the only help in apps with no hook, and it comes after the model has seen the text.
 - Notes: never edited. A send-level hit is masked in what brain returns, and `brain status` names the file.
@@ -197,7 +197,7 @@ Nothing brain can ship stops a paste into the ChatGPT or Claude app. iOS does no
 
 ### Order
 
-1. B for Claude Code, proposed by Tuesday 29 December.
+1. B for Claude Code through the command hook, proposed by Tuesday 29 December. The mod and its refill follow as their own plan, once the refill has been measured in the terminal, the Desktop Code tab and VS Code.
 2. C, proposed by Thursday 7 January 2027: no permission, no new surface, and it is the only layer that reaches phone and web chats at all.
 3. D if the probe shows a prompt a person would accept. The probe runs now; the order of C and D is set on its result.
 
