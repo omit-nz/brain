@@ -482,8 +482,8 @@ fn wait_if_denied(e: &io::Error, tries: &mut u32) -> bool {
     true
 }
 
-/// What the OS says before a rename is tried: nothing in a build; in a unit test, the denials the
-/// test asked for, one per rename.
+/// What the OS says before a rename or a removal is tried: nothing in a build; in a unit test, the
+/// denials the test asked for, one per try.
 fn injected() -> io::Result<()> {
     #[cfg(test)]
     if tests::DENIALS.with(|d| d.replace(d.get().saturating_sub(1))) > 0 {
@@ -493,11 +493,15 @@ fn injected() -> io::Result<()> {
 }
 
 /// Removes the file at `path`; one already gone is no error, so processes clearing the same
-/// leftover at once all succeed.
+/// leftover at once all succeed. On Windows a file held open is tried again as `replace_file` does.
 pub fn remove(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        r => r,
+    let mut tries = 0;
+    loop {
+        match injected().and_then(|()| fs::remove_file(path)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) if wait_if_denied(&e, &mut tries) => {}
+            r => return r,
+        }
     }
 }
 
@@ -990,6 +994,24 @@ mod tests {
         });
         let left: Vec<_> = fs::read_dir(root.path()).unwrap().collect();
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// A removal Windows denies for a moment, as a scanner holding a new file does, is waited out.
+    #[test]
+    fn a_removal_is_tried_again_while_denied_and_fails_if_denied_for_good() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("held");
+        fs::write(&path, "x").unwrap();
+        DENIALS.with(|d| d.set(u32::MAX));
+        assert_eq!(
+            remove(&path).unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+        assert!(path.is_file());
+        DENIALS.with(|d| d.set(3));
+        remove(&path).unwrap();
+        assert_eq!(DENIALS.with(Cell::get), 0);
+        assert!(!path.exists());
     }
 
     #[test]

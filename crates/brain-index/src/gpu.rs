@@ -118,8 +118,10 @@ fn marked<T>(root: &Path, native: impl FnOnce() -> anyhow::Result<T>) -> anyhow:
     made.and_then(|()| write_atomic(held, name, b"", Privacy::Normal))
         .with_context(|| format!("writing {}", mark.display()))?;
     let done = panic::catch_unwind(AssertUnwindSafe(native));
-    let _ = remove(&mark);
-    done.map_err(|_| anyhow!("loading panicked"))?
+    let gone = remove(&mark);
+    let value = done.map_err(|_| anyhow!("loading panicked"))??;
+    gone.with_context(|| format!("removing {}", mark.display()))?;
+    Ok(value)
 }
 
 /// The model `fetch` brings, for a GPU that can be reached: nothing is fetched for one that cannot.
@@ -504,6 +506,19 @@ mod tests {
         let why = format!("{:#}", run(&slot, Gpu::DirectMl, &root).unwrap_err());
         assert!(why.contains(&mark(&root).display().to_string()), "{why}");
         assert!(mark(&root).exists(), "the mark stays for the next start");
+    }
+
+    /// A mark that stays counts against the next start, so it is not left unsaid.
+    #[test]
+    fn a_mark_that_cannot_be_removed_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("coreml");
+        let done = marked(&root, || {
+            remove(&mark(&root))?;
+            create_dir_private(&mark(&root))?;
+            Ok(())
+        });
+        assert!(done.is_err());
     }
 
     /// Named for the version, so the next one tries again.
