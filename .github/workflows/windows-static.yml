@@ -9,24 +9,43 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  ort:
+  # brain.exe as release.yml builds it.
+  brain:
     runs-on: windows-2025
-    timeout-minutes: 330
-    defaults:
-      run:
-        shell: bash
+    env:
+      LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - name: Build ONNX Runtime
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo build --release --locked -p brain
+      - run: python3 -I scripts/windows-runtime.py target/release || true
+      - name: What brain.exe loads
         run: |
-          SECONDS=0
-          ORT_BUILT="$PWD/ort-built" scripts/build-ort.sh "$RUNNER_TEMP/ort"
-          echo "built in $SECONDS s" | tee -a "$GITHUB_STEP_SUMMARY"
-          ls -l ort-built
-          sha256sum ort-built/*
+          mkdir only && cp target/release/brain.exe only/
+          python3 -I scripts/windows-runtime.py only
+          "$(ls -d "/c/Program Files/Microsoft Visual Studio"/*/*/VC/Tools/MSVC/14.5*/bin/Hostx64/x64/dumpbin.exe | tail -1)" -nologo -dependents only/brain.exe
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: ort-ninja
-          path: ort-built
-          if-no-files-found: error
+          name: brain
+          path: only
+
+  # v0.13.0 as a debug build, which alone takes a test's release key, and the tool that signs.
+  updater:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: v0.13.0
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo build --locked -p brain
+      - run: cargo install zipsign --version 0.2.2 --locked --root zipsign
+      - run: mkdir out && cp target/debug/brain.exe zipsign/bin/zipsign.exe out/
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: updater
+          path: out
