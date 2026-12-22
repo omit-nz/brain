@@ -401,8 +401,8 @@ fn what_the_tools_reply_has_no_room_for_is_said_to_be_left() {
     assert_eq!(last, MORE);
 }
 
-const UNCHECKED: &str =
-    "1 not checked: their files are not on this computer, so they are left out.";
+const UNCHECKED: &str = "1 not checked: their files are not on this computer or could not be read, \
+                         so they are left out.";
 
 #[test]
 fn an_evicted_note_is_left_out_and_said_to_be_unchecked() {
@@ -429,4 +429,33 @@ fn a_folder_of_evicted_notes_is_not_refused() {
     let (said, err) = m.text("list_notes", json!({"folder": "studio-old"}));
     assert!(!err, "{said}");
     assert_eq!(said, UNCHECKED);
+}
+
+/// Bytes that are no text cannot be read as a note on any system, whoever runs the test.
+#[test]
+fn a_note_that_cannot_be_read_is_said_to_be_unchecked() {
+    let h = kept();
+    let wheel = h.vault.path().join("studio-old/wheel.md");
+    fs::write(&wheel, [0xff, 0xfe, 0x00]).unwrap();
+    let (said, err) = tool(&h, json!({"folder": "studio-old"}));
+    assert!(!err, "{said}");
+    assert_eq!(said, UNCHECKED);
+    let said = h.run(&["notes"]);
+    assert_eq!(said.lines().count(), 4, "{said}");
+    assert_eq!(said.lines().last(), Some(UNCHECKED), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_note_without_permission_to_read_is_said_to_be_unchecked() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = kept();
+    let wheel = h.vault.path().join("studio-old/wheel.md");
+    fs::set_permissions(&wheel, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&wheel).is_ok() {
+        // Root reads it all the same.
+        return;
+    }
+    let said = h.run(&["notes", "--folder", "studio-old"]);
+    assert_eq!(said.trim_end(), UNCHECKED);
 }

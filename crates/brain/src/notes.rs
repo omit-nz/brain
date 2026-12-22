@@ -5,12 +5,14 @@ use std::path::Path;
 use anyhow::Context;
 use brain_index::{Index, Listed};
 use brain_note::norm::{normalise, within};
-use brain_note::{Split, Vault, kept_from_ai};
+use brain_note::{Skip, Split, Vault, kept_from_ai};
 use brain_platform::fs::on_disk;
 use jiff::ToSpan;
 use jiff::civil::Date;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+use crate::open::gone;
 
 pub const NONE: &str = "No note brain indexes matches.";
 
@@ -39,7 +41,7 @@ pub struct Page {
     pub notes: Vec<Listed>,
     /// Whether another note that could be named was left out.
     pub more: bool,
-    /// Matches looked at whose files are not on this computer.
+    /// Matches looked at whose files are not on this computer or could not be read.
     pub unchecked: usize,
 }
 
@@ -52,7 +54,8 @@ pub fn after(more: bool, unchecked: usize) -> Vec<String> {
     });
     let unchecked = (unchecked > 0).then(|| {
         format!(
-            "{unchecked} not checked: their files are not on this computer, so they are left out."
+            "{unchecked} not checked: their files are not on this computer or could not be read, so \
+             they are left out."
         )
     });
     more.into_iter().chain(unchecked).collect()
@@ -91,21 +94,29 @@ fn days(ask: &Ask) -> anyhow::Result<(Option<Date>, Option<Date>)> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Seen {
     Named,
-    /// Tagged `no-ai`, unreadable or gone since the index.
+    /// Tagged `no-ai`, a link, or gone since the index.
     Held,
-    /// Its file is not on this computer, so whether it is tagged is not known.
+    /// Its file is not on this computer or could not be read, so whether it is tagged is not known.
     Unchecked,
 }
 
 /// Whether a note may be named to an AI. A file that is not on disk is not opened, since opening
-/// it would fetch it; one that cannot be read cannot be judged, so it is held.
-fn seen(on_disk: impl FnOnce() -> bool, read: impl FnOnce() -> Option<String>) -> Seen {
+/// it would fetch it. One that is there and cannot be read cannot be judged, so it is left out and
+/// said to be; `gone` tells it from one that is not there any more.
+fn seen(
+    on_disk: impl FnOnce() -> bool,
+    read: impl FnOnce() -> Result<String, Skip>,
+    gone: impl FnOnce() -> bool,
+) -> Seen {
     if !on_disk() {
-        Seen::Unchecked
-    } else if read().is_some_and(|text| !kept_from_ai(&Split::parse(&text))) {
-        Seen::Named
-    } else {
-        Seen::Held
+        return Seen::Unchecked;
+    }
+    match read() {
+        Ok(text) if kept_from_ai(&Split::parse(&text)) => Seen::Held,
+        Ok(_) => Seen::Named,
+        Err(Skip::Link) => Seen::Held,
+        Err(_) if gone() => Seen::Held,
+        Err(_) => Seen::Unchecked,
     }
 }
 
@@ -139,9 +150,11 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
     let (from, to) = days(ask)?;
     let mut all = index.listed(today)?;
     let judge = |n: &Listed| {
+        let path = Path::new(&n.path);
         seen(
-            || here(&vault.root.join(&n.path)),
-            || vault.read(Path::new(&n.path)).ok(),
+            || here(&vault.root.join(path)),
+            || vault.read(path),
+            || gone(vault, path),
         )
     };
     if let Some(asked) = &ask.folder {
@@ -183,8 +196,20 @@ mod tests {
 
     #[test]
     fn a_file_that_is_not_on_disk_is_never_read() {
-        let seen = seen(|| false, || panic!("an evicted file was opened"));
+        let seen = seen(|| false, || panic!("an evicted file was opened"), || false);
         assert_eq!(seen, Seen::Unchecked);
+    }
+
+    #[test]
+    fn a_file_that_is_there_and_cannot_be_read_is_unchecked() {
+        let locked = || Err(Skip::Unreadable("locked".into()));
+        assert_eq!(seen(|| true, locked, || false), Seen::Unchecked);
+        assert_eq!(seen(|| true, locked, || true), Seen::Held);
+        assert_eq!(
+            seen(|| true, || Err(Skip::Link), || false),
+            Seen::Held,
+            "a link"
+        );
     }
 
     #[test]
