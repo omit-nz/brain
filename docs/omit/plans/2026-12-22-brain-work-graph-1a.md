@@ -31,7 +31,7 @@ Codebase care applies to every task. Values below are the spec's, by line.
 - Pattern: typed truth crate beside the notes, `crates/brain-hours/migrations/brain_hours/0001_hours_truth.sql`; writes in `BEGIN IMMEDIATE` as `crates/brain-index/src/store.rs:323`; one-shot held post in `crates/brain/src/scheduled.rs`.
 - Invariant: only `crates/brain-work/src/applier.rs`, called from the door's transaction, writes `work_*` tables. Rule: a repo test in the shape of `only_the_daemon_grants_a_share` (`rules.rs:984`) holds every `INSERT`, `REPLACE`, `UPDATE`, `DELETE` on them to that one file, and plants a string in a fixture inside the test to prove it fires. Prevents a second write path that skips the version check. Binds: T2, T3, T4, T5, T6.
 - Registry classes: none of `CODING_STANDARDS.md` is bound beyond its general test rules; the implementer reads it.
-- Docs that move: `docs/rooms.md` (the `--replaces` flag), a `docs/work.md` page (new, T5), `docs/commands.md`, `ARCHITECTURE.md` (T2, T3).
+- Docs that move: `docs/rooms.md` (the `--replaces` flag), a `docs/work.md` page (new, T5), `docs/commands.md`, `ARCHITECTURE.md` (T2, T3, T6).
 
 ## Review Focus
 
@@ -69,12 +69,11 @@ none
 
 ## Handoffs
 
-- To the CRM spec (PR 369): the door is `records::write` with a per-kind applier, its CRM caller is a thin one, and `record_kind` takes `work`. 369 has no plan yet, so naming this API there keeps two doors from being built. If 369 has not taken it when T2 starts, T2 builds the door.
+- To the CRM spec (PR 369): the door is `records::write` with a per-kind applier, its CRM caller is a thin one, and `record_kind` takes `work`; `batches` carries one column beyond Q6, `seq`, the write order. 369 has no plan yet, so naming this API there keeps two doors from being built. If 369 has not taken it when T2 starts, T2 builds the door.
 - To whatever tracks agent quota: raise `work block --class tooling_access` on an agent's nodes when it runs out, after T5 merges.
 - To the adapters: make a decision node per approval raised and close it with `adapter:` evidence when answered, after T5 merges.
 - To the push slice: write the `adapter:<name>:<ref>` evidence prefix when it calls `work done`, after T5 merges.
 - To the final reviewer: the search regression gate (`scripts/eval-search.py`, private cases, Mac only, `docs/release.md:38`) runs on T1's branch before merge; a cloud session cannot run it.
-- To whatever keeps the owner's open asks by hand today: that list stops taking new entries the day 1a is installed, and is removed within a week, once each open entry is a node or archived. 1a is not done until the list it replaces is gone.
 
 ## Library contract
 
@@ -147,7 +146,7 @@ T1, T2, T3 start together in separate sessions; T4 starts when T1, T2 and T3 are
 
 - [ ] **Step 1: Write the failing tests:** `stale_version_write_is_refused_with_current_row`, `start_is_queued_to_locked_to_active_in_one_batch`, `done_from_locked_or_active_only`, `done_on_queued_or_blocked_node_is_refused_naming_its_state`, `lock_without_a_done_check_is_refused`, `done_with_an_open_node_leading_in_is_refused` (a `link`ed blocker, the edge left after `unblock`, a `serves` child, and each through a `dropped` node in between), `link_of_an_open_node_into_a_done_one_is_refused`, `undo_that_reopens_what_a_done_node_waited_on_is_refused`, `undo_that_blocks_a_node_on_a_done_blocker_is_refused`, `mixed_blocks_and_serves_cycle_is_refused`, `done_releases_each_blocked_node_against_its_own_version` (and undo restores them), `link_and_await_raise_the_node_versions`, `a_block_that_keeps_an_edge_raises_the_blocker_version`, `every_verb_refuses_every_other_state`, `start_from_locked_goes_to_active`, `start_behind_an_open_blocker_is_refused` (a direct blocker, and one two steps back through a `dropped` node), `follow_up_text_names_the_owner_and_node`, `a_done_refused_through_a_dropped_node_succeeds_once_the_upstream_node_is_dropped` (the refusal names every open node that leads in), `blocks_cycle_is_refused`, `serves_cycle_is_refused`, `block_with_node_class_must_name_an_existing_node`, `block_with_tooling_class_takes_a_reason`, `block_with_missing_ruling_takes_a_reason_and_writes_no_edge`, `a_reason_that_spells_a_node_id_releases_nothing`, `link_to_itself_and_block_on_itself_are_refused_not_stale`, `undo_into_blocked_leaves_follow_up_post_empty`, `add_stores_tier_due_and_claim_fields`, `await_stores_since_in_whole_seconds`, `undo_of_add_removes_the_node` (and the add batch's `changes` row still holds what it wrote), `block_with_past_follow_up_is_refused`, `moves_log_matches_state_after_every_verb`, `undo_restores_node_and_removes_its_move`, `done_evidence_prefix_is_checked`, `await_writes_the_clears_row_on_locked_or_active_only`, `second_await_on_a_node_is_refused`, `every_move_out_of_locked_or_active_removes_the_clears_row`, `done_on_a_blocker_releases_the_blocked_node_to_active`, `drop_of_a_blocker_releases_nothing`, `block_on_a_closed_blocker_is_refused`, `done_computed_before_a_block_is_stale`, `leaving_blocked_returns_the_post_to_cancel`, `block_again_on_the_same_blocker`, `block_after_link`, `block_then_follow_up_then_undo_returns_the_post_to_cancel`, `follow_up_for_a_node_that_moved_is_refused`, `undo_of_an_event_close_does_not_restore_the_clears_row`, `release_returns_a_locked_node_to_queued` (still listed for its owner).
 - [ ] **Step 2: Run to see them fail.** `cargo nextest run -p brain-work -E 'test(/verbs/)'` expects FAIL.
-- [ ] **Step 3: Implement** each verb as one `records::write` with `WorkApplier`, reading moves in `(at, rowid)` order since `start` writes two at one time; transitions are the list at spec:175.
+- [ ] **Step 3: Implement** each verb as one `records::write` with `WorkApplier`, reading moves in the order of their batch's `seq`, then `rowid`, never by `at`, since `start` writes two at one time and a clock can be set back; transitions are the list at spec:175.
 - [ ] **Step 4: Run `cargo nextest run -p brain-work -p brain-repo-rules`; expect PASS (the T2 rule now sees a real writer in the allowlisted file). Commit** `feat: work verbs write through the door`.
 
 ### Task 5: the CLI, registration and follow-up posts
@@ -169,7 +168,7 @@ T1, T2, T3 start together in separate sessions; T4 starts when T1, T2 and T3 are
 
 **Files:**
 - Create: `crates/brain-work/src/clears.rs`, `crates/brain/tests/it/work_open.rs`
-- Modify: `crates/brain-work/src/lib.rs` (`mod clears`), `crates/brain/src/daemon.rs` (the 30 second scheduled-post tick, `post_scheduled`), `crates/brain/src/mcp.rs` (a `work` read tool with `open` and `show`, annotated `read_only_hint = true, destructive_hint = false, open_world_hint = false`, node text fenced, the list cut to `REPLY_BYTES` with the full count kept; the module doc's tool count), `crates/brain/tests/it/main.rs` (`mod work_open`), `crates/brain/tests/it/mcp.rs` (the tool names list and its count, the read-only list, a call for `work` in `a_read_only_tool_changes_nothing_a_person_reads` and in the flood test)
+- Modify: `crates/brain-work/src/lib.rs` (`mod clears`), `crates/brain/src/daemon.rs` (the 30 second scheduled-post tick, `post_scheduled`), `crates/brain/src/mcp.rs` (a `work` read tool with `open` and `show`, annotated `read_only_hint = true, destructive_hint = false, open_world_hint = false`, node text fenced, the list cut to `REPLY_BYTES` with the full count kept; the module doc's tool count), `ARCHITECTURE.md` (add `work` to the list of tools that carry the read only hint), `crates/brain/tests/it/main.rs` (`mod work_open`), `crates/brain/tests/it/mcp.rs` (the tool names list and its count, the read-only list, a call for `work` in `a_read_only_tool_changes_nothing_a_person_reads` and in the flood test)
 
 **Interfaces:**
 - Consumes: T4's `verbs::done`; T3's `work_clears`; `room::posts_since`.
