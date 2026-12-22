@@ -156,7 +156,7 @@ fn a_mark_pressed_again_while_the_menu_is_read_runs_once() {
 fn a_mark_pressed_while_a_question_is_open_is_refused_at_once() {
     for asks in ["screen off", "uninstall"] {
         let mut brain = stub("on\n");
-        brain.slow = Duration::from_millis(200);
+        brain.slow = Duration::from_millis(300);
         // The person says "Not now".
         brain.fails = asks;
         let brain: &'static Stub = Box::leak(Box::new(brain));
@@ -168,11 +168,15 @@ fn a_mark_pressed_while_a_question_is_open_is_refused_at_once() {
         until(&mut tray, |_| !brain.ran.lock().unwrap().is_empty());
         tray.pressed();
         assert_eq!(face(&mut tray), Face::Cross);
+        assert_eq!(face(&mut tray), Face::Ring);
+        tray.clicked(&words("screen mark --tag=alpha"));
+        assert_eq!(face(&mut tray), Face::Cross);
         let reads = brain.reads.load(Ordering::Relaxed);
         assert_eq!(reads, 1, "{asks} had already returned");
         until(&mut tray, |step| matches!(step, Step::Show(_)));
-        tray.pressed();
+        // Another mark than those refused, so one of them recorded late would show.
+        tray.clicked(&words("screen mark --tag=beta"));
         until(&mut tray, |step| matches!(step, Step::Face(Face::Tick)));
-        assert_eq!(*brain.ran.lock().unwrap(), [asks, "screen mark"]);
+        assert_eq!(*brain.ran.lock().unwrap(), [asks, "screen mark --tag=beta"]);
     }
 }
