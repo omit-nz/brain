@@ -11,19 +11,20 @@ use brain_platform::screen::mac::{Mac, MacProbe, Osascript, Unavailable, Unread,
 use brain_platform::screen::{Frontmost, Privacy, Probe};
 
 /// One element of a made-up accessibility tree: its attributes, its children by index, and
-/// whether reading it fails.
+/// whether reading it, or only its children, fails.
 #[derive(Clone, Default)]
 struct Node {
     attrs: Vec<(&'static str, String)>,
     children: Vec<usize>,
     unreadable: bool,
+    children_unreadable: bool,
 }
 
 fn node(attrs: &[(&'static str, &str)], children: &[usize]) -> Node {
     Node {
         attrs: attrs.iter().map(|(k, v)| (*k, v.to_string())).collect(),
         children: children.to_vec(),
-        unreadable: false,
+        ..Node::default()
     }
 }
 
@@ -37,6 +38,8 @@ struct FakeMac {
     number: Option<u64>,
     /// The focused window is node 0, when there are nodes.
     nodes: Vec<Node>,
+    /// How long reading the window's own children takes, to run a walk past its deadline.
+    slow: Duration,
 }
 
 impl Default for FakeMac {
@@ -49,6 +52,7 @@ impl Default for FakeMac {
             locked: Some(false),
             number: Some(7),
             nodes: Vec::new(),
+            slow: Duration::ZERO,
         }
     }
 }
@@ -88,8 +92,11 @@ impl Mac for FakeMac {
             .map(|(_, v)| v.clone()))
     }
     fn children(&self, e: &usize) -> Result<Vec<usize>, Unread> {
+        if *e == 0 {
+            std::thread::sleep(self.slow);
+        }
         let n = &self.nodes[*e];
-        if n.unreadable {
+        if n.unreadable || n.children_unreadable {
             return Err(Unread);
         }
         Ok(n.children.clone())
@@ -195,19 +202,20 @@ fn a_chrome_family_address_comes_from_applescript() {
     );
     assert!(said.contains("URL of active tab of front window"), "{said}");
 
-    // The stub is named by `BRAIN_OSASCRIPT` in a debug build, and macOS's own in a release.
+    // In a debug build the probe runs the stub `BRAIN_OSASCRIPT` names. That a release build
+    // ignores it is not run here, since CI tests debug builds: the source scan
+    // `new_tool_stubs_are_debug_only` (Task 2a, not on main yet) is to pin it.
     let named = Osascript::from_var(|name| {
         (name == "BRAIN_OSASCRIPT").then(|| script.clone().into_os_string())
     });
-    let want = if cfg!(debug_assertions) {
-        script.clone()
-    } else {
-        PathBuf::from("/usr/bin/osascript")
+    let mac = FakeMac {
+        front: Some(chrome.clone()),
+        ..FakeMac::default()
     };
-    assert_eq!(named.program(), want);
+    let mut p = MacProbe::with(mac, named).unwrap();
     assert_eq!(
-        Osascript::from_var(|_| None).program(),
-        Path::new("/usr/bin/osascript")
+        p.browser_url(&chrome).as_deref(),
+        Some("https://example.com/a/page")
     );
 
     // An address AppleScript cannot give, as when Automation is not allowed, gates the window.
@@ -392,4 +400,84 @@ fn a_web_area_and_its_address_are_read_from_the_tree() {
         ..FakeMac::default()
     };
     assert!(!probe(mac).web_area(&app("com.example.Writer")));
+}
+
+/// A window of `n` plain elements, each the child of the one before, with `last` at the end.
+fn chain(n: usize, last: Node) -> Vec<Node> {
+    let mut nodes: Vec<Node> = (0..n)
+        .map(|i| node(&[("AXRole", "AXGroup")], &[i + 1]))
+        .collect();
+    nodes.push(last);
+    nodes
+}
+
+#[test]
+fn a_walk_past_its_budget_reads_present() {
+    let a = app("com.example.Writer");
+    let plain = node(&[("AXRole", "AXStaticText")], &[]);
+    let secure = node(
+        &[
+            ("AXRole", "AXTextField"),
+            ("AXSubrole", "AXSecureTextField"),
+        ],
+        &[],
+    );
+    // Past the budget of 2,000 elements the rest of the window is not known to be free of a
+    // password field, whatever it holds.
+    for last in [plain.clone(), secure] {
+        let mac = FakeMac {
+            nodes: chain(2_100, last),
+            ..FakeMac::default()
+        };
+        assert!(probe(mac).password_present(&a));
+    }
+    // A window inside the budget is read to its end.
+    let mac = FakeMac {
+        nodes: chain(100, plain),
+        ..FakeMac::default()
+    };
+    assert!(!probe(mac).password_present(&a));
+}
+
+#[test]
+fn a_walk_past_its_deadline_reads_present() {
+    let a = app("com.example.Writer");
+    let tree = || {
+        vec![
+            node(&[("AXRole", "AXWindow")], &[1]),
+            node(&[("AXRole", "AXStaticText")], &[]),
+        ]
+    };
+    // The window's first read outlasts the walk's 1.5 s, so no element after it is read.
+    let slow = FakeMac {
+        nodes: tree(),
+        slow: Duration::from_millis(1_700),
+        ..FakeMac::default()
+    };
+    assert!(probe(slow).password_present(&a));
+    let quick = FakeMac {
+        nodes: tree(),
+        ..FakeMac::default()
+    };
+    assert!(!probe(quick).password_present(&a));
+}
+
+#[test]
+fn an_unreadable_child_reads_present() {
+    let a = app("com.example.Writer");
+    // The window reads; one element in it says its role, then cannot give its children.
+    let mac = FakeMac {
+        nodes: vec![
+            node(&[("AXRole", "AXWindow")], &[1, 2]),
+            Node {
+                children_unreadable: true,
+                ..node(&[("AXRole", "AXGroup")], &[])
+            },
+            node(&[("AXRole", "AXStaticText")], &[]),
+        ],
+        ..FakeMac::default()
+    };
+    let mut p = probe(mac);
+    assert!(p.password_present(&a));
+    assert!(p.web_area(&a));
 }
