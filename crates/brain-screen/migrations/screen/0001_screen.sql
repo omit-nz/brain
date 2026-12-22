@@ -32,7 +32,8 @@ CREATE TABLE screen_purges (id INTEGER PRIMARY KEY AUTOINCREMENT, requested_at I
 
 -- A request to mark the moment, which the daemon folds onto the stretch it falls in. The fold
 -- writes `stretch_id`, so a forget finds the mark's stretch by it, not by time against segments
--- a forget may have taken; none until folded, and none for a mark that marked nothing.
+-- a forget may have taken; none until folded, none for a mark that marked nothing, and none once
+-- a delete or an expiry takes the last segment of its stretch.
 CREATE TABLE screen_marks (
     id INTEGER PRIMARY KEY,
     at INTEGER NOT NULL,

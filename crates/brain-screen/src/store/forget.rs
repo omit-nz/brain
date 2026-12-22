@@ -59,14 +59,7 @@ impl Store {
                       AND (stretch_id IS NULL OR started_at + ?3 > ?1)))",
                 [from, to, LONGEST_SEGMENT],
             )?;
-            // A mark whose stretch has no segment left keeps no stretch, as its id goes to the
-            // next one; the mark stays, as it was not asked for.
-            tx.execute(
-                "UPDATE screen_marks SET stretch_id = NULL WHERE stretch_id IS NOT NULL
-                 AND stretch_id NOT IN (
-                     SELECT stretch_id FROM screen_segments WHERE stretch_id IS NOT NULL)",
-                [],
-            )?;
+            unlink_orphan_marks(tx)?;
             let marks = tx.execute(
                 "DELETE FROM screen_marks WHERE at >= ?1 AND at < ?2",
                 [from, to],
@@ -98,6 +91,7 @@ impl Store {
                        < ?1",
                 [before],
             )?;
+            unlink_orphan_marks(tx)?;
             let marks = tx.execute("DELETE FROM screen_marks WHERE at < ?1", [before])?;
             Ok(segments + marks)
         })?;
@@ -208,6 +202,16 @@ impl Store {
         }
         Ok(false)
     }
+}
+
+/// A mark whose stretch has no segment left keeps no stretch, as its id goes to the next one; the
+/// mark stays, as it was not asked for. Run after a delete of segments, in its transaction.
+fn unlink_orphan_marks(tx: &rusqlite::Transaction) -> rusqlite::Result<usize> {
+    tx.execute(
+        "UPDATE screen_marks SET stretch_id = NULL WHERE stretch_id IS NOT NULL
+         AND stretch_id NOT IN (SELECT stretch_id FROM screen_segments WHERE stretch_id IS NOT NULL)",
+        [],
+    )
 }
 
 #[cfg(test)]

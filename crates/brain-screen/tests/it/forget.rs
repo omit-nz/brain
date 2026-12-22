@@ -821,3 +821,18 @@ fn a_mark_left_without_segments_keeps_no_later_stretch_marked() {
         1
     );
 }
+
+/// An expiry that takes a segment but not a mark past its end leaves the mark with no stretch,
+/// so a later stretch given the same id is not kept marked by it.
+#[test]
+fn a_mark_left_by_an_expiry_keeps_no_later_stretch_marked() {
+    let o = open();
+    closed(&o, 1, 100, 110);
+    mark_on(&o, 118, 1);
+    o.store.expire(115).unwrap();
+    closed(&o, 1, 200, 300);
+    closed(&o, 1, 300, 400);
+    mark_on(&o, 210, 1);
+    o.store.delete_range(200, 300).unwrap();
+    assert_eq!(stretch_marks(&o), [(300, false)]);
+}
