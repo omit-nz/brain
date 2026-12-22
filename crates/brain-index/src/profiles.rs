@@ -74,7 +74,7 @@ pub fn long_enough(text: &str) -> bool {
 }
 
 /// Thai, Lao, Myanmar, Khmer, Hiragana, Katakana (halfwidth too) and Han (with its marks 々, 〆 and 〇).
-fn written_unspaced(c: char) -> bool {
+pub fn written_unspaced(c: char) -> bool {
     matches!(
         c as u32,
         0x0E00..=0x0EFF

@@ -347,6 +347,14 @@ fn an_unreadable_directory_gates_every_window() {
         Some(Unreadable { what: "catalogue" })
     );
 
+    // A never client row with no name, whose id the directory no longer holds, names nothing to
+    // gate by: the directory is read as unreadable.
+    let gone = Rows {
+        never: vec![crate::never(Kind::Client, "gone")],
+        ..Rows::default()
+    };
+    assert_eq!(rules(&gone).err(), Some(Unreadable { what: "directory" }));
+
     for rules in [unreadable, rules(&never), rules(&catalogue)] {
         for id in [editor(), browser(), UNCATALOGUED] {
             let mut p = probe(id);
@@ -392,6 +400,54 @@ fn a_client_is_gated_by_domain_name_or_contact_in_the_title() {
         Err(Gated::Client)
     );
     assert!(url("https://nottuiglass.example/").is_ok());
+
+    // Names fold as hours folds them: accents in either form, any space, any punctuation,
+    // and a script written without spaces needs no space beside the name.
+    let store = Rows {
+        never: vec![
+            never(Kind::Client, "tui"),
+            client("ka", &["Kāinga Glassworks"]),
+            client("jp", &["東京建設"]),
+        ],
+        ..Rows::default()
+    };
+    let rules = super::rules(&store);
+    for t in [
+        "Ka\u{304}inga Glassworks - Editor",
+        "KĀINGA GLASSWORKS",
+        "Tui\u{a0}Glassworks - Editor",
+        "tui.glassworks - Editor",
+        "東京建設の見積 - Editor",
+        "見積の東京建設 - Editor",
+    ] {
+        let mut p = probe(editor());
+        p.window_title = [Some(t.into()), Some(t.into())].into();
+        assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Client), "{t}");
+    }
+
+    // A client's domain as it may be typed: an address, a wildcard, or under www.
+    for form in [
+        "https://tuiglass.example",
+        "*.tuiglass.example",
+        "www.tuiglass.example",
+    ] {
+        let rules = super::rules(&Rows {
+            never: vec![client("typed", &[form])],
+            ..Rows::default()
+        });
+        let mut p = probe(browser());
+        p.browser_url = [Some("https://tuiglass.example/".into())].into();
+        assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Client), "{form}");
+    }
+}
+
+/// A never client row that keeps `names`, whose id the directory does not hold.
+fn client(key: &str, names: &[&str]) -> Never {
+    Never {
+        kind: Kind::Client,
+        key: key.into(),
+        names: names.iter().map(|n| n.to_string()).collect(),
+    }
 }
 
 #[test]
@@ -459,9 +515,20 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
     std::fs::create_dir_all(root.join("open")).unwrap();
     std::fs::write(root.join("open/plain.md"), "Plan.\n").unwrap();
 
+    std::fs::create_dir_all(root.join("MÉDICAL")).unwrap();
+    std::fs::create_dir_all(root.join("Me\u{301}dical")).unwrap();
+    std::fs::create_dir_all(root.join("Archive")).unwrap();
+    let big = "a".repeat(usize::try_from(brain_note::MAX_NOTE_BYTES).unwrap() + 1);
+    std::fs::write(root.join("open/big.md"), big).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("clients/tui"), root.join("link")).unwrap();
+
+    let archive = root.join("Archive").to_string_lossy().into_owned();
     let store = Rows {
         never: vec![
             never(Kind::Folder, "Private Letters"),
+            never(Kind::Folder, "Médical"),
+            never(Kind::Folder, &archive),
             never(Kind::Client, "tui"),
             Never {
                 kind: Kind::Client,
@@ -472,7 +539,22 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
         ..Rows::default()
     };
     let rules = rules(&store);
-    for (doc, gated) in [
+    let mut docs = vec![
+        // A folder is a document too: a terminal's working folder.
+        ("clients", true),
+        ("work/tui-glassworks", true),
+        // A private folder by its name in any case and either Unicode form, or by its path.
+        ("MÉDICAL/x.txt", true),
+        ("Me\u{301}dical/x.txt", true),
+        ("Archive/x.txt", true),
+        // A note too large to read is held back unread.
+        ("open/big.md", true),
+    ];
+    // Reached through a link, a document is under the floor of where it is.
+    if cfg!(unix) {
+        docs.push(("link/quote.md", true));
+    }
+    for (doc, gated) in docs.into_iter().chain([
         ("clients/tui/quote.md", true),
         ("journal/today.md", true),
         ("journal/body.md", true),
@@ -494,7 +576,11 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
         ("Kea Joinery/quote.txt", false),
         ("open/plain.md", false),
         ("open/missing.md", true),
-    ] {
+    ]) {
+        let path = root.join(doc);
+        if doc != "open/missing.md" && !path.exists() {
+            std::fs::write(&path, "x").unwrap();
+        }
         let mut p = probe(editor());
         p.document = [Some(root.join(doc))].into();
         let got = read(&mut p, &on(), &rules);
