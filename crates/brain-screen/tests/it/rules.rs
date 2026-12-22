@@ -1,7 +1,7 @@
-use brain_platform::screen::{AppKind, Os, app_kind};
+use brain_platform::screen::{AppKind, Os, app_kind, site_kind};
 use brain_screen::{Gated, Kind, Rules, read};
 
-use crate::{Fake, directory, editor, never, on, probe};
+use crate::{Fake, browser, directory, editor, never, on, probe};
 
 /// Sensitive apps of each kind, by their id on each OS.
 const SENSITIVE: &[(AppKind, Os, &str)] = &[
@@ -32,6 +32,22 @@ fn sensitive_kinds_are_off_by_default_on_every_os() {
             let got = read(&mut probe(id), &on(), &rules);
             assert_eq!(got, Err(Gated::Sensitive), "{id}");
         }
+    }
+
+    // One site of each sensitive kind, in a browser, is off until turned on.
+    for (kind, url) in [
+        (AppKind::Password, "https://vault.bitwarden.com/#/login"),
+        (AppKind::Finance, "https://www.paypal.com/myaccount/summary"),
+        (AppKind::Health, "https://www.nhs.uk/nhs-app/"),
+        (AppKind::Mail, "https://outlook.live.com/mail/0/"),
+        (AppKind::PersonalChat, "https://web.whatsapp.com/"),
+    ] {
+        let (host, path) = url.split_once("://").unwrap().1.split_once('/').unwrap();
+        assert_eq!(site_kind(host, path), Some(kind), "{url}");
+        assert!(!kind.on_by_default(), "{kind:?}");
+        let mut p = probe(browser());
+        p.browser_url = [Some(url.into())].into();
+        assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Sensitive), "{url}");
     }
 
     // A client the directory renamed, then dropped, stays gated by the names its row kept.

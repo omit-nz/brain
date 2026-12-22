@@ -115,7 +115,16 @@ fn a_stretch_closes_after_two_minutes_away() {
 
 #[test]
 fn a_stretch_closes_on_idle_pause_and_lock() {
-    for gated in [Gated::Idle, Gated::Paused, Gated::Locked] {
+    // Every gate that stops capture before a window is read.
+    for gated in [
+        Gated::Off,
+        Gated::Paused,
+        Gated::NoTray,
+        Gated::OtherCapturer,
+        Gated::Unreadable,
+        Gated::Locked,
+        Gated::Idle,
+    ] {
         let mut run = Run::new();
         let a = run.at(0, &titled("plan.md"));
         let b = run.at(10, &titled("quote.md"));
@@ -127,6 +136,14 @@ fn a_stretch_closes_on_idle_pause_and_lock() {
             "{gated:?}"
         );
         assert_ne!(run.at(40, &titled("quote.md")), b, "{gated:?}");
+    }
+    // A window gated or dropped is another window, which closes nothing before two minutes.
+    for gated in [Gated::Password, Gated::Changed] {
+        let mut run = Run::new();
+        let a = run.at(0, &titled("plan.md"));
+        run.gated(10, gated.clone());
+        assert!(run.closed.is_empty(), "{gated:?}");
+        assert_eq!(run.at(20, &titled("plan.md")), a, "{gated:?}");
     }
 }
 
