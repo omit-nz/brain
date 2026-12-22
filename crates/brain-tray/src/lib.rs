@@ -93,8 +93,16 @@ impl Tray {
         });
         std::thread::spawn(move || {
             let mut waiting = VecDeque::new();
+            let mut ran = None;
             loop {
-                if send.send(Update::Menu(controller.menu())).is_err() {
+                let menu = controller.menu();
+                // The old menu showed until now, so its line clicked again is impatience, not a
+                // second wish.
+                waiting.extend(clicked.try_iter());
+                if let Some(ran) = ran.take() {
+                    waiting.retain(|again| *again != ran);
+                }
+                if send.send(Update::Menu(menu)).is_err() {
                     return;
                 }
                 let next = waiting
@@ -109,9 +117,7 @@ impl Tray {
                     let _ = send.send(Update::Quit);
                     return;
                 }
-                // The same line clicked again while it ran is impatience, not a second wish.
-                waiting.extend(clicked.try_iter());
-                waiting.retain(|again| *again != args);
+                ran = Some(args);
             }
         });
         Tray {

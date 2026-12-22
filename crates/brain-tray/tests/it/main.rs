@@ -2,6 +2,7 @@ mod binary;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use brain_platform::fs::Lock;
@@ -19,13 +20,18 @@ struct Stub {
     /// How long each answer takes.
     slow: Duration,
     ran: Mutex<Vec<String>>,
+    /// How many times the menu has begun to be read.
+    reads: AtomicUsize,
 }
 
 impl Brain for &Stub {
     fn run(&self, args: &[String]) -> Option<String> {
         let line = args.join(" ");
         let out = match line.as_str() {
-            "screen state" => self.state,
+            "screen state" => {
+                self.reads.fetch_add(1, Ordering::Relaxed);
+                self.state
+            }
             "screen tags" => self.tags,
             "screen never --list" => self.never,
             _ => {
@@ -398,16 +404,16 @@ fn a_failed_stop_shows_the_menu_again() {
     assert_eq!(next_shown(&mut tray), before);
 }
 
-#[test]
-fn a_line_clicked_again_while_it_runs_runs_once() {
+/// Clicks "screen off", then again with "tray off" once `again` holds, and gives what ran.
+fn clicked_twice(again: fn(&Stub) -> bool) -> Vec<String> {
     let mut brain = stub("on\n");
     brain.slow = Duration::from_millis(200);
     let brain: &'static Stub = Box::leak(Box::new(brain));
     let mut tray = Tray::new(Controller::new(brain), || true, LIMIT);
     tray.clicked(&words("screen off"));
     let end = Instant::now() + Duration::from_secs(10);
-    while brain.ran.lock().unwrap().is_empty() {
-        assert!(Instant::now() < end, "the click never ran");
+    while !again(brain) {
+        assert!(Instant::now() < end, "the second click never came due");
         std::thread::sleep(Duration::from_millis(5));
     }
     // Quitting is the different line: it still runs, after what queued before it.
@@ -417,7 +423,20 @@ fn a_line_clicked_again_while_it_runs_runs_once() {
         assert!(Instant::now() < end, "the tray never quit");
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(*brain.ran.lock().unwrap(), ["screen off", "tray off"]);
+    brain.ran.lock().unwrap().clone()
+}
+
+#[test]
+fn a_line_clicked_again_while_it_runs_runs_once() {
+    let ran = clicked_twice(|brain| !brain.ran.lock().unwrap().is_empty());
+    assert_eq!(ran, ["screen off", "tray off"]);
+}
+
+/// The old menu still shows while the new one is read, which starts once the command returned.
+#[test]
+fn a_line_clicked_again_while_the_menu_is_read_runs_once() {
+    let ran = clicked_twice(|brain| brain.reads.load(Ordering::Relaxed) == 2);
+    assert_eq!(ran, ["screen off", "tray off"]);
 }
 
 fn installed(program: &str) -> Installed {
