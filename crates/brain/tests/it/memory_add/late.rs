@@ -183,6 +183,20 @@ fn a_new_file_someone_else_changed_is_not_taken_back() {
 }
 
 #[test]
+fn a_new_file_that_is_gone_already_is_no_failure_to_take_it_back() {
+    let h = home();
+    let folder = Folder::routed();
+    let add = stopped(&h, &folder.dir(), "x", "BRAIN_TEST_ADD_PAIR_GATE");
+    fs::remove_file(folder.dir().join("x.md")).unwrap();
+    let index = folder.dir().join("_index_reference.md");
+    fs::write(index, "# Gotchas, saved again\n").unwrap();
+    let why = refusal(add);
+    assert!(why.contains("nothing was added"), "{why}");
+    assert!(!why.contains("could not be removed"), "{why}");
+    assert!(!folder.dir().join("x.md").exists());
+}
+
+#[test]
 fn a_line_break_of_unicode_or_a_title_that_ends_in_a_backslash_is_refused() {
     let h = home();
     let folder = Folder::routed();
