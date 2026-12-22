@@ -99,7 +99,17 @@ names() {
     case $file in *-wal | *-shm) ;; *) echo "${file##*/}" ;; esac
   done
 }
-stubs() { (cd "$data" && cksum store.db hours.db transcripts.db activity.db verdicts.db index-2.db); }
+# A stub's log too, once it holds anything: a write there changes the stub, though not its file.
+stubs() {
+  local f
+  (
+    cd "$data" || exit 1
+    for f in store.db hours.db transcripts.db activity.db verdicts.db index-2.db; do
+      cksum "$f"
+      [ ! -s "$f-wal" ] || cksum "$f-wal"
+    done
+  )
+}
 refused() {
   local out
   out=$(run "$old" "$@" 2>&1) && fail "the release opened an upgraded folder: $*"

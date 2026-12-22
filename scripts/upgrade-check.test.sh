@@ -35,6 +35,7 @@ refuse() {
   grep -qs "$stub" "$1" || return 0
   [ -z "${LITTER:-}" ] || touch litter
   [ -z "${SCRIBBLE:-}" ] || echo scribble >>"$1"
+  [ -z "${WALSCRIBBLE:-}" ] || echo scribble >>"$1-wal"
   [ -n "${OPENS:-}" ] && return 0
   [ -z "${STRANGE:-}" ] || { echo "segmentation fault" >&2 && exit 139; }
   echo "$1: this database has schema version 999, newer than this brain's 1; update brain" >&2
@@ -194,6 +195,8 @@ said "failed for another reason"
 LITTER=1 expect 1 "a release that makes a file as it refuses fails" good
 said "made a file"
 SCRIBBLE=1 expect 1 "a release that changes a stub as it refuses fails" good
+said "changed a stub"
+WALSCRIBBLE=1 expect 1 "a release that writes into a stub's log as it refuses fails" good
 said "changed a stub"
 NOCOPY=transcripts.db expect 1 "a way back that loses what the release recorded fails" good
 said "after going back"
