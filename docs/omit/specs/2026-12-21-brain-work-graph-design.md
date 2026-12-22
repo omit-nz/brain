@@ -43,7 +43,7 @@ Bends principle 3 until the view ships, and touches principle 7 (below): in Phas
 
 - Story points, timesheets or any estimate a person types. Durations are observed.
 - Auto-tuned thresholds, human capacity calibration, an efficiency pass, momentum auto-slotting, calendar density and the opportunity node (Phase 3, its own spec after a spike on sparse human data).
-- A tenant column or sync of the graph between computers (the CRM spec makes the same cut; ids are uuid v7 so sync can carry them later).
+- A tenant column, or sync of the graph between computers, in phases 1 and 2 (the CRM spec makes the same cut; a shared graph is phase 2b, below).
 - A model-written classification of tier or health.
 - Building the software adapter inside brain: it is a thin client of the graph API and lives with the repo it serves.
 
@@ -244,11 +244,14 @@ An adapter writes through the same verbs and keeps its own data under `extension
 
 | Phase | Carries | Target |
 |---|---|---|
-| 1a | `brain_work/0001` migration, the write door (shared), CLI and the read tool, invariant tests, `work open`, room-post clearing, `room post --replaces` and its overtaken mark | About 26 Dec: our build time, CI and the merges set it |
+| 1a | `brain_work/0001` migration, the write door (shared), CLI and the read tool, invariant tests, `work open`, room-post clearing, `room post --replaces` and its overtaken mark | About 29 Dec: our build time, CI and the merges set it |
 | 1b | health function, backtest fixture, `work health`, ruling links with read-time staleness, and the two interrupt posts (At risk flip, stale rule halting work) | Follows 1a, before 4 Jan |
 | 1c | the read-only view on the web host, with the who-owns-what list | 4 Jan as a static page written by `brain work show --html`; the host view follows once PR 395's host has merged and 1b is in |
 | 2 | editable view, tier intake, brief cards, the digest, guarded changes through requests, roadmap and build-pipeline adapters | 11 Jan for the editable view with four one-tap actions (approve a brief, defer 48 hours, mark blocked with a reason, add a standing rule); the rest after. Their model: approve adds `brief` (the card) and `approved_at` to the node in `0002`; defer moves `target_date` by 48 hours (the owner's own date, never `due`, which stays a guarded change); mark blocked is `work block`; add a standing rule writes a rule note and a `ruling_links` row |
+| 2b | a graph a team shares over brain's team sync | its own spec by 15 Jan, which sets the build date |
 | 3 | auto-tuning, passive human capacity, efficiency pass, opportunity nodes and momentum, calendar density | its own spec, after a spike on sparse human data |
+
+**Generic and reusable** is a condition of approval. The graph is for any client's or member's workload, not for the team that builds it: no name, path or process of ours is in the core, and the service business fixture (test 7) holds that. Through 1a, 1b and 1c each person gets the graph of their own vault on their own computer, and nothing is shared. Team sync carries files in shared folders and not `brain.db`, so a shared graph is new work, phase 2b. Phase 1 must not block it: every row id is a uuid v7 made by the writer, no row is keyed on a rowid or a local path, and each change is logged with its writer, before and after. The 2b spec has to settle what one computer cannot: who an `owner` is across members (a name today), what happens when two computers write one version, and which fields stay local (`follow_up_post`, and which daemon closes a waiting node).
 
 Why the free-text box ("say what you need") and the intake classifier are not on 11 January: they need a model call whose output is a schema-checked mutation preview, and a cheap model route that this spec does not own. They add risk to a date set by the view, not by the engine. The plan can pull either forward if the model route is ready.
 
@@ -283,4 +286,4 @@ Column indexes, the exact query shapes, the view's CSS and copy within the vocab
 
 ## Open question
 
-Open question: For the maintainer, by Thu 24 Dec: is an editable view with four one-tap actions on 11 January right, with the free-text box and the tier classifier after it, or must either be on 11 January even at the cost of the date?
+Open question: none. Answered by the maintainer on 22 Dec: four one-tap actions on 11 January, the free-text box and the tier classifier after it; pool capacity stays a fixed number for now.
