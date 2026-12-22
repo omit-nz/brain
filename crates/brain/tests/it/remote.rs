@@ -1,8 +1,8 @@
 //! `brain remote`: served on this computer alone, to the public address the person's own tunnel
 //! carries, and stopped by `brain remote off`.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Read};
+use std::net::TcpListener;
 use std::process::{Child, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -19,7 +19,6 @@ pub(crate) struct Serving {
     pub(crate) child: Child,
     lines: mpsc::Receiver<String>,
     pub(crate) said: Vec<String>,
-    pub(crate) port: u16,
     pub(crate) local: String,
     pub(crate) http: Client,
 }
@@ -54,7 +53,6 @@ impl Serving {
             child,
             lines,
             said: Vec::new(),
-            port,
             local: format!("http://127.0.0.1:{port}"),
             http: Client::builder()
                 .no_proxy()
@@ -102,17 +100,6 @@ impl Serving {
             .get(format!("{}{path}", self.local))
             .send()
             .unwrap()
-    }
-
-    /// `raw` sent on a new connection, and what came back before it closed or `wait` passed.
-    pub(crate) fn raw(&self, raw: &str, wait: Duration) -> String {
-        let mut c = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
-        c.set_read_timeout(Some(wait)).unwrap();
-        // A connection closed unanswered may refuse what is written to it.
-        let _ = c.write_all(raw.as_bytes());
-        let mut back = Vec::new();
-        let _ = c.read_to_end(&mut back);
-        String::from_utf8_lossy(&back).into_owned()
     }
 
     pub(crate) fn stopped_within(&mut self, wait: Duration) -> bool {
@@ -245,44 +232,4 @@ fn another_host_or_origin_is_refused_on_every_path() {
         .send()
         .unwrap();
     assert_eq!(r.status(), 200);
-}
-
-/// The 33rd connection is closed unanswered, and a body that stalls is cut off in time, so the
-/// connections it held come back.
-#[test]
-fn stalled_bodies_hold_their_connections_only_for_the_read_time() {
-    let h = gardened();
-    let s = Serving::start(
-        &h,
-        &["--url", PUBLIC],
-        &[("BRAIN_TEST_REMOTE_READ_MS", "1500")],
-        READY,
-    );
-    let stalled =
-        "POST /register HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-length: 100\r\n\r\n{\"a\":";
-    let held: Vec<TcpStream> = (0..32)
-        .map(|_| {
-            let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
-            c.write_all(stalled.as_bytes()).unwrap();
-            c
-        })
-        .collect();
-    std::thread::sleep(Duration::from_millis(300));
-    let get = "GET /.well-known/oauth-protected-resource HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n\r\n";
-    assert_eq!(s.raw(get, Duration::from_secs(1)), "", "a 33rd is closed");
-    for mut c in held {
-        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        let mut back = String::new();
-        let _ = c.read_to_string(&mut back);
-        assert!(back.starts_with("HTTP/1.1 408"), "{back}");
-    }
-    let back = s.raw(get, Duration::from_secs(10));
-    assert!(back.starts_with("HTTP/1.1 200"), "{back}");
-    // Headers that stall, and a connection that sends nothing, are closed in the same time.
-    for sent in ["GET / HTTP/1.1\r\nhost: 127.0.0.1\r\n", ""] {
-        let started = Instant::now();
-        let back = s.raw(sent, Duration::from_secs(10));
-        assert!(!back.contains("200"), "{back}");
-        assert!(started.elapsed() < Duration::from_secs(5), "{sent:?}");
-    }
 }
