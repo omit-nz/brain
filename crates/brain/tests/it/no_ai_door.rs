@@ -418,6 +418,35 @@ fn a_no_ai_note_is_found_by_the_person_at_a_terminal_and_by_no_caller_of_any_tie
     assert!(told.contains(DIARY), "{told}");
 }
 
+/// A folder whose mode a test took away, given back when the test ends, however it ends.
+#[cfg(unix)]
+struct Shut(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Shut {
+    /// `dir` with `mode`; none where that keeps nobody out, as for root, who a test of it can say
+    /// nothing of.
+    fn new(dir: &Path, mode: u32) -> Option<Shut> {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+        let shut = Shut(dir.to_path_buf());
+        let kept_out = if mode & 0o400 == 0 {
+            fs::read_dir(dir).is_err()
+        } else {
+            tempfile::tempfile_in(dir).is_err()
+        };
+        kept_out.then_some(shut)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Shut {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+    }
+}
+
 /// What a hook sends into an Antigravity conversation that follows `room` as `reader`.
 fn heard(h: &Home, m: &mut Mcp, room: &str, reader: &str, conversation: &str) -> String {
     let start = json!({"conversationId": conversation, "hookEventName": "SessionStart"});
@@ -1393,15 +1422,17 @@ fn a_held_post_titled_no_ai_is_listed_and_cancelled_by_no_model() {
         );
     }
     let missing = uuid::Uuid::new_v4().to_string();
-    let hidden = said(&piped(&h, None, &["room", "cancel", &tagged])).replace(&tagged, "ID");
-    let none = said(&piped(&h, None, &["room", "cancel", &missing])).replace(&missing, "ID");
-    assert_eq!(hidden, none);
+    assert_eq!(cancelled(&h, &tagged), cancelled(&h, &missing));
+    let out = piped(&h, None, &["room", "cancel", &tagged]);
+    assert!(!out.status.success(), "{}", said(&out));
     assert!(file.is_file());
     let theirs = person(&h, &["room", "scheduled"]);
     assert!(
         theirs.contains(SECRET) && theirs.contains(&tagged),
         "{theirs}"
     );
+    assert!(person(&h, &["room", "cancel", &tagged]).contains("cancelled"));
+    assert!(!file.exists());
 }
 
 #[test]
@@ -1878,11 +1909,10 @@ fn a_memory_file_skipped_unread_is_named_to_no_model() {
 }
 
 /// A memory project whose folder cannot be listed is passed over unread: it is neither named
-/// nor counted to a model. The person is told of it. Root lists any folder, so this needs a user.
+/// nor counted to a model. The person is told of it. Root lists any folder, so it says nothing there.
 #[cfg(unix)]
 #[test]
 fn a_memory_project_that_cannot_be_listed_is_named_to_no_model() {
-    use std::os::unix::fs::PermissionsExt;
     let src = tempfile::tempdir().unwrap();
     let projects = tempfile::tempdir().unwrap();
     let memory = projects.path().join("quokkaproj/memory");
@@ -1898,14 +1928,16 @@ fn a_memory_project_that_cannot_be_listed_is_named_to_no_model() {
         "--dry-run",
     ];
     let h = released();
-    fs::set_permissions(&memory, fs::Permissions::from_mode(0o000)).unwrap();
+    let Some(shut) = Shut::new(&memory, 0o000) else {
+        return;
+    };
     let out = piped(&h, None, &args);
     let theirs = said(&{
         let mut c = h.command();
         c.args(args);
         typed(c, "")
     });
-    fs::set_permissions(&memory, fs::Permissions::from_mode(0o700)).unwrap();
+    drop(shut);
     let told = said(&out);
     assert!(out.status.success(), "{told}");
     assert!(
@@ -1991,7 +2023,6 @@ fn an_import_that_fails_names_no_file_to_a_model() {
 #[cfg(unix)]
 #[test]
 fn a_provider_import_that_cannot_write_names_no_file_to_a_model() {
-    use std::os::unix::fs::PermissionsExt;
     let src = tempfile::tempdir().unwrap();
     let h = released();
     let first =
@@ -2005,12 +2036,14 @@ fn a_provider_import_that_cannot_write_names_no_file_to_a_model() {
     );
     let args = ["import", "claude", grown.to_str().unwrap()];
     let dir = h.vault.path().join("ai-history/claude");
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let Some(shut) = Shut::new(&dir, 0o500) else {
+        return;
+    };
     let out = piped(&h, None, &args);
     let mut c = h.command();
     c.args(args);
     let theirs = said(&typed(c, ""));
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    drop(shut);
     let told = said(&out);
     assert!(!out.status.success(), "{told}");
     assert!(
@@ -2025,7 +2058,6 @@ fn a_provider_import_that_cannot_write_names_no_file_to_a_model() {
 #[cfg(unix)]
 #[test]
 fn an_earlier_reply_names_no_post_of_an_unlistable_room_to_a_model() {
-    use std::os::unix::fs::PermissionsExt;
     let h = released();
     h.run(&[
         "room",
@@ -2044,10 +2076,12 @@ fn an_earlier_reply_names_no_post_of_an_unlistable_room_to_a_model() {
     drop(m);
     super::calls::written(&h, 1);
     let room = h.vault.path().join("rooms/squads");
-    fs::set_permissions(&room, fs::Permissions::from_mode(0o000)).unwrap();
+    let Some(shut) = Shut::new(&room, 0o000) else {
+        return;
+    };
     let told = said(&piped(&h, None, &["calls", "--json"]));
     let theirs = person(&h, &["calls", "--json"]);
-    fs::set_permissions(&room, fs::Permissions::from_mode(0o700)).unwrap();
+    drop(shut);
     assert!(told.contains("room_read") && !told.contains(&id), "{told}");
     assert!(theirs.contains(&id), "{theirs}");
 }
