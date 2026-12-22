@@ -71,7 +71,12 @@ pub fn scrub_title(s: &str) -> String {
         // still ends where the address did.
         blanked.replace_range(url.clone(), &BLANK.to_string().repeat(url.len()));
     }
-    let mut spans: Vec<(Range<usize>, String)> = scan(&blanked)
+    // A key's armour holds a space, so no address holds it: the key scan reads the title as it
+    // is, and an address blanked before it cannot hide where a key starts.
+    let mut found = Vec::new();
+    private_keys(s, &mut found);
+    scan_text(&blanked, &mut found);
+    let mut spans: Vec<(Range<usize>, String)> = found
         .into_iter()
         .map(|(r, label)| (r, label.to_string()))
         .collect();
@@ -94,15 +99,20 @@ pub fn scrub_title(s: &str) -> String {
 fn scan(s: &str) -> Vec<Span> {
     let mut spans = Vec::new();
     private_keys(s, &mut spans);
-    cards(s, &mut spans);
-    jwts(s, &mut spans);
-    prefixed(s, &mut spans);
-    hex_runs(s, &mut spans);
-    dense_runs(s, &mut spans);
-    assignments(s, &mut spans);
-    bearers(s, &mut spans);
-    codes(s, &mut spans);
+    scan_text(s, &mut spans);
     spans
+}
+
+/// Every scan but the key scan.
+fn scan_text(s: &str, spans: &mut Vec<Span>) {
+    cards(s, spans);
+    jwts(s, spans);
+    prefixed(s, spans);
+    hex_runs(s, spans);
+    dense_runs(s, spans);
+    assignments(s, spans);
+    bearers(s, spans);
+    codes(s, spans);
 }
 
 fn private_keys(s: &str, spans: &mut Vec<Span>) {
@@ -360,6 +370,8 @@ fn assignments(s: &str, spans: &mut Vec<Span>) {
                 });
                 (inner, end.map_or(s.len(), |(k, _)| inner + k))
             }
+            // An address as the value is the value; a word after it is kept, as after a quoted
+            // one. `password: https://a.com/login hunter2` keeps `hunter2`, an accepted cost.
             None => (
                 value,
                 s[value..]
@@ -384,15 +396,18 @@ fn bearers(s: &str, spans: &mut Vec<Span>) {
                 continue;
             }
             let start = s.len() - token.len();
+            // A token holds no quote, so one ends it as a space does.
             let end = token
-                .find(char::is_whitespace)
+                .find(|c: char| c.is_whitespace() || "\"'".contains(c))
                 .map_or(s.len(), |k| start + k);
             // "Basic settings" is a title: `basic` needs its header or a token's shape.
             let shaped = scheme != "basic"
                 || s[start..end]
                     .bytes()
                     .any(|c| c.is_ascii_digit() || c == b'=')
-                || lower[..i].trim_end().ends_with("authorization:");
+                || lower[..i]
+                    .trim_end_matches(|c: char| c.is_whitespace() || "\"':=".contains(c))
+                    .ends_with("authorization");
             if shaped && starts_word(b, i) && end - start >= 8 {
                 spans.push((start..end, SECRET));
             }

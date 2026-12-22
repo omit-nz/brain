@@ -833,3 +833,85 @@ fn a_closing_smart_quote_is_not_part_of_an_address() {
         assert_eq!(scrub_title(title), want, "{title}");
     }
 }
+
+/// A page in an address hides nothing from the key scan: a key that starts on its line and runs on
+/// is hidden whole.
+#[test]
+fn a_key_after_a_page_in_the_address_is_still_hidden() {
+    let begin = armour("BEGIN", "");
+    for page in ["data:text/plain,a", "javascript:void(0)"] {
+        let title = format!("{page} {begin}\nMIIEsecretbodyline");
+        let kept = scrub_title(&title);
+        assert!(!kept.contains("MIIEsecret"), "{kept}");
+        assert!(!kept.contains("PRIVATE"), "{kept}");
+    }
+}
+
+#[test]
+fn a_basic_token_under_its_header_is_hidden_however_it_is_written() {
+    for (title, want) in [
+        (
+            r#"{"Authorization": "Basic dXNlcjpwYXNz"}"#,
+            r#"{"Authorization": "Basic [SECRET]"}"#,
+        ),
+        (
+            r#"Authorization: "Basic dXNlcjpwYXNz""#,
+            r#"Authorization: "Basic [SECRET]""#,
+        ),
+        (
+            "Authorization=Basic dXNlcjpwYXNz",
+            "Authorization=Basic [SECRET]",
+        ),
+        (
+            "-H Authorization:'Basic dXNlcjpwYXNz'",
+            "-H Authorization:'Basic [SECRET]'",
+        ),
+        ("Basic abc12345", "Basic [SECRET]"),
+        ("Basic abcdefg=", "Basic [SECRET]"),
+    ] {
+        assert_eq!(scrub_title(title), want, "{title}");
+    }
+}
+
+#[test]
+fn quoted_values_end_at_an_unescaped_quote_or_the_line() {
+    assert_eq!(
+        scrub_title(r#"password="a\\" rest"#),
+        r#"password="[SECRET]" rest"#
+    );
+    assert_eq!(
+        scrub_title("password=\"abc\nkeep"),
+        "password=\"[SECRET]\nkeep"
+    );
+}
+
+#[test]
+fn an_unseparated_token_is_never_a_name() {
+    assert_eq!(scrub_title("Qwertyuiopasdfgh48291"), "[SECRET]");
+}
+
+#[test]
+fn only_an_address_shaped_page_is_one() {
+    for t in [
+        "Learn JavaScript: The Good Parts",
+        "JavaScript:The Good Parts - Books",
+        "Big data:Q3, Q4 - Sheets",
+    ] {
+        assert_eq!(scrub_title(t), t);
+    }
+    assert_eq!(
+        scrub_title("https://a.com/?u=data:x,y - Chrome"),
+        "https://a.com/ - Chrome"
+    );
+    assert_eq!(scrub_title("data:text/plain,a\nnext"), "data:\nnext");
+    assert_eq!(scrub_title("data:,hello world\nnext"), "data:\nnext");
+    assert_eq!(scrub_title("data:;base64,SGVsbG8=\nnext"), "data:\nnext");
+}
+
+#[test]
+fn any_prefix_before_the_slashes_has_its_host_checked() {
+    assert_eq!(scrub_url("http://[::1]:hunter2/x"), "[SECRET]");
+    assert_eq!(scrub_url("my_app://admin hunter2/x"), "[SECRET]");
+    assert_eq!(scrub_url("x_y://a%3Ahunter2%40db/x"), "[SECRET]");
+    assert_eq!(scrub_url("my_app://db.example/x"), "my_app://db.example/x");
+}

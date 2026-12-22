@@ -19,10 +19,11 @@ pub fn scrub_url(url: &str) -> String {
             return scheme.to_string();
         }
     }
-    // Only a scheme is kept as one; text before `://` that reads as a secret takes the address.
+    // Text before `://` that reads as a secret takes the address; any other prefix with no path
+    // or query in it is the scheme, and the host after it is checked.
     let (scheme, rest) = match url.find("://") {
         Some(i) if !scan(&url[..i]).is_empty() => return SECRET.to_string(),
-        Some(i) if is_scheme(&url[..i]) => url.split_at(i + 3),
+        Some(i) if !url[..i].contains(['/', '?', '#']) => url.split_at(i + 3),
         _ => ("", url),
     };
     let userinfo = userinfo_at(rest);
@@ -77,15 +78,6 @@ fn userinfo_at(rest: &str) -> Option<usize> {
             before.contains(':') && !path_at
         })
         .and_then(|_| run.rfind('@'))
-}
-
-/// A URI scheme (RFC 3986), or a chain of them as `jdbc:postgresql`.
-fn is_scheme(s: &str) -> bool {
-    s.split(':').all(|p| {
-        p.starts_with(|c: char| c.is_ascii_alphabetic())
-            && p.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
-    })
 }
 
 fn clean_host(host: &str) -> bool {
@@ -161,11 +153,25 @@ pub(super) fn find_urls(s: &str) -> Vec<Range<usize>> {
                 .split(char::is_whitespace)
                 .next()
                 .unwrap_or("");
-            let page = !word.is_empty() && (scheme != "data:" || word.contains(','));
+            let page = if scheme == "data:" {
+                data_shaped(word)
+            } else {
+                word.contains(['(', ';', '='])
+            };
             if page && starts_word(s.as_bytes(), i) {
                 urls.push(i..s[i..].find('\n').map_or(s.len(), |k| i + k));
             }
         }
     }
     urls
+}
+
+/// Whether what follows `data:` reads as a page: a media type such as `text/plain`, then any
+/// `;` parameters, then the `,` before the data; or the `,` alone.
+fn data_shaped(word: &str) -> bool {
+    let Some((head, _)) = word.split_once(',') else {
+        return false;
+    };
+    let media = head.split(';').next().unwrap_or("");
+    media.is_empty() || media.contains('/')
 }
