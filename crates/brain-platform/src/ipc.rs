@@ -430,6 +430,8 @@ mod sys {
 
     pub struct Server {
         name: Vec<u16>,
+        /// The pipe's name as published.
+        pipe: String,
         endpoint: String,
         published: std::path::PathBuf,
         descriptor: *mut core::ffi::c_void,
@@ -464,6 +466,7 @@ mod sys {
             let pipe = format!("{}{}", pipe_prefix(endpoint), nonce());
             let mut server = Server {
                 name: wide(&pipe),
+                pipe: pipe.clone(),
                 endpoint: endpoint.to_string(),
                 published: data_dir.join(pipe_file(endpoint)),
                 descriptor,
@@ -543,7 +546,11 @@ mod sys {
 
     impl Drop for Server {
         fn drop(&mut self) {
-            let _ = files::remove(&self.published);
+            // Only while it still names this server's pipe: a server dropped late, in an old
+            // process that waits as the parent of the next release, leaves the next one's name.
+            if std::fs::read_to_string(&self.published).is_ok_and(|named| named == self.pipe) {
+                let _ = files::remove(&self.published);
+            }
             // SAFETY: the descriptor `ConvertStringSecurityDescriptorToSecurityDescriptorW` made.
             unsafe { LocalFree(self.descriptor) };
         }

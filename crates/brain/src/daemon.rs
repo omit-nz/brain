@@ -107,8 +107,6 @@ const CONFIG_EVERY: Duration = Duration::from_secs(2);
 pub(crate) const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
 /// The largest control message the daemon reads. A longer one is refused from its length.
 const CONTROL_MAX: usize = 4 * 1024;
-/// How long dropping the control endpoint tries to end its thread before it lets it go.
-const CONTROL_DROP: Duration = Duration::from_secs(10);
 
 /// What the daemon says of its views over the control endpoint: `None` with no daemon, or one
 /// older than the endpoint.
@@ -632,15 +630,22 @@ fn start_views(dirs: &Dirs, clock: &Arc<dyn Clock>) -> (Option<web::Host>, Optio
         store,
         data: dirs.data.clone(),
     };
-    let control = Control::start(&dirs.data, launcher)
-        .inspect_err(|e| {
+    match Control::start(&dirs.data, launcher) {
+        Ok(control) => (host.ok(), Some(control)),
+        Err(e) => {
+            // Nobody could learn the web host's port, so it is stopped too.
+            let stopped = if host.is_ok() {
+                "; the web host is stopped too"
+            } else {
+                ""
+            };
             eprintln!(
                 "{}",
-                terminal(&format!("the control endpoint did not start: {e}"))
-            )
-        })
-        .ok();
-    (host.ok(), control)
+                terminal(&format!("the control endpoint did not start: {e}{stopped}"))
+            );
+            (None, None)
+        }
+    }
 }
 
 fn listen() -> io::Result<std::net::TcpListener> {
@@ -732,18 +737,12 @@ impl Drop for Control {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(accepting) = self.accepting.take() {
             // The loop waits for a client: be one until it has seen the stop. One that cannot be
-            // reached, its socket taken away, is let go: it holds nothing the next release needs.
-            let tried = Instant::now();
-            while !accepting.is_finished() {
-                if tried.elapsed() >= CONTROL_DROP {
-                    eprintln!("the control endpoint did not end; going on without it");
-                    return;
-                }
-                let wait = Duration::from_millis(100);
+            // reached, its socket taken away, is let go: it holds nothing the next release needs,
+            // and its server, when it ends, removes only a published name that is still its own.
+            let wait = Duration::from_millis(100);
+            web::end_thread(accepting, "the control endpoint", web::THREAD_END, || {
                 let _ = ipc::connect(&self.data, ipc::CONTROL, wait, wait);
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            let _ = accepting.join();
+            });
         }
     }
 }

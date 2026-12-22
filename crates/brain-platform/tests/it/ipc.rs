@@ -215,6 +215,35 @@ fn the_published_pipe_name_carries_the_neutral_prefix() {
     );
 }
 
+/// A server dropped after the next one bound, as in an old process that waits as the parent of the
+/// next release, leaves the name the next one published, so clients still find it.
+#[cfg(windows)]
+#[test]
+fn a_late_drop_leaves_the_next_servers_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = Server::bind(dir.path(), CONTROL).unwrap();
+    let next = Arc::new(Server::bind(dir.path(), CONTROL).unwrap());
+    let published = std::fs::read_to_string(dir.path().join("control.pipe")).unwrap();
+    drop(old);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("control.pipe")).unwrap(),
+        published
+    );
+    let accepting = Arc::clone(&next);
+    let serving = thread::spawn(move || {
+        let mut stream = accepting.accept().unwrap();
+        let frame = read_frame(&mut stream).unwrap();
+        write_frame(&mut stream, &frame).unwrap();
+    });
+    let mut stream = connect(dir.path(), CONTROL, Duration::from_secs(2), IO).unwrap();
+    write_frame(&mut stream, b"the next one").unwrap();
+    assert_eq!(read_frame(&mut stream).unwrap(), b"the next one");
+    serving.join().unwrap();
+    // The next one, dropped in its turn, takes its own name away.
+    drop(next);
+    assert!(!dir.path().join("control.pipe").exists());
+}
+
 /// Both endpoints of a data folder too deep to bind in share one private folder under `/tmp` on
 /// Unix. Dropping one server takes away its own socket, not the folder the other still serves in.
 #[test]

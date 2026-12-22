@@ -1863,18 +1863,38 @@ fn the_daemon_names_a_copy_it_kept_when_its_source_went() {
     );
 }
 
-/// A daemon setup cannot restart, as one run by hand, goes on running the code it started with.
+/// The line setup and init say of a running brain: what an install starts or restarts, else
+/// one run by hand, else how to run one. Exactly one, from one place.
+const RUNNING: &str = "A brain is already running";
+const RUN_ONE: &str = "run `brain daemon`";
+
+/// A daemon run by hand that setup or init cannot restart goes on running the code it started
+/// with, and is said to run once.
 #[test]
-fn setup_says_to_restart_a_daemon_it_did_not() {
+fn setup_again_beside_a_daemon_run_by_hand_says_it_runs_once() {
     let h = Home::new();
     h.init();
-    let line = "was not restarted";
-    let said = h.run(&["setup", "--auto"]);
-    assert!(!said.contains(line), "{said}");
     let d = Daemon::start(&h);
     d.wait_for_passes(1);
-    let said = h.run(&["setup", "--auto"]);
-    assert!(said.contains(line), "{said}");
+    for init in [false, true] {
+        let said = set_up_by_hand(&h, init);
+        assert_eq!(said.matches(RUNNING).count(), 1, "{said}");
+        assert!(!said.contains(RUN_ONE), "{said}");
+        assert!(!said.contains("restart"), "{said}");
+    }
+}
+
+/// With none running, setup again says once how to run one, and nothing of a running brain.
+#[test]
+fn setup_again_with_no_daemon_says_how_to_run_one() {
+    let h = Home::new();
+    h.init();
+    for init in [false, true] {
+        let said = set_up_by_hand(&h, init);
+        assert_eq!(said.matches(RUN_ONE).count(), 1, "{said}");
+        assert!(!said.contains(RUNNING), "{said}");
+        assert!(!said.contains("restart"), "{said}");
+    }
 }
 
 /// Following becomes a default of setup, never of an update: nothing but a setup run starts it.
@@ -2679,8 +2699,9 @@ fn setup_beside_a_running_daemon_says_so() {
         let mut d = Daemon::start(&h);
         waits_for_setup(&d);
         let said = set_up_by_hand(&h, init);
-        assert!(said.contains("A brain is already running"), "{said}");
-        assert!(!said.contains("run `brain daemon`"), "{said}");
+        assert_eq!(said.matches(RUNNING).count(), 1, "{said}");
+        assert!(!said.contains(RUN_ONE), "{said}");
+        assert!(!said.contains("restart"), "{said}");
         assert!(d.child.try_wait().unwrap().is_none(), "{}", d.stderr());
         d.wait_for_passes(1);
     }
@@ -2724,6 +2745,13 @@ fn setup_beside_a_terminal_daemon_still_makes_the_login_item() {
         assert!(
             calls.iter().any(|c| c.starts_with("bootstrap ")),
             "{args:?}: {calls:?}"
+        );
+        // One line on the daemon: the start, and nothing after it of a brain not restarted.
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(said.matches("starts at every login").count(), 1, "{said}");
+        assert!(
+            !said.contains(RUNNING) && !said.contains("restart"),
+            "{said}"
         );
     }
 }
@@ -2813,6 +2841,61 @@ fn the_daemon_runs_on_when_the_web_host_cannot_bind() {
             .contains("views are off: the web host could not listen"),
         "{}",
         d.stderr()
+    );
+}
+
+/// The loopback TCP ports process `pid` listens on, read from `/proc`.
+#[cfg(target_os = "linux")]
+fn listening(pid: u32) -> Vec<u16> {
+    let sockets: std::collections::HashSet<String> = fs::read_dir(format!("/proc/{pid}/fd"))
+        .unwrap()
+        .filter_map(|e| fs::read_link(e.ok()?.path()).ok())
+        .filter_map(|l| {
+            let l = l.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?;
+            Some(l.to_string())
+        })
+        .collect();
+    fs::read_to_string(format!("/proc/{pid}/net/tcp"))
+        .unwrap()
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let (address, port) = f.get(1)?.split_once(':')?;
+            let listens = f.get(3) == Some(&"0A") && sockets.contains(*f.get(9)?);
+            (listens && address == "0100007F").then(|| u16::from_str_radix(port, 16).ok())?
+        })
+        .collect()
+}
+
+/// With no control endpoint nobody can learn the web host's port, so it does not listen on.
+#[cfg(target_os = "linux")]
+#[test]
+fn with_no_control_endpoint_the_web_host_is_stopped_too() {
+    // What the test reads is there: a daemon with its endpoint listens on the port it names.
+    let h = Home::new();
+    let d = Daemon::start(&h);
+    let port = port_of(&h, &d);
+    assert!(listening(d.child.id()).contains(&port));
+
+    let h = Home::new();
+    // A folder where the control socket goes, which a bind cannot replace.
+    fs::create_dir_all(h.home.path().join("data/control.sock/kept")).unwrap();
+    let mut d = Daemon::start(&h);
+    until(
+        "the endpoint's failure said",
+        || d.stderr().contains("the control endpoint did not start"),
+        || d.stderr(),
+    );
+    assert!(
+        d.stderr().contains("the web host is stopped too"),
+        "{}",
+        d.stderr()
+    );
+    assert_eq!(listening(d.child.id()), Vec::<u16>::new(), "{}", d.stderr());
+    assert!(
+        d.child.try_wait().is_ok_and(|e| e.is_none()),
+        "the daemon ended"
     );
 }
 

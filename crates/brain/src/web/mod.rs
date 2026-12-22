@@ -217,14 +217,40 @@ impl Drop for Host {
             .unwrap_or_else(PoisonError::into_inner) = false;
         if let Some(accepting) = self.accepting.take() {
             // Wakes the accept loop, which then sees `stop`. A connect can fail while the process
-            // is out of file descriptors, so it is tried until the loop has ended.
-            while !accepting.is_finished() {
-                let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
-                thread::sleep(Duration::from_millis(10));
-            }
-            let _ = accepting.join();
+            // is out of file descriptors; then the loop is let go after `THREAD_END`: `open` is
+            // false, so nothing it still holds can run.
+            let port = self.port;
+            end_thread(accepting, "the web host", THREAD_END, || {
+                let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
+            });
         }
     }
+}
+
+/// How long a drop wakes a thread waiting for a client before it lets the thread go.
+pub const THREAD_END: Duration = Duration::from_secs(10);
+
+/// Ends `thread`, a loop waiting for a client, by calling `wake` until it has seen its stop and
+/// ended, and joins it. One still running after `within` is let go, which `what` says on stderr,
+/// and the caller goes on: so a drop never holds up a hand over to the next release. Whether the
+/// thread ended.
+pub fn end_thread(
+    thread: JoinHandle<()>,
+    what: &str,
+    within: Duration,
+    mut wake: impl FnMut(),
+) -> bool {
+    let tried = Instant::now();
+    while !thread.is_finished() {
+        if tried.elapsed() >= within {
+            eprintln!("{what} did not end; going on without it");
+            return false;
+        }
+        wake();
+        thread::sleep(Duration::from_millis(10));
+    }
+    let _ = thread.join();
+    true
 }
 
 /// One of the connections at once, given back when its thread ends, however it ends.
@@ -362,7 +388,10 @@ enum Checked<'a> {
 /// headers, Host, Origin, then the route, its method, its session, and last the length and its
 /// cap.
 fn check<'a>(head: &request::Head, shared: &'a Shared) -> Result<Checked<'a>, u16> {
-    let repeated = head.hosts.len() > 1 || head.lengths.len() > 1 || head.authorizations.len() > 1;
+    let repeated = head.hosts.len() > 1
+        || head.origins.len() > 1
+        || head.lengths.len() > 1
+        || head.authorizations.len() > 1;
     if head.transfer_encoding || repeated {
         return Err(400);
     }

@@ -34,6 +34,7 @@ const FS_RS: &str = "crates/brain-platform/src/fs.rs";
 const CLOCK_RS: &str = "crates/brain-platform/src/clock.rs";
 
 /// One production source file: its crate, its path from the repo root with `/`, and its text.
+#[derive(Clone)]
 struct Source {
     krate: String,
     path: String,
@@ -1907,10 +1908,13 @@ const DEBUG_RS: &str = "crates/brain-platform/src/debug.rs";
 
 /// Each `DEBUG_ONLY` name in production code stands only as the argument of `debug::var`, and
 /// that function's body holds the `cfg!`. Returns each name that stands anywhere else, and how
-/// many files name one.
+/// many files name one. A scan that did not read `DEBUG_RS` fails, as it held nothing of `var`.
 fn bare_debug_reads(sources: &[Source]) -> (Vec<String>, usize) {
     let mut bare = Vec::new();
     let mut files = 0;
+    if !sources.iter().any(|s| s.path == DEBUG_RS) {
+        bare.push(format!("{DEBUG_RS} was not among the files read"));
+    }
     for s in sources {
         if s.path == DEBUG_RS {
             let body = s.text.split("pub fn var(").nth(1).unwrap_or_default();
@@ -1946,6 +1950,12 @@ fn brain_browser_is_read_in_debug_builds_only() {
 #[test]
 fn the_debug_scan_catches_a_bare_read() {
     let path = "crates/brain/src/a.rs";
+    let guarded = src(
+        "brain-platform",
+        DEBUG_RS,
+        "pub fn var(name: &str) -> Option<OsString> {\n    if cfg!(debug_assertions) {\n        \
+         std::env::var_os(name)\n    } else {\n        None\n    }\n}\n",
+    );
     for planted in [
         "let b = std::env::var_os(\"BRAIN_BROWSER\");",
         "let w = std::env::var(\"BRAIN_OPEN_WAIT_MS\").ok();",
@@ -1957,7 +1967,7 @@ fn the_debug_scan_catches_a_bare_read() {
         "cfg!(debug_assertions) || std::env::var_os(\"BRAIN_BROWSER\").is_some()",
         "std::env::var_os(\"BRAIN_BROWSER\") // cfg!(debug_assertions)",
     ] {
-        let (bare, files) = bare_debug_reads(&[src("brain", path, planted)]);
+        let (bare, files) = bare_debug_reads(&[src("brain", path, planted), guarded.clone()]);
         assert_eq!(
             (bare.len(), files),
             (1, 1),
@@ -1970,14 +1980,16 @@ fn the_debug_scan_catches_a_bare_read() {
             path,
             "let b = brain_platform::debug::var(\"BRAIN_BROWSER\");",
         ),
-        src(
-            "brain-platform",
-            DEBUG_RS,
-            "pub fn var(name: &str) -> Option<OsString> {\n    if cfg!(debug_assertions) {\n        \
-             std::env::var_os(name)\n    } else {\n        None\n    }\n}\n",
-        ),
+        guarded,
     ];
     assert_eq!(bare_debug_reads(&fine), (Vec::new(), 1));
+    // A scan that did not read the function holds nothing of it.
+    let unread = [src(
+        "brain",
+        path,
+        "let b = brain_platform::debug::var(\"BRAIN_BROWSER\");",
+    )];
+    assert_eq!(bare_debug_reads(&unread).0.len(), 1);
     // The function itself, without its cfg!, is caught.
     let unguarded = [src(
         "brain-platform",
@@ -2034,8 +2046,10 @@ const MARKUP_WRITES: &[&str] = &[
 fn markup_writes(views: &[Source]) -> Vec<String> {
     let mut found = Vec::new();
     for s in views {
+        // Without case on both sides: HTML reads `SRCDOC` as `srcdoc`.
+        let text = s.text.to_ascii_lowercase();
         for write in MARKUP_WRITES {
-            if s.text.contains(write) {
+            if text.contains(&write.to_ascii_lowercase()) {
                 found.push(format!("{}: {write}", s.path));
             }
         }
@@ -2082,6 +2096,8 @@ fn the_markup_scan_catches_a_write_of_html() {
         "range.createContextualFragment(text);",
         "new DOMParser().parseFromString(text, \"text/html\");",
         "frame.srcdoc = text;",
+        "<iframe SRCDOC=\"x\"></iframe>",
+        "row.INNERHTML = text;",
         "row.setHTML(text);",
         "row.setHTMLUnsafe(text);",
         "Document.parseHTMLUnsafe(text);",

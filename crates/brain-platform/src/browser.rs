@@ -134,9 +134,18 @@ mod sys {
                 "no program opens http addresses ({status:#x})"
             )));
         }
-        let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+        named(&buffer)
+    }
+
+    /// The browser named by `wide`, a program's path up to its first NUL. An empty one, which a
+    /// registration with no program gives, is no browser.
+    pub(super) fn named(wide: &[u16]) -> io::Result<Browser> {
+        let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
+        if end == 0 {
+            return Err(could_not("no program opens http addresses"));
+        }
         Ok(Browser {
-            program: std::ffi::OsString::from_wide(&buffer[..end]).into(),
+            program: std::ffi::OsString::from_wide(&wide[..end]).into(),
             args: Vec::new(),
         })
     }
@@ -191,4 +200,19 @@ pub fn default_for_http_in(
             args: vec!["launch".into(), file.into()],
         })
         .ok_or_else(|| could_not(format!("{id} was not found")))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    #[test]
+    fn an_empty_program_name_is_no_browser() {
+        let err = super::sys::named(&[0, 0]).unwrap_err();
+        assert!(
+            err.to_string().contains("no program opens http addresses"),
+            "{err}"
+        );
+        let wide: Vec<u16> = "C:\\b.exe\0junk".encode_utf16().collect();
+        let browser = super::sys::named(&wide).unwrap();
+        assert_eq!(browser.program, std::path::Path::new("C:\\b.exe"));
+    }
 }

@@ -92,7 +92,13 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// is not one this server reads.
 fn parse(text: &str) -> Option<Head> {
     let mut lines = text.split("\r\n");
-    let mut line = lines.next()?.split(' ');
+    let request = lines.next()?;
+    // A bare CR or LF, or another control character, ends a line for some servers and not for
+    // others; left in after the split on CRLF it is refused rather than read either way.
+    if request.chars().any(char::is_control) {
+        return None;
+    }
+    let mut line = request.split(' ');
     let (method, target, version) = (line.next()?, line.next()?, line.next()?);
     if line.next().is_some() || !matches!(version, "HTTP/1.1" | "HTTP/1.0") {
         return None;
@@ -118,6 +124,9 @@ fn parse(text: &str) -> Option<Head> {
         let (name, value) = line.split_once(':')?;
         // A name with space in or before it, or a folded line, is read by no two servers alike.
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_graphic()) {
+            return None;
+        }
+        if value.chars().any(|c| c.is_control() && c != '\t') {
             return None;
         }
         let value = value.trim_matches([' ', '\t']).to_string();
@@ -182,6 +191,14 @@ mod tests {
         assert_eq!(head.hosts, ["127.0.0.1:9"]);
         assert_eq!(head.lengths, [Some(12)]);
         assert_eq!(head.bearer(), Some("t"));
+        // A tab in a value is read, around it or in it.
+        assert_eq!(
+            parse("GET / HTTP/1.1\r\nHost:\t127.0.0.1:9\t")
+                .unwrap()
+                .hosts,
+            ["127.0.0.1:9"]
+        );
+        assert!(parse("GET / HTTP/1.1\r\nX-A: 1\t2").is_some());
         assert_eq!(
             parse("GET / HTTP/1.1\r\nContent-Length: +1")
                 .unwrap()
@@ -195,6 +212,14 @@ mod tests {
             "GET / HTTP/1.1\r\nHost : x",
             "GET / HTTP/1.1\r\n folded",
             "GET / HTTP/1.1\r\nno colon",
+            // A bare LF, CR or other control character left in a line after the split on CRLF.
+            "GET /a?x\ny HTTP/1.1",
+            "GET /a\r HTTP/1.1",
+            "GET /a\t HTTP/1.1",
+            "GET / HTTP/1.1\r\nX-A: 1\nOrigin: http://evil.example",
+            "GET / HTTP/1.1\r\nX-A: 1\rOrigin: http://evil.example",
+            "GET / HTTP/1.1\r\nX-A: 1\u{0}",
+            "GET / HTTP/1.1\r\nX-A: 1\u{7f}",
         ] {
             assert!(parse(bad).is_none(), "{bad}");
         }

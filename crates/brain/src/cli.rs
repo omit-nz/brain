@@ -1126,10 +1126,14 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
     Ok(())
 }
 
-/// The installed brain starts its own daemon; a build run from anywhere else leaves it to the
-/// person, so a dev build never registers a launch agent.
-pub(crate) fn start_daemon(dirs: &Dirs) {
-    if service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin)) {
+/// What setup and init do about the daemon once the config is written, and the one line that
+/// says so. The installed brain starts its agent on a first setup and restarts it on a later one
+/// if it is loaded, so one the person stopped stays stopped. A build run from anywhere else never
+/// registers a launch agent. A daemon nothing here started or restarted, run by hand and waiting
+/// for a config or not, is said to be running, once; with none, how to run one is said instead.
+pub(crate) fn after_setup(dirs: &Dirs, first: bool) {
+    let installed = service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin));
+    if installed && first {
         match start(dirs) {
             Ok(log) => println!("{}", terminal(&started(&log))),
             Err(e) => eprintln!(
@@ -1137,11 +1141,24 @@ pub(crate) fn start_daemon(dirs: &Dirs) {
                 terminal(&format!("brain's daemon did not start: {e:#}"))
             ),
         }
-    } else if daemon::running(dirs) {
-        // One run by hand, waiting for a config or not: nothing here can restart it.
-        println!("{ALREADY_RUNNING}");
+        return;
+    }
+    let restarted = if installed {
+        launchctl().and_then(|agent| Ok(agent.restart_if_loaded()?))
     } else {
-        say_run_daemon();
+        Ok(false)
+    };
+    match restarted {
+        Ok(true) => println!("brain's daemon restarted."),
+        Ok(false) if daemon::running(dirs) => println!("{ALREADY_RUNNING}"),
+        Ok(false) if installed => println!(
+            "brain's daemon is not running; `brain start` starts it, now and at every login."
+        ),
+        Ok(false) => say_run_daemon(),
+        Err(e) => eprintln!(
+            "{}",
+            terminal(&format!("brain's daemon did not restart: {e:#}"))
+        ),
     }
 }
 
@@ -1150,27 +1167,6 @@ const ALREADY_RUNNING: &str = "A brain is already running; it goes on as the rel
 
 fn say_run_daemon() {
     println!("To keep the index up to date as notes change, run `brain daemon` in a terminal.");
-}
-
-/// After a change to a brain that already had a config: restarts a daemon that is loaded and
-/// starts none, so one the person stopped stays stopped. Says whether it restarted one.
-pub(crate) fn restart_daemon(dirs: &Dirs) -> bool {
-    if !(service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin))) {
-        say_run_daemon();
-        return false;
-    }
-    let restarted = launchctl().and_then(|agent| Ok(agent.restart_if_loaded()?));
-    match &restarted {
-        Ok(true) => println!("brain's daemon restarted."),
-        Ok(false) => println!(
-            "brain's daemon is not running; `brain start` starts it, now and at every login."
-        ),
-        Err(e) => eprintln!(
-            "{}",
-            terminal(&format!("brain's daemon did not restart: {e:#}"))
-        ),
-    }
-    restarted.unwrap_or(false)
 }
 
 fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
@@ -1207,12 +1203,7 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
             vault.root.display()
         ))
     );
-    // A brain that already had a config may have a daemon the person stopped.
-    if first {
-        start_daemon(dirs);
-    } else {
-        restart_daemon(dirs);
-    }
+    after_setup(dirs, first);
     Ok(())
 }
 

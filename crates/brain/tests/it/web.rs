@@ -251,11 +251,12 @@ fn a_request_from_another_origin_is_refused() {
         format!("Origin: http://localhost:{port}\r\n"),
         format!("Origin: https://127.0.0.1:{port}\r\n"),
         "Origin: null\r\n".to_string(),
-        // A right Origin does not cover a wrong one after it.
-        format!("{right}Origin: http://evil.example\r\n"),
     ] {
         assert_eq!(status(&get(&host, "/view", &wrong)), 403, "{wrong}");
     }
+    // A right Origin does not cover a wrong one after it: two are refused from the form.
+    let both = format!("{right}Origin: http://evil.example\r\n");
+    assert_eq!(status(&get(&host, "/view", &both)), 400, "{both}");
     assert_eq!(status(&get(&host, "/view", &right)), 200);
 }
 
@@ -291,7 +292,7 @@ fn a_chunked_body_is_refused() {
 }
 
 #[test]
-fn a_repeated_host_or_length_is_refused() {
+fn a_repeated_host_origin_or_length_is_refused() {
     let (host, ran) = host(fast());
     let twice_host = format!("{}{}", here(&host), here(&host));
     let answer = ask(&host, &format!("GET /view HTTP/1.1\r\n{twice_host}\r\n"));
@@ -303,6 +304,15 @@ fn a_repeated_host_or_length_is_refused() {
         "hi",
     );
     assert_eq!(status(&answer), 400);
+    // A second Origin is refused as a second Host is, even one equal to the first.
+    let origin = format!("Origin: http://127.0.0.1:{}\r\n", host.port());
+    let answer = post(
+        &host,
+        "/change",
+        &format!("{}{origin}{origin}", bearer()),
+        "hi",
+    );
+    assert_eq!(status(&answer), 400, "{answer}");
     // A second Authorization, live first or last, is refused, not read either way.
     let wrong = "Authorization: Bearer wrong\r\n";
     for twice in [
@@ -1225,4 +1235,30 @@ fn a_linked_launch_folder_is_not_cleared() {
     std::os::unix::fs::symlink(elsewhere.path(), data.path().join("web")).unwrap();
     brain::web::clear_launch_files(data.path());
     assert!(file.exists());
+}
+
+/// A drop that cannot wake its thread, as when the process is out of file descriptors, lets the
+/// thread go after its bound and goes on, so a hand over to the next release is never held up.
+/// `Host::drop` and the daemon's control endpoint end their threads through this.
+#[test]
+fn a_thread_that_does_not_end_is_let_go() {
+    let (keep, held) = std::sync::mpsc::channel::<()>();
+    let stuck = std::thread::spawn(move || {
+        let _ = held.recv();
+    });
+    let tried = Instant::now();
+    let ended = brain::web::end_thread(stuck, "a test loop", Duration::from_millis(200), || {});
+    assert!(!ended);
+    assert!(tried.elapsed() < Duration::from_secs(5));
+    drop(keep);
+
+    // One that a wake reaches is ended and joined.
+    let (wake, waiting) = std::sync::mpsc::channel::<()>();
+    let woken = std::thread::spawn(move || {
+        let _ = waiting.recv();
+    });
+    let ended = brain::web::end_thread(woken, "a test loop", Duration::from_secs(10), || {
+        let _ = wake.send(());
+    });
+    assert!(ended);
 }
