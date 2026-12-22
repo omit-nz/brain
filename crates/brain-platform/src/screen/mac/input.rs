@@ -8,6 +8,7 @@ use objc2_core_graphics::{
 // Apple's names for the session's keys, which the crate does not export.
 const SCREEN_LOCKED: &str = "CGSSessionScreenIsLocked";
 const ON_CONSOLE: &str = "kCGSSessionOnConsoleKey";
+const LOGIN_DONE: &str = "kCGSessionLoginDoneKey";
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
@@ -32,18 +33,25 @@ pub(super) fn idle_secs() -> Option<u64> {
     (secs.is_finite() && secs >= 0.0).then_some(secs as u64)
 }
 
-/// Whether the screen is locked or this session is not the one on the console, as when
-/// another user has switched in.
+/// Whether the screen is locked or the session is not ready for its person, as when another
+/// user has switched in.
 pub(super) fn locked() -> Option<bool> {
     let session = CGSessionCopyCurrentDictionary()?;
-    let flag = |name: &str| flag_of(&session, name);
-    Some(flag(SCREEN_LOCKED) == Some(true) || flag(ON_CONSOLE) != Some(true))
+    Some(session_locked(&session))
 }
 
-fn flag_of(session: &CFDictionary, name: &str) -> Option<bool> {
-    let key = CFString::from_str(name);
+/// Whether `session` is locked: its lock key is there and not `false`, or it is not both on
+/// the console and done logging in. A value of a kind macOS is not known to send reads locked.
+pub(super) fn session_locked(session: &CFDictionary) -> bool {
     // SAFETY: the session's keys and values are CF objects.
     let session = unsafe { session.cast_unchecked::<CFType, CFType>() };
-    let value = session.get(key.as_ref())?;
-    Some(value.downcast_ref::<CFBoolean>()?.as_bool())
+    let value = |name: &str| session.get(CFString::from_str(name).as_ref());
+    let is =
+        |name, want| value(name).is_some_and(|v| v.downcast_ref() == Some(CFBoolean::new(want)));
+    let screen = value(SCREEN_LOCKED).is_some() && !is(SCREEN_LOCKED, false);
+    screen || !is(ON_CONSOLE, true) || !is(LOGIN_DONE, true)
 }
+
+#[cfg(test)]
+#[path = "input_tests.rs"]
+mod tests;
