@@ -322,11 +322,29 @@ fn a_long_hostile_line_ends_without_a_panic() {
     let unclosed = format!("rm /tmp/a; {}", "$(".repeat(100_000));
     let quoted_unclosed = format!("rm /tmp/a \"{}", "$(".repeat(100_000));
     let open = format!("rm '{VAULT}/{}", "a ".repeat(100_000));
-    for line in [&plain, &quoted, &unclosed, &quoted_unclosed, &open] {
+    for line in [&plain, &quoted, &unclosed, &open] {
         for cwd in [SHOP, VAULT, ""] {
             let _ = run(&guard(), "Bash", json!({ "command": line }), cwd, false);
         }
     }
+    // Each of these is slow when the rest of the line is read once for each group in it.
+    let nested = "((".repeat(100_000);
+    let escaped = "$(\\)".repeat(50_000);
+    let escaped_here = format!("{escaped}<<");
+    for line in [&nested, &escaped, &escaped_here, &quoted_unclosed] {
+        let start = std::time::Instant::now();
+        let _ = run(&guard(), "Bash", json!({ "command": line }), SHOP, false);
+        let took = start.elapsed();
+        assert!(took.as_secs() < 5, "{took:?} for {}", &line[..20]);
+    }
+    // A line short enough for its groups to be looked for.
+    let _ = run(
+        &guard(),
+        "Bash",
+        json!({ "command": &quoted[..32_000] }),
+        SHOP,
+        false,
+    );
     assert_eq!(
         run(&guard(), "Bash", json!({ "command": open }), SHOP, false),
         Decision::Pass
@@ -480,11 +498,40 @@ fn a_parenthesis_quoted_inside_a_substitution_hides_nothing() {
             "echo \"$(grep -c \"(\" f)\"; rm @V/a.md",
             "echo \"$(echo \\( f)\"; rm @V/a.md",
             "echo \"$(echo \"$(echo \")\")\")\"; rm @V/a.md",
+            "x=$(echo \\'); rm @V/a.md; echo \\')",
             // It never closes for this reader, so it is read as plain text.
-            "echo \"$(ls # it's\n)\"; rm @V/a.md",
+            "echo \"$(echo $'it\\'s')\"; rm @V/a.md",
             "x=$(cat <<EOF\nit's\nEOF\n); rm @V/a.md",
         ],
-        &["echo \"$(echo \"(\" \"a > @V/a.md\")\""],
+        &[
+            "echo \"$(echo \"(\" \"a > @V/a.md\")\"",
+            "echo \"$(echo \"$(echo \")\")\" \"a > @V/a.md\")\"",
+        ],
+    );
+}
+
+#[test]
+fn no_group_is_looked_for_after_one_that_never_closes() {
+    // Each ends in a quoted write that passes when its own group is looked for.
+    let last = "echo \"$(echo \"a > @V/a.md\")\"";
+    let refused = [
+        format!("echo \"$(echo ')\"; {last}"),
+        format!("echo $(echo '); {last}"),
+        format!("((ls; {last}"),
+    ];
+    shell(SHOP, &refused.each_ref().map(String::as_str), &[last]);
+}
+
+#[test]
+fn a_comment_in_a_substitution_hides_nothing() {
+    shell(
+        SHOP,
+        &[
+            "x=$(ls # don't\n)\nrm @V/a.md\ny=$(ls # isn't\n)",
+            "echo \"$(ls # don't\n)\"; rm @V/a.md; echo \"$(ls # isn't\n)\"",
+            "x=$(echo a#'(' ); rm @V/a.md",
+        ],
+        &[],
     );
 }
 

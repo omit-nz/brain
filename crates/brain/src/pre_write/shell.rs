@@ -153,8 +153,8 @@ fn commands(line: &str) -> Option<Vec<Vec<Token>>> {
     let mut chars = line.chars().peekable();
     let mut here = false;
     // A group ran to the end of the line, so no later one is looked for: that would read the rest
-    // once for each.
-    let mut open = false;
+    // once for each. In a line this long none is.
+    let mut open = line.len() > 32 * 1024;
     let flush = |out: &mut Vec<Vec<Token>>, word: &mut Option<String>| {
         if let (Some(w), Some(last)) = (word.take(), out.last_mut()) {
             last.push(Token::Word(w));
@@ -299,6 +299,7 @@ fn group<'a>(chars: &Peekable<Chars<'a>>, before: char) -> (End, Peekable<Chars<
             (Some('"'), _) | (_, ')') => _ = waiting.pop(),
             (_, '"') => waiting.push('"'),
             (_, '\'') => _ = chars.find(|c| *c == '\''),
+            (_, '#') if last.is_whitespace() => while chars.next_if(|c| *c != '\n').is_some() {},
             (Some(ARITHMETIC), '(') if last != '$' => waiting.push(ARITHMETIC),
             (_, '(') => waiting.push(if last == '(' { ARITHMETIC } else { '(' }),
             // `<<`, but neither `<<<` nor a shift.
