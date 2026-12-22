@@ -9,7 +9,7 @@ use crate::log::Local;
 mod apply;
 mod exclude;
 mod local;
-mod names;
+pub(crate) mod names;
 
 pub use apply::apply;
 pub use exclude::{excluded, safe_path};

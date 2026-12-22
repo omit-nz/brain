@@ -83,6 +83,10 @@ pub fn apply(
     if mapped.as_ref() != Some(&shared.at) {
         return Err(anyhow::anyhow!("the folder is not the one this log is").into());
     }
+    // A later grant waits for the wipe of the removal before it, which would delete what it brings.
+    if state.wipe(log)?.is_some() {
+        return Err(anyhow::anyhow!("a wipe of this folder has not finished").into());
+    }
     if pulled.held {
         return Ok(Arrived {
             conflicts: Vec::new(),

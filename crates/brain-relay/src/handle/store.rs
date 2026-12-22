@@ -13,7 +13,7 @@ pub(crate) const MOST_INTEGER: u64 = (1 << 53) - 1;
 /// What an object is made of, each text as SQLite keeps it. `made` brings a change here to objects
 /// already made. A new table, index or constraint needs no more; a new column, or any change to a
 /// table with a counter, which a table made again starts over, needs its own step in `migrate`.
-const TABLES: [&str; 13] = [
+const TABLES: [&str; 14] = [
     "CREATE TABLE log(one INTEGER PRIMARY KEY CHECK(one = 1), org TEXT NOT NULL, id TEXT NOT NULL, \
      epoch INTEGER NOT NULL, access_version INTEGER NOT NULL, head_seq INTEGER NOT NULL, \
      head_hash BLOB NOT NULL)",
@@ -26,6 +26,8 @@ const TABLES: [&str; 13] = [
      PRIMARY KEY(key, until_seq))",
     "CREATE TABLE refused(key BLOB NOT NULL, until_seq INTEGER NOT NULL, at INTEGER NOT NULL, \
      PRIMARY KEY(key, until_seq))",
+    // One receipt a removed key: a second replaces the first.
+    "CREATE TABLE receipts(key BLOB PRIMARY KEY, arrived INTEGER NOT NULL, body BLOB NOT NULL)",
     "CREATE TABLE cut(key BLOB PRIMARY KEY, head_seq INTEGER NOT NULL, \
      version INTEGER NOT NULL, restored INTEGER NOT NULL, at INTEGER NOT NULL)",
     "CREATE TABLE outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, \

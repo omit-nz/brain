@@ -25,7 +25,7 @@ use crate::transport::Transport;
 
 mod pass;
 
-use pass::folder_pass;
+pub(crate) use pass::folder_pass;
 pub use pass::owner_pass;
 
 /// The most members a `Create` lists, as `brain_seal` holds it: the rest are granted by the
@@ -303,7 +303,7 @@ impl Founding {
 }
 
 /// Reads the team log to its head and takes it as applied: it has no files.
-fn read_team(p: &Party<'_>) -> Result<Team, SyncError> {
+pub(crate) fn read_team(p: &Party<'_>) -> Result<Team, SyncError> {
     let org = p.keys.org;
     let pulled = log::pull(p.state, p.transport, p.access, org, p.keys)?;
     p.state
@@ -313,7 +313,7 @@ fn read_team(p: &Party<'_>) -> Result<Team, SyncError> {
 }
 
 /// This computer's id, where it is a confirmed computer of an owner.
-fn owner_computer(team: &Team, keys: &Keys) -> Option<brain_seal::Id> {
+pub(crate) fn owner_computer(team: &Team, keys: &Keys) -> Option<brain_seal::Id> {
     let mine = keys.device_in_team(team)?;
     let computer = team
         .computers()
@@ -432,7 +432,12 @@ pub fn share(p: &Party<'_>, path: &Path, name: &str, people: &[String]) -> Resul
 
 /// The folder `log` as the control entries held here say it is, judged against the team log, or
 /// behind a pin for a partner. None where it does not open to this computer.
-fn folder_of(state: &State, keys: &Keys, team: Option<&Team>, log: Id) -> Option<Folder> {
+pub(crate) fn folder_of(
+    state: &State,
+    keys: &Keys,
+    team: Option<&Team>,
+    log: Id,
+) -> Option<Folder> {
     let held = state.control(log).ok()?;
     let read: Vec<(&Entry, Vec<u8>, Payload)> = held
         .iter()
@@ -498,6 +503,10 @@ pub fn offered(p: &Party<'_>) -> Result<Vec<(Id, String)>, SyncError> {
         if log == org || p.state.folder(log).map_err(store)?.is_some() {
             continue;
         }
+        // A grant after a removal waits until that removal's wipe is over.
+        if p.state.wipe(log).map_err(store)?.is_some() {
+            continue;
+        }
         if let Some(folder) = folder_of(p.state, p.keys, team.as_ref(), log)
             && lists_still(&folder, p.keys)
         {
@@ -509,12 +518,16 @@ pub fn offered(p: &Party<'_>) -> Result<Vec<(Id, String)>, SyncError> {
 
 /// Takes a folder a teammate shared into `path` here, and records the person's yes, which is also
 /// their consent to the wipe of what it received should this computer be removed. A log not read
-/// here is `Refused(404)`, and one already in another folder `Refused(409)`.
+/// here is `Refused(404)`, and one already in another folder, or whose wipe still runs and would
+/// delete what the folder receives, `Refused(409)`.
 pub fn accept(state: &State, log: Id, path: &Path) -> Result<(), SyncError> {
     let held = state.control(log).map_err(store)?;
     // The team log is read here too, and is no folder.
     if held.first().is_none_or(|e| e.log == e.org) {
         return Err(NO_SUCH);
+    }
+    if state.wipe(log).map_err(store)?.is_some() {
+        return Err(TAKEN);
     }
     match state.folder(log).map_err(store)? {
         Some(held) if held == path => return Ok(()),

@@ -1,12 +1,14 @@
 //! A log as the client keeps it: pulled, verified and applied in order, and pushed in sealed
 //! batches. Nothing here writes a folder; `folder` does.
 
+mod held;
 mod pull;
 mod push;
 mod read;
 mod relay;
 mod replay;
 
+pub(crate) use held::held;
 pub(crate) use relay::{Relay, now_ms};
 pub(crate) use replay::Roster;
 
@@ -201,6 +203,24 @@ pub(crate) fn commit_control(
     counted(state, log, || {
         push::control(state, &relay, keys, rotate, make)
     })
+}
+
+/// Posts a removed computer's sealed receipt to `log`. Not counted as a pass: a removed key has
+/// nothing else to send there.
+pub(crate) fn post_receipt(
+    transport: &dyn Transport,
+    access: &Access,
+    org: Id,
+    log: Id,
+    receipt: &brain_wire::ReceiptBody,
+) -> Result<(), SyncError> {
+    Relay {
+        transport,
+        access,
+        org,
+        log,
+    }
+    .tell("removed", receipt)
 }
 
 /// `sync.db` could not be read or written: said as that, with every cause.

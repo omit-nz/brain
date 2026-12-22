@@ -8,6 +8,7 @@ mod joins;
 mod later;
 mod older;
 mod reads;
+mod receipts;
 mod routes;
 mod support;
 

@@ -107,7 +107,7 @@ fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
 /// Commits each change `log` needs, one a commit, at most five times over a log that moved on.
 /// The folder's control entries are pulled before the team log, so that the team a plan is made
 /// from is no older than what the folder says.
-pub(super) fn folder_pass(p: &Party<'_>, log: Id) -> Result<(), SyncError> {
+pub(crate) fn folder_pass(p: &Party<'_>, log: Id) -> Result<(), SyncError> {
     let mut conflicts = 0;
     loop {
         let pull = || log::pull_control(p.state, p.transport, p.access, log, p.keys);
