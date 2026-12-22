@@ -610,7 +610,7 @@ fn serve(
             )
         }),
         _ => {
-            let _ = ipc::clear(&dirs.data);
+            let _ = ipc::clear(&dirs.data, ipc::INFER);
             None
         }
     };

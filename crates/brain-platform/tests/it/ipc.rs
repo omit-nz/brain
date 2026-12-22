@@ -5,7 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use brain_platform::ipc::{
-    ConnectError, MAX_FRAME_BYTES, Server, connect, read_frame, write_frame,
+    CONTROL, ConnectError, INFER, MAX_FRAME_BYTES, Server, connect, read_frame, write_frame,
 };
 
 const CONNECT: Duration = Duration::from_millis(20);
@@ -13,7 +13,7 @@ const IO: Duration = Duration::from_secs(5);
 
 /// Answers each client with what it sent, until the server drops.
 fn echo(dir: &Path) -> Arc<Server> {
-    let server = Arc::new(Server::bind(dir).unwrap());
+    let server = Arc::new(Server::bind(dir, INFER).unwrap());
     let accepting = Arc::clone(&server);
     thread::spawn(move || {
         while let Ok(mut stream) = accepting.accept() {
@@ -37,7 +37,7 @@ fn clients_at_once_each_get_their_own_message_back() {
         .map(|n| {
             let dir = dir.path().to_path_buf();
             thread::spawn(move || {
-                let mut stream = connect(&dir, Duration::from_secs(2), IO).unwrap();
+                let mut stream = connect(&dir, INFER, Duration::from_secs(2), IO).unwrap();
                 for round in 0..20 {
                     let message = format!("client {n} round {round}").repeat(round + 1);
                     write_frame(&mut stream, message.as_bytes()).unwrap();
@@ -55,7 +55,7 @@ fn clients_at_once_each_get_their_own_message_back() {
 fn no_server_is_not_running_and_quickly() {
     let dir = tempfile::tempdir().unwrap();
     let started = Instant::now();
-    let err = connect(dir.path(), CONNECT, IO).err().unwrap();
+    let err = connect(dir.path(), INFER, CONNECT, IO).err().unwrap();
     assert!(matches!(err, ConnectError::NotFound), "{err:?}");
     assert!(started.elapsed() < CONNECT, "{:?}", started.elapsed());
 }
@@ -63,8 +63,8 @@ fn no_server_is_not_running_and_quickly() {
 #[test]
 fn a_dropped_server_is_not_running() {
     let dir = tempfile::tempdir().unwrap();
-    drop(Server::bind(dir.path()).unwrap());
-    let err = connect(dir.path(), CONNECT, IO).err().unwrap();
+    drop(Server::bind(dir.path(), INFER).unwrap());
+    let err = connect(dir.path(), INFER, CONNECT, IO).err().unwrap();
     assert!(matches!(err, ConnectError::NotFound), "{err:?}");
 }
 
@@ -102,11 +102,11 @@ fn a_frame_cut_short_is_an_error_not_a_short_message() {
 fn a_server_refuses_an_oversized_frame_from_a_client_and_stays_up() {
     let dir = tempfile::tempdir().unwrap();
     let _server = echo(dir.path());
-    let mut stream = connect(dir.path(), Duration::from_secs(2), IO).unwrap();
+    let mut stream = connect(dir.path(), INFER, Duration::from_secs(2), IO).unwrap();
     stream.write_all(&u32::MAX.to_le_bytes()).unwrap();
     // The echo thread read the bad length and hung up.
     assert!(read_frame(&mut stream).is_err());
-    let mut again = connect(dir.path(), Duration::from_secs(2), IO).unwrap();
+    let mut again = connect(dir.path(), INFER, Duration::from_secs(2), IO).unwrap();
     write_frame(&mut again, b"still here").unwrap();
     assert_eq!(read_frame(&mut again).unwrap(), b"still here");
 }
@@ -116,7 +116,7 @@ fn a_server_refuses_an_oversized_frame_from_a_client_and_stays_up() {
 fn the_socket_is_for_its_owner_alone() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    let _server = Server::bind(dir.path()).unwrap();
+    let _server = Server::bind(dir.path(), INFER).unwrap();
     let mode = std::fs::metadata(dir.path().join("infer.sock"))
         .unwrap()
         .permissions()
@@ -147,8 +147,8 @@ fn a_data_folder_too_deep_for_a_socket_path_still_serves() {
     let before = sockets_in_tmp();
     // A socket some other test binds in /tmp meanwhile is not this one's private folder.
     let neighbour = tempfile::tempdir_in("/tmp").unwrap();
-    let _neighbour = Server::bind(neighbour.path()).unwrap();
-    let server = Server::bind(&deep).unwrap();
+    let _neighbour = Server::bind(neighbour.path(), INFER).unwrap();
+    let server = Server::bind(&deep, INFER).unwrap();
     let (done, hold) = std::sync::mpsc::channel::<()>();
     let serving = thread::spawn(move || {
         let mut stream = server.accept().unwrap();
@@ -157,7 +157,7 @@ fn a_data_folder_too_deep_for_a_socket_path_still_serves() {
         let _ = hold.recv();
     });
     assert!(!deep.join("infer.sock").exists());
-    let mut stream = connect(&deep, Duration::from_secs(2), IO).unwrap();
+    let mut stream = connect(&deep, INFER, Duration::from_secs(2), IO).unwrap();
     write_frame(&mut stream, b"far down").unwrap();
     assert_eq!(read_frame(&mut stream).unwrap(), b"far down");
 
@@ -181,11 +181,11 @@ fn a_data_folder_too_deep_for_a_socket_path_still_serves() {
 #[test]
 fn a_new_server_replaces_a_socket_a_dead_one_left() {
     let dir = tempfile::tempdir().unwrap();
-    let first = Server::bind(dir.path()).unwrap();
+    let first = Server::bind(dir.path(), INFER).unwrap();
     // A crash leaves the file; forget the server so its drop does not clean up.
     std::mem::forget(first);
     let _second = echo(dir.path());
-    let mut stream = connect(dir.path(), Duration::from_secs(2), IO).unwrap();
+    let mut stream = connect(dir.path(), INFER, Duration::from_secs(2), IO).unwrap();
     write_frame(&mut stream, b"hello").unwrap();
     assert_eq!(read_frame(&mut stream).unwrap(), b"hello");
 }
@@ -196,7 +196,7 @@ fn the_pipe_is_up_before_the_first_client_and_serves_clients_in_turn() {
     let dir = tempfile::tempdir().unwrap();
     let _server = echo(dir.path());
     for round in 0..5 {
-        let mut stream = connect(dir.path(), Duration::from_secs(2), IO).unwrap();
+        let mut stream = connect(dir.path(), INFER, Duration::from_secs(2), IO).unwrap();
         let message = format!("round {round}");
         write_frame(&mut stream, message.as_bytes()).unwrap();
         assert_eq!(read_frame(&mut stream).unwrap(), message.as_bytes());
@@ -213,4 +213,76 @@ fn the_published_pipe_name_carries_the_neutral_prefix() {
         name.trim().starts_with(r"\\.\pipe\brain-infer-"),
         "published {name}"
     );
+}
+
+/// Both endpoints of a data folder too deep to bind in share one private folder under `/tmp` on
+/// Unix. Dropping one server takes away its own socket, not the folder the other still serves in.
+#[test]
+fn dropping_one_endpoint_leaves_the_other_in_a_deep_data_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let deep = root.path().join("a".repeat(60)).join("b".repeat(60));
+    std::fs::create_dir_all(&deep).unwrap();
+    let infer = Arc::new(Server::bind(&deep, INFER).unwrap());
+    let control = Server::bind(&deep, CONTROL).unwrap();
+    drop(control);
+    let accepting = Arc::clone(&infer);
+    let serving = thread::spawn(move || {
+        let mut stream = accepting.accept().unwrap();
+        let frame = read_frame(&mut stream).unwrap();
+        write_frame(&mut stream, &frame).unwrap();
+    });
+    let mut stream = connect(&deep, INFER, Duration::from_secs(2), IO).unwrap();
+    write_frame(&mut stream, b"still served").unwrap();
+    assert_eq!(read_frame(&mut stream).unwrap(), b"still served");
+    serving.join().unwrap();
+    let err = connect(&deep, CONTROL, CONNECT, IO).err().unwrap();
+    assert!(
+        matches!(err, ConnectError::NotFound | ConnectError::Refused),
+        "{err:?}"
+    );
+}
+
+/// A server that takes a client and says nothing: the client's read gives up at its deadline
+/// instead of waiting for ever. The read runs on a thread so a missing deadline fails the test
+/// rather than hanging it.
+#[test]
+fn a_pipe_read_gives_up_at_its_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::bind(dir.path(), CONTROL).unwrap();
+    let (done, hold) = std::sync::mpsc::channel::<()>();
+    let silent = thread::spawn(move || {
+        let _stream = server.accept().unwrap();
+        let _ = hold.recv();
+    });
+    let deadline = Duration::from_millis(200);
+    let mut stream = connect(dir.path(), CONTROL, Duration::from_secs(2), deadline).unwrap();
+    let (said, heard) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let started = Instant::now();
+        let read = read_frame(&mut stream);
+        let _ = said.send((read.map(|_| ()), started.elapsed()));
+    });
+    let (read, took) = heard
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the read had no deadline");
+    let err = read.unwrap_err();
+    assert!(
+        matches!(
+            err.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ),
+        "{err:?}"
+    );
+    assert!(took >= deadline, "gave up early: {took:?}");
+    drop(done);
+    silent.join().unwrap();
+}
+
+#[test]
+fn an_endpoint_name_is_lowercase_letters_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    for bad in ["", "Infer", "in/fer", "../x", "a b"] {
+        assert!(Server::bind(dir.path(), bad).is_err(), "{bad:?}");
+        assert!(connect(dir.path(), bad, CONNECT, IO).is_err(), "{bad:?}");
+    }
 }

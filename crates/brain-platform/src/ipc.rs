@@ -81,6 +81,24 @@ fn endpoint_digest(data_dir: &Path) -> u64 {
         })
 }
 
+/// The inference server's endpoint. Its socket, pipe file and pipe names are what every release
+/// before endpoints had names used, so an older brain and a newer one still find each other.
+pub const INFER: &str = "infer";
+
+/// Where `brain open` and the views ask the daemon for what only this user may have.
+pub const CONTROL: &str = "control";
+
+/// An endpoint's name goes into a file name and a pipe name, so it is lowercase letters alone.
+fn check_name(name: &str) -> io::Result<()> {
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_lowercase()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{name:?} is not an endpoint name"),
+        ));
+    }
+    Ok(())
+}
+
 pub use sys::{Server, Stream, clear, connect};
 
 #[cfg(unix)]
@@ -97,17 +115,18 @@ mod sys {
     use rustix::io::Errno;
     use rustix::net::{AddressFamily, SocketAddrUnix, SocketType};
 
-    use super::{ConnectError, endpoint_digest};
+    use super::{ConnectError, check_name, endpoint_digest};
     use crate::fs as files;
 
     /// A socket path longer than this does not fit `sun_path` (104 bytes on macOS) with room to spare.
     const MAX_SOCKET_PATH: usize = 96;
-    const SOCKET: &str = "infer.sock";
 
-    /// Where the socket for `data_dir` lives, and the private folder made for it when the data
-    /// folder's own path is too long to bind in.
-    fn locate(data_dir: &Path) -> (PathBuf, Option<PathBuf>) {
-        let direct = data_dir.join(SOCKET);
+    /// Where the socket of endpoint `name` for `data_dir` lives, and the private folder made for
+    /// it when the data folder's own path is too long to bind in. Every endpoint of one data
+    /// folder shares that folder.
+    fn locate(data_dir: &Path, name: &str) -> (PathBuf, Option<PathBuf>) {
+        let socket = format!("{name}.sock");
+        let direct = data_dir.join(&socket);
         if direct.as_os_str().len() <= MAX_SOCKET_PATH {
             return (direct, None);
         }
@@ -116,7 +135,7 @@ mod sys {
             "/tmp/brain-{}-{digest:016x}",
             rustix::process::geteuid().as_raw()
         ));
-        (dir.join(SOCKET), Some(dir))
+        (dir.join(socket), Some(dir))
     }
 
     /// Makes `dir` if it is not there, and refuses one that is not a folder of this user's that
@@ -145,15 +164,25 @@ mod sys {
     }
 
     impl Server {
-        /// Listens for `data_dir`. A socket left by a dead server is replaced: the caller holds
-        /// the lock that says no other server is up.
-        pub fn bind(data_dir: &Path) -> io::Result<Server> {
-            let (socket, made_dir) = locate(data_dir);
-            if let Some(dir) = &made_dir {
-                private_dir(dir, true)?;
-            }
-            files::remove(&socket)?;
-            let listener = UnixListener::bind(&socket)?;
+        /// Listens on endpoint `name` for `data_dir`. A socket left by a dead server is replaced:
+        /// the caller holds the lock that says no other server is up.
+        pub fn bind(data_dir: &Path, name: &str) -> io::Result<Server> {
+            check_name(name)?;
+            let (socket, made_dir) = locate(data_dir, name);
+            // Another endpoint's server, dropping, takes away the shared folder once it is empty,
+            // which can be between making it here and binding in it: then it is made again.
+            let mut tries = 0;
+            let listener = loop {
+                tries += 1;
+                if let Some(dir) = &made_dir {
+                    private_dir(dir, true)?;
+                }
+                files::remove(&socket)?;
+                match UnixListener::bind(&socket) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound && tries < 3 => continue,
+                    bound => break bound?,
+                }
+            };
             rustix::fs::chmod(&socket, rustix::fs::Mode::from_raw_mode(0o600))?;
             Ok(Server {
                 listener,
@@ -171,8 +200,9 @@ mod sys {
     impl Drop for Server {
         fn drop(&mut self) {
             let _ = files::remove(&self.socket);
+            // Only once empty: another endpoint of this data folder may still serve in it.
             if let Some(dir) = &self.made_dir {
-                let _ = files::remove_any(dir);
+                let _ = files::remove_empty_dir(dir);
             }
         }
     }
@@ -205,18 +235,21 @@ mod sys {
 
     /// Takes away the socket a dead server left, for a daemon that serves nothing: a client that
     /// finds one refusing beside a held lock would call the daemon busy for ever.
-    pub fn clear(data_dir: &Path) -> io::Result<()> {
-        files::remove(&locate(data_dir).0)
+    pub fn clear(data_dir: &Path, name: &str) -> io::Result<()> {
+        check_name(name)?;
+        files::remove(&locate(data_dir, name).0)
     }
 
-    /// Connects to the server of `data_dir`, waiting at most `connect_timeout` for it to take the
-    /// connection, then holding each read and write to `io_timeout`.
+    /// Connects to endpoint `name` of `data_dir`, waiting at most `connect_timeout` for it to
+    /// take the connection, then holding each read and write to `io_timeout`.
     pub fn connect(
         data_dir: &Path,
+        name: &str,
         connect_timeout: Duration,
         io_timeout: Duration,
     ) -> Result<Stream, ConnectError> {
-        let (socket, made_dir) = locate(data_dir);
+        check_name(name).map_err(ConnectError::Io)?;
+        let (socket, made_dir) = locate(data_dir, name);
         if let Some(dir) = &made_dir {
             match private_dir(dir, false) {
                 Ok(()) => {}
@@ -288,11 +321,13 @@ mod sys {
     use std::path::Path;
     use std::ptr::null_mut;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
     use windows_sys::Win32::Foundation::{
-        ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_SEM_TIMEOUT,
-        GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+        ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+        ERROR_SEM_TIMEOUT, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+        LocalFree,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -304,16 +339,21 @@ mod sys {
     };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
+        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, PeekNamedPipe, WaitNamedPipeW,
     };
 
-    use super::ConnectError;
+    use super::{ConnectError, INFER, check_name};
     use crate::fs::{self as files, Privacy};
 
-    /// Where the server publishes its pipe's name. The pipe's name is random and the file is the
-    /// user's alone, so no other user can know the name to take it first.
-    const PIPE_FILE: &str = "infer.pipe";
-    const PIPE_PREFIX: &str = r"\\.\pipe\brain-infer-";
+    /// Where the server of endpoint `name` publishes its pipe's name. The pipe's name is random
+    /// and the file is the user's alone, so no other user can know the name to take it first.
+    fn pipe_file(name: &str) -> String {
+        format!("{name}.pipe")
+    }
+
+    fn pipe_prefix(name: &str) -> String {
+        format!(r"\\.\pipe\brain-{name}-")
+    }
 
     fn wide(name: &str) -> Vec<u16> {
         std::ffi::OsStr::new(name)
@@ -335,6 +375,8 @@ mod sys {
 
     pub struct Server {
         name: Vec<u16>,
+        /// Whether a read on this endpoint keeps the deadline it is given (`Stream::timed`).
+        timed: bool,
         published: std::path::PathBuf,
         descriptor: *mut core::ffi::c_void,
         first: bool,
@@ -346,9 +388,11 @@ mod sys {
     unsafe impl Sync for Server {}
 
     impl Server {
-        /// Listens for `data_dir` on a pipe of a random name, and publishes the name in the data
-        /// folder. The first pipe instance is made so that no other process can have taken it.
-        pub fn bind(data_dir: &Path) -> io::Result<Server> {
+        /// Listens on endpoint `endpoint` for `data_dir` on a pipe of a random name, and publishes
+        /// the name in the data folder. The first pipe instance is made so that no other process
+        /// can have taken it.
+        pub fn bind(data_dir: &Path, endpoint: &str) -> io::Result<Server> {
+            check_name(endpoint)?;
             let mut descriptor = null_mut();
             let sddl: Vec<u16> = OWNER_ONLY.encode_utf16().chain([0]).collect();
             // SAFETY: `sddl` is NUL-terminated and `descriptor` is a valid out pointer.
@@ -363,10 +407,11 @@ mod sys {
             if ok == 0 {
                 return Err(io::Error::last_os_error());
             }
-            let pipe = format!("{PIPE_PREFIX}{}", nonce());
+            let pipe = format!("{}{}", pipe_prefix(endpoint), nonce());
             let mut server = Server {
                 name: wide(&pipe),
-                published: data_dir.join(PIPE_FILE),
+                timed: endpoint != INFER,
+                published: data_dir.join(pipe_file(endpoint)),
                 descriptor,
                 first: true,
                 waiting: Mutex::new(None),
@@ -376,7 +421,7 @@ mod sys {
             *server.waiting.lock().unwrap() = Some(first);
             files::write_atomic(
                 data_dir,
-                Path::new(PIPE_FILE),
+                Path::new(&pipe_file(endpoint)),
                 pipe.as_bytes(),
                 Privacy::Private,
             )?;
@@ -430,7 +475,7 @@ mod sys {
                 return Err(io::Error::last_os_error());
             }
             *waiting = Some(self.instance()?);
-            Ok(Stream(File::from(pipe)))
+            Ok(Stream::new(File::from(pipe), self.timed))
         }
     }
 
@@ -442,49 +487,114 @@ mod sys {
         }
     }
 
-    pub struct Stream(File);
+    pub struct Stream {
+        file: File,
+        /// Whether `set_io_timeout` holds reads to a deadline. The inference endpoint keeps the
+        /// behaviour it had before endpoints had names: a pipe read with no deadline.
+        timed: bool,
+        /// The read deadline in milliseconds, 0 for none.
+        deadline_ms: AtomicU64,
+    }
 
     impl Stream {
-        /// A pipe read or write has no deadline here: the server answers or closes, and one that
-        /// hangs hangs its client too.
-        pub fn set_io_timeout(&self, _timeout: Duration) -> io::Result<()> {
+        fn new(file: File, timed: bool) -> Stream {
+            Stream {
+                file,
+                timed,
+                deadline_ms: AtomicU64::new(0),
+            }
+        }
+
+        /// Gives up on a read that waits longer than `timeout`, on every endpoint but the
+        /// inference one. A write has no deadline: the pipe's buffer takes a message whole.
+        pub fn set_io_timeout(&self, timeout: Duration) -> io::Result<()> {
+            if self.timed {
+                let ms = u64::try_from(timeout.as_millis())
+                    .unwrap_or(u64::MAX)
+                    .max(1);
+                self.deadline_ms.store(ms, Ordering::Relaxed);
+            }
             Ok(())
         }
     }
 
     impl Read for Stream {
+        /// A synchronous pipe read cannot be given a deadline, so with one set this waits for
+        /// bytes by asking the pipe how many are there, and reads only what is.
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.0.read(buf)
+            let ms = self.deadline_ms.load(Ordering::Relaxed);
+            if ms == 0 || buf.is_empty() {
+                return self.file.read(buf);
+            }
+            use std::os::windows::io::AsRawHandle;
+            let pipe = self.file.as_raw_handle() as HANDLE;
+            let deadline = Instant::now() + Duration::from_millis(ms);
+            let mut asked = 0u32;
+            loop {
+                let mut ready = 0u32;
+                // SAFETY: a pipe handle this stream owns; only the count of bytes waiting is asked.
+                let ok = unsafe {
+                    PeekNamedPipe(pipe, null_mut(), 0, null_mut(), &mut ready, null_mut())
+                };
+                if ok == 0 {
+                    // The other end closed: the end of the stream, as a socket reads it.
+                    if unsafe { GetLastError() } == ERROR_BROKEN_PIPE {
+                        return Ok(0);
+                    }
+                    return Err(io::Error::last_os_error());
+                }
+                if ready > 0 {
+                    let n = buf.len().min(ready as usize);
+                    return self.file.read(&mut buf[..n]);
+                }
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "nothing came on the pipe in time",
+                    ));
+                }
+                // Brief waits first, so an answer that is nearly there costs no full sleep.
+                asked += 1;
+                if asked < 100 {
+                    std::thread::yield_now();
+                } else {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
         }
     }
 
     impl Write for Stream {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0.write(buf)
+            self.file.write(buf)
         }
 
         fn flush(&mut self) -> io::Result<()> {
-            self.0.flush()
+            self.file.flush()
         }
     }
 
     /// A pipe goes with its server, so no dead one is left behind.
-    pub fn clear(_: &Path) -> io::Result<()> {
-        Ok(())
+    pub fn clear(_: &Path, name: &str) -> io::Result<()> {
+        check_name(name)
     }
 
-    /// Connects to the server of `data_dir`, waiting at most `connect_timeout` for a free pipe.
+    /// Connects to endpoint `endpoint` of `data_dir`, waiting at most `connect_timeout` for a
+    /// free pipe.
     pub fn connect(
         data_dir: &Path,
+        endpoint: &str,
         connect_timeout: Duration,
         io_timeout: Duration,
     ) -> Result<Stream, ConnectError> {
-        let name = match std::fs::read_to_string(data_dir.join(PIPE_FILE)) {
-            Ok(name) if name.trim().starts_with(PIPE_PREFIX) => wide(name.trim()),
+        check_name(endpoint).map_err(ConnectError::Io)?;
+        let file = pipe_file(endpoint);
+        let name = match std::fs::read_to_string(data_dir.join(&file)) {
+            Ok(name) if name.trim().starts_with(&pipe_prefix(endpoint)) => wide(name.trim()),
             Ok(_) => {
                 return Err(ConnectError::Io(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "infer.pipe does not name a brain pipe",
+                    format!("{file} does not name a brain pipe"),
                 )));
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(ConnectError::NotFound),
@@ -507,7 +617,7 @@ mod sys {
             if handle != INVALID_HANDLE_VALUE {
                 // SAFETY: a handle just opened, owned by no one else.
                 let file = File::from(unsafe { OwnedHandle::from_raw_handle(handle as _) });
-                let stream = Stream(file);
+                let stream = Stream::new(file, endpoint != INFER);
                 stream
                     .set_io_timeout(io_timeout)
                     .map_err(ConnectError::Io)?;

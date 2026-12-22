@@ -501,6 +501,17 @@ pub fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Removes the folder at `path` only if it is empty; a folder that still holds anything, or is
+/// not there, is left as it is.
+pub fn remove_empty_dir(path: &Path) -> io::Result<()> {
+    match fs::remove_dir(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound || e.kind() == ErrorKind::DirectoryNotEmpty => {
+            Ok(())
+        }
+        r => r,
+    }
+}
+
 /// Removes whatever is at `path`, a folder with all in it, and following no link.
 pub fn remove_any(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
@@ -915,6 +926,165 @@ fn volume_and_file(path: &Path, _: &fs::Metadata) -> io::Result<(u64, u128, Stri
         u128::from_le_bytes(info.FileId.Identifier),
         String::from_utf16_lossy(&name[..len]),
     ))
+}
+
+/// Makes `path`, a file or a folder, this user's alone: `0600` or `0700` on Unix; on Windows an
+/// access list of one rule, full control for this user, inheriting nothing, which a folder hands
+/// to what is made in it. A link is refused.
+pub fn lock_to_user(path: &Path) -> io::Result<()> {
+    if is_link(path) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("{} is a link", path.display()),
+        ));
+    }
+    let folder = fs::symlink_metadata(path)?.is_dir();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if folder { 0o700 } else { 0o600 };
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+    }
+    #[cfg(windows)]
+    {
+        acl::lock(path, folder)
+    }
+}
+
+/// Makes the folder `path` and its parents, and makes `path` this user's alone (`lock_to_user`).
+pub fn create_dir_user_only(path: &Path) -> io::Result<()> {
+    create_dir_private(path)?;
+    lock_to_user(path)
+}
+
+/// Writes `bytes` to `name` in `dir` whole, in a file that is this user's alone from before the
+/// first byte: `dir` is locked first, so the new file takes its one rule, and the file is locked
+/// again in its own name once in place. A failure leaves any file that was there as it was.
+pub fn write_user_only(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    create_dir_user_only(dir)?;
+    write_atomic(dir, Path::new(name), bytes, Privacy::Private)?;
+    lock_to_user(&dir.join(name))
+}
+
+/// The SID of the user this process runs as, in its `S-1-5-...` form.
+#[cfg(windows)]
+pub fn current_user_sid() -> io::Result<String> {
+    acl::current_user_sid()
+}
+
+#[cfg(windows)]
+mod acl {
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use std::ptr::null_mut;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    };
+    use windows_sys::Win32::Security::{
+        ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
+        PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+        s.encode_wide().chain([0]).collect()
+    }
+
+    pub fn current_user_sid() -> io::Result<String> {
+        let mut token: HANDLE = null_mut();
+        // SAFETY: the pseudo handle of this process, and a valid out pointer.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let sid = (|| {
+            let mut size = 0u32;
+            // SAFETY: asks only for the size the next call needs.
+            unsafe { GetTokenInformation(token, TokenUser, null_mut(), 0, &mut size) };
+            // u64 words, so the buffer is aligned for TOKEN_USER.
+            let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+            // SAFETY: `buf` holds `size` bytes.
+            if unsafe {
+                GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), size, &mut size)
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: the call filled `buf` with a TOKEN_USER.
+            let user = unsafe { &*buf.as_ptr().cast::<TOKEN_USER>() };
+            let mut text = null_mut();
+            // SAFETY: the SID inside `buf`, which is alive for the call.
+            if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut text) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: a NUL-terminated string the call allocated, freed once read.
+            let s = unsafe {
+                let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+                let s = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+                LocalFree(text.cast());
+                s
+            };
+            Ok(s)
+        })();
+        // SAFETY: the token opened above.
+        unsafe { CloseHandle(token) };
+        sid
+    }
+
+    pub fn lock(path: &Path, folder: bool) -> io::Result<()> {
+        let inherit = if folder { "OICI" } else { "" };
+        let sddl: Vec<u16> = format!("D:P(A;{inherit};FA;;;{})", current_user_sid()?)
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let mut descriptor = null_mut();
+        // SAFETY: `sddl` is NUL-terminated and `descriptor` is a valid out pointer.
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let result = (|| {
+            let (mut present, mut defaulted) = (0, 0);
+            let mut dacl: *mut ACL = null_mut();
+            // SAFETY: the descriptor made above, and valid out pointers.
+            if unsafe {
+                GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted)
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let name = wide(path.as_os_str());
+            // SAFETY: a NUL-terminated path and the access list inside the descriptor.
+            let err = unsafe {
+                SetNamedSecurityInfoW(
+                    name.as_ptr(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    null_mut(),
+                    null_mut(),
+                    dacl,
+                    null_mut(),
+                )
+            };
+            if err != 0 {
+                return Err(io::Error::from_raw_os_error(err as i32));
+            }
+            Ok(())
+        })();
+        // SAFETY: the descriptor `ConvertStringSecurityDescriptorToSecurityDescriptorW` made.
+        unsafe { LocalFree(descriptor) };
+        result
+    }
 }
 
 #[cfg(test)]
