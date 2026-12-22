@@ -46,9 +46,10 @@ pub(super) fn codes(s: &str, spans: &mut Vec<Span>) {
                 && gap.next().is_some_and(|c| c == '-' || inline_space(c))
                 && gap.next().is_none()
         });
+        // Every start is tried, so a number before a code cannot take its first group and leave
+        // the rest: the spans overlap and the merge hides them all.
         if let Some(next) = grouped {
             run = run.start..next.end;
-            k += 1;
         }
         if !(grouped.is_some() || (4..=8).contains(&run.len())) || !standalone(b, &run) {
             continue;

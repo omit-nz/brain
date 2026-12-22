@@ -1121,3 +1121,20 @@ fn a_card_after_a_number_and_a_code_before_is_are_read_whole() {
         assert_eq!(scrub_title(title), want, "{title:?}");
     }
 }
+
+/// A three digit number before a grouped code cannot take its first group and leave the rest.
+#[test]
+fn a_number_before_a_grouped_code_leaves_none_of_it() {
+    for (title, want) in [
+        (
+            "Room 204 482 913 is your code",
+            "Room 204 [CODE] is your code",
+        ),
+        (
+            "Your code for flat 204 482 913",
+            "Your code for flat [CODE]",
+        ),
+    ] {
+        assert_eq!(scrub_title(title), want, "{title:?}");
+    }
+}

@@ -293,6 +293,13 @@ fn rows() -> Vec<(As, String, String)> {
             "1111",
         ),
         (Title, "Your code is 482\u{3000}913", "482"),
+        // Round nine.
+        (Title, "Room 204 482 913 is your code", "482"),
+        (Title, "Room 204 482 913 is your code", "913"),
+        (Title, "Room 204 482-913 is your code", "482"),
+        (Title, "Room 204 482-913 is your code", "913"),
+        (Title, "Your code for flat 204 482 913", "482"),
+        (Title, "Your code for flat 204 482 913", "913"),
         // Round eight.
         (Title, "482913\u{a0}is\u{a0}your code", "482913"),
         (Title, "482913 is\u{2009}your code", "482913"),
