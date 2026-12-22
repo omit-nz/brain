@@ -481,7 +481,6 @@ fn records(bytes: &[u8]) -> anyhow::Result<Vec<(u64, Vec<String>)>> {
     Ok(out)
 }
 
-/// `m` with its currency in capitals, or why it cannot be used.
 /// A column name trimmed as the header's cells are. An empty one is refused: it would name an
 /// empty header cell, past the last cell a row has.
 fn column(what: &str, name: &mut String) -> anyhow::Result<()> {
