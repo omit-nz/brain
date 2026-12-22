@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Refuses a Windows release folder that needs anything a clean Windows does not have.
 
-brain.exe and onnxruntime.dll have the Visual C++ runtime linked in (.cargo/config.toml,
+brain.exe and lib/onnxruntime.dll must be in it. They have the Visual C++ runtime linked in (.cargo/config.toml,
 build-ort.sh), so no part of it is packed or has to be installed. A program or library that loads
 a DLL not in WINDOWS below cannot start on such a machine, even when the DLL is packed beside it:
 a folder that ships one is refused too.
@@ -70,9 +70,10 @@ def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     folder = Path(sys.argv[1])
-    code = sorted(p for p in folder.rglob("*") if p.suffix.lower() in (".exe", ".dll"))
-    if folder / "brain.exe" not in code:
-        sys.exit(f"windows-runtime.py: there is no brain.exe in {folder}")
+    code = sorted(p for p in folder.rglob("*") if p.suffix.lower() in (".exe", ".dll") and p.is_file())
+    for needed in ("brain.exe", "lib/onnxruntime.dll"):
+        if folder / needed not in code:
+            sys.exit(f"windows-runtime.py: there is no {needed} in {folder}")
     wrong = [
         f"windows-runtime.py: {path.relative_to(folder).as_posix()} loads {name}, which is not named as part of Windows"
         for path in code
