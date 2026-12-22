@@ -348,7 +348,7 @@ Split out of T6a (walked 18 Dec) so the OS probes start before the store: `crate
 | `capture_returns_when_the_tray_does` | R9 |
 | `a_mark_lands_on_the_stretch_its_time_falls_in` | a `screen_marks` row folded in at the next sample; the daemon's later writes keep `marked` |
 | `an_untagged_mark_is_raised_in_due_and_the_brief` | `due` and `brief.rs` carry the count and times of today's untagged marks, no title or app; a tagged mark drops out (walked 18 Dec) |
-| `a_mark_in_a_gated_span_marks_nothing` | and the tray is told once |
+| `a_mark_in_a_gated_span_marks_nothing` | T6b marks nothing; T6c's `state` tells the tray once (moved 22 Dec for the line cap) |
 | `pause_holds_inside_the_write_transaction` | a pause row written mid-sample stops that sample |
 | `a_delete_mid_sample_leaves_no_row` | a forget between read and write; the write re-reads it |
 | `a_stuck_probe_does_not_stop_the_daemon` | a fake that blocks; the sample is dropped at the timeout and other jobs run |
@@ -362,7 +362,7 @@ Split out of T6a (walked 18 Dec) so the OS probes start before the store: `crate
 ### Task 6c: `brain screen` commands
 
 **Files:**
-- Create: `crates/brain/src/screen_cmd.rs`: `on`, `off [--delete]`, `pause --for <d> | --until tomorrow`, `resume`, `forget --last <d> | --today`, `never` and `again` with `--app`, `--site`, `--client <id>`, `--folder <name>`, `--front-app`, `--front-site` (what is in front at that moment, printing nothing, so the tray never reads a window itself) (and `again` on a catalogue sensitive entry turns it on), `never --list` (the person's own never list, which is settings, not capture), `mark [--tag <word>]`, `tag --last <word>` and `tags` (the last five, for the tray), `brain tray on|off` (the tray's login item, Walked 18 Dec), `state` (on, off or paused and until when, counts only: the menu bar spec's line); `brain_screen::READY`; the day runs 04:00 to 04:00 local as the menu bar spec
+- Create: `crates/brain/src/screen_cmd.rs`: `on`, `off [--delete]`, `pause --for <d> | --until tomorrow`, `resume`, `forget --last <d> | --today`, `never` and `again` with `--app`, `--site`, `--client <id>`, `--folder <name>`, `--front-app`, `--front-site` (what is in front at that moment, printing nothing, so the tray never reads a window itself) (and `again` on a catalogue sensitive entry turns it on), `never --list` (the person's own never list, which is settings, not capture), `mark [--tag <word>]`, `tag --last <word>` and `tags` (the last five, for the tray), `brain tray on|off` (the tray's login item, Walked 18 Dec), `state` (on, off or paused and until when, counts only: the menu bar spec's line; a mark that fell in a gated span is reported once, moved from T6b 22 Dec); `brain_screen::READY`; the day runs 04:00 to 04:00 local as the menu bar spec
 - Modify: `crates/brain/src/cli.rs` (the subcommand only)
 
 | Test | Shows |
