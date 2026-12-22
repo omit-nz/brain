@@ -623,6 +623,79 @@ fn a_new_version_drops_what_now_holds_a_secret() {
 }
 
 #[test]
+fn a_stored_kit_is_gone_after_an_upgrade() {
+    let mut t = Store::new();
+    let groups = ["QRST"; 14].join("-");
+    let kit = format!("{}{groups}", "brain-kit1:");
+    let token = format!("{}{}", "ghp_", "a1".repeat(18));
+    let secret = format!("password={}", "q7".repeat(6));
+    t.titled(
+        "a.jsonl",
+        vec![
+            ex("codex:u1", "s1", 22, &format!("glaze {kit}")),
+            ex("u2", "s2", 20, &format!("glaze {kit}")),
+            ex("antigravity:u3", "s3", 21, &format!("glaze {token}")),
+            ex("u4", "s4", 23, &format!("glaze {secret}")),
+            ex("u5", "s5", 24, "glaze shelf"),
+        ],
+        vec![("s5".into(), format!("about {kit}"), 2)],
+    );
+    let newer = Sessions::open(&t.path(), at(28), "2").unwrap();
+    let left = newer.search("glaze", 10, None, None).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].title, None);
+    let kept = |key: &str| -> Option<String> {
+        sql(&t.path(), files::BRAIN)
+            .query_row(
+                "SELECT value FROM session_meta WHERE key = ?1",
+                [key],
+                |r| r.get(0),
+            )
+            .ok()
+    };
+    assert_eq!(
+        kept("secret_found:recovery kit"),
+        Some(format!("{} Codex", at(22)))
+    );
+    assert_eq!(
+        kept("secret_found:API key or token"),
+        Some(format!("{} Antigravity", at(21)))
+    );
+    assert_eq!(
+        count(
+            &t.path(),
+            files::BRAIN,
+            "SELECT count(*) FROM session_meta WHERE key LIKE 'secret_found:%'"
+        ),
+        2,
+        "a name and its value records nothing"
+    );
+    assert!(!t.holds(&groups));
+    assert!(!t.holds(&token));
+}
+
+/// A kit found again by a later upgrade never moves the record back.
+#[test]
+fn an_earlier_find_does_not_replace_a_later_one() {
+    let mut t = Store::new();
+    let kit = format!("{}{}", "brain-kit1:", ["QRST"; 14].join("-"));
+    let found = |t: &Store| -> String {
+        sql(&t.path(), files::BRAIN)
+            .query_row(
+                "SELECT value FROM session_meta WHERE key = 'secret_found:recovery kit'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    t.take("a.jsonl", vec![ex("u1", "s1", 22, &kit)]);
+    Sessions::open(&t.path(), at(28), "2").unwrap();
+    t.take("b.jsonl", vec![ex("u2", "s2", 20, &kit)]);
+    Sessions::open(&t.path(), at(28), "3").unwrap();
+    assert_eq!(found(&t), format!("{} Claude Code", at(22)));
+}
+
+#[test]
 fn days_outside_7_to_365_read_as_the_nearest() {
     let mut t = Store::new();
     assert_eq!(t.s.settings().unwrap().days, 90);

@@ -1,0 +1,182 @@
+//! `brain status` says, for each app that is connected, whether a pasted secret is stopped. Every
+//! settings file here is invented, under the test's own home folder.
+
+use std::fs;
+
+use brain_index::callers::NewCaller;
+use brain_index::store::Store;
+use brain_note::floor::Tier;
+
+use super::Home;
+
+const GUARDED: &str = "Claude Code: pasted secrets are stopped before they are sent";
+const NOT_GUARDED: &str = "Claude Code: pasted secrets are not guarded";
+const CANNOT_TELL: &str = "Claude Code: brain cannot tell whether pasted secrets are guarded";
+
+const ENABLED: &str = r#"{"enabledPlugins":{"brain@brain":true}}"#;
+const INSTALLED: &str = r#"{"version":2,"plugins":{"brain@brain":[{"scope":"user"}]}}"#;
+const MARKET: &str = r#"{"brain":{"installLocation":"/somewhere/else"}}"#;
+
+fn put(h: &Home, rel: &str, text: &str) {
+    let path = h.user.path().join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+/// The lines of `status` about pasted secrets.
+fn guarded(h: &Home) -> Vec<String> {
+    h.run(&["status"])
+        .lines()
+        .filter(|line| line.contains("pasted secrets"))
+        .map(str::to_string)
+        .collect()
+}
+
+fn claude(h: &Home, settings: Option<&str>, installed: Option<&str>) {
+    put(h, ".claude/plugins/known_marketplaces.json", MARKET);
+    if let Some(settings) = settings {
+        put(h, ".claude/settings.json", settings);
+    }
+    if let Some(installed) = installed {
+        put(h, ".claude/plugins/installed_plugins.json", installed);
+    }
+}
+
+#[test]
+fn status_names_each_app_and_whether_a_pasted_secret_is_guarded() {
+    let h = Home::new();
+    h.init();
+    assert_eq!(guarded(&h), Vec::<String>::new());
+
+    claude(&h, Some(ENABLED), Some(INSTALLED));
+    assert_eq!(guarded(&h), [GUARDED]);
+
+    // A pinned Codex, and each other app that is connected.
+    put(
+        &h,
+        ".codex/hooks.json",
+        r#"{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"brain hook --door codex --caller x prompt"}]}]}}"#,
+    );
+    put(
+        &h,
+        ".gemini/settings.json",
+        r#"{"mcpServers":{"brain":{"args":["mcp"]}}}"#,
+    );
+    put(&h, ".gemini/config/plugins/brain/hooks.json", "{}");
+    assert_eq!(
+        guarded(&h),
+        [
+            GUARDED,
+            "Codex: pasted secrets are not guarded",
+            "Gemini CLI: pasted secrets are not guarded",
+            "Antigravity: pasted secrets are not guarded",
+        ]
+    );
+}
+
+#[test]
+fn claude_code_is_guarded_only_when_its_settings_show_the_plugin_on() {
+    let project = r#"{"version":2,"plugins":{"brain@brain":[{"scope":"project"}]}}"#;
+    for (settings, installed) in [
+        (None, None),
+        (Some(ENABLED), None),
+        (Some(ENABLED), Some(project)),
+        (None, Some(INSTALLED)),
+        (
+            Some(r#"{"enabledPlugins":{"brain@brain":false}}"#),
+            Some(INSTALLED),
+        ),
+        (
+            Some(r#"{"enabledPlugins":{"brain@brain":true},"disableAllHooks":true}"#),
+            Some(INSTALLED),
+        ),
+    ] {
+        let h = Home::new();
+        h.init();
+        claude(&h, settings, installed);
+        assert_eq!(guarded(&h), [NOT_GUARDED], "{settings:?} {installed:?}");
+    }
+}
+
+#[test]
+fn settings_brain_cannot_read_are_not_taken_for_a_guard_or_its_lack() {
+    for (settings, installed) in [
+        (Some("{ brain"), Some(INSTALLED)),
+        (Some(ENABLED), Some("{ brain")),
+    ] {
+        let h = Home::new();
+        h.init();
+        claude(&h, settings, installed);
+        assert_eq!(guarded(&h), [CANNOT_TELL], "{settings:?} {installed:?}");
+    }
+    for (file, app) in [
+        (".codex/hooks.json", "Codex"),
+        (".gemini/settings.json", "Gemini CLI"),
+        (".gemini/config/plugins/brain/hooks.json", "Antigravity"),
+    ] {
+        let h = Home::new();
+        h.init();
+        put(&h, file, "{ brain");
+        assert_eq!(
+            guarded(&h),
+            [format!(
+                "{app}: brain cannot tell whether pasted secrets are guarded"
+            )]
+        );
+    }
+}
+
+#[test]
+fn a_caller_with_no_installed_plugin_is_not_said_to_be_guarded() {
+    let h = Home::new();
+    h.init();
+    let store = Store::open(&h.home.path().join("data")).unwrap();
+    for (id, tool) in [("a1", "claude-code"), ("b2", "codex")] {
+        let new = NewCaller {
+            provider: "anthropic",
+            tool,
+            tier: Tier::Consumer,
+            person: None,
+            config_dir: None,
+            sessions_root: None,
+        };
+        store.mint_caller(id, &new, "2026-12-01T00:00:00Z").unwrap();
+    }
+    assert_eq!(
+        guarded(&h),
+        [NOT_GUARDED, "Codex: pasted secrets are not guarded"]
+    );
+    store.revoke_caller("a1").unwrap();
+    store.revoke_caller("b2").unwrap();
+    assert_eq!(guarded(&h), Vec::<String>::new());
+}
+
+#[test]
+fn each_claude_folder_with_brain_has_its_own_line() {
+    let h = Home::new();
+    h.init();
+    claude(&h, Some(ENABLED), Some(INSTALLED));
+    let store = Store::open(&h.home.path().join("data")).unwrap();
+    let other = h.user.path().join("other-claude");
+    fs::create_dir_all(&other).unwrap();
+    let new = NewCaller {
+        provider: "anthropic",
+        tool: "claude-code",
+        tier: Tier::Consumer,
+        person: None,
+        config_dir: Some(other.to_str().unwrap()),
+        sessions_root: None,
+    };
+    store
+        .mint_caller("a1", &new, "2026-12-01T00:00:00Z")
+        .unwrap();
+    let mine = h.user.path().join(".claude");
+    let mut said = guarded(&h);
+    said.sort();
+    let mut expected = [
+        format!("{GUARDED} (its folder: {})", mine.display()),
+        format!("{NOT_GUARDED} (its folder: {})", other.display()),
+    ];
+    expected.sort();
+    assert_eq!(said, expected);
+}

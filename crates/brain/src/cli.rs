@@ -2552,6 +2552,7 @@ fn status(
     }
     lines.extend(floors);
     lines.extend(connect::unpinned(dirs));
+    lines.extend(connect::guarded_lines(dirs));
     lines.extend(aside_lines);
     if s.notes == 0 {
         lines.push("the index is empty; run `brain index`".into());

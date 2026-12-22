@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use brain_note::holds_secret;
+use brain_note::{holds_secret, redact};
 use brain_platform::fs::{self, Privacy, wait_at_gate, write_atomic};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -310,8 +310,12 @@ impl Sessions {
     }
 
     fn scrub(&mut self, version: &str) -> anyhow::Result<()> {
+        // The truth first, and committed first: a run cut short between the two finds the turns
+        // again, where the other order would lose what they held.
+        let truth = write(&mut self.truth)?;
         let tx = write(&mut self.conn)?;
         let ids = ids_where(&tx, "SELECT id, text FROM session_exchanges", holds_secret)?;
+        keep_found(&truth, &tx, &ids)?;
         let mut removed = remove(&tx, "session_", &ids)?;
         let titled = ids_where(
             &tx,
@@ -336,6 +340,7 @@ impl Sessions {
                     tx.execute("DELETE FROM session_titles WHERE session = ?1", [session])?;
             }
         }
+        truth.commit()?;
         tx.commit()?;
         set_meta(&self.truth, "brain", version)?;
         if removed > 0 {
@@ -853,6 +858,35 @@ impl Sessions {
             log_kept,
         })
     }
+}
+
+/// Keeps in `truth`, for each kind of secret in the turns `ids` of `cache`, when the latest turn
+/// that held it was said and in which app: `secret_found:<kind>`, `<time> <app>`. Never the text.
+fn keep_found(truth: &Connection, cache: &Connection, ids: &[i64]) -> anyhow::Result<()> {
+    let mut turn = cache.prepare("SELECT uuid, at, text FROM session_exchanges WHERE id = ?1")?;
+    for id in ids {
+        let (uuid, at, text): (String, i64, String) =
+            turn.query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let Some(found) = redact(&text) else {
+            continue;
+        };
+        let at = Timestamp::from_millisecond(at)?;
+        let app = match uuid.split_once(':') {
+            Some(("codex", _)) => "Codex",
+            Some(("antigravity", _)) => "Antigravity",
+            _ => "Claude Code",
+        };
+        for kind in found.kinds {
+            let key = format!("secret_found:{}", kind.name());
+            let later = meta(truth, &key)?
+                .and_then(|kept| kept.split(' ').next()?.parse::<Timestamp>().ok())
+                .is_some_and(|kept| kept >= at);
+            if !later {
+                set_meta(truth, &key, &format!("{at} {app}"))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The names the word tables of a kept store have had.

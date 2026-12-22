@@ -9,7 +9,7 @@ use std::process::{Command, ExitStatus, Stdio};
 
 use anyhow::Context;
 use brain::update;
-use brain_index::callers::NewCaller;
+use brain_index::callers::{CallerRow, NewCaller};
 use brain_index::store::{Store, Updating};
 use brain_note::floor::{Tier, floors_enabled};
 use brain_note::norm::normalise;
@@ -601,8 +601,10 @@ fn is_brains(found: &str, ours: &str, callers: bool) -> bool {
 }
 
 /// What one tool's own record says of the brain it runs.
+#[derive(Clone, Copy, Default, PartialEq)]
 enum Found {
     /// No brain there.
+    #[default]
     Nothing,
     /// A brain connected with a caller.
     Pinned,
@@ -612,16 +614,16 @@ enum Found {
 
 /// `file` as `says` reads it: nothing where there is no file. A file brain cannot read, or cannot
 /// parse though it names brain, is an error, never taken for a pinned tool.
-fn recorded(file: &Path, says: impl FnOnce(&Value) -> Found) -> Result<Found, ()> {
+fn recorded<T: Default>(file: &Path, says: impl FnOnce(&Value) -> T) -> Result<T, ()> {
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Found::Nothing),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
         Err(_) => return Err(()),
     };
     match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
         Ok(value) => Ok(says(&value)),
         Err(_) if text.contains("brain") => Err(()),
-        Err(_) => Ok(Found::Nothing),
+        Err(_) => Ok(T::default()),
     }
 }
 
@@ -693,32 +695,218 @@ fn claude_unpinned(dirs: &Dirs, home: &Path) -> Vec<String> {
     lines
 }
 
-/// Claude Desktop keeps each extension in a folder of its own, and brain's has no caller to carry
-/// yet, so brain's extension being there is an unpinned tool.
+/// Claude Desktop keeps each extension in a folder of its own.
+fn desktop_extensions(home: &Path) -> PathBuf {
+    home.join("Library/Application Support/Claude/Claude Extensions")
+}
+
+/// Each extension's manifest, or an error where the folder of them cannot be read.
+fn desktop_manifests(home: &Path) -> Result<Vec<PathBuf>, ()> {
+    match std::fs::read_dir(desktop_extensions(home)) {
+        Ok(entries) => Ok(entries
+            .flatten()
+            .map(|entry| entry.path().join("manifest.json"))
+            .collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(_) => Err(()),
+    }
+}
+
+/// brain's extension has no caller to carry yet, so it being there is an unpinned tool.
+fn desktop_says(manifest: &Value) -> Found {
+    if manifest["name"] == "brain" && manifest["author"]["name"] == "omit" {
+        Found::Uncalled
+    } else {
+        Found::Nothing
+    }
+}
+
 fn desktop_unpinned(home: &Path) -> Vec<String> {
-    let folder = home.join("Library/Application Support/Claude/Claude Extensions");
-    let entries = match std::fs::read_dir(&folder) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-        Err(_) => {
-            return vec![format!(
-                "brain cannot read {}, so it cannot say whether Claude Desktop is unpinned",
-                folder.display()
-            )];
-        }
-    };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let manifest = entry.path().join("manifest.json");
-            line("Claude Desktop", None, &manifest, |v| {
-                if v["name"] == "brain" && v["author"]["name"] == "omit" {
-                    Found::Uncalled
-                } else {
-                    Found::Nothing
-                }
-            })
+    match desktop_manifests(home) {
+        Ok(manifests) => manifests
+            .iter()
+            .filter_map(|manifest| line("Claude Desktop", None, manifest, desktop_says))
+            .collect(),
+        Err(()) => vec![format!(
+            "brain cannot read {}, so it cannot say whether Claude Desktop is unpinned",
+            desktop_extensions(home).display()
+        )],
+    }
+}
+
+/// Where each tool that only reads through brain's server, or runs hooks that do not guard,
+/// records it.
+fn antigravity_hooks(home: &Path) -> PathBuf {
+    // Antigravity runs the copy it installed, not the one brain staged.
+    plugin::agy_installed(home).join("hooks.json")
+}
+
+fn gemini_settings(home: &Path) -> PathBuf {
+    home.join(".gemini/settings.json")
+}
+
+fn antigravity_says(hooks: &Value) -> Found {
+    carries(&hooks.to_string())
+}
+
+fn gemini_says(settings: &Value) -> Found {
+    settings["mcpServers"]["brain"]["args"]
+        .as_array()
+        .map_or(Found::Nothing, |args| {
+            carries(
+                &args
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
         })
+}
+
+/// Where a connected app stands on a pasted secret.
+#[derive(Clone, Copy)]
+enum Guard {
+    Stops,
+    No,
+    CannotTell,
+}
+
+impl Guard {
+    fn line(self, app: &str) -> String {
+        match self {
+            Guard::Stops => format!("{app}: pasted secrets are stopped before they are sent"),
+            Guard::No => format!("{app}: pasted secrets are not guarded"),
+            Guard::CannotTell => {
+                format!("{app}: brain cannot tell whether pasted secrets are guarded")
+            }
+        }
+    }
+}
+
+/// Whether the Claude Code on `folder` has brain at all, and whether its own settings show the
+/// plugin, whose hook is the guard, installed for the person and switched on.
+fn claude_folder_guard(folder: &Path) -> Option<Guard> {
+    const PLUGIN: &str = "brain@brain";
+    let market = recorded(&folder.join("plugins/known_marketplaces.json"), |v| {
+        !v["brain"].is_null()
+    });
+    let settings = recorded(&folder.join("settings.json"), |v| {
+        let on = v["enabledPlugins"][PLUGIN].as_bool();
+        (on, v["disableAllHooks"] == true)
+    });
+    let installed = recorded(&folder.join("plugins/installed_plugins.json"), |v| {
+        v["plugins"][PLUGIN]
+            .as_array()
+            .map(|all| all.iter().any(|p| p["scope"] == "user"))
+    });
+    let has_brain = market != Ok(false)
+        || settings.map_or(true, |(on, _)| on.is_some())
+        || installed.map_or(true, |user| user.is_some());
+    if !has_brain {
+        return None;
+    }
+    Some(match (settings, installed) {
+        (Ok((Some(true), false)), Ok(Some(true))) => Guard::Stops,
+        (Ok(_), Ok(_)) => Guard::No,
+        _ => Guard::CannotTell,
+    })
+}
+
+/// Claude Code's lines: one for each config folder that has brain, told apart by their folders
+/// where there is more than one.
+fn claude_guarded(dirs: &Dirs, home: &Path, rows: &[CallerRow]) -> Vec<String> {
+    let called: Vec<&CallerRow> = rows.iter().filter(|r| r.tool == "claude-code").collect();
+    let folders: BTreeSet<PathBuf> = [Some(home.join(".claude")), callers::claude_folder().ok()]
+        .into_iter()
+        .flatten()
+        .chain(
+            called
+                .iter()
+                .filter_map(|r| r.config_dir.as_ref().map(PathBuf::from)),
+        )
+        .collect();
+    let mut found: Vec<(&PathBuf, Guard)> = folders
+        .iter()
+        .filter_map(|folder| {
+            let here = claude_folder_guard(folder).or_else(|| {
+                called
+                    .iter()
+                    .any(|r| r.config_dir.is_some() && r.sits_on(folder))
+                    .then_some(Guard::No)
+            })?;
+            Some((folder, here))
+        })
+        .collect();
+    let default = home.join(".claude");
+    if found.is_empty() && (!called.is_empty() || plugin::written(dirs)) {
+        found.push((&default, Guard::No));
+    }
+    let alone = found.len() == 1;
+    found
+        .into_iter()
+        .map(|(folder, guard)| {
+            let line = guard.line("Claude Code");
+            if alone {
+                line
+            } else {
+                format!("{line} (its folder: {})", folder.display())
+            }
+        })
+        .collect()
+}
+
+/// What `brain status` says of each connected app and pasted secrets. Only Claude Code has a
+/// hook that stops one.
+pub fn guarded_lines(dirs: &Dirs) -> Vec<String> {
+    let Ok(home) = home_folder() else {
+        return Vec::new();
+    };
+    // A store that cannot be read holds no callers here; the apps' own records still count.
+    let mut rows = Store::open(&dirs.data)
+        .and_then(|store| store.callers())
+        .unwrap_or_default();
+    rows.retain(|row| !row.revoked);
+    let mut lines = claude_guarded(dirs, &home, &rows);
+    let codex = crate::codex_agents::home()
+        .ok()
+        .map(|codex| recorded(&codex.join("hooks.json"), codex_hooks_say));
+    let desktop = desktop_manifests(&home).and_then(|manifests| {
+        let said: Result<Vec<Found>, ()> = manifests
+            .iter()
+            .map(|manifest| recorded(manifest, desktop_says))
+            .collect();
+        Ok(said?
+            .into_iter()
+            .find(|found| *found != Found::Nothing)
+            .unwrap_or_default())
+    });
+    let others = [
+        ("Codex", "codex", codex),
+        (
+            "Gemini CLI",
+            "gemini",
+            Some(recorded(&gemini_settings(&home), gemini_says)),
+        ),
+        (
+            "Antigravity",
+            "antigravity",
+            Some(recorded(&antigravity_hooks(&home), antigravity_says)),
+        ),
+        ("Claude Desktop", "claude-desktop", Some(desktop)),
+    ];
+    for (app, tool, says) in others {
+        let guard = match says {
+            _ if rows.iter().any(|r| r.tool == tool) => Guard::No,
+            Some(Ok(Found::Nothing)) | None => continue,
+            Some(Ok(_)) => Guard::No,
+            Some(Err(())) => Guard::CannotTell,
+        };
+        lines.push(guard.line(app));
+    }
+    // A path may hold a line break, which would pass for a line of brain's own.
+    lines
+        .into_iter()
+        .map(|line| line.replace(char::is_control, " "))
         .collect()
 }
 
@@ -733,11 +921,12 @@ pub fn unpinned(dirs: &Dirs) -> Vec<String> {
         return Vec::new();
     };
     let mut lines = claude_unpinned(dirs, &home);
-    // Antigravity runs the copy it installed, not the one brain staged.
-    let installed = plugin::agy_installed(&home).join("hooks.json");
-    lines.extend(line("Antigravity", Some("antigravity"), &installed, |v| {
-        carries(&v.to_string())
-    }));
+    lines.extend(line(
+        "Antigravity",
+        Some("antigravity"),
+        &antigravity_hooks(&home),
+        antigravity_says,
+    ));
     if let Ok(codex) = crate::codex_agents::home() {
         lines.extend(line(
             "Codex",
@@ -746,20 +935,12 @@ pub fn unpinned(dirs: &Dirs) -> Vec<String> {
             codex_hooks_say,
         ));
     }
-    let gemini = home.join(".gemini/settings.json");
-    lines.extend(line("Gemini CLI", Some("gemini"), &gemini, |v| {
-        v["mcpServers"]["brain"]["args"]
-            .as_array()
-            .map_or(Found::Nothing, |args| {
-                carries(
-                    &args
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                )
-            })
-    }));
+    lines.extend(line(
+        "Gemini CLI",
+        Some("gemini"),
+        &gemini_settings(&home),
+        gemini_says,
+    ));
     lines.extend(desktop_unpinned(&home));
     // A path may hold a line break, which would pass for a line of brain's own.
     lines
@@ -768,17 +949,24 @@ pub fn unpinned(dirs: &Dirs) -> Vec<String> {
         .collect()
 }
 
-/// Whether Codex's `hooks.json` holds a brain hook that carries no caller.
+/// What Codex's `hooks.json` holds of brain: uncalled when any of its hooks carries no caller.
 fn codex_hooks_say(root: &Value) -> Found {
-    root["hooks"]
+    let brains: Vec<&str> = root["hooks"]
         .as_object()
         .into_iter()
         .flat_map(|events| events.values())
         .flat_map(|list| list.as_array().into_iter().flatten())
         .flat_map(|entry| entry["hooks"].as_array().into_iter().flatten())
         .filter_map(|hook| hook["command"].as_str())
-        .find(|c| c.contains(" hook --door codex") && !c.contains("--caller"))
-        .map_or(Found::Nothing, |_| Found::Uncalled)
+        .filter(|c| c.contains(" hook --door codex"))
+        .collect();
+    if brains.is_empty() {
+        Found::Nothing
+    } else if brains.iter().any(|c| !c.contains("--caller")) {
+        Found::Uncalled
+    } else {
+        Found::Pinned
+    }
 }
 
 /// `point` without a `--caller <id>`.
