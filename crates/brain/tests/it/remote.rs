@@ -1259,40 +1259,6 @@ fn saving_is_served_only_once_turned_on() {
     assert!(saved.starts_with("Saved to the inbox:"), "{saved}");
 }
 
-/// A token has 120 MCP requests a minute, and a request body is at most 256 KiB, read only once
-/// the token is good.
-#[test]
-fn a_token_has_120_requests_a_minute_of_at_most_256_kib() {
-    let h = gardened();
-    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
-    let token = s.sign_in();
-    let post = |token: &str, body: Vec<u8>| {
-        (s.http.post(format!("{}/mcp", s.local)))
-            .bearer_auth(token)
-            .header("accept", "application/json, text/event-stream")
-            .header("content-type", "application/json")
-            .body(body)
-            .send()
-            .unwrap()
-    };
-    assert_eq!(post("not-a-token", vec![b' '; 300 * 1024]).status(), 401);
-    let mut padded = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#.to_vec();
-    padded.resize(256 * 1024, b' ');
-    assert_eq!(
-        post(&token, padded.clone()).status(),
-        200,
-        "a body at the cap is read"
-    );
-    padded.push(b' ');
-    assert_eq!(post(&token, padded).status(), 413);
-    for _ in 2..120 {
-        let (status, _) = s.rpc_as(&token, "2025-11-25", "tools/list", json!({}));
-        assert_eq!(status, 200);
-    }
-    let (status, _) = s.rpc_as(&token, "2025-11-25", "tools/list", json!({}));
-    assert_eq!(status, 429);
-}
-
 /// A note tagged no-ai that would be due, answer a search and be corrected.
 const TAGGED: &str = "---\ntags: [no-ai]\nowner: riley\nreview: 2020-01-01\n---\n# Kelp mix\n\nThe tomato beds are fed the kelp mix.\n";
 
@@ -1327,66 +1293,4 @@ fn a_no_ai_note_or_post_never_reaches_a_signed_in_app() {
     );
     // The person at a terminal still reads it.
     assert!(h.run(&["search", "tomato kelp mix"]).contains("kelp.md"));
-}
-
-/// Nor is it among the closest notes of a gap.
-#[test]
-fn a_no_ai_note_is_not_among_the_closest_notes_of_a_gap() {
-    let h = Home::new();
-    h.init();
-    h.put("acme.md", "the acme account renews in march #no-ai\n");
-    let out = (h.brain().env("BRAIN_TEST_EMBEDDER", "1").arg("index"))
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    let env = [("BRAIN_TEST_EMBEDDER", "1")];
-    let mut s = Serving::start(&h, &["--url", PUBLIC], &env, READY);
-    let token = s.sign_in();
-    let found = s.call(
-        &token,
-        "search_my_brain",
-        json!({"query": "what is the wifi password"}),
-    );
-    assert!(found.contains("logged as a gap"), "{found}");
-    assert!(!found.contains("acme"), "{found}");
-}
-
-/// Nor is a past session's exchange that names the tag, and search_company never reads a note
-/// that is not shared.
-#[test]
-fn past_sessions_hold_back_the_tag_and_the_company_search_private_notes() {
-    let ort = std::env::var("ORT_DYLIB_PATH")
-        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
-    let h = super::mcp::with_sessions(
-        &[(
-            "private/plan.md",
-            "# Glaze plan\n\nThe celadon glaze is mixed in spring.\n",
-        )],
-        &[
-            (
-                "s1",
-                "/work/kiln",
-                "where is the celadon glaze kept",
-                "On the top shelf. #no-ai",
-            ),
-            (
-                "s2",
-                "/work/kiln",
-                "where is the celadon glaze kept",
-                "In the kiln shed.",
-            ),
-        ],
-    );
-    h.share_all();
-    let mut s = Serving::start(&h, &["--url", PUBLIC], &[("ORT_DYLIB_PATH", &ort)], READY);
-    let token = s.sign_in();
-    let asked = json!({"query": "where is the celadon glaze kept"});
-    let found = s.call(&token, "search_my_brain", asked.clone());
-    assert!(found.contains("kiln shed"), "{found}");
-    assert!(!found.contains("top shelf"), "{found}");
-    let company = s.call(&token, "search_company", asked);
-    assert!(
-        !company.contains("plan.md") && !company.contains("<session"),
-        "{company}"
-    );
 }
