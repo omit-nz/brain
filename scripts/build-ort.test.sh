@@ -75,6 +75,15 @@ fetch "$box/c" >/dev/null || fail "a stale build is not replaced: $(cat "$box/sa
 grep -q '^git' "$box/calls" || fail "what another build-ort.sh built is used"
 echo "ok: what another build-ort.sh built is built again"
 
+# As release.yml runs it: with no folder named, nothing is kept and nothing kept is used.
+for again in e f; do
+  : >"$box/calls"
+  env -u ORT_BUILT PATH="$box/bin:$PATH" "$here/fetch-ort.sh" x86_64-pc-windows-msvc "$box/$again" >/dev/null 2>"$box/said" ||
+    fail "it does not build with no ORT_BUILT: $(cat "$box/said")"
+  grep -q '^git' "$box/calls" || fail "with no ORT_BUILT it does not build from source"
+done
+echo "ok: with no ORT_BUILT it builds from source each time"
+
 rm -rf "$box/built"
 echo 0.0.1 >"$box/version"
 if fetch "$box/d" >/dev/null; then fail "another version's source is built"; fi
