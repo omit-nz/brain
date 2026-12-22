@@ -5,7 +5,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use brain_note::{Split, holds_secret, rel_key, text_of};
-use brain_platform::fs::{Privacy, replace_unchanged};
+use brain_platform::fs::{Privacy, read_in, replace_unchanged};
 
 use super::render::{MADE, Rendered, sha};
 
@@ -18,6 +18,8 @@ pub struct Outcome {
     pub kept: Vec<String>,
     /// Looks like it holds a key or password, so brain did not write it.
     pub withheld: Vec<String>,
+    /// Already there, and kept for the caller's own reason.
+    pub held: Vec<String>,
 }
 
 /// Whether `existing` is a note brain wrote and nobody has written in since.
@@ -38,6 +40,17 @@ fn ours(existing: &str) -> bool {
 }
 
 pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
+    write_keeping(root, notes, &|_| false)
+}
+
+/// `write`, where `keep` is asked of the text already at a note's path, as read here, and a note
+/// it keeps is left as it is. The bytes `keep` was asked of are the bytes the replace is pinned
+/// to, so a note that lands after the read is never replaced: the write stops instead.
+pub fn write_keeping(
+    root: &Path,
+    notes: &[Rendered],
+    keep: &dyn Fn(&str) -> bool,
+) -> anyhow::Result<Outcome> {
     let mut out = Outcome::default();
     for n in notes {
         let shown = rel_key(&n.rel);
@@ -45,13 +58,13 @@ pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
             out.withheld.push(shown);
             continue;
         }
-        let existing = match std::fs::read(root.join(&n.rel)) {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e).with_context(|| format!("reading {shown}")),
-        };
+        let existing = read_in(root, &n.rel).with_context(|| format!("reading {shown}"))?;
         match &existing {
             None => out.new.push(shown.clone()),
+            Some(bytes) if std::str::from_utf8(bytes).is_ok_and(keep) => {
+                out.held.push(shown);
+                continue;
+            }
             Some(bytes) if bytes == n.text.as_bytes() => {
                 out.unchanged += 1;
                 continue;
@@ -232,5 +245,38 @@ mod tests {
         let out = write(dir.path(), &notes).unwrap();
         assert_eq!(out.withheld.len(), 1);
         assert!(!dir.path().join(&notes[0].rel).exists());
+    }
+
+    #[test]
+    fn a_note_that_lands_after_the_read_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), &render("hello")).unwrap();
+        let rel = render("hello")[0].rel.clone();
+        let path = dir.path().join(&rel);
+        let read = std::fs::read_to_string(&path).unwrap();
+        // A fuller note, written by another pull after this one read the path and decided.
+        let fuller = render("hello, and a good deal more")[0].text.clone();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let r = write_keeping(dir.path(), &render("hello again"), &|old| {
+            asked.borrow_mut().push(old.to_string());
+            write_atomic(dir.path(), &rel, fuller.as_bytes(), Privacy::Normal).unwrap();
+            false
+        });
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), fuller);
+        // One read, one decision, made on what the writer read.
+        assert_eq!(asked.into_inner(), [read]);
+    }
+
+    #[test]
+    fn a_note_the_caller_keeps_is_left_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = render("hello");
+        write(dir.path(), &notes).unwrap();
+        let path = dir.path().join(&notes[0].rel);
+        let before = std::fs::read(&path).unwrap();
+        let out = write_keeping(dir.path(), &render("hello again"), &|_| true).unwrap();
+        assert_eq!(out.held.len(), 1, "{out:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 }

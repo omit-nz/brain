@@ -105,6 +105,8 @@ impl Pace for Fake {
 pub(super) struct FakeSecrets {
     pub(super) kept: RefCell<Option<String>>,
     pub(super) refuse: bool,
+    /// How many times the store was read.
+    pub(super) loads: Cell<u32>,
 }
 
 impl Secrets for FakeSecrets {
@@ -120,6 +122,7 @@ impl Secrets for FakeSecrets {
     }
 
     fn load(&self) -> io::Result<Option<Key>> {
+        self.loads.set(self.loads.get() + 1);
         Ok(self
             .kept
             .borrow()

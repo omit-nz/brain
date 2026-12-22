@@ -103,6 +103,30 @@ pub fn set_modified(root: &Path, rel: &Path, at: SystemTime) -> io::Result<()> {
     open.open(path)?.set_modified(at)
 }
 
+/// The bytes of the file at `rel`, or `None` when there is none, read only when no part of the
+/// path, the file included, is a link: a vault another app can write cannot point a read outside
+/// it.
+pub fn read_in(root: &Path, rel: &Path) -> io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let path = checked(root, rel)?;
+    let mut open = fs::File::options();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A link put there after the check is refused by the open itself.
+        open.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    let mut file = match open.open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
 /// `write_atomic`, but only when `unchanged` accepts the file as it is (`None` when there is
 /// none), both before anything is made and once the new bytes are on disk, so brain never writes
 /// over a save made since it read the file. The check and the rename are two steps; the window

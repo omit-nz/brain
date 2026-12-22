@@ -11,7 +11,7 @@ use brain_note::Split;
 use super::Key;
 use super::client::redact;
 use super::pull::{Ask, BUSY, Cut, Got, Pulled, Row};
-use crate::import::provider::{Outcome, Rendered, id_of, note, write};
+use crate::import::provider::{Outcome, Rendered, id_of, note, write_keeping};
 
 /// How much of a post's text the note shows.
 const EXCERPT: usize = 60;
@@ -133,8 +133,11 @@ pub(super) fn render(p: &Parts) -> anyhow::Result<String> {
     let label = p.ask.week.label();
     let title = format!("Zernio posts, week {label}");
     let read = p.read.to_string();
+    // The day search dates the note by: nothing else in it holds one.
+    let monday = p.ask.week.monday.to_string();
     let fields = [
         ("title", title.as_str()),
+        ("date", monday.as_str()),
         ("source", "zernio"),
         ("week", label.as_str()),
         (READ, read.as_str()),
@@ -206,7 +209,7 @@ fn body(p: &Parts) -> String {
                     // Zernio's words and ids, on one line and never a link, as in the table.
                     format!(
                         "- {} {} post {}: {}",
-                        r.at,
+                        r.at.to_zoned(ask.tz.clone()).date(),
                         r.platform,
                         cell(&redact(&r.post, ask.client.key)),
                         cell(&why)
@@ -261,10 +264,7 @@ pub(crate) enum Saved {
 /// as the note says it holds. A row missing from Zernio's answer is not a row brain can count as
 /// unread, so no pull is taken as whole. A file that says nothing of its numbers goes on to the
 /// writer, which keeps any file brain did not write as it is.
-fn replaces(old: Option<&str>, new: &Pulled) -> bool {
-    let Some(old) = old else {
-        return true;
-    };
+fn replaces(old: &str, new: &Pulled) -> bool {
     let split = Split::parse(old);
     let read = split
         .fm
@@ -276,15 +276,14 @@ fn replaces(old: Option<&str>, new: &Pulled) -> bool {
 }
 
 /// Writes `rendered`, the note of `pulled`, under `root`, unless it would replace a fuller one.
+/// The writer reads the note once and asks `replaces` of those bytes; a file that is not text is
+/// kept as the person's.
 pub(crate) fn save(root: &Path, rendered: &Rendered, pulled: &Pulled) -> anyhow::Result<Saved> {
-    let old = match std::fs::read_to_string(root.join(&rendered.rel)) {
-        Ok(text) => Some(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        // Not text, or not readable: the writer below keeps what it cannot read as its own.
-        Err(_) => None,
-    };
-    if !replaces(old.as_deref(), pulled) {
+    let o = write_keeping(root, std::slice::from_ref(rendered), &|old| {
+        !replaces(old, pulled)
+    })?;
+    if !o.held.is_empty() {
         return Ok(Saved::KeptFuller);
     }
-    Ok(Saved::Written(write(root, std::slice::from_ref(rendered))?))
+    Ok(Saved::Written(o))
 }

@@ -15,11 +15,11 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::Key;
-use super::types::Cursor;
 pub(crate) use super::types::{
     Account, Accounts, Analytics, ExternalPost, ExternalPosts, Numbers, PlatformNumbers, Post,
     Posts, Target,
 };
+use super::types::{Cursor, Pages};
 
 /// Where Zernio's API is. API v1 is supported until 7 Mar 2027; native posts are read from v2.
 #[derive(Clone, Copy)]
@@ -334,8 +334,8 @@ impl<'a> Client<'a> {
                     .as_bool()?
                     .then(|| match d.get("resetsAt") {
                         Some(Value::String(s)) => redact(s, self.key),
+                        Some(Value::Null) | None => "an unknown time".to_string(),
                         Some(other) => redact(&other.to_string(), self.key),
-                        None => "an unknown time".to_string(),
                     })
             });
             if let Some(at) = quota {
@@ -407,9 +407,14 @@ impl<'a> Client<'a> {
             };
             let full = got.posts.len() >= PAGE;
             all.extend(got.posts);
-            match got.pagination.and_then(|p| p.pages) {
-                Some(pages) if page >= pages => return Ok(Answer::Ready(all)),
-                Some(_) => {}
+            match got.pagination {
+                Some(Pages { pages: Some(pages) }) if page >= pages => {
+                    return Ok(Answer::Ready(all));
+                }
+                Some(Pages { pages: Some(_) }) => {}
+                // A pagination that gives no pages: brain cannot tell where the list ends, short
+                // page or full.
+                Some(Pages { pages: None }) => return Err(unread_pages("posts")),
                 None if full => return Err(unsaid("posts")),
                 None => return Ok(Answer::Ready(all)),
             }

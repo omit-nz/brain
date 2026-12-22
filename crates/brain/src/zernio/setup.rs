@@ -16,18 +16,23 @@ use crate::config::Config;
 /// one. More than a few is not a slip, and stops.
 const BLANKS_SKIPPED: usize = 3;
 
-/// One account as the person is shown it to tick.
+/// One account as the person is shown it to tick, on one line whatever Zernio's names hold.
 fn account_line(n: usize, a: &Account) -> String {
-    let name = match (a.handle(), &a.display_name) {
+    let name = match (a.handle(), a.display()) {
         (Some(h), Some(d)) if h.trim_start_matches('@') != d => format!("{h} ({d})"),
         (Some(h), _) => h,
-        (None, Some(d)) => d.clone(),
+        (None, Some(d)) => d.to_string(),
         (None, None) => a.id.clone(),
     };
     let followers = a.followers.map_or("followers: no data".to_string(), |f| {
         format!("{f:.0} followers")
     });
-    format!("{n}. {}: {name}, {followers}", a.platform)
+    one_line(&format!("{n}. {}: {name}, {followers}", a.platform))
+}
+
+/// `text` with every run of white space, a line break among them, one space.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The accounts `answer` ticks out of `accounts`: `all`, or their numbers apart by spaces or
@@ -171,7 +176,7 @@ pub(crate) fn connect(
             .map(|a| format!("{} {}", a.platform, a.name()))
             .collect();
         let line = format!("Not read by brain, so not offered: {}.", names.join(", "));
-        writeln!(out, "{}", shown(&line))?;
+        writeln!(out, "{}", shown(&one_line(&line)))?;
     }
     writeln!(
         out,

@@ -24,6 +24,8 @@ mod tests_key;
 #[cfg(test)]
 mod tests_list;
 #[cfg(test)]
+mod tests_reads;
+#[cfg(test)]
 mod tests_rows;
 #[cfg(test)]
 mod tests_rules;
@@ -231,9 +233,14 @@ pub(crate) fn pull_and_save(
 
     let config = Config::load(dirs)?;
     let chosen = &config.feed.zernio.accounts;
-    let key = from.secrets.load()?;
-    let (Some(key), false) = (key, chosen.is_empty()) else {
-        anyhow::bail!("Zernio is not connected yet: run brain feed zernio connect first");
+    let not_connected =
+        || anyhow::anyhow!("Zernio is not connected yet: run brain feed zernio connect first");
+    // With nothing ticked there is nothing to read, so the secret store is not opened.
+    if chosen.is_empty() {
+        return Err(not_connected());
+    }
+    let Some(key) = from.secrets.load()? else {
+        return Err(not_connected());
     };
     let vault = brain_note::Vault::open(&config.vault)?;
     let today = now.to_zoned(tz.clone()).date();

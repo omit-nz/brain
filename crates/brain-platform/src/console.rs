@@ -24,10 +24,15 @@ pub fn read_line_hidden() -> io::Result<Zeroizing<String>> {
     read
 }
 
+/// The longest line `take_line` takes, in bytes.
+const LINE_MOST: usize = 4096;
+
 /// Bytes up to Enter, read one at a time as a terminal with line editing off sends them. Backspace
-/// takes back one character and Ctrl-U the whole line; Ctrl-C stops the read.
+/// takes back one character and Ctrl-U the whole line; Ctrl-C stops the read, and Ctrl-D ends it
+/// only on an empty line. The buffer has room for `LINE_MOST` bytes from the start and a longer
+/// line is refused, so it never grows and leaves no copy that is not zeroed.
 fn take_line(mut from: impl Read) -> io::Result<Zeroizing<String>> {
-    let mut bytes = Zeroizing::new(Vec::new());
+    let mut bytes = Zeroizing::new(Vec::with_capacity(LINE_MOST));
     let mut one = [0u8; 1];
     loop {
         match from.read(&mut one) {
@@ -45,6 +50,7 @@ fn take_line(mut from: impl Read) -> io::Result<Zeroizing<String>> {
                 ));
             }
             0x04 if bytes.is_empty() => break,
+            0x04 => {}
             0x7f | 0x08 => {
                 // One character, which in UTF-8 is its continuation bytes and the byte before.
                 while bytes.last().is_some_and(|b| b & 0xc0 == 0x80) {
@@ -53,6 +59,12 @@ fn take_line(mut from: impl Read) -> io::Result<Zeroizing<String>> {
                 bytes.pop();
             }
             0x15 => bytes.clear(),
+            _ if bytes.len() >= LINE_MOST => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("the line typed is longer than {LINE_MOST} bytes"),
+                ));
+            }
             b => bytes.push(b),
         }
         one[0] = 0;
@@ -147,6 +159,27 @@ impl Quiet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_d_inside_a_line_is_not_put_into_it() {
+        let got = take_line(&b"ab\x04cd\n"[..]).unwrap();
+        assert_eq!(got.as_str(), "abcd");
+        assert_eq!(take_line(&b"\x04rest"[..]).unwrap().as_str(), "");
+    }
+
+    #[test]
+    fn a_line_longer_than_the_buffer_is_refused_and_the_buffer_never_grows() {
+        let mut most = vec![b'a'; LINE_MOST];
+        most.push(b'\n');
+        let got = take_line(&most[..]).unwrap();
+        assert_eq!(got.len(), LINE_MOST);
+        assert_eq!(got.capacity(), LINE_MOST);
+        assert_eq!(take_line(&b"short\n"[..]).unwrap().capacity(), LINE_MOST);
+        let mut over = vec![b'a'; LINE_MOST + 1];
+        over.push(b'\n');
+        let e = take_line(&over[..]).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+    }
 
     #[test]
     fn a_line_ends_at_enter_and_takes_back_what_was_rubbed_out() {
