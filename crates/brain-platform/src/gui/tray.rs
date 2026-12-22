@@ -48,10 +48,31 @@ fn turn(events: &mut Events, icon: &TrayIcon, app: &mut dyn App) -> io::Result<b
     if hotkey::pressed() {
         app.pressed();
     }
-    match app.tick() {
+    act(
+        app.tick(),
+        |menu| {
+            icon.set_menu(Some(Box::new(build(&menu)?)));
+            Ok(())
+        },
+        |face| show(icon, face),
+    )
+}
+
+/// Does what `app` said, by the two setters. False when it said to quit.
+pub fn act(
+    step: Step,
+    set_menu: impl FnOnce(Vec<Entry>) -> io::Result<()>,
+    set_face: impl FnOnce(Face) -> io::Result<()>,
+) -> io::Result<bool> {
+    match step {
         Step::Stay => {}
-        Step::Show(menu) => icon.set_menu(Some(Box::new(build(&menu)?))),
-        Step::Face(face) => show(icon, face)?,
+        Step::Show(menu) => set_menu(menu)?,
+        // The icon is only a sign: a face that cannot be drawn is no reason to stop recording.
+        Step::Face(face) => {
+            if let Err(e) = set_face(face) {
+                eprintln!("the tray's icon: {e}");
+            }
+        }
         Step::Quit => return Ok(false),
     }
     Ok(true)

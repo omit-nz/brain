@@ -1,4 +1,4 @@
-use brain_platform::gui::{Face, Shortcut, claim, counts, mask, refusal, x11_session};
+use brain_platform::gui::{Face, Shortcut, Step, act, claim, counts, mask, refusal, x11_session};
 use global_hotkey::hotkey::{Code, HotKey};
 use global_hotkey::{Error, HotKeyState};
 
@@ -71,4 +71,10 @@ fn the_shortcut_is_skipped_on_wayland() {
 fn a_refused_key_keeps_no_manager() {
     let taken = |_: &(), key| Err(Error::AlreadyRegistered(key));
     assert_eq!(claim(true, || Ok(()), taken), (Shortcut::Taken, None));
+}
+
+#[test]
+fn a_failed_flash_keeps_the_tray_running() {
+    let failed = |_| Err(std::io::Error::other("made up"));
+    assert!(act(Step::Face(Face::Tick), |_| Ok(()), failed).unwrap());
 }

@@ -7,7 +7,7 @@ mod tray;
 
 pub use hotkey::{Shortcut, claim, counts, refusal, x11_session};
 pub use icons::mask;
-pub use tray::{args_from_id, host_present, id_from_args, run};
+pub use tray::{act, args_from_id, host_present, id_from_args, run};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Face {
