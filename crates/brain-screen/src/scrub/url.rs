@@ -4,6 +4,19 @@ use std::ops::Range;
 
 use super::{SECRET, scan, starts_word};
 
+/// The top level media types (RFC 6838), which a `data:` page may give without a subtype.
+const MEDIA_TYPES: &[&str] = &[
+    "application",
+    "audio",
+    "font",
+    "image",
+    "message",
+    "model",
+    "multipart",
+    "text",
+    "video",
+];
+
 const URL_KEYWORDS: &[&str] = &[
     "reset", "magic", "verify", "invite", "callback", "oauth", "confirm", "token", "login",
 ];
@@ -23,7 +36,7 @@ pub fn scrub_url(url: &str) -> String {
     // or query in it is the scheme, and the host after it is checked.
     let (scheme, rest) = match url.find("://") {
         Some(i) if !scan(&url[..i]).is_empty() => return SECRET.to_string(),
-        Some(i) if !url[..i].contains(['/', '?', '#']) => url.split_at(i + 3),
+        Some(i) if !url[..i].contains(['/', '?', '#', '@']) => url.split_at(i + 3),
         _ => ("", url),
     };
     let userinfo = userinfo_at(rest);
@@ -149,17 +162,18 @@ pub(super) fn find_urls(s: &str) -> Vec<Range<usize>> {
     let lower = s.to_ascii_lowercase();
     for scheme in ["data:", "javascript:"] {
         for (i, m) in lower.match_indices(scheme) {
-            let word = s[i + m.len()..]
-                .split(char::is_whitespace)
-                .next()
-                .unwrap_or("");
+            let line_end = s[i..].find('\n').map_or(s.len(), |k| i + k);
+            let rest = &s[i + m.len()..line_end];
+            let word = rest.split(char::is_whitespace).next().unwrap_or("");
+            // Script glued to its scheme reads as one by a call, a statement, an assignment or a
+            // property anywhere on its line.
             let page = if scheme == "data:" {
                 data_shaped(word)
             } else {
-                word.contains(['(', ';', '='])
+                !word.is_empty() && rest.contains(['(', ';', '=', '.'])
             };
             if page && starts_word(s.as_bytes(), i) {
-                urls.push(i..s[i..].find('\n').map_or(s.len(), |k| i + k));
+                urls.push(i..line_end);
             }
         }
     }
@@ -172,6 +186,10 @@ fn data_shaped(word: &str) -> bool {
     let Some((head, _)) = word.split_once(',') else {
         return false;
     };
-    let media = head.split(';').next().unwrap_or("");
-    media.is_empty() || media.contains('/')
+    let mut parameters = head.split(';');
+    let media = parameters.next().unwrap_or("").to_ascii_lowercase();
+    media.is_empty()
+        || media.contains('/')
+        || MEDIA_TYPES.contains(&media.as_str())
+        || parameters.any(|p| p.eq_ignore_ascii_case("base64"))
 }

@@ -59,7 +59,7 @@ fn long_hex_and_high_entropy_runs_are_secrets() {
 
 /// A PEM armour line of a private key, its edge BEGIN or END, built at run time so no source line
 /// holds one for a secret scanner to take for a key.
-fn armour(edge: &str, kind: &str) -> String {
+pub(crate) fn armour(edge: &str, kind: &str) -> String {
     let dashes = "-".repeat(5);
     format!("{dashes}{edge} {kind}{} KEY{dashes}", "PRIVATE")
 }
@@ -622,15 +622,15 @@ fn a_secret_running_into_an_address_is_still_hidden() {
 }
 
 /// Token-shaped fixtures, built from parts so no line of this file reads as a real token.
-fn github_token() -> String {
+pub(crate) fn github_token() -> String {
     ["ghp", "_aB3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3"].concat()
 }
 
-fn jwt() -> String {
+pub(crate) fn jwt() -> String {
     ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxIn0", "c2lnbmF0dXJl"].join(".")
 }
 
-fn api_key() -> String {
+pub(crate) fn api_key() -> String {
     ["sk-ant", "-api03-abcDEF123456789xyz"].concat()
 }
 
@@ -703,11 +703,11 @@ fn a_blanked_address_is_still_a_value() {
     assert_eq!(scrub_title("password=abc://hunter2"), "password=[SECRET]");
     assert_eq!(
         scrub_title("password=abc://hunter2 next"),
-        "password=[SECRET] next"
+        "password=[SECRET]"
     );
     assert_eq!(
         scrub_title("token: https://a.com/docs Dashboard"),
-        "token: [SECRET] Dashboard"
+        "token: [SECRET]"
     );
 }
 
@@ -796,7 +796,7 @@ fn an_address_shaped_secret_is_hidden_and_words_still_reach_across_an_address() 
     for (title, want) in [
         ("password=abc://hunter2", "password=[SECRET]"),
         ("password: abc://hunter2", "password: [SECRET]"),
-        ("password=abc://hunter2 saved", "password=[SECRET] saved"),
+        ("password=abc://hunter2 saved", "password=[SECRET]"),
         (
             "Authorization: Bearer abc://hunter2",
             "Authorization: Bearer [SECRET]",
@@ -914,4 +914,86 @@ fn any_prefix_before_the_slashes_has_its_host_checked() {
     assert_eq!(scrub_url("my_app://admin hunter2/x"), "[SECRET]");
     assert_eq!(scrub_url("x_y://a%3Ahunter2%40db/x"), "[SECRET]");
     assert_eq!(scrub_url("my_app://db.example/x"), "my_app://db.example/x");
+}
+
+/// An address as the value may be only its start: the word after it goes too, so
+/// `password: https://a.com/login hunter2` keeps nothing of the password. A quoted value ends at
+/// its quote.
+#[test]
+fn the_word_after_an_address_value_goes_with_it() {
+    assert_eq!(
+        scrub_title("password: https://a.com/login hunter2"),
+        "password: [SECRET]"
+    );
+    assert_eq!(
+        scrub_title("password=\"abc://hunter2\" saved"),
+        "password=\"[SECRET]\" saved"
+    );
+}
+
+#[test]
+fn a_quoted_bearer_or_basic_token_is_hidden() {
+    for (title, want) in [
+        (r#"Bearer "abc123def456""#, r#"Bearer "[SECRET]""#),
+        (
+            "Authorization: Bearer 'abc123def456'",
+            "Authorization: Bearer '[SECRET]'",
+        ),
+        (r#"Bearer \"abc123def456\""#, r#"Bearer \"[SECRET]""#),
+        (
+            r#"Authorization: Basic "dXNlcjpwYXNz""#,
+            r#"Authorization: Basic "[SECRET]""#,
+        ),
+        (r#"Basic "dXNlcjpwYXNz1""#, r#"Basic "[SECRET]""#),
+        (
+            r#".header("Authorization", "Basic dXNlcjpwYXNz")"#,
+            r#".header("Authorization", "Basic [SECRET]")"#,
+        ),
+        (
+            "'Authorization' => 'Basic dXNlcjpwYXNz'",
+            "'Authorization' => 'Basic [SECRET]'",
+        ),
+        (
+            r#"{\"Authorization\": \"Basic dXNlcjpwYXNz\"}"#,
+            r#"{\"Authorization\": \"Basic [SECRET]"}"#,
+        ),
+        (
+            "Authorization - Basic dXNlcjpwYXNz",
+            "Authorization - Basic [SECRET]",
+        ),
+    ] {
+        assert_eq!(scrub_title(title), want, "{title}");
+    }
+}
+
+#[test]
+fn a_prefix_with_a_path_query_fragment_or_userinfo_is_no_scheme() {
+    assert_eq!(scrub_url("admin:hunter2@db://x"), "db://x");
+    assert_eq!(scrub_url("a.example/reset/x://abc"), "a.example/reset");
+    assert_eq!(scrub_url("a.example?next=x://hunter"), "a.example");
+    assert_eq!(scrub_url("a.example#x://hunter"), "a.example");
+}
+
+#[test]
+fn a_page_glued_to_its_scheme_is_read_by_its_line() {
+    for (title, want) in [
+        ("javascript:;a b", "javascript:"),
+        ("javascript:a=1 + 2", "javascript:"),
+        ("javascript:var k='Zq9hunter' - x", "javascript:"),
+        ("javascript:document.cookie hunter2 - x", "javascript:"),
+        ("data:text,hunter2 words", "data:"),
+        ("data:text;base64,aGVsbG8gd29ybGQ= x", "data:"),
+        ("data:x;base64,aGVsbG8= x", "data:"),
+        ("metadata:,b", "metadata:,b"),
+        (
+            "Learn JavaScript: The Good Parts. Second edition",
+            "Learn JavaScript: The Good Parts. Second edition",
+        ),
+        (
+            "JavaScript:The Good Parts - Books",
+            "JavaScript:The Good Parts - Books",
+        ),
+    ] {
+        assert_eq!(scrub_title(title), want, "{title}");
+    }
 }

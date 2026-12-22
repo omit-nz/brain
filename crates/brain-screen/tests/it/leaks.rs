@@ -1,0 +1,227 @@
+//! Every secret bearing input any review of the scrub has named, with the secret in it. A head
+//! that prints one again turns this red, so no round undoes what an earlier one hid. A new guard
+//! adds its rows here.
+
+use brain_screen::{scrub_title, scrub_url};
+
+use crate::scrub::{api_key, armour, github_token, jwt};
+
+/// Where a row is read: a window title, or an address alone.
+#[derive(Clone, Copy, Debug)]
+enum As {
+    Title,
+    Url,
+}
+
+fn rows() -> Vec<(As, String, String)> {
+    use As::{Title, Url};
+    let key = armour("BEGIN", "");
+    let mut rows: Vec<(As, String, String)> = [
+        // An address in a title, and a secret around it.
+        (
+            Title,
+            r#"password="hunter2 https://a.com" saved"#,
+            "hunter2",
+        ),
+        (Title, r#"password="abc://hunter2""#, "hunter2"),
+        (Title, r#"password="abc://hunter2" saved"#, "hunter2"),
+        (Title, r#"password="https://a.com hunter2""#, "hunter2"),
+        (Title, "password=abc://hunter2", "hunter2"),
+        (Title, "password: abc://hunter2", "hunter2"),
+        (Title, "password=abc://hunter2 saved", "hunter2"),
+        (Title, "password: https://a.com/login hunter2", "hunter2"),
+        (Title, "Authorization: Bearer abc://hunter2", "hunter2"),
+        (Title, "secret https://a.com: hunter2", "hunter2"),
+        (Title, "482913 https://a.com is your code", "482913"),
+        (
+            Title,
+            "Your code for https://acme.example is 482913",
+            "482913",
+        ),
+        (
+            Title,
+            "password=\u{201c}abc://hunter2\u{201d} saved",
+            "hunter2",
+        ),
+        (
+            Title,
+            "password=\u{2018}abc://hunter2\u{2019} saved",
+            "hunter2",
+        ),
+        // Userinfo.
+        (
+            Title,
+            "x postgres://admin:p@ss/w0rd@db.example.com/app y",
+            "w0rd",
+        ),
+        (
+            Title,
+            "x postgres://admin:p@ss?x@db.example.com/app y",
+            "p@ss",
+        ),
+        (
+            Title,
+            "x postgres://admin:p@ss#x@db.example.com/app y",
+            "p@ss",
+        ),
+        (
+            Title,
+            "x postgres://admin:p@ss\"w0rd@db.example.com/app y",
+            "w0rd",
+        ),
+        (
+            Url,
+            "postgres://admin:p@ss/w0rd@db.example.com:5432/app",
+            "w0rd",
+        ),
+        (Url, "https://u:p@a.com/x?k=y@hunter2", "hunter2"),
+        (Url, "jdbc:postgresql://u:hunter2@db/app", "hunter2"),
+        (Url, "admin:hunter2@db://x", "hunter2"),
+        (Url, "postgres://[admin:hunter2]/app", "hunter2"),
+        (Url, "postgres://[admin:pa ss]/x", "pa ss"),
+        (Url, "postgres://[user:hunter2]/@db/app", "hunter2"),
+        (Url, "http://[::1]:hunter2/x", "hunter2"),
+        (Url, "my_app://admin hunter2/x", "hunter2"),
+        (Url, "x_y://a%3Ahunter2%40db/x", "hunter2"),
+        // A path, a query and a prefix.
+        (
+            Url,
+            "https://a.com/verify_4111111111111111",
+            "4111111111111111",
+        ),
+        (Url, "https://a.com/token_secret=hunter2", "hunter2"),
+        (Url, "a.com/p?k=hunter2&next=https://b.com", "hunter2"),
+        (Url, "a.example?next=x://hunter", "hunter"),
+        (Url, "a.example#x://hunter", "hunter"),
+        (Title, "4111-1111-1111-1111.https://a.com", "4111"),
+        // A page in an address.
+        (Url, "data:text/plain,hello", "hello"),
+        (Url, "view-source:data:text/html,secret", "secret"),
+        (Url, " data:text/html,secret", "secret"),
+        (
+            Title,
+            "data:text/plain,secret notes - Chrome",
+            "secret notes",
+        ),
+        (Title, "javascript:alert(1) - Chrome", "alert"),
+        (Title, "javascript:var k='Zq9hunter' - x", "Zq9hunter"),
+        (Title, "javascript:document.cookie hunter2 - x", "hunter2"),
+        (Title, "data:text,hunter2 words", "hunter2"),
+        (
+            Title,
+            "data:text;base64,aGVsbG8gd29ybGQ= x",
+            "aGVsbG8gd29ybGQ",
+        ),
+        (Title, "data:x;base64,aGVsbG8= x", "aGVsbG8"),
+        // Assignments.
+        (Title, r#"{"password": "foo\"bar_secret"}"#, "bar_secret"),
+        (Title, "password == hunter2", "hunter2"),
+        (Title, "password := hunter2", "hunter2"),
+        (Title, "password => hunter2", "hunter2"),
+        (Title, "password=\"abc\nkeep", "abc"),
+        // Bearer and Basic.
+        (Title, "Authorization: Bearer  abc123def456", "abc123def456"),
+        (Title, "Authorization: Bearer\tabc123def456", "abc123def456"),
+        (Title, r#"Bearer "abc123def456""#, "abc123def456"),
+        (
+            Title,
+            "Authorization: Bearer 'abc123def456'",
+            "abc123def456",
+        ),
+        (Title, r#"Bearer \"abc123def456\""#, "abc123def456"),
+        (
+            Title,
+            r#"Authorization: Basic "dXNlcjpwYXNz""#,
+            "dXNlcjpwYXNz",
+        ),
+        (Title, r#"Basic "dXNlcjpwYXNz1""#, "dXNlcjpwYXNz"),
+        (
+            Title,
+            r#"{"Authorization": "Basic dXNlcjpwYXNz"}"#,
+            "dXNlcjpwYXNz",
+        ),
+        (
+            Title,
+            r#"Authorization: "Basic dXNlcjpwYXNz""#,
+            "dXNlcjpwYXNz",
+        ),
+        (Title, "Authorization=Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
+        (
+            Title,
+            "-H Authorization:'Basic dXNlcjpwYXNz'",
+            "dXNlcjpwYXNz",
+        ),
+        (
+            Title,
+            r#".header("Authorization", "Basic dXNlcjpwYXNz")"#,
+            "dXNlcjpwYXNz",
+        ),
+        (
+            Title,
+            "'Authorization' => 'Basic dXNlcjpwYXNz'",
+            "dXNlcjpwYXNz",
+        ),
+        (
+            Title,
+            r#"{\"Authorization\": \"Basic dXNlcjpwYXNz\"}"#,
+            "dXNlcjpwYXNz",
+        ),
+        (Title, "Authorization - Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
+        (Title, "Basic abc12345", "abc12345"),
+        (Title, "Basic abcdefg=", "abcdefg"),
+        // Tokens.
+        (Title, "Qwertyuiopasdfgh48291", "Qwertyuiopasdfgh48291"),
+    ]
+    .into_iter()
+    .map(|(at, input, secret)| (at, input.to_string(), secret.to_string()))
+    .collect();
+    let token = github_token();
+    let jwt = jwt();
+    let api_key = api_key();
+    rows.extend([
+        (Url, format!("https://a.com/token-{token}"), token.clone()),
+        (Url, format!("https://a.com/reset-{jwt}"), jwt.clone()),
+        (Title, format!("{api_key}.https://a.com"), api_key.clone()),
+        (Title, format!("{api_key}://a.com"), api_key.clone()),
+        (Title, format!("{jwt}.https://a.com"), jwt.clone()),
+        (
+            Title,
+            format!("a\n{key}\nMIIEsecretbody\nhttps://a.com/x tail"),
+            "MIIEsecret".into(),
+        ),
+        (
+            Title,
+            format!("{key}\nMIIEvQIBADANBgkq\nhttps://a.com/x tail"),
+            "MIIEvQ".into(),
+        ),
+    ]);
+    for page in [
+        "data:a,b",
+        "data:text/plain,a",
+        "javascript:x",
+        "javascript:void(0)",
+    ] {
+        rows.push((
+            Title,
+            format!("{page} {key}\nMIIEsecretbodyline"),
+            "MIIEsecret".into(),
+        ));
+    }
+    rows
+}
+
+#[test]
+fn no_named_secret_is_ever_printed() {
+    let leaks: Vec<String> = rows()
+        .into_iter()
+        .filter_map(|(at, input, secret)| {
+            let out = match at {
+                As::Title => scrub_title(&input),
+                As::Url => scrub_url(&input),
+            };
+            out.contains(&secret)
+                .then(|| format!("{at:?} {input:?} printed {secret:?}: {out:?}"))
+        })
+        .collect();
+    assert!(leaks.is_empty(), "{}", leaks.join("\n"));
+}

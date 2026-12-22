@@ -340,7 +340,6 @@ fn dense_runs(s: &str, spans: &mut Vec<Span>) {
 }
 
 fn assignments(s: &str, spans: &mut Vec<Span>) {
-    let is_quote = |c: char| QUOTES.iter().any(|&(o, e)| c == o || c == e);
     for (i, _) in s.match_indices(['=', ':']) {
         let name_end = s[..i]
             .trim_end_matches(|c: char| matches!(c, ' ' | '\t' | BLANK) || is_quote(c))
@@ -370,19 +369,30 @@ fn assignments(s: &str, spans: &mut Vec<Span>) {
                 });
                 (inner, end.map_or(s.len(), |(k, _)| inner + k))
             }
-            // An address as the value is the value; a word after it is kept, as after a quoted
-            // one. `password: https://a.com/login hunter2` keeps `hunter2`, an accepted cost.
-            None => (
-                value,
-                s[value..]
-                    .find(char::is_whitespace)
-                    .map_or(s.len(), |k| value + k),
-            ),
+            // An address as the value may be only the start of it, as in `password:
+            // https://a.com/login hunter2`, so the word after it goes too.
+            None => {
+                let word_end = |from: usize| {
+                    s[from..]
+                        .find(char::is_whitespace)
+                        .map_or(s.len(), |k| from + k)
+                };
+                let mut end = word_end(value);
+                if s[value..].starts_with(BLANK) {
+                    let next = s.len() - s[end..].trim_start_matches([' ', '\t']).len();
+                    end = word_end(next);
+                }
+                (value, end)
+            }
         };
         if end > start {
             spans.push((start..end, SECRET));
         }
     }
+}
+
+fn is_quote(c: char) -> bool {
+    QUOTES.iter().any(|&(o, e)| c == o || c == e)
 }
 
 fn bearers(s: &str, spans: &mut Vec<Span>) {
@@ -391,10 +401,12 @@ fn bearers(s: &str, spans: &mut Vec<Span>) {
     for scheme in ["bearer", "basic"] {
         for (i, m) in lower.match_indices(scheme) {
             let after = &s[i + m.len()..];
-            let token = after.trim_start_matches([' ', '\t']);
-            if token.len() == after.len() {
+            let gap = after.trim_start_matches([' ', '\t']);
+            if gap.len() == after.len() {
                 continue;
             }
+            // A quoted token, escaped or not, starts after its quote.
+            let token = gap.trim_start_matches(|c: char| c == '\\' || is_quote(c));
             let start = s.len() - token.len();
             // A token holds no quote, so one ends it as a space does.
             let end = token
@@ -406,7 +418,7 @@ fn bearers(s: &str, spans: &mut Vec<Span>) {
                     .bytes()
                     .any(|c| c.is_ascii_digit() || c == b'=')
                 || lower[..i]
-                    .trim_end_matches(|c: char| c.is_whitespace() || "\"':=".contains(c))
+                    .trim_end_matches(|c: char| c.is_whitespace() || "\"'\\:=,>-".contains(c))
                     .ends_with("authorization");
             if shaped && starts_word(b, i) && end - start >= 8 {
                 spans.push((start..end, SECRET));
