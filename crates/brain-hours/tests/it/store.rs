@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use brain_hours::{Client, Hours, SignKind, Switch};
 use brain_index::db::{self, Durability};
-use brain_index::{files, store};
+use brain_index::{files, fold, store};
 use jiff::civil::Date;
 use rusqlite::{Connection, ErrorCode};
 use tempfile::TempDir;
@@ -391,5 +391,119 @@ fn legacy_targets_are_the_new_namespace_one_to_one() {
     assert_eq!(
         targets,
         tables_of(&run_steps(brain_hours::BRAIN_HOURS_MIGRATIONS))
+    );
+}
+
+/// One row in every table of an old hours record, as its release's last step left it.
+const OLD_ROWS: &[(&str, &str)] = &[
+    ("meta", "('note', 'kept')"),
+    ("clients", "('c1', 'Client One', 1)"),
+    ("client_domains", "('c1', 'example.com')"),
+    ("client_contacts", "('c1', 'ana@example.com')"),
+    ("projects", "('j1', 'c1', 'Project', 1)"),
+    ("project_signs", "('j1', 'word', 'kiln')"),
+    ("settings", "('hours', 'off')"),
+    (
+        "hour_spans",
+        "('k1', 1, 2, 'c1', 'j1', 0, 'editor', 'person', NULL, 'c1', 3)",
+    ),
+    ("weeks", "('2026-01-05', 1, 2)"),
+];
+
+fn rows(c: &Connection, sql: &str) -> Vec<String> {
+    let mut st = c.prepare(sql).unwrap();
+    let n = st.column_count();
+    let mut out: Vec<String> = st
+        .query_map([], |r| {
+            let row: Vec<String> = (0..n)
+                .map(|i| format!("{:?}", r.get_ref(i).unwrap()))
+                .collect();
+            Ok(row.join(" | "))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    out.sort();
+    out
+}
+
+/// The descriptor the daemon hands the fold, not a copy of it: the file it names is the one read,
+/// and every row of every table it maps is in `brain.db`, column for column.
+#[test]
+fn the_exported_descriptor_folds_every_row_into_brain_db() {
+    let legacy = brain_hours::LEGACY;
+    let data = tempfile::tempdir().unwrap();
+    let old = Connection::open(data.path().join(files::HOURS)).unwrap();
+    for (_, sql) in legacy.steps.steps {
+        old.execute_batch(sql).unwrap();
+    }
+    old.execute(
+        "INSERT INTO meta(key, value) VALUES ('schema_version', ?1)",
+        [legacy.steps.steps.len().to_string()],
+    )
+    .unwrap();
+    for (table, row) in OLD_ROWS {
+        old.execute_batch(&format!("INSERT INTO {table} VALUES {row}"))
+            .unwrap();
+    }
+
+    let held = fold::truth(
+        data.path(),
+        jiff::Timestamp::from_second(1_796_000_000).unwrap(),
+        &[store::MIGRATIONS, brain_hours::BRAIN_HOURS_MIGRATIONS],
+        &[legacy],
+    )
+    .unwrap();
+
+    let read: Vec<&str> = held.read.iter().map(|r| r.file.as_str()).collect();
+    assert_eq!(read, [files::HOURS]);
+    let brain = Connection::open(data.path().join(files::BRAIN)).unwrap();
+    for (new, table) in legacy.tables {
+        let columns: Vec<String> = old
+            .prepare("SELECT name FROM pragma_table_info(?1)")
+            .unwrap()
+            .query_map([table], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|c| format!("\"{}\"", c.unwrap()))
+            .collect();
+        let columns = columns.join(", ");
+        let skip = match *table {
+            "meta" => " WHERE key != 'schema_version'",
+            _ => "",
+        };
+        let expected = rows(&old, &format!("SELECT {columns} FROM {table}{skip}"));
+        assert!(!expected.is_empty(), "{table} has no row");
+        assert_eq!(
+            rows(&brain, &format!("SELECT {columns} FROM {new}")),
+            expected,
+            "{table} into {new}"
+        );
+    }
+}
+
+/// An old hours record SQLite cannot read, with daily copies in the folder the descriptor names,
+/// is not folded: it is restored from them first.
+#[test]
+fn the_exported_descriptor_sends_an_unreadable_record_to_its_copies() {
+    let legacy = brain_hours::LEGACY;
+    let data = tempfile::tempdir().unwrap();
+    fs::write(data.path().join(legacy.file), "not a database ".repeat(400)).unwrap();
+    let copies = data.path().join(legacy.copies.unwrap());
+    fs::create_dir(&copies).unwrap();
+    fs::write(copies.join("1.2026-12-01.db"), "a copy").unwrap();
+
+    let failed = fold::truth(
+        data.path(),
+        jiff::Timestamp::from_second(1_796_000_000).unwrap(),
+        &[store::MIGRATIONS, brain_hours::BRAIN_HOURS_MIGRATIONS],
+        &[legacy],
+    )
+    .unwrap_err();
+
+    assert!(
+        failed
+            .to_string()
+            .contains("restored from its daily copies"),
+        "{failed:#}"
     );
 }
