@@ -28,9 +28,12 @@ fn message(ticket: &[u8]) -> Vec<u8> {
     out
 }
 
-fn parts(text: &str) -> Result<(Vec<u8>, &str), Refused> {
+/// The ticket's bytes and its signature, each whole: a ticket cut short has neither.
+fn parts(text: &str) -> Result<(Vec<u8>, Signature), Refused> {
     let (ticket, signature) = text.split_once('.').ok_or(Refused::BadTicket)?;
     let ticket = B64.decode(ticket).map_err(|_| Refused::BadTicket)?;
+    let signature = B64.decode(signature).map_err(|_| Refused::BadTicket)?;
+    let signature = Signature::from_slice(&signature).map_err(|_| Refused::BadTicket)?;
     Ok((ticket, signature))
 }
 
@@ -49,8 +52,6 @@ impl Ticket {
     /// ended one may still read the team log.
     pub fn verify(text: &str, trusted: &VerifyingKey) -> Result<Ticket, Refused> {
         let (ticket, signature) = parts(text)?;
-        let signature = B64.decode(signature).map_err(|_| Refused::BadTicket)?;
-        let signature = Signature::from_slice(&signature).map_err(|_| Refused::BadTicket)?;
         trusted
             .verify_strict(&message(&ticket), &signature)
             .map_err(|_| Refused::BadTicket)?;

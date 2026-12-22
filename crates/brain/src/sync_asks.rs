@@ -445,7 +445,8 @@ fn invite(net: &Net) -> Result<String> {
     let shown = dialog::typed(&Ask::Copy {
         title: "Your invite",
         text: "Copy this invite and send it to the person joining. Then ask brain to approve \
-               their computer.",
+               their computer. What the Copy button copies leaves the clipboard after 90 \
+               seconds, so paste it soon.",
         value: &text,
         done: "Done",
     })?;
@@ -523,16 +524,29 @@ const CODE_TRIES: u32 = 3;
 
 fn join(dirs: &Dirs, net: &Net) -> Result<String> {
     ensure!(net.keys()?.is_none(), "this computer is already in a team");
-    let Some(pasted) = typed("Join a team", "Paste the invite you were sent.")? else {
-        return Ok(NOT_NOW.into());
+    let mut refused = "";
+    let (pasted, invite) = loop {
+        let prompt = format!("{refused}Paste the invite you were sent.");
+        let Some(pasted) = typed("Join a team", &prompt)? else {
+            return Ok(NOT_NOW.into());
+        };
+        if let Ok(invite) = decode_invite(&pasted) {
+            break (pasted, invite);
+        }
+        refused = "That is not a whole invite. Copy all of it, from brain1- to its end.\n\n";
     };
-    let invite = decode_invite(&pasted)?;
+    // The paste box showed only the end. Whole, an invite is ASCII, so any byte is a boundary.
+    let whole = pasted.trim();
     let computer = sync::computer_name();
     let shown = crate::sync_http::origin(&invite.relay)?;
     let text = format!(
-        "Ask to join the team on the relay at {}?\n\nThe relay learns this computer's public \
-         keys. The team's owner sees this computer's name, {:?}, and approves it with two codes.",
+        "Ask to join the team on the relay at {}?\n\nTeam number: {}\nYou pasted: {}...{}\n\n\
+         The relay learns this computer's public keys. The team's owner sees this computer's \
+         name, {:?}, and approves it with two codes.",
         printable(shown.as_str()),
+        hex(&invite.org.0[..4]),
+        &whole[..12],
+        &whole[whole.len() - 12..],
         printable(&computer)
     );
     if !confirm("Join the team?", &text, "Join")? {
@@ -857,6 +871,9 @@ mod tests {
         let text = encode_invite(&invite);
         assert_eq!(decode_invite(&text).unwrap(), invite);
         assert_eq!(decode_invite(&format!("  {text}\n")).unwrap(), invite);
+        for n in 0..text.len() {
+            assert!(decode_invite(&text[..n]).is_err(), "cut at {n}");
+        }
     }
 
     #[test]

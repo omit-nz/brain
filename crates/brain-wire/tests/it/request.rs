@@ -115,6 +115,11 @@ fn a_ticket_for_another_key_is_refused_and_its_end_is_the_callers() {
     }
     assert_eq!(Ticket::org_unverified(TICKET), Ok(Id([2; 16])));
     assert_eq!(Ticket::org_unverified("junk"), Err(Refused::BadTicket));
+    // Cut short anywhere, the signature included, it is no ticket.
+    for n in 0..TICKET.len() {
+        let cut = Ticket::org_unverified(&TICKET[..n]);
+        assert_eq!(cut, Err(Refused::BadTicket), "{n}");
+    }
 }
 
 #[test]

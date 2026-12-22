@@ -991,6 +991,39 @@ mod actions {
         }
     }
 
+    /// The paste box shows only the end of an invite, so the yes names both its ends.
+    #[test]
+    fn a_cut_invite_is_asked_again_and_a_whole_one_is_named_before_the_join() {
+        let relay = counted();
+        let mut b = computer();
+        ok(&b.run(&["join"]));
+        let whole = invite(&relay.addr);
+        let mut child = b.answering();
+
+        let first = b.windows.next(&mut child).unwrap();
+        assert_eq!(first.kind, "type");
+        b.windows.answer(&whole[..whole.len() - 10]);
+
+        let again = b.windows.next(&mut child).unwrap();
+        assert_eq!(again.kind, "type");
+        assert!(again.text.contains("not a whole invite"), "{}", again.text);
+        b.windows.answer(&whole);
+
+        let yes = b.windows.next(&mut child).unwrap();
+        assert_eq!(yes.kind, "confirm");
+        let team: String = ORG.0[..4].iter().map(|b| format!("{b:02x}")).collect();
+        for part in [
+            relay.addr.as_str(),
+            &format!("Team number: {team}"),
+            &format!("{}...{}", &whole[..12], &whole[whole.len() - 12..]),
+        ] {
+            assert!(yes.text.contains(part), "{part}: {}", yes.text);
+        }
+        b.windows.answer("no");
+        finished(child);
+        assert_eq!(relay.hits.load(Ordering::SeqCst), 0);
+    }
+
     #[test]
     fn an_action_names_no_code_and_waits_for_the_window() {
         let b = computer();

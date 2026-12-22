@@ -3,7 +3,7 @@
 
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use zeroize::Zeroizing;
 
@@ -191,31 +191,39 @@ const SHOW_FOR: u32 = 900;
 /// build with `BRAIN_TEST_DIALOG=<program>` runs that program with the question's kind as its one
 /// argument and the words on standard input; it answers on standard output, and exit 1 is a no.
 pub fn typed(ask: &Ask<'_>) -> io::Result<Option<Zeroizing<String>>> {
-    let (mut window, stub) = match (stand_in(), screen()) {
+    let (window, after, stub) = match (stand_in(), screen()) {
         (Some(program), _) => {
             let window = Window {
                 program,
                 args: vec![kind(ask).to_string()],
                 stdin: words(ask),
             };
-            (window, true)
+            (window, None, true)
         }
-        (None, Some(build)) => (build(ask), false),
+        (None, Some((build, clear))) => (build(ask), clear(ask), false),
         (None, None) => return terminal_prompt(ask),
     };
-    let answer = open(&window, ask, stub);
-    zeroize::Zeroize::zeroize(&mut window.stdin);
-    answer
+    open(window, after, ask, stub)
 }
 
-/// The window builder for this computer's screen, or `None` where there is none to open on.
-fn screen() -> Option<fn(&Ask<'_>) -> Window> {
+/// How one system builds a window, and what follows it.
+type Screen = (fn(&Ask<'_>) -> Window, fn(&Ask<'_>) -> Option<Window>);
+
+/// The window builders for this computer's screen, or `None` where there is none to open on.
+fn screen() -> Option<Screen> {
     #[cfg(target_os = "macos")]
-    return Some(osascript_window);
+    return Some((osascript_window, osascript_clear));
     #[cfg(windows)]
-    return windows_desktop().then_some(powershell_window as fn(&Ask<'_>) -> Window);
+    {
+        let screen: Screen = (powershell_window, powershell_clear);
+        return windows_desktop().then_some(screen);
+    }
+    // A `zenity` window has no Copy button, so brain puts nothing on the clipboard there.
     #[cfg(target_os = "linux")]
-    return linux_desktop().then_some(zenity_window as fn(&Ask<'_>) -> Window);
+    {
+        let screen: Screen = (zenity_window, |_| None);
+        return linux_desktop().then_some(screen);
+    }
     #[allow(unreachable_code)]
     None
 }
@@ -266,30 +274,50 @@ fn parts<'a>(ask: &'a Ask<'_>) -> (&'a str, &'a str, &'static str) {
     }
 }
 
-/// Runs a built window: the words go in on standard input, then it is closed. Exit 0 is the
-/// answer, `NO` (or 1 from a stand-in) is none, and anything else is an error.
-fn open(window: &Window, ask: &Ask<'_>, stub: bool) -> io::Result<Option<Zeroizing<String>>> {
+/// Starts `window` and hands it its words, which are then wiped from here.
+fn start(mut window: Window, out: fn() -> Stdio) -> io::Result<Child> {
     let mut child = Command::new(&window.program)
         .args(&window.args)
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(out())
+        .stderr(out())
         .spawn()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        match stdin.write_all(&window.stdin) {
-            Err(e) if e.kind() != io::ErrorKind::BrokenPipe => return Err(e),
-            _ => {}
-        }
+    let sent = child
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut stdin| stdin.write_all(&window.stdin));
+    zeroize::Zeroize::zeroize(&mut window.stdin);
+    match sent {
+        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(e),
+        _ => Ok(child),
     }
-    let out = child.wait_with_output()?;
+}
+
+/// Runs a built window: the words go in on standard input, then it is closed. Exit 0 is the
+/// answer, `NO` (or 1 from a stand-in) is none, and anything else is an error. `after` starts
+/// once the answer is a yes, and is not waited for: it outlives a `brain` that has ended.
+pub fn open(
+    window: Window,
+    after: Option<Window>,
+    ask: &Ask<'_>,
+    stub: bool,
+) -> io::Result<Option<Zeroizing<String>>> {
+    let program = window.program.clone();
+    let out = start(window, Stdio::piped)?.wait_with_output()?;
     let said = Zeroizing::new(out.stdout);
     match out.status.code() {
-        Some(0) => Ok(answer(ask, &said)),
+        Some(0) => {
+            if let Some(after) = after {
+                let mut child = start(after, Stdio::null)?;
+                std::thread::spawn(move || child.wait());
+            }
+            Ok(answer(ask, &said))
+        }
         Some(NO) => Ok(None),
         Some(1) if stub => Ok(None),
         _ => Err(io::Error::other(format!(
             "{} failed ({}): {}",
-            window.program.display(),
+            program.display(),
             out.status,
             String::from_utf8_lossy(&out.stderr).trim()
         ))),
@@ -403,12 +431,15 @@ pub struct Window {
 
 /// JavaScript for Automation that reads the title, text and label, and a `Copy`'s value, on standard input. What follows
 /// it differs by the question's kind only.
-const JXA_WORDS: &str = "ObjC.import('Foundation');
+const JXA_READ: &str = "ObjC.import('Foundation');
 ObjC.import('stdlib');
 function run() {
     var data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
     var w = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding).js.split('\\u001f');
-    var app = Application.currentApplication();
+";
+
+/// What a window adds to `JXA_READ`, up to its dialog.
+const JXA_APP: &str = "    var app = Application.currentApplication();
     app.includeStandardAdditions = true;
     var r;
     try {
@@ -462,21 +493,51 @@ defaultButton: w[2], cancelButton: 'Not now', defaultAnswer: '', givingUpAfter: 
             "-l".to_string(),
             "JavaScript".to_string(),
             "-e".to_string(),
-            format!("{JXA_WORDS}        {dialog}\n}}"),
+            format!("{JXA_READ}{JXA_APP}        {dialog}\n}}"),
         ],
         stdin: words(ask),
     }
 }
 
-/// PowerShell that reads the title, text, label and any value on standard input into a form.
-/// What is added for each kind is fixed too, so the script holds no word of the window.
-const PS_HEAD: &str = r#"$ErrorActionPreference = 'Stop'
+/// Seconds a copied value stays on the clipboard.
+const CLEAR_AFTER: u32 = 90;
+
+/// The macOS process that empties the clipboard after `CLEAR_AFTER` seconds, if it still holds
+/// the value of a `Copy`. Nothing follows any other window.
+pub fn osascript_clear(ask: &Ask<'_>) -> Option<Window> {
+    matches!(ask, Ask::Copy { .. }).then(|| Window {
+        program: PathBuf::from(OSASCRIPT),
+        args: [
+            "-l",
+            "JavaScript",
+            "-e",
+            &format!(
+                "{JXA_READ}    ObjC.import('AppKit');
+    delay({CLEAR_AFTER});
+    const board = $.NSPasteboard.generalPasteboard;
+    const held = board.stringForType($.NSPasteboardTypeString);
+    if (!held.isNil() && held.js === w[3]) board.clearContents;
+}}"
+            ),
+        ]
+        .map(str::to_string)
+        .to_vec(),
+        stdin: words(ask),
+    })
+}
+
+/// PowerShell that reads the words of a window on standard input.
+const PS_READ: &str = r#"$ErrorActionPreference = 'Stop'
 $in = [Console]::OpenStandardInput()
 $buf = New-Object IO.MemoryStream
 $in.CopyTo($buf)
 $w = [Text.Encoding]::UTF8.GetString($buf.ToArray()).Split([char]0x1f)
 Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
+"#;
+
+/// PowerShell that puts the title and text read into a form. What is added for each kind is fixed
+/// too, so the script holds no word of the window.
+const PS_HEAD: &str = r#"Add-Type -AssemblyName System.Drawing
 [Windows.Forms.Application]::EnableVisualStyles()
 $f = New-Object Windows.Forms.Form
 $f.Text = $w[0]
@@ -590,8 +651,13 @@ pub fn powershell_window(ask: &Ask<'_>) -> Window {
         Ask::Type { .. } => (GIVE_UP, PS_ENTRY, PS_NOT_NOW, "", PS_ANSWER),
     };
     let script = format!(
-        "$giveUp = {give_up}\n{PS_HEAD}{entry}{PS_BUTTONS}{not_now}{default}{PS_SHOW}{answer}exit 0\n"
+        "$giveUp = {give_up}\n{PS_READ}{PS_HEAD}{entry}{PS_BUTTONS}{not_now}{default}{PS_SHOW}{answer}exit 0\n"
     );
+    powershell(&script, ask)
+}
+
+/// Windows PowerShell running `script`, with the words of `ask` on standard input.
+fn powershell(script: &str, ask: &Ask<'_>) -> Window {
     let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
     Window {
@@ -607,6 +673,16 @@ pub fn powershell_window(ask: &Ask<'_>) -> Window {
         .to_vec(),
         stdin: words(ask),
     }
+}
+
+/// The Windows process of `osascript_clear`.
+pub fn powershell_clear(ask: &Ask<'_>) -> Option<Window> {
+    let script = format!(
+        "{PS_READ}Start-Sleep -Seconds {CLEAR_AFTER}
+if ([Windows.Forms.Clipboard]::GetText() -ceq $w[3]) {{ [Windows.Forms.Clipboard]::Clear() }}
+"
+    );
+    matches!(ask, Ask::Copy { .. }).then(|| powershell(&script, ask))
 }
 
 /// Standard base64 with padding, as `-EncodedCommand` takes it.

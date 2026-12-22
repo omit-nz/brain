@@ -263,7 +263,10 @@ mod frozen {
 /// Words that must reach a window and no argument of its process: a teammate's name, a code and
 /// a line of the recovery kit.
 mod words {
-    use brain_platform::dialog::{Ask, Window, osascript_window, powershell_window, zenity_window};
+    use brain_platform::dialog::{
+        Ask, Window, osascript_clear, osascript_window, powershell_clear, powershell_window,
+        zenity_window,
+    };
 
     const TITLE: &str = "Join Dana Fox's team";
     const TEXT: &str = "Type the code 4817-2290 that Dana sent you\nKIT WORD ORBIT";
@@ -386,6 +389,109 @@ mod words {
                 "{pressed}: {}",
                 String::from_utf8_lossy(&out.stderr)
             );
+        }
+    }
+
+    /// The clearer runs against a pasteboard of this test's own, its wait taken out. What was
+    /// copied since the invite is left alone.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_clipboard_is_emptied_after_90_seconds_if_it_still_holds_the_value() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        const GENERAL: &str = "$.NSPasteboard.generalPasteboard";
+        for (held, left) in [("brain1-abc-def", ""), ("something else", "something else")] {
+            let clear = osascript_clear(&CARRIED).unwrap();
+            let name = format!("brain-test-{}-clear-{}", std::process::id(), left.len());
+            let board = format!("$.NSPasteboard.pasteboardWithName('{name}')");
+            let script = &clear.args[3];
+            // Without these the test waits, or empties the real clipboard.
+            assert!(script.contains(GENERAL), "{script}");
+            assert!(script.contains("delay(90)"), "{script}");
+            let script = script
+                .replace(GENERAL, &board)
+                .replace("delay(90)", "delay(0)");
+            let run = |script: String| {
+                let out = Command::new(&clear.program)
+                    .args(["-l", "JavaScript", "-e", &script])
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{out:?}");
+                String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+            };
+            run(format!(
+                "ObjC.import('AppKit'); const b = {board}; b.clearContents; \
+                 b.setStringForType('{held}', $.NSPasteboardTypeString); ''"
+            ));
+
+            let mut child = Command::new(&clear.program)
+                .args(&clear.args[..3])
+                .arg(script)
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(&clear.stdin).unwrap();
+            assert!(child.wait().unwrap().success());
+
+            let after = run(format!(
+                "ObjC.import('AppKit'); const b = {board}; \
+                 const s = b.stringForType($.NSPasteboardTypeString); b.releaseGlobally; \
+                 s.isNil() ? '' : s.js"
+            ));
+            assert_eq!(after, left, "{held}");
+        }
+    }
+
+    #[test]
+    fn the_windows_clearer_empties_only_what_still_holds_the_value() {
+        let clear = powershell_clear(&CARRIED).unwrap();
+        let script = decoded(clear.args.last().unwrap());
+        for part in [
+            "Start-Sleep -Seconds 90",
+            "if ([Windows.Forms.Clipboard]::GetText() -ceq $w[3]) { [Windows.Forms.Clipboard]::Clear() }",
+        ] {
+            assert!(script.contains(part), "{part}: {script}");
+        }
+        assert!(!script.contains("brain1-abc-def"), "{script}");
+    }
+
+    #[test]
+    fn only_a_value_to_copy_is_cleared() {
+        let [confirm, show, ..] = asks(TITLE, TEXT);
+        for ask in [&confirm, &show] {
+            assert!(osascript_clear(ask).is_none());
+            assert!(powershell_clear(ask).is_none());
+        }
+    }
+
+    /// What follows a window runs once it says yes, with its own words, and not on a no.
+    #[cfg(unix)]
+    #[test]
+    fn what_follows_a_window_runs_on_a_yes_only() {
+        use brain_platform::dialog::open;
+
+        let dir = tempfile::tempdir().unwrap();
+        for (status, runs) in [(0, true), (3, false)] {
+            let file = dir.path().join(status.to_string());
+            let sh = |script: String| Window {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), script],
+                stdin: b"words".to_vec(),
+            };
+            let then = sh(format!("cat > '{}'", file.display()));
+            let window = sh(format!("exit {status}"));
+            open(window, Some(then), &CARRIED, false).unwrap();
+
+            let began = std::time::Instant::now();
+            while runs && std::fs::read(&file).ok().as_deref() != Some(b"words") {
+                assert!(began.elapsed().as_secs() < 30, "never ran");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            if !runs {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                assert!(!file.exists());
+            }
         }
     }
 
