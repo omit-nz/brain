@@ -1296,7 +1296,11 @@ fn next_start(h: &Home) {
     let waiting = gate.with_extension("waiting");
     fs::remove_file(&waiting).ok();
     fs::write(&gate, "").unwrap();
-    until("the held start", || waiting.exists(), String::new);
+    until(
+        "the held start",
+        || waiting.exists(),
+        || fs::read_to_string(h.home.path().join("daemon.err")).unwrap_or_default(),
+    );
 }
 
 fn said(h: &Home) -> String {
