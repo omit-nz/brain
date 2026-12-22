@@ -116,30 +116,48 @@ fn a_logon_trigger_keeps_the_schemas_order() {
     }
 }
 
-/// Task Scheduler reads each task. Nothing is registered.
+/// This person's Task Scheduler.
 #[cfg(windows)]
-#[test]
-fn task_scheduler_reads_each_task() {
+fn scheduler() -> ::windows::Win32::System::TaskScheduler::ITaskService {
     use ::windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
     };
     use ::windows::Win32::System::TaskScheduler::{ITaskService, TaskScheduler};
     use ::windows::Win32::System::Variant::VARIANT;
-    use ::windows::core::BSTR;
 
+    let here = VARIANT::default();
     // SAFETY: the class implements the interface, and each call is made on a live object.
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
         let service: ITaskService =
             CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER).unwrap();
-        let here = VARIANT::default();
         service.Connect(&here, &here, &here, &here).unwrap();
-        for item in [Item::Daemon, Item::Tray] {
-            let xml =
-                brain_platform::service::task_xml(item, Path::new("C:\\brain.exe"), "u", None);
+        service
+    }
+}
+
+/// Task Scheduler reads each task. Nothing is registered.
+#[cfg(windows)]
+#[test]
+fn task_scheduler_reads_each_task() {
+    let service = scheduler();
+    for item in [Item::Daemon, Item::Tray] {
+        let xml = brain_platform::service::task_xml(item, Path::new("C:\\brain.exe"), "u", None);
+        // SAFETY: each call is made on a live object.
+        unsafe {
             let task = service.NewTask(0).unwrap();
-            task.SetXmlText(&BSTR::from(xml.as_str())).unwrap();
+            task.SetXmlText(&xml.into()).unwrap();
         }
+    }
+}
+
+/// When the task next starts by itself, in days since the end of 1899; zero for never.
+#[cfg(windows)]
+fn next_run(name: &str) -> f64 {
+    // SAFETY: each call is made on a live object.
+    unsafe {
+        let folder = scheduler().GetFolder(&"\\".into()).unwrap();
+        folder.GetTask(&name.into()).unwrap().NextRunTime().unwrap()
     }
 }
 
@@ -356,7 +374,9 @@ fn a_real_task_runs_until_it_is_ended() {
 
     let task = Task(format!("brain test {}", std::process::id()));
     let sleeps = "ping -n 60 127.0.0.1";
-    assert!(task.schtasks("/create", &["/tr", sleeps, "/sc", "once", "/st", "23:59"]));
+    // Today's midnight is past, so only `/run` starts it.
+    assert!(task.schtasks("/create", &["/tr", sleeps, "/sc", "once", "/st", "00:00"]));
+    assert_eq!(next_run(&task.0), 0.0);
     assert!(!task_runs(&task.0).unwrap());
     assert!(task.schtasks("/run", &[]));
     assert!(task.becomes(true));
