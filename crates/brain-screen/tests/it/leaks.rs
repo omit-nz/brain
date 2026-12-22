@@ -169,6 +169,48 @@ fn rows() -> Vec<(As, String, String)> {
         (Title, "Authorization - Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
         (Title, "Basic abc12345", "abc12345"),
         (Title, "Basic abcdefg=", "abcdefg"),
+        // Round five.
+        (
+            Title,
+            r#"headers["Authorization"] = "Basic dXNlcjpwYXNz""#,
+            "dXNlcjpwYXNz",
+        ),
+        (
+            Title,
+            "req.headers['Authorization']='Basic dXNlcjpwYXNz'",
+            "dXNlcjpwYXNz",
+        ),
+        (
+            Title,
+            r#"("Authorization", `Basic dXNlcjpwYXNz`)"#,
+            "dXNlcjpwYXNz",
+        ),
+        (
+            Title,
+            "Authorization header: Basic dXNlcjpwYXNz",
+            "dXNlcjpwYXNz",
+        ),
+        (Title, "data:TEXT,hunter2 words", "hunter2"),
+        (Title, "data:x;BASE64,aGVsbG8= x", "aGVsbG8"),
+        (Url, "http://localhost:3000/p?k=y@hunter2", "hunter2"),
+        (Url, "file:///Users/sam/token_secret=hunter2", "hunter2"),
+        (
+            Url,
+            "a.com/callback?token=hunter2&next=https://b.com",
+            "hunter2",
+        ),
+        (Url, "a.example/reset/x://abc", "abc"),
+        (Title, r#"password="a\\" rest"#, r"a\\"),
+        (Title, "password: https://a.com/login - hunter2", "hunter2"),
+        (Title, "password: https://a.com/login | hunter2", "hunter2"),
+        (Title, "password: (https://a.com/login) hunter2", "hunter2"),
+        (Url, "a@b://admin hunter2/x", "hunter2"),
+        (Url, "u@x://h:hunter2", "hunter2"),
+        (Title, "Your verification code is 482 913", "482"),
+        (Title, "Your verification code is 482 913", "913"),
+        (Title, "Your code is 482-913", "482"),
+        (Title, "Your code is 482-913", "913"),
+        (Title, "data:text/plain; charset=utf-8,hunter2", "hunter2"),
         // Tokens.
         (Title, "Qwertyuiopasdfgh48291", "Qwertyuiopasdfgh48291"),
     ]
@@ -224,4 +266,26 @@ fn no_named_secret_is_ever_printed() {
         })
         .collect();
     assert!(leaks.is_empty(), "{}", leaks.join("\n"));
+}
+
+/// Ordinary titles the leak rules must leave whole.
+#[test]
+fn ordinary_titles_near_the_leak_rules_are_kept() {
+    for t in [
+        "javascript:x\nsee a.com",
+        "JavaScript:Closures - developer.example.org",
+        "Big data: Q3 - Sheets, Q4",
+    ] {
+        assert_eq!(scrub_title(t), t);
+    }
+}
+
+/// Accepted over redaction: a word after `Authorization` and any separator, then `Basic`, is
+/// taken for a token, since a list of separators kept missing one and a leak is worse.
+#[test]
+fn a_title_naming_authorization_then_basic_loses_a_word() {
+    assert_eq!(
+        scrub_title("Authorization - Basic Concepts - Docs"),
+        "Authorization - Basic [SECRET] - Docs"
+    );
 }

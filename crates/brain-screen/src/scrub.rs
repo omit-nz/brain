@@ -370,7 +370,7 @@ fn assignments(s: &str, spans: &mut Vec<Span>) {
                 (inner, end.map_or(s.len(), |(k, _)| inner + k))
             }
             // An address as the value may be only the start of it, as in `password:
-            // https://a.com/login hunter2`, so the word after it goes too.
+            // https://a.com/login hunter2`, so the next word with a letter or digit goes too.
             None => {
                 let word_end = |from: usize| {
                     s[from..]
@@ -378,9 +378,17 @@ fn assignments(s: &str, spans: &mut Vec<Span>) {
                         .map_or(s.len(), |k| from + k)
                 };
                 let mut end = word_end(value);
-                if s[value..].starts_with(BLANK) {
-                    let next = s.len() - s[end..].trim_start_matches([' ', '\t']).len();
-                    end = word_end(next);
+                if s[value..end].contains(BLANK) {
+                    loop {
+                        let next = s.len() - s[end..].trim_start_matches([' ', '\t']).len();
+                        if next == end {
+                            break;
+                        }
+                        end = word_end(next);
+                        if s[next..end].chars().any(char::is_alphanumeric) {
+                            break;
+                        }
+                    }
                 }
                 (value, end)
             }
@@ -417,14 +425,20 @@ fn bearers(s: &str, spans: &mut Vec<Span>) {
                 || s[start..end]
                     .bytes()
                     .any(|c| c.is_ascii_digit() || c == b'=')
-                || lower[..i]
-                    .trim_end_matches(|c: char| c.is_whitespace() || "\"'\\:=,>-".contains(c))
-                    .ends_with("authorization");
+                || header(&lower[..i]);
             if shaped && starts_word(b, i) && end - start >= 8 {
                 spans.push((start..end, SECRET));
             }
         }
     }
+}
+
+/// Whether text ends with the Authorization header's name, however it is quoted, indexed or
+/// joined to its value. Any mark between them is crossed, so `Authorization - Basic Concepts`
+/// loses its last word: an accepted cost, as a list of marks kept missing one.
+fn header(before: &str) -> bool {
+    let name = before.trim_end_matches(|c: char| !c.is_alphanumeric());
+    name.ends_with("authorization") || name.ends_with("authorization header")
 }
 
 fn mentions_code<'a>(words: impl Iterator<Item = &'a str>) -> bool {
@@ -453,7 +467,18 @@ fn standalone(b: &[u8], run: &Range<usize>) -> bool {
 fn codes(s: &str, spans: &mut Vec<Span>) {
     let b = s.as_bytes();
     let not_word = |c: char| !c.is_alphanumeric();
-    for run in digit_runs(b) {
+    let runs = digit_runs(b);
+    let mut k = 0;
+    while k < runs.len() {
+        let mut run = runs[k].clone();
+        k += 1;
+        // `482 913` and `482-913` are one code in two groups.
+        if let Some(next) = runs.get(k).filter(|n| {
+            run.len() == 3 && n.len() == 3 && n.start == run.end + 1 && b" -".contains(&b[run.end])
+        }) {
+            run = run.start..next.end;
+            k += 1;
+        }
         if !(4..=8).contains(&run.len()) || !standalone(b, &run) {
             continue;
         }

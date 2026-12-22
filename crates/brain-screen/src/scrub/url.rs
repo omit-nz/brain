@@ -34,9 +34,16 @@ pub fn scrub_url(url: &str) -> String {
     }
     // Text before `://` that reads as a secret takes the address; any other prefix with no path
     // or query in it is the scheme, and the host after it is checked.
-    let (scheme, rest) = match url.find("://") {
+    // Userinfo before the scheme, as in `admin:hunter2@db://x`, is dropped through its last `@`.
+    let url = match url.find("://") {
         Some(i) if !scan(&url[..i]).is_empty() => return SECRET.to_string(),
-        Some(i) if !url[..i].contains(['/', '?', '#', '@']) => url.split_at(i + 3),
+        Some(i) if !url[..i].contains(['/', '?', '#']) => {
+            url[..i].rfind('@').map_or(url, |at| &url[at + 1..])
+        }
+        _ => url,
+    };
+    let (scheme, rest) = match url.find("://") {
+        Some(i) if !url[..i].contains(['/', '?', '#']) => url.split_at(i + 3),
         _ => ("", url),
     };
     let userinfo = userinfo_at(rest);
@@ -81,6 +88,11 @@ pub fn scrub_url(url: &str) -> String {
 /// host (`localhost:5173/@vite/client`) is not one.
 fn userinfo_at(rest: &str) -> Option<usize> {
     let run = &rest[..rest.find(char::is_whitespace).unwrap_or(rest.len())];
+    // A `?` or `#` after a `/` opens a query, and an `@` in a query is no userinfo.
+    let run = match run.find(['?', '#']) {
+        Some(q) if run[..q].contains('/') => &run[..q],
+        _ => run,
+    };
     run.find('@')
         .filter(|&at| {
             let before = &run[..at];
@@ -165,12 +177,14 @@ pub(super) fn find_urls(s: &str) -> Vec<Range<usize>> {
             let line_end = s[i..].find('\n').map_or(s.len(), |k| i + k);
             let rest = &s[i + m.len()..line_end];
             let word = rest.split(char::is_whitespace).next().unwrap_or("");
-            // Script glued to its scheme reads as one by a call, a statement, an assignment or a
-            // property anywhere on its line.
+            // Script glued to its scheme reads as one by a call, a statement or an assignment on
+            // its line, or a property in its first word. `JavaScript:The Good Parts (2nd edition)`
+            // goes by its `(`, an accepted cost; script after a space or a quote, as in
+            // `javascript: var k=1` or `javascript:'k' x`, is kept, a cost accepted too.
             let page = if scheme == "data:" {
-                data_shaped(word)
+                data_shaped(rest)
             } else {
-                !word.is_empty() && rest.contains(['(', ';', '=', '.'])
+                !word.is_empty() && (rest.contains(['(', ';', '=']) || word.contains('.'))
             };
             if page && starts_word(s.as_bytes(), i) {
                 urls.push(i..line_end);
@@ -180,16 +194,22 @@ pub(super) fn find_urls(s: &str) -> Vec<Range<usize>> {
     urls
 }
 
-/// Whether what follows `data:` reads as a page: a media type such as `text/plain`, then any
-/// `;` parameters, then the `,` before the data; or the `,` alone.
-fn data_shaped(word: &str) -> bool {
-    let Some((head, _)) = word.split_once(',') else {
+/// Whether the line after `data:` reads as a page: a media type such as `text/plain`, then any
+/// `;` parameters, a space allowed after each `;`, then the `,` before the data; or the `,` alone.
+fn data_shaped(line: &str) -> bool {
+    let Some((head, _)) = line.split_once(',') else {
         return false;
     };
-    let mut parameters = head.split(';');
-    let media = parameters.next().unwrap_or("").to_ascii_lowercase();
+    let mut parts = head.split(';');
+    let media = parts.next().unwrap_or("").to_ascii_lowercase();
+    let parameters: Vec<&str> = parts.map(str::trim_start).collect();
+    if media.contains(char::is_whitespace)
+        || parameters.iter().any(|p| p.contains(char::is_whitespace))
+    {
+        return false;
+    }
     media.is_empty()
         || media.contains('/')
         || MEDIA_TYPES.contains(&media.as_str())
-        || parameters.any(|p| p.eq_ignore_ascii_case("base64"))
+        || parameters.iter().any(|p| p.eq_ignore_ascii_case("base64"))
 }

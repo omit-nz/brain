@@ -434,15 +434,78 @@ fn log_lines_with_a_later_email_are_left_alone() {
 }
 
 #[test]
-fn a_routing_at_inside_the_query_drops_the_path() {
-    assert_eq!(
-        scrub_url("http://localhost:3000/p?next=me@x.com/hunter2"),
-        "http://x.com"
-    );
-    assert_eq!(
-        scrub_url("http://localhost:3000/p?email=bob@example.com/Sam-Doe-private"),
-        "http://example.com"
-    );
+fn an_at_in_a_query_after_a_path_is_no_userinfo() {
+    for url in [
+        "http://localhost:3000/p?next=me@x.com/hunter2",
+        "http://localhost:3000/p?email=bob@example.com/Sam-Doe-private",
+        "http://localhost:3000/p?k=y@hunter2",
+        "http://localhost:3000/p#k=y@hunter2",
+    ] {
+        assert_eq!(scrub_url(url), "http://localhost:3000/p", "{url}");
+    }
+}
+
+#[test]
+fn userinfo_before_a_scheme_is_dropped_and_the_host_checked() {
+    assert_eq!(scrub_url("admin:hunter2@db://x"), "db://x");
+    assert_eq!(scrub_url("a@b://admin hunter2/x"), "[SECRET]");
+    assert_eq!(scrub_url("u@x://h:hunter2"), "[SECRET]");
+}
+
+#[test]
+fn round_five_shapes_read_as_expected() {
+    for (title, want) in [
+        (
+            "password: https://a.com/login - hunter2",
+            "password: [SECRET]",
+        ),
+        (
+            "password: (https://a.com/login) hunter2",
+            "password: [SECRET]",
+        ),
+        (
+            "password: https://a.com/login -\nkeep",
+            "password: [SECRET]\nkeep",
+        ),
+        (
+            "Your verification code is 482 913",
+            "Your verification code is [CODE]",
+        ),
+        ("Your code is 482-913", "Your code is [CODE]"),
+        ("Room 482 913 floor", "Room 482 913 floor"),
+        ("Your code is 482/913", "Your code is 482/913"),
+        ("Your code is 12-345", "Your code is 12-345"),
+        ("Your code is 482-91", "Your code is 482-91"),
+        ("Your code is 482  913", "Your code is 482  913"),
+        (
+            "Big data: Q3/Q4 plans, budget",
+            "Big data: Q3/Q4 plans, budget",
+        ),
+        (
+            "Notes on data:image/png; then more, later",
+            "Notes on data:image/png; then more, later",
+        ),
+        ("data:text/plain; charset=utf-8,hunter2", "data:"),
+        ("data:TEXT,hunter2 words", "data:"),
+        ("data:x;BASE64,aGVsbG8= x", "data:"),
+        ("javascript:x\nsee a.com", "javascript:x\nsee a.com"),
+        ("javascript:x\nf(1)", "javascript:x\nf(1)"),
+        ("javascript:a.b", "javascript:"),
+        (
+            r#"headers["Authorization"] = "Basic dXNlcjpwYXNz""#,
+            r#"headers["Authorization"] = "Basic [SECRET]""#,
+        ),
+        (
+            "Authorization header: Basic dXNlcjpwYXNz",
+            "Authorization header: Basic [SECRET]",
+        ),
+        (
+            "Authorization headers Basic dXNlcjpwYXNz",
+            "Authorization headers Basic dXNlcjpwYXNz",
+        ),
+    ] {
+        assert_eq!(scrub_title(title), want, "{title:?}");
+    }
 }
 
 #[test]
