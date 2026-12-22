@@ -93,18 +93,19 @@ fn prose(text: &str) -> impl Iterator<Item = &str> {
     text.lines().filter(move |line| {
         let line = line.trim_start();
         let mark = line.chars().next().unwrap_or_default();
-        let run = &line[..line.len() - line.trim_start_matches(mark).len()];
+        let (run, rest) = line.split_at(line.len() - line.trim_start_matches(mark).len());
         let fence = matches!(mark, '`' | '~') && run.len() >= 3;
         match open {
             Some(opened) => {
-                if fence && run.starts_with(opened) && line[run.len()..].trim().is_empty() {
+                if fence && run.starts_with(opened) && rest.trim().is_empty() {
                     open = None;
                 }
                 false
             }
             None => {
-                open = fence.then_some(run);
-                !fence
+                // A backtick in what follows backticks makes the line a code span, not a fence.
+                open = (fence && !(mark == '`' && rest.contains('`'))).then_some(run);
+                open.is_none()
             }
         }
     })
@@ -746,6 +747,15 @@ fn a_fenced_example_is_no_heading_and_no_import() {
             "```\n@../../processes/shared.md\n```",
         )
     });
+    for text in ["```x``` is the flag", "~~~ `md`\n## Not a heading\n~~~"] {
+        let dir = fixture();
+        edit(
+            dir.path().join("crates/brain-b/CONTEXT.md"),
+            "## Outputs\n\nx\n",
+            &format!("## Outputs\n\n{text}\n\nx\n"),
+        );
+        assert_eq!(contract_faults(dir.path()), Vec::<String>::new(), "{text}");
+    }
 }
 
 #[test]
