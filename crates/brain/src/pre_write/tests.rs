@@ -805,12 +805,15 @@ fn a_sed_word_is_read_up_to_the_option_that_takes_a_value() {
             "sed -i .bak s/a/b/ a.md",
             "sed -i -e s/a/b/ ./a.md",
             "sed -e s/a/b/ -i ./a.md",
+            "sed -e s/a/b/ -i.bak .brain",
+            "sed -e s/a/b/ --in-place .brain",
         ],
         &[
             "sed -es/hi/ho/ a.md b.md",
             "sed -flist.sed a.md b.md",
             "sed -ne s/hi/ho/p a.md",
             "sed -i .bak s/a/b/ /tmp/a",
+            "sed -Ei '' s/a/b/ /tmp/a",
             "sed -i -es/a/e/ /tmp/a",
         ],
     );
@@ -856,7 +859,70 @@ fn only_the_home_variable_is_home() {
 fn a_redirect_to_a_file_named_by_digits_is_a_write() {
     shell(
         "@V",
-        &["echo x > 2026", "echo x >> 7"],
-        &["ls >&2", "ls 2>&1", "ls 2>&-", "ls /tmp 2>&1 >/dev/null"],
+        &[
+            "echo x > 2026",
+            "echo x >> 7",
+            "echo x >&2026-12-19.md",
+            "echo x >&2026-12-19",
+            "echo x >& a.md",
+        ],
+        &[
+            "ls >&2",
+            "ls 2>&1",
+            "ls 2>& 1",
+            "ls 2>&-",
+            "ls 2>&1-",
+            "ls /tmp 2>&1 >/dev/null",
+        ],
     );
+}
+
+#[test]
+fn an_open_path_in_a_memory_folder_is_open() {
+    let scratch = format!("{MEM}/scratch");
+    let none = &[] as &[&Path];
+    let guard = Guard::new(Path::new(HOME), None, none, none, &[Path::new(&scratch)]);
+    let (to, from) = (format!("{MEM}/to"), format!("{scratch}/from"));
+    let links = [(to.as_str(), scratch.as_str()), (from.as_str(), "/tmp/out")];
+    let edit = |path: &str| led(&guard, &links, "Edit", &format!("{path}/_index_user.md"));
+    assert_eq!(edit(MEM), Decision::Deny(Kind::Memory));
+    for path in [&scratch, &to, &from] {
+        assert_eq!(edit(path), Decision::Pass, "{path}");
+    }
+}
+
+/// The commands on `path` that are refused, with `/home/pat/<folder>/out` a link to `/tmp/out`.
+fn refused_on(path: &str, commands: &[&str]) -> Vec<String> {
+    let through = |p: &str| match p.split_once("/out") {
+        Some((_, rest)) => format!("/tmp/out{rest}"),
+        None => p.to_string(),
+    };
+    let said = |c: &str| {
+        let input = json!({ "command": c.replace("@P", path) });
+        let payload = json!({"tool_name": "Bash", "tool_input": input, "cwd": SHOP});
+        decide(&guard(), &payload.to_string(), |_| false, through)
+    };
+    let refused = commands.iter().filter(|c| said(c) != Decision::Pass);
+    refused.map(|c| c.to_string()).collect()
+}
+
+#[test]
+fn a_command_that_replaces_a_link_is_judged_by_its_name() {
+    let replaces = ["mv /tmp/a.md @P", "sed -i s/a/b/ @P"];
+    assert_eq!(refused_on("/home/pat/notes/x/out", &replaces), replaces);
+    let through = [
+        "echo x > @P",
+        "cp /tmp/a.md @P",
+        "mv /tmp/a.md @P/",
+        "mv /tmp/a /tmp/b @P",
+        "mv -t @P /tmp/a",
+    ];
+    assert!(refused_on("/home/pat/notes/x/out", &through).is_empty());
+}
+
+#[test]
+fn a_link_out_of_a_folder_the_config_names_leads_out_of_it() {
+    let commands = ["echo x > @P/a.md", "rm @P/a.md", "rm @P"];
+    assert!(refused_on("/home/pat/extra/out", &commands).is_empty());
+    assert_eq!(refused_on("/home/pat/extra/in", &commands), commands);
 }

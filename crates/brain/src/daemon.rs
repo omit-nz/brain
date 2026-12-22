@@ -1837,6 +1837,11 @@ mod tests {
             [new.join("_kept"), "~/other".into()]
         );
         assert_eq!(config.hand_writes.except, [new.join("scratch")]);
+        // An empty entry names nothing, in a vault that is the home folder too.
+        config.vault = std::env::home_dir().unwrap();
+        config.hand_writes.folders = vec!["".into()];
+        config.move_vault(&new);
+        assert_eq!(config.hand_writes.folders, [PathBuf::new()]);
     }
 
     #[test]

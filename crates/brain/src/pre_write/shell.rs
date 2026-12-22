@@ -36,7 +36,12 @@ pub fn judge(
     let mut cwd = cwd.to_string();
     // Inside `[[ ]]`, where `>` compares; `&&` in it splits the line, so it outlives a command.
     let mut test = false;
-    let at = |word: &str, cwd: &str| {
+    // A link that is replaced, not written through, is itself, in the folder it is in.
+    let itself = |path: &str| {
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        format!("{}/{name}", resolve(folder))
+    };
+    let at = |word: &str, cwd: &str, resolve: &dyn Fn(&str) -> String| {
         let word = expand(&slashed(word), home);
         if word.contains(['$', '`']) {
             return None;
@@ -59,8 +64,10 @@ pub fn judge(
             }
         }
         let (name, rest) = named(&words);
-        let mut writes = targets.into_iter().chain(written(name, rest));
-        let kind = writes.find_map(|w| at(w, &cwd));
+        let (writes, replaces) = written(name, rest);
+        let mut writes = targets.into_iter().chain(writes);
+        let kind = writes.find_map(|w| at(w, &cwd, resolve));
+        let kind = kind.or_else(|| replaces.iter().find_map(|w| at(w, &cwd, &itself)));
         if matches!(name, "cd" | "pushd" | "popd") {
             cwd.clear();
         }
@@ -85,8 +92,8 @@ fn named<'a, 'b>(words: &'b [&'a str]) -> (&'a str, &'b [&'a str]) {
     (first.rsplit(['/', '\\']).next().unwrap_or(first), rest)
 }
 
-/// The operands a simple command writes, by its name.
-fn written<'a>(name: &str, rest: &[&'a str]) -> Vec<&'a str> {
+/// The operands a simple command writes, by its name, and those it puts another file in place of.
+fn written<'a>(name: &str, rest: &[&'a str]) -> (Vec<&'a str>, Vec<&'a str>) {
     let (mut operands, mut target, mut in_place, mut scripted) = (Vec::new(), None, false, false);
     let mut rest = rest.iter().copied().peekable();
     while let Some(word) = rest.next() {
@@ -127,8 +134,9 @@ fn written<'a>(name: &str, rest: &[&'a str]) -> Vec<&'a str> {
                         "i" | "in-place" => {
                             in_place = true;
                             // `-i ''` and `-i .bak` on a Mac: a suffix, where no script starts so.
+                            let alone = option == "i" && joined.is_empty();
                             rest.next_if(|w| {
-                                w.is_empty() || w.starts_with('.') && !w.contains('/')
+                                alone && (w.is_empty() || w.starts_with('.') && !w.contains('/'))
                             });
                         }
                         _ => {}
@@ -140,14 +148,26 @@ fn written<'a>(name: &str, rest: &[&'a str]) -> Vec<&'a str> {
             operands.push(word);
         }
     }
-    match name {
+    let mut replaces = Vec::new();
+    let writes = match name {
         "rm" | "touch" | "mkdir" | "tee" => operands,
-        // What it moves leaves its folder.
-        "mv" => operands.into_iter().chain(target).collect(),
+        // What it moves leaves its folder. A target that is surely a folder is not replaced.
+        "mv" => {
+            if let (None, [_, to]) = (target, &operands[..])
+                && !to.ends_with('/')
+            {
+                replaces.push(*to);
+            }
+            operands.into_iter().chain(target).collect()
+        }
         "cp" => target.or(operands.last().copied()).into_iter().collect(),
-        "sed" if in_place => operands.split_off(usize::from(!scripted).min(operands.len())),
+        "sed" if in_place => {
+            replaces = operands.split_off(usize::from(!scripted).min(operands.len()));
+            Vec::new()
+        }
         _ => Vec::new(),
-    }
+    };
+    (writes, replaces)
 }
 
 /// `~` or `$HOME` as the first part of a path, put in.
@@ -272,17 +292,17 @@ fn commands(line: &str) -> Option<Vec<Vec<Token>>> {
                 let doubled = chars.next_if_eq(&c).is_some();
                 here |= c == '<' && doubled && chars.next_if_eq(&'<').is_none();
                 let token = match c {
-                    // `>&2` and `2>&-` copy or close a stream: the word names one.
-                    '>' if chars.next_if_eq(&'&').is_some()
-                        && chars
-                            .peek()
-                            .is_some_and(|c| *c == '-' || c.is_ascii_digit()) =>
-                    {
-                        Token::From
-                    }
                     '>' => {
+                        // `>&2` and `2>& -` copy or close a stream: the word is its number.
+                        let stream = chars.next_if_eq(&'&').is_some() && {
+                            let ends = |c: &char| c.is_whitespace() || ";|&()<>".contains(*c);
+                            let word = chars.clone().skip_while(|c| *c == ' ');
+                            let word: String = word.take_while(|c| !ends(c)).collect();
+                            let number = word.trim_end_matches('-');
+                            number.chars().all(|c| c.is_ascii_digit())
+                        };
                         chars.next_if_eq(&'|');
-                        Token::To
+                        if stream { Token::From } else { Token::To }
                     }
                     _ => Token::From,
                 };
