@@ -90,6 +90,17 @@ fn either_sigma_names_a_note() {
 }
 
 #[test]
+fn two_notes_that_differ_only_by_sigma_take_neither() {
+    let note = |title: &str, body: &str| format!("---\ntitle: {title}\n---\n{body}\n");
+    let (one, two) = (note("ΛΟΓΟΣ", "one"), note("λογοσ", "two"));
+    let h = home(&[("3-permanent/one.md", &one), ("3-permanent/two.md", &two)]);
+    for target in ["ΛΟΓΟΣ", "λογοσ", "λογος"] {
+        let said = refused(&h, &["show", target]);
+        assert!(said.contains(&format!("2 notes go by {target}")), "{said}");
+    }
+}
+
+#[test]
 fn confirm_moves_the_review_date_and_writes_no_second_note() {
     let h = home(&[(NOTE, TEXT)]);
     let before = files(&h);

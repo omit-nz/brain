@@ -94,7 +94,6 @@ impl Index {
         let mut same: Vec<&str> = notes
             .iter()
             .filter(|(path, title, post)| {
-                // Stripped before it is folded: how a word lowercases depends on what follows.
                 let bare = path.strip_suffix(".md").unwrap_or(path);
                 if wanted.trim().is_empty() {
                     return false;
