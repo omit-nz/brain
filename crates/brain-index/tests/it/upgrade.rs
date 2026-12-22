@@ -2916,6 +2916,32 @@ fn a_forget_reaches_a_row_a_set_aside_files_index_hides() {
     assert_eq!((done.changed, done.skipped_unreadable), (1, 0));
 }
 
+/// Every file brain keeps is rebuilt before a delete looks its rows up, whatever its name: an
+/// earlier release's daily copy, archived as it was and never checked, and a set aside transcripts
+/// file.
+#[test]
+fn a_forget_reaches_a_row_any_kept_files_index_hides() {
+    for kept in [
+        format!(
+            "{}/{}/1.2026-01-01.db",
+            files::LEGACY_ARCHIVE,
+            files::COPIES
+        ),
+        "transcripts-set-aside-1.db".to_string(),
+    ] {
+        let f = Fixture::new();
+        let path = data_file(&f, &kept);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        word_under_an_index(&path);
+        out_of_step(&path, "confirmed_words", "confirmed_words_by_note");
+
+        let done = forget_one(&f).unwrap();
+
+        assert_eq!(words_left(&path), 0, "{kept}");
+        assert_eq!((done.changed, done.skipped_unreadable), (1, 0), "{kept}");
+    }
+}
+
 #[test]
 fn a_forget_says_a_set_aside_file_whose_hidden_row_it_cannot_take() {
     let f = Fixture::new();

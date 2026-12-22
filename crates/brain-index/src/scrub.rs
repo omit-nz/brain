@@ -172,7 +172,7 @@ pub fn in_every_target(
     let mut outcome = ScrubOutcome::default();
     let mut failed = None;
     for (path, deletable) in walk_sqlite_targets(data) {
-        let reached = scrub(&path, &mut work).and_then(|(changed, whole)| {
+        let reached = scrub(&path, deletable, &mut work).and_then(|(changed, whole)| {
             outcome.changed += changed;
             if !whole && deletable {
                 db::clear(&path)?;
@@ -215,9 +215,12 @@ pub fn in_every_target(
 const LOG_KEPT: &str = "another connection keeps its log, so what was taken out may still be in it";
 
 /// The rows `work` changed in the target at `path`, and whether it reached every row there may
-/// be: not where SQLite cannot read the file, or still faults it with its indexes rebuilt.
+/// be: not where SQLite cannot read the file, or still faults it with its indexes rebuilt. A file
+/// brain makes again, `deletable`, is its own copy of a whole file; every other was kept as it
+/// was found.
 fn scrub(
     path: &Path,
+    deletable: bool,
     work: &mut impl FnMut(&Connection) -> rusqlite::Result<usize>,
 ) -> anyhow::Result<(usize, bool)> {
     let conn = match db::open_plain_for_scrub(path)? {
@@ -227,9 +230,10 @@ fn scrub(
     };
     let name = path.file_name().context("a target has a name")?;
     let name = name.to_string_lossy();
-    // Set aside as unreadable, or kept as it was before a rebuild: an index of it may hide rows,
-    // and a delete looks them up through it.
-    if !name.contains(files::UNREADABLE) && !name.contains(files::BEFORE_REBUILD) {
+    // Kept as it was found, an earlier release's daily copy, a file set aside as unreadable or
+    // one kept from before a rebuild: an index of it may hide rows, and a delete looks them up
+    // through it. Nothing checked it when it was kept.
+    if deletable && !name.contains(files::UNREADABLE) && !name.contains(files::BEFORE_REBUILD) {
         let changed = change(&conn, work)?;
         return Ok((changed.unwrap_or(0), changed.is_some()));
     }
