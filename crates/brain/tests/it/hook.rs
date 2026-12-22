@@ -2,6 +2,7 @@
 //! nothing said once it has run over its budget.
 
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
 use serde_json::{Value, json};
@@ -158,6 +159,9 @@ fn a_hook_never_exits_non_zero() {
     quiet(&hook(&h, &["prompt"], ""));
     fs::write(h.home.path().join("config/config.toml"), "[[[").unwrap();
     quiet(&hook(&h, &["prompt"], "{}"));
+    // The guard stops a prompt whatever else is wrong, and still exits 0.
+    let (out, _) = guard(&h, &["prompt"], &key(), Stub::Missing);
+    blocked(&out);
 }
 
 /// A payload that never arrives: the hook gives up rather than hold the session.
@@ -663,4 +667,283 @@ fn a_step_writes_the_readers_stamp_at_most_every_thirty_seconds() {
         .unwrap();
     said(&h, &["--door", "antigravity", "prompt"], &step("conv-a", 3));
     assert!(modified(&stamp()) > old + Duration::from_secs(30));
+}
+
+/// A made-up key, put together here so that no scanner reads one in the source.
+fn key() -> String {
+    format!("{}{}", "ghp_", "a1".repeat(18))
+}
+
+fn marked_kit() -> String {
+    format!("{}{}", "brain-kit1:", ["ABCD"; 14].join("-"))
+}
+
+/// A stand-in for the system's clipboard program.
+#[derive(Clone, Copy)]
+enum Stub {
+    /// Keeps what it is given.
+    Takes,
+    /// Never reads its stdin and does not end by itself for a long while.
+    Hangs,
+    Fails,
+    /// Ends well without reading a byte.
+    Deaf,
+    Missing,
+}
+
+/// The program and the file `Takes` writes.
+fn stub(dir: &Path, stub: Stub) -> (PathBuf, PathBuf) {
+    let got = dir.join("got");
+    let path = dir.join(if cfg!(windows) { "clip.cmd" } else { "clip" });
+    let shown = got.display();
+    let (sh, cmd) = match stub {
+        Stub::Takes => (
+            format!("exec /bin/cat > '{shown}'"),
+            format!("@findstr \"^\" > \"{shown}\""),
+        ),
+        Stub::Hangs => (
+            "exec /bin/sleep 60".to_string(),
+            "@for /l %%i in (1,1,200000000) do @rem".to_string(),
+        ),
+        Stub::Fails => ("exit 1".to_string(), "@exit /b 1".to_string()),
+        Stub::Deaf => ("exit 0".to_string(), "@exit /b 0".to_string()),
+        Stub::Missing => return (path, got),
+    };
+    let text = if cfg!(windows) {
+        cmd
+    } else {
+        format!("#!/bin/sh\n{sh}\n")
+    };
+    fs::write(&path, text).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    (path, got)
+}
+
+/// What a hook run with `kind` for a clipboard says about `prompt`, and what the clipboard got.
+fn guard(h: &Home, args: &[&str], prompt: &str, kind: Stub) -> (Output, Option<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let (program, got) = stub(dir.path(), kind);
+    let mut brain = h.brain();
+    brain.arg("hook").args(args).env("BRAIN_CLIPBOARD", program);
+    // A clipboard that hangs is waited on for the whole budget, so it is a short one.
+    if matches!(kind, Stub::Hangs) {
+        brain.env("BRAIN_TEST_HOOK_BUDGET_MS", "3000");
+    }
+    let payload = json!({"session_id": "s-1", "prompt": prompt}).to_string();
+    let out = brain.write_stdin(payload).output().unwrap();
+    (out, fs::read_to_string(got).ok())
+}
+
+/// The message of a block, which is all of stdout.
+fn blocked(out: &Output) -> String {
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said["decision"], "block", "{said}");
+    assert_eq!(
+        said["hookSpecificOutput"],
+        json!({"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": true})
+    );
+    said["reason"].as_str().unwrap().to_string()
+}
+
+const ANYWAY: &str = " If it is not a secret, start the prompt with \"send anyway:\".";
+
+fn copied(kinds: &str) -> String {
+    format!(
+        "brain stopped this prompt: it held your {kinds}. Nothing was sent. The clean text is on \
+         your clipboard: clear the box, paste, press Enter."
+    )
+}
+
+fn not_copied(kinds: &str) -> String {
+    format!(
+        "brain stopped this prompt: it held your {kinds}. Nothing was sent. Take it out of the box \
+         and send again."
+    )
+}
+
+#[test]
+fn the_codex_door_is_not_guarded() {
+    let h = Home::new();
+    h.init();
+    for args in [
+        &["--door", "codex", "prompt"][..],
+        &["--door=codex", "prompt"],
+    ] {
+        let (out, clipboard) = guard(&h, args, &format!("use {}", key()), Stub::Takes);
+        quiet(&out);
+        assert_eq!(clipboard, None);
+    }
+}
+
+#[test]
+fn a_clean_prompt_is_silent() {
+    let h = Home::new();
+    h.init();
+    let (out, clipboard) = guard(&h, &["prompt"], "hello", Stub::Takes);
+    quiet(&out);
+    assert_eq!(clipboard, None);
+}
+
+#[test]
+fn send_anyway_lets_a_false_alarm_through() {
+    let h = Home::new();
+    h.init();
+    for prefix in ["send anyway:", "  Send Anyway: "] {
+        let (out, clipboard) = guard(&h, &["prompt"], &format!("{prefix}{}", key()), Stub::Takes);
+        quiet(&out);
+        assert_eq!(clipboard, None);
+    }
+}
+
+#[test]
+fn brains_own_are_never_sent() {
+    let h = Home::new();
+    h.init();
+    let prompt = format!("send anyway: {}", marked_kit());
+    let (out, clipboard) = guard(&h, &["prompt"], &prompt, Stub::Takes);
+    assert_eq!(blocked(&out), copied("recovery kit"));
+    assert_eq!(
+        clipboard.unwrap().trim_end(),
+        "send anyway: [secret removed]"
+    );
+}
+
+#[test]
+fn the_clean_text_goes_to_the_clipboard() {
+    let h = Home::new();
+    h.init();
+    let card = "4111 1111 1111 1111";
+    let pem = format!(
+        "-----BEGIN {0} KEY-----\nQUJD\n-----END {0} KEY-----",
+        "PRIVATE"
+    );
+    let prompt = format!("héllo {} then {card} and {pem}", key());
+    let (out, clipboard) = guard(&h, &["prompt"], &prompt, Stub::Takes);
+    assert_eq!(
+        blocked(&out),
+        copied("API key or token, card number and private key") + ANYWAY
+    );
+    let clipboard = clipboard.unwrap();
+    // Windows' stand-in is handed the same UTF-8.
+    assert_eq!(
+        clipboard.trim_end(),
+        "héllo [secret removed] then [secret removed] and [secret removed]"
+    );
+}
+
+#[test]
+fn a_slow_or_missing_clipboard_still_blocks() {
+    let h = Home::new();
+    h.init();
+    for kind in [Stub::Hangs, Stub::Fails, Stub::Missing] {
+        let start = Instant::now();
+        let (out, _) = guard(&h, &["prompt"], &format!("use {}", key()), kind);
+        assert_eq!(blocked(&out), not_copied("API key or token") + ANYWAY);
+        assert!(start.elapsed() < Duration::from_secs(20));
+    }
+}
+
+#[test]
+fn a_prompt_with_a_key_is_blocked_before_any_reflex() {
+    let h = Home::new();
+    h.init();
+    let data = h.home.path().join("data");
+    let names = || -> Vec<_> {
+        fs::read_dir(&data).map_or(Vec::new(), |d| d.map(|e| e.unwrap().file_name()).collect())
+    };
+    let before = names();
+    let (out, _) = guard(&h, &["prompt"], &key(), Stub::Takes);
+    blocked(&out);
+    // No trace, and nothing a daemon would leave.
+    assert!(!data.join(TRACES).exists());
+    assert_eq!(names(), before);
+}
+
+#[test]
+fn the_same_prompt_twice_is_stopped_twice() {
+    let h = Home::new();
+    h.init();
+    for _ in 0..2 {
+        let (out, _) = guard(&h, &["prompt"], &key(), Stub::Takes);
+        blocked(&out);
+    }
+}
+
+#[test]
+fn a_prompt_is_guarded_before_setup() {
+    let h = Home::new();
+    let (out, _) = guard(&h, &["prompt"], &key(), Stub::Takes);
+    blocked(&out);
+}
+
+#[test]
+fn only_the_prompt_point_is_guarded() {
+    let h = Home::new();
+    h.init();
+    let (out, clipboard) = guard(&h, &["session-start"], &key(), Stub::Takes);
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("decision"));
+    assert_eq!(clipboard, None);
+}
+
+#[test]
+fn no_message_holds_the_secret() {
+    let h = Home::new();
+    h.init();
+    let ticket = format!("{}.{}", "aB3_".repeat(8), "Zq9xZq9x".repeat(10) + "Zq9xZq");
+    let secrets = [
+        marked_kit(),
+        format!("brain-invite1:{}", "a1".repeat(20)),
+        ticket,
+        key(),
+        format!(
+            "-----BEGIN {0} KEY-----\nQUJDREVG\n-----END {0} KEY-----",
+            "PRIVATE"
+        ),
+        format!("postgres://app:{}@db/x", "hunter22x"),
+        "4111111111111111".to_string(),
+    ];
+    for secret in secrets {
+        let secret_part = match secret.split_once("app:") {
+            Some(_) => "hunter22x",
+            None if secret.starts_with("-----") => "QUJDREVG",
+            None => &secret,
+        };
+        for kind in [Stub::Takes, Stub::Fails] {
+            let (out, _) = guard(&h, &["prompt"], &format!("use {secret} now"), kind);
+            blocked(&out);
+            let said = [out.stdout, out.stderr].concat();
+            assert!(
+                !String::from_utf8_lossy(&said).contains(secret_part),
+                "a secret of {} bytes is said",
+                secret.len()
+            );
+        }
+    }
+}
+
+/// CI only catches quadratic work here: the 250 ms is measured on a release build.
+#[test]
+fn a_large_paste_is_guarded() {
+    let h = Home::new();
+    h.init();
+    let prompt = format!("{}{}", "word ".repeat(40_000), key());
+    let start = Instant::now();
+    let (out, _) = guard(&h, &["prompt"], &prompt, Stub::Hangs);
+    assert_eq!(blocked(&out), not_copied("API key or token") + ANYWAY);
+    assert!(start.elapsed() < Duration::from_secs(20));
+}
+
+/// A program that ends well before the whole text is in has not taken it.
+#[test]
+fn a_clipboard_that_reads_nothing_did_not_take_the_text() {
+    let h = Home::new();
+    h.init();
+    let prompt = format!("{}{}", "word ".repeat(40_000), key());
+    let (out, _) = guard(&h, &["prompt"], &prompt, Stub::Deaf);
+    assert_eq!(blocked(&out), not_copied("API key or token") + ANYWAY);
 }

@@ -1,6 +1,7 @@
 //! The one place brain touches the operating system: folders, file writes and moves, code signatures, windows, and the clock.
 
 pub mod account;
+pub mod clipboard;
 pub mod clock;
 pub mod codesign;
 pub mod dialog;

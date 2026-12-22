@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use brain_note::Vault;
@@ -25,6 +25,7 @@ use crate::daemon::test_ms;
 use crate::offer;
 use crate::out::terminal;
 use crate::post_write;
+use crate::prompt_guard;
 use crate::push;
 use crate::room_watch;
 
@@ -32,7 +33,7 @@ use crate::room_watch;
 pub const BUDGET: Duration = Duration::from_millis(250);
 
 /// The budget a test asked for instead, so a slow runner is not a failed test.
-fn widened() -> Option<Duration> {
+pub(crate) fn widened() -> Option<Duration> {
     test_ms("BRAIN_TEST_HOOK_BUDGET_MS")
 }
 
@@ -41,6 +42,8 @@ fn widened() -> Option<Duration> {
 #[derive(Clone, Copy, PartialEq)]
 enum Format {
     ClaudeCode,
+    /// Claude Code's words and Claude Code's answers, but for the prompt guard.
+    Codex,
     Antigravity,
 }
 
@@ -83,7 +86,8 @@ fn parse(args: Vec<OsString>) -> Parsed {
         }
         match door.as_deref() {
             Some("antigravity") => format = Format::Antigravity,
-            Some("claude-code" | "codex") => {}
+            Some("claude-code") => format = Format::ClaudeCode,
+            Some("codex") => format = Format::Codex,
             Some(_) => known = false,
             None if arg.starts_with("--") && !arg.starts_with("--door") => known = false,
             None if arg == "--door" => known = false,
@@ -125,11 +129,17 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         // Nothing here records anything yet, and a hook that did not speak is no failure.
         (Format::Antigravity, _) => within("unknown", format, || Ok((None, None))),
         // Not a point of the reflex engine: it records nothing.
-        (Format::ClaudeCode, Some("post-write")) => {
+        (Format::ClaudeCode | Format::Codex, Some("post-write")) => {
             within("post-write", format, || Ok((post_write()?, None)))
         }
-        (Format::ClaudeCode, word) => match word.and_then(Point::parse) {
-            Some(point) => within(point.as_str(), format, move || Ok((run(point)?, None))),
+        (Format::ClaudeCode | Format::Codex, word) => match word.and_then(Point::parse) {
+            Some(point) => {
+                // What `within` allows, counted from where it starts.
+                let end = Instant::now() + widened().unwrap_or(BUDGET);
+                within(point.as_str(), format, move || {
+                    Ok((run(point, format, end)?, None))
+                })
+            }
             None => ExitCode::SUCCESS,
         },
     }
@@ -187,10 +197,20 @@ fn post_write() -> anyhow::Result<Option<String>> {
     post_write::say(&dirs, &payload()?)
 }
 
-fn run(point: Point) -> anyhow::Result<Option<String>> {
-    let dirs = Dirs::resolve()?;
+fn run(point: Point, format: Format, end: Instant) -> anyhow::Result<Option<String>> {
     // Read first: `brain connect` probes with no payload, and that must write nothing.
-    let payload = serde_json::from_str(&payload()?).context("the payload is not JSON")?;
+    let payload: Value = serde_json::from_str(&payload()?).context("the payload is not JSON")?;
+    // Before anything that reads or records, so that nothing keeps a stopped prompt and nothing
+    // else that is wrong lets it through.
+    if point == Point::Prompt
+        && format == Format::ClaudeCode
+        && let Some(prompt) = payload["prompt"].as_str()
+        && let Some(block) =
+            prompt_guard::say(prompt, end.saturating_duration_since(Instant::now()))
+    {
+        return Ok(Some(block));
+    }
+    let dirs = Dirs::resolve()?;
     let Some(config) = Config::find(&dirs)? else {
         return offer::before_setup(&dirs.data, &SystemClock, point);
     };
