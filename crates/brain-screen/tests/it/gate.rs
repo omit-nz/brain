@@ -148,6 +148,10 @@ fn cases() -> Vec<Case> {
     c.store.never.push(never(Kind::Client, "tui"));
     c.probe.browser_url = [Some("https://portal.tuiglass.example/invoices".into())].into();
     out.push(c);
+    // A title that cannot be read could hold a never client or folder.
+    let mut c = case("unreadable title", editor(), Gated::Unreadable, 3);
+    c.probe.window_title = [None].into();
+    out.push(c);
     let mut c = case("changed", editor(), Gated::Changed, 5);
     let mut other = app(editor());
     other.pid = 8;
@@ -346,6 +350,9 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
     )
     .unwrap();
     std::fs::write(root.join("Private Letters/a.txt"), "x").unwrap();
+    for dir in ["Tui Glassworks", "work/tui glassworks 2026", "Kea Joinery"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
     std::fs::create_dir_all(root.join("broken")).unwrap();
     std::fs::write(root.join("broken/.brain-floor.toml"), "not toml [").unwrap();
     std::fs::write(root.join("broken/plain.md"), "Plan.\n").unwrap();
@@ -353,7 +360,10 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
     std::fs::write(root.join("open/plain.md"), "Plan.\n").unwrap();
 
     let store = Store {
-        never: vec![never(Kind::Folder, "Private Letters")],
+        never: vec![
+            never(Kind::Folder, "Private Letters"),
+            never(Kind::Client, "tui"),
+        ],
         ..Store::default()
     };
     let rules = rules(&store);
@@ -365,17 +375,22 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
         ("broken/plain.md", true),
         ("journal/plain.md", false),
         ("Private Letters/a.txt", true),
+        // Named for a never client, with only the file's name in the title.
+        ("Tui Glassworks/quote.txt", true),
+        ("work/tui glassworks 2026/plan.txt", true),
+        ("Kea Joinery/quote.txt", false),
         ("open/plain.md", false),
         ("open/missing.md", true),
     ] {
         let mut p = probe(editor());
         p.document = [Some(root.join(doc))].into();
         let got = read(&mut p, &on(), &rules);
-        assert_eq!(
-            got.as_ref().err() == Some(&Gated::Folder),
-            gated,
-            "{doc}: {got:?}"
-        );
+        assert_eq!(got.is_err(), gated, "{doc}: {got:?}");
+        if let Err(why) = got {
+            let client = doc.to_lowercase().contains("glassworks");
+            let want = if client { Gated::Client } else { Gated::Folder };
+            assert_eq!(why, want, "{doc}");
+        }
     }
 }
 
