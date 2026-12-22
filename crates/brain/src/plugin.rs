@@ -169,6 +169,12 @@ pub fn unstage(dirs: &Dirs, caller: &str) {
     }
 }
 
+/// The folder an earlier release wrote its one Claude Code plugin to, which a caller's own is
+/// inside.
+pub fn shared_folder(dirs: &Dirs) -> PathBuf {
+    dirs.data.join(FOLDER)
+}
+
 /// Whether an earlier release's shared Claude Code plugin is still the one in use: hooks that
 /// carry no caller. While floors are off no caller has a folder of its own, so the plugin's
 /// folder says it, and one only partly staged is put right.
@@ -201,7 +207,7 @@ pub fn any_written(dirs: &Dirs) -> bool {
 }
 
 /// Where `agy plugin install` puts brain's plugin.
-fn agy_installed(home: &Path) -> PathBuf {
+pub fn agy_installed(home: &Path) -> PathBuf {
     home.join(".gemini/config/plugins/brain")
 }
 

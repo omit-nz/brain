@@ -16,6 +16,9 @@ use rusqlite::config::DbConfig;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior};
 
+mod keyed;
+pub use keyed::open_keyed;
+
 /// A database's migrations: steps known by name within `namespace`, in the order they run. Each
 /// step that has run is a row of `schema_migrations`, so several namespaces can share one file,
 /// and a step merged in below one already run still runs.
@@ -80,6 +83,11 @@ pub fn open(
     migrations: &Migrations,
     durability: Durability,
 ) -> anyhow::Result<Connection> {
+    settle(connect(path)?, path, migrations, durability)
+}
+
+/// The database at `path`, made if it is not there, owner-only either way.
+fn connect(path: &Path) -> anyhow::Result<Connection> {
     LazyLock::force(&STARTED);
     let (dir, name) = match (path.parent(), path.file_name()) {
         (Some(dir), Some(name)) => (dir, name),
@@ -87,8 +95,7 @@ pub fn open(
     };
     create_dir_private(dir)?;
     ensure_private_file(dir, Path::new(name))?;
-    let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
-    settle(conn, path, migrations, durability)
+    Connection::open(path).with_context(|| format!("opening {}", path.display()))
 }
 
 /// What `open` does with a database it has open: pragmas, then the schema brought up to date.
@@ -456,12 +463,18 @@ pub(crate) const BUSY_MS: u64 = 5000;
 /// leave no copy in it. Best effort: a reader still holding an older snapshot keeps the WAL, and
 /// the next call empties it.
 pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<()> {
-    conn.query_row(
+    wal_emptied(conn, schema).map(drop)
+}
+
+/// `forget_wal`, saying whether the WAL is empty: false when a reader still holding an older
+/// snapshot kept it, with whatever text deleted rows left in it.
+pub fn wal_emptied(conn: &Connection, schema: &str) -> anyhow::Result<bool> {
+    let busy: i64 = conn.query_row(
         &format!("PRAGMA \"{schema}\".wal_checkpoint(TRUNCATE)"),
         [],
-        |_| Ok(()),
+        |r| r.get(0),
     )?;
-    Ok(())
+    Ok(busy == 0)
 }
 
 /// Switching to WAL takes an exclusive lock, and SQLite answers a second connection switching at
