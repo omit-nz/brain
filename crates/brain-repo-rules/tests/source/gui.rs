@@ -20,11 +20,11 @@ fn gui_crates(tree: &str) -> Vec<&'static str> {
         .collect()
 }
 
-#[test]
-fn brain_links_no_gui_crate() {
+/// What `package` links, on every system, one crate or feature a line.
+fn tree(package: &str) -> String {
     let out = Command::new(env!("CARGO"))
         .args(["tree", "--locked", "--color", "never", "--target", "all"])
-        .args(["-p", "brain", "-e", "normal,features"])
+        .args(["-p", package, "-e", "normal,features"])
         .current_dir(root())
         .output()
         .unwrap();
@@ -35,10 +35,26 @@ fn brain_links_no_gui_crate() {
     );
     let tree = String::from_utf8(out.stdout).unwrap();
     assert!(tree.contains("brain-platform"), "the tree was not read");
+    tree
+}
+
+#[test]
+fn brain_links_no_gui_crate() {
+    let tree = tree("brain");
     assert_eq!(gui_crates(&tree), Vec::<&str>::new());
 
     for name in GUI {
         let planted = format!("brain v0.0.0\n└── {name} v1.0.0\n");
         assert_eq!(gui_crates(&planted), [*name]);
     }
+}
+
+/// The tray only runs `brain`. The index would bring a database, a model runtime and a tokenizer.
+#[test]
+fn the_tray_does_not_link_the_index() {
+    assert!(!tree("brain-tray").contains("brain-index"));
+    assert!(
+        tree("brain").contains("brain-index"),
+        "it goes by that name"
+    );
 }

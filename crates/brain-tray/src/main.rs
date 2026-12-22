@@ -12,7 +12,7 @@ use brain_tray::{Controller, Ended, Installed, LIMIT, Tray, start};
 const HOST_CHECK: Duration = Duration::from_secs(5);
 
 fn run() -> anyhow::Result<Ended> {
-    let lock = Dirs::resolve()?.data.join(brain_index::files::TRAY_LOCK);
+    let lock = Dirs::resolve()?.data.join(brain_platform::TRAY_LOCK);
     // `brain` is beside the program itself, not beside a link to it.
     let brain = std::env::current_exe()?
         .canonicalize()?

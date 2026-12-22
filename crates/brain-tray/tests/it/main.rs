@@ -198,7 +198,7 @@ fn mark_with_tag_lists_the_last_five_tags() {
 
 fn lock_path() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let lock = dir.path().join(brain_index::files::TRAY_LOCK);
+    let lock = dir.path().join(brain_platform::TRAY_LOCK);
     (dir, lock)
 }
 
