@@ -52,10 +52,10 @@ pub type Rebuild = Box<dyn Fn() -> anyhow::Result<Arc<dyn Reranker>> + Send + Sy
 /// A reranker that is replaced while calls run. A call takes the reranker it finds and scores on
 /// it after the lock is let go, so a swap waits on no search, and a reranker swapped out is
 /// dropped when its last call is done: nothing else holds the first. A swapped-in one that fails a
-/// call, or scores no pair of it, is taken out at once and `rebuild` makes the first again, once
-/// however many calls failed together, so a search is never left unscored by a swap. `fingerprint`
-/// is the first reranker's for good: the host answers a client by it, and every backend of one
-/// model is the same model to a client.
+/// call, or scores no pair of it, is taken out at once and `rebuild` makes the first again, which
+/// calls that failed together share. Where it cannot be made, the call fails and the swapped-in
+/// one stays. `fingerprint` is the first reranker's for good: the host answers a client by it, and
+/// every backend of one model is the same model to a client.
 pub struct Swappable {
     /// The reranker, and whether a swap put it there, which may fail; the rebuilt first may not.
     slot: RwLock<(Arc<dyn Reranker>, bool)>,
