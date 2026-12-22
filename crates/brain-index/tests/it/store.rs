@@ -237,6 +237,15 @@ fn told(path: &Path) -> Vec<Vec<Value>> {
             "SELECT id, person, scope, source, state, at, evidence_key FROM person_facts
              ORDER BY id",
         ),
+        (
+            "batches",
+            "SELECT id, seq, writer_kind, writer, at, label, request, undoes FROM batches
+             ORDER BY seq",
+        ),
+        (
+            "changes",
+            "SELECT id, batch, record_kind, record, verb, before, after FROM changes ORDER BY id",
+        ),
     ];
     let mut out = Vec::new();
     for (table, q) in queries {
@@ -402,6 +411,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("store", "0004_narrow_indexes"),
             ("store", "0005_floors_callers_stamps"),
             ("store", "0006_callers_tool"),
+            ("store", "0007_batches"),
         ])
     );
     assert_eq!(
@@ -422,7 +432,9 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             "activity_counts",
             "activity_meta",
             "activity_sends",
+            "batches",
             "callers",
+            "changes",
             "confirmed_words",
             "floor_paths",
             "floor_seen",
