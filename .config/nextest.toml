@@ -1,6 +1,14 @@
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }
 
+# The tests that write and read back a Windows runner's one clipboard take turns at it.
+[test-groups]
+clipboard = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'test(=dialog::words::the_copy_button_keeps_the_value_out_of_history_and_the_cloud) | test(=dialog::words::the_windows_clearer_empties_only_the_copied_value)'
+test-group = "clipboard"
+
 # Eight threads make and remove a folder for 15 seconds; nothing runs beside it, so its load
 # turns no timing test on a small runner into a flake.
 [[profile.default.overrides]]

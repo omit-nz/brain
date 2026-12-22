@@ -570,6 +570,8 @@ mod words {
             open(sh("exit 0", "exit 0"), Some(then), &CARRIED, false).unwrap();
             return;
         }
+        // On Windows the pipes this test is read through would reach the sleeper past its `brain`.
+        brain_platform::process::apart(&mut std::process::Command::new("unused"));
         let began = std::time::Instant::now();
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -581,6 +583,9 @@ mod words {
             .unwrap();
         assert!(out.status.success(), "{out:?}");
         assert!(began.elapsed().as_secs() < 30, "held by what follows");
+        // A filter that matches no test passes too.
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.contains("1 passed"), "{said}");
     }
 
     #[test]
