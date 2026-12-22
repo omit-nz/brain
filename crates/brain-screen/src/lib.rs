@@ -1,7 +1,13 @@
-//! What brain keeps of the screen, a window's metadata at a time. Here so far: the scrub of a
-//! window's title and address, which the screen store runs before it writes either. Nothing here
-//! reads a window's text or pixels.
+//! The screen store: what brain keeps of what was on screen, a window's metadata at a time, in one
+//! file encrypted under a key in the system's secret store. Nothing here reads a window's text or
+//! pixels, and nothing here hands a title, an address or an app name to a door.
 
+mod keys;
 mod scrub;
+mod store;
+mod types;
 
+pub use keys::{Keys, SystemKeys};
 pub use scrub::{scrub_title, scrub_url};
+pub use store::{MIGRATIONS, Store};
+pub use types::{Kind, Never, NewSegment};

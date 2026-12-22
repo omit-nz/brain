@@ -31,7 +31,7 @@ anyhow.workspace = true
 brain-hours = { path = "../brain-hours" }
 brain-index = { path = "../brain-index" }
 brain-note = { path = "../brain-note" }
-brain-platform = { path = "../brain-platform" }
+brain-platform = { path = "../brain-platform", features = ["secret"] }
 brain-reflex = { path = "../brain-reflex" }
 brain-report = { path = "../brain-report" }
 brain-seal = { path = "../brain-seal", optional = true }

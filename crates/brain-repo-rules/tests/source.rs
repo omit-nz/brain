@@ -344,6 +344,9 @@ fn one_connection_opener() {
     assert_eq!(connection_openers(&home), Vec::<String>::new());
 }
 
+#[path = "source/screen.rs"]
+mod screen;
+
 const FILES_RS: &str = "crates/brain-index/src/files.rs";
 
 /// The data files are named once, in `files.rs`: a second spelling opens a file the writer no
