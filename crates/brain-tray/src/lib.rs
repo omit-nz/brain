@@ -5,7 +5,6 @@
 mod installed;
 mod menu;
 
-use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -61,7 +60,8 @@ pub fn start(
 }
 
 enum Update {
-    Menu(Vec<Entry>),
+    /// The menu, and the line that ran before it was read, or no words.
+    Menu(Vec<Entry>, Vec<String>),
     Marked(bool),
     Quit,
     NoHost,
@@ -71,6 +71,8 @@ enum Update {
 /// host is asked for on another, so neither holds up the icon.
 pub struct Tray {
     clicks: Sender<Vec<String>>,
+    /// The lines sent to run whose new menu has not been taken.
+    running: Vec<Vec<String>>,
     updates: Receiver<Update>,
     /// The tray's own way to say a mark was refused.
     own: Sender<Update>,
@@ -112,27 +114,16 @@ impl Tray {
             }
         });
         std::thread::spawn(move || {
-            let mut waiting = VecDeque::new();
-            let mut ran: Option<Vec<String>> = None;
+            let mut ran = Vec::new();
             loop {
                 let menu = controller.menu();
-                // The old menu showed until now, so its line clicked again is impatience, not a
-                // second wish.
-                waiting.extend(clicked.try_iter());
-                if let Some(ran) = ran.take() {
-                    let before = waiting.len();
-                    waiting.retain(|again| *again != ran);
-                    if asks(&ran) {
-                        open.fetch_sub(before - waiting.len(), Ordering::Relaxed);
-                    }
-                }
-                if send.send(Update::Menu(menu)).is_err() {
+                if send
+                    .send(Update::Menu(menu, std::mem::take(&mut ran)))
+                    .is_err()
+                {
                     return;
                 }
-                let next = waiting
-                    .pop_front()
-                    .map_or_else(|| clicked.recv_timeout(REFRESH), Ok);
-                let args = match next {
+                let args = match clicked.recv_timeout(REFRESH) {
                     Ok(args) => args,
                     Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => return,
@@ -150,11 +141,12 @@ impl Tray {
                 if asks(&args) {
                     open.fetch_sub(1, Ordering::Relaxed);
                 }
-                ran = Some(args);
+                ran = args;
             }
         });
         Tray {
             clicks,
+            running: Vec::new(),
             updates,
             own,
             asking,
@@ -190,6 +182,26 @@ impl Tray {
         menu
     }
 
+    /// Has `args` run, unless they already are. False when a mark was refused.
+    fn send(&mut self, args: &[String]) -> bool {
+        // The old menu shows until the new one is taken, so its line again is impatience, not a
+        // second wish.
+        if self.running.iter().any(|running| running == args) {
+            return true;
+        }
+        if asks(args) {
+            self.asking.fetch_add(1, Ordering::Relaxed);
+        } else if marks(args) && self.asking.load(Ordering::Relaxed) > 0 {
+            // Kept until the person has answered, it would be recorded with the wrong time.
+            let _ = self.own.send(Update::Marked(false));
+            return false;
+        }
+        self.running.push(args.to_vec());
+        // The thread is gone only once it has said to quit.
+        let _ = self.clicks.send(args.to_vec());
+        true
+    }
+
     /// Why the last tick said to quit.
     pub fn ended(&self) -> Ended {
         self.ended
@@ -215,7 +227,7 @@ impl App for Tray {
 
     fn pressed(&mut self) {
         if self.can_mark {
-            self.clicked(&words(MARK));
+            self.send(&words(MARK));
         }
     }
 
@@ -225,7 +237,8 @@ impl App for Tray {
             return Step::Face(Face::Ring);
         }
         match self.updates.try_recv() {
-            Ok(Update::Menu(menu)) => {
+            Ok(Update::Menu(menu, ran)) => {
+                self.running.retain(|running| *running != ran);
                 let mark = |e: &Entry| matches!(e, Entry::Item { args, .. } if marks(args));
                 self.can_mark = menu.iter().any(mark);
                 if !self.can_mark {
@@ -252,16 +265,9 @@ impl App for Tray {
     }
 
     fn clicked(&mut self, args: &[String]) {
-        if asks(args) {
-            self.asking.fetch_add(1, Ordering::Relaxed);
-        } else if marks(args) && self.asking.load(Ordering::Relaxed) > 0 {
-            // Kept until the person has answered, it would be recorded with the wrong time.
-            let _ = self.own.send(Update::Marked(false));
-            return;
+        if self.send(args) {
+            // The system flips a check mark on the click, whether or not the command then works.
+            self.shown.clear();
         }
-        // The thread is gone only once it has said to quit.
-        let _ = self.clicks.send(args.to_vec());
-        // The system flips a check mark on the click, whether or not the command then works.
-        self.shown.clear();
     }
 }

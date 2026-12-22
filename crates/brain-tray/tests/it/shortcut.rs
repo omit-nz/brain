@@ -101,14 +101,16 @@ fn until(tray: &mut Tray, done: impl Fn(&Step) -> bool) -> Step {
 #[test]
 fn a_mark_pressed_again_while_the_menu_is_read_runs_once() {
     let mut brain = stub("on\n");
-    brain.slow = Duration::from_millis(200);
+    brain.holds = "screen state";
     let brain: &'static Stub = Box::leak(Box::new(brain));
     let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
     until(&mut tray, |step| matches!(step, Step::Show(_)));
+    let held = brain.held.lock().unwrap();
     tray.pressed();
     until(&mut tray, |_| brain.reads.load(Ordering::Relaxed) == 2);
     tray.pressed();
     tray.clicked(&words("tray off"));
+    drop(held);
     until(&mut tray, |step| matches!(step, Step::Quit));
     assert_eq!(*brain.ran.lock().unwrap(), ["screen mark", "tray off"]);
 }
@@ -118,13 +120,14 @@ fn a_mark_pressed_again_while_the_menu_is_read_runs_once() {
 fn a_mark_pressed_while_a_question_is_open_is_refused_at_once() {
     for asks in ["screen off", "uninstall"] {
         let mut brain = stub("on\n");
-        brain.slow = Duration::from_millis(300);
+        brain.holds = asks;
         // The person says "Not now".
         brain.fails = asks;
         let brain: &'static Stub = Box::leak(Box::new(brain));
         let flash = Duration::from_millis(1);
         let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, flash);
         until(&mut tray, |step| matches!(step, Step::Show(_)));
+        let held = brain.held.lock().unwrap();
         tray.clicked(&words(asks));
         tray.clicked(&words(asks));
         until(&mut tray, |_| !brain.ran.lock().unwrap().is_empty());
@@ -135,12 +138,42 @@ fn a_mark_pressed_while_a_question_is_open_is_refused_at_once() {
         assert_eq!(face(&mut tray), Face::Cross);
         let reads = brain.reads.load(Ordering::Relaxed);
         assert_eq!(reads, 1, "{asks} had already returned");
+        drop(held);
         until(&mut tray, |step| matches!(step, Step::Show(_)));
         // Another mark than those refused, so one of them recorded late would show.
         tray.clicked(&words("screen mark --tag=beta"));
         until(&mut tray, |step| matches!(step, Step::Face(Face::Tick)));
         assert_eq!(*brain.ran.lock().unwrap(), [asks, "screen mark --tag=beta"]);
     }
+}
+
+/// The question asked twice is one question, over once it is answered.
+#[test]
+fn a_mark_pressed_after_the_question_is_answered_is_kept() {
+    let mut brain = stub("on\n");
+    brain.fails = "screen off";
+    brain.holds = "screen state";
+    let brain: &'static Stub = Box::leak(Box::new(brain));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
+    until(&mut tray, |step| matches!(step, Step::Show(_)));
+    let held = brain.held.lock().unwrap();
+    tray.clicked(&words("screen off"));
+    tray.clicked(&words("screen off"));
+    // The menu read after the answer has begun, so no dialog is open.
+    until(&mut tray, |_| brain.reads.load(Ordering::Relaxed) == 2);
+    tray.pressed();
+    drop(held);
+    assert_eq!(face(&mut tray), Face::Tick);
+}
+
+/// A press flips nothing in the menu, so there is nothing to show again.
+#[test]
+fn a_press_leaves_the_menu_as_it_is() {
+    let brain: &'static Stub = Box::leak(Box::new(stub("on\n")));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
+    until(&mut tray, |step| matches!(step, Step::Show(_)));
+    tray.pressed();
+    assert!(!tray.menu().is_empty());
 }
 
 /// A person can only press, or free, a shortcut they are told.
