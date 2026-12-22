@@ -1,5 +1,6 @@
-/// A host as it is compared: no port, no closing dot, lowercase, and an IPv6 address without
-/// its brackets in one form however it was written.
+/// A host as it is compared: no port, no closing dot, lowercase, in the ASCII form a browser
+/// gives (`xn--`) when typed with other letters, and an IPv6 address without its brackets in one
+/// form however it was written.
 pub fn normalise_host(host: &str) -> String {
     let host = match host.rsplit_once(':') {
         Some((h, port))
@@ -17,7 +18,9 @@ pub fn normalise_host(host: &str) -> String {
         .unwrap_or(host);
     match host.parse::<std::net::Ipv6Addr>() {
         Ok(address) => address.to_string(),
-        Err(_) => host.to_ascii_lowercase(),
+        Err(_) if host.is_ascii() => host.to_ascii_lowercase(),
+        // One that cannot be written in ASCII is kept as typed, lowercase.
+        Err(_) => idna::domain_to_ascii(host).unwrap_or_else(|_| host.to_lowercase()),
     }
 }
 

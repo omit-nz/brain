@@ -24,6 +24,8 @@ secret = [
 anyhow.workspace = true
 directories.workspace = true
 jiff.workspace = true
+# A host typed with letters beyond ASCII, as a browser gives it.
+idna = "1.1"
 tempfile.workspace = true
 zeroize = "1"
 # Not the `keyring` crate: its default feature uses the old macOS file keychain, which has no
