@@ -23,6 +23,7 @@ jobs:
         shell: bash
     env:
       LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache
+      ORT_BUILT: ${{ github.workspace }}/.ort-built
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Toolchain
@@ -34,6 +35,13 @@ jobs:
         with:
           path: .model-cache
           key: ll-core-models-0.2.3
+      # On Windows build-ort.sh builds the library, which takes long, so the build is kept.
+      - if: runner.os == 'Windows'
+        id: ort
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .ort-built
+          key: ort-windows-${{ hashFiles('scripts/build-ort.sh') }}
       - name: ONNX Runtime
         run: |
           case "${{ matrix.os }}" in
@@ -44,6 +52,11 @@ jobs:
           lib=$(scripts/fetch-ort.sh "$target" "$RUNNER_TEMP/ort")
           echo "ORT_DYLIB_PATH=$lib" >>"$GITHUB_ENV"
           echo "TARGET=$target" >>"$GITHUB_ENV"
+      - if: runner.os == 'Windows' && steps.ort.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .ort-built
+          key: ort-windows-${{ hashFiles('scripts/build-ort.sh') }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo nextest run --workspace --locked
@@ -56,8 +69,8 @@ jobs:
           cargo tree --locked --color never -p brain -e normal,features -i rustls |
             grep -F 'rustls feature "prefer-post-quantum"' >/dev/null
       - run: cargo test --doc --workspace --locked
-      # The release's own step, on Windows against this runner's Visual Studio. It refuses a file
-      # with no notice.
+      # The release's own step. It refuses a file with no notice and, on Windows, a program or a
+      # library that a Windows with no Visual C++ runtime cannot load.
       - name: Pack as the release does
         run: |
           exe=brain
@@ -172,6 +185,7 @@ jobs:
       - run: bash scripts/release-key.test.sh
       - run: bash scripts/install.test.sh
       - run: bash scripts/fetch-ort.test.sh
+      - run: bash scripts/build-ort.test.sh
       - run: python3 -I scripts/windows-runtime.test.py
       - run: python3 -I scripts/check-notices.test.py
       - run: bash scripts/upgrade-check.test.sh

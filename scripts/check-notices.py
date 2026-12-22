@@ -8,7 +8,6 @@ The notices are this checkout's: `crates` reads them, and `files` asks for the s
 ships. A crate, a file or vendored C this script does not know is refused, never passed over.
 """
 
-import fnmatch
 import json
 import re
 import subprocess
@@ -36,16 +35,14 @@ RUNTIME = [
     ("lib/LICENSE", "Copyright (c) Microsoft Corporation"),
     ("lib/ThirdPartyNotices.txt", "THIRD PARTY SOFTWARE NOTICES"),
 ]
-# Each file a release ships, and the words its notices must hold. {name} is the file's own name.
+# Each file a release ships, and the words its notices must hold.
 SHIPS = {
     "brain": BRAIN,
     "brain.exe": BRAIN,
     "server/brain": BRAIN,
     "lib/libonnxruntime.dylib": RUNTIME,
     "lib/libonnxruntime.so": RUNTIME,
-    "lib/onnxruntime.dll": RUNTIME,
-    "msvcp140*.dll": [("NOTICE", "{name}"), ("NOTICE", "https://aka.ms/VisualStudioLicenses")],
-    "vcruntime140*.dll": [("NOTICE", "{name}"), ("NOTICE", "https://aka.ms/VisualStudioLicenses")],
+    "lib/onnxruntime.dll": [*RUNTIME, ("NOTICE", "The Windows library is built by omit")],
     "icon.png": [("LICENSE", "Apache License")],
     "manifest.json": [("LICENSE", "Apache License")],
 }
@@ -58,6 +55,8 @@ NATIVE = {
 }
 NATIVE_SOURCE = {".c", ".cc", ".cpp", ".cxx", ".hxx", ".s", ".asm"}
 NOT_BUILT = {"tests", "test", "benches", "examples", "compare"}
+# A file that is a licence by its name, whatever follows it.
+LICENCE = re.compile(r"(un)?licen[cs]e|copying|copyright|notice", re.IGNORECASE)
 
 
 def cargo(*args):
@@ -118,6 +117,7 @@ def crates():
             ours.append(folder)
         elif key in built or key in sources:
             wrong += [f"{key[0]} {key[1]}: {w}" for w in native(key[0], folder, notices)]
+            wrong += [f"{key[0]} {key[1]}: {w}" for w in licences(folder, (built | sources)[key], notices)]
             wrong += models(folder, notices)
     for folder in ours:
         wrong += models(folder, notices)
@@ -134,6 +134,32 @@ def native(name, folder, notices):
     if name not in NATIVE:
         return ["it holds C or C++ no notice is named for (NATIVE in check-notices.py)"]
     return lacking(NATIVE[name], notices)
+
+
+def licences(folder, licence, notices):
+    """A licence below a crate's root is for a part of it, which its licence field may not name, so
+    the crates' notices hold its text. One that only repeats the root's is the crate's own. Those at
+    the root are held too, unless the crate is offered under a choice: then only the one taken is."""
+    choice = " OR " in licence or "/" in licence
+
+    def text(path):
+        return " ".join(path.read_text("utf-8", "replace").split())
+
+    found = [
+        path
+        for path in folder.rglob("*")
+        if LICENCE.match(path.name) and path.suffix.lower() != ".rs" and path.is_file()
+    ]
+    own = {text(path) for path in found if path.parent == folder}
+    held = " ".join(notices[CRATES].split())
+    return [
+        f"{CRATES} does not hold its {path.relative_to(folder).as_posix()}: name the file in about.toml"
+        for path in found
+        if not (path.parent == folder and choice)
+        and not NOT_BUILT & set(path.relative_to(folder).parts)
+        and (path.parent == folder or text(path) not in own)
+        and text(path) not in held
+    ]
 
 
 def models(folder, notices):
@@ -165,11 +191,10 @@ def files(what):
     notices = {name: held[name]().decode("utf-8") for name in may_be & held.keys()}
     wrong, used = [], set()
     for path in sorted(held.keys() - may_be):
-        words = next((w for pattern, w in SHIPS.items() if fnmatch.fnmatchcase(path, pattern)), None)
+        words = SHIPS.get(path)
         if words is None:
             wrong.append(f"{path} ships and no notice is named for it (SHIPS in check-notices.py)")
             continue
-        words = [(file, say.format(name=path)) for file, say in words]
         used |= {file for file, _ in words}
         wrong += [f"{path}: {w}" for w in lacking(words, notices)]
     if not {"brain", "brain.exe", "server/brain"} & held.keys():

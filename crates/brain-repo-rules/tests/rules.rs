@@ -994,8 +994,9 @@ fn a_release_that_skips_the_upgrade_check_is_found() {
 }
 
 /// A release is verified only when every crate built in and every asset a person gets has passed
-/// the notice check, in a step that cannot be passed over.
-fn ships_with_its_notices(workflow: &str) -> Result<(), String> {
+/// the notice check, and the Windows archive the check of what it loads, in a step that cannot be
+/// passed over.
+fn ships_what_it_may(workflow: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
     let job = &docs[0]["jobs"]["verify"];
     let runs: Vec<&str> = job["steps"]
@@ -1011,6 +1012,7 @@ fn ships_with_its_notices(workflow: &str) -> Result<(), String> {
     for check in [
         "python3 -I ../scripts/check-notices.py crates\n",
         "python3 -I ../scripts/check-notices.py files ./*.tar.gz ./*.mcpb \\\n  \"pkg/brain-component.pkg/Payload/Library/Application Support/nz.omit.brain/bin/brain-current\"\n",
+        "tar -xzf \"brain-$version-x86_64-pc-windows-msvc.tar.gz\" -C windows\npython3 -I ../scripts/windows-runtime.py \"windows/brain-$version\"\n",
     ] {
         if !runs.iter().any(|run| run.contains(check)) {
             return Err(format!("verify does not run {check}"));
@@ -1020,13 +1022,13 @@ fn ships_with_its_notices(workflow: &str) -> Result<(), String> {
 }
 
 #[test]
-fn a_release_ships_with_its_notices() {
+fn a_release_ships_what_it_may() {
     let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
-    assert_eq!(ships_with_its_notices(&workflow), Ok(()));
+    assert_eq!(ships_what_it_may(&workflow), Ok(()));
 }
 
 #[test]
-fn a_release_that_skips_a_notice_check_is_found() {
+fn a_release_that_skips_a_check_of_what_ships_is_found() {
     let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
     for (from, to) in [
         (
@@ -1035,11 +1037,61 @@ fn a_release_that_skips_a_notice_check_is_found() {
         ),
         ("files ./*.tar.gz ./*.mcpb", "files ./*.tar.gz"),
         ("bin/brain-current\"\n", "bin/brain-current\" || true\n"),
+        (
+            "windows-runtime.py \"windows/brain-$version\"\n",
+            "windows-runtime.py \"windows/brain-$version\" || true\n",
+        ),
+        ("brain-$version-x86_64-pc-windows-msvc.tar.gz", "old.tar.gz"),
         ("  verify:\n", "  verify:\n    if: false\n"),
     ] {
         assert!(workflow.contains(from), "nothing to plant on: {from}");
         let planted = workflow.replace(from, to);
-        assert!(ships_with_its_notices(&planted).is_err(), "{to} passed");
+        assert!(ships_what_it_may(&planted).is_err(), "{to} passed");
+    }
+}
+
+/// A release signs the ONNX Runtime it built itself: nothing checks what a cache holds, so the
+/// models, which the build checks by hash, are the only thing release.yml takes from one.
+fn builds_its_own_runtime(workflow: &str) -> Result<(), String> {
+    if workflow.contains("ORT_BUILT") {
+        return Err("a kept ONNX Runtime can be packed".into());
+    }
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let jobs = docs[0]["jobs"].as_hash().ok_or("no jobs")?;
+    for step in jobs
+        .values()
+        .filter_map(|job| job["steps"].as_vec())
+        .flatten()
+    {
+        let uses = step["uses"].as_str().unwrap_or("");
+        if uses.contains("cache") && step["with"]["path"].as_str() != Some(".model-cache") {
+            return Err(format!("{uses} keeps more than the models"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_release_builds_its_own_runtime() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert_eq!(builds_its_own_runtime(&workflow), Ok(()));
+}
+
+#[test]
+fn a_release_that_takes_its_runtime_from_a_cache_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    let models = "path: .model-cache\n";
+    for (from, to) in [
+        (models, "path: .ort-built\n"),
+        (
+            models,
+            "path: |\n            .model-cache\n            .ort-built\n",
+        ),
+        ("    env:\n", "    env:\n      ORT_BUILT: kept\n"),
+    ] {
+        assert!(workflow.contains(from), "nothing to plant on: {from}");
+        let planted = workflow.replacen(from, to, 1);
+        assert!(builds_its_own_runtime(&planted).is_err(), "{to} passed");
     }
 }
 

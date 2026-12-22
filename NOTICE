@@ -19,20 +19,19 @@ Each release archive, brain.pkg and the .mcpb hold brain, which builds in:
   Microsoft, under the MIT License below.
   https://huggingface.co/microsoft/MiniLM-L12-H384-uncased
 
-Each release archive and brain.pkg also hold, in lib, ONNX Runtime, unmodified but for a signature
-on macOS, under the MIT License in lib/LICENSE:
+Each release archive and brain.pkg also hold, in lib, ONNX Runtime, its source unmodified, under the
+MIT License in lib/LICENSE:
 
 Copyright (c) Microsoft Corporation
 https://github.com/microsoft/onnxruntime
 
-What it builds in is named in lib/ThirdPartyNotices.txt. Both files are as Microsoft packs them.
+What it builds in is named in lib/ThirdPartyNotices.txt. The macOS and Linux libraries, and both files
+beside them, are as Microsoft packs them, but for a signature on macOS.
+The Windows library is built by omit, and both files beside it are from the same source:
+https://github.com/microsoft/onnxruntime/tree/058787ceead760166e3c50a0a4cba8a833a6f53f
 
-The Windows archive also holds four files of the Microsoft Visual C++ runtime, unmodified:
-msvcp140.dll, msvcp140_1.dll, vcruntime140.dll and vcruntime140_1.dll. They are Microsoft's, not
-under the Apache License: they are "Distributable Code" of Visual Studio, under the Microsoft
-Software License Terms for Visual Studio.
-https://aka.ms/VisualStudioLicenses
-https://aka.ms/vs/18/redistribution
+In the Windows archive, brain.exe and lib/onnxruntime.dll have the parts of the Microsoft Visual C++
+runtime they use linked in.
 
 brain-meet (plugins/meet) builds in:
 

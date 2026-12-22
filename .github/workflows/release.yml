@@ -56,6 +56,8 @@ jobs:
           echo "TARGET=$target" >>"$GITHUB_ENV"
           echo "EXE=$exe" >>"$GITHUB_ENV"
       - run: cargo build --release --locked -p brain
+      # On Windows this builds ONNX Runtime from its pinned source, about half an hour. No cache is
+      # read for it: no hash can hold a build that is not reproducible, and what is packed is signed.
       - name: Pack
         run: |
           set -euo pipefail
@@ -391,6 +393,10 @@ jobs:
           python3 -I ../scripts/check-notices.py crates
           python3 -I ../scripts/check-notices.py files ./*.tar.gz ./*.mcpb \
             "pkg/brain-component.pkg/Payload/Library/Application Support/nz.omit.brain/bin/brain-current"
+          # A clean Windows has all that the Windows build loads.
+          mkdir windows
+          tar -xzf "brain-$version-x86_64-pc-windows-msvc.tar.gz" -C windows
+          python3 -I ../scripts/windows-runtime.py "windows/brain-$version"
           mkdir signed
           tar -xzf "brain-$version-aarch64-apple-darwin.tar.gz" -C signed
           bash ../scripts/verify-mcpb.sh "brain-$version.mcpb" "signed/brain-$version/brain" "$version"

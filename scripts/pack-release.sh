@@ -18,6 +18,7 @@ cp "$here/NOTICE" "$here/LICENSE" "$here/THIRD-PARTY-CRATES.txt" "$dir/"
 sysroot=$(cd "$here" && rustc --print sysroot)
 cp "$sysroot/share/doc/rust/COPYRIGHT-library.html" "$dir/"
 "$here/scripts/fetch-ort.sh" "$target" "$dir/lib" >/dev/null
+# A clean Windows has no Visual C++ runtime, so nothing here may ask for it.
 if [ "$target" = x86_64-pc-windows-msvc ]; then
   python3 -I "$here/scripts/windows-runtime.py" "$dir"
 fi

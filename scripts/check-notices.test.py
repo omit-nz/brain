@@ -14,8 +14,7 @@ from pathlib import Path
 SCRIPT = Path(__file__).with_name("check-notices.py")
 CRATE = "  one 1.0.0  https://crates.io/crates/one/1.0.0\n"
 NOTICE = (
-    "SQLite\nONNX Runtime\nCopyright (c) Microsoft Corporation\nhttps://aka.ms/VisualStudioLicenses\n"
-    "msvcp140.dll, msvcp140_1.dll, vcruntime140.dll, vcruntime140_1.dll\n"
+    "SQLite\nONNX Runtime\nCopyright (c) Microsoft Corporation\nThe Windows library is built by omit\n"
 )
 OURS = {
     "NOTICE": NOTICE,
@@ -30,7 +29,7 @@ LINUX = HELD | {
     "lib/ThirdPartyNotices.txt": "THIRD PARTY SOFTWARE NOTICES",
 }
 WINDOWS = {k: v for k, v in LINUX.items() if k not in ("brain", "lib/libonnxruntime.so")} | dict.fromkeys(
-    ("brain.exe", "lib/onnxruntime.dll", "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"), ""
+    ("brain.exe", "lib/onnxruntime.dll"), ""
 )
 MCPB = HELD | {"server/brain": "", "icon.png": "", "manifest.json": ""}
 
@@ -69,11 +68,11 @@ def files(held, kind="folder", ours=OURS):
 
 
 def crates(tree, ours=OURS, sources=(), build="", model=""):
-    """`tree` is what cargo tree prints; `sources` are files in the crate named one."""
+    """`tree` is what cargo tree prints; `sources` are files in the crate named one, with their text."""
     with tempfile.TemporaryDirectory() as box:
         root = Path(box, "checkout").resolve()
         put(root, ours | {"about.toml": 'targets = ["t"]', "crates/brain/Cargo.toml": "", "crates/brain/build.rs": model})
-        put(root / "registry", {"one/Cargo.toml": ""} | dict.fromkeys((f"one/{s}" for s in sources), ""))
+        put(root / "registry", {"one/Cargo.toml": ""} | {f"one/{s}": text for s, text in dict(sources).items()})
         packages = [
             {"name": "brain", "version": "9.9.9", "source": None, "manifest_path": f"{root}/crates/brain/Cargo.toml"},
             {"name": "one", "version": "1.0.0", "source": "registry", "manifest_path": f"{root}/registry/one/Cargo.toml"},
@@ -117,11 +116,13 @@ for name in (*HELD, "lib/LICENSE", "lib/ThirdPartyNotices.txt"):
 refused("a file no notice is named for is refused", files(LINUX | {"lib/other.so": ""}, "tar"), "lib/other.so ships")
 refused("a file in a hidden folder is refused", files(LINUX | {".x/y": ""}), ".x/y ships")
 refused("a notice that is not the checkout's is refused", files(LINUX | {"NOTICE": NOTICE + "x"}), "not this checkout's")
-bare = OURS | {"NOTICE": NOTICE.replace("vcruntime140_1.dll", "")}
+for name in ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
+    refused(f"{name} is refused", files(WINDOWS | {name: ""}, "tar"), f"{name} ships and no notice")
+bare = OURS | {"NOTICE": NOTICE.replace("built by omit", "")}
 refused(
-    "a runtime DLL that NOTICE does not name is refused",
+    "a Windows library that NOTICE does not call omit's build is refused",
     files(WINDOWS | {"NOTICE": bare["NOTICE"]}, "tar", bare),
-    "vcruntime140_1.dll: NOTICE does not say",
+    "lib/onnxruntime.dll: NOTICE does not say",
 )
 refused("ONNX Runtime's notices without it are refused", files(without(LINUX, "lib/libonnxruntime.so")), "a notice of nothing")
 refused("an archive with no brain is refused", files(without(LINUX, "brain")), "there is no brain")
@@ -134,13 +135,25 @@ refused("a crate from git is refused as any other", crates("two v2.0.0 (https://
 refused("a tree with no crate is refused", crates(""), "names no crate")
 refused("an MPL crate with no source named is refused", crates("one v1.0.0|MPL-2.0\n"), "https://crates.io/crates/one/1.0.0")
 passes("an MPL crate offered under MIT too passes", crates("one v1.0.0|MIT OR MPL-2.0\n"))
-refused("C no notice is named for is refused", crates(ONE, sources=["vendor/x.c"]), "holds C or C++")
-passes("C in a crate's tests passes", crates(ONE, sources=["tests/x.c"]))
+refused("C no notice is named for is refused", crates(ONE, sources={"vendor/x.c": ""}), "holds C or C++")
+passes("C in a crate's tests passes", crates(ONE, sources={"tests/x.c": ""}))
 refused("a source crate only a build uses is refused", crates(ONE, build="two-src v2.0.0|MIT\n"), "two-src 2.0.0")
 passes("a build tool passes", crates(ONE, build="cc v2.0.0|MIT\n"))
 model = "https://huggingface.co/who/model/resolve/abc"
 refused("a model NOTICE does not name is refused", crates(ONE, model=model), "who/model")
 passes("a model it names passes", crates(ONE, OURS | {"NOTICE": NOTICE + "who/model"}, model=model))
+part = {"LICENSE": "", "src/tables/LICENSE-PART": "Copyright (c)\n  The Part"}
+refused("a licence inside a crate that the notices do not hold is refused", crates(ONE, sources=part), "src/tables/LICENSE-PART")
+whole = OURS | {"THIRD-PARTY-CRATES.txt": OURS["THIRD-PARTY-CRATES.txt"] + "Copyright (c) The Part\n"}
+passes("a licence inside a crate that they hold passes", crates(ONE, whole, part))
+passes("the crate's own licence inside it again passes", crates(sources=part | {"LICENSE": part["src/tables/LICENSE-PART"]}, tree="one v1.0.0|MIT OR ISC\n"))
+two = {"LICENSE": "Apache License, and for some of it\nCopyright (c) The Part"}
+refused("a crate's own licence that the notices do not hold is refused", crates(ONE, sources=two), "its LICENSE")
+passes("a crate's own licence that they hold passes", crates(ONE, OURS | {"THIRD-PARTY-CRATES.txt": OURS["THIRD-PARTY-CRATES.txt"] + two["LICENSE"]}, two))
+for choice in ("MIT OR ISC", "MIT/ISC"):
+    passes(f"a licence not taken of {choice} passes", crates(f"one v1.0.0|{choice}\n", sources=two))
+passes("a licence of a crate's tests passes", crates(ONE, sources={"tests/x/LICENSE": "The tests'"}))
+passes("source named as a licence passes", crates(ONE, sources={"src/license.rs": "mod"}))
 blank = OURS | {"THIRD-PARTY-CRATES.txt": OURS["THIRD-PARTY-CRATES.txt"] + "Copyright (c) <year> <owner>"}
 refused("a licence with no holder's name is refused", crates(ONE, blank), "no copyright line")
 sys.exit(0 if all(passed) else 1)
