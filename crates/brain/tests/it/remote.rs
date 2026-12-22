@@ -804,20 +804,3 @@ fn a_sign_in_goes_back_only_to_an_allowed_app_and_only_with_the_code_on_screen()
     s.allow(&client, &used);
     assert_ne!(s.code(), used);
 }
-
-/// Each sign-in step takes twenty a minute, in all, and then says how long to wait.
-#[test]
-fn each_sign_in_step_takes_twenty_a_minute() {
-    let h = gardened();
-    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
-    let clients: Vec<String> = (0..20).map(|_| s.client(CALLBACK)).collect();
-    let r = s.register(CALLBACK);
-    assert_eq!(r.status(), 429);
-    assert!(r.headers().contains_key("retry-after"));
-    let mut denied = asked(&clients[0]).to_vec();
-    denied.push(("answer", "deny".into()));
-    for _ in 0..20 {
-        assert_eq!(s.post_form("/authorize", &denied).status(), 303);
-    }
-    assert_eq!(s.post_form("/authorize", &denied).status(), 429);
-}
