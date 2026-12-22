@@ -1,7 +1,7 @@
 //! The note a conversation or a memory list becomes. Pure: the text and the path depend on the
 //! input alone, never on the clock, the time zone or the machine.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use brain_note::{Frontmatter, Kind, Split};
 use sha2::{Digest, Sha256};
@@ -21,6 +21,8 @@ const EXPORT_MEMORY: &str = "export-memory";
 #[derive(Debug, PartialEq, Eq)]
 pub struct Rendered {
     pub rel: PathBuf,
+    /// Where the first note of its conversation goes: `rel` itself unless this is a later part.
+    pub first: PathBuf,
     pub text: String,
 }
 
@@ -81,6 +83,19 @@ fn note(id: &str, fields: &[(&str, &str)], me: &str, body: &str) -> anyhow::Resu
     Ok(split.render())
 }
 
+/// Where part `n` of the conversation whose first note is `first` goes.
+fn part_rel(first: &Path, n: usize) -> PathBuf {
+    let stem = first.file_stem().unwrap_or_default().to_string_lossy();
+    first.with_file_name(format!("{stem}-{n}.md"))
+}
+
+/// The first note of the conversation `rel` would be a later part of, by its name alone.
+pub(super) fn first_of(rel: &Path) -> Option<PathBuf> {
+    let (stem, n) = rel.file_stem()?.to_str()?.rsplit_once('-')?;
+    let first = rel.with_file_name(format!("{stem}.md"));
+    (part_rel(&first, n.parse().ok()?) == rel).then_some(first)
+}
+
 /// Cuts `text` into pieces of at most `max` bytes, at a line end when there is one.
 fn pieces(text: &str, max: usize) -> Vec<&str> {
     let mut out = Vec::new();
@@ -109,7 +124,7 @@ pub fn conversation(
     conversation_in_parts(provider, c, me, PART_BYTES)
 }
 
-fn conversation_in_parts(
+pub(super) fn conversation_in_parts(
     provider: Provider,
     c: &Conversation,
     me: &str,
@@ -119,11 +134,13 @@ fn conversation_in_parts(
     let seed = format!("{}\0{}", provider.slug(), c.id);
     let digest = sha(seed.as_bytes());
     let started = c.started.and_then(day);
-    let name = format!(
-        "{}-{}",
-        started.as_deref().unwrap_or("undated"),
-        &digest[..16]
-    );
+    let first = PathBuf::from("ai-history")
+        .join(provider.slug())
+        .join(format!(
+            "{}-{}.md",
+            started.as_deref().unwrap_or("undated"),
+            &digest[..16]
+        ));
     let mut turns = String::new();
     for m in &c.messages {
         let who = match m.who {
@@ -161,15 +178,14 @@ fn conversation_in_parts(
             } else {
                 format!("# {shown}\n\n(continued)\n\n{part}")
             };
-            let (file, id) = if n == 1 {
-                (name.clone(), id_of(&seed))
+            let (rel, id) = if n == 1 {
+                (first.clone(), id_of(&seed))
             } else {
-                (format!("{name}-{n}"), id_of(&format!("{seed}\0{n}")))
+                (part_rel(&first, n), id_of(&format!("{seed}\0{n}")))
             };
             Ok(Rendered {
-                rel: PathBuf::from("ai-history")
-                    .join(provider.slug())
-                    .join(format!("{file}.md")),
+                rel,
+                first: first.clone(),
                 text: note(&id, &fields, me, &body)?,
             })
         })
@@ -249,6 +265,7 @@ fn memory_note(
     }
     let rel = memory_rel(provider, name);
     Ok(Rendered {
+        first: rel.clone(),
         rel,
         text: note(&id, &fields, me, &body)?,
     })

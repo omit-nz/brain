@@ -1,13 +1,15 @@
 //! Putting the rendered notes in the vault. A note brain wrote is brought up to date; a note the
 //! person has written in since, or a file brain did not write, is left as it is.
 
-use std::path::Path;
+use std::collections::{BTreeSet, HashMap};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_note::{Split, holds_secret, rel_key, text_of};
 use brain_platform::fs::{Privacy, replace_unchanged};
 
-use super::render::{MADE, Rendered, sha};
+use super::render::{MADE, Rendered, first_of, sha};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
@@ -50,53 +52,121 @@ fn ours(existing: &str) -> bool {
     made == sha(split.render().as_bytes())
 }
 
+/// Whether brain wrote `existing` from a later export than one dated `new`, whoever has written in
+/// it since. An export that cannot be dated never replaces a note that has a date.
+fn later_than(existing: &[u8], new: Option<&str>) -> bool {
+    let Ok(text) = std::str::from_utf8(existing) else {
+        return false;
+    };
+    let brains = matches!(Split::parse(text).fm, Ok(Some(fm)) if text_of(fm.get(MADE)).is_some());
+    brains && modified(text).is_some_and(|have| new.is_none_or(|new| have.as_str() > new))
+}
+
+fn is_ours(existing: &[u8]) -> bool {
+    std::str::from_utf8(existing).is_ok_and(ours)
+}
+
+fn read(root: &Path, rel: &Path) -> anyhow::Result<Option<Vec<u8>>> {
+    match std::fs::read(root.join(rel)) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading {}", rel_key(rel))),
+    }
+}
+
+/// The later parts in the folders `notes` go to, by the first note of their conversation.
+fn parts_there(root: &Path, notes: &[Rendered]) -> anyhow::Result<HashMap<PathBuf, Vec<PathBuf>>> {
+    let folders: BTreeSet<&Path> = notes.iter().filter_map(|n| n.rel.parent()).collect();
+    let mut parts: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+    for folder in folders {
+        let entries = match std::fs::read_dir(root.join(folder)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(e).with_context(|| format!("reading {}", rel_key(folder))),
+        };
+        for entry in entries {
+            let rel = folder.join(entry?.file_name());
+            if let Some(first) = first_of(&rel) {
+                parts.entry(first).or_default().push(rel);
+            }
+        }
+    }
+    for rels in parts.values_mut() {
+        rels.sort();
+    }
+    Ok(parts)
+}
+
+/// Writes `notes`, where the parts of one conversation follow each other. They are judged as one:
+/// when any note of it in the vault is from a later export, none of these is written.
 pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
     let mut out = Outcome::default();
-    for n in notes {
-        let shown = rel_key(&n.rel);
-        if holds_secret(&n.text) {
-            out.withheld.push(shown);
-            continue;
-        }
-        let existing = match std::fs::read(root.join(&n.rel)) {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e).with_context(|| format!("reading {shown}")),
-        };
-        match &existing {
-            None => out.new.push(shown.clone()),
-            Some(bytes) if bytes == n.text.as_bytes() => {
-                out.unchanged += 1;
+    let parts = parts_there(root, notes)?;
+    for group in notes.chunk_by(|a, b| a.first == b.first) {
+        let new = modified(&group[0].text);
+        let existing = group
+            .iter()
+            .map(|n| read(root, &n.rel))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let mut leave = existing
+            .iter()
+            .flatten()
+            .any(|bytes| later_than(bytes, new.as_deref()));
+        let mut left = Vec::new();
+        // A later export may have made more parts than this one does.
+        for rel in parts.get(&group[0].first).into_iter().flatten() {
+            if group.iter().any(|n| n.rel == *rel) {
                 continue;
             }
-            Some(bytes) if std::str::from_utf8(bytes).is_ok_and(ours) => {
-                let have = std::str::from_utf8(bytes).ok().and_then(modified);
-                match (have, modified(&n.text)) {
-                    (Some(have), Some(new)) if have > new => {
-                        out.newer.push(shown);
-                        continue;
-                    }
-                    // An export that cannot be dated never replaces a note that has a date.
-                    (Some(_), None) => {
-                        out.undated.push(shown);
-                        continue;
-                    }
-                    _ => out.updated.push(shown.clone()),
+            if let Some(bytes) = read(root, rel)?
+                && later_than(&bytes, new.as_deref())
+            {
+                leave = true;
+                let list = if is_ours(&bytes) {
+                    &mut left
+                } else {
+                    &mut out.kept
+                };
+                list.push(rel_key(rel));
+            }
+        }
+        for (n, existing) in group.iter().zip(existing) {
+            let shown = rel_key(&n.rel);
+            if holds_secret(&n.text) {
+                out.withheld.push(shown);
+                continue;
+            }
+            match &existing {
+                None if leave => continue,
+                None => out.new.push(shown.clone()),
+                Some(bytes) if bytes == n.text.as_bytes() => {
+                    out.unchanged += 1;
+                    continue;
                 }
+                Some(bytes) if !is_ours(bytes) => {
+                    out.kept.push(shown);
+                    continue;
+                }
+                Some(_) if leave => {
+                    left.push(shown);
+                    continue;
+                }
+                Some(_) => out.updated.push(shown.clone()),
             }
-            Some(_) => {
-                out.kept.push(shown);
-                continue;
-            }
+            replace_unchanged(
+                root,
+                &n.rel,
+                |now| now == existing.as_deref(),
+                n.text.as_bytes(),
+                Privacy::Normal,
+            )
+            .with_context(|| format!("writing {shown}"))?;
         }
-        replace_unchanged(
-            root,
-            &n.rel,
-            |now| now == existing.as_deref(),
-            n.text.as_bytes(),
-            Privacy::Normal,
-        )
-        .with_context(|| format!("writing {shown}"))?;
+        if new.is_some() {
+            out.newer.append(&mut left);
+        } else {
+            out.undated.append(&mut left);
+        }
     }
     Ok(out)
 }
@@ -106,6 +176,7 @@ mod tests {
     use super::*;
     use brain_platform::fs::{Privacy, write_atomic};
 
+    use crate::import::provider::render::conversation_in_parts;
     use crate::import::provider::{Conversation, Message, Provider, Who, conversation};
 
     fn convo(text: &str) -> Conversation {
@@ -306,5 +377,96 @@ mod tests {
         let out = write(dir.path(), &notes).unwrap();
         assert_eq!(out.withheld.len(), 1);
         assert!(!dir.path().join(&notes[0].rel).exists());
+    }
+
+    /// The notes for a conversation of `lines` long lines that say `word`, cut small enough that
+    /// one line fits a note and three do not.
+    fn in_parts(word: &str, lines: usize, updated: Option<i64>) -> Vec<Rendered> {
+        let line = format!("{word} {}\n", "x".repeat(200));
+        let mut c = convo(&line.repeat(lines));
+        c.updated = updated;
+        conversation_in_parts(Provider::ChatGpt, &c, "me", 400).unwrap()
+    }
+
+    const JAN_2: Option<i64> = Some(1_767_312_000);
+    const JAN_3: Option<i64> = Some(1_767_398_400);
+
+    /// Every note in the vault, as one text.
+    fn all(root: &Path) -> String {
+        std::fs::read_dir(root.join("ai-history/chatgpt"))
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn an_older_export_in_more_parts_writes_none_beside_the_newer_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let newer = in_parts("later", 1, JAN_3);
+        let older = in_parts("older", 3, JAN_2);
+        assert!(newer.len() == 1 && older.len() > 1);
+        write(dir.path(), &newer).unwrap();
+        let out = write(dir.path(), &older).unwrap();
+        assert!(!all(dir.path()).contains("older"), "{out:?}");
+        assert_eq!(out.newer, [rel_key(&newer[0].rel)]);
+        assert_eq!((out.new.len(), out.updated.len()), (0, 0), "{out:?}");
+    }
+
+    #[test]
+    fn an_older_export_leaves_a_newer_one_whose_first_part_is_gone_or_edited() {
+        for edit in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let newer = in_parts("later", 3, JAN_3);
+            write(dir.path(), &newer).unwrap();
+            let first = dir.path().join(&newer[0].rel);
+            if edit {
+                let mine = format!("{}mine\n", std::fs::read_to_string(&first).unwrap());
+                write_atomic(dir.path(), &newer[0].rel, mine.as_bytes(), Privacy::Normal).unwrap();
+            } else {
+                std::fs::remove_file(&first).unwrap();
+            }
+            // One note where the newer export made several, so the later part is not among its own.
+            let out = write(dir.path(), &in_parts("older", 1, JAN_2)).unwrap();
+            assert!(!all(dir.path()).contains("older"), "{out:?}");
+            assert_eq!((out.new.len(), out.updated.len()), (0, 0), "{out:?}");
+            assert_eq!(out.kept.len(), usize::from(edit), "{out:?}");
+            let rest: Vec<String> = newer[1..].iter().map(|n| rel_key(&n.rel)).collect();
+            assert_eq!(out.newer, rest);
+        }
+    }
+
+    #[test]
+    fn an_older_export_adds_no_part_to_a_newer_note_the_person_wrote_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let newer = in_parts("later", 1, JAN_3);
+        write(dir.path(), &newer).unwrap();
+        let mine = format!("{}mine\n", newer[0].text);
+        write_atomic(dir.path(), &newer[0].rel, mine.as_bytes(), Privacy::Normal).unwrap();
+        let out = write(dir.path(), &in_parts("older", 3, JAN_2)).unwrap();
+        assert_eq!(all(dir.path()), mine);
+        assert_eq!(out.kept, [rel_key(&newer[0].rel)]);
+        assert!(out.new.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn an_undated_export_in_more_parts_writes_none_beside_a_dated_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let dated = in_parts("dated", 1, JAN_3);
+        write(dir.path(), &dated).unwrap();
+        let out = write(dir.path(), &in_parts("undated", 3, None)).unwrap();
+        assert!(!all(dir.path()).contains("undated"), "{out:?}");
+        assert_eq!(out.undated, [rel_key(&dated[0].rel)]);
+        assert!(out.new.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn a_later_export_in_more_parts_is_written_whole_over_an_older_note() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), &in_parts("older", 1, JAN_2)).unwrap();
+        let newer = in_parts("later", 3, JAN_3);
+        let out = write(dir.path(), &newer).unwrap();
+        assert!(!all(dir.path()).contains("older"), "{out:?}");
+        assert_eq!(out.updated.len(), 1, "{out:?}");
+        assert_eq!(out.new.len(), newer.len() - 1, "{out:?}");
     }
 }
