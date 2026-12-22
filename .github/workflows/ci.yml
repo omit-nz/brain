@@ -67,6 +67,11 @@ jobs:
           New-Item -ItemType Directory -Force D:\t | Out-Null
           "TMP=D:\t" >> $env:GITHUB_ENV
           "TEMP=D:\t" >> $env:GITHUB_ENV
+      # OpenSSL, built from source for SQLCipher, is configured by a full Perl; the one first on
+      # the path in Git's shell lacks modules it needs.
+      - name: Perl for OpenSSL
+        if: matrix.os == 'windows-2025'
+        run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >>"$GITHUB_ENV"
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo nextest run --workspace --locked
