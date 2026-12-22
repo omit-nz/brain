@@ -213,10 +213,6 @@ fn pre_write() -> anyhow::Result<Option<String>> {
     let decision = pre_write::decide(&guard, &payload()?, exists, pre_write::resolved);
     Ok(match decision {
         pre_write::Decision::Pass => None,
-        pre_write::Decision::Counted(kind) => {
-            pre_write::count(&dirs.data, kind);
-            None
-        }
         pre_write::Decision::Deny(kind) => Some(pre_write::deny_json(kind)),
     })
 }

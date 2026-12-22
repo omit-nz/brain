@@ -48,7 +48,7 @@ fn shell(cwd: &str, refused: &[&str], passed: &[&str]) {
 }
 
 #[test]
-fn a_new_file_is_refused_and_an_edit_of_one_that_is_not_an_index_is_counted() {
+fn a_new_file_is_refused_and_an_edit_of_one_that_is_not_an_index_passes() {
     assert_eq!(
         file("Write", &format!("{MEM}/x.md"), false),
         Decision::Deny(Kind::Memory)
@@ -57,15 +57,9 @@ fn a_new_file_is_refused_and_an_edit_of_one_that_is_not_an_index_is_counted() {
         file("Write", "/home/pat/notes/a/x.md", false),
         Decision::Deny(Kind::Vault)
     );
-    assert_eq!(
-        file("Write", &format!("{MEM}/x.md"), true),
-        Decision::Counted(Kind::Memory)
-    );
+    assert_eq!(file("Write", &format!("{MEM}/x.md"), true), Decision::Pass);
     for tool in ["Edit", "MultiEdit"] {
-        assert_eq!(
-            file(tool, "/home/pat/notes/x.md", true),
-            Decision::Counted(Kind::Vault)
-        );
+        assert_eq!(file(tool, "/home/pat/notes/x.md", true), Decision::Pass);
     }
     assert_eq!(file("Write", "/home/pat/shop/x.md", false), Decision::Pass);
     assert_eq!(
@@ -75,7 +69,7 @@ fn a_new_file_is_refused_and_an_edit_of_one_that_is_not_an_index_is_counted() {
 }
 
 #[test]
-fn a_hand_edit_of_a_memory_index_is_refused_and_not_counted() {
+fn a_hand_edit_of_a_memory_index_is_refused() {
     for name in ["MEMORY.md", "_index_user.md", "_brain_project.md"] {
         let path = format!("{MEM}/{name}");
         for tool in ["Edit", "MultiEdit"] {
@@ -94,7 +88,7 @@ fn a_hand_edit_of_a_memory_index_is_refused_and_not_counted() {
     // In the vault the name is no index.
     assert_eq!(
         file("Edit", "/home/pat/notes/MEMORY.md", true),
-        Decision::Counted(Kind::Vault)
+        Decision::Pass
     );
 }
 
@@ -129,7 +123,7 @@ fn a_memory_folder_is_only_one_of_brains_own_places() {
 fn the_config_adds_folders_from_home_and_an_empty_entry_names_nothing() {
     assert_eq!(
         file("Write", "/home/pat/extra/a.md", false),
-        Decision::Deny(Kind::Vault)
+        Decision::Deny(Kind::Folder)
     );
     assert_eq!(
         file("Write", "/home/pat/shop/extra/a.md", false),
@@ -188,6 +182,14 @@ fn the_refusal_names_only_commands_that_exist() {
         reason.contains("Tell the person what you wanted to save"),
         "{reason}"
     );
+    let vault = deny_json(Kind::Vault);
+    for named in ["`brain add`", "capture tool", "correct tool"] {
+        assert!(vault.contains(named), "{vault}");
+    }
+    for command in vault.split("`brain ").skip(1) {
+        let name = command.split([' ', '`']).next().unwrap();
+        assert!(crate::cli::is_command(name), "no command `{name}`");
+    }
 }
 
 #[test]
@@ -251,6 +253,7 @@ fn each_simple_command_is_read_with_its_quotes_and_home() {
             "ls\nrm @M/x.md",
             "(rm @M/x.md)",
             "if true; then rm @M/x.md; fi",
+            "if false; then ls; elif rm @M/x.md; then ls; fi",
             "sudo rm @M/x.md",
             "A=1 rm @M/x.md",
             "rm '/home/pat/notes/a b.md'",
@@ -295,26 +298,173 @@ fn what_the_shell_reader_cannot_read_names_nothing() {
 
 #[test]
 fn a_long_hostile_line_ends_without_a_panic() {
-    let parts = [
-        "$(", ")", "`", "'", "\"", "\\", ">", "<<", "&>", ";", "|", "#", "\n", "~", "-t",
-    ];
-    let line: String = (0..200_000)
-        .map(|i| parts[(i * 7 + i / 3) % parts.len()])
-        .collect();
-    for cwd in [SHOP, VAULT, ""] {
-        let _ = run(&guard(), "Bash", json!({ "command": line }), cwd, false);
-    }
-    let unclosed = format!("rm {VAULT}/a.md; {}", "$(".repeat(100_000));
+    let mixed = |parts: &[&str]| -> String {
+        let at = |i: usize| parts[(i * 7 + i / 3) % parts.len()];
+        (0..50_000).map(at).collect()
+    };
+    // No quote and no `$(`, which would swallow the rest: this one reaches the judge all along.
+    let plain = mixed(&[
+        "rm ", "cp ", "a.md", " ", "-t", "~", ">", "&>", ";", "|", ")", "\n", "\\", "#", "2>",
+    ]);
+    let judged = std::cell::Cell::new(0);
+    let payload = json!({"tool_name": "Bash", "tool_input": {"command": &plain}, "cwd": SHOP});
+    let resolve = |p: &str| {
+        judged.set(judged.get() + 1);
+        p.to_string()
+    };
+    decide(&guard(), &payload.to_string(), |_| false, resolve);
+    assert!(judged.get() > 1_000, "{} paths judged", judged.get());
+
+    let quoted = mixed(&[
+        "$(", ")", "`", "'", "\"", "\\", ">", "<<", "&>", ";", "|", "#", "\n", "~", "-t", "((",
+        "[[ ", " ]]",
+    ]);
+    let unclosed = format!("rm /tmp/a; {}", "$(".repeat(100_000));
+    let quoted_unclosed = format!("rm /tmp/a \"{}", "$(".repeat(100_000));
     let open = format!("rm '{VAULT}/{}", "a ".repeat(100_000));
+    for line in [&plain, &quoted, &unclosed, &quoted_unclosed, &open] {
+        for cwd in [SHOP, VAULT, ""] {
+            let _ = run(&guard(), "Bash", json!({ "command": line }), cwd, false);
+        }
+    }
     assert_eq!(
         run(&guard(), "Bash", json!({ "command": open }), SHOP, false),
         Decision::Pass
     );
-    let _ = run(
-        &guard(),
-        "Bash",
-        json!({ "command": unclosed }),
+}
+
+#[test]
+fn a_path_too_long_to_open_is_taken_as_it_is() {
+    let long = "/a".repeat(100_000);
+    assert_eq!(resolved(&long), long);
+}
+
+#[test]
+fn an_empty_suffix_of_sed_in_place_is_no_operand() {
+    shell(
+        "@V",
+        &["sed -i '' s/a/b/ a.md"],
+        &["sed -i '' s/a/b/ /tmp/a"],
+    );
+}
+
+#[test]
+fn a_relative_word_names_nothing_after_the_line_changes_folder() {
+    shell(
+        "@V",
+        &[
+            "cd /tmp && rm @V/a.md",
+            "cd /tmp && rm ~/notes/a.md",
+            "cd /tmp && rm $HOME/notes/a.md",
+            "rm a.md && cd /tmp",
+        ],
+        &[
+            "cd /tmp && rm a.md",
+            "cd /tmp/build && rm -rf dist",
+            "pushd /tmp; echo x > a.md",
+            "popd; rm a.md",
+        ],
+    );
+}
+
+#[test]
+fn a_word_after_two_dashes_is_an_operand() {
+    shell("@V", &["rm -- -a.md"], &[]);
+}
+
+#[test]
+fn a_sed_script_given_by_option_is_no_operand() {
+    shell(
+        "@V",
+        &[],
+        &[
+            "sed -i -e s/a/b/ -e s/c/d/ /tmp/a",
+            "sed -i -f one.sed -f two.sed /tmp/a",
+        ],
+    );
+}
+
+#[test]
+fn a_sed_script_joined_to_its_option_leaves_every_operand_a_file() {
+    shell("@V", &["sed -i --expression=s/a/b/ a.md"], &[]);
+}
+
+#[test]
+fn a_redirect_of_both_streams_does_not_end_the_command() {
+    shell(SHOP, &["rm &>/dev/null @V/a.md"], &[]);
+}
+
+#[test]
+fn a_substitution_in_double_quotes_is_not_followed() {
+    shell(
         SHOP,
-        false,
+        &[
+            "echo \"$(ls)\" > @V/a.md",
+            "echo \"$(ls)\"; rm @V/a.md",
+            "rm @V/a.md && git commit -m \"$(cat <<'EOF'\nwords\nEOF\n)\"",
+        ],
+        &[
+            "git commit -m \"$(cat <<'EOF'\nNo \"echo x > @V/a.md\" here\nEOF\n)\"",
+            "git commit -m \"$(cat <<'EOF'\n1) No \"echo x > @V/a.md\" here\nEOF\n)\"",
+            "echo \"$(echo \"a > @V/a.md\")\"",
+        ],
+    );
+}
+
+#[test]
+fn the_value_of_an_option_is_no_operand() {
+    shell(
+        "@V",
+        &["touch -r /tmp/ref f", "mkdir -m 755 d", "cp -rt @V /tmp/a"],
+        &[
+            "touch -r ref /tmp/f",
+            "touch -t 202601010000 /tmp/x",
+            "touch -cd yesterday /tmp/x",
+            "mkdir -m 755 /tmp/d",
+            "mkdir -pm 755 /tmp/d",
+            "cp -rt /tmp @V/dir",
+        ],
+    );
+}
+
+#[test]
+fn a_comparison_is_no_redirect() {
+    shell(
+        "@V",
+        &[
+            "(( a > b )) && rm a.md",
+            "[[ $x > y ]] && rm a.md",
+            "[[ $x > y ]]; echo x > a.md",
+            "echo [[ > a.md",
+        ],
+        &[
+            "(( a > b ))",
+            "if (( a > b )); then ls; fi",
+            "[[ $x > y ]]",
+            "if [[ $x > y && a > b ]]; then ls; fi",
+        ],
+    );
+}
+
+#[test]
+fn a_folder_the_config_names_is_not_told_to_use_brain_add() {
+    let Decision::Deny(kind) = file("Write", "/home/pat/extra/a.md", false) else {
+        panic!("not refused");
+    };
+    let said = deny_json(kind);
+    assert!(said.contains("brain keeps this folder"), "{said}");
+    assert!(!said.contains("brain add"), "{said}");
+    // A memory folder inside one is still a memory folder, with its index.
+    let guard = Guard::new(
+        Path::new(HOME),
+        None,
+        None,
+        &[Path::new(".claude")],
+        &[] as &[&Path],
+    );
+    let index = json!({ "file_path": format!("{MEM}/MEMORY.md") });
+    assert_eq!(
+        run(&guard, "Edit", index, SHOP, true),
+        Decision::Deny(Kind::Memory)
     );
 }

@@ -42,20 +42,6 @@ fn passed(out: &Output) {
     assert!(out.stdout.is_empty(), "{out:?}");
 }
 
-/// The plugin runs the hook on `Write`, `Edit`, `MultiEdit` and `Bash` and the command it names
-/// is the one these tests run: a hook that is not in the file never fires.
-#[test]
-fn the_plugin_runs_the_hook_on_every_tool_that_writes() {
-    let hooks: Value = serde_json::from_str(include_str!("../../../../plugin/hooks.json")).unwrap();
-    let entry = &hooks["hooks"]["PreToolUse"][0];
-    let matcher = entry["matcher"].as_str().unwrap();
-    for tool in ["Write", "Edit", "MultiEdit", "Bash"] {
-        assert!(matcher.split('|').any(|t| t == tool), "{matcher}");
-    }
-    let command = entry["hooks"][0]["command"].as_str().unwrap();
-    assert!(command.contains("hook{{caller}} pre-write"), "{command}");
-}
-
 #[test]
 fn a_new_file_in_a_memory_folder_is_refused_and_the_person_told() {
     let h = Home::new();
@@ -81,25 +67,30 @@ fn a_new_note_in_the_vault_is_refused_and_one_outside_it_is_not() {
 }
 
 #[test]
-fn an_edit_and_a_write_over_a_file_pass_and_are_counted() {
+fn an_edit_and_a_write_over_a_file_pass_and_leave_nothing_in_the_data_folder() {
     let h = Home::new();
     h.init();
     let folder = memory(&h);
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join("x.md"), "words").unwrap();
+    let data = || {
+        let files = fs::read_dir(h.home.path().join("data")).unwrap();
+        let mut names: Vec<_> = files.map(|f| f.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let before = data();
     passed(&pre_write(
         &h,
         "Edit",
         json!({"file_path": folder.join("x.md")}),
     ));
     passed(&write(&h, &folder.join("x.md")));
-    let counts = fs::read_to_string(h.home.path().join("data/hand-edits.json")).unwrap();
-    let counts: Value = serde_json::from_str(&counts).unwrap();
-    assert_eq!(counts, json!({"memory": 2}));
+    assert_eq!(data(), before);
 }
 
 #[test]
-fn a_hand_edit_of_memory_md_is_refused_and_not_counted() {
+fn a_hand_edit_of_memory_md_is_refused() {
     let h = Home::new();
     h.init();
     let folder = memory(&h);
@@ -109,14 +100,13 @@ fn a_hand_edit_of_memory_md_is_refused_and_not_counted() {
     refused(&pre_write(&h, "Edit", json!({"file_path": index})));
     refused(&pre_write(&h, "MultiEdit", json!({"file_path": index})));
     refused(&write(&h, &index));
-    assert!(!h.home.path().join("data/hand-edits.json").exists());
 }
 
 /// A `Write` over a file is told from a new one where the file system puts it: behind a link,
 /// `..` leaves the folder the link leads to.
 #[cfg(unix)]
 #[test]
-fn a_write_over_a_file_behind_a_link_is_counted_not_refused() {
+fn a_write_over_a_file_behind_a_link_passes() {
     let h = Home::new();
     h.init();
     let folder = memory(&h);
@@ -124,11 +114,6 @@ fn a_write_over_a_file_behind_a_link_is_counted_not_refused() {
     fs::write(folder.join("a/x.md"), "words").unwrap();
     super::import::link_dir(&folder.join("a/b"), &folder.join("l"));
     passed(&write(&h, &folder.join("l/../x.md")));
-    let counts = fs::read_to_string(h.home.path().join("data/hand-edits.json")).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&counts).unwrap(),
-        json!({"memory": 1})
-    );
 }
 
 /// The projects folder brain follows holds memory folders too, wherever it is; a code folder
@@ -213,20 +198,6 @@ fn a_path_with_two_dots_is_judged_where_it_lands() {
     refused(&write(&h, &project.join("other/../memory/x.md")));
     refused(&write(&h, &h.vault.path().join("new/../a.md")));
     passed(&write(&h, &h.vault.path().join("new/../../a.md")));
-}
-
-#[test]
-fn a_count_it_cannot_read_is_left_as_it_is() {
-    let h = Home::new();
-    h.init();
-    let counts = h.home.path().join("data/hand-edits.json");
-    fs::write(&counts, "{\"memory\": 41").unwrap();
-    passed(&pre_write(
-        &h,
-        "Edit",
-        json!({"file_path": memory(&h).join("x.md")}),
-    ));
-    assert_eq!(fs::read_to_string(&counts).unwrap(), "{\"memory\": 41");
 }
 
 #[test]

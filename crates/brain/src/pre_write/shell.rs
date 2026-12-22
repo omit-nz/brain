@@ -2,8 +2,11 @@
 //! simple command (split on `;`, `&&`, `||`, `|`, `&`, parentheses and new lines) writes to its
 //! redirect targets, the operands of `tee`, `rm`, `touch` and `mkdir`, the destination of `cp`
 //! and `mv`, and the files of `sed -i`. Nothing else is read: no variable but `$HOME`, no command
-//! substitution, no `cd`, no script. A word it cannot read, or a line with a quote left open,
-//! names nothing.
+//! substitution, no script. After a `cd`, `pushd` or `popd` a relative word names nothing. A word
+//! it cannot read, or a line with a quote left open, names nothing.
+
+use std::iter::Peekable;
+use std::str::Chars;
 
 use super::{Guard, Kind, absolute, normalise, slashed};
 
@@ -18,8 +21,8 @@ enum Token {
 
 /// Words that start a simple command and are none themselves.
 const LEADS: &[&str] = &[
-    "sudo", "command", "nohup", "exec", "time", "!", "{", "then", "do", "else", "if", "while",
-    "until",
+    "sudo", "command", "nohup", "exec", "time", "!", "{", "then", "do", "else", "elif", "if",
+    "while", "until",
 ];
 
 /// The kind of kept folder a command line writes into, by the rules above.
@@ -30,8 +33,10 @@ pub fn judge(
     resolve: &dyn Fn(&str) -> String,
 ) -> Option<Kind> {
     let home = guard.home.first().map_or("", String::as_str);
-    let cwd = normalise(&slashed(cwd));
-    let at = |word: &str| {
+    let mut cwd = normalise(&slashed(cwd));
+    // Inside `[[ ]]`, where `>` compares; `&&` in it splits the line, so it outlives a command.
+    let mut test = false;
+    let at = |word: &str, cwd: &str| {
         let word = slashed(&expand(word, home));
         if word.is_empty() || word.contains(['$', '`']) {
             return None;
@@ -48,21 +53,30 @@ pub fn judge(
         let mut tokens = tokens.iter().peekable();
         while let Some(token) = tokens.next() {
             if let Token::Word(w) = token {
+                let first = words.iter().all(|w| LEADS.contains(w));
+                test = w != "]]" && (test || (first && w == "[["));
                 words.push(w.as_str());
             } else if let Some(Token::Word(w)) = tokens.next_if(|t| matches!(t, Token::Word(_)))
                 && *token == Token::To
+                && !test
             {
                 targets.push(w.as_str());
             }
         }
         // `>&2` and `2>&1` copy a stream: the word is its number.
         targets.retain(|t| !(*t == "-" || t.chars().all(|c| c.is_ascii_digit())));
-        targets.into_iter().chain(written(&words)).find_map(at)
+        let (name, rest) = named(&words);
+        let mut writes = targets.into_iter().chain(written(name, rest));
+        let kind = writes.find_map(|w| at(w, &cwd));
+        if matches!(name, "cd" | "pushd" | "popd") {
+            cwd.clear();
+        }
+        kind
     })
 }
 
-/// The operands a simple command writes, by its name.
-fn written<'a>(words: &[&'a str]) -> Vec<&'a str> {
+/// The name of a simple command, without its folder or what leads it, and its arguments.
+fn named<'a, 'b>(words: &'b [&'a str]) -> (&'a str, &'b [&'a str]) {
     let assignment = |w: &&str| {
         w.split_once('=').is_some_and(|(name, _)| {
             name.starts_with(|c: char| c.is_alphabetic() || c == '_')
@@ -73,17 +87,25 @@ fn written<'a>(words: &[&'a str]) -> Vec<&'a str> {
         .iter()
         .take_while(|w| LEADS.contains(w) || assignment(w));
     let Some((first, rest)) = words[lead.count()..].split_first() else {
-        return Vec::new();
+        return ("", &[]);
     };
-    let name = first.rsplit(['/', '\\']).next().unwrap_or(first);
+    (first.rsplit(['/', '\\']).next().unwrap_or(first), rest)
+}
+
+/// The operands a simple command writes, by its name.
+fn written<'a>(name: &str, rest: &[&'a str]) -> Vec<&'a str> {
     let (mut operands, mut target, mut in_place, mut scripted) = (Vec::new(), None, false, false);
     let mut rest = rest.iter().copied();
     while let Some(word) = rest.next() {
         if word == "--" {
             operands.extend(rest.by_ref());
         } else if word.len() > 1 && word.starts_with('-') {
+            // The last letter of `-rt` or `-pm` is the one that takes the next word.
+            let last = word.chars().last().filter(|_| !word.starts_with("--"));
             match (name, word) {
-                ("cp" | "mv", "-t") => target = rest.next(),
+                ("cp" | "mv", _) if last == Some('t') => target = rest.next(),
+                ("touch", _) if matches!(last, Some('r' | 't' | 'd')) => _ = rest.next(),
+                ("mkdir", _) if last == Some('m') => _ = rest.next(),
                 ("cp" | "mv", w) => {
                     target = w.strip_prefix("--target-directory=").or(target);
                 }
@@ -102,6 +124,8 @@ fn written<'a>(words: &[&'a str]) -> Vec<&'a str> {
             operands.push(word);
         }
     }
+    // `sed -i ''` on a Mac: the empty word is the suffix, no file.
+    operands.retain(|o| !o.is_empty());
     match name {
         "rm" | "touch" | "mkdir" | "tee" => operands,
         "cp" | "mv" => target.or(operands.last().copied()).into_iter().collect(),
@@ -121,7 +145,8 @@ fn expand(word: &str, home: &str) -> String {
 
 /// The simple commands of a line, by their tokens; none when a quote is left open. A command
 /// substitution stays inside its word, which then names nothing. A here-document's body, and
-/// everything after the line that starts one, is not read.
+/// everything after the line that starts one, is not read; nor is anything after one that a quoted
+/// substitution holds.
 fn commands(line: &str) -> Option<Vec<Vec<Token>>> {
     let mut out: Vec<Vec<Token>> = vec![Vec::new()];
     let mut word: Option<String> = None;
@@ -157,6 +182,14 @@ fn commands(line: &str) -> Option<Vec<Vec<Token>>> {
                             e @ ('"' | '\\' | '$' | '`') => w.push(e),
                             e => w.extend(['\\', e]),
                         },
+                        '$' if chars.peek() == Some(&'(') => {
+                            let from = w.len();
+                            w.push('$');
+                            group(&mut chars, w);
+                            if w[from..].contains("<<") {
+                                return Some(out);
+                            }
+                        }
                         q => w.push(q),
                     }
                 }
@@ -168,18 +201,11 @@ fn commands(line: &str) -> Option<Vec<Vec<Token>>> {
             '$' if chars.peek() == Some(&'(') => {
                 let w = word.get_or_insert_default();
                 w.push(c);
-                let mut depth = 0usize;
-                for s in chars.by_ref() {
-                    w.push(s);
-                    match s {
-                        '(' => depth += 1,
-                        ')' => depth -= 1,
-                        _ => {}
-                    }
-                    if depth == 0 {
-                        break;
-                    }
-                }
+                group(&mut chars, w);
+            }
+            // `(( a > b ))` is arithmetic.
+            '(' if word.is_none() && chars.peek() == Some(&'(') => {
+                group(&mut chars, &mut String::new());
             }
             '#' if word.is_none() => while chars.next_if(|c| *c != '\n').is_some() {},
             '>' | '<' => {
@@ -216,4 +242,20 @@ fn commands(line: &str) -> Option<Vec<Vec<Token>>> {
     }
     flush(&mut out, &mut word);
     Some(out)
+}
+
+/// Moves a group that starts at `(` into `word`, up to the `)` that closes it.
+fn group(chars: &mut Peekable<Chars>, word: &mut String) {
+    let mut depth = 0usize;
+    for c in chars {
+        word.push(c);
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            break;
+        }
+    }
 }

@@ -5,19 +5,18 @@
 //! it off: the config only names more folders and the paths inside them that stay open.
 //!
 //! A new file is refused, and so is an edit of a memory index (`MEMORY.md`, or a name that starts
-//! with `_`). Any other `Edit`, and a `Write` over a file that exists, pass and are counted: a
-//! correction is never blocked until brain has a command for it. A shell command is read in
-//! `shell`, as a net for the obvious writes, not a wall.
+//! with `_`). Any other `Edit`, and a `Write` over a file that exists, pass: a correction is never
+//! blocked until brain has a command for it. A shell command is read in `shell`, as a net for the
+//! obvious writes, not a wall.
 
 mod shell;
 
-use std::io::ErrorKind;
 use std::path::Path;
 
-use brain_platform::fs::{Privacy, write_atomic};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::memory_trim::INDEX;
 use crate::setup;
 
 /// Where a protected path is, so the refusal fits it.
@@ -25,13 +24,13 @@ use crate::setup;
 pub enum Kind {
     Memory,
     Vault,
+    /// A folder the config names.
+    Folder,
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Decision {
     Pass,
-    /// Passed, and counted: an edit by hand into a folder of this kind.
-    Counted(Kind),
     Deny(Kind),
 }
 
@@ -95,12 +94,8 @@ impl Guard {
     }
 
     fn kind_of(&self, path: &str) -> Option<Kind> {
-        if self
-            .vault
-            .iter()
-            .chain(&self.more)
-            .any(|f| below(path, f).is_some())
-        {
+        let under = |folders: &[String]| folders.iter().any(|f| below(path, f).is_some());
+        if under(&self.vault) {
             return Some(Kind::Vault);
         }
         // What is below a projects root: `<project>/memory`, and anything inside it.
@@ -110,13 +105,14 @@ impl Guard {
             config.then_some(rest)?.strip_prefix("projects/")
         });
         let followed = self.projects.iter().filter_map(|p| below(path, p));
-        claude
-            .chain(followed)
-            .any(|rest| {
-                let mut parts = rest.split('/');
-                parts.next().is_some_and(|p| !p.is_empty()) && parts.next() == Some("memory")
-            })
-            .then_some(Kind::Memory)
+        let memory = claude.chain(followed).any(|rest| {
+            let mut parts = rest.split('/');
+            parts.next().is_some_and(|p| !p.is_empty()) && parts.next() == Some("memory")
+        });
+        if memory {
+            return Some(Kind::Memory);
+        }
+        under(&self.more).then_some(Kind::Folder)
     }
 }
 
@@ -133,7 +129,7 @@ fn below<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
 /// lines into (`_index_*`, `_brain_*`).
 fn index(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
-    name == "MEMORY.md" || name.starts_with('_')
+    name == INDEX || name.starts_with('_')
 }
 
 fn slashed(text: &str) -> String {
@@ -194,44 +190,16 @@ pub fn decide(
     });
     match (p.tool_name.as_str(), given, judged) {
         (_, _, Some((None, _))) => Decision::Pass,
-        ("Write", Some(given), Some((Some(kind), index))) if exists(given) && !index => {
-            Decision::Counted(kind)
+        ("Write", Some(given), Some((Some(kind), index))) if index || !exists(given) => {
+            Decision::Deny(kind)
         }
-        ("Write", _, Some((Some(kind), _))) => Decision::Deny(kind),
-        ("Edit" | "MultiEdit", _, Some((Some(kind), index))) => match index {
-            true => Decision::Deny(kind),
-            false => Decision::Counted(kind),
-        },
+        ("Edit" | "MultiEdit", _, Some((Some(kind), true))) => Decision::Deny(kind),
         ("Bash", _, _) => match p.tool_input.get("command").and_then(Value::as_str) {
             Some(command) => shell::judge(guard, command, &p.cwd, &resolve)
                 .map_or(Decision::Pass, Decision::Deny),
             None => Decision::Pass,
         },
         _ => Decision::Pass,
-    }
-}
-
-const COUNTS: &str = "hand-edits.json";
-
-/// Adds one to how many edits by hand passed into a folder of this kind: only the count, never
-/// a path or a word. Two hooks at once can lose a count; nothing reads it for more than a rate.
-pub fn count(data: &Path, kind: Kind) {
-    let read = match std::fs::read(data.join(COUNTS)) {
-        Ok(bytes) => serde_json::from_slice(&bytes).ok(),
-        Err(e) => (e.kind() == ErrorKind::NotFound).then(Default::default),
-    };
-    // What cannot be read is left as it is, never started again from nothing.
-    let Some(mut counts): Option<serde_json::Map<String, Value>> = read else {
-        return;
-    };
-    let key = match kind {
-        Kind::Memory => "memory",
-        Kind::Vault => "vault",
-    };
-    let n = counts.get(key).and_then(Value::as_u64).unwrap_or(0) + 1;
-    counts.insert(key.into(), n.into());
-    if let Ok(bytes) = serde_json::to_vec(&counts) {
-        let _ = write_atomic(data, Path::new(COUNTS), &bytes, Privacy::Private);
     }
 }
 
@@ -243,6 +211,9 @@ pub fn deny_json(kind: Kind) -> String {
         }
         Kind::Vault => {
             "brain keeps this vault: add a note with `brain add` or the capture tool, and change one with the correct tool. Do not write into it by hand. brain has no command yet to remove or move a note: leave it and tell the person."
+        }
+        Kind::Folder => {
+            "brain keeps this folder: do not write, move or remove its files by hand. Tell the person what you wanted to save."
         }
     };
     json!({"hookSpecificOutput": {

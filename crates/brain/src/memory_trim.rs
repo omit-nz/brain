@@ -36,7 +36,8 @@ const COPIES: &str = "memory-trim";
 /// How many copies of one file are kept: the first, and the newest after it.
 const KEPT: usize = 20;
 const ASK_AGAIN: SignedDuration = SignedDuration::from_hours(30 * 24);
-const INDEX: &str = "MEMORY.md";
+/// The index of a project's memory folder.
+pub const INDEX: &str = "MEMORY.md";
 
 const TITLE: &str = "brain";
 const QUESTION: &str = "Claude Code only loads the start of a project's memory index, and one \

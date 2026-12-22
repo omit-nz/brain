@@ -4,8 +4,7 @@ Each time Claude Code calls `brain hook`, brain records what it read and what it
 step can be read and replayed later on the same machine. Two calls are the exceptions. `brain hook post-write`,
 which checks a note Claude Code has just written, records nothing and keeps no copy of what it
 was given. `brain hook pre-write`, which refuses a write by hand into your notes folder or a memory
-folder, records no run either; for an edit by hand it lets through, it adds one to a count in
-`hand-edits.json` in brain's data folder, never a path or a word.
+folder, records nothing either.
 
 Before brain is set up neither a hook nor a tool call is recorded. On a brain made by `brain init` and never set up, the offer of setup is a step of the session-start run.
 
