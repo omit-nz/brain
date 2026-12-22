@@ -598,6 +598,10 @@ fn a_secret_running_into_an_address_is_still_hidden() {
         scrub_title("password=\"hunter2 https://a.com\" saved"),
         "password=\"[SECRET]\" saved"
     );
+    assert_eq!(
+        scrub_title("password=\"abc://hunter2\""),
+        "password=\"[SECRET]\""
+    );
     let begin = armour("BEGIN", "");
     let title = format!("{begin}\nMIIEvQIBADANBgkq\nhttps://a.com/x tail");
     let kept = scrub_title(&title);

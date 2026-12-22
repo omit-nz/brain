@@ -64,19 +64,9 @@ pub fn scrub_title(s: &str) -> String {
     for url in &urls {
         blanked.replace_range(url.clone(), &" ".repeat(url.len()));
     }
-    // A span wholly inside an address is the address's to cut. One that runs into an address
-    // takes the address with it, so no part of the secret or the address is kept.
     let mut spans: Vec<(Range<usize>, String)> = scan(&blanked)
         .into_iter()
-        .filter(|(r, _)| !urls.iter().any(|u| u.start <= r.start && r.end <= u.end))
-        .map(|(mut r, label)| {
-            for u in &urls {
-                if r.start < u.end && u.start < r.end {
-                    r = r.start.min(u.start)..r.end.max(u.end);
-                }
-            }
-            (r, label.to_string())
-        })
+        .map(|(r, label)| (r, label.to_string()))
         .collect();
     spans.extend(urls.into_iter().map(|u| (u.clone(), scrub_url(&s[u]))));
     spans.sort_by_key(|(r, _)| (r.start, Reverse(r.end)));
