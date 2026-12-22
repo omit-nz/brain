@@ -18,6 +18,10 @@ pub(super) fn home(path: &str) -> String {
     xml(&format!("{path}{}", "\\".repeat(slashes))).replace("&quot;", "\"")
 }
 
+/// What `/query /hresult` exits with when there is no such task (`ERROR_FILE_NOT_FOUND`), whatever
+/// language its message is in.
+const NOT_FOUND: i32 = 0x8007_0002_u32 as i32;
+
 fn name(item: Item) -> &'static str {
     match item {
         Item::Daemon => "brain",
@@ -125,9 +129,12 @@ pub(super) fn unload(service: &Service, item: Item) -> io::Result<()> {
     // A task that is not running has nothing to end.
     let _ = service.run(&["/end", "/tn", name(item)]);
     let deleted = service.run(&["/delete", "/tn", name(item), "/f"]);
-    // One deleted by hand leaves only its file to clear.
-    if deleted.is_err() && service.run(&["/query", "/tn", name(item)]).is_ok() {
-        return deleted;
+    if deleted.is_err() {
+        // One deleted by hand leaves only its file to clear; any other failure leaves the task.
+        let found = service.output(&["/query", "/tn", name(item), "/hresult"])?;
+        if found.status.code() != Some(NOT_FOUND) {
+            return deleted;
+        }
     }
     remove(&service.file(item))
 }

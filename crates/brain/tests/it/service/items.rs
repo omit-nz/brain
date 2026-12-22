@@ -448,7 +448,7 @@ fn stop_after_the_item_is_gone_clears_the_file() {
     // As a task deleted by hand answers.
     fs::write(
         s.stub.path(),
-        "@if \"%1\"==\"/delete\" exit /b 1\r\n@if \"%1\"==\"/query\" exit /b 1\r\n@exit /b 0\r\n",
+        "@if \"%1\"==\"/delete\" exit /b 1\r\n@if \"%1\"==\"/query\" exit /b -2147024894\r\n@exit /b 0\r\n",
     )
     .unwrap();
     items(&s, None).stop(Item::Daemon).unwrap();
