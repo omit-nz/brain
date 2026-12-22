@@ -148,6 +148,12 @@ fn a_task_that_cannot_be_deleted_keeps_its_file() {
         assert!(file.is_file(), "{code}");
     }
 
+    // The delete is refused and the task still answers.
+    stub.answers("if \"%1\"==\"/delete\" (echo refused>&2& exit /b 1)\r\nexit /b 0");
+    let said = stub.items().stop(Item::Daemon).unwrap_err().to_string();
+    assert!(said.contains("refused"), "{said}");
+    assert!(file.is_file());
+
     let mut missing = stub.items();
     missing.program = stub.dir.path().join("no-schtasks.exe");
     assert!(missing.stop(Item::Daemon).is_err());
