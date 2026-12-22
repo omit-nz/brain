@@ -1151,16 +1151,18 @@ fn folded(brain_db: &Path) -> anyhow::Result<Option<Vec<String>>> {
     Ok(Some(rows.collect::<Result<_, _>>()?))
 }
 
-/// The names in the folder `dir`; none when there is no such folder.
+/// The names in the folder `dir`, in order; none when there is no such folder.
 fn names(dir: &Path) -> anyhow::Result<Vec<String>> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
     };
-    Ok(entries
+    let mut names: Vec<String> = entries
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .collect())
+        .collect();
+    names.sort();
+    Ok(names)
 }
 
 /// The numbered copies of `file` in the archive, each with its number.
@@ -1533,6 +1535,23 @@ mod tests {
 
     /// By SQLite's result codes: what another holds, and what this process cannot reach or
     /// finish, say nothing of the file, and every other failure does.
+    /// The archive's names come in one order on every system, so what is told of it is too.
+    #[test]
+    fn the_names_in_a_folder_are_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let made: Vec<String> = (0..40)
+            .rev()
+            .map(|n| format!("store.db.before-rebuild-{n:02}"))
+            .collect();
+        for name in &made {
+            fs::write(dir.path().join(name), "").unwrap();
+        }
+        let mut sorted = made.clone();
+        sorted.sort();
+
+        assert_eq!(names(dir.path()).unwrap(), sorted);
+    }
+
     #[test]
     fn an_error_sqlite_did_not_say_judges_no_file() {
         assert!(!of_the_file(&rusqlite::Error::QueryReturnedNoRows));
