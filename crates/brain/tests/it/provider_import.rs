@@ -314,6 +314,44 @@ fn imported_history_is_floored_to_its_providers_tools_and_accepted() {
     assert!(!status.contains("floor of"), "{status}");
 }
 
+/// The floor is brain's own and only makes the folder stricter, so it is accepted before the first
+/// note: an import that fails after it leaves nothing for the person to settle.
+#[test]
+fn an_import_that_fails_leaves_its_floor_accepted() {
+    let there = Home::new();
+    there.init();
+    imported(&there, "claude", "peonybudget");
+    let folder = there.vault.path().join("ai-history/claude");
+    let note = fs::read_dir(folder).unwrap().next().unwrap().unwrap();
+
+    let h = Home::with_floors();
+    h.init();
+    // A folder where the note goes.
+    let taken = h
+        .vault
+        .path()
+        .join("ai-history/claude")
+        .join(note.file_name());
+    fs::create_dir_all(&taken).unwrap();
+    let src = tempfile::tempdir().unwrap();
+    let zip = export_about(src.path(), "claude", "peonybudget");
+    let out = h
+        .brain()
+        .env("BRAIN_TEST_TERMINAL", "1")
+        .args(["import", "claude", zip.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    let held = floor_held(&h, "claude");
+    let index = brain_index::Index::open_as_owner(&h.home.path().join("data")).unwrap();
+    let accepted = index.accepted_floor("ai-history/claude").unwrap();
+    assert_eq!(accepted.unwrap().id.as_deref(), held["id"].as_str());
+    drop(index);
+    fs::remove_dir(taken).unwrap();
+    imported(&h, "claude", "peonybudget");
+    assert_eq!(floor_held(&h, "claude"), held);
+}
+
 #[test]
 fn an_import_never_writes_a_floor_looser_than_the_one_accepted() {
     let h = Home::with_floors();

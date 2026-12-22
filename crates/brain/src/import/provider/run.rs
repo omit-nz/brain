@@ -154,7 +154,20 @@ pub fn run(
             providers: Some(vec![provider.caller().into()]),
             ..Floor::default()
         };
-        floor_cmd::give(&index, &vault, &folder, wish)?
+        let given = floor_cmd::give(&index, &vault, &folder, wish)?;
+        // Stricter than the open folder it was, so it asks nothing of the person. Accepted before
+        // the notes, so an import that fails on one leaves no floor waiting for them.
+        if let Some(floor) = &given {
+            index
+                .accept_given(&vault, &folder, floor)
+                .with_context(|| {
+                    format!(
+                        "nothing is imported: the floor of {folder} is written and not accepted, so \
+                         it reads as yours alone until you run `brain floor accept {folder}`"
+                    )
+                })?;
+        }
+        given
     } else {
         None
     };
@@ -169,20 +182,7 @@ pub fn run(
         }
         None => println!("brain's daemon will index them"),
     }
-    if let Some(floor) = floor {
-        // Stricter than the open folder it was, so it asks nothing of the person. Until it is
-        // accepted the folder reads as the person's alone.
-        Index::open_as_owner(&dirs.data)
-            .and_then(|index| {
-                index.check(&vault.root)?;
-                index.accept_given(&vault, &folder, &floor)
-            })
-            .with_context(|| {
-                format!(
-                    "the notes are written, but their floor is not accepted yet, so {folder} \
-                     reads as yours alone until you run `brain floor accept {folder}`"
-                )
-            })?;
+    if floor.is_some() {
         println!(
             "{folder} is read only by {}'s tools, and by you at a terminal.",
             provider.caller()

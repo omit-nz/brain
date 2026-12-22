@@ -2288,3 +2288,66 @@ fn a_tick_says_what_went_wrong_to_the_person_alone() {
     let out = person(&h, &tick, "");
     assert!(said(&out).contains("not posted"), "{}", said(&out));
 }
+
+/// A pass that finds no memory to read takes nothing for gone, but the copies it has still take
+/// the floor the person put on their memory, its folder emptied or away.
+#[test]
+fn a_memory_floor_reaches_the_copies_of_a_followed_folder_with_nothing_to_read() {
+    for away in [false, true] {
+        let claude = Claude::new();
+        let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+        let h = indexing(&[&secret]);
+        follow(&h, &claude);
+        assert!(found_below(&h, "quokkamemory", "-retainers-work"));
+        set(&h, secret.to_str().unwrap());
+        fs::remove_file(secret.join("fees.md")).unwrap();
+        let projects = claude.projects();
+        if away {
+            fs::rename(&projects, projects.with_extension("away")).unwrap();
+        }
+        let out = person(&h, &["memory", "run"], "");
+        assert!(!out.status.success(), "{}", said(&out));
+        assert!(copied(&h, "-retainers-work", "fees.md"), "{away}");
+        assert!(copy_floor(&h, "-retainers-work").is_some(), "{away}");
+        assert!(!found_below(&h, "quokkamemory", "-retainers-work"));
+    }
+}
+
+/// `brain import learning-loop` of `from` with the memories of `claude`, by the person.
+fn learn(h: &Home, from: &Path, claude: &Claude) -> String {
+    let (from, projects) = (from.to_str().unwrap(), claude.projects());
+    let args = ["import", "learning-loop", "--no-ll-config", "--from", from];
+    let memory = ["--memory", projects.to_str().unwrap()];
+    owner(h, &[&args[..], &memory].concat())
+}
+
+/// A folder of the notes imported beside the memories is no project of theirs: its name floors
+/// nothing, and what holds a project's memory back holds no note back.
+#[test]
+fn an_import_judges_only_the_memories_by_the_floors_of_their_projects() {
+    let claude = Claude::new();
+    // Its index alone: there is no memory in it to copy.
+    let bare = claude.memory("-bare-work", "- [fees](fees.md): fees\n");
+    let held = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    let h = indexing(&[&bare, &held]);
+    set(&h, bare.to_str().unwrap());
+    set(&h, held.to_str().unwrap());
+    let copy = "working-memory/-retainers-work";
+    folder(&h, copy);
+    let out = floored(&h, &["set", copy, "--min-tier", "consumer"], copy);
+    assert!(out.status.success(), "{}", said(&out));
+    let from = tempfile::tempdir().unwrap();
+    for rel in [
+        "-bare-work/roses.md",
+        "working-memory/-retainers-work/own.md",
+    ] {
+        let file = from.path().join(rel);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "Mondays.\n").unwrap();
+    }
+    let told = learn(&h, from.path(), &claude);
+    assert!(h.vault.path().join("-bare-work/roses.md").is_file());
+    assert_eq!(copy_floor(&h, "-bare-work"), None, "{told}");
+    assert!(copied(&h, "-retainers-work", "own.md"), "{told}");
+    assert!(!copied(&h, "-retainers-work", "fees.md"), "{told}");
+}

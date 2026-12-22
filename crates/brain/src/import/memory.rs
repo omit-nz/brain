@@ -89,14 +89,15 @@ pub(super) fn hold(
         }
     }
     all.retain(|s| {
-        !held_back
-            .iter()
-            .any(|folder| s.dst_rel.parent() == Some(folder))
+        !s.memory
+            || !held_back
+                .iter()
+                .any(|folder| s.dst_rel.parent() == Some(folder))
     });
     Ok(all)
 }
 
-/// The floor on the memory of each project read in `all` and each brain holds copies of.
+/// The floor on the memory of each project whose memories are read in `all` and each brain holds copies of.
 fn floors_of_memories(
     dirs: &Dirs,
     vault: &Vault,
@@ -106,6 +107,7 @@ fn floors_of_memories(
     let store = Store::open(&dirs.data)?;
     let read = all
         .iter()
+        .filter(|s| s.memory)
         .filter_map(|s| s.dst_rel.parent()?.file_name())
         .map(|name| name.to_owned());
     let held = fs::read_dir(vault.root.join(&vault.layout.memory))
