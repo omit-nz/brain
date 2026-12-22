@@ -3,7 +3,7 @@
 //! memory's type and topic route to, or to `MEMORY.md` when the caller says every session needs it.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
 use brain_note::memory_trim::{LOAD_BYTES, LOAD_LINES, leaves_comment_open};
@@ -86,8 +86,14 @@ pub fn add(dirs: &Dirs, memory: &Memory<'_>, clock: &dyn Clock) -> anyhow::Resul
     let now = clock.now();
     // A whole second in UTC, with no fraction: `2026-12-20T09:30:05Z`.
     let stamp = Timestamp::from_second(now.as_second())?;
+    // The trim takes a line with no day for newer than this one, and would move this one first.
+    let pinned = if every_session {
+        "  pinned: true\n"
+    } else {
+        ""
+    };
     let memory_file = format!(
-        "---\nname: {quoted_name}\ndescription: {quoted}\nmetadata:\n  type: {kind}\n  modified: {stamp}\n---\n\n{}\n",
+        "---\nname: {quoted_name}\ndescription: {quoted}\nmetadata:\n  type: {kind}\n{pinned}  modified: {stamp}\n---\n\n{}\n",
         body.trim_end()
     );
     // The import skips a memory over this.
@@ -159,8 +165,14 @@ pub fn add(dirs: &Dirs, memory: &Memory<'_>, clock: &dyn Clock) -> anyhow::Resul
 }
 
 /// The real path of `folder`, once it is a memory folder brain may write in: no link, named
-/// `memory`, and of no project the person left out.
+/// `memory`, and in a project that is no link and that the person did not leave out.
 fn memory_folder(dirs: &Dirs, folder: &Path) -> anyhow::Result<PathBuf> {
+    // After a link, `..` leads up from where the link goes, past every check of the path as given.
+    ensure!(
+        !folder.components().any(|c| c == Component::ParentDir),
+        "{}: the folder has `..` in its path; give the path without it",
+        folder.display()
+    );
     // Its parts put together again, since a path that ends in `/` or `/.` leads through a link.
     let given: PathBuf = std::path::absolute(folder)
         .with_context(|| format!("{}: no such folder", folder.display()))?
@@ -171,9 +183,7 @@ fn memory_folder(dirs: &Dirs, folder: &Path) -> anyhow::Result<PathBuf> {
     }
     let dir = fs::canonicalize(&given)
         .with_context(|| format!("{}: no such folder", folder.display()))?;
-    // A path that ends in `..` names no folder, and may have come through a link.
-    if given.file_name().is_none() || dir.file_name().is_none_or(|n| n != "memory") || !dir.is_dir()
-    {
+    if dir.file_name().is_none_or(|n| n != "memory") || !dir.is_dir() {
         bail!(
             "{}: not a memory folder: brain adds to a folder named `memory`",
             dir.display()
@@ -192,6 +202,9 @@ fn memory_folder(dirs: &Dirs, folder: &Path) -> anyhow::Result<PathBuf> {
             project(&given),
             Skip::LeftOut(skip.clone()).describe()
         );
+    }
+    if given.parent().is_some_and(is_link) {
+        bail!("{}: the project's folder is a link", folder.display());
     }
     Ok(dir)
 }

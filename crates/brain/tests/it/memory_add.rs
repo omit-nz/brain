@@ -1335,8 +1335,87 @@ fn a_folder_that_is_a_link_is_refused_however_its_path_ends() {
     let out = add_in(&h, &linked.join("memory/sub/.."));
     let why = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
-    assert!(why.contains("not a memory folder"), "{why}");
+    assert!(why.contains("has `..` in its path"), "{why}");
     assert!(!folder.dir().join("x.md").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_with_two_dots_in_its_path_is_refused() {
+    let h = home();
+    let folder = Folder::routed();
+    // Through a linked memory folder and back to its name, the path ends in no link.
+    let linked = folder.root.path().join("projects/-linked");
+    fs::create_dir_all(&linked).unwrap();
+    std::os::unix::fs::symlink(folder.dir(), linked.join("memory")).unwrap();
+    // The same through a project the person left out, which is a link to one that is not.
+    let work = tempfile::tempdir().unwrap();
+    let skipped = folder
+        .root
+        .path()
+        .join("projects")
+        .join(project_name(&work.path().canonicalize().unwrap()));
+    std::os::unix::fs::symlink(folder.dir().parent().unwrap(), &skipped).unwrap();
+    h.run(&["transcripts", "skip", work.path().to_str().unwrap()]);
+    let before = folder.files();
+    for given in [
+        linked.join("memory/../memory"),
+        skipped.join("memory/../memory"),
+        folder.dir().join("../memory"),
+    ] {
+        let out = add_in(&h, &given);
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{}", given.display());
+        assert!(why.contains("has `..` in its path"), "{why}");
+        assert_eq!(folder.files(), before);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_project_that_is_a_link_gets_no_memory() {
+    let h = home();
+    let folder = Folder::routed();
+    let link = folder.root.path().join("projects/-linked");
+    std::os::unix::fs::symlink(folder.dir().parent().unwrap(), &link).unwrap();
+    let before = folder.files();
+    for end in ["memory", "memory/", "memory/."] {
+        let out = add_in(&h, &link.join(end));
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{end}");
+        assert!(why.contains("the project's folder is a link"), "{why}");
+        assert_eq!(folder.files(), before);
+    }
+}
+
+#[test]
+fn an_every_session_line_stays_through_the_trim_beside_older_ones_with_no_day() {
+    let h = home();
+    let folder = Folder::new("");
+    followed_with_long_index(&folder, &h);
+    // As a session writes them by hand: no `modified`, which the trim takes for the newest.
+    for i in 0..190 {
+        fs::write(
+            folder.dir().join(format!("feedback_{i:03}.md")),
+            format!("---\nname: feedback_{i:03}\ntype: feedback\n---\nrule {i}\n"),
+        )
+        .unwrap();
+    }
+    let long = folder.read("MEMORY.md");
+    h.run(&["memory", "trim", "on"]);
+    fs::write(folder.index(), &long).unwrap();
+    let (ok, said, why) = run(&h, &folder, "stays", "stays", "x", &["--every-session"]);
+    assert!(ok, "{why}");
+    assert!(said.contains("memory trim: "), "{said}");
+    let index = folder.read("MEMORY.md");
+    assert!(index.lines().count() < 155, "{index}");
+    assert!(index.contains("(stays.md)"), "{index}");
+    assert!(folder.read("stays.md").contains("\n  pinned: true\n"));
+    // Only what every session needs is pinned.
+    fs::write(folder.dir().join("_index_reference.md"), "# Gotchas\n").unwrap();
+    let (ok, _, why) = run_as(&h, &folder, "reference", "ci", "ci", "x", &[]);
+    assert!(ok, "{why}");
+    assert!(!folder.read("ci.md").contains("pinned"));
 }
 
 #[test]
