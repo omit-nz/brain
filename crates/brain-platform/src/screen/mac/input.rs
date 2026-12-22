@@ -51,7 +51,3 @@ pub(super) fn session_locked(session: &CFDictionary) -> bool {
     let screen = value(SCREEN_LOCKED).is_some() && !is(SCREEN_LOCKED, false);
     screen || !is(ON_CONSOLE, true) || !is(LOGIN_DONE, true)
 }
-
-#[cfg(test)]
-#[path = "input_tests.rs"]
-mod tests;

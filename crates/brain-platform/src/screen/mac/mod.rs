@@ -8,6 +8,8 @@ mod ax;
 mod browser;
 mod front;
 mod input;
+#[cfg(test)]
+mod system_tests;
 
 use std::cell::Cell;
 use std::fmt;

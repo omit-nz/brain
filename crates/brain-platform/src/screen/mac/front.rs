@@ -1,6 +1,6 @@
 //! The app in front, and the calls of [`Mac`] on this Mac.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSRunningApplication;
@@ -102,6 +102,11 @@ fn embedded_web(pid: i32) -> Option<Embedded> {
         let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
         Some(PathBuf::from(app.bundleURL()?.path()?.to_string()))
     })?;
+    engine(&bundle)
+}
+
+/// The web engine the app bundle at `bundle` carries among its frameworks, if any.
+pub(super) fn engine(bundle: &Path) -> Option<Embedded> {
     let has = |name: &str| bundle.join("Contents/Frameworks").join(name).exists();
     if has("Electron Framework.framework") {
         Some(Embedded::Electron)

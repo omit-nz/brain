@@ -1,12 +1,14 @@
-//! The lock as a session dictionary says it, over made-up dictionaries, and the calls this
-//! Mac answers without the Accessibility grant, against the session the tests run in.
+//! The lock as a session dictionary says it and the web engine a bundle carries, over made-up
+//! dictionaries and bundles, and the calls this Mac answers without the Accessibility grant,
+//! against the session the tests run in.
 
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 
-use super::session_locked;
+use super::front::{System, engine};
+use super::input::session_locked;
+use super::{Embedded, Mac, MacProbe, Unavailable};
+use crate::fs::create_dir_private;
 use crate::screen::Probe;
-use crate::screen::mac::front::System;
-use crate::screen::mac::{Mac, MacProbe, Unavailable};
 
 fn session(pairs: &[(&str, &CFType)]) -> CFRetained<CFDictionary<CFString, CFType>> {
     let keys: Vec<_> = pairs.iter().map(|(k, _)| CFString::from_str(k)).collect();
@@ -71,4 +73,20 @@ fn the_probe_opens_only_with_the_accessibility_grant() {
         }
         Err(Unavailable::NoAccessibility) => assert!(!trusted),
     }
+}
+
+#[test]
+fn a_bundle_says_which_web_engine_it_carries() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = |name: &str, framework: &str| {
+        let app = dir.path().join(name);
+        create_dir_private(&app.join("Contents/Frameworks").join(framework)).unwrap();
+        app
+    };
+    let chat = bundle("Chat.app", "Electron Framework.framework");
+    let shop = bundle("Shop.app", "Chromium Embedded Framework.framework");
+    let notes = bundle("Notes.app", "Sparkle.framework");
+    assert_eq!(engine(&chat), Some(Embedded::Electron));
+    assert_eq!(engine(&shop), Some(Embedded::Chromium));
+    assert_eq!(engine(&notes), None);
 }
