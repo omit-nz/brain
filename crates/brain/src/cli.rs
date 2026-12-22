@@ -2689,9 +2689,7 @@ fn import_learning_loop(
             import::say_not_rekeyed(&e);
         }
     } else {
-        println!(
-            "brain's daemon will index them; with no daemon running, run `brain index` once the other brain command finishes\n"
-        );
+        println!("{}\n", daemon::who_indexes(dirs));
     }
     println!(
         "{}",

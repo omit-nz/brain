@@ -165,9 +165,7 @@ pub fn run(
                 .and_then(|mut ix| ix.reindex(&vault, now))?;
             daemon::forget(dirs, &r, now);
         }
-        None => println!(
-            "another brain command is writing, so the new notes are indexed when it finishes: by brain's daemon, or by `brain index` where no daemon runs"
-        ),
+        None => println!("{}", daemon::who_indexes(dirs)),
     }
     Ok(())
 }

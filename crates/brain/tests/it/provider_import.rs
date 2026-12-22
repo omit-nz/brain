@@ -6,7 +6,7 @@ use super::Home;
 use super::import::snapshot;
 
 /// A made-up ChatGPT export: one conversation, written as the provider writes it.
-fn chatgpt_zip(dir: &Path) -> std::path::PathBuf {
+pub(crate) fn chatgpt_zip(dir: &Path) -> std::path::PathBuf {
     let conversations = serde_json::json!([{
         "title": "Garden plan", "create_time": 1_767_225_600.5, "update_time": 1_767_312_000.0,
         "conversation_id": "c-1", "current_node": "b",
@@ -200,9 +200,8 @@ fn an_export_with_nothing_to_read_is_refused_and_writes_nothing() {
     assert!(!h.vault.path().join("ai-history").exists());
 }
 
-/// Another brain command holds the writer lock and no daemon runs: the import says that command
-/// is writing, and that the notes are indexed when it finishes, by `brain index` where no daemon
-/// runs.
+/// Another brain command holds the writer lock and no daemon runs, so nothing indexes the notes
+/// until the person runs `brain index`.
 #[test]
 fn an_import_beside_another_writer_says_to_run_brain_index() {
     let h = Home::new();
@@ -215,9 +214,11 @@ fn an_import_beside_another_writer_says_to_run_brain_index() {
     let out = h.run(&["import", "chatgpt", zip.to_str().unwrap()]);
     assert!(out.contains("1 new"), "{out}");
     assert!(
-        out.contains(
-            "another brain command is writing, so the new notes are indexed when it finishes: by brain's daemon, or by `brain index` where no daemon runs"
-        ),
+        out.contains("run `brain index` once the other brain command finishes"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("brain's daemon"),
         "the writer here is no daemon: {out}"
     );
 }

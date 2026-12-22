@@ -87,6 +87,16 @@ pub fn running(dirs: &Dirs) -> bool {
     Lock::is_held(&dirs.data.join(brain_index::files::DAEMON_LOCK))
 }
 
+/// What an import says of its new notes when another process holds the writer lock. A daemon takes
+/// its own lock before it waits for the writer's, so one still starting counts as running.
+pub fn who_indexes(dirs: &Dirs) -> &'static str {
+    if running(dirs) {
+        "brain's daemon will index them"
+    } else {
+        "with no daemon running, run `brain index` once the other brain command finishes"
+    }
+}
+
 /// The line a pass prints, and `brain index` too.
 pub fn summary(r: &Reindexed) -> String {
     format!(

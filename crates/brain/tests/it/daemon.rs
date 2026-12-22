@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use super::Home;
 use super::import::link_dir;
 use super::mcp::Mcp;
+use super::provider_import::chatgpt_zip;
 
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -737,11 +738,29 @@ fn import_leaves_indexing_to_a_running_daemon() {
     };
     let out = import();
     assert!(out.contains("brain's daemon will index them"), "{out}");
+    assert!(!out.contains("brain index"), "{out}");
     wait_for_notes(&h, &d, 2);
     fs::write(src.path().join("one.md"), "first source note, edited\n").unwrap();
     let again = import();
     assert!(again.contains("0 new, 1 updated"), "{again}");
     assert!(again.contains("0 conflicts"), "{again}");
+}
+
+/// The daemon holds the writer lock for as long as it runs, so the lock alone is no sign of another
+/// command.
+#[test]
+fn a_provider_import_leaves_indexing_to_a_running_daemon() {
+    let h = Home::new();
+    h.init();
+    let src = tempfile::tempdir().unwrap();
+    let zip = chatgpt_zip(src.path());
+    let d = Daemon::start(&h);
+    d.wait_for_passes(1);
+    let out = h.run(&["import", "chatgpt", zip.to_str().unwrap()]);
+    assert!(out.contains("brain's daemon will index them"), "{out}");
+    assert!(!out.contains("another brain command"), "{out}");
+    assert!(!out.contains("brain index"), "{out}");
+    wait_for_notes(&h, &d, 1);
 }
 
 /// A folder of notes moved in from outside the vault: Windows reports only the folder's arrival.
