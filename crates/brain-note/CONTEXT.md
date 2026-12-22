@@ -8,6 +8,7 @@ The brain crates it builds on, as its `Cargo.toml` names them: `brain-platform`.
 
 @../../processes/writer-lock.md
 @../../processes/memory-trim.md
+@../../processes/transcripts.md
 
 ## Outputs
 

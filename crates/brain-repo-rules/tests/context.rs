@@ -22,8 +22,9 @@ const KEPT: [&str; 2] = [
 /// `memory_trim` in both; `take_file`, `sessions/mod.rs` and `classify.rs`; `db::open` in
 /// `daemon.rs`, `brain-hours`' store and `brain-sync`'s state, 20 Dec; `brain-reflex`'s store and the hours
 /// bridge in `brain`, 22 Dec; `scrub::in_every_target` in `brain-index`, `brain-hours`
-/// and `brain-reflex`, 22 Dec; `upgrade::ready` and `Index::open` in `brain-serve`, 22 Dec). A
-/// session in any of those crates must load the process.
+/// and `brain-reflex`, 22 Dec; `upgrade::ready` and `Index::open` in `brain-serve`, 22 Dec; the
+/// secret rules a session's turn is left out by, in `brain-note`, 23 Dec). A session in any of
+/// those crates must load the process.
 const SPANNING: [(&str, &[&str]); 7] = [
     (
         "The record, in `brain.db`, holds an id per note",
@@ -58,7 +59,7 @@ const SPANNING: [(&str, &[&str]); 7] = [
     ),
     (
         "Past sessions of Claude Code, Codex CLI and Antigravity CLI are read by the daemon",
-        &["brain-index", "brain", "brain-hours"],
+        &["brain-index", "brain", "brain-hours", "brain-note"],
     ),
 ];
 
