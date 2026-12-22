@@ -168,6 +168,21 @@ fn pick<T>(rows: Vec<T>, limit: usize, mut judge: impl FnMut(&T) -> Seen) -> (Ve
     (named, false, unchecked)
 }
 
+/// What `pick` gives of the `rows` that are of the days asked for, or `None` when no row at all may
+/// be named or checked. The rows of other days are judged only when those asked for do not tell,
+/// and no row twice.
+fn pick_asked<T>(
+    rows: Vec<T>,
+    asked: impl Fn(&T) -> bool,
+    limit: usize,
+    mut judge: impl FnMut(&T) -> Seen,
+) -> Option<(Vec<T>, bool, usize)> {
+    let (rows, others): (Vec<T>, Vec<T>) = rows.into_iter().partition(asked);
+    let picked = pick(rows, limit, &mut judge);
+    let tells = !picked.0.is_empty() || picked.2 > 0;
+    (tells || others.iter().any(|row| judge(row) != Seen::Held)).then_some(picked)
+}
+
 /// The indexed notes `ask` matches, newest first. Only the files of the notes named are read,
 /// with those passed over on the way, the one that shows there are more and those that overtake
 /// one named.
@@ -197,21 +212,23 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
                 normalise(Path::new(&n.path)).is_some_and(|p| p != f && within(&p, f))
             })
         });
-        anyhow::ensure!(
-            all.iter().any(|n| judge(n) != Seen::Held),
-            "no folder {asked} holds a note brain can list"
-        );
     }
     let by_day = from.is_some() || to.is_some();
-    if by_day {
-        all.retain(|n| {
-            n.said.is_some_and(|said| {
+    let asked = |n: &Listed| {
+        !by_day
+            || n.said.is_some_and(|said| {
                 from.is_none_or(|from| said >= from) && to.is_none_or(|to| said <= to)
             })
-        });
-    }
+    };
     let limit = ask.limit.unwrap_or(DEFAULT_LIMIT) as usize;
-    let (named, more, unchecked) = pick(all, limit, |n| judge(n));
+    let (named, more, unchecked) = match &ask.folder {
+        Some(folder) => pick_asked(all, |n| asked(n), limit, |n| judge(n))
+            .with_context(|| format!("no folder {folder} holds a note brain can list"))?,
+        None => {
+            all.retain(|n| asked(n));
+            pick(all, limit, |n| judge(n))
+        }
+    };
     let mut notes: Vec<Listed> = named.into_iter().cloned().collect();
     // A mark names the note that overtakes, so one that may not be named leaves no mark.
     let at: HashMap<&str, &Listed> = every.iter().map(|n| (n.path.as_str(), n)).collect();
@@ -263,6 +280,32 @@ mod tests {
             *row
         });
         assert_eq!((named.len(), more, unchecked, judged), (2, true, 1, 6));
+    }
+
+    #[test]
+    fn a_folder_is_judged_past_the_days_asked_only_when_they_do_not_tell() {
+        use Seen::{Held, Named, Unchecked};
+        // Each row's day is asked for or not, then how it is judged.
+        let judged = |rows: &[(bool, Seen)]| {
+            let mut judged = 0;
+            let picked = pick_asked(
+                rows.to_vec(),
+                |row| row.0,
+                5,
+                |row| {
+                    judged += 1;
+                    row.1
+                },
+            );
+            (picked.map(|(named, ..)| named.len()), judged)
+        };
+        let told = [(false, Named), (true, Named), (true, Held), (false, Named)];
+        assert_eq!(judged(&told), (Some(1), 2));
+        assert_eq!(judged(&[(true, Unchecked), (false, Named)]), (Some(0), 1));
+        let past = [(true, Held), (false, Held), (false, Named), (false, Named)];
+        assert_eq!(judged(&past), (Some(0), 3));
+        assert_eq!(judged(&[(true, Held), (false, Held)]), (None, 2));
+        assert_eq!(judged(&[]), (None, 0));
     }
 
     #[test]
