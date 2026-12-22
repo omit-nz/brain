@@ -130,6 +130,7 @@ brain now does two.
 
 # A reply dropped now and then, as one was among the 246 lookups of 0.9.0, is asked again.
 cp "$work/out" "$work/whole"
+# Not piped into head: head leaves early, and under pipefail the SIGPIPE git gets ends the script.
 first=$(git rev-list --reverse v0.1.0..v0.1.1)
 first=${first%%$'\n'*}
 : >"$FIXTURES/drop-$first-1"
