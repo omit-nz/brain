@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use brain_index::gpu::{self, cache_dir};
-use brain_index::rerank::{self, GpuReranker, LocalReranker, Reranker, Swappable};
+use brain_index::rerank::{self, GpuReranker, LocalReranker, Reranker, Swappable, WordOverlap};
 use brain_platform::Gpu;
 
 fn core_ml_model() -> Option<PathBuf> {
@@ -143,4 +143,20 @@ fn this_computer_reranks_on_what_is_expected_of_it() {
     );
     // Still on it after a search: a backend that failed one would have been taken out.
     assert_eq!(slot.backend(), expected);
+}
+
+/// A models folder linked to another disk is how a person keeps the models there, and brain still
+/// gets as far as asking the GPU. Unix has no DirectML, so nothing is fetched.
+#[cfg(unix)]
+#[test]
+fn a_linked_models_folder_does_not_keep_the_gpu_from_being_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("elsewhere");
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, dir.path().join("models")).unwrap();
+    let pool = || -> anyhow::Result<Arc<dyn Reranker>> { Ok(Arc::new(WordOverlap)) };
+    let slot = Swappable::new(pool().unwrap(), Box::new(pool));
+    let made = gpu::run(&slot, Gpu::DirectMl, &dir.path().join("models/directml"));
+    let why = format!("{:#}", made.unwrap_err());
+    assert!(why.contains("DirectML"), "{why}");
 }

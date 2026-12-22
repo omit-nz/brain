@@ -109,8 +109,13 @@ fn marked<T>(root: &Path, native: impl FnOnce() -> anyhow::Result<T>) -> anyhow:
     );
     let held = mark.parent().unwrap_or(root);
     let name = Path::new(mark.file_name().unwrap_or_default());
-    create_dir_private(held)
-        .and_then(|()| write_atomic(held, name, b"", Privacy::Normal))
+    // Only a folder that is not there is made: the person's `models` folder may be a link.
+    let made = if held.is_dir() {
+        Ok(())
+    } else {
+        create_dir_private(held)
+    };
+    made.and_then(|()| write_atomic(held, name, b"", Privacy::Normal))
         .with_context(|| format!("writing {}", mark.display()))?;
     let done = panic::catch_unwind(AssertUnwindSafe(native));
     let _ = remove(&mark);
