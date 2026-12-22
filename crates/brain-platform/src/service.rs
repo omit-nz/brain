@@ -45,13 +45,12 @@ fn unxml(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// The key that makes macOS charge the login item to Brain.app, for a program inside it, ending
-/// where the next key starts.
+/// The key that makes macOS charge the login item to Brain.app, for a program inside it.
 fn association(program: &Path) -> Option<String> {
     program
         .parent()
         .is_some_and(|d| d.ends_with("Brain.app/Contents/MacOS"))
-        .then(|| format!("<key>AssociatedBundleIdentifiers</key>\n  <string>{LABEL}</string>\n  "))
+        .then(|| format!("<key>AssociatedBundleIdentifiers</key>\n  <string>{LABEL}</string>"))
 }
 
 /// The agent's property list: runs `exe daemon` at login and again after a crash, never after a
@@ -64,7 +63,7 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
             s(h)
         )
     });
-    let bundle = association(exe).map_or(String::new(), |key| format!("  {}\n", key.trim_end()));
+    let bundle = association(exe).map_or(String::new(), |key| format!("  {key}\n"));
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -150,7 +149,7 @@ fn moved_item(found: &str, to: &Path, runs_from: impl Fn(&Path) -> bool) -> Opti
         && let Some(key) = association(to)
     {
         let arguments = "<key>ProgramArguments</key>";
-        moved = moved.replacen(arguments, &format!("{key}{arguments}"), 1);
+        moved = moved.replacen(arguments, &format!("{key}\n  {arguments}"), 1);
     }
     Some(moved)
 }
