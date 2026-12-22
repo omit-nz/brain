@@ -468,3 +468,66 @@ fn a_folder_the_config_names_is_not_told_to_use_brain_add() {
         Decision::Deny(Kind::Memory)
     );
 }
+
+#[test]
+fn a_parenthesis_quoted_inside_a_substitution_hides_nothing() {
+    shell(
+        SHOP,
+        &[
+            "echo \"$(grep -c '(' f)\"; rm @V/a.md",
+            "rm @V/a.md && echo \"$(grep -c '(' f)\"",
+            "echo \"$(grep -c '(' f)\"; rm @V/a.md; echo \")\"",
+            "echo \"$(grep -c \"(\" f)\"; rm @V/a.md",
+            "echo \"$(echo \\( f)\"; rm @V/a.md",
+            "echo \"$(echo \"$(echo \")\")\")\"; rm @V/a.md",
+            // It never closes for this reader, so it is read as plain text.
+            "echo \"$(ls # it's\n)\"; rm @V/a.md",
+            "x=$(cat <<EOF\nit's\nEOF\n); rm @V/a.md",
+        ],
+        &["echo \"$(echo \"(\" \"a > @V/a.md\")\""],
+    );
+}
+
+#[test]
+fn a_long_option_takes_no_next_word() {
+    shell(SHOP, &["cp --preserve=context /tmp/a.md @V/a.md"], &[]);
+}
+
+#[test]
+fn only_a_here_document_in_a_quoted_substitution_ends_the_reading() {
+    shell(
+        SHOP,
+        &[
+            "echo \"$((1<<4))\"; rm @V/a.md",
+            "echo \"$(echo $(( (1<<4) + 1 )))\"; rm @V/a.md",
+            "n=\"$(wc -l <<<\"$x\")\"; rm @V/a.md",
+            "n=\"$(grep '<<' f)\"; rm @V/a.md",
+        ],
+        &[
+            "cp @V/a.md \"$(cat <<<x)\"",
+            "cp @V/a.md \"$(cat <<EOF\nx\nEOF\n)\"",
+        ],
+    );
+}
+
+#[test]
+fn nested_subshells_are_read_and_arithmetic_is_not() {
+    shell(
+        "@V",
+        &[
+            "((rm @V/a.md) 2>/dev/null)",
+            "((ls); (rm a.md))",
+            "(( a << 2 > b )) && rm a.md",
+        ],
+        &["(( (a + 1) > b ))", "(( a << 2 > b ))"],
+    );
+}
+
+#[test]
+fn a_long_sed_script_option_leaves_every_operand_a_file() {
+    shell(
+        "@V",
+        &["sed -i --file=x.sed a.md"],
+        &["sed -i --expression s/a/b/ --expression s/c/d/ /tmp/a"],
+    );
+}

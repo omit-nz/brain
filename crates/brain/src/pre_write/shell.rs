@@ -152,6 +152,9 @@ fn commands(line: &str) -> Option<Vec<Vec<Token>>> {
     let mut word: Option<String> = None;
     let mut chars = line.chars().peekable();
     let mut here = false;
+    // A group ran to the end of the line, so no later one is looked for: that would read the rest
+    // once for each.
+    let mut open = false;
     let flush = |out: &mut Vec<Vec<Token>>, word: &mut Option<String>| {
         if let (Some(w), Some(last)) = (word.take(), out.last_mut()) {
             last.push(Token::Word(w));
@@ -182,12 +185,19 @@ fn commands(line: &str) -> Option<Vec<Vec<Token>>> {
                             e @ ('"' | '\\' | '$' | '`') => w.push(e),
                             e => w.extend(['\\', e]),
                         },
-                        '$' if chars.peek() == Some(&'(') => {
-                            let from = w.len();
+                        '$' if !open && chars.peek() == Some(&'(') => {
                             w.push('$');
-                            group(&mut chars, w);
-                            if w[from..].contains("<<") {
-                                return Some(out);
+                            let (end, rest) = group(&chars, '$');
+                            match end {
+                                End::Closed => {
+                                    w.push('(');
+                                    chars = rest;
+                                }
+                                End::Here => {
+                                    flush(&mut out, &mut word);
+                                    return Some(out);
+                                }
+                                End::Open => open = true,
                             }
                         }
                         q => w.push(q),
@@ -200,12 +210,25 @@ fn commands(line: &str) -> Option<Vec<Vec<Token>>> {
             },
             '$' if chars.peek() == Some(&'(') => {
                 let w = word.get_or_insert_default();
-                w.push(c);
-                group(&mut chars, w);
-            }
-            // `(( a > b ))` is arithmetic.
-            '(' if word.is_none() && chars.peek() == Some(&'(') => {
-                group(&mut chars, &mut String::new());
+                w.push_str("$(");
+                match (!open).then(|| group(&chars, '$')) {
+                    Some((End::Closed, rest)) => chars = rest,
+                    // Its parentheses alone, whatever quotes a body in it leaves open.
+                    found => {
+                        open |= matches!(found, Some((End::Open, _)));
+                        let mut depth = 0usize;
+                        for c in chars.by_ref() {
+                            match c {
+                                '(' => depth += 1,
+                                ')' => depth -= 1,
+                                _ => {}
+                            }
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                    }
+                }
             }
             '#' if word.is_none() => while chars.next_if(|c| *c != '\n').is_some() {},
             '>' | '<' => {
@@ -235,6 +258,14 @@ fn commands(line: &str) -> Option<Vec<Vec<Token>>> {
                     return Some(out);
                 }
                 out.push(Vec::new());
+                // `(( a > b ))` is arithmetic; `((a) b)` is two subshells.
+                if c == '(' && !open && chars.peek() == Some(&'(') {
+                    let (end, mut rest) = group(&chars, '(');
+                    open = end == End::Open;
+                    if end == End::Closed && rest.peek() == Some(&')') {
+                        chars = rest;
+                    }
+                }
             }
             c if c.is_whitespace() => flush(&mut out, &mut word),
             c => word.get_or_insert_default().push(c),
@@ -244,18 +275,46 @@ fn commands(line: &str) -> Option<Vec<Vec<Token>>> {
     Some(out)
 }
 
-/// Moves a group that starts at `(` into `word`, up to the `)` that closes it.
-fn group(chars: &mut Peekable<Chars>, word: &mut String) {
-    let mut depth = 0usize;
-    for c in chars {
-        word.push(c);
-        match c {
-            '(' => depth += 1,
-            ')' => depth -= 1,
+#[derive(PartialEq)]
+enum End {
+    Closed,
+    /// A here-document starts in it.
+    Here,
+    /// It runs to the end of the line.
+    Open,
+}
+
+/// How the group that starts at the `(` next in `chars` ends, and what is left there. `before` is
+/// what stands before it: a `(` after another one is arithmetic, where `<<` is a shift. What waits
+/// to be closed is kept in a list, so a line of any depth runs out of no stack.
+fn group<'a>(chars: &Peekable<Chars<'a>>, before: char) -> (End, Peekable<Chars<'a>>) {
+    const ARITHMETIC: char = '+';
+    let mut chars = chars.clone();
+    let (mut waiting, mut last) = (Vec::new(), before);
+    while let Some(c) = chars.next() {
+        match (waiting.last().copied(), c) {
+            (_, '\\') => _ = chars.next(),
+            (Some('"'), '(') if last == '$' => waiting.push('('),
+            (Some('"'), c) if c != '"' => {}
+            (Some('"'), _) | (_, ')') => _ = waiting.pop(),
+            (_, '"') => waiting.push('"'),
+            (_, '\'') => _ = chars.find(|c| *c == '\''),
+            (Some(ARITHMETIC), '(') if last != '$' => waiting.push(ARITHMETIC),
+            (_, '(') => waiting.push(if last == '(' { ARITHMETIC } else { '(' }),
+            // `<<`, but neither `<<<` nor a shift.
+            (top, '<')
+                if chars.next_if_eq(&'<').is_some()
+                    && chars.next_if_eq(&'<').is_none()
+                    && top != Some(ARITHMETIC) =>
+            {
+                return (End::Here, chars);
+            }
             _ => {}
         }
-        if depth == 0 {
-            break;
+        if waiting.is_empty() {
+            return (End::Closed, chars);
         }
+        last = c;
     }
+    (End::Open, chars)
 }
