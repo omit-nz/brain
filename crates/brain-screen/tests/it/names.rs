@@ -51,6 +51,7 @@ fn a_client_is_gated_by_domain_name_or_contact_in_the_title() {
             client("jp", &["東京建設"]),
             never(Kind::Client, "kea"),
             client("mix", &["Ruru建設"]),
+            client("space", &["Kea 工房"]),
         ],
         ..Rows::default()
     };
@@ -66,6 +67,8 @@ fn a_client_is_gated_by_domain_name_or_contact_in_the_title() {
         "Kea Joineryの見積 - Editor",
         "見積Kea Joinery",
         "Ruru建設の見積",
+        // A name's own space beside such a script is not doubled, so it is found without one.
+        "Kea工房 - Editor",
     ] {
         let mut p = probe(editor());
         p.window_title = [Some(t.into()), Some(t.into())].into();
