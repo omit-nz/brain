@@ -59,12 +59,12 @@ The existing daemon. No new process, service or window.
 **Limits**, from the first commit:
 
 - 10 seconds to send the request line and headers, at most 16 KiB.
-- The route, Host, Origin and session are checked from the headers. A refused request is answered and closed without its body being read.
-- A body needs `Content-Length`, and only a `POST` may have one: a `GET` with a `Content-Length` above 0 is refused from its headers. Any `Transfer-Encoding`, two `Host` or two `Content-Length` headers are refused.
+- Everything is checked from the headers, in this order: their form, Host, Origin, then the route, its method, its session, and last the length and the route's cap. So an API route without a live token answers 401 whatever its length says. A refused request is answered from its headers and its body is never read as one; what the client still sends is read and thrown away until it closes, for at most a second, so that closing with it unread does not reset the connection before the answer arrives. Every answer from a connection's own thread ends that way; the 503 past the connection cap, sent by the accept loop, does not wait.
+- A body needs `Content-Length`, and only a `POST` may have one: a `GET` with a `Content-Length` above 0 is refused from its headers. Any `Transfer-Encoding`, two `Host`, two `Content-Length` or two `Authorization` headers are refused.
 - A body cap per route in the view table, 1 MiB unless the route says more; only the import upload does (4 GiB). 10 seconds without a byte while a body arrives.
 - `/session` takes at most 1 KiB, all within the same 10 seconds as the headers.
 - 10 seconds without the client taking a byte while an answer is sent.
-- 16 connections at once, `Connection: close` on every answer.
+- 16 connections at once, `Connection: close` on every answer. Dropping the host waits for a handler that is running and lets no other start, so no change runs once the host is let go of on an update.
 
 Another user of the computer can hold all 16 connections, each for up to 10 seconds, again and again, so the views stop answering while they do. They read and change nothing this way; noted, not closed.
 
