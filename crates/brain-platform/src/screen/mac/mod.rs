@@ -43,8 +43,9 @@ pub struct Unread;
 
 /// The calls the probe makes to macOS, so a test can answer them.
 pub trait Mac: Send {
-    /// One element of an app's accessibility tree.
-    type Element: Clone;
+    /// One element of an app's accessibility tree, equal to another when macOS says they
+    /// are one.
+    type Element: Clone + PartialEq + Send;
 
     /// Whether this process holds the Accessibility grant.
     fn trusted(&self) -> bool;
@@ -54,8 +55,6 @@ pub trait Mac: Send {
     fn idle_secs(&self) -> Option<u64>;
     /// Whether the screen is locked or the session is off the console; `None` when unread.
     fn locked(&self) -> Option<bool>;
-    /// The window server's number for the front window of `pid`.
-    fn window_number(&self, pid: i32) -> Option<u64>;
     fn focused_window(&self, pid: i32) -> Option<Self::Element>;
     /// An attribute as a string (a URL as its text); `Ok(None)` when the element has none.
     fn attribute(&self, element: &Self::Element, name: &str) -> Result<Option<String>, Unread>;
@@ -65,6 +64,10 @@ pub trait Mac: Send {
 pub struct MacProbe<M: Mac> {
     mac: M,
     script: Osascript,
+    /// The window a sample reads: its app's pid, its element and the id it was given.
+    window: Option<(i32, M::Element, u64)>,
+    /// The last id given to a window.
+    ids: u64,
 }
 
 impl MacProbe<System> {
@@ -82,17 +85,37 @@ impl<M: Mac> MacProbe<M> {
         if !mac.trusted() {
             return Err(Unavailable::NoAccessibility);
         }
-        Ok(MacProbe { mac, script })
+        Ok(MacProbe {
+            mac,
+            script,
+            window: None,
+            ids: 0,
+        })
     }
 
-    /// The window `app` has focused, read afresh, so each question walks the window as it is.
-    fn window(&self, app: &Frontmost) -> Option<M::Element> {
-        self.mac.focused_window(app.pid)
+    /// The window `app` has focused, read afresh, while it is the window [`Probe::window_id`]
+    /// named: another window that took the focus since is not read, which gates the sample.
+    fn window(&mut self, app: &Frontmost) -> Option<M::Element> {
+        let now = self.mac.focused_window(app.pid)?;
+        match &self.window {
+            Some((pid, named, _)) if *pid == app.pid => (*named == now).then_some(now),
+            _ => {
+                self.name(app.pid, now.clone());
+                Some(now)
+            }
+        }
+    }
+
+    /// Gives `window` of `pid` the next id.
+    fn name(&mut self, pid: i32, window: M::Element) -> u64 {
+        self.ids += 1;
+        self.window = Some((pid, window, self.ids));
+        self.ids
     }
 
     /// Whether an element with `role` is anywhere in the window of `app`; `true` unless a
     /// walk read every element and found none.
-    fn holds(&self, app: &Frontmost, role: &str) -> bool {
+    fn holds(&mut self, app: &Frontmost, role: &str) -> bool {
         let Some(window) = self.window(app) else {
             return true;
         };
@@ -165,8 +188,17 @@ impl<M: Mac> Probe for MacProbe<M> {
         self.holds(app, ax::SECURE_TEXT_FIELD)
     }
 
+    /// An id for the window `app` has focused, kept while that element has the focus, so
+    /// a window that changes mid-sample reads as another window.
     fn window_id(&mut self, app: &Frontmost) -> Option<u64> {
-        self.mac.window_number(app.pid)
+        let now = self.mac.focused_window(app.pid)?;
+        if let Some((pid, named, id)) = &self.window
+            && *pid == app.pid
+            && *named == now
+        {
+            return Some(*id);
+        }
+        Some(self.name(app.pid, now))
     }
 
     fn document(&mut self, app: &Frontmost) -> Option<PathBuf> {

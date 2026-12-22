@@ -4,7 +4,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use brain_platform::screen::mac::{Mac, MacProbe, Osascript, Unavailable, Unread, document_path};
@@ -35,9 +35,10 @@ struct FakeMac {
     secure: bool,
     idle: Option<u64>,
     locked: Option<bool>,
-    number: Option<u64>,
-    /// The focused window is node 0, when there are nodes.
+    /// The focused window is the node `focused` names, when there are nodes. Shared, so a
+    /// test can move the focus while a probe holds the fake.
     nodes: Vec<Node>,
+    focused: Arc<AtomicUsize>,
     /// How long reading the window's own children takes, to run a walk past its deadline.
     slow: Duration,
 }
@@ -50,8 +51,8 @@ impl Default for FakeMac {
             secure: false,
             idle: Some(0),
             locked: Some(false),
-            number: Some(7),
             nodes: Vec::new(),
+            focused: Arc::new(AtomicUsize::new(0)),
             slow: Duration::ZERO,
         }
     }
@@ -75,11 +76,8 @@ impl Mac for FakeMac {
     fn locked(&self) -> Option<bool> {
         self.locked
     }
-    fn window_number(&self, _pid: i32) -> Option<u64> {
-        self.number
-    }
     fn focused_window(&self, _pid: i32) -> Option<usize> {
-        (!self.nodes.is_empty()).then_some(0)
+        (!self.nodes.is_empty()).then(|| self.focused.load(Ordering::SeqCst))
     }
     fn attribute(&self, e: &usize, name: &str) -> Result<Option<String>, Unread> {
         let n = &self.nodes[*e];
@@ -314,7 +312,7 @@ fn ax_document_is_read() {
         Some(PathBuf::from("/Users/someone/notes/a b.md"))
     );
     assert_eq!(p.window_title(&a).as_deref(), Some("a b.md"));
-    assert_eq!(p.window_id(&a), Some(7));
+    assert!(p.window_id(&a).is_some());
 
     assert_eq!(
         document_path("file://localhost/tmp/x%2Fy.txt"),
@@ -489,4 +487,33 @@ fn an_unreadable_child_reads_present() {
     let mut p = probe(mac);
     assert!(p.password_present(&a));
     assert!(p.web_area(&a));
+}
+
+#[test]
+fn a_window_that_changes_gets_a_new_id_and_is_not_read() {
+    let a = app("com.example.Writer");
+    let mac = FakeMac {
+        nodes: vec![
+            node(&[("AXRole", "AXWindow"), ("AXTitle", "first")], &[]),
+            node(&[("AXRole", "AXWindow"), ("AXTitle", "second")], &[]),
+        ],
+        ..FakeMac::default()
+    };
+    let focus = mac.focused.clone();
+    let mut p = probe(mac);
+    let first = p.window_id(&a);
+    assert!(first.is_some());
+    assert_eq!(p.window_id(&a), first, "one window keeps its id");
+    assert_eq!(p.window_title(&a).as_deref(), Some("first"));
+
+    // Another window of the same app takes the focus mid-sample, as a panel does: the window
+    // the sample named is not the one read, so nothing is read of it.
+    focus.store(1, Ordering::SeqCst);
+    assert_eq!(p.window_title(&a), None);
+    assert_eq!(p.document(&a), None);
+    assert!(p.password_present(&a));
+    let second = p.window_id(&a);
+    assert!(second.is_some());
+    assert_ne!(second, first);
+    assert_eq!(p.window_title(&a).as_deref(), Some("second"));
 }

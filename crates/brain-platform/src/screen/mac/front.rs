@@ -1,13 +1,9 @@
-//! The app in front and the number of its front window, and the calls of [`Mac`] on this Mac.
+//! The app in front, and the calls of [`Mac`] on this Mac.
 
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSRunningApplication;
 use objc2_application_services::AXUIElement;
-use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
-use objc2_core_graphics::{
-    CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowLayer,
-    kCGWindowNumber, kCGWindowOwnerPID,
-};
+use objc2_core_foundation::CFRetained;
 
 use super::{Mac, Unread, ax, input};
 use crate::screen::Frontmost;
@@ -15,8 +11,23 @@ use crate::screen::Frontmost;
 /// macOS itself.
 pub(super) struct System;
 
+/// An element of an app's tree, equal to another when macOS says they are one element.
+#[derive(Clone)]
+pub(super) struct Element(CFRetained<AXUIElement>);
+
+// SAFETY: an element is an immutable reference to one element of another process's tree.
+// CoreFoundation retains and releases it safely from any thread, and the accessibility calls
+// are not tied to one. The probe moves it between threads and never shares it (no `Sync`).
+unsafe impl Send for Element {}
+
+impl PartialEq for Element {
+    fn eq(&self, other: &Element) -> bool {
+        *self.0 == *other.0
+    }
+}
+
 impl Mac for System {
-    type Element = CFRetained<AXUIElement>;
+    type Element = Element;
 
     fn trusted(&self) -> bool {
         ax::trusted()
@@ -38,20 +49,16 @@ impl Mac for System {
         input::locked()
     }
 
-    fn window_number(&self, pid: i32) -> Option<u64> {
-        window_number(pid)
-    }
-
     fn focused_window(&self, pid: i32) -> Option<Self::Element> {
-        ax::focused_window(pid)
+        ax::focused_window(pid).map(Element)
     }
 
     fn attribute(&self, element: &Self::Element, name: &str) -> Result<Option<String>, Unread> {
-        ax::attribute(element, name)
+        ax::attribute(&element.0, name)
     }
 
     fn children(&self, element: &Self::Element) -> Result<Vec<Self::Element>, Unread> {
-        ax::children(element)
+        Ok(ax::children(&element.0)?.into_iter().map(Element).collect())
     }
 }
 
@@ -77,34 +84,4 @@ fn about(app: &NSRunningApplication, pid: i32) -> Option<Frontmost> {
             .unwrap_or_default(),
         pid,
     })
-}
-
-/// The number of the frontmost normal window `pid` has on screen. The window list's numbers,
-/// owners and layers need no permission; its names and images are never asked for.
-fn window_number(pid: i32) -> Option<u64> {
-    let options =
-        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
-    let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID)?;
-    // SAFETY: the keys are statics the framework defines for the life of the process.
-    let (owner, layer, number) = unsafe { (kCGWindowOwnerPID, kCGWindowLayer, kCGWindowNumber) };
-    // SAFETY: the list holds CF objects, each checked for its type below.
-    let list = unsafe { list.cast_unchecked::<CFType>() };
-    // The list runs front to back.
-    for i in 0..list.len() {
-        let Some(entry) = list.get(i).and_then(|e| e.downcast::<CFDictionary>().ok()) else {
-            continue;
-        };
-        let read = |key: &CFString| number_of(&entry, key);
-        if read(owner) == Some(i64::from(pid)) && read(layer) == Some(0) {
-            return read(number).and_then(|n| u64::try_from(n).ok());
-        }
-    }
-    None
-}
-
-fn number_of(entry: &CFDictionary, key: &CFString) -> Option<i64> {
-    // SAFETY: a window list entry's keys and values are CF objects.
-    let entry = unsafe { entry.cast_unchecked::<CFType, CFType>() };
-    let value = entry.get(key.as_ref())?;
-    value.downcast_ref::<CFNumber>()?.as_i64()
 }
