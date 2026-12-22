@@ -5,6 +5,7 @@ import ast
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -88,9 +89,10 @@ def files(held, kind="folder", ours=OURS, more=()):
 
 
 def listed(*under, text=""):
-    """The checkout's own files, with the crate named one listed under each licence."""
-    headings = "".join(f"A licence ({licence}), used by:\n{CRATE}" for licence in under)
-    return OURS | {"THIRD-PARTY-CRATES.txt": f"The crates compiled into brain\n{headings}\n{text}"}
+    """The checkout's own files, with the crate named one listed under each licence, as about.hbs
+    lays them out, and `text` below the last."""
+    parts = "".join(f"\n{'=' * 80}\nA licence ({licence}), used by:\n\n{CRATE}\n{'-' * 80}\n" for licence in under)
+    return OURS | {"THIRD-PARTY-CRATES.txt": f"The crates compiled into brain\n{parts}\n{text}"}
 
 
 def checkout(box, tree, ours, sources, build, model):
@@ -237,6 +239,8 @@ for says, under in (
 passes("an MPL crate taken under MIT passes", crates("one v1.0.0|MIT OR MPL-2.0\n"))
 refused("a licence that is not all it asks is refused", crates("one v1.0.0|MIT AND ISC\n"), "is not what MIT AND ISC asks")
 refused("C no notice is named for is refused", crates(ONE, sources={"vendor/x.c": ""}), "holds C or C++")
+for name in ("x.hpp", "x.hh", "x.hxx", "x.h", "x.HPP"):
+    refused(f"a library that is {name} alone is refused", crates(ONE, sources={f"include/{name}": ""}), "holds C or C++")
 passes("C in a crate's tests passes", crates(ONE, sources={"tests/x.c": ""}))
 refused("a source crate only a build uses is refused", crates(ONE, build="two-src v2.0.0|MIT\n"), "two-src 2.0.0 (MIT) is compiled in")
 passes("a build tool passes", crates(ONE, build="cc v2.0.0|MIT\n"))
@@ -270,6 +274,29 @@ for choice in ("MIT OR Apache-2.0", "MIT/Apache-2.0", "(MIT OR Apache-2.0) AND M
     refused(f"a file of the licence taken of {choice} may not", crates(tree, listed("MIT", text="another's"), both, whole=True), "does not hold its LICENSE-MIT:")
     refused(f"the licence taken of {choice} with no file is refused", crates(tree, sources={"LICENSE-APACHE": APACHE}, whole=True), "it has no file of MIT, the licence taken")
 refused("a crate with no licence file is refused", crates(ONE, sources={}, whole=True), "it has no file of MIT, the licence taken")
+# Each licence taken is asked for: one of two is not enough, and one unknown here is no pass.
+half = "one v1.0.0|MIT AND ISC\n"
+ISC = "Permission to use for any purpose with or without fee is hereby granted, provided that\n"
+refused("half of MIT AND ISC with no text is refused", crates(half, listed("MIT", "ISC", text=MIT)), "it has no file of ISC")
+passes("both halves, each with a file, pass", crates(half, listed("MIT", "ISC", text=MIT + ISC), {"LICENSE-ISC": ISC}))
+cut = {"src/queue.rs": "/* Permission to use for any purpose with or without fee\n * is hereby granted, provided that\n */"}
+said = "/* Permission to use for any purpose with or without fee\n * is hereby granted, provided that"
+passes("a licence cut from a crate's source passes", crates("one v1.0.0|ISC\n", listed("ISC", text=said), cut, whole=True))
+refused("a text that is not the crate's own is no file of it", crates("one v1.0.0|ISC\n", listed("ISC", text=ISC), {}, whole=True), "it has no file of ISC")
+for unknown in ("NCSA", "blessing"):
+    refused(
+        f"{unknown}, which has no words here, is refused",
+        crates(f"one v1.0.0|MIT AND {unknown}\n", listed("MIT", unknown, text=MIT)),
+        f"taken under {unknown}, which has no words",
+    )
+DFS = "UNICODE, INC. LICENSE AGREEMENT - DATA FILES AND SOFTWARE\n"
+passes("Unicode-DFS-2016 with its file passes", crates("one v1.0.0|Unicode-DFS-2016\n", listed("Unicode-DFS-2016", text=DFS), {"LICENSE": DFS}, whole=True))
+refused("Unicode-DFS-2016 without it is refused", crates("one v1.0.0|MIT AND Unicode-DFS-2016\n", listed("MIT", "Unicode-DFS-2016", text=MIT)), "it has no file of Unicode-DFS-2016")
+# Every licence about.toml accepts has words, or a crate under it could never pass.
+accepted = re.search(r"^accepted = \[(.*?)\]", SCRIPT.parent.parent.joinpath("about.toml").read_text(), re.M | re.S)[1]
+known = next(ast.literal_eval(n.value) for n in parsed.body if isinstance(n, ast.Assign) and n.targets[0].id == "SAYS")
+passed.append(set(re.findall(r'"([^"]+)"', accepted)) <= known.keys())
+print(("ok   " if passed[-1] else "FAIL ") + "every licence about.toml accepts has its words")
 passes("a licence of a crate's tests passes", crates(ONE, sources={"tests/x/LICENSE": "The tests'"}))
 passes("source named as a licence passes", crates(ONE, sources={"src/license.rs": "mod"}))
 

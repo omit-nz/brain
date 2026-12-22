@@ -66,14 +66,16 @@ NATIVE = {
     "openssl-sys": [("NOTICE", "the OpenSSL Project Authors")],
     "sqlcipher-src": [("NOTICE", "ZETETIC LLC"), ("NOTICE", "LibTomCrypt")],
 }
-NATIVE_SOURCE = {".c", ".cc", ".cpp", ".cxx", ".hxx", ".s", ".asm"}
+# A library can be headers alone, in C as in C++, so a header counts as its source does. One that only
+# declares what a system library has is refused too, until a person has read it and named the crate.
+NATIVE_SOURCE = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".s", ".asm"}
 # Perl is what OpenSSL is configured with: none of it is compiled in.
 NOT_BUILT = {"tests", "test", "benches", "examples", "compare", "perl"}
 # A file that is a licence or a notice by its name, wherever in the name that stands.
 LICENCE = re.compile(r"licen[cs]e|copying|copyright|notice|third.?party", re.IGNORECASE)
-CODE = NATIVE_SOURCE | {".rs", ".h", ".hpp", ".pm", ".py", ".sh"}
+CODE = NATIVE_SOURCE | {".rs", ".pm", ".py", ".sh"}
 
-# The words that show which licence a text is.
+# The words that show which licence a text is. One with none here is refused: add its words.
 SAYS = {
     "0BSD": r"for any purpose with or without fee is hereby granted\.",
     "Apache-2.0": r"Apache License,? Version 2\.0, January 2004",
@@ -86,9 +88,14 @@ SAYS = {
     "MIT-0": r"to whom the Software is furnished to do so\. THE SOFTWARE IS",
     "MPL-2.0": r"Mozilla Public License,? Version 2\.0",
     "Unicode-3.0": r"UNICODE LICENSE V3",
+    "Unicode-DFS-2016": r"UNICODE, INC\. LICENSE AGREEMENT - DATA FILES AND SOFTWARE",
     "Unlicense": r"This is free and unencumbered software released into the public domain",
+    "WTFPL": r"DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE",
     "Zlib": r"provided 'as-is', without any express or implied",
 }
+# A licence with no file in the crate that carries it, and the words of ours that stand for it. The
+# blessing is how SQLite's authors give it to the public domain, in place of a licence.
+SAID_BY = {("sqlcipher-src", "blessing"): ("NOTICE", "public domain (https://www.sqlite.org/copyright.html)")}
 # What a file with one licence's text and no more is called. Any other word in its name says that
 # it holds something else, so THIRD-PARTY, NOTICE and COPYRIGHT are in none.
 PLAIN = re.compile(
@@ -177,21 +184,33 @@ def ways(expression):
     return either() if tokens else [frozenset()]
 
 
+def sections(text):
+    """(licences, crates, text) of each part of the crates' notices that lists crates."""
+    for part in text.split("\n" + "=" * 80 + "\n"):
+        head, _, said = part.partition("\n" + "-" * 80 + "\n")
+        under, crates = set(), set()
+        for line in head.splitlines():
+            if heading := re.fullmatch(r".* \(([^()]+)\), used by:", line):
+                under = set().union(*ways(heading[1]))
+            elif crate := re.fullmatch(r"  (\S+) (\S+)  https://crates\.io/crates/(\S+)", line):
+                if crate[3] == f"{crate[1]}/{crate[2]}":
+                    crates.add((crate[1], crate[2]))
+        if crates:
+            yield under, crates, plain(said)
+
+
 def taken(text):
     """{(name, version): the licences it is listed under} in the crates' notices."""
-    found, under = {}, set()
-    for line in text.splitlines():
-        if heading := re.fullmatch(r".* \(([^()]+)\), used by:", line):
-            under = set().union(*ways(heading[1]))
-        elif crate := re.fullmatch(r"  (\S+) (\S+)  https://crates\.io/crates/(\S+)", line):
-            if crate[3] == f"{crate[1]}/{crate[2]}":
-                found.setdefault((crate[1], crate[2]), set()).update(under)
+    found = {}
+    for under, crates, _ in sections(text):
+        for crate in crates:
+            found.setdefault(crate, set()).update(under)
     return found
 
 
 def licences_in(text):
-    # One crate writes its licence as Rust comments.
-    text = text.replace(" // ", " ")
+    # Some licences are written as a comment, and its marks stand between their words.
+    text = re.sub(r" (//|\*)(?= )", "", text)
     return {licence for licence, says in SAYS.items() if re.search(says, text, re.IGNORECASE)}
 
 
@@ -235,6 +254,10 @@ def crates():
         return ["cargo tree names no crate"]
     every = {**sources, **built}
     listed = taken(notices[CRATES])
+    given = {}
+    for under, those, said in sections(notices[CRATES]):
+        for crate in those if said else ():
+            given.setdefault(crate, []).append((under, said))
     wrong = []
     for (name, version), licence in sorted(every.items()):
         if (name, version) not in listed:
@@ -261,7 +284,16 @@ def crates():
             wrong += models(folder, notices)
         elif key in every:
             wrong += [f"{key[0]} {key[1]}: {w}" for w in native(key[0], folder, notices)]
-            wrong += [f"{key[0]} {key[1]}: {w}" for w in licences(key[0], folder, every[key], listed.get(key, set()), held)]
+            needed = must_hold(folder, every[key], listed.get(key, set()))
+            wrong += [
+                f"{key[0]} {key[1]}: {CRATES} does not hold its {path.relative_to(folder).as_posix()}: run scripts/crate-notices.sh"
+                for path, text in needed.items()
+                if text not in held
+            ]
+            wrong += [
+                f"{key[0]} {key[1]}: {w}"
+                for w in unsaid(key[0], folder, listed.get(key, set()), needed, given.get(key, []), notices)
+            ]
             wrong += models(folder, notices)
     return sorted(set(wrong))
 
@@ -278,19 +310,25 @@ def native(name, folder, notices):
     return lacking(NATIVE[name], notices)
 
 
-def licences(name, folder, licence, under, held):
-    needed = must_hold(folder, licence, under)
-    wrong = [
-        f"{CRATES} does not hold its {path.relative_to(folder).as_posix()}: run scripts/crate-notices.sh"
-        for path, text in needed.items()
-        if text not in held
-    ]
-    # Of a crate that is listed, the licence taken must be there as the crate itself words it.
-    of = set().union(*(licences_in(text) for path, text in needed.items() if path.parent == folder))
-    known = under & SAYS.keys()
-    if known and not known & of and not (name in NO_FILE and under == {"Apache-2.0"} and not needed):
-        wrong.append(f"it has no file of {' or '.join(sorted(known))}, the licence taken: clarify it in about.toml")
+def unsaid(name, folder, under, needed, given, notices):
+    """What is wrong with each licence a crate is taken under. The crate must say it itself: in a
+    file the notices must hold, or in the text they give for it, cut from any file of the crate."""
+    if name in NO_FILE and under == {"Apache-2.0"} and not needed:
+        return []
+    said = set().union(*map(licences_in, needed.values()))
+    wrong = []
+    for licence in sorted(under - said):
+        if (name, licence) in SAID_BY:
+            wrong += lacking([SAID_BY[name, licence]], notices)
+        elif licence not in SAYS:
+            wrong.append(f"it is taken under {licence}, which has no words to know it by (SAYS in check-notices.py)")
+        elif not any(licence in of and licence in licences_in(text) and carries(folder, text) for of, text in given):
+            wrong.append(f"it has no file of {licence}, the licence taken: clarify it in about.toml")
     return wrong
+
+
+def carries(folder, text):
+    return any(text in plain(path.read_text("utf-8", "replace")) for path in folder.rglob("*") if path.is_file())
 
 
 def models(folder, notices):
