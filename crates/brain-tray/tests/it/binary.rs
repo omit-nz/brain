@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use brain_platform::fs::Lock;
 
 fn held(home: &std::path::Path) -> Lock {
-    let lock = home.join("data").join(brain_index::files::TRAY_LOCK);
+    let lock = home.join("data").join(brain_platform::TRAY_LOCK);
     Lock::try_acquire(&lock).unwrap().unwrap()
 }
 

@@ -706,7 +706,6 @@ name = "brain-tray"
 version = "0.9.0"
 dependencies = [
  "anyhow",
- "brain-index",
  "brain-platform",
  "tempfile",
 ]

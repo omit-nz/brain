@@ -9,7 +9,6 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-brain-index = { path = "../brain-index" }
 brain-platform = { path = "../brain-platform", features = ["gui"] }
 
 [dev-dependencies]
