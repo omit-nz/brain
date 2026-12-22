@@ -133,7 +133,10 @@ pub fn ready_with(
         db::clear(&at(files::CACHE))?;
     }
     let ready = match db::open_read_only(&at(files::CACHE))? {
-        Some(conn) => crate::index_ready(&conn)?,
+        Some(conn) => {
+            let ready = crate::index_ready(&conn);
+            db::named(&conn, &at(files::CACHE), "reading the tables of", ready)?
+        }
         None => false,
     };
     let cache: Vec<&db::Migrations> = [db::INDEX_MIGRATIONS, sessions::CACHE_SESSIONS_MIGRATIONS]
@@ -182,14 +185,16 @@ fn lacks_store(path: &Path) -> anyhow::Result<bool> {
     let Some(conn) = db::open_read_only(path)? else {
         return Ok(false);
     };
-    if !db::has_table(&conn, "schema_migrations")? {
+    let named = db::has_table(&conn, "schema_migrations");
+    if !db::named(&conn, path, "reading the tables of", named)? {
         return Ok(false);
     }
-    Ok(conn.query_row(
+    let lacks = conn.query_row(
         "SELECT count(*) = 0 FROM schema_migrations WHERE namespace = ?1",
         [store::MIGRATIONS.namespace],
         |r| r.get(0),
-    )?)
+    );
+    db::named(&conn, path, "reading the steps run in", lacks)
 }
 
 /// Writes `.brain` from the store's row for the vault at `vault` when it has none. Best effort:
