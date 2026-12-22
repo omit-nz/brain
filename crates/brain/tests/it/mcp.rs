@@ -273,6 +273,15 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
 }
 
 #[test]
+fn the_connections_page_counts_the_tools_the_server_has() {
+    let page = include_str!("../../../../docs/connections.md");
+    let r = Mcp::start(&indexed(&[])).request("tools/list", json!({}));
+    assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 22);
+    assert!(page.contains("the same twenty two tools: "));
+    assert!(page.contains("list your notes by date or folder (from the next release)"));
+}
+
+#[test]
 fn the_server_lists_the_twenty_two_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
