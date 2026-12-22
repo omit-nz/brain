@@ -39,8 +39,7 @@ pub fn run(menu: &[Entry], app: &mut dyn App) -> io::Result<()> {
 fn turn(events: &mut Events, icon: &TrayIcon, app: &mut dyn App) -> io::Result<bool> {
     events.wait(TICK);
     while let Ok(event) = MenuEvent::receiver().try_recv() {
-        if !event.id.0.is_empty() {
-            let args: Vec<String> = event.id.0.split('\n').map(str::to_string).collect();
+        if let Some(args) = args_from_id(&event.id.0) {
             app.clicked(&args);
         }
     }
@@ -69,20 +68,29 @@ fn build(entries: &[Entry]) -> io::Result<Menu> {
     Ok(menu)
 }
 
-/// A line's id is its command, one argument a line, so a click on a menu already replaced still
-/// runs. A line with no command has an empty id.
+/// A menu line's id is its command, one argument a line, so a click on a menu already replaced
+/// still runs.
+pub fn id_from_args(args: &[String]) -> String {
+    args.join("\n")
+}
+
+/// The command in a clicked id. A line with none has an empty id.
+pub fn args_from_id(id: &str) -> Option<Vec<String>> {
+    (!id.is_empty()).then(|| id.split('\n').map(str::to_string).collect())
+}
+
 fn item(entry: &Entry) -> io::Result<Box<dyn IsMenuItem>> {
     Ok(match entry {
         Entry::Text(text) => Box::new(MenuItem::with_id("", text, false, None)),
         Entry::Item { label, args } => {
-            Box::new(MenuItem::with_id(args.join("\n"), label, true, None))
+            Box::new(MenuItem::with_id(id_from_args(args), label, true, None))
         }
         Entry::Check {
             label,
             checked,
             args,
         } => Box::new(CheckMenuItem::with_id(
-            args.join("\n"),
+            id_from_args(args),
             label,
             true,
             *checked,

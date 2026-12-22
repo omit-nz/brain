@@ -49,6 +49,14 @@ fn closed_pipe_child() {
 }
 
 #[test]
+fn a_menu_id_gives_back_its_command() {
+    use brain_platform::gui::{args_from_id, id_from_args};
+    let args = ["screen", "mark", "--tag=two words"].map(str::to_string);
+    assert_eq!(args_from_id(&id_from_args(&args)).unwrap(), args);
+    assert_eq!(args_from_id(""), None);
+}
+
+#[test]
 fn create_new_never_replaces_a_file() {
     let root = tempfile::tempdir().unwrap();
     let rel = Path::new("inbox/note.md");

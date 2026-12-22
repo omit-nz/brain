@@ -3,7 +3,7 @@
 
 mod tray;
 
-pub use tray::{host_present, run};
+pub use tray::{args_from_id, host_present, id_from_args, run};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry {
