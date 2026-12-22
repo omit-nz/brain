@@ -621,6 +621,7 @@ impl EmbeddingProvider for BgeSession {
 #[cfg(test)]
 mod bge_tests {
     use super::*;
+    use crate::gpu::{SwappableEmbedder, Work, upgrade_embedder};
 
     /// On the CPU, where both run, brain's session makes ll-core's vectors: one batch of texts of
     /// different lengths, one past the model's window.
@@ -650,6 +651,25 @@ mod bge_tests {
             assert!(apart < 1e-5, "{apart}");
         }
         assert!(ours.embed_batch(&[]).unwrap().is_empty());
+    }
+
+    /// The daemon's own load, on the CPU here: it passes the trial against the CPU embedder, and
+    /// is what `brain status` then names, with no batch size as the reranker's label has.
+    #[test]
+    fn the_session_the_daemon_loads_is_swapped_in_and_named_for_directml() {
+        runtime().expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+        let (model, tokenizer) = ensure_model().unwrap();
+        let slot = SwappableEmbedder::new(Arc::from(load().unwrap()));
+        let root = tempfile::tempdir().unwrap();
+        let alike = |work: Work| {
+            work()?;
+            Ok(std::time::Duration::from_millis(5))
+        };
+        upgrade_embedder(&slot, &root.path().join("directml"), alike, || {
+            on_directml(Session::builder()?, &model, &tokenizer)
+        })
+        .unwrap();
+        assert_eq!(slot.backend(), "directml-gpu");
     }
 }
 
