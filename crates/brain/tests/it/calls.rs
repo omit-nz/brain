@@ -538,6 +538,39 @@ fn a_list_of_notes_is_kept_with_the_limit_it_was_asked_for() {
     assert_eq!(written(&h, 1)[0]["args"]["limit"], 1000);
 }
 
+/// What a refused list was asked for need be no folder and no day. One that answers is kept as
+/// asked.
+#[test]
+fn the_folder_and_days_of_a_refused_list_are_kept_as_their_length() {
+    let h = indexed(&[("studio/a.md", "---\ndate: 2026-12-01\n---\nx\n")]);
+    let mut m = Mcp::start(&h);
+    let asked = json!({"folder": "studio", "from": "2026-12-01", "to": "2026-12-02"});
+    let (said, err) = m.text("list_notes", asked);
+    assert!(!err, "{said}");
+    for args in [
+        json!({"folder": "the ferret owes"}),
+        json!({"from": "gibbon words"}),
+        json!({"to": "marmot words"}),
+        json!({"month": "stoat words"}),
+    ] {
+        let (said, err) = m.text("list_notes", args);
+        assert!(err, "{said}");
+    }
+    let held = written(&h, 5);
+    drop(m);
+    assert_eq!(held[0]["args"]["month"], "11 characters");
+    assert_eq!(held[1]["args"]["to"], "12 characters");
+    assert_eq!(held[2]["args"]["from"], "12 characters");
+    assert_eq!(held[3]["args"]["folder"], "15 characters");
+    assert_eq!(held[4]["args"]["folder"], "studio");
+    assert_eq!(held[4]["args"]["from"], "2026-12-01");
+    assert_eq!(held[4]["args"]["to"], "2026-12-02");
+    let kept = kept(&h);
+    for words in ["ferret", "gibbon", "marmot", "stoat"] {
+        assert!(!kept.contains(words), "{words} was kept");
+    }
+}
+
 /// With no index brain cannot say what is archived, and reading makes none.
 #[test]
 fn without_an_index_the_calls_wait_for_brains_record() {
