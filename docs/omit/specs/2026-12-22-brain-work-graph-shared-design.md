@@ -21,21 +21,25 @@ A promise is often owed by one person and served by others. With a graph per com
 
 ## The design
 
-**Publishing.** `brain work publish` puts a node in one shared folder, a name of its own because `share` already means two other things. The person answers one yes or no question, in the window the daemon opens for consent, which shows the title, done check, owner and date; an agent can ask for it and cannot answer it. A later change to any shown field of a published node asks again before it leaves. The daemon reconciles its files against its rows on each tick and after each sync pull: a file that is missing, edited or stale is rewritten, so a failed write, a crash or a teammate's edit is repaired and a CLI write cannot leave an older one in place. The file is `work/<node id>.md`, its frontmatter a closed, flat list: `id`, `publisher`, `title`, `state`, `owner`, `due`, `target_date`, `done_check`, `serves`, `answers`, `answer`, `moved_at`. Nothing else leaves: no `target`, `extensions`, evidence, follow-up, clearing row, blocker text, move history or unpublished node's id. A title or done check that sync would hold back (it looks like a secret) is refused at publish with the reason. The vault's indexing leaves `work/` out, so these files are not notes in search or in what agents read.
+**Publishing.** `brain work publish` puts a node in one shared folder, a name of its own because `share` already means two other things. The person answers one yes or no question, in the window the daemon opens for consent, which shows the title, done check, owner, `due` and `target_date`; an agent can ask for it and cannot answer it. 2b stores those shown values with the folder, in a `work_published` table, and the file is written from them: a change to a shown field waits there until the person says yes again, whatever rewrites the file. The other fields follow the node without asking, and the question says so. The file is `brain-work/<node id>.md`, its frontmatter a closed, flat list: `id`, `publisher`, `title`, `state`, `owner`, `due`, `target_date`, `done_check`, `serves`, `answers`, `answer`, `moved_at`. Nothing else leaves: no `target`, `extensions`, evidence, follow-up, clearing row, blocker text or move history. `serves` names only nodes published in the same folder, and a node with `answers` is published only in a folder that holds the file it answers. A file that sync would hold back (it looks like a secret) is not written, and the reason is shown.
 
-**Reading.** `work open` and `show` list local nodes, then files whose `publisher` is not this person, marked with their folder; `--owner` filters both on the same plain string, and a team agrees one spelling per person. They are read when asked and no table holds them. A file that does not parse, or whose name is not its `id`, is listed as unreadable and never as open or done; a conflict copy has another name and is ignored. A folder that is away is said to be away, not shown as empty.
+**Keeping the file true.** On each tick and after each sync pull the daemon works from its rows, never from the files it finds. A published node's file is compared byte for byte and rewritten when missing or different. Any other file named for a local node is removed: an unpublished node's, or a conflict copy. So a failed write, a crash or a teammate's edit is repaired while the publisher's computer is running. Each file is handled on its own: one that cannot be written, such as a folder in its place, is reported on its node and stops no other.
 
-**Asking a teammate and being answered.** The asker makes the node that waits for the answer, publishes it and arms it. The teammate makes their own node with `work add --answers <that id>`, and closes it with `work done --answer yes|no`. When the file shows `done` with `yes`, the asker's daemon closes the armed node with evidence `adapter:share:<node id>`, which releases what it blocked, as in the graph spec. With `no` it closes nothing and `work open` shows the refusal beside the waiting node. 2b's migration adds `answers` and `answer` to nodes and a `work_clears_folder` table (node, folder, since), and the 1a sweep reads both tables. No computer writes another's node.
+**Not notes.** The index leaves out every `brain-work/<uuid>.md`, wherever in the vault it is. The rule belongs to the index and not to the vault walk, because draft PR 409 finds the files to send with that walk (`folder/local.rs`).
 
-**Who wrote it.** `publisher` and an answer are claims any member with write access could make. Naming the person an answer must come from needs team sync to say who wrote a file, which its design does not offer a reader yet. Until it does, the folder's grant is the whole of the trust, and the publishing question says so.
+**Reading.** `work open` and `show` list local nodes, then the files whose id is no local node's, marked with their folder; `publisher` is shown and decides nothing. `--owner` filters both on the same plain string, and a team agrees one spelling per person. Files are read when asked and no table holds them. The reader is its own and strict, not the note parser, which never fails: an unknown, repeated or missing key, a value outside its set, any body, a name that is not the `id`, or something other than a file at that name is listed as unreadable and never as open or done. A conflict copy has another name and is ignored. A `serves` chain followed through files visits each node once. A folder that is away is said to be away, not shown as empty.
 
-**Stopping.** `unpublish` stops the reconcile first and then deletes the file; teammates' copies move to their archive folder, as any synced delete does, and ids of it are dropped from other files' `serves`. Undo of a publish is an unpublish. What teammates read cannot be unread. Removing a member wipes received files, and there are no rows to wipe.
+**Asking a teammate and being answered.** The asker makes the node that waits for the answer, publishes it and arms it. The teammate makes their own node with `work add --answers <that id>`, publishes it in the same folder, and closes it with `work done --answer yes|no`. The sweep reads only files whose id is no local node's. When one that answers the armed node shows `done` with `yes`, and none that answers it shows `no`, the asker's daemon closes the node with evidence `adapter:share:<node id of the answer>`, which releases what it blocked, as in the graph spec. With `no` it closes nothing and `work open` shows the refusal beside the waiting node. No clock is compared, since `moved_at` is another computer's: to ask again, make a new node. 2b's migration adds `answers` and `answer` to nodes and a `work_clears_folder` table (node, folder), and the 1a sweep reads both tables. A row there lives as a `work_clears` row does, and also goes when its node is unpublished. No computer writes another's node.
 
-**Older releases** keep the files as ordinary notes and lose nothing.
+**Who wrote it.** `publisher` and an answer are claims any member with write access could make. So a forged or edited file can close an armed node, release what waited on it, or show work that is not there; and while the publisher's computer is off, a deleted or changed file hides real work or a refusal. `work undo` reopens a wrongly closed node until something else writes to it; repairing the file does not. Naming the person an answer must come from needs team sync to say who wrote a file, which its design does not offer a reader yet. Until it does, the folder's grant is the whole of the trust, and the publishing question says so.
+
+**Stopping.** `unpublish` removes the publication and then the files named for the node; teammates' copies move to their archive folder, as any synced delete does, and the id leaves other files' `serves`. Undo of a publish is an unpublish. What teammates read cannot be unread. Removing a member wipes the received files that are still as sync wrote them; archived and hand-edited copies stay. There are no work rows to wipe.
+
+**Older releases** keep the files as ordinary notes, searchable and read by agents, and lose nothing. The index rule therefore ships no later than the first release with team sync.
 
 ## What this asks of phase 1a
 
-No change to 1a's work. Files are generated from rows 1a already holds and ids are uuid v7, so two computers never make the same one. 2b adds the columns and table above and the sweep's second read, and rewrites nothing.
+No change to 1a's plan. Files are generated from rows 1a already holds and ids are uuid v7, so two computers never make the same one by chance. 2b adds the columns and tables above, the sweep's second read, and in 1a's applier the removal of a `work_clears_folder` row; it rewrites no data.
 
 ## Not built
 
@@ -44,14 +48,20 @@ Editing or closing another person's node, health or load across people, a view o
 ## Tests (red first, two computers over the in-memory relay)
 
 1. A published node is listed on the other computer with the listed fields, and the file holds no other field.
-2. An unpublished node, and its id named by a published one, never appear in any file.
-3. A `yes` answer closes the armed node on the other computer once and releases what it blocked; a `no` closes nothing and is shown.
-4. An unparseable file or a conflict copy changes no node; an edited or deleted own file is rewritten on the next tick.
-5. A publish with no yes from the person writes nothing, and a changed title asks again.
-6. A removed member's received files are wiped, and `work/` files do not come back from search.
+2. An unpublished node never appears in a file, and neither does its id or the id of a node published in another folder.
+3. A `yes` answer closes the armed node on the other computer once and releases what it blocked; a `no` closes nothing and is shown, also beside a second file that says `yes`.
+4. An unparseable file, an unknown key or a conflict copy changes no node; an edited or deleted own file is rewritten on the next tick; a folder in one file's place stops no other.
+5. A publish with no yes from the person writes nothing. A changed title asks again, and deleting the file before the yes brings back the old title.
+6. A file that claims a local node's id, or this person as `publisher`, neither hides a node nor closes one.
+7. A node that left `locked` or `active`, or was unpublished, is not closed by an answer.
+8. A removed member's unedited received files are wiped, and `brain-work/` files are sent but do not come back from search.
 
 ## Size and date
 
 3 to 4 days of agent work (a guess). Waits on: team sync pushing and pulling on main, phase 1a, and the maintainer's approval of this draft. No build date until team sync has one.
 
-Open question: For the maintainer: is read-only sharing enough, where a teammate answers with their own node and never edits yours?
+## Open questions for the maintainer
+
+1. Is read-only sharing enough, where a teammate answers with their own node and never edits yours? Recommended: yes.
+2. Does a `yes` or `no` need the person's own yes before it leaves? As drafted it does not, so an agent can answer for them on a node already published. Recommended: ask, in the same window, with `answer` as one more shown value.
+3. May an answer in a file close a node by itself, given that any member can forge one? Recommended: yes, as drafted, since the folder is the team and the close can be undone.
