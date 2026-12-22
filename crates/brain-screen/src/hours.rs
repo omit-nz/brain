@@ -119,6 +119,11 @@ pub(crate) fn again(
             }
             _ => i64::MIN,
         };
+        if from == i64::MIN {
+            // Owed in full until a full placing ends: one cut short leaves no older mark that
+            // a change taken back would match again.
+            to.hours.set_setting(PLACED_BY, None)?;
+        }
         to.hours.set_setting(PLACING, Some(&run))?;
         Ok(Some((by, from)))
     })?;
@@ -141,6 +146,8 @@ pub(crate) fn again(
                 placed += one(id)?;
             }
             if n + 1 == batches.len() {
+                // Asked here too: a last batch whose segments are all gone placed nothing, so
+                // nothing in it found hours off.
                 let stayed_on = on(to.hours)? && to.hours.setting(PLACING)? == Some(run.clone());
                 if stayed_on {
                     to.hours.set_setting(PLACED_BY, Some(&by))?;

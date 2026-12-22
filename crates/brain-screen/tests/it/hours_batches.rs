@@ -1,14 +1,16 @@
 //! A full placing again runs in batches, so the switch is never kept waiting by it, and it marks
 //! what it placed by only if hours stayed on throughout. Every client and title here is made up.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use brain_hours::{Hours, Signals, Switch};
+use brain_index::files;
 use brain_screen::ToHours;
+use rusqlite::Connection;
 
-use crate::hours::{World, forget_to, now, tz};
+use crate::hours::{MIN, World, forget_to, monday, now, tz};
 
 /// What placing again marks once it has placed everything by the directory of now.
 fn marked(w: &World) -> Option<String> {
@@ -65,4 +67,92 @@ fn a_placing_hours_stay_on_through_is_marked() {
     w.many(250);
     w.store.place_again(&forget_to(&w.hours), now()).unwrap();
     assert!(marked(&w).is_some());
+}
+
+/// While the second segment of a batch is read, the first one's span is not yet in the store for
+/// any other reader: the batch is one change, kept whole or not at all.
+#[test]
+fn a_batch_is_one_change() {
+    let w = World::new();
+    w.many(2);
+    let calls = Cell::new(0);
+    let seen = Cell::new(None);
+    let signals = |_| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 2 {
+            let other = Connection::open(w.dirs.data.join(files::BRAIN)).unwrap();
+            let first = "SELECT count(*) FROM hour_spans WHERE start_ms = ?1";
+            let held: i64 = other
+                .query_row(first, [monday() * 1000], |r| r.get(0))
+                .unwrap();
+            seen.set(Some(held));
+        }
+        Ok(Signals::default())
+    };
+    let to = ToHours {
+        signals: &signals,
+        ..forget_to(&w.hours)
+    };
+    w.store.place_again(&to, now()).unwrap();
+    assert_eq!(seen.get(), Some(0));
+    assert_eq!(w.spans().len(), 2);
+}
+
+/// A full placing owed to a change of the terminals is cut short; the change is taken back
+/// before the next. Every segment is still owed, the oldest included.
+#[test]
+fn an_interrupted_full_placing_is_still_owed() {
+    let w = World::new();
+    w.many(150);
+    let unnamed: [String; 0] = [];
+    w.store.place_again(&forget_to(&w.hours), now()).unwrap();
+    let named = ["test.notes".to_string()];
+    let calls = Cell::new(0);
+    let cut_short = |_| {
+        calls.set(calls.get() + 1);
+        anyhow::ensure!(calls.get() <= 100, "the computer slept");
+        Ok(Signals::default())
+    };
+    let to = ToHours {
+        hours: &w.hours,
+        terminals: &named,
+        signals: &cut_short,
+    };
+    assert!(w.store.place_again(&to, now() + 3_600_000).is_err());
+
+    let oldest = Cell::new(i64::MAX);
+    let reading = |at: i64| {
+        oldest.set(oldest.get().min(at));
+        Ok(Signals::default())
+    };
+    let to = ToHours {
+        hours: &w.hours,
+        terminals: &unnamed,
+        signals: &reading,
+    };
+    w.store.place_again(&to, now() + 7_200_000).unwrap();
+    assert_eq!(oldest.get(), (monday() + MIN) * 1000);
+}
+
+/// Hours go off as the last batch's segments are deleted: that batch places nothing, so only
+/// asking the switch at its end keeps the mark from being written while hours are off.
+#[test]
+fn a_last_batch_all_gone_keeps_no_mark_once_off() {
+    let w = World::new();
+    w.many(101);
+    let calls = Cell::new(0);
+    let signals = |_| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 100 {
+            w.drop_segment(101);
+            w.hours.set_switch(Switch::Off)?;
+        }
+        Ok(Signals::default())
+    };
+    let to = ToHours {
+        signals: &signals,
+        ..forget_to(&w.hours)
+    };
+    w.store.place_again(&to, now()).unwrap();
+    assert_eq!(marked(&w), None);
 }

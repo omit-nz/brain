@@ -1,6 +1,6 @@
 //! A person's delete of time, through `Hours::forget`: what it leaves of a span it cuts.
 
-use brain_hours::Source;
+use brain_hours::{AppType, Hours, Segment, Signals, Source, record};
 use tempfile::TempDir;
 
 use crate::spans::{MIN, hours, minutes, monday, span};
@@ -32,4 +32,49 @@ fn a_second_delete_keeps_the_later_part() {
     let parts: Vec<(i64, i64)> = kept(&d).into_iter().map(|(_, s, e)| (s, e)).collect();
     assert_eq!(parts, [(0, 30), (60, 120), (180, 300)]);
     assert_eq!(minutes(&h, "a"), 210);
+}
+
+/// Five minutes of one app from Monday, read by the rules, which decide nothing of it.
+fn read(h: &Hours) {
+    let seg = Segment {
+        uid: "s1".into(),
+        bundle_id: "test.app".into(),
+        title: "notes".into(),
+        url: String::new(),
+        started_at_ms: monday(),
+        ended_at_ms: monday() + 5 * MIN,
+        private: false,
+        app_type: AppType::Other,
+    };
+    let directory = h.directory().unwrap();
+    let none = |_| Ok(Signals::default());
+    record(&seg, "seg:screen", &directory, h, monday() + DAY, none).unwrap();
+}
+
+const DAY: i64 = 24 * 60 * MIN;
+
+fn parts(d: &TempDir) -> Vec<(i64, i64)> {
+    kept(d).into_iter().map(|(_, s, e)| (s, e)).collect()
+}
+
+#[test]
+fn a_delete_before_the_first_reading_keeps_both_sides() {
+    let (d, h) = hours();
+    h.forget(monday() + MIN, monday() + 2 * MIN).unwrap();
+    read(&h);
+    assert_eq!(parts(&d), [(0, 1), (2, 5)]);
+}
+
+#[test]
+fn a_reopened_week_is_read_around_its_delete() {
+    let (d, h) = hours();
+    read(&h);
+    h.lock_week(monday(), monday() + DAY).unwrap();
+    h.forget(monday() + MIN, monday() + 2 * MIN).unwrap();
+    assert_eq!(parts(&d), [(0, 5)]);
+    assert!(h.reopen_ask(monday()).unwrap());
+    let week = h.reopen_waiting().unwrap().unwrap();
+    h.reopen_answer(week, true).unwrap();
+    read(&h);
+    assert_eq!(parts(&d), [(0, 1), (2, 5)]);
 }
