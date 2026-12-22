@@ -211,6 +211,62 @@ fn rows() -> Vec<(As, String, String)> {
         (Title, "Your code is 482-913", "482"),
         (Title, "Your code is 482-913", "913"),
         (Title, "data:text/plain; charset=utf-8,hunter2", "hunter2"),
+        // Round six.
+        (Url, "admin:Zq9/hunter2#x@db.example.com/app", "hunter2"),
+        (
+            Url,
+            "postgres://admin:2024/spring#pw@db.example.com/app",
+            "spring",
+        ),
+        (
+            Title,
+            "x postgres://admin:2024/spring#pw@db.example.com/app y",
+            "spring",
+        ),
+        (
+            Title,
+            "x postgres://admin:pa/ss#w\"ord@db.example.com/app y",
+            "ord",
+        ),
+        (
+            Title,
+            "x postgres://admin:pa/ss#w<ord@db.example.com/app y",
+            "ord",
+        ),
+        (
+            Title,
+            r#"const authorizationHeader = "Basic dXNlcjpwYXNz""#,
+            "dXNlcjpwYXNz",
+        ),
+        (
+            Title,
+            "authorization_header='Basic dXNlcjpwYXNz'",
+            "dXNlcjpwYXNz",
+        ),
+        (
+            Title,
+            "Authorization-Header: Basic dXNlcjpwYXNz",
+            "dXNlcjpwYXNz",
+        ),
+        (
+            Title,
+            "Authorization header value: Basic dXNlcjpwYXNz",
+            "dXNlcjpwYXNz",
+        ),
+        (Url, "a.com/cb?u=me@x://hunter2", "hunter2"),
+        (
+            Title,
+            "password: https://a.com/login - hunter2 saved",
+            "hunter2",
+        ),
+        (Title, "Your code is 482\u{a0}913", "482"),
+        (Title, "Your code is 482\u{2009}913", "482"),
+        (Title, "Your code is 482\u{202f}913", "482"),
+        (
+            Title,
+            "password: https://a.com/login -\u{a0}hunter2",
+            "hunter2",
+        ),
         // Tokens.
         (Title, "Qwertyuiopasdfgh48291", "Qwertyuiopasdfgh48291"),
     ]

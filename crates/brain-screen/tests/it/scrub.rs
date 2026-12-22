@@ -434,14 +434,14 @@ fn log_lines_with_a_later_email_are_left_alone() {
 }
 
 #[test]
-fn an_at_in_a_query_after_a_path_is_no_userinfo() {
+fn an_at_after_a_query_or_fragment_past_a_path_hides_the_address() {
     for url in [
         "http://localhost:3000/p?next=me@x.com/hunter2",
         "http://localhost:3000/p?email=bob@example.com/Sam-Doe-private",
         "http://localhost:3000/p?k=y@hunter2",
         "http://localhost:3000/p#k=y@hunter2",
     ] {
-        assert_eq!(scrub_url(url), "http://localhost:3000/p", "{url}");
+        assert_eq!(scrub_url(url), "[SECRET]", "{url}");
     }
 }
 
@@ -458,6 +458,23 @@ fn round_five_shapes_read_as_expected() {
         (
             "password: https://a.com/login - hunter2",
             "password: [SECRET]",
+        ),
+        (
+            "password: https://a.com/login - hunter2 saved",
+            "password: [SECRET] saved",
+        ),
+        (
+            "password: https://a.com/login -\u{a0}hunter2",
+            "password: [SECRET]",
+        ),
+        ("Your code is 482\u{2009}913", "Your code is [CODE]"),
+        (
+            "Your code is 482\u{a0}\u{a0}913",
+            "Your code is 482\u{a0}\u{a0}913",
+        ),
+        (
+            r#"const authorizationHeader = "Basic dXNlcjpwYXNz""#,
+            r#"const authorizationHeader = "Basic [SECRET]""#,
         ),
         (
             "password: (https://a.com/login) hunter2",
@@ -1059,4 +1076,14 @@ fn a_page_glued_to_its_scheme_is_read_by_its_line() {
     ] {
         assert_eq!(scrub_title(title), want, "{title}");
     }
+}
+
+/// Accepted over redaction: a range of two groups of three after a code word reads as a code,
+/// as a narrower reading would print one.
+#[test]
+fn a_range_after_a_code_word_reads_as_a_code() {
+    assert_eq!(
+        scrub_title("Code review: 120-150 lines"),
+        "Code review: [CODE] lines"
+    );
 }

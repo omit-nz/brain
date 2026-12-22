@@ -1,11 +1,13 @@
 //! The port's scrub of a window's title and address, kept before either is written. Part 1 reads no
 //! window text, so there is no scrub of it here.
 
+mod codes;
 mod url;
 
 use std::cmp::Reverse;
 use std::ops::Range;
 
+use codes::codes;
 use url::find_urls;
 pub use url::scrub_url;
 
@@ -53,8 +55,6 @@ const ASSIGNED_NAMES: &[&str] = &[
     "_key",
     "-key",
 ];
-
-const CODE_WORDS: &[&str] = &["code", "otp", "passcode", "pin", "2fa", "mfa", "password"];
 
 const CARD_GAP: &[char] = &[' ', '\u{a0}', '-', '.'];
 
@@ -380,7 +380,10 @@ fn assignments(s: &str, spans: &mut Vec<Span>) {
                 let mut end = word_end(value);
                 if s[value..end].contains(BLANK) {
                     loop {
-                        let next = s.len() - s[end..].trim_start_matches([' ', '\t']).len();
+                        let next = s.len()
+                            - s[end..]
+                                .trim_start_matches(|c: char| c.is_whitespace() && c != '\n')
+                                .len();
                         if next == end {
                             break;
                         }
@@ -433,66 +436,24 @@ fn bearers(s: &str, spans: &mut Vec<Span>) {
     }
 }
 
-/// Whether text ends with the Authorization header's name, however it is quoted, indexed or
-/// joined to its value. Any mark between them is crossed, so `Authorization - Basic Concepts`
-/// loses its last word: an accepted cost, as a list of marks kept missing one.
+/// Whether text ends with the Authorization header's name, however it is spelled, quoted,
+/// indexed or joined to its value: its last letters and digits are compared with every mark
+/// removed. So `Authorization - Basic Concepts` loses its last word: an accepted cost, as a list
+/// of marks kept missing one.
 fn header(before: &str) -> bool {
-    let name = before.trim_end_matches(|c: char| !c.is_alphanumeric());
-    name.ends_with("authorization") || name.ends_with("authorization header")
-}
-
-fn mentions_code<'a>(words: impl Iterator<Item = &'a str>) -> bool {
-    words
-        .filter(|w| !w.is_empty())
-        .take(6)
-        .any(|w| CODE_WORDS.iter().any(|k| w.eq_ignore_ascii_case(k)))
-}
-
-fn standalone(b: &[u8], run: &Range<usize>) -> bool {
-    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    let decimal = |sep: Option<&u8>, digit: Option<&u8>| {
-        matches!(sep, Some(b'.' | b',')) && digit.is_some_and(u8::is_ascii_digit)
-    };
-    let before = run.start.checked_sub(1).map(|i| b[i]);
-    let after = b.get(run.end).copied();
-    !before.is_some_and(word)
-        && !after.is_some_and(word)
-        && !decimal(
-            before.as_ref(),
-            run.start.checked_sub(2).and_then(|i| b.get(i)),
-        )
-        && !decimal(after.as_ref(), b.get(run.end + 1))
-}
-
-fn codes(s: &str, spans: &mut Vec<Span>) {
-    let b = s.as_bytes();
-    let not_word = |c: char| !c.is_alphanumeric();
-    let runs = digit_runs(b);
-    let mut k = 0;
-    while k < runs.len() {
-        let mut run = runs[k].clone();
-        k += 1;
-        // `482 913` and `482-913` are one code in two groups.
-        if let Some(next) = runs.get(k).filter(|n| {
-            run.len() == 3 && n.len() == 3 && n.start == run.end + 1 && b" -".contains(&b[run.end])
-        }) {
-            run = run.start..next.end;
-            k += 1;
-        }
-        if !(4..=8).contains(&run.len()) || !standalone(b, &run) {
-            continue;
-        }
-        let line_start = s[..run.start].rfind('\n').map_or(0, |i| i + 1);
-        let line_end = s[run.end..].find('\n').map_or(s.len(), |i| run.end + i);
-        let after =
-            s[run.end..line_end].trim_start_matches(|c: char| c.is_whitespace() || c == BLANK);
-        let announced = mentions_code(s[line_start..run.start].rsplit(not_word));
-        let followed = after
-            .get(..3)
-            .is_some_and(|p| p.eq_ignore_ascii_case("is "))
-            && mentions_code(after.split(not_word));
-        if announced || followed {
-            spans.push((run, CODE));
-        }
-    }
+    let mut name: Vec<char> = before
+        .chars()
+        .rev()
+        .filter(|c| c.is_alphanumeric())
+        .take(24)
+        .collect();
+    name.reverse();
+    let name: String = name.into_iter().collect();
+    [
+        "authorization",
+        "authorizationheader",
+        "authorizationheadervalue",
+    ]
+    .iter()
+    .any(|h| name.ends_with(h))
 }

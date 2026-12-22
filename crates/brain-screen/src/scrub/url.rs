@@ -35,23 +35,25 @@ pub fn scrub_url(url: &str) -> String {
     // Text before `://` that reads as a secret takes the address; any other prefix with no path
     // or query in it is the scheme, and the host after it is checked.
     // Userinfo before the scheme, as in `admin:hunter2@db://x`, is dropped through its last `@`.
-    let url = match url.find("://") {
+    let (scheme, rest) = match url.find("://") {
         Some(i) if !scan(&url[..i]).is_empty() => return SECRET.to_string(),
         Some(i) if !url[..i].contains(['/', '?', '#']) => {
-            url[..i].rfind('@').map_or(url, |at| &url[at + 1..])
+            let from = url[..i].rfind('@').map_or(0, |at| at + 1);
+            (&url[from..i + 3], &url[i + 3..])
         }
-        _ => url,
-    };
-    let (scheme, rest) = match url.find("://") {
-        Some(i) if !url[..i].contains(['/', '?', '#']) => url.split_at(i + 3),
         _ => ("", url),
     };
     let userinfo = userinfo_at(rest);
-    // Two `@`s with a `/`, `?` or `#` between them: a password or a path, and no telling which.
+    // Two `@`s with a `/`, `?` or `#` between them, or a `?` or `#` after a `/` before the `@`:
+    // a password, or a path and query, and no telling which.
     let unsure = |at: usize| {
-        rest[..at]
+        let before = &rest[..at];
+        before
             .split_once('@')
             .is_some_and(|(_, between)| between.contains(['/', '?', '#']))
+            || before
+                .find(['?', '#'])
+                .is_some_and(|q| before[..q].contains('/'))
     };
     if userinfo.is_some_and(unsure) {
         return SECRET.to_string();
@@ -88,11 +90,6 @@ pub fn scrub_url(url: &str) -> String {
 /// host (`localhost:5173/@vite/client`) is not one.
 fn userinfo_at(rest: &str) -> Option<usize> {
     let run = &rest[..rest.find(char::is_whitespace).unwrap_or(rest.len())];
-    // A `?` or `#` after a `/` opens a query, and an `@` in a query is no userinfo.
-    let run = match run.find(['?', '#']) {
-        Some(q) if run[..q].contains('/') => &run[..q],
-        _ => run,
-    };
     run.find('@')
         .filter(|&at| {
             let before = &run[..at];
