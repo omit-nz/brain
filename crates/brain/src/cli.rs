@@ -2090,7 +2090,7 @@ fn list_notes(
             terminal(&format!("{day}  {}  {}  {}", n.note, n.path, n.title))
         );
     }
-    for line in page.after(page.more) {
+    for line in page.after(page.more.then_some(notes::MORE)) {
         println!("{line}");
     }
     Ok(())

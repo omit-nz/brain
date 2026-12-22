@@ -15,6 +15,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::open::gone;
 
+/// Said when more notes match than were named and a higher limit would name them.
+pub const MORE: &str =
+    "More not listed: narrow the dates or folder, or raise the limit (the tool names at most 100).";
+/// Said in its place when the tool can name no more, whatever the limit.
+pub const MORE_THAN_THE_TOOL_NAMES: &str = "More not listed: narrow the dates or folder. The tool \
+     names no more than this at once; `brain notes --limit` at the command line lists more.";
+
 const NONE: &str = "No note brain indexes matches.";
 
 const BY_DAY: &str =
@@ -55,15 +62,12 @@ pub struct Page {
 }
 
 impl Page {
-    /// The lines after the notes. More has no number: counting what is left would mean reading
-    /// it, and counting it unread would count the notes tagged `no-ai`. The line on days is the
-    /// same whatever was left out, for the same reason.
-    pub fn after(&self, more: bool) -> Vec<String> {
+    /// The lines after the notes, with `more` when some are left out. It has no number: counting
+    /// what is left would mean reading it, and counting it unread would count the notes tagged
+    /// `no-ai`. The line on days is the same whatever was left out, for the same reason.
+    pub fn after(&self, more: Option<&str>) -> Vec<String> {
         let none = (self.notes.is_empty() && self.unchecked == 0).then(|| NONE.to_owned());
-        let more = more.then(|| {
-            "More not listed: narrow the dates or folder, or raise the limit (the tool names at most 100)."
-                .to_owned()
-        });
+        let more = more.map(str::to_owned);
         let unchecked = (self.unchecked > 0).then(|| {
             format!(
                 "{} not checked: their files are not on this computer or could not be read, so \

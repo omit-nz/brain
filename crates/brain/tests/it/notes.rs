@@ -10,6 +10,11 @@ use crate::mcp::{Mcp, indexed};
 const MORE: &str =
     "More not listed: narrow the dates or folder, or raise the limit (the tool names at most 100).";
 
+/// What the tool says in its place when a higher limit would list no more.
+const MORE_BY_COMMAND: &str = "More not listed: narrow the dates or folder. The tool names no more \
+                               than this at once; `brain notes --limit` at the command line lists \
+                               more.";
+
 const BY_DAY: &str =
     "Notes that state no day, or only a day still to come, are not in a list by date.";
 
@@ -493,7 +498,7 @@ fn all_of(count: usize, long: usize) -> String {
 fn the_tool_names_at_most_a_hundred_and_says_there_are_more() {
     let said = all_of(101, 1);
     assert_eq!(said.lines().count(), 101);
-    assert!(said.ends_with(&format!("\n{MORE}")), "{said}");
+    assert!(said.ends_with(&format!("\n{MORE_BY_COMMAND}")), "{said}");
 }
 
 #[test]
@@ -503,7 +508,7 @@ fn what_the_tools_reply_has_no_room_for_is_said_to_be_left() {
     let named = said.lines().filter(|l| l.starts_with("<note ")).count();
     let last = said.lines().last().unwrap();
     assert!(named < 100, "{named}");
-    assert_eq!(last, MORE);
+    assert_eq!(last, MORE_BY_COMMAND);
 }
 
 const UNCHECKED: &str = "1 not checked: their files are not on this computer or could not be read, \

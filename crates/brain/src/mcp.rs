@@ -804,11 +804,16 @@ struct TutorialArgs {
 /// The most notes one list reply names, whatever is asked.
 const NOTES_MOST: u32 = 100;
 
-fn notes_reply(page: &notes::Page) -> String {
+/// The reply that lists `page`, asked for `limit` notes.
+fn notes_reply(page: &notes::Page, limit: Option<u32>) -> String {
     let mut out = Vec::new();
     let mut bytes = 0;
     // The lines after the notes, at their longest.
-    let reserve: usize = page.after(true).iter().map(|line| line.len() + 1).sum();
+    let reserve: usize = page
+        .after(Some(notes::MORE_THAN_THE_TOOL_NAMES))
+        .iter()
+        .map(|line| line.len() + 1)
+        .sum();
     for n in &page.notes {
         let day = match n.said {
             Some(said) => format!("said=\"{said}\""),
@@ -826,8 +831,13 @@ fn notes_reply(page: &notes::Page) -> String {
         bytes += line.len() + 1;
         out.push(line);
     }
-    let more = page.more || out.len() < page.notes.len();
-    out.extend(page.after(more));
+    let cut = out.len() < page.notes.len();
+    let more = if cut || limit == Some(NOTES_MOST) {
+        notes::MORE_THAN_THE_TOOL_NAMES
+    } else {
+        notes::MORE
+    };
+    out.extend(page.after((cut || page.more).then_some(more)));
     out.join("\n")
 }
 
@@ -1446,7 +1456,7 @@ impl Server {
             let (vault, _) = s.current()?;
             let index = s.index_of(&vault)?;
             let page = notes::list(&index, &vault, s.clock.today(), &a)?;
-            Ok(notes_reply(&page))
+            Ok(notes_reply(&page, a.limit))
         })
         .await
     }
@@ -2321,12 +2331,13 @@ mod tests {
                     overtaken_by: None,
                 })
                 .collect();
-            let said = notes_reply(&notes::Page {
+            let page = notes::Page {
                 notes,
                 more: true,
                 unchecked: 3,
                 by_day: true,
-            });
+            };
+            let said = notes_reply(&page, Some(NOTES_MOST));
             assert!(said.len() <= REPLY_BYTES, "{long}: {}", said.len());
         }
     }
