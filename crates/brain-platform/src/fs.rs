@@ -968,6 +968,12 @@ pub fn write_user_only(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     lock_to_user(&dir.join(name))
 }
 
+/// The SID of the user this process runs as, in its `S-1-5-...` form.
+#[cfg(windows)]
+pub(crate) fn current_user_sid() -> io::Result<String> {
+    acl::current_user_sid()
+}
+
 #[cfg(windows)]
 mod acl {
     use std::io;

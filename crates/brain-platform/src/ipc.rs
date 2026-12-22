@@ -99,6 +99,18 @@ fn check_name(name: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether a client of `me`, the user's SID, may talk to a pipe owned by `owner`. After a crash
+/// another user can make a pipe of the published name, and a client must not send them anything.
+/// This user's own pipes are taken, and so are those of the Administrators group and SYSTEM: a
+/// release before this check, run as administrator, made its pipes owned by the group, and an
+/// administrator can read everything anyway.
+#[cfg(any(windows, test))]
+fn owner_is_trusted(owner: &str, me: &str) -> bool {
+    const ADMINISTRATORS: &str = "S-1-5-32-544";
+    const SYSTEM: &str = "S-1-5-18";
+    owner == me || owner == ADMINISTRATORS || owner == SYSTEM
+}
+
 pub use sys::{Server, Stream, clear, connect};
 
 #[cfg(unix)]
@@ -328,9 +340,10 @@ mod sys {
         LocalFree,
     };
     use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        GetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT,
     };
-    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::Security::{OWNER_SECURITY_INFORMATION, SECURITY_ATTRIBUTES};
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
         SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
@@ -340,7 +353,7 @@ mod sys {
         PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, PeekNamedPipe, WaitNamedPipeW,
     };
 
-    use super::{ConnectError, INFER, check_name};
+    use super::{ConnectError, INFER, check_name, owner_is_trusted};
     use crate::fs::{self as files, Privacy};
 
     /// Where the server of endpoint `name` publishes its pipe's name. The pipe's name is random
@@ -369,8 +382,51 @@ mod sys {
         format!("{:016x}{:016x}", word(), word())
     }
 
-    /// The owner of the pipe, which is the user who made it, may read and write it, and no one else.
-    const OWNER_ONLY: &str = "D:P(A;;GRGW;;;OW)";
+    /// The pipe is owned by this user, who may read and write it, and no one else may. The owner
+    /// is set, since a program run as administrator would otherwise make the Administrators group
+    /// the owner.
+    fn owner_only() -> io::Result<String> {
+        Ok(format!("O:{}D:P(A;;GRGW;;;OW)", files::current_user_sid()?))
+    }
+
+    /// The SID of the owner of the object behind `handle`, in its `S-1-5-...` form.
+    pub(super) fn owner_of(handle: HANDLE) -> io::Result<String> {
+        let mut owner = null_mut();
+        let mut descriptor = null_mut();
+        // SAFETY: a handle open for reading, and valid out pointers; `owner` points into
+        // `descriptor`, which is freed below.
+        let status = unsafe {
+            GetSecurityInfo(
+                handle,
+                SE_KERNEL_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &mut owner,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut descriptor,
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let mut text = null_mut();
+        // SAFETY: `owner` is a SID inside `descriptor`, still alive.
+        let ok = unsafe { ConvertSidToStringSidW(owner, &mut text) } != 0;
+        let result = if ok {
+            // SAFETY: `text` is a NUL-terminated string `ConvertSidToStringSidW` made.
+            let len = (0..).take_while(|&i| unsafe { *text.add(i) } != 0).count();
+            let sid = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, len) });
+            // SAFETY: allocated by `ConvertSidToStringSidW`, freed once.
+            unsafe { LocalFree(text.cast()) };
+            Ok(sid)
+        } else {
+            Err(io::Error::last_os_error())
+        };
+        // SAFETY: allocated by `GetSecurityInfo`, freed once.
+        unsafe { LocalFree(descriptor) };
+        result
+    }
 
     pub struct Server {
         name: Vec<u16>,
@@ -392,7 +448,7 @@ mod sys {
         pub fn bind(data_dir: &Path, endpoint: &str) -> io::Result<Server> {
             check_name(endpoint)?;
             let mut descriptor = null_mut();
-            let sddl: Vec<u16> = OWNER_ONLY.encode_utf16().chain([0]).collect();
+            let sddl: Vec<u16> = owner_only()?.encode_utf16().chain([0]).collect();
             // SAFETY: `sddl` is NUL-terminated and `descriptor` is a valid out pointer.
             let ok = unsafe {
                 ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -486,7 +542,7 @@ mod sys {
     }
 
     pub struct Stream {
-        file: File,
+        pub(super) file: File,
         /// Whether `set_io_timeout` holds reads to a deadline. The inference endpoint keeps the
         /// behaviour it had before endpoints had names: a pipe read with no deadline.
         timed: bool,
@@ -616,6 +672,16 @@ mod sys {
             if handle != INVALID_HANDLE_VALUE {
                 // SAFETY: a handle just opened, owned by no one else.
                 let file = File::from(unsafe { OwnedHandle::from_raw_handle(handle as _) });
+                // Before anything is sent: a pipe another user made under the published name
+                // after a crash is not this brain's.
+                let owner = owner_of(handle).map_err(ConnectError::Io)?;
+                let me = files::current_user_sid().map_err(ConnectError::Io)?;
+                if !owner_is_trusted(&owner, &me) {
+                    return Err(ConnectError::Io(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!("the {endpoint} pipe belongs to another user ({owner})"),
+                    )));
+                }
                 let stream = Stream::new(file, endpoint);
                 stream
                     .set_io_timeout(io_timeout)
@@ -642,5 +708,45 @@ mod sys {
                 _ => return Err(ConnectError::Io(io::Error::last_os_error())),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::owner_is_trusted;
+
+    #[test]
+    fn a_pipe_owner_is_taken_only_if_it_is_this_user_the_administrators_or_system() {
+        let me = "S-1-5-21-1-2-3-1001";
+        assert!(owner_is_trusted(me, me));
+        assert!(owner_is_trusted("S-1-5-32-544", me));
+        assert!(owner_is_trusted("S-1-5-18", me));
+        assert!(!owner_is_trusted("S-1-5-21-1-2-3-1002", me));
+        // Another user's SID that starts with this one's is still another user.
+        assert!(!owner_is_trusted("S-1-5-21-1-2-3-10010", me));
+        assert!(!owner_is_trusted("", me));
+    }
+
+    /// A real pipe of ours is owned by this user, not by the Administrators group even when the
+    /// test runs as administrator, and a client takes it.
+    #[cfg(windows)]
+    #[test]
+    fn our_pipe_is_owned_by_this_user_and_taken() {
+        use std::os::windows::io::AsRawHandle;
+        use std::time::Duration;
+
+        use super::{CONTROL, Server, connect};
+
+        let dir = tempfile::tempdir().unwrap();
+        let _server = Server::bind(dir.path(), CONTROL).unwrap();
+        let stream = connect(
+            dir.path(),
+            CONTROL,
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        let owner = super::sys::owner_of(stream.file.as_raw_handle() as _).unwrap();
+        assert_eq!(owner, crate::fs::current_user_sid().unwrap());
     }
 }
