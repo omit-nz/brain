@@ -4,9 +4,9 @@ Status: draft design, 22 December 2026. Not planned, not built. It builds on `20
 
 ## Container check
 
-- **Nodes as Markdown files in a shared folder**, which team sync already plans to carry. Ruled out for the reasons the graph spec rules notes out: no closed schema, no atomic check, and two writers of one line become a conflict copy (`crates/brain-sync/src/merge.rs:1-9`).
-- **Copying `brain.db`.** Ruled out: it holds private tables, and the storage consolidation design already forbids whole-file copying and asks for an explicit per-table rule (`docs/omit/specs/2026-12-11-storage-consolidation-design.md:24`).
-- **Replicating the write door's change log through the shared folder's signed log.** Taken. The door already records each change with writer, before and after, and the log already orders, signs and seals. No server, merge engine or second log is added.
+- **Replicating `brain.db` or the write door's change log.** Ruled out. It makes a database with many writers: replay, versions across computers, a new record kind that older releases would skip for good, and wiping of rows. A cold review of that design found it could not converge.
+- **Copying `brain.db`.** Ruled out: it holds private tables (`docs/omit/specs/2026-12-11-storage-consolidation-design.md:24`).
+- **One writer per node, published as a file.** Taken. The computer that made a node is the only one that writes it. It writes a generated Markdown file into a shared folder, which team sync already plans to carry, and everyone else only reads it. The graph spec ruled notes out as the truth for mutable state; here the truth stays in that one computer's `brain.db` and the file is a copy of it.
 
 ## Why
 
@@ -14,55 +14,44 @@ A promise is often owed by one person and served by others. With a graph per com
 
 ## Vision
 
-- Principle 3: no new command to share day to day. Sharing a node is one question answered once.
-- Principle 5 (local first): every computer holds the whole shared graph and reads it offline. The relay carries sealed entries and sees no title or name.
-- Principle 6 (consent): nothing is shared until its owner says so. Removal wipes received rows as it wipes received files.
-- It bends principle 5 in one way: a write made offline to a shared node can be refused when it meets an earlier one, and the writer is told.
+- Principle 3: sharing is one yes or no question the person answers.
+- Principle 5 (local first): every computer holds the files and reads them offline.
+- Principle 6 (consent): nothing is shared until the person says so. An agent can ask and cannot share.
+- It bends nothing else. The cost is in the product: nobody edits or closes another person's node.
 
 ## The design
 
-**A space.** Each node has a `space`: empty for personal (every node made before 2b), or the id of one shared folder. A migration adds the column; it only adds. A node is shared by moving it into a space, asked once, and it does not move back: what teammates received cannot be unsent.
+**Publishing.** `share` puts a node in one shared folder. From then on the door, after each batch that changes it, rewrites `work/<node id>.md` there. The person answers yes before the first write. The frontmatter is a closed, flat list: `id`, `title`, `state`, `owner`, `due`, `target_date`, `done_check`, `serves`, `answers`, `moved_at`. Nothing else leaves: no `target`, `extensions`, evidence, follow-up, clearing row, blocker text, move history or personal node's id. `serves` and `answers` name only published nodes. A title or done check is the person's own words and is shown in the question.
 
-**What travels.** For shared nodes: `work_nodes`, `work_edges`, `work_moves` and `ruling_links` rows, and pools, which belong to one space. What stays on its computer: `work_clears`, `follow_up_post`, and the rooms they name (room posts are private notes and team sync leaves them out, `crates/brain-sync/src/folder.rs:33-48`).
+**Reading.** `work open` and `show` list local nodes, then published nodes from other people, marked with the folder they came from. They are read when asked; no table holds them. A file whose fields do not parse, or whose name is not its `id`, is listed as unreadable and never as open or done. A conflict copy has another name, so it is ignored, and the publishing computer's next write is the truth.
 
-**Links across spaces.** A personal node may serve or wait on a shared one, and that edge stays local. A shared node's `blocker_ref` and edges stay inside its space, so no teammate holds a pointer to what they cannot read. `ruling_links` in a space may name only a rule note in that folder.
+**Asking a teammate and being answered.** The asker makes the node that waits for the answer, shares it, and arms it. The teammate sees it, makes their own node with `answers: <that id>`, and when it is `done` and published, the asker's daemon closes the asker's node with evidence `adapter:share:<node id>`, which releases whatever it blocked, as in the graph spec. A 2b migration lets a clearing row watch a shared folder for an answer, beside a room. No computer writes another's node.
 
-**How it travels.** One batch of the write door is one signed entry of a new record kind in the folder's log: the changes as the door logged them (record, verb, expected version, after). A batch must fit an entry's limits (`crates/brain-seal/src/changes.rs:11-12`); a larger one is refused when written. A receiver applies it through the same door and applier, so the same CHECKs and cycle rules hold.
+**Who wrote it.** An answer counts from any member with write access to the folder. Naming the person an answer must come from needs team sync to say who wrote a file, which its design does not offer a reader yet. Until it does, the folder's grant is the whole of the trust, and the sharing question says so.
 
-**Two writers, one version.** The log is a hash chain and a commit that lost the race is refused (`crates/brain-wire/src/body.rs:54-62`), so each folder has one order. A computer applies its own write at once and queues it. When the push is refused it takes its queued batches back (undo), applies the others' entries, then replays its own in order. A replayed batch whose expected version no longer holds is dropped, whole, and its writer sees "not applied, this moved first" with the node as it is now. Every computer reaches the same rows because every computer applies the same order. An entry that breaks an invariant on arrival (two edges that make a cycle together) is dropped the same way, by everyone.
+**Stopping.** `unshare` deletes the file; teammates' copies move to their archive folder, as any synced delete does. What they read cannot be unread. Removing a member wipes received files, and there are no rows to wipe.
 
-**Who an owner is.** In a space, `owner` holds a person id from the team log (`crates/brain-seal/src/roster/team.rs:21-36`), shown as that person's name; a computer finds its own person through its device. A partner, who has no team log entry, can read and cannot own. Personal nodes keep the name string. Pool load in a space counts the space's active nodes.
-
-**Who closes a waiting node.** Only a computer that armed it, since `work_clears` does not travel. Its close travels as an ordinary batch. If another close got there first, this one is stale and dropped.
-
-**Undo** stays as the door has it: a new batch of inverses, by the writer or a person, refused when a later batch touched the record. It travels like any other.
-
-**Older releases.** An unknown tag fails the whole entry (`crates/brain-seal/src/payload.rs:165-195`), and draft PR 409 skips such an entry and moves past it, so an older client would lose graph changes for good. Team sync has not shipped: the record kind has to be defined, or a kept-for-later rule added, before its first release. This is the one thing 2b asks of team sync now.
+**Older releases** keep the files as ordinary notes and lose nothing.
 
 ## What this asks of phase 1a
 
-Nothing new. Row ids are uuid v7, no row is keyed on a rowid or local path, and the door logs writer, before and after. The 2b migration adds `space` and nothing is rewritten.
+Nothing. Files are generated from rows 1a already holds. Ids are uuid v7, so two computers never make the same one. 2b adds columns (the folder a node is shared into, what a clearing row watches) and rewrites nothing.
 
 ## Not built
 
-Sharing with someone outside the team, per-node permissions inside a space (the folder's grant is the permission), a browser view on a server, and moving a node back to personal.
+Editing or closing another person's node, health or load across people, a view on a server, and sharing outside the team.
 
 ## Tests (red first, two computers over the in-memory relay)
 
-1. A shared node written on one computer is read on the other with the same rows, and a personal node never leaves: the sealed entries are opened and searched.
-2. Both write one version offline: one order, one winner, identical rows on both, the loser told.
-3. Two edges that make a cycle together: both computers drop the same one.
-4. A removed computer's received rows are wiped with its received files.
-5. A follow-up and a clearing row never appear in an entry.
+1. A shared node is listed on the other computer with the listed fields, and the file holds no other field.
+2. A personal node, and a personal id named by a shared node, never appear in any file.
+3. An answer published on one computer closes the armed node on the other once, and releases what it blocked.
+4. A hand-edited or conflicting file changes no node; an unreadable one is listed as such.
+5. `share` by an agent without the person's yes writes nothing.
+6. A removed member's received files are wiped.
 
 ## Size and date
 
-About 4 to 6 days of agent work, a guess with no measured basis. It waits on: team sync pushing and pulling on main, the record kind agreed with it, phase 1a, and the maintainer's approval of this draft. No build date can be given until team sync has one.
+2 to 3 days of agent work (a guess). Waits on: team sync pushing and pulling on main, phase 1a, and the maintainer's approval of this draft. No build date until team sync has one.
 
-## Calls made here
-
-- A space is a shared folder, so membership, keys, removal and wiping are team sync's and are not built twice.
-- Log order decides a clash; there is no field merge.
-- Sharing a node is one way.
-
-Open question: For the maintainer: is one-way sharing right (a shared node never becomes personal again)?
+Open question: For the maintainer: is read-only sharing enough, where a teammate answers with their own node and never edits yours?
