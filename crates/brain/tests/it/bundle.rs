@@ -1,7 +1,7 @@
 //! An install with `Brain.app` in it: where its binaries and runtime library are found.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use brain::update;
 
@@ -36,48 +36,34 @@ fn program_is_the_root_binary_without_one() {
     );
 }
 
-#[test]
-fn tray_program_follows_program() {
-    let tray = if cfg!(windows) {
-        "brain-tray.exe"
-    } else {
-        "brain-tray"
-    };
-    for bundled in [true, false] {
-        let bin = tempfile::tempdir().unwrap();
-        install(bin.path(), bundled);
-        let mut folder = bin.path().join("brain-current");
-        if bundled {
-            folder = folder.join("Brain.app/Contents/MacOS");
-        }
-        assert_eq!(
-            update::tray_program(bin.path()),
-            folder.join(tray),
-            "bundled: {bundled}"
-        );
-    }
-}
-
+/// A program refuses a `Brain.app` that is a link, so a planted link cannot point brain's own
+/// path at another folder's binary.
+// Unix only: a Windows release holds no Brain.app, and making a link there needs a privilege.
 #[cfg(unix)]
 #[test]
-fn the_runtime_is_found_in_frameworks_inside_a_bundle() {
-    let user = tempfile::tempdir().unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let bin = root.path().join("bin");
-    install(&bin, true);
-    let program = update::program(&bin);
-    fs::copy(crate::built(), &program).unwrap();
-    let frameworks = update::install_dir(&bin).join("Brain.app/Contents/Frameworks");
-    fs::create_dir_all(&frameworks).unwrap();
-    let runtime = frameworks.join(update::runtime_name());
-    fs::write(&runtime, "runtime").unwrap();
-    let link = root.path().join("brain");
-    std::os::unix::fs::symlink(&program, &link).unwrap();
+fn program_refuses_a_bundle_that_is_a_link() {
+    let bin = tempfile::tempdir().unwrap();
+    install(bin.path(), false);
+    let elsewhere = tempfile::tempdir().unwrap();
+    fs::create_dir_all(elsewhere.path().join("Contents/MacOS")).unwrap();
+    std::os::unix::fs::symlink(
+        elsewhere.path(),
+        update::install_dir(bin.path()).join("Brain.app"),
+    )
+    .unwrap();
+    assert_eq!(
+        update::program(bin.path()),
+        update::install_dir(bin.path()).join(update::exe_name())
+    );
+}
 
+/// The runtime library brain started as `program` reports, run with no library named for it.
+fn runtime_found(program: &Path) -> Option<PathBuf> {
+    let user = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     let vault = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
-        let out = crate::confined(&link, user.path())
+        let out = crate::confined(program, user.path())
             .env("BRAIN_HOME", home.path())
             .env_remove("ORT_DYLIB_PATH")
             .args(args)
@@ -98,8 +84,56 @@ fn the_runtime_is_found_in_frameworks_inside_a_bundle() {
         vault.path().to_str().unwrap(),
     ]);
     let status: serde_json::Value = serde_json::from_slice(&run(&["status", "--json"])).unwrap();
-    let found = status["runtime"]
+    status["runtime"]
         .as_str()
-        .map(|p| fs::canonicalize(p).unwrap());
-    assert_eq!(found, Some(fs::canonicalize(&runtime).unwrap()), "{status}");
+        .map(|p| fs::canonicalize(p).unwrap())
+}
+
+/// A runtime library at `libs`, named as a release names it.
+fn runtime_in(libs: &Path) -> PathBuf {
+    fs::create_dir_all(libs).unwrap();
+    let runtime = libs.join(update::runtime_name());
+    fs::write(&runtime, "runtime").unwrap();
+    fs::canonicalize(runtime).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn the_runtime_is_found_in_frameworks_inside_a_bundle() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    install(&bin, true);
+    let program = update::program(&bin);
+    fs::copy(crate::built(), &program).unwrap();
+    let runtime = runtime_in(&update::install_dir(&bin).join("Brain.app/Contents/Frameworks"));
+    let link = root.path().join("brain");
+    std::os::unix::fs::symlink(&program, &link).unwrap();
+
+    assert_eq!(runtime_found(&link), Some(runtime));
+}
+
+/// Without a bundle, as on Windows and Linux, the runtime is in `lib/` beside the binary.
+#[test]
+fn the_runtime_is_found_in_lib_beside_a_binary_with_no_bundle() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let program = bin.join(update::exe_name());
+    fs::copy(crate::built(), &program).unwrap();
+    let runtime = runtime_in(&bin.join("lib"));
+
+    assert_eq!(runtime_found(&program), Some(runtime));
+}
+
+/// `Contents/MacOS` outside an `.app` is no bundle, so a `Frameworks` beside it is not read.
+#[test]
+fn frameworks_outside_an_app_are_not_the_runtime() {
+    let root = tempfile::tempdir().unwrap();
+    let macos = root.path().join("x/Contents/MacOS");
+    fs::create_dir_all(&macos).unwrap();
+    let program = macos.join(update::exe_name());
+    fs::copy(crate::built(), &program).unwrap();
+    runtime_in(&root.path().join("x/Contents/Frameworks"));
+
+    assert_eq!(runtime_found(&program), None);
 }

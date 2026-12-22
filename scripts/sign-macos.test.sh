@@ -113,6 +113,22 @@ at() {
   { grep -n -m1 -- "$1" "$box/log" || true; } | cut -d: -f1
 }
 
+# The release archive's entries, sorted, on one line.
+listing() {
+  tar -tzf "$box/out/brain-$version-aarch64-apple-darwin.tar.gz" | LC_ALL=C sort | tr '\n' ' '
+}
+
+# Everything a release with no tray holds, as `listing` gives it: the root brain and lib/ that an
+# installed brain knowing no bundle reads, and Brain.app beside them. CodeResources is the stub
+# stapler's ticket.
+released() {
+  local v="brain-$version" c="brain-$version/Brain.app/Contents"
+  printf '%s\n' "$v/" "$v/brain" "$v/lib/" "$v/lib/libonnxruntime.dylib" "$v/Brain.app/" "$c/" \
+    "$c/CodeResources" "$c/Info.plist" "$c/embedded.provisionprofile" "$c/Frameworks/" \
+    "$c/Frameworks/libonnxruntime.dylib" "$c/MacOS/" "$c/MacOS/brain" "$c/Resources/" \
+    "$c/Resources/profile-expires" | LC_ALL=C sort | tr '\n' ' '
+}
+
 a_run_with_every_secret_signs_notarises_and_staples() {
   setup
   if ! sign; then
@@ -134,9 +150,8 @@ a_run_with_every_secret_signs_notarises_and_staples() {
     fail "${FUNCNAME[0]}" "the signatures were not checked against the team"
   elif ! grep -q "^productsign --timestamp --keychain .* --sign Developer ID Installer: Someone ($team) " "$box/log"; then
     fail "${FUNCNAME[0]}" "brain.pkg was not signed with the Installer identity"
-  elif ! tar -tzf "$box/out/brain-$version-aarch64-apple-darwin.tar.gz" | grep -qx "brain-$version/brain" \
-    || ! tar -tzf "$box/out/brain-$version-aarch64-apple-darwin.tar.gz" | grep -qx "brain-$version/lib/libonnxruntime.dylib"; then
-    fail "${FUNCNAME[0]}" "the archive holds $(tar -tzf "$box/out/brain-$version-aarch64-apple-darwin.tar.gz" | tr '\n' ' ')"
+  elif [ "$(listing)" != "$(released)" ]; then
+    fail "${FUNCNAME[0]}" "the archive holds $(listing)"
   elif ! pkgutil --expand "$box/out/brain.pkg" "$box/expanded" 2>/dev/null; then
     fail "${FUNCNAME[0]}" "brain.pkg is not a package"
   else
@@ -228,6 +243,9 @@ signing_is_inside_out_and_stapled() {
   elif ! grep -q "<string>$team.nz.omit.brain</string>" "$box/entitlements-Brain.app" \
     || ! grep -q keychain-access-groups "$box/entitlements-Brain.app"; then
     fail "${FUNCNAME[0]}" "the bundle's entitlements do not name the keychain group"
+  elif ! grep -A1 com.apple.security.automation.apple-events "$box/entitlements-Brain.app" | grep -q "<true/>" \
+    || ! tar -xzOf "$archive" "$inside/Info.plist" | grep -q "<key>NSAppleEventsUsageDescription</key>"; then
+    fail "${FUNCNAME[0]}" "the bundle cannot ask to automate a browser"
   elif grep -q keychain-access-groups "$box/entitlements-brain-tray"; then
     fail "${FUNCNAME[0]}" "the tray was given the keychain group"
   elif ! grep -q "codesign --verify --strict --deep -R=identifier \"nz.omit.brain\" and .* $app$" "$box/log"; then
@@ -269,6 +287,21 @@ a_bundle_that_fails_stapler_validate_fails_the_release() {
     fail "${FUNCNAME[0]}" "released an unstapled bundle"
   elif [ -e "$box/out/brain-$version-aarch64-apple-darwin.tar.gz" ]; then
     fail "${FUNCNAME[0]}" "an asset was made after the refusal"
+  else
+    echo "ok   ${FUNCNAME[0]}"
+  fi
+}
+
+# A file left in the release folder ships in the archive, so the archive check must catch it.
+a_stray_file_in_the_release_folder_fails_the_archive_check() {
+  setup
+  printf 'stray' >"$box/brain-$version/stray"
+  if ! sign; then
+    fail "${FUNCNAME[0]}" "refused"
+  elif ! grep -q " brain-$version/stray " <<<" $(listing)"; then
+    fail "${FUNCNAME[0]}" "the stray file did not reach the archive: $(listing)"
+  elif [ "$(listing)" = "$(released)" ]; then
+    fail "${FUNCNAME[0]}" "the archive check passed an archive holding a stray file"
   else
     echo "ok   ${FUNCNAME[0]}"
   fi
@@ -336,7 +369,7 @@ a_profile_expiring_within_180_days_is_refused() {
   fi
 }
 
-for t in signing_is_inside_out_and_stapled the_root_copy_carries_no_restricted_entitlement the_package_installs_the_bundle_where_it_says a_nested_file_that_fails_its_check_fails_the_release a_bundle_that_fails_stapler_validate_fails_the_release a_profile_that_does_not_name_the_certificate_fails_the_release a_profile_expiring_after_180_days_signs a_profile_expiring_within_180_days_is_refused a_run_with_every_secret_signs_notarises_and_staples the_keychain_is_gone_and_the_search_list_restored \
+for t in signing_is_inside_out_and_stapled the_root_copy_carries_no_restricted_entitlement the_package_installs_the_bundle_where_it_says a_stray_file_in_the_release_folder_fails_the_archive_check a_nested_file_that_fails_its_check_fails_the_release a_bundle_that_fails_stapler_validate_fails_the_release a_profile_that_does_not_name_the_certificate_fails_the_release a_profile_expiring_after_180_days_signs a_profile_expiring_within_180_days_is_refused a_run_with_every_secret_signs_notarises_and_staples the_keychain_is_gone_and_the_search_list_restored \
   each_missing_secret_fails_before_anything_is_signed another_teams_identity_fails_the_release \
   a_refused_notarisation_fails_the_release; do
   "$t"

@@ -57,6 +57,11 @@ jobs:
           esac
           echo "TARGET=$target" >>"$GITHUB_ENV"
           echo "EXE=$exe" >>"$GITHUB_ENV"
+      # OpenSSL, built from source for SQLCipher, is configured by a full Perl; the one first on
+      # the path in Git's shell lacks modules it needs.
+      - name: Perl for OpenSSL
+        if: matrix.os == 'windows-2025'
+        run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >>"$GITHUB_ENV"
       - run: cargo build --release --locked -p brain
       - name: Pack
         run: |
@@ -64,6 +69,7 @@ jobs:
           dir="$RUNNER_TEMP/pack/brain-$VERSION"
           mkdir -p "$dir/lib"
           cp "target/release/$EXE" "$dir/"
+          cp NOTICE LICENSE "$dir/"
           scripts/fetch-ort.sh "$TARGET" "$dir/lib" >/dev/null
           if [ "$TARGET" = x86_64-pc-windows-msvc ]; then
             python3 -I scripts/windows-runtime.py "$dir"
@@ -178,6 +184,7 @@ jobs:
           tar -xzf "dist/brain-$version-aarch64-apple-darwin.tar.gz" -C "$RUNNER_TEMP/unpack"
           cp "$RUNNER_TEMP/unpack/brain-$version/brain" "$ext/server/brain"
           cp mcpb/icon.png "$ext/"
+          cp NOTICE LICENSE "$ext/"
           jq --arg v "$version" '.version = $v' mcpb/manifest.json >"$ext/manifest.json"
           # The tool and its whole tree come from the committed lockfile, with no install scripts.
           npm ci --ignore-scripts --prefix mcpb/tool
@@ -389,10 +396,14 @@ jobs:
           cd assets
           shasum -a 256 -c SHA256SUMS
           test "$(ls -- *.tar.gz | wc -l | tr -d ' ')" = 3
+          version=${GITHUB_REF_NAME#v}
           for archive in *.tar.gz; do
             ../target/release/brain release-verify "$archive"
+            # The licences of what brain builds in ask a binary release to carry their notices.
+            for notice in NOTICE LICENSE; do
+              tar -tzf "$archive" | grep -Fx "brain-$version/$notice" >/dev/null
+            done
           done
-          version=${GITHUB_REF_NAME#v}
           test -f "brain-$version.mcpb"
           mkdir signed
           tar -xzf "brain-$version-aarch64-apple-darwin.tar.gz" -C signed
@@ -419,6 +430,11 @@ jobs:
           bundle="signed/brain-$version/Brain.app"
           codesign --verify --strict --deep "-R=identifier \"nz.omit.brain\" and $developer_id" "$bundle"
           codesign --verify --strict "-R=$developer_id" "$bundle/Contents/Frameworks/libonnxruntime.dylib"
+          # The tray ships in a later release; until then there is none to check.
+          tray="$bundle/Contents/MacOS/brain-tray"
+          if [ -e "$tray" ]; then
+            codesign --verify --strict "-R=identifier \"nz.omit.brain.tray\" and $developer_id" "$tray"
+          fi
           xcrun stapler validate "$bundle"
           for f in *.tar.gz *.mcpb brain.pkg; do
             gh attestation verify "$f" -R "$GITHUB_REPOSITORY" --bundle "brain-$version.sigstore.json" \

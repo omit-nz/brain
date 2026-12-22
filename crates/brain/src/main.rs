@@ -11,6 +11,7 @@ mod config;
 mod connect;
 mod daemon;
 mod extension;
+mod floor_cmd;
 mod gaps;
 mod held_watch;
 mod hook;
@@ -33,10 +34,23 @@ mod room;
 mod room_guard;
 mod room_watch;
 mod runtime;
+mod scheduled;
 mod sessions;
 mod setup;
 mod share;
 mod slips;
+#[cfg(feature = "team-sync")]
+#[allow(dead_code)] // until Task 11 calls it
+mod sync;
+#[cfg(feature = "team-sync")]
+#[allow(dead_code)] // until Task 11 calls it
+mod sync_actor;
+#[cfg(feature = "team-sync")]
+#[allow(dead_code)] // until Task 11 calls it
+mod sync_http;
+#[cfg(feature = "team-sync")]
+#[allow(dead_code)] // until Task 12 calls it
+mod sync_verify;
 mod tutorial;
 mod usage;
 
@@ -48,7 +62,10 @@ use brain_platform::dirs::Dirs;
 use clap::Parser;
 
 fn main() -> ExitCode {
-    // Before anything else: a root binary beside Brain.app is only the way into it.
+    // First of all, while this is the only thread and no database is open: a hook opens the trace
+    // store before any of brain's own, and not through `db`.
+    brain_index::db::install_system_calls();
+    // Then, before anything else: a root binary beside Brain.app is only the way into it.
     brain::update::enter_bundle();
     // A hook, and the call recorder's questions about people, are taken before anything that
     // could exit another way or load a model.
