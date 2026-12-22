@@ -541,6 +541,11 @@ Walked 18 Dec: the maintainer wants the port's source stopped, so hours move in 
 | `the_bridge_stops_once_brain_capture_is_on` | no double count across the switch; the moved older history is classified once |
 | `no_title_reaches_the_hours_store` | byte scan of the hours file for the canary |
 
+Open (23 Dec, asked of the maintainer, due 29 Dec): a delete inside a reviewed week leaves the reviewed span whole, and reopening that week still counts the deleted time, because the segment is already gone and nothing rewrites the span. Build neither until answered.
+
+- Leave it: nothing to build. The hours spec then says a delete does not reach a reviewed week, reopened or not.
+- Reopening takes past deletes out: the reopen cuts the recorded `forgotten` ranges out of that week's spans (about 2 h of agent work, guess), with a test that deletes inside a reviewed week, reopens it and finds the time gone. The chief of staff leans this way: a person who deletes time expects it gone everywhere, and reviewed hours can go to a client.
+
 - [ ] Step 1 to 3 as T1a. Live check on the Mac: a week of hours matches the bridge's week within the blocks the rules decide, then the port's source is stopped.
 
 ### Task 14: the seat check on screen-derived hours
