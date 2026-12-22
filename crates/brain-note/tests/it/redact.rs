@@ -145,13 +145,15 @@ fn each_kind_has_a_name_a_person_reads() {
 
 #[test]
 fn an_address_keeps_its_scheme_and_host() {
-    let address = cat(&["postgres://app:", "hunter22x", "@db.example.com/main"]);
-    let got = found(&format!("use {address} now"));
-    assert_eq!(
-        got.clean,
-        format!("use postgres://app:{GONE}@db.example.com/main now")
-    );
-    assert_eq!(got.kinds, [SecretKind::AddressPassword]);
+    for (start, password, end) in [
+        ("postgres://app:", "hunter22x", "@db.example.com/main"),
+        ("postgres://app:", "pa55@w0rdzz", "@db.example.com/x"),
+        ("redis://:", "hunter22x", "@db:6379"),
+    ] {
+        let got = found(&cat(&["use ", start, password, end, " now"]));
+        assert_eq!(got.clean, format!("use {start}{GONE}{end} now"));
+        assert_eq!(got.kinds, [SecretKind::AddressPassword]);
+    }
 }
 
 #[test]
@@ -368,6 +370,7 @@ fn ordinary_text_passes() {
 fn what_follows_a_secret_on_the_next_line_stays() {
     for (secret, after) in [
         (cat(&["brain-kit1:", &kit(5)]), "state-of-the-art"),
+        (kit(14), "OK then"),
         (cat(&["brain-invite1:", &run("a1", 20)]), "v2.1"),
         (cat(&["brain-invite1:", &run("a1", 20)]), "wonderful"),
         (cat(&["brain-invite1:", &run("a1", 20)]), "version-2 of it"),
@@ -400,4 +403,119 @@ fn a_space_on_one_line_ends_a_ticket() {
         let parted = format!("{} {}", &ticket[..at], &ticket[at..]);
         assert_eq!(redact(&parted), None, "{at}");
     }
+}
+
+fn chunked(s: &str, width: usize, sep: &str) -> String {
+    s.as_bytes()
+        .chunks(width)
+        .map(|c| std::str::from_utf8(c).unwrap())
+        .collect::<Vec<_>>()
+        .join(sep)
+}
+
+#[test]
+fn a_wrapped_invite_or_ticket_with_text_after_it_is_removed_whole() {
+    for secret in [
+        invite(),
+        cat(&["brain-invite1:", &invite()["brain1-".len()..]]),
+        ticket(),
+        cat(&["brain-ticket1:", &ticket()]),
+    ] {
+        for width in [72, 80, 120] {
+            for sep in ["\n", "\n\n", "\r\n\r\n", "\n> "] {
+                let text = format!("{} (expires Friday)", chunked(&secret, width, sep));
+                assert_eq!(
+                    found(&text).clean,
+                    format!("{GONE} (expires Friday)"),
+                    "{width} {sep:?} {secret}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_double_spaced_or_quoted_kit_is_removed_whole() {
+    let all = groups(14);
+    for marker in ["", "brain-kit1:"] {
+        for sep in ["\n\n", "-\n\n", "-\r\n\r\n", "\n> ", "-\n> "] {
+            let text = format!("{marker}{}\nKeep this safe.", wrap(&all, sep));
+            assert_eq!(
+                found(&text).clean,
+                format!("{GONE}\nKeep this safe."),
+                "{marker:?} {sep:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_dash_at_a_line_end_carries_a_kit_into_a_line_with_text_after_it() {
+    for marker in ["", "brain-kit1:"] {
+        for last in ["3AFK", "QR"] {
+            let text = format!("{marker}{}-\n{last} (keep safe)", kit(14));
+            assert_eq!(
+                found(&text).clean,
+                format!("{GONE} (keep safe)"),
+                "{marker:?} {last}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_marker_on_its_own_paragraph_still_marks() {
+    for text in [
+        cat(&["brain-kit1:\n\n", &kit(14)]),
+        cat(&["brain-invite1:\r\n\r\n", &invite()["brain1-".len()..]]),
+    ] {
+        let got = found(&text);
+        assert!(!got.may_send, "{text}");
+        assert_eq!(got.clean, GONE, "{text}");
+    }
+}
+
+#[test]
+fn a_card_with_a_code_joined_by_a_dash_is_found() {
+    for (card, after) in [
+        ("4111111111111111", "-123"),
+        ("4111 1111 1111 1111", "-12/26"),
+        ("4111-1111-1111-1111", "-123"),
+    ] {
+        assert_eq!(
+            found(&format!("{card}{after}")).clean,
+            format!("{GONE}{after}"),
+            "{card}{after}"
+        );
+    }
+}
+
+#[test]
+fn touching_spans_are_replaced_once() {
+    let two = tokens()[0].repeat(2);
+    assert_eq!(found(&two).clean, GONE);
+}
+
+#[test]
+fn a_tail_outside_the_alphabet_stays() {
+    let text = format!("{}-089", kit(14));
+    assert_eq!(found(&text).clean, format!("{GONE}-089"));
+}
+
+#[test]
+fn a_ticket_is_not_followed_over_a_long_gap() {
+    let ticket = ticket();
+    let parted = format!("{}\n{}{}", &ticket[..50], " ".repeat(65), &ticket[50..]);
+    assert_eq!(redact(&parted), None);
+}
+
+/// Each of these takes minutes when a start inside a run already read is read again.
+#[test]
+fn a_large_paste_is_read_in_one_pass() {
+    let started = std::time::Instant::now();
+    for unit in ["1111 ", "ABCD-", "brain1-", "a."] {
+        redact(&unit.repeat(200_000 / unit.len()));
+    }
+    let took = started.elapsed();
+    assert!(took.as_secs() < 30, "{took:?}");
 }

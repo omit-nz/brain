@@ -37,7 +37,7 @@ pub(crate) static SECRETS: LazyLock<Vec<(Option<SecretKind>, Regex)>> = LazyLock
         (Some(Token), r"(?i)api\.telegram\.org/(?:file/)?bot\d+:[A-Za-z0-9_-]{30,}"),
         // A key with no END line runs to the end of the text.
         (Some(PrivateKey), r"(?s:-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\z))"),
-        (Some(AddressPassword), r"(?i)[a-z][a-z0-9+.-]*://[^\s/:@]+:(?P<secret>[^\s/@]+)@"),
+        (Some(AddressPassword), r"(?i)[a-z][a-z0-9+.-]*://[^\s/:@]*:(?P<secret>[^\s/]+)@"),
         // A name given a value: `DB_PASSWORD=v`, `**API key:** v`, `'token' => v`. No word
         // boundary before the name, so `accessToken` counts. The value is capped so that looking
         // again behind a placeholder stays linear.

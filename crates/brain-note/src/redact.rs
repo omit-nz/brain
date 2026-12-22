@@ -113,7 +113,8 @@ fn shapes(text: &str, hits: &mut Vec<Hit>) {
 const PAYLOAD: usize = 16;
 
 static MARKER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)brain-(kit|invite|ticket)1:[ \t]*(?:\r?\n[ \t]*)?").expect("marker pattern")
+    Regex::new(r"(?i)brain-(kit|invite|ticket)1:[ \t]*(?:\r?\n[\s>]{0,64})?")
+        .expect("marker pattern")
 });
 
 fn marked(text: &str, hits: &mut Vec<Hit>) {
@@ -121,7 +122,7 @@ fn marked(text: &str, hits: &mut Vec<Hit>) {
         let at = found.get_match().end();
         let (kind, end) = match found[1].to_ascii_lowercase().as_str() {
             "kit" => (SecretKind::RecoveryKit, marked_kit(text, at)),
-            "invite" => (SecretKind::Invite, token_run(text, at)),
+            "invite" => (SecretKind::Invite, invite_end(text, at)),
             _ => (SecretKind::Ticket, token_run(text, at)),
         };
         if text[at..end]
@@ -151,34 +152,51 @@ fn blanks(text: &str, at: usize) -> usize {
     span_of(text, at, |b| b == b' ' || b == b'\t')
 }
 
-/// The length of the line break at `at`, or none.
-fn line_break(text: &str, at: usize) -> usize {
-    let rest = &text[at..];
-    if rest.starts_with("\r\n") {
-        2
-    } else {
-        usize::from(rest.starts_with('\n'))
+/// The longest gap a wrapped secret is followed over, which keeps the search linear.
+const GAP: usize = 64;
+
+/// The next byte that can be part of a secret, from `at` going on or back: past white space and
+/// the `>` of a quotation when they hold a line break, or `at` itself when there is neither.
+fn gap(bytes: &[u8], at: usize, on: bool) -> Option<usize> {
+    let byte = |at: usize| match on {
+        true => bytes.get(at),
+        false => at.checked_sub(1).map(|i| &bytes[i]),
+    };
+    let (mut next, mut broke, mut len) = (at, false, 0);
+    while let Some(&b) = byte(next).filter(|&&b| b.is_ascii_whitespace() || b == b'>') {
+        broke |= b == b'\n';
+        len += 1;
+        if len > GAP {
+            return None;
+        }
+        next = if on { next + 1 } else { next - 1 };
     }
+    (len == 0 || broke).then_some(next)
 }
 
-/// Where the group after the one ending at `at` starts, and whether a line was crossed to reach
-/// it: a dash, a line break or both part two groups, never a space on one line.
+/// Where the text goes on after the line break or blank lines at `at`, when there is one.
+fn wrapped(text: &str, at: usize) -> Option<usize> {
+    gap(text.as_bytes(), at, true).filter(|&next| next > at)
+}
+
+/// Where the group after the one ending at `at` starts, and whether only a line break parts
+/// them: a dash, a line break or both part two groups, never a space on one line.
 fn next_group(text: &str, at: usize) -> Option<(usize, bool)> {
     let dash = usize::from(text[at..].starts_with('-'));
-    let end = at + dash + blanks(text, at + dash);
-    let newline = line_break(text, end);
-    if newline == 0 {
-        return (dash == 1).then_some((at + 1, false));
+    match wrapped(text, at + dash + blanks(text, at + dash)) {
+        Some(start) => {
+            let led = usize::from(text[start..].starts_with('-'));
+            Some((start + led, dash + led == 0))
+        }
+        None => (dash == 1).then_some((at + 1, false)),
     }
-    let start = end + newline + blanks(text, end + newline);
-    Some((start + usize::from(text[start..].starts_with('-')), true))
 }
 
 /// Whether what follows `at` lets a group that began a line carry a kit on: a dash, a line break
 /// or the end, and not the next word of a sentence.
 fn carries_on(text: &str, at: usize) -> bool {
     let end = at + blanks(text, at);
-    end == text.len() || line_break(text, end) > 0 || text[at..].starts_with('-')
+    end == text.len() || wrapped(text, end).is_some() || text[at..].starts_with('-')
 }
 
 /// Where the marked kit starting at `at` ends. Its first run may be of any length, as one typed
@@ -187,11 +205,12 @@ fn marked_kit(text: &str, at: usize) -> usize {
     let group = |at: usize| span_of(text, at, |b| b.is_ascii_alphanumeric());
     let mut end = at + group(at);
     while end > at {
-        let Some((start, crossed)) = next_group(text, end) else {
+        let Some((start, broken)) = next_group(text, end) else {
             break;
         };
         let len = group(start);
-        if len == 0 || (crossed && (len > 4 || !carries_on(text, start + len))) {
+        let new_line = text[end..start].contains('\n');
+        if len == 0 || (new_line && len > 4) || (broken && !carries_on(text, start + len)) {
             break;
         }
         end = start + len;
@@ -221,15 +240,14 @@ fn kits(text: &str, hits: &mut Vec<Hit>) {
         }
         let run = span_of(text, at, |b| b.is_ascii_alphanumeric());
         // A word alone on its line, with no dash, is not where a kit starts.
-        let alone = next_group(text, at + run)
-            .is_some_and(|(start, crossed)| crossed && !text[at + run..start].contains('-'));
+        let alone = next_group(text, at + run).is_some_and(|(_, broken)| broken);
         if kit_group(text, at) == 0 || alone {
             at += run;
             continue;
         }
         let (mut end, mut groups, mut dashes) = (at + 4, 1, 0);
-        while let Some((start, crossed)) = next_group(text, end) {
-            if kit_group(text, start) == 0 || (crossed && !carries_on(text, start + 4)) {
+        while let Some((start, broken)) = next_group(text, end) {
+            if kit_group(text, start) == 0 || (broken && !carries_on(text, start + 4)) {
                 break;
             }
             dashes += usize::from(text[end..start].contains('-'));
@@ -238,12 +256,11 @@ fn kits(text: &str, hits: &mut Vec<Hit>) {
         }
         if groups >= 12 && dashes >= 8 {
             // The kit's text may end in a short group.
-            if text[end..].starts_with('-') {
-                let tail = span_of(text, end + 1, |b| b.is_ascii_alphanumeric());
-                if (1..4).contains(&tail)
-                    && bytes[end + 1..end + 1 + tail].iter().all(|&b| kit_byte(b))
+            if let Some((start, false)) = next_group(text, end) {
+                let tail = span_of(text, start, |b| b.is_ascii_alphanumeric());
+                if (1..4).contains(&tail) && bytes[start..start + tail].iter().all(|&b| kit_byte(b))
                 {
-                    end += 1 + tail;
+                    end = start + tail;
                 }
             }
             hits.push(hit(at..end, SecretKind::RecoveryKit));
@@ -262,15 +279,12 @@ fn token_byte(b: u8) -> bool {
 fn token_run(text: &str, at: usize) -> usize {
     let mut end = at + span_of(text, at, token_byte);
     while end > at {
-        let brk = end + blanks(text, end);
-        let newline = line_break(text, brk);
-        if newline == 0 {
+        let Some(start) = wrapped(text, end + blanks(text, end)) else {
             break;
-        }
-        let start = brk + newline + blanks(text, brk + newline);
+        };
         let len = span_of(text, start, token_byte);
         let after = start + len + blanks(text, start + len);
-        let alone = after == text.len() || line_break(text, after) > 0;
+        let alone = after == text.len() || wrapped(text, after).is_some();
         let coded = text[start..start + len]
             .bytes()
             .any(|b| b.is_ascii_digit() || b"_.-".contains(&b));
@@ -285,30 +299,46 @@ fn token_run(text: &str, at: usize) -> usize {
 static INVITE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)brain1-").expect("invite pattern"));
 
-/// An invite's relay, organisation, inviter and genesis hash in hex, then its ticket.
-static INVITE_PARTS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:[0-9a-fA-F]+-){4}[A-Za-z0-9_-]").expect("invite parts"));
+/// An invite's relay, organisation, inviter and genesis hash in hex, wrapped anywhere, then the
+/// first character of its ticket.
+static INVITE_PARTS: LazyLock<Regex> = LazyLock::new(|| {
+    let wrap = r"[ \t]*\r?\n[\s>]{0,64}";
+    let part = format!(r"(?:[0-9a-fA-F]|{wrap})+-(?:{wrap})?");
+    Regex::new(&format!(r"^(?:{part}){{4}}[A-Za-z0-9_-]")).expect("invite parts")
+});
+
+/// Where the invite whose parts start at `at` ends. A whole ticket is counted out, so that what
+/// stands after it on its last line does not keep that line in.
+fn invite_end(text: &str, at: usize) -> usize {
+    INVITE_PARTS
+        .find(&text[at..])
+        .and_then(|parts| ticket_end(text, at + parts.end() - 1))
+        .unwrap_or_else(|| token_run(text, at))
+}
 
 fn invites(text: &str, hits: &mut Vec<Hit>) {
-    let mut from = 0;
-    while let Some(found) = INVITE.find_at(text, from) {
-        let end = token_run(text, found.end());
-        let joined: String = text[found.end()..end].split_whitespace().collect();
-        if INVITE_PARTS.is_match(&joined) {
-            hits.push(hit(found.start()..end, SecretKind::Invite));
+    for found in INVITE.find_iter(text) {
+        if INVITE_PARTS.is_match(&text[found.end()..]) {
+            let span = found.start()..invite_end(text, found.end());
+            hits.push(hit(span, SecretKind::Invite));
         }
-        from = end;
     }
 }
 
 /// The characters of a ticket each side of its dot.
 const TICKET: (usize, usize) = (32, 86);
 
-/// The longest gap a wrapped ticket is followed over, which keeps the search linear.
-const GAP: usize = 64;
-
 fn ticket_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+/// Where the whole ticket starting at `at` ends.
+fn ticket_end(text: &str, at: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let dot = gap(bytes, walk(bytes, at, TICKET.0, true)?, true)?;
+    (bytes.get(dot) == Some(&b'.'))
+        .then(|| walk(bytes, dot + 1, TICKET.1, true))
+        .flatten()
 }
 
 /// A ticket with no marker, with line breaks anywhere inside it.
@@ -326,29 +356,20 @@ fn tickets(text: &str, hits: &mut Vec<Hit>) {
     }
 }
 
-/// Where `count` ticket characters from `at` end, going on or back, over gaps that hold a line
-/// break.
+/// Where `count` ticket characters from `at` end, going on or back, over wraps.
 fn walk(bytes: &[u8], at: usize, count: usize, on: bool) -> Option<usize> {
-    let byte = |at: usize| match on {
-        true => bytes.get(at),
-        false => at.checked_sub(1).map(|i| &bytes[i]),
-    };
-    let step = |at: usize| if on { at + 1 } else { at - 1 };
     let (mut at, mut left) = (at, count);
     while left > 0 {
-        let (mut next, mut broke, mut gap) = (at, false, 0);
-        while let Some(&b) = byte(next).filter(|b| b.is_ascii_whitespace()) {
-            broke |= b == b'\n';
-            gap += 1;
-            if gap > GAP {
-                return None;
-            }
-            next = step(next);
-        }
-        if (gap > 0 && !broke) || !byte(next).is_some_and(|&b| ticket_byte(b)) {
+        let next = gap(bytes, at, on)?;
+        let byte = if on {
+            bytes.get(next)
+        } else {
+            next.checked_sub(1).map(|i| &bytes[i])
+        };
+        if !byte.is_some_and(|&b| ticket_byte(b)) {
             return None;
         }
-        at = step(next);
+        at = if on { next + 1 } else { next - 1 };
         left -= 1;
     }
     Some(at)
@@ -382,7 +403,7 @@ fn cards(text: &str, hits: &mut Vec<Hit>) {
             .collect();
         let mut first = 0;
         while first < groups.len() {
-            match card_end(text, &groups[first..]) {
+            match card_end(text, run.range(), &groups[first..]) {
                 Some(last) => {
                     let span = groups[first].start..groups[first + last].end;
                     hits.push(hit(span, SecretKind::Card));
@@ -396,7 +417,7 @@ fn cards(text: &str, hits: &mut Vec<Hit>) {
 
 /// The last of the leading `groups` that together are a card: the longest that is one, so that a
 /// code or a date typed after it is left. Every group but the last holds four digits or more.
-fn card_end(text: &str, groups: &[Range<usize>]) -> Option<usize> {
+fn card_end(text: &str, run: Range<usize>, groups: &[Range<usize>]) -> Option<usize> {
     let mut digits = String::new();
     let mut ends = Vec::new();
     for (i, group) in groups.iter().enumerate() {
@@ -411,10 +432,11 @@ fn card_end(text: &str, groups: &[Range<usize>]) -> Option<usize> {
     }
     ends.into_iter().rev().find_map(|(last, len)| {
         let number = &digits[..len];
+        // A separator to the run's other groups is not touching: the run's own edges are.
         let is_card = CARD.contains(&len)
             && issued(number)
             && luhn(number)
-            && stands_alone(text, groups[0].start..groups[last].end);
+            && stands_alone(text, run.clone());
         is_card.then_some(last)
     })
 }
