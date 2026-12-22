@@ -240,8 +240,11 @@ fn restore_legacy(data: &Path, record: &fold::Legacy<'_>, now: Timestamp) -> any
                 label: record.file,
             };
             // A release's daily copy carries its indexes as they were. Those the restore gets
-            // to are rebuilt.
+            // to are rebuilt; an empty one it passes over.
             for copy in copies::list(&data.join(dir))? {
+                if copies::empty(&copy.path) {
+                    continue;
+                }
                 if !fold::damaged(data, &copy.path)? {
                     break;
                 }

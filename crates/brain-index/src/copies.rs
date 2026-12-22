@@ -218,11 +218,20 @@ pub fn restore(
     Ok(Restored::Fresh)
 }
 
-/// A copy opened to read, when SQLite finds it whole.
+/// A copy opened to read, when SQLite finds it whole. One cut to nothing is not: SQLite reads an
+/// empty file as a whole database with no tables.
 pub(crate) fn whole(path: &Path) -> Option<Connection> {
+    if empty(path) {
+        return None;
+    }
     let conn = db::open_read_only(path).ok()??;
     let check: String = conn
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))
         .ok()?;
     (check == "ok").then_some(conn)
+}
+
+/// Whether `path` is a file with nothing in it, as a write cut short can leave a copy.
+pub(crate) fn empty(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0)
 }

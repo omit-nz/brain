@@ -2309,6 +2309,27 @@ fn a_lost_hours_record_is_restored_with_hours_still_off() {
     assert!(notice(&f, store::FENCE_LOSS));
 }
 
+/// A daily copy cut to nothing, by a power loss as it was written, reads as whole to SQLite. It is
+/// passed over for the older copy that holds the record, never restored as an empty one.
+#[test]
+fn an_empty_daily_copy_is_passed_over_for_an_older_whole_one() {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    daily_copy(&f, files::HOURS, files::HOURS_COPIES, 3);
+    let day = crate::today() - jiff::Span::new().days(1);
+    fs::write(
+        data_file(&f, files::HOURS_COPIES).join(format!("2.{day}.db")),
+        b"",
+    )
+    .unwrap();
+    fs::write(data_file(&f, files::HOURS_MADE), "").unwrap();
+    lose(&f, files::HOURS);
+
+    start(&f);
+
+    assert_eq!(brain_column(&f, "SELECT name FROM clients"), ["Client One"]);
+}
+
 /// The copy is in place and nothing has read it: the next start still knows it was one.
 #[test]
 fn a_restore_cut_before_the_fold_still_fails_closed() {
