@@ -9,7 +9,7 @@ use brain_platform::dirs::Dirs;
 use brain_screen::{Keys, NewSegment, Store, ToHours};
 use zeroize::Zeroizing;
 
-use crate::hours_bridge::{Bridge, NOW, Seg, T, add, seg};
+use crate::hours_bridge::{Bridge, NOW, Seg, T, add, pass_held, seg};
 
 fn on_site(uid: &'static str, start: i64) -> Seg {
     Seg {
@@ -52,6 +52,45 @@ fn keys(b: &Bridge) -> Vec<String> {
     rows.map(Result::unwrap).collect()
 }
 
+/// The bridge's gap, as a pass that read nothing keeps it.
+fn gap(b: &Bridge) -> Option<String> {
+    let conn = b.hours();
+    let gap = conn.query_row(
+        "SELECT value FROM settings WHERE key = 'bridge_gap'",
+        [],
+        |r| r.get(0),
+    );
+    gap.ok()
+}
+
+/// brain's own capture closing one segment at `at`, through the store's door.
+fn brain_closes(b: &Bridge, at: i64) -> String {
+    let dirs = Dirs::from_home(b.h.home.path());
+    let hours = Hours::open(&dirs.data).unwrap();
+    let store = Store::open(&dirs, &TestKey).unwrap();
+    let signals = |_| Ok(Signals::default());
+    let to = ToHours {
+        hours: &hours,
+        terminals: &[],
+        signals: &signals,
+    };
+    let id = store.open_segment(&new(at)).unwrap();
+    store.close_segment(id, at + 120, &to, at * 1000).unwrap();
+    format!("seg:screen:{id}:{}", at * 1000)
+}
+
+const RETIRED: &str =
+    "hours: brain's own capture counts them; the older capture's file is not read";
+
+#[test]
+fn a_takeover_while_a_pass_reads_writes_nothing() {
+    let b = Bridge::with(&[on_site("a", T)]);
+    let mut screen = String::new();
+    let said = pass_held(&b, NOW, || screen = brain_closes(&b, NOW));
+    assert_eq!(said, RETIRED);
+    assert_eq!(keys(&b), [screen]);
+}
+
 #[test]
 fn the_bridge_stops_once_brain_capture_is_on() {
     let b = Bridge::with(&[on_site("a", T)]);
@@ -60,6 +99,13 @@ fn the_bridge_stops_once_brain_capture_is_on() {
     // The older capture goes on until it is stopped, then brain's own capture closes a segment.
     let switch = NOW + 3_600;
     add(&b.capture(), &on_site("before", NOW + 600));
+    // A gap an earlier pass kept goes with the bridge, or hours would say it for ever.
+    b.hours()
+        .execute(
+            "INSERT INTO settings(key, value) VALUES ('bridge_gap', 'locked')",
+            [],
+        )
+        .unwrap();
     let dirs = Dirs::from_home(b.h.home.path());
     let hours = Hours::open(&dirs.data).unwrap();
     let store = Store::open(&dirs, &TestKey).unwrap();
@@ -80,18 +126,20 @@ fn the_bridge_stops_once_brain_capture_is_on() {
     add(&b.capture(), &on_site("after", switch));
 
     let said = b.pass(switch + 3_600);
-    assert!(said.contains("brain's own capture"), "{said}");
+    assert_eq!(said, RETIRED);
+    assert_eq!(gap(&b), None);
     let screen = format!("seg:screen:{id}:{}", switch * 1000);
     let first = |uid: &str, start: i64| format!("seg:old:{uid}:{}", start * 1000);
     assert_eq!(keys(&b), [first("a", T), screen.clone()]);
 
     // The older history moves in: what the bridge counted is counted once, what it missed
     // before the switch is counted, and what came after is not.
+    let later = (switch + 3_600) * 1000;
     for _ in 0..2 {
         let rows = [(1, "a", T), (2, "before", NOW + 600), (3, "after", switch)];
         for (source_id, uid, start) in rows {
             store
-                .move_in(source_id, uid, &new(start), start + 120, &to, switch * 1000)
+                .move_in(source_id, uid, &new(start), start + 120, &to, later)
                 .unwrap();
         }
     }

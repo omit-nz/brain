@@ -20,6 +20,18 @@ pub const SIGNAL_WINDOW_MS: i64 = 600_000;
 /// Segments are cut where the clock shows a multiple of five minutes; a day starts on one.
 pub const BLOCK_MS: i64 = 300_000;
 
+/// A capture closes a segment after two idle minutes, so one longer than a day is a bad row, not
+/// time at the screen, and so is one that ends before it starts or after now (its times are in
+/// another unit): it is left unread, where cutting it would write a piece for every five minutes
+/// of it.
+pub const LONGEST_S: i64 = 24 * 3_600;
+
+/// Whether a segment of a capture's file, its times in seconds, is time at the screen to count.
+pub fn countable(started_at: i64, ended_at: i64, now: i64) -> bool {
+    let long = ended_at.checked_sub(started_at);
+    long.is_some_and(|long| (0..=LONGEST_S).contains(&long)) && ended_at <= now
+}
+
 /// A stretch one window was in front, as a capture closed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
@@ -253,6 +265,30 @@ pub fn record(
     now_ms: i64,
     signals: impl Fn(i64) -> anyhow::Result<Signals>,
 ) -> anyhow::Result<Recorded> {
+    pieces(seg, key_prefix, dir, hours, now_ms, signals, true)
+}
+
+/// `record`, with a piece the rules leave undecided left unwritten, for a model to fill later.
+pub fn record_decided(
+    seg: &Segment,
+    key_prefix: &str,
+    dir: &Directory,
+    hours: &Hours,
+    now_ms: i64,
+    signals: impl Fn(i64) -> anyhow::Result<Signals>,
+) -> anyhow::Result<Recorded> {
+    pieces(seg, key_prefix, dir, hours, now_ms, signals, false)
+}
+
+fn pieces(
+    seg: &Segment,
+    key_prefix: &str,
+    dir: &Directory,
+    hours: &Hours,
+    now_ms: i64,
+    signals: impl Fn(i64) -> anyhow::Result<Signals>,
+    undecided: bool,
+) -> anyhow::Result<Recorded> {
     let mut out = Recorded::default();
     let mut start = seg.started_at_ms;
     while !seg.private && start < seg.ended_at_ms {
@@ -266,6 +302,10 @@ pub fn record(
         };
         let decision = classify(&piece, dir, &signals(end)?);
         let placed = decision.client_id.is_some();
+        if !placed && !undecided {
+            start = end;
+            continue;
+        }
         let put = hours.put_span(&Span {
             key: format!("{key_prefix}:{}:{start}", seg.uid),
             start_ms: start,

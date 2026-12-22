@@ -8,7 +8,7 @@ use brain_index::files;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, create_dir_private};
 use brain_platform::screen::normalise_host;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use zeroize::Zeroizing;
 
 use crate::hours::{self, Closed, ToHours};
@@ -129,8 +129,9 @@ impl Store {
 
     /// Closes segment `id` at `ended_at` and places its time by the rules; brain's own capture
     /// counts hours from its first closed segment on. The end is kept only once the hours are
-    /// placed, so a placement that fails leaves the segment open for the next close to try again.
-    /// A segment already closed, or gone, is left. How many spans were placed on a client.
+    /// placed, and the store is held from the start, so a delete waits for the close and then
+    /// finds its spans; a placement that fails leaves the segment open for the next close to try
+    /// again. A segment already closed, or gone, is left. How many spans were placed on a client.
     pub fn close_segment(
         &self,
         id: i64,
@@ -138,7 +139,7 @@ impl Store {
         to: &ToHours,
         now_ms: i64,
     ) -> anyhow::Result<u32> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write()?;
         let changed = tx.execute(
             "UPDATE screen_segments SET ended_at = max(?2, started_at)
              WHERE id = ?1 AND ended_at IS NULL",
@@ -151,18 +152,17 @@ impl Store {
         // The hours store is another file: its change commits first, and a failure before this
         // one commits leaves the segment open. Closing it again writes the same keys, so a span
         // is never placed twice.
-        hours::took_over_at(to.hours, seg.started_at)?;
-        let placed = hours::closed(to, &format!("seg:screen:{id}"), &seg, now_ms)?;
+        let placed = hours::screen(to, id, &seg, now_ms)?;
         tx.commit()?;
         Ok(placed)
     }
 
     /// Moves in one closed row of the older capture's file: `source_id` is its id there, kept in
     /// `history_moved`, and `uid` the id the bridge keyed its hours by. Its time is placed under
-    /// the bridge's key, so a row the bridge counted is counted once; a row that ends after
-    /// brain's own capture took over is moved and not counted, since that time is brain's own. A
-    /// row moved before is not moved again, though its segment was deleted since. Whether it was
-    /// moved now.
+    /// the bridge's key, so a row the bridge counted is counted once; its time after brain's own
+    /// capture took over is not counted, since that time is brain's own, and a row the bridge
+    /// would not count is moved and counts nothing. A row moved before is not moved again,
+    /// though its segment was deleted since. Whether it was moved now.
     pub fn move_in(
         &self,
         source_id: i64,
@@ -172,7 +172,7 @@ impl Store {
         to: &ToHours,
         now_ms: i64,
     ) -> anyhow::Result<bool> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write()?;
         let new = tx.execute(
             "INSERT OR IGNORE INTO history_moved (source_id) VALUES (?1)",
             [source_id],
@@ -190,23 +190,32 @@ impl Store {
         // `history_moved` mark. A failure in the hours leaves nothing moved; a failure after
         // them leaves the row unmarked, and moving it again writes the same keys, so its time is
         // counted once either way.
-        if hours::took_over(to.hours)?.is_none_or(|since| seg.ended_at * 1000 <= since) {
-            hours::closed(to, &format!("seg:old:{uid}"), &seg, now_ms)?;
-        }
+        hours::moved(to, uid, &seg, now_ms)?;
         tx.commit()?;
         Ok(true)
     }
 
-    /// Deletes every segment in `start..end` and, first, the hours of that time in weeks still
-    /// open, so no span outlives its segment; a reviewed week keeps what the person said was
-    /// right. How many segments went.
+    /// Deletes every segment that reaches into `start..end`, one still open included, and takes
+    /// that time out of every span of weeks still open, the person's own moves and imports too; a
+    /// reviewed week keeps what the person said was right. A segment partly in the range goes
+    /// whole, while its spans outside the range stay. The store is held first, so a close
+    /// placing hours meanwhile is waited for and its spans are found, and a failure in the hours
+    /// leaves the segments. How many segments went.
     pub fn forget(&self, start: i64, end: i64, hours: &Hours) -> anyhow::Result<usize> {
-        hours::forget(hours, start, end)?;
-        Ok(self.conn.execute(
+        let tx = self.write()?;
+        let gone = tx.execute(
             "DELETE FROM screen_segments
-             WHERE started_at < ?2 AND coalesce(ended_at, started_at) >= ?1",
+             WHERE started_at < ?2 AND (ended_at IS NULL OR ended_at >= ?1)",
             [start, end],
-        )?)
+        )?;
+        hours::forget(hours, start, end)?;
+        tx.commit()?;
+        Ok(gone)
+    }
+
+    /// A change that holds the store's write from its start, waiting for one under way.
+    fn write(&self) -> rusqlite::Result<Transaction<'_>> {
+        Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
     }
 
     /// A closed segment, read for placing its hours only.

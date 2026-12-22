@@ -18,24 +18,24 @@ use rusqlite::Connection;
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
-const MIN: i64 = 60;
+pub(crate) const MIN: i64 = 60;
 
 /// A title no rule reads and no file may hold.
 const CANARY: &str = "Quillfeather-Canary-50417";
 
-fn tz() -> TimeZone {
+pub(crate) fn tz() -> TimeZone {
     TimeZone::get("Pacific/Auckland").unwrap()
 }
 
 /// 04:00 on Monday 7 December 2026 in Auckland, in seconds: a day start and a block start.
-fn monday() -> i64 {
+pub(crate) fn monday() -> i64 {
     day_start("2026-12-07T10:00:00+13:00".parse().unwrap(), &tz()).as_second()
 }
 
 /// The screen store's key, held by the test.
 const KEY: [u8; 32] = [7; 32];
 
-struct TestKey;
+pub(crate) struct TestKey;
 
 impl Keys for TestKey {
     fn load(&self) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
@@ -64,17 +64,17 @@ pub(crate) fn hours_store(dirs: &Dirs) -> Hours {
 }
 
 /// A data folder with hours on and the screen store.
-struct World {
+pub(crate) struct World {
     _home: TempDir,
-    dirs: Dirs,
-    hours: Hours,
-    store: Store,
+    pub(crate) dirs: Dirs,
+    pub(crate) hours: Hours,
+    pub(crate) store: Store,
     /// A folder the repository sign names, real on every OS.
     repo: PathBuf,
 }
 
 impl World {
-    fn new() -> World {
+    pub(crate) fn new() -> World {
         let home = TempDir::new().unwrap();
         let dirs = Dirs::from_home(home.path());
         let hours = hours_store(&dirs);
@@ -91,7 +91,10 @@ impl World {
         }
     }
 
-    fn to<'a>(&'a self, signals: &'a dyn Fn(i64) -> anyhow::Result<Signals>) -> ToHours<'a> {
+    pub(crate) fn to<'a>(
+        &'a self,
+        signals: &'a dyn Fn(i64) -> anyhow::Result<Signals>,
+    ) -> ToHours<'a> {
         ToHours {
             hours: &self.hours,
             terminals: &[],
@@ -100,7 +103,7 @@ impl World {
     }
 
     /// Opens a segment and closes it `mins` minutes later, placing it with `signals`.
-    fn closed(&self, seg: NewSegment, mins: i64, signals: Signals) -> i64 {
+    pub(crate) fn closed(&self, seg: NewSegment, mins: i64, signals: Signals) -> i64 {
         let id = self.store.open_segment(&seg).unwrap();
         let signals = move |_| Ok(signals.clone());
         let terminals = ["test.term".to_string()];
@@ -115,7 +118,7 @@ impl World {
     }
 
     /// Each span: its start in seconds, client, rule.
-    fn spans(&self) -> Vec<(i64, Option<String>, Option<String>)> {
+    pub(crate) fn spans(&self) -> Vec<(i64, Option<String>, Option<String>)> {
         let conn = Connection::open(self.dirs.data.join(files::BRAIN)).unwrap();
         let mut stmt = conn
             .prepare("SELECT start_ms, client_id, rule FROM hour_spans ORDER BY start_ms, key")
@@ -128,8 +131,20 @@ impl World {
         rows.map(Result::unwrap).collect()
     }
 
+    /// Each span: its key, start and end, in milliseconds.
+    pub(crate) fn keyed(&self) -> Vec<(String, i64, i64)> {
+        let conn = Connection::open(self.dirs.data.join(files::BRAIN)).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT key, start_ms, end_ms FROM hour_spans ORDER BY start_ms, key")
+            .unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
     /// Each segment's end, in the order they were opened, read under the test's key.
-    fn ends(&self) -> Vec<Option<i64>> {
+    pub(crate) fn ends(&self) -> Vec<Option<i64>> {
         let path = self.dirs.data.join(files::SCREEN_DIR).join("screen.db");
         let conn = db::open_keyed(&path, MIGRATIONS, &KEY).unwrap();
         let mut stmt = conn
@@ -140,7 +155,7 @@ impl World {
     }
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     (monday() + 30 * 86_400) * 1000
 }
 
@@ -168,7 +183,7 @@ fn directory(hours: &Hours, repo: &Path) {
     }
 }
 
-fn seg(app: &str, title: &str, url: &str, at: i64) -> NewSegment {
+pub(crate) fn seg(app: &str, title: &str, url: &str, at: i64) -> NewSegment {
     NewSegment {
         bundle_id: app.into(),
         title: title.into(),
@@ -358,6 +373,8 @@ fn a_failed_placement_leaves_the_segment_open() {
     assert!(w.store.close_segment(id, end, &to, now()).is_err());
     assert_eq!(w.ends(), [None]);
     assert_eq!(w.spans(), Vec::new());
+    // Nor did brain's capture take over: the bridge still counts.
+    assert_eq!(took_over(&w.hours).unwrap(), None);
 
     // The next close places it.
     let none = |_| Ok(Signals::default());
@@ -365,4 +382,5 @@ fn a_failed_placement_leaves_the_segment_open() {
     assert_eq!(w.store.close_segment(id, end, &to, now()).unwrap(), 1);
     assert_eq!(w.ends(), [Some(end)]);
     assert_eq!(w.spans().len(), 1);
+    assert_eq!(took_over(&w.hours).unwrap(), Some(monday() * 1000));
 }

@@ -12,7 +12,8 @@ mod store;
 
 pub use brain_index::sessions::Typed;
 pub use classify::{
-    BLOCK_MS, Decision, Recorded, SIGNAL_WINDOW_MS, Segment, Signals, classify, record,
+    BLOCK_MS, Decision, LONGEST_S, Recorded, SIGNAL_WINDOW_MS, Segment, Signals, classify,
+    countable, record, record_decided,
 };
 pub use directory::{Client, Directory, DirectoryClient, Project, Sign, SignKind};
 pub use fold::fold;

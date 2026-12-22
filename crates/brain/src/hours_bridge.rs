@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
-use brain_hours::{AppType, Hours, Segment, Switch, record};
+use brain_hours::{AppType, Hours, Segment, Switch, countable, record};
 use brain_index::db;
 use brain_note::Vault;
 use brain_platform::dirs::Dirs;
@@ -36,12 +36,6 @@ const GAP: &str = "bridge_gap";
 /// A pass reads again what ended this long before the last one: a session is read once it is
 /// quiet, and a decision is quoted after its minute.
 const AGAIN_MS: i64 = 24 * 3_600_000;
-
-/// The capture closes a segment after two idle minutes, so one longer than a day is a bad row,
-/// not time at the screen, and so is one that ends before it starts or after now (its times are
-/// in another unit): it is left unread, where cutting it would write a piece for every five
-/// minutes of it.
-const LONGEST_S: i64 = 24 * 3_600;
 
 /// Why a pass counted nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,8 +304,8 @@ fn kinds(
 }
 
 /// The closed segments that ended since the day before `since_ms`, and how many rows were left
-/// out because a value in them is not what a segment keeps. The capture keeps seconds; hours
-/// keep milliseconds.
+/// out because a value in them is not what a segment keeps. A row `countable` refuses is left
+/// out unsaid. The capture keeps seconds; hours keep milliseconds.
 fn segments(
     conn: &Connection,
     since_ms: Option<i64>,
@@ -321,25 +315,29 @@ fn segments(
     let from = since_ms.map_or(0, |ms| (ms - AGAIN_MS).div_euclid(1000));
     let mut stmt = conn.prepare(
         "SELECT uid, bundle_id, title, url, started_at, ended_at, private FROM screen_segments
-         WHERE ended_at BETWEEN ?1 AND ?3 AND ended_at - started_at BETWEEN 0 AND ?2",
+         WHERE ended_at >= ?1",
     )?;
-    let rows = stmt.query_map([from, LONGEST_S, now.as_second()], |r| {
+    let rows = stmt.query_map([from], |r| {
+        let (started_at, ended_at) = (r.get::<_, i64>(4)?, r.get::<_, i64>(5)?);
+        if !countable(started_at, ended_at, now.as_second()) {
+            return Ok(Row::Left);
+        }
         let text = |column| {
             Ok::<_, rusqlite::Error>(r.get::<_, Option<String>>(column)?.unwrap_or_default())
         };
         let bundle_id = text(1)?;
         let app_type = match kinds.get(&bundle_id.to_ascii_lowercase()) {
-            Some(None) => return Ok(None),
+            Some(None) => return Ok(Row::Unreadable),
             Some(Some(app_type)) => *app_type,
             None => AppType::Other,
         };
-        Ok(Some(Segment {
+        Ok(Row::Read(Segment {
             uid: r.get(0)?,
             bundle_id,
             title: text(2)?,
             url: text(3)?,
-            started_at_ms: r.get::<_, i64>(4)? * 1000,
-            ended_at_ms: r.get::<_, i64>(5)? * 1000,
+            started_at_ms: started_at * 1000,
+            ended_at_ms: ended_at * 1000,
             // A segment that does not say whether it is private is taken as private.
             private: r.get::<_, Option<bool>>(6)?.unwrap_or(true),
             app_type,
@@ -348,11 +346,21 @@ fn segments(
     let (mut segments, mut unreadable) = (Vec::new(), 0);
     for row in rows {
         match row {
-            Ok(Some(segment)) => segments.push(segment),
+            Ok(Row::Read(segment)) => segments.push(segment),
+            Ok(Row::Left) => {}
             // The file failed, not one row of it.
             Err(e @ rusqlite::Error::SqliteFailure(..)) => return Err(e),
-            Ok(None) | Err(_) => unreadable += 1,
+            Ok(Row::Unreadable) | Err(_) => unreadable += 1,
         }
     }
     Ok((segments, unreadable))
+}
+
+/// One row of the capture's segments, as a pass takes it.
+enum Row {
+    Read(Segment),
+    /// A value in it is not what a segment keeps.
+    Unreadable,
+    /// Not time at the screen to count.
+    Left,
 }

@@ -28,6 +28,6 @@ For power users and scripts. Nobody needs one to use brain day to day.
 - `brain clients remove`: take a client off the list.
 - `brain clients import-old`: add the clients in a client file an earlier app on this computer kept.
 - `brain hours`, `brain hours on`, `brain hours off`: a week's minutes per client per day (`--week` with a day names another week, `--json` is for other programs), and whether hours are kept; on asks you in a window, so hours turn on only on macOS for now. brain records no time itself yet: hours are counted from the file an earlier app on this computer kept, once you name it as `[hours] old_capture` in `config.toml`, and your AI can put any stretch of time on a client, or take it out of the count.
-- `brain hours bridge`: count hours now from the file the config's `[hours] old_capture` names, read only; the daemon does this every hour while hours are on.
+- `brain hours bridge`: count hours now from the file the config's `[hours] old_capture` names, read only; the daemon does this every hour while hours are on. Once brain's own screen capture (planned) has closed a segment, the file is read no more, and the bridge says so.
 - `brain usage`, `brain usage on`, `brain usage off`: see and set what omit is sent.
 - `brain setup reminders`: turn brain's reminder to run setup off or on.

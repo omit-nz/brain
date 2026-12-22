@@ -773,7 +773,7 @@ fn another_capture_file_is_read_from_its_oldest() {
 
 /// `brain hours bridge` held where it has read everything and written nothing, while `meanwhile`
 /// runs: what the pass printed once let go.
-fn pass_held(b: &Bridge, now: i64, meanwhile: impl FnOnce()) -> String {
+pub(crate) fn pass_held(b: &Bridge, now: i64, meanwhile: impl FnOnce()) -> String {
     let gate = b.h.user.path().join("pass-gate");
     fs::write(&gate, "").unwrap();
     let pass =
