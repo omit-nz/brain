@@ -655,6 +655,20 @@ fn a_site_with_digits_and_underscores_is_kept() {
     assert_eq!(kept, ["my_bank-24.example"]);
 }
 
+/// A last label that starts with `0x` but holds other than hex digits is no number, so the site
+/// is a name and is kept.
+#[test]
+fn a_last_label_of_0x_and_letters_is_a_name() {
+    let o = open();
+    let row = Never {
+        kind: Kind::Site,
+        key: "intranet.0xzz".into(),
+        names: vec![],
+    };
+    o.store.set_never(&row).unwrap();
+    assert_eq!(o.store.never().unwrap().remove(0).key, "intranet.0xzz");
+}
+
 /// A whole IPv6 address is a site, kept in the form a browser's host has, and gates that host
 /// however it is written.
 #[test]
