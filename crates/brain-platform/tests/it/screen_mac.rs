@@ -13,12 +13,13 @@ use brain_platform::screen::mac::{
 use brain_platform::screen::{Frontmost, Privacy, Probe};
 
 /// One element of a made-up accessibility tree: its attributes, its children by index, and
-/// whether reading it, or only its children, fails.
+/// whether reading it, only its subrole, or only its children, fails.
 #[derive(Clone, Default)]
 struct Node {
     attrs: Vec<(&'static str, String)>,
     children: Vec<usize>,
     unreadable: bool,
+    subrole_unreadable: bool,
     children_unreadable: bool,
 }
 
@@ -105,7 +106,7 @@ impl Mac for FakeMac {
     fn attribute(&self, e: &usize, name: &str) -> Result<Option<String>, Unread> {
         self.attributes.lock().unwrap().push((*e, name.into()));
         let n = &self.nodes[*e];
-        if n.unreadable {
+        if n.unreadable || (n.subrole_unreadable && name == "AXSubrole") {
             return Err(Unread);
         }
         Ok(n.attrs
@@ -399,6 +400,26 @@ fn an_unreadable_child_reads_present() {
                 ..node(&[("AXRole", "AXGroup")], &[])
             },
             node(&[("AXRole", "AXStaticText")], &[]),
+        ],
+        ..FakeMac::default()
+    };
+    let mut p = probe(mac);
+    assert!(p.password_present(&a));
+    assert!(p.web_area(&a));
+}
+
+#[test]
+fn an_unreadable_subrole_reads_present() {
+    let a = app("com.example.Writer");
+    // A text field whose subrole, which would say whether it is a password field, cannot be
+    // read.
+    let mac = FakeMac {
+        nodes: vec![
+            node(&[("AXRole", "AXWindow")], &[1]),
+            Node {
+                subrole_unreadable: true,
+                ..node(&[("AXRole", "AXTextField")], &[])
+            },
         ],
         ..FakeMac::default()
     };
