@@ -376,6 +376,28 @@ fn a_slow_host_probe_does_not_stall_the_icon() {
     assert!(ticked.elapsed() < Duration::from_secs(1));
 }
 
+fn next_shown(tray: &mut Tray) -> Vec<Entry> {
+    for _ in 0..300 {
+        if let Step::Show(menu) = tray.tick() {
+            return menu;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("no menu was shown");
+}
+
+/// The system flips a check mark on the click itself, so only a new menu puts it right.
+#[test]
+fn a_failed_stop_shows_the_menu_again() {
+    let mut brain = stub("on\n");
+    brain.fails = "stop";
+    let brain: &'static Stub = Box::leak(Box::new(brain));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT);
+    let before = next_shown(&mut tray);
+    tray.clicked(&words("stop"));
+    assert_eq!(next_shown(&mut tray), before);
+}
+
 fn installed(program: &str) -> Installed {
     Installed {
         program: program.into(),

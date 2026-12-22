@@ -145,5 +145,7 @@ impl App for Tray {
     fn clicked(&mut self, args: &[String]) {
         // The thread is gone only once it has said to quit.
         let _ = self.clicks.send(args.to_vec());
+        // The system flips a check mark on the click, whether or not the command then works.
+        self.shown.clear();
     }
 }
