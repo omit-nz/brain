@@ -856,6 +856,63 @@ fn a_store_from_a_newer_brain_is_not_moved_aside() {
     assert_eq!(newer, 1);
 }
 
+/// A daily copy and a log beside a record are brain's own too: one this user may not write would
+/// otherwise fail every start that rebuilds or opens it.
+#[cfg(unix)]
+#[test]
+fn a_daily_copy_and_a_log_that_may_not_be_written_are_made_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    let day = daily_copy(&f, files::HOURS, files::HOURS_COPIES, 10);
+    let copy = data_file(&f, files::HOURS_COPIES).join(format!("1.{day}.db"));
+    out_of_step_meta(&copy);
+    lose(&f, files::HOURS);
+    fs::write(data_file(&f, files::HOURS), "").unwrap();
+    let log = data_file(&f, &format!("{}-wal", files::ACTIVITY));
+    fs::write(&log, "").unwrap();
+    for path in [&copy, &log] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o400)).unwrap();
+    }
+    let modes = |f: &Fixture| -> Vec<(String, u32)> {
+        let mut all = Vec::new();
+        let mut dirs = vec![f.data.path().to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let meta = fs::symlink_metadata(entry.path()).unwrap();
+                if meta.is_dir() {
+                    dirs.push(entry.path());
+                } else {
+                    let name = entry
+                        .path()
+                        .strip_prefix(f.data.path())
+                        .unwrap()
+                        .display()
+                        .to_string();
+                    all.push((name, meta.permissions().mode() & 0o777));
+                }
+            }
+        }
+        all
+    };
+
+    start(&f);
+
+    let shut: Vec<_> = modes(&f)
+        .into_iter()
+        .filter(|(_, mode)| mode & 0o200 == 0)
+        .collect();
+    assert!(shut.is_empty(), "{shut:?}");
+    assert_eq!(
+        kept_before_rebuild(&f),
+        [format!(
+            "{}.1.{day}.db.before-rebuild-1",
+            files::HOURS_COPIES
+        )]
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_store_that_may_not_be_opened_is_not_moved_aside() {

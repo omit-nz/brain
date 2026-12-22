@@ -81,8 +81,11 @@ pub fn ready_with(
     // read would otherwise refuse every start. SQLite makes a log in its file's mode, so a look
     // at a read-only file would leave one no later start could write.
     for name in [files::BRAIN, files::CACHE].into_iter().chain(fold::NAMES) {
-        tighten_private_file(&at(name))
-            .with_context(|| format!("making {} owner-only", at(name).display()))?;
+        for end in ["", "-wal", "-shm"] {
+            let path = at(&format!("{name}{end}"));
+            tighten_private_file(&path)
+                .with_context(|| format!("making {} owner-only", path.display()))?;
+        }
     }
     // U0. A store cut to nothing holds nothing, so it is lost and U1 restores it.
     if fs::metadata(at(files::BRAIN)).is_ok_and(|m| m.len() == 0) {
@@ -248,6 +251,9 @@ fn restore_legacy(data: &Path, record: &fold::Legacy<'_>, now: Timestamp) -> any
                 if copies::empty(&copy.path) {
                     continue;
                 }
+                // Owner-only before it is rebuilt, as its record is.
+                tighten_private_file(&copy.path)
+                    .with_context(|| format!("making {} owner-only", copy.path.display()))?;
                 if !fold::damaged(data, &copy.path)? {
                     break;
                 }
