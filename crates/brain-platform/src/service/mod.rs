@@ -113,7 +113,7 @@ impl Service {
                 create_dir_private(&self.home.join("Library/Logs/brain"))?;
                 plist(item, exe, log, brain_home).into_bytes()
             }
-            Os::Schtasks => schtasks::encode(&task_xml(item, exe, &schtasks::user(), brain_home)),
+            Os::Schtasks => schtasks::encode(&task_xml(item, exe, &schtasks::user()?, brain_home)),
             Os::Systemd => unit(item, exe, brain_home)?.into_bytes(),
         };
         let (root, rel) = self.place(item);

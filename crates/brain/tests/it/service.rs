@@ -12,6 +12,8 @@ use super::update::archive_of;
 use super::update::{archive, key, public};
 
 mod items;
+#[cfg(windows)]
+mod start;
 mod swap;
 use items::{loaded_call, restart_call};
 

@@ -44,13 +44,20 @@ pub(super) fn rel(item: Item) -> PathBuf {
         .join(format!("{}.xml", name(item)))
 }
 
-/// The account a logon trigger and its principal name.
-pub(super) fn user() -> String {
+/// The account a logon trigger and its principal name. Refuses to name none, which would leave the
+/// task no one's.
+pub(super) fn user() -> io::Result<String> {
     let var = |v| std::env::var(v).unwrap_or_default();
-    match var("USERDOMAIN") {
-        domain if domain.is_empty() => var("USERNAME"),
-        domain => format!("{domain}\\{}", var("USERNAME")),
+    let user = var("USERNAME");
+    if user.is_empty() {
+        return Err(io::Error::other(
+            "USERNAME is not set, so there is no account to start brain for",
+        ));
     }
+    Ok(match var("USERDOMAIN") {
+        domain if domain.is_empty() => user,
+        domain => format!("{domain}\\{user}"),
+    })
 }
 
 /// The task. `RestartOnFailure` may not count a program that exits with an error, so the daemon's
