@@ -10,25 +10,7 @@ use brain_platform::screen::{AppKind, Os, app_kind, domain_rule_matches, site_ki
 
 use crate::gate::Gated;
 use crate::store::Store;
-use crate::types::{Kind, Never};
-
-/// What the rules read from the screen store.
-pub trait Lists {
-    fn never(&self) -> anyhow::Result<Vec<Never>>;
-    /// The catalogue's sensitive entries the person turned on: [`Kind::App`] with an app id,
-    /// [`Kind::Site`] with a host.
-    fn sensitive_on(&self) -> anyhow::Result<Vec<(Kind, String)>>;
-}
-
-impl Lists for Store {
-    fn never(&self) -> anyhow::Result<Vec<Never>> {
-        Store::never(self)
-    }
-
-    fn sensitive_on(&self) -> anyhow::Result<Vec<(Kind, String)>> {
-        Store::sensitive_on(self)
-    }
-}
+use crate::types::Kind;
 
 /// The source that could not be read: `never`, `catalogue` or `directory`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,12 +31,11 @@ pub struct Rules {
 
 impl Rules {
     /// `directory` is the client directory as it was read, or why it could not be.
-    pub fn load(
-        store: &(impl Lists + ?Sized),
-        directory: &anyhow::Result<Directory>,
-    ) -> Result<Rules, Unreadable> {
+    pub fn load(store: &Store, directory: &anyhow::Result<Directory>) -> Result<Rules, Unreadable> {
         let never = store.never().map_err(|_| Unreadable { what: "never" })?;
-        let on = (store.sensitive_on()).map_err(|_| Unreadable { what: "catalogue" })?;
+        let on = store
+            .sensitive_on()
+            .map_err(|_| Unreadable { what: "catalogue" })?;
         let directory = directory
             .as_ref()
             .map_err(|_| Unreadable { what: "directory" })?;

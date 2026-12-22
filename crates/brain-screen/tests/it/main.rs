@@ -4,9 +4,15 @@ mod scrub;
 mod store;
 mod stretch;
 
+use std::io;
+use std::sync::Mutex;
+
 use brain_hours::{Directory, DirectoryClient};
+use brain_index::{db, files};
+use brain_platform::dirs::Dirs;
 use brain_platform::screen::{FakeProbe, Frontmost, Os, Privacy};
-use brain_screen::{Context, Kind, Lists, Never, Rules, Unreadable};
+use brain_screen::{Context, Keys, Kind, MIGRATIONS, Never, Rules, Store, Unreadable};
+use zeroize::Zeroizing;
 
 /// The id an app has on the OS the tests run on.
 pub fn here(mac: &'static str, windows: &'static str, linux: &'static str) -> &'static str {
@@ -90,24 +96,59 @@ pub fn directory() -> Directory {
     }
 }
 
-/// The store's lists as the rules read them, each of which can fail to read.
+/// Never rows and sensitive entries turned on, which [`Rows::load`] writes into a real store
+/// before the rules read it; either list can be made unreadable.
 #[derive(Default)]
-pub struct Fake {
+pub struct Rows {
     pub never: Vec<Never>,
     pub on: Vec<(Kind, String)>,
     pub never_fails: bool,
     pub on_fails: bool,
 }
 
-impl Lists for Fake {
-    fn never(&self) -> anyhow::Result<Vec<Never>> {
-        anyhow::ensure!(!self.never_fails, "never list unreadable");
-        Ok(self.never.clone())
+/// A key store that keeps its one key in memory.
+#[derive(Default)]
+struct MemoryKeys(Mutex<Option<Vec<u8>>>);
+
+impl Keys for MemoryKeys {
+    fn load(&self) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+        Ok(self.0.lock().unwrap().clone().map(Zeroizing::new))
     }
 
-    fn sensitive_on(&self) -> anyhow::Result<Vec<(Kind, String)>> {
-        anyhow::ensure!(!self.on_fails, "catalogue unreadable");
-        Ok(self.on.clone())
+    fn store(&self, key: &[u8]) -> io::Result<()> {
+        *self.0.lock().unwrap() = Some(key.to_vec());
+        Ok(())
+    }
+}
+
+impl Rows {
+    pub fn load(&self, directory: &anyhow::Result<Directory>) -> Result<Rules, Unreadable> {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(home.path());
+        let keys = MemoryKeys::default();
+        let store = Store::open(&dirs, &keys).unwrap();
+        for row in &self.never {
+            store.set_never(row).unwrap();
+        }
+        let key = keys.0.lock().unwrap().clone().unwrap();
+        let raw = db::open_keyed(&dirs.data.join(files::SCREEN), MIGRATIONS, &key).unwrap();
+        for (kind, key) in &self.on {
+            let kind = if *kind == Kind::App { "app" } else { "site" };
+            let add = "INSERT INTO sensitive_on (kind, key) VALUES (?1, ?2)";
+            raw.execute(add, [kind, key]).unwrap();
+        }
+        if self.never_fails {
+            let bad = "INSERT INTO never (kind, key, names) VALUES ('client', 'x', 'not json')";
+            raw.execute(bad, []).unwrap();
+        }
+        if self.on_fails {
+            raw.execute_batch(
+                "PRAGMA ignore_check_constraints = ON;
+                 INSERT INTO sensitive_on (kind, key) VALUES ('nothing', 'x');",
+            )
+            .unwrap();
+        }
+        Rules::load(&store, directory)
     }
 }
 
@@ -119,6 +160,6 @@ pub fn never(kind: Kind, key: &str) -> Never {
     }
 }
 
-pub fn rules(store: &Fake) -> Result<Rules, Unreadable> {
-    Rules::load(store, &Ok(directory()))
+pub fn rules(rows: &Rows) -> Result<Rules, Unreadable> {
+    rows.load(&Ok(directory()))
 }

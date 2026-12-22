@@ -2,9 +2,9 @@ use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use brain_platform::screen::{FakeProbe, Privacy};
-use brain_screen::{Context, Gated, Kind, Never, Rules, Unreadable, Window, read};
+use brain_screen::{Context, Gated, Kind, Never, Unreadable, Window, read};
 
-use crate::{Fake, UNCATALOGUED, app, browser, editor, mail, never, on, probe, rules};
+use crate::{Rows, UNCATALOGUED, app, browser, editor, mail, never, on, probe, rules};
 
 const S1: &[&str] = &["screen_locked", "idle_secs"];
 const S2: &[&str] = &["frontmost", "secure_input", "window_id"];
@@ -59,7 +59,7 @@ const EVERY: usize = 19;
 struct Case {
     what: &'static str,
     ctx: Context,
-    store: Fake,
+    store: Rows,
     probe: FakeProbe,
     gated: Gated,
     /// The last stage whose calls are made; 0 is none.
@@ -71,7 +71,7 @@ fn case(what: &'static str, id: &str, gated: Gated, stage: usize) -> Case {
     Case {
         what,
         ctx: on(),
-        store: Fake::default(),
+        store: Rows::default(),
         probe: probe(id),
         gated,
         stage,
@@ -187,7 +187,7 @@ fn a_gated_window_is_never_read() {
 fn a_window_that_passes_every_gate_is_read_once_through() {
     for id in [editor(), browser()] {
         let mut p = probe(id);
-        let got = read(&mut p, &on(), &rules(&Fake::default())).expect(id);
+        let got = read(&mut p, &on(), &rules(&Rows::default())).expect(id);
         let url = (id == browser()).then(|| "https://docs.made-up-wiki.example/plan?x=1".into());
         assert_eq!(
             got,
@@ -204,17 +204,17 @@ fn a_window_that_passes_every_gate_is_read_once_through() {
 
 #[test]
 fn a_sensitive_entry_turned_on_is_read() {
-    let store = Fake {
+    let store = Rows {
         on: vec![(Kind::App, mail().into())],
-        ..Fake::default()
+        ..Rows::default()
     };
     assert!(read(&mut probe(mail()), &on(), &rules(&store)).is_ok());
 
     let mut p = probe(browser());
     p.browser_url = [Some("https://mail.google.com/mail/u/0".into())].into();
-    let store = Fake {
+    let store = Rows {
         on: vec![(Kind::Site, "mail.google.com".into())],
-        ..Fake::default()
+        ..Rows::default()
     };
     assert!(read(&mut p, &on(), &rules(&store)).is_ok());
 
@@ -226,7 +226,7 @@ fn a_sensitive_entry_turned_on_is_read() {
 
 #[test]
 fn a_window_changed_mid_read_drops_the_sample() {
-    let rules = rules(&Fake::default());
+    let rules = rules(&Rows::default());
     let mut p = probe(editor());
     p.window_id = [Some(11), Some(12)].into();
     assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Changed));
@@ -249,19 +249,19 @@ fn a_window_changed_mid_read_drops_the_sample() {
 
 #[test]
 fn an_unreadable_directory_gates_every_window() {
-    let unreadable = Rules::load(&Fake::default(), &Err(anyhow::anyhow!("no hours store")));
+    let unreadable = Rows::default().load(&Err(anyhow::anyhow!("no hours store")));
     assert_eq!(
         unreadable.as_ref().err(),
         Some(&Unreadable { what: "directory" })
     );
-    let never = Fake {
+    let never = Rows {
         never_fails: true,
-        ..Fake::default()
+        ..Rows::default()
     };
     assert_eq!(rules(&never).err(), Some(Unreadable { what: "never" }));
-    let catalogue = Fake {
+    let catalogue = Rows {
         on_fails: true,
-        ..Fake::default()
+        ..Rows::default()
     };
     assert_eq!(
         rules(&catalogue).err(),
@@ -279,9 +279,9 @@ fn an_unreadable_directory_gates_every_window() {
 
 #[test]
 fn a_client_is_gated_by_domain_name_or_contact_in_the_title() {
-    let store = Fake {
+    let store = Rows {
         never: vec![never(Kind::Client, "tui")],
-        ..Fake::default()
+        ..Rows::default()
     };
     let rules = rules(&store);
     let title = |t: &str| {
@@ -317,9 +317,9 @@ fn a_client_is_gated_by_domain_name_or_contact_in_the_title() {
 
 #[test]
 fn a_private_folder_in_the_title_is_gated() {
-    let store = Fake {
+    let store = Rows {
         never: vec![never(Kind::Folder, "Private Letters")],
-        ..Fake::default()
+        ..Rows::default()
     };
     let rules = rules(&store);
     for (title, gated) in [
@@ -380,7 +380,7 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
     std::fs::create_dir_all(root.join("open")).unwrap();
     std::fs::write(root.join("open/plain.md"), "Plan.\n").unwrap();
 
-    let store = Fake {
+    let store = Rows {
         never: vec![
             never(Kind::Folder, "Private Letters"),
             never(Kind::Client, "tui"),
@@ -390,7 +390,7 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
                 names: vec!["Kowhai-Rata Joinery".into(), "kowhai-rata.example".into()],
             },
         ],
-        ..Fake::default()
+        ..Rows::default()
     };
     let rules = rules(&store);
     for (doc, gated) in [
@@ -430,7 +430,7 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
 
 #[test]
 fn a_password_field_anywhere_gates() {
-    let rules = rules(&Fake::default());
+    let rules = rules(&Rows::default());
     // Not focused: the probe reports a field anywhere in the window.
     let mut p = probe(editor());
     p.password_present = [true].into();

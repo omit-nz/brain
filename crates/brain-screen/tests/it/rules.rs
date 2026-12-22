@@ -1,7 +1,7 @@
 use brain_platform::screen::{AppKind, Os, app_kind, site_kind};
-use brain_screen::{Gated, Kind, Rules, read};
+use brain_screen::{Gated, Kind, read};
 
-use crate::{Fake, browser, directory, editor, never, on, probe};
+use crate::{Rows, browser, directory, editor, never, on, probe};
 
 /// Sensitive apps of each kind, by their id on each OS.
 const SENSITIVE: &[(AppKind, Os, &str)] = &[
@@ -24,7 +24,7 @@ const SENSITIVE: &[(AppKind, Os, &str)] = &[
 
 #[test]
 fn sensitive_kinds_are_off_by_default_on_every_os() {
-    let rules = Rules::load(&Fake::default(), &Ok(directory()));
+    let rules = Rows::default().load(&Ok(directory()));
     for (kind, os, id) in SENSITIVE {
         assert_eq!(app_kind(*os, id), Some(*kind), "{os:?} {id}");
         assert!(!kind.on_by_default(), "{kind:?}");
@@ -57,11 +57,11 @@ fn sensitive_kinds_are_off_by_default_on_every_os() {
         "rurucartage.example".into(),
         "desk@rurucartage.example".into(),
     ];
-    let store = Fake {
+    let store = Rows {
         never: vec![row],
-        ..Fake::default()
+        ..Rows::default()
     };
-    let rules = Rules::load(&store, &Ok(directory()));
+    let rules = store.load(&Ok(directory()));
     for title in [
         "Ruru Cartage - invoice.md",
         "ssh desk@rurucartage.example",
