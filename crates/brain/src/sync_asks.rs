@@ -711,7 +711,10 @@ fn accept(dirs: &Dirs, net: &Net) -> Result<String> {
         };
         let path = sync::fresh_path(&vault.root, name);
         let text = format!(
-            "A teammate shared the folder {:?} with you. Keep it in a new folder at {}?",
+            "A teammate shared the folder {:?} with you. Keep it in a new folder at {}?\n\n\
+             If this computer is later removed from the team or from this folder, brain deletes \
+             the copies it received here that have not been changed since. Every other file is \
+             left. Pressing Accept agrees to that.",
             name,
             printable(&path.display().to_string())
         );
