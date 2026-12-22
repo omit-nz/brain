@@ -311,8 +311,9 @@ Split out of T6a (walked 18 Dec) so the OS probes start before the store: `crate
 | 2 | `frontmost`, `secure_input`, `window_id` | `SecureInput`, `Never(App)`, `Sensitive` (app) |
 | 3 | `window_title`, `password_present`, `privacy`, `web_area`, `document` | `Password`, `Private`, `UnknownPrivacy`, `UncataloguedWeb`, `Client` and `Folder` (by title), `Folder` (a document under a private or floored folder, or a note tagged no-ai) |
 | 4 | `browser_url` (browsers only) | `NoAddress`, `Never(Site)`, `Sensitive` (site), `Client` (by domain) |
-| 5 | `frontmost`, `window_id`, `password_present` again | `Changed` (pid or window id differs), `Password` (a field appeared mid-read) |
+| 5 | `frontmost`, `window_id`, `password_present`, `window_title` again | `Changed` (pid, window id or title differs: a tab is not a window), `Password` (a field appeared mid-read) |
 
+- Owed, its own PR once every probe is on main and before anything records: `document` must say "unread" apart from "none", and the gate gates on unread (a read of T6a, 23 Dec).
 - `Window { app: Frontmost, window_id: Option<u64>, title: String, url: Option<String> }` exists only after stage 5; `url` is `Some` for a browser and `None` for anything else.
 - `enum Gated { Off, Paused, NoTray, OtherCapturer, Unreadable, Locked, Idle, SecureInput, Never(Kind), Sensitive, Password, Private, UnknownPrivacy, UncataloguedWeb, Client, Folder, NoAddress, Changed }`.
 - `Stretch { id: i64, start: i64, end: Option<i64>, marked: bool }`.
