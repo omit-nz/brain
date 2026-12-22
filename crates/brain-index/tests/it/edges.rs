@@ -1,6 +1,6 @@
 use std::fs;
 
-use brain_index::{Index, db, store};
+use brain_index::{Index, db, files, store};
 
 use super::{Fixture, ID_A};
 
@@ -515,6 +515,12 @@ fn a_missing_record_says_it_is_updating_once() {
         assert_eq!(shown.matches(sentence).count(), 1, "{shown}");
     }
     let gone = |e: &anyhow::Error| e.downcast_ref::<store::Updating>().map(|u| u.gone);
+    assert_eq!(gone(&e), Some(true));
+    // The store says the same of itself: made here once, and not there now.
+    fs::write(dir.path().join(files::BRAIN_MADE), "").unwrap();
+    let e = store::Store::open(dir.path())
+        .err()
+        .expect("no store to open");
     assert_eq!(gone(&e), Some(true));
     // One that is there and empty is one a writer is still making.
     fs::write(dir.path().join("cache.db"), "").unwrap();

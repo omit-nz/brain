@@ -87,11 +87,17 @@ type Seat<'a> = Option<(&'a str, &'a Path)>;
 
 /// `brain args` with no terminal: a tool's shell, as `seat` where one is given.
 fn piped(h: &Home, seat: Seat, args: &[&str]) -> Output {
+    asking(h, seat, args).output().unwrap()
+}
+
+/// `piped`, not run yet.
+fn asking(h: &Home, seat: Seat, args: &[&str]) -> std::process::Command {
     let mut c = h.command();
     if let Some((id, config)) = seat {
         c.env("BRAIN_CALLER", id).env("CLAUDE_CONFIG_DIR", config);
     }
-    c.args(args).stdin(Stdio::null()).output().unwrap()
+    c.args(args).stdin(Stdio::null());
+    c
 }
 
 /// What `brain args` prints for the person at a terminal.
@@ -295,10 +301,15 @@ fn no_door_tells(h: &Home, callers: &[Seat]) {
             "PRAGMA locking_mode = EXCLUSIVE; INSERT INTO meta(key, value) VALUES ('held', '1');",
         )
         .unwrap();
-    let busy = theirs();
+    // Held for as long as this looks, so nobody waits out the whole of what brain gives a lock.
+    let wait = ("BRAIN_TEST_BUSY_MS", "200");
+    let mut c = h.command();
+    c.args(["show", &open]).env(wait.0, wait.1);
+    let busy = said(&typed(c, ""));
     assert!(busy.contains("locked"), "{busy}");
     for &caller in callers {
-        let told = said(&piped(h, caller, &["show", &open]));
+        let mut c = asking(h, caller, &["show", &open]);
+        let told = said(&c.env(wait.0, wait.1).output().unwrap());
         assert_ne!(told.replace(&open, "NAME"), miss, "{caller:?} busy");
         assert_eq!(told, busy, "{caller:?} busy");
     }

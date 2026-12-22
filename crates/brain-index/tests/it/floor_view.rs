@@ -981,3 +981,25 @@ fn before_the_first_pass_a_model_sees_no_file() {
     idx.as_person();
     assert!(idx.sees("notes/held.md"));
 }
+
+/// A note whose place a folder or a link has taken since the last pass keeps its old row until the
+/// next: what the note said by then is not known, so a model is not told of it.
+#[cfg(unix)]
+#[test]
+fn a_note_replaced_by_a_folder_or_a_link_is_held_back_from_a_model() {
+    for link in [false, true] {
+        let (f, idx) = tagged_and_not(false);
+        f.put("notes/other.md", "words\n");
+        let at = f.vault.path().join("notes/open.md");
+        fs::remove_file(&at).unwrap();
+        if link {
+            std::os::unix::fs::symlink(f.vault.path().join("notes/other.md"), &at).unwrap();
+        } else {
+            fs::create_dir(&at).unwrap();
+        }
+        idx.as_caller(None).unwrap();
+        assert!(paths(&idx, "quokka", Scope::Mine).is_empty(), "{link}");
+        idx.as_person();
+        assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 2, "{link}");
+    }
+}

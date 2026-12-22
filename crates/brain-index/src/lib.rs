@@ -123,7 +123,7 @@ impl Index {
             &data.join(files::CACHE),
             db::INDEX_MIGRATIONS,
             db::Durability::Normal,
-            Duration::from_millis(db::BUSY_MS),
+            db::busy(),
         )?;
         if !index_ready(&conn)? {
             return Err(store::Updating::MAKING.into());

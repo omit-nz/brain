@@ -198,8 +198,8 @@ pub(crate) fn shrink(path: &Path) {
 }
 
 /// Opens the database at `path` read and write as it is: it is never made, migrated or switched
-/// to WAL. A missing or empty one, or one behind `migrations`, is `Updating`, one from a newer
-/// brain is `Newer`, and a lock held past `busy` is an error.
+/// to WAL. A missing one is `Updating::GONE`, an empty one or one behind `migrations` is
+/// `Updating::MAKING`, one from a newer brain is `Newer`, and a lock held past `busy` is an error.
 pub fn open_current(
     path: &Path,
     migrations: &Migrations,
@@ -211,7 +211,7 @@ pub fn open_current(
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = match Connection::open_with_flags(path, flags) {
         Ok(conn) => conn,
-        Err(e) if gone(&e, path) => return Err(crate::store::record_gone()),
+        Err(e) if gone(&e, path) => return Err(crate::store::Updating::GONE.into()),
         Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
     };
     conn.busy_timeout(busy)?;
@@ -240,8 +240,9 @@ pub fn open_made(
 }
 
 /// Attaches the database at `path` to `conn` as `schema`, read and written with full sync. It is
-/// never made or migrated here: a missing or empty one, or one behind `migrations`, is
-/// `Updating`, since only a writer makes and migrates; one from a newer brain is `Newer`.
+/// never made or migrated here, since only a writer does either: a missing one is
+/// `Updating::GONE`, an empty one or one behind `migrations` is `Updating::MAKING`, and one from a
+/// newer brain is `Newer`.
 pub fn attach(
     conn: &Connection,
     path: &Path,
@@ -252,7 +253,7 @@ pub fn attach(
     wait_at_gate(GATE);
     match conn.execute("ATTACH DATABASE ?1 AS ?2", [uri(path), schema.to_string()]) {
         Ok(_) => {}
-        Err(e) if gone(&e, path) => return Err(crate::store::record_gone()),
+        Err(e) if gone(&e, path) => return Err(crate::store::Updating::GONE.into()),
         Err(e) => return Err(e).with_context(|| format!("attaching {}", path.display())),
     }
     conn.pragma_update(Some(schema), "synchronous", "FULL")?;
@@ -273,12 +274,15 @@ fn current_there(path: &Path) -> anyhow::Result<()> {
         .with_context(|| format!("making {} owner-only", path.display()))?;
     // Not there at all is a record gone; there and empty is one a writer is still making.
     if !there {
-        return Err(crate::store::record_gone());
+        return Err(crate::store::Updating::GONE.into());
     }
-    if !std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0) {
-        return Err(crate::store::Updating::MAKING.into());
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() && m.len() > 0 => Ok(()),
+        Ok(_) => Err(crate::store::Updating::MAKING.into()),
+        // Removed since it was made owner-only.
+        Err(e) if e.kind() == ErrorKind::NotFound => Err(crate::store::Updating::GONE.into()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
     }
-    Ok(())
 }
 
 /// Whether SQLite could not open `path` because it is gone, removed after the last look. On
@@ -466,6 +470,15 @@ fn drop_earlier_copies(path: &Path) -> anyhow::Result<()> {
 }
 
 pub(crate) const BUSY_MS: u64 = 5000;
+
+/// How long an index opened to read waits for a lock: `BUSY_MS`, but for a test that waits it out
+/// and sets `BRAIN_TEST_BUSY_MS`; release builds never read that.
+pub(crate) fn busy() -> Duration {
+    let asked = cfg!(debug_assertions)
+        .then(|| std::env::var("BRAIN_TEST_BUSY_MS").ok())
+        .flatten();
+    Duration::from_millis(asked.and_then(|ms| ms.parse().ok()).unwrap_or(BUSY_MS))
+}
 
 /// Writes `schema`'s WAL into its database and empties it, so rows deleted with secure_delete
 /// leave no copy in it. Best effort: a reader still holding an older snapshot keeps the WAL, and

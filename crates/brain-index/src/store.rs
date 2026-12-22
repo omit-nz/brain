@@ -194,11 +194,6 @@ impl fmt::Display for Updating {
 
 impl std::error::Error for Updating {}
 
-/// `Updating`, for a file of the record that is not there.
-pub(crate) fn record_gone() -> anyhow::Error {
-    Updating::GONE.into()
-}
-
 /// How long a gone note that held what the person told brain is named before its paths are
 /// hashed.
 pub const NAMED_FOR: SignedDuration = SignedDuration::from_hours(24 * 7);
@@ -286,13 +281,13 @@ pub struct Store {
 
 impl Store {
     /// Opens the store in `data`. Only the upgrade and setup make one, so a store not yet made
-    /// here, or missing, is `Updating`, and nothing is made.
+    /// here is `Updating::MAKING`, one missing is `Updating::GONE`, and nothing is made.
     pub fn open(data: &Path) -> anyhow::Result<Store> {
         if !data.join(files::BRAIN_MADE).exists() {
             return Err(Updating::MAKING.into());
         }
         let conn = db::open_existing(&data.join(files::BRAIN), MIGRATIONS, Durability::Full)?
-            .ok_or(Updating::MAKING)?;
+            .ok_or(Updating::GONE)?;
         Ok(Store {
             conn,
             data: data.to_path_buf(),

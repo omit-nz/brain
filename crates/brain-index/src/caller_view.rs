@@ -61,7 +61,10 @@ impl Asker {
             }
             Asker::Tool(caller) => index.as_caller(Some(caller)),
             Asker::Unknown => index.as_caller(None),
-            Asker::Model => index.as_model(),
+            Asker::Model => {
+                index.as_model();
+                Ok(())
+            }
         }
     }
 
@@ -120,9 +123,10 @@ impl Hidden {
             return !self.rules_now;
         };
         let at = root.join(path);
-        // A row whose file is gone, or cannot be looked at, is in doubt: it may have been tagged
-        // before it went.
-        let Ok(now) = crate::reindex::stat(&at) else {
+        // A row whose file is gone or cannot be looked at, or is a folder or a link now, is in
+        // doubt: it may have been tagged before it went.
+        let plain = std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_file());
+        let Some(now) = plain.then(|| crate::reindex::stat(&at).ok()).flatten() else {
             return true;
         };
         if self.rules_now && made == (Some(now.0), Some(now.1)) {
@@ -251,7 +255,7 @@ impl Index {
 
     /// From now on this index answers a tool while floors are off: no floor or stamp holds it
     /// back, and it is shown no note tagged `no-ai`.
-    pub fn as_model(&self) -> anyhow::Result<()> {
+    pub fn as_model(&self) {
         let (root, rules_now) = self.model_sight_or_doubt();
         let mut h = self.hidden.write().unwrap_or_else(|e| e.into_inner());
         let floored = std::mem::take(&mut h.floored);
@@ -262,18 +266,16 @@ impl Index {
             rules_now,
             ..Hidden::default()
         };
-        Ok(())
     }
 
     /// From now on this index also keeps every note tagged `no-ai` back, whoever it answers: for
     /// work whose outcome a model may read, such as which questions a recheck filled.
-    pub fn keep_tagged_back(&self) -> anyhow::Result<()> {
+    pub fn keep_tagged_back(&self) {
         let (root, rules_now) = self.model_sight_or_doubt();
         let mut h = self.hidden.write().unwrap_or_else(|e| e.into_inner());
         h.model = true;
         h.root = root;
         h.rules_now = rules_now;
-        Ok(())
     }
 
     /// What judges a row for a model, as of now.
@@ -451,7 +453,7 @@ impl Index {
     /// tagged `no-ai` all the same.
     pub fn as_caller(&self, caller: Option<&Caller>) -> anyhow::Result<()> {
         // Whatever the floors, a caller is a model, and a model sees no `no-ai` note.
-        self.keep_tagged_back()?;
+        self.keep_tagged_back();
         if !self.floors {
             return Ok(());
         }
