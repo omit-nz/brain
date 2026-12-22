@@ -16,6 +16,7 @@ mod search;
 mod sessions;
 mod sharing;
 mod store;
+mod telemetry;
 mod upgrade;
 mod vaults;
 

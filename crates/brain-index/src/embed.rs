@@ -26,7 +26,7 @@ pub fn runtime_loaded() -> bool {
 /// The ONNX Runtime library `ORT_DYLIB_PATH` names, once it is known to load. The ort crate waits
 /// forever on a file it cannot load, or on a runtime older than it takes, so a truncated, foreign
 /// or non-library file and an old runtime are refused here, by name. Never downloads a runtime.
-/// The process's one thread pool is given here, before any model loads, so a caller that checks
+/// The process's one environment is set here, before any model loads, so a caller that checks
 /// the runtime first has it.
 pub fn runtime() -> anyhow::Result<PathBuf> {
     let ort = PathBuf::from(
@@ -75,7 +75,7 @@ pub fn runtime() -> anyhow::Result<PathBuf> {
             ort::MINOR_VERSION
         );
     }
-    share_threads()?;
+    set_environment()?;
     RUNTIME_LOADED.store(true, Ordering::Relaxed);
     Ok(ort)
 }
@@ -115,15 +115,20 @@ pub fn model_config() -> ModelConfig {
 /// others does not take the whole machine.
 const THREADS: usize = 4;
 
-/// Gives this process one ONNX Runtime pool of `THREADS`, whose idle threads sleep. Left to
-/// itself a model gets a thread a core, spinning between pieces of work, which cost a search
-/// several times the CPU and made it no quicker. Counts only before the first model loads.
-fn share_threads() -> anyhow::Result<()> {
+/// Sets this process's ONNX Runtime environment, which counts only before the first model loads:
+/// telemetry off, since nothing leaves the computer without a yes and Microsoft's Windows builds
+/// report unless told not to, and one pool of `THREADS`, whose idle threads sleep. Left to itself
+/// a model gets a thread a core, spinning between pieces of work, which cost a search several
+/// times the CPU and made it no quicker.
+fn set_environment() -> anyhow::Result<()> {
     let pool = GlobalThreadPoolOptions::default()
         .with_intra_threads(THREADS)?
         .with_spin_control(false)?;
-    // `false` is a later call, with the pool already given.
-    ort::init().with_global_thread_pool(pool).commit();
+    // `false` is a later call, with the environment already set.
+    ort::init()
+        .with_telemetry(false)
+        .with_global_thread_pool(pool)
+        .commit();
     Ok(())
 }
 

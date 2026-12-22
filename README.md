@@ -52,6 +52,7 @@ Your notes, the search and the index.
 - omit looks at usage, never at notes. brain sends one report a day of counts of its own use, and never note text, titles, questions or paths. [docs/usage.md](docs/usage.md) lists every field and how to stop it. Sending is on by default.
 - `brain feed zernio connect` and `brain feed zernio pull` send your Zernio key and read requests to Zernio, only when you run them. Nothing else in brain starts a pull.
 - brain downloads the model that runs its search from Hugging Face on first use, and checks GitHub for updates.
+- From the next release, brain asks Microsoft's ONNX Runtime, which runs its search models, not to report; on Windows the runtime may still log one start event, which Windows may send under its own settings.
 
 ## What works today
 
