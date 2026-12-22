@@ -1251,7 +1251,12 @@ fn a_token_has_120_requests_a_minute_of_at_most_256_kib() {
             .send()
             .unwrap()
     };
-    assert_eq!(post("not-a-token", vec![b' '; 300 * 1024]).status(), 401);
+    // Refused on its headers alone: the body named is never sent.
+    let refused = s.raw(
+        "POST /mcp HTTP/1.1\r\nhost: 127.0.0.1\r\nauthorization: Bearer not-a-token\r\ncontent-length: 307200\r\n\r\n",
+        Duration::from_secs(5),
+    );
+    assert!(refused.starts_with("HTTP/1.1 401"), "{refused}");
     let mut padded = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#.to_vec();
     padded.resize(256 * 1024, b' ');
     assert_eq!(
