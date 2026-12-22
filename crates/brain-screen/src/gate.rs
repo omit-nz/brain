@@ -35,6 +35,7 @@ pub enum Gated {
     Paused,
     NoTray,
     OtherCapturer,
+    /// The rules, or the window's title, could not be read.
     Unreadable,
     Locked,
     Idle,
@@ -80,11 +81,13 @@ pub fn read(
     gate(secure, Gated::SecureInput)?;
     rules.app(&app.bundle_id).map_or(Ok(()), Err)?;
 
-    let title = probe.window_title(&app).unwrap_or_default();
+    let title = probe.window_title(&app);
     let password = probe.password_present(&app);
     let privacy = probe.privacy(&app);
     let web = probe.web_area(&app);
     let document = probe.document(&app);
+    // A title that cannot be read could name a never client or folder.
+    let title = title.ok_or(Gated::Unreadable)?;
     gate(password, Gated::Password)?;
     gate(privacy == Privacy::Private, Gated::Private)?;
     gate(privacy == Privacy::Unknown, Gated::UnknownPrivacy)?;

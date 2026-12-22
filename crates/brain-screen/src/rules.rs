@@ -36,7 +36,7 @@ pub struct Unreadable {
     pub what: &'static str,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Rules {
     apps: Vec<String>,
     sites: Vec<String>,
@@ -58,7 +58,14 @@ impl Rules {
         let directory = directory
             .as_ref()
             .map_err(|_| Unreadable { what: "directory" })?;
-        let mut rules = Rules::default();
+        let mut rules = Rules {
+            apps: Vec::new(),
+            sites: Vec::new(),
+            folders: Vec::new(),
+            clients: Vec::new(),
+            apps_on: Vec::new(),
+            sites_on: Vec::new(),
+        };
         for row in never {
             match row.kind {
                 Kind::App => rules.apps.push(row.key),
@@ -113,9 +120,21 @@ impl Rules {
         }
     }
 
-    /// A file under a private folder or one whose floor shuts out any seat, or a note tagged
-    /// no-ai. A note that cannot be read is gated, since a missed tag lets it out.
+    /// A file under a folder named for a never client, under a private folder or one whose
+    /// floor shuts out any seat, or a note tagged no-ai. A note that cannot be read is gated,
+    /// since a missed tag lets it out.
     pub(crate) fn document(&self, doc: &Path) -> Option<Gated> {
+        let folders = doc.parent().into_iter().flat_map(Path::components);
+        let client = folders.into_iter().any(|c| match c {
+            Component::Normal(name) => {
+                let name = name.to_string_lossy();
+                self.clients.iter().any(|client| names(&name, client))
+            }
+            _ => false,
+        });
+        if client {
+            return Some(Gated::Client);
+        }
         let private = doc.components().any(|c| match c {
             Component::Normal(name) => {
                 let name = name.to_string_lossy();
