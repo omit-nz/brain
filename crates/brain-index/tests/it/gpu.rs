@@ -111,7 +111,8 @@ fn this_computer_reranks_on_what_is_expected_of_it() {
     let pool = || -> anyhow::Result<Arc<dyn Reranker>> { Ok(Arc::new(LocalReranker::load(1)?)) };
     let slot = Swappable::new(pool().unwrap(), Box::new(pool));
     let root = tempfile::tempdir().unwrap();
-    let made = gpu::run(&slot, gpu, root.path());
+    // A folder inside, as the daemon's is: the load's mark is kept beside it.
+    let made = gpu::run(&slot, gpu, &root.path().join("gpu"));
     match &made {
         Ok(()) => eprintln!("{gpu:?}: bound"),
         Err(e) => eprintln!("{gpu:?}: not bound: {e:#}"),
