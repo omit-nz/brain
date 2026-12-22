@@ -445,6 +445,7 @@ fn the_store_has_no_text_link_client_or_change_table() {
             "screen_purges",
             "screen_segments",
             "screen_settings",
+            "screen_version",
             "sensitive_on",
         ]
     );

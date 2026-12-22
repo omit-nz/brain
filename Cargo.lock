@@ -439,6 +439,7 @@ dependencies = [
  "brain-reflex",
  "brain-relay",
  "brain-report",
+ "brain-screen",
  "brain-seal",
  "brain-sync",
  "brain-wire",
@@ -470,6 +471,7 @@ dependencies = [
  "tungstenite",
  "unicode-normalization",
  "uuid",
+ "zeroize",
  "zip",
  "zipsign-api",
 ]

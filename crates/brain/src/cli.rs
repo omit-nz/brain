@@ -49,6 +49,7 @@ use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
 use crate::share;
 use crate::slips;
+use crate::status_screen;
 use crate::usage;
 
 #[derive(Parser)]
@@ -2414,6 +2415,10 @@ fn status(
         callers::Asker::Person
     );
     let floors = floor_cmd::status_lines(&idx, person)?;
+    let keys = brain_screen::SystemKeys(dirs);
+    let screen = status_screen::lines(dirs, now, &keys, || {
+        brain_platform::screen::open().map(drop)
+    });
     if as_json {
         let mut v = json!({
             "daemon": daemon,
@@ -2447,6 +2452,9 @@ fn status(
         if !floors.is_empty() {
             v["floors"] = json!(floors);
         }
+        if !screen.is_empty() {
+            v["screen"] = json!(screen);
+        }
         println!("{}", serde_json::to_string_pretty(&v)?);
         said();
         return Ok(());
@@ -2478,6 +2486,7 @@ fn status(
         },
     ];
     lines.push(shared_line(&config.vault, folder.as_deref()));
+    lines.extend(screen);
     lines.extend(notices.iter().map(|n| n.to_string()));
     lines.extend(aside_store_lines);
     // A store that cannot be read is named further down.

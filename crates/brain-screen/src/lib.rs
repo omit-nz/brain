@@ -3,6 +3,7 @@
 //! pixels, and nothing here hands a title, an address or an app name to a door. A window passes
 //! the gates before anything of it is kept.
 
+mod capture;
 mod gate;
 mod keys;
 mod rules;
@@ -11,6 +12,7 @@ mod store;
 mod stretch;
 mod types;
 
+pub use capture::{Before, Capturer, KEEP_SECS, SAMPLE_SECS, Seen};
 pub use gate::{Context, Gated, IDLE_SECS, Window, read};
 pub use keys::{Keys, SystemKeys};
 pub use rules::{Lists, Rules, Unreadable};

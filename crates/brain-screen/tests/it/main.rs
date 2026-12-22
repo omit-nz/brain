@@ -1,3 +1,4 @@
+mod capture;
 mod forget;
 mod gate;
 mod rules;

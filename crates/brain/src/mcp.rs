@@ -20,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::Context;
 use brain::brief;
 use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
+use brain::screen;
 use brain::update;
 use brain_index::activity::{Activity, Reported};
 use brain_index::db::Newer;
@@ -488,7 +489,7 @@ impl State {
                 &self.data,
                 &config.vault,
                 &config.me,
-                self.clock.today(),
+                &*self.clock,
                 &config.session.indexes,
             )
         });
@@ -1387,7 +1388,16 @@ impl Server {
             let due = index.due(&me, by)?;
             let open = open::notes(&index, &vault, &me, today)?;
             let lost = index.lost_told(s.clock.now())?;
-            Ok(due_reply(&due, today, within, &open, &lost))
+            let reply = due_reply(&due, today, within, &open, &lost);
+            let tz = jiff::tz::TimeZone::system();
+            let keys = brain_screen::SystemKeys(&s.dirs);
+            Ok(screen::due_with_marks(
+                reply,
+                &s.dirs,
+                s.clock.now(),
+                &tz,
+                &keys,
+            ))
         })
         .await
     }
@@ -2247,6 +2257,16 @@ mod tests {
     use brain_index::Written;
 
     use super::*;
+
+    /// The due tool's keys are the system's, which a test cannot give a record to, so its call is
+    /// pinned here and `screen::due_with_marks` is tested on its own.
+    #[test]
+    fn the_due_tool_carries_the_marks_line() {
+        let production = include_str!("mcp.rs").split("mod tests {").next().unwrap();
+        let due = production.split("async fn due(").nth(1).unwrap();
+        let due = due.split("#[tool(").next().unwrap();
+        assert!(due.contains("screen::due_with_marks("), "{due}");
+    }
 
     /// Linux can only be made to say this by replacing a running binary, so the name is built here.
     #[test]

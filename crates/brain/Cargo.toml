@@ -34,6 +34,7 @@ brain-note = { path = "../brain-note" }
 brain-platform = { path = "../brain-platform", features = ["secret"] }
 brain-reflex = { path = "../brain-reflex" }
 brain-report = { path = "../brain-report" }
+brain-screen = { path = "../brain-screen" }
 brain-seal = { path = "../brain-seal", optional = true }
 brain-sync = { path = "../brain-sync", optional = true }
 brain-wire = { path = "../brain-wire", optional = true }
@@ -61,9 +62,11 @@ toml.workspace = true
 tungstenite = { version = "0.30", optional = true }
 unicode-normalization = "0.1"
 uuid.workspace = true
+zeroize.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
+brain-screen = { path = "../brain-screen", features = ["testing"] }
 brain-relay = { path = "../brain-relay", features = ["testing"] }
 brain-platform = { path = "../brain-platform", features = ["count-syncs"] }
 assert_cmd.workspace = true

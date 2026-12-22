@@ -14,14 +14,21 @@ use crate::keys::Keys;
 use crate::scrub::{scrub_title, scrub_url};
 use crate::types::{Kind, Never, NewSegment};
 
+mod capture;
 mod forget;
 
 pub const MIGRATIONS: &Migrations = &Migrations {
     namespace: "screen",
-    steps: &[(
-        "0001_screen",
-        include_str!("../migrations/screen/0001_screen.sql"),
-    )],
+    steps: &[
+        (
+            "0001_screen",
+            include_str!("../migrations/screen/0001_screen.sql"),
+        ),
+        (
+            "0002_capture",
+            include_str!("../migrations/screen/0002_capture.sql"),
+        ),
+    ],
 };
 
 /// What brain keeps of what was on screen. Nothing here returns a title, an address or an app name
@@ -31,11 +38,17 @@ pub struct Store {
 }
 
 impl Store {
+    /// Whether the store was ever made in the data folder of `dirs`. A door that only reads asks
+    /// first, since an open makes the key and the file.
+    pub fn exists(dirs: &Dirs) -> bool {
+        dirs.data.join(files::SCREEN).is_file()
+    }
+
     /// Opens the store in the data folder of `dirs`, under its key in `keys`. The first open makes
     /// the key and keeps it before the file is made; a key that cannot be read, or a store whose
     /// key is gone, opens nothing and makes no file. Before the file is first made its folder is
     /// kept out of backups, so the file and every WAL made beside it later are covered.
-    pub fn open(dirs: &Dirs, keys: &impl Keys) -> anyhow::Result<Store> {
+    pub fn open(dirs: &Dirs, keys: &(impl Keys + ?Sized)) -> anyhow::Result<Store> {
         let path = dirs.data.join(files::SCREEN);
         let key = match load(keys)? {
             Some(key) => key,
@@ -204,14 +217,14 @@ impl Store {
     }
 }
 
-fn load(keys: &impl Keys) -> anyhow::Result<Option<Zeroizing<Vec<u8>>>> {
+fn load(keys: &(impl Keys + ?Sized)) -> anyhow::Result<Option<Zeroizing<Vec<u8>>>> {
     keys.load()
         .context("reading the screen store's key from the system's secret store")
 }
 
 /// The key of a store with none yet: made and kept before the file is, under a lock, so a second
 /// first open reads the key the first kept rather than keeping its own over it.
-fn first_key(dirs: &Dirs, keys: &impl Keys) -> anyhow::Result<Zeroizing<Vec<u8>>> {
+fn first_key(dirs: &Dirs, keys: &(impl Keys + ?Sized)) -> anyhow::Result<Zeroizing<Vec<u8>>> {
     create_dir_private(&dirs.data.join(files::SCREEN_DIR))?;
     let _lock =
         Lock::acquire(&dirs.data.join(files::SCREEN_KEY_LOCK)).context("locking the screen key")?;

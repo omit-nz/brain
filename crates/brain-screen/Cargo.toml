@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# A raw connection to the store for other crates' tests, which may not name its file.
+testing = []
+
 [dependencies]
 anyhow.workspace = true
 brain-hours = { path = "../brain-hours" }
@@ -16,7 +20,7 @@ brain-platform = { path = "../brain-platform", features = ["secret"] }
 getrandom.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
-zeroize = "1"
+zeroize.workspace = true
 
 [dev-dependencies]
 # The forget tests decrypt the store's pages to look for a deleted row's bytes, as SQLCipher

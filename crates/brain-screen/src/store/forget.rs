@@ -85,6 +85,8 @@ impl Store {
         self.conn.pragma_update(None, "synchronous", "FULL")?;
         let deleted = (|| {
             let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+            // A sample in flight drops its write, even when the span held nothing yet.
+            tx.execute("UPDATE screen_version SET n = n + 1", [])?;
             if delete(&tx)? > 0 {
                 tx.execute(
                     "INSERT INTO screen_purges (requested_at) VALUES (?1)",
