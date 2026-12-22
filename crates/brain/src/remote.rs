@@ -65,7 +65,7 @@ const ACCESS_LIFE: Duration = Duration::from_secs(60 * 60);
 const GRANTS: usize = 64;
 /// Wrong pairing codes before the code is replaced with a new one on the person's screen.
 const WRONG_CODES: u8 = 5;
-/// The most apps registered in a run; more is refused, so registering cannot fill memory.
+/// The most apps registered at once, so registering cannot fill memory.
 const CLIENTS: usize = 32;
 /// Calls a minute for each sign-in step, in all.
 const SIGN_IN_PER_MINUTE: u32 = 20;
@@ -460,6 +460,9 @@ fn same(a: &str, b: &str) -> bool {
 struct Client {
     name: String,
     redirects: Vec<String>,
+    registered: Instant,
+    /// Whether it ever got a token, after which no other app takes its place.
+    signed_in: bool,
 }
 
 struct Pairing {
@@ -627,7 +630,11 @@ impl Auth {
             && code.redirect == r.redirect
             && code.resource == r.resource
             && pkce_matches(r.verifier, &code.challenge);
-        good.then(|| self.tokens(r.client, &new_token(), now))
+        if !good {
+            return None;
+        }
+        self.clients.get_mut(r.client)?.signed_in = true;
+        Some(self.tokens(r.client, &new_token(), now))
     }
 
     /// New tokens for `refresh`, which is used up: only for its own app. A token traded before
@@ -688,12 +695,24 @@ impl Auth {
         })
     }
 
-    /// Registers `client` under a new id, unless `CLIENTS` are already registered.
-    fn register(&mut self, client: Client) -> Option<String> {
+    /// Registers an app under a new id. Past `CLIENTS` it takes the place of the oldest that
+    /// never got a token, and is refused when every one has.
+    fn register(&mut self, name: String, redirects: Vec<String>, now: Instant) -> Option<String> {
         if self.clients.len() >= CLIENTS {
-            return None;
+            let oldest = (self.clients.iter())
+                .filter(|(_, c)| !c.signed_in)
+                .min_by_key(|(_, c)| c.registered)
+                .map(|(id, _)| id.clone())?;
+            self.clients.remove(&oldest);
+            self.codes.retain(|_, c| c.client != oldest);
         }
         let id = new_token();
+        let client = Client {
+            name,
+            redirects,
+            registered: now,
+            signed_in: false,
+        };
         self.clients.insert(id.clone(), client);
         Some(id)
     }
@@ -997,11 +1016,8 @@ impl App {
             .filter(|c| !c.is_control())
             .take(60)
             .collect();
-        let client = Client {
-            name: name.clone(),
-            redirects: redirects.clone(),
-        };
-        let Some(id) = self.auth().register(client) else {
+        let registered = (self.auth()).register(name.clone(), redirects.clone(), Instant::now());
+        let Some(id) = registered else {
             return oauth_error(
                 StatusCode::BAD_REQUEST,
                 "invalid_client_metadata",
@@ -1277,17 +1293,36 @@ mod tests {
         }
     }
 
+    /// Registering cannot fill memory, nor lock out the person's own app: a waiting one makes
+    /// room, and one that signed in does not.
     #[test]
-    fn a_33rd_app_is_refused() {
-        let mut auth = Auth::new(Instant::now());
-        let app = || Client {
-            name: "app".into(),
-            redirects: vec![CLAUDE_CALLBACK.into()],
+    fn a_33rd_app_takes_the_place_of_the_oldest_that_never_signed_in() {
+        let start = Instant::now();
+        let mut auth = Auth::new(start);
+        let register = |auth: &mut Auth, n: u64| {
+            let redirects = vec![CLAUDE_CALLBACK.to_string()];
+            auth.register("app".into(), redirects, start + Duration::from_millis(n))
         };
-        for _ in 0..CLIENTS {
-            assert!(auth.register(app()).is_some());
+        let ids: Vec<String> = (0..CLIENTS as u64)
+            .map(|n| register(&mut auth, n).unwrap())
+            .collect();
+        let sign_in = |auth: &mut Auth, id: &str| {
+            let code = signed_in(auth, id, start);
+            auth.redeem(&redeem(&code, id), start)
+        };
+        assert!(sign_in(&mut auth, &ids[0]).is_some());
+        let waiting = signed_in(&mut auth, &ids[1], start);
+        let next = register(&mut auth, 100).unwrap();
+        assert_eq!(auth.clients.len(), CLIENTS);
+        assert!(auth.clients.contains_key(&ids[0]), "one that signed in");
+        assert!(!auth.clients.contains_key(&ids[1]), "the oldest waiting");
+        assert!(auth.clients.contains_key(&ids[2]) && auth.clients.contains_key(&next));
+        // The code it was given goes with it.
+        assert!(auth.redeem(&redeem(&waiting, &ids[1]), start).is_none());
+        for id in ids[2..].iter().chain([&next]) {
+            assert!(sign_in(&mut auth, id).is_some());
         }
-        assert!(auth.register(app()).is_none());
+        assert!(register(&mut auth, 101).is_none(), "all have a token");
     }
 
     #[test]
@@ -1437,6 +1472,12 @@ mod tests {
     const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
     fn signed_in(auth: &mut Auth, client: &str, now: Instant) -> String {
+        auth.clients.entry(client.into()).or_insert(Client {
+            name: "app".into(),
+            redirects: vec![CLAUDE_CALLBACK.into()],
+            registered: now,
+            signed_in: false,
+        });
         let asked = Asked {
             client: client.into(),
             redirect: CLAUDE_CALLBACK.into(),
