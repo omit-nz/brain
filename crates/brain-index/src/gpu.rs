@@ -8,7 +8,7 @@ use std::io::Read;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow, bail, ensure};
@@ -101,6 +101,10 @@ fn mark(root: &Path) -> PathBuf {
 /// process down in there, which nothing here catches, so a mark found means a start did not come
 /// back from one, and this version tries no more. A panic is caught, and takes the mark with it.
 fn marked<T>(root: &Path, native: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    // A daemon that starts over on another folder does not wait for its last load, whose mark
+    // would read as a start that did not come back.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let mark = mark(root);
     ensure!(
         !mark.exists(),
@@ -506,6 +510,35 @@ mod tests {
         let why = format!("{:#}", run(&slot, Gpu::DirectMl, &root).unwrap_err());
         assert!(why.contains(&mark(&root).display().to_string()), "{why}");
         assert!(mark(&root).exists(), "the mark stays for the next start");
+    }
+
+    /// A daemon that starts over on another folder does not wait for the load it began before.
+    #[test]
+    fn a_load_waits_for_one_already_running_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("coreml");
+        let ended = std::sync::atomic::AtomicBool::new(false);
+        let (started, starts) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                marked(&root, || {
+                    started.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(200));
+                    ended.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Ok(())
+                })
+                .unwrap();
+            });
+            starts.recv().unwrap();
+            marked(&root, || {
+                assert!(
+                    ended.load(std::sync::atomic::Ordering::SeqCst),
+                    "loaded beside the load already running"
+                );
+                Ok(())
+            })
+            .unwrap();
+        });
     }
 
     /// A mark that stays counts against the next start, so it is not left unsaid.
