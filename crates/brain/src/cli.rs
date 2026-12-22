@@ -1128,7 +1128,6 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
             topic,
             every_session,
         } => {
-            let body = stdin_text("memory")?;
             let memory = memory_add::Memory {
                 kind: kind.as_str(),
                 name: &name,
@@ -1137,9 +1136,9 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
                 folder: &folder,
                 topic: topic.as_deref(),
                 every_session,
-                body: &body,
             };
-            println!("{}", terminal(&memory_add::add(dirs, &memory, clock)?));
+            let said = memory_add::add(dirs, &memory, || stdin_text("memory"), clock)?;
+            println!("{}", terminal(&said));
             return Ok(());
         }
         MemoryAction::Trim { action } => {

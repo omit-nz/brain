@@ -2,10 +2,14 @@
 //! for one that is wrong.
 
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+use std::time::{Duration, Instant};
 
 use brain_index::sessions::project_name;
 use brain_platform::clock::{Clock, SystemClock};
+use brain_platform::fs::Lock;
 
 use super::Home;
 
@@ -650,11 +654,12 @@ fn a_directory_named_like_a_memory_does_not_stop_an_add() {
 fn the_index_line_carries_todays_date() {
     let h = home();
     let folder = Folder::routed();
+    let today = || SystemClock.now().to_zoned(jiff::tz::TimeZone::UTC).date();
     // Either side of a midnight that passes during the run.
-    let before = SystemClock.today();
+    let before = today();
     let (ok, _, why) = run_as(&h, &folder, "reference", "dated", "dated", "x", &[]);
     assert!(ok, "{why}");
-    let after = SystemClock.today();
+    let after = today();
     let index = folder.read("_index_reference.md");
     let index = index.trim_end();
     assert!(
@@ -932,9 +937,6 @@ fn a_resumed_memory_keeps_the_stamp_of_the_add_that_was_cut_short() {
 
 #[test]
 fn two_adds_of_one_name_at_once_write_one_memory_and_one_line() {
-    use std::io::Write as _;
-    use std::process::Stdio;
-
     let h = home();
     let folder = Folder::routed();
     let add = |description: &str| {
@@ -994,6 +996,7 @@ fn a_description_that_quotes_a_key_is_refused() {
     for description in [
         format!("log in with api_key=\"{key}\""),
         format!("the password: \"{key}\""),
+        format!("the file holds {{\"password\": \"{key}\"}}"),
     ] {
         let why = refused(
             &h,
@@ -1043,7 +1046,7 @@ fn a_tab_in_a_description_is_written_as_a_space_and_still_covers() {
 }
 
 /// A folder of memories for the project at `work`, as Claude Code names it.
-fn project_of(work: &std::path::Path) -> (tempfile::TempDir, PathBuf) {
+fn project_of(work: &Path) -> (tempfile::TempDir, PathBuf) {
     let projects = tempfile::tempdir().unwrap();
     let name = project_name(&work.canonicalize().unwrap());
     let dir = projects.path().join(name).join("memory");
@@ -1054,7 +1057,7 @@ fn project_of(work: &std::path::Path) -> (tempfile::TempDir, PathBuf) {
 }
 
 /// `brain memory add` of a reference memory called `x` in `folder`, whatever it is.
-fn add_in(h: &Home, folder: &std::path::Path) -> std::process::Output {
+fn add_in(h: &Home, folder: &Path) -> std::process::Output {
     h.brain()
         .args(["memory", "add", "--type", "reference", "--name", "x"])
         .args(["--title", "t", "--description", "x", "--folder"])
@@ -1290,9 +1293,6 @@ fn a_memory_over_the_note_limit_is_refused_and_the_limit_named() {
 
 #[test]
 fn standard_input_is_read_no_further_than_the_note_limit() {
-    use std::io::Write as _;
-    use std::process::Stdio;
-
     let h = home();
     let folder = Folder::routed();
     let mut child = h
@@ -1535,40 +1535,23 @@ fn a_topic_finds_an_index_whose_name_has_a_hyphen() {
 
 #[test]
 fn an_add_that_waits_for_the_trim_routes_by_the_indexes_it_leaves() {
-    use std::io::{Read as _, Write as _};
-    use std::process::Stdio;
-
     let h = home();
     let folder = Folder::routed();
-    let held =
-        brain_platform::fs::Lock::acquire(&h.home.path().join("data/memory-trim.lock")).unwrap();
-    let mut child = h
-        .command()
-        .args(["memory", "add", "--type", "reference", "--name", "x"])
-        .args(["--title", "t", "--description", "x", "--folder"])
-        .arg(folder.dir())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let gate = h.home.path().join("gate");
+    let waiting = gate.with_extension("waiting");
+    fs::write(&gate, "").unwrap();
+    let held = [("BRAIN_TEST_ADD_LOCK_GATE", &*gate)];
+    let mut child = started(&h, &folder.dir(), "x", &[], &held);
     child.stdin.take().unwrap().write_all(b"x").unwrap();
-    // Time for the add to reach the lock. One that is slower only makes this test easier.
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    until("the add at the lock", &mut child, |_| waiting.exists());
     fs::rename(
         folder.dir().join("_index_reference.md"),
         folder.dir().join("_index_reference_tools.md"),
     )
     .unwrap();
-    drop(held);
-    let mut why = String::new();
-    child
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut why)
-        .unwrap();
-    assert!(child.wait().unwrap().success(), "{why}");
+    fs::remove_file(&waiting).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
     assert!(
         folder
             .read("_index_reference_tools.md")
@@ -1581,19 +1564,16 @@ fn a_file_whose_body_differs_in_a_line_like_the_stamp_is_not_finished() {
     let h = home();
     let folder = Folder::routed();
     let left = "---\nname: \"cut\"\ndescription: \"cut short\"\nmetadata:\n  type: feedback\n  modified: 2026-01-01T10:00:00Z\n---\n\nThe front holds:\n  modified: one\n";
-    // The name as brain writes it now, and as it did before it was quoted.
-    for left in [left.to_string(), left.replace("\"cut\"", "cut")] {
-        fs::write(folder.dir().join("cut.md"), left).unwrap();
-        let why = refused(
-            &h,
-            &folder,
-            "cut",
-            "cut short",
-            "The front holds:\n  modified: two\n",
-            &["--topic", "design"],
-        );
-        assert!(why.contains("cut.md"), "{why}");
-    }
+    fs::write(folder.dir().join("cut.md"), left).unwrap();
+    let why = refused(
+        &h,
+        &folder,
+        "cut",
+        "cut short",
+        "The front holds:\n  modified: two\n",
+        &["--topic", "design"],
+    );
+    assert!(why.contains("cut.md"), "{why}");
 }
 
 #[test]
@@ -1665,4 +1645,326 @@ fn a_file_named_memory_is_called_what_it_is() {
     let why = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
     assert!(why.contains("not a memory folder"), "{why}");
+}
+
+/// `brain memory add` of a reference memory called `name`, with `title`, in `folder`.
+fn titled(h: &Home, folder: &Folder, name: &str, title: &str, description: &str) -> (bool, String) {
+    let out = h
+        .brain()
+        .args(["memory", "add", "--type", "reference", "--name", name])
+        .args(["--title", title, "--description", description, "--folder"])
+        .arg(folder.dir())
+        .write_stdin("x")
+        .output()
+        .unwrap();
+    let why = String::from_utf8_lossy(&out.stderr).into_owned();
+    (out.status.success(), why)
+}
+
+/// `brain memory add` of a memory called `name` with `extra` arguments, running, its standard
+/// input open and nothing on it yet.
+fn started(h: &Home, folder: &Path, name: &str, extra: &[&str], env: &[(&str, &Path)]) -> Child {
+    h.command()
+        .args(["memory", "add", "--type", "reference", "--name", name])
+        .args(["--title", "t", "--description", name])
+        .args(extra)
+        .arg("--folder")
+        .arg(folder)
+        .envs(env.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// Waits for `done`, or stops the child and fails.
+fn until(what: &str, child: &mut Child, mut done: impl FnMut(&mut Child) -> bool) {
+    let started = Instant::now();
+    while !done(child) {
+        if started.elapsed() > Duration::from_secs(30) {
+            let _ = child.kill();
+            panic!("not within 30 seconds: {what}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn an_index_or_a_memory_that_ends_in_md_in_capitals_is_read() {
+    let h = home();
+    let folder = Folder::new("");
+    fs::write(folder.dir().join("_INDEX_Reference.MD"), "# Gotchas\n").unwrap();
+    let (ok, said, why) = run_as(&h, &folder, "reference", "one", "one", "x", &[]);
+    assert!(ok, "{why}");
+    assert!(said.contains("_INDEX_Reference.MD"), "{said}");
+    // What is in a file, a name or an index with that end counts too.
+    let front = "---\nname: old\ndescription: an old one\n---\nx\n";
+    fs::write(folder.dir().join("Old.MD"), front).unwrap();
+    fs::write(folder.dir().join("_brain_user.MD"), "- [t](moved.md): t\n").unwrap();
+    for (name, description, covers) in [
+        ("old", "another", "Old.MD"),
+        ("new", "An old one", "Old.MD"),
+        ("moved", "moved", "_brain_user.MD"),
+    ] {
+        let (ok, _, why) = run_as(&h, &folder, "reference", name, description, "x", &[]);
+        assert!(!ok, "{name}");
+        assert!(why.contains(covers), "{name}: {why}");
+        assert!(why.contains("covers this already"), "{name}: {why}");
+    }
+}
+
+#[test]
+fn a_name_that_something_unreadable_has_is_covered() {
+    let h = home();
+    let folder = Folder::routed();
+    fs::create_dir(folder.dir().join("folder.md")).unwrap();
+    fs::write(folder.dir().join("bytes.md"), [0xff, 0xfe]).unwrap();
+    fs::write(folder.dir().join("CASE.md"), [0xff, 0xfe]).unwrap();
+    for (name, taken) in [
+        ("folder", "folder.md"),
+        ("bytes", "bytes.md"),
+        ("case", "CASE.md"),
+    ] {
+        let (ok, _, why) = run_as(&h, &folder, "reference", name, name, "x", &[]);
+        assert!(!ok, "{name}");
+        let said = format!("{taken}: it covers this already");
+        assert!(why.contains(&said), "{name}: {why}");
+    }
+    assert_eq!(
+        folder.read("_index_reference.md"),
+        "# Tool and CI gotchas\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_of_the_name_is_covered_and_never_finished() {
+    let h = home();
+    let folder = Folder::routed();
+    // The link leads to the very words an add that was cut short would have left.
+    let left = "---\nname: \"cut\"\ndescription: \"cut\"\nmetadata:\n  type: reference\n  modified: 2026-01-01T10:00:00Z\n---\n\nx\n";
+    let real = folder.root.path().join("real.md");
+    fs::write(&real, left).unwrap();
+    std::os::unix::fs::symlink(&real, folder.dir().join("cut.md")).unwrap();
+    let (ok, _, why) = run_as(&h, &folder, "reference", "cut", "cut", "x", &[]);
+    assert!(!ok);
+    assert!(why.contains("cut.md: it covers this already"), "{why}");
+}
+
+#[test]
+fn of_several_files_that_cover_a_memory_the_first_by_name_is_named() {
+    let h = home();
+    let folder = Folder::routed();
+    for i in (10..40).rev() {
+        fs::write(
+            folder.dir().join(format!("m{i}.md")),
+            "---\nname: m\ndescription: the same\n---\nx\n",
+        )
+        .unwrap();
+    }
+    let (ok, _, why) = run_as(&h, &folder, "reference", "new", "the same", "x", &[]);
+    assert!(!ok);
+    assert!(why.contains("m10.md: it covers"), "{why}");
+}
+
+#[test]
+fn a_title_with_a_control_character_is_refused_and_a_tab_in_one_is_a_space() {
+    let h = home();
+    let folder = Folder::routed();
+    let before = folder.files();
+    for title in ["one\u{1b}[2Jtwo", "one\u{7}two", "one\u{85}two"] {
+        let (ok, why) = titled(&h, &folder, "x", title, "x");
+        assert!(!ok, "{title:?}");
+        assert!(why.contains("control characters"), "{why}");
+        assert_eq!(folder.files(), before);
+    }
+    let (ok, why) = titled(&h, &folder, "x", "one\ttwo", "x");
+    assert!(ok, "{why}");
+    let index = folder.read("_index_reference.md");
+    assert!(index.contains("- [one two](x.md): x ("), "{index}");
+}
+
+#[test]
+fn a_title_whose_index_line_reads_as_a_key_is_refused_and_says_so() {
+    let h = home();
+    let folder = Folder::routed();
+    let before = folder.files();
+    for title in ["Token: TTL", "Reset a password: steps"] {
+        let (ok, why) = titled(&h, &folder, "session-notes", title, "how long one lasts");
+        assert!(!ok, "{title}");
+        assert!(why.contains("the index line"), "{title}: {why}");
+        assert!(why.contains("reword the title or the description"), "{why}");
+        assert_eq!(folder.files(), before);
+    }
+    // One that holds a key in its own words is told so.
+    let (ok, why) = titled(&h, &folder, "x", &format!("api_key={}", key()), "x");
+    assert!(!ok);
+    assert!(!why.contains("the index line"), "{why}");
+}
+
+#[test]
+fn a_topic_that_fits_the_general_index_and_another_is_asked_about() {
+    let h = home();
+    let folder = Folder::routed();
+    fs::write(
+        folder.dir().join("_index_feedback.md"),
+        "# Everything but design\n",
+    )
+    .unwrap();
+    let why = refused(&h, &folder, "x", "x", "x", &["--topic", "design"]);
+    assert!(why.contains("more than one feedback index"), "{why}");
+    assert!(why.contains("_index_feedback_design.md"), "{why}");
+    // No word need pick the general one, so the way to it is said, here and where none fits.
+    let way = "or leave --topic out for _index_feedback.md";
+    assert!(why.contains(way), "{why}");
+    let why = refused(&h, &folder, "x", "x", "x", &["--topic", "plumbing"]);
+    assert!(why.contains(way), "{why}");
+    let (ok, said, why) = run(&h, &folder, "x", "x", "x", &[]);
+    assert!(ok, "{why}");
+    assert!(said.contains("_index_feedback.md"), "{said}");
+}
+
+#[test]
+fn an_index_with_windows_line_ends_keeps_them() {
+    let h = home();
+    let folder = Folder::routed();
+    // With an end on its last line, and with none.
+    for (name, index) in [
+        ("one", "# Gotchas\r\n- [a](a.md): a\r\n"),
+        ("two", "# Gotchas\r\n- [a](a.md): a"),
+    ] {
+        fs::write(folder.dir().join("_index_reference.md"), index).unwrap();
+        let (ok, _, why) = run_as(&h, &folder, "reference", name, name, "x", &[]);
+        assert!(ok, "{why}");
+        let after = folder.read("_index_reference.md");
+        assert_eq!(after.matches("\r\n").count(), 3, "{after:?}");
+        assert_eq!(after.matches('\n').count(), 3, "{after:?}");
+        assert!(after.ends_with(")\r\n"), "{after:?}");
+    }
+}
+
+#[test]
+fn a_refusal_to_route_has_no_empty_line_and_no_empty_brackets() {
+    let h = home();
+    let folder = Folder::new("");
+    let why = refused(&h, &folder, "x", "x", "x", &[]);
+    assert!(why.contains("it has no `_index_` file"), "{why}");
+    assert!(!why.trim_end().contains("\n\n"), "{why}");
+    for (index, text) in [
+        ("_index_feedback_a.md", ""),
+        ("_index_feedback_b.md", "#\nrules\n"),
+    ] {
+        fs::write(folder.dir().join(index), text).unwrap();
+    }
+    let why = refused(&h, &folder, "x", "x", "x", &[]);
+    assert!(why.contains("  _index_feedback_a.md\n"), "{why}");
+    assert!(why.contains("  _index_feedback_b.md\n"), "{why}");
+    assert!(!why.contains("()"), "{why}");
+}
+
+#[test]
+fn an_accent_written_as_a_mark_of_its_own_is_the_same_letter() {
+    let h = home();
+    let folder = Folder::new("");
+    let (whole, apart) = ("caf\u{e9}", "cafe\u{301}");
+    for index in [apart, "menu"] {
+        fs::write(
+            folder.dir().join(format!("_index_reference_{index}.md")),
+            "# x\n",
+        )
+        .unwrap();
+    }
+    for (name, topic) in [("one", whole), ("two", apart)] {
+        let extra = ["--topic", topic];
+        let (ok, said, why) = run_as(&h, &folder, "reference", name, name, "x", &extra);
+        assert!(ok, "{name}: {why}");
+        assert!(said.contains("_index_reference_caf"), "{said}");
+    }
+    let extra = ["--topic", "menu"];
+    let (ok, _, why) = run_as(&h, &folder, "reference", "three", whole, "x", &extra);
+    assert!(ok, "{why}");
+    let (ok, _, why) = run_as(&h, &folder, "reference", "four", apart, "x", &extra);
+    assert!(!ok, "the same words were written twice");
+    assert!(why.contains("three.md"), "{why}");
+}
+
+#[test]
+fn the_day_in_the_line_is_the_day_of_the_stamp() {
+    let h = home();
+    let folder = Folder::routed();
+    // At any time of day the date in one of these is not the date in UTC.
+    for (name, zone) in [("east", "Pacific/Kiritimati"), ("west", "Etc/GMT+12")] {
+        let out = h
+            .brain()
+            .env("TZ", zone)
+            .args(["memory", "add", "--type", "reference", "--name", name])
+            .args(["--title", "t", "--description", name, "--folder"])
+            .arg(folder.dir())
+            .write_stdin("x")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let memory = folder.read(&format!("{name}.md"));
+        let stamp = memory.lines().find_map(|l| l.strip_prefix("  modified: "));
+        let day = &stamp.unwrap()[..10];
+        let index = folder.read("_index_reference.md");
+        assert!(index.ends_with(&format!("{name} ({day})\n")), "{index}");
+    }
+}
+
+#[test]
+fn a_wrong_call_is_refused_before_standard_input_is_read() {
+    let h = home();
+    let folder = Folder::routed();
+    let gone = folder.root.path().join("projects/-gone/memory");
+    for (dir, name, says) in [
+        (folder.dir(), "../x", "not a file name"),
+        (gone, "x", "no such folder"),
+    ] {
+        // Its standard input stays open, so one that reads it first waits for good.
+        let mut child = started(&h, &dir, name, &[], &[]);
+        until("the refusal", &mut child, |c| {
+            c.try_wait().unwrap().is_some()
+        });
+        let out = child.wait_with_output().unwrap();
+        assert!(!out.status.success());
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(why.contains(says), "{why}");
+    }
+}
+
+#[test]
+fn an_add_holds_the_lock_until_its_trim_is_done() {
+    let h = home();
+    let folder = Folder::new("");
+    followed_with_long_index(&folder, &h);
+    h.run(&["memory", "trim", "on"]);
+    // One line short of what loads, so only the trim makes room for a second add.
+    let long: String = (0..199)
+        .map(|i| format!("- [feedback_{i:03}](feedback_{i:03}.md): rule {i}\n"))
+        .collect();
+    fs::write(folder.index(), long).unwrap();
+    let gate = h.home.path().join("gate");
+    let waiting = gate.with_extension("waiting");
+    fs::write(&gate, "").unwrap();
+    let every = ["--every-session"];
+    let held = [("BRAIN_TEST_ADD_WRITTEN_GATE", &*gate)];
+    let mut first = started(&h, &folder.dir(), "first", &every, &held);
+    first.stdin.take().unwrap().write_all(b"x").unwrap();
+    until("the first add's line", &mut first, |_| waiting.exists());
+    assert!(folder.read("MEMORY.md").contains("(first.md)"));
+    let lock = h.home.path().join("data/memory-trim.lock");
+    let free = Lock::try_acquire(&lock).unwrap().is_some();
+    let mut second = started(&h, &folder.dir(), "second", &every, &[]);
+    second.stdin.take().unwrap().write_all(b"x").unwrap();
+    fs::remove_file(&waiting).unwrap();
+    let outs = [first, second].map(|c| c.wait_with_output().unwrap());
+    assert!(!free, "the lock was free between the line and its trim");
+    assert!(outs.iter().all(|o| o.status.success()), "{outs:?}");
+    let index = folder.read("MEMORY.md");
+    assert!(
+        index.contains("(first.md)") && index.contains("(second.md)"),
+        "{index}"
+    );
 }

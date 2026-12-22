@@ -461,8 +461,8 @@ impl Trimmer {
 
 /// One look at the project whose memory folder is `dir`, after `brain memory add` wrote a line in
 /// its `MEMORY.md`, where it is in the followed folder and there is a yes for that. Says what it
-/// moved. `dir` is a real path.
-pub fn after_add(dirs: &Dirs, dir: &Path) -> anyhow::Result<Option<String>> {
+/// moved. `dir` is a real path, and the add still holds the lock it wrote under.
+pub fn after_add(dirs: &Dirs, dir: &Path, _held: &Lock) -> anyhow::Result<Option<String>> {
     let Some(followed) = Config::find(dirs)?.and_then(|c| c.memory.projects) else {
         return Ok(None);
     };
@@ -472,7 +472,6 @@ pub fn after_add(dirs: &Dirs, dir: &Path) -> anyhow::Result<Option<String>> {
     {
         return Ok(None);
     }
-    let _held = Lock::acquire(&dirs.data.join(LOCK))?;
     let state = State::read(dirs)?;
     if state.on == Some(true) && state.folder.as_ref() == Some(&followed) {
         let mut projects = projects(dirs, &followed)?;

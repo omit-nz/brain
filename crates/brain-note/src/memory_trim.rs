@@ -201,7 +201,7 @@ fn entries<'a>(lines: &[&'a str]) -> Vec<Entry<'a>> {
 }
 
 /// Adds `block` after `text`, never onto its last line, and ends it.
-fn append(text: &mut String, block: &str, eol: &str) {
+pub fn append(text: &mut String, block: &str, eol: &str) {
     if !text.is_empty() && !text.ends_with('\n') {
         text.push_str(eol);
     }
@@ -211,7 +211,8 @@ fn append(text: &mut String, block: &str, eol: &str) {
     }
 }
 
-fn eol_of(text: &str) -> &'static str {
+/// How the lines of `text` end.
+pub fn eol_of(text: &str) -> &'static str {
     if text.contains("\r\n") { "\r\n" } else { "\n" }
 }
 
