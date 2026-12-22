@@ -364,8 +364,8 @@ impl Activity {
     }
 
     /// Logs a gap and gives its id and whether it is new. A question `by` has a gap open for
-    /// already (`gaps_one_open`) is that gap asked again: it keeps its id and is last asked `at`, so a
-    /// question still being asked stays among the newest a recheck reads.
+    /// already (`gaps_one_open`) is that gap asked again: it keeps its id and is last asked `at`,
+    /// so a question still being asked stays among the newest a recheck reads.
     pub fn log_gap(
         &self,
         at: Timestamp,

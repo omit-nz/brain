@@ -226,9 +226,9 @@ fn file_text(floor: &Floor) -> anyhow::Result<String> {
     Ok(toml::to_string(&table)?)
 }
 
-/// Writes the floor file of the vault folder `rel`, unless it holds one already. What is written is the strictest of `wish` and what was accepted
-/// for the folder, so a deleted file never comes back looser than either. Returns what was written,
-/// which `accept_given` takes.
+/// Writes the floor file of the vault folder `rel`, unless it holds one already. What is written is
+/// the strictest of `wish` and what was accepted for the folder, so a deleted file never comes back
+/// looser than either. Returns what was written, which `accept_given` takes.
 pub fn give(index: &Index, vault: &Vault, rel: &str, wish: Floor) -> anyhow::Result<Option<Floor>> {
     let file = Path::new(rel).join(FILE);
     if std::fs::symlink_metadata(vault.root.join(&file)).is_ok() {
