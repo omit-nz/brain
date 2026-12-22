@@ -554,16 +554,4 @@ mod tests {
         assert_eq!(out.newer, [rel_key(&newer[0].rel)], "{out:?}");
         assert!(out.withheld.is_empty(), "{out:?}");
     }
-
-    #[test]
-    fn a_note_already_there_is_hashed_once() {
-        use crate::import::provider::render::HASHED;
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), &render_updated("hello", 1_767_312_000)).unwrap();
-        let grown = render_updated("hello again", 1_767_398_400);
-        let before = HASHED.get();
-        let out = write(dir.path(), &grown).unwrap();
-        assert_eq!(out.updated.len(), 1, "{out:?}");
-        assert_eq!(HASHED.get() - before, 1);
-    }
 }

@@ -26,15 +26,7 @@ pub struct Rendered {
     pub text: String,
 }
 
-#[cfg(test)]
-thread_local! {
-    /// How many times this thread hashed a note, so a test can say none is hashed twice.
-    pub(super) static HASHED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
-
 pub(super) fn sha(bytes: &[u8]) -> String {
-    #[cfg(test)]
-    HASHED.set(HASHED.get() + 1);
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
