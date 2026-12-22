@@ -19,6 +19,7 @@ use brain_index::coreml;
 use brain_index::infer::{InferHost, Limits};
 use brain_index::rerank::{self, LocalReranker, Reranker, Swappable, WordOverlap};
 use brain_index::store::{DOUBT, MOVED, Store, Updating};
+use brain_index::upgrade::{Carry, ExtraFold};
 use brain_index::vaults::Doubted;
 use brain_index::{Index, Reindexed, Scores, embed};
 use brain_note::{Vault, mark};
@@ -342,26 +343,21 @@ fn deaf_watch() -> bool {
 /// The index, for the holder of `writer.lock`: the store and the index are made, or upgraded from
 /// an older release's, before it opens.
 pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow::Result<Index> {
-    let namespace = |migrations, carry_on_rebuild, legacy| brain_index::upgrade::ExtraFold {
-        migrations,
-        carry_on_rebuild,
-        legacy: Some(legacy),
-    };
-    let verdicts: &brain_index::upgrade::Carry = &brain_reflex::carry;
+    let verdicts: &Carry = &brain_reflex::carry;
     if let Some(u) = brain_index::upgrade::ready_with(
         &dirs.data,
         vault,
         now,
-        &[namespace(
-            brain_hours::BRAIN_HOURS_MIGRATIONS,
-            None,
-            brain_hours::LEGACY,
-        )],
-        &[namespace(
-            brain_reflex::CACHE_VERDICTS_MIGRATIONS,
-            Some(verdicts),
-            brain_reflex::LEGACY,
-        )],
+        &[ExtraFold {
+            migrations: brain_hours::BRAIN_HOURS_MIGRATIONS,
+            carry_on_rebuild: None,
+            legacy: Some(brain_hours::LEGACY),
+        }],
+        &[ExtraFold {
+            migrations: brain_reflex::CACHE_VERDICTS_MIGRATIONS,
+            carry_on_rebuild: Some(verdicts),
+            legacy: Some(brain_reflex::LEGACY),
+        }],
     )? {
         eprintln!(
             "brain upgraded its record of your notes: {} notes, {} ids kept, {} vectors kept",
