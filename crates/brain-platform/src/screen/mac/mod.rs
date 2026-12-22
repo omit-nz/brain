@@ -116,14 +116,15 @@ impl<M: Mac> MacProbe<M> {
     }
 
     /// The window `app` has focused, read afresh, while it is the window [`Probe::window_id`]
-    /// named: another window that took the focus since is not read, which gates the sample.
-    fn window(&mut self, app: &Frontmost) -> Option<M::Element> {
+    /// named, with its id: another window that took the focus since is not read, which gates
+    /// the sample.
+    fn window(&mut self, app: &Frontmost) -> Option<(M::Element, u64)> {
         let now = self.mac.focused_window(app.pid)?;
         match &self.window {
-            Some((pid, named, _)) if *pid == app.pid => (*named == now).then_some(now),
+            Some((pid, named, id)) if *pid == app.pid => (*named == now).then_some((now, *id)),
             _ => {
-                self.name(app.pid, now.clone());
-                Some(now)
+                let id = self.name(app.pid, now.clone());
+                Some((now, id))
             }
         }
     }
@@ -138,7 +139,7 @@ impl<M: Mac> MacProbe<M> {
     /// Whether an element with `role` is anywhere in the window of `app`; `true` unless a
     /// walk read every element and found none.
     fn holds(&mut self, app: &Frontmost, role: &str) -> bool {
-        let Some(window) = self.window(app) else {
+        let Some((window, _)) = self.window(app) else {
             return true;
         };
         let until = Instant::now() + WALK;
@@ -165,10 +166,9 @@ impl<M: Mac> MacProbe<M> {
     /// walk that finds none counts only once it saw the web content and the window was first
     /// asked on an earlier sample. An Electron app is asked to build its tree at the first ask.
     fn web_password(&mut self, app: &Frontmost) -> bool {
-        let Some(window) = self.window(app) else {
+        let Some((window, id)) = self.window(app) else {
             return true;
         };
-        let id = self.window.as_ref().map_or(0, |(_, _, id)| *id);
         let sample = self.samples.get();
         let earlier = match self.asked {
             Some((asked, at)) if asked == id => at < sample,
@@ -230,7 +230,7 @@ impl<M: Mac> Probe for MacProbe<M> {
     }
 
     fn window_title(&mut self, app: &Frontmost) -> Option<String> {
-        let window = self.window(app)?;
+        let (window, _) = self.window(app)?;
         self.mac.attribute(&window, ax::TITLE).ok().flatten()
     }
 
@@ -240,7 +240,7 @@ impl<M: Mac> Probe for MacProbe<M> {
         match kind(app)? {
             AppKind::Browser(Engine::Chromium) => self.script.address(&app.bundle_id),
             AppKind::Browser(Engine::Other) => {
-                let window = self.window(app)?;
+                let (window, _) = self.window(app)?;
                 ax::address(&self.mac, &window, Instant::now() + WALK)
             }
             _ => None,
@@ -268,7 +268,7 @@ impl<M: Mac> Probe for MacProbe<M> {
     }
 
     fn document(&mut self, app: &Frontmost) -> Option<PathBuf> {
-        let window = self.window(app)?;
+        let (window, _) = self.window(app)?;
         let url = self.mac.attribute(&window, ax::DOCUMENT).ok()??;
         document_path(&url)
     }
