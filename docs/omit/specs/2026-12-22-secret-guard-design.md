@@ -16,6 +16,10 @@ A person who pastes a secret into an AI app has it taken out before the prompt i
 - 9, model agnostic: one detector, with a thin adapter per app.
 - Bent: 2, slightly. A stopped prompt is in the way on purpose.
 
+## Container check
+
+The existing container is brain's detector and brain's prompt hook, and both stay. A mod is added because a command hook cannot change the text or refill the box. No cache, daemon or protocol is added.
+
 ## 1. What each app allows
 
 | App | Can change the text | Can stop it | What brain does | Evidence |
@@ -63,7 +67,7 @@ Sending the same text a second time within two minutes lets it through. brain ke
 
 ## 2. What is caught
 
-One detector in `brain-note/src/disclosure.rs`, extending `SECRETS` and `holds_secret`. It gains a function that returns the spans to replace with `[secret removed]` and their kinds. If `holds_secret` fires but no span can be placed (a name and value split over lines), the prompt is stopped and nothing is refilled.
+One detector in `brain-note/src/disclosure.rs`, extending `SECRETS` and `holds_secret`. It gains a function that returns the spans to replace with `[secret removed]` and their kinds. A name and value split over lines fires `holds_secret` with no span to place; like every name and value match it is left out of storage and not stopped at send.
 
 ### brain's own, exact
 
