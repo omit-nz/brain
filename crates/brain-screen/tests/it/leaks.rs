@@ -293,6 +293,23 @@ fn rows() -> Vec<(As, String, String)> {
             "1111",
         ),
         (Title, "Your code is 482\u{3000}913", "482"),
+        // Round eleven.
+        (Title, "password:bob@https://a.com hunter2", "hunter2"),
+        (Title, "password:bob@https://a.com/login,hunter2", "hunter2"),
+        (Title, "password=admin@ftp://files hunter2", "hunter2"),
+        (Title, "token:x@https://a.com/login abc99", "abc99"),
+        (Title, "a/b@postgres://bob:hunter2@h/db", "hunter2"),
+        (Title, "10/12,bob@https://bob:hunter2@a.com/", "hunter2"),
+        (
+            Title,
+            "docs/bob@https://a.com/x?q=private-thing",
+            "private-thing",
+        ),
+        (
+            Title,
+            "Issue #42,dev@https://bob:hunter2@git.example/repo",
+            "hunter2",
+        ),
         // Round ten.
         (Title, "4111 1111 1111 1111.https://a.com", "1111 1111"),
         (Title, "https://a.com,password: hunter2", "hunter2"),

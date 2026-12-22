@@ -159,15 +159,9 @@ pub(super) fn find_urls(s: &str) -> Vec<Range<usize>> {
     let mut at = 0;
     while let Some(i) = s[at..].find("://") {
         let sep = at + i;
-        let mut start = s[..sep]
+        let start = s[..sep]
             .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || "+-.".contains(c))
             .len();
-        // Userinfo before the scheme goes with the address, as `scrub_url` drops it.
-        if s[..start].ends_with('@') {
-            start = s[..start]
-                .trim_end_matches(|c: char| !c.is_whitespace())
-                .len();
-        }
         let host = sep + 3 + userinfo_at(&s[sep + 3..]).map_or(0, |k| k + 1);
         let stop = url_stop(s, host);
         at = stop;
@@ -197,9 +191,9 @@ pub(super) fn find_urls(s: &str) -> Vec<Range<usize>> {
             let rest = &s[i + m.len()..line_end];
             let word = rest.split(char::is_whitespace).next().unwrap_or("");
             // Script glued to its scheme reads as one by a call, a statement or an assignment on
-            // its line, or a property in its first word. `JavaScript:The Good Parts (2nd edition)`
-            // goes by its `(`, an accepted cost; script after a space or a quote, as in
-            // `javascript: var k=1` or `javascript:'k' x`, is kept, a cost accepted too.
+            // its line, or a property in its first word, and a data: page may start after a space.
+            // Both err toward hiding, `JavaScript:The Good Parts (2nd edition)` and `Raw data:
+            // video, 2024 totals` go; script after a space or a quote is kept. Accepted costs.
             let page = if scheme == "data:" {
                 data_shaped(rest.trim_start())
             } else {

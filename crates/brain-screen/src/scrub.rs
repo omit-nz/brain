@@ -74,16 +74,22 @@ pub fn scrub_title(s: &str) -> String {
     }
     // A key's armour holds a space, so no address holds it: the key scan reads the title as it
     // is, and an address blanked before it cannot hide where a key starts.
-    let mut found = Vec::new();
     // A token glued to an address is split by the blanking, so the title is scanned as it is too.
-    private_keys(s, &mut found);
+    let mut found = scan(s);
     scan_text(&blanked, &mut found);
-    scan_text(s, &mut found);
     let mut spans: Vec<(Range<usize>, String)> = found
         .into_iter()
         .map(|(r, label)| (r, label.to_string()))
         .collect();
-    spans.extend(urls.into_iter().map(|u| (u.clone(), scrub_url(&s[u]))));
+    spans.extend(urls.into_iter().map(|u| {
+        // Userinfo glued before the scheme goes too, unless the scan reads a secret in it.
+        let from = s[..u.start]
+            .strip_suffix('@')
+            .map(|head| head.trim_end_matches(|c: char| !c.is_whitespace()).len())
+            .filter(|&from| scan(&s[from..u.start]).is_empty())
+            .unwrap_or(u.start);
+        (from..u.end, scrub_url(&s[u]))
+    }));
     // The sort is stable: of two equal spans the scan's label, pushed first, stands over the address.
     spans.sort_by_key(|(r, _)| (r.start, Reverse(r.end)));
     let mut out = String::with_capacity(s.len());
@@ -435,8 +441,8 @@ fn bearers(s: &str, spans: &mut Vec<Span>) {
             let end = token
                 .find(|c: char| c.is_whitespace() || is_quote(c))
                 .map_or(s.len(), |k| start + k);
-            // "Basic settings" is a title: `basic` needs its header or a token's shape, a digit,
-            // `=`, `+`, `/` or a capital after the first letter.
+            // `basic` needs its header or a token's shape, a digit, `=`, `+`, `/` or a capital
+            // after the first letter: `Basic JavaScript` loses its word, an accepted cost.
             let shaped = scheme != "basic"
                 || s[start..end].bytes().enumerate().any(|(k, c)| {
                     c.is_ascii_digit() || b"=+/".contains(&c) || (k > 0 && c.is_ascii_uppercase())
