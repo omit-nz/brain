@@ -226,17 +226,13 @@ fn a_folder_that_is_not_a_memory_folder_or_not_there_is_refused() {
 fn a_name_that_is_not_a_file_name_is_refused() {
     let h = home();
     let folder = Folder::routed();
-    for name in [
-        "../x",
-        "a/b",
-        "",
-        "_brain_x",
-        "Memory",
-        "two words",
-        ".hidden",
-    ] {
+    for name in ["../x", "a/b", "", "_brain_x", "two words", ".hidden"] {
         let why = refused(&h, &folder, name, "x", "x", &["--topic", "design"]);
         assert!(why.contains("not a file name"), "{name}: {why}");
+    }
+    for name in ["memory", "Memory"] {
+        let why = refused(&h, &folder, name, "x", "x", &["--topic", "design"]);
+        assert!(why.contains("is the index's own"), "{name}: {why}");
     }
 }
 

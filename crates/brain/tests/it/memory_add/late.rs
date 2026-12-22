@@ -197,6 +197,111 @@ fn a_new_file_that_is_gone_already_is_no_failure_to_take_it_back() {
 }
 
 #[test]
+fn a_folder_or_a_long_file_in_the_new_files_place_is_not_taken_back() {
+    for long in [false, true] {
+        let h = home();
+        let folder = Folder::routed();
+        let add = stopped(&h, &folder.dir(), "x", "BRAIN_TEST_ADD_PAIR_GATE");
+        let path = folder.dir().join("x.md");
+        fs::remove_file(&path).unwrap();
+        if long {
+            fs::write(&path, vec![b'x'; brain_note::MAX_NOTE_BYTES as usize + 1]).unwrap();
+        } else {
+            fs::create_dir(&path).unwrap();
+        }
+        let index = folder.dir().join("_index_reference.md");
+        fs::write(index, "# Gotchas, saved again\n").unwrap();
+        let why = refusal(add);
+        assert!(why.contains("nothing was added"), "{why}");
+        assert!(
+            why.contains("x.md could not be removed: not a plain file"),
+            "{why}"
+        );
+        assert!(path.exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_or_a_pipe_in_the_new_files_place_is_not_taken_back() {
+    for pipe in [false, true] {
+        let h = home();
+        let folder = Folder::routed();
+        let (mut child, waiting) = stopped(&h, &folder.dir(), "x", "BRAIN_TEST_ADD_PAIR_GATE");
+        let path = folder.dir().join("x.md");
+        if pipe {
+            fs::remove_file(&path).unwrap();
+            let made = std::process::Command::new("mkfifo").arg(&path).status();
+            assert!(made.unwrap().success());
+        } else {
+            // It leads to the very words the add wrote.
+            let real = folder.root.path().join("real.md");
+            fs::rename(&path, &real).unwrap();
+            std::os::unix::fs::symlink(&real, &path).unwrap();
+        }
+        let index = folder.dir().join("_index_reference.md");
+        fs::write(index, "# Gotchas, saved again\n").unwrap();
+        fs::remove_file(waiting).unwrap();
+        until("the end of the add", &mut child, |c| {
+            c.try_wait().unwrap().is_some()
+        });
+        let out = child.wait_with_output().unwrap();
+        let why = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            why.contains("x.md could not be removed: not a plain file"),
+            "{why}"
+        );
+        assert!(fs::symlink_metadata(&path).is_ok());
+    }
+}
+
+#[test]
+fn an_index_a_line_would_take_past_the_note_limit_gets_none() {
+    let h = home();
+    let folder = Folder::routed();
+    let index = folder.dir().join("_index_reference.md");
+    let of = |bytes: usize| format!("# Gotchas\n{}\n", "x".repeat(bytes - "# Gotchas\n\n".len()));
+    let most = brain_note::MAX_NOTE_BYTES as usize;
+    let full = of(most - 10);
+    fs::write(&index, &full).unwrap();
+    let add = || run_as(&h, &folder, "reference", "x", "x", "x", &[]);
+    let (ok, _, why) = add();
+    assert!(!ok, "every later add in the folder would fail");
+    assert!(why.contains("_index_reference.md: "), "{why}");
+    assert!(why.contains("over 2 MiB"), "{why}");
+    assert!(!folder.dir().join("x.md").exists());
+    assert!(fs::read_to_string(&index).unwrap() == full);
+    fs::write(&index, of(most - 100)).unwrap();
+    let (ok, _, why) = add();
+    assert!(ok, "{why}");
+}
+
+#[test]
+fn a_hidden_file_covers_nothing() {
+    let h = home();
+    let folder = Folder::routed();
+    let hidden = "---\nname: draft\ndescription: the same\n---\nx\n";
+    fs::write(folder.dir().join(".draft.md"), hidden).unwrap();
+    let (ok, _, why) = run_as(&h, &folder, "reference", "x", "the same", "x", &[]);
+    assert!(ok, "{why}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_add_before_setup_makes_the_data_folder_private() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let h = Home::new();
+    let data = h.home.path().join("data");
+    assert!(!data.exists());
+    let folder = Folder::routed();
+    let (ok, _, why) = run_as(&h, &folder, "reference", "x", "x", "x", &[]);
+    assert!(ok, "{why}");
+    let mode = fs::metadata(data).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+}
+
+#[test]
 fn a_line_break_of_unicode_or_a_title_that_ends_in_a_backslash_is_refused() {
     let h = home();
     let folder = Folder::routed();

@@ -39,9 +39,10 @@ pub(super) fn read_indexes(dir: &Path) -> anyhow::Result<Vec<Index>> {
     Ok(out)
 }
 
-/// The words of a plain file no larger than the import takes. Reading a pipe would wait for good.
-fn read(path: &Path) -> io::Result<String> {
-    let meta = fs::metadata(path)?;
+/// The words of a plain file, and no link, no larger than the import takes. Reading a pipe would
+/// wait for good.
+pub(super) fn read(path: &Path) -> io::Result<String> {
+    let meta = fs::symlink_metadata(path)?;
     if !meta.is_file() || meta.len() > MAX_NOTE_BYTES {
         let why = format!("not a plain file of at most {} MiB", MAX_NOTE_BYTES >> 20);
         return Err(io::Error::other(why));
@@ -49,15 +50,16 @@ fn read(path: &Path) -> io::Result<String> {
     fs::read_to_string(path)
 }
 
-/// The names of the Markdown files in `dir`, in order. An index of a name that is not UTF-8 stops
-/// the add, as one that cannot be read does; a memory of one never has the new memory's name.
+/// The names of the Markdown files in `dir` that are not hidden, in order. An index of a name that
+/// is not UTF-8 stops the add, as one that cannot be read does; a memory of one never has the new
+/// memory's name.
 fn markdown_in(dir: &Path) -> anyhow::Result<Vec<String>> {
     let reading = || format!("reading {}", dir.display());
     let mut out = Vec::new();
     for entry in fs::read_dir(dir).with_context(reading)? {
         let name = entry.with_context(reading)?.file_name();
         let shown = name.to_string_lossy();
-        if stem(&shown).is_none() {
+        if stem(&shown).is_none() || shown.starts_with('.') {
             continue;
         }
         match name.to_str() {
@@ -215,7 +217,7 @@ pub(super) fn covered(
         }
         let path = dir.join(&there);
         // The name is taken whatever has it: a folder, a link, or a file brain cannot read.
-        let text = (!is_link(&path)).then(|| read(&path).ok()).flatten();
+        let text = read(&path).ok();
         match text {
             Some(text)
                 if there == file

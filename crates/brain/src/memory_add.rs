@@ -13,7 +13,7 @@ use brain_note::{MAX_NOTE_BYTES, Skip, holds_secret};
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{
-    Lock, Privacy, create_new, is_link, remove, replace_unchanged, wait_at_gate,
+    Lock, Privacy, create_dir_private, create_new, is_link, remove, replace_unchanged, wait_at_gate,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -24,7 +24,7 @@ use crate::sessions::left_out;
 
 mod index;
 
-use index::{Index, Standing, covered, every_session_index, read_indexes, route};
+use index::{Index, Standing, covered, every_session_index, read, read_indexes, route};
 
 const EVERY_SESSION: &str = "MEMORY.md";
 
@@ -63,11 +63,13 @@ pub fn add(
         || !name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        || name.eq_ignore_ascii_case("memory")
     {
         bail!(
             "the name `{name}` is not a file name: use letters, digits, `-` and `_`, from a letter or digit"
         );
+    }
+    if name.eq_ignore_ascii_case("memory") {
+        bail!("the name `{name}` is the index's own; give the memory another");
     }
     if is_device(name) {
         bail!("the name `{name}` is one Windows keeps for a device; give the memory another");
@@ -146,6 +148,7 @@ pub fn add(
     );
     no_key(&[&memory_file])?;
 
+    create_dir_private(&dirs.data)?;
     // Held until the trim at the end is done, or an add in between would find the index too long.
     let held = Lock::acquire(&memory_trim::lock(dirs))?;
     wait_at_gate("BRAIN_TEST_ADD_LOCK_GATE");
@@ -167,6 +170,12 @@ pub fn add(
             "{index_name}: it is over what Claude Code loads, so no line goes there; add without --every-session"
         );
     }
+    // Past this no add would read the index, and every one in the folder would stop at it.
+    ensure!(
+        new.len() as u64 <= MAX_NOTE_BYTES,
+        "{index_name}: the line would take it over {} MiB, past which brain reads no index; shorten it first",
+        MAX_NOTE_BYTES >> 20
+    );
     let resume = match covered(&dir, &indexes, &file, description, &memory_file)? {
         Standing::Covers(covers) => {
             bail!("{covers}: it covers this already; change that one, or give this another name")
@@ -295,8 +304,8 @@ fn write_pair(
         return Err(e).context(why);
     }
     let path = dir.join(file);
-    let undone = fs::read(&path).and_then(|now| {
-        if now == memory_file.as_bytes() {
+    let undone = read(&path).and_then(|now| {
+        if now == memory_file {
             remove(&path)
         } else {
             Err(io::Error::other("it changed since brain wrote it"))
