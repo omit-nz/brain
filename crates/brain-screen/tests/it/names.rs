@@ -1,7 +1,7 @@
 //! What the rules hold a window's names against: never clients and private folders in a title
 //! or a document's path, and a client's domain in an address.
 
-use brain_screen::{Gated, Kind, Never, read};
+use brain_screen::{Gated, Kind, Never, Unreadable, read};
 
 use crate::{Rows, browser, editor, never, on, probe, rules};
 
@@ -49,6 +49,8 @@ fn a_client_is_gated_by_domain_name_or_contact_in_the_title() {
             never(Kind::Client, "tui"),
             client("ka", &["Kāinga Glassworks"]),
             client("jp", &["東京建設"]),
+            never(Kind::Client, "kea"),
+            client("mix", &["Ruru建設"]),
         ],
         ..Rows::default()
     };
@@ -60,17 +62,24 @@ fn a_client_is_gated_by_domain_name_or_contact_in_the_title() {
         "tui.glassworks - Editor",
         "東京建設の見積 - Editor",
         "見積の東京建設 - Editor",
+        // A name in a spaced script, written against one without spaces.
+        "Kea Joineryの見積 - Editor",
+        "見積Kea Joinery",
+        "Ruru建設の見積",
     ] {
         let mut p = probe(editor());
         p.window_title = [Some(t.into()), Some(t.into())].into();
         assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Client), "{t}");
     }
 
-    // A client's domain as it may be typed: an address, a wildcard, or under www.
+    // A client's domain as it may be typed: an address, a wildcard, a leading dot, under www,
+    // or with a path. Its host is found in an address and in a title alike.
     for form in [
         "https://tuiglass.example",
         "*.tuiglass.example",
+        ".tuiglass.example",
         "www.tuiglass.example",
+        "tuiglass.example/portal",
     ] {
         let rules = crate::rules(&Rows {
             never: vec![client("typed", &[form])],
@@ -79,7 +88,18 @@ fn a_client_is_gated_by_domain_name_or_contact_in_the_title() {
         let mut p = probe(browser());
         p.browser_url = [Some("https://tuiglass.example/".into())].into();
         assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Client), "{form}");
+        let mut p = probe(editor());
+        let title = "Invoices - tuiglass.example";
+        p.window_title = [Some(title.into()), Some(title.into())].into();
+        assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Client), "{form}");
     }
+
+    // A client row whose names fold to no word names nothing to gate by.
+    let rules = crate::rules(&Rows {
+        never: vec![client("marks", &["🔒", "!!!"])],
+        ..Rows::default()
+    });
+    assert_eq!(rules.err(), Some(Unreadable { what: "directory" }));
 }
 
 /// A never client row that keeps `names`, whose id the directory does not hold.
@@ -94,11 +114,16 @@ fn client(key: &str, names: &[&str]) -> Never {
 #[test]
 fn a_private_folder_in_the_title_is_gated() {
     let store = Rows {
-        never: vec![never(Kind::Folder, "Private Letters")],
+        never: vec![
+            never(Kind::Folder, "Private Letters"),
+            never(Kind::Folder, "🔒"),
+        ],
         ..Rows::default()
     };
     let rules = rules(&store);
     for (title, gated) in [
+        // A folder named with no word gates by its name as written.
+        ("~/notes/🔒/bank.txt - Made Up", true),
         ("~/notes/private letters/bank.md - Made Up", true),
         ("Private Letters", true),
         ("Private Lettershead.md", false),
@@ -159,6 +184,7 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
     std::fs::create_dir_all(root.join("MÉDICAL")).unwrap();
     std::fs::create_dir_all(root.join("Me\u{301}dical")).unwrap();
     std::fs::create_dir_all(root.join("Archive")).unwrap();
+    std::fs::create_dir_all(root.join("🔒")).unwrap();
     let big = "a".repeat(usize::try_from(brain_note::MAX_NOTE_BYTES).unwrap() + 1);
     std::fs::write(root.join("open/big.md"), big).unwrap();
     #[cfg(unix)]
@@ -170,6 +196,7 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
             never(Kind::Folder, "Private Letters"),
             never(Kind::Folder, "Médical"),
             never(Kind::Folder, &archive),
+            never(Kind::Folder, "🔒"),
             never(Kind::Client, "tui"),
             Never {
                 kind: Kind::Client,
@@ -188,6 +215,8 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
         ("MÉDICAL/x.txt", true),
         ("Me\u{301}dical/x.txt", true),
         ("Archive/x.txt", true),
+        ("Archive", true),
+        ("🔒/bank.txt", true),
         // A note too large to read is held back unread.
         ("open/big.md", true),
     ];

@@ -6,6 +6,7 @@ use std::path::{Component, Path};
 
 use brain_hours::{Directory, fold};
 use brain_note::norm::normalise;
+use brain_note::script::written_unspaced;
 use brain_note::{MAX_NOTE_BYTES, Split, floor, kept_from_ai};
 use brain_platform::screen::{
     AppKind, Os, app_kind, domain_rule_matches, normalise_host, site_kind, split_web_url,
@@ -27,6 +28,8 @@ pub struct Rules {
     sites: Vec<String>,
     /// Private folders' names, as [`words`] gives them.
     folders: Vec<String>,
+    /// Private folders whose names fold to no word (symbols alone), in lower case as written.
+    marks: Vec<String>,
     /// Private folders given as a full path, as [`normalise`] gives them.
     folder_paths: Vec<String>,
     /// Every never client's names, domains and contacts, from its row and the directory, as
@@ -51,6 +54,7 @@ impl Rules {
             apps: Vec::new(),
             sites: Vec::new(),
             folders: Vec::new(),
+            marks: Vec::new(),
             folder_paths: Vec::new(),
             clients: Vec::new(),
             domains: Vec::new(),
@@ -65,7 +69,12 @@ impl Rules {
                     if Path::new(&row.key).is_absolute() {
                         rules.folder_paths.extend(normalise(Path::new(&row.key)));
                     }
-                    rules.folders.extend(words(&row.key));
+                    // A name with no word is found as it is written, never dropped.
+                    match words(&row.key) {
+                        Some(w) => rules.folders.push(w),
+                        None if row.key.trim().is_empty() => {}
+                        None => rules.marks.push(row.key.trim().to_lowercase()),
+                    }
                 }
                 Kind::Client => {
                     let mut said = row.names;
@@ -73,9 +82,12 @@ impl Rules {
                         let now = [&c.name].into_iter().chain(&c.domains).chain(&c.contacts);
                         said.extend(now.cloned());
                     }
-                    rules.domains.extend(said.iter().filter_map(|n| host(n)));
+                    let hosts: Vec<String> = said.iter().filter_map(|n| host(n)).collect();
                     let before = rules.clients.len();
-                    rules.clients.extend(said.iter().filter_map(|n| words(n)));
+                    // A domain typed as an address or under www is found in a title by its host.
+                    let named = said.iter().chain(&hosts).filter_map(|n| words(n));
+                    rules.clients.extend(named);
+                    rules.domains.extend(hosts);
                     // A client row that names nothing would gate nothing, silently.
                     if rules.clients.len() == before {
                         return Err(unreadable);
@@ -113,11 +125,12 @@ impl Rules {
 
     /// A never client, else a private folder, named in `text`.
     pub(crate) fn title(&self, text: &str) -> Option<Gated> {
-        let text = fold(text);
-        let any = |list: &[String]| list.iter().any(|w| text.contains(w.as_str()));
+        let folded = scripts_apart(&fold(text));
+        let any = |list: &[String]| list.iter().any(|w| folded.contains(w.as_str()));
+        let written = text.to_lowercase();
         if any(&self.clients) {
             Some(Gated::Client)
-        } else if any(&self.folders) {
+        } else if any(&self.folders) || self.marks.iter().any(|m| written.contains(m.as_str())) {
             Some(Gated::Folder)
         } else {
             None
@@ -190,7 +203,7 @@ fn no_ai(doc: &Path) -> bool {
 /// on each side that a word ends, and none beside a script written without spaces, so it is
 /// found whole. `None` for a name that folds to no word.
 fn words(name: &str) -> Option<String> {
-    let folded = fold(name);
+    let folded = scripts_apart(&fold(name));
     let words = folded.trim();
     if words.is_empty() {
         return None;
@@ -224,21 +237,18 @@ fn host(name: &str) -> Option<String> {
     host.contains('.').then(|| host.to_string())
 }
 
-/// A script written without spaces between words: Thai, Lao, Myanmar, Khmer, kana and Han. The
-/// same ranges as brain-index's profile module, which no other module may reach.
-fn written_unspaced(c: char) -> bool {
-    matches!(
-        c as u32,
-        0x0E00..=0x0EFF
-            | 0x1000..=0x109F
-            | 0x1780..=0x17FF
-            | 0x3005..=0x3007
-            | 0x3040..=0x30FF
-            | 0x31F0..=0x31FF
-            | 0x3400..=0x4DBF
-            | 0x4E00..=0x9FFF
-            | 0xF900..=0xFAFF
-            | 0xFF66..=0xFF9F
-            | 0x20000..=0x2FA1F
-    )
+/// Folded text with a space wherever a script written without spaces meets another, so a name
+/// written against kana or Han (`Kea Joineryの見積`) ends at a word as it would at a space.
+fn scripts_apart(folded: &str) -> String {
+    let mut out = String::with_capacity(folded.len());
+    let mut was: Option<bool> = None;
+    for c in folded.chars() {
+        let now = (c != ' ').then(|| written_unspaced(c));
+        if now.is_some() && was.is_some() && now != was {
+            out.push(' ');
+        }
+        out.push(c);
+        was = now;
+    }
+    out
 }
