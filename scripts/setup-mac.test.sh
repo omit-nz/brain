@@ -14,7 +14,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-version=0.13.2
+version=0.14.0
 mcpb="brain-$version.mcpb"
 failed=0
 
@@ -489,12 +489,12 @@ a_half_made_notes_folder_is_taken_again() {
 a_newer_brain_is_left_as_it_is() {
   local t=${FUNCNAME[0]}
   setup
-  installed 0.14.0 "$box/home/brain"
+  installed 0.15.0 "$box/home/brain"
   run_setup "$version"
   check "$t" '[ "$status" != 0 ]'
-  check "$t" "grep -q 'brain 0.14.0 is already on this Mac, newer than $version' '$box/all'"
+  check "$t" "grep -q 'brain 0.15.0 is already on this Mac, newer than $version' '$box/all'"
   check "$t" "! grep -q '^ran curl\\|^ran installer' '$box/all'"
-  check "$t" "grep -q '0.14.0' '$box/home/.local/bin/brain'"
+  check "$t" "grep -q '0.15.0' '$box/home/.local/bin/brain'"
 }
 
 an_older_brain_is_brought_up_to_this_version() {

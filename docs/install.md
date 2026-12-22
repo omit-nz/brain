@@ -7,7 +7,7 @@ Get brain onto your computer, then connect your AI.
 On a Mac with Apple silicon and macOS 13 or later, install Claude Desktop from [claude.com/download](https://claude.com/download), then open Terminal on the Mac (Applications, Utilities), paste this one line and press Return:
 
 ```bash
-curl --proto '=https' -fsSL https://raw.githubusercontent.com/omit-nz/brain/main/scripts/setup-mac.sh | bash -s -- 0.13.2
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/omit-nz/brain/main/scripts/setup-mac.sh | bash -s -- 0.14.0
 ```
 
 It says each of its six steps before it starts, and how long a wait is. It downloads `brain.pkg` and checks it against `SHA256SUMS` and its signature, installs it for you alone with no admin password, asks your name once and makes a new notes folder at `~/brain` with usage counts, past sessions and auto-memory off, then opens the brain extension in Claude Desktop. Click Install in the window Claude Desktop shows: that one click is yours, no script can make it. Last it checks itself and prints PASS or FAIL for each part; when every part passes, it opens [brain.omit.nz/setup#ready](https://brain.omit.nz/setup#ready) in your browser, the same address for everyone, and the part after `#` stays in the browser. Pasted again, it goes on from where it stopped and does not ask your name twice. It changes nothing if `~/brain` is a folder brain did not make. Then ask Claude Desktop: what is in my brain?

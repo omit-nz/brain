@@ -35,7 +35,7 @@ repo=omit-nz/brain
 # The Apple team a release's brain.pkg is signed by (crates/brain/src/keys/team_id).
 team=5BCNYRT23U
 # The version every example names; the line that is pasted names its own.
-example=0.13.2
+example=0.14.0
 one_line="curl --proto '=https' -fsSL https://raw.githubusercontent.com/$repo/main/scripts/setup-mac.sh | bash -s -- $example"
 # The page that learns, in the browser alone, that every check passed.
 ready=https://brain.omit.nz/setup#ready
