@@ -37,6 +37,11 @@ pub(crate) fn widened() -> Option<Duration> {
     test_ms("BRAIN_TEST_HOOK_BUDGET_MS")
 }
 
+/// What `within` waits.
+fn budget() -> Duration {
+    widened().unwrap_or(BUDGET)
+}
+
 /// The JSON a door's hooks speak. Antigravity parses a hook's stdout strictly, so it always gets
 /// an object, and only the keys it knows.
 #[derive(Clone, Copy, PartialEq)]
@@ -135,7 +140,7 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         (Format::ClaudeCode | Format::Codex, word) => match word.and_then(Point::parse) {
             Some(point) => {
                 // What `within` allows, counted from where it starts.
-                let end = Instant::now() + widened().unwrap_or(BUDGET);
+                let end = Instant::now() + budget();
                 within(point.as_str(), format, move || {
                     Ok((run(point, format, end)?, None))
                 })
@@ -155,7 +160,7 @@ fn within(
     std::panic::set_hook(Box::new(|_| eprintln!("brain: the hook panicked")));
     let (done, waiting) = mpsc::channel();
     std::thread::spawn(move || done.send(run()));
-    let (said, after) = match waiting.recv_timeout(widened().unwrap_or(BUDGET)) {
+    let (said, after) = match waiting.recv_timeout(budget()) {
         Ok(Ok(said)) => said,
         Ok(Err(e)) => {
             eprintln!("{}", terminal(&format!("brain: hook {name}: {e:#}")));
@@ -199,7 +204,10 @@ fn post_write() -> anyhow::Result<Option<String>> {
 
 fn run(point: Point, format: Format, end: Instant) -> anyhow::Result<Option<String>> {
     // Read first: `brain connect` probes with no payload, and that must write nothing.
-    let payload: Value = serde_json::from_str(&payload()?).context("the payload is not JSON")?;
+    let raw = payload()?;
+    let payload: Value = serde_json::from_str(&raw)
+        .or_else(|_| serde_json::from_str(&whole_escapes(&raw)))
+        .context("the payload is not JSON")?;
     // Before anything that reads or records, so that nothing keeps a stopped prompt and nothing
     // else that is wrong lets it through.
     if point == Point::Prompt
@@ -216,6 +224,40 @@ fn run(point: Point, format: Format, end: Instant) -> anyhow::Result<Option<Stri
     };
     let standing = standing(&config);
     fire(point, payload, &standing, REGISTRY, &env(&dirs, &config))
+}
+
+/// `json` with every escape of half a surrogate pair made U+FFFD. JavaScript writes one for a
+/// broken emoji and the parser takes none, which would let the prompt around it go unread.
+fn whole_escapes(json: &str) -> String {
+    // The UTF-16 unit of a `\uXXXX` escape at the start of `s`.
+    let unit = |s: &str| {
+        let hex = s.strip_prefix("\\u")?.get(..4)?;
+        u16::from_str_radix(hex, 16).ok()
+    };
+    let mut out = String::with_capacity(json.len());
+    let mut rest = json;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let (take, half) = match unit(rest) {
+            Some(0xD800..=0xDBFF)
+                if matches!(rest.get(6..).and_then(unit), Some(0xDC00..=0xDFFF)) =>
+            {
+                (12, false)
+            }
+            Some(0xD800..=0xDFFF) => (6, true),
+            Some(_) => (6, false),
+            // Any other escape, taken whole so that `\\u` is not read as one of these.
+            None => (
+                1 + rest[1..].chars().next().map_or(0, char::len_utf8),
+                false,
+            ),
+        };
+        out.push_str(if half { "\\ufffd" } else { &rest[..take] });
+        rest = &rest[take..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// An Antigravity session start or step: the same reflexes, in the JSON Antigravity parses, a
@@ -355,10 +397,26 @@ fn env(dirs: &Dirs, config: &Config) -> Env {
 mod tests {
     use std::ffi::OsString;
 
-    use super::{Format, parse};
+    use super::{Format, parse, whole_escapes};
 
     fn args(words: &[&str]) -> Vec<OsString> {
         words.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn only_half_a_surrogate_pair_is_replaced() {
+        for (from, to) in [
+            (r"\ud83d\ude00", r"\ud83d\ude00"),
+            (r"\ud83d", r"\ufffd"),
+            (r"\ude00", r"\ufffd"),
+            (r"\ud83d\ud83d\ude00", r"\ufffd\ud83d\ude00"),
+            (r"\\ud83d", r"\\ud83d"),
+            (r"\\\ud83d \u00e9 é\n", r"\\\ufffd \u00e9 é\n"),
+            (r"\é \u12", r"\é \u12"),
+            ("end\\", "end\\"),
+        ] {
+            assert_eq!(whole_escapes(from), to, "{from}");
+        }
     }
 
     #[test]

@@ -697,6 +697,7 @@ fn stub(dir: &Path, stub: Stub) -> (PathBuf, PathBuf) {
     let path = dir.join(if cfg!(windows) { "clip.cmd" } else { "clip" });
     let shown = got.display();
     let (sh, cmd) = match stub {
+        // `cmd` has no builtin that copies its input, so this one starts `findstr`.
         Stub::Takes => (
             format!("exec /bin/cat > '{shown}'"),
             format!("@findstr \"^\" > \"{shown}\""),
@@ -729,10 +730,6 @@ fn guard(h: &Home, args: &[&str], prompt: &str, kind: Stub) -> (Output, Option<S
     let (program, got) = stub(dir.path(), kind);
     let mut brain = h.brain();
     brain.arg("hook").args(args).env("BRAIN_CLIPBOARD", program);
-    // A clipboard that hangs is waited on for the whole budget, so it is a short one.
-    if matches!(kind, Stub::Hangs) {
-        brain.env("BRAIN_TEST_HOOK_BUDGET_MS", "3000");
-    }
     let payload = json!({"session_id": "s-1", "prompt": prompt}).to_string();
     let out = brain.write_stdin(payload).output().unwrap();
     (out, fs::read_to_string(got).ok())
@@ -845,6 +842,47 @@ fn a_slow_or_missing_clipboard_still_blocks() {
         let (out, _) = guard(&h, &["prompt"], &format!("use {}", key()), kind);
         assert_eq!(blocked(&out), not_copied("API key or token") + ANYWAY);
         assert!(start.elapsed() < Duration::from_secs(20));
+    }
+}
+
+/// A clipboard that is waited on no longer is killed, not left running behind the session.
+#[cfg(unix)]
+#[test]
+fn a_hung_clipboard_is_killed() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    h.init();
+    let dir = tempfile::tempdir().unwrap();
+    let (program, pid) = (dir.path().join("clip"), dir.path().join("pid"));
+    let script = format!(
+        "#!/bin/sh\necho $$ > '{}'\nexec /bin/sleep 60\n",
+        pid.display()
+    );
+    fs::write(&program, script).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let payload = json!({"session_id": "s-1", "prompt": key()}).to_string();
+    let mut brain = h.brain();
+    brain
+        .args(["hook", "prompt"])
+        .env("BRAIN_CLIPBOARD", &program);
+    blocked(&brain.write_stdin(payload).output().unwrap());
+    let pid = fs::read_to_string(pid).unwrap();
+    let alive = std::process::Command::new("/bin/kill")
+        .args(["-0", pid.trim()])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!alive.success(), "process {pid} outlived the hook");
+}
+
+/// A JavaScript `JSON.stringify` writes half of a broken emoji as an escape no parser takes.
+#[test]
+fn a_key_beside_half_an_emoji_is_stopped() {
+    let h = Home::new();
+    h.init();
+    for half in [r"\ud83d", r"\ude00", r"\\\ud83d"] {
+        let payload = format!(r#"{{"session_id":"s-1","prompt":"{half} {}"}}"#, key());
+        blocked(&hook(&h, &["prompt"], &payload));
     }
 }
 
