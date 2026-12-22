@@ -271,6 +271,8 @@ fn set_never_rejects_a_key_that_names_nothing() {
         "..bank.example",
         "bank..example",
         "bank.example!",
+        // Outside ASCII with no `xn--` form: UTS 46 refuses a label that starts with a mark.
+        "\u{301}bank.example",
     ] {
         let row = Never {
             kind: Kind::Site,
@@ -559,6 +561,10 @@ fn the_store_takes_its_times_in_seconds() {
 
     let now_ms = now_s * 1_000;
     assert!(o.store.pause(now_ms, now_ms + 60_000, "manual").is_err());
+    // Each end is checked alone, and a time before 1970 is no time either.
+    assert!(o.store.pause(now_s, now_ms, "manual").is_err());
+    assert!(o.store.pause(now_ms, now_s, "manual").is_err());
+    assert!(o.store.pause(-1, now_s, "manual").is_err());
     assert!(o.store.paused(now_ms));
     assert!(o.store.resume(now_ms).is_err());
     assert!(o.store.paused_until(now_ms).is_err());
@@ -566,4 +572,23 @@ fn the_store_takes_its_times_in_seconds() {
     let id = o.store.open_segment(&segment("t", "", now_s)).unwrap();
     assert!(o.store.close_segment(id, now_ms).is_err());
     o.store.close_segment(id, now_s + 60).unwrap();
+}
+
+#[test]
+fn a_site_with_digits_and_underscores_is_kept() {
+    let o = open();
+    let row = Never {
+        kind: Kind::Site,
+        key: "my_bank-24.example".into(),
+        names: vec![],
+    };
+    o.store.set_never(&row).unwrap();
+    let kept: Vec<String> = o
+        .store
+        .never()
+        .unwrap()
+        .into_iter()
+        .map(|n| n.key)
+        .collect();
+    assert_eq!(kept, ["my_bank-24.example"]);
 }
