@@ -62,7 +62,6 @@ pub fn task_xml(item: Item, exe: &Path, user: &str, brain_home: Option<&Path>) -
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Triggers>
     <LogonTrigger>{repeat}
-      <Enabled>true</Enabled>
       <UserId>{user}</UserId>
     </LogonTrigger>
   </Triggers>
@@ -106,12 +105,8 @@ pub(super) fn encode(text: &str) -> Vec<u8> {
 pub(super) fn decode(bytes: &[u8]) -> String {
     match bytes.strip_prefix(&[0xff, 0xfe]) {
         Some(wide) => {
-            let units: Vec<u16> = wide
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|&b| u16::from_le_bytes(b))
-                .collect();
+            let (units, _) = wide.as_chunks();
+            let units: Vec<u16> = units.iter().map(|&unit| u16::from_le_bytes(unit)).collect();
             String::from_utf16_lossy(&units)
         }
         None => String::from_utf8_lossy(bytes).into_owned(),
@@ -148,10 +143,9 @@ pub(super) fn end(service: &Service, item: Item) -> bool {
 }
 
 pub(super) fn restart(service: &Service, item: Item) -> io::Result<bool> {
-    if service.run(&["/query", "/tn", name(item)]).is_err() {
+    if !end(service, item) {
         return Ok(false);
     }
-    let _ = service.run(&["/end", "/tn", name(item)]);
     service.run(&["/run", "/tn", name(item)])?;
     Ok(true)
 }

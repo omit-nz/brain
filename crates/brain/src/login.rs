@@ -55,8 +55,7 @@ pub(crate) fn started(log: &Path) -> String {
 }
 
 pub(crate) fn stop() -> anyhow::Result<()> {
-    items()?.stop(Item::Daemon)?;
-    Ok(())
+    Ok(items()?.stop(Item::Daemon)?)
 }
 
 /// The installed brain starts its own daemon; a build run from anywhere else leaves it to the

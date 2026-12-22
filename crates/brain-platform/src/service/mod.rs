@@ -160,8 +160,7 @@ impl Service {
 
     /// Whether this home has the item, refusing one that is another brain's.
     fn has(&self, item: Item) -> io::Result<bool> {
-        let (root, rel) = self.place(item);
-        if !root.join(rel).try_exists()? {
+        if !self.file(item).try_exists()? {
             return Ok(false);
         }
         self.check_owner(item)?;
