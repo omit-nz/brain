@@ -1763,6 +1763,63 @@ fn replaces_naming_no_post_in_the_room_is_refused() {
     assert!(!h.home.path().join("data/room-scheduled").exists());
 }
 
+/// A post written by hand on 26 November 2026 at `minute` past noon, or the day `day` says, with
+/// `keys` in its frontmatter.
+fn put_plan(h: &Home, day: u32, minute: u32, title: &str, keys: &str) {
+    h.put(
+        &format!("rooms/squads/202611{day}T12{minute:02}00Z-{title}.md"),
+        &format!("---\nauthor: ana\nposted: 2026-11-{day}T12:{minute:02}:00Z\ntitle: {title}\n{keys}---\nwords\n"),
+    );
+}
+
+const ONE: &str = "0195f2e0-0000-7000-8000-000000000001";
+const TWO: &str = "0195f2e0-0000-7000-8000-000000000002";
+const THREE: &str = "0195f2e0-0000-7000-8000-000000000003";
+
+#[test]
+fn a_listed_supersedes_marks_each() {
+    let h = home();
+    put_plan(&h, 26, 0, "one", &format!("id: {ONE}\n"));
+    put_plan(&h, 26, 1, "two", &format!("id: {TWO}\n"));
+    let both = format!("id: {THREE}\nsupersedes:\n  - {ONE}\n  - {TWO}\n");
+    put_plan(&h, 26, 2, "three", &both);
+    let shown = room(&h, T, &["read"]);
+    for title in ["one", "two"] {
+        let mark = format!("  {title}\n  overtaken by {THREE}\n");
+        assert!(shown.contains(&mark), "{shown}");
+    }
+    assert_eq!(shown.matches("overtaken by").count(), 2, "{shown}");
+}
+
+#[test]
+fn a_post_of_an_earlier_day_overtakes_nothing() {
+    let h = home();
+    put_plan(
+        &h,
+        25,
+        0,
+        "early",
+        &format!("id: {TWO}\nsupersedes: {ONE}\n"),
+    );
+    put_plan(&h, 26, 0, "late", &format!("id: {ONE}\n"));
+    let shown = room(&h, T, &["read"]);
+    assert!(
+        shown.contains("  early\n") && shown.contains("  late\n"),
+        "{shown}"
+    );
+    assert!(!shown.contains("overtaken"), "{shown}");
+}
+
+#[test]
+fn a_post_with_no_id_is_named_by_its_path() {
+    let h = home();
+    put_plan(&h, 26, 0, "one", &format!("id: {ONE}\n"));
+    put_plan(&h, 26, 1, "two", &format!("supersedes: {ONE}\n"));
+    let shown = room(&h, T, &["read"]);
+    let mark = "  one\n  overtaken by rooms/squads/20261126T120100Z-two.md\n";
+    assert!(shown.contains(mark), "{shown}");
+}
+
 /// Ordinary posts, one written by hand, as `room read` and `room_read` have always given them.
 #[test]
 fn room_read_without_supersedes_is_unchanged() {

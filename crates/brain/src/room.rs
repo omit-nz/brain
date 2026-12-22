@@ -13,7 +13,8 @@ use anyhow::Context;
 use brain_index::{Named, overtakers};
 pub(crate) use brain_note::SLIP_OF;
 use brain_note::{
-    COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, Split, Value, Vault, rel_key, text_of,
+    COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, SUPERSEDES, Split, Vault, posted_day, rel_key,
+    supersedes_of, text_of,
 };
 use brain_platform::fs::{
     Lock, Privacy, create_dir_private, create_new, is_folder, is_link, write_atomic,
@@ -21,7 +22,6 @@ use brain_platform::fs::{
 };
 use clap::ValueEnum;
 use jiff::Timestamp;
-use jiff::tz::TimeZone;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 
@@ -44,8 +44,6 @@ pub const PAGE: usize = 50;
 pub(crate) const POSTED_IN: &str = "posted_in";
 pub(crate) const SESSION: &str = "session";
 pub(crate) const OWES: &str = "owes";
-/// The id of the post a post replaces.
-pub(crate) const SUPERSEDES: &str = "supersedes";
 
 /// What a post is for, so a watch can pass over the routine ones. A post with none, or one this
 /// release does not know, is an ask: it is never passed over by a watch that gives asks.
@@ -655,10 +653,7 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
         kind: Kind::named(&get(Kind::KEY)),
         scheduled_id: Some(get(crate::scheduled::SCHEDULED_ID)).filter(|s| !s.is_empty()),
         supersedes: match &split.fm {
-            Ok(Some(fm)) => match fm.get(SUPERSEDES) {
-                Some(Value::List(v)) => Some(v.join("\n")),
-                other => text_of(other),
-            },
+            Ok(Some(fm)) => supersedes_of(fm),
             _ => None,
         },
         overtaken_by: None,
@@ -926,16 +921,17 @@ fn mark_overtaken(posts: &mut [Post]) {
         .iter()
         .filter_map(|p| {
             let m = p.read.as_ref().ok()?;
-            let posted = m.posted.parse::<Timestamp>().ok();
             Some(Named {
                 path: p.rel.clone(),
                 id: Some(m.id.clone()).filter(|id| !id.is_empty()),
-                // A post is said on the day it was where the person is.
-                said: posted.map(|t| t.to_zoned(TimeZone::system()).date()),
+                said: posted_day(&m.posted),
                 corrects: None,
                 supersedes: m.supersedes.clone(),
                 seen: true,
-                file_ns: posted
+                file_ns: m
+                    .posted
+                    .parse::<Timestamp>()
+                    .ok()
                     .and_then(|t| i64::try_from(t.as_nanosecond()).ok())
                     .unwrap_or(0),
             })

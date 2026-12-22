@@ -7,7 +7,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use brain_note::{COPY_OF, Vault, mark};
+use brain_note::{COPY_OF, SUPERSEDES, Vault, mark};
 use brain_platform::fs::{Lock, Privacy, create_dir_private, create_new, is_folder, write_atomic};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::asks;
 use crate::config::Config;
 use crate::out::terminal;
-use crate::room::{self, Draft, Kind, POSTED_IN, SUPERSEDES};
+use crate::room::{self, Draft, Kind, POSTED_IN};
 use crate::room_guard::Guard;
 
 /// The folder of held posts, under brain's data folder.
