@@ -30,9 +30,13 @@ const LINE_MOST: usize = 4096;
 /// Bytes up to Enter, read one at a time as a terminal with line editing off sends them. Backspace
 /// takes back one character and Ctrl-U the whole line; Ctrl-C stops the read, and Ctrl-D ends it
 /// only on an empty line. The buffer has room for `LINE_MOST` bytes from the start and a longer
-/// line is refused, so it never grows and leaves no copy that is not zeroed.
+/// line is refused, so it never grows and leaves no copy that is not zeroed. The refusal waits for
+/// Enter, with the bytes past the room dropped: stopping in the middle would leave the rest of a
+/// paste for the shell once the terminal is put back, shown and run. Ctrl-U clears the overflow
+/// with the line.
 fn take_line(mut from: impl Read) -> io::Result<Zeroizing<String>> {
     let mut bytes = Zeroizing::new(Vec::with_capacity(LINE_MOST));
+    let mut over = false;
     let mut one = [0u8; 1];
     loop {
         match from.read(&mut one) {
@@ -58,16 +62,20 @@ fn take_line(mut from: impl Read) -> io::Result<Zeroizing<String>> {
                 }
                 bytes.pop();
             }
-            0x15 => bytes.clear(),
-            _ if bytes.len() >= LINE_MOST => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("the line typed is longer than {LINE_MOST} bytes"),
-                ));
+            0x15 => {
+                bytes.clear();
+                over = false;
             }
+            _ if over || bytes.len() >= LINE_MOST => over = true,
             b => bytes.push(b),
         }
         one[0] = 0;
+    }
+    if over {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("the line typed is longer than {LINE_MOST} bytes"),
+        ));
     }
     let text = String::from_utf8(std::mem::take(&mut *bytes)).map_err(|e| {
         // Zeroed before it is dropped, as `bytes` would have been.
@@ -159,6 +167,25 @@ impl Quiet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_too_long_is_read_to_its_enter_before_it_is_refused() {
+        let mut typed = vec![b'a'; 5000];
+        typed.extend_from_slice(b"\nnext");
+        let mut from = &typed[..];
+        let e = take_line(&mut from).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(from, b"next");
+        let mut typed = vec![b'a'; 5000];
+        typed.extend_from_slice(b"\x15right\n");
+        let got = take_line(&typed[..]).unwrap();
+        assert_eq!(got.as_str(), "right");
+        assert_eq!(got.capacity(), LINE_MOST);
+        let mut typed = vec![b'a'; 5000];
+        typed.extend_from_slice(b"\x03\n");
+        let e = take_line(&typed[..]).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::Interrupted);
+    }
 
     #[test]
     fn ctrl_d_inside_a_line_is_not_put_into_it() {

@@ -199,3 +199,68 @@ fn an_export_with_nothing_to_read_is_refused_and_writes_nothing() {
     assert!(!out.status.success());
     assert!(!h.vault.path().join("ai-history").exists());
 }
+
+/// A ChatGPT export of two conversations; the second has `more` as a further question, if any.
+#[cfg(unix)]
+fn two_conversations(dir: &Path, more: Option<&str>) -> std::path::PathBuf {
+    let convo = |id: &str, title: &str, ask: &str, extra: Option<&str>| {
+        let mut mapping = serde_json::json!({
+            "root": {"id": "root", "message": null, "parent": null, "children": ["a"]},
+            "a": {"id": "a", "parent": "root", "children": [], "message": {
+                "author": {"role": "user"}, "recipient": "all",
+                "content": {"content_type": "text", "parts": [ask]}}}
+        });
+        let mut current = "a";
+        if let Some(extra) = extra {
+            mapping["a"]["children"] = serde_json::json!(["b"]);
+            mapping["b"] = serde_json::json!({"id": "b", "parent": "a", "children": [], "message": {
+                "author": {"role": "user"}, "recipient": "all",
+                "content": {"content_type": "text", "parts": [extra]}}});
+            current = "b";
+        }
+        serde_json::json!({
+            "title": title, "create_time": 1_767_225_600.0, "update_time": 1_767_312_000.0,
+            "conversation_id": id, "current_node": current, "mapping": mapping
+        })
+    };
+    let all = serde_json::json!([
+        convo("c-1", "Apples", "when do apples flower?", None),
+        convo("c-2", "Beans", "how deep are beans sown?", more),
+    ]);
+    zip_of(dir, &[("conversations.json", all.to_string())])
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_note_does_not_stop_the_import() {
+    let h = Home::new();
+    h.init();
+    let src = tempfile::tempdir().unwrap();
+    let first = two_conversations(src.path(), None);
+    let out = h.run(&["import", "chatgpt", first.to_str().unwrap()]);
+    assert!(out.contains("2 new"), "{out}");
+    let notes = h.vault.path().join("ai-history");
+    let names: Vec<String> = snapshot(&notes).into_keys().collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    // The first note by name, moved out of the vault and linked back.
+    let linked = notes.join(&names[0]);
+    let outside = tempfile::tempdir().unwrap();
+    let away = outside.path().join("moved.md");
+    fs::rename(&linked, &away).unwrap();
+    std::os::unix::fs::symlink(&away, &linked).unwrap();
+    let before = fs::read(&away).unwrap();
+    let src2 = tempfile::tempdir().unwrap();
+    let grown = two_conversations(src2.path(), Some("and how far apart?"));
+    let out = h.run(&["import", "chatgpt", grown.to_str().unwrap()]);
+    assert!(out.contains("0 new, 1 updated, 0 unchanged"), "{out}");
+    assert!(
+        out.contains(&format!(
+            "left as you changed them:\n  ai-history/{}",
+            names[0]
+        )),
+        "{out}"
+    );
+    assert_eq!(fs::read(&away).unwrap(), before);
+    let second = fs::read_to_string(notes.join(&names[1])).unwrap();
+    assert!(second.contains("and how far apart?"), "{second}");
+}

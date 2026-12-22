@@ -357,3 +357,34 @@ fn ctrl_c_at_the_key_prompt_stops_and_keeps_nothing() {
     assert!(t.calls.borrow().is_empty(), "Zernio was asked after Ctrl-C");
     assert!(s.kept.borrow().is_none());
 }
+
+/// A line too long at the hidden prompt, as `console::read_line_hidden` reports it.
+struct TooLong;
+
+impl super::Input for TooLong {
+    fn key(&mut self) -> std::io::Result<zeroize::Zeroizing<String>> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the line typed is longer than 4096 bytes",
+        ))
+    }
+
+    fn line(&mut self) -> std::io::Result<String> {
+        panic!("asked for a choice after a refused key")
+    }
+}
+
+#[test]
+fn a_line_too_long_at_the_key_prompt_says_what_is_kept() {
+    let (_dir, dirs) = home();
+    let s = FakeSecrets::default();
+    *s.kept.borrow_mut() = Some(test_key());
+    let t = fake();
+    let e = connect(&dirs, &t, API, &t, &s, &mut TooLong, &mut Vec::new()).unwrap_err();
+    assert_eq!(
+        format!("{e:#}"),
+        "the line typed is longer than 4096 bytes. Nothing changed: the key connected before is \
+         still kept."
+    );
+    assert_eq!(s.kept.borrow().as_deref(), Some(test_key().as_str()));
+}

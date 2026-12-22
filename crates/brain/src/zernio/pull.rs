@@ -1,9 +1,10 @@
 //! A week of the person's posts and their numbers, as one note, `feeds/zernio/<year>-W<week>.md`.
 //! Posts booked through Zernio and posts published natively (in the platform's own app) are both
 //! read, merged by post id, and each row says which it is. Each platform of a booked post is
-//! placed by `target::time_of`: when it went out there, else its own slot, else, for one that
-//! went out, when the post went out before the post's slot. Only the accounts the person ticked are read. A number Zernio did
-//! not give is written as no data and one it is still collecting as pending, never as zero. A
+//! placed by `target::time_of`: when it went out there, else its own slot; with neither, one that
+//! went out by when the post went out, else the post's slot, and one that did not by the post's
+//! slot, else when the post went out. Only the accounts the person ticked are read. A number
+//! Zernio did not give is written as no data and one it is still collecting as pending, never as zero. A
 //! post that did not go out (a draft, one awaiting approval or not out yet, a failure) is a row
 //! that says so, never one that looks published; so is one cancelled, which went out and was
 //! taken down, and whose numbers are then not read. The same week again makes the same path, so a
@@ -293,11 +294,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
             hide
         ) {
             let mine = |id: &String| booked.contains(&(account.id.clone(), id.clone()));
-            let is_booked = mine(&post.id)
-                || post
-                    .platform_post_id
-                    .as_ref()
-                    .is_some_and(|p| !p.is_empty() && mine(p));
+            let is_booked = mine(&post.id) || post.platform_post_id.as_ref().is_some_and(mine);
             if is_booked
                 || !read_platform(&post.platform)
                 || !seen.insert((post.id.clone(), String::new(), account.id.clone()))

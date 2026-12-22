@@ -200,7 +200,7 @@ fn an_account_to_reconnect_is_not_called_a_refused_key() {
     let e = stopped(&t);
     assert!(e.contains("Reconnect the account"), "{e}");
     assert!(
-        e.contains("that account may need reconnecting in Zernio"),
+        e.contains("that account may need reconnecting in Zernio (instagram @garden.notes)"),
         "{e}"
     );
     assert!(!e.contains("brain feed zernio connect"), "{e}");

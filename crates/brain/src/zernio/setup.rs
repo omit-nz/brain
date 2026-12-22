@@ -86,9 +86,10 @@ pub(crate) fn connect(
          then kept in this computer's secret store."
     )?;
     out.flush()?;
+    // Every way the read can fail says what is still kept.
     let typed = input.key().map_err(|e| match e.kind() {
         io::ErrorKind::Interrupted => before.stopped(&WORDS, "stopped with Ctrl-C"),
-        _ => e.into(),
+        _ => before.stopped(&WORDS, e),
     })?;
     let key = Key::parse(&typed).map_err(|e| before.stopped(&WORDS, e))?;
     let client = Client::new(transport, api, &key, pace);
