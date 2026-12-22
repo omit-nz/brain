@@ -1,6 +1,7 @@
 //! The cross-encoder on the computer's GPU: the same MiniLM as `rerank`, at full precision, on Core
 //! ML or DirectML. The daemon starts on its CPU pool, fetches and loads this in the background, and
-//! swaps it in when it judges as the model should; any failure leaves the pool where it is.
+//! swaps it in when it judges as the model should, on DirectML no slower than the pool; any failure
+//! leaves the pool where it is.
 
 use std::fs;
 use std::io::Read;
@@ -8,14 +9,17 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow, bail, ensure};
 use brain_platform::Gpu;
-use brain_platform::fs::{create_dir_private, remove, remove_any, replace_file};
+use brain_platform::fs::{
+    Privacy, create_dir_private, remove, remove_any, replace_file, write_atomic,
+};
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
 use sha2::{Digest, Sha256};
 
-use crate::rerank::{GpuReranker, Reranker, Swappable};
+use crate::rerank::{GpuReranker, HOST_MAX_WORKERS, Reranker, Swappable};
 use crate::search::RERANK_FLOOR;
 
 /// The full-precision file the int8 one was made from, at the same pinned commit.
@@ -89,28 +93,73 @@ fn is(path: &Path, sha256: &str) -> bool {
         == sha256
 }
 
-/// The reranker on `gpu`, from the file `BRAIN_GPU_MODEL_PATH` names or the pinned one fetched into
-/// `root`.
-fn load_from(gpu: Gpu, root: &Path, url: &str) -> anyhow::Result<Arc<dyn Reranker>> {
-    GpuReranker::reachable(gpu)?;
-    let model = match std::env::var_os("BRAIN_GPU_MODEL_PATH").filter(|p| !p.is_empty()) {
-        Some(own) => PathBuf::from(own),
-        None => {
-            create_dir_private(root).with_context(|| format!("making {}", root.display()))?;
-            let model = root.join("model.onnx");
-            fetch(url, &model, MODEL_SHA256)?;
-            model
-        }
-    };
-    let loaded = GpuReranker::load(gpu, &model, &cache_dir(root))?;
-    prune_older(root);
-    Ok(Arc::new(loaded))
+/// Where the mark of a load running on the GPU under `root` is kept.
+fn mark(root: &Path) -> PathBuf {
+    root.with_extension(concat!("loading-", env!("CARGO_PKG_VERSION")))
+}
+
+/// Runs `native`, a call into the GPU's libraries, with the mark on disk. A driver can take the
+/// process down in there, which nothing here catches, so a mark found means a start did not come
+/// back from one, and this version tries no more. A panic is caught, and takes the mark with it.
+fn marked<T>(root: &Path, native: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    let mark = mark(root);
+    ensure!(
+        !mark.exists(),
+        "an earlier start did not come back from loading the GPU, so this version leaves it alone (delete {} to try again)",
+        mark.display()
+    );
+    let held = mark.parent().unwrap_or(root);
+    let name = Path::new(mark.file_name().unwrap_or_default());
+    create_dir_private(held)
+        .and_then(|()| write_atomic(held, name, b"", Privacy::Normal))
+        .with_context(|| format!("writing {}", mark.display()))?;
+    let done = panic::catch_unwind(AssertUnwindSafe(native));
+    let _ = remove(&mark);
+    done.map_err(|_| anyhow!("loading panicked"))?
+}
+
+/// The model `fetch` brings, for a GPU that can be reached: nothing is fetched for one that cannot.
+/// No mark is held over the fetch, which an ordinary shutdown may cut.
+fn model_for(
+    gpu: Gpu,
+    root: &Path,
+    fetch: impl FnOnce() -> anyhow::Result<PathBuf>,
+) -> anyhow::Result<PathBuf> {
+    marked(root, || GpuReranker::reachable(gpu))?;
+    fetch()
+}
+
+/// The file `BRAIN_GPU_MODEL_PATH` names, or the pinned one fetched into `root`.
+fn pinned(root: &Path, url: &str) -> anyhow::Result<PathBuf> {
+    if let Some(own) = std::env::var_os("BRAIN_GPU_MODEL_PATH").filter(|p| !p.is_empty()) {
+        return Ok(PathBuf::from(own));
+    }
+    create_dir_private(root).with_context(|| format!("making {}", root.display()))?;
+    let model = root.join("model.onnx");
+    fetch(url, &model, MODEL_SHA256)?;
+    Ok(model)
 }
 
 /// Makes the reranker on `gpu` under `root` and swaps it in. Any failure, a panic included, leaves
 /// `slot` as it was and says why.
 pub fn run(slot: &Swappable, gpu: Gpu, root: &Path) -> anyhow::Result<()> {
-    upgrade(slot, || load_from(gpu, root, MODEL_URL))
+    let model = model_for(gpu, root, || pinned(root, MODEL_URL))?;
+    upgrade(slot, gpu, root, second_run, || {
+        let loaded = GpuReranker::load(gpu, &model, &cache_dir(root))?;
+        prune_older(root);
+        Ok(Arc::new(loaded))
+    })
+}
+
+/// One run of the work to be timed.
+type Work<'a> = &'a mut dyn FnMut() -> anyhow::Result<()>;
+
+/// How long the second of two runs of `work` takes: the first pays for what later ones do not.
+fn second_run(work: Work) -> anyhow::Result<Duration> {
+    work()?;
+    let at = Instant::now();
+    work()?;
+    Ok(at.elapsed())
 }
 
 /// A question, a passage that answers it and one that does not. A reranker is trusted only when it
@@ -119,11 +168,50 @@ const WARM_QUERY: &str = "what is the capital of France";
 const WARM_ANSWERS: &str = "Paris is the capital and largest city of France.";
 const WARM_DOES_NOT: &str = "The ledger was carried over to the next page.";
 
+/// Keeps the CPU unless `gpu` does the same work in no longer than `cpu` takes, both by `time`.
+fn no_slower(
+    time: &mut impl FnMut(Work) -> anyhow::Result<Duration>,
+    backend: &str,
+    cpu: Work,
+    gpu: Work,
+) -> anyhow::Result<()> {
+    let cpu = time(cpu).context("timing the CPU")?;
+    let gpu = time(gpu).with_context(|| format!("timing {backend}"))?;
+    ensure!(
+        gpu <= cpu,
+        "{backend} is slower than the CPU: {gpu:.1?} against {cpu:.1?}"
+    );
+    Ok(())
+}
+
+/// A search's pairs, to time the two rerankers on: notes of a few lengths, and as many as the
+/// largest pool scores side by side, since a GPU scores them one after another.
+fn timed_passages() -> Vec<String> {
+    let notes = [
+        "Orchard\nPrune the orchard in July, while the trees are dormant.\n".into(),
+        "Invoices\nThe café's invoices are signed off on Fridays by whoever opens. A late one waits for the next week, and the supplier is told.\n".into(),
+        format!(
+            "Minutes\n{}",
+            "The ledger was carried over to the next page, and the totals were read back. "
+                .repeat(6)
+        ),
+        format!(
+            "Handbook\n{}",
+            "Check the pump, log the reading and close the valve before the shift ends. "
+                .repeat(20)
+        ),
+    ];
+    notes.into_iter().cycle().take(HOST_MAX_WORKERS).collect()
+}
+
 fn upgrade(
     slot: &Swappable,
+    gpu: Gpu,
+    root: &Path,
+    mut time: impl FnMut(Work) -> anyhow::Result<Duration>,
     load: impl FnOnce() -> anyhow::Result<Arc<dyn Reranker>>,
 ) -> anyhow::Result<()> {
-    let next = panic::catch_unwind(AssertUnwindSafe(|| {
+    let next = marked(root, || {
         let next = load()?;
         let warm = next.score(WARM_QUERY, &[WARM_ANSWERS.into(), WARM_DOES_NOT.into()])?;
         ensure!(
@@ -131,9 +219,16 @@ fn upgrade(
             "{} scored a known answer and a known non-answer as {warm:?}",
             next.backend()
         );
+        // The pool is what `slot` still holds.
+        if gpu == Gpu::DirectMl {
+            let passages = timed_passages();
+            let score = |with: &dyn Reranker| with.score(WARM_QUERY, &passages).map(drop);
+            no_slower(&mut time, &next.backend(), &mut || score(slot), &mut || {
+                score(&*next)
+            })?;
+        }
         Ok(next)
-    }))
-    .map_err(|_| anyhow!("loading panicked"))??;
+    })?;
     slot.swap(next);
     Ok(())
 }
@@ -458,10 +553,26 @@ mod tests {
         slot.score("q", &["a".to_string()]).unwrap()[0]
     }
 
+    /// `upgrade` to a GPU that is not timed, over a folder of its own.
+    fn untimed(
+        slot: &Swappable,
+        load: impl FnOnce() -> anyhow::Result<Arc<dyn Reranker>>,
+    ) -> anyhow::Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("coreml");
+        upgrade(
+            slot,
+            Gpu::CoreMl,
+            &root,
+            |_: Work| panic!("Core ML is not timed"),
+            load,
+        )
+    }
+
     #[test]
     fn a_reranker_that_answers_is_swapped_in() {
         let slot = slot();
-        upgrade(&slot, || Ok(Arc::new(Fixed(Some(2.0), "gpu")))).unwrap();
+        untimed(&slot, || Ok(Arc::new(Fixed(Some(2.0), "gpu")))).unwrap();
         assert_eq!((asked(&slot), slot.backend().as_str()), (Some(2.0), "gpu"));
     }
 
@@ -482,7 +593,7 @@ mod tests {
                 }
             }
             let slot = slot();
-            assert!(upgrade(&slot, || Ok(Arc::new(Constant(constant)))).is_err());
+            assert!(untimed(&slot, || Ok(Arc::new(Constant(constant)))).is_err());
             assert_eq!(slot.backend(), "cpu", "{constant}");
         }
     }
@@ -495,21 +606,22 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("directml");
-        assert!(load_from(Gpu::DirectMl, &root, "file:///nowhere").is_err());
+        let asked = model_for(Gpu::DirectMl, &root, || pinned(&root, "file:///nowhere"));
+        assert!(asked.is_err());
         assert!(!root.exists());
     }
 
     #[test]
     fn a_load_that_fails_leaves_the_pool() {
         let slot = slot();
-        assert!(upgrade(&slot, || Err(anyhow!("no gpu"))).is_err());
+        assert!(untimed(&slot, || Err(anyhow!("no gpu"))).is_err());
         assert_eq!((asked(&slot), slot.backend().as_str()), (Some(1.0), "cpu"));
     }
 
     #[test]
     fn a_load_that_panics_leaves_the_pool() {
         let slot = slot();
-        let said = upgrade(&slot, || panic!("a made-up failure of Core ML"));
+        let said = untimed(&slot, || panic!("a made-up failure of Core ML"));
         assert!(said.is_err());
         assert_eq!(asked(&slot), Some(1.0));
     }
@@ -526,7 +638,7 @@ mod tests {
             }
         }
         let slot = slot();
-        assert!(upgrade(&slot, || Ok(Arc::new(Panics))).is_err());
+        assert!(untimed(&slot, || Ok(Arc::new(Panics))).is_err());
         assert_eq!(asked(&slot), Some(1.0));
     }
 
@@ -542,8 +654,8 @@ mod tests {
             }
         }
         let slot = slot();
-        assert!(upgrade(&slot, || Ok(Arc::new(Errs))).is_err());
-        assert!(upgrade(&slot, || Ok(Arc::new(Fixed(None, "gpu")))).is_err());
+        assert!(untimed(&slot, || Ok(Arc::new(Errs))).is_err());
+        assert!(untimed(&slot, || Ok(Arc::new(Fixed(None, "gpu")))).is_err());
         assert_eq!((asked(&slot), slot.backend().as_str()), (Some(1.0), "cpu"));
     }
 
@@ -554,7 +666,7 @@ mod tests {
         let (started, starts) = std::sync::mpsc::channel();
         let (release, held) = std::sync::mpsc::channel::<()>();
         let load = std::thread::spawn(move || {
-            upgrade(&loading, || {
+            untimed(&loading, || {
                 started.send(()).unwrap();
                 held.recv_timeout(Duration::from_secs(10))?;
                 Ok(Arc::new(Fixed(Some(2.0), "gpu")))
@@ -625,5 +737,215 @@ mod tests {
         write(&to, b"another");
         fetch(&url, &to, &sha).unwrap();
         assert_eq!(fs::read(&to).unwrap(), b"the model");
+    }
+
+    /// A driver can take the process down inside its library, which nothing catches. What the
+    /// last start left behind then keeps every later one off the GPU.
+    #[test]
+    fn a_mark_left_in_place_keeps_the_pool() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("coreml");
+        write(&mark(&root), b"");
+        let slot = slot();
+        let said = upgrade(
+            &slot,
+            Gpu::CoreMl,
+            &root,
+            |_: Work| panic!("Core ML is not timed"),
+            || panic!("the GPU was loaded over a mark"),
+        );
+        let why = format!("{:#}", said.unwrap_err());
+        assert!(why.contains(&mark(&root).display().to_string()), "{why}");
+        assert_eq!(slot.backend(), "cpu");
+        // Not so much as asked whether it can be reached, and nothing fetched for it.
+        let asked = model_for(Gpu::CoreMl, &root, || panic!("fetched over a mark"));
+        let why = format!("{:#}", asked.unwrap_err());
+        assert!(why.contains(&mark(&root).display().to_string()), "{why}");
+        assert!(mark(&root).exists(), "the mark stays for the next start");
+    }
+
+    /// Named for the version, so the next one tries again.
+    #[test]
+    fn the_mark_is_named_for_the_version_and_kept_beside_the_folder() {
+        let named = concat!("directml.loading-", env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            mark(Path::new("models/directml")),
+            Path::new("models").join(named)
+        );
+    }
+
+    #[test]
+    fn the_mark_is_there_while_the_gpu_loads_and_warms_up_and_gone_however_it_ends() {
+        /// Scores as `Fixed` does, and says whether the mark was there when it did.
+        struct Looks(PathBuf, Fixed);
+        impl Reranker for Looks {
+            fn score(&self, query: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+                assert!(self.0.exists(), "the warm-up ran unmarked");
+                self.1.score(query, passages)
+            }
+            fn fingerprint(&self) -> &str {
+                "model"
+            }
+            fn backend(&self) -> String {
+                "gpu".into()
+            }
+        }
+        // A models folder that is not there yet, as on a first start.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("models/coreml");
+        let ends = |slot: &Swappable, end: &str| {
+            upgrade(
+                slot,
+                Gpu::CoreMl,
+                &root,
+                |_: Work| panic!("Core ML is not timed"),
+                || {
+                    assert!(mark(&root).exists(), "the load ran unmarked");
+                    match end {
+                        "fails" => bail!("no gpu"),
+                        "panics" => panic!("a made-up failure of the load"),
+                        _ => Ok(Arc::new(Looks(mark(&root), Fixed(Some(2.0), "gpu")))),
+                    }
+                },
+            )
+        };
+        for (end, swapped) in [("fails", false), ("panics", false), ("loads", true)] {
+            let slot = slot();
+            assert_eq!(ends(&slot, end).is_ok(), swapped, "{end}");
+            assert!(!mark(&root).exists(), "{end}: the mark is left");
+        }
+    }
+
+    /// A download is long and an ordinary shutdown may cut it, so no mark is held over one.
+    #[test]
+    fn no_mark_is_held_while_the_model_is_fetched() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("coreml");
+        let got = model_for(Gpu::CoreMl, &root, || {
+            assert!(!mark(&root).exists(), "fetching under a mark");
+            Ok(PathBuf::from("fetched"))
+        });
+        assert_eq!(got.unwrap(), Path::new("fetched"));
+    }
+
+    #[test]
+    fn a_gpu_whose_mark_cannot_be_made_is_not_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        write(&dir.path().join("models"), b"a file where the folder goes");
+        let root = dir.path().join("models/coreml");
+        let got = model_for(Gpu::CoreMl, &root, || panic!("went on without a mark"));
+        assert!(got.is_err());
+    }
+
+    /// Who scored what, for a timer that goes by it and not by a clock.
+    type Log = Arc<std::sync::Mutex<Vec<(&'static str, Vec<String>)>>>;
+
+    /// Answers as `Fixed` does, keeps what it was asked, and fails what `fails` picks.
+    struct Logged(&'static str, Log, fn(&[String]) -> bool);
+
+    impl Reranker for Logged {
+        fn score(&self, query: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+            self.1.lock().unwrap().push((self.0, passages.to_vec()));
+            ensure!(!(self.2)(passages), "{} is made to fail", self.0);
+            Fixed(Some(2.0), self.0).score(query, passages)
+        }
+        fn fingerprint(&self) -> &str {
+            "model"
+        }
+        fn backend(&self) -> String {
+            self.0.into()
+        }
+    }
+
+    /// Upgrades a pool of `cpu` to a `gpu` on DirectML, with a timer that takes `cpu_ms` or
+    /// `gpu_ms` by who did the work, or cannot time the one it has no figure for.
+    fn raced(
+        fails: [fn(&[String]) -> bool; 2],
+        cpu_ms: Option<u64>,
+        gpu_ms: Option<u64>,
+    ) -> (anyhow::Result<()>, String, Log) {
+        let log = Log::default();
+        let cpu = Arc::new(Logged("cpu", log.clone(), fails[0]));
+        let slot = Swappable::new(cpu.clone(), Box::new(move || bail!("not asked to")));
+        let dir = tempfile::tempdir().unwrap();
+        let timed = log.clone();
+        let said = upgrade(
+            &slot,
+            Gpu::DirectMl,
+            &dir.path().join("directml"),
+            |work: Work| {
+                work()?;
+                let ran = timed.lock().unwrap().last().unwrap().0;
+                let ms = if ran == "cpu" { cpu_ms } else { gpu_ms };
+                Ok(Duration::from_millis(ms.context("no clock")?))
+            },
+            || Ok(Arc::new(Logged("gpu", log.clone(), fails[1]))),
+        );
+        (said, slot.backend(), log)
+    }
+
+    const NEVER: fn(&[String]) -> bool = |_| false;
+    /// The timed passages, and not the two the warm-up asks.
+    const TIMED: fn(&[String]) -> bool = |passages| passages.len() > 2;
+
+    #[test]
+    fn a_gpu_no_slower_than_the_cpu_on_the_same_texts_is_swapped_in() {
+        for gpu_ms in [1, 5] {
+            let (said, backend, log) = raced([NEVER, NEVER], Some(5), Some(gpu_ms));
+            said.unwrap();
+            assert_eq!(backend, "gpu", "{gpu_ms}");
+            // Both were timed on one search's worth, the same for each, after the warm-up.
+            let log = log.lock().unwrap();
+            let [(_, warm), (first, ours), (second, theirs)] = log.as_slice() else {
+                panic!("{log:?}");
+            };
+            assert_eq!((warm.len(), *first, *second), (2, "cpu", "gpu"));
+            assert_eq!(ours, theirs);
+            assert_eq!(ours.len(), crate::rerank::HOST_MAX_WORKERS);
+        }
+    }
+
+    #[test]
+    fn a_gpu_slower_than_the_cpu_is_not_swapped_in() {
+        let (said, backend, _) = raced([NEVER, NEVER], Some(5), Some(6));
+        let why = format!("{:#}", said.unwrap_err());
+        assert!(why.starts_with("gpu is slower than the CPU: "), "{why}");
+        assert_eq!(backend, "cpu");
+    }
+
+    #[test]
+    fn a_gpu_that_cannot_be_timed_against_the_cpu_is_not_swapped_in() {
+        for (fails, cpu_ms, gpu_ms, whose) in [
+            ([NEVER, NEVER], None, Some(1), "timing the CPU"),
+            ([NEVER, NEVER], Some(5), None, "timing gpu"),
+            ([TIMED, NEVER], Some(5), Some(1), "timing the CPU"),
+            ([NEVER, TIMED], Some(5), Some(1), "timing gpu"),
+        ] {
+            let (said, backend, _) = raced(fails, cpu_ms, gpu_ms);
+            let why = format!("{:#}", said.unwrap_err());
+            assert!(why.starts_with(whose), "{why}");
+            assert_eq!(backend, "cpu");
+        }
+    }
+
+    #[test]
+    fn a_timing_is_of_a_run_after_the_first_and_either_failing_is_an_error() {
+        for fails_at in [1, 2] {
+            let mut runs = 0;
+            let timed = second_run(&mut || {
+                runs += 1;
+                ensure!(runs != fails_at, "made to fail");
+                Ok(())
+            });
+            assert!(timed.is_err(), "{fails_at}");
+            assert_eq!(runs, fails_at);
+        }
+        let mut runs = 0;
+        second_run(&mut || {
+            runs += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(runs, 2);
     }
 }

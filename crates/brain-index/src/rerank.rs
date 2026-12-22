@@ -362,32 +362,40 @@ impl GpuReranker {
         })
     }
 
-    fn score_pair(&self, query: &str, passage: &str) -> Option<f64> {
-        let encoding = self.tokenizer.encode((query, passage), true).ok()?;
+    /// `None` for a pair that cannot be read, and an error for a run that fails: a GPU that is
+    /// lost says so there, and none of its call is to be trusted.
+    fn score_pair(&self, query: &str, passage: &str) -> anyhow::Result<Option<f64>> {
         let row = |ids: &[u32]| {
             let ids: Vec<i64> = ids.iter().map(|&id| i64::from(id)).collect();
             Tensor::from_array(([1, GPU_SEQ], ids.into_boxed_slice())).ok()
         };
-        let inputs = vec![
-            ("input_ids", row(encoding.get_ids())?),
-            ("attention_mask", row(encoding.get_attention_mask())?),
-            ("token_type_ids", row(encoding.get_type_ids())?),
-        ];
+        let inputs = || {
+            let encoding = self.tokenizer.encode((query, passage), true).ok()?;
+            Some(vec![
+                ("input_ids", row(encoding.get_ids())?),
+                ("attention_mask", row(encoding.get_attention_mask())?),
+                ("token_type_ids", row(encoding.get_type_ids())?),
+            ])
+        };
+        let Some(inputs) = inputs() else {
+            return Ok(None);
+        };
         let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
-        let outputs = session.run(inputs).ok()?;
-        let (_, score) = outputs.iter().next()?;
-        let (_, data) = score.try_extract_tensor::<f32>().ok()?;
-        data.first().map(|&score| f64::from(score))
+        let outputs = session.run(inputs)?;
+        Ok(outputs.iter().next().and_then(|(_, score)| {
+            let (_, data) = score.try_extract_tensor::<f32>().ok()?;
+            data.first().map(|&score| f64::from(score))
+        }))
     }
 }
 
 impl Reranker for GpuReranker {
     fn score(&self, query: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
         let query = read_part(query);
-        Ok(passages
+        passages
             .iter()
             .map(|passage| self.score_pair(query, read_part(passage)))
-            .collect())
+            .collect()
     }
 
     /// The model the CPU pool is, so a client that asked for one is served by the other.
@@ -415,7 +423,7 @@ pub fn host_workers() -> usize {
 }
 
 /// The most workers a daemon's pool takes by default.
-const HOST_MAX_WORKERS: usize = 12;
+pub(crate) const HOST_MAX_WORKERS: usize = 12;
 
 /// A deterministic scorer from the words a query and a passage share, for tests that need a
 /// reranker without a model: a passage that shares none scores below the floor. Only words of
@@ -555,6 +563,7 @@ mod tests {
 
     use cpu_time::{ProcessTime, ThreadTime};
     use sha2::{Digest, Sha256};
+    use tokenizers::AddedToken;
 
     use super::*;
 
@@ -783,6 +792,37 @@ mod tests {
             assert_eq!(slot.score("q", &[]).unwrap(), []);
             assert_eq!(slot.backend(), "broken");
         }
+    }
+
+    /// A GPU lost part way through a call fails the whole of it, so the first answers every pair:
+    /// a search never takes the pairs scored before the loss for all there was. The session is a
+    /// real one on the CPU, and an id past the model's vocabulary fails the run of its pair.
+    #[test]
+    fn a_gpu_lost_part_way_through_a_call_is_answered_whole_by_the_first() {
+        embed::runtime().expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+        let mut words = tokenizer(TOKENIZER).unwrap();
+        words.with_padding(Some(PaddingParams {
+            strategy: PaddingStrategy::Fixed(GPU_SEQ),
+            ..Default::default()
+        }));
+        words.add_special_tokens(&[AddedToken::from("[LOST]", true)]);
+        let lost = GpuReranker {
+            session: Mutex::new(session(&PrepackedWeights::new()).unwrap()),
+            tokenizer: words,
+            backend: "lost",
+        };
+        let asked = passages(&["first", "[LOST]"]);
+        assert!(matches!(
+            lost.score("q", &asked[..1]).unwrap()[..],
+            [Some(_)]
+        ));
+        let (slot, made) = slot(&Arc::default());
+        slot.swap(Arc::new(lost));
+        assert_eq!(slot.score("q", &asked).unwrap(), [Some(1.0), Some(1.0)]);
+        assert_eq!(
+            (slot.backend().as_str(), made.load(Ordering::SeqCst)),
+            ("marked-1", 1)
+        );
     }
 
     /// Calls that fail together on the swapped-in one make the first once, not once each.
