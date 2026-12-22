@@ -1,0 +1,235 @@
+//! What the rules hold a window's names against: never clients and private folders in a title
+//! or a document's path, and a client's domain in an address.
+
+use brain_screen::{Gated, Kind, Never, read};
+
+use crate::{Rows, browser, editor, never, on, probe, rules};
+
+#[test]
+fn a_client_is_gated_by_domain_name_or_contact_in_the_title() {
+    let store = Rows {
+        never: vec![never(Kind::Client, "tui")],
+        ..Rows::default()
+    };
+    let rules = rules(&store);
+    let title = |t: &str| {
+        let mut p = probe(editor());
+        p.window_title = [Some(t.into()), Some(t.into())].into();
+        read(&mut p, &on(), &rules)
+    };
+    assert_eq!(title("quote.md - tui glassworks"), Err(Gated::Client));
+    // A slug in a title writes the name's spaces as - or _.
+    assert_eq!(title("tui-glassworks - Editor"), Err(Gated::Client));
+    assert_eq!(title("~/jobs/Tui_Glassworks/quote.md"), Err(Gated::Client));
+    assert!(title("tui-glassworkshop - Editor").is_ok());
+    assert_eq!(
+        title("Re: accounts@tuiglass.example - Draft"),
+        Err(Gated::Client)
+    );
+    // A name inside a longer word is not the name; a client not on the list is read.
+    assert!(title("Tui Glassworkshop - Made Up").is_ok());
+    assert!(title("Kea Joinery - plan.md").is_ok());
+
+    let url = |u: &str| {
+        let mut p = probe(browser());
+        p.browser_url = [Some(u.into())].into();
+        read(&mut p, &on(), &rules)
+    };
+    assert_eq!(url("https://tuiglass.example/"), Err(Gated::Client));
+    assert_eq!(
+        url("https://crm.TUIGLASS.example:8443/a"),
+        Err(Gated::Client)
+    );
+    assert!(url("https://nottuiglass.example/").is_ok());
+
+    // Names fold as hours folds them: accents in either form, any space, any punctuation,
+    // and a script written without spaces needs no space beside the name.
+    let store = Rows {
+        never: vec![
+            never(Kind::Client, "tui"),
+            client("ka", &["Kāinga Glassworks"]),
+            client("jp", &["東京建設"]),
+        ],
+        ..Rows::default()
+    };
+    let rules = crate::rules(&store);
+    for t in [
+        "Ka\u{304}inga Glassworks - Editor",
+        "KĀINGA GLASSWORKS",
+        "Tui\u{a0}Glassworks - Editor",
+        "tui.glassworks - Editor",
+        "東京建設の見積 - Editor",
+        "見積の東京建設 - Editor",
+    ] {
+        let mut p = probe(editor());
+        p.window_title = [Some(t.into()), Some(t.into())].into();
+        assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Client), "{t}");
+    }
+
+    // A client's domain as it may be typed: an address, a wildcard, or under www.
+    for form in [
+        "https://tuiglass.example",
+        "*.tuiglass.example",
+        "www.tuiglass.example",
+    ] {
+        let rules = crate::rules(&Rows {
+            never: vec![client("typed", &[form])],
+            ..Rows::default()
+        });
+        let mut p = probe(browser());
+        p.browser_url = [Some("https://tuiglass.example/".into())].into();
+        assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Client), "{form}");
+    }
+}
+
+/// A never client row that keeps `names`, whose id the directory does not hold.
+fn client(key: &str, names: &[&str]) -> Never {
+    Never {
+        kind: Kind::Client,
+        key: key.into(),
+        names: names.iter().map(|n| n.to_string()).collect(),
+    }
+}
+
+#[test]
+fn a_private_folder_in_the_title_is_gated() {
+    let store = Rows {
+        never: vec![never(Kind::Folder, "Private Letters")],
+        ..Rows::default()
+    };
+    let rules = rules(&store);
+    for (title, gated) in [
+        ("~/notes/private letters/bank.md - Made Up", true),
+        ("Private Letters", true),
+        ("Private Lettershead.md", false),
+        ("Letters - Made Up", false),
+    ] {
+        let mut p = probe(editor());
+        p.window_title = [Some(title.into()), Some(title.into())].into();
+        let got = read(&mut p, &on(), &rules);
+        assert_eq!(got.err() == Some(Gated::Folder), gated, "{title}");
+    }
+}
+
+#[test]
+fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
+    let notes = tempfile::tempdir().unwrap();
+    let root = notes.path();
+    std::fs::create_dir_all(root.join("clients/tui")).unwrap();
+    std::fs::create_dir_all(root.join("journal")).unwrap();
+    std::fs::create_dir_all(root.join("Private Letters")).unwrap();
+    std::fs::write(
+        root.join("clients/.brain-floor.toml"),
+        "min_tier = \"commercial\"\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("clients/tui/quote.md"), "# Quote\n").unwrap();
+    std::fs::write(
+        root.join("journal/today.md"),
+        "---\ntags: [no-ai]\n---\nA made-up day.\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("journal/body.md"), "A made-up day. #no-ai\n").unwrap();
+    std::fs::write(
+        root.join("journal/plain.md"),
+        "---\ntags: [plan]\n---\nPlan.\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("Private Letters/a.txt"), "x").unwrap();
+    for dir in [
+        "Tui Glassworks",
+        "work/tui glassworks 2026",
+        "work/tui-glassworks",
+        "work/Tui_Glassworks",
+        "jobs/Kowhai-Rata Joinery",
+        "jobs/Kowhai_Rata Joinery",
+        "jobs/kowhai-rata.example",
+        "jobs/kowhai_rata.example",
+        "jobs/kowhai rata joinery",
+        "Kea Joinery",
+    ] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::create_dir_all(root.join("broken")).unwrap();
+    std::fs::write(root.join("broken/.brain-floor.toml"), "not toml [").unwrap();
+    std::fs::write(root.join("broken/plain.md"), "Plan.\n").unwrap();
+    std::fs::create_dir_all(root.join("open")).unwrap();
+    std::fs::write(root.join("open/plain.md"), "Plan.\n").unwrap();
+
+    std::fs::create_dir_all(root.join("MÉDICAL")).unwrap();
+    std::fs::create_dir_all(root.join("Me\u{301}dical")).unwrap();
+    std::fs::create_dir_all(root.join("Archive")).unwrap();
+    let big = "a".repeat(usize::try_from(brain_note::MAX_NOTE_BYTES).unwrap() + 1);
+    std::fs::write(root.join("open/big.md"), big).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("clients/tui"), root.join("link")).unwrap();
+
+    let archive = root.join("Archive").to_string_lossy().into_owned();
+    let store = Rows {
+        never: vec![
+            never(Kind::Folder, "Private Letters"),
+            never(Kind::Folder, "Médical"),
+            never(Kind::Folder, &archive),
+            never(Kind::Client, "tui"),
+            Never {
+                kind: Kind::Client,
+                key: "kr".into(),
+                names: vec!["Kowhai-Rata Joinery".into(), "kowhai-rata.example".into()],
+            },
+        ],
+        ..Rows::default()
+    };
+    let rules = rules(&store);
+    let mut docs = vec![
+        // A folder is a document too: a terminal's working folder.
+        ("clients", true),
+        ("work/tui-glassworks", true),
+        // A private folder by its name in any case and either Unicode form, or by its path.
+        ("MÉDICAL/x.txt", true),
+        ("Me\u{301}dical/x.txt", true),
+        ("Archive/x.txt", true),
+        // A note too large to read is held back unread.
+        ("open/big.md", true),
+    ];
+    // Reached through a link, a document is under the floor of where it is.
+    if cfg!(unix) {
+        docs.push(("link/quote.md", true));
+    }
+    for (doc, gated) in docs.into_iter().chain([
+        ("clients/tui/quote.md", true),
+        ("journal/today.md", true),
+        ("journal/body.md", true),
+        // A floor file that cannot be read shuts out every seat.
+        ("broken/plain.md", true),
+        ("journal/plain.md", false),
+        ("Private Letters/a.txt", true),
+        // Named for a never client, with only the file's name in the title.
+        ("Tui Glassworks/quote.txt", true),
+        ("work/tui glassworks 2026/plan.txt", true),
+        ("work/tui-glassworks/quote.txt", true),
+        ("work/Tui_Glassworks/quote.txt", true),
+        // A hyphenated client name and domain, as written and with - read as _ or a space.
+        ("jobs/Kowhai-Rata Joinery/quote.txt", true),
+        ("jobs/Kowhai_Rata Joinery/quote.txt", true),
+        ("jobs/kowhai-rata.example/quote.txt", true),
+        ("jobs/kowhai_rata.example/quote.txt", true),
+        ("jobs/kowhai rata joinery/quote.txt", true),
+        ("Kea Joinery/quote.txt", false),
+        ("open/plain.md", false),
+        ("open/missing.md", true),
+    ]) {
+        let path = root.join(doc);
+        if doc != "open/missing.md" && !path.exists() {
+            std::fs::write(&path, "x").unwrap();
+        }
+        let mut p = probe(editor());
+        p.document = [Some(root.join(doc))].into();
+        let got = read(&mut p, &on(), &rules);
+        assert_eq!(got.is_err(), gated, "{doc}: {got:?}");
+        if let Err(why) = got {
+            let client = doc.to_lowercase().contains("glassworks") || doc.contains("owhai");
+            let want = if client { Gated::Client } else { Gated::Folder };
+            assert_eq!(why, want, "{doc}");
+        }
+    }
+}
