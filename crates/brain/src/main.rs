@@ -38,6 +38,7 @@ mod share;
 mod slips;
 mod tutorial;
 mod usage;
+mod zernio;
 
 use std::process::ExitCode;
 

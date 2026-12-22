@@ -1,0 +1,473 @@
+//! A week of the person's posts and their numbers, as one note, `feeds/zernio/<year>-W<week>.md`.
+//! Posts booked through Zernio and posts published natively (in the platform's own app) are both
+//! read, merged by post id, and each row says which it is. Each platform of a booked post is
+//! placed by `target::time_of`: when it went out there, else its own slot; with neither, one that
+//! went out by when the post went out, else the post's slot, and one that did not by the post's
+//! slot, else when the post went out. Only the accounts the person ticked are read. A number
+//! Zernio did not give is written as no data and one it is still collecting as pending, never as zero. A
+//! post that did not go out (a draft, one awaiting approval or not out yet, a failure) is a row
+//! that says so, never one that looks published; so is one cancelled, which went out and was
+//! taken down, and whose numbers are then not read. The same week again makes the same path, so a
+//! second pull brings that note up to date instead of adding one; how it is written is in `note`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+
+use super::client::{Account, Answer, Client, Error, Numbers, redact};
+use super::note::{self, Shown, cell, excerpt, quota_says};
+use super::target::{Out, entry_for, got_from, out_of, parse, time_of};
+pub(crate) use super::week::Week;
+use crate::import::provider::Rendered;
+
+/// The platforms brain reads, as Zernio names them and as the person does; every other target of
+/// a post is left out.
+const PLATFORMS: &[(&str, &str)] = &[("instagram", "Instagram"), ("youtube", "YouTube")];
+/// What a pull says when Zernio answered 429 twice and the numbers loop stopped.
+pub(super) const BUSY: &str = "Zernio is busy; try again later to read the rest.";
+
+/// Where a post came from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Origin {
+    /// Booked through Zernio.
+    Booked,
+    /// Published in the platform's own app; Zernio's sync stored it.
+    Native,
+}
+
+impl Origin {
+    pub(super) fn word(self) -> &'static str {
+        match self {
+            Origin::Booked => "booked",
+            Origin::Native => "native",
+        }
+    }
+}
+
+/// What brain has of one post on one platform.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Got {
+    Numbers(Numbers),
+    Pending,
+    NoData(Option<String>),
+    /// Its slot is still ahead.
+    NotYet,
+    /// Not asked: the quota ran out, or Zernio stayed busy, first.
+    NotRead,
+    Failed(String),
+    /// Zernio says the post did not go out on this platform.
+    PostFailed,
+    /// Not out on this platform for another reason Zernio gives, in a word or two: a draft,
+    /// awaiting approval, still going out, or cancelled (it went out and was taken down by
+    /// unpublish, so it is no longer out).
+    NotOut(&'static str),
+}
+
+#[derive(Debug)]
+pub(crate) struct Row {
+    pub post: String,
+    pub at: Timestamp,
+    pub platform: String,
+    pub account: String,
+    pub origin: Origin,
+    pub excerpt: String,
+    pub got: Got,
+}
+
+pub(crate) struct Ask<'a> {
+    pub client: Client<'a>,
+    /// The account ids the person ticked.
+    pub chosen: &'a [String],
+    pub week: Week,
+    pub now: Timestamp,
+    pub tz: &'a TimeZone,
+    pub me: &'a str,
+}
+
+/// What a pull made: the note, or none when Zernio could not be read, and what to tell the person.
+#[derive(Debug)]
+pub(crate) struct Pulled {
+    pub note: Option<Rendered>,
+    pub lines: Vec<String>,
+    pub rows: Vec<Row>,
+    /// How many numbers the rows hold: each metric filled, a 0 among them.
+    pub read: usize,
+}
+
+/// One post of the week, from either list, with its targets on ticked accounts in the week.
+struct Item {
+    id: String,
+    content: Option<String>,
+    origin: Origin,
+    targets: Vec<Slot>,
+    /// Every platform the post is on, ticked or not, once for each account.
+    platforms: Vec<String>,
+}
+
+/// One platform and account a post is on, when it went out or goes out there, and whether it did.
+struct Slot {
+    platform: String,
+    account: String,
+    at: Timestamp,
+    out: Out,
+}
+
+pub(super) fn read_platform(p: &str) -> bool {
+    PLATFORMS.iter().any(|(r, _)| p.eq_ignore_ascii_case(r))
+}
+
+/// The platforms brain reads, as the person names them: `Instagram or YouTube`.
+pub(super) fn platforms_read() -> String {
+    let names: Vec<&str> = PLATFORMS.iter().map(|(_, n)| *n).collect();
+    names.join(" or ")
+}
+
+/// A pull that stops with nothing written, saying why.
+fn stop(line: String) -> anyhow::Result<Pulled> {
+    Ok(Pulled {
+        note: None,
+        lines: vec![line],
+        rows: Vec::new(),
+        read: 0,
+    })
+}
+
+/// `$answer` as its value, or the pull stopped with the line for a quota or a sync not ready.
+macro_rules! ready {
+    ($answer:expr, $hide:expr) => {
+        match $answer {
+            Answer::Ready(v) => v,
+            Answer::Quota(at) => return stop(format!("{}.", quota_says(&$hide(&at)))),
+            Answer::Pending => return stop("Zernio is still getting ready; try again soon.".into()),
+            Answer::Failed => {
+                return stop("Zernio answered that it could not; try again later.".into())
+            }
+        }
+    };
+}
+
+/// What stopped the numbers loop before the end, if anything.
+pub(super) struct Cut {
+    pub quota: Option<String>,
+    pub busy: bool,
+    /// Zernio refused analytics to this key (401, 402 or 403): the plan or key may not have them.
+    pub refused: Option<u16>,
+}
+
+impl Cut {
+    fn any(&self) -> bool {
+        self.quota.is_some() || self.busy || self.refused.is_some()
+    }
+}
+
+/// How many posts `rows` are of: a post on two platforms is two rows and one post.
+pub(crate) fn posts_in<'r>(rows: impl IntoIterator<Item = &'r Row>) -> usize {
+    rows.into_iter()
+        .map(|r| (r.origin.word(), r.post.as_str()))
+        .collect::<BTreeSet<_>>()
+        .len()
+}
+
+pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
+    let key = ask.client.key;
+    let hide = |s: &str| redact(s, key);
+    // On accounts and booked posts a 401 is the key, and a 403 a right the key lacks: said with
+    // the way to each.
+    let fail = |e: super::client::Error| match e {
+        Error::Status { status: 401, .. } => anyhow::anyhow!(
+            "{}; Zernio did not accept the key, so run brain feed zernio connect again",
+            hide(&e.to_string())
+        ),
+        Error::Status { status: 403, .. } => anyhow::anyhow!(
+            "{}; the key may lack a right brain needs, so run brain feed zernio connect with a \
+             key that has it",
+            hide(&e.to_string())
+        ),
+        e => anyhow::anyhow!(hide(&e.to_string())),
+    };
+    // On native posts a 401 is one social account to reconnect inside Zernio, and a 403 the
+    // platform refusing: Zernio's own words stand.
+    // The account is named, redacted as in the note.
+    let native_fail = |e: super::client::Error, a: &Account| {
+        let which = cell(&hide(&format!("{} {}", a.platform, a.name())));
+        match e {
+            Error::Status { status: 401, .. } => anyhow::anyhow!(
+                "{}; that account may need reconnecting in Zernio ({which})",
+                hide(&e.to_string())
+            ),
+            e => anyhow::anyhow!(
+                "{}, reading the native posts of {which}",
+                hide(&e.to_string())
+            ),
+        }
+    };
+    let seen_accounts = ready!(ask.client.accounts().map_err(fail)?, hide);
+    // A ticked account Zernio no longer shows is named, never dropped without a word.
+    let missing: Vec<String> = ask
+        .chosen
+        .iter()
+        .filter(|id| !seen_accounts.iter().any(|a| &a.id == *id))
+        .map(|id| hide(id))
+        .collect();
+    let accounts: Vec<Account> = seen_accounts
+        .into_iter()
+        .filter(|a| ask.chosen.contains(&a.id))
+        .collect();
+    // Names as the note and the rows show them: redacted here, before the note is hashed.
+    let names: BTreeMap<&str, String> = accounts
+        .iter()
+        .map(|a| (a.id.as_str(), cell(&hide(&a.name()))))
+        .collect();
+    let posts = ready!(ask.client.posts().map_err(fail)?, hide);
+    let mut items: Vec<Item> = Vec::new();
+    let mut no_slot = note::NoSlot::default();
+    // The booked targets that got a row and their posts, each with its account, so the native
+    // copy of one is not a second row, and one account's booked post never hides another's
+    // native one. A booked target with no row in this week does not hide its native copy, and an
+    // empty platform id is no id.
+    let mut booked: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    for post in &posts {
+        let mut timeless = false;
+        let mut timed = false;
+        let mut targets = Vec::new();
+        for t in post.platforms.iter().filter(|t| read_platform(&t.platform)) {
+            let Some(id) = t.account.as_ref().map(|a| a.id()) else {
+                continue;
+            };
+            if !names.contains_key(id)
+                || !seen.insert((post.id.clone(), t.platform.to_lowercase(), id.to_string()))
+            {
+                continue;
+            }
+            let out = out_of(post, t);
+            let at = time_of(post, t, out);
+            timed |= at.is_some();
+            match at {
+                Some(at) if ask.week.holds(at, ask.tz) => {
+                    if let Some(p) = t.platform_post_id.as_ref().filter(|p| !p.is_empty()) {
+                        booked.insert((id.to_string(), p.clone()));
+                    }
+                    targets.push(Slot {
+                        platform: t.platform.to_lowercase(),
+                        account: id.to_string(),
+                        at,
+                        out,
+                    });
+                }
+                Some(_) => {}
+                // A draft with no time is in no week and was never out: nothing to say of it.
+                // One that went out, or failed to, is counted.
+                None => timeless |= matches!(out, Out::Yes | Out::Failed),
+            }
+        }
+        if timeless {
+            no_slot.posts += 1;
+            no_slot.some_timed |= timed;
+        }
+        if targets.is_empty() {
+            continue;
+        }
+        for t in &targets {
+            booked.insert((t.account.clone(), post.id.clone()));
+        }
+        items.push(Item {
+            id: post.id.clone(),
+            content: post.content.clone(),
+            origin: Origin::Booked,
+            targets,
+            platforms: post
+                .platforms
+                .iter()
+                .map(|t| t.platform.to_lowercase())
+                .collect(),
+        });
+    }
+    let mut undated = 0;
+    for account in accounts.iter().filter(|a| read_platform(&a.platform)) {
+        for post in ready!(
+            ask.client
+                .external_posts(&account.id)
+                .map_err(|e| native_fail(e, account))?,
+            hide
+        ) {
+            let mine = |id: &String| booked.contains(&(account.id.clone(), id.clone()));
+            let is_booked = mine(&post.id) || post.platform_post_id.as_ref().is_some_and(mine);
+            if is_booked
+                || !read_platform(&post.platform)
+                || !seen.insert((post.id.clone(), String::new(), account.id.clone()))
+            {
+                continue;
+            }
+            let Some(at) = parse(&post.published_at) else {
+                undated += 1;
+                continue;
+            };
+            if ask.week.holds(at, ask.tz) {
+                let platform = post.platform.to_lowercase();
+                items.push(Item {
+                    id: post.id,
+                    content: post.content,
+                    origin: Origin::Native,
+                    platforms: vec![platform.clone()],
+                    targets: vec![Slot {
+                        platform,
+                        account: account.id.clone(),
+                        at,
+                        out: Out::Yes,
+                    }],
+                });
+            }
+        }
+    }
+    let first = |i: &Item| i.targets.iter().map(|t| t.at).min();
+    items.sort_by(|a, b| first(a).cmp(&first(b)).then(a.id.cmp(&b.id)));
+    let mut rows = Vec::new();
+    let mut cut = Cut {
+        quota: None,
+        busy: false,
+        refused: None,
+    };
+    for item in &items {
+        let asked = item
+            .targets
+            .iter()
+            .any(|t| t.out == Out::Yes && t.at <= ask.now);
+        let fetched = if !asked {
+            Ok(None)
+        } else if cut.any() {
+            Ok(Some(Answer::Quota(String::new())))
+        } else {
+            match ask.client.analytics(&item.id) {
+                Ok(Answer::Quota(when)) => {
+                    cut.quota = Some(when);
+                    Ok(Some(Answer::Quota(String::new())))
+                }
+                Ok(a) => Ok(Some(a)),
+                // Zernio answered 429 twice in a row: asking more would only meet a third.
+                Err(Error::Busy) => {
+                    cut.busy = true;
+                    Ok(Some(Answer::Quota(String::new())))
+                }
+                // This key or plan has no analytics: every other post would be refused too.
+                Err(Error::Status {
+                    status: status @ 401..=403,
+                    ..
+                }) => {
+                    cut.refused = Some(status);
+                    Ok(Some(Answer::Quota(String::new())))
+                }
+                Err(e) => Err(hide(&e.to_string())),
+            }
+        };
+        for t in &item.targets {
+            let alone = item.platforms.iter().filter(|p| **p == t.platform).count() <= 1;
+            let got = match (t.out, &fetched) {
+                (Out::Failed, _) => Got::PostFailed,
+                (Out::Not(word), _) => Got::NotOut(word),
+                (Out::Yes, _) if t.at > ask.now => Got::NotYet,
+                (Out::Yes, Err(why)) => Got::Failed(why.clone()),
+                (Out::Yes, Ok(None)) => Got::NotYet,
+                (Out::Yes, Ok(Some(Answer::Pending))) => Got::Pending,
+                (Out::Yes, Ok(Some(Answer::Failed))) => Got::PostFailed,
+                (Out::Yes, Ok(Some(Answer::Quota(_)))) => Got::NotRead,
+                (Out::Yes, Ok(Some(Answer::Ready(p)))) => got_from(
+                    entry_for(p, &t.platform, &t.account, alone),
+                    &t.platform,
+                    key,
+                ),
+            };
+            rows.push(Row {
+                post: item.id.clone(),
+                at: t.at,
+                platform: t.platform.clone(),
+                account: names[t.account.as_str()].clone(),
+                origin: item.origin,
+                excerpt: excerpt(item.content.as_deref(), key),
+                got,
+            });
+        }
+    }
+    // By time; at the same moment a booked post before a native one, then by id, platform and
+    // account.
+    rows.sort_by(|a, b| {
+        (a.at, a.origin.word(), &a.post, &a.platform, &a.account).cmp(&(
+            b.at,
+            b.origin.word(),
+            &b.post,
+            &b.platform,
+            &b.account,
+        ))
+    });
+    let numbered = rows
+        .iter()
+        .filter(|r| matches!(r.got, Got::Numbers(_)))
+        .count();
+    // Every filled cell, a 0 among them: a row that lost one metric holds fewer numbers.
+    let read: usize = rows
+        .iter()
+        .map(|r| match &r.got {
+            Got::Numbers(n) => [n.likes, n.comments, n.views, n.reach, n.saves]
+                .iter()
+                .filter(|m| m.is_some())
+                .count(),
+            _ => 0,
+        })
+        .sum();
+    let label = ask.week.label();
+    let mut lines = vec![format!(
+        "Zernio, week {label}: {} posts this week, numbers for {numbered} rows.",
+        posts_in(&rows)
+    )];
+    if let Some(at) = &cut.quota {
+        lines.push(format!("{}.", quota_says(at)));
+    }
+    if cut.busy {
+        lines.push(BUSY.to_string());
+    }
+    if let Some(status) = cut.refused {
+        lines.push(note::refused_line(status));
+    }
+    if !missing.is_empty() {
+        lines.push(note::missing_line(&missing));
+    }
+    if no_slot.posts > 0 {
+        lines.push(note::no_slot_line(&no_slot));
+    }
+    if undated > 0 {
+        lines.push(note::undated_line(undated));
+    }
+    let shown: Vec<Shown> = accounts
+        .iter()
+        .map(|a| Shown {
+            platform: hide(&a.platform),
+            name: names[a.id.as_str()].clone(),
+            followers: a.followers,
+        })
+        .collect();
+    let text = note::render(&note::Parts {
+        ask,
+        accounts: &shown,
+        rows: &rows,
+        missing: &missing,
+        no_slot: &no_slot,
+        undated,
+        cut: &cut,
+        read,
+    })?;
+    Ok(Pulled {
+        note: Some(Rendered {
+            rel: PathBuf::from("feeds")
+                .join("zernio")
+                .join(format!("{label}.md")),
+            // Every part from Zernio was redacted before the note was put together and hashed;
+            // this is a last guard, and finds nothing.
+            text: hide(&text),
+        }),
+        lines: lines.iter().map(|l| hide(l)).collect(),
+        rows,
+        read,
+    })
+}

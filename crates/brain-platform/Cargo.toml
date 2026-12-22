@@ -7,17 +7,49 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# The system's own secret store: a feed's key (Zernio).
+secret = [
+    "dep:keyring-core",
+    "dep:sha2",
+    "dep:apple-native-keyring-store",
+    "dep:windows-native-keyring-store",
+    "dep:zbus-secret-service-keyring-store",
+]
+
 [dependencies]
 anyhow.workspace = true
 directories.workspace = true
 jiff.workspace = true
 tempfile.workspace = true
+zeroize = "1"
+# Not the `keyring` crate: one store crate a system, each behind `secret`.
+keyring-core = { version = "1.1", optional = true }
+sha2 = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The login keychain (`keychain`), not Apple's protected data store (`protected`): that one needs an
+# app signed with a provisioning profile and refuses a command-line tool with -34018 (a required
+# entitlement is missing). brain is signed with a Developer ID and no entitlements, so a keychain
+# item's access list trusts the signed brain that wrote it.
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1", features = ["process", "fs", "event", "net"] }
+rustix = { version = "1.1", features = ["process", "fs", "event", "net", "termios"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization", "Win32_System_IO", "Win32_System_Pipes"] }
+windows-native-keyring-store = { version = "1.1", default-features = false, optional = true }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Console", "Win32_System_IO", "Win32_System_Pipes"] }
+
+[dev-dependencies]
+brain-platform = { path = ".", features = ["secret"] }
+
+# The hidden prompt's test reads through a pseudo-terminal, so its terminal modes are real ones.
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1.1", features = ["pty"] }
 
 [[test]]
 name = "it"

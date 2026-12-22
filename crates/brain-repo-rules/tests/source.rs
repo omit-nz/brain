@@ -384,7 +384,7 @@ fn clock_allows(sources: &[Source]) -> Vec<String> {
 }
 
 /// Every crate is in `LAYERS` (or is this rules crate), and every dependency of any kind, renamed
-/// or per-target, points to a crate below it.
+/// or per-target, points to a crate below it. A crate's own dev-dependency is no edge.
 fn layers(manifests: &[(String, toml::Table)]) -> Vec<String> {
     const KINDS: &[&str] = &["dependencies", "dev-dependencies", "build-dependencies"];
     let mut out = Vec::new();
@@ -410,6 +410,7 @@ fn layers(manifests: &[(String, toml::Table)]) -> Vec<String> {
                         .iter()
                         .position(|l| *l == dep)
                         .is_some_and(|d| d >= rank)
+                        && (*kind, dep) != ("dev-dependencies", name.as_str())
                     {
                         out.push(format!("{name} depends on {dep}, which is not below it"));
                     }
@@ -593,6 +594,10 @@ fn the_layer_scan_catches_an_upward_or_unlisted_dependency() {
             "[target.'cfg(test)'.dependencies]\nbrain = { path = \"../brain\" }\n",
         ),
         manifest("brain-notes", "[dependencies]\n"),
+        manifest(
+            "brain-platform",
+            "[dependencies]\nbrain-platform = { path = \".\" }\n",
+        ),
     ];
     for (name, m) in &cases {
         assert!(
@@ -606,6 +611,11 @@ fn the_layer_scan_catches_an_upward_or_unlisted_dependency() {
             "[dependencies]\nbrain-platform = { path = \"../brain-platform\" }\n",
         ),
         manifest("brain-repo-rules", "[dev-dependencies]\ntoml = \"0.9\"\n"),
+        // A crate turns its own test features on this way, which is no edge between layers.
+        manifest(
+            "brain-platform",
+            "[dev-dependencies]\nbrain-platform = { path = \".\", features = [\"secret\"] }\n",
+        ),
     ];
     assert_eq!(layers(&fine), Vec::<String>::new());
 }
@@ -717,10 +727,12 @@ fn the_folder_scan_catches_a_case_sensitive_compare() {
 }
 
 const USAGE_RS: &str = "crates/brain/src/usage.rs";
+/// The read only client of the person's own Zernio account: GETs to Zernio's hosts alone.
+const ZERNIO_RS: &str = "crates/brain/src/zernio/client.rs";
 
 /// No code calls a model: no API host or endpoint, no file that names the `claude` program (by
 /// name, by a path ending in it, or as its npm package) and a flag that prints an answer, and no
-/// HTTP client but the usage report's. A model stage comes only with the person's yes in a
+/// HTTP client but the usage report's and the Zernio feed's. A model stage comes only with the person's yes in a
 /// window, so the first one fails here until its own spec moves this rule. It reads text: a name
 /// in one file and its flag in another get past it, which `http_clients` does not need to care
 /// about, since a crate with no client reaches no host.
@@ -739,8 +751,11 @@ fn model_doors(sources: &[Source]) -> Vec<String> {
         {
             out.push(format!("{}: runs claude to print an answer", s.path));
         }
-        if s.path != USAGE_RS && s.text.contains("reqwest") {
-            out.push(format!("{}: an HTTP client outside {USAGE_RS}", s.path));
+        if ![USAGE_RS, ZERNIO_RS].contains(&s.path.as_str()) && s.text.contains("reqwest") {
+            out.push(format!(
+                "{}: an HTTP client outside {USAGE_RS} and {ZERNIO_RS}",
+                s.path
+            ));
         }
     }
     out

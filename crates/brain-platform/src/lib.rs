@@ -3,6 +3,7 @@
 pub mod account;
 pub mod clock;
 pub mod codesign;
+pub mod console;
 pub mod dialog;
 pub mod dirs;
 pub mod editor;
@@ -10,4 +11,6 @@ pub mod fs;
 pub mod ipc;
 pub mod process;
 pub mod screen;
+#[cfg(feature = "secret")]
+pub mod secret;
 pub mod service;
