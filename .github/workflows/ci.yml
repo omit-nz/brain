@@ -79,11 +79,12 @@ jobs:
         run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >>"$GITHUB_ENV"
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # Two tests to a processor, of which macOS has three and the others four: half of what the
-      # tests do is wait. The screen tests below share one desktop, so this is not the job's setting.
+      # Two tests to a processor on Linux, where half of what the tests do is wait. Not on Windows:
+      # eight at once met disk errors and timeouts there. The screen tests below share one desktop,
+      # so this is not the job's setting.
       - run: cargo nextest run --workspace --locked
         env:
-          NEXTEST_TEST_THREADS: ${{ matrix.os == 'macos-15' && 6 || 8 }}
+          NEXTEST_TEST_THREADS: ${{ matrix.os == 'ubuntu-24.04' && '8' || 'num-cpus' }}
       # The screen probe's Linux desktops, reusing the build above: a session bus with the
       # accessibility bus switched on and an unlocked keyring, under Xvfb, then under a headless
       # GNOME Wayland session.
@@ -128,7 +129,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked --features team-sync -- -D warnings
       - run: cargo nextest run -p brain --locked --features team-sync
         env:
-          NEXTEST_TEST_THREADS: ${{ matrix.os == 'macos-15' && 6 || 8 }}
+          NEXTEST_TEST_THREADS: ${{ matrix.os == 'ubuntu-24.04' && '8' || 'num-cpus' }}
       # The dropped-asks proof needs the brain nextest just built, so it runs here, not in scripts.
       - if: matrix.os != 'windows-2025'
         run: python3 -I scripts/slips-replay.test.py target/debug/brain
