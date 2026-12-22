@@ -911,22 +911,39 @@ fn unsettled_room_settles_while_another_room_is_busy() {
         [0xff, 0xfe],
     )
     .unwrap();
+    // One half written too, whose end is written through a name outside the vault, which no
+    // watcher of the room reports: what brings it is the settle timer alone. A new watch reads
+    // every room again 1, 3, 7 and 15 seconds in, so it comes and is brought between the last two.
+    let elsewhere = h.home.path().join("elsewhere.md");
+    let late = vault_rooms(&h).join("alpha/20260101T000001Z-late.md");
     let t0 = Instant::now();
     let heard = std::thread::scope(|s| {
-        // Beta posts every 400 ms for seven seconds, so it is never quiet.
+        // Beta posts every 400 ms for fourteen seconds, so it is never quiet.
         s.spawn(|| {
-            for i in 0..17 {
+            for i in 0..34 {
                 post_in(&h, "beta", "manager", &format!("busy {i}"));
                 std::thread::sleep(Duration::from_millis(400));
             }
         });
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_secs(8));
+            fs::write(&elsewhere, [0xff, 0xfe]).unwrap();
+            fs::hard_link(&elsewhere, &late).unwrap();
+            // Once the listener has read it as it was, and before it has stood long enough.
+            std::thread::sleep(Duration::from_secs(1));
+            fs::write(&elsewhere, "the kiln settled\n").unwrap();
+        });
         let mut heard = Vec::new();
-        while t0.elapsed() < Duration::from_secs(6) {
+        while t0.elapsed() < Duration::from_secs(13) {
             heard.extend(l.next(Duration::from_millis(100)));
         }
         heard
     });
     assert!(heard.iter().any(|l| l.contains("busy")), "{heard:?}");
+    assert!(
+        heard.iter().any(|l| l.contains("the kiln settled")),
+        "{heard:?}"
+    );
     assert!(
         !heard
             .iter()

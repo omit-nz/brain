@@ -492,7 +492,7 @@ fn start_up_is_over_when_the_passes_stop_however_many_there_were() {
     );
 }
 
-/// A pass that comes during the settle wait starts it again: a note saved 1 s into the wait is
+/// A pass that comes during the settle wait starts it again: a note saved early in the wait is
 /// indexed, and counted, by the time it ends.
 #[test]
 fn start_up_is_not_over_while_passes_still_come() {
@@ -503,7 +503,8 @@ fn start_up_is_not_over_while_passes_still_come() {
     let first = d.settled();
     let vault = h.vault.path().to_path_buf();
     let save = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(1));
+        // Early, so a watcher that takes its time still reports it before the wait is over.
+        std::thread::sleep(Duration::from_millis(100));
         fs::write(vault.join("b.md"), note_with_id(2, "saved while settling")).unwrap();
     });
     let settled = d.settled();
