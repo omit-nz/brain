@@ -4,7 +4,7 @@
 
 Each crate depends only on the crates below it.
 
-- `brain-report`: the names brain counts its own use by (kinds of event and the door they came through), and later the usage report's types, signing and checking. No I/O, so the usage Worker builds it for wasm too. Contract: `crates/brain-report/CONTEXT.md`.
+- `brain-report`: the names brain counts its own use by (kinds of event and the door they came through), and the usage report's types, signing and checking. No I/O, so the usage Worker builds it for wasm too. Contract: `crates/brain-report/CONTEXT.md`.
 - `brain-seal`: all the cryptography of team sync, in one crate that depends on no other part of brain. Contract: `crates/brain-seal/CONTEXT.md`.
 - `brain-wire`: what a computer and the team sync relay both check and neither decrypts. Contract: `crates/brain-wire/CONTEXT.md`.
 - `brain-platform`: everything that touches the operating system. Platform-specific code lives there and nowhere else. Contract: `crates/brain-platform/CONTEXT.md`.
