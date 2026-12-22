@@ -542,6 +542,45 @@ fn slips_that_fail_to_post_use_up_no_cap() {
     );
 }
 
+/// Each unread ask is listed with where its post stands.
+#[test]
+fn the_list_says_the_state_of_each() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    let said = ask(&h, FIRST, "For ana, from bo: the export is in.");
+    let rel = said.lines().next().unwrap();
+    ask(&h, SECOND, "For ana, from bo: next job, the catalogue.");
+    let report = [
+        "unread-asks",
+        "report",
+        "--room",
+        "lane-bo",
+        "--owes",
+        "ana",
+    ];
+    at(&h, SECOND, &[&report[..], &["--post", rel]].concat());
+    tick(&h, "2026-12-06T07:24:36Z");
+    let db = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
+    for state in ["posted", "posting", "pending"] {
+        db.execute(
+            "UPDATE slips SET state = ?1 WHERE kind = 'unshown'",
+            [state],
+        )
+        .unwrap();
+        let listed = h.run(&["unread-asks"]);
+        let said = format!("  {state}  unshown  bo [c4e2a9] asked ana");
+        assert_eq!(listed.matches(&said).count(), 2, "{listed}");
+        assert!(listed.contains("  kept  reported (cli)  bo"), "{listed}");
+        let rows = h.json(&["unread-asks", "--json"]);
+        for row in rows.as_array().unwrap() {
+            let kept = row["kind"] == "reported";
+            assert_eq!(row["state"], if kept { "kept" } else { state }, "{row}");
+        }
+    }
+}
+
 /// Two slips a crash cut while they were being posted to slips-inbox, which nothing can read now.
 #[cfg(unix)]
 fn cut_in_a_shut_room(h: &Home) -> impl Drop + use<> {
@@ -561,50 +600,45 @@ fn cut_in_a_shut_room(h: &Home) -> impl Drop + use<> {
     shut
 }
 
+/// The hold ends with the week an ask is looked for, never with a state that ends the slip.
 #[cfg(unix)]
 #[test]
-fn a_slip_whose_room_cannot_be_read_fails_after_five_ticks() {
-    let h = home();
-    let _shut = cut_in_a_shut_room(&h);
-    let why = "2 unread asks failed and will not be posted: brain could not read slips-inbox";
-    for n in 1..=5 {
-        assert!(!h.run(&["status"]).contains(why), "failed before tick {n}");
-        tick(&h, &format!("2026-12-06T08:0{n}:00Z"));
-    }
-    for args in [&["status"][..], &["status", "--json"]] {
-        let status = h.run(args);
-        assert!(status.contains(why), "{status}");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn a_failed_slip_is_not_posted_again() {
+fn a_slip_in_an_unreadable_room_is_held_not_failed() {
     let h = home();
     let shut = cut_in_a_shut_room(&h);
-    for n in 1..=5 {
+    let states = || -> Vec<String> {
+        let listed = h.json(&["unread-asks", "--json"]);
+        let rows = listed.as_array().unwrap().iter();
+        rows.map(|r| r["state"].as_str().unwrap().to_string())
+            .collect()
+    };
+    for n in 1..=6 {
         tick(&h, &format!("2026-12-06T08:0{n}:00Z"));
+        assert_eq!(states(), ["posting", "posting"], "tick {n}");
     }
+    let db = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
+    assert!(db.execute("UPDATE slips SET state = 'failed'", []).is_err());
+    // The room reads again, a week too late.
     drop(shut);
     assert_eq!(
-        tick(&h, "2026-12-06T08:06:00Z").trim(),
+        tick(&h, "2026-12-13T05:15:36Z").trim(),
         "0 unread asks posted"
     );
     assert!(slips_in(&h, "slips-inbox").is_empty());
 }
 
-/// A room that reads again before the fifth such tick takes its slips.
+/// A room that reads again while its asks are still looked for takes its slips.
 #[cfg(unix)]
 #[test]
 fn a_slip_whose_room_reads_again_in_time_is_posted() {
     let h = home();
     let shut = cut_in_a_shut_room(&h);
-    for n in 1..=4 {
+    for n in 1..=6 {
         tick(&h, &format!("2026-12-06T08:0{n}:00Z"));
     }
     drop(shut);
     assert_eq!(
-        tick(&h, "2026-12-06T08:06:00Z").trim(),
+        tick(&h, "2026-12-06T08:07:00Z").trim(),
         "2 unread asks posted"
     );
     assert_eq!(slips_in(&h, "slips-inbox").len(), 2);

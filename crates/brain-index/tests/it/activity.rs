@@ -496,7 +496,7 @@ fn the_backfill_reads_each_old_slip() {
             ('t', 'daemon', 'unshown', 'done', 'r', 'a', 'o', 't', 't', 'r', 'r', 't'),
             ('t', 'daemon', 'unanswered', 'shadow', 'r', 'a', 'o', 't', 't', 'r', NULL, NULL),
             ('t', 'cli', 'reported', 'told', 'r', 'a', 'o', 't', 't', 'r', NULL, NULL);",
-        "SELECT ask, state FROM slips WHERE tries = 0 ORDER BY id",
+        "SELECT ask, state FROM slips ORDER BY id",
     );
     assert_eq!(
         states,
@@ -518,7 +518,6 @@ fn an_unanswered_slip_cannot_be_marked_posted() {
         let id = a.record_slip(at, &slip("ask-1", kind)).unwrap().unwrap();
         assert!(a.mark_slip_posted(id, at).is_err(), "{kind}");
         assert!(a.mark_slip_posting(id, Some("room")).is_err(), "{kind}");
-        assert!(a.mark_slip_failed(id, "room").is_err(), "{kind}");
     }
     let kept = a.slips().unwrap();
     assert!(
@@ -539,29 +538,20 @@ fn a_posted_slip_cannot_go_back_to_posting() {
     a.mark_slip_posted(id, at).unwrap();
     assert!(a.mark_slip_posting(id, Some("elsewhere")).is_err());
     assert!(a.mark_slip_posting(id, None).is_err());
-    assert!(a.mark_slip_failed(id, "room").is_err());
-    assert!(a.slip_unread(id).is_err());
     let slip = a.slips().unwrap().remove(0);
     assert_eq!((slip.posting, slip.posted), (None, Some(at)));
 }
 
 #[test]
-fn a_waiting_or_failed_slip_cannot_be_marked_posted() {
+fn a_waiting_slip_cannot_be_marked_posted() {
     let (_d, a) = store();
     let at: Timestamp = "2026-12-06T07:30:00Z".parse().unwrap();
     let id = a
         .record_slip(at, &slip("ask-1", "unshown"))
         .unwrap()
         .unwrap();
-    let state = || a.slips().unwrap().remove(0).state;
     assert!(a.mark_slip_posted(id, at).is_err());
-    assert_eq!(state(), SlipState::Pending);
-    a.mark_slip_posting(id, Some("room")).unwrap();
-    a.mark_slip_failed(id, "room").unwrap();
-    assert!(a.mark_slip_posted(id, at).is_err());
-    assert!(a.mark_slip_posting(id, Some("room")).is_err());
-    assert!(a.mark_slip_posting(id, None).is_err());
-    assert_eq!(state(), SlipState::Failed);
+    assert_eq!(a.slips().unwrap()[0].state, SlipState::Pending);
 }
 
 #[test]

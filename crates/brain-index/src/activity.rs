@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context, ensure};
+use anyhow::ensure;
 use brain_report::{Door, Event};
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -144,34 +144,30 @@ pub struct NewSlip<'a> {
     pub what: Option<&'a str>,
 }
 
-/// Where a slip stands. `Posted`, `Failed` and `Kept` are final.
+/// Where a slip stands. `Posted` and `Kept` are final.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlipState {
     Pending,
     /// Its post is being written to the room `posting` names.
     Posting,
     Posted,
-    /// Given up on, and never tried again.
-    Failed,
     /// Never posted, by its kind.
     Kept,
 }
 
 impl SlipState {
-    const ALL: [SlipState; 5] = [
+    const ALL: [SlipState; 4] = [
         SlipState::Pending,
         SlipState::Posting,
         SlipState::Posted,
-        SlipState::Failed,
         SlipState::Kept,
     ];
 
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             SlipState::Pending => "pending",
             SlipState::Posting => "posting",
             SlipState::Posted => "posted",
-            SlipState::Failed => "failed",
             SlipState::Kept => "kept",
         }
     }
@@ -181,7 +177,6 @@ impl SlipState {
         match self {
             SlipState::Pending | SlipState::Posted => &["posting"],
             SlipState::Posting => &["pending"],
-            SlipState::Failed => &["pending", "posting"],
             SlipState::Kept => &[],
         }
     }
@@ -203,7 +198,7 @@ pub struct Slip {
     pub rel: String,
     pub what: Option<String>,
     pub state: SlipState,
-    /// The room its post is being written to, or, once failed, could not be looked for in.
+    /// The room its post is being written to.
     pub posting: Option<String>,
     pub posted: Option<Timestamp>,
 }
@@ -666,11 +661,6 @@ impl Activity {
         self.move_slip(id, SlipState::Posted, None, Some(at))
     }
 
-    /// Gives a slip up for good, keeping the `room` that could not be read as the reason.
-    pub fn mark_slip_failed(&self, id: i64, room: &str) -> anyhow::Result<()> {
-        self.move_slip(id, SlipState::Failed, Some(room), None)
-    }
-
     /// The one write of a slip's state. An error, and nothing changed, when the slip may not come
     /// to `to` from the state it is in.
     fn move_slip(
@@ -693,20 +683,6 @@ impl Activity {
             to.as_str()
         );
         Ok(())
-    }
-
-    /// Counts a tick that could not read the room a slip is being posted to, and gives how many
-    /// there have been.
-    pub fn slip_unread(&self, id: i64) -> anyhow::Result<u32> {
-        self.conn
-            .query_row(
-                "UPDATE slips SET tries = tries + 1 WHERE id = ?1 AND state = 'posting'
-                 RETURNING tries",
-                [id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .with_context(|| format!("unread ask {id} is not being posted"))
     }
 
     /// When brain began raising slips, set by the first call: asks from before it are never

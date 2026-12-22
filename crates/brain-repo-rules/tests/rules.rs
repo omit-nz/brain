@@ -2012,13 +2012,22 @@ fn fills_added(statement: &str, added: &[(String, String)]) -> bool {
     let ["update", table, "set", column, "=", value @ ..] = &words[..] else {
         return false;
     };
-    // A comma outside every bracket would set a second column.
-    let mut depth = 0;
-    let one = value.join(" ").chars().all(|c| {
-        depth += i32::from(c == '(') - i32::from(c == ')');
-        c != ',' || depth > 0
+    let value = value.join(" ");
+    // Only text in single quotes is told apart below, so nothing else may hide a bracket.
+    if value.contains("/*") || value.contains(['"', '`', '[']) {
+        return false;
+    }
+    // A comma outside every bracket and quote would set a second column.
+    let (mut depth, mut quoted) = (0, false);
+    let one = value.chars().all(|c| {
+        quoted ^= c == '\'';
+        if !quoted {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+        }
+        c != ',' || quoted || depth > 0
     });
-    one && added.iter().any(|(t, c)| t == table && c == column)
+    // A quote left open was cut by what the rule took for a comment.
+    one && !quoted && added.iter().any(|(t, c)| t == table && c == column)
 }
 
 /// The migration directories of `brain.db`: `store`, and `brain_<namespace>` for the others.
@@ -2131,6 +2140,10 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         // Only a column added just before may be filled, in its own table, and nothing beside it.
         "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET posted = NULL;",
         "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = 1, posted = NULL;",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = '(', posted = NULL;",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = \"(\", posted = NULL;",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = 1 /* ( */, posted = NULL;",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = '--', posted = NULL;",
         "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE gaps SET x = 1;",
         "UPDATE slips SET x = 1; ALTER TABLE slips ADD COLUMN x TEXT;",
         "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE OR REPLACE slips SET x = 1;",

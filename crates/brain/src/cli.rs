@@ -1377,8 +1377,12 @@ fn slips_cmd(
                         k => k.to_string(),
                     };
                     let mut line = format!(
-                        "{day}  {kind}  {} asked {} in {}: {}",
-                        s.asker, s.owes, s.room, s.title
+                        "{day}  {}  {kind}  {} asked {} in {}: {}",
+                        s.state.as_str(),
+                        s.asker,
+                        s.owes,
+                        s.room,
+                        s.title
                     );
                     if let Some(what) = &s.what {
                         line.push_str(&format!("  ({what})"));
@@ -2414,9 +2418,6 @@ fn status(
         callers::Asker::Person
     );
     let floors = floor_cmd::status_lines(&idx, person)?;
-    let failed_asks = activity(dirs)
-        .and_then(|a| slips::failed_line(&a))
-        .unwrap_or_else(|e| Some(format!("the unread asks cannot be read: {e:#}")));
     if as_json {
         let mut v = json!({
             "daemon": daemon,
@@ -2449,9 +2450,6 @@ fn status(
         // Only where there is something to say, so a brain with no floors answers as before.
         if !floors.is_empty() {
             v["floors"] = json!(floors);
-        }
-        if let Some(line) = &failed_asks {
-            v["unread_asks_failed"] = json!(line);
         }
         println!("{}", serde_json::to_string_pretty(&v)?);
         said();
@@ -2540,7 +2538,6 @@ fn status(
         Err(e) => lines.push(sessions::unreadable(e)),
     }
     lines.extend(config.out_of_bounds());
-    lines.extend(failed_asks);
     lines.extend(config.guard.status());
     // Only what `connect` wrote can be seen, not whether Claude Code still runs it.
     if !plugin::any_written(dirs) {
