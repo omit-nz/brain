@@ -475,11 +475,11 @@ pub(crate) fn build_index(
         if db::has_table(&from, "session_exchanges")? {
             // A step added since the old file was written is run on it first.
             drop(db::open(
-                &data.join(files::CACHE),
+                &cache,
                 sessions::CACHE_SESSIONS_MIGRATIONS,
                 Durability::Normal,
             )?);
-            sessions::carry(&idx.conn, &data.join(files::CACHE))?;
+            sessions::carry(&idx.conn, &cache)?;
         }
         // A rebuild holds what the old file took from an earlier release's copies.
         if fold::has_taken(&from)? {
@@ -506,7 +506,7 @@ pub(crate) fn build_index(
     )?;
     abort_at("index-built");
     let built = data.join(files::building(files::CACHE));
-    db::seal(idx.conn, &built, &data.join(files::CACHE))?;
+    db::seal(idx.conn, &built, &cache)?;
     Ok(kept)
 }
 

@@ -131,6 +131,7 @@ fn an_open_sqlite_refuses_says_the_threads_last_error() {
     let opening = format!("opening {}", path.display());
     assert!(said.starts_with(&opening), "{said}");
     assert!(!said.contains("(system error "), "{said}");
+    assert!(!said.contains("(last system error 0)"), "{said}");
     // Windows may have cleared its last error by then, and none is said.
     #[cfg(unix)]
     assert!(

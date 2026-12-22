@@ -129,7 +129,8 @@ pub fn install_system_calls() {
 }
 
 /// An open SQLite refused, with the thread's last error as it was straight after. SQLite's own
-/// number for it went with the connection, and closing that may have made a later one: a hint.
+/// number for it went with the connection. This may be a later one, made by closing that, or an older
+/// one, when no system call of the open failed: a hint.
 struct Refused {
     error: rusqlite::Error,
     system: Option<i32>,

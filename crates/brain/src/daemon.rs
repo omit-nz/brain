@@ -1027,17 +1027,23 @@ fn reports_within(
     events: &mut Vec<DebounceEventResult>,
 ) -> bool {
     let deadline = Instant::now() + wait;
+    let time_left = || deadline.saturating_duration_since(Instant::now());
+    // How many of `events` have been looked at. A deaf watch may have dropped some of them since.
+    let mut seen = 0;
     loop {
         // Read before the queue is, so what was queued by the deadline is always read after it.
-        let left = deadline.saturating_duration_since(Instant::now());
+        let left = time_left();
         take_at_most(MOST_QUEUED, rx, events);
-        if events.iter().any(|e| e.is_ok() && matters(root, e)) {
+        let mut unseen = events.iter().skip(seen);
+        if unseen.any(|e| e.is_ok() && matters(root, e)) {
             return true;
         }
+        seen = events.len();
         if left.is_zero() {
             return false;
         }
-        match rx.recv_timeout(left) {
+        // Asked again, since the reading took some of it.
+        match rx.recv_timeout(time_left()) {
             Ok(event) => events.push(event),
             // The next turn reads the queue once more: a report may have come as time ran out.
             Err(RecvTimeoutError::Timeout) => {}
