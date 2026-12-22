@@ -137,7 +137,7 @@ fn set_environment() -> anyhow::Result<()> {
 /// How much of a note's text a model is given. A tokenizer reads all it gets before it cuts to the
 /// model's window, at a cost in memory far above the text's size. This is over a hundred bytes a
 /// token of a 512 token window, so what is cut off is past it, unless the text runs to more bytes a
-/// token than that: long rules, emoji or unbroken strings.
+/// token than that, as symbols and long unspaced runs can.
 pub(crate) const READ_BYTES: usize = 64 * 1024;
 
 /// The part of `text` a model is given.
