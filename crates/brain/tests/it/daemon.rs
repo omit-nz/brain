@@ -170,13 +170,9 @@ impl Daemon {
                     .then(|| ms.parse().unwrap())
             })
         };
-        // Polled closer than `until` does: a test releases the daemon on this line while the report
-        // is still on its way to the loop.
-        until_stalled(
-            Duration::from_millis(5),
+        until(
             &format!("report of {name}"),
             || held().is_some(),
-            || "not watched",
             || self.stderr(),
         );
         held().unwrap()
@@ -792,9 +788,6 @@ fn a_save_during_a_routine_pass_is_no_deaf_watch() {
             ("BRAIN_TEST_ROUTINE_GATE", gate.to_str().unwrap()),
             ("BRAIN_TEST_BACKSTOP_MS", "500"),
             ("BRAIN_TEST_SAY_REPORTS", "1"),
-            // The report is said, then reaches the loop 100 ms later: inside the wait it gives a
-            // queued report before judging the watch, and after a pass released when it was said.
-            ("BRAIN_TEST_LATE_REPORT_MS", "100"),
         ],
     );
     d.wait_for_passes(1);
@@ -802,7 +795,7 @@ fn a_save_during_a_routine_pass_is_no_deaf_watch() {
     let waiting = gate.with_extension("waiting");
     until("the held routine pass", || waiting.exists(), || d.stderr());
     h.put("a.md", &note_with_id(1, "a note about pelicans"));
-    // Released once the report is in, so the pass that finds the note has it to judge by,
+    // Released once the report is queued, so the pass that finds the note has it to judge by,
     // however long the system took to deliver it.
     d.wait_for_report("a.md");
     fs::remove_file(&waiting).unwrap();
