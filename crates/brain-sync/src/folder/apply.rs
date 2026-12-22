@@ -86,11 +86,14 @@ pub fn apply(
         held: false,
         listed: HashMap::new(),
     };
-    run.names = run
+    let held: Vec<_> = run
         .rows
         .values()
-        .map(|row| (fold(&row.path), row.file))
+        .map(|r| (r.file, r.path.clone()))
         .collect();
+    for (file, path) in held {
+        run.promise(file, &path);
+    }
     run.settle_renames()?;
     run.settle_copies()?;
     let changed = last_of_each(&pulled.applied);
@@ -159,8 +162,9 @@ struct Run<'a> {
     shared: Shared,
     log: Id,
     rows: HashMap<Id, FileRow>,
-    /// The folded form of every name promised to a file, and which.
-    names: HashMap<String, Id>,
+    /// The folded form of every name promised to a file, and to which: more than one where the
+    /// disk tells apart two names that fold alike.
+    names: HashMap<String, HashSet<Id>>,
     /// Where the person renamed a file to, before this computer has sent the rename.
     renamed: HashMap<Id, String>,
     writes: Vec<Write>,
@@ -251,8 +255,8 @@ impl Run<'_> {
         let unseen = self.rows.values().filter(|row| !seen.contains(&row.file));
         self.renamed = renames(&self.shared, unseen, &new).1;
         // No other file of this pull is given a name the person gave one.
-        for (file, path) in &self.renamed {
-            self.names.insert(fold(path), *file);
+        for (file, path) in self.renamed.clone() {
+            self.promise(file, &path);
         }
         Ok(())
     }
@@ -358,7 +362,7 @@ impl Run<'_> {
         }
         self.record(row.file, &path, row.version, body, row.origin)?;
         self.release(row.file, &row.path);
-        self.names.insert(fold(&path), row.file);
+        self.promise(row.file, &path);
         if let Some(held) = self.rows.get_mut(&row.file) {
             held.path = path;
             held.written = true;
@@ -366,11 +370,14 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Frees the name `file` held.
+    fn promise(&mut self, file: Id, path: &str) {
+        self.names.entry(fold(path)).or_default().insert(file);
+    }
+
+    /// Frees the name `file` held. Another file that holds it too still does.
     fn release(&mut self, file: Id, path: &str) {
-        let name = fold(path);
-        if self.names.get(&name) == Some(&file) {
-            self.names.remove(&name);
+        if let Some(held) = self.names.get_mut(&fold(path)) {
+            held.remove(&file);
         }
     }
 
@@ -389,7 +396,7 @@ impl Run<'_> {
             None => new_id()?,
         };
         self.record(file, path, 0, body, Origin::Local)?;
-        self.names.insert(fold(path), file);
+        self.promise(file, path);
         Ok(true)
     }
 
@@ -432,7 +439,7 @@ impl Run<'_> {
     fn taken(&self, file: Id, path: &str) -> bool {
         self.names
             .get(&fold(path))
-            .is_some_and(|held| *held != file)
+            .is_some_and(|held| held.iter().any(|other| *other != file))
     }
 
     /// Leaves `file` out of this pull. A row still unwritten is settled as the disk has it, or
@@ -543,7 +550,7 @@ impl Run<'_> {
         if let Some(now) = now.as_deref().filter(|now| !ours(now)) {
             self.keep_copy(file, &at, now, last.at_ms)?;
         }
-        self.names.insert(fold(&path), file);
+        self.promise(file, &path);
         let intent = Intent {
             file,
             path,

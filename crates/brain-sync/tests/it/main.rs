@@ -10,6 +10,7 @@ mod log;
 mod pass;
 mod recovery;
 mod renamed;
+mod same_name;
 mod state;
 mod support;
 mod threads;
