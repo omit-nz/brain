@@ -94,6 +94,7 @@ none
   2. People wiring (`person` and `person_tell`): branch `feat/people-wiring` (head `9bcfdc57`, 6 Dec). It is not on main: its PR 90 merged into `feat/meet-watch`, whose own PR 61 was closed unmerged, and the chain is 55 commits ahead of main. It needs a fresh PR from `feat/people-wiring` after merging main in, and review. No owner yet. Needed before Task 1's door tests and before Task 5 (it rewrites `consent.rs`).
   3. CRM design spec: branch `worktree-brain-crm-spec` (head `f25b2072`, 7 Dec), docs only, no PR. It needs a docs PR to main. No owner yet. Needed so the plan's **Spec:** path exists.
 - The folder policy build: Task 1 uses its `Asker::meets`, `DOORS` and the `[floors]` shape (config shape, no `floor_id` column).
+- Client details kept per company (legal name, kind, trading name, business number, address, registration number, signers, billing): whatever takes over the old CRM must be able to read that record. Stated 22 Dec; its shape is not settled, and this plan does not build it.
 - The service-side plan (a separate document in the service's own repo): consumes Task 6's outbox lines, Task 8's in-lines and Task 6b's ask. `docs/crm-bridge.md` is the only thing the two plans share.
 - The hosted side that will answer the ask for a service on a hosted platform: it calls the same function and keeps the wire contract of Task 6b.
 
