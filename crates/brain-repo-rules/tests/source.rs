@@ -1277,6 +1277,54 @@ fn only_brain_lists_an_http_client() {
     }
 }
 
+/// No source reaches the client side of hyper or hyper-util. The manifests alone cannot say so:
+/// `reqwest` turns the client features on for the whole build. A glob or another name for either
+/// crate would hide the reach, so those are refused too.
+fn hyper_clients(sources: &[Source]) -> Vec<String> {
+    let reaches = |text: &str, krate: &str| {
+        let grouped = text.match_indices(&format!("{krate}::{{")).any(|(at, _)| {
+            let group = text[at..].split(';').next().unwrap_or_default();
+            ["client", "self as", "*"].iter().any(|n| names(group, n))
+        });
+        grouped
+            || ["::client", "::*", " as "]
+                .iter()
+                .any(|n| names(text, &format!("{krate}{n}")))
+    };
+    sources
+        .iter()
+        .filter(|s| {
+            // However it is spaced or broken into lines.
+            let mut text = s.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            for (spaced, tight) in [(" ::", "::"), (":: ", "::")] {
+                text = text.replace(spaced, tight);
+            }
+            reaches(&text, "hyper") || reaches(&text, "hyper_util")
+        })
+        .map(|s| format!("{}: reaches a hyper client", s.path))
+        .collect()
+}
+
+#[test]
+fn no_source_reaches_a_hyper_client() {
+    assert_eq!(hyper_clients(&repo_sources()), Vec::<String>::new());
+    let planted = |text| [src("brain", "crates/brain/src/a.rs", text)];
+    for reaching in [
+        "let c = hyper::client::conn::http1::handshake(io).await?;",
+        "use hyper_util::client::legacy::Client;",
+        "use ::hyper ::\n    client::conn;",
+        "use hyper::{\n    Method,\n    client::conn::http1,\n};",
+        "use hyper_util::{rt::{TokioIo, TokioTimer}, client::legacy::Client};",
+        "use hyper::*;",
+        "use hyper as web;",
+        "use hyper_util::{self as util, rt::TokioIo};",
+    ] {
+        assert_eq!(hyper_clients(&planted(reaching)).len(), 1, "{reaching}");
+    }
+    let fine = "use hyper::{Method, body::Bytes};\nuse hyper_util::rt::{TokioIo, TokioTimer};\nhyper::server::conn::http1::Builder::new();\nlet client = other::client::new();";
+    assert_eq!(hyper_clients(&planted(fine)), Vec::<String>::new());
+}
+
 #[test]
 fn no_model_endpoint_in_sources() {
     assert_eq!(model_doors(&repo_sources()), Vec::<String>::new());
