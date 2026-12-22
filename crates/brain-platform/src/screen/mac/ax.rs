@@ -115,13 +115,21 @@ pub(super) fn trusted() -> bool {
     unsafe { AXIsProcessTrusted() }
 }
 
-/// The window app `pid` has focused, with every read of the app bounded by [`READ`].
+/// Bounds every read this process makes of any app by [`READ`]. A timeout set on the
+/// system-wide element applies to every element; one set on an app's element reaches no
+/// element under it.
+pub(super) fn bound_reads() {
+    // SAFETY: the system-wide element makes no call to an app.
+    let everything = unsafe { AXUIElement::new_system_wide() };
+    // SAFETY: a valid element and a plain number.
+    unsafe { everything.set_messaging_timeout(READ) };
+}
+
+/// The window app `pid` has focused.
 pub(super) fn focused_window(pid: i32) -> Option<CFRetained<AXUIElement>> {
     // SAFETY: creating an element for a pid makes no call to the app; one that has gone
     // answers every read with an error.
     let app = unsafe { AXUIElement::new_application(pid) };
-    // SAFETY: a valid element and a plain number.
-    unsafe { app.set_messaging_timeout(READ) };
     value(&app, FOCUSED_WINDOW)
         .ok()??
         .downcast::<AXUIElement>()

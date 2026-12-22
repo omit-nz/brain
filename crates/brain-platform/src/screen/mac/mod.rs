@@ -70,6 +70,7 @@ pub struct MacProbe<M: Mac> {
 impl MacProbe<System> {
     /// The probe for this Mac, or why there can be none.
     pub fn open() -> Result<MacProbe<impl Mac>, Unavailable> {
+        ax::bound_reads();
         let var = |name: &str| std::env::var_os(name);
         MacProbe::with(System, Osascript::from_var(var))
     }
