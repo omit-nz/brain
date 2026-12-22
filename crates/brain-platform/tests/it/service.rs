@@ -436,6 +436,22 @@ fn a_refused_end_says_why() {
     assert_eq!(asked, 2, "{calls:?}");
 }
 
+/// A task that stops by itself first leaves nothing to end, and the refusal is no failure.
+#[cfg(windows)]
+#[test]
+fn a_refused_end_of_a_task_that_has_stopped_is_no_failure() {
+    let stub = Stub::new("exit /b 0");
+    stub.start(Item::Daemon).unwrap();
+    stub.answers(
+        "if \"%1\"==\"/state\" if not exist ended echo 4\r\n\
+         if \"%1\"==\"/end\" (echo x>ended& echo refused>&2& exit /b 5)\r\n\
+         exit /b 0",
+    );
+    stub.calls();
+    assert!(stub.items().restart_if_loaded(Item::Daemon, false).unwrap());
+    assert!(stub.calls().contains(&"/run /tn brain".to_string()));
+}
+
 /// launchd keeps an agent loaded once it has ended, so loaded is not running.
 #[cfg(target_os = "macos")]
 #[test]
