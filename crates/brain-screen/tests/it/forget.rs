@@ -9,6 +9,8 @@ use cbc::cipher::block_padding::NoPadding;
 use cbc::cipher::{BlockModeDecrypt, KeyIvInit};
 use rusqlite::Connection;
 
+use brain_screen::{LONGEST_SECS, SAMPLE_SECS};
+
 use crate::store::{Opened, file, open, raw, segment};
 
 const DAY: i64 = 86_400;
@@ -286,7 +288,7 @@ fn a_segment_left_open_closes_at_the_latest_it_ran() {
     let left = o.store.open_segment(&segment("left", "", 100)).unwrap();
     let done = o.store.open_segment(&segment("done", "", 200)).unwrap();
     o.store.close_segment(done, 260).unwrap();
-    // Left open last: it ran no longer than the longest stretch, 15 minutes.
+    // Left open last: a stretch's segment ran no longer than 15 minutes and one sample.
     let last = o.store.open_segment(&segment("last", "", 5_000)).unwrap();
     // Left open a minute ago: it ran until now at the latest, not into the future.
     let now = SystemClock.now().as_second();
@@ -316,7 +318,7 @@ fn a_segment_left_open_closes_at_the_latest_it_ran() {
         [
             (left, Some(200)),
             (done, Some(260)),
-            (last, Some(5_000 + 900)),
+            (last, Some(5_000 + LONGEST_SECS + SAMPLE_SECS)),
             (recent, ends[3].1),
             (ahead, Some(now + 3_600))
         ]
@@ -345,7 +347,9 @@ fn a_forget_reaches_a_segment_a_restart_closed() {
 ///
 /// The stores are drawn by a fixed xorshift: rows at random times with titles of random length,
 /// then one delete. Of the first 175 draws these four left a deleted title in the file before
-/// the store vacuumed; each is built and checked.
+/// the store vacuumed; each is built and checked. The same rows deleted with `secure_delete` and
+/// a checkpoint but no vacuum must still leave one in at least one of them, or a change to SQLite
+/// or the schema has moved the layout and the draws no longer test the vacuum.
 #[test]
 fn a_delete_reaches_bytes_a_page_rebuild_left() {
     let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -356,6 +360,7 @@ fn a_delete_reaches_bytes_a_page_rebuild_left() {
         (state % m) as i64
     };
     let token = |k: usize| format!("pelican{k:03}q");
+    let mut leaked_without_vacuum = false;
     for run in 0..175 {
         let n = 20 + draw(60);
         let rows: Vec<(i64, usize)> = (0..n)
@@ -366,12 +371,32 @@ fn a_delete_reaches_bytes_a_page_rebuild_left() {
         if ![34, 99, 166, 174].contains(&run) {
             continue;
         }
+        let fill = |o: &Opened| {
+            for (k, &(at, length)) in rows.iter().enumerate() {
+                let title = vec![token(k); length].join(" ");
+                let id = o.store.open_segment(&segment(&title, "", at)).unwrap();
+                o.store.close_segment(id, at + 1).unwrap();
+            }
+        };
+        let bare = open();
+        fill(&bare);
+        let conn = raw(&bare);
+        conn.execute(
+            "DELETE FROM screen_segments WHERE started_at >= ?1 AND started_at < ?2",
+            [from, to],
+        )
+        .unwrap();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        drop(conn);
+        let pages = plain_pages(&bare);
+        leaked_without_vacuum |= rows
+            .iter()
+            .enumerate()
+            .any(|(k, &(at, _))| (from..to).contains(&at) && holds(&pages, token(k).as_bytes()));
+
         let o = open();
-        for (k, &(at, length)) in rows.iter().enumerate() {
-            let title = vec![token(k); length].join(" ");
-            let id = o.store.open_segment(&segment(&title, "", at)).unwrap();
-            o.store.close_segment(id, at + 1).unwrap();
-        }
+        fill(&o);
         o.store.delete_range(from, to).unwrap();
         assert!(!o.store.purge_pending().unwrap());
         let (pages, wal) = (plain_pages(&o), plain_wal(&o));
@@ -389,6 +414,7 @@ fn a_delete_reaches_bytes_a_page_rebuild_left() {
             );
         }
     }
+    assert!(leaked_without_vacuum, "no draw leaks without the vacuum");
 }
 
 /// `[from, to)` with `from == to` holds no moment, so it deletes nothing.
@@ -461,12 +487,14 @@ fn a_forgotten_mark_leaves_its_stretch_unmarked() {
     o.store.close_segment(id, 900).unwrap();
     on(7, 900, 1_000);
     mark(&o, 850);
+    mark(&o, 950);
     raw(&o)
         .execute("UPDATE screen_segments SET marked = 1", [])
         .unwrap();
 
     o.store.delete_range(100, 200).unwrap();
     o.store.delete_range(500, 600).unwrap();
+    o.store.delete_range(940, 960).unwrap();
 
     let marked: Vec<(i64, i64, bool)> = raw(&o)
         .prepare("SELECT stretch_id, started_at, marked FROM screen_segments ORDER BY started_at")
@@ -482,7 +510,6 @@ fn a_forgotten_mark_leaves_its_stretch_unmarked() {
             (5, 300, false),
             (6, 600, true),
             (7, 800, false),
-            (7, 900, false)
         ]
     );
 }
@@ -578,4 +605,104 @@ fn a_mark_on_an_open_segment_outlives_a_delete() {
         ),
         1
     );
+}
+
+fn stretch_marks(o: &Opened) -> Vec<(i64, bool)> {
+    raw(o)
+        .prepare("SELECT started_at, marked FROM screen_segments ORDER BY started_at")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+/// A gated window has no stretch and stays on screen as long as it is in front, so the segment a
+/// dead daemon left open ends at the next start or now, not 15 minutes in, and a forget of the
+/// time after reaches it.
+#[test]
+fn a_gated_segment_left_open_closes_at_the_next_start_or_now() {
+    let o = open();
+    let mut gated = segment("", "", 1_000);
+    gated.private = true;
+    gated.stretch_id = None;
+    o.store.open_segment(&gated).unwrap();
+    let next = o.store.open_segment(&segment("next", "", 8_210)).unwrap();
+    o.store.close_segment(next, 8_300).unwrap();
+    o.store.close_left_open().unwrap();
+    let end: i64 = raw(&o)
+        .query_row(
+            "SELECT ended_at FROM screen_segments WHERE private",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(end, 8_210);
+    assert_eq!(o.store.delete_range(4_600, 8_200).unwrap(), 1);
+}
+
+/// A stretch's last sample can come just before 15 minutes, and its segment closes a sample
+/// after, so one left open runs up to 15 minutes and one sample.
+#[test]
+fn a_stretch_left_open_runs_up_to_a_sample_past_15_minutes() {
+    let o = open();
+    o.store.open_segment(&segment("s", "", 1_000)).unwrap();
+    o.store.close_left_open().unwrap();
+    assert_eq!(o.store.delete_range(1_909, 2_500).unwrap(), 1);
+}
+
+/// An open segment with a stretch ran no longer than its longest, so a forget after that leaves
+/// it however long ago the daemon died; a gated one has no such end, and goes.
+#[test]
+fn an_open_stretch_is_bounded_by_its_longest_and_a_gated_one_is_not() {
+    let o = open();
+    o.store.open_segment(&segment("s", "", 1_000)).unwrap();
+    let mut gated = segment("", "", 1_000);
+    gated.private = true;
+    gated.stretch_id = None;
+    o.store.open_segment(&gated).unwrap();
+    assert_eq!(o.store.delete_range(1_910, 5_000).unwrap(), 1);
+    assert_eq!(
+        count(
+            &raw(&o),
+            "SELECT count(*) FROM screen_segments WHERE NOT private"
+        ),
+        1
+    );
+    assert_eq!(o.store.delete_range(1_909, 5_000).unwrap(), 1);
+    assert_eq!(count(&raw(&o), "SELECT count(*) FROM screen_segments"), 0);
+}
+
+/// A forget that takes a marked stretch's last segment but none of its marks leaves the stretch
+/// marked: the mark at 1,500 is outside the span and stays.
+#[test]
+fn a_forget_beside_a_mark_keeps_its_stretch_marked() {
+    let o = open();
+    for (from, to) in [(1_000, 1_300), (1_350, 2_000)] {
+        let mut s = segment("s", "", from);
+        s.stretch_id = Some(5);
+        let id = o.store.open_segment(&s).unwrap();
+        o.store.close_segment(id, to).unwrap();
+    }
+    mark(&o, 1_500);
+    raw(&o)
+        .execute("UPDATE screen_segments SET marked = 1", [])
+        .unwrap();
+    assert_eq!(o.store.delete_range(1_600, 2_500).unwrap(), 1);
+    assert_eq!(stretch_marks(&o), [(1_000, true)]);
+}
+
+/// A mark folded while its segment was open can lie past the end the segment got; a forget that
+/// takes nothing near it leaves its stretch marked.
+#[test]
+fn a_forget_elsewhere_leaves_every_mark() {
+    let o = open();
+    let id = o.store.open_segment(&segment("s", "", 100)).unwrap();
+    o.store.close_segment(id, 110).unwrap();
+    mark(&o, 118);
+    raw(&o)
+        .execute("UPDATE screen_segments SET marked = 1", [])
+        .unwrap();
+    assert_eq!(o.store.delete_range(90_000, 90_100).unwrap(), 0);
+    assert_eq!(stretch_marks(&o), [(100, true)]);
 }

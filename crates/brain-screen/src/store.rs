@@ -16,6 +16,8 @@ use crate::types::{Kind, Never, NewSegment};
 
 mod forget;
 
+pub use forget::{LONGEST_SECS, SAMPLE_SECS};
+
 pub const MIGRATIONS: &Migrations = &Migrations {
     namespace: "screen",
     steps: &[(

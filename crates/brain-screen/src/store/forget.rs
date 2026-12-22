@@ -16,14 +16,24 @@ use super::{Store, seconds};
 const CHECKPOINT_RETRIES: u32 = 10;
 const CHECKPOINT_PAUSE: Duration = Duration::from_millis(100);
 
-/// The longest a stretch runs, in seconds: a segment left open ran no longer.
-const LONGEST_STRETCH: i64 = 15 * 60;
+/// The longest a stretch runs, in seconds, and how often the capture job samples the window in
+/// front. It ends a stretch at the first sample at or past `LONGEST_SECS` and closes a segment up
+/// to one sample after its last, so a stretch's segment runs no longer than their sum. The capture
+/// job takes these, not numbers of its own.
+pub const LONGEST_SECS: i64 = 15 * 60;
+pub const SAMPLE_SECS: i64 = 10;
+
+/// The latest a stretch's segment ends after it starts. A gated window's segment has no stretch
+/// and runs as long as the window is in front, so it has no such end.
+const LONGEST_SEGMENT: i64 = LONGEST_SECS + SAMPLE_SECS;
 
 impl Store {
     /// Deletes every segment that overlaps `[from, to)`, whole, and every mark in it, in one
     /// transaction; how many segments went. `from` and `to` are seconds since 1970. A segment with
-    /// no length at `from` is in it, and an empty span holds nothing. A stretch whose last mark
-    /// went is no longer marked. Once the delete commits it is not reported as failed: a vacuum or
+    /// no length at `from` is in it, and an empty span holds nothing. A stretch's segment still
+    /// open overlaps up to the longest it can have run, a gated one up to now. A stretch whose
+    /// last mark this delete took is no longer marked; a mark elsewhere leaves every stretch as
+    /// it was. Once the delete commits it is not reported as failed: a vacuum or
     /// checkpoint that cannot finish leaves a `screen_purges` row for the next delete or expiry.
     pub fn delete_range(&self, from: i64, to: i64) -> rusqlite::Result<usize> {
         let (from, to) = (seconds(from)?, seconds(to)?);
@@ -35,24 +45,38 @@ impl Store {
         }
         let mut gone = 0;
         self.deleting(|tx| {
+            // Read before anything goes: the stretches a mark in the span falls on, less those a
+            // mark outside it falls on too, each as the stretch was.
+            let unmarked: Vec<i64> = tx
+                .prepare(
+                    "SELECT DISTINCT t.stretch_id FROM screen_marks m JOIN screen_segments t
+                     ON NOT t.private AND t.started_at <= m.at
+                        AND m.at <= COALESCE(t.ended_at, m.at)
+                     WHERE m.at >= ?1 AND m.at < ?2 AND t.stretch_id IS NOT NULL
+                     AND NOT EXISTS (
+                         SELECT 1 FROM screen_marks o JOIN screen_segments u
+                         ON u.stretch_id = t.stretch_id AND NOT u.private
+                            AND u.started_at <= o.at AND o.at <= COALESCE(u.ended_at, o.at)
+                         WHERE o.at < ?1 OR o.at >= ?2)",
+                )?
+                .query_map([from, to], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
             gone = tx.execute(
                 "DELETE FROM screen_segments WHERE ?1 < ?2 AND started_at < ?2
-                 AND (ended_at IS NULL OR ended_at > ?1 OR started_at >= ?1)",
-                [from, to],
+                 AND (ended_at > ?1 OR started_at >= ?1 OR (ended_at IS NULL
+                      AND (stretch_id IS NULL OR started_at + ?3 > ?1)))",
+                [from, to, LONGEST_SEGMENT],
             )?;
             let marks = tx.execute(
                 "DELETE FROM screen_marks WHERE at >= ?1 AND at < ?2",
                 [from, to],
             )?;
-            // A stretch keeps its mark while a mark still falls on one of its segments.
-            tx.execute(
-                "UPDATE screen_segments SET marked = 0
-                 WHERE marked = 1 AND NOT EXISTS (
-                     SELECT 1 FROM screen_marks m JOIN screen_segments t
-                     ON t.stretch_id = screen_segments.stretch_id AND NOT t.private
-                     WHERE t.started_at <= m.at AND m.at <= COALESCE(t.ended_at, m.at))",
-                [],
-            )?;
+            for stretch in &unmarked {
+                tx.execute(
+                    "UPDATE screen_segments SET marked = 0 WHERE stretch_id = ?1",
+                    [stretch],
+                )?;
+            }
             Ok(gone + marks)
         })?;
         Ok(gone)
@@ -77,18 +101,19 @@ impl Store {
     }
 
     /// Ends every segment a daemon that died left open at the latest it can have run: the longest
-    /// stretch after its start, the next segment's start, or now, whichever comes first. Too late
+    /// a stretch's segment runs after its start, the next segment's start, or now, whichever comes
+    /// first. A gated window's segment has no stretch, so only the next start or now ends it. Too late
     /// an end deletes a little more when asked; too early a one keeps what a forget asked to go.
     /// How many. The capture job calls it when it starts, before its first sample.
     pub fn close_left_open(&self) -> rusqlite::Result<usize> {
         self.conn.execute(
             "UPDATE screen_segments AS s SET ended_at = max(s.started_at, min(
-                 s.started_at + ?1,
+                 CASE WHEN s.stretch_id IS NULL THEN ?2 ELSE s.started_at + ?1 END,
                  (SELECT min(t) FROM (SELECT n.started_at AS t FROM screen_segments n
                                       WHERE n.started_at > s.started_at
                                       UNION ALL SELECT ?2))))
              WHERE ended_at IS NULL",
-            [LONGEST_STRETCH, SystemClock.now().as_second()],
+            [LONGEST_SEGMENT, SystemClock.now().as_second()],
         )
     }
 
@@ -155,7 +180,8 @@ impl Store {
     }
 
     /// A writer holding the lock makes the vacuum busy and a reader makes the checkpoint busy;
-    /// either is tried again. A vacuum that fails otherwise is an error, and the purge stays.
+    /// either is tried again. A vacuum that fails otherwise is an error, and the purge stays; the
+    /// WAL is still checkpointed first, so the zeroed cells reach the file and the WAL empties.
     fn vacuum_and_empty(&self) -> anyhow::Result<bool> {
         let mut vacuumed = false;
         for attempt in 0..=CHECKPOINT_RETRIES {
@@ -166,7 +192,10 @@ impl Store {
                 match self.conn.execute_batch("VACUUM") {
                     Ok(()) => vacuumed = true,
                     Err(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => continue,
-                    Err(e) => return Err(e.into()),
+                    Err(e) => {
+                        let _ = db::wal_emptied(&self.conn, "main");
+                        return Err(e.into());
+                    }
                 }
             }
             if db::wal_emptied(&self.conn, "main")? {
@@ -221,8 +250,11 @@ mod tests {
             .conn
             .set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0)
             .unwrap();
+        let wal = std::path::PathBuf::from(format!("{}-wal", store.conn.path().unwrap()));
+        assert!(std::fs::metadata(&wal).unwrap().len() > 0);
         assert!(store.retry_pending_purge().is_err());
         assert!(store.purge_pending().unwrap());
+        assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
     }
 
     /// A writer holding the lock a moment makes the vacuum busy, and it is tried again.

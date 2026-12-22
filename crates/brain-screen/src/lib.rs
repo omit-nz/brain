@@ -9,5 +9,5 @@ mod types;
 
 pub use keys::{Keys, SystemKeys};
 pub use scrub::{scrub_title, scrub_url};
-pub use store::{MIGRATIONS, Store};
+pub use store::{LONGEST_SECS, MIGRATIONS, SAMPLE_SECS, Store};
 pub use types::{Kind, Never, NewSegment};
