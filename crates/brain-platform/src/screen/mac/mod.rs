@@ -166,7 +166,8 @@ impl<M: Mac> MacProbe<M> {
 
     /// Whether a web host's window may hold a password field. Its tree may be partial, so a
     /// walk that finds none counts only once it saw the web content and the window was first
-    /// asked on an earlier sample. An Electron app is asked to build its tree at the first ask.
+    /// asked on an earlier sample. An Electron app is asked to build its tree at the first ask,
+    /// and again on each later sample that sees no web area.
     /// An app whose bundle could not be read may carry any engine, so it always gates.
     fn web_password(&mut self, app: &Frontmost) -> bool {
         let (Ok(engine), Some((window, id))) = (self.mac.embedded_web(app.pid), self.window(app))
@@ -196,6 +197,11 @@ impl<M: Mac> MacProbe<M> {
             web.set(web.get() || has(ax::WEB_AREA));
             Ok(has(ax::SECURE_TEXT_FIELD))
         });
+        // An ask the app did not act on is made again, not latched for the window. Its answer
+        // is not read: an older Electron answers an error from a set that works.
+        if earlier && !web.get() && engine == Some(Embedded::Electron) {
+            self.mac.ask_for_tree(app.pid);
+        }
         !(matches!(found, Found::No) && web.get() && !empty.get() && earlier)
     }
 }

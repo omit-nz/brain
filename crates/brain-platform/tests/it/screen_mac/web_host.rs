@@ -171,3 +171,24 @@ fn an_app_whose_bundle_cannot_be_read_is_a_web_host_that_gates() {
     }
     assert_eq!(asks.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn an_electron_app_with_no_web_area_on_a_later_sample_is_asked_again() {
+    // An ask the app did not act on, or a tree it dropped, is asked again rather than the
+    // window gated until the focus moves.
+    let a = app("com.example.Chat");
+    let mac = FakeMac {
+        front: Some(a.clone()),
+        nodes: vec![node(&[("AXRole", "AXWindow")], &[])],
+        web: Ok(Some(Embedded::Electron)),
+        ..FakeMac::default()
+    };
+    let asks = mac.asks.clone();
+    let mut p = probe(mac);
+    for sample in 1..=2 {
+        p.screen_locked();
+        p.window_id(&a);
+        assert!(p.password_present(&a));
+        assert_eq!(asks.load(Ordering::SeqCst), sample);
+    }
+}
