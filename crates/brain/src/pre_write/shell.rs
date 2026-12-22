@@ -38,8 +38,9 @@ pub fn judge(
     let mut test = false;
     // A link that is removed or replaced, not written through, is itself, in the folder it is in.
     let itself = |path: &str| {
-        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-        format!("{}/{name}", resolve(folder))
+        // The slash stays on the folder: `D:` alone is not the root of the drive.
+        let (folder, name) = path.split_at(path.rfind('/').map_or(0, |at| at + 1));
+        format!("{}/{name}", resolve(folder).trim_end_matches(['/', '\\']))
     };
     let at = |word: &str, cwd: &str, resolve: &dyn Fn(&str) -> String| {
         let word = expand(&slashed(word), home);
@@ -65,7 +66,12 @@ pub fn judge(
         }
         let (name, rest) = named(&words);
         let [writes, removes, replaces] = written(name, rest);
-        let (leads, named) = (|w| at(w, &cwd, resolve), |w| at(w, &cwd, &itself));
+        let leads = |w: &str| at(w, &cwd, resolve);
+        // A word that ends in a slash is surely the folder a link leads to.
+        let named = |w: &str| match w.rsplit(['/', '\\']).next() {
+            Some("" | ".") => leads(w),
+            _ => at(w, &cwd, &itself),
+        };
         let kind = targets.into_iter().chain(writes).find_map(leads);
         // brain keeps no link, so one goes unless a file it keeps goes with it.
         let kind = kind.or_else(|| removes.into_iter().find_map(|w| named(w).and(leads(w))));
@@ -154,11 +160,8 @@ fn written<'a>(name: &str, rest: &[&'a str]) -> [Vec<&'a str>; 3] {
         "mv" => {
             let to = target.or_else(|| operands.pop());
             writes.extend(to);
-            // One thing moved onto a name takes its place, but for one that is surely a folder.
-            replaces.extend(to.filter(|to| {
-                let last = to.rsplit(['/', '\\']).next();
-                target.is_none() && operands.len() == 1 && !matches!(last, Some("" | "."))
-            }));
+            // One thing moved onto a name takes its place.
+            replaces.extend(to.filter(|_| target.is_none() && operands.len() == 1));
             removes = operands;
         }
         "cp" => writes.extend(target.or(operands.pop())),

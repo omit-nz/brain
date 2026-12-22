@@ -1021,3 +1021,37 @@ fn the_body_of_a_here_document_in_a_substitution_is_not_read() {
         ],
     );
 }
+
+#[test]
+fn a_link_with_a_slash_after_it_is_the_folder_it_leads_to() {
+    let said = |command: &str| {
+        let through = |p: &str| p.replace("/home/pat/shop/all", "/home/pat/notes/x");
+        let input = json!({ "command": command });
+        let payload = json!({"tool_name": "Bash", "tool_input": input, "cwd": SHOP});
+        decide(&guard(), &payload.to_string(), |_| false, through)
+    };
+    for command in ["rm -rf all/", "rm -rf 'all\\'", "mv all/ /tmp/old"] {
+        assert_eq!(said(command), Decision::Deny(Kind::Vault), "{command}");
+    }
+    assert_eq!(said("rm all"), Decision::Pass);
+}
+
+#[test]
+fn a_kept_folder_at_the_root_of_a_drive_or_a_disk_is_kept() {
+    let none = &[] as &[&Path];
+    let folders = [Path::new("//?/D:/notes"), Path::new("/kiln")];
+    let guard = Guard::new(Path::new(HOME), None, none, &folders, none);
+    // A drive with no slash is the folder the shell last had there.
+    let through = |p: &str| match p {
+        "D:" => "D:/work".to_string(),
+        "D:/" => "//?/D:/".to_string(),
+        "D:/notes" => "//?/D:/notes".to_string(),
+        p => p.to_string(),
+    };
+    for command in ["rm -rf D:/notes", "rm -rf /kiln", "sed -i s/a/b/ /kiln"] {
+        let input = json!({ "command": command });
+        let payload = json!({"tool_name": "Bash", "tool_input": input, "cwd": SHOP});
+        let said = decide(&guard, &payload.to_string(), |_| false, through);
+        assert_eq!(said, Decision::Deny(Kind::Folder), "{command}");
+    }
+}
