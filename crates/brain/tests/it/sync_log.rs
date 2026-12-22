@@ -964,38 +964,49 @@ fn a_computer_removed_while_saves_went_on_still_learns_it() {
     assert_eq!(pulled.unwrap_err(), SyncError::Removed);
 }
 
-#[test]
-fn an_epoch_the_relay_raised_alone_is_caught_up_by_an_owner() {
-    let w = World::new();
-    w.first.sync(&w.relay).unwrap();
-    w.second.sync(&w.relay).unwrap();
-    for epoch in 2..=6 {
+/// Raises the relay's epoch of the folder to `last` with writes of the access list alone, one
+/// number a write, which is the most it takes.
+fn raise_alone(w: &World, last: u32) {
+    let write = |raised: u32| {
         let now: AccessState = get(&w.relay, &w.first, FOLDER, "access");
         let write = Commit {
             entries: Vec::new(),
             access: Some(AccessWrite {
                 replaces: now.version,
-                epoch,
+                epoch: now.epoch + raised,
                 keys: now.keys,
             }),
         };
-        let reply = send(
-            &w.relay,
-            &w.first,
-            FOLDER,
-            "entries",
-            Method::Post,
-            write.to_bytes(),
-        );
-        assert_eq!(reply.status, 200);
+        let body = write.to_bytes();
+        let reply = send(&w.relay, &w.first, FOLDER, "entries", Method::Post, body);
+        (now.epoch + raised, reply.status)
+    };
+    assert_eq!(write(2).1, 400);
+    loop {
+        let (epoch, status) = write(1);
+        assert_eq!(status, 200);
+        if epoch == last {
+            return;
+        }
     }
+}
 
-    w.first.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
+#[test]
+fn an_epoch_the_relay_raised_alone_is_caught_up_by_an_owner() {
+    // One stolen computer can make any number of such writes before it is removed.
+    for last in [6, 100] {
+        let w = World::new();
+        w.first.sync(&w.relay).unwrap();
+        w.second.sync(&w.relay).unwrap();
+        raise_alone(&w, last);
 
-    let epochs: Vec<u32> = w.entries(FOLDER).iter().map(|e| e.epoch).collect();
-    assert_eq!(epochs, [1, 6, 6]);
-    // The other computer reads the catch up from its own wrap.
-    assert_eq!(bodies(&w.second.sync(&w.relay).unwrap()), ["one"]);
+        w.first.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
+
+        let epochs: Vec<u32> = w.entries(FOLDER).iter().map(|e| e.epoch).collect();
+        assert_eq!(epochs, [1, last, last]);
+        // The other computer reads the catch up from its own wrap.
+        assert_eq!(bodies(&w.second.sync(&w.relay).unwrap()), ["one"]);
+    }
 }
 
 /// `log_keys` gives no key for a rotation whose back link is bad. Where a good one later starts
@@ -1380,10 +1391,12 @@ fn a_folder_is_not_written_before_the_team_log_is_read() {
 }
 
 #[test]
-fn an_epoch_far_past_the_logs_is_not_followed() {
+fn an_epoch_near_the_last_number_is_not_followed() {
     let w = World::new();
     w.first.sync(&w.relay).unwrap();
-    w.relay.claims_epoch.store(66, Ordering::SeqCst);
+    w.relay
+        .claims_epoch
+        .store(u32::MAX / 2 + 1, Ordering::SeqCst);
 
     let pushed = w.first.push(&w.relay, &[put(1, "a.md", "one")]);
 
