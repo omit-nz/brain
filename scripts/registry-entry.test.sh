@@ -18,8 +18,9 @@ case "$1 $2" in
   "api repos/example/repo/actions/workflows/release.yml/runs?branch=v1.2.3&event=push&per_page=1")
     cat "$FIXTURES/runs.json"
     ;;
+  "api repos/example/repo/commits/tags/v1.2.3") echo c0ffee ;;
   "attestation verify")
-    [[ "$*" == *"--signer-workflow example/repo/.github/workflows/release.yml --source-ref refs/tags/v1.2.3" ]] &&
+    [[ "$3" == */brain-1.2.3.mcpb && "${*:4}" == "--repo example/repo --signer-workflow example/repo/.github/workflows/release.yml --source-ref refs/tags/v1.2.3 --source-digest c0ffee" ]] &&
       [ ! -f "$FIXTURES/unattested" ]
     ;;
   "release download")
@@ -31,7 +32,7 @@ case "$1 $2" in
       esac
       shift
     done
-    for name in "${names[@]}"; do cp "$FIXTURES/assets/$name" "$dir/"; done
+    for name in "${names[@]}"; do cp "$FIXTURES/assets/$name" "$dir/" 2>/dev/null || true; done
     ;;
   *) echo "gh stub: $*" >&2; exit 1 ;;
 esac
@@ -52,7 +53,7 @@ release() {
   jq -n --arg d "sha256:$sum" '{tag_name: "v1.2.3", assets: [{name: "brain-1.2.3.mcpb",
     browser_download_url: "https://example.invalid/v1.2.3/brain-1.2.3.mcpb", digest: $d}]}' \
     >"$FIXTURES/latest.json"
-  echo '{"workflow_runs":[{"conclusion":"success"}]}' >"$FIXTURES/runs.json"
+  echo '{"workflow_runs":[{"conclusion":"success","head_sha":"c0ffee"}]}' >"$FIXTURES/runs.json"
 }
 
 edit() { jq "$1" "$FIXTURES/latest.json" >"$work/edited" && mv "$work/edited" "$FIXTURES/latest.json"; }
@@ -114,8 +115,20 @@ touch "$FIXTURES/unattested"
 refuses "a bundle the release workflow did not build" v1.2.3 "not attested"
 
 release
-echo '{"workflow_runs":[{"conclusion":"failure"},{"conclusion":"success"}]}' >"$FIXTURES/runs.json"
+echo '{"workflow_runs":[{"conclusion":"failure","head_sha":"c0ffee"},{"conclusion":"success","head_sha":"c0ffee"}]}' >"$FIXTURES/runs.json"
 refuses "a newest release run that failed after an older pass" v1.2.3 "did not pass"
+
+release
+echo '{"workflow_runs":[{"conclusion":"success","head_sha":"0ld"}]}' >"$FIXTURES/runs.json"
+refuses "a passed run of the tag before it was made again" v1.2.3 "did not pass"
+
+release
+edit 'del(.assets[0].browser_download_url)'
+refuses "a bundle with no download link" v1.2.3 "no download link"
+
+release
+rm "$FIXTURES/assets/SHA256SUMS"
+refuses "a release with no SHA256SUMS" v1.2.3 "no SHA256SUMS"
 
 for answer in '' '{}' 'not json' '{"workflow_runs":[]}'; do
   release

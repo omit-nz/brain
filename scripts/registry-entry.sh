@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Writes the MCP Registry entry for a release from registry/server.json: version, link and
 # checksum come from the release itself. Only the release marked latest is listed, and only when
-# the tag's release run passed, the bundle, its SHA256SUMS line, GitHub's digest and its manifest
-# version agree, and the release workflow attested the bundle.
+# the release run of the tag's commit passed, the bundle, its SHA256SUMS line, GitHub's digest and
+# its manifest version agree, and the release workflow attested the bundle from that commit.
 #
 # Usage: registry-entry.sh <tag> <out>
 set -euo pipefail
@@ -20,15 +20,18 @@ latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")
 asset=$(jq -e --arg n "$bundle" '.assets[] | select(.name == $n)' <<<"$latest") ||
   die "$tag has no $bundle"
 # release.yml attests before it verifies, so only a passed run says the bundle was checked: the
-# tag's newest, since a tag made again has an older one.
+# tag's newest, on the commit the tag names now, since a tag made again has older ones.
+commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$tag" --jq .sha)
 runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?branch=$tag&event=push&per_page=1")
-jq -es '.[0].workflow_runs[0].conclusion == "success"' <<<"$runs" >/dev/null 2>&1 ||
+jq -es --arg c "$commit" '.[0].workflow_runs[0] | .conclusion == "success" and .head_sha == $c' \
+  <<<"$runs" >/dev/null 2>&1 ||
   die "the release run of $tag did not pass"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$bundle" --pattern SHA256SUMS \
   --dir "$work"
+[ -f "$work/SHA256SUMS" ] || die "$tag has no SHA256SUMS"
 
 if command -v sha256sum >/dev/null; then hash=(sha256sum); else hash=(shasum -a 256); fi
 sum=$("${hash[@]}" "$work/$bundle" | cut -d' ' -f1)
@@ -38,10 +41,12 @@ inside=$(unzip -p "$work/$bundle" manifest.json | jq -r .version)
 [[ $listed = "$sum" && $digest = "sha256:$sum" && $inside = "$version" ]] ||
   die "$bundle disagrees: file $sum, SHA256SUMS $listed, GitHub $digest, manifest $inside"
 gh attestation verify "$work/$bundle" --repo "$GITHUB_REPOSITORY" \
-  --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --source-ref "refs/tags/$tag" ||
+  --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --source-ref "refs/tags/$tag" \
+  --source-digest "$commit" ||
   die "$bundle is not attested as built by the release of $tag"
 
-jq --arg v "$version" --arg url "$(jq -r .browser_download_url <<<"$asset")" --arg sum "$sum" '
+url=$(jq -er .browser_download_url <<<"$asset") || die "$bundle has no download link"
+jq --arg v "$version" --arg url "$url" --arg sum "$sum" '
   .version = $v
   | .packages = [{ registryType: "mcpb", identifier: $url, fileSha256: $sum,
       transport: { type: "stdio" } }]' "$template" >"$out"

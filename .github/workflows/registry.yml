@@ -41,7 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
-          curl --retry 5 --retry-all-errors --proto '=https' -fsSL -o publisher.tgz \
+          curl --retry 5 --retry-all-errors --proto '=https' --proto-redir '=https' -fsSL -o publisher.tgz \
             https://github.com/modelcontextprotocol/registry/releases/download/v1.8.41/mcp-publisher_linux_amd64.tar.gz
           echo "19c312e8ca959461cdcd66dd64439a0cbfba0ba0ad546faf9ab2b69d66955821  publisher.tgz" | sha256sum -c -
           tar -xzf publisher.tgz mcp-publisher

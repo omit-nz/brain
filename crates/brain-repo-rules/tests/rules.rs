@@ -649,8 +649,22 @@ fn publishes_from_release_or_main(workflow: &str) -> Result<(), String> {
     }
     let guard = "github.event_name == 'release' || github.ref == 'refs/heads/main'";
     for (name, job) in docs[0]["jobs"].as_hash().ok_or("no jobs")? {
-        if may_ask(&job["permissions"]) && job["if"].as_str() != Some(guard) {
+        if !may_ask(&job["permissions"]) {
+            continue;
+        }
+        if job["if"].as_str() != Some(guard) {
             return Err(format!("{name:?} publishes without the guard"));
+        }
+        if job["permissions"].as_str() == Some("write-all") {
+            return Err(format!("{name:?} may write everything"));
+        }
+        let checks = |step: &Yaml| {
+            step["run"]
+                .as_str()
+                .is_some_and(|run| run.contains("scripts/registry-entry.sh"))
+        };
+        if !job["steps"].as_vec().is_some_and(|s| s.iter().any(checks)) {
+            return Err(format!("{name:?} publishes an unchecked entry"));
         }
     }
     Ok(())
@@ -666,6 +680,11 @@ fn the_registry_publishes_only_from_a_release_or_main() {
         (
             "  workflow_dispatch:\n",
             "  pull_request:\n  workflow_dispatch:\n",
+        ),
+        ("scripts/registry-entry.sh", "scripts/other.sh"),
+        (
+            "    permissions:\n      contents: read\n      actions: read\n      attestations: read\n      id-token: write\n",
+            "    permissions: write-all\n",
         ),
         ("[released]", "[published]"),
         ("[released]", "[released, published]"),
@@ -1203,6 +1222,7 @@ fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
         "SECURITY.md",
         "ARCHITECTURE.md",
         "mcpb/manifest.json",
+        "registry/server.json",
     ]
     .iter()
     .map(|page| root().join(page))
