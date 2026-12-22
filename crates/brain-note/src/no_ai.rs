@@ -7,7 +7,7 @@ use crate::frontmatter::Split;
 
 const TAG: &str = "no-ai";
 /// The key notes are tagged under, and the older one.
-const KEYS: [&str; 2] = ["tags", "tag"];
+pub const TAG_KEYS: [&str; 2] = ["tags", "tag"];
 /// Deeper than any note nests its frontmatter; past it the note is held back.
 const MAX_DEPTH: usize = 32;
 
@@ -63,14 +63,14 @@ fn walk(text: &str) -> Result<bool, ScanError> {
             Event::Alias(_) => return Ok(true),
             Event::Scalar(text, style, ..) => {
                 if depth == 1 && mapping && key_turn {
-                    watching = KEYS.iter().any(|key| key.eq_ignore_ascii_case(&text));
+                    watching = TAG_KEYS.iter().any(|key| key.eq_ignore_ascii_case(&text));
                     tag_keys += usize::from(watching);
                     // A merge key brings in the tag from a mapping that is not read here.
                     if text == "<<" {
                         return Ok(true);
                     }
                     // `Tags` may be read as the key by a reader that folds case.
-                    if tag_keys > 1 || (watching && !KEYS.contains(&text.as_str())) {
+                    if tag_keys > 1 || (watching && !TAG_KEYS.contains(&text.as_str())) {
                         return Ok(true);
                     }
                 } else if watching

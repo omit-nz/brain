@@ -2476,6 +2476,27 @@ fn a_posted_no_ai_post_is_said_to_be_posted_to_no_model() {
     }
 }
 
+/// The post-write hook tells a model that a tagged note's frontmatter says a key twice, and not
+/// which: the key is the note's own word. An untagged note's is named.
+#[test]
+fn a_key_written_twice_in_a_no_ai_note_is_not_named_to_a_model() {
+    let h = released();
+    for (rel, tag) in [("notes/held.md", " #no-ai"), ("notes/open.md", "")] {
+        h.put(
+            rel,
+            &format!("---\nquokkakey: a\nquokkakey: b\n---\nwords{tag}\n"),
+        );
+        let payload = json!({
+            "tool_name": "Write",
+            "tool_input": { "file_path": h.vault.path().join(rel) },
+            "tool_response": { "type": "create", "originalFile": null, "structuredPatch": [] },
+        });
+        let told = hook(&h, &["post-write"], &payload.to_string());
+        assert!(told.contains("written twice"), "{rel}: {told}");
+        assert_eq!(told.contains("quokkakey"), tag.is_empty(), "{rel}: {told}");
+    }
+}
+
 /// A correction tagged since the last pass, at the same size and time, is held back once its file
 /// is read: the name then answers with the note a model may read, as if the correction were gone.
 #[test]

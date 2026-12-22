@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use brain::fence::{TITLE_CHARS, escape};
 use brain_note::guard::{self, Finding, Hunk, Problem, Wrote};
-use brain_note::{Entry, Vault, rel_key};
+use brain_note::{Entry, TAG_KEYS, Vault, rel_key};
 use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, is_link, write_atomic};
@@ -96,8 +96,17 @@ pub fn say(dirs: &Dirs, payload: &str, asker: &Asker) -> anyhow::Result<Option<S
 /// is still told what its frontmatter is wrong in: a block brain cannot read holds a note back,
 /// and the write that broke it is the one to mend it.
 fn unquoted(sight: &Sight, rel: &Path, found: &mut Vec<Finding>) {
-    if !sight.sees(rel) {
-        found.retain(|f| !matches!(f.problem, Problem::Dash { .. }));
+    if sight.sees(rel) {
+        return;
+    }
+    found.retain(|f| !matches!(f.problem, Problem::Dash { .. }));
+    for f in found {
+        // A tag key is brain's own word, and two of it are what holds the note back.
+        if let Problem::Twice(key) = &mut f.problem
+            && !TAG_KEYS.contains(&key.as_str())
+        {
+            key.clear();
+        }
     }
 }
 
@@ -157,6 +166,8 @@ fn problem(finding: &Finding, today: Date) -> String {
         Problem::Unclosed => {
             "the frontmatter opens with --- and never closes. Add the closing ---.".to_string()
         }
+        // `unquoted` took the key out.
+        Problem::Twice(k) if k.is_empty() => "a key is written twice. Remove one.".to_string(),
         // The note's own key, so quoted as its words are.
         Problem::Twice(k) => format!("{} is written twice. Remove one.", quoted(&cut(k))),
         Problem::Date => "`date` is not a date brain reads. Write it as YYYY-MM-DD.".to_string(),
