@@ -1390,6 +1390,29 @@ fn a_folder_is_not_written_before_the_team_log_is_read() {
     assert_eq!(pushed.unwrap_err(), SyncError::Conflict);
 }
 
+/// A relay that breaks its rules can bring a log to the bound at once. The raises of an honest one
+/// after that, as a removal makes, are followed all the same.
+#[test]
+fn a_log_at_the_epoch_bound_still_follows_the_next_raise() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    let bound = u32::MAX / 2;
+    w.relay.logs.lock().unwrap()[&FOLDER]
+        .execute("UPDATE log SET epoch = ?1", [bound])
+        .unwrap();
+    w.first.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
+    raise_alone(&w, bound + 1);
+
+    w.first.push(&w.relay, &[put(2, "b.md", "two")]).unwrap();
+
+    let epochs: Vec<u32> = w.entries(FOLDER).iter().map(|e| e.epoch).collect();
+    assert_eq!(epochs, [1, bound, bound, bound + 1, bound + 1]);
+    // And from there, no further than a short way at once.
+    w.relay.claims_epoch.store(bound + 66, Ordering::SeqCst);
+    let pushed = w.first.push(&w.relay, &[put(3, "c.md", "three")]);
+    assert_eq!(pushed.unwrap_err(), SyncError::Refused(400));
+}
+
 #[test]
 fn an_epoch_near_the_last_number_is_not_followed() {
     let w = World::new();

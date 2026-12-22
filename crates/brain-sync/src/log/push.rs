@@ -17,10 +17,14 @@ use super::{Local, Make, Pushed, SyncError, read, store};
 use crate::keys::Keys;
 use crate::state::{Intent, Origin, State};
 
-/// The highest epoch of the relay's that is followed, however far past the log's: the relay is not
-/// trusted, and an epoch near the last number would leave a log with no key to move to. One raise a
-/// write, the most a relay that keeps its rules takes, does not get here.
+/// The highest epoch of the relay's that is followed however far it is past the log's: the relay is
+/// not trusted, and an epoch near the last number would leave a log with no key to move to. One
+/// raise a write, the most a relay that keeps its rules takes, does not get here.
 const MOST_EPOCH: u32 = u32::MAX / 2;
+
+/// How far past the log's an epoch above `MOST_EPOCH` is still followed, so a log that a relay
+/// brought there can go on, and does not reach the last number by jumps.
+const MOST_EPOCHS_AHEAD: u32 = 64;
 
 /// One change with its file already sealed.
 struct Ready<'a> {
@@ -354,7 +358,7 @@ impl Writer<'_> {
         let Some(ours) = replay.epoch().filter(|ours| listed.epoch > *ours) else {
             return Ok(None);
         };
-        if listed.epoch > MOST_EPOCH {
+        if listed.epoch > MOST_EPOCH && listed.epoch - ours > MOST_EPOCHS_AHEAD {
             return Err(SyncError::Refused(400));
         }
         let old = replay.key(ours).ok_or(SyncError::Conflict)?;
