@@ -177,9 +177,9 @@ mod sys {
 
     impl Server {
         /// Listens on endpoint `name` for `data_dir`. A socket left by a dead server is replaced:
-        /// the caller holds the lock that says no other server is up. The binds and drops of one
-        /// data folder's endpoints do not overlap, so none takes the shared folder from another
-        /// mid bind.
+        /// the caller holds the lock that says no other server is up. The binds, drops and clears
+        /// of one data folder's endpoints do not overlap, so none takes the shared folder from
+        /// another mid bind.
         pub fn bind(data_dir: &Path, name: &str) -> io::Result<Server> {
             check_name(name)?;
             let (socket, made_dir) = locate(data_dir, name);
@@ -335,9 +335,9 @@ mod sys {
     use std::time::{Duration, Instant};
 
     use windows_sys::Win32::Foundation::{
-        ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
-        ERROR_SEM_TIMEOUT, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
-        LocalFree,
+        ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY,
+        ERROR_PIPE_CONNECTED, ERROR_SEM_TIMEOUT, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE,
+        INVALID_HANDLE_VALUE, LocalFree,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -524,9 +524,17 @@ mod sys {
             use std::os::windows::io::AsRawHandle;
             // SAFETY: a pipe handle this process owns, with no overlapped I/O.
             let connected = unsafe { ConnectNamedPipe(pipe.as_raw_handle() as HANDLE, null_mut()) };
-            if connected == 0 && unsafe { GetLastError() } != ERROR_PIPE_CONNECTED {
+            let error = if connected == 0 {
+                unsafe { GetLastError() }
+            } else {
+                0
+            };
+            // A client that came and left before this call leaves its pipe with no data for ever:
+            // it is taken as a stream at its end, as on Unix. Put back, it would fail every later
+            // accept the same way, with no pipe listening for the next client.
+            if connected == 0 && error != ERROR_PIPE_CONNECTED && error != ERROR_NO_DATA {
                 *waiting = Some(pipe);
-                return Err(io::Error::last_os_error());
+                return Err(io::Error::from_raw_os_error(error as i32));
             }
             *waiting = Some(self.instance()?);
             Ok(Stream::new(File::from(pipe), &self.endpoint))
@@ -642,6 +650,18 @@ mod sys {
         connect_timeout: Duration,
         io_timeout: Duration,
     ) -> Result<Stream, ConnectError> {
+        let me = files::current_user_sid().map_err(ConnectError::Io)?;
+        connect_as(data_dir, endpoint, connect_timeout, io_timeout, &me)
+    }
+
+    /// `connect`, for a client whose user has the SID `me`.
+    pub(super) fn connect_as(
+        data_dir: &Path,
+        endpoint: &str,
+        connect_timeout: Duration,
+        io_timeout: Duration,
+        me: &str,
+    ) -> Result<Stream, ConnectError> {
         check_name(endpoint).map_err(ConnectError::Io)?;
         let file = pipe_file(endpoint);
         let name = match std::fs::read_to_string(data_dir.join(&file)) {
@@ -675,8 +695,7 @@ mod sys {
                 // Before anything is sent: a pipe another user made under the published name
                 // after a crash is not this brain's.
                 let owner = owner_of(handle).map_err(ConnectError::Io)?;
-                let me = files::current_user_sid().map_err(ConnectError::Io)?;
-                if !owner_is_trusted(&owner, &me) {
+                if !owner_is_trusted(&owner, me) {
                     return Err(ConnectError::Io(io::Error::new(
                         io::ErrorKind::PermissionDenied,
                         format!("the {endpoint} pipe belongs to another user ({owner})"),
@@ -748,5 +767,34 @@ mod tests {
         .unwrap();
         let owner = super::sys::owner_of(stream.file.as_raw_handle() as _).unwrap();
         assert_eq!(owner, crate::fs::current_user_sid().unwrap());
+    }
+
+    /// A client refuses our own pipe when it runs as another user, and says why: a plain access
+    /// denied has the same kind. Where the test runs elevated, this also fails if the pipe's owner
+    /// were left to the token, since the Administrators group would then own it and be taken.
+    #[cfg(windows)]
+    #[test]
+    fn a_pipe_of_another_user_is_refused() {
+        use std::time::Duration;
+
+        use super::{CONTROL, ConnectError, Server};
+
+        let dir = tempfile::tempdir().unwrap();
+        let _server = Server::bind(dir.path(), CONTROL).unwrap();
+        let refused = super::sys::connect_as(
+            dir.path(),
+            CONTROL,
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+            "S-1-5-21-1-2-3-1002",
+        );
+        match refused {
+            Err(ConnectError::Io(e)) => {
+                assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+                assert!(e.to_string().contains("belongs to another user"), "{e}");
+            }
+            Err(e) => panic!("refused for another reason: {e:?}"),
+            Ok(_) => panic!("a pipe of this user was taken by another"),
+        }
     }
 }

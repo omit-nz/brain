@@ -374,3 +374,29 @@ fn clearing_one_endpoint_leaves_the_other() {
     #[cfg(unix)]
     assert!(!private_folder(&deep).exists());
 }
+
+/// On Windows a client that connects and leaves before the server takes it leaves a pipe with no
+/// data. The next client must still be answered.
+#[cfg(windows)]
+#[test]
+fn a_client_that_leaves_early_does_not_stop_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::bind(dir.path(), CONTROL).unwrap();
+    drop(connect(dir.path(), CONTROL, Duration::from_secs(2), IO).unwrap());
+    let serving = thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok(mut stream) = server.accept() else {
+                continue;
+            };
+            if let Ok(frame) = read_frame(&mut stream) {
+                write_frame(&mut stream, &frame).unwrap();
+                return;
+            }
+        }
+        panic!("the second client was never answered");
+    });
+    let mut stream = connect(dir.path(), CONTROL, Duration::from_secs(2), IO).unwrap();
+    write_frame(&mut stream, b"next").unwrap();
+    assert_eq!(read_frame(&mut stream).unwrap(), b"next");
+    serving.join().unwrap();
+}
