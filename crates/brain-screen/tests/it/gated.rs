@@ -154,6 +154,11 @@ const ROWS: &[(&str, W, &[N], Gated)] = &[
     ("r10 M1", Title("Plan - Made Up"), &[("raw", " ", &[])], Gated::Unreadable),
     ("r10 M2", Title("Ruru Glassworks™ - Brand guide"), &[("client", "g", &["Ruru GlassworksTM"])], G),
     ("r10 M4", Url("https://Ä\u{fffd}.rūrū.example/"), &[("site", "rūrū.example", &[])], Gated::Never(Kind::Site)),
+    // Round 11.
+    ("r11 M1", Title("Moa SignsTM - quote.md"), &[("client", "tm", &["Moa Signs™"])], G),
+    ("r11 M1", Doc("Moa SignsTM assets/quote.txt"), &[("client", "tm", &["Moa Signs™"])], G),
+    ("r11 M2", Title("키위건\u{d7cb}의 견적"), &[("client", "k", &["키위건\u{d7cb}"])], G),
+    ("r11 M2", Title("키위\u{a965}의 견적"), &[("client", "k", &["키위\u{a965}"])], G),
 ];
 
 #[test]
