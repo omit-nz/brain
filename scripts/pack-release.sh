@@ -4,12 +4,28 @@
 # ci.yml runs it on all three systems. A file with no notice is refused (scripts/check-notices.py).
 #
 # Usage: pack-release.sh <target triple> <brain binary> <folder>
+# The binary is named brain, or brain.exe for Windows. The folder must be new or empty, so nothing an
+# earlier run left is packed.
 set -euo pipefail
 
 target=${1:?usage: pack-release.sh <target> <binary> <folder>}
 binary=${2:?usage: pack-release.sh <target> <binary> <folder>}
 dir=${3:?usage: pack-release.sh <target> <binary> <folder>}
 here=$(cd "$(dirname "$0")/.." && pwd)
+
+case $target in
+  aarch64-apple-darwin | x86_64-unknown-linux-gnu) exe=brain ;;
+  x86_64-pc-windows-msvc) exe=brain.exe ;;
+  *) echo "pack-release.sh: no release is made for $target" >&2; exit 2 ;;
+esac
+if [ "$(basename "$binary")" != "$exe" ]; then
+  echo "pack-release.sh: $binary is not named $exe, as brain is for $target" >&2
+  exit 1
+fi
+if [ -e "$dir" ] && ! { [ -d "$dir" ] && [ -z "$(ls -A "$dir")" ]; }; then
+  echo "pack-release.sh: $dir is not empty; name a new folder" >&2
+  exit 1
+fi
 
 mkdir -p "$dir/lib"
 cp "$binary" "$dir/"
