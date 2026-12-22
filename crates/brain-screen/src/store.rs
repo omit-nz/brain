@@ -26,6 +26,9 @@ pub const MIGRATIONS: &Migrations = &Migrations {
 
 /// What brain keeps of what was on screen. Nothing here returns a title, an address or an app name
 /// of a segment to its caller: segments are written, and read by no door.
+///
+/// Times are seconds since 1970, as `Timestamp::as_second` gives them. A time too large to be one
+/// (a millisecond time is) is refused with `SQLITE_RANGE`, and `paused` answers yes to it.
 pub struct Store {
     conn: Connection,
 }
@@ -85,7 +88,7 @@ impl Store {
     pub fn pause(&self, now: i64, until: i64, reason: &str) -> rusqlite::Result<()> {
         self.conn.execute(
             "INSERT INTO screen_pauses (started_at, ended_at, reason) VALUES (?1, ?2, ?3)",
-            params![now, until, reason],
+            params![seconds(now)?, seconds(until)?, reason],
         )?;
         Ok(())
     }
@@ -94,20 +97,23 @@ impl Store {
         self.conn.execute(
             "UPDATE screen_pauses SET ended_at = ?1
              WHERE started_at <= ?1 AND (ended_at IS NULL OR ended_at > ?1)",
-            [now],
+            [seconds(now)?],
         )?;
         Ok(())
     }
 
-    /// An unreadable store counts as paused: nothing is written on a doubt.
+    /// An unreadable store, or a time that is not in seconds, counts as paused: nothing is
+    /// written on a doubt.
     pub fn paused(&self, now: i64) -> bool {
-        self.conn
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM screen_pauses
-                 WHERE started_at <= ?1 AND (ended_at IS NULL OR ended_at > ?1))",
-                [now],
-                |r| r.get(0),
-            )
+        seconds(now)
+            .and_then(|now| {
+                self.conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM screen_pauses
+                     WHERE started_at <= ?1 AND (ended_at IS NULL OR ended_at > ?1))",
+                    [now],
+                    |r| r.get(0),
+                )
+            })
             .unwrap_or(true)
     }
 
@@ -115,7 +121,7 @@ impl Store {
         self.conn.query_row(
             "SELECT max(ended_at) FROM screen_pauses
              WHERE started_at <= ?1 AND ended_at > ?1",
-            [now],
+            [seconds(now)?],
             |r| r.get(0),
         )
     }
@@ -129,7 +135,7 @@ impl Store {
                 s.bundle_id,
                 scrub_title(&s.title),
                 scrub_url(&s.url),
-                s.started_at,
+                seconds(s.started_at)?,
                 s.private,
                 s.stretch_id
             ],
@@ -140,7 +146,7 @@ impl Store {
     pub fn close_segment(&self, id: i64, ended_at: i64) -> rusqlite::Result<()> {
         self.conn.execute(
             "UPDATE screen_segments SET ended_at = ?2 WHERE id = ?1",
-            [id, ended_at],
+            [id, seconds(ended_at)?],
         )?;
         Ok(())
     }
@@ -223,6 +229,9 @@ fn first_key(dirs: &Dirs, keys: &impl Keys) -> anyhow::Result<Zeroizing<Vec<u8>>
         .try_exists()
         .with_context(|| format!("looking for {}", path.display()))?
     {
+        // A person lands here when the data folder moves or is copied to another computer, as
+        // the key is kept for one folder on one computer. Deleting the store must therefore never
+        // need it opened: the delete that gives this a way out removes the folder without a key.
         bail!(
             "{} is there but its key is gone from the system's secret store",
             path.display()
@@ -235,6 +244,24 @@ fn first_key(dirs: &Dirs, keys: &impl Keys) -> anyhow::Result<Zeroizing<Vec<u8>>
     Ok(key)
 }
 
+/// The last second of the year 9999: no time in seconds the store keeps is past it, and every
+/// millisecond time since 1970 plus a few months is.
+const LAST_SECOND: i64 = 253_402_300_799;
+
+/// `t`, if it reads as seconds since 1970.
+pub(crate) fn seconds(t: i64) -> rusqlite::Result<i64> {
+    if (0..=LAST_SECOND).contains(&t) {
+        Ok(t)
+    } else {
+        Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_RANGE),
+            Some(format!("{t} is not a time in seconds since 1970")),
+        ))
+    }
+}
+
+/// A key the never list can match: a site is a domain, its labels of ASCII letters, digits, `-`
+/// and `_` joined by single dots, and a name outside ASCII is kept in its `xn--` form.
 fn never_key(kind: Kind, key: &str) -> anyhow::Result<String> {
     // A site written as its hosts, `*.bank.example` or `.bank.example`, is its domain: a rule
     // covers the hosts under it.
@@ -246,10 +273,18 @@ fn never_key(kind: Kind, key: &str) -> anyhow::Result<String> {
         }
         _ => key.trim().to_string(),
     };
-    // A site is its domain alone: an address, a path or a wildcard would match no host.
-    let not_a_domain = !key.contains('.') || key.contains(['/', '?', '#', '@', ' ', '*']);
-    if key.is_empty() || (kind == Kind::Site && not_a_domain) {
+    if key.is_empty() || (kind == Kind::Site && !is_domain(&key)) {
         bail!("{key:?} names no {}", kind.as_str());
     }
     Ok(key)
+}
+
+fn is_domain(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.len() > 1
+        && labels.iter().all(|l| {
+            !l.is_empty()
+                && l.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        })
 }

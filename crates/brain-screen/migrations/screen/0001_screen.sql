@@ -1,3 +1,5 @@
+-- Times are seconds since 1970.
+
 -- What was in front, a segment at a time: metadata only, the title and address already scrubbed.
 -- A stretch is a run of segments on one window; `marked` is set when the daemon folds in a mark.
 CREATE TABLE screen_segments (

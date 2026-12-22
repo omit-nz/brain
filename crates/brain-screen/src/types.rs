@@ -38,6 +38,7 @@ pub struct Never {
 }
 
 /// A segment as the capture saw it; the store scrubs its title and address before writing them.
+/// `started_at` is in seconds since 1970, as every time the store takes.
 #[derive(Clone, Debug)]
 pub struct NewSegment {
     pub bundle_id: String,

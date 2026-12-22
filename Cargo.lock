@@ -541,6 +541,7 @@ dependencies = [
  "atspi",
  "brain-platform",
  "directories",
+ "idna",
  "jiff",
  "keyring-core",
  "memmap2",

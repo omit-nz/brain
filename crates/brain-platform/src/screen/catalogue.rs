@@ -1,5 +1,6 @@
-/// A host as it is compared: no port, no closing dot, lowercase, and an IPv6 address without
-/// its brackets in one form however it was written.
+/// A host as it is compared: no port, no closing dot, lowercase, an IPv6 address without its
+/// brackets in one form however it was written, and a name outside ASCII in the `xn--` form a
+/// browser gives it in. A name that has no such form is left as it was, and matches no host.
 pub fn normalise_host(host: &str) -> String {
     let host = match host.rsplit_once(':') {
         Some((h, port))
@@ -17,6 +18,9 @@ pub fn normalise_host(host: &str) -> String {
         .unwrap_or(host);
     match host.parse::<std::net::Ipv6Addr>() {
         Ok(address) => address.to_string(),
+        Err(_) if !host.is_ascii() => {
+            idna::domain_to_ascii(host).unwrap_or_else(|_| host.to_lowercase())
+        }
         Err(_) => host.to_ascii_lowercase(),
     }
 }
