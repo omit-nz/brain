@@ -1,5 +1,5 @@
-//! The screen probe on macOS. The app in front comes from the workspace, its window's title,
-//! file, web content and password fields from the accessibility tree, a Chromium browser's
+//! The screen probe on macOS. The app in front, and its window's title, file, web content
+//! and password fields, come from the accessibility tree, a Chromium browser's
 //! address and private mode from AppleScript, and secure input, idle and the lock from the
 //! window server. Without the Accessibility grant there is no probe, and what cannot be read
 //! gates the window.
