@@ -799,24 +799,31 @@ struct Viewed {
     host: Host,
     launcher: brain::web::Launcher,
     clock: Arc<Moved>,
-    _data: tempfile::TempDir,
+    data: tempfile::TempDir,
 }
 
 fn viewed() -> Viewed {
+    viewed_with(brain::web::Store::new)
+}
+
+/// A host over the view table whose codes are ended after `wait` of real time.
+fn viewed_waiting(wait: Duration) -> Viewed {
+    viewed_with(|clock| brain::web::Store::with_wait(clock, wait))
+}
+
+fn viewed_with(
+    store: impl Fn(Arc<dyn brain_platform::clock::Clock>) -> brain::web::Store,
+) -> Viewed {
     let clock = Arc::new(Moved(std::sync::Mutex::new(
         "2026-12-22T09:00:00Z".parse().unwrap(),
     )));
-    let store = Arc::new(brain::web::Store::new(clock.clone()));
-    let limits = Limits {
-        launch_body: 1024,
-        ..fast()
-    };
+    let store = Arc::new(store(clock.clone()));
     let listener = brain_platform::web::listen().unwrap();
     let host = serve(
         listener,
         brain::web::table(&store),
         brain::web::sessions(&store),
-        limits,
+        Limits::default(),
     )
     .unwrap();
     let data = tempfile::tempdir().unwrap();
@@ -829,7 +836,7 @@ fn viewed() -> Viewed {
         host,
         launcher,
         clock,
-        _data: data,
+        data,
     }
 }
 
@@ -907,12 +914,19 @@ fn a_launch_code_works_once() {
     let (code, _) = opened(&v);
     assert!(spend(&v, &code).is_ok());
     assert_eq!(spend(&v, &code), Err(401));
+    assert_eq!(spend(&v, ""), Err(401), "a spent code is no empty one");
     assert_eq!(spend(&v, &"0".repeat(64)), Err(401));
-    // Two requests at once with one code: one session.
+    // Eight spends at once with one code: one session.
     let (code, _) = opened(&v);
+    let start = std::sync::Barrier::new(8);
     let won = thread::scope(|scope| {
         let tries: Vec<_> = (0..8)
-            .map(|_| scope.spawn(|| spend(&v, &code).is_ok()))
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    v.launcher.store.session(&code).is_some()
+                })
+            })
             .collect();
         tries
             .into_iter()
@@ -1008,6 +1022,194 @@ fn alive_answers_the_proof_only_to_a_live_session() {
     let without = post(&v.host, "/alive", "", "");
     assert_eq!((status(&without), body(&without)), (401, ""));
     assert!(!without.contains(&first_proof));
-    // A GET changes nothing and proves nothing.
+    // A GET changes nothing and proves nothing, and the proof is asked for with no body.
     assert_eq!(status(&get(&v.host, "/alive", &as_session(&first))), 405);
+    let with_body = post(&v.host, "/alive", &as_session(&first), "x");
+    assert_eq!((status(&with_body), body(&with_body)), (400, ""));
+}
+
+#[test]
+fn a_spent_code_is_still_said_to_be_spent_after_its_minute() {
+    let v = viewed();
+    let answer = control(&v, r#"{"open":"status"}"#);
+    let id = answer["id"].as_str().unwrap().to_string();
+    let file = std::path::PathBuf::from(answer["file"].as_str().unwrap());
+    let page = std::fs::read_to_string(&file).unwrap();
+    let code = page.split("#c=").nth(1).unwrap().split('"').next().unwrap();
+    let spent = |v: &Viewed| control(v, &format!(r#"{{"spent":"{id}"}}"#))["spent"].clone();
+    v.clock.pass(jiff::SignedDuration::from_secs(59));
+    assert!(spend(&v, code).is_ok());
+    v.clock.pass(jiff::SignedDuration::from_secs(2));
+    assert_eq!(spent(&v), true);
+    v.clock.pass(jiff::SignedDuration::from_secs(3 * 60));
+    assert_eq!(spent(&v), true);
+    // One that ran out unspent is not.
+    let unspent = control(&v, r#"{"open":"status"}"#)["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    v.clock.pass(jiff::SignedDuration::from_secs(61));
+    assert_eq!(
+        control(&v, &format!(r#"{{"spent":"{unspent}"}}"#))["spent"],
+        false
+    );
+}
+
+/// Polls `done` for up to 5 seconds.
+fn soon(what: &str, done: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !done() {
+        assert!(started.elapsed() < Duration::from_secs(5), "{what}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn an_unspent_launch_file_goes_with_no_other_request() {
+    let v = viewed_waiting(Duration::from_millis(300));
+    let (_, file) = opened(&v);
+    v.clock.pass(jiff::SignedDuration::from_secs(60));
+    soon("the unspent launch file stayed", || !file.exists());
+}
+
+#[test]
+fn a_code_ends_when_the_clock_goes_back() {
+    let v = viewed_waiting(Duration::from_millis(300));
+    let (opened_code, file) = opened(&v);
+    let given = control(&v, r#"{"code":"status"}"#)["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    v.clock.pass(jiff::SignedDuration::from_hours(-1));
+    soon("the launch file outlived its wait", || !file.exists());
+    assert_eq!(spend(&v, &opened_code), Err(401));
+    assert_eq!(spend(&v, &given), Err(401));
+}
+
+#[test]
+fn an_unused_session_ends_when_the_clock_goes_back() {
+    let v = viewed();
+    let (token, _) = session(&v);
+    v.clock.pass(jiff::SignedDuration::from_hours(-1));
+    v.launcher.store.sweep();
+    // Eight hours of real time later, though the clock reads only seven past the last use.
+    v.clock.pass(jiff::SignedDuration::from_hours(8));
+    assert_eq!(alive(&v, &token), (401, String::new()));
+}
+
+#[test]
+fn a_launch_file_that_could_not_be_removed_is_tried_again() {
+    let v = viewed();
+    let (code, file) = opened(&v);
+    // A folder where the file was cannot be removed as a file.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    std::fs::write(file.join("held"), "").unwrap();
+    assert!(spend(&v, &code).is_ok());
+    std::fs::remove_dir_all(&file).unwrap();
+    std::fs::write(&file, "a launch file again").unwrap();
+    v.launcher.store.sweep();
+    assert!(
+        !file.exists(),
+        "a launch file that could not be removed was forgotten"
+    );
+}
+
+#[test]
+fn a_file_for_no_code_is_removed() {
+    let v = viewed();
+    let file = v.data.path().join("open-stray.html");
+    std::fs::write(&file, "").unwrap();
+    v.launcher.store.keep_file("no such id", file.clone());
+    assert!(!file.exists());
+}
+
+#[test]
+fn alive_answers_nothing_once_the_host_is_dropped() {
+    let (asked, release) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (a, r) = (Arc::clone(&asked), Arc::clone(&release));
+    let sessions = Box::new(move |t: &str| {
+        a.store(true, Ordering::SeqCst);
+        while !r.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        (t == LIVE).then(|| "the-proof".to_string())
+    });
+    let routes = vec![Route::alive("/alive")];
+    let host = serve(
+        brain_platform::web::listen().unwrap(),
+        routes,
+        sessions,
+        fast(),
+    )
+    .unwrap();
+    let port = host.port();
+    let mut stream = connect(&host);
+    let head = format!(
+        "POST /alive HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{}\r\n",
+        bearer()
+    );
+    stream.write_all(head.as_bytes()).unwrap();
+    soon("the session was never asked", || {
+        asked.load(Ordering::SeqCst)
+    });
+    let dropping = thread::spawn(move || drop(host));
+    soon("the port still answers", || {
+        TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err()
+    });
+    release.store(true, Ordering::SeqCst);
+    let answer = read_all(&mut stream);
+    dropping.join().unwrap();
+    assert!(!answer.contains("the-proof"), "{answer}");
+}
+
+#[test]
+fn a_launch_file_that_cannot_be_written_says_why_and_no_code() {
+    let v = viewed();
+    std::fs::write(v.data.path().join("web"), "a file where the folder goes").unwrap();
+    let answer = control(&v, r#"{"open":"status"}"#);
+    assert!(answer["off"].is_string(), "{answer}");
+    let said = answer.to_string();
+    assert!(!said.contains("#c="), "{said}");
+    let hex_run = said
+        .split(|c: char| !c.is_ascii_hexdigit())
+        .any(|run| run.len() >= 64);
+    assert!(!hex_run, "{said}");
+}
+
+/// A data folder whose path is not UTF-8 cannot be named in an answer: `open` says why, makes no
+/// code, and the endpoint answers on.
+#[cfg(unix)]
+#[test]
+fn open_in_a_folder_that_is_not_utf8_says_why() {
+    use std::os::unix::ffi::OsStrExt;
+    let v = viewed();
+    let launcher = brain::web::Launcher {
+        views: v.launcher.views.clone(),
+        store: Arc::clone(&v.launcher.store),
+        data: v.data.path().join(std::ffi::OsStr::from_bytes(b"not-\xff")),
+    };
+    let ask = |message: &str| -> serde_json::Value {
+        serde_json::from_slice(&brain::web::answer_control(message.as_bytes(), &launcher)).unwrap()
+    };
+    assert!(ask(r#"{"open":"status"}"#)["off"].is_string());
+    assert_eq!(v.launcher.store.codes_made(), 0);
+    assert!(ask(r#"{"views":null}"#)["port"].is_u64());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_launch_folder_is_not_cleared() {
+    let data = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let file = elsewhere
+        .path()
+        .join(format!("open-{}.html", "0".repeat(32)));
+    std::fs::write(&file, "not brain's").unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), data.path().join("web")).unwrap();
+    brain::web::clear_launch_files(data.path());
+    assert!(file.exists());
 }

@@ -48,6 +48,8 @@ impl Drop for Reaped {
 pub(crate) struct Daemon {
     child: Reaped,
     stderr: Arc<Mutex<String>>,
+    /// Set once the whole of stderr has been read.
+    ended: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Where ll-core would stage a runtime it fetched. It makes the folder before it asks for anything.
@@ -105,16 +107,20 @@ impl Daemon {
         let stderr = Arc::new(Mutex::new(String::new()));
         let sink = stderr.clone();
         let pipe = child.stderr.take().unwrap();
+        let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let at_end = ended.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(pipe).lines().map_while(Result::ok) {
                 let mut s = sink.lock().unwrap();
                 s.push_str(&line);
                 s.push('\n');
             }
+            at_end.store(true, std::sync::atomic::Ordering::SeqCst);
         });
         Daemon {
             child: Reaped(child),
             stderr,
+            ended,
         }
     }
 
@@ -223,6 +229,17 @@ impl Daemon {
     pub(crate) fn kill(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+
+    /// Stops the daemon and gives all it wrote to stderr, read to the end.
+    pub(crate) fn kill_for_log(&mut self) -> String {
+        self.kill();
+        until(
+            "the end of stderr",
+            || self.ended.load(std::sync::atomic::Ordering::SeqCst),
+            || self.stderr(),
+        );
+        self.stderr()
     }
 }
 
@@ -2693,6 +2710,8 @@ fn a_second_daemon_leaves_the_firsts_views_alone() {
     let h = Home::new();
     let mut first = Daemon::start(&h);
     let port = port_of(&h, &first);
+    let opened = control(&h, r#"{"open":"status"}"#);
+    let file = PathBuf::from(opened["file"].as_str().unwrap());
     let second = Daemon::start(&h);
     until(
         "the wait line",
@@ -2700,6 +2719,10 @@ fn a_second_daemon_leaves_the_firsts_views_alone() {
         || second.stderr(),
     );
     assert_eq!(port_of(&h, &first), port);
+    assert!(
+        file.exists(),
+        "a waiting daemon took the first's launch file"
+    );
     first.kill();
     let started = Instant::now();
     while ask_views(&h) == Some(brain::web::Views::On(port)) || ask_views(&h).is_none() {
@@ -2832,16 +2855,16 @@ fn a_session_ends_when_the_daemon_stops() {
     let answer = post_to(port, "/session", "", code);
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     let session: Value = serde_json::from_str(answer.split("\r\n\r\n").nth(1).unwrap()).unwrap();
-    let bearer = format!(
-        "Authorization: Bearer {}\r\n",
-        session["token"].as_str().unwrap()
+    let (token, proof) = (
+        session["token"].as_str().unwrap(),
+        session["proof"].as_str().unwrap(),
     );
+    let bearer = format!("Authorization: Bearer {token}\r\n");
     assert!(post_to(port, "/alive", &bearer, "").starts_with("HTTP/1.1 200"));
-    assert!(
-        !first.stderr().contains(code),
-        "the launch code reached the log"
-    );
-    first.kill();
+    let log = first.kill_for_log();
+    for secret in [code, token, proof] {
+        assert!(!log.contains(secret), "a secret reached the log: {log}");
+    }
     let second = Daemon::start(&h);
     let port = port_of(&h, &second);
     assert!(post_to(port, "/alive", &bearer, "").starts_with("HTTP/1.1 401"));

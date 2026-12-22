@@ -4,7 +4,6 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use brain_platform::fs::{Privacy, create_dir_user_only, remove, write_atomic};
 use serde_json::{Value, json};
@@ -12,10 +11,9 @@ use serde_json::{Value, json};
 use super::session::Store;
 use super::{Response, Route};
 
-/// The views, by name: each is served at `/<name>` and is a page a launch code opens. The one
-/// list; the status view fills its shell page in task 4.
-const VIEWS: &[(&str, &str, &[u8])] =
-    &[("status", "/status", include_bytes!("../../web/status.html"))];
+/// The views, by the path each is served at: a launch code opens one by that path without its
+/// `/`. The one list; the status view fills its shell page in task 4.
+const VIEWS: &[(&str, &[u8])] = &[("/status", include_bytes!("../../web/status.html"))];
 
 const SESSION_JS: &[u8] = include_bytes!("../../web/session.js");
 
@@ -27,7 +25,7 @@ const LAUNCH_DIR: &str = "web";
 pub fn table(store: &Arc<Store>) -> Vec<Route> {
     let mut routes: Vec<Route> = VIEWS
         .iter()
-        .map(|(_, path, page)| Route::file(path, "text/html; charset=utf-8", page))
+        .map(|(path, page)| Route::file(path, "text/html; charset=utf-8", page))
         .collect();
     routes.push(Route::file(
         "/session.js",
@@ -102,8 +100,15 @@ fn launch(launcher: &Launcher, view: &str, file: bool) -> Value {
         Views::On(port) => *port,
         Views::Off(why) => return json!({ "off": why }),
     };
-    if !VIEWS.iter().any(|(name, ..)| *name == view) {
+    if !VIEWS
+        .iter()
+        .any(|(path, _)| path.strip_prefix('/') == Some(view))
+    {
         return json!({ "unknown": view });
+    }
+    // The answer names the file, which a path that is not UTF-8 cannot be in JSON.
+    if file && launcher.data.to_str().is_none() {
+        return json!({ "off": "the data folder's path is not UTF-8" });
     }
     let (code, id) = launcher.store.code();
     if !file {
@@ -113,13 +118,6 @@ fn launch(launcher: &Launcher, view: &str, file: bool) -> Value {
     match write_launch_file(&launcher.data, &address) {
         Ok(path) => {
             launcher.store.keep_file(&id, path.clone());
-            // A file whose code is never spent goes after a minute, whether or not anything else
-            // asks the store meanwhile.
-            let store = Arc::clone(&launcher.store);
-            let _ = std::thread::Builder::new().spawn(move || {
-                std::thread::sleep(Duration::from_secs(61));
-                store.sweep();
-            });
             json!({ "port": port, "file": path, "id": id })
         }
         Err(e) => json!({ "off": format!("the launch file could not be written: {e}") }),
@@ -251,6 +249,50 @@ mod tests {
                 ask(&off, &format!(r#"{{"{kind}":"status"}}"#))["off"],
                 "no listener"
             );
+        }
+    }
+
+    #[test]
+    fn every_view_is_served_where_its_launch_file_points() {
+        use std::io::{Read, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::new(Arc::new(SystemClock)));
+        let host = crate::web::serve(
+            brain_platform::web::listen().unwrap(),
+            super::table(&store),
+            super::sessions(&store),
+            crate::web::Limits::default(),
+        )
+        .unwrap();
+        let port = host.port();
+        let on = Launcher {
+            views: Views::On(port),
+            store,
+            data: dir.path().to_path_buf(),
+        };
+        for (path, _) in super::VIEWS {
+            let view = path.strip_prefix('/').unwrap();
+            let opened = ask(&on, &format!(r#"{{"open":"{view}"}}"#));
+            let page = std::fs::read_to_string(opened["file"].as_str().unwrap()).unwrap();
+            let address = page
+                .split("url=")
+                .nth(1)
+                .unwrap()
+                .split('#')
+                .next()
+                .unwrap();
+            let pointed = address
+                .strip_prefix(&format!("http://127.0.0.1:{port}"))
+                .unwrap();
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(
+                stream,
+                "GET {pointed} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+            )
+            .unwrap();
+            let mut answer = String::new();
+            let _ = stream.read_to_string(&mut answer);
+            assert!(answer.starts_with("HTTP/1.1 200"), "{view}: {answer}");
         }
     }
 

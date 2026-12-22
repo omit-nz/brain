@@ -7,7 +7,7 @@ mod request;
 mod session;
 mod views;
 
-pub use session::{CODE_LIFE, SESSION_IDLE, SESSIONS, Store};
+pub use session::Store;
 pub use views::{
     Launcher, Views, answer as answer_control, clear_launch_files, read_answer, sessions, table,
 };
@@ -302,51 +302,66 @@ fn handle(stream: &mut TcpStream, shared: &Shared) -> io::Result<()> {
             return Ok(());
         }
     };
-    let (route, length, proof) = match check(&head, shared) {
+    let checked = match check(&head, shared) {
         Ok(checked) => checked,
         Err(status) => {
             answer(stream, Response::bare(status), drain);
             return Ok(());
         }
     };
-    let response = match &route.answer {
-        Answer::File(kind, bytes) => Response::ok(kind, bytes.to_vec()),
-        Answer::Read(run) => {
-            let open = shared.open.read().unwrap_or_else(PoisonError::into_inner);
-            if !*open {
-                return Ok(());
-            }
-            run()
+    let body = match &checked {
+        Checked::File(kind, bytes) => {
+            answer(stream, Response::ok(kind, bytes.to_vec()), drain);
+            return Ok(());
         }
-        Answer::Change { run, cap } => {
-            let until = cap.is_none().then_some(deadline);
+        Checked::Change { length, launch, .. } => {
+            let until = launch.then_some(deadline);
             let idle = shared.limits.body_idle;
-            let Some(body) = request::read_body(stream, already, length, until, idle) else {
-                return Ok(());
-            };
-            let open = shared.open.read().unwrap_or_else(PoisonError::into_inner);
-            if !*open {
-                return Ok(());
+            match request::read_body(stream, already, *length, until, idle) {
+                Some(body) => body,
+                None => return Ok(()),
             }
-            run(&body)
         }
-        Answer::Alive => {
-            let proof = proof.unwrap_or_default();
-            let body = format!("{{\"proof\":\"{proof}\"}}").into_bytes();
-            Response::ok("application/json", body)
+        Checked::Read(_) | Checked::Alive(_) => Vec::new(),
+    };
+    // Whatever reads, changes or proves runs only while the host is open.
+    let open = shared.open.read().unwrap_or_else(PoisonError::into_inner);
+    if !*open {
+        return Ok(());
+    }
+    let response = match checked {
+        Checked::File(..) => return Ok(()),
+        Checked::Read(run) => run(),
+        Checked::Change { run, .. } => run(&body),
+        Checked::Alive(proof) => {
+            let said = format!("{{\"proof\":\"{proof}\"}}").into_bytes();
+            Response::ok("application/json", said)
         }
     };
+    drop(open);
     answer(stream, response, drain);
     Ok(())
 }
 
-/// The route a request may have and the length of its body, or the status that refuses it, from
-/// its headers alone: the form of the headers, Host, Origin, then the route, its method, its
-/// session, and last the length and its cap.
-fn check<'a>(
-    head: &request::Head,
-    shared: &'a Shared,
-) -> Result<(&'a Route, u64, Option<String>), u16> {
+/// A request that passed its checks, with what it may run.
+enum Checked<'a> {
+    File(&'static str, &'static [u8]),
+    Read(&'a ReadFn),
+    Change {
+        run: &'a ChangeFn,
+        cap: u64,
+        length: u64,
+        /// The launch route, whose body comes whole within the header deadline.
+        launch: bool,
+    },
+    /// `/alive`, with the proof of the session that asked.
+    Alive(String),
+}
+
+/// What a request may run, or the status that refuses it, from its headers alone: the form of the
+/// headers, Host, Origin, then the route, its method, its session, and last the length and its
+/// cap.
+fn check<'a>(head: &request::Head, shared: &'a Shared) -> Result<Checked<'a>, u16> {
     let repeated = head.hosts.len() > 1 || head.lengths.len() > 1 || head.authorizations.len() > 1;
     if head.transfer_encoding || repeated {
         return Err(400);
@@ -370,36 +385,58 @@ fn check<'a>(
         .find(|r| r.path == head.path)
         .ok_or(404u16)?;
     // Asked once, and only of a route that needs a session.
-    let needs = matches!(
-        (&route.answer, &head.method),
-        (Answer::Read(_), Method::Get)
-            | (
-                Answer::Change { cap: Some(_), .. } | Answer::Alive,
-                Method::Post
-            )
-    );
-    let proof = if needs {
-        Some(
-            head.bearer()
-                .and_then(|token| (shared.sessions)(token))
-                .ok_or(401u16)?,
-        )
-    } else {
-        None
+    let session = || {
+        head.bearer()
+            .and_then(|token| (shared.sessions)(token))
+            .ok_or(401u16)
     };
-    let cap = match (&route.answer, &head.method) {
-        (Answer::File(..), Method::Get) | (Answer::Read(_), Method::Get) => None,
-        (Answer::Alive, Method::Post) => None,
-        (Answer::Change { cap: None, .. }, Method::Post) => Some(shared.limits.launch_body),
-        (Answer::Change { cap: Some(cap), .. }, Method::Post) => Some(*cap),
+    let checked = match (&route.answer, &head.method) {
+        (Answer::File(kind, bytes), Method::Get) => Checked::File(kind, bytes),
+        (Answer::Read(run), Method::Get) => {
+            session()?;
+            Checked::Read(run)
+        }
+        (Answer::Alive, Method::Post) => Checked::Alive(session()?),
+        (Answer::Change { run, cap: None }, Method::Post) => Checked::Change {
+            run,
+            cap: shared.limits.launch_body,
+            length: 0,
+            launch: true,
+        },
+        (
+            Answer::Change {
+                run,
+                cap: Some(cap),
+            },
+            Method::Post,
+        ) => {
+            session()?;
+            Checked::Change {
+                run,
+                cap: *cap,
+                length: 0,
+                launch: false,
+            }
+        }
         _ => return Err(405),
     };
-    match (cap, length) {
-        (None, None | Some(0)) => Ok((route, 0, proof)),
-        (None, Some(_)) => Err(400),
-        (Some(_), None) => Err(411),
-        (Some(cap), Some(length)) if length > cap => Err(413),
-        (Some(_), Some(length)) => Ok((route, length, proof)),
+    match (checked, length) {
+        (Checked::Change { .. }, None) => Err(411),
+        (Checked::Change { cap, .. }, Some(length)) if length > cap => Err(413),
+        (
+            Checked::Change {
+                run, cap, launch, ..
+            },
+            Some(length),
+        ) => Ok(Checked::Change {
+            run,
+            cap,
+            length,
+            launch,
+        }),
+        // Nothing but a change takes a body.
+        (checked, None | Some(0)) => Ok(checked),
+        (_, Some(_)) => Err(400),
     }
 }
 

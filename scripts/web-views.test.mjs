@@ -6,17 +6,23 @@ import vm from "node:vm";
 
 const SOURCE = readFileSync(new URL("../crates/brain/web/session.js", import.meta.url), "utf8");
 const CODE = "a".repeat(64);
+const TOKEN = "t".repeat(64);
+const PROOF = "p".repeat(64);
+const OPEN = "Open this page from brain.";
+const STOPPED = "brain stopped or restarted. Open it again from brain.";
 
-// A tab at `hash`, whose fetch answers with `answers(path, options)`; every request is kept.
-function tab(hash, answers) {
+// A tab at `hash`, whose fetch answers with `answers(path, options)`, loaded with `kept` already in
+// its sessionStorage. Every request is kept, and every line the page says.
+function tab(hash, answers, kept = null) {
   const stored = new Map();
+  if (kept) stored.set("brain-session", JSON.stringify(kept));
   const asked = [];
-  const fields = [{ value: "typed" }];
+  const fields = [{ value: "typed" }, { value: "typed" }];
   const page = {
     asked,
     fields,
     stored,
-    said: null,
+    lines: [],
     sessionStorage: {
       getItem: (k) => (stored.has(k) ? stored.get(k) : null),
       setItem: (k, v) => stored.set(k, String(v)),
@@ -25,10 +31,10 @@ function tab(hash, answers) {
     location: { hash, pathname: "/status", search: "" },
     history: { replaceState: (_, __, to) => { page.location.hash = ""; page.replaced = to; } },
     document: {
-      querySelectorAll: () => fields,
-      getElementById: () => null,
+      querySelectorAll: (selector) => (selector === "input, textarea" ? fields : []),
+      getElementById: (id) => page.lines.find((el) => el.id === id) || null,
       createElement: () => ({}),
-      body: { prepend: (el) => { page.said = el; } },
+      body: { prepend: (el) => { page.lines.unshift(el); } },
     },
     fetch: async (path, options = {}) => {
       asked.push({ path, options });
@@ -40,11 +46,12 @@ function tab(hash, answers) {
   return page;
 }
 
+const said = (page) => page.lines.map((el) => el.textContent);
 const json = (status, body) => ({ ok: status === 200, status, json: async () => body });
 
 function daemon(proof) {
   return (path) => {
-    if (path === "/session") return json(200, { token: "t".repeat(64), proof: "p".repeat(64) });
+    if (path === "/session") return json(200, { token: TOKEN, proof: PROOF });
     if (path === "/alive") return json(200, proof === undefined ? {} : { proof });
     return json(200, {});
   };
@@ -52,47 +59,108 @@ function daemon(proof) {
 
 const bearer = (r) => r.options.headers && r.options.headers.Authorization;
 
+test("session_js_spends_the_code_when_the_page_loads", async () => {
+  const page = tab("#c=" + CODE, daemon(PROOF));
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(page.asked.map((r) => r.path), ["/session"]);
+  assert.equal(page.location.hash, "");
+  assert.ok(page.stored.has("brain-session"));
+  assert.equal(await page.brainSession.ready, true);
+  assert.deepEqual(said(page), []);
+});
+
+test("session_js_a_request_made_while_the_code_is_spent_waits", async () => {
+  let answer;
+  const spent = new Promise((done) => { answer = done; });
+  const page = tab("#c=" + CODE, async (path) => {
+    if (path === "/session") {
+      await spent;
+    }
+    return daemon(PROOF)(path);
+  });
+  const asked = page.brainSession.request("/api/status");
+  answer();
+  const got = await asked;
+  assert.notEqual(got, null);
+  assert.equal(bearer(page.asked[1]), "Bearer " + TOKEN);
+  assert.deepEqual(said(page), []);
+  assert.ok(page.stored.has("brain-session"));
+});
+
 test("session_js_drops_its_token_on_a_failed_request", async () => {
   let down = false;
   const page = tab("#c=" + CODE, (path, options) => {
     if (down) throw new TypeError("failed to fetch");
-    return daemon("p".repeat(64))(path, options);
+    return daemon(PROOF)(path, options);
   });
-  assert.equal(await page.brainSession.start(), true);
-  assert.equal(page.location.hash, "");
-  assert.ok(page.stored.has("brain-session"));
+  assert.equal(await page.brainSession.ready, true);
   down = true;
   assert.equal(await page.brainSession.request("/api/status"), null);
   assert.equal(page.stored.size, 0);
-  assert.equal(page.fields[0].value, "");
-  assert.match(page.said.textContent, /brain stopped or restarted/);
+  assert.deepEqual(page.fields.map((f) => f.value), ["", ""]);
+  assert.deepEqual(said(page), [STOPPED]);
   down = false;
   const before = page.asked.length;
   assert.equal(await page.brainSession.request("/api/status"), null);
   assert.equal(page.asked.length, before, "a request after the failure");
+  assert.deepEqual(said(page), [STOPPED], "a second stop said a second line");
 });
 
-test("a 401 ends the session as a failed request does", async () => {
-  const page = tab("#c=" + CODE, (path) =>
-    path === "/session" ? daemon("p".repeat(64))(path) : json(401, null));
-  await page.brainSession.start();
+test("a 401 to a token ends the session as a failed request does", async () => {
+  const page = tab("#c=" + CODE, (path) => (path === "/session" ? daemon(PROOF)(path) : json(401, null)));
+  await page.brainSession.ready;
   assert.equal(await page.brainSession.request("/api/status"), null);
   assert.equal(page.stored.size, 0);
+  assert.deepEqual(said(page), [STOPPED]);
+});
+
+test("session_js_drops_an_old_session_when_the_code_is_refused", async () => {
+  const old = { token: "o".repeat(64), proof: "q".repeat(64) };
+  const cases = [
+    [() => json(401, null), OPEN],
+    [() => { throw new TypeError("failed to fetch"); }, STOPPED],
+  ];
+  for (const [answer, line] of cases) {
+    const page = tab("#c=" + CODE, answer, old);
+    assert.equal(await page.brainSession.ready, false);
+    assert.equal(page.stored.size, 0);
+    assert.deepEqual(page.fields.map((f) => f.value), ["", ""]);
+    assert.deepEqual(said(page), [line]);
+  }
+});
+
+test("session_js_keeps_the_session_across_a_reload", async () => {
+  const kept = tab("", daemon(PROOF), { token: TOKEN, proof: PROOF });
+  assert.equal(await kept.brainSession.ready, true);
+  assert.deepEqual(kept.asked, []);
+  assert.deepEqual(said(kept), []);
+  assert.ok(kept.stored.has("brain-session"));
+  const none = tab("", daemon(PROOF));
+  assert.equal(await none.brainSession.ready, false);
+  assert.deepEqual(none.asked, []);
+  assert.deepEqual(said(none), [OPEN]);
+  assert.equal(await none.brainSession.request("/api/status"), null);
+  assert.deepEqual(none.asked, []);
+  assert.deepEqual(said(none), [OPEN]);
 });
 
 test("session_js_sends_no_secret_without_a_fresh_answer", async () => {
   let alive = true;
   const page = tab("#c=" + CODE, (path, options) => {
     if (path === "/alive" && !alive) throw new TypeError("failed to fetch");
-    return daemon("p".repeat(64))(path, options);
+    return daemon(PROOF)(path, options);
   });
-  await page.brainSession.start();
-  const sent = await page.brainSession.send("/api/key", { method: "POST", body: "secret" });
+  await page.brainSession.ready;
+  const options = { method: "POST", body: "secret", headers: { "Content-Type": "text/plain" } };
+  const sent = await page.brainSession.send("/api/key", options);
   assert.notEqual(sent, null);
   assert.deepEqual(page.asked.slice(-2).map((r) => r.path), ["/alive", "/api/key"]);
+  const key = page.asked.at(-1);
+  assert.equal(key.options.headers["Content-Type"], "text/plain");
+  assert.equal(bearer(key), "Bearer " + TOKEN);
   alive = false;
   const before = page.asked.length;
-  assert.equal(await page.brainSession.send("/api/key", { method: "POST", body: "secret" }), null);
+  assert.equal(await page.brainSession.send("/api/key", options), null);
   assert.deepEqual(page.asked.slice(before).map((r) => r.path), ["/alive"]);
   assert.equal(page.stored.size, 0);
 });
@@ -100,7 +168,7 @@ test("session_js_sends_no_secret_without_a_fresh_answer", async () => {
 test("session_js_sends_no_secret_when_the_answer_lacks_the_proof", async () => {
   for (const proof of [undefined, "q".repeat(64), ""]) {
     const page = tab("#c=" + CODE, daemon(proof));
-    await page.brainSession.start();
+    await page.brainSession.ready;
     assert.equal(await page.brainSession.send("/api/key", { method: "POST", body: "secret" }), null);
     assert.ok(!page.asked.some((r) => r.path === "/api/key"), String(proof));
     assert.equal(page.stored.size, 0);
@@ -108,14 +176,13 @@ test("session_js_sends_no_secret_when_the_answer_lacks_the_proof", async () => {
 });
 
 test("the code goes to /session alone, and every other request carries the token", async () => {
-  const page = tab("#c=" + CODE, daemon("p".repeat(64)));
-  await page.brainSession.start();
+  const page = tab("#c=" + CODE, daemon(PROOF));
   await page.brainSession.request("/api/status");
   const [session, status] = page.asked;
   assert.equal(session.path, "/session");
   assert.equal(session.options.body, CODE);
   assert.equal(session.options.mode, undefined, "fetch in its default mode sends the true Origin");
-  assert.equal(bearer(status), "Bearer " + "t".repeat(64));
+  assert.equal(bearer(status), "Bearer " + TOKEN);
   assert.ok(!JSON.stringify(status).includes(CODE));
 });
 
