@@ -244,6 +244,15 @@ fn a_chrome_family_address_comes_from_applescript() {
     let mut p = MacProbe::with(mac, Osascript::at(refused)).unwrap();
     assert_eq!(p.browser_url(&chrome), None);
 
+    // AppleScript says `missing value` for a tab with no page: no address, so the window gates.
+    let missing = stub(dir.path(), "missing", "echo 'missing value'");
+    let mac = FakeMac {
+        front: Some(chrome.clone()),
+        ..FakeMac::default()
+    };
+    let mut p = MacProbe::with(mac, Osascript::at(missing)).unwrap();
+    assert_eq!(p.browser_url(&chrome), None);
+
     // Only Chromium browsers are asked; an app that is no browser has no address.
     let writer = app("com.example.Writer");
     let mut p = MacProbe::with(FakeMac::default(), Osascript::at(script)).unwrap();
@@ -411,6 +420,17 @@ fn a_web_area_and_its_address_are_read_from_the_tree() {
         p.browser_url(&safari).as_deref(),
         Some("https://example.org/x")
     );
+
+    // A web area whose address is no address names none.
+    let mac = FakeMac {
+        front: Some(safari.clone()),
+        nodes: vec![
+            node(&[("AXRole", "AXWindow")], &[1]),
+            node(&[("AXRole", "AXWebArea"), ("AXURL", "missing value")], &[]),
+        ],
+        ..FakeMac::default()
+    };
+    assert_eq!(probe(mac).browser_url(&safari), None);
 
     let mac = FakeMac {
         nodes: vec![node(&[("AXRole", "AXWindow")], &[])],

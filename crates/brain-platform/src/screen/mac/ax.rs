@@ -84,10 +84,11 @@ pub(super) fn is<M: Mac>(mac: &M, element: &M::Element, role: &str) -> Result<bo
         .any(|r| r.as_deref() == Some(role)))
 }
 
-/// The address of the first web area in `window`.
+/// The address of the first web area in `window`; text with no scheme, such as
+/// `missing value`, is none.
 pub(super) fn address<M: Mac>(mac: &M, window: &M::Element, until: Instant) -> Option<String> {
     match find(mac, window, BUDGET, until, |e| is(mac, e, WEB_AREA)) {
-        Found::Yes(area) => mac.attribute(&area, URL).ok()?,
+        Found::Yes(area) => mac.attribute(&area, URL).ok()?.filter(|a| a.contains(':')),
         Found::No | Found::Unknown => None,
     }
 }

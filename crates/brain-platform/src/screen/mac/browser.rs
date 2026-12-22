@@ -42,10 +42,11 @@ impl Osascript {
         Osascript::at(SYSTEM.into())
     }
 
-    /// The address of the active tab in the front window of browser `bundle_id`.
+    /// The address of the active tab in the front window of browser `bundle_id`; text with no
+    /// scheme, such as `missing value` for a tab with no page, is none.
     pub(super) fn address(&self, bundle_id: &str) -> Option<String> {
         self.ask(bundle_id, "URL of active tab of front window")
-            .filter(|a| !a.is_empty())
+            .filter(|a| a.contains(':'))
     }
 
     /// Whether the front window of browser `bundle_id` is incognito.
