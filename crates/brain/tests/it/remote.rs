@@ -42,6 +42,8 @@ impl Serving {
             .args(["remote", "on", "--port", &port.to_string()])
             .args(args)
             .envs(env.iter().copied())
+            // Open for as long as this is, so a child that reads it waits.
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -174,6 +176,20 @@ impl Serving {
         assert_eq!(back["state"], "the-apps-state");
         self.wait_for("Pairing code for the next app: ");
         back["code"].clone()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn signal(&self, name: &str) {
+        let kill = std::process::Command::new("kill")
+            .args([format!("-{name}"), self.child.id().to_string()])
+            .status();
+        assert!(kill.unwrap().success());
+    }
+
+    /// Every line it printed after the last one waited for, once it has ended.
+    #[cfg(unix)]
+    pub(crate) fn rest(&self) -> String {
+        self.lines.iter().collect::<Vec<_>>().join("\n")
     }
 
     pub(crate) fn stopped_within(&mut self, wait: Duration) -> bool {
@@ -432,6 +448,19 @@ fn a_connection_that_cannot_be_taken_does_not_end_the_server() {
     );
 }
 
+/// Ctrl-C, SIGTERM and a closed terminal end it as `brain remote off` does, not where it stands.
+#[cfg(unix)]
+#[test]
+fn every_stop_signal_ends_it_in_order() {
+    let h = gardened();
+    for signal in ["INT", "TERM", "HUP"] {
+        let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+        s.signal(signal);
+        s.wait_for("brain is no longer reachable remotely.");
+        assert!(s.child.wait().unwrap().success(), "{signal}");
+    }
+}
+
 #[test]
 fn an_address_or_tailscale_is_named() {
     let h = gardened();
@@ -441,31 +470,114 @@ fn an_address_or_tailscale_is_named() {
     assert!(err.contains("--url, or use --tailscale"), "{err}");
 }
 
-/// A stand-in `tailscale` that answers as one signed in, with `funnel` as its Funnel's status,
-/// and keeps what it was asked.
+/// A stand-in `tailscale`, signed in, which keeps what it was asked. Its `funnel <port>` is a
+/// client that runs until it is ended, and Funnel serves the port for as long as one does.
 #[cfg(unix)]
-fn fake_tailscale(h: &Home, funnel: &str) -> (String, std::path::PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
-    let log = h.user.path().join("tailscale.log");
-    let bin = h.user.path().join("tailscale");
-    std::fs::write(
-        &bin,
-        format!(
-            "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in\n  'status --json') echo '{{\"Self\":{{\"DNSName\":\"desk.tail1.ts.net.\"}}}}' ;;\n  'funnel status --json') echo '{funnel}' ;;\nesac\n",
-            log.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    (bin.to_str().unwrap().to_string(), log)
+struct Tailscale {
+    dir: std::path::PathBuf,
+    bin: String,
 }
 
 #[cfg(unix)]
+impl Tailscale {
+    /// `run` is how it starts its client, and `held` what Tailscale serves before that.
+    fn fake(h: &Home, run: &str, held: &str) -> Tailscale {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = h.user.path().to_path_buf();
+        let bin = dir.join("tailscale");
+        let script = r#"#!/bin/sh
+cd 'DIR'
+echo "$*" >> asked
+case "$*" in
+  'status --json') echo '{"Self":{"DNSName":"desk.tail1.ts.net."}}' ;;
+  'funnel status --json')
+    if [ -f client ] && kill -0 "$(cat client)" 2>/dev/null; then
+      echo '{"Foreground":{"s":{"Web":{"desk.tail1.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:'"$(cat port)"'"}}}}}}}'
+    else
+      echo 'HELD'
+    fi ;;
+  'funnel '*)
+    cat > stdin
+    echo "$2" > port
+    RUN ;;
+esac
+"#;
+        let script = script
+            .replace("DIR", dir.to_str().unwrap())
+            .replace("HELD", held)
+            .replace("RUN", run);
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = bin.to_str().unwrap().to_string();
+        Tailscale { dir, bin }
+    }
+
+    fn asked(&self) -> String {
+        std::fs::read_to_string(self.dir.join("asked")).unwrap_or_default()
+    }
+
+    /// The client's process id, once it runs.
+    fn client(&self) -> String {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            match std::fs::read_to_string(self.dir.join("client")) {
+                Ok(pid) if pid.ends_with('\n') => return pid.trim().to_string(),
+                _ => assert!(Instant::now() < until, "no client in: {}", self.asked()),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn serve(&self, h: &Home) -> Serving {
+        Serving::start(
+            h,
+            &["--tailscale"],
+            &[("BRAIN_TAILSCALE", &self.bin)],
+            READY,
+        )
+    }
+}
+
+/// A test that fails leaves no client running.
+#[cfg(unix)]
+impl Drop for Tailscale {
+    fn drop(&mut self) {
+        let pid = std::fs::read_to_string(self.dir.join("client")).unwrap_or_default();
+        if !pid.is_empty() && ps("comm=", pid.trim()).ends_with("sleep") {
+            let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+        }
+    }
+}
+
+/// How `tailscale` runs when it is the client itself, and when it is a wrapper script around it.
+#[cfg(unix)]
+const ITSELF: &str = "echo $$ > client; exec sleep 600";
+#[cfg(unix)]
+const WRAPPER: &str = "sleep 600 & echo $! > client; wait";
+
+#[cfg(unix)]
+fn ps(what: &str, pid: &str) -> String {
+    let out = std::process::Command::new("ps")
+        .args(["-o", what, "-p", pid])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[cfg(unix)]
+fn runs(pid: &str) -> bool {
+    let state = ps("stat=", pid);
+    !state.is_empty() && !state.starts_with('Z')
+}
+
+/// Funnel is a child in brain's own process group, never left to Tailscale with --bg, with no
+/// standard input to wait on, and off ends it.
+#[cfg(unix)]
 #[test]
-fn tailscale_funnel_is_turned_on_and_off_with_it() {
+fn tailscale_funnel_runs_as_a_child_for_as_long_as_it_serves() {
     let h = gardened();
-    let (bin, log) = fake_tailscale(&h, "{}");
-    let mut s = Serving::start(&h, &["--tailscale"], &[("BRAIN_TAILSCALE", &bin)], READY);
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    let mut s = ts.serve(&h);
     assert!(
         s.said
             .iter()
@@ -473,76 +585,152 @@ fn tailscale_funnel_is_turned_on_and_off_with_it() {
         "{:?}",
         s.said
     );
-    let asked = std::fs::read_to_string(&log).unwrap();
-    assert!(
-        asked.contains(&format!("funnel --bg {}", s.port)),
-        "{asked}"
-    );
-    let off = h
-        .brain()
-        .env("BRAIN_TAILSCALE", &bin)
-        .args(["remote", "off"])
-        .output()
-        .unwrap();
-    assert!(off.status.success());
-    assert!(s.stopped_within(Duration::from_secs(5)));
-    let asked = std::fs::read_to_string(&log).unwrap();
-    assert!(asked.ends_with("funnel --https=443 off\n"), "{asked}");
-    assert_eq!(asked.matches("off").count(), 1, "{asked}");
+    let client = ts.client();
+    let asked = ts.asked();
+    assert!(asked.contains(&format!("funnel {}\n", s.port)), "{asked}");
+    assert!(!asked.contains("--bg"), "{asked}");
+    assert_eq!(ps("pgid=", &client), ps("pgid=", &s.child.id().to_string()));
+    h.run(&["remote", "off"]);
+    assert!(!runs(&client), "off waits for the client to end");
+    s.wait_for("brain is no longer reachable remotely.");
+    assert!(s.child.wait().unwrap().success());
+    assert!(!s.rest().contains("still serves"));
 }
 
-/// A server that ended without turning its Funnel off leaves the marker, and off turns it off.
+/// Each stop signal, sent to brain alone, ends the client too, and Ctrl-C, which the terminal
+/// sends to both, is a stop like any other. The last has no screen left to print on.
 #[cfg(unix)]
 #[test]
-fn a_funnel_left_on_by_a_crash_is_turned_off_by_off() {
+fn every_stop_ends_the_funnel_client() {
+    use std::os::unix::process::CommandExt;
     let h = gardened();
-    let (bin, log) = fake_tailscale(&h, "{}");
-    let mut s = Serving::start(&h, &["--tailscale"], &[("BRAIN_TAILSCALE", &bin)], READY);
-    s.child.kill().unwrap();
-    s.child.wait().unwrap();
-    assert!(!std::fs::read_to_string(&log).unwrap().contains("off"));
-    let off = h
-        .brain()
-        .env("BRAIN_TAILSCALE", &bin)
-        .args(["remote", "off"])
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&off.stdout);
-    assert!(
-        said.contains("was not reachable remotely. Tailscale Funnel is off."),
-        "{said}"
-    );
-    assert!(
-        std::fs::read_to_string(&log)
-            .unwrap()
-            .ends_with("funnel --https=443 off\n")
-    );
-    // The marker is gone, so a second off asks nothing of Tailscale.
-    let again = h.run(&["remote", "off"]);
-    assert!(!again.contains("Funnel"), "{again}");
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    for (signal, group) in [
+        ("INT", false),
+        ("TERM", false),
+        ("INT", true),
+        ("HUP", false),
+    ] {
+        let _ = std::fs::remove_file(ts.dir.join("client"));
+        let mut brain = h
+            .command()
+            .args(["remote", "on", "--tailscale", "--port", "0"])
+            .env("BRAIN_TAILSCALE", &ts.bin)
+            .process_group(0)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut out = BufReader::new(brain.stdout.take().unwrap());
+        let mut line = String::new();
+        while !line.starts_with(READY) {
+            line.clear();
+            assert!(out.read_line(&mut line).unwrap() > 0);
+        }
+        let client = ts.client();
+        // What it prints from here on goes nowhere, as in a terminal that closed.
+        drop(out);
+        let to = format!("{}{}", if group { "-" } else { "" }, brain.id());
+        let sent = std::process::Command::new("kill")
+            .args(["-s", signal, "--", &to])
+            .status();
+        assert!(sent.unwrap().success());
+        let ended = brain.wait().unwrap();
+        assert!(!runs(&client), "{signal}");
+        assert!(ended.success(), "{signal}: {ended}");
+    }
 }
 
+/// With no client there is no Funnel, so brain says so and ends.
 #[cfg(unix)]
 #[test]
-fn a_funnel_already_serving_is_left_alone() {
+fn a_funnel_client_that_ends_ends_it() {
     let h = gardened();
-    let (bin, log) = fake_tailscale(&h, r#"{"Web":{"desk.tail1.ts.net:443":{}}}"#);
-    let out = h
-        .brain()
-        .env("BRAIN_TAILSCALE", &bin)
-        .args(["remote", "on", "--tailscale", "--port", "0"])
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    let mut s = ts.serve(&h);
+    let kill = std::process::Command::new("kill").arg(ts.client()).status();
+    assert!(kill.unwrap().success());
+    s.wait_for("brain is no longer reachable remotely.");
+    assert!(!s.child.wait().unwrap().success());
+    let err = s.stderr();
+    assert!(err.contains("tailscale funnel ended"), "{err}");
+}
+
+/// A `tailscale` that is a script around the client leaves it running, and the person is told
+/// which process to end.
+#[cfg(unix)]
+#[test]
+fn a_port_still_served_after_a_stop_is_said() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, WRAPPER, "{}");
+    let mut s = ts.serve(&h);
+    let client = ts.client();
+    h.run(&["remote", "off"]);
+    let said = format!("Tailscale Funnel still serves port {}. End the ", s.port);
+    let named = s.wait_for(&said);
+    assert!(runs(&client));
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("which brain leaves alone"),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+        named.starts_with(&format!("tailscale funnel {} process", s.port)),
+        "{named}"
     );
-    let asked = std::fs::read_to_string(&log).unwrap();
-    assert!(!asked.contains("--bg") && !asked.contains("off"), "{asked}");
-    let status = h.run(&["remote", "off"]);
-    assert!(!status.contains("Funnel"), "no marker is left: {status}");
+}
+
+/// Whatever Tailscale already serves, a foreground session included, is left alone.
+#[cfg(unix)]
+#[test]
+fn a_config_already_there_is_left_alone() {
+    let h = gardened();
+    for held in [
+        r#"{"Web":{"desk.tail1.ts.net:443":{}}}"#,
+        r#"{"TCP":{"22":{"TCPForward":"127.0.0.1:22"}}}"#,
+        r#"{"Foreground":{"s":{"TCP":{"443":{"HTTPS":true}}}}}"#,
+    ] {
+        let ts = Tailscale::fake(&h, ITSELF, held);
+        let out = h
+            .brain()
+            .env("BRAIN_TAILSCALE", &ts.bin)
+            .args(["remote", "on", "--tailscale", "--port", "0"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{held}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("which brain leaves alone"), "{err}");
+        assert!(err.contains("tailscale funnel <port> process"), "{err}");
+        let asked = ts.asked();
+        let changes = asked.lines().filter(|l| !l.ends_with("status --json"));
+        assert_eq!(changes.count(), 0, "{asked}");
+    }
+}
+
+/// Without --port, a Funnel left by a crash points at a port nothing else is likely to take.
+#[cfg(unix)]
+#[test]
+fn tailscale_is_given_a_port_the_system_picks() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    // 8787 being taken is no matter, whoever has it.
+    let _taken = TcpListener::bind("127.0.0.1:8787");
+    let mut brain = h
+        .command()
+        .args(["remote", "on", "--tailscale"])
+        .env("BRAIN_TAILSCALE", &ts.bin)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    ts.client();
+    let port = std::fs::read_to_string(ts.dir.join("port")).unwrap();
+    let r = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(format!(
+            "http://127.0.0.1:{}/.well-known/oauth-protected-resource",
+            port.trim()
+        ))
+        .send();
+    h.run(&["remote", "off"]);
+    assert!(brain.wait().unwrap().success());
+    assert_ne!(port.trim(), "8787");
+    assert_eq!(r.unwrap().status(), 200);
 }
 
 #[test]

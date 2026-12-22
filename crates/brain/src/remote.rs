@@ -2,10 +2,10 @@
 //! connectors (claude.ai first), while the notes stay on this computer.
 //!
 //! `brain remote on` serves HTTP on `127.0.0.1` only, for as long as it runs. A tunnel the person
-//! owns carries it to a public HTTPS address: Tailscale Funnel, which `--tailscale` turns on and
-//! off, or any other they name with `--url`. It answers the protected
-//! resource metadata (RFC 9728) and the authorization server metadata (RFC 8414), which say where
-//! a connector signs in.
+//! owns carries it to a public HTTPS address: Tailscale Funnel, which `--tailscale` runs as a
+//! child for as long, or any other they name with `--url`. It answers the protected resource
+//! metadata (RFC 9728) and the authorization server metadata (RFC 8414), which say where a
+//! connector signs in.
 //!
 //! The sign-in is the smallest authorization server the connector specs ask for: dynamic client
 //! registration (RFC 7591) for the redirect addresses the person allows, and the authorization
@@ -18,10 +18,11 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::ffi::OsStr;
 use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -41,16 +42,14 @@ use sha2::{Digest, Sha256};
 
 use crate::config::Config;
 
-/// The port on `127.0.0.1` a tunnel forwards to, unless `--port` names another.
-pub const PORT: u16 = 8787;
+/// The port on `127.0.0.1` a person's own tunnel forwards to, unless `--port` names another.
+const PORT: u16 = 8787;
 /// Where claude.ai, Claude Desktop and the mobile apps finish a connector's sign-in.
 pub const CLAUDE_CALLBACK: &str = "https://claude.ai/api/mcp/auth_callback";
 /// Held while a remote connection is served, and freed by the system however the process ends.
 const LOCK: &str = "remote.lock";
 /// Left by `brain remote off` for the serving process to find.
 const STOP: &str = "remote.stop";
-/// Written while Funnel serves for brain, so `off` turns it off even after a crash.
-const FUNNEL: &str = "remote.funnel";
 
 /// The largest request body taken.
 const BODY: usize = 16 * 1024;
@@ -68,6 +67,8 @@ const SIGN_IN_PER_MINUTE: u32 = 20;
 const MINUTE: Duration = Duration::from_secs(60);
 /// How long after a failed accept the next is tried, so an error that stays does not spin.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
+/// How long Tailscale has to let a Funnel go once its client has ended, before it is said.
+const FUNNEL_GONE: Duration = Duration::from_secs(2);
 
 /// How long a request's headers, and then its whole body, may take to arrive. A test shortens it.
 fn read_time() -> Duration {
@@ -80,12 +81,13 @@ pub struct On {
     pub url: Option<String>,
     /// Turn Tailscale Funnel on for the time this runs, and take the address from it.
     pub tailscale: bool,
-    pub port: u16,
+    /// The local port; none is `PORT` with `url`, and one the system picks with `tailscale`.
+    pub port: Option<u16>,
     /// Redirect addresses an app may register beside claude.ai's.
     pub redirects: Vec<String>,
 }
 
-/// Serves until `brain remote off`, Ctrl-C or the end of the process.
+/// Serves until `brain remote off` or a stop signal (`brain_platform::stop`).
 pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     anyhow::ensure!(
         Config::find(dirs)?.is_some(),
@@ -107,8 +109,8 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
         anyhow::bail!("brain is already reachable remotely; brain remote off stops it");
     };
     brain_platform::fs::remove(&dirs.data.join(STOP))?;
-    let funnel = on.tailscale.then(Tailscale::find).transpose()?;
-    let host = match (&on.url, &funnel) {
+    let tailscale = on.tailscale.then(Tailscale::find).transpose()?;
+    let host = match (&on.url, &tailscale) {
         (Some(url), _) => origin_host(url)?,
         (None, Some(ts)) => ts.host()?,
         (None, None) => unreachable!("one of the two is checked above"),
@@ -129,40 +131,43 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
+    // A Funnel left by a crash points at a port nothing is likely to take again.
+    let port = on.port.unwrap_or(if on.tailscale { 0 } else { PORT });
     let listener = runtime
         .block_on(tokio::net::TcpListener::bind(SocketAddr::from((
             Ipv4Addr::LOCALHOST,
-            on.port,
+            port,
         ))))
-        .with_context(|| format!("listening on 127.0.0.1:{}", on.port))?;
-    if let Some(ts) = &funnel {
-        // Written first, so a Funnel left on by a crash after it starts is still turned off.
-        write_atomic(&dirs.data, Path::new(FUNNEL), b"on\n", Privacy::Private)?;
-        if let Err(e) = ts.start(listener.local_addr()?.port()) {
-            brain_platform::fs::remove(&dirs.data.join(FUNNEL))?;
-            return Err(e);
-        }
-    }
+        .with_context(|| format!("listening on 127.0.0.1:{port}"))?;
+    // Listened for before there is a child, so no signal ends brain and leaves it.
+    let stop = {
+        let _in_runtime = runtime.enter();
+        brain_platform::stop::asked()?
+    };
+    let port = listener.local_addr()?.port();
+    let mut funnel = tailscale.map(|ts| ts.start(port)).transpose()?;
     let code = app.auth().pairing.code.clone();
     println!("brain is reachable at {}", app.resource);
     println!("Add it as a custom connector in claude.ai.");
     println!("Pairing code to type when it asks: {}", show_code(&code));
     println!("Stop with Ctrl-C or brain remote off.");
     let _ = std::io::stdout().flush();
-    let served = runtime.block_on(serve(listener, app, &dirs.data));
-    if let Some(ts) = &funnel {
-        ts.stop()?;
-        brain_platform::fs::remove(&dirs.data.join(FUNNEL))?;
-    }
+    let served = runtime.block_on(serve(listener, app, &dirs.data, stop, funnel.as_mut()));
+    // Before a word is printed: the terminal may be what closed.
+    let left = funnel.and_then(Funnel::end);
     brain_platform::fs::remove(&dirs.data.join(STOP))?;
-    println!("brain is no longer reachable remotely.");
+    let mut out = std::io::stdout();
+    let _ = writeln!(out, "brain is no longer reachable remotely.");
+    if let Some(left) = left {
+        let _ = writeln!(out, "{left}");
+    }
     served
 }
 
-/// Asks the serving process to stop and waits for it; turns off a Funnel one left on.
+/// Asks the serving process to stop and waits for it.
 pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
     let lock = dirs.data.join(LOCK);
-    let mut said = if Lock::is_held(&lock) {
+    let said = if Lock::is_held(&lock) {
         write_atomic(&dirs.data, Path::new(STOP), b"stop\n", Privacy::Private)?;
         let until = Instant::now() + Duration::from_secs(10);
         while Lock::is_held(&lock) {
@@ -172,18 +177,12 @@ pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
-        "brain is no longer reachable remotely.".to_string()
+        "brain is no longer reachable remotely."
     } else {
-        "brain was not reachable remotely.".to_string()
+        "brain was not reachable remotely."
     };
-    // A process that ended without turning its Funnel off left this behind.
-    if dirs.data.join(FUNNEL).is_file() {
-        Tailscale::find()?.stop()?;
-        brain_platform::fs::remove(&dirs.data.join(FUNNEL))?;
-        said.push_str(" Tailscale Funnel is off.");
-    }
     brain_platform::fs::remove(&dirs.data.join(STOP))?;
-    Ok(said)
+    Ok(said.to_string())
 }
 
 pub fn status(dirs: &Dirs) -> String {
@@ -194,8 +193,12 @@ pub fn status(dirs: &Dirs) -> String {
     }
 }
 
+/// The Mac app's own `tailscale`.
+const TAILSCALE_APP: &str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
+
 /// The `tailscale` command: the one `BRAIN_TAILSCALE` names (so no test runs the real one), else
-/// the first on the PATH, else the Mac app's.
+/// the Mac app's, else the first on the PATH, which on a Mac may be a shell script around the
+/// app's: ending that would leave its client running.
 struct Tailscale(PathBuf);
 
 impl Tailscale {
@@ -204,14 +207,17 @@ impl Tailscale {
             return Ok(Tailscale(PathBuf::from(named)));
         }
         let path = std::env::var_os("PATH").unwrap_or_default();
-        std::env::split_paths(&path)
-            .flat_map(|dir| [dir.join("tailscale"), dir.join("tailscale.exe")])
-            .chain([PathBuf::from(
-                "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
-            )])
+        Self::installed(Path::new(TAILSCALE_APP), &path)
+            .context("Tailscale is not on this computer; install it, or name your own tunnel's address with --url")
+    }
+
+    fn installed(app: &Path, path: &OsStr) -> Option<Tailscale> {
+        let on_path = std::env::split_paths(path)
+            .flat_map(|dir| [dir.join("tailscale"), dir.join("tailscale.exe")]);
+        std::iter::once(app.to_path_buf())
+            .chain(on_path)
             .find(|p| p.is_file())
             .map(Tailscale)
-            .context("Tailscale is not on this computer; install it, or name your own tunnel's address with --url")
     }
 
     fn run(&self, args: &[&str]) -> anyhow::Result<String> {
@@ -247,26 +253,96 @@ impl Tailscale {
         Ok(name)
     }
 
-    /// Funnel on 443, to brain's port. A Funnel already serving something is left alone.
-    fn start(&self, port: u16) -> anyhow::Result<()> {
-        let serving: Value =
-            serde_json::from_str(&self.run(&["funnel", "status", "--json"])?).unwrap_or_default();
-        let busy = ["TCP", "Web"].iter().any(|k| {
-            serving
-                .get(k)
-                .and_then(Value::as_object)
-                .is_some_and(|o| !o.is_empty())
+    /// What Serve and Funnel hold on this computer, foreground sessions included.
+    fn serving(&self) -> anyhow::Result<Value> {
+        serde_json::from_str(&self.run(&["funnel", "status", "--json"])?)
+            .context("tailscale funnel status --json did not answer in JSON")
+    }
+
+    /// Funnel on 443, to brain's `port`, in the foreground: a child in brain's own process group,
+    /// so Ctrl-C and a closed terminal reach it too, and no reboot brings it back. Its standard
+    /// input is closed, so no prompt holds it; what it says is the person's to read. A Serve or
+    /// Funnel already there is left alone.
+    fn start(self, port: u16) -> anyhow::Result<Funnel> {
+        let held = self.serving()?;
+        let busy = held.as_object().is_some_and(|o| {
+            o.values().any(|v| {
+                v.as_object().is_some_and(|o| !o.is_empty())
+                    || v.as_array().is_some_and(|a| !a.is_empty())
+            })
         });
         anyhow::ensure!(
             !busy,
-            "Tailscale already serves something on this computer, which brain leaves alone; name a tunnel of your own with --url"
+            "Tailscale already serves something on this computer, which brain leaves alone. If it is not yours, a tailscale funnel <port> process an earlier brain remote on left may hold it: end that process. Or name a tunnel of your own with --url"
         );
-        self.run(&["funnel", "--bg", &port.to_string()])?;
-        Ok(())
+        let child = Command::new(&self.0)
+            .args(["funnel", &port.to_string()])
+            .stdin(Stdio::null())
+            .spawn()
+            .with_context(|| format!("running {}", self.0.display()))?;
+        Ok(Funnel {
+            child,
+            port,
+            tailscale: self,
+        })
+    }
+}
+
+/// The `tailscale funnel <port>` that runs while brain serves, ended with it however it stops.
+struct Funnel {
+    child: Child,
+    port: u16,
+    tailscale: Tailscale,
+}
+
+impl Drop for Funnel {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Funnel {
+    fn ended(&mut self) -> Option<ExitStatus> {
+        self.child.try_wait().ok().flatten()
     }
 
-    fn stop(&self) -> anyhow::Result<()> {
-        self.run(&["funnel", "--https=443", "off"]).map(drop)
+    /// Ends the child, then says what is left for the person to end: a `tailscale` that is a
+    /// wrapper script can leave the client it started running.
+    fn end(self) -> Option<String> {
+        let (port, tailscale) = (self.port, Tailscale(self.tailscale.0.clone()));
+        drop(self);
+        let until = Instant::now() + FUNNEL_GONE;
+        loop {
+            match tailscale.serving() {
+                Ok(held) if !names_port(&held, port) => return None,
+                Ok(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
+                Ok(_) => {
+                    return Some(format!(
+                        "Tailscale Funnel still serves port {port}. End the tailscale funnel {port} process to close it."
+                    ));
+                }
+                Err(e) => {
+                    return Some(format!(
+                        "Whether Tailscale Funnel still serves port {port} could not be read ({e:#}). If a tailscale funnel {port} process is running, end it."
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// Whether an address anywhere in what Tailscale serves is on `port`.
+fn names_port(served: &Value, port: u16) -> bool {
+    let named = format!(":{port}");
+    match served {
+        Value::String(to) => to.match_indices(&named).any(|(at, _)| {
+            let after = to[at + named.len()..].bytes().next();
+            !after.is_some_and(|b| b.is_ascii_digit())
+        }),
+        Value::Array(all) => all.iter().any(|v| names_port(v, port)),
+        Value::Object(all) => all.values().any(|v| names_port(v, port)),
+        _ => false,
     }
 }
 
@@ -925,17 +1001,18 @@ impl App {
     }
 }
 
-/// Answers connections until a stop is asked for.
+/// Answers connections until a stop is asked for, or the Funnel that carries them ends.
 async fn serve(
     listener: tokio::net::TcpListener,
     app: Arc<App>,
     data: &Path,
+    asked: impl Future<Output = ()>,
+    mut funnel: Option<&mut Funnel>,
 ) -> anyhow::Result<()> {
     let open = Arc::new(tokio::sync::Semaphore::new(CONNECTIONS));
     let mut look = tokio::time::interval(Duration::from_millis(250));
     let stop = data.join(STOP);
-    let ctrl_c = tokio::signal::ctrl_c();
-    tokio::pin!(ctrl_c);
+    tokio::pin!(asked);
     // Whether the failure to take a connection has been said since one was last taken.
     let mut said = false;
     loop {
@@ -974,10 +1051,18 @@ async fn serve(
                     drop(permit);
                 });
             }
-            _ = &mut ctrl_c => return Ok(()),
+            _ = &mut asked => return Ok(()),
             _ = look.tick() => {
                 if stop.is_file() {
                     return Ok(());
+                }
+                if let Some(how) = funnel.as_mut().and_then(|f| f.ended()) {
+                    // Ctrl-C reaches the child too, and it may be the first to end.
+                    let pause = Duration::from_millis(250);
+                    if tokio::time::timeout(pause, &mut asked).await.is_ok() {
+                        return Ok(());
+                    }
+                    anyhow::bail!("tailscale funnel ended ({how}), so brain remote on stopped");
                 }
             }
         }
@@ -1056,5 +1141,28 @@ mod tests {
         ] {
             assert!(!redirect_allowed(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_mac_apps_own_tailscale_comes_before_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let put = |name: &str| {
+            write_atomic(dir.path(), Path::new(name), b"", Privacy::Private).unwrap();
+            dir.path().join(name)
+        };
+        let on_path = put("tailscale");
+        let app = dir.path().join("Tailscale-app");
+        let found = || Tailscale::installed(&app, dir.path().as_os_str()).map(|t| t.0);
+        assert_eq!(found(), Some(on_path));
+        put("Tailscale-app");
+        assert_eq!(found(), Some(app.clone()));
+    }
+
+    #[test]
+    fn a_served_port_is_found_wherever_it_is_named_and_no_longer_one_is_not() {
+        let served = json!({"Foreground": {"s": {"Web": {"desk.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:4100/"}}}}}}});
+        assert!(names_port(&served, 4100));
+        assert!(!names_port(&served, 410));
+        assert!(!names_port(&json!({}), 4100));
     }
 }
