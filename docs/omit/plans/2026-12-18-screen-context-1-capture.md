@@ -544,6 +544,8 @@ Added 22 Dec (chief of staff): a client's name, project and times worked out fro
 
 The `hours` tool gives spans whose key starts `seg:` (screen capture, the earlier capture included) only to a commercial or owner seat. It fails closed: a seat that cannot be identified gets none of them, and the reply says that hours were left out. Spans from a person's own move are unchanged.
 
+The reply is totals, not spans (read of T13, 22 Dec), so the check filters `seg:` spans before the week's sweep: client minutes, by-source, active and unassigned minutes, unassigned stretches and accuracy.
+
 | Test | Shows |
 |---|---|
 | `screen_hours_reach_commercial_and_owner_seats` | both get the screen spans |
