@@ -1,6 +1,8 @@
-//! ONNX Runtime's telemetry is off before any model loads. Only Microsoft's Windows builds report,
-//! so no behaviour shows it elsewhere; the table of C functions the ort crate calls does. These
-//! count the two telemetry calls in it, and need ONNX Runtime.
+//! brain asks ONNX Runtime for no telemetry before any model loads. Of the builds brain ships
+//! only Microsoft's Windows one reports, so no behaviour shows the ask elsewhere; the table of C
+//! functions the ort crate calls does. These count the two telemetry calls in it, and need ONNX
+//! Runtime. They do not show that the runtime holds to it: on Windows a trace session can switch
+//! reporting back on.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -58,8 +60,17 @@ fn calls() -> (usize, usize) {
     )
 }
 
+/// The embedder is ll-core's, which makes its session with no word on telemetry. Needs the pinned
+/// bge-small, from `LL_MODELS_DIR` or ll-core's own folder, which fetches it once.
 #[test]
-fn the_reranker_loads_with_telemetry_off() {
+fn the_embedder_asks_for_no_telemetry_as_it_loads() {
+    watch();
+    brain_index::embed::load().unwrap();
+    assert_eq!(calls(), (1, 0));
+}
+
+#[test]
+fn the_reranker_asks_for_no_telemetry_as_it_loads() {
     watch();
     LocalReranker::load(1).unwrap();
     assert_eq!(calls(), (1, 0));
@@ -68,7 +79,7 @@ fn the_reranker_loads_with_telemetry_off() {
 /// The environment is made by the first session, so the Core ML load has its own way to make it
 /// before brain has said how.
 #[test]
-fn the_core_ml_reranker_loads_with_telemetry_off() {
+fn the_core_ml_reranker_asks_for_no_telemetry_as_it_loads() {
     watch();
     let dir = tempfile::tempdir().unwrap();
     // No model is there: the environment is made before the file is read.
