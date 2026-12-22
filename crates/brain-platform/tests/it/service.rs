@@ -288,6 +288,32 @@ fn a_daemon_waiting_for_its_next_start_is_started() {
     assert!(up.exists());
 }
 
+/// The file of a task deleted by hand, or never made, is no task to run: nothing failed.
+#[cfg(windows)]
+#[test]
+fn a_file_with_no_task_behind_it_is_not_running() {
+    let stub = Stub::new("exit /b 0");
+    stub.start(Item::Daemon).unwrap();
+    let refuses_run = |query: &str| {
+        stub.answers(&format!(
+            "if \"%1\"==\"/run\" (echo refused>&2& exit /b 1)\r\n\
+             if \"%1\"==\"/query\" {query}\r\n\
+             exit /b 0"
+        ));
+    };
+    refuses_run("echo %*|findstr /c:\"/hresult\">nul && exit /b -2147024894");
+    assert!(!stub.items().restart_if_loaded(Item::Daemon, false).unwrap());
+    // A start that comes to nothing is still said.
+    let said = stub.start(Item::Daemon).unwrap_err().to_string();
+    assert!(said.contains("refused"), "{said}");
+
+    // So is a task that is there and does not run.
+    refuses_run("exit /b 0");
+    let failed = stub.items().restart_if_loaded(Item::Daemon, false);
+    let said = failed.unwrap_err().to_string();
+    assert!(said.contains("refused"), "{said}");
+}
+
 /// What `schtasks` prints of a daemon that has run for five minutes says neither thing: its status
 /// is in the person's language, and its last result is of the repeat that `IgnoreNew` refused.
 #[cfg(windows)]

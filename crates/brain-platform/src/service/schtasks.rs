@@ -146,19 +146,28 @@ pub(super) fn load(service: &Service, item: Item) -> io::Result<()> {
     let file = service.file(item);
     let file = file.to_string_lossy();
     service.run(&["/create", "/tn", name(item), "/xml", &file, "/f"])?;
-    restart(service, item, true).map(drop)
+    end(service, item)?;
+    run(service, item)
+}
+
+fn run(service: &Service, item: Item) -> io::Result<()> {
+    service.run(&["/run", "/tn", name(item)])
+}
+
+/// Whether there is no such task, as when it was deleted by hand.
+fn gone(service: &Service, item: Item) -> bool {
+    service
+        .output(&["/query", "/tn", name(item), "/hresult"])
+        .is_ok_and(|found| found.status.code() == Some(NOT_FOUND))
 }
 
 pub(super) fn unload(service: &Service, item: Item) -> io::Result<()> {
     // A task that is not running has nothing to end.
     let _ = service.run(&["/end", "/tn", name(item)]);
     let deleted = service.run(&["/delete", "/tn", name(item), "/f"]);
-    if deleted.is_err() {
-        // One deleted by hand leaves only its file to clear; any other failure leaves the task.
-        let found = service.output(&["/query", "/tn", name(item), "/hresult"])?;
-        if found.status.code() != Some(NOT_FOUND) {
-            return deleted;
-        }
+    // One deleted by hand leaves only its file to clear; any other failure leaves the task.
+    if deleted.is_err() && !gone(service, item) {
+        return deleted;
     }
     remove(&service.file(item))
 }
@@ -198,6 +207,10 @@ pub(super) fn restart(service: &Service, item: Item, ended: bool) -> io::Result<
     if !end(service, item)? && !ended && item == Item::Tray {
         return Ok(false);
     }
-    service.run(&["/run", "/tn", name(item)])?;
-    Ok(true)
+    let ran = run(service, item);
+    // Only its file is left, so there is nothing to restart.
+    if ran.is_err() && gone(service, item) {
+        return Ok(false);
+    }
+    ran.map(|()| true)
 }
