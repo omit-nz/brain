@@ -133,11 +133,6 @@ impl Store {
         held
     }
 
-    /// Takes away what is out of date, launch files included.
-    pub fn sweep(&self) {
-        drop(self.held());
-    }
-
     /// A fresh launch code and its id. The id names it to `spent` and gives nothing of it. A timer
     /// ends the code once the store's wait has passed, if it is still unspent.
     pub fn code(self: &Arc<Self>) -> (String, String) {

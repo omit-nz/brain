@@ -1055,6 +1055,10 @@ fn a_spent_code_is_still_said_to_be_spent_after_its_minute() {
     );
 }
 
+/// The real time a test store waits before it ends a code: long enough that a busy runner reads
+/// a launch file before its timer takes it.
+const CODE_WAIT: Duration = Duration::from_secs(2);
+
 /// Polls `done` for up to 5 seconds.
 fn soon(what: &str, done: impl Fn() -> bool) {
     let started = Instant::now();
@@ -1066,7 +1070,7 @@ fn soon(what: &str, done: impl Fn() -> bool) {
 
 #[test]
 fn an_unspent_launch_file_goes_with_no_other_request() {
-    let v = viewed_waiting(Duration::from_millis(300));
+    let v = viewed_waiting(CODE_WAIT);
     let (_, file) = opened(&v);
     v.clock.pass(jiff::SignedDuration::from_secs(60));
     soon("the unspent launch file stayed", || !file.exists());
@@ -1074,15 +1078,22 @@ fn an_unspent_launch_file_goes_with_no_other_request() {
 
 #[test]
 fn a_code_ends_when_the_clock_goes_back() {
-    let v = viewed_waiting(Duration::from_millis(300));
-    let (opened_code, file) = opened(&v);
+    let v = viewed_waiting(CODE_WAIT);
+    // The plain code first: its timer has started once its answer is here.
     let given = control(&v, r#"{"code":"status"}"#)["code"]
         .as_str()
         .unwrap()
         .to_string();
+    let given_at = Instant::now();
+    let (opened_code, file) = opened(&v);
     v.clock.pass(jiff::SignedDuration::from_hours(-1));
     soon("the launch file outlived its wait", || !file.exists());
     assert_eq!(spend(&v, &opened_code), Err(401));
+    // The plain code has no file to show its end: it is ended once its own wait, and a margin
+    // for its timer's thread, have passed since it was given.
+    thread::sleep(
+        (given_at + CODE_WAIT + Duration::from_secs(1)).saturating_duration_since(Instant::now()),
+    );
     assert_eq!(spend(&v, &given), Err(401));
 }
 
@@ -1091,7 +1102,8 @@ fn an_unused_session_ends_when_the_clock_goes_back() {
     let v = viewed();
     let (token, _) = session(&v);
     v.clock.pass(jiff::SignedDuration::from_hours(-1));
-    v.launcher.store.sweep();
+    // Any use of the store looks at what it holds.
+    v.launcher.store.spent("any id");
     // Eight hours of real time later, though the clock reads only seven past the last use.
     v.clock.pass(jiff::SignedDuration::from_hours(8));
     assert_eq!(alive(&v, &token), (401, String::new()));
@@ -1108,7 +1120,8 @@ fn a_launch_file_that_could_not_be_removed_is_tried_again() {
     assert!(spend(&v, &code).is_ok());
     std::fs::remove_dir_all(&file).unwrap();
     std::fs::write(&file, "a launch file again").unwrap();
-    v.launcher.store.sweep();
+    // Any use of the store looks at what it holds.
+    v.launcher.store.spent("any id");
     assert!(
         !file.exists(),
         "a launch file that could not be removed was forgotten"
