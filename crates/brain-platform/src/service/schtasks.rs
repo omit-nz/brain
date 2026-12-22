@@ -131,6 +131,7 @@ pub(super) fn decode(bytes: &[u8]) -> String {
 
 /// Whether the item's task runs. A debug build whose `schtasks` is a stub asks the stub, which
 /// answers `/state` with the number Task Scheduler has for the task's state.
+#[cfg_attr(not(debug_assertions), allow(unused_variables))]
 fn running(service: &Service, item: Item) -> io::Result<bool> {
     #[cfg(debug_assertions)]
     if !service.program.ends_with("schtasks.exe") {
