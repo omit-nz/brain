@@ -663,6 +663,19 @@ mod tests {
     }
 
     #[test]
+    fn a_timing_is_the_second_runs_own() {
+        let mut runs = 0;
+        let took = second_run(&mut || {
+            runs += 1;
+            std::thread::sleep(Duration::from_millis(if runs == 1 { 1000 } else { 20 }));
+            Ok(())
+        })
+        .unwrap();
+        assert!(took >= Duration::from_millis(20), "{took:?}");
+        assert!(took < Duration::from_millis(1000), "{took:?}");
+    }
+
+    #[test]
     fn a_timing_is_of_a_run_after_the_first_and_either_failing_is_an_error() {
         for fails_at in [1, 2] {
             let mut runs = 0;
