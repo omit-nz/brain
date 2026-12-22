@@ -111,12 +111,32 @@ fn prose(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// What Claude Code imports from `text`: each word starting `@`, outside code.
+/// The parts of `line` outside its code spans: a run of backticks opens one and the next run as
+/// long closes it. A run that nothing closes is text.
+fn outside_code(line: &str) -> Vec<&str> {
+    let run = |s: &str| s.len() - s.trim_start_matches('`').len();
+    let mut outside = Vec::new();
+    let mut rest = line;
+    while let Some(at) = rest.find('`') {
+        let (before, from) = rest.split_at(at);
+        outside.push(before);
+        let (opening, after) = from.split_at(run(from));
+        let closed = after
+            .match_indices('`')
+            .find(|&(i, _)| !after[..i].ends_with('`') && run(&after[i..]) == opening.len());
+        rest = closed.map_or(after, |(i, _)| &after[i + opening.len()..]);
+    }
+    outside.push(rest);
+    outside
+}
+
+/// What Claude Code imports from `text`: each word that is `@` and a path, outside code.
 fn imports(text: &str) -> impl Iterator<Item = &str> {
     prose(text)
-        .flat_map(|line| line.split('`').step_by(2))
+        .flat_map(outside_code)
         .flat_map(str::split_whitespace)
         .filter_map(|word| word.strip_prefix('@'))
+        .filter(|path| !path.is_empty())
 }
 
 /// The lines under `heading` in `text`, up to the next `## ` heading.
@@ -787,13 +807,23 @@ fn only_a_contract_imports_and_only_a_page_of_processes() {
             "crates/brain-b/CONTEXT.md",
             "See @../../README.md for more.",
         ),
+        ("processes/shared.md", "A lone ` and then @../README.md"),
     ] {
         assert_ne!(planted(file, line), Vec::<String>::new(), "{file}: {line}");
     }
+    let mut faults = Vec::new();
     for file in ["processes/shared.md", "crates/brain-b/CONTEXT.md"] {
-        let line = "Run `npm i @scope/name`, and mail goes to a@b.example.";
-        assert_eq!(planted(file, line), Vec::<String>::new(), "{file}");
+        for line in [
+            "Run `npm i @scope/name`, and mail goes to a@b.example.",
+            "Write ``@name`` for one.",
+            "Or ``a ` @name`` for two.",
+            "Or ``a ``` @name`` for three.",
+            "Meet @ noon.",
+        ] {
+            faults.extend(planted(file, line));
+        }
     }
+    assert_eq!(faults, Vec::<String>::new());
 }
 
 #[test]
