@@ -798,3 +798,26 @@ fn a_private_row_expires_by_its_start() {
         0
     );
 }
+
+/// A mark whose stretch lost every segment keeps no stretch: the id goes to the next stretch,
+/// and the old mark must not keep that one marked once its own mark is forgotten. The mark
+/// itself stays, as it was not asked for.
+#[test]
+fn a_mark_left_without_segments_keeps_no_later_stretch_marked() {
+    let o = open();
+    closed(&o, 1, 1_000, 1_900);
+    mark_on(&o, 1_100, 1);
+    o.store.delete_range(1_300, 2_000).unwrap();
+    closed(&o, 1, 3_000, 3_300);
+    closed(&o, 1, 3_300, 3_600);
+    mark_on(&o, 3_100, 1);
+    o.store.delete_range(3_000, 3_200).unwrap();
+    assert_eq!(stretch_marks(&o), [(3_300, false)]);
+    assert_eq!(
+        count(
+            &raw(&o),
+            "SELECT count(*) FROM screen_marks WHERE at = 1100"
+        ),
+        1
+    );
+}
