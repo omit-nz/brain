@@ -1137,10 +1137,11 @@ fn models_load_in_their_two_homes() {
 }
 
 /// Crates that speak HTTP as a client.
-const HTTP_CLIENTS: [&str; 8] = [
+const HTTP_CLIENTS: [&str; 9] = [
     "reqwest",
     "ureq",
     "hyper",
+    "hyper-util",
     "isahc",
     "attohttpc",
     "minreq",
@@ -1150,10 +1151,20 @@ const HTTP_CLIENTS: [&str; 8] = [
 
 /// Only `brain` lists an HTTP client, and only the one its usage report is held to, by its name
 /// or renamed, in its own manifest or the workspace's table. A client another dependency brings
-/// along (self_update's, in `brain`) is not read here. `hyper` with its defaults off and no
-/// `client` feature is a server only (`brain remote`'s), so it is not a client.
+/// along (self_update's, in `brain`) is not read here. `hyper` or `hyper-util` with its defaults
+/// off and no client feature, asked for where it is listed, in the workspace's table or by a
+/// feature of the crate's own, is a server only (`brain remote`'s), so it is not a client.
 fn http_clients(workspace: &toml::Table, manifests: &[(String, toml::Table)]) -> Vec<String> {
-    fn listed(workspace: &toml::Table, table: &toml::Table, out: &mut Vec<String>) {
+    /// Whether the feature `asked` of hyper or hyper-util turns a client on: `full` does too.
+    fn client(asked: &str) -> bool {
+        asked.contains("client") || asked == "full"
+    }
+    fn listed(
+        workspace: &toml::Table,
+        table: &toml::Table,
+        own: &[&str],
+        out: &mut Vec<(String, bool)>,
+    ) {
         for (key, value) in table {
             let Some(inner) = value.as_table() else {
                 continue;
@@ -1168,31 +1179,40 @@ fn http_clients(workspace: &toml::Table, manifests: &[(String, toml::Table)]) ->
                     };
                     let package = declared.get("package").and_then(toml::Value::as_str);
                     let package = package.unwrap_or(dep);
-                    let features = declared.get("features").and_then(toml::Value::as_array);
-                    let defaults = declared
-                        .get("default-features")
-                        .and_then(toml::Value::as_bool);
-                    let server_only = package == "hyper"
-                        && defaults == Some(false)
-                        && features
-                            .is_some_and(|f| !f.iter().any(|f| f.as_str() == Some("client")));
-                    if server_only {
-                        "a hyper server".to_string()
-                    } else {
-                        package.to_string()
-                    }
+                    let defaults =
+                        |s: &toml::Value| s.get("default-features").and_then(toml::Value::as_bool);
+                    let asked = [declared, spec].into_iter().flat_map(|s| {
+                        let features = s.get("features").and_then(toml::Value::as_array);
+                        features.into_iter().flatten().filter_map(|f| f.as_str())
+                    });
+                    let forwarded = own.iter().filter_map(|f| {
+                        let (of, feature) = f.split_once('/')?;
+                        (of.trim_end_matches('?') == dep).then_some(feature)
+                    });
+                    let server_only = ["hyper", "hyper-util"].contains(&package)
+                        && defaults(declared) == Some(false)
+                        && defaults(spec) != Some(true)
+                        && !asked.chain(forwarded).any(client);
+                    (package.to_string(), server_only)
                 }));
             } else {
-                listed(workspace, inner, out);
+                listed(workspace, inner, own, out);
             }
         }
     }
     let mut out = Vec::new();
     for (name, m) in manifests {
         let mut deps = Vec::new();
-        listed(workspace, m, &mut deps);
-        for dep in deps.iter().filter(|d| HTTP_CLIENTS.contains(&d.as_str())) {
-            if name != "brain" || dep != "reqwest" {
+        let own = m.get("features").and_then(toml::Value::as_table);
+        let own: Vec<&str> = (own.into_iter().flat_map(|t| t.values()))
+            .filter_map(toml::Value::as_array)
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        listed(workspace, m, &own, &mut deps);
+        for (dep, server_only) in deps {
+            let listed = HTTP_CLIENTS.contains(&dep.as_str());
+            if listed && (name != "brain" || !(dep == "reqwest" || server_only)) {
                 out.push(format!("{name}: lists the HTTP client {dep}"));
             }
         }
@@ -1227,22 +1247,34 @@ fn only_brain_lists_an_http_client() {
         manifest("brain-index", "[dependencies]\nweb.workspace = true"),
     ];
     assert_eq!(http_clients(&workspace, &planted).len(), 6);
-    let kept = [manifest(
-        "brain",
-        "[dependencies]\nreqwest.workspace = true\nserde = \"1\"\nhyper = { version = \"1\", default-features = false, features = [\"server\"] }",
-    )];
+    // Listed as brain lists them: a server, with the workspace's table giving the features.
+    let workspace: toml::Table = "reqwest = \"0.13\"\nhyper = { version = \"1\", default-features = false, features = [\"server\"] }\nhyper-util = { version = \"0.1\", default-features = false, features = [\"tokio\"] }"
+        .parse()
+        .unwrap();
+    let servers = "[dependencies]\nreqwest.workspace = true\nserde = \"1\"\nhyper.workspace = true\nhyper-util.workspace = true";
+    let kept = [manifest("brain", servers)];
     assert_eq!(http_clients(&workspace, &kept), Vec::<String>::new());
-    let clients = [
-        manifest(
-            "brain",
-            "[dependencies]\nhyper = { version = \"1\", default-features = false, features = [\"server\", \"client\"] }",
-        ),
-        manifest(
-            "brain",
-            "[dependencies]\nhyper = { version = \"1\", features = [\"server\"] }",
-        ),
-    ];
-    assert_eq!(http_clients(&workspace, &clients).len(), 2);
+    // No other crate lists even a server.
+    let elsewhere = [manifest("brain-hours", servers)];
+    assert_eq!(http_clients(&workspace, &elsewhere).len(), 3);
+    for package in ["hyper", "hyper-util"] {
+        for asked in [
+            "{ version = \"1\", features = [\"server\"] }",
+            "{ version = \"1\", default-features = false, features = [\"server\", \"client\"] }",
+            "{ version = \"1\", default-features = false, features = [\"client-legacy\"] }",
+            "{ version = \"1\", default-features = false, features = [\"full\"] }",
+            "{ workspace = true, features = [\"client-proxy\"] }",
+            "{ workspace = true, default-features = true }",
+            "{ workspace = true }\n[features]\nout = [\"DEP?/client\"]",
+        ] {
+            let text = format!("[dependencies]\n{package} = {asked}").replace("DEP", package);
+            assert_eq!(
+                http_clients(&workspace, &[manifest("brain", &text)]),
+                [format!("brain: lists the HTTP client {package}")],
+                "{text}"
+            );
+        }
+    }
 }
 
 #[test]
