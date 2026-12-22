@@ -271,6 +271,7 @@ fn temp_in(parent: &Path, privacy: Privacy) -> io::Result<tempfile::NamedTempFil
     if let Some(p) = permissions(privacy) {
         builder.permissions(p);
     }
+    injected_at_create()?;
     builder.tempfile_in(parent)
 }
 
@@ -503,6 +504,21 @@ fn injected() -> io::Result<()> {
             Some(code) => io::Error::from_raw_os_error(code),
             None => io::Error::from(ErrorKind::PermissionDenied),
         });
+    }
+    Ok(())
+}
+
+/// What the OS says before a temporary file is created: nothing in a build; in a unit test, the
+/// denials the test asked for, one per creation, wrapped with the path as `tempfile` wraps its
+/// own, so the raw OS error is only in the source.
+fn injected_at_create() -> io::Result<()> {
+    #[cfg(test)]
+    if tests::CREATE_DENIALS.with(|d| d.replace(d.get().saturating_sub(1))) > 0 {
+        let raw = match tests::DENIED_AS.with(std::cell::Cell::get) {
+            Some(code) => io::Error::from_raw_os_error(code),
+            None => io::Error::from(ErrorKind::PermissionDenied),
+        };
+        return Err(io::Error::new(raw.kind(), tests::AtPath(raw)));
     }
     Ok(())
 }
@@ -964,38 +980,83 @@ mod tests {
     thread_local! {
         pub(super) static DENIALS: Cell<u32> = const { Cell::new(0) };
         pub(super) static DENIED_AS: Cell<Option<i32>> = const { Cell::new(None) };
+        pub(super) static CREATE_DENIALS: Cell<u32> = const { Cell::new(0) };
     }
 
-    /// A rename Windows denies for a moment (see `persist_new`) is waited out and lands.
+    /// An error with its path, as `tempfile` gives one: the OS error is the source, so the outer
+    /// error has no raw OS error of its own.
+    #[derive(Debug)]
+    pub(super) struct AtPath(pub(super) io::Error);
+
+    impl fmt::Display for AtPath {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "{} at path \".brain-test\"", self.0)
+        }
+    }
+
+    impl std::error::Error for AtPath {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    const SHARING_VIOLATION: i32 = 32;
+
+    /// Every write that goes through a temporary file beside its target.
+    const WRITES: [fn(&Path, &Path) -> io::Result<()>; 4] = [
+        |root, rel| create_new(root, rel, b"new", Privacy::Normal),
+        ensure_private_file,
+        |root, rel| write_atomic(root, rel, b"new", Privacy::Normal),
+        |root, rel| write_atomic_unsynced(root, rel, b"new", Privacy::Normal),
+    ];
+
+    /// Windows can deny creating or writing the temporary file for a moment, as it denied a
+    /// capture's on CI (PR 406, "Access is denied. (os error 5) at path ...\\.brain-6tVqLx"). The
+    /// denial, as access denied or as a sharing violation hidden in `tempfile`'s wrapper, is waited
+    /// out for every write, and the file lands.
+    #[test]
+    fn a_temp_file_denied_for_a_moment_is_tried_again() {
+        let root = tempfile::tempdir().unwrap();
+        for denied_as in [None, Some(SHARING_VIOLATION)] {
+            for (n, write) in WRITES.into_iter().enumerate() {
+                let rel = PathBuf::from(format!("{n}-{denied_as:?}.md"));
+                DENIED_AS.with(|d| d.set(denied_as));
+                CREATE_DENIALS.with(|d| d.set(3));
+                let wrote = write(root.path(), &rel);
+                assert!(wrote.is_ok(), "write {n}, {denied_as:?}: {wrote:?}");
+                assert_eq!(
+                    CREATE_DENIALS.with(Cell::get),
+                    0,
+                    "write {n} never asked the OS"
+                );
+                assert!(root.path().join(&rel).is_file());
+            }
+        }
+    }
+
+    /// A rename Windows denies for a moment (see `persist_new`), with access denied or a sharing
+    /// violation, is waited out and lands, for every write.
     #[test]
     fn a_rename_denied_for_a_moment_is_tried_again() {
         let root = tempfile::tempdir().unwrap();
-        let writes: [fn(&Path, &Path) -> io::Result<()>; 4] = [
-            |root, rel| create_new(root, rel, b"new", Privacy::Normal),
-            ensure_private_file,
-            |root, rel| write_atomic(root, rel, b"new", Privacy::Normal),
-            |root, rel| write_atomic_unsynced(root, rel, b"new", Privacy::Normal),
-        ];
-        for (n, write) in writes.into_iter().enumerate() {
-            let rel = PathBuf::from(format!("{n}.md"));
-            DENIALS.with(|d| d.set(3));
-            write(root.path(), &rel).unwrap();
-            assert_eq!(DENIALS.with(Cell::get), 0, "write {n} never asked the OS");
-            assert!(root.path().join(&rel).is_file());
+        for denied_as in [None, Some(SHARING_VIOLATION)] {
+            for (n, write) in WRITES.into_iter().enumerate() {
+                let rel = PathBuf::from(format!("{n}-{denied_as:?}.md"));
+                DENIED_AS.with(|d| d.set(denied_as));
+                DENIALS.with(|d| d.set(3));
+                let wrote = write(root.path(), &rel);
+                assert!(wrote.is_ok(), "write {n}, {denied_as:?}: {wrote:?}");
+                assert_eq!(DENIALS.with(Cell::get), 0, "write {n} never asked the OS");
+                assert!(root.path().join(&rel).is_file());
+            }
         }
     }
     /// A denial that outlasts the tries is the writer's error, and leaves no temp file behind.
     #[test]
     fn a_rename_denied_for_good_fails_and_leaves_nothing() {
         let root = tempfile::tempdir().unwrap();
-        let writes: [fn(&Path, &Path) -> io::Result<()>; 4] = [
-            |root, rel| create_new(root, rel, b"new", Privacy::Normal),
-            ensure_private_file,
-            |root, rel| write_atomic(root, rel, b"new", Privacy::Normal),
-            |root, rel| write_atomic_unsynced(root, rel, b"new", Privacy::Normal),
-        ];
         std::thread::scope(|s| {
-            for (n, write) in writes.into_iter().enumerate() {
+            for (n, write) in WRITES.into_iter().enumerate() {
                 let root = root.path();
                 s.spawn(move || {
                     DENIALS.with(|d| d.set(u32::MAX));
@@ -1015,9 +1076,8 @@ mod tests {
     #[test]
     fn a_name_denied_for_good_but_taken_is_already_exists() {
         let root = tempfile::tempdir().unwrap();
-        let sharing_violation = 32;
         std::thread::scope(|s| {
-            for (n, denied_as) in [None, Some(sharing_violation)].into_iter().enumerate() {
+            for (n, denied_as) in [None, Some(SHARING_VIOLATION)].into_iter().enumerate() {
                 let root = root.path();
                 s.spawn(move || {
                     let rel = PathBuf::from(format!("{n}.md"));
@@ -1026,6 +1086,11 @@ mod tests {
                     DENIALS.with(|d| d.set(51));
                     let err = create_new(root, &rel, b"second", Privacy::Normal).unwrap_err();
                     assert_eq!(err.kind(), ErrorKind::AlreadyExists, "{denied_as:?}: {err}");
+                    assert_eq!(
+                        DENIALS.with(Cell::get),
+                        0,
+                        "{denied_as:?}: every try was waited"
+                    );
                     assert_eq!(fs::read(root.join(&rel)).unwrap(), b"first");
                 });
             }
