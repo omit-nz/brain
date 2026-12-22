@@ -10,6 +10,8 @@
 
 **Spec:** none. The measured design is the wake design of 22 Dec (shell waiters live for three readers: 239 to 55 wakes an hour over one hour).
 
+**Release:** not in 0.15.0. It ships in the first release after 0.15.0, and the two Handoffs that wait on a release wait on that one.
+
 ## Container check
 
 The posts, rooms, seen sets and watch loop stay as they are. The waste is that every post wakes every watcher, so the change is in when the watch emits. Two existing answers were checked first: separate rooms (lanes already have their own and still wake on every post in them), and `watch --kind` (it cannot batch, and it marks what it passes over as seen, so those posts are never shown). No new store, service, daemon or file.
