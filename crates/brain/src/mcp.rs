@@ -1388,13 +1388,16 @@ impl Server {
             let due = index.due(&me, by)?;
             let open = open::notes(&index, &vault, &me, today)?;
             let lost = index.lost_told(s.clock.now())?;
-            let mut reply = due_reply(&due, today, within, &open, &lost);
+            let reply = due_reply(&due, today, within, &open, &lost);
             let tz = jiff::tz::TimeZone::system();
             let keys = brain_screen::SystemKeys(&s.dirs);
-            if let Some(marks) = screen::marks_line(&s.dirs, s.clock.now(), &tz, &keys) {
-                reply.push_str(&format!("\n{marks}"));
-            }
-            Ok(reply)
+            Ok(screen::due_with_marks(
+                reply,
+                &s.dirs,
+                s.clock.now(),
+                &tz,
+                &keys,
+            ))
         })
         .await
     }

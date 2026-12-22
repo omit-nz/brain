@@ -7,6 +7,20 @@ use brain_screen::{Keys, Store};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
+/// The `due` tool's reply, with the marks line under it when today has untagged marks.
+pub fn due_with_marks(
+    reply: String,
+    dirs: &Dirs,
+    now: Timestamp,
+    tz: &TimeZone,
+    keys: &impl Keys,
+) -> String {
+    match marks_line(dirs, now, tz, keys) {
+        Some(marks) => format!("{reply}\n{marks}"),
+        None => reply,
+    }
+}
+
 /// The one line the `due` tool and a session's brief carry while today has marks with no tag:
 /// how many and at what times, so the agent asks the person what they were for. `None` when
 /// there are none, or the record is not there or cannot be read.
@@ -37,3 +51,7 @@ pub fn marks_line(dirs: &Dirs, now: Timestamp, tz: &TimeZone, keys: &impl Keys) 
         )),
     }
 }
+
+#[cfg(test)]
+#[path = "screen_tests.rs"]
+mod tests;
