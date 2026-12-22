@@ -107,8 +107,11 @@ fn embedded_web(pid: i32) -> Result<Option<Embedded>, Unread> {
 }
 
 /// The web engine the app bundle at `bundle` carries among its frameworks, if any; unread when
-/// a framework's presence cannot be told, as when a folder may not be read.
+/// the bundle is not there or a framework's presence cannot be told.
 pub(super) fn engine(bundle: &Path) -> Result<Option<Embedded>, Unread> {
+    if !bundle.try_exists().map_err(|_| Unread)? {
+        return Err(Unread);
+    }
     let frameworks = bundle.join("Contents/Frameworks");
     let has = |name: &str| frameworks.join(name).try_exists().map_err(|_| Unread);
     Ok(if has("Electron Framework.framework")? {

@@ -98,4 +98,7 @@ fn a_bundle_says_which_web_engine_it_carries() {
     create_dir_private(&odd).unwrap();
     write_atomic(&odd, Path::new("Contents"), b"", Privacy::Normal).unwrap();
     assert_eq!(engine(&odd), Err(Unread));
+
+    // A bundle no longer at its path, as when an updater has moved it while the app runs.
+    assert_eq!(engine(&dir.path().join("Gone.app")), Err(Unread));
 }
