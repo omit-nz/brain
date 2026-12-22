@@ -263,6 +263,14 @@ fn set_never_rejects_a_key_that_names_nothing() {
         "*.",
         ".",
         "a*.bank.example",
+        "bank.example,other.example",
+        "bank.example;",
+        "https:bank.example",
+        "bank.example\\login",
+        "bank.example\tother.example",
+        "..bank.example",
+        "bank..example",
+        "bank.example!",
     ] {
         let row = Never {
             kind: Kind::Site,
@@ -350,18 +358,29 @@ fn a_never_row_that_does_not_read_is_an_error_not_a_shorter_list() {
 #[test]
 fn a_segment_is_kept_scrubbed_and_closes() {
     let o = open();
-    let id = o
-        .store
-        .open_segment(&segment(
-            "Card 4111 1111 1111 1111 - Checkout",
-            "https://user:pw@shop.example/pay?token=x",
-            100,
-        ))
-        .unwrap();
+    let mut new = segment(
+        "Card 4111 1111 1111 1111 - Checkout",
+        "https://user:pw@shop.example/pay?token=x",
+        100,
+    );
+    new.bundle_id = "com.example.browser".into();
+    new.private = true;
+    let id = o.store.open_segment(&new).unwrap();
     o.store.close_segment(id, 160).unwrap();
-    let row: (String, String, i64, Option<i64>, Option<i64>, i64) = raw(&o)
+    type Row = (
+        String,
+        String,
+        String,
+        i64,
+        Option<i64>,
+        bool,
+        Option<i64>,
+        i64,
+    );
+    let row: Row = raw(&o)
         .query_row(
-            "SELECT title, url, started_at, ended_at, stretch_id, marked FROM screen_segments",
+            "SELECT bundle_id, title, url, started_at, ended_at, private, stretch_id, marked
+             FROM screen_segments",
             [],
             |r| {
                 Ok((
@@ -371,6 +390,8 @@ fn a_segment_is_kept_scrubbed_and_closes() {
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
                 ))
             },
         )
@@ -378,10 +399,12 @@ fn a_segment_is_kept_scrubbed_and_closes() {
     assert_eq!(
         row,
         (
+            "com.example.browser".into(),
             "Card [CARD] - Checkout".into(),
             "https://shop.example/pay".into(),
             100,
             Some(160),
+            true,
             Some(7),
             0
         )
@@ -400,11 +423,12 @@ fn the_file_holds_nothing_in_plain_text() {
         names: vec!["Heron Plumbing".into()],
     };
     o.store.set_never(&client).unwrap();
-    drop(o.store);
+    // Read while the store is open: the last connection to close takes the WAL with it, and the
+    // WAL is where the newest titles are.
+    let wal = std::fs::read(file(&o.dirs).with_extension("db-wal")).unwrap();
+    assert!(!wal.is_empty(), "the WAL holds the writes");
     let mut bytes = std::fs::read(file(&o.dirs)).unwrap();
-    if let Ok(wal) = std::fs::read(file(&o.dirs).with_extension("db-wal")) {
-        bytes.extend(wal);
-    }
+    bytes.extend(wal);
     for plain in [&b"pelican"[..], b"Heron", b"CREATE TABLE"] {
         let found = bytes.windows(plain.len()).any(|w| w == plain);
         assert!(!found, "{} is in the file", String::from_utf8_lossy(plain));
@@ -498,4 +522,48 @@ fn the_screen_folder_and_file_are_owner_only() {
     }
     #[cfg(not(unix))]
     assert!(file(&o.dirs).exists());
+}
+
+/// A rule written outside ASCII is kept in the form a browser gives its host in, so it gates the
+/// host however the address is written.
+#[test]
+fn a_site_outside_ascii_gates_its_ascii_host() {
+    let o = open();
+    let row = Never {
+        kind: Kind::Site,
+        key: "Bücher.example".into(),
+        names: vec![],
+    };
+    o.store.set_never(&row).unwrap();
+    let kept = o.store.never().unwrap().remove(0).key;
+    assert_eq!(kept, "xn--bcher-kva.example");
+    for host in ["xn--bcher-kva.example", "www.bücher.example"] {
+        assert!(
+            brain_platform::screen::domain_rule_matches(&kept, host),
+            "{host}"
+        );
+    }
+}
+
+/// The store's times are seconds since 1970. A time too large to be one, as a millisecond time
+/// is, is refused rather than kept as a pause or segment thousands of years away; asked whether it
+/// is paused at such a time, the store says yes.
+#[test]
+fn the_store_takes_its_times_in_seconds() {
+    let o = open();
+    let now_s = 1_766_400_000;
+    o.store.pause(now_s, now_s + 3_600, "manual").unwrap();
+    assert!(o.store.paused(now_s + 1_800));
+    assert!(!o.store.paused(now_s + 3_600));
+    assert_eq!(o.store.paused_until(now_s).unwrap(), Some(now_s + 3_600));
+
+    let now_ms = now_s * 1_000;
+    assert!(o.store.pause(now_ms, now_ms + 60_000, "manual").is_err());
+    assert!(o.store.paused(now_ms));
+    assert!(o.store.resume(now_ms).is_err());
+    assert!(o.store.paused_until(now_ms).is_err());
+    assert!(o.store.open_segment(&segment("t", "", now_ms)).is_err());
+    let id = o.store.open_segment(&segment("t", "", now_s)).unwrap();
+    assert!(o.store.close_segment(id, now_ms).is_err());
+    o.store.close_segment(id, now_s + 60).unwrap();
 }

@@ -11,8 +11,8 @@ repository.workspace = true
 # Counts the writes that flush to disk, for a test in another crate to read.
 count-syncs = []
 # The system's own secret store, for the device seed of team sync (Task 9) and the screen store's
-# key. `brain`, `brain-sync` and `brain-screen` turn it on, so a shipping build links the three
-# stores; a build of this crate alone links none.
+# key. `brain-sync` and `brain-screen` turn it on, so a build with either links the three stores;
+# a build of this crate alone links none.
 secret = [
     "dep:keyring-core",
     "dep:apple-native-keyring-store",
@@ -23,6 +23,8 @@ secret = [
 [dependencies]
 anyhow.workspace = true
 directories.workspace = true
+# A host or site rule written outside ASCII, in the form a browser gives it in (UTS 46).
+idna = "1"
 jiff.workspace = true
 tempfile.workspace = true
 zeroize = "1"
