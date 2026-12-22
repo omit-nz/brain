@@ -11,8 +11,8 @@ use std::path::Path;
 use brain_seal::codes::{RecoveryCode, check_name, computer_name};
 use brain_seal::{
     Anchor, Canonical, Clear, Device, DeviceSeed, EpochKey, Folder, FolderOp, Held, Listing,
-    Logged, Member, Op, Payload, Position, Role, Sealed, SignedOp, Team, TeamOp, WrapPublic,
-    log_keys, open_payload, seal_payload,
+    Logged, Member, Op, Payload, Position, Role, Sealed, SignedOp, Team, TeamOp, log_keys,
+    open_payload, seal_payload,
 };
 use brain_wire::{AccessWrite, Commit, Entry, Head, Id, Listed, Page, Right, SUITE, Ticket};
 use ed25519_dalek::SigningKey;
@@ -227,8 +227,6 @@ pub fn found(
     let first = device(&seed, org, computer_name(computer, &[]));
     let recovery = device(&kit_seed, org, KIT_NAME.into());
     let key = EpochKey::random();
-    let wraps = [recovery.wrap.clone(), first.wrap.clone()];
-    let clear = Clear::new(org.0, org.0, 1, &key, None, &wraps).map_err(|_| BAD_INPUT)?;
     let by = first.id;
     let op = Op::Team(TeamOp::Genesis {
         person: random_id(),
@@ -236,6 +234,8 @@ pub fn found(
         recovery,
         first,
     });
+    let to = log::recipients(&op, None, None)?;
+    let clear = Clear::new(org.0, org.0, 1, &key, None, &to).map_err(|_| BAD_INPUT)?;
     let identity = seed.identity(org.0);
     let access = seed.access(org.0);
     let mut signed = None;
@@ -393,13 +393,13 @@ pub fn share(p: &Party<'_>, path: &Path, name: &str, people: &[String]) -> Resul
     let org = p.keys.org;
     let log = Id(random_id());
     let key = EpochKey::random();
-    let wraps: Vec<WrapPublic> = members.iter().map(|m| m.wrap.clone()).collect();
-    let clear = Clear::new(org.0, log.0, 1, &key, None, &wraps).map_err(|_| BAD_INPUT)?;
     let identity = p.keys.seed.identity(org.0);
     let op = Op::Folder(FolderOp::Create {
         name: name.into(),
         members,
     });
+    let to = log::recipients(&op, None, Some(&team))?;
+    let clear = Clear::new(org.0, log.0, 1, &key, None, &to).map_err(|_| BAD_INPUT)?;
     let mut signed = None;
     let entry = first_entry(org, log, &p.access.key, &key, clear, |at, clear| {
         let op = SignedOp::new(op, me, &identity, at, clear);

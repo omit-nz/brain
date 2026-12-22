@@ -3,7 +3,7 @@
 
 use brain_seal::{
     Act, Canonical, Change, Changes, Clear, EpochKey, FileCtx, FolderOp, Held, IdentityKey,
-    MOST_CHANGES, Op, Payload, Sealed, SignedChanges, SignedOp, TeamOp, WrapPublic, seal_file,
+    MOST_CHANGES, Op, Payload, Sealed, SignedChanges, SignedOp, Team, TeamOp, seal_file,
     seal_payload,
 };
 use brain_wire::{
@@ -12,6 +12,7 @@ use brain_wire::{
 };
 use sha2::{Digest, Sha256};
 
+use super::recipients::recipients;
 use super::relay::{PARALLEL, Relay, now_ms};
 use super::replay::{Replay, Roster, Step, position};
 use super::{Local, Make, Pushed, SyncError, read, store};
@@ -45,6 +46,8 @@ struct Writer<'a> {
     identity: IdentityKey,
     device: brain_seal::Id,
     head: Head,
+    /// The team as read last, for a folder. None on the team log, and for a partner.
+    team: Option<Team>,
 }
 
 /// What a push or a control commit does with a log read and found writable.
@@ -103,6 +106,7 @@ fn on_log<T>(
         identity: keys.seed.identity(keys.org.0),
         device: device.ok_or(SyncError::Removed)?,
         head,
+        team: team.clone(),
     };
     run(&mut writer, &mut replay)
 }
@@ -130,9 +134,9 @@ pub(super) fn push(
 }
 
 /// Appends the control operations `make` names and the access list the log's state then leaves, in
-/// one commit. `make` sees the state the first is made on, and says what each is and who is new to
-/// the log's key by it. `rotate`, for a removal, ends the same commit with a `NewEpoch` and raises
-/// the relay's epoch with it, so no computer it removes is given a later key or left listed.
+/// one commit. `make` sees the state the first is made on, and says what each is. `rotate`, for a
+/// removal, ends the same commit with a `NewEpoch` and raises the relay's epoch with it, so no
+/// computer it removes is given a later key or left listed.
 pub(super) fn control(
     state: &State,
     relay: &Relay<'_>,
@@ -153,8 +157,8 @@ pub(super) fn control(
         }
         let start = writer.head;
         let mut entries = Vec::new();
-        for (op, to) in ops {
-            entries.push(writer.operation(replay, ours, op, &to)?);
+        for op in ops {
+            entries.push(writer.operation(replay, ours, op)?);
         }
         let mut epoch = ours;
         if rotate {
@@ -353,43 +357,49 @@ impl Writer<'_> {
         Ok(Some(seq))
     }
 
-    /// The next entry of a commit, `op` under `epoch`, its key wrapped to each of `to`.
+    /// The next entry of a commit, `op` under `epoch`.
     fn operation(
         &mut self,
         replay: &mut Replay<'_>,
         epoch: u32,
         op: Op,
-        to: &[WrapPublic],
     ) -> Result<Entry, SyncError> {
         let key = replay.key(epoch).ok_or(SyncError::Conflict)?;
         let (org, log) = (self.keys.org, self.relay.log);
+        let to = recipients(&op, replay.roster.as_ref(), self.team.as_ref())?;
         let clear =
-            Clear::new(org.0, log.0, epoch, key, None, to).map_err(|_| SyncError::Refused(400))?;
+            Clear::new(org.0, log.0, epoch, key, None, &to).map_err(|_| SyncError::Refused(400))?;
         let entry = self.signed(epoch, key, op, clear);
         self.follow(replay, &entry, SyncError::Refused(403))?;
         Ok(entry)
     }
 
-    /// The next entry of a commit, a `NewEpoch` whose key goes to every computer still listed.
+    /// The next entry of a commit, a `NewEpoch`. A save writes one too, and may not have read who
+    /// the team let go, so the team log is read first.
     fn new_epoch(&mut self, replay: &mut Replay<'_>, epoch: u32) -> Result<Entry, SyncError> {
         let ours = replay.epoch().ok_or(SyncError::Conflict)?;
         let old = replay.key(ours).ok_or(SyncError::Conflict)?;
         let new = EpochKey::random();
         let (org, log) = (self.keys.org, self.relay.log);
-        let clear = Clear::new(
-            org.0,
-            log.0,
-            epoch,
-            &new,
-            Some((ours, old)),
-            &replay.recipients(),
-        )
-        .map_err(|_| SyncError::Conflict)?;
         let op = if log == org {
             Op::Team(TeamOp::NewEpoch { epoch })
         } else {
             Op::Folder(FolderOp::NewEpoch { epoch })
         };
+        if self.team.is_some() {
+            let Relay {
+                transport, access, ..
+            } = *self.relay;
+            match super::pull_control(self.state, transport, access, org, self.keys) {
+                // The caller's own reading of the team log says what a removal means.
+                Err(SyncError::Removed) => return Err(SyncError::Conflict),
+                read => read?,
+            };
+            self.team = super::pull::team(self.state, self.keys)?;
+        }
+        let to = recipients(&op, replay.roster.as_ref(), self.team.as_ref())?;
+        let clear = Clear::new(org.0, log.0, epoch, &new, Some((ours, old)), &to)
+            .map_err(|_| SyncError::Conflict)?;
         let entry = self.signed(epoch, &new, op, clear);
         replay.began(epoch, new);
         self.follow(replay, &entry, SyncError::Conflict)?;

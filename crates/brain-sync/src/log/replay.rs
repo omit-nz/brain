@@ -4,7 +4,7 @@
 use brain_seal::{
     Anchor, BackCtx, Canonical, Clear, DeviceSeed, EpochKey, Folder, FolderOp, Held,
     IdentityPublic, Logged, Op, Payload, Position, Refused, Role, Sealed, SignedChanges, SignedOp,
-    Team, TeamOp, WrapPublic, log_keys, open_back_link, open_payload,
+    Team, TeamOp, log_keys, open_back_link, open_payload,
 };
 use brain_wire::{Entry, Id};
 
@@ -311,25 +311,6 @@ impl<'a> Replay<'a> {
                     .iter()
                     .any(|m| m.device == mine && m.right == Held::Admin)
             }),
-        }
-    }
-
-    /// Who a new epoch's key is wrapped to: every computer the state lists, and the recovery kit.
-    pub fn recipients(&self) -> Vec<WrapPublic> {
-        match &self.roster {
-            None => Vec::new(),
-            Some(Roster::Team(team)) => team
-                .computers()
-                .into_iter()
-                .map(|c| c.device.wrap)
-                .chain([team.kit().wrap.clone()])
-                .collect(),
-            Some(Roster::Folder(folder)) => folder
-                .members()
-                .into_iter()
-                .filter(|m| !matches!(m.right, Held::Removed { .. }))
-                .map(|m| m.wrap)
-                .collect(),
         }
     }
 

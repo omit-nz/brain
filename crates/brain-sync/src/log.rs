@@ -5,14 +5,16 @@ mod held;
 mod pull;
 mod push;
 mod read;
+mod recipients;
 mod relay;
 mod replay;
 
 pub(crate) use held::held;
+pub(crate) use recipients::{let_go, recipients};
 pub(crate) use relay::{Relay, now_ms};
 pub(crate) use replay::Roster;
 
-use brain_seal::{ActorKind, Change, Op, Team, WrapPublic};
+use brain_seal::{ActorKind, Change, Op, Team};
 use brain_wire::Id;
 
 use crate::keys::{Access, Keys};
@@ -175,17 +177,16 @@ pub fn push(
     counted(state, log, || push::push(state, &relay, keys, changes))
 }
 
-/// Says what the control operations of a commit are, each with who is new to the log's key by it,
-/// given the state the first is made on.
-pub(crate) type Make<'a> = dyn Fn(&Roster) -> Result<Vec<(Op, Vec<WrapPublic>)>, SyncError> + 'a;
+/// Says what the control operations of a commit are, given the state the first is made on.
+pub(crate) type Make<'a> = dyn Fn(&Roster) -> Result<Vec<Op>, SyncError> + 'a;
 
 /// The team log as held, once read.
 pub(crate) fn team(state: &State, keys: &Keys) -> Result<Option<Team>, SyncError> {
     pull::team(state, keys)
 }
 
-/// Control operations on `log`, with the access list they leave, in one commit; see `push::control`. The log
-/// is pulled first by the caller.
+/// Control operations on `log`, with the access list they leave, in one commit; see
+/// `push::control`. The log is pulled first by the caller.
 pub(crate) fn commit_control(
     state: &State,
     transport: &dyn Transport,

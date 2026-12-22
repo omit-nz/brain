@@ -520,7 +520,7 @@ impl Approving {
             request.tell(transport, "hold", &JoinHold)?;
             let propose = TeamOp::Propose { ops: vec![add] };
             request.commit(transport, state, keys, keys.org, false, &|_| {
-                Ok(vec![(Op::Team(propose.clone()), Vec::new())])
+                Ok(vec![Op::Team(propose.clone())])
             })?;
             let proposal = request
                 .team(transport, state, keys)?
@@ -543,7 +543,7 @@ impl Approving {
         }
         request.commit(transport, state, keys, keys.org, false, &|_| {
             let change = Op::Team(TeamOp::Change(add.clone()));
-            Ok(vec![(change, vec![reveal.device.wrap.clone()])])
+            Ok(vec![change])
         })?;
         let welcome = request.admit(transport, state, keys, &reveal.device, &codes.finish)?;
         request.grant(transport, state, keys, person, &reveal.device)?;
@@ -644,7 +644,7 @@ fn withdraw(
         proposals: vec![proposal],
     };
     control(transport, state, access, keys, keys.org, false, &|_| {
-        Ok(vec![(Op::Team(back.clone()), Vec::new())])
+        Ok(vec![Op::Team(back.clone())])
     })
     .map_err(refused)
 }
@@ -791,7 +791,7 @@ impl Request {
                     not_after: like.not_after,
                 };
                 let op = Op::Folder(FolderOp::Grant { member });
-                Ok(vec![(op, vec![device.wrap.clone()])])
+                Ok(vec![op])
             };
             // `Removed` says the person has no computer in this folder, and 403 that this one
             // may not write its members: either way there is nothing to grant from here.
@@ -865,7 +865,7 @@ impl Request {
     ) -> Result<(), JoinError> {
         let remove = TeamOp::Change(Proposable::RemoveDevice { device: device.id });
         self.commit(transport, state, keys, keys.org, true, &|_| {
-            Ok(vec![(Op::Team(remove.clone()), Vec::new())])
+            Ok(vec![Op::Team(remove.clone())])
         })
     }
 
@@ -893,7 +893,7 @@ impl Request {
             Ok(()) => {
                 let confirm = TeamOp::Confirm { device: device.id };
                 self.commit(transport, state, keys, keys.org, false, &|_| {
-                    Ok(vec![(Op::Team(confirm.clone()), Vec::new())])
+                    Ok(vec![Op::Team(confirm.clone())])
                 })
             }
             Err(error) => {

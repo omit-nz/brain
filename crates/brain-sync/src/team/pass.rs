@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 
-use brain_seal::{Device, Folder, FolderOp, Held, Member, Op, Role, Team, WrapPublic};
+use brain_seal::{Device, Folder, FolderOp, Held, Member, Op, Role, Team};
 use brain_wire::{AccessState, Id};
 
 use super::{Party, folder_of, member, owner_computer, read_team, store};
@@ -14,8 +14,7 @@ const MOST_CONFLICTS: u32 = 5;
 
 /// One commit the owner pass makes to a folder.
 struct Plan {
-    /// Each operation with who is new to the folder's key by it.
-    ops: Vec<(Op, Vec<WrapPublic>)>,
+    ops: Vec<Op>,
     /// A removal, which rotates the folder's key in the same commit.
     rotate: bool,
 }
@@ -24,28 +23,22 @@ fn is_listed(m: &Member) -> bool {
     !matches!(m.right, Held::Removed { .. })
 }
 
-fn grant(device: &Device, right: Held, held: Option<&Member>) -> Plan {
-    let new = !held.is_some_and(is_listed);
+fn grant(device: &Device, right: Held) -> Plan {
     let op = FolderOp::Grant {
         member: member(device, right),
     };
-    let to = if new {
-        vec![device.wrap.clone()]
-    } else {
-        Vec::new()
-    };
     Plan {
-        ops: vec![(Op::Folder(op), to)],
+        ops: vec![Op::Folder(op)],
         rotate: false,
     }
 }
 
-/// The next commit `folder` needs to match `team`, or none. The team's kit is granted first, under
-/// the key the folder has. Then every removed computer and every kit the team replaced goes, all in
-/// one commit, so that none of them is given the key that shuts out another: a person removed may
-/// have seen the old kit. Then each owner computer is an admin, and each member's computer never
-/// listed is granted where another of that person's is listed, and an admin right is lowered to
-/// writing. A computer revoked from the folder alone stays out.
+/// The next commit `folder` needs to match `team`, or none. The team's kit is granted first, as a
+/// folder is never without one. Then every computer and kit the team let go is revoked, all in one
+/// commit; no key goes to any of them before that, as `log::recipients` holds. Then each owner
+/// computer is an admin, and each member's computer never listed is granted where another of that
+/// person's is listed, and an admin right is lowered to writing. A computer revoked from the
+/// folder alone stays out.
 fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
     let members = folder.members();
     let held = |id| members.iter().find(|m| m.device == id);
@@ -54,20 +47,14 @@ fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
     let kit = team.kit();
     let listed = held(kit.id);
     if listed.is_none_or(|m| is_listed(m) && m.right != Held::Recover) {
-        return Some(grant(kit, Held::Recover, listed));
+        return Some(grant(kit, Held::Recover));
     }
-    // Only a kit the team replaced goes: one it has not heard of yet may be newer than its view.
-    let (removed, retired) = (team.removed(), team.retired());
-    let gone = |m: &&Member| {
-        removed.iter().any(|r| r.device == m.device)
-            || m.right == Held::Recover && retired.iter().any(|old| old.id == m.device)
-    };
     let revoke = |m: &Member| Op::Folder(FolderOp::Revoke { device: m.device });
     let ops: Vec<_> = members
         .iter()
         .filter(|m| is_listed(m))
-        .filter(gone)
-        .map(|m| (revoke(m), Vec::new()))
+        .filter(|m| log::let_go(team, m.device))
+        .map(revoke)
         .collect();
     if !ops.is_empty() {
         return Some(Plan { ops, rotate: true });
@@ -83,7 +70,7 @@ fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
         let at = held(c.device.id);
         match role(c.person) {
             Some(Role::Owner) if at.is_none_or(|m| is_listed(m) && m.right != Held::Admin) => {
-                return Some(grant(&c.device, Held::Admin, at));
+                return Some(grant(&c.device, Held::Admin));
             }
             Some(Role::Member) => {
                 let theirs_listed = computers.iter().any(|o| {
@@ -92,9 +79,9 @@ fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
                         && held(o.device.id).is_some_and(is_listed)
                 });
                 match at {
-                    None if theirs_listed => return Some(grant(&c.device, Held::Write, None)),
+                    None if theirs_listed => return Some(grant(&c.device, Held::Write)),
                     Some(m) if m.right == Held::Admin => {
-                        return Some(grant(&c.device, Held::Write, Some(m)));
+                        return Some(grant(&c.device, Held::Write));
                     }
                     _ => {}
                 }

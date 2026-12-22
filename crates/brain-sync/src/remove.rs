@@ -230,7 +230,7 @@ fn commit(p: &Party<'_>, log: Id, wanted: &dyn Fn(&Roster) -> Vec<Op>) -> bool {
             none_left.set(ops.is_empty());
             match ops.is_empty() {
                 true => Err(SyncError::Conflict),
-                false => Ok(ops.into_iter().map(|op| (op, Vec::new())).collect()),
+                false => Ok(ops),
             }
         };
         match log::commit_control(p.state, p.transport, p.access, log, p.keys, true, &make) {

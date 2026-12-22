@@ -872,23 +872,114 @@ fn an_owner_pass_cut_short_leaves_no_removed_computer_receiving() {
     }
 }
 
+/// The epochs of `log` whose key `computer` can open.
+fn epochs_opened_by(world: &World, log: Id, computer: &Computer) -> Vec<u32> {
+    let keys = keys_opened_by(world, log, computer);
+    keys.into_iter().map(|(epoch, _)| epoch).collect()
+}
+
+/// Replaces the team's recovery kit, in the team log alone, and returns the new one.
+fn replaces_the_kit(world: &World) -> Computer {
+    let kit = teammate(world, 13);
+    let device = kit.device();
+    let replace = Proposable::ReplaceRecovery { device };
+    by_hand(world, TeamOp::Change(replace), &[kit.device()]);
+    kit
+}
+
+#[test]
+fn a_person_removed_from_a_folder_leaves_no_new_key_to_a_replaced_kit() {
+    let t = team3();
+    let w = &t.world;
+    let (log, _dir) = share(&t, &["Bea", "Cy"]);
+    let new_kit = replaces_the_kit(w);
+
+    let (by, bea) = (&w.first, Id(BEA));
+    let done = remove_from_folder(&by.state, &w.relay, &by.access, &by.keys, bea, log).unwrap();
+    assert_eq!(done.done, [log]);
+    assert_eq!(access(w, log).epoch, 2);
+    assert_eq!(epochs_opened_by(w, log, &w.kit), [1], "the old kit");
+    for gone in [&t.bea, &t.bea2] {
+        assert_eq!(epochs_opened_by(w, log, gone), [1]);
+    }
+    assert_eq!(epochs_opened_by(w, log, &t.cy), [1, 2]);
+
+    // The pass after it brings the new kit in and takes the old one out.
+    team::owner_pass(&party(w, by)).unwrap();
+    assert_eq!(epochs_opened_by(w, log, &w.kit), [1], "the old kit");
+    assert_eq!(epochs_opened_by(w, log, &new_kit), [1, 2, 3]);
+    reads(w, &t.cy, log).unwrap();
+}
+
+/// A folder that still lists a computer and a kit the team has let go, its epoch raised on the
+/// relay with no key in the log.
+fn raised_with_two_let_go() -> (Team3, Id, Computer) {
+    let t = team3();
+    let w = &t.world;
+    let (log, _dir) = share(&t, &["Bea"]);
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    let device = t.bea2.id;
+    by_hand(w, TeamOp::Change(Proposable::RemoveDevice { device }), &[]);
+    let new_kit = replaces_the_kit(w);
+    raise_alone(w, log, 2);
+    (t, log, new_kit)
+}
+
+#[test]
+fn a_missing_key_written_by_a_control_commit_goes_to_no_one_the_team_let_go() {
+    let (t, log, new_kit) = raised_with_two_let_go();
+    let w = &t.world;
+    // Stopped after the missing key, before anyone is revoked.
+    let cut = CutAfter::new(&w.relay, log, 1);
+    let mut p = party(w, &w.first);
+    p.transport = &cut;
+    let _ = team::owner_pass(&p);
+    assert_eq!(epochs_opened_by(w, log, &w.first), [1, 2]);
+    assert_eq!(right_of(w, log, &t.bea2), Some(Right::Write), "listed yet");
+    for gone in [&t.bea2, &w.kit] {
+        assert_eq!(epochs_opened_by(w, log, gone), [1]);
+    }
+
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    for gone in [&t.bea2, &w.kit] {
+        assert_eq!(epochs_opened_by(w, log, gone), [1]);
+        let right = right_of(w, log, gone);
+        assert!(matches!(right, Some(Right::Removed { .. })), "{right:?}");
+    }
+    for kept in [&t.bea, &new_kit] {
+        assert_eq!(epochs_opened_by(w, log, kept), [1, 2, 3]);
+    }
+}
+
+/// The computer that saves has not read the removal yet: the missing key waits until it has.
+#[test]
+fn a_missing_key_written_by_a_save_goes_to_no_one_the_team_let_go() {
+    let (t, log, _new_kit) = raised_with_two_let_go();
+    let w = &t.world;
+    let by = &w.first;
+    let files = [put(1, "a.md", "one")];
+    push(&by.state, &w.relay, &by.access, log, &by.keys, &files).unwrap();
+    assert_eq!(epochs_opened_by(w, log, by), [1, 2]);
+    for gone in [&t.bea2, &w.kit] {
+        assert_eq!(epochs_opened_by(w, log, gone), [1]);
+    }
+    let read = pull(&t.bea.state, &w.relay, &t.bea.access, ORG, &t.bea.keys).unwrap();
+    t.bea.state.written(ORG, &[], Some(read.cursor)).unwrap();
+    let read = pull(&t.bea.state, &w.relay, &t.bea.access, log, &t.bea.keys).unwrap();
+    assert_eq!(read.applied.len(), 1);
+}
+
 #[test]
 fn a_replaced_kit_is_given_no_new_key_when_a_computer_goes_with_it() {
     let t = team3();
     let w = &t.world;
     let (log, _dir) = share(&t, &["Bea"]);
     team::owner_pass(&party(w, &w.first)).unwrap();
-    let epochs = |computer: &Computer| -> Vec<u32> {
-        let keys = keys_opened_by(w, log, computer);
-        keys.into_iter().map(|(epoch, _)| epoch).collect()
-    };
+    let epochs = |computer: &Computer| epochs_opened_by(w, log, computer);
     assert_eq!(epochs(&w.kit), [1]);
-    let new_kit = teammate(w, 13);
     let device = t.bea2.id;
     by_hand(w, TeamOp::Change(Proposable::RemoveDevice { device }), &[]);
-    let device = new_kit.device();
-    let replace = Proposable::ReplaceRecovery { device };
-    by_hand(w, TeamOp::Change(replace), &[new_kit.device()]);
+    let new_kit = replaces_the_kit(w);
 
     // Stopped after its first commit, which must be the one that gives out no new key.
     let cut = CutAfter::new(&w.relay, log, 1);
