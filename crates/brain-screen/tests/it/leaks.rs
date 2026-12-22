@@ -293,6 +293,24 @@ fn rows() -> Vec<(As, String, String)> {
             "1111",
         ),
         (Title, "Your code is 482\u{3000}913", "482"),
+        // Round twelve.
+        (
+            Title,
+            "x 0123456789abcdef0123456789abcdef:Sekrit9x@db://x",
+            "Sekrit9x",
+        ),
+        (Title, "4111111111111111:Sekrit9x@https://a.com", "Sekrit9x"),
+        (Title, "admin:Sekrit9x,pwd=1@https://a.com", "Sekrit9x"),
+        (
+            Title,
+            "data:text/plain,bob@https://a.com/page-words",
+            "page-words",
+        ),
+        (
+            Title,
+            "x,data:text/plain,bob@https://a.com/page-words",
+            "page-words",
+        ),
         // Round eleven.
         (Title, "password:bob@https://a.com hunter2", "hunter2"),
         (Title, "password:bob@https://a.com/login,hunter2", "hunter2"),
@@ -386,6 +404,28 @@ fn rows() -> Vec<(As, String, String)> {
             "MIIEvQ".into(),
         ),
     ]);
+    let ghp = ["gh", "p_a1B2a1B2a1B2a1B2a1B2"].concat();
+    rows.push((
+        Title,
+        format!("{ghp}:Sekrit9x@https://a.com"),
+        "Sekrit9x".into(),
+    ));
+    let akia = ["AK", "IAQWERTYUIOPASDFGH"].concat();
+    rows.push((
+        Title,
+        format!("{akia}:Sekrit9x@https://a.com"),
+        "Sekrit9x".into(),
+    ));
+    rows.push((
+        Title,
+        format!("{jwt}:Sekrit9x@https://a.com"),
+        "Sekrit9x".into(),
+    ));
+    rows.push((
+        Title,
+        "Qwertyuiopasdfgh48291:Sekrit9x@https://a.com".into(),
+        "Sekrit9x".into(),
+    ));
     let live = ["sk", "_live_51HxYz"].concat();
     rows.push((Title, format!("{live}.https://a.com"), live.clone()));
     for page in [

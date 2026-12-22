@@ -32,12 +32,12 @@ pub fn scrub_url(url: &str) -> String {
             return scheme.to_string();
         }
     }
-    // Text before `://` that reads as a secret takes the address; any other prefix with no path
-    // or query in it is the scheme, and the host after it is checked.
-    // Userinfo before the scheme, as in `admin:hunter2@db://x`, is dropped through its last `@`.
+    // Text before `://` that reads as a secret takes the address; a prefix with no path or query,
+    // or with userinfo, as in `admin:hunter2@db://x`, is the scheme, dropped through its last `@`
+    // and any byte a scheme or userinfo has no use for hides the address; the host is checked.
     let (scheme, rest) = match url.find("://") {
         Some(i) if !scan(&url[..i]).is_empty() => return SECRET.to_string(),
-        Some(i) if !url[..i].contains(['/', '?', '#']) => {
+        Some(i) if url[..i].contains('@') || !url[..i].contains(['/', '?', '#']) => {
             if !url[..i]
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"+-._:@".contains(&c))

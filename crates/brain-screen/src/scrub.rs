@@ -82,13 +82,12 @@ pub fn scrub_title(s: &str) -> String {
         .map(|(r, label)| (r, label.to_string()))
         .collect();
     spans.extend(urls.into_iter().map(|u| {
-        // Userinfo glued before the scheme goes too, unless the scan reads a secret in it.
+        // Userinfo glued before the scheme goes with the address, and `scrub_url` reads it too.
         let from = s[..u.start]
             .strip_suffix('@')
             .map(|head| head.trim_end_matches(|c: char| !c.is_whitespace()).len())
-            .filter(|&from| scan(&s[from..u.start]).is_empty())
             .unwrap_or(u.start);
-        (from..u.end, scrub_url(&s[u]))
+        (from..u.end, scrub_url(&s[from..u.end]))
     }));
     // The sort is stable: of two equal spans the scan's label, pushed first, stands over the address.
     spans.sort_by_key(|(r, _)| (r.start, Reverse(r.end)));
