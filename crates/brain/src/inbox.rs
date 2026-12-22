@@ -134,10 +134,11 @@ pub fn list(vault: &Vault, sight: &Sight) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Refuses a move into a folder the asker may not read, before the disk is asked what is there.
-fn may_move(sight: &Sight, dest: &Path) -> anyhow::Result<()> {
+/// Refuses a move into a folder the asker may not read, or out from under the note's floor, before
+/// the disk is asked what is there.
+fn may_move(sight: &Sight, item: &Item, dest: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(
-        sight.sees(dest),
+        sight.may_move(&item.rel, dest),
         "brain moves nothing there for this tool; run it yourself at a terminal"
     );
     Ok(())
@@ -149,7 +150,7 @@ pub fn keep(vault: &Vault, sight: &Sight, target: &str, to: Dest) -> anyhow::Res
         bail!("{} has no file name", rel_key(&item.rel));
     };
     let dest = Path::new(to.folder()).join(name);
-    may_move(sight, &dest)?;
+    may_move(sight, &item, &dest)?;
     rename_within(&vault.root, &item.rel, &dest)
         .with_context(|| format!("moving {} to {}", rel_key(&item.rel), rel_key(&dest)))?;
     println!("{}", terminal(&format!("kept: {}", rel_key(&dest))));
@@ -158,7 +159,7 @@ pub fn keep(vault: &Vault, sight: &Sight, target: &str, to: Dest) -> anyhow::Res
 
 pub fn skip(vault: &Vault, sight: &Sight, target: &str) -> anyhow::Result<()> {
     let item = find(vault, sight, target)?;
-    may_move(sight, &vault.layout.archive.join(&item.rel))?;
+    may_move(sight, &item, &vault.layout.archive.join(&item.rel))?;
     let moved = archive(&vault.root, &item.rel, &vault.layout.archive)?;
     println!("{}", terminal(&format!("archived: {}", rel_key(&moved))));
     Ok(())

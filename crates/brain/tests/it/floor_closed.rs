@@ -2203,3 +2203,38 @@ fn an_import_is_refused_to_a_caller_below_the_floor_of_a_memory_outside_the_note
         owner(&h, &import);
     }
 }
+
+/// A note leaves a floored inbox folder only for a folder held as high, whoever reads it: moved
+/// into the open, or into the archive, it would be read by all. The person moves it where they say.
+#[test]
+fn a_tool_moves_no_floored_capture_out_from_under_its_floor() {
+    let h = firm();
+    h.put("0-inbox/clients/draft.md", "quokkadraft\n");
+    h.put("0-inbox/clients/other.md", "quokkaother\n");
+    h.put("0-inbox/idea.md", "peonyidea\n");
+    h.run(&["index"]);
+    set(&h, "0-inbox/clients");
+    let id = connected(&h, brain_note::floor::Tier::Commercial);
+    let tool = |args: &[&str]| piped(&h, &[&["--caller", &id, "inbox"][..], args].concat());
+    let draft = "0-inbox/clients/draft.md";
+    assert!(said(&tool(&[])).contains(draft));
+    for args in [&["keep", draft, "--to", "permanent"][..], &["skip", draft]] {
+        let out = tool(args);
+        assert!(!out.status.success(), "{args:?}: {}", said(&out));
+        assert!(h.vault.path().join(draft).is_file(), "{args:?}");
+    }
+    // One in the open goes where it is asked to, and a floored one into a folder held as high.
+    assert!(
+        tool(&["keep", "0-inbox/idea.md", "--to", "fleeting"])
+            .status
+            .success()
+    );
+    folder(&h, "3-permanent");
+    set(&h, "3-permanent");
+    let out = tool(&["keep", draft, "--to", "permanent"]);
+    assert!(out.status.success(), "{}", said(&out));
+    owner(
+        &h,
+        &["inbox", "keep", "0-inbox/clients/other.md", "--to", "maps"],
+    );
+}

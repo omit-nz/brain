@@ -153,7 +153,7 @@ pub const DOORS: &[Door] = &[
     door(
         Command,
         "inbox",
-        "callers::Sight: lists and moves only what the asker sees",
+        "callers::Sight: lists and moves only what the asker sees, and moves nothing out from under its floor",
     ),
     door(Command, "share", "share::ask, as the share tool"),
     door(Command, "gaps", ROW),

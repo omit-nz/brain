@@ -13,7 +13,7 @@ pub use brain_index::Asker;
 use brain_index::Index;
 use brain_index::callers::{CallerRow, NewCaller};
 use brain_index::store::{Store, Updating};
-use brain_note::floor::{Caller, Floor, Tier, caller_satisfies, floors_enabled};
+use brain_note::floor::{Caller, Floor, Tier, caller_satisfies, floors_enabled, no_lower};
 use brain_note::norm::{normalise, within};
 use brain_note::{Vault, rel_key, under};
 use brain_platform::dirs::Dirs;
@@ -32,6 +32,8 @@ const UNTOLD: &str = "brain cannot tell yet what is floored in your notes, so it
 /// floored, or what the index applied to its asker sees.
 pub enum Sight {
     All,
+    /// All of it, to a tool: the index does not answer, and nothing of the vault can be floored.
+    Unfloored,
     Nothing,
     Index(Box<Index>),
 }
@@ -51,7 +53,7 @@ impl Sight {
         let unfloored = || Store::open(data).and_then(|store| store.nothing_floored(vault));
         match open() {
             Ok(index) => Sight::Index(Box::new(index)),
-            Err(_) if matches!(unfloored(), Ok(true)) => Sight::All,
+            Err(_) if matches!(unfloored(), Ok(true)) => Sight::Unfloored,
             Err(_) => Sight::Nothing,
         }
     }
@@ -68,9 +70,23 @@ impl Sight {
     /// Whether the note at `rel` may be quoted.
     pub fn sees(&self, rel: &Path) -> bool {
         match self {
-            Sight::All => true,
+            Sight::All | Sight::Unfloored => true,
             Sight::Nothing => false,
             Sight::Index(index) => index.sees(&rel_key(rel)),
+        }
+    }
+
+    /// Whether the asker may move what is at `from` to `to`: a folder held as high, so a note is
+    /// taken out from under its floor by the person alone.
+    pub fn may_move(&self, from: &Path, to: &Path) -> bool {
+        match self {
+            Sight::All | Sight::Unfloored => true,
+            Sight::Nothing => false,
+            Sight::Index(index) => {
+                let floor = |rel: &Path| index.floor_of(&rel_key(rel));
+                self.sees(to)
+                    && matches!((floor(to), floor(from)), (Ok(to), Ok(from)) if no_lower(&to, &from))
+            }
         }
     }
 
@@ -85,7 +101,7 @@ impl Sight {
     /// Whether nothing of the vault is kept from the asker.
     pub fn everything(&self) -> bool {
         match self {
-            Sight::All => true,
+            Sight::All | Sight::Unfloored => true,
             Sight::Nothing => false,
             Sight::Index(index) => index.hides_nothing(),
         }
@@ -497,6 +513,30 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+
+    /// With no index and nothing floored a tool is shown what is there, but an archived copy may
+    /// have left a floor since forgotten behind, and a name is taken only as the disk lists it.
+    #[test]
+    fn with_no_index_a_tool_is_shown_nothing_archived() {
+        let home = tempfile::tempdir().unwrap();
+        let (data, root) = (home.path().join("data"), home.path().join("vault"));
+        for rel in ["suppliers/roses.md", "_archive/retainers/fees.md"] {
+            let file = root.join(rel);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "words\n").unwrap();
+        }
+        crate::usage::make(&data);
+        let vault = Vault::open(&root).unwrap();
+        let shows = |asker: &Asker, rel: &str| {
+            let sight = Sight::of(&data, asker, &vault.root);
+            assert!(sight.everything());
+            sight.shows(&vault, Path::new(rel))
+        };
+        assert!(shows(&Asker::Unknown, "suppliers/roses.md"));
+        assert!(!shows(&Asker::Unknown, "_archive/retainers/fees.md"));
+        assert!(!shows(&Asker::Unknown, "suppliers/../suppliers/roses.md"));
+        assert!(shows(&Asker::Person, "_archive/retainers/fees.md"));
+    }
 
     fn row(config: Option<&str>, revoked: bool) -> CallerRow {
         CallerRow {
