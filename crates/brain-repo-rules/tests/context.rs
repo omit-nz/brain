@@ -86,9 +86,33 @@ fn read(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()
 }
 
+/// The lines of `text` outside fenced code blocks, where Markdown reads a heading and Claude Code
+/// reads an import.
+fn prose(text: &str) -> impl Iterator<Item = &str> {
+    let mut open: Option<&str> = None;
+    text.lines().filter(move |line| {
+        let line = line.trim_start();
+        let mark = line.chars().next().unwrap_or_default();
+        let run = &line[..line.len() - line.trim_start_matches(mark).len()];
+        let fence = matches!(mark, '`' | '~') && run.len() >= 3;
+        match open {
+            Some(opened) => {
+                if fence && run.starts_with(opened) && line[run.len()..].trim().is_empty() {
+                    open = None;
+                }
+                false
+            }
+            None => {
+                open = fence.then_some(run);
+                !fence
+            }
+        }
+    })
+}
+
 /// The lines under `heading` in `text`, up to the next `## ` heading.
 fn section<'a>(text: &'a str, heading: &str) -> Vec<&'a str> {
-    text.lines()
+    prose(text)
         .skip_while(|l| *l != heading)
         .skip(1)
         .take_while(|l| !l.starts_with("## "))
@@ -108,7 +132,7 @@ fn contract_faults(root: &Path) -> Vec<String> {
         if text.lines().next() != Some(&format!("# {name}")) {
             faults.push(format!("{name}: CONTEXT.md does not start # {name}"));
         }
-        let found: Vec<&str> = text.lines().filter(|l| l.starts_with("## ")).collect();
+        let found: Vec<&str> = prose(&text).filter(|l| l.starts_with("## ")).collect();
         if found != HEADINGS {
             faults.push(format!("{name}: CONTEXT.md headings are {found:?}"));
         }
@@ -227,7 +251,7 @@ fn router_faults(root: &Path) -> Vec<String> {
         let import = format!("@../../processes/{file}");
         let importers: Vec<&str> = contracts
             .iter()
-            .filter(|(_, text)| text.lines().any(|l| l == import))
+            .filter(|(_, text)| prose(text).any(|l| l == import))
             .map(|(name, _)| name.as_str())
             .collect();
         if importers.is_empty() {
@@ -262,7 +286,7 @@ fn loaded_faults(root: &Path, spanning: &[(&str, &[&str])]) -> Vec<String> {
     for (name, dir) in crates(root) {
         let contract = read(&dir.join("CONTEXT.md")).unwrap_or_default();
         let mut text = format!("{router}\n{contract}");
-        for import in contract.lines().filter_map(|l| l.strip_prefix('@')) {
+        for import in prose(&contract).filter_map(|l| l.strip_prefix('@')) {
             match read(&dir.join(import)) {
                 Some(imported) => text.push_str(&format!("\n{imported}")),
                 None => faults.push(format!("{name}: @{import} names no file")),
@@ -290,7 +314,7 @@ fn size_faults(root: &Path) -> Vec<String> {
     }
     for (name, dir) in crates(root) {
         let text = read(&dir.join("CONTEXT.md")).unwrap_or_default();
-        let imports = text.lines().filter_map(|l| l.strip_prefix('@'));
+        let imports = prose(&text).filter_map(|l| l.strip_prefix('@'));
         let contract =
             len(&dir.join("CONTEXT.md")) + imports.map(|i| len(&dir.join(i))).sum::<usize>();
         if contract > CONTRACT_MAX {
@@ -639,5 +663,31 @@ fn inputs_are_read_from_every_manifest_table_and_paragraph() {
         .unwrap();
         edit(krate.join("CONTEXT.md"), "No brain crate.", inputs);
         assert_eq!(input_faults(dir.path()), Vec::<String>::new(), "{manifest}");
+    }
+}
+
+#[test]
+fn a_fenced_example_is_no_heading_and_no_import() {
+    for (fence, inside) in [
+        ("```", "~~~"),
+        ("```", "```rust"),
+        ("~~~", "```"),
+        ("````", "```"),
+    ] {
+        let dir = fixture();
+        edit(
+            dir.path().join("crates/brain-b/CONTEXT.md"),
+            "## Outputs\n\nx\n",
+            &format!(
+                "## Outputs\n\n{fence}md\n{inside}\n## Not a heading\n@gone.md\n{fence}\n\nx\n"
+            ),
+        );
+        let shared: [(&str, &[&str]); 1] = [("Shared rule", &["brain-a", "brain-b"])];
+        assert_eq!(contract_faults(dir.path()), Vec::<String>::new(), "{fence}");
+        assert_eq!(
+            loaded_faults(dir.path(), &shared),
+            Vec::<String>::new(),
+            "{fence}"
+        );
     }
 }
