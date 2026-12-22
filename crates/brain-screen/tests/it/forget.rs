@@ -319,3 +319,52 @@ fn excluded(path: &Path) -> bool {
     assert!(out.status.success(), "{out:?}");
     String::from_utf8_lossy(&out.stdout).contains("com.apple.metadata:com_apple_backup_excludeItem")
 }
+
+/// The checkpoint waits for no lock while it tries; after it the store waits again, so a write
+/// made while another connection holds the lock for a moment still goes in.
+#[test]
+fn a_write_after_a_delete_still_waits_for_the_lock() {
+    let o = open();
+    let id = o.store.open_segment(&segment("pelican", "", 100)).unwrap();
+    o.store.close_segment(id, 160).unwrap();
+    o.store.delete_range(0, 1_000).unwrap();
+
+    let writer = raw(&o);
+    let (held, holding) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        held.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        writer.execute_batch("COMMIT").unwrap();
+    });
+    holding.recv().unwrap();
+    o.store.set_setting("after", "the delete").unwrap();
+    holder.join().unwrap();
+}
+
+/// A delete that committed is not a failed delete when clearing its purge row fails: the row
+/// stays pending, and the next delete clears it.
+#[test]
+fn a_purge_row_that_cannot_be_cleared_does_not_fail_the_delete() {
+    let o = open();
+    let id = o.store.open_segment(&segment("pelican", "", 100)).unwrap();
+    o.store.close_segment(id, 160).unwrap();
+    raw(&o)
+        .execute_batch(
+            "CREATE TRIGGER keep_purges BEFORE DELETE ON screen_purges
+             BEGIN SELECT RAISE(ABORT, 'kept'); END;",
+        )
+        .unwrap();
+
+    o.store.delete_range(0, 1_000).unwrap();
+    assert!(o.store.purge_pending().unwrap());
+    assert_eq!(
+        count(&raw(&o), "SELECT count(*) FROM screen_segments"),
+        0,
+        "the delete held"
+    );
+
+    raw(&o).execute_batch("DROP TRIGGER keep_purges").unwrap();
+    assert_eq!(o.store.expire(0).unwrap(), 0);
+    assert!(!o.store.purge_pending().unwrap());
+}
