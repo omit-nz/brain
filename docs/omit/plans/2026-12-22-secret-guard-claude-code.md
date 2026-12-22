@@ -35,7 +35,7 @@ Codebase care:
 - Layering: `ARCHITECTURE.md`. Detection lives in `brain-note`, hook words in `brain`.
 - Patterns to follow: a hook says nothing and exits 0 on any failure (`within` in `crates/brain/src/hook.rs`). An outside program is named by an override that tests point away from the real one (`confined` in `crates/brain/tests/it/main.rs`).
 - Invariants: a hook never exits non-zero; Binds: T2. A new shape never removes something `holds_secret` held before; Prevents a stored secret on upgrade; Binds: T1, T3. No secret reaches a panic message, a trace or a log; Binds: T2. No test reaches the developer's clipboard; Binds: T2.
-- Repo rules that bind: `a_change_to_the_key_rule_comes_with_rules` and `confined_isolates_external_binaries` in `crates/brain-repo-rules/tests/rules.rs`. A file never grows past 500 lines; `disclosure.rs` is already 543, so it must shrink.
+- Repo rules that bind: `a_change_to_the_key_rule_comes_with_rules` and `confined_isolates_external_binaries` in `crates/brain-repo-rules/tests/rules.rs`; `platform_code_lives_in_one_crate` in `crates/brain-repo-rules/tests/source.rs`, so anything that differs by OS lives in `brain-platform`. A file never grows past 500 lines; `disclosure.rs` is already 543, so it must shrink.
 - Coding standards: "A config or state change is safe while the last released daemon still runs." The scrub record is a new meta name an older binary never reads; Binds: T3.
 - Docs that move: `ARCHITECTURE.md` (what `brain hook` does), `docs/limits.md`, `docs/features.md`.
 
@@ -62,13 +62,13 @@ none
 
 ## Live check
 
-- Terminal, Desktop Code tab and VS Code, one fake of each stopped kind, typed and pasted: absent from a local listener's request, from prompt history, from the transcript, from the paste cache, from `traces.db` and from `transcripts.db`.
+- Terminal, Desktop Code tab and VS Code, one fake of each stopped kind, typed and pasted: absent from a local listener's request, from prompt history, from the transcript, from the paste cache, from `traces.db`, from `brain.db` and from `cache.db`.
 - A release build answers a 200 KB prompt inside 250 ms.
 - The false alarm table redone with `count_redact` over the developer's own past prompts, counts only.
 
 ## Handoffs
 
-- sync plan lane: the detector reads `brain-kit1:`, `brain-invite1:` and `brain-ticket1:`; its kit page must write them.
+- sync plan lane: the detector reads `brain-kit1:`, `brain-invite1:` and `brain-ticket1:`; its kit page must write them, and the parsers in `brain-wire` and `brain-sync` must strip them.
 
 ## Library contract
 
@@ -86,13 +86,13 @@ Claude Code's command hook, the only outside surface:
 ### Task 1: The detector finds spans
 
 **Files:**
-- Create: `crates/brain-note/src/redact.rs`, `crates/brain-note/tests/it/redact.rs`, `crates/brain-note/examples/count_redact.rs`
-- Modify: `crates/brain-note/src/disclosure.rs`, `crates/brain-note/src/lib.rs`, `crates/brain-note/tests/it/main.rs`, `crates/brain-repo-rules/tests/rules.rs`
+- Create: `crates/brain-note/src/secrets.rs`, `crates/brain-note/src/redact.rs`, `crates/brain-note/tests/it/redact.rs`, `crates/brain-note/examples/count_redact.rs`
+- Modify: `crates/brain-note/src/disclosure.rs`, `crates/brain-note/src/lib.rs`, `crates/brain-note/tests/it/main.rs`, `crates/brain-repo-rules/tests/rules.rs`, `crates/brain-note/Cargo.toml` (`serde_json` as a dev dependency), `Cargo.lock`
 
 **Interfaces:**
 - Produces:
   - `pub enum SecretKind { RecoveryKit, Invite, Ticket, Token, PrivateKey, AddressPassword, Card }`, `pub fn name(self) -> &'static str`: "recovery kit", "invite", "ticket", "API key or token", "private key", "password", "card number"
-  - `pub struct Redacted { pub clean: String, pub kinds: Vec<SecretKind>, pub may_send: bool }`; `may_send` is false when any hit carries one of brain's markers
+  - `pub struct Redacted { pub clean: String, pub kinds: Vec<SecretKind>, pub may_send: bool }`; `kinds` holds each kind once; `may_send` is false when any hit carries one of brain's markers
   - `pub fn redact(text: &str) -> Option<Redacted>`
 
 - [ ] **Step 1: Write the failing tests** in the new test file. Every secret is built from parts at run time.
@@ -105,18 +105,25 @@ Claude Code's command hook, the only outside surface:
   - `a_card_needs_an_issuer_and_luhn`: spaces and dashes are found; one digit changed, and a Luhn number with no issuer, are not.
   - `a_name_and_value_is_not_stopped`: `redact("password: hunter22x")` is `None`, `holds_secret` true.
   - `overlapping_hits_are_replaced_once`: a bearer token that is also a JWT.
-  - `ordinary_text_passes`: git hashes, UUIDs, file paths, base64 of prose, long ids, code that names a key, a paragraph of four letter words.
-  - In `rules.rs`, `the_detector_names_no_network_client`: the pattern of `brain_meet_names_no_network_client`, over `redact.rs` and `disclosure.rs`, with planted strays.
+  - `ordinary_text_passes`: nanosecond timestamps, long numeric ids, a long dotted base64url token, a list of four letter words one to a line, a sentence naming `brain-kit1:`, git hashes, UUIDs, file paths, base64 of prose, long ids, code that names a key, a paragraph of four letter words.
+  - In `rules.rs`, `the_detector_names_no_network_client`: `reaches_out` over `secrets.rs`, `redact.rs` and `disclosure.rs`.
 - [ ] **Step 2:** `scripts/test.sh -p brain-note -p brain-repo-rules`. Expected: does not compile, `redact` not found.
-- [ ] **Step 3: Implement.** Move `SECRETS` into `redact.rs`; the patterns with no `name` group each carry a `SecretKind`, and `holds_secret_as_written` still reads them all. `holds_secret` is also true when `redact` is `Some`. Markers are `brain-(kit1|invite1|ticket1):`, any case. A marker-less kit is 12 or more groups of four base32 separated by a dash, with line breaks allowed beside the dash. A marked kit's span runs over base32 groups across dashes and line breaks. New shapes, one table row and test case each: gitleaks v8.28.0 `sendgrid-api-token`, `shopify-access-token`, `shopify-custom-access-token`, `shopify-private-app-access-token`, `shopify-shared-secret`, `pypi-upload-token`, `digitalocean-pat`, `linear-api-key`, `postman-api-token`, and brain's own `GOCSPX-`. Cards: 13 to 19 digits with single spaces or dashes, the issuer ranges of Visa, Mastercard, American Express, Discover, Diners, JCB and UnionPay, then Luhn. `RULES` goes from 15 to 16, and `rule_pin` hashes `redact.rs` as well as the range left in `disclosure.rs`. `count_redact` reads one JSON string a line on stdin and prints a count per kind, never text.
+- [ ] **Step 3: Implement.** Move the key rule out of `disclosure.rs` into `secrets.rs` (`SECRETS`, `PLACEHOLDER`, the patterns beside it, `stands_in`, `find_secret`); spans, cards and brain's own shapes go in `redact.rs`. Patterns with no `name` group each carry a `SecretKind`. `holds_secret` and `holds_secret_as_written` are both also true when `redact` is `Some`. `redact` matches the text as given, taking `\r\n` as a line break, and changes nothing outside its spans.
+  - An address: only the password is replaced, `scheme://user:[secret removed]@host`.
+  - Markers are `brain-(kit1|invite1|ticket1):`, any case, with at least 16 characters of payload after them, so prose naming a marker passes.
+  - A kit: groups of four of `A-Z` and `1-7`, any case, separated by a dash or a line break (with indentation), never a space within a line. Marker-less, it takes 12 or more groups and at least 8 dashes. Marked, the span runs over every such group after the marker, the last one short or not, and takes `0`, `8` and `9` too.
+  - An invite (`brain-invite1:` or `brain1-`) and a ticket: a run of `A-Za-z0-9_.-`, carried over a line break when the next line is one such token.
+  - A marker-less ticket and a card may not touch another letter, digit, `_`, `-` or `.` followed by one.
+  - New shapes, one table row and test case each: gitleaks v8.28.0 `sendgrid-api-token`, `shopify-access-token`, `shopify-custom-access-token`, `shopify-private-app-access-token`, `shopify-shared-secret`, `pypi-upload-token`, `digitalocean-pat`, `linear-api-key`, `postman-api-token`, and brain's own `GOCSPX-`. Cards: 13 to 19 digits with single spaces or dashes, the issuer ranges of Visa, Mastercard, American Express, Discover, Diners, JCB and UnionPay, then Luhn.
+  - `RULES` goes from 15 to 16, and `rule_pin` hashes `secrets.rs` and `redact.rs` as well as the range left in `disclosure.rs`. `count_redact` reads one JSON string a line on stdin and prints a count per kind, never text.
 - [ ] **Step 4:** `scripts/test.sh -p brain-note -p brain-index -p brain-repo-rules`. Expected: PASS, and `disclosure.rs` under 500 lines.
 - [ ] **Step 5:** Commit `feat: find secrets as spans, with brain's own, more key shapes and cards`.
 
 ### Task 2: The prompt hook stops it
 
 **Files:**
-- Create: `crates/brain/src/prompt_guard.rs`
-- Modify: `crates/brain/src/hook.rs`, `crates/brain/src/lib.rs`, `crates/brain/tests/it/main.rs`, `crates/brain-repo-rules/tests/rules.rs`, `ARCHITECTURE.md`
+- Create: `crates/brain/src/prompt_guard.rs`, `crates/brain-platform/src/clipboard.rs`
+- Modify: `crates/brain-platform/src/lib.rs`, `crates/brain/src/hook.rs`, `crates/brain/src/lib.rs`, `crates/brain/tests/it/main.rs`, `crates/brain-repo-rules/tests/rules.rs`, `ARCHITECTURE.md`
 - Test: `crates/brain/tests/it/hook.rs`
 
 **Interfaces:**
@@ -129,7 +136,7 @@ The decision, first match wins, one test a row:
 |---|---|---|---|
 | 1 | Not the Claude Code door | pass | `the_codex_door_is_not_guarded` |
 | 2 | `redact` finds nothing | pass | `a_clean_prompt_is_silent` |
-| 3 | Begins `send anyway:` and `may_send` | pass | `send_anyway_lets_a_false_alarm_through` |
+| 3 | Begins `send anyway:` (leading space and case ignored) and `may_send` | pass | `send_anyway_lets_a_false_alarm_through` |
 | 4 | Begins `send anyway:`, marked secret | block | `brains_own_are_never_sent` |
 | 5 | Clipboard took the clean text | block, message A | `the_clean_text_goes_to_the_clipboard` |
 | 6 | Otherwise | block, message B | `a_slow_or_missing_clipboard_still_blocks` |
@@ -138,15 +145,16 @@ Block is `{"decision":"block","reason":<message>,"hookSpecificOutput":{"hookEven
 - Message A: `brain stopped this prompt: it held your <kinds>. Nothing was sent. The clean text is on your clipboard: clear the box, paste, press Enter.`
 - Message B: `brain stopped this prompt: it held your <kinds>. Nothing was sent. Take it out of the box and send again.`
 - When `may_send`, both add: ` If it is not a secret, start the prompt with "send anyway:".`
+- `<kinds>` is each kind's name once, joined `a`, `a and b`, `a, b and c`.
 
 - [ ] **Step 1: Write the failing tests**, the six above and:
   - `a_prompt_with_a_key_is_blocked_before_any_reflex`: `traces.db` holds no run, and no daemon is started.
   - `the_same_prompt_twice_is_stopped_twice`.
   - `no_message_holds_the_secret`: every kind, both messages, stderr included.
-  - `a_large_paste_is_guarded`: 200 KB ending in a fake key is blocked under the widened test budget.
+  - `a_large_paste_is_guarded`: 200 KB ending in a fake key is blocked under the widened test budget, with a clipboard stub that never reads its stdin.
   - Add the guard path to `a_hook_never_exits_non_zero`.
 - [ ] **Step 2:** `scripts/test.sh -p brain hook`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Called from `run` for the prompt point, before `Config::find`. The clipboard is `BRAIN_CLIPBOARD` when set, else `pbcopy` on macOS, `wl-copy` then `xclip -selection clipboard` on Linux, `clip.exe` with UTF-16LE and a mark on Windows. It is started with stdin piped and stdout and stderr null, and given 100 ms; a program that outlives that counts as not copied and the block is printed anyway. `confined` sets `BRAIN_CLIPBOARD` to a missing path and `confined_isolates_external_binaries` requires it. Stubs are a shell script, and a `.cmd` on Windows.
+- [ ] **Step 3: Implement.** `run` takes the `Format`; `prompt_guard::say` runs as soon as stdin is parsed, before `Dirs::resolve` and `Config::find`. The clipboard is `brain_platform::clipboard::copy(text: &str, within: Duration) -> bool`: `BRAIN_CLIPBOARD` when set (handed UTF-8 on every OS), else `pbcopy` on macOS, `wl-copy` when `WAYLAND_DISPLAY` is set and `xclip -selection clipboard` otherwise on Linux, `clip.exe` with UTF-16LE and a mark on Windows. One program, never a second try. stdout and stderr are null and stdin is written from its own thread, so a program that never reads cannot hold the hook. `within` is 100 ms, or what is left of `BUDGET` less 50 ms if that is shorter; at its end the child is killed and reaped, and the block is printed with message B. `confined` sets `BRAIN_CLIPBOARD` to a missing path and `confined_isolates_external_binaries` requires it. Stubs are a shell script, and a `.cmd` on Windows.
 - [ ] **Step 4:** `scripts/test.sh -p brain -p brain-repo-rules`. Expected: PASS.
 - [ ] **Step 5:** Commit `feat: the prompt hook stops a prompt that holds a secret`.
 
@@ -158,16 +166,16 @@ Block is `{"decision":"block","reason":<message>,"hookSpecificOutput":{"hookEven
 
 **Interfaces:**
 - Consumes: `brain_note::holds_secret`, `brain_note::redact`
-- Produces: `pub fn guarded_lines(dirs: &Dirs) -> Vec<String>` in `connect`; truth meta `secret_found:<kind>` holding the date the scrub dropped a row for it.
+- Produces: `pub fn guarded_lines(dirs: &Dirs) -> Vec<String>` in `connect`; truth meta `secret_found:<kind>` holding the date of the latest dropped turn that held that kind, and its app.
 
 Every reader of `holds_secret` now reaches cards and the new shapes, and keeps doing what it does: memory import stubs the note, provider import and follow withhold it, the brief leaves `MEMORY.md` out, tutorial and memory trim skip it, reindex and upgrade leave memory copies unsearched, past sessions drop the turn.
 
 - [ ] **Step 1: Write the failing tests.**
   - `a_memory_holding_a_card_is_stubbed_and_leaves_search`.
-  - `a_stored_kit_is_gone_after_an_upgrade`: a turn and a title seeded under an older version are gone, and `secret_found:recovery kit` holds a date and nothing of the kit.
-  - `status_names_each_app_and_whether_a_pasted_secret_is_guarded`: `Claude Code: pasted secrets are stopped before they are sent`; each other connected app: `<app>: pasted secrets are not guarded`. Connected means what the readers behind `connect::unpinned` find, pinned or not, with floors off too.
+  - `a_stored_kit_is_gone_after_an_upgrade`: a turn and a title seeded under an older version are gone, and `secret_found:recovery kit` holds the turn's own date and app and nothing of the kit. A turn dropped for a name and value records nothing.
+  - `status_names_each_app_and_whether_a_pasted_secret_is_guarded`, in a module that runs on every OS: `Claude Code: pasted secrets are stopped before they are sent`; each other connected app: `<app>: pasted secrets are not guarded`. A pinned Claude Code and a pinned Codex are listed. A settings file that cannot be read gives `<app>: brain cannot tell whether pasted secrets are guarded`.
 - [ ] **Step 2:** `scripts/test.sh -p brain sessions connect import`. Expected: FAIL.
-- [ ] **Step 3: Implement.** `scrub` records the kinds of what it removes. `status` prints `guarded_lines`. Each limits bullet ends with its test's name: apps with no hook (the status test), a kit copied in part (`a_part_of_a_kit_passes`), name and value (`a_name_and_value_is_not_stopped`), Codex (`the_codex_door_is_not_guarded`). Files, images, attachments, `@` files, tool output, cloud sessions, phones and a scheduled prompt replacing the clipboard go in the same section's prose.
+- [ ] **Step 3: Implement.** `scrub` records what `redact` finds in the turns it removes, in the same truth transaction that sets the `brain` version. `guarded_lines` counts an app as connected when the store has a caller for it that is not revoked, or the readers behind `connect::unpinned` find it; it does not take their early returns for pinned installs or floors. `status` prints the lines. `docs/features.md` says the guard comes from the next release. Each limits bullet ends with its test's name: apps with no hook (the status test), a kit copied in part (`a_part_of_a_kit_passes`), name and value (`a_name_and_value_is_not_stopped`), Codex (`the_codex_door_is_not_guarded`). Files, images, attachments, `@` files, tool output, cloud sessions, phones and a scheduled prompt replacing the clipboard go in the same section's prose.
 - [ ] **Step 4:** `scripts/test.sh`. Expected: PASS.
 - [ ] **Step 5:** Commit `feat: status says which apps are guarded, and the scrub keeps what it found`.
 

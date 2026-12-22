@@ -67,7 +67,7 @@ A prompt that begins `send anyway:` is let through, prefix and all. Stopping it 
 
 ## 2. What is caught
 
-One detector in `brain-note/src/disclosure.rs`, extending `SECRETS` and `holds_secret`. It gains a function that returns the spans to replace with `[secret removed]` and their kinds. A name and value split over lines fires `holds_secret` with no span to place; like every name and value match it is left out of storage and not stopped at send.
+One detector in `brain-note`, extending `SECRETS` and `holds_secret`. It gains a function that returns the spans to replace with `[secret removed]` and their kinds. A name and value split over lines fires `holds_secret` with no span to place; like every name and value match it is left out of storage and not stopped at send.
 
 ### brain's own, exact
 
@@ -112,7 +112,7 @@ Today:
 
 | Store | What happens to a pasted secret |
 |---|---|
-| Past sessions (`transcripts.db`) | A turn `holds_secret` matches is left out. A kit, invite or ticket matches nothing, so it is kept up to 90 days and can be searched. |
+| Past sessions (`brain.db`, `cache.db`) | A turn `holds_secret` matches is left out. A kit, invite or ticket matches nothing, so it is kept up to 90 days and can be searched. |
 | Traces (`traces.db`) | Scrubbed by `omit-agent-trace`, which does not know brain's shapes. 30 days. |
 | Questions in tool calls and the gap log | Kept as asked. |
 | `capture`, `correct`, room posts | No check found. |
@@ -216,7 +216,7 @@ Files the model reads, tool output, images, attachments and files named with `@`
 
 ## Done when
 
-- A fake of each send-level kind, typed and pasted into Claude Code, is out of the request a local listener records, and out of history, transcript, traces and `transcripts.db`.
+- A fake of each send-level kind, typed and pasted into Claude Code, is out of the request a local listener records, and out of history, transcript, traces, `brain.db` and `cache.db`.
 - The same with mods off, through the command hook.
 - A store seeded with a fake kit before the upgrade holds none after it.
 - A harmless corpus passes unchanged, and the false alarm table is redone with the shipped rules.
@@ -234,3 +234,5 @@ Robin, 22 December, relayed by ea at 16:31:
 Not put to Robin, taken on the lean: traces, the gap log, `capture` and room posts can still store a secret until a second plan lands. ea tells Robin.
 
 Still open, for the refill plan: hold and show the clean text, or send it with no keypress.
+
+For the refill plan: a script in `plugin/` breaks the repo rule `the_plugin_is_a_thin_door`, and the mod's own marker pattern is a second detector against section 2's one. That plan settles both.
