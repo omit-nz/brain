@@ -107,7 +107,8 @@ fn error_message_is_redacted_and_shown_short() {
         panic!("{:?}", ig.got)
     };
     assert!(!why.contains(&k), "{why}");
-    assert!(why.starts_with("token [key] expired"), "{why}");
+    // On one line as the note writes it, square brackets as round ones, the mark too.
+    assert!(why.starts_with("token (key) expired"), "{why}");
     assert!(why.chars().count() <= 100, "{} chars", why.chars().count());
     let text = note_text(&p);
     // The note writes square brackets as round ones, the redaction mark too.

@@ -33,6 +33,8 @@ pub(super) struct Fake {
     answers: RefCell<BTreeMap<String, Vec<(u16, String)>>>,
     pub(super) calls: RefCell<Vec<(String, String, u64)>>,
     clock: Cell<u64>,
+    /// The `Retry-After` header every answer carries, if any.
+    retry: Cell<Option<u64>>,
 }
 
 impl Fake {
@@ -48,6 +50,16 @@ impl Fake {
     pub(super) fn at(self, url: &str, queue: Vec<(u16, String)>) -> Fake {
         self.answers.borrow_mut().insert(url.to_string(), queue);
         self
+    }
+
+    pub(super) fn retry_after(self, seconds: u64) -> Fake {
+        self.retry.set(Some(seconds));
+        self
+    }
+
+    /// The fake clock, in milliseconds.
+    pub(super) fn now(&self) -> u64 {
+        self.clock.get()
     }
 
     pub(super) fn asked(&self, path: &str) -> bool {
@@ -73,7 +85,7 @@ impl Transport for Fake {
         Ok(Reply {
             status,
             body,
-            retry_after: None,
+            retry_after: self.retry.get(),
         })
     }
 }

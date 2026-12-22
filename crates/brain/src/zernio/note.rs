@@ -1,31 +1,38 @@
-//! The week's note as text, and when it may replace the one already there. A pull Zernio cut short
-//! (its quota, a busy answer, a failed read, a ticked account gone) never replaces a note that
-//! holds more numbers: the frontmatter says how many rows hold numbers and whether the pull was
-//! complete, so the next pull can tell.
+//! The week's note as text, and when it may replace the one already there. A pull that did not
+//! read every post that went out (Zernio still counting, no data, its quota, a busy or refused
+//! answer, a failed read, a ticked account gone) never replaces a note that holds more numbers:
+//! the frontmatter says how many rows hold numbers, so the next pull can tell.
 
 use std::path::Path;
 
 use brain_note::Split;
 
-use super::client::Account;
+use super::Key;
+use super::client::redact;
 use super::pull::{Ask, BUSY, Cut, Got, Pulled, Row};
 use crate::import::provider::{Outcome, id_of, note, write};
 
 /// How much of a post's text the note shows.
 const EXCERPT: usize = 60;
-/// The frontmatter key that holds how many rows hold numbers.
+/// The frontmatter key that holds how many rows hold numbers: what the next pull reads back.
 const READ: &str = "numbers_read";
-const COMPLETE: &str = "complete";
+
+/// An account as the note lists it, its name already redacted and on one line.
+pub(super) struct Shown {
+    pub platform: String,
+    pub name: String,
+    pub followers: Option<f64>,
+}
 
 pub(super) struct Parts<'a> {
     pub ask: &'a Ask<'a>,
-    pub accounts: &'a [Account],
+    pub accounts: &'a [Shown],
     pub rows: &'a [Row],
+    /// Ticked account ids Zernio no longer shows, already redacted.
     pub missing: &'a [String],
     pub no_slot: usize,
     pub undated: usize,
     pub cut: &'a Cut,
-    pub complete: bool,
     pub read: usize,
 }
 
@@ -41,17 +48,23 @@ pub(super) fn cell(text: &str) -> String {
         .replace(']', ")")
 }
 
-pub(super) fn excerpt(text: Option<&str>) -> String {
-    let line = cell(text.unwrap_or_default());
+/// Text from Zernio as brain keeps it: the key taken out, on one line as `cell` makes it, and cut
+/// to at most `most` characters, the `...` that says so included.
+pub(super) fn clip(text: &str, most: usize, key: &Key) -> String {
+    let line = cell(&redact(text, key));
+    if line.chars().count() <= most {
+        return line;
+    }
+    let cut: String = line.chars().take(most.saturating_sub(3)).collect();
+    format!("{}...", cut.trim_end())
+}
+
+pub(super) fn excerpt(text: Option<&str>, key: &Key) -> String {
+    let line = clip(text.unwrap_or_default(), EXCERPT, key);
     if line.is_empty() {
         return "(no text)".into();
     }
-    let cut: String = line.chars().take(EXCERPT).collect();
-    if cut.len() < line.len() {
-        format!("{cut}...")
-    } else {
-        cut
-    }
+    line
 }
 
 pub(super) fn shown(n: Option<f64>) -> String {
@@ -79,6 +92,22 @@ pub(super) fn undated_line(undated: usize) -> String {
     format!("{undated} native posts have no publish time brain can read, so they are in no week.")
 }
 
+pub(super) fn no_slot_line(no_slot: usize) -> String {
+    format!("{no_slot} booked posts have no time in Zernio, so they are in no week's note.")
+}
+
+/// When to try again, with no stop at the end, so each place can end it as it needs.
+pub(crate) fn quota_says(at: &str) -> String {
+    format!("Zernio's quota is used up; try again after {at}")
+}
+
+pub(super) fn refused_line(status: u16) -> String {
+    format!(
+        "Zernio refused to give numbers ({status}); this key or plan may not include analytics, \
+         so no more were asked."
+    )
+}
+
 /// The note, with its frontmatter.
 pub(super) fn render(p: &Parts) -> anyhow::Result<String> {
     let label = p.ask.week.label();
@@ -89,7 +118,6 @@ pub(super) fn render(p: &Parts) -> anyhow::Result<String> {
         ("source", "zernio"),
         ("week", label.as_str()),
         (READ, read.as_str()),
-        (COMPLETE, if p.complete { "yes" } else { "no" }),
     ];
     note(
         &id_of(&format!("zernio:{label}")),
@@ -115,7 +143,7 @@ fn body(p: &Parts) -> String {
         b.push_str(&format!(
             "- {} {}: followers {}\n",
             cell(&a.platform),
-            cell(&a.name()),
+            a.name,
             shown(a.followers)
         ));
     }
@@ -160,7 +188,7 @@ fn body(p: &Parts) -> String {
                         "- {} {} post {}: {}",
                         r.at,
                         r.platform,
-                        cell(&r.post),
+                        cell(&redact(&r.post, ask.client.key)),
                         cell(&why)
                     )
                 })
@@ -182,19 +210,16 @@ fn body(p: &Parts) -> String {
         b.push_str(&format!("\nNo data:\n\n{}\n", said.join("\n")));
     }
     if let Some(at) = &p.cut.quota {
-        b.push_str(&format!(
-            "\nZernio's quota ran out during this pull; try again after {} to read the rest.\n",
-            cell(at)
-        ));
+        b.push_str(&format!("\n{} to read the rest.\n", quota_says(&cell(at))));
     }
     if p.cut.busy {
         b.push_str(&format!("\n{BUSY}\n"));
     }
+    if let Some(status) = p.cut.refused {
+        b.push_str(&format!("\n{}\n", refused_line(status)));
+    }
     if p.no_slot > 0 {
-        b.push_str(&format!(
-            "\n{} booked posts have no time in Zernio, so they are in no week.\n",
-            p.no_slot
-        ));
+        b.push_str(&format!("\n{}\n", no_slot_line(p.no_slot)));
     }
     if p.undated > 0 {
         b.push_str(&format!("\n{}\n", undated_line(p.undated)));
@@ -206,14 +231,16 @@ fn body(p: &Parts) -> String {
 #[derive(Debug)]
 pub(crate) enum Saved {
     Written(Outcome),
-    /// The note there holds more numbers than this pull, which was not complete.
+    /// The note there holds more numbers than this pull read, and this pull did not read every
+    /// post that went out.
     KeptFuller,
     Nothing,
 }
 
-/// Whether `new` may replace a note that reads `old`. A complete pull may; one cut short only
-/// when it holds more numbers than the note there says it does. A note that says nothing of its
-/// numbers was not written by a pull that counted them, so a pull cut short keeps it.
+/// Whether `new` may replace a note that reads `old`. A complete pull (every post that went out was
+/// read) may; any other only when it read at least as many numbers as the note there says it
+/// holds. A note that says nothing of its numbers was not written by a pull that counted them, so
+/// only a complete pull replaces it.
 fn replaces(old: Option<&str>, new: &Pulled) -> bool {
     let Some(old) = old else {
         return true;
@@ -228,7 +255,7 @@ fn replaces(old: Option<&str>, new: &Pulled) -> bool {
         .flatten()
         .and_then(|fm| fm.words(READ))
         .and_then(|n| n.trim().parse::<usize>().ok());
-    read.is_some_and(|n| new.read > n)
+    read.is_some_and(|n| new.read >= n)
 }
 
 /// Writes the note of `pulled` under `root`, unless it would replace a fuller one.

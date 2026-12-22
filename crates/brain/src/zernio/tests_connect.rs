@@ -1,0 +1,164 @@
+//! `connect` against what a person may type or a store may do: a key pasted twice, a blank line
+//! before the answer, accounts brain cannot read, and a store whose earlier key cannot be read.
+//! Every value is invented, as in `tests`.
+
+use std::cell::{Cell, RefCell};
+use std::io;
+
+use super::tests::{ACCOUNTS, FakeSecrets, fake, test_key};
+use super::tests_key::{connect_with, home};
+use super::{Key, Secrets, connect};
+use crate::config::Config;
+
+#[test]
+fn a_key_pasted_twice_is_never_shown() {
+    let (_dir, dirs) = home();
+    let s = FakeSecrets::default();
+    // A key with a comma in it, so the answer cannot be split and redacted part by part.
+    for k in [
+        test_key(),
+        ["zk", "live", "Q7,fake", "0123456789"].join("_"),
+    ] {
+        let (r, said) = connect_with(&dirs, &fake(), &s, &format!("{k}\n{k}\n"));
+        let e = format!("{:#}", r.unwrap_err());
+        assert!(e.contains("type numbers from 1 to 3, or all"), "{e}");
+        for (text, part) in [(&e, "error"), (&said, "output")] {
+            assert!(!text.contains(&k), "the key is in the {part}: {text}");
+            for piece in k.split(',') {
+                assert!(
+                    !text.contains(piece),
+                    "part of the key is in the {part}: {text}"
+                );
+            }
+        }
+        assert!(s.kept.borrow().is_none());
+    }
+}
+
+#[test]
+fn an_empty_line_after_the_key_is_skipped() {
+    let (_dir, dirs) = home();
+    let s = FakeSecrets::default();
+    let k = test_key();
+    // The key pasted with its own newline, then Enter.
+    let (r, said) = connect_with(&dirs, &fake(), &s, &format!("{k}\n\n1\n"));
+    assert_eq!(r.unwrap(), ["acc_ig"], "{said}");
+    // Blank lines without end still stop it, with a word for why.
+    let (r, _) = connect_with(&dirs, &fake(), &s, &format!("{k}\n\n\n\n\n\n1\n"));
+    assert!(format!("{:#}", r.unwrap_err()).contains("no account was ticked"));
+}
+
+#[test]
+fn an_account_brain_cannot_read_is_not_offered() {
+    let (_dir, dirs) = home();
+    let s = FakeSecrets::default();
+    let k = test_key();
+    let accounts = ACCOUNTS.replace(
+        r#"{"_id":"acc_yt","platform":"youtube""#,
+        r#"{"_id":"acc_li","platform":"linkedin","username":"garden-co"},
+           {"_id":"acc_yt","platform":"youtube""#,
+    );
+    let t = fake().on("/accounts", 200, &accounts);
+    let (r, said) = connect_with(&dirs, &t, &s, &format!("{k}\nall\n"));
+    assert_eq!(r.unwrap(), ["acc_ig", "acc_yt", "acc_other"], "{said}");
+    assert!(said.contains("2. youtube: Garden Notes Video"), "{said}");
+    assert!(!said.contains(". linkedin:"), "{said}");
+    assert!(
+        said.contains("Not read by brain, so not offered: linkedin @garden-co"),
+        "{said}"
+    );
+    assert_eq!(
+        Config::load(&dirs).unwrap().feed.zernio.accounts,
+        ["acc_ig", "acc_yt", "acc_other"]
+    );
+
+    // A key that sees only accounts brain cannot read stops, and keeps nothing.
+    let only = r#"{"accounts":[{"_id":"acc_li","platform":"linkedin","username":"garden-co"}]}"#;
+    let s = FakeSecrets::default();
+    let (r, _) = connect_with(
+        &dirs,
+        &fake().on("/accounts", 200, only),
+        &s,
+        &format!("{k}\n1\n"),
+    );
+    let e = format!("{:#}", r.unwrap_err());
+    assert!(e.contains("no Instagram or YouTube account"), "{e}");
+    assert!(s.kept.borrow().is_none());
+}
+
+/// A store whose earlier item cannot be read, which counts what is done to it.
+#[derive(Default)]
+struct Unreadable {
+    kept: RefCell<Option<String>>,
+    forgot: Cell<usize>,
+}
+
+impl Secrets for Unreadable {
+    fn store(&self, key: &Key) -> io::Result<()> {
+        *self.kept.borrow_mut() = Some(key.expose().to_string());
+        Ok(())
+    }
+
+    fn load(&self) -> io::Result<Option<Key>> {
+        Err(io::Error::other(
+            "the system's secret store: an item it could not read",
+        ))
+    }
+
+    fn forget(&self) -> io::Result<()> {
+        self.forgot.set(self.forgot.get() + 1);
+        *self.kept.borrow_mut() = None;
+        Ok(())
+    }
+}
+
+fn connect_to(
+    dirs: &brain_platform::dirs::Dirs,
+    t: &super::tests::Fake,
+    s: &dyn Secrets,
+    typed: &str,
+) -> anyhow::Result<Vec<String>> {
+    let mut out = Vec::new();
+    let mut typed = io::Cursor::new(typed.as_bytes().to_vec());
+    connect(dirs, t, super::tests::API, t, s, &mut typed, &mut out)
+}
+
+#[test]
+fn an_unreadable_old_key_is_not_called_nothing() {
+    let (_dir, dirs) = home();
+    let s = Unreadable::default();
+    let refused = fake().on("/accounts", 401, r#"{"error":"Invalid API key"}"#);
+    let e = format!(
+        "{:#}",
+        connect_to(&dirs, &refused, &s, &format!("{}\nall\n", test_key())).unwrap_err()
+    );
+    assert!(!e.contains("Nothing was kept"), "{e}");
+    assert!(e.contains("the key kept before could not be read"), "{e}");
+    assert_eq!(s.forgot.get(), 0);
+
+    // A connect that works still replaces it.
+    let k = test_key();
+    connect_to(&dirs, &fake(), &s, &format!("{k}\n1\n")).unwrap();
+    assert_eq!(s.kept.borrow().as_deref(), Some(k.as_str()));
+}
+
+#[test]
+fn a_failed_save_after_an_unreadable_key_forgets_nothing() {
+    let (_dir, dirs) = home();
+    let s = Unreadable::default();
+    let config = dirs.config.join("config.toml");
+    brain_platform::fs::remove(&config).unwrap();
+    brain_platform::fs::create_dir_private(&config).unwrap();
+    let e = format!(
+        "{:#}",
+        connect_to(&dirs, &fake(), &s, &format!("{}\nall\n", test_key())).unwrap_err()
+    );
+    assert_eq!(
+        s.forgot.get(),
+        0,
+        "an item brain could not read was forgotten: {e}"
+    );
+    assert!(!e.contains("Nothing was kept"), "{e}");
+    assert!(e.contains("the key kept before could not be read"), "{e}");
+    assert!(e.contains("connect again"), "{e}");
+}

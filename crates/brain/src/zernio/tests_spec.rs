@@ -136,9 +136,14 @@ fn a_pull_cut_short_never_replaces_a_fuller_note() {
     ));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 
-    // A full pull after that does replace it.
+    // A pull that reads all four does replace it.
+    let all = run(
+        &fake().on("/analytics?postId=p2", 200, P1_NUMBERS),
+        &chosen(),
+    );
+    assert_eq!(all.read, 4);
     assert!(matches!(
-        save(vault.path(), &run(&fake(), &chosen())).unwrap(),
+        save(vault.path(), &all).unwrap(),
         Saved::Written(_)
     ));
 }

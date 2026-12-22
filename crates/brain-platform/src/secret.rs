@@ -1,6 +1,6 @@
-//! Secrets live in the system's own store, through this one interface: the Keychain on macOS, the
-//! Credential Manager on Windows and the Secret Service on Linux. A release build never falls back
-//! to a file: with no store, `store` and `load` refuse.
+//! Secrets live in the system's own store, through this one interface: the login keychain on
+//! macOS, the Credential Manager on Windows and the Secret Service on Linux. A release build never
+//! falls back to a file: with no store, `store` and `load` refuse.
 
 use std::io;
 use std::sync::Arc;
@@ -77,7 +77,20 @@ fn entry(
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    Entry::new_in_store(store, service.name(), &format!("{name}.{folder}")).map_err(refused)
+    let user = format!("{name}.{folder}");
+    // Windows keeps an item as the store crate's default, Enterprise, which can roam with a
+    // domain profile to other computers. These are this computer's secrets, so Local. It is set
+    // when an item is written.
+    #[cfg(windows)]
+    let made = Entry::new_in_store_with_modifiers(
+        store,
+        service.name(),
+        &user,
+        &std::collections::HashMap::from([("persistence", "Local")]),
+    );
+    #[cfg(not(windows))]
+    let made = Entry::new_in_store(store, service.name(), &user);
+    made.map_err(refused)
 }
 
 fn set(e: &Entry, secret: &[u8]) -> io::Result<()> {
@@ -163,6 +176,25 @@ mod tests {
         );
         assert_ne!(Service::Feed.name(), Service::Sync.name());
         assert_eq!(Service::Sync.name(), SERVICE);
+    }
+
+    /// Against the real Credential Manager: an item brain writes stays on this computer.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_item_stays_on_this_computer() {
+        let home = tempfile::tempdir().unwrap();
+        let d = Dirs::from_home(home.path());
+        let e = entry(
+            &system_store().unwrap(),
+            Service::Feed,
+            &d,
+            "persistence-test",
+        )
+        .unwrap();
+        set(&e, b"not a real key").unwrap();
+        let persistence = e.get_attributes().map(|a| a.get("persistence").cloned());
+        delete(&e).unwrap();
+        assert_eq!(persistence.unwrap().as_deref(), Some("Local"));
     }
 
     #[test]

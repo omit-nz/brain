@@ -62,6 +62,9 @@ pub(crate) struct Target {
     pub status: Option<String>,
     #[serde(rename = "publishedAt")]
     pub published_at: Option<String>,
+    /// This platform's own slot, when it is not the post's.
+    #[serde(rename = "scheduledFor")]
+    pub scheduled_for: Option<String>,
 }
 
 /// A post booked through Zernio.
@@ -109,15 +112,15 @@ pub(crate) struct PlatformNumbers {
     pub analytics: Option<Map<String, Value>>,
 }
 
+// A list answer must hold its list: one without it is not an empty week, and must not replace a
+// note that holds one. Only `platformAnalytics` may be missing, as Zernio documents.
 #[derive(Deserialize)]
 pub(crate) struct Accounts {
-    #[serde(default)]
     pub accounts: Vec<Account>,
 }
 
 #[derive(Deserialize)]
 pub(crate) struct Posts {
-    #[serde(default)]
     pub posts: Vec<Post>,
     pub pagination: Option<Pages>,
 }
@@ -129,7 +132,6 @@ pub(crate) struct Pages {
 
 #[derive(Deserialize)]
 pub(crate) struct ExternalPosts {
-    #[serde(default)]
     pub data: Vec<ExternalPost>,
     pub pagination: Option<Cursor>,
 }
@@ -176,6 +178,21 @@ impl Numbers {
             reach: first(REACH),
             saves: first(SAVES),
         }
+    }
+
+    /// Only what `platform` reports. Zernio writes 0 for a metric a platform does not report, so
+    /// those are no data. Zernio's platform pages list YouTube's metrics as likes, comments,
+    /// shares and views; Instagram's as impressions, reach, likes, comments, shares, saves and
+    /// views, all five read here.
+    pub(crate) fn reported_by(self, platform: &str) -> Numbers {
+        if platform.eq_ignore_ascii_case("youtube") {
+            return Numbers {
+                reach: None,
+                saves: None,
+                ..self
+            };
+        }
+        self
     }
 
     pub(crate) fn is_empty(&self) -> bool {

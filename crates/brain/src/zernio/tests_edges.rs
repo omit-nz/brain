@@ -134,7 +134,7 @@ fn one_post(post_status: &str, target_status: Option<&str>) -> String {
     )
 }
 
-fn got_for(post_status: &str, target_status: Option<&str>) -> (Got, bool) {
+pub(super) fn got_for(post_status: &str, target_status: Option<&str>) -> (Got, bool) {
     let t = fake()
         .on(
             "/posts?limit=100&page=1",
