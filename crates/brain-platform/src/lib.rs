@@ -13,6 +13,7 @@ pub mod screen;
 #[cfg(feature = "secret")]
 pub mod secret;
 pub mod service;
+pub mod shared_memory;
 
 /// A string the OS takes and Unicode does not, for tests of what brain does with one.
 #[doc(hidden)]
