@@ -8,7 +8,6 @@ The notices are this checkout's: `crates` reads them, and `files` asks for the s
 ships. A crate, a file or vendored C this script does not know is refused, never passed over.
 """
 
-import fnmatch
 import json
 import re
 import subprocess
@@ -36,16 +35,14 @@ RUNTIME = [
     ("lib/LICENSE", "Copyright (c) Microsoft Corporation"),
     ("lib/ThirdPartyNotices.txt", "THIRD PARTY SOFTWARE NOTICES"),
 ]
-# Each file a release ships, and the words its notices must hold. {name} is the file's own name.
+# Each file a release ships, and the words its notices must hold.
 SHIPS = {
     "brain": BRAIN,
     "brain.exe": BRAIN,
     "server/brain": BRAIN,
     "lib/libonnxruntime.dylib": RUNTIME,
     "lib/libonnxruntime.so": RUNTIME,
-    "lib/onnxruntime.dll": RUNTIME,
-    "msvcp140*.dll": [("NOTICE", "{name}"), ("NOTICE", "https://aka.ms/VisualStudioLicenses")],
-    "vcruntime140*.dll": [("NOTICE", "{name}"), ("NOTICE", "https://aka.ms/VisualStudioLicenses")],
+    "lib/onnxruntime.dll": [*RUNTIME, ("NOTICE", "The Windows library is built by omit")],
     "icon.png": [("LICENSE", "Apache License")],
     "manifest.json": [("LICENSE", "Apache License")],
 }
@@ -165,11 +162,10 @@ def files(what):
     notices = {name: held[name]().decode("utf-8") for name in may_be & held.keys()}
     wrong, used = [], set()
     for path in sorted(held.keys() - may_be):
-        words = next((w for pattern, w in SHIPS.items() if fnmatch.fnmatchcase(path, pattern)), None)
+        words = SHIPS.get(path)
         if words is None:
             wrong.append(f"{path} ships and no notice is named for it (SHIPS in check-notices.py)")
             continue
-        words = [(file, say.format(name=path)) for file, say in words]
         used |= {file for file, _ in words}
         wrong += [f"{path}: {w}" for w in lacking(words, notices)]
     if not {"brain", "brain.exe", "server/brain"} & held.keys():

@@ -14,8 +14,7 @@ from pathlib import Path
 SCRIPT = Path(__file__).with_name("check-notices.py")
 CRATE = "  one 1.0.0  https://crates.io/crates/one/1.0.0\n"
 NOTICE = (
-    "SQLite\nONNX Runtime\nCopyright (c) Microsoft Corporation\nhttps://aka.ms/VisualStudioLicenses\n"
-    "msvcp140.dll, msvcp140_1.dll, vcruntime140.dll, vcruntime140_1.dll\n"
+    "SQLite\nONNX Runtime\nCopyright (c) Microsoft Corporation\nThe Windows library is built by omit\n"
 )
 OURS = {
     "NOTICE": NOTICE,
@@ -30,7 +29,7 @@ LINUX = HELD | {
     "lib/ThirdPartyNotices.txt": "THIRD PARTY SOFTWARE NOTICES",
 }
 WINDOWS = {k: v for k, v in LINUX.items() if k not in ("brain", "lib/libonnxruntime.so")} | dict.fromkeys(
-    ("brain.exe", "lib/onnxruntime.dll", "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"), ""
+    ("brain.exe", "lib/onnxruntime.dll"), ""
 )
 MCPB = HELD | {"server/brain": "", "icon.png": "", "manifest.json": ""}
 
@@ -117,11 +116,13 @@ for name in (*HELD, "lib/LICENSE", "lib/ThirdPartyNotices.txt"):
 refused("a file no notice is named for is refused", files(LINUX | {"lib/other.so": ""}, "tar"), "lib/other.so ships")
 refused("a file in a hidden folder is refused", files(LINUX | {".x/y": ""}), ".x/y ships")
 refused("a notice that is not the checkout's is refused", files(LINUX | {"NOTICE": NOTICE + "x"}), "not this checkout's")
-bare = OURS | {"NOTICE": NOTICE.replace("vcruntime140_1.dll", "")}
+for name in ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
+    refused(f"{name} is refused", files(WINDOWS | {name: ""}, "tar"), f"{name} ships and no notice")
+bare = OURS | {"NOTICE": NOTICE.replace("built by omit", "")}
 refused(
-    "a runtime DLL that NOTICE does not name is refused",
+    "a Windows library that NOTICE does not call omit's build is refused",
     files(WINDOWS | {"NOTICE": bare["NOTICE"]}, "tar", bare),
-    "vcruntime140_1.dll: NOTICE does not say",
+    "lib/onnxruntime.dll: NOTICE does not say",
 )
 refused("ONNX Runtime's notices without it are refused", files(without(LINUX, "lib/libonnxruntime.so")), "a notice of nothing")
 refused("an archive with no brain is refused", files(without(LINUX, "brain")), "there is no brain")

@@ -30,6 +30,7 @@ jobs:
         shell: bash
     env:
       LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache
+      ORT_BUILT: ${{ github.workspace }}/.ort-built
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -55,6 +56,14 @@ jobs:
           esac
           echo "TARGET=$target" >>"$GITHUB_ENV"
           echo "EXE=$exe" >>"$GITHUB_ENV"
+      # On Windows build-ort.sh builds the library, which takes long, so the build is kept.
+      # A tag reads only what a run on main or on this same tag kept.
+      - if: runner.os == 'Windows'
+        id: ort
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .ort-built
+          key: ort-windows-${{ hashFiles('scripts/build-ort.sh') }}
       - run: cargo build --release --locked -p brain
       - name: Pack
         run: |
@@ -62,6 +71,11 @@ jobs:
           scripts/pack-release.sh "$TARGET" "target/release/$EXE" "$RUNNER_TEMP/pack/brain-$VERSION"
           mkdir -p dist
           tar -czf "dist/brain-$VERSION-$TARGET.tar.gz" -C "$RUNNER_TEMP/pack" "brain-$VERSION"
+      - if: runner.os == 'Windows' && steps.ort.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .ort-built
+          key: ort-windows-${{ hashFiles('scripts/build-ort.sh') }}
       # The macOS archive is not a release asset until macos-sign has signed what it holds.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
