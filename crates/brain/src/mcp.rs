@@ -32,7 +32,9 @@ use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{FileStamp, Privacy, create_dir_private, file_stamp, write_atomic};
+use brain_platform::fs::{
+    FileStamp, Privacy, create_dir_private, file_stamp, wait_at_gate, write_atomic,
+};
 use brain_platform::{process, service};
 use brain_report::{Door, Event};
 use jiff::ToSpan;
@@ -481,14 +483,13 @@ impl State {
     /// What a session starts with, for the first call from a tool that runs no session start
     /// hook. Claude Code's hook gives it, so its calls never do. A brief that cannot be read is
     /// said on stderr and takes nothing from the call.
-    fn brief(&self) -> Option<String> {
+    fn brief(&self, asker: &callers::Asker) -> Option<String> {
         // Antigravity's session start hook gives it too, once its plugin is installed.
         let hooked = self.door == Door::ClaudeCode
             || (self.antigravity() && plugin::installed_antigravity());
         if hooked || self.brief_sent.swap(true, Ordering::Relaxed) {
             return None;
         }
-        let asker = self.asker();
         let made = Config::load(&self.dirs).and_then(|config| {
             brief::first_call(
                 &self.data,
@@ -933,6 +934,8 @@ struct TurnUpdatingOnArgs {
 /// brief, given after the call, opens its own.
 struct Call<'a> {
     state: &'a State,
+    /// Who this call answers, from its first read to what is kept of it.
+    asker: callers::Asker,
     index: Cell<Option<Index>>,
 }
 
@@ -955,6 +958,11 @@ fn past_failed(e: &anyhow::Error) -> Vec<String> {
 }
 
 impl Call<'_> {
+    /// Who this call answers: a revoke holds on the next one, never part way through.
+    fn asker(&self) -> callers::Asker {
+        self.asker.clone()
+    }
+
     /// The index to answer from: refused while it holds another vault's notes.
     fn index_of(&self, vault: &Vault) -> anyhow::Result<Index> {
         let index = match self.index.take() {
@@ -1038,6 +1046,7 @@ impl Call<'_> {
             )?
         };
         let ms = started.elapsed().as_millis();
+        wait_at_gate("BRAIN_TEST_SEARCHED_GATE");
         let by = self.asker();
         let gap = usage::searched(
             &self.activity,
@@ -1136,6 +1145,7 @@ impl Server {
         let state = self.state.clone();
         tokio::task::spawn_blocking(move || {
             let args = json!(&asked);
+            let asker = state.asker();
             let opened = open(&state);
             let set_up = !matches!(opened, Ok(None));
             // An error can repeat what was asked, however long that was.
@@ -1159,6 +1169,7 @@ impl Server {
             };
             let call = |index| Call {
                 state: &state,
+                asker: asker.clone(),
                 index: Cell::new(index),
             };
             let out = match opened {
@@ -1189,10 +1200,10 @@ impl Server {
                 tool,
                 args,
                 &out,
-                &state.asker(),
+                &asker,
             );
             // After the record, which counts what the tool itself said.
-            match state.brief() {
+            match state.brief(&asker) {
                 Some(brief) => {
                     let ahead = |said: String| format!("{brief}\n\n{said}");
                     out.map(ahead).map_err(ahead)
@@ -1726,6 +1737,7 @@ impl Server {
                 &config,
                 &vault,
                 &s.index_of(&vault)?,
+                &s.asker,
                 s.clock.today(),
                 a.step,
             )?;

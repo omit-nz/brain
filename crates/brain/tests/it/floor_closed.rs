@@ -2351,3 +2351,111 @@ fn an_import_judges_only_the_memories_by_the_floors_of_their_projects() {
     assert!(copied(&h, "-retainers-work", "own.md"), "{told}");
     assert!(!copied(&h, "-retainers-work", "fees.md"), "{told}");
 }
+
+/// Runs `search` until it holds at the gate it is given, once it has read the notes, revokes the
+/// connected tool, and lets it finish.
+fn revoked_during(h: &Home, id: &str, search: impl FnOnce(&Path) + Send) {
+    let gate = h.home.path().join("searched");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    std::thread::scope(|s| {
+        let running = s.spawn(|| search(&gate));
+        while !waiting.exists() {
+            assert!(!running.is_finished(), "the search met no gate");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let store = brain_index::store::Store::open(&h.home.path().join("data")).unwrap();
+        assert!(store.revoke_caller(id).unwrap());
+        fs::remove_file(&waiting).unwrap();
+    });
+}
+
+/// A call answers as one asker from end to end: a tool revoked while its search runs has read as
+/// itself, so the question and the call are kept as its own and not as anyone's.
+#[test]
+fn what_a_tool_revoked_during_its_call_asked_is_kept_as_its_own() {
+    const GATE: &str = "BRAIN_TEST_SEARCHED_GATE";
+    let h = firm();
+    let id = connected(&h, brain_note::floor::Tier::Commercial);
+    revoked_during(&h, &id, |gate| {
+        let out = h
+            .brain()
+            .env(GATE, gate)
+            .args(["--caller", &id, "search", "zebrafinch"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", said(&out));
+    });
+    assert_eq!(askers(&h), ["gap zebrafinch: commercial"]);
+
+    let h = firm();
+    let id = connected(&h, brain_note::floor::Tier::Commercial);
+    revoked_during(&h, &id, |gate| {
+        let env = [(GATE, gate.to_str().unwrap())];
+        let mut m = Mcp::through(&h, "other", &env, &["--caller", &id]);
+        let (reply, err) = m.text("search_my_brain", json!({"query": "zebrafinch"}));
+        assert!(!err, "{reply}");
+    });
+    assert_eq!(askers(&h), ["gap zebrafinch: commercial"]);
+    let calls = shell(&h, &["calls"]);
+    assert!(!calls.contains("search_my_brain"), "{calls}");
+    assert!(owner(&h, &["calls"]).contains("zebrafinch"));
+}
+
+/// A note the index names whose file is no longer there by that name answers as a name no note
+/// has, and says no path that was not asked for.
+#[test]
+fn show_of_a_note_whose_file_is_gone_by_its_name_says_no_path() {
+    let h = firm();
+    fs::rename(
+        h.vault.path().join("suppliers/roses.md"),
+        h.vault.path().join("suppliers/ROSES.md"),
+    )
+    .unwrap();
+    let asked = |target: &str| {
+        let out = piped(&h, &["show", target]);
+        assert!(!out.status.success(), "{target}: {}", said(&out));
+        said(&out).replace(target, "TARGET")
+    };
+    assert_eq!(asked("roses"), asked("tulip"));
+}
+
+/// The count of misses is from no note, so a tool is told it with no index to read.
+#[test]
+fn a_caller_below_counts_miss_cases_with_no_index() {
+    let h = firm();
+    no_index(&h);
+    let told = shell(&h, &["misses", "cases"]);
+    assert!(told.starts_with("0 misses reported;"), "{told}");
+}
+
+/// The tutorial says brain is reading a memory only to who may read it.
+#[test]
+fn the_tutorial_tells_a_caller_below_nothing_of_a_floored_memory() {
+    let claude = Claude::new();
+    let h = Home::with_floors();
+    h.init();
+    h.run(&["index"]);
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    configure(
+        &h,
+        &format!(
+            "[session]\nindexes = {}\n[memory]\nprojects = {}",
+            json!([&secret]),
+            json!(claude.projects())
+        ),
+    );
+    let mut m = unplaced(&h);
+    let _writing =
+        brain_platform::fs::Lock::acquire(&h.home.path().join("data/writer.lock")).unwrap();
+    let mut told = || m.text("tutorial", json!({"step": 1})).0;
+    assert!(told().contains("still reading"));
+    set(&h, secret.to_str().unwrap());
+    assert!(told().contains("holds no notes yet"));
+    memory_fact(&claude, "-work-open", "peonymemory");
+    assert!(told().contains("still reading"));
+    // Its copies under a floor of their own are kept from the caller too.
+    folder(&h, "working-memory");
+    set(&h, "working-memory");
+    assert!(told().contains("holds no notes yet"));
+}

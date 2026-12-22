@@ -12,7 +12,7 @@ use brain_note::floor::floors_enabled;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::Lock;
+use brain_platform::fs::{Lock, wait_at_gate};
 use brain_platform::service::{self, Launchctl};
 use brain_report::{Door, Event};
 use clap::builder::NonEmptyStringValueParser;
@@ -806,9 +806,15 @@ fn index(dirs: &Dirs) -> anyhow::Result<Index> {
 /// The index, to answer `asking` from: refused while it holds another vault's notes. With no id a
 /// person at a terminal is read as themselves, and a pipe as no one in particular.
 fn reader(dirs: &Dirs, config: &Config, asking: Option<&str>) -> anyhow::Result<Index> {
+    let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    reader_for(dirs, config, &asker)
+}
+
+/// `reader`, for an asker already resolved.
+fn reader_for(dirs: &Dirs, config: &Config, asker: &callers::Asker) -> anyhow::Result<Index> {
     let idx = index(dirs)?;
     idx.check(&config.vault)?;
-    callers::resolve(&dirs.data, asking, callers::at_terminal()).apply(&idx)?;
+    asker.apply(&idx)?;
     Ok(idx)
 }
 
@@ -1409,8 +1415,6 @@ fn misses_cmd(
             println!("{}", callers::recorded(&by, format!("miss {n}")));
         }
         Some(MissesAction::Cases { into }) => {
-            let vault = Vault::open(&config.vault)?;
-            let index = reader(dirs, &config, asking)?;
             if !by.is_person() {
                 let mut misses = a.misses()?;
                 misses.retain(|m| readable(m.by.as_ref(), &by));
@@ -1421,6 +1425,8 @@ fn misses_cmd(
                 );
                 return Ok(());
             }
+            let vault = Vault::open(&config.vault)?;
+            let index = reader_for(dirs, &config, &by)?;
             let held = match &into {
                 Some(path) => match std::fs::read_to_string(path) {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -1638,7 +1644,9 @@ fn search(
     asking: Option<&str>,
 ) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
-    let idx = reader(dirs, &config, asking)?;
+    // Who asks, read once: what is kept of the search is kept as the one it answered.
+    let by = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    let idx = reader_for(dirs, &config, &by)?;
     if s.shared_only && idx.shared_folder()?.is_none() {
         let said = if s.json {
             serde_json::to_string_pretty(
@@ -1686,7 +1694,8 @@ fn search(
         found => found?,
     };
     let ms = started.elapsed().as_millis();
-    let by = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    // A test that revokes the caller of a search that has read the notes makes this gate's file.
+    wait_at_gate("BRAIN_TEST_SEARCHED_GATE");
     usage::searched(&dirs.data, clock, Door::Cli, text, &found, ms, &by);
     let gap = is_gap(&found);
     let answers = found.hits.len();
@@ -2218,7 +2227,15 @@ fn due(
 fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
-    let resolved = reader(dirs, &config, asking).and_then(|idx| idx.resolve(target, clock.today()));
+    // Who asks and what they read, once for the whole answer.
+    let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    let (idx, resolved) = match reader_for(dirs, &config, &asker) {
+        Ok(idx) => {
+            let resolved = idx.resolve(target, clock.today());
+            (Some(idx), resolved)
+        }
+        Err(e) => (None, Err(e)),
+    };
     let path = match resolved {
         Ok(noted) => noted.path,
         // The person is also shown a file they name that the index does not hold, or cannot yet.
@@ -2230,21 +2247,21 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
             {
                 return Err(e);
             }
-            let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
             let file = vault.root.join(target).symlink_metadata();
-            if !matches!(asker, callers::Asker::Person) || !file.is_ok_and(|m| !m.is_dir()) {
+            if !asker.is_person() || !file.is_ok_and(|m| !m.is_dir()) {
                 return Err(e);
             }
             target.to_string()
         }
     };
-    // What the asker may not read answers as a file that is not there.
-    let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
-    let sight = Sight::of(&dirs.data, &asker, &config.vault);
-    anyhow::ensure!(
-        sight.shows(&vault, Path::new(&path)),
-        "cannot show {path}: no note there that this tool may read"
-    );
+    // A name the index answered, for a file that may not be read out: the miss a name no note has
+    // gets, with that note left out of the near ones.
+    if let Some(idx) = idx.filter(|_| !asker.is_person()) {
+        let missed = idx.missed(target, &path)?;
+        if !Sight::Index(Box::new(idx)).shows(&vault, Path::new(&path)) {
+            return Err(missed.into());
+        }
+    }
     let text = vault
         .read(Path::new(&path))
         .map_err(|why| anyhow::anyhow!("cannot show {path}: {why:?}"))?;

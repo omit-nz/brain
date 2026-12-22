@@ -136,6 +136,15 @@ fn outside_floors(dirs: &Dirs, config: &Config, also: Option<&Path>) -> anyhow::
     Ok(floors)
 }
 
+/// Whether `asker` meets the floor of `folder`, outside the vault. One brain cannot tell the floor
+/// of is the person's.
+pub fn may_read_outside(dirs: &Dirs, asker: &Asker, folder: &Path) -> bool {
+    asker.is_person()
+        || Store::open(&dirs.data)
+            .and_then(|store| store.outside_floor(folder))
+            .is_ok_and(|(floor, _)| caller_satisfies(&floor, asker.caller()))
+}
+
 /// The refusal of what changes which folders brain reads, follows or writes in to anyone but the
 /// person, once a floor may be in force on the notes or on a memory outside them: a folder inside
 /// a floored one says nothing of the floor above it, so meeting every floor is not enough. With

@@ -231,12 +231,14 @@ pub fn sources(
     Ok(out)
 }
 
-/// Whether a project under `root` holds a memory file, by names alone.
-pub fn any(root: &Path) -> bool {
+/// Whether a project under `root` holds a memory file, by names alone, of those whose name and
+/// memory folder `may` passes.
+pub fn any(root: &Path, may: impl Fn(&Path, &Path) -> bool) -> bool {
     let listed = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
     listed(root).any(|project| {
-        listed(&project.path().join("memory"))
-            .any(|file| is_memory(&file.file_name().to_string_lossy()))
+        let memory = project.path().join("memory");
+        listed(&memory).any(|file| is_memory(&file.file_name().to_string_lossy()))
+            && may(Path::new(&project.file_name()), &memory)
     })
 }
 
