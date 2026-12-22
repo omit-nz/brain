@@ -349,9 +349,18 @@ fn notes_of_one_said_day_or_one_first_seen_day_list_by_path() {
     h.put("a-said.md", &note("2026-11-15", "# A"));
     h.put("x-unsaid.md", "# X\n");
     h.run(&["--now", "2026-12-01T00:00:00Z", "index"]);
+    // First seen a day later than the other two, which orders no note that says its own day.
+    h.put("c-said.md", &note("2026-11-15", "# C"));
+    h.run(&["--now", "2026-12-02T00:00:00Z", "index"]);
     assert_eq!(
         listed(&h, &[]),
-        ["a-said.md", "b-said.md", "x-unsaid.md", "y-unsaid.md"],
+        [
+            "a-said.md",
+            "b-said.md",
+            "c-said.md",
+            "x-unsaid.md",
+            "y-unsaid.md"
+        ],
         "{}",
         h.run(&["notes"])
     );

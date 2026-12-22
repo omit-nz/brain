@@ -411,7 +411,7 @@ impl Index {
     }
 
     /// Every note but room posts that this caller may see, newest said first and the undated last,
-    /// they too newest first by the day brain first saw them.
+    /// they too newest first by the day brain first saw them. Those of one day go by path.
     pub fn listed(&self, today: jiff::civil::Date) -> anyhow::Result<Vec<Listed>> {
         let named = self.named("notes", today)?;
         let overtaken = recent::overtakers(&named);
@@ -437,7 +437,11 @@ impl Index {
         out.sort_by(|a, b| {
             b.said
                 .cmp(&a.said)
-                .then_with(|| b.first_seen.cmp(&a.first_seen))
+                .then_with(|| match a.said {
+                    // The day a dated note was first seen is not shown, so it orders nothing.
+                    Some(_) => std::cmp::Ordering::Equal,
+                    None => b.first_seen.cmp(&a.first_seen),
+                })
                 .then_with(|| a.path.cmp(&b.path))
         });
         Ok(out)
