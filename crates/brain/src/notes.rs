@@ -145,8 +145,10 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
         )
     };
     if let Some(asked) = &ask.folder {
-        // A rooted folder is no folder of the vault, and `/` would read as all of it.
-        let folder = Some(Path::new(asked))
+        // A rooted folder is no folder of the vault, and `/` would read as all of it. Judged with
+        // the separators `normalise` reads, since `\` is a root to it on every system.
+        let flat = asked.replace('\\', "/");
+        let folder = Some(Path::new(&flat))
             .filter(|p| !p.has_root())
             .and_then(normalise);
         all.retain(|n| {

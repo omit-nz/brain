@@ -153,7 +153,16 @@ fn a_month_and_a_day_are_refused_together() {
 #[test]
 fn a_folder_with_no_indexed_note_is_refused() {
     let h = kept();
-    for folder in ["garden", "stud", "../studio", "kiln.md", "/", "/studio"] {
+    for folder in [
+        "garden",
+        "stud",
+        "../studio",
+        "kiln.md",
+        "/",
+        "/studio",
+        "\\",
+        "\\studio",
+    ] {
         let why = refused(&h, &["--folder", folder]);
         assert!(why.contains("no folder"), "{folder}: {why}");
     }
