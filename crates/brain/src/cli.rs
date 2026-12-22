@@ -1914,12 +1914,7 @@ fn room_cmd(
             return list_scheduled(dirs, &config, room.as_deref(), *json, person);
         }
         RoomAction::Cancel { id } => {
-            // A held post a model is told nothing of is, to it, a post that is not held.
-            if !person && scheduled::kept_from_models(&dirs.data, id) {
-                let id = id.strip_suffix(".json").unwrap_or(id);
-                anyhow::bail!("no post {id} is held, and none was posted");
-            }
-            scheduled::cancel(&dirs.data, &config.vault, id)?;
+            scheduled::cancel(&dirs.data, &config.vault, id, person)?;
             println!("cancelled {}", terminal(id));
             return Ok(());
         }

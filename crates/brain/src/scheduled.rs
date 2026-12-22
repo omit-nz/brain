@@ -449,32 +449,36 @@ fn post_one(
 }
 
 impl Held {
-    /// Whether the held post says `no-ai`, or may, in its title or its text: then it reaches no
-    /// model, as the post it becomes would not.
+    /// Whether the held post says `no-ai`, or may: then it reaches no model. It is judged as the
+    /// post it becomes, its title and author in the frontmatter `room::compose` writes, and by its
+    /// text alone too, whose own frontmatter is only words in that post.
     pub(crate) fn kept_from_ai(&self) -> bool {
         let says = |text: &str| kept_from_ai(&Split::parse(text));
-        says(&self.text) || self.title.as_deref().is_some_and(says)
-    }
-}
-
-/// Whether the held post `id` is one a model is told nothing of: its file is there and says
-/// `no-ai`, or may, or cannot be read. One that is not held is not, so it answers as not held.
-pub(crate) fn kept_from_models(data: &Path, id: &str) -> bool {
-    let id = id.strip_suffix(".json").unwrap_or(id);
-    if id.is_empty() || id.starts_with('.') || id.contains(['/', '\\', ':']) {
-        return false;
-    }
-    match fs::read(data.join(held_file(id))) {
-        Ok(bytes) => serde_json::from_slice::<Held>(&bytes).map_or(true, |h| h.kept_from_ai()),
-        Err(e) => e.kind() != ErrorKind::NotFound,
+        let (text, _) = draft(self, false, &TimeZone::UTC);
+        let post = room::compose(
+            &Guard::default(),
+            &Draft {
+                room: &self.room,
+                author: &format!("{}{SUFFIX}", self.author),
+                text: &text,
+                title: self.title.as_deref(),
+                now: self.at,
+                id: self.id,
+                session: self.session.as_deref(),
+                extra: &[],
+            },
+        );
+        says(&self.text) || post.map_or(true, |post| says(&post.note))
     }
 }
 
 /// Takes back the held post `id` before it is posted. `id` is a held file's name, with or without
 /// `.json`, as `scheduled` shows it, so a file that cannot be read can be taken back too. A post
 /// already made, found in the rooms whether or not its file is left, is an error, and any file
-/// left is removed. While the vault is away, the file alone decides.
-pub(crate) fn cancel(data: &Path, vault_root: &Path, id: &str) -> anyhow::Result<()> {
+/// left is removed. While the vault is away, the file alone decides. For anyone but the `person`,
+/// a held post `list` would not show them, and a post no room read would, is one that is not held
+/// and was not posted.
+pub(crate) fn cancel(data: &Path, vault_root: &Path, id: &str, person: bool) -> anyhow::Result<()> {
     // It becomes a file name in the held folder: any `list` shows, and nothing outside it.
     let id = id.strip_suffix(".json").unwrap_or(id);
     anyhow::ensure!(
@@ -484,25 +488,42 @@ pub(crate) fn cancel(data: &Path, vault_root: &Path, id: &str) -> anyhow::Result
     create_dir_private(data).with_context(|| format!("making {}", data.display()))?;
     let _look = Lock::acquire(&data.join(LOCK)).context("taking the held posts' lock")?;
     let file = data.join(held_file(id));
-    if is_folder(vault_root) && posted(&Vault::open(vault_root)?, id, &file)? {
+    let not_held = || anyhow::anyhow!("no post {id} is held, and none was posted");
+    // Looked at, then removed, under the lock: nothing else takes a file away meanwhile.
+    let there = match fs::symlink_metadata(&file) {
+        Ok(_) => true,
+        Err(e) if e.kind() == ErrorKind::NotFound => false,
+        Err(e) if person => {
+            return Err(e).with_context(|| format!("reading {}", file.display()));
+        }
+        Err(_) => return Err(not_held()),
+    };
+    if there && !person {
+        let shown = |h: Held| h.id.to_string() == id && !h.kept_from_ai();
+        if !list(data)?.into_iter().filter_map(Result::ok).any(shown) {
+            return Err(not_held());
+        }
+    }
+    if is_folder(vault_root)
+        && let Some(open) = posted(&Vault::open(vault_root)?, id, &file)?
+    {
+        if !open && !person {
+            return Err(not_held());
+        }
         brain_platform::fs::remove(&file)
             .with_context(|| format!("removing {}", file.display()))?;
         anyhow::bail!("{id} was already posted");
     }
-    // Looked at, then removed, under the lock: nothing else takes a file away meanwhile.
-    match fs::symlink_metadata(&file) {
-        Ok(_) => {}
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            anyhow::bail!("no post {id} is held, and none was posted")
-        }
-        Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
+    if !there {
+        return Err(not_held());
     }
     brain_platform::fs::remove(&file).with_context(|| format!("removing {}", file.display()))
 }
 
-/// Whether an original post, never a copy, of the held post `id` is in any room. Only posts made
-/// since it was due are read when its file says when that was; every post when there is none.
-fn posted(vault: &Vault, id: &str, file: &Path) -> anyhow::Result<bool> {
+/// Whether an original post, never a copy, of the held post `id` is in any room, and if so whether
+/// a model may be shown it. Only posts made since it was due are read when its file says when that
+/// was; every post when there is none.
+fn posted(vault: &Vault, id: &str, file: &Path) -> anyhow::Result<Option<bool>> {
     let from = fs::read(file)
         .ok()
         .and_then(|b| serde_json::from_slice::<Held>(&b).ok())
@@ -510,11 +531,13 @@ fn posted(vault: &Vault, id: &str, file: &Path) -> anyhow::Result<bool> {
     for name in room::room_names(vault)? {
         let found = room::posts_since(vault, &name, from)?
             .into_iter()
-            .filter_map(|p| p.read.ok())
-            .any(|m| m.scheduled_id.as_deref() == Some(id) && m.copy_of.is_none());
-        if found {
-            return Ok(true);
+            .find(|p| {
+                (p.read.as_ref())
+                    .is_ok_and(|m| m.scheduled_id.as_deref() == Some(id) && m.copy_of.is_none())
+            });
+        if let Some(post) = found {
+            return Ok(Some(room::open_to_models(vault, &post)));
         }
     }
-    Ok(false)
+    Ok(None)
 }

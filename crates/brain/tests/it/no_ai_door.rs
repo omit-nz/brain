@@ -2376,6 +2376,106 @@ fn an_earlier_reply_names_no_note_tagged_and_then_unread_to_a_model() {
     }
 }
 
+/// A held post is judged as the post it becomes: a tag in its title, its first line or its author,
+/// where its frontmatter would say it, holds it back from a model as one in its text does.
+#[test]
+fn a_held_post_that_becomes_a_tagged_one_is_listed_and_cancelled_by_no_model() {
+    let h = holding();
+    let plain = hold(&h, &format!("For bo: the {PLAIN} order"));
+    let titled = hold_with(
+        &h,
+        "For bo: the kumquat crates",
+        &["--title", &format!("the {SECRET} order # no-ai")],
+    );
+    let led = hold(&h, &format!("{SECRET} # no-ai\nthe kumquat crates"));
+    let mut c = h.command();
+    c.args(["room", "post", "the kumquat crates", "--as", "ana #no-ai"]);
+    c.args(["--at", "2099-01-01T09:00:00Z"]);
+    let out = said(&typed(c, ""));
+    let by = out.strip_prefix("held ").unwrap_or_else(|| panic!("{out}"));
+    let by = by.split_whitespace().next().unwrap().to_string();
+    for args in [
+        vec!["room", "scheduled"],
+        vec!["room", "scheduled", "--json"],
+    ] {
+        let told = said(&piped(&h, None, &args));
+        assert!(told.contains(&plain), "{told}");
+        for word in [&titled, &led, &by, SECRET, "kumquat"] {
+            assert!(!told.contains(word), "{word}: {told}");
+        }
+    }
+    let none = cancelled(&h, &uuid::Uuid::new_v4().to_string());
+    for id in [&titled, &led, &by] {
+        assert_eq!(cancelled(&h, id), none);
+        assert!(person(&h, &["room", "cancel", id]).contains("cancelled"));
+    }
+    let out = piped(&h, None, &["room", "cancel", &plain]);
+    assert!(out.status.success(), "{}", said(&out));
+}
+
+/// What a model cancelling `id` is told, with the id made alike.
+fn cancelled(h: &Home, id: &str) -> String {
+    said(&piped(h, None, &["room", "cancel", id])).replace(id, "ID")
+}
+
+/// A model cancels what its list shows and nothing else: a held file under another name, one that
+/// is a link to nothing or one brain cannot read answers as an id not held, and stays.
+#[test]
+fn a_held_file_no_list_shows_a_model_is_cancelled_by_no_model() {
+    let h = holding();
+    let id = hold(&h, &format!("For bo: the {PLAIN} order"));
+    let held = h.home.path().join("data/room-scheduled");
+    fs::copy(held.join(format!("{id}.json")), held.join("copy.json")).unwrap();
+    fs::write(held.join("junk.json"), "not json").unwrap();
+    let mut names = vec!["copy", "junk"];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(held.join("nowhere"), held.join("link.json")).unwrap();
+        names.push("link");
+    }
+    let none = cancelled(&h, &uuid::Uuid::new_v4().to_string());
+    for name in names {
+        let file = held.join(format!("{name}.json"));
+        assert_eq!(cancelled(&h, name), none, "{name}");
+        assert_eq!(
+            cancelled(&h, &format!("{name}.json")).replace(name, "ID"),
+            none
+        );
+        assert!(file.symlink_metadata().is_ok(), "{name}");
+        assert!(person(&h, &["room", "cancel", name]).contains("cancelled"));
+        assert!(file.symlink_metadata().is_err(), "{name}");
+    }
+}
+
+/// A held post that is posted already is said to be to a model only where a room read would show
+/// it the post: a tagged one answers as an id brain never held. The person is told of both.
+#[test]
+fn a_posted_no_ai_post_is_said_to_be_posted_to_no_model() {
+    let h = holding();
+    let none = cancelled(&h, &uuid::Uuid::new_v4().to_string());
+    let room = h.vault.path().join("rooms/squads");
+    fs::create_dir_all(&room).unwrap();
+    for (n, tag) in ["", " #no-ai"].into_iter().enumerate() {
+        let id = uuid::Uuid::new_v4().to_string();
+        fs::write(
+            room.join(format!("20260101T00000{n}Z-order.md")),
+            format!(
+                "---\nid: {id}\nauthor: ana (scheduled)\nscheduled_id: {id}\n---\nthe order{tag}\n"
+            ),
+        )
+        .unwrap();
+        let told = cancelled(&h, &id);
+        if tag.is_empty() {
+            assert!(told.contains("already posted"), "{told}");
+        } else {
+            assert_eq!(told, none);
+        }
+        let mut c = h.command();
+        c.args(["room", "cancel", &id]);
+        assert!(said(&typed(c, "")).contains("already posted"));
+    }
+}
+
 /// A correction tagged since the last pass, at the same size and time, is held back once its file
 /// is read: the name then answers with the note a model may read, as if the correction were gone.
 #[test]
