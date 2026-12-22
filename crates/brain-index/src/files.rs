@@ -42,6 +42,10 @@ pub const WRITER_LOCK: &str = "writer.lock";
 /// Held by the daemon alone, for as long as it serves.
 pub const DAEMON_LOCK: &str = "daemon.lock";
 
+/// The folder of what brain records of the screen.
+pub const SCREEN_DIR: &str = "screen";
+/// The screen record, keyed: segments and stretches.
+pub const SCREEN: &str = "screen/screen.db";
 /// Held by `brain-tray` while its icon shows; screen context records only while it is held.
 pub const TRAY_LOCK: &str = "tray.lock";
 
