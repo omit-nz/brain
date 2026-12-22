@@ -3073,6 +3073,31 @@ fn a_forget_fails_on_a_file_another_is_writing() {
     }
 }
 
+/// A file brain could not change is named once in its notice, however many removals fail on it,
+/// so the one line says it may hold what is asked later too.
+#[test]
+fn a_file_brain_could_not_change_is_said_once_for_every_removal_after() {
+    let f = Fixture::new();
+    let path = set_aside_word(&f);
+    let writer = Connection::open(&path).unwrap();
+    writer
+        .execute_batch("DROP TABLE confirmed_words; BEGIN IMMEDIATE")
+        .unwrap();
+    let record = Connection::open_in_memory().unwrap();
+    record
+        .execute_batch("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)")
+        .unwrap();
+
+    for _ in 0..2 {
+        assert!(brain_index::scrub::tell(forget_one(&f), &record, "main").is_err());
+    }
+
+    let notice: String = one(&record, "SELECT value FROM meta", []);
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(notice.matches(&name).count(), 1, "{notice}");
+    assert!(notice.contains("now or later"), "{notice}");
+}
+
 /// A reader of an earlier state keeps a removal in the log, and the page it took out in the file.
 /// The row is gone at the first try, so the next finds nothing to take and must not say done.
 fn a_reader_keeps_the_words(kept: fn(&Fixture) -> PathBuf) {

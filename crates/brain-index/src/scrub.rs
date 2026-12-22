@@ -189,7 +189,7 @@ pub fn in_every_target(
             Err(e) => {
                 failed.get_or_insert(e.context(format!("scrubbing {}", path.display())));
                 "which brain could not change. It may still hold what you have asked to have \
-                 removed."
+                 removed, now or later; it is named once."
             }
         };
         let shown = path.strip_prefix(data).unwrap_or(&path);
