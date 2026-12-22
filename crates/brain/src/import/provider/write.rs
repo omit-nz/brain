@@ -52,14 +52,14 @@ fn ours(existing: &str) -> bool {
     made == sha(split.render().as_bytes())
 }
 
-/// Whether brain wrote `existing` from a later export than one dated `new`, whoever has written in
-/// it since. An export that cannot be dated never replaces a note that has a date.
+/// Whether `existing` is a note as brain wrote it from a later export than one dated `new`. The day
+/// in a note the person has written in may be theirs, so it says nothing of the export. An export
+/// that cannot be dated never replaces a note that has a date.
 fn later_than(existing: &[u8], new: Option<&str>) -> bool {
     let Ok(text) = std::str::from_utf8(existing) else {
         return false;
     };
-    let brains = matches!(Split::parse(text).fm, Ok(Some(fm)) if text_of(fm.get(MADE)).is_some());
-    brains && modified(text).is_some_and(|have| new.is_none_or(|new| have.as_str() > new))
+    ours(text) && modified(text).is_some_and(|have| new.is_none_or(|new| have.as_str() > new))
 }
 
 fn is_ours(existing: &[u8]) -> bool {
@@ -98,7 +98,7 @@ fn parts_there(root: &Path, notes: &[Rendered]) -> anyhow::Result<HashMap<PathBu
 }
 
 /// Writes `notes`, where the parts of one conversation follow each other. They are judged as one:
-/// when any note of it in the vault is from a later export, none of these is written.
+/// when any note of it in the vault is as a later export wrote it, none of these is written.
 pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
     let mut out = Outcome::default();
     let parts = parts_there(root, notes)?;
@@ -122,12 +122,7 @@ pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
                 && later_than(&bytes, new.as_deref())
             {
                 leave = true;
-                let list = if is_ours(&bytes) {
-                    &mut left
-                } else {
-                    &mut out.kept
-                };
-                list.push(rel_key(rel));
+                left.push(rel_key(rel));
             }
         }
         for (n, existing) in group.iter().zip(existing) {
@@ -435,17 +430,45 @@ mod tests {
         }
     }
 
+    /// Writes `made`, then saves its first note as the person or their editor would: a line of
+    /// their own, and `modified` brought to that day.
+    fn edited_since(root: &Path, made: &[Rendered], modified: (&str, &str)) -> String {
+        write(root, made).unwrap();
+        assert!(made[0].text.contains(modified.0));
+        let mine = format!("{}mine\n", made[0].text.replacen(modified.0, modified.1, 1));
+        write_atomic(root, &made[0].rel, mine.as_bytes(), Privacy::Normal).unwrap();
+        mine
+    }
+
     #[test]
-    fn an_older_export_adds_no_part_to_a_newer_note_the_person_wrote_in() {
+    fn a_later_export_adds_its_parts_beside_a_note_the_person_wrote_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = in_parts("first", 1, JAN_2);
+        let days = ("modified: 2026-01-02\n", "modified: 2026-01-09\n");
+        let mine = edited_since(dir.path(), &first, days);
+        let grown = in_parts("grown", 3, JAN_3);
+        let out = write(dir.path(), &grown).unwrap();
+        let rest: Vec<String> = grown[1..].iter().map(|n| rel_key(&n.rel)).collect();
+        assert_eq!(out.new, rest, "{out:?}");
+        assert_eq!(out.kept, [rel_key(&first[0].rel)]);
+        let kept = std::fs::read_to_string(dir.path().join(&first[0].rel)).unwrap();
+        assert_eq!(kept, mine);
+    }
+
+    /// A known limit: the day in a note the person wrote in may be theirs, so it cannot say that
+    /// an export is older. Their note is kept, and the export's other parts are written beside it.
+    #[test]
+    fn an_older_export_adds_its_parts_beside_a_note_the_person_wrote_in_too() {
         let dir = tempfile::tempdir().unwrap();
         let newer = in_parts("later", 1, JAN_3);
-        write(dir.path(), &newer).unwrap();
-        let mine = format!("{}mine\n", newer[0].text);
-        write_atomic(dir.path(), &newer[0].rel, mine.as_bytes(), Privacy::Normal).unwrap();
-        let out = write(dir.path(), &in_parts("older", 3, JAN_2)).unwrap();
-        assert_eq!(all(dir.path()), mine);
+        let day = "modified: 2026-01-03\n";
+        let mine = edited_since(dir.path(), &newer, (day, day));
+        let older = in_parts("older", 3, JAN_2);
+        let out = write(dir.path(), &older).unwrap();
+        assert_eq!(out.new.len(), older.len() - 1, "{out:?}");
         assert_eq!(out.kept, [rel_key(&newer[0].rel)]);
-        assert!(out.new.is_empty(), "{out:?}");
+        let kept = std::fs::read_to_string(dir.path().join(&newer[0].rel)).unwrap();
+        assert_eq!(kept, mine);
     }
 
     #[test]
