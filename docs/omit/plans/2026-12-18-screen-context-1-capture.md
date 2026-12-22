@@ -255,7 +255,7 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 ### Task 5a: the store
 
 **Files:**
-- Create: `crates/brain-screen/` (`lib.rs`, `store.rs` from the port, `types.rs`, `scrub.rs` with the port's `scrub_title` and `scrub_url` only), `crates/brain-screen/migrations/screen/0001_screen.sql`: `screen_segments` (the port's columns minus `company_id`, `uid` and `device`, plus `stretch_id`, `marked`), `screen_pauses`, `screen_settings`, `screen_purges`, `screen_marks (at, tag)`, `never (kind CHECK (kind IN ('app','site','client','folder')), key, names TEXT, PRIMARY KEY (kind, key))` (a client row's names, domains and contacts as written, so a client renamed or removed in the directory stays gated), `sensitive_on (kind, key)` (catalogue sensitive entries the person turned on), `history_moved (source_id)`; no text, link, opt-in, client or changes tables
+- Create: `crates/brain-screen/` (`lib.rs`, `store.rs` from the port, `types.rs`, `scrub.rs` with the port's `scrub_title` and `scrub_url` only), `crates/brain-screen/migrations/screen/0001_screen.sql`: `screen_segments` (the port's columns minus `company_id`, `uid` and `device`, plus `stretch_id`, `marked`), `screen_pauses`, `screen_settings`, `screen_purges`, `screen_marks (at, tag, stretch_id)` (the stretch the mark was folded into, so a forget unmarks only what lost its mark), `never (kind CHECK (kind IN ('app','site','client','folder')), key, names TEXT, PRIMARY KEY (kind, key))` (a client row's names, domains and contacts as written, so a client renamed or removed in the directory stays gated), `sensitive_on (kind, key)` (catalogue sensitive entries the person turned on), `history_moved (source_id)`; no text, link, opt-in, client or changes tables
 - Modify: `crates/brain-repo-rules/tests/source.rs` (`LAYERS`), new `source/screen.rs` (`screen_store_has_one_door`)
 
 | Test | Shows |
@@ -349,7 +349,7 @@ Split out of T6a (walked 18 Dec) so the OS probes start before the store: `crate
 | `no_tray_no_capture` | lock free, no sample written |
 | `a_dead_tray_closes_the_open_segment` | at the last sample |
 | `capture_returns_when_the_tray_does` | R9 |
-| `a_mark_lands_on_the_stretch_its_time_falls_in` | a `screen_marks` row folded in at the next sample; the daemon's later writes keep `marked` |
+| `a_mark_lands_on_the_stretch_its_time_falls_in` | a `screen_marks` row folded in at the next sample, writing its `stretch_id` on the row (read of #421, 23 Dec: without it no forget ever unmarks); the daemon's later writes keep `marked` |
 | `an_untagged_mark_is_raised_in_due_and_the_brief` | `due` and `brief.rs` carry the count and times of today's untagged marks, no title or app; a tagged mark drops out (walked 18 Dec) |
 | `a_mark_in_a_gated_span_marks_nothing` | T6b marks nothing; T6c's `state` tells the tray once (moved 22 Dec for the line cap) |
 | `pause_holds_inside_the_write_transaction` | a pause row written mid-sample stops that sample |
