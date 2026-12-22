@@ -996,16 +996,30 @@ fn serve(
     }
 }
 
-/// Every event waiting, onto `events`. A test can make the watch deaf, and then only errors come.
+/// Every event waiting, onto `events`.
 fn take_queued(rx: &Receiver<DebounceEventResult>, events: &mut Vec<DebounceEventResult>) {
-    events.extend(rx.try_iter());
+    take_at_most(usize::MAX, rx, events);
+}
+
+/// The first `most` events waiting, onto `events`. A test can make the watch deaf, and then only
+/// errors come.
+fn take_at_most(
+    most: usize,
+    rx: &Receiver<DebounceEventResult>,
+    events: &mut Vec<DebounceEventResult>,
+) {
+    events.extend(rx.try_iter().take(most));
     if deaf_watch() {
         events.retain(Result::is_err);
     }
 }
 
+/// The most of what the watcher has sent that `reports_within` reads between two looks at the time.
+const MOST_QUEUED: usize = 1024;
+
 /// Whether the watcher reports a save under `root` within `wait`. Returns as soon as it does. What
-/// it sends goes onto `events`, and an error of its own is no report.
+/// it sends goes onto `events`, and an error of its own is no report. What is queued when the time
+/// is up still counts, up to `MOST_QUEUED`.
 fn reports_within(
     wait: Duration,
     root: &Path,
@@ -1014,11 +1028,14 @@ fn reports_within(
 ) -> bool {
     let deadline = Instant::now() + wait;
     loop {
-        take_queued(rx, events);
+        take_at_most(MOST_QUEUED, rx, events);
         if events.iter().any(|e| e.is_ok() && matters(root, e)) {
             return true;
         }
         let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
         let Ok(event) = rx.recv_timeout(left) else {
             return false;
         };
@@ -1518,34 +1535,75 @@ mod tests {
         )])
     }
 
-    /// The wait is a minute, so only a report that is never read can miss it.
+    fn a_watcher_error() -> DebounceEventResult {
+        Err(vec![notify::Error::generic("a watcher error")])
+    }
+
+    /// The wait is a minute, so only a loop that gives up early can miss the report, and only one
+    /// that sleeps the whole of it can take half.
     #[test]
-    fn a_report_still_on_its_way_is_waited_for() {
-        let (tx, rx) = mpsc::channel();
+    fn a_report_still_on_its_way_is_waited_for_and_no_longer() {
+        // Holds nothing, so each send returns only once it is read.
+        let (tx, rx) = mpsc::sync_channel(0);
         let sending = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            tx.send(Err(vec![notify::Error::generic("a watcher error")]))
-                .unwrap();
-            tx.send(saved("a.md")).unwrap();
+            for sent in [a_watcher_error(), saved(".git/a.md"), saved("a.md")] {
+                // Long enough for a loop that had stopped waiting to be gone.
+                std::thread::sleep(Duration::from_millis(50));
+                if tx.send(sent).is_err() {
+                    break;
+                }
+            }
             tx
         });
         let mut events = Vec::new();
         let minute = Duration::from_secs(60);
+        let started = Instant::now();
         assert!(reports_within(minute, Path::new("/v"), &rx, &mut events));
-        assert_eq!(events.len(), 2, "what was read is kept for the loop");
+        assert!(started.elapsed() < minute / 2, "{:?}", started.elapsed());
+        assert_eq!(events.len(), 3, "what was read is kept for the loop");
         drop(sending.join().unwrap());
     }
 
     #[test]
-    fn a_silent_watcher_or_one_with_only_an_error_reports_nothing() {
+    fn a_silent_watcher_or_one_with_nothing_that_matters_reports_nothing() {
         let (tx, rx) = mpsc::channel();
         let mut events = Vec::new();
         let wait = Duration::from_millis(1);
         assert!(!reports_within(wait, Path::new("/v"), &rx, &mut events));
-        tx.send(Err(vec![notify::Error::generic("a watcher error")]))
-            .unwrap();
+        tx.send(a_watcher_error()).unwrap();
         assert!(!reports_within(wait, Path::new("/v"), &rx, &mut events));
-        assert_eq!(events.len(), 1);
+        tx.send(saved(".git/a.md")).unwrap();
+        assert!(!reports_within(wait, Path::new("/v"), &rx, &mut events));
+        assert_eq!(events.len(), 2);
+    }
+
+    /// With no time left, a report already queued still counts, and more than `MOST_QUEUED` of what
+    /// does not matter is not read through: a watcher that never stops sending cannot hold the loop.
+    #[test]
+    fn a_wait_that_is_over_reads_what_is_queued_and_returns() {
+        let (tx, rx) = mpsc::channel();
+        let mut events = Vec::new();
+        tx.send(saved(".git/a.md")).unwrap();
+        tx.send(saved("a.md")).unwrap();
+        assert!(reports_within(
+            Duration::ZERO,
+            Path::new("/v"),
+            &rx,
+            &mut events
+        ));
+
+        events.clear();
+        for _ in 0..=MOST_QUEUED {
+            tx.send(saved(".git/a.md")).unwrap();
+        }
+        assert!(!reports_within(
+            Duration::ZERO,
+            Path::new("/v"),
+            &rx,
+            &mut events
+        ));
+        assert_eq!(events.len(), MOST_QUEUED);
+        assert!(rx.try_recv().is_ok(), "the rest is left for the loop");
     }
 
     #[test]
