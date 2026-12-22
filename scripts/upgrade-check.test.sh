@@ -343,7 +343,9 @@ refused() {
 }
 
 # Commands that fail once, the first time FAIL is what they are given: a copy that is cut leaves
-# a part of what it was writing.
+# a part of what it was writing. Each runs the real one wherever this system keeps it.
+real_cp=$(command -v cp)
+real_mv=$(command -v mv)
 mkdir "$work/shim"
 cat >"$work/shim/cp" <<'EOF'
 #!/bin/sh
@@ -355,7 +357,7 @@ if [ "$from" = "${FAIL:-}" ] && [ ! -e "$FAILED" ]; then
   if [ -d "$from" ]; then mkdir "$to" && echo sec >"$to/day"; else printf sec >"$to"; fi
   exit 1
 fi
-exec /bin/cp "$@"
+exec "$REAL_CP" "$@"
 EOF
 cat >"$work/shim/mv" <<'EOF'
 #!/bin/sh
@@ -363,14 +365,14 @@ if [ "$1" = "${FAIL:-}" ] && [ ! -e "$FAILED" ]; then
   : >"$FAILED"
   exit 1
 fi
-exec /bin/mv "$@"
+exec "$REAL_MV" "$@"
 EOF
 chmod +x "$work/shim/cp" "$work/shim/mv"
 
 # cut <steps> <argument>: the block, with the command given that argument failing.
 cut() {
   rm -f "$work/failed"
-  if PATH="$work/shim:$PATH" FAIL=$2 FAILED=$work/failed sh "$work/$1.sh" "$d" >/dev/null 2>&1; then
+  if PATH="$work/shim:$PATH" REAL_CP=$real_cp REAL_MV=$real_mv FAIL=$2 FAILED=$work/failed sh "$work/$1.sh" "$d" >/dev/null 2>&1; then
     echo "FAIL: $1 did not stop when $2 failed"
     failures=1
   fi
