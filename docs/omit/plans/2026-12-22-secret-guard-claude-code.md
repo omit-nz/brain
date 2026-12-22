@@ -95,7 +95,7 @@ Claude Code's command hook, the only outside surface:
   - `pub struct Redacted { pub clean: String, pub kinds: Vec<SecretKind>, pub may_send: bool }`; `may_send` is false when any hit carries one of brain's markers
   - `pub fn redact(text: &str) -> Option<Redacted>`
 
-- [ ] **Step 1: Write the failing tests** in `tests/it/redact.rs`. Every secret is built from parts at run time.
+- [ ] **Step 1: Write the failing tests** in the new test file. Every secret is built from parts at run time.
   - `each_stop_level_kind_is_replaced`: one case per shape, Basic authorization included; `redact(&format!("use {s} now")).unwrap().clean == "use [secret removed] now"`, and `holds_secret` is true.
   - `an_address_keeps_its_scheme_and_host`.
   - `brains_own_are_found_with_and_without_a_marker`: each form; the invite as `brain1-` with four hex parts and a ticket, the clean text holding no part of it.
