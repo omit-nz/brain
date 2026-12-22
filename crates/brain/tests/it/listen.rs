@@ -374,8 +374,8 @@ fn a_closed_reader_ends_the_listener_and_keeps_its_follows() {
     assert!(data(&h).join("push/s1.json").exists());
 }
 
-#[cfg(unix)]
-fn ends_within(child: &mut Child, within: Duration) -> Option<std::process::ExitStatus> {
+/// How `child` ended, or nothing once it is killed for running past `within`.
+pub(crate) fn ends_within(child: &mut Child, within: Duration) -> Option<std::process::ExitStatus> {
     let end = Instant::now() + within;
     while Instant::now() < end {
         if let Some(s) = child.try_wait().unwrap() {

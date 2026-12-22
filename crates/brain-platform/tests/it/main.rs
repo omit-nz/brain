@@ -1133,9 +1133,7 @@ fn a_thread_gate_guard_cannot_cross_threads() {
     assert!(!guard);
 }
 
-/// Only a regular file is read, and only up to the limit: a link, a pipe or a folder there gives
-/// nothing, and a pipe with no writer is answered at once, never waited on.
-#[cfg(unix)]
+/// Only a regular file is read, and only up to the limit.
 #[test]
 fn read_regular_reads_a_file_and_nothing_else() {
     use brain_platform::fs::read_regular;
@@ -1146,6 +1144,18 @@ fn read_regular_reads_a_file_and_nothing_else() {
         read_regular(&file, 3).unwrap().as_deref(),
         Some(&b"one"[..])
     );
+    assert_eq!(read_regular(dir.path(), 100).unwrap(), None);
+    assert_eq!(read_regular(&dir.path().join("gone"), 100).unwrap(), None);
+}
+
+/// A link or a pipe gives nothing, and a pipe with no writer is answered at once, never waited on.
+#[cfg(unix)]
+#[test]
+fn read_regular_reads_no_link_and_no_pipe() {
+    use brain_platform::fs::read_regular;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    fs::write(&file, "one short line").unwrap();
     let link = dir.path().join("link");
     std::os::unix::fs::symlink(&file, &link).unwrap();
     assert_eq!(read_regular(&link, 100).unwrap(), None);
@@ -1158,8 +1168,32 @@ fn read_regular_reads_a_file_and_nothing_else() {
             .success()
     );
     assert_eq!(read_regular(&fifo, 100).unwrap(), None);
+}
+
+/// A link gives nothing on Windows either, though its target is read. The link step is skipped only
+/// where Windows refuses this account a symbolic link. That the open itself follows no link is
+/// `a_link_is_not_opened_as_its_target` in fs.rs: here the look at the path answers first.
+#[cfg(windows)]
+#[test]
+fn read_regular_reads_a_file_and_no_link_on_windows() {
+    use brain_platform::fs::read_regular;
+    use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    fs::write(&file, "one short line").unwrap();
+    assert_eq!(
+        read_regular(&file, 3).unwrap().as_deref(),
+        Some(&b"one"[..])
+    );
     assert_eq!(read_regular(dir.path(), 100).unwrap(), None);
     assert_eq!(read_regular(&dir.path().join("gone"), 100).unwrap(), None);
+    let link = dir.path().join("link");
+    if let Err(e) = std::os::windows::fs::symlink_file(&file, &link) {
+        assert_eq!(e.raw_os_error(), Some(ERROR_PRIVILEGE_NOT_HELD as i32));
+        println!("skipped: this runner may not make a symbolic link: {e}");
+        return;
+    }
+    assert_eq!(read_regular(&link, 100).unwrap(), None);
 }
 
 /// What cutting a mapped file called `name` at `at` bytes answers, through the call brain gives

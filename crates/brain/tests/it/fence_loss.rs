@@ -18,6 +18,8 @@ use super::confirm::{ASKED, lost, may_record};
 #[cfg(unix)]
 use super::daemon::{Daemon, until};
 use super::mcp::Mcp;
+#[cfg(unix)]
+use super::printed_within_a_limit;
 #[cfg(not(target_os = "macos"))]
 use super::share::daemon_lock;
 #[cfg(unix)]
@@ -577,33 +579,6 @@ fn the_reply_does_not_say_the_window_is_up_before_it_is() {
     );
 }
 
-/// `brain status`, failing the test if it has not finished within 20 seconds.
-#[cfg(unix)]
-fn status_within_a_limit(h: &Home) -> String {
-    let mut child = h
-        .command()
-        .arg("status")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let start = std::time::Instant::now();
-    while child.try_wait().unwrap().is_none() {
-        if start.elapsed() > Duration::from_secs(20) {
-            let _ = child.kill();
-            panic!("brain status hung on the result file");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let out = child.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap()
-}
-
 #[cfg(unix)]
 #[test]
 fn a_result_that_is_a_fifo_is_dropped_unread() {
@@ -615,7 +590,9 @@ fn a_result_that_is_a_fifo_is_dropped_unread() {
         .status()
         .unwrap();
     assert!(made.success());
-    let status = status_within_a_limit(&h);
+    let mut brain = h.command();
+    brain.arg("status");
+    let status = printed_within_a_limit(brain);
     assert!(!status.contains("fence_loss:"), "{status}");
     assert!(fs::symlink_metadata(&path).is_err(), "the fifo was left");
 }
@@ -633,4 +610,73 @@ fn a_control_byte_in_the_result_is_not_in_the_tool_reply() {
     assert!(!failed, "{reply}");
     assert!(reply.contains("did not open"), "{reply}");
     assert!(!reply.contains('\u{1b}'), "{reply:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_long_result_is_cut_and_stripped_in_the_tool_reply() {
+    let h = lost();
+    let (_answer, stub) = held_window(&h);
+    let _d = asking(&h, &stub);
+    let long = "a".repeat(5000);
+    leave_said_raw(&h, &format!("the window\r\u{1b}]0;x\u{7}{long}"));
+    let env = [("BRAIN_TEST_DIALOG", stub.as_str())];
+    let (reply, failed) =
+        Mcp::start_with(&h, &env).text("confirm", json!({"target": "fence_loss"}));
+    assert!(!failed, "{reply}");
+    let (said, _) = reply
+        .strip_prefix("Last time: ")
+        .and_then(|rest| rest.split_once(".\n"))
+        .unwrap();
+    assert!(said.starts_with("the windowaaa"), "{said:?}");
+    assert!(!said.contains(char::is_control), "{said:?}");
+    assert!(said.len() <= 4096, "{} bytes were said", said.len());
+}
+
+/// A read that fails says nothing, and leaves the result for the next reply to say.
+#[cfg(unix)]
+#[test]
+fn a_result_that_cannot_be_read_yet_is_kept_and_said_later() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = lost();
+    let path = leave_said_raw(&h, NOT_OPENED);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let status = h.run(&["status"]);
+    assert!(!status.contains(NOT_OPENED), "{status}");
+    assert!(path.exists(), "the result was removed unsaid");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let status = h.run(&["status"]);
+    assert!(status.contains(NOT_OPENED), "{status}");
+    assert!(!path.exists(), "the result was left once said");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reply_in_the_cool_down_says_the_window_is_not_opened_again_for_now() {
+    let h = lost();
+    let stub = window(&h, "exit 1");
+    let d = asking(&h, &stub);
+    let env = [("BRAIN_TEST_DIALOG", stub.as_str())];
+    assert!(piped(&h, &env).status.success());
+    until(
+        "the no to be kept",
+        || left_said(&h).is_some(),
+        || d.stderr(),
+    );
+    let out = piped(&h, &env);
+    assert!(out.status.success(), "{}", said(&out));
+    tells_of_the_window(&said(&out));
+    assert!(
+        said(&out).contains("the window is not opened again for now"),
+        "{}",
+        said(&out)
+    );
+    assert!(
+        !said(&out).contains("is opening a window"),
+        "{}",
+        said(&out)
+    );
+    until("the request to go", || !request(&h).exists(), || d.stderr());
+    a_while();
+    assert_eq!(shown(&h).len(), 1, "a window opened in the cool-down");
 }

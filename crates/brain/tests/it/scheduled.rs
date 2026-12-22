@@ -8,7 +8,7 @@ use std::process::Output;
 use serde_json::Value;
 
 use super::daemon::{Daemon, trash, until};
-use super::{Home, texts_in};
+use super::{Home, printed_within_a_limit, texts_in};
 
 /// The time every command but the daemon's runs at.
 const T: &str = "2026-11-26T08:00:00Z";
@@ -390,27 +390,8 @@ fn watch_once(h: &Home, args: &[&str]) -> String {
     let mut all = vec!["room", "watch", "--once"];
     all.extend_from_slice(args);
     let mut c = h.command();
-    c.current_dir(h.vault.path())
-        .env("TZ", UTC)
-        .args(&all)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let mut child = c.spawn().unwrap();
-    let start = std::time::Instant::now();
-    while child.try_wait().unwrap().is_none() {
-        if start.elapsed() > std::time::Duration::from_secs(20) {
-            let _ = child.kill();
-            panic!("brain {all:?} printed nothing");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    let out = child.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap()
+    c.current_dir(h.vault.path()).env("TZ", UTC).args(&all);
+    printed_within_a_limit(c)
 }
 
 #[test]

@@ -23,10 +23,12 @@ pub const REQUEST: &str = "fence_loss";
 /// What came of the last window that gave no yes, said once by the next reply or `brain status`.
 const SAID: &str = "fence_loss.said";
 /// What whoever asked is told once the window is asked for. The daemon opens it after this is
-/// said, so it does not claim the window is up: one that cannot open is said by the next reply.
-pub const ASKED: &str = "brain is opening a window on their screen to ask the person; nobody is \
-    recorded until they say yes in it. If the window cannot open, brain says so the next time \
-    this is asked. Say so in plain words.";
+/// said, or drops the request within `QUIET`, which only it knows. So this claims neither that the
+/// window is up nor that it will be: one that did not open is said by the next reply.
+pub const ASKED: &str = "brain has been told to ask the person in a window on their screen; \
+    nobody is recorded until they say yes in it. If brain asked less than 10 minutes ago and was \
+    not told yes, the window is not opened again for now. If the window cannot open, brain says \
+    so the next time this is asked. Say so in plain words.";
 /// No notice waits.
 pub const NONE_WAITING: &str = "no fence_loss notice is waiting for a yes";
 /// This computer cannot open brain's window: the terminal is the one way left.
@@ -70,15 +72,21 @@ pub fn ask(dirs: &Dirs, no_daemon: impl FnOnce() -> String) -> anyhow::Result<St
     })
 }
 
-/// What came of the last window that gave no yes, once: it is gone when read.
+/// What came of the last window that gave no yes, once: it is gone when read. One that cannot be
+/// read is left for the next time, and so is one the daemon writes after this found none.
 pub fn take_said(dirs: &Dirs) -> Option<String> {
     let path = dirs.data.join(REQUESTS).join(SAID);
     // Only the daemon's own file is said. A link, a pipe or anything else there is dropped unread,
     // and the read never waits.
-    let read = read_regular(&path, SAID_BYTES);
+    let Some(read) = read_regular(&path, SAID_BYTES).ok()? else {
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
+            let _ = remove_any(&path);
+        }
+        return None;
+    };
     remove_any(&path).ok()?;
     // Stripped once here, as `brain status` strips its lines, so every door says the same text.
-    let said = terminal(String::from_utf8_lossy(&read.ok()??).trim());
+    let said = terminal(String::from_utf8_lossy(&read).trim());
     Some(said.trim().to_string()).filter(|s| !s.is_empty())
 }
 

@@ -114,6 +114,25 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
     c
 }
 
+/// What `c` printed, failing the test when it has not ended within 20 seconds or did not succeed.
+pub(crate) fn printed_within_a_limit(mut c: std::process::Command) -> String {
+    let mut child = c
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ended = listen::ends_within(&mut child, std::time::Duration::from_secs(20));
+    let args: Vec<_> = c.get_args().collect();
+    assert!(ended.is_some(), "brain {args:?} did not end in 20 seconds");
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
 struct Home {
     home: tempfile::TempDir,
     vault: tempfile::TempDir,

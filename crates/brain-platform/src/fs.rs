@@ -74,16 +74,15 @@ fn open_unfollowed(path: &Path) -> io::Result<fs::File> {
 }
 
 /// Whether `e` is the refusal to open a link that `open_unfollowed` asks for.
+#[cfg(unix)]
 fn is_loop(e: &io::Error) -> bool {
-    #[cfg(unix)]
-    {
-        e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = e;
-        false
-    }
+    e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error())
+}
+
+/// Windows refuses no link: `open_unfollowed` opens the link itself there.
+#[cfg(windows)]
+fn is_loop(_: &io::Error) -> bool {
+    false
 }
 
 /// A folder at `path` itself: a link there is not the folder, which may have moved and left it
@@ -1005,6 +1004,38 @@ mod tests {
         assert_eq!(found, ["dangling", "folder", "to-file"]);
         #[cfg(windows)]
         assert_eq!(found, ["folder"]);
+    }
+
+    /// `read_regular` looks at the path before it opens it, so only this shows what the open does
+    /// with a link: refuses it on Unix, opens the link and not its target on Windows.
+    #[test]
+    fn a_link_is_not_opened_as_its_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, link) = (dir.path().join("file"), dir.path().join("link"));
+        fs::write(&file, "x").unwrap();
+        assert!(
+            open_unfollowed(&file)
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .is_file()
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert!(is_loop(&open_unfollowed(&link).unwrap_err()));
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
+            if let Err(e) = std::os::windows::fs::symlink_file(&file, &link) {
+                assert_eq!(e.raw_os_error(), Some(ERROR_PRIVILEGE_NOT_HELD as i32));
+                println!("skipped: this runner may not make a symbolic link: {e}");
+                return;
+            }
+            let opened = open_unfollowed(&link).unwrap().metadata().unwrap();
+            assert!(opened.is_symlink() && !opened.is_file());
+        }
     }
 
     thread_local! {
