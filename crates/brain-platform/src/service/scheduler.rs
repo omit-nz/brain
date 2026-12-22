@@ -5,8 +5,8 @@ use std::io;
 
 #[cfg(windows)]
 use ::windows::Win32::{
-    Foundation::{ERROR_FILE_NOT_FOUND, RPC_E_CHANGED_MODE},
-    System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
+    Foundation::ERROR_FILE_NOT_FOUND,
+    System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
     System::TaskScheduler::{ITaskService, TASK_STATE_RUNNING, TaskScheduler},
     System::Variant::VARIANT,
 };
@@ -27,12 +27,7 @@ pub fn task_runs(name: &str) -> io::Result<bool> {
 
 #[cfg(windows)]
 fn state(name: &str) -> Result<i32> {
-    // SAFETY: a repeat call only counts up, and the apartment ends with the thread. A thread that
-    // already started COM in the other mode can still make the client.
-    let started = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    if started.is_err() && started != RPC_E_CHANGED_MODE {
-        return Err(started.into());
-    }
+    crate::com::start_com()?;
     let here = VARIANT::default();
     // SAFETY: the class id names the Task Scheduler client, which implements the interface, and
     // each call is made on a live object. Empty variants name this computer and this person.

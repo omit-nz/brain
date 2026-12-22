@@ -4,10 +4,8 @@
 
 use std::cell::RefCell;
 
-use ::windows::Win32::Foundation::{HWND, RPC_E_CHANGED_MODE};
-use ::windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-};
+use ::windows::Win32::Foundation::HWND;
+use ::windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use ::windows::Win32::System::Variant::VARIANT;
 use ::windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCondition, TreeScope_Descendants,
@@ -17,6 +15,7 @@ use ::windows::Win32::UI::Accessibility::{
 use ::windows::core::{BSTR, Interface, Result};
 
 use super::front;
+use crate::com::start_com;
 
 /// How long one UI Automation call may wait on a window that does not answer.
 const TIMEOUT_MS: u32 = 500;
@@ -53,14 +52,7 @@ fn create() -> Result<IUIAutomation> {
     if FAIL_NEXT.with(|fail| fail.replace(false)) {
         return Err(::windows::Win32::Foundation::E_FAIL.into());
     }
-    // SAFETY: each try calls CoInitializeEx, so a thread that retries after a failure calls
-    // it again; a repeat call only counts up. CoUninitialize is never called: the apartment
-    // ends with the thread. A thread that already started COM in the other mode can still
-    // make the client.
-    let started = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    if started.is_err() && started != RPC_E_CHANGED_MODE {
-        return Err(started.into());
-    }
+    start_com()?;
     // SAFETY: the class id names UI Automation's Windows 8 client, which implements both
     // interfaces; the older class has no `IUIAutomation2`, so it could not take timeouts.
     let uia: IUIAutomation =
