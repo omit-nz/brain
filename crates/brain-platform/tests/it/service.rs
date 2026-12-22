@@ -248,6 +248,25 @@ fn a_real_task_runs_until_it_is_ended() {
     assert!(task.becomes(false));
 }
 
+/// The tool's own words, when the task it could not end runs on.
+#[cfg(windows)]
+#[test]
+fn a_refused_end_says_why() {
+    let stub = Stub::new("exit /b 0");
+    stub.start(Item::Daemon).unwrap();
+    stub.answers(
+        "if \"%1\"==\"/state\" echo 4\r\n\
+         if \"%1\"==\"/end\" (echo refused>&2& exit /b 5)\r\n\
+         exit /b 0",
+    );
+    stub.calls();
+    let failed = stub.items().restart_if_loaded(Item::Daemon, false);
+    let said = failed.unwrap_err().to_string();
+    assert!(said.contains("refused"), "{said}");
+    let calls = stub.calls();
+    assert!(!calls.iter().any(|c| c.starts_with("/run")), "{calls:?}");
+}
+
 /// launchd keeps an agent loaded once it has ended, so loaded is not running.
 #[cfg(target_os = "macos")]
 #[test]
