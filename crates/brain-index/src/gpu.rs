@@ -397,10 +397,20 @@ pub fn upgrade_embedder(
     mut time: impl FnMut(Work) -> anyhow::Result<Duration>,
     load: impl FnOnce() -> anyhow::Result<(Arc<dyn EmbeddingProvider>, &'static str)>,
 ) -> anyhow::Result<()> {
+    // The CPU's part comes before the mark: a quit in it says nothing of the GPU.
+    let runs = warm_runs(slot.cpu.config());
+    let tried = runs
+        .iter()
+        .map(|run| {
+            let ours = slot.cpu.embed_batch(run)?;
+            let took = time(&mut || slot.cpu.embed_batch(run).map(drop));
+            Ok((run, ours, took.context("timing the CPU")?))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
     let next = marked(root, EMBED_LOAD, || {
         let (next, backend) = load()?;
-        for run in &warm_runs(slot.cpu.config()) {
-            let (ours, theirs) = (slot.cpu.embed_batch(run)?, next.embed_batch(run)?);
+        for (run, ours, took) in &tried {
+            let theirs = next.embed_batch(run)?;
             ensure!(
                 ours.len() == theirs.len()
                     && ours.iter().zip(&theirs).all(|(ours, theirs)| {
@@ -408,9 +418,7 @@ pub fn upgrade_embedder(
                     }),
                 "{backend} does not make the vectors the CPU makes"
             );
-            let cpu =
-                time(&mut || slot.cpu.embed_batch(run).map(drop)).context("timing the CPU")?;
-            no_slower(&mut time, backend, cpu, &mut || {
+            no_slower(&mut time, backend, *took, &mut || {
                 next.embed_batch(run).map(drop)
             })?;
         }
@@ -705,9 +713,9 @@ mod embedder_tests {
             });
             said.unwrap();
             assert_eq!(backend, "gpu", "{gpu_ms}");
-            // Each run: made by both to be compared, then by each in turn to be timed.
-            let each = |texts| [("cpu", texts), ("gpu", texts)].repeat(2);
-            assert_eq!(*log.lock().unwrap(), [each(4), each(8), each(1)].concat());
+            // Each run is made to be compared and again to be timed: all of the CPU's, then the GPU's.
+            let all = |who| [4, 8, 1].map(|texts| [(who, texts); 2]).concat();
+            assert_eq!(*log.lock().unwrap(), [all("cpu"), all("gpu")].concat());
         }
     }
 
@@ -741,6 +749,83 @@ mod embedder_tests {
             assert!(why.starts_with(whose), "{why}");
             assert_eq!(backend, "cpu");
         }
+    }
+
+    /// A quit while the CPU embeds or is timed says nothing of the GPU.
+    #[test]
+    fn the_cpu_embeds_for_the_comparison_and_the_timing_with_no_mark() {
+        struct Unmarked(Arc<Says>, std::path::PathBuf);
+        impl EmbeddingProvider for Unmarked {
+            fn embed_batch(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
+                assert!(!self.1.exists(), "the CPU ran under the mark");
+                self.0.embed_batch(texts)
+            }
+            fn config(&self) -> &ModelConfig {
+                self.0.config()
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("directml");
+        let cpu = Unmarked(says(Some(&[1.0, 0.0])), mark(&root, EMBED_LOAD));
+        let slot = SwappableEmbedder::new(Arc::new(cpu));
+        upgrade_embedder(&slot, &root, alike, || Ok((says(Some(&[1.0, 0.0])), "gpu"))).unwrap();
+        assert_eq!(slot.backend(), "gpu");
+    }
+
+    /// Each start takes the reranker's steps before the embedder's load. Those return, and take no
+    /// part of its count with them.
+    #[test]
+    fn an_embedder_load_cut_short_twice_is_not_tried_a_third_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("directml");
+        let left = mark(&root, EMBED_LOAD);
+        let mut loads = 0;
+        for _ in 0..3 {
+            let _ = marked(&root, REACH, || Ok(()));
+            let _ = marked(&root, LOAD, || Ok(()));
+            let slot = SwappableEmbedder::new(says(Some(&[1.0, 0.0])));
+            let mut held = None;
+            let _ = upgrade_embedder(&slot, &root, alike, || {
+                loads += 1;
+                held = Some(std::fs::read(&left)?);
+                Ok((says(Some(&[1.0, 0.0])), "gpu"))
+            });
+            // The load's mark is put back as a start cut short leaves it.
+            if let Some(held) = held {
+                write_atomic(
+                    dir.path(),
+                    Path::new(left.file_name().unwrap()),
+                    &held,
+                    Privacy::Normal,
+                )
+                .unwrap();
+            }
+        }
+        assert_eq!(loads, 2);
+    }
+
+    /// Each model's reach has a mark of its own, so one that returns clears no count but its own.
+    #[test]
+    fn a_reach_that_returns_clears_its_own_count_and_no_other() {
+        // Where DirectML can be had, both would go on to fetch a model.
+        if GpuReranker::reachable(Gpu::DirectMl).is_ok() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("directml");
+        for step in [REACH, EMBED_REACH] {
+            let left = mark(&root, step);
+            let name = Path::new(left.file_name().unwrap());
+            write_atomic(dir.path(), name, b".", Privacy::Normal).unwrap();
+        }
+        let held = || [REACH, EMBED_REACH].map(|step| mark(&root, step).exists());
+        let embedder = SwappableEmbedder::new(says(Some(&[1.0, 0.0])));
+        assert!(run_embedder(&embedder, &root).is_err());
+        assert_eq!(held(), [true, false]);
+        let pool: Arc<dyn Reranker> = Arc::new(crate::rerank::WordOverlap);
+        let reranker = Swappable::new(pool, Box::new(|| bail!("not asked to")));
+        assert!(run(&reranker, Gpu::DirectMl, &root).is_err());
+        assert_eq!(held(), [false, false]);
     }
 
     #[test]
