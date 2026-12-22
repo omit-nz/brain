@@ -191,10 +191,11 @@ fn end_running(service: &Service, item: Item) -> io::Result<()> {
     Err(io::Error::other(format!("the task {task} did not stop")))
 }
 
-/// Runs again a task that runs, or that brain `ended`: one the person quit stays quit. Only once it
-/// has stopped: `IgnoreNew` drops a run of a task that still runs, and says nothing.
+/// Runs the task again. A tray that neither runs nor was `ended` by brain is one the person quit,
+/// and stays quit; a daemon they stopped has no task, so one that has is wanted. Only once it has
+/// stopped: `IgnoreNew` drops a run of a task that still runs, and says nothing.
 pub(super) fn restart(service: &Service, item: Item, ended: bool) -> io::Result<bool> {
-    if !end(service, item)? && !ended {
+    if !end(service, item)? && !ended && item == Item::Tray {
         return Ok(false);
     }
     service.run(&["/run", "/tn", name(item)])?;

@@ -257,6 +257,19 @@ fn a_tray_the_person_quit_is_neither_ended_nor_started() {
     assert!(stub.dir.path().join("up").exists());
 }
 
+/// Between a crash and its next repeat a daemon is not running, and is still wanted: `brain stop`
+/// deletes the task of one that is not.
+#[cfg(windows)]
+#[test]
+fn a_daemon_waiting_for_its_next_start_is_started() {
+    let stub = Stub::new(&task(true));
+    let up = stub.dir.path().join("up");
+    stub.start(Item::Daemon).unwrap();
+    fs::remove_file(&up).unwrap();
+    assert!(stub.items().restart_if_loaded(Item::Daemon, false).unwrap());
+    assert!(up.exists());
+}
+
 /// What `schtasks` prints of a daemon that has run for five minutes says neither thing: its status
 /// is in the person's language, and its last result is of the repeat that `IgnoreNew` refused.
 #[cfg(windows)]
