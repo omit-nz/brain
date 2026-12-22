@@ -21,10 +21,11 @@ fail() {
 }
 
 printf '#!/bin/sh\n' >"$box/bin/cargo"
-# What the script did not make with mktemp may be someone else's: one such file lies beside each.
+# What the script did not make with mktemp may be someone else's: one such file lies beside each. The
+# folder is named here because macOS's mktemp does not read TMPDIR.
 cat >"$box/bin/mktemp" <<STUB
 #!/bin/sh
-made=\$("$(command -v mktemp)" "\$@")
+made=\$("$(command -v mktemp)" "\$@" "$box/tmp/made.XXXXXX")
 echo theirs >"\$made.lf"
 echo "\$made"
 STUB
@@ -37,7 +38,7 @@ STUB
 printf 'import sys\nopen(sys.argv[2], "a").write("what it leaves out\\n")\n' >"$root/scripts/check-notices.py"
 chmod +x "$box/bin/"* "$root/target/cargo-about-$version/bin/cargo-about"
 
-notices() { TMPDIR="$box/tmp" PATH="$box/bin:$PATH" "$root/scripts/crate-notices.sh" "$@" >"$box/said" 2>&1; }
+notices() { PATH="$box/bin:$PATH" "$root/scripts/crate-notices.sh" "$@" >"$box/said" 2>&1; }
 
 notices || fail "it does not write: $(cat "$box/said")"
 [ "$(cat "$root/THIRD-PARTY-CRATES.txt")" = $'a crate\n- -\nwhat it leaves out' ] ||
