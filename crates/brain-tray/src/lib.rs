@@ -36,18 +36,22 @@ pub enum Ended {
     Quit,
 }
 
-/// Takes the lock before anything touches a display, and holds it for as long as `ui` runs.
+/// Asks for a tray host with the lock still free, so nothing records before there can be an icon,
+/// then holds the lock for as long as `ui` runs.
 pub fn start(
     lock: &Path,
     host: impl Fn() -> bool,
     ui: impl FnOnce() -> anyhow::Result<Ended>,
 ) -> anyhow::Result<Ended> {
-    let Some(_held) = Lock::try_acquire(lock)? else {
+    if Lock::is_held(lock) {
         return Ok(Ended::Another);
-    };
+    }
     if !host() {
         return Ok(Ended::NoHost);
     }
+    let Some(_held) = Lock::try_acquire(lock)? else {
+        return Ok(Ended::Another);
+    };
     ui()
 }
 

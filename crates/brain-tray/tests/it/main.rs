@@ -213,6 +213,43 @@ fn a_second_tray_exits() {
     assert_eq!(ended.unwrap(), Ended::Another);
 }
 
+#[test]
+fn the_lock_is_free_while_a_host_is_asked_for() {
+    let (_dir, lock) = lock_path();
+    for host in [true, false] {
+        let ended = start(
+            &lock,
+            || {
+                assert!(!Lock::is_held(&lock), "held before there is an icon");
+                host
+            },
+            || {
+                assert!(Lock::is_held(&lock), "free while the icon shows");
+                Ok(Ended::Quit)
+            },
+        );
+        assert_eq!(
+            ended.unwrap(),
+            if host { Ended::Quit } else { Ended::NoHost }
+        );
+    }
+}
+
+#[test]
+fn a_tray_that_came_while_the_host_was_asked_for_wins() {
+    let (_dir, lock) = lock_path();
+    let other = Mutex::new(None);
+    let ended = start(
+        &lock,
+        || {
+            *other.lock().unwrap() = Lock::try_acquire(&lock).unwrap();
+            true
+        },
+        || panic!("two trays opened the GUI"),
+    );
+    assert_eq!(ended.unwrap(), Ended::Another);
+}
+
 /// What a display would do: tick until the tray says to quit, clicking `click` first.
 fn drive(tray: &mut Tray, click: Option<&[String]>, lock: &std::path::Path) {
     assert!(Lock::is_held(lock), "the lock is held while the icon shows");
