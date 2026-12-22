@@ -135,6 +135,11 @@ candidate reembeds '[ "$1" != index ] || { sh '"'$work/fake'"' new index >/dev/n
 candidate drops_clients '[ "$1-$2" != clients-list ] || exit 0'
 candidate drops_fences '[ "$1-$2" != transcripts-status ] || exit 0'
 candidate drops_beta '[ "$1-$2" != clients-list ] || { sh '"'$work/fake'"' new clients list | grep -v Beta; exit 0; }'
+# Each goes wrong only once it has come forward again: brain.db has been set aside.
+forward='ls "$BRAIN_HOME"/data/brain.db.unreadable-* >/dev/null 2>&1'
+candidate status_after_forward '[ "$1" != status ] || ! '"$forward"' || exit 1'
+candidate drops_acme_after_forward '[ "$1-$2" != clients-list ] || ! '"$forward"' || { sh '"'$work/fake'"' new clients list | grep -v Acme; exit 0; }'
+candidate paused_after_forward '[ "$1-$2" != transcripts-status ] || ! '"$forward"' || { sh '"'$work/fake'"' new transcripts status; echo "reading sessions: paused"; exit 0; }'
 brain crashes "\"$work/good\" \"\$@\" || exit 1; [ \"\$1\" != search ] || exit 139"
 
 # A release since the upgrade: brain.db is its record, and it made no stub.
@@ -212,6 +217,12 @@ ANEW_FORWARD=1 expect 1 "a way forward that loses the note's id fails" good
 said "after coming forward, the note is not found"
 expect 1 "a way forward that loses what the release recorded fails" drops_beta
 said "after coming forward, what the release recorded is gone"
+expect 1 "a way forward whose status fails fails" status_after_forward
+said "after coming forward, the candidate's status fails"
+expect 1 "a way forward that loses the release's first clients fails" drops_acme_after_forward
+said "after coming forward, the release's clients are gone"
+expect 1 "a way forward that pauses sessions fails" paused_after_forward
+said "after coming forward, reading sessions is paused"
 
 block() {
   awk -v heading="## $1" '

@@ -145,4 +145,7 @@ for folder in left-by-release left-by-candidate left-after-going-back; do
   says "$new" "left out: $work/$folder" transcripts status || fail "after coming forward, $folder is read"
 done
 [ -z "$clients" ] || says "$new" "Beta Ltd" clients list || fail "after coming forward, what the release recorded is gone"
+run "$new" status || fail "after coming forward, the candidate's status fails"
+[ -z "$clients" ] || says "$new" "Acme Ltd" clients list || fail "after coming forward, the release's clients are gone"
+! says "$new" paused transcripts status || fail "after coming forward, reading sessions is paused"
 echo "upgrade check: the candidate opens the last release's data folder, and the way back works"
