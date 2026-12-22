@@ -23,6 +23,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::cli::plural;
 use crate::config::Config;
 use crate::import::trim_facts;
 use crate::sessions::left_out;
@@ -102,8 +103,15 @@ impl Pass {
                 self.changed.len()
             ));
         }
-        lines.extend(self.put_back.iter().map(|(p, n, _)| {
-            format!("memory trim: {p}: it says no-ai, so brain put back {n} lines and moves none")
+        lines.extend(self.put_back.iter().map(|(p, n, _)| match n {
+            0 => format!(
+                "memory trim: {p}: it says no-ai, so brain took its own files away, with no line \
+                 to put back, and moves none"
+            ),
+            _ => format!(
+                "memory trim: {p}: it says no-ai, so brain put back {} and moves none",
+                plural(*n, "line")
+            ),
         }));
         lines.extend(self.over.iter().map(|p| {
             format!("memory trim: {p}: the index is still long, and brain moves no more of it")

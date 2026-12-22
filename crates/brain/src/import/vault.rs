@@ -79,7 +79,7 @@ pub fn to_note(s: &Source, w: &Written<'_>, prior_id: Option<&str>) -> anyhow::R
     if adds.is_empty() {
         return Ok(s.raw.clone());
     }
-    let unsafe_value = |k: &str| anyhow::anyhow!("{}: {k} cannot hold a line break", s.key);
+    let unsafe_value = |k: &str| anyhow::anyhow!("{k} cannot hold a line break");
     let fm = match split.fm.as_mut() {
         Ok(Some(fm)) => fm,
         _ => {

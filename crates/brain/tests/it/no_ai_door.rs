@@ -2675,3 +2675,59 @@ fn an_earlier_reply_names_no_post_of_a_room_made_a_link_to_a_model() {
         assert!(person(&h, &["calls", "--json"]).contains(&id));
     }
 }
+
+/// A folder of the source named as a skipped file's key begins is no such key: its note is counted.
+#[test]
+fn a_note_in_a_folder_named_vault_is_counted_beside_a_skipped_tagged_file() {
+    let src = tempfile::tempdir().unwrap();
+    fs::write(src.path().join("order.md"), b"words #no-ai \xff\n").unwrap();
+    fs::create_dir(src.path().join("vault")).unwrap();
+    fs::write(src.path().join("vault/order.md"), "# Order\n\nwords\n").unwrap();
+    let from = src.path().to_str().unwrap();
+    let args = ["import", "learning-loop", "--from", from, "--dry-run"];
+    let told = said(&piped(&released(), None, &args));
+    assert!(
+        told.contains("1 new,") && told.contains(" 0 skipped"),
+        "{told}"
+    );
+}
+
+/// A file that cannot be copied is named once in the error the person reads.
+#[cfg(unix)]
+#[test]
+fn a_note_that_cannot_be_copied_is_named_once() {
+    let (src, projects) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let memory = projects.path().join("-proj/memory");
+    fs::create_dir_all(&memory).unwrap();
+    // With no name in it, its file's is the title, which a line break cannot be written in.
+    fs::write(memory.join("two\nquokka.md"), "body\n").unwrap();
+    let h = released();
+    let mut c = h.command();
+    c.args(["import", "learning-loop", "--from"])
+        .arg(src.path());
+    c.arg("--memory").arg(projects.path());
+    let theirs = said(&typed(c, ""));
+    assert!(theirs.contains("cannot hold a line break"), "{theirs}");
+    assert_eq!(theirs.matches("quokka.md").count(), 1, "{theirs}");
+}
+
+/// A link named as a part of a tagged conversation is no note brain wrote: it is not followed, and
+/// not named as one the person changed.
+#[cfg(unix)]
+#[test]
+fn a_link_named_as_a_part_of_a_tagged_conversation_is_not_followed() {
+    let src = tempfile::tempdir().unwrap();
+    let export =
+        super::provider_import::export_about(src.path(), "claude", "the quokkasecret #no-ai");
+    let args = ["import", "claude", export.to_str().unwrap()];
+    let h = released();
+    person(&h, &args);
+    let [note] = conversation_parts(&h).try_into().unwrap();
+    let outside = src.path().join("outside.md");
+    fs::write(&outside, "words\n").unwrap();
+    let part = note.to_str().unwrap().replace(".md", "-2.md");
+    std::os::unix::fs::symlink(&outside, &part).unwrap();
+    let told = person(&h, &args);
+    assert!(!told.contains("left as you changed them"), "{told}");
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "words\n");
+}

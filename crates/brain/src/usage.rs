@@ -189,8 +189,7 @@ pub fn withdraw(
     });
 }
 
-/// `brain usage`: whether sending is on, then today's counts.
-/// What is counted today and what was sent. The bytes sent count every note due, one tagged
+/// `brain usage`: whether sending is on, what is counted today and what was sent. The bytes sent count every note due, one tagged
 /// `no-ai` too, so they are shown to the `person` alone; anyone else is told when each left and
 /// what came of it.
 pub fn show(dirs: &Dirs, today: Date, person: bool) -> anyhow::Result<()> {

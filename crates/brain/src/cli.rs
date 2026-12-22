@@ -923,10 +923,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Room { action } => {
-            if asker().is_person() {
+            let person = asker().is_person();
+            if person {
                 room::read_as_person();
             }
-            room_cmd(dirs, &*clock, action, asker().is_person())
+            room_cmd(dirs, &*clock, action, person)
         }
         Command::Listen => crate::push::listen(
             dirs,
@@ -977,8 +978,9 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Usage { action } => match action {
             // What was sent counts the notes due under every floor.
             None => {
-                callers::need_every_floor(dirs, &asker())?;
-                usage::show(dirs, clock.today(), asker().is_person())
+                let asker = asker();
+                callers::need_every_floor(dirs, &asker)?;
+                usage::show(dirs, clock.today(), asker.is_person())
             }
             Some(UsageAction::On) => usage::set(dirs, &*clock, true),
             Some(UsageAction::Off) => usage::set(dirs, &*clock, false),
@@ -991,9 +993,9 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             }
         },
         Command::Memory { action } => {
-            let asker = asker();
-            memory_cmd(dirs, &*clock, action, &asker)
-                .map_err(|e| named_to_person(e, asker.is_person()))
+            // No error of a pass names a file: one it cannot copy is passed over, and what it
+            // passed over is said to the person alone.
+            memory_cmd(dirs, &*clock, action, &asker())
         }
         Command::Transcripts { action } => sessions::command(dirs, clock.now(), action),
         Command::Due { all, within, json } => due(dirs, &*clock, within, all, json, asking),
@@ -1089,32 +1091,24 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         }
         Command::PluginRefresh => plugin::refresh(dirs),
         Command::Import { from } => {
-            callers::need_every_floor(dirs, &asker())?;
-            let person = asker().is_person();
+            let asker = asker();
+            callers::need_every_floor(dirs, &asker)?;
+            let person = asker.is_person();
             let done = match from {
                 ImportFrom::LearningLoop(args) => {
-                    import_learning_loop(dirs, clock.today(), args, asker().is_person())
+                    import_learning_loop(dirs, clock.today(), args, person)
                 }
-                ImportFrom::Chatgpt(a) => provider_import(
-                    dirs,
-                    import::provider::Provider::ChatGpt,
-                    &a,
-                    asker().is_person(),
-                ),
-                ImportFrom::Claude(a) => provider_import(
-                    dirs,
-                    import::provider::Provider::Claude,
-                    &a,
-                    asker().is_person(),
-                ),
-                ImportFrom::Gemini(a) => provider_import(
-                    dirs,
-                    import::provider::Provider::Gemini,
-                    &a,
-                    asker().is_person(),
-                ),
+                ImportFrom::Chatgpt(a) => {
+                    provider_import(dirs, import::provider::Provider::ChatGpt, &a, person)
+                }
+                ImportFrom::Claude(a) => {
+                    provider_import(dirs, import::provider::Provider::Claude, &a, person)
+                }
+                ImportFrom::Gemini(a) => {
+                    provider_import(dirs, import::provider::Provider::Gemini, &a, person)
+                }
                 ImportFrom::ClearReviewDates(args) => {
-                    clear_review_dates(dirs, clock.today(), args, asker().is_person())
+                    clear_review_dates(dirs, clock.today(), args, person)
                 }
             };
             done.map_err(|e| named_to_person(e, person))
@@ -1138,8 +1132,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     }
 }
 
-/// An import's or a memory pass's error as said to whoever ran it: one that names a file, which
-/// may say `no-ai`, is said whole to the person alone.
+/// An import's error as said to whoever ran it: one that names a file, which may say `no-ai`, is
+/// said whole to the person alone.
 fn named_to_person(e: anyhow::Error, person: bool) -> anyhow::Error {
     if person || e.downcast_ref::<import::AtFile>().is_none() {
         return e;
@@ -2985,7 +2979,7 @@ fn import_learning_loop(
     let skipped: Vec<_> = plan
         .skipped
         .iter()
-        .filter(|(k, _)| person || !plan.held.contains(k))
+        .filter(|(k, _)| person || !plan.held_skips.contains(k))
         .collect();
     let mut lines = vec![format!(
         "{} new, {} updated, {} unchanged, {}, {} skipped{}",

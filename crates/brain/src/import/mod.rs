@@ -339,9 +339,11 @@ pub struct ImportPlan {
     pub skipped: Vec<(String, Skip)>,
     /// Where every source's copy goes, written this run or not.
     pub scope: HashSet<String>,
-    /// The keys above, a copy's place or a skipped file's key, whose source says `no-ai` or may:
-    /// named and counted to the person alone.
+    /// The places above, of copies, whose source says `no-ai` or may: named and counted to the
+    /// person alone.
     pub held: HashSet<String>,
+    /// The same of the keys of `skipped`: apart, since a folder may be named as a key begins.
+    pub held_skips: HashSet<String>,
 }
 
 /// A source to write, with the hash of its copy as classified (`None`: no copy yet).
@@ -511,14 +513,14 @@ fn sources(
     into: &Path,
     plan: &mut ImportPlan,
 ) -> anyhow::Result<Vec<Source>> {
-    let mut out = vault::sources(src, into, &mut plan.skipped, &mut plan.held);
+    let mut out = vault::sources(src, into, &mut plan.skipped, &mut plan.held_skips);
     if let Some(root) = memory {
         out.extend(memory::sources(
             root,
             &dst.layout.memory,
             left_out,
             &mut plan.skipped,
-            Some(&mut plan.held),
+            Some(&mut plan.held_skips),
         )?);
     }
     Ok(out)
@@ -637,7 +639,14 @@ pub fn apply(
     let mut plan = ImportPlan::default();
     let mut all = sources(src, memory, dst, left_out, w.into, &mut plan)?;
     if let Some(root) = memory {
-        all = memory::hold(dirs, dst, root, all, &mut plan.skipped, &mut plan.held)?;
+        all = memory::hold(
+            dirs,
+            dst,
+            root,
+            all,
+            &mut plan.skipped,
+            &mut plan.held_skips,
+        )?;
     }
     // A record from before the ledger kept where a source was found learns it here.
     for s in &all {

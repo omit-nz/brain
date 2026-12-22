@@ -173,10 +173,11 @@ fn untagged(root: &Path, made: &mut Made, mut o: Outcome) -> Outcome {
         &mut o.unchanged,
         &mut o.kept,
         &mut o.withheld,
-        &mut o.tagged,
     ] {
         list.retain(open);
     }
+    // Each is a note of a conversation that now says `no-ai`, whatever its file says by now.
+    o.tagged.clear();
     // An untagged note the person wrote in, of a conversation that now says `no-ai`: its file
     // does not say the tag, so it is dropped whole.
     o.left_kept.clear();

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use brain_note::{Split, holds_secret, kept_from_ai, rel_key, text_of};
+use brain_note::{Split, Vault, holds_secret, kept_from_ai, rel_key, text_of};
 use brain_platform::fs::{Privacy, replace_unchanged};
 
 use super::render::{MADE, Rendered, sha};
@@ -140,10 +140,12 @@ fn tag_left_parts(root: &Path, notes: &[Rendered], out: &mut Outcome) -> anyhow:
         );
     }
     left.sort();
+    let vault = Vault::open(root)?;
     for rel in left {
         let shown = rel_key(&rel);
-        // One that cannot be read is held back from a model as it is.
-        let Ok(existing) = std::fs::read_to_string(root.join(&rel)) else {
+        // A link, one too large or one that cannot be read is no note brain wrote, and is held
+        // back from a model as it is.
+        let Ok(existing) = vault.read(&rel) else {
             continue;
         };
         if kept_from_ai(&Split::parse(&existing)) {

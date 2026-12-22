@@ -369,7 +369,7 @@ pub fn to_note(s: &Source, id: &str, w: &Written<'_>) -> anyhow::Result<String> 
     fields.extend(changed.as_deref().map(|day| ("modified", day)));
     // The block is new, so a tag the memory's own frontmatter held is written into it.
     fields.extend(tagged(s).then_some(NO_AI));
-    render(s, id, &fields, &body)
+    render(id, &fields, &body)
 }
 
 /// The day the memory says it was last changed: its own `modified`, or Claude Code's under
@@ -418,11 +418,11 @@ fn stub(s: &Source, id: &str, w: &Written<'_>) -> anyhow::Result<String> {
     ];
     // It names the memory's file, so it says what the memory says.
     fields.extend(tagged(s).then_some(NO_AI));
-    render(s, id, &fields, &body)
+    render(id, &fields, &body)
 }
 
-fn render(s: &Source, id: &str, fields: &[(&str, &str)], body: &str) -> anyhow::Result<String> {
-    let unsafe_value = |k: &str| anyhow::anyhow!("{}: {k} cannot hold a line break", s.key);
+fn render(id: &str, fields: &[(&str, &str)], body: &str) -> anyhow::Result<String> {
+    let unsafe_value = |k: &str| anyhow::anyhow!("{k} cannot hold a line break");
     let mut out = Frontmatter::new_with("id", id, "\n").map_err(|_| unsafe_value("id"))?;
     for (k, v) in fields {
         out.set(k, v).map_err(|_| unsafe_value(k))?;

@@ -481,6 +481,22 @@ fn a_short_index_tagged_no_ai_is_passed_over_without_a_word() {
     assert!(!said.contains("no-ai"), "{said}");
 }
 
+/// An index tagged and written whole again since its lines moved has nothing to put back: brain
+/// says it took its files away, not that it put back 0 lines.
+#[test]
+fn a_tagged_index_with_no_line_to_put_back_is_not_told_of_any() {
+    let claude = Claude::new(200);
+    let h = claude.followed();
+    h.person(&["memory", "trim", "on"]);
+    assert!(claude.read("_brain_feedback.md").is_some());
+    let whole = format!("{}#no-ai\n", claude.index);
+    fs::write(claude.dir().join("MEMORY.md"), whole).unwrap();
+    let said = h.person(&["memory", "trim", "on"]);
+    assert!(said.contains("no line to put back"), "{said}");
+    assert!(!said.contains(" 0 lines"), "{said}");
+    assert_eq!(claude.read("_brain_feedback.md"), None);
+}
+
 /// Lines put back into an index tagged since they moved are told as put back, by `undo` and by a
 /// pass, not as an index left alone.
 #[test]
