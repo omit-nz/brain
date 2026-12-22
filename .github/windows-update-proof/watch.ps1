@@ -7,6 +7,8 @@ $ErrorActionPreference = 'SilentlyContinue'
 Add-Type -Namespace W -Name K -MemberDefinition '[DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern bool QueryFullProcessImageNameW(IntPtr h, uint f, System.Text.StringBuilder b, ref uint n);'
 function Look {
     foreach ($p in Get-Process brain) {
+        # Cleared first: a brain that has just ended must not be given the one before it's file.
+        $path = $null
         $b = New-Object Text.StringBuilder 2048; $n = [uint32]2048
         $path = if ([W.K]::QueryFullProcessImageNameW($p.Handle, 0, $b, [ref]$n)) { $b.ToString() } else { 'unknown' }
         [pscustomobject]@{ Id = $p.Id; Path = $path; Started = $p.StartTime }

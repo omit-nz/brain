@@ -144,7 +144,9 @@ if [ "$clean" = yes ]; then
   loaded=
   for i in $pids; do loaded+=$(grep "^$i " "$work/modules" | grep -iE 'msvcp140|vcruntime140' || true); done
   if [ -n "$pids" ] && [ -z "$loaded" ]; then pass "the $to daemon has loaded none of the four"; else no "the $to daemon has loaded: $loaded"; fi
-  if grep -qi onnxruntime "$work/modules"; then pass "ONNX Runtime is loaded"; else no "no brain has loaded ONNX Runtime"; fi
+  ort=
+  for i in $pids; do ort+=$(grep "^$i " "$work/modules" | grep -iF 'brain-current\lib\onnxruntime.dll' || true); done
+  if [ -n "$ort" ]; then pass "the $to daemon has loaded its own ONNX Runtime"; else no "the $to daemon has not loaded its ONNX Runtime"; fi
 fi
 
 say "The folder the install is in"
