@@ -122,6 +122,10 @@ pub const MIGRATIONS: &db::Migrations = &db::Migrations {
             "0006_callers_tool",
             include_str!("../migrations/store/0006_callers_tool.sql"),
         ),
+        (
+            "0007_floors_given",
+            include_str!("../migrations/store/0007_floors_given.sql"),
+        ),
     ],
 };
 

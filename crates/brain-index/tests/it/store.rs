@@ -403,6 +403,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("store", "0004_narrow_indexes"),
             ("store", "0005_floors_callers_stamps"),
             ("store", "0006_callers_tool"),
+            ("store", "0007_floors_given"),
         ])
     );
     assert_eq!(

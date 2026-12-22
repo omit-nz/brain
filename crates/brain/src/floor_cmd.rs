@@ -226,19 +226,46 @@ fn file_text(floor: &Floor) -> anyhow::Result<String> {
     Ok(toml::to_string(&table)?)
 }
 
-/// Writes the floor file of the vault folder `rel`, unless it holds one already: a file there is
-/// the person's, whatever it says. What is written is the strictest of `wish` and what was accepted
+/// Writes the floor file of the vault folder `rel`, unless it holds one already. What is written is the strictest of `wish` and what was accepted
 /// for the folder, so a deleted file never comes back looser than either. Returns what was written,
-/// which `accept_floor` takes.
+/// which `accept_given` takes.
 pub fn give(index: &Index, vault: &Vault, rel: &str, wish: Floor) -> anyhow::Result<Option<Floor>> {
     let file = Path::new(rel).join(FILE);
     if std::fs::symlink_metadata(vault.root.join(&file)).is_ok() {
         return Ok(None);
     }
     let accepted = index.accepted_floor(rel)?.unwrap_or_default();
+    write_given(vault, rel, &floor::strictest(&accepted, &wish)).map(Some)
+}
+
+/// Writes the floor file brain gave the vault folder `rel` again, as the strictest of what it says
+/// and `wish`. Any other file is the person's, whatever it says, and is left: one they set, one
+/// never accepted, and one changed in any way since brain wrote it. Returns what was written,
+/// which `accept_given` takes.
+pub fn tighten(
+    index: &Index,
+    vault: &Vault,
+    rel: &str,
+    wish: &Floor,
+) -> anyhow::Result<Option<Floor>> {
+    let Some(given) = index.given_floor(rel)? else {
+        return Ok(None);
+    };
+    let file = vault.root.join(rel).join(FILE);
+    let wrote = file_text(&given)?;
+    if is_link(&file) || !std::fs::read_to_string(&file).is_ok_and(|text| text == wrote) {
+        return Ok(None);
+    }
+    write_given(vault, rel, &floor::strictest(&given, wish)).map(Some)
+}
+
+/// Writes `floor` as the floor file of the vault folder `rel`, under an id of its own, so no
+/// other folder's record changes with it.
+fn write_given(vault: &Vault, rel: &str, floor: &Floor) -> anyhow::Result<Floor> {
+    let file = Path::new(rel).join(FILE);
     let floor = Floor {
         id: Some(uuid::Uuid::now_v7().to_string()),
-        ..floor::strictest(&accepted, &wish)
+        ..floor.clone()
     };
     write_atomic(
         &vault.root,
@@ -247,7 +274,7 @@ pub fn give(index: &Index, vault: &Vault, rel: &str, wish: Floor) -> anyhow::Res
         Privacy::Normal,
     )
     .with_context(|| format!("writing {}", vault.root.join(&file).display()))?;
-    Ok(Some(floor))
+    Ok(floor)
 }
 
 /// The vault, the index that keeps its floors and the memory index folders, all found before
@@ -413,6 +440,10 @@ pub fn accept(
         label(&rel),
     )?;
     match &place {
+        // A yes to the floor brain gave, as it gave it, leaves it one brain may tighten.
+        Place::Vault(rel) if index.given_floor(rel)?.as_ref() == Some(&shown) => {
+            index.accept_given(&vault, rel, &shown)?
+        }
         Place::Vault(rel) => index.accept_floor(&vault, rel, &shown)?,
         Place::Memory(folder) => index.accept_outside_floor(folder, &shown)?,
     }

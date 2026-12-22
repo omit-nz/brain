@@ -125,12 +125,17 @@ fn floors_of_memories(
         .collect()
 }
 
-/// Gives the vault folder `rel` the floor `wanted`, unless it is held that high already.
+/// Gives the vault folder `rel` the floor `wanted`, or tightens the one brain gave it before,
+/// unless it is held that high already.
 fn hold_one(index: &Index, vault: &Vault, rel: &str, wanted: Floor) -> anyhow::Result<()> {
-    if !no_lower(&index.floor_of(rel)?, &wanted)
-        && let Some(written) = floor_cmd::give(index, vault, rel, wanted.clone())?
-    {
-        index.accept_floor(vault, rel, &written)?;
+    if !no_lower(&index.floor_of(rel)?, &wanted) {
+        let written = match floor_cmd::give(index, vault, rel, wanted.clone())? {
+            None => floor_cmd::tighten(index, vault, rel, &wanted)?,
+            given => given,
+        };
+        if let Some(written) = written {
+            index.accept_given(vault, rel, &written)?;
+        }
     }
     anyhow::ensure!(
         no_lower(&index.floor_of(rel)?, &wanted),

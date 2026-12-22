@@ -47,7 +47,7 @@ impl Index {
     pub fn accept_outside_floor(&self, folder: &Path, shown: &Floor) -> anyhow::Result<()> {
         self.refuse_shared_id_outside(folder, shown)?;
         let tx = self.conn.unchecked_transaction()?;
-        record(&tx, OUTSIDE, &key(folder)?, shown)?;
+        record(&tx, OUTSIDE, &key(folder)?, shown, false)?;
         Ok(tx.commit()?)
     }
 }

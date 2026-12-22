@@ -175,7 +175,7 @@ pub fn run(
         Index::open_as_owner(&dirs.data)
             .and_then(|index| {
                 index.check(&vault.root)?;
-                index.accept_floor(&vault, &folder, &floor)
+                index.accept_given(&vault, &folder, &floor)
             })
             .with_context(|| {
                 format!(

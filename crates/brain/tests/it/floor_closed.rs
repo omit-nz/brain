@@ -1270,6 +1270,121 @@ fn a_memory_whose_copy_folder_is_held_looser_is_not_copied() {
     assert!(!copied(&h, "-retainers-work", "plans.md"));
 }
 
+/// A connected tool of `tier`, minted as `brain connect` does: the id its registration carries.
+fn connected(h: &Home, tier: brain_note::floor::Tier) -> String {
+    let id = "00112233445566778899aabbccddeeff";
+    let new = brain_index::callers::NewCaller {
+        provider: "anthropic",
+        tool: "claude-code",
+        tier,
+        person: None,
+        config_dir: None,
+        sessions_root: None,
+    };
+    brain_index::store::Store::open(&h.home.path().join("data"))
+        .unwrap()
+        .mint_caller(id, &new, "2026-12-17T00:00:00Z")
+        .unwrap();
+    id.into()
+}
+
+/// A floor brain itself put on a memory's copies follows the memory's floor up, whether or not
+/// the person has accepted that file since, so no copy stays open at the floor it was made under.
+#[test]
+fn a_tightened_memory_floor_tightens_the_floor_brain_gave_its_copy() {
+    for accepted_since in [false, true] {
+        let claude = Claude::new();
+        let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+        let h = indexing(&[&secret]);
+        let memory = secret.to_str().unwrap();
+        let copy = "working-memory/-retainers-work";
+        let out = floored(&h, &["set", memory, "--min-tier", "consumer"], memory);
+        assert!(out.status.success(), "{}", said(&out));
+        follow(&h, &claude);
+        let floor = copy_floor(&h, "-retainers-work").expect("no floor on the copy");
+        assert!(floor.contains("min_tier = \"consumer\""), "{floor}");
+        if accepted_since {
+            let out = floored(&h, &["accept", copy], copy);
+            assert!(out.status.success(), "{}", said(&out));
+        }
+        let consumer = connected(&h, brain_note::floor::Tier::Consumer);
+        let found = || {
+            let out = piped(&h, &["--caller", &consumer, "search", "quokkamemory"]);
+            said(&out).contains(copy)
+        };
+        assert!(found());
+
+        let out = floored(&h, &["set", memory, "--min-tier", "owner"], memory);
+        assert!(out.status.success(), "{}", said(&out));
+        fs::write(secret.join("plans.md"), "the numbat plan\n").unwrap();
+        let out = person(&h, &["memory", "run"], "");
+        assert!(out.status.success(), "{}", said(&out));
+        let floor = copy_floor(&h, "-retainers-work").unwrap();
+        assert!(floor.contains("min_tier = \"owner\""), "{floor}");
+        assert!(!said(&out).contains("skipped:"), "{}", said(&out));
+        assert!(copied(&h, "-retainers-work", "plans.md"));
+        assert!(!found());
+        // It is accepted too: nothing is left for the person to settle.
+        assert_eq!(floors_said(&h, true), "");
+    }
+}
+
+/// The person's own floor on a copy folder is theirs, the same words as brain's or stricter: a
+/// pass never writes over it.
+#[test]
+fn a_tightened_memory_floor_leaves_the_floor_the_person_put_on_the_copy() {
+    let claude = Claude::new();
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    let h = indexing(&[&secret]);
+    let memory = secret.to_str().unwrap();
+    let copy = "working-memory/-retainers-work";
+    let set_to = |folder: &str, tier: &str| {
+        let out = floored(&h, &["set", folder, "--min-tier", tier], folder);
+        assert!(out.status.success(), "{}", said(&out));
+    };
+    set_to(memory, "consumer");
+    follow(&h, &claude);
+    let skipped = "skipped: memory/-retainers-work: unreadable: not copied, under a floor";
+    // What the person sets, whether a pass finds it lower or higher than the memory's.
+    for (theirs, memorys, skips) in [
+        ("consumer", "commercial", true),
+        ("owner", "commercial", false),
+    ] {
+        set_to(copy, theirs);
+        let before = copy_floor(&h, "-retainers-work");
+        set_to(memory, memorys);
+        let out = person(&h, &["memory", "run"], "");
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(said(&out).contains(skipped), skips, "{}", said(&out));
+        assert_eq!(copy_floor(&h, "-retainers-work"), before, "{theirs}");
+    }
+}
+
+/// A floor file on a copy folder that brain gave and a hand has changed since is no longer
+/// brain's: it is not written over, and reads as owner only until the person settles it.
+#[test]
+fn a_tightened_memory_floor_leaves_a_floor_file_changed_by_hand() {
+    let claude = Claude::new();
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    let h = indexing(&[&secret]);
+    let memory = secret.to_str().unwrap();
+    for tier in ["consumer", "commercial"] {
+        let out = floored(&h, &["set", memory, "--min-tier", tier], memory);
+        assert!(out.status.success(), "{}", said(&out));
+        if tier == "consumer" {
+            follow(&h, &claude);
+            let given = copy_floor(&h, "-retainers-work").unwrap();
+            let folder = h.vault.path().join("working-memory/-retainers-work");
+            floor_file(&folder, &format!("{given}people = [\"riley\"]\n"));
+        }
+    }
+    let before = copy_floor(&h, "-retainers-work").unwrap();
+    let out = person(&h, &["memory", "run"], "");
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(copy_floor(&h, "-retainers-work").unwrap(), before);
+    assert!(!found_below(&h, "quokkamemory", "-retainers-work"));
+}
+
 /// A copy folder whose floor file is gone is not written back looser than the memory's floor
 /// because a looser one was accepted for it.
 #[test]

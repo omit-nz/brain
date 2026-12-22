@@ -222,26 +222,28 @@ impl Store {
     }
 }
 
-/// Records `floor` as what the person accepted for the folder `key` of `vault`, in the place of
-/// what was accepted for it before.
+/// Records `floor` as what was accepted for the folder `key` of `vault`, in the place of what was
+/// accepted for it before: `given` where brain wrote and accepted it, else on the person's word.
 pub(crate) fn record(
     conn: &Connection,
     vault: &str,
     key: &str,
     floor: &Floor,
+    given: bool,
 ) -> anyhow::Result<()> {
     let id = floor.id.as_deref().context("the floor holds no id")?;
     let tier = floor.tier.context("the floor holds no tier")?;
     conn.execute(
-        "INSERT INTO store.floors_accepted(id, tier, providers, people)
-         VALUES (?1, ?2, ?3, ?4)
+        "INSERT INTO store.floors_accepted(id, tier, providers, people, given)
+         VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(id) DO UPDATE SET tier = excluded.tier, providers = excluded.providers,
-                                       people = excluded.people",
+                                       people = excluded.people, given = excluded.given",
         params![
             id,
             tier.as_str(),
             list(&floor.providers),
-            list(&floor.people)
+            list(&floor.people),
+            given
         ],
     )?;
     conn.execute(
@@ -373,6 +375,22 @@ impl Index {
         let (vault, _) = self.here()?;
         let records = self.floor_records(&vault, &key(folder))?;
         Ok(records.into_iter().reduce(|a, b| floor::strictest(&a, &b)))
+    }
+
+    /// The floor in the record of `folder`, where it is one brain gave and no word of the person's
+    /// has taken its place.
+    pub fn given_floor(&self, folder: &str) -> anyhow::Result<Option<Floor>> {
+        let (vault, _) = self.here()?;
+        let mut records = self.floor_records(&vault, &key(folder))?;
+        let (Some(floor), true) = (records.pop(), records.is_empty()) else {
+            return Ok(None);
+        };
+        let given: bool = self.conn.query_row(
+            "SELECT given FROM store.floors_accepted WHERE id = ?1",
+            [&floor.id],
+            |r| r.get(0),
+        )?;
+        Ok(given.then_some(floor))
     }
 
     /// The floor `folder`'s file asks for as it stands: what the person is shown before they
@@ -544,6 +562,21 @@ impl Index {
     /// recorded is what was on the screen. A floor with no id is refused, and so is one whose
     /// record another folder holds at another floor.
     pub fn accept_floor(&self, vault: &Vault, folder: &str, shown: &Floor) -> anyhow::Result<()> {
+        self.accept(vault, folder, shown, false)
+    }
+
+    /// `accept_floor` for a floor brain wrote itself, which only made the folder stricter.
+    pub fn accept_given(&self, vault: &Vault, folder: &str, floor: &Floor) -> anyhow::Result<()> {
+        self.accept(vault, folder, floor, true)
+    }
+
+    fn accept(
+        &self,
+        vault: &Vault,
+        folder: &str,
+        shown: &Floor,
+        given: bool,
+    ) -> anyhow::Result<()> {
         if !self.floors {
             return Ok(());
         }
@@ -560,7 +593,7 @@ impl Index {
         let (vault_id, _) = self.here()?;
         let key = key(folder);
         let tx = self.conn.unchecked_transaction()?;
-        record(&tx, &vault_id, &key, shown)?;
+        record(&tx, &vault_id, &key, shown, given)?;
         // What the person accepts is read afresh, whatever id the folder was held under. Only
         // this folder is: a pass over the others would forget what the index may still hold.
         tx.execute(
