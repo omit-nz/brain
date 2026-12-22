@@ -31,7 +31,7 @@ pub fn run(menu: &[Entry], app: &mut dyn App) -> io::Result<()> {
         .with_tooltip("brain")
         .build()
         .map_err(io::Error::other)?;
-    while turn(&mut events, &icon, app)? {}
+    while pooled(|| turn(&mut events, &icon, app))? {}
     Ok(())
 }
 
@@ -50,6 +50,14 @@ fn turn(events: &mut Events, icon: &TrayIcon, app: &mut dyn App) -> io::Result<b
         Step::Quit => return Ok(false),
     }
     Ok(true)
+}
+
+/// Runs `work` in an autorelease pool of its own, which AppKit's own loop would give each turn.
+fn pooled<T>(work: impl FnOnce() -> T) -> T {
+    #[cfg(target_os = "macos")]
+    return objc2::rc::autoreleasepool(|_| work());
+    #[cfg(not(target_os = "macos"))]
+    work()
 }
 
 fn build(entries: &[Entry]) -> io::Result<Menu> {
