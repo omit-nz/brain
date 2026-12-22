@@ -136,6 +136,14 @@ impl Serving {
         path: &str,
         pairs: &[(K, V)],
     ) -> Response {
+        self.form(path, pairs).send().unwrap()
+    }
+
+    fn form<K: AsRef<str>, V: AsRef<str>>(
+        &self,
+        path: &str,
+        pairs: &[(K, V)],
+    ) -> reqwest::blocking::RequestBuilder {
         let body = form_urlencoded::Serializer::new(String::new())
             .extend_pairs(pairs)
             .finish();
@@ -143,8 +151,6 @@ impl Serving {
             .post(format!("{}{path}", self.local))
             .header("content-type", "application/x-www-form-urlencoded")
             .body(body)
-            .send()
-            .unwrap()
     }
 
     pub(crate) fn register(&self, redirect: &str) -> Response {
@@ -163,6 +169,14 @@ impl Serving {
             .as_str()
             .unwrap()
             .to_string()
+    }
+
+    /// The page `client` sends the person's browser to.
+    pub(crate) fn page(&self, client: &str) -> Response {
+        let query = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(asked(client))
+            .finish();
+        self.get(&format!("/authorize?{query}"))
     }
 
     /// An allowed sign-in of `client` with `code`, as the page posts it: the app's code.
@@ -749,10 +763,7 @@ fn a_sign_in_goes_back_only_to_an_allowed_app_and_only_with_the_code_on_screen()
     }
 
     let client = s.client(CALLBACK);
-    let query = form_urlencoded::Serializer::new(String::new())
-        .extend_pairs(asked(&client))
-        .finish();
-    let page = s.get(&format!("/authorize?{query}"));
+    let page = s.page(&client);
     assert_eq!(page.status(), 200);
     assert_eq!(page.headers()["x-frame-options"], "DENY");
     // The form's redirect back to the app is held to form-action, so each callback is named.
@@ -803,4 +814,26 @@ fn a_sign_in_goes_back_only_to_an_allowed_app_and_only_with_the_code_on_screen()
     let used = s.code();
     s.allow(&client, &used);
     assert_ne!(s.code(), used);
+}
+
+/// The page's form is taken with the Origin a browser posts it with, which the page's own
+/// Referrer-Policy decides (Fetch, "append a request Origin header").
+#[test]
+fn the_sign_in_form_is_taken_as_a_browser_posts_it() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let client = s.client(CALLBACK);
+    let policy = s.page(&client).headers()["referrer-policy"].clone();
+    let origin = if policy == "no-referrer" {
+        "null"
+    } else {
+        PUBLIC
+    };
+    let mut denied = asked(&client).to_vec();
+    denied.push(("answer", "deny".into()));
+    let form = |origin: &str| {
+        let form = s.form("/authorize", &denied).header("origin", origin);
+        form.send().unwrap().status()
+    };
+    assert_eq!(form(origin), 303);
 }

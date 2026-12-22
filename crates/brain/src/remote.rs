@@ -664,9 +664,10 @@ fn page(status: StatusCode, inner: &str, to: &[String]) -> Response<Body> {
         ))
         .expect("an origin is ascii"),
     );
+    // Not no-referrer: a browser then posts the form with `Origin: null`, which is refused.
     h.insert(
         header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
+        HeaderValue::from_static("same-origin"),
     );
     r
 }
