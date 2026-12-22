@@ -41,7 +41,7 @@ impl Stub {
         #[cfg(windows)]
         fs::write(
             &script,
-            "@cd /d \"%~dp0\"\r\n@echo %*>>calls\r\n\
+            "@cd /d \"%~dp0\"\r\n@>>calls echo %*\r\n\
              @if \"%1\"==\"/run\" echo x>\"up %~3\"\r\n\
              @if \"%1\"==\"/end\" del \"up %~3\" 2>nul\r\n\
              @if \"%1\"==\"/state\" if exist \"up %~3\" echo 4\r\n\
@@ -95,6 +95,18 @@ impl Stub {
             .map(str::to_string)
             .collect()
     }
+}
+
+/// `echo 2>>calls` would send errors to `calls`, not the digit.
+#[cfg(windows)]
+#[test]
+fn a_call_that_ends_in_a_digit_is_recorded() {
+    let stub = Stub::new();
+    std::process::Command::new(stub.path())
+        .args(["/x", "2"])
+        .status()
+        .unwrap();
+    assert_eq!(stub.calls(), ["/x 2"]);
 }
 
 /// A brain home with a fake HOME, an install in `bin/brain-current`, a vault and an index.

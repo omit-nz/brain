@@ -25,7 +25,7 @@ impl Stub {
         #[cfg(windows)]
         fs::write(
             &script,
-            format!("@echo off\r\ncd /d \"%~dp0\"\r\necho %*>>calls\r\n{body}\r\n"),
+            format!("@echo off\r\ncd /d \"%~dp0\"\r\n>>calls echo %*\r\n{body}\r\n"),
         )
         .unwrap();
         #[cfg(unix)]
@@ -64,6 +64,18 @@ impl Stub {
         self.items()
             .start(item, Path::new("brain"), Path::new("log"))
     }
+}
+
+/// `echo 2>>calls` would send errors to `calls`, not the digit.
+#[cfg(windows)]
+#[test]
+fn a_call_that_ends_in_a_digit_is_recorded() {
+    let stub = Stub::new("exit /b 0");
+    std::process::Command::new(stub.program())
+        .args(["/x", "2"])
+        .status()
+        .unwrap();
+    assert_eq!(stub.calls(), ["/x 2"]);
 }
 
 /// The order Microsoft's schema gives a logon trigger's children: those of every trigger
