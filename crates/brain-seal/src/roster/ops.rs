@@ -50,7 +50,7 @@ pub struct Member {
     pub not_after: Option<u64>,
 }
 
-/// A change to a team with two or more owners, which does nothing until a second owner approves it.
+/// A change to who is in the team, which computers they have, or the recovery kit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Proposable {
     AddDevice {
@@ -80,29 +80,38 @@ pub enum TeamOp {
         first: Device,
     },
     Change(Proposable),
-    Propose {
-        ops: Vec<Proposable>,
-    },
-    Approve {
-        proposals: Vec<[u8; 32]>,
-    },
-    Withdraw {
-        proposals: Vec<[u8; 32]>,
-    },
+    /// `void_from` is the first entry whose control entries, up to this one, no longer count. The
+    /// log's first entry is never voided, so it is above 1.
     NewEpoch {
         epoch: u32,
+        void_from: Option<u64>,
     },
     Confirm {
         device: Id,
+    },
+    /// The rules the team is held to from here on.
+    Rules {
+        version: u32,
     },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FolderOp {
-    Create { name: String, members: Vec<Member> },
-    Grant { member: Member },
-    Revoke { device: Id },
-    NewEpoch { epoch: u32 },
+    Create {
+        name: String,
+        members: Vec<Member>,
+    },
+    Grant {
+        member: Member,
+    },
+    Revoke {
+        device: Id,
+    },
+    /// `void_from` as in a team log's.
+    NewEpoch {
+        epoch: u32,
+        void_from: Option<u64>,
+    },
 }
 
 /// The operation of a team log or of a folder log, so one cannot be read as the other.
@@ -254,14 +263,9 @@ impl Canonical for Proposable {
     }
 }
 
-fn hashes(r: &mut Reader) -> Result<Vec<[u8; 32]>> {
-    (0..r.count()?).map(|_| r.array()).collect()
-}
-
-fn write_hashes(w: &mut Writer, hashes: &[[u8; 32]]) {
-    w.u32(u32::try_from(hashes.len()).expect("under 4 GiB"));
-    hashes.iter().for_each(|hash| {
-        w.raw(hash);
+fn write_epoch(w: &mut Writer, tag: u8, epoch: u32, void_from: Option<u64>) {
+    w.u8(tag).u32(epoch).option(void_from.as_ref(), |w, seq| {
+        w.u64(*seq);
     });
 }
 
@@ -282,22 +286,12 @@ impl Canonical for TeamOp {
                 w.u8(1);
                 change.write(w);
             }
-            TeamOp::Propose { ops } => {
-                w.u8(2).list(ops);
-            }
-            TeamOp::Approve { proposals } => {
-                w.u8(3);
-                write_hashes(w, proposals);
-            }
-            TeamOp::Withdraw { proposals } => {
-                w.u8(4);
-                write_hashes(w, proposals);
-            }
-            TeamOp::NewEpoch { epoch } => {
-                w.u8(5).u32(*epoch);
-            }
+            TeamOp::NewEpoch { epoch, void_from } => write_epoch(w, 2, *epoch, *void_from),
             TeamOp::Confirm { device } => {
-                w.u8(6).raw(device);
+                w.u8(3).raw(device);
+            }
+            TeamOp::Rules { version } => {
+                w.u8(4).u32(*version);
             }
         }
     }
@@ -311,15 +305,12 @@ impl Canonical for TeamOp {
                 first: Canonical::read(r)?,
             },
             1 => TeamOp::Change(Canonical::read(r)?),
-            2 => TeamOp::Propose { ops: r.list()? },
-            3 => TeamOp::Approve {
-                proposals: hashes(r)?,
+            2 => TeamOp::NewEpoch {
+                epoch: r.u32()?,
+                void_from: r.option(Reader::u64)?,
             },
-            4 => TeamOp::Withdraw {
-                proposals: hashes(r)?,
-            },
-            5 => TeamOp::NewEpoch { epoch: r.u32()? },
-            6 => TeamOp::Confirm { device: r.array()? },
+            3 => TeamOp::Confirm { device: r.array()? },
+            4 => TeamOp::Rules { version: r.u32()? },
             _ => return Err(Error::Malformed),
         })
     }
@@ -338,9 +329,7 @@ impl Canonical for FolderOp {
             FolderOp::Revoke { device } => {
                 w.u8(2).raw(device);
             }
-            FolderOp::NewEpoch { epoch } => {
-                w.u8(3).u32(*epoch);
-            }
+            FolderOp::NewEpoch { epoch, void_from } => write_epoch(w, 3, *epoch, *void_from),
         }
     }
 
@@ -354,7 +343,10 @@ impl Canonical for FolderOp {
                 member: Canonical::read(r)?,
             },
             2 => FolderOp::Revoke { device: r.array()? },
-            3 => FolderOp::NewEpoch { epoch: r.u32()? },
+            3 => FolderOp::NewEpoch {
+                epoch: r.u32()?,
+                void_from: r.option(Reader::u64)?,
+            },
             _ => return Err(Error::Malformed),
         })
     }

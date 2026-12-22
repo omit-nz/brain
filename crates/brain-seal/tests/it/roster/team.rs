@@ -100,19 +100,19 @@ fn a_computer_is_confirmed_by_another_confirmed_owner_computer() {
 #[test]
 fn with_two_owners_some_changes_are_not_written_alone() {
     let mut log = TeamLog::two_owners();
-    let waiting = [
-        (change(add(CY, &pc(4))), 1),
+    let alone = [
         (change(kit(&pc(98))), 1),
-        (change(role(CY, Role::Owner)), 0),
         (change(role(BO, Role::Member)), 0),
         (change(role(ADA, Role::Member)), 0),
         (change(remove(&pc(2))), 0),
     ];
-    for (op, wraps) in waiting {
-        assert_eq!(log.send(&pc(1), op, wraps), refused("second yes"));
+    for (op, wraps) in alone {
+        assert_eq!(log.send(&pc(1), op, wraps), refused("kit approval"));
     }
-    // A member's computer and your own need no second yes, and neither does the kit.
+    // Who is added or promoted, a member's computer and your own need no other owner.
     log.ok(&pc(1), change(remove(&pc(3))), 0);
+    log.ok(&pc(1), change(add(CY, &pc(4))), 1);
+    log.ok(&pc(1), change(remove(&pc(4))), 0);
     log.ok(&pc(99), change(add(ADA, &pc(5))), 1);
     assert!(log.team.computers().iter().all(|c| c.confirmed));
     log.ok(&pc(1), change(remove(&pc(5))), 0);
@@ -182,7 +182,13 @@ fn an_unconfirmed_computer_writes_nothing() {
         (change(kit(&pc(98))), 1),
         (change(add(ADA, &pc(5))), 1),
         (change(role(CY, Role::Owner)), 0),
-        (TeamOp::NewEpoch { epoch: 2 }, 4),
+        (
+            TeamOp::NewEpoch {
+                epoch: 2,
+                void_from: None,
+            },
+            4,
+        ),
     ];
     for (op, wraps) in ops {
         assert_eq!(log.send(&pc(4), op, wraps), refused("unconfirmed"));
@@ -198,12 +204,10 @@ fn a_member_writes_nothing() {
         change(remove(&pc(3))),
         change(role(CY, Role::Owner)),
         change(kit(&pc(98))),
-        TeamOp::Propose {
-            ops: vec![add(CY, &pc(4))],
+        TeamOp::NewEpoch {
+            epoch: 2,
+            void_from: None,
         },
-        TeamOp::Approve { proposals: vec![] },
-        TeamOp::Withdraw { proposals: vec![] },
-        TeamOp::NewEpoch { epoch: 2 },
         TeamOp::Confirm {
             device: pc(1).device.id,
         },
@@ -328,6 +332,51 @@ fn an_owner_with_an_unconfirmed_computer_only_is_not_counted() {
         log.send(&pc(1), change(role(ADA, Role::Member)), 0),
         refused("last owner")
     );
-    // No second yes is waited for that nobody could give.
-    log.ok(&pc(1), change(add(CY, &pc(3))), 1);
+}
+
+/// Until the rules that judge them are here, an approval, a void and a `Rules` count for nothing.
+#[test]
+fn an_approved_entry_a_voiding_epoch_and_a_rules_entry_are_refused() {
+    let mut log = TeamLog::new();
+    let mut e = log.entry(&pc(1), change(kit(&pc(98))), clear(1, None));
+    e.op.approve(pc(99).device.id, &pc(99).key, &e.position, &e.clear);
+    assert_eq!(log.apply(&e), refused("approver"));
+    let void = TeamOp::NewEpoch {
+        epoch: 2,
+        void_from: Some(2),
+    };
+    assert_eq!(log.send(&pc(1), void, 2), refused("void"));
+    let rules = TeamOp::Rules { version: 1 };
+    assert_eq!(log.send(&pc(1), rules, 0), refused("rules"));
+}
+
+/// An adder takes its computer back until it is confirmed, and an owner's needs the kit after.
+#[test]
+fn an_adder_removes_only_an_unconfirmed_computer_alone() {
+    let mut log = TeamLog::two_owners();
+    log.ok(&pc(1), change(add(BO, &pc(4))), 1);
+    log.ok(&pc(1), change(remove(&pc(4))), 0);
+    log.ok(&pc(1), change(add(BO, &pc(5))), 1);
+    log.ok(
+        &pc(1),
+        TeamOp::Confirm {
+            device: pc(5).device.id,
+        },
+        0,
+    );
+    let alone = log.send(&pc(1), change(remove(&pc(5))), 0);
+    assert_eq!(alone, refused("kit approval"));
+}
+
+#[test]
+fn another_owner_confirms_a_computer_its_adder_left() {
+    let mut log = TeamLog::two_owners();
+    log.ok(&pc(1), change(add(ADA, &pc(4))), 1);
+    log.ok(
+        &pc(2),
+        TeamOp::Confirm {
+            device: pc(4).device.id,
+        },
+        0,
+    );
 }

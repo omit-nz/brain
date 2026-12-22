@@ -115,6 +115,8 @@ pub fn get_access(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Re
         version: state.version,
         epoch: state.epoch,
         keys,
+        // No `/owners` is taken yet.
+        number: 0,
     };
     Ok(reply(200, &state))
 }

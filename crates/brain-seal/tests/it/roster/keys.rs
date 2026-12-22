@@ -106,7 +106,14 @@ fn pinned() -> Anchor<'static> {
 
 fn rotate_team(served: &mut Served, to: &[u8]) {
     let (epoch, clear) = served.rotate(to);
-    served.put(1, Op::Team(TeamOp::NewEpoch { epoch }), clear);
+    served.put(
+        1,
+        Op::Team(TeamOp::NewEpoch {
+            epoch,
+            void_from: None,
+        }),
+        clear,
+    );
 }
 
 fn member(n: u8, right: Held) -> Member {
@@ -164,7 +171,14 @@ fn a_computer_revoked_from_a_folder_reads_up_to_its_removal() {
     let revoke = Op::Folder(FolderOp::Revoke { device });
     served.put(1, revoke, Clear::default());
     let (epoch, clear) = served.rotate(&[1, 99]);
-    served.put(1, Op::Folder(FolderOp::NewEpoch { epoch }), clear);
+    served.put(
+        1,
+        Op::Folder(FolderOp::NewEpoch {
+            epoch,
+            void_from: None,
+        }),
+        clear,
+    );
     let anchor = Anchor::Pinned(hash_of(LOG, 1));
     assert_eq!(served.read(2, &anchor).unwrap(), served.made(1));
     assert_eq!(served.read(1, &anchor).unwrap(), served.made(2));
@@ -230,14 +244,29 @@ fn a_new_epoch_whose_back_link_does_not_open_is_refused_by_a_holder_of_the_last_
     let clear = Clear::new(ORG, ORG, 2, &key, back, &to).unwrap();
     // Sealed to the new key, linking a key that was never the log's.
     served.keys.push((2, key));
-    served.put(1, Op::Team(TeamOp::NewEpoch { epoch: 2 }), clear);
+    served.put(
+        1,
+        Op::Team(TeamOp::NewEpoch {
+            epoch: 2,
+            void_from: None,
+        }),
+        clear,
+    );
     assert_eq!(served.read(1, &pinned()).unwrap(), served.made(1));
 }
 
 #[test]
 fn a_wrap_changed_missing_or_added_after_signing_is_refused() {
-    let new_epoch =
-        |log: &TeamLog| log.entry(&pc(1), TeamOp::NewEpoch { epoch: 2 }, clear(2, Some(1)));
+    let new_epoch = |log: &TeamLog| {
+        log.entry(
+            &pc(1),
+            TeamOp::NewEpoch {
+                epoch: 2,
+                void_from: None,
+            },
+            clear(2, Some(1)),
+        )
+    };
     for wraps in [0, 1, 3] {
         let mut log = TeamLog::new();
         let mut e = new_epoch(&log);
@@ -254,7 +283,14 @@ fn a_wrap_changed_missing_or_added_after_signing_is_refused() {
 fn a_key_counts_only_once_it_opens_an_authorised_operation() {
     let mut served = team();
     let (epoch, clear) = served.rotate(&[1, 99]);
-    served.put(5, Op::Team(TeamOp::NewEpoch { epoch }), clear);
+    served.put(
+        5,
+        Op::Team(TeamOp::NewEpoch {
+            epoch,
+            void_from: None,
+        }),
+        clear,
+    );
     assert_eq!(served.read(1, &pinned()).unwrap(), served.made(1));
 }
 
@@ -264,7 +300,14 @@ fn folder_pin() -> Anchor<'static> {
 
 fn rotate_folder(served: &mut Served, to: &[u8]) {
     let (epoch, clear) = served.rotate(to);
-    served.put(1, Op::Folder(FolderOp::NewEpoch { epoch }), clear);
+    served.put(
+        1,
+        Op::Folder(FolderOp::NewEpoch {
+            epoch,
+            void_from: None,
+        }),
+        clear,
+    );
 }
 
 #[test]
@@ -348,6 +391,13 @@ fn a_new_epoch_whose_link_is_junk_is_skipped_in_a_folder() {
     // The right epoch to link from, and bytes that open under no key.
     clear.back.as_mut().unwrap()[9] ^= 1;
     served.keys.push((2, key));
-    served.put(1, Op::Folder(FolderOp::NewEpoch { epoch: 2 }), clear);
+    served.put(
+        1,
+        Op::Folder(FolderOp::NewEpoch {
+            epoch: 2,
+            void_from: None,
+        }),
+        clear,
+    );
     assert_eq!(served.read(1, &folder_pin()).unwrap(), served.made(1));
 }

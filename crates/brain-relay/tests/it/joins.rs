@@ -130,16 +130,6 @@ fn refuse(log: &Log, key: u8, n: u64) -> u16 {
     )
 }
 
-fn hold(log: &Log, key: u8, n: u64) -> u16 {
-    post(
-        log,
-        key,
-        What::HoldJoin(n),
-        &format!("/join/{n}/hold"),
-        Vec::new(),
-    )
-}
-
 #[test]
 fn a_join_passes_through_every_step_and_the_relay_keeps_each_message() {
     let log = team();
@@ -173,7 +163,6 @@ fn a_step_out_of_order_or_twice_is_refused() {
     assert_eq!(reveal(&log, JOINER, n), 409);
     assert_eq!(welcome(&log, ADMIN, n), 409);
     assert_eq!(done(&log, JOINER, n), 409);
-    assert_eq!(hold(&log, ADMIN, n), 409);
     assert_eq!(challenge(&log, ADMIN, n), 200);
     assert_eq!(challenge(&log, ADMIN, n), 409);
     assert_eq!(welcome(&log, ADMIN, n), 409);
@@ -205,7 +194,6 @@ fn another_ticket_holder_reads_no_join_request() {
         assert_eq!(challenge(&log, key, n), 403);
         assert_eq!(welcome(&log, key, n), 403);
         assert_eq!(refuse(&log, key, n), 403);
-        assert_eq!(hold(&log, key, n), 403);
     }
 }
 
@@ -240,7 +228,6 @@ fn a_request_that_ran_out_takes_nothing_more() {
     assert_eq!(reveal(&log, JOINER, n), 410);
     assert_eq!(welcome(&log, ADMIN, n), 410);
     assert_eq!(done(&log, JOINER, n), 410);
-    assert_eq!(hold(&log, ADMIN, n), 410);
 }
 
 #[test]
@@ -257,24 +244,6 @@ fn a_finished_request_stays_listed_for_the_approver_and_is_pruned_a_day_on() {
     let next = open(&log, STRANGER);
     assert_eq!(next, n + 1, "a number is not given twice");
     assert_eq!(log.count("joins"), 1);
-}
-
-#[test]
-fn a_held_request_stays_open_for_a_day() {
-    let mut log = team();
-    let n = open(&log, JOINER);
-    challenge(&log, ADMIN, n);
-    reveal(&log, JOINER, n);
-    assert_eq!(hold(&log, ADMIN, n), 200);
-    log.now += 23 * 60 * MINUTE;
-    assert_eq!(
-        poll(&log, JOINER, n).unwrap().expires_ms,
-        log.now + 60 * MINUTE
-    );
-    assert_eq!(hold(&log, ADMIN, n), 200);
-    assert_eq!(welcome(&log, ADMIN, n), 200);
-    // Only the wait for a second owner is held: a welcomed request is past it.
-    assert_eq!(hold(&log, ADMIN, n), 409);
 }
 
 #[test]
@@ -362,7 +331,7 @@ fn a_join_request_sent_twice_is_taken_once() {
     assert_eq!(log.count("joins"), 1);
 }
 
-/// A request that the joiner has revealed to, ready for a welcome or a hold.
+/// A request that the joiner has revealed to, ready for a welcome.
 fn revealed(log: &Log) -> u64 {
     let n = open(log, JOINER);
     assert_eq!(challenge(log, ADMIN, n), 200);
@@ -371,11 +340,10 @@ fn revealed(log: &Log) -> u64 {
 }
 
 #[test]
-fn only_the_admin_that_challenged_welcomes_or_holds() {
+fn only_the_admin_that_challenged_welcomes() {
     let log = team();
     let n = revealed(&log);
     assert_eq!(welcome(&log, OTHER_ADMIN, n), 403);
-    assert_eq!(hold(&log, OTHER_ADMIN, n), 403);
     assert_eq!(welcome(&log, ADMIN, n), 200);
     // Any Admin may still end a request.
     assert_eq!(refuse(&log, OTHER_ADMIN, n), 200);
@@ -389,27 +357,6 @@ fn a_late_welcome_leaves_the_joiner_time_to_say_done() {
     assert_eq!(welcome(&log, ADMIN, n), 200);
     log.now += 9 * MINUTE;
     assert_eq!(done(&log, JOINER, n), 200);
-
-    let n = revealed(&log);
-    assert_eq!(hold(&log, ADMIN, n), 200);
-    log.now += 24 * 60 * MINUTE - 1;
-    assert_eq!(welcome(&log, ADMIN, n), 200);
-    log.now += 9 * MINUTE;
-    assert_eq!(done(&log, JOINER, n), 200);
-}
-
-#[test]
-fn holding_again_does_not_keep_a_request_for_ever() {
-    let mut log = team();
-    let n = open(&log, JOINER);
-    challenge(&log, ADMIN, n);
-    assert_eq!(hold(&log, ADMIN, n), 409, "nothing is revealed yet");
-    reveal(&log, JOINER, n);
-    let ends = log.now + 24 * 60 * MINUTE;
-    assert_eq!(hold(&log, ADMIN, n), 200);
-    log.now += 23 * 60 * MINUTE;
-    assert_eq!(hold(&log, ADMIN, n), 200);
-    assert_eq!(poll(&log, JOINER, n).unwrap().expires_ms, ends);
 }
 
 #[test]

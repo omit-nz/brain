@@ -7,12 +7,11 @@ use brain_seal::codes::{JoinCode, JoinCodes, Number, check_name, commit, compute
 use brain_seal::join::{Asked, Challenge, Reveal, SignedWelcome, Welcome, done_proof, verify_done};
 use brain_seal::{
     Canonical, Device, DeviceSeed, FolderOp, Held, IdentityPublic, IdentitySignature, JoinSeed,
-    Member, Op, Proposable, Role, Team, TeamOp, WrapCtx, WrapKind, WrapPublic, WrapSecret, unwrap,
-    wrap,
+    Member, Op, Proposable, Team, TeamOp, WrapCtx, WrapKind, WrapPublic, WrapSecret, unwrap, wrap,
 };
 use brain_wire::{
-    Head, Id, JoinChallenge, JoinDone, JoinHold, JoinOpened, JoinRefuse, JoinRequest, JoinReveal,
-    JoinState, JoinWelcome, Joins, Wire,
+    Head, Id, JoinChallenge, JoinDone, JoinOpened, JoinRefuse, JoinRequest, JoinReveal, JoinState,
+    JoinWelcome, Joins, Wire,
 };
 use zeroize::Zeroizing;
 
@@ -343,7 +342,7 @@ pub struct Approving {
     reveal: Option<Reveal>,
 }
 
-/// What an approver holds of one request, made again from a `Pending` after a restart.
+/// What an approver holds of one request.
 struct Request {
     access: Access,
     org: Id,
@@ -352,62 +351,6 @@ struct Request {
     asked: Asked,
     /// The key that opened the request.
     opener: [u8; 32],
-}
-
-/// What an approval needs again after a restart, and all the secret store keeps of it: the request
-/// number, the join seed its reply key and number are made from, the request's commitment, which
-/// the reveal is checked against again, and the proposal that waits, to withdraw it if the request
-/// ends first. Only a team log request waits for a second owner, so it
-/// names no log. No `Debug` or `Clone`: it holds a seed.
-#[non_exhaustive]
-pub struct Pending {
-    pub request: u64,
-    pub ephemeral: JoinSeed,
-    pub commitment: [u8; 32],
-    pub proposal: [u8; 32],
-}
-
-/// The version of a `Pending`'s bytes.
-const PENDING: u8 = 1;
-
-impl Pending {
-    /// For the secret store: the version, the request number big endian, the seed, the
-    /// commitment and the proposal's hash, 105 bytes.
-    pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
-        let mut out = Zeroizing::new(Vec::with_capacity(1 + 8 + 32 + 32 + 32));
-        out.push(PENDING);
-        out.extend_from_slice(&self.request.to_be_bytes());
-        out.extend_from_slice(&*self.ephemeral.to_bytes());
-        out.extend_from_slice(&self.commitment);
-        out.extend_from_slice(&self.proposal);
-        out
-    }
-
-    /// Refuses a version it does not know, and any other length.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Pending, JoinError> {
-        let bad = || JoinError::Refused("not a waiting approval of this version");
-        let (&version, rest) = bytes.split_first().ok_or_else(bad)?;
-        let (request, rest) = rest.split_first_chunk::<8>().ok_or_else(bad)?;
-        let (seed, rest) = rest.split_first_chunk::<32>().ok_or_else(bad)?;
-        let (commitment, rest) = rest.split_first_chunk::<32>().ok_or_else(bad)?;
-        let proposal = rest.try_into().map_err(|_| bad())?;
-        if version != PENDING {
-            return Err(bad());
-        }
-        Ok(Pending {
-            request: u64::from_be_bytes(*request),
-            ephemeral: JoinSeed::from_bytes(seed),
-            commitment: *commitment,
-            proposal,
-        })
-    }
-}
-
-/// Where an approval ends: the welcome sent, or, where a second owner must say yes, a request held
-/// for 24 hours.
-pub enum Approved {
-    Welcome(Welcome),
-    Waiting(Pending),
 }
 
 impl Approving {
@@ -495,7 +438,7 @@ impl Approving {
         state: &State,
         keys: &Keys,
         code: &str,
-    ) -> Result<Approved, JoinError> {
+    ) -> Result<Welcome, JoinError> {
         let request = self.request;
         let reveal = self.reveal.ok_or(JoinError::Refused("no reveal yet"))?;
         let whose = self.whose.ok_or(JoinError::Refused(
@@ -515,90 +458,12 @@ impl Approving {
             name,
             device: reveal.device.clone(),
         };
-        if owners(&team) >= 2 {
-            // Held first: a proposal for a request that has ended could not be welcomed.
-            request.tell(transport, "hold", &JoinHold)?;
-            let propose = TeamOp::Propose { ops: vec![add] };
-            request.commit(transport, state, keys, keys.org, false, &|_| {
-                Ok((Op::Team(propose.clone()), Vec::new()))
-            })?;
-            let proposal = request
-                .team(transport, state, keys)?
-                .pending()
-                .into_iter()
-                .find(|p| {
-                    p.ops.iter().any(|op| {
-                        matches!(op, Proposable::AddDevice { device, .. }
-                            if device.id == reveal.device.id)
-                    })
-                })
-                .ok_or(JoinError::Refused("the proposal did not take"))?
-                .hash;
-            return Ok(Approved::Waiting(Pending {
-                request: request.n,
-                ephemeral: request.seed,
-                commitment: request.asked.commitment,
-                proposal,
-            }));
-        }
         request.commit(transport, state, keys, keys.org, false, &|_| {
             let change = Op::Team(TeamOp::Change(add.clone()));
             Ok((change, vec![reveal.device.wrap.clone()]))
         })?;
         let welcome = request.admit(transport, state, keys, &reveal.device, &codes.finish)?;
         request.grant(transport, state, keys, person, &reveal.device)?;
-        Ok(Approved::Welcome(welcome))
-    }
-
-    /// Sends the welcome once the `AddDevice` is approved, across a restart: the relay is reached
-    /// with `access` and the welcome is signed with the identity `keys` hold.
-    pub fn resume(
-        transport: &dyn Transport,
-        state: &State,
-        access: &Access,
-        keys: &Keys,
-        pending: Pending,
-    ) -> Result<Welcome, JoinError> {
-        let access = Access {
-            key: access.key.clone(),
-            ticket: access.ticket.clone(),
-        };
-        let held = match listed(transport, &access, keys.org, pending.request) {
-            // A proposal nobody can be welcomed by is taken back.
-            Err(JoinError::Expired) => {
-                withdraw(transport, state, &access, keys, pending.proposal)?;
-                return Err(JoinError::Expired);
-            }
-            held => held?,
-        };
-        let mut asked = asked(keys.org, &held)?;
-        // What was first seen, not what the relay says now.
-        asked.commitment = pending.commitment;
-        let request = Request {
-            access,
-            org: keys.org,
-            n: pending.request,
-            seed: pending.ephemeral,
-            asked,
-            opener: held.key,
-        };
-        let (reveal, codes) = request.revealed(transport, &held)?;
-        let team = request.team(transport, state, keys)?;
-        let computer = team
-            .computers()
-            .into_iter()
-            .find(|c| c.device == reveal.device)
-            .ok_or(JoinError::Refused("a second owner has not approved yet"))?;
-        // What an earlier try got done is not done again: the relay takes each step once.
-        let welcome = if computer.confirmed {
-            request.welcomed(state, keys, &reveal.device)?
-        } else if held.welcome.is_some() {
-            request.confirm(transport, state, keys, &reveal.device, &codes.finish)?;
-            request.welcomed(state, keys, &reveal.device)?
-        } else {
-            request.admit(transport, state, keys, &reveal.device, &codes.finish)?
-        };
-        request.grant(transport, state, keys, computer.person, &reveal.device)?;
         Ok(welcome)
     }
 }
@@ -625,28 +490,6 @@ fn control(
             done => return done.map(drop),
         }
     }
-}
-
-/// Takes `proposal` back, where the team log still waits on it.
-fn withdraw(
-    transport: &dyn Transport,
-    state: &State,
-    access: &Access,
-    keys: &Keys,
-    proposal: [u8; 32],
-) -> Result<(), JoinError> {
-    pull(state, transport, access, keys.org, keys).map_err(refused)?;
-    let team = crate::log::team(state, keys).map_err(refused)?;
-    if !team.is_some_and(|team| team.pending().iter().any(|p| p.hash == proposal)) {
-        return Ok(());
-    }
-    let back = TeamOp::Withdraw {
-        proposals: vec![proposal],
-    };
-    control(transport, state, access, keys, keys.org, false, &|_| {
-        Ok((Op::Team(back.clone()), Vec::new()))
-    })
-    .map_err(refused)
 }
 
 impl Request {
@@ -911,16 +754,6 @@ const DONE_WAIT: Duration = Duration::from_secs(15 * 60);
 
 /// How often a control commit is made again where the log moved on.
 const TRIES: u32 = 5;
-
-/// The owners as the team's rules count them: an owner with a confirmed computer to act from.
-fn owners(team: &Team) -> usize {
-    let computers = team.computers();
-    team.people()
-        .iter()
-        .filter(|p| p.role == Role::Owner)
-        .filter(|p| computers.iter().any(|c| c.person == p.id && c.confirmed))
-        .count()
-}
 
 /// How long an approver waits between two reads of a request.
 const PAUSE: Duration = Duration::from_secs(1);

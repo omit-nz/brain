@@ -18,6 +18,7 @@ ORG = bytes.fromhex("22" * 16)
 ED25519_PUBLIC = "0c5edc33c750b18cd5873ab1773b56c1416ec67219e3e97833a8dab4d787eefb"
 PKCS8_ED25519 = bytes.fromhex("302e020100300506032b657004220420")
 OP = b"brain op v1"
+APPROVE = b"brain approve v1"
 CHANGES = b"brain changes v1"
 
 
@@ -107,8 +108,10 @@ CLEAR = lst([string(rep(0x91, 8)), string(rep(0x92, 4))]) + option(string(rep(0x
 PAYLOAD = CLEAR + string(rep(0xA1, 10))
 FAKE = b"\x01" + rep(0x81, 64) + rep(0x82, 3309)
 DEVICE = rep(0x51, 16)
-# Op: 0 TeamOp, then TeamOp 5 NewEpoch epoch (u32).
-OP_BYTES = u8(0) + u8(5) + u32(7)
+# Op: 0 TeamOp, then TeamOp 2 NewEpoch epoch (u32) | void_from (option of u64).
+OP_BYTES = u8(0) + u8(2) + u32(7) + option(None)
+# The computer that approves, by its id.
+APPROVER = rep(0x56, 16)
 
 
 def put(file, base, blob, path):
@@ -125,8 +128,9 @@ CHANGES_BYTES = DEVICE + u64(123456) + lst([
 ])
 
 
-def signed_op(signature):
-    return OP_BYTES + DEVICE + signature
+def signed_op(signature, approvals=()):
+    """Op | by | signature | approvals, a list of by (16) | signature."""
+    return OP_BYTES + DEVICE + signature + lst([APPROVER + a for a in approvals])
 
 
 def signed_changes(signature):
@@ -142,6 +146,7 @@ def show(name, blob):
 if __name__ == "__main__":
     print(f"position = {POSITION.hex()}")
     show("signed_op.fake", signed_op(FAKE))
+    show("signed_op.approved", signed_op(FAKE, [FAKE]))
     print(f"changes = {CHANGES_BYTES.hex()}")
     show("signed_changes.fake", signed_changes(FAKE))
     show("sealed.op", u8(0) + signed_op(FAKE))
@@ -149,6 +154,9 @@ if __name__ == "__main__":
     print(f"clear = {CLEAR.hex()}")
     print(f"payload = {PAYLOAD.hex()}")
     with tempfile.TemporaryDirectory() as work:
-        # The signed message is Position | Clear | by | Op, and Position | Clear | Changes.
-        print(f"signed_op.signature = {sign_identity(work, OP, POSITION + CLEAR + DEVICE + OP_BYTES).hex()}")
+        # The signed message is Position | Clear | by | Op, and Position | Clear | Changes. An
+        # approval signs the first of them, whose by is the signer's and not the approver's.
+        op = POSITION + CLEAR + DEVICE + OP_BYTES
+        print(f"signed_op.signature = {sign_identity(work, OP, op).hex()}")
+        print(f"approval.signature = {sign_identity(work, APPROVE, op).hex()}")
         print(f"signed_changes.signature = {sign_identity(work, CHANGES, POSITION + CLEAR + CHANGES_BYTES).hex()}")

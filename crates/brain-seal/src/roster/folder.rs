@@ -133,6 +133,7 @@ impl Folder {
         let Op::Folder(folder_op) = &op.op else {
             return rule("kind");
         };
+        check::unapproved(op)?;
         self.last.precedes(position, self.org, self.log)?;
         let signer = self.member(op.by)?;
         op.verify(&signer.identity, position, clear)?;
@@ -144,7 +145,7 @@ impl Folder {
             _ => return rule("not an admin"),
         }
         let starts = match folder_op {
-            FolderOp::NewEpoch { epoch } => Some(*epoch),
+            FolderOp::NewEpoch { epoch, .. } => Some(*epoch),
             _ => None,
         };
         check::epoch(self.epoch, starts, position, clear)?;
@@ -184,7 +185,7 @@ impl Folder {
                 member.not_after = None;
                 Ok(0)
             }
-            FolderOp::NewEpoch { epoch } => {
+            FolderOp::NewEpoch { epoch, .. } => {
                 self.epoch = *epoch;
                 Ok(self.members.iter().filter(|m| is_listed(m)).count())
             }

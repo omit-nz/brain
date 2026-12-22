@@ -183,7 +183,7 @@ impl<'a> Replay<'a> {
     }
 
     /// Whether the access key that signed the entry is the one of the computer that signed the
-    /// operation. An `Approve` the recovery kit signed is committed by a current owner's computer.
+    /// operation.
     fn authored(&self, op: &SignedOp, author: [u8; 32]) -> bool {
         match &self.roster {
             None => match &op.op {
@@ -193,19 +193,6 @@ impl<'a> Replay<'a> {
                     .any(|m| m.device == op.by && m.access == author),
                 _ => false,
             },
-            Some(Roster::Team(team))
-                if op.by == team.kit().id && matches!(op.op, Op::Team(TeamOp::Approve { .. })) =>
-            {
-                let owners: Vec<_> = team
-                    .people()
-                    .into_iter()
-                    .filter(|p| p.role == Role::Owner)
-                    .map(|p| p.id)
-                    .collect();
-                team.computers()
-                    .iter()
-                    .any(|c| owners.contains(&c.person) && c.device.access == author)
-            }
             Some(_) => self.listed(op.by).is_some_and(|l| l.access == author),
         }
     }

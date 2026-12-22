@@ -1,7 +1,8 @@
 //! What every control entry is held to, in a team log and in a folder log alike: its place in the
 //! log, its epoch, and the shape of its clear part.
 
-use crate::{Clear, Id, Position, Refused};
+use crate::roster::{FolderOp, Op, TeamOp};
+use crate::{Clear, Id, Position, Refused, SignedOp};
 
 pub(super) fn rule<T>(name: &'static str) -> Result<T, Refused> {
     Err(Refused::Rule(name))
@@ -56,6 +57,23 @@ pub(super) fn epoch(
         return rule("back link");
     }
     Ok(())
+}
+
+/// The shape of an approval and of a voiding `NewEpoch` is here before the rules that judge them, so
+/// an entry with either is refused.
+pub(super) fn unapproved(op: &SignedOp) -> Result<(), Refused> {
+    if !op.approvals.is_empty() {
+        return rule("approver");
+    }
+    match &op.op {
+        Op::Team(TeamOp::NewEpoch { void_from, .. })
+        | Op::Folder(FolderOp::NewEpoch { void_from, .. })
+            if void_from.is_some() =>
+        {
+            rule("void")
+        }
+        _ => Ok(()),
+    }
 }
 
 /// One wrap for each new recipient.

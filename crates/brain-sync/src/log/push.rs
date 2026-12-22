@@ -374,9 +374,15 @@ impl Writer<'_> {
         )
         .map_err(|_| SyncError::Conflict)?;
         let op = if log == org {
-            Op::Team(TeamOp::NewEpoch { epoch })
+            Op::Team(TeamOp::NewEpoch {
+                epoch,
+                void_from: None,
+            })
         } else {
-            Op::Folder(FolderOp::NewEpoch { epoch })
+            Op::Folder(FolderOp::NewEpoch {
+                epoch,
+                void_from: None,
+            })
         };
         let entry = self.entry(epoch, Vec::new(), |entry| {
             let signed = SignedOp::new(op, self.device, &self.identity, &position(entry), &clear);

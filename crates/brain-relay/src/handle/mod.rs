@@ -97,8 +97,7 @@ pub fn handle(
         | What::PostReveal(_)
         | What::PostWelcome(_)
         | What::PostDone(_)
-        | What::PostRefuse(_)
-        | What::HoldJoin(_) => crate::join::serve(db, now_ms, route.what, req),
+        | What::PostRefuse(_) => crate::join::serve(db, now_ms, route.what, req),
         // Nothing is taken on these yet.
         _ => Ok(match access::signed(db, now_ms, req)? {
             Ok(_) => access::refuse(Refused::Unlisted),

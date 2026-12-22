@@ -12,7 +12,7 @@ use brain_relay::testing::{MemoryBlobs, SqliteSql};
 use brain_relay::{Then, handle, is_admin, record_blobs, route};
 use brain_seal::{
     Act, ActorKind, Anchor, Canonical, Change, Changes, Clear, Device, DeviceSeed, EpochKey,
-    FileCtx, Folder, FolderOp, Held, Member, Op, Payload, Position, Proposable, Role, Sealed,
+    FileCtx, Folder, FolderOp, Held, Member, Op, Payload, Position, Proposable, Sealed,
     SignedChanges, SignedOp, Team, TeamOp, seal_file, seal_payload,
 };
 use brain_sync::{
@@ -516,7 +516,10 @@ impl World {
         ];
         let clear = Clear::new(ORG.0, FOLDER.0, 2, &next, Some((1, &self.key)), &wraps).unwrap();
         let op = SignedOp::new(
-            Op::Folder(FolderOp::NewEpoch { epoch: 2 }),
+            Op::Folder(FolderOp::NewEpoch {
+                epoch: 2,
+                void_from: None,
+            }),
             self.first.id,
             &self.first.keys.seed.identity(ORG.0),
             &position,
@@ -1033,7 +1036,10 @@ fn a_new_epoch_whose_back_link_holds_another_key_is_skipped() {
         };
         let clear = Clear::new(ORG.0, FOLDER.0, 2, &next, Some((1, linked)), &wraps).unwrap();
         let op = SignedOp::new(
-            Op::Folder(FolderOp::NewEpoch { epoch: 2 }),
+            Op::Folder(FolderOp::NewEpoch {
+                epoch: 2,
+                void_from: None,
+            }),
             w.first.id,
             &w.first.keys.seed.identity(ORG.0),
             &position,
@@ -1162,59 +1168,6 @@ fn a_member_that_may_only_write_changes_no_member() {
         skipped_in(&w.first, FOLDER, log),
         [(2, SkipReason::AuthorRefused)]
     );
-}
-
-/// The kit's `Approve` is the one operation another computer commits, and it must be an owner's.
-#[test]
-fn an_approval_by_the_recovery_kit_is_taken_only_from_an_owners_computer() {
-    let w = World::new();
-    let [other, added] = [Computer::new(4), Computer::new(5)];
-    let person = [2; 16];
-    let add = |device: &Computer| Proposable::AddDevice {
-        person,
-        name: "another".into(),
-        device: device.device(),
-    };
-    let mut log = w.entries(ORG);
-    let ops = [
-        (TeamOp::Change(add(&other)), vec![other.device()]),
-        (
-            TeamOp::Change(Proposable::SetRole {
-                person,
-                role: Role::Owner,
-            }),
-            Vec::new(),
-        ),
-        (
-            TeamOp::Propose {
-                ops: vec![add(&added)],
-            },
-            Vec::new(),
-        ),
-    ];
-    for (op, wraps) in ops {
-        let next = w.control(
-            log.last().unwrap(),
-            Op::Team(op),
-            &w.first,
-            &w.first,
-            &wraps,
-        );
-        log.push(next);
-    }
-    let approve = Op::Team(TeamOp::Approve {
-        proposals: vec![log[4].hash()],
-    });
-
-    for (author, skipped) in [
-        (&w.first, Vec::new()),
-        (&w.kit, vec![(6, SkipReason::AuthorRefused)]),
-    ] {
-        let mut served = log.clone();
-        served.push(w.control(&log[4], approve.clone(), &w.kit, author, &[added.device()]));
-
-        assert_eq!(skipped_in(&w.second, ORG, served), skipped);
-    }
 }
 
 #[test]

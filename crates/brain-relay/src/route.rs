@@ -38,8 +38,6 @@ pub enum What {
     PostDone(u64),
     /// `POST /join/{n}/refuse`, Admin.
     PostRefuse(u64),
-    /// `POST /join/{n}/hold`, Admin.
-    HoldJoin(u64),
     /// `POST /recovery`, a `RecoveryAct`.
     PostRecovery,
     /// `GET /recovery`, Read.
@@ -105,7 +103,6 @@ fn on_team_log(method: Method, parts: &[&str]) -> Option<What> {
                 "welcome" => What::PostWelcome(n),
                 "done" => What::PostDone(n),
                 "refuse" => What::PostRefuse(n),
-                "hold" => What::HoldJoin(n),
                 _ => return None,
             }
         }

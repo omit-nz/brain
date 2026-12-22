@@ -61,7 +61,7 @@ impl FolderLog {
 
     fn entry(&self, by: u8, op: FolderOp, wraps: usize) -> Entry {
         let (epoch, back) = match op {
-            FolderOp::NewEpoch { epoch } => (epoch, Some(self.folder.epoch())),
+            FolderOp::NewEpoch { epoch, .. } => (epoch, Some(self.folder.epoch())),
             _ => (self.folder.epoch(), None),
         };
         let op = Op::Folder(op);
@@ -80,7 +80,14 @@ impl FolderLog {
 
     /// A batch by `by`, as the next entry of the log.
     fn write(&self, by: u8) -> Result<(), Refused> {
-        let e = self.entry(by, FolderOp::NewEpoch { epoch: 0 }, 0);
+        let e = self.entry(
+            by,
+            FolderOp::NewEpoch {
+                epoch: 0,
+                void_from: None,
+            },
+            0,
+        );
         let mut position = e.position;
         position.epoch = self.folder.epoch();
         let changes = Changes {
@@ -153,26 +160,31 @@ fn an_unknown_signer_holds_the_log_until_the_team_is_read() {
 }
 
 #[test]
-fn a_demoted_owners_folder_still_opens_on_a_new_computer() {
+fn an_owners_folder_still_opens_on_a_new_computer_once_theirs_is_removed() {
     let mut team = TeamLog::two_owners();
-    let asked = team.ok(
-        &pc(1),
-        TeamOp::Propose {
-            ops: vec![role(BO, brain_seal::Role::Member)],
-        },
-        0,
-    );
-    team.ok(
-        &pc(99),
-        TeamOp::Approve {
-            proposals: vec![asked],
-        },
-        0,
-    );
-    let theirs = vec![member(2, Held::Admin)];
-    assert!(start(2, theirs, &Anchor::Team(&team.team)).is_ok());
-    team.ok(&pc(1), change(remove(&pc(2))), 0);
+    team.ok(&pc(2), change(remove(&pc(2))), 0);
     assert!(start(2, vec![member(2, Held::Admin)], &Anchor::Team(&team.team)).is_ok());
+}
+
+/// Until the rules that judge them are here, an approval and a void count for nothing.
+#[test]
+fn an_approved_entry_and_a_voiding_epoch_are_refused() {
+    let mut log = FolderLog::new();
+    let mut e = log.entry(
+        1,
+        FolderOp::NewEpoch {
+            epoch: 2,
+            void_from: None,
+        },
+        3,
+    );
+    e.op.approve(pc(99).device.id, &pc(99).key, &e.position, &e.clear);
+    assert_eq!(log.apply(&e), rule("approver").map(drop));
+    let void = FolderOp::NewEpoch {
+        epoch: 2,
+        void_from: Some(2),
+    };
+    assert_eq!(log.send(1, void, 3), rule("void").map(drop));
 }
 
 #[test]
@@ -275,7 +287,10 @@ fn an_operation_the_folder_does_not_authorise_is_refused() {
     let second = create_op(members());
     let second = entry(LOG, log.seq + 1, 1, &pc(1), second, clear(4, None));
     assert_eq!(log.apply(&second), rule("genesis"));
-    let team_op = Op::Team(TeamOp::NewEpoch { epoch: 2 });
+    let team_op = Op::Team(TeamOp::NewEpoch {
+        epoch: 2,
+        void_from: None,
+    });
     let team_op = entry(LOG, log.seq + 1, 2, &pc(1), team_op, clear(5, Some(1)));
     assert_eq!(log.apply(&team_op), rule("kind"));
 
@@ -287,7 +302,10 @@ fn an_operation_the_folder_does_not_authorise_is_refused() {
 
     assert_eq!(log.send(1, grant(4, Held::Read), 0), rule("wraps"));
     assert_eq!(log.send(1, grant(2, Held::Admin), 1), rule("wraps"));
-    let epoch = |epoch| FolderOp::NewEpoch { epoch };
+    let epoch = |epoch| FolderOp::NewEpoch {
+        epoch,
+        void_from: None,
+    };
     assert_eq!(log.send(1, epoch(1), 4), rule("epoch"));
     assert_eq!(log.send(1, epoch(2), 3), rule("wraps"));
     assert_eq!(log.folder.members(), members());
@@ -309,7 +327,10 @@ fn an_entry_after_the_revoke_in_log_order_is_refused_and_one_before_it_stands() 
 fn a_computer_revoked_from_a_folder_can_be_granted_again() {
     let mut log = FolderLog::new();
     log.send(1, revoke(2), 0).unwrap();
-    let epoch = FolderOp::NewEpoch { epoch: 2 };
+    let epoch = FolderOp::NewEpoch {
+        epoch: 2,
+        void_from: None,
+    };
     log.send(1, epoch, 3).unwrap();
     log.send(1, grant(2, Held::Write), 1).unwrap();
     assert_eq!(log.write(2), Ok(()));
@@ -330,7 +351,15 @@ fn a_grant_raises_and_lowers_a_right() {
 fn the_recovery_kit_grants_and_rotates_and_is_replaced_not_removed() {
     let mut log = FolderLog::new();
     log.send(99, grant(4, Held::Admin), 1).unwrap();
-    log.send(99, FolderOp::NewEpoch { epoch: 7 }, 5).unwrap();
+    log.send(
+        99,
+        FolderOp::NewEpoch {
+            epoch: 7,
+            void_from: None,
+        },
+        5,
+    )
+    .unwrap();
     log.send(1, grant(98, Held::Recover), 1).unwrap();
     log.send(1, revoke(99), 0).unwrap();
     assert_eq!(log.folder.epoch(), 7);
@@ -339,7 +368,10 @@ fn the_recovery_kit_grants_and_rotates_and_is_replaced_not_removed() {
 #[test]
 fn an_epoch_of_a_folder_cannot_overflow() {
     let mut log = FolderLog::new();
-    let last = FolderOp::NewEpoch { epoch: u32::MAX };
+    let last = FolderOp::NewEpoch {
+        epoch: u32::MAX,
+        void_from: None,
+    };
     log.send(1, last.clone(), 4).unwrap();
     assert_eq!(log.send(1, last, 4), rule("epoch"));
 }
@@ -347,7 +379,14 @@ fn an_epoch_of_a_folder_cannot_overflow() {
 #[test]
 fn a_batch_under_another_epoch_or_with_a_clear_part_is_refused() {
     let log = FolderLog::new();
-    let e = log.entry(2, FolderOp::NewEpoch { epoch: 2 }, 0);
+    let e = log.entry(
+        2,
+        FolderOp::NewEpoch {
+            epoch: 2,
+            void_from: None,
+        },
+        0,
+    );
     let changes = Changes {
         device: pc(2).device.id,
         at_ms: 1,
@@ -407,7 +446,16 @@ fn a_batch_signed_by_another_key_or_out_of_its_place_is_refused() {
             },
         }],
     };
-    let at = log.entry(2, FolderOp::NewEpoch { epoch: 2 }, 0).position;
+    let at = log
+        .entry(
+            2,
+            FolderOp::NewEpoch {
+                epoch: 2,
+                void_from: None,
+            },
+            0,
+        )
+        .position;
     let at = brain_seal::Position { epoch: 1, ..at };
     let none = Clear::default();
     let sign = |by: u8, at| SignedChanges::new(changes.clone(), &pc(by).key, at, &none);
@@ -471,7 +519,10 @@ fn a_folder_entry_keeps_its_epoch_and_back_link_whatever_it_does() {
         assert_eq!(log.apply(&linked), rule("back link"));
     }
     for from in [None, Some(0)] {
-        let body = Op::Folder(FolderOp::NewEpoch { epoch: 2 });
+        let body = Op::Folder(FolderOp::NewEpoch {
+            epoch: 2,
+            void_from: None,
+        });
         let e = entry(LOG, log.seq + 1, 2, &pc(1), body, clear(4, from));
         assert_eq!(log.apply(&e), rule("back link"));
     }

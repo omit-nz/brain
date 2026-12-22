@@ -87,8 +87,9 @@ fn every_access_body_has_one_encoding() {
             version: 6,
             epoch: 2,
             keys: vec![listed()],
+            number: 3,
         },
-        &[&long(6), &n(2), &n(1), &listed_bytes()],
+        &[&long(6), &n(2), &n(1), &listed_bytes(), &long(3)],
     );
     one(
         Cut {
@@ -213,8 +214,9 @@ fn every_socket_message_has_one_encoding() {
     one(ServerMsg::Head(LOG, HEAD), &[&[2], &LOG.0, &head()]);
     let waiting = RecoveryState {
         release_ms: Some(9),
+        number: 3,
     };
-    one(ServerMsg::Recovery(waiting), &[&[3, 1], &long(9)]);
+    one(ServerMsg::Recovery(waiting), &[&[3, 1], &long(9), &long(3)]);
     assert_eq!(ServerMsg::from_bytes(&[4]), Err(Refused::Malformed));
     one(
         Prove {
@@ -270,7 +272,6 @@ fn every_join_message_has_one_encoding() {
     one(welcome.clone(), &[&n(2), b"wl"]);
     one(done.clone(), &[&n(2), b"pf"]);
     one(JoinRefuse, &[]);
-    one(JoinHold, &[]);
     one(JoinOpened { n: 7 }, &[&long(7)]);
 
     let opened = JoinState {
@@ -327,20 +328,21 @@ fn every_join_message_has_one_encoding() {
 
 #[test]
 fn every_recovery_body_has_one_encoding() {
-    for (act, tag) in [
-        (RecoveryAct::Started, 0),
-        (RecoveryAct::Veto, 1),
-        (RecoveryAct::Release, 2),
-    ] {
-        one(act, &[&[tag]]);
-    }
-    assert_eq!(RecoveryAct::from_bytes(&[3]), Err(Refused::Malformed));
-    one(RecoveryState { release_ms: None }, &[&[0]]);
+    one(RecoveryAct::Started, &[&[0]]);
+    assert_eq!(RecoveryAct::from_bytes(&[1]), Err(Refused::Malformed));
+    one(
+        RecoveryState {
+            release_ms: None,
+            number: 3,
+        },
+        &[&[0], &long(3)],
+    );
     one(
         RecoveryState {
             release_ms: Some(9),
+            number: 3,
         },
-        &[&[1], &long(9)],
+        &[&[1], &long(9), &long(3)],
     );
 }
 

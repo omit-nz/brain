@@ -11,6 +11,9 @@ use crate::{EpochKey, Error, Id, IdentityKey, IdentityPublic, IdentitySignature,
 /// The domain of a signed control operation.
 pub const OP: &[u8] = b"brain op v1";
 
+/// The domain of an approval of one.
+pub const APPROVE: &[u8] = b"brain approve v1";
+
 /// Where an entry sits. `epoch` is the entry header's, which wraps and back links are bound to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Position {
@@ -123,6 +126,33 @@ pub struct SignedOp {
     pub op: Op,
     pub by: Id,
     pub signature: IdentitySignature,
+    /// At most `MOST_APPROVALS`.
+    pub approvals: Vec<Approval>,
+}
+
+/// The most approvals of one operation. One is in use, the recovery kit's; the second is room.
+const MOST_APPROVALS: usize = 2;
+
+/// A yes to a `SignedOp` by someone other than its signer, in the same entry. It signs what the
+/// operation's own signature signs, so it fits no other entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Approval {
+    pub by: Id,
+    pub signature: IdentitySignature,
+}
+
+impl Canonical for Approval {
+    fn write(&self, w: &mut Writer) {
+        w.raw(&self.by);
+        self.signature.write(w);
+    }
+
+    fn read(r: &mut Reader) -> Result<Self> {
+        Ok(Approval {
+            by: r.array()?,
+            signature: Canonical::read(r)?,
+        })
+    }
 }
 
 /// What both kinds of signed body sign: the place, the clear part, then the body's own bytes.
@@ -133,7 +163,32 @@ pub(crate) fn message(position: &Position, clear: &Clear, body: &[u8]) -> Vec<u8
 impl SignedOp {
     pub fn new(op: Op, by: Id, key: &IdentityKey, position: &Position, clear: &Clear) -> SignedOp {
         let signature = key.sign(OP, &message(position, clear, &Self::body(&op, &by)));
-        SignedOp { op, by, signature }
+        SignedOp {
+            op,
+            by,
+            signature,
+            approvals: Vec::new(),
+        }
+    }
+
+    /// Adds the approval of `by`, whose identity `key` is, in the place the operation was signed.
+    pub fn approve(&mut self, by: Id, key: &IdentityKey, position: &Position, clear: &Clear) {
+        let body = Self::body(&self.op, &self.by);
+        let signature = key.sign(APPROVE, &message(position, clear, &body));
+        self.approvals.push(Approval { by, signature });
+    }
+
+    /// Holds only if both halves of `approver` approved this operation in this place.
+    pub fn verify_approval(
+        &self,
+        approval: &Approval,
+        approver: &IdentityPublic,
+        position: &Position,
+        clear: &Clear,
+    ) -> Result<()> {
+        let body = Self::body(&self.op, &self.by);
+        let message = message(position, clear, &body);
+        verify_identity(approver, APPROVE, &message, &approval.signature)
     }
 
     /// Holds only if `signer`'s two halves both signed this operation in this place.
@@ -162,14 +217,20 @@ impl Canonical for SignedOp {
         self.op.write(w);
         w.raw(&self.by);
         self.signature.write(w);
+        w.list(&self.approvals);
     }
 
     fn read(r: &mut Reader) -> Result<Self> {
-        Ok(SignedOp {
+        let op = SignedOp {
             op: Canonical::read(r)?,
             by: r.array()?,
             signature: Canonical::read(r)?,
-        })
+            approvals: r.list()?,
+        };
+        if op.approvals.len() > MOST_APPROVALS {
+            return Err(Error::Malformed);
+        }
+        Ok(op)
     }
 }
 

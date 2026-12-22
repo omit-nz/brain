@@ -8,7 +8,10 @@ use brain_seal::{
 use super::support::*;
 
 fn rotate(epoch: u32) -> TeamOp {
-    TeamOp::NewEpoch { epoch }
+    TeamOp::NewEpoch {
+        epoch,
+        void_from: None,
+    }
 }
 
 fn add_cy() -> TeamOp {
@@ -91,7 +94,10 @@ fn an_entry_that_is_not_signed_for_its_place_by_a_listed_computer_is_refused() {
     let again = log.entry(&pc(1), op, again.clear);
     assert_eq!(log.apply(&again), refused("genesis"));
 
-    let folder = Op::Folder(FolderOp::NewEpoch { epoch: 2 });
+    let folder = Op::Folder(FolderOp::NewEpoch {
+        epoch: 2,
+        void_from: None,
+    });
     let folder = entry(ORG, log.seq + 1, 2, &pc(1), folder, clear(0, None));
     assert_eq!(log.apply(&folder), refused("kind"));
     assert_eq!(log.team.epoch(), 1);

@@ -61,7 +61,7 @@ LAPTOP = device(0x51, "laptop", 0x52, 0x54, 0x55)
 RECOVERY = device(0x56, "recovery", 0x57, 0x59, 0x5A)
 ADA = rep(0x71, 16)
 
-# TeamOp tags: 0 Genesis, 1 Change, 2 Propose, 3 Approve, 4 Withdraw, 5 NewEpoch, 6 Confirm.
+# TeamOp tags: 0 Genesis, 1 Change, 2 NewEpoch, 3 Confirm, 4 Rules.
 # Proposable tags: 0 AddDevice, 1 RemoveDevice, 2 SetRole, 3 ReplaceRecovery. Role: 0 Owner, 1 Member.
 add_device = u8(0) + ADA + string("Bo") + LAPTOP
 remove_device = u8(1) + rep(0x51, 16)
@@ -78,32 +78,39 @@ def folder(op):
     return u8(1) + op
 
 
+def new_epoch(epoch, void_from):
+    """A NewEpoch of either log: the epoch, then an option of the first entry it voids."""
+    return u32(epoch) + option(None if void_from is None else u64(void_from))
+
+
 # FolderOp tags: 0 Create, 1 Grant, 2 Revoke, 3 NewEpoch. Held: 0 Read, 1 Write, 2 Admin,
 # 3 Recover, 4 Removed.
 OPS = {
-    "op.team": team(u8(2) + lst([set_owner, remove_device])),
+    "op.role.owner": team(u8(1) + set_owner),
+    "op.remove": team(u8(1) + remove_device),
     "op.genesis": team(u8(0) + ADA + string("Ada") + RECOVERY + LAPTOP),
     "op.folder": folder(u8(0) + string("notes") + lst([member(removed(9), 1000)])),
     "op.change": team(u8(1) + add_device),
     "op.recovery": team(u8(1) + replace_recovery),
     "op.role.member": team(u8(1) + set_member),
-    "op.approve": team(u8(3) + lst([rep(0x81, 32), rep(0x82, 32)])),
-    "op.withdraw": team(u8(4) + lst([rep(0x83, 32)])),
-    "op.epoch.team": team(u8(5) + u32(7)),
-    "op.confirm": team(u8(6) + rep(0x51, 16)),
+    "op.epoch.team": team(u8(2) + new_epoch(7, None)),
+    "op.void.team": team(u8(2) + new_epoch(7, 4)),
+    "op.confirm": team(u8(3) + rep(0x51, 16)),
+    "op.rules": team(u8(4) + u32(1)),
     "op.grant.read": folder(u8(1) + member(HELD["read"], None)),
     "op.grant.write": folder(u8(1) + member(HELD["write"], None)),
     "op.grant.admin": folder(u8(1) + member(HELD["admin"], None)),
     "op.grant.recover": folder(u8(1) + member(HELD["recover"], None)),
     "op.revoke": folder(u8(2) + rep(0x61, 16)),
-    "op.epoch.folder": folder(u8(3) + u32(7)),
+    "op.epoch.folder": folder(u8(3) + new_epoch(7, None)),
+    "op.void.folder": folder(u8(3) + new_epoch(7, 4)),
 }
 
 # The long ones are written as a length, their first 64 bytes and their SHA-256 (op.genesis and
 # op.folder), or as a length and their SHA-256 alone, which a tag deep inside them is held by.
 WITH_START = {"op.genesis", "op.folder"}
-WHOLE = {"op.team", "op.approve", "op.withdraw", "op.epoch.team", "op.confirm", "op.role.member",
-         "op.revoke", "op.epoch.folder"}
+WHOLE = {"op.role.owner", "op.remove", "op.role.member", "op.epoch.team", "op.void.team",
+         "op.confirm", "op.rules", "op.revoke", "op.epoch.folder", "op.void.folder"}
 
 
 def show(name, op):

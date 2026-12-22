@@ -13,9 +13,7 @@ use brain_seal::{
     Anchor, Canonical, Device, DeviceSeed, JoinSeed, Logged, Op, Payload, Position, Proposable,
     Role, Sealed, Team, TeamOp, WrapCtx, WrapKind, log_keys, open_payload, unwrap, wrap,
 };
-use brain_sync::join::{
-    Approved, Approving, Invite, JoinError, Joining, Pending, Polled, Whose, open_requests,
-};
+use brain_sync::join::{Approving, Invite, JoinError, Joining, Polled, Whose, open_requests};
 use brain_sync::{Access, Keys, Offline, State, Transport, pull};
 use brain_wire::{
     AccessState, Entry, JoinChallenge, JoinDone, JoinOpened, JoinRefuse, JoinRequest, JoinReveal,
@@ -214,10 +212,9 @@ fn a_second_computer_joins_by_two_codes() {
             }
         });
         let (approving, code) = answer(&world, &spoken, Whose::Existing(PERSON));
-        let approved = approving
+        approving
             .approve(relay, &first.state, &first.keys, &code)
             .unwrap();
-        assert!(matches!(approved, Approved::Welcome(_)));
         granted.send(()).unwrap();
     });
     assert!(reads_folder(&world, SEED), "no grant after the confirm");
@@ -249,7 +246,7 @@ fn by_hand(world: &World, by: &Computer, op: TeamOp, wraps: &[Device]) {
 
 /// Another computer asks with `seed` and does its side to the end, while the owner's side is
 /// `approving`, which has the codes.
-fn joining(world: &World, seed: [u8; 32], whose: Whose) -> Approved {
+fn joining(world: &World, seed: [u8; 32], whose: Whose) -> Welcome {
     let invite = invite(world);
     let (approve, finish, spoken) = pair();
     let relay = &world.relay;
@@ -276,9 +273,7 @@ fn joining(world: &World, seed: [u8; 32], whose: Whose) -> Approved {
 fn second_owner(world: &World) -> Computer {
     let first = &world.first;
     first.sync(&world.relay).unwrap();
-    let Approved::Welcome(_) = joining(world, SEED, Whose::New("Grace".into())) else {
-        panic!("one owner needs no second yes");
-    };
+    joining(world, SEED, Whose::New("Grace".into()));
     let grace = team(world)
         .people()
         .into_iter()
@@ -301,51 +296,10 @@ fn second_owner(world: &World) -> Computer {
 }
 
 #[test]
-fn with_two_owners_a_join_waits_for_the_second_and_resumes_from_its_bytes() {
+fn with_two_owners_one_of_them_adds_a_computer_alone() {
     let world = World::new();
-    let first = &world.first;
-    let theirs = second_owner(&world);
-
-    const THIRD: [u8; 32] = [5; 32];
-    let invite = invite(&world);
-    let (approve, finish, spoken) = pair();
-    let relay = &world.relay;
-    thread::scope(|scope| {
-        scope.spawn(move || {
-            let dir = tempfile::tempdir().unwrap();
-            let state = State::open(&dir.path().join("sync.db")).unwrap();
-            let seed = DeviceSeed::from_bytes(&THIRD);
-            let mut joining = Joining::start(relay, &invite, seed, "desk").unwrap();
-            approve.send(challenged(&mut joining, relay)).unwrap();
-            let code = finish.recv().unwrap();
-            welcomed(&mut joining, relay);
-            joining.finish(relay, &state, &code).unwrap();
-        });
-        let (approving, code) = answer(&world, &spoken, Whose::Existing(PERSON));
-        let approved = approving
-            .approve(relay, &first.state, &first.keys, &code)
-            .unwrap();
-        let Approved::Waiting(pending) = approved else {
-            panic!("a second owner was not asked");
-        };
-        assert_eq!(team(&world).computers().len(), 3);
-        let kept = pending.to_bytes();
-        let resume = || {
-            let pending = Pending::from_bytes(&kept).unwrap();
-            Approving::resume(relay, &first.state, &first.access, &first.keys, pending)
-        };
-        assert!(matches!(resume(), Err(JoinError::Refused(_))));
-
-        let proposal = team(&world).pending().remove(0);
-        let Proposable::AddDevice { device, .. } = proposal.ops[0].clone() else {
-            panic!("not the computer");
-        };
-        let yes = TeamOp::Approve {
-            proposals: vec![proposal.hash],
-        };
-        by_hand(&world, &theirs, yes, &[device]);
-        resume().unwrap();
-    });
+    second_owner(&world);
+    joining(&world, [5; 32], Whose::Existing(PERSON));
     let team = team(&world);
     assert_eq!(team.computers().len(), 4);
     // Both that joined are confirmed; the world's second computer never was.
@@ -415,9 +369,7 @@ fn a_wrong_or_missing_done_removes_the_computer_again() {
     assert_eq!(team(&world).computers().len(), 2);
 
     // A removed computer's person joins again, with new keys.
-    let Approved::Welcome(_) = joining(&world, [6; 32], Whose::Existing(PERSON)) else {
-        panic!("one owner needs no second yes");
-    };
+    joining(&world, [6; 32], Whose::Existing(PERSON));
     assert_eq!(team(&world).computers().len(), 3);
 }
 
@@ -534,38 +486,6 @@ fn the_sixth_open_request_is_refused() {
     }
     let sixth = Joining::start(&world.relay, &invite, seed(), "laptop");
     assert!(matches!(sixth, Err(JoinError::Refused(_))));
-}
-
-#[test]
-fn a_waiting_proposal_is_withdrawn_once_its_request_has_ended() {
-    let world = World::new();
-    let first = &world.first;
-    second_owner(&world);
-    let invite = invite(&world);
-    let (approve, finish, spoken) = pair();
-    let relay = &world.relay;
-    thread::scope(|scope| {
-        scope.spawn(move || {
-            let seed = DeviceSeed::from_bytes(&[5; 32]);
-            let mut joining = Joining::start(relay, &invite, seed, "desk").unwrap();
-            approve.send(challenged(&mut joining, relay)).unwrap();
-            finish.recv().unwrap();
-        });
-        let (approving, code) = answer(&world, &spoken, Whose::Existing(PERSON));
-        let approved = approving.approve(relay, &first.state, &first.keys, &code);
-        let Ok(Approved::Waiting(pending)) = approved else {
-            panic!("a second owner was not asked");
-        };
-        assert_eq!(team(&world).pending().len(), 1);
-        let admin = Computer::new(1);
-        let path = format!("join/{}/refuse", pending.request);
-        let body = JoinRefuse.to_bytes();
-        send(relay, &admin, ORG, &path, Method::Post, body);
-        let resumed = Approving::resume(relay, &first.state, &first.access, &first.keys, pending);
-        assert!(matches!(resumed, Err(JoinError::Expired)));
-    });
-    assert!(team(&world).pending().is_empty());
-    assert_eq!(team(&world).computers().len(), 3);
 }
 
 /// The relay as a computer reaches it where its answers are changed on the way.
@@ -725,7 +645,7 @@ fn by_hand_joiner(
     world: &World,
     pick: fn(&mut Device),
     swapped: bool,
-) -> Result<Approved, JoinError> {
+) -> Result<Welcome, JoinError> {
     let (approve, finish, spoken) = pair();
     let (over, ended) = channel::<()>();
     let relay = &world.relay;

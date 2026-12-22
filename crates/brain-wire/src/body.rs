@@ -5,6 +5,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use crate::{Entry, Head, Id, MOST_RECEIPT_BYTES, Reader, Refused, Right, Wire};
 
 const SOCKET_DOMAIN: &[u8] = b"brain socket v1";
+const OWNERS_DOMAIN: &[u8] = b"brain owners v1";
 
 record! {
     /// One key of a log's access list.
@@ -40,6 +41,8 @@ record! {
         pub version: u64,
         pub epoch: u32,
         pub keys: Vec<Listed>,
+        /// Of the last `Owners` the team object took, 0 before the first.
+        pub number: u64,
     }
 }
 
@@ -294,11 +297,6 @@ empty! {
     pub struct JoinRefuse;
 }
 
-empty! {
-    /// An approver keeping a request open for a day, while a second owner is asked.
-    pub struct JoinHold;
-}
-
 record! {
     /// The number the relay gave a join request.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -344,11 +342,9 @@ record! {
 }
 
 tagged! {
-    /// What a recovery key or an owner asks of a recovery.
+    /// What a recovery key asks of a recovery. Its release is an `Owners` once the delay is over.
     pub enum RecoveryAct {
         Started = 0,
-        Veto = 1,
-        Release = 2,
     }
 }
 
@@ -357,5 +353,61 @@ record! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct RecoveryState {
         pub release_ms: Option<u64>,
+        /// Of the last `Owners` the team object took, which a new computer cannot otherwise learn.
+        pub number: u64,
+    }
+}
+
+record! {
+    /// `POST /owners`: which keys are `Admin` and which one is `Recover` on the team log, and through
+    /// it on every folder log. `number` is one above the last one taken and `at_ms` is on the
+    /// relay's clock, so a signature is used once.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Owners {
+        pub number: u64,
+        pub admins: Vec<[u8; 32]>,
+        pub recovery: [u8; 32],
+        pub at_ms: u64,
+        /// By the access key listed as `Recover` when it is sent, not the one it sets.
+        pub kit_signature: [u8; 64],
+    }
+}
+
+impl Owners {
+    /// The body with `kit_signature` made by `kit` over the other fields, whatever it held.
+    pub fn sign(self, kit: &SigningKey, org: Id) -> Owners {
+        let kit_signature = kit.sign(&self.message(org)).to_bytes();
+        Owners {
+            kit_signature,
+            ..self
+        }
+    }
+
+    pub fn verify(&self, kit: &[u8; 32], org: Id) -> Result<(), Refused> {
+        crate::verify_raw(kit, &self.message(org), &self.kit_signature)
+    }
+
+    fn message(&self, org: Id) -> Vec<u8> {
+        let mut out = Vec::new();
+        OWNERS_DOMAIN.to_vec().put(&mut out);
+        org.put(&mut out);
+        self.number.put(&mut out);
+        self.admins.put(&mut out);
+        self.recovery.put(&mut out);
+        self.at_ms.put(&mut out);
+        out
+    }
+}
+
+record! {
+    /// What the team object tells a folder object: the keys that are `Admin` and `Recover` on the
+    /// team log. `number` is of the last `Owners` it took and `version` is the team log's access
+    /// version: a folder ignores one older in either than what it holds.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct TeamKeys {
+        pub number: u64,
+        pub version: u64,
+        pub admins: Vec<[u8; 32]>,
+        pub recovery: [u8; 32],
     }
 }

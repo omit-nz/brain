@@ -75,7 +75,6 @@ fn join_step(what: What) -> Option<&'static str> {
         PostWelcome(_) => Some("welcome"),
         PostDone(_) => Some("done"),
         PostRefuse(_) => Some("refuse"),
-        HoldJoin(_) => Some("hold"),
     }
 }
 
@@ -102,7 +101,6 @@ fn a_route_added_to_what_does_not_compile_until_it_is_placed_among_the_join_step
         PostWelcome(1),
         PostDone(1),
         PostRefuse(1),
-        HoldJoin(1),
         PostRecovery,
         GetRecovery,
     ]
@@ -119,8 +117,7 @@ fn a_route_added_to_what_does_not_compile_until_it_is_placed_among_the_join_step
             "reveal",
             "welcome",
             "done",
-            "refuse",
-            "hold"
+            "refuse"
         ]
     );
 }

@@ -20,6 +20,7 @@ fn an_admin_reads_the_access_list_as_it_stands() {
         version: 1,
         epoch: 1,
         keys,
+        number: 0,
     };
     assert_eq!(AccessState::from_bytes(&body(then)).unwrap(), state);
 }

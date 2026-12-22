@@ -1,4 +1,4 @@
-//! A team recovered with the kit, after the relay's delay and unless an owner vetoes it.
+//! A team recovered with the kit, after the relay's delay.
 
 use anyhow::Result;
 use brain_wire::RecoveryState;
@@ -9,12 +9,6 @@ use crate::transport::Transport;
 /// Starts a recovery with the kit's key; every member is told while it waits.
 pub fn start(transport: &dyn Transport, access: &Access, keys: &Keys) -> Result<RecoveryState> {
     let _ = (transport, access, keys);
-    todo!("Task 16")
-}
-
-/// An owner ends it.
-pub fn veto(transport: &dyn Transport, access: &Access) -> Result<RecoveryState> {
-    let _ = (transport, access);
     todo!("Task 16")
 }
 

@@ -19,7 +19,7 @@ use brain_platform::fs::{Lock, Privacy, create_dir_private, remove, rename_withi
 use brain_seal::DeviceSeed;
 use brain_seal::codes::hides;
 use brain_sync::SyncError;
-use brain_sync::join::{Approved, Approving, Invite, Joining, Polled, Whose, open_requests};
+use brain_sync::join::{Approving, Invite, Joining, Polled, Whose, open_requests};
 use brain_sync::keys::TICKET_ITEM;
 use brain_sync::{Keys, State, Timer, Waiter, team};
 use brain_wire::{Id, Ticket};
@@ -645,10 +645,8 @@ fn approve(dirs: &Dirs, net: &Net) -> Result<String> {
         approving.decline(transport.as_ref())?;
         return Ok("not now: nothing was added".into());
     };
-    match approving.approve(transport.as_ref(), &state, &keys, &code)? {
-        Approved::Welcome(_) => Ok(format!("{name}'s computer joined the team")),
-        Approved::Waiting(_) => Ok(format!("{name}'s computer waits for a second owner's yes")),
-    }
+    approving.approve(transport.as_ref(), &state, &keys, &code)?;
+    Ok(format!("{name}'s computer joined the team"))
 }
 
 fn share(dirs: &Dirs, net: &Net, folder: &str, people: &[String]) -> Result<String> {

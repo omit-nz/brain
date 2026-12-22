@@ -118,7 +118,7 @@ impl TeamLog {
 
     pub fn entry(&self, by: &Pc, op: TeamOp, clear: Clear) -> Entry {
         let epoch = match op {
-            TeamOp::NewEpoch { epoch } => epoch,
+            TeamOp::NewEpoch { epoch, .. } => epoch,
             _ => self.team.epoch(),
         };
         entry(ORG, self.seq + 1, epoch, by, Op::Team(op), clear)

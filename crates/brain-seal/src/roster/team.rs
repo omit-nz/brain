@@ -1,7 +1,5 @@
 //! The state of a team log: who is in the team, which computers they have, who may do what, and
-//! what waits for a second owner's yes. One `apply` per entry, in log order.
-
-mod propose;
+//! what only the recovery kit gives. One `apply` per entry, in log order.
 
 use crate::roster::check::{self, Last, rule};
 use crate::roster::{Device, Held, Op, Proposable, Role, TeamOp};
@@ -47,14 +45,6 @@ pub struct Removed {
     pub until_seq: u64,
 }
 
-/// A `Propose` entry that no `Approve`, `Withdraw` or failing operation has ended yet.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Proposal {
-    pub hash: [u8; 32],
-    pub by: Id,
-    pub ops: Vec<Proposable>,
-}
-
 /// Who signed an entry.
 #[derive(Debug, Clone, Copy)]
 enum Signer {
@@ -83,7 +73,6 @@ pub struct Team {
     retired: Vec<Device>,
     /// Every computer that was ever an owner's, which may have made a folder.
     ever_owners: Vec<Device>,
-    pending: Vec<Proposal>,
 }
 
 /// Whether two records share an id or a key.
@@ -143,7 +132,6 @@ impl Team {
             removed: Vec::new(),
             retired: Vec::new(),
             ever_owners: vec![first.clone()],
-            pending: Vec::new(),
         })
     }
 
@@ -159,29 +147,26 @@ impl Team {
         let Op::Team(team_op) = &op.op else {
             return rule("kind");
         };
+        check::unapproved(op)?;
         self.last.precedes(position, self.org, self.org)?;
         let (signer, identity) = self.signer(op.by)?;
         op.verify(identity, position, clear)?;
         self.authorise(signer, team_op)?;
         let starts = match team_op {
-            TeamOp::NewEpoch { epoch } => Some(*epoch),
+            TeamOp::NewEpoch { epoch, .. } => Some(*epoch),
             _ => None,
         };
         check::epoch(self.epoch, starts, position, clear)?;
 
         // Checked whole on a copy, so a refused entry changes nothing.
         let mut next = self.clone();
-        let recipients = next.take(signer, team_op, position.seq, hash)?;
+        let recipients = next.take(signer, team_op, position.seq)?;
         check::wraps(clear, recipients)?;
         next.last = Last {
             seq: position.seq,
             hash,
         };
         next.note_owners();
-        // Only a change to who is listed can leave a pending one impossible.
-        if matches!(team_op, TeamOp::Change(_) | TeamOp::Approve { .. }) {
-            next.lapse(position.seq);
-        }
         *self = next;
         Ok(())
     }
@@ -205,12 +190,11 @@ impl Team {
     }
 
     /// Who may write what: owners everything, members nothing, and the recovery kit only what
-    /// gets a team back. With two or more owners some changes also wait for a second yes.
+    /// gets a team back. With two or more owners, what could shut one out is not written alone.
     fn authorise(&self, signer: Signer, op: &TeamOp) -> Result<(), Refused> {
         match (signer, op) {
             (_, TeamOp::Genesis { .. }) => rule("genesis"),
             (Signer::Member, _) => rule("not an owner"),
-            (Signer::Kit, TeamOp::Approve { .. }) => Ok(()),
             (Signer::Kit, TeamOp::Change(Proposable::ReplaceRecovery { .. })) => Ok(()),
             (Signer::Kit, TeamOp::Change(Proposable::AddDevice { person, .. }))
                 if self.role(*person) == Some(Role::Owner) =>
@@ -226,19 +210,20 @@ impl Team {
                 _,
             ) => rule("unconfirmed"),
             (Signer::Owner { device, person, .. }, TeamOp::Change(change))
-                if self.owners() >= 2 && self.needs_second(change, device, person) =>
+                if self.owners() >= 2 && self.needs_kit(change, device, person) =>
             {
-                rule("second yes")
+                rule("kit approval")
             }
             (Signer::Owner { .. }, _) => Ok(()),
         }
     }
 
-    fn needs_second(&self, change: &Proposable, by: Id, by_person: Id) -> bool {
+    fn needs_kit(&self, change: &Proposable, by: Id, by_person: Id) -> bool {
         match change {
-            Proposable::AddDevice { .. } | Proposable::ReplaceRecovery { .. } => true,
+            Proposable::AddDevice { .. } => false,
+            Proposable::ReplaceRecovery { .. } => true,
             Proposable::SetRole { person, role } => {
-                *role == Role::Owner || self.role(*person) == Some(Role::Owner)
+                *role != Role::Owner && self.role(*person) == Some(Role::Owner)
             }
             Proposable::RemoveDevice { device } => self.computer(*device).is_some_and(|target| {
                 self.role(target.person) == Some(Role::Owner)
@@ -250,13 +235,7 @@ impl Team {
     }
 
     /// Writes an authorised operation into the state and says how many new recipients it has.
-    fn take(
-        &mut self,
-        signer: Signer,
-        op: &TeamOp,
-        seq: u64,
-        hash: [u8; 32],
-    ) -> Result<usize, Refused> {
+    fn take(&mut self, signer: Signer, op: &TeamOp, seq: u64) -> Result<usize, Refused> {
         match op {
             TeamOp::Change(change) => {
                 let adder = match signer {
@@ -265,7 +244,7 @@ impl Team {
                 };
                 self.change(change, adder, seq)
             }
-            TeamOp::NewEpoch { epoch } => {
+            TeamOp::NewEpoch { epoch, .. } => {
                 self.epoch = *epoch;
                 Ok(self.computers.len() + 1)
             }
@@ -284,17 +263,12 @@ impl Team {
                 self.adders.retain(|(added, _)| added != device);
                 Ok(0)
             }
-            TeamOp::Propose { ops } => match signer {
-                Signer::Owner { device, .. } => self.propose(device, ops, seq, hash),
-                Signer::Member | Signer::Kit => rule("recovery key"),
-            },
-            TeamOp::Approve { proposals } => self.approve(signer, proposals, seq),
-            TeamOp::Withdraw { proposals } => self.withdraw(signer, proposals),
+            TeamOp::Rules { .. } => rule("rules"),
             TeamOp::Genesis { .. } => rule("genesis"),
         }
     }
 
-    /// One change, written alone or approved. `adder` is the computer that asked for it, none for
+    /// One change. `adder` is the computer that asked for it, none for
     /// the recovery kit, whose additions are born confirmed.
     fn change(
         &mut self,
@@ -473,9 +447,5 @@ impl Team {
     /// The recovery kit's computer.
     pub fn kit(&self) -> &Device {
         &self.kit
-    }
-
-    pub fn pending(&self) -> Vec<Proposal> {
-        self.pending.clone()
     }
 }

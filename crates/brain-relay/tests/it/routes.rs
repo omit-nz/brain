@@ -35,7 +35,6 @@ fn every_route_has_one_path() {
         (Post, "/join/7/welcome", What::PostWelcome(7)),
         (Post, "/join/7/done", What::PostDone(7)),
         (Post, "/join/7/refuse", What::PostRefuse(7)),
-        (Post, "/join/7/hold", What::HoldJoin(7)),
         (Post, "/recovery", What::PostRecovery),
         (Get, "/recovery", What::GetRecovery),
     ];

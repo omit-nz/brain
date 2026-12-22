@@ -1,8 +1,8 @@
 //! The payload of an entry and the two things it is signed as, against DESIGN.md.
 
 use brain_seal::{
-    Act, ActorKind, Canonical, Change, Changes, Clear, DeviceSeed, Error, FolderOp, IdentityKey,
-    IdentitySignature, Op, Payload, Position, Sealed, SignedChanges, SignedOp, TeamOp,
+    Act, ActorKind, Approval, Canonical, Change, Changes, Clear, DeviceSeed, Error, FolderOp,
+    IdentityKey, IdentitySignature, Op, Payload, Position, Sealed, SignedChanges, SignedOp, TeamOp,
 };
 
 use crate::control::assert_summary;
@@ -28,7 +28,10 @@ fn clear() -> Clear {
 }
 
 fn op() -> Op {
-    Op::Team(TeamOp::NewEpoch { epoch: 7 })
+    Op::Team(TeamOp::NewEpoch {
+        epoch: 7,
+        void_from: None,
+    })
 }
 
 fn changes() -> Changes {
@@ -102,6 +105,7 @@ fn signed_op(signature: IdentitySignature) -> SignedOp {
         op: op(),
         by: [0x51; 16],
         signature,
+        approvals: Vec::new(),
     }
 }
 
@@ -109,6 +113,18 @@ fn signed_changes(signature: IdentitySignature) -> SignedChanges {
     SignedChanges {
         changes: changes(),
         signature,
+    }
+}
+
+/// The fake one with `n` approvals.
+fn approved(n: usize) -> SignedOp {
+    let yes = Approval {
+        by: [0x56; 16],
+        signature: fake(),
+    };
+    SignedOp {
+        approvals: vec![yes; n],
+        ..signed_op(fake())
     }
 }
 
@@ -123,6 +139,7 @@ fn every_payload_part_has_the_encoding_design_writes() {
     };
     assert_eq!(payload.to_bytes(), vector("payload"));
     assert_summary("signed_op.fake", &signed_op(fake()).to_bytes());
+    assert_summary("signed_op.approved", &approved(1).to_bytes());
     assert_summary("signed_changes.fake", &signed_changes(fake()).to_bytes());
     assert_summary("sealed.op", &Sealed::Op(signed_op(fake())).to_bytes());
     assert_summary(
@@ -190,7 +207,10 @@ fn a_signature_holds_only_in_its_place_and_for_its_body() {
         ..op.clone()
     };
     let body = SignedOp {
-        op: Op::Folder(FolderOp::NewEpoch { epoch: 7 }),
+        op: Op::Folder(FolderOp::NewEpoch {
+            epoch: 7,
+            void_from: None,
+        }),
         ..op.clone()
     };
     let changes = SignedChanges::new(changes(), &key(), &position(), &clear());
@@ -238,6 +258,56 @@ fn an_operations_signature_is_not_a_batch_of_changes_signature() {
     );
 }
 
+#[test]
+fn an_approval_signs_what_the_operation_does_and_fits_no_other() {
+    let place = position();
+    let public = key().public();
+    let mut op = SignedOp::new(op(), [0x51; 16], &key(), &place, &clear());
+    op.approve([0x56; 16], &key(), &place, &clear());
+    let made = op.approvals[0].clone();
+    let elsewhere = Approval {
+        by: [0x56; 16],
+        signature: signature("approval.signature"),
+    };
+    // Ed25519 is deterministic; ML-DSA is hedged, so only the Ed25519 half is compared.
+    assert_eq!(made.signature.ed25519, elsewhere.signature.ed25519);
+    for approval in [&made, &elsewhere] {
+        assert_eq!(
+            op.verify_approval(approval, &public, &place, &clear()),
+            Ok(())
+        );
+    }
+    let next = Position { seq: 6, ..place };
+    let other_signer = SignedOp {
+        by: [0x52; 16],
+        ..op.clone()
+    };
+    let as_approval = Approval {
+        signature: op.signature.clone(),
+        ..made.clone()
+    };
+    let refused = [
+        op.verify_approval(&made, &public, &next, &clear()),
+        op.verify_approval(&made, &public, &place, &Clear::default()),
+        other_signer.verify_approval(&made, &public, &place, &clear()),
+        op.verify_approval(&as_approval, &public, &place, &clear()),
+    ];
+    assert_eq!(refused, [Err(Error::Signature); 4]);
+    // Nor is an approval the operation's own signature.
+    op.signature = made.signature;
+    assert_eq!(op.verify(&public, &place, &clear()), Err(Error::Signature));
+}
+
+#[test]
+fn an_operation_holds_at_most_two_approvals() {
+    for n in 0..=2 {
+        let op = approved(n);
+        assert_eq!(SignedOp::from_bytes(&op.to_bytes()), Ok(op));
+    }
+    let three = approved(3).to_bytes();
+    assert_eq!(SignedOp::from_bytes(&three), Err(Error::Malformed));
+}
+
 fn every_sealed() -> Vec<Sealed> {
     vec![
         Sealed::Op(signed_op(fake())),
@@ -268,7 +338,7 @@ fn every_payload_part_reads_back_and_refuses_what_is_not_it() {
         assert_eq!(Payload::from_bytes(&payload.to_bytes()), Ok(payload));
     }
     let mut suite = signed_op(fake()).to_bytes();
-    let at = suite.len() - 3374;
+    let at = suite.len() - 3374 - 4;
     suite[at] = 0;
     assert_eq!(SignedOp::from_bytes(&suite), Err(Error::Suite));
 }

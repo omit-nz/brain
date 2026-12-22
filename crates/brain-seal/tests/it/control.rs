@@ -56,18 +56,6 @@ fn assert_hash(name: &str, bytes: &[u8]) {
     );
 }
 
-fn team_propose() -> Op {
-    Op::Team(TeamOp::Propose {
-        ops: vec![
-            Proposable::SetRole {
-                person: [0x71; 16],
-                role: Role::Owner,
-            },
-            Proposable::RemoveDevice { device: [0x51; 16] },
-        ],
-    })
-}
-
 fn genesis() -> Op {
     Op::Team(TeamOp::Genesis {
         person: [0x71; 16],
@@ -86,7 +74,6 @@ fn folder_create() -> Op {
 
 #[test]
 fn every_operation_has_the_encoding_design_writes() {
-    assert_eq!(team_propose().to_bytes(), vector("op.team"));
     assert_summary("op.genesis", &genesis().to_bytes());
     assert_summary("op.folder", &folder_create().to_bytes());
 }
@@ -109,7 +96,26 @@ fn every_tag_has_the_encoding_design_writes() {
     let change = |proposable| Op::Team(TeamOp::Change(proposable));
     let team = |op| Op::Team(op);
     let folder = |op| Op::Folder(op);
+    let epoch = |void_from| TeamOp::NewEpoch {
+        epoch: 7,
+        void_from,
+    };
+    let folder_epoch = |void_from| FolderOp::NewEpoch {
+        epoch: 7,
+        void_from,
+    };
     let whole = [
+        (
+            "op.role.owner",
+            change(Proposable::SetRole {
+                person: [0x71; 16],
+                role: Role::Owner,
+            }),
+        ),
+        (
+            "op.remove",
+            change(Proposable::RemoveDevice { device: [0x51; 16] }),
+        ),
         (
             "op.role.member",
             change(Proposable::SetRole {
@@ -117,22 +123,13 @@ fn every_tag_has_the_encoding_design_writes() {
                 role: Role::Member,
             }),
         ),
-        (
-            "op.approve",
-            team(TeamOp::Approve {
-                proposals: vec![[0x81; 32], [0x82; 32]],
-            }),
-        ),
-        (
-            "op.withdraw",
-            team(TeamOp::Withdraw {
-                proposals: vec![[0x83; 32]],
-            }),
-        ),
-        ("op.epoch.team", team(TeamOp::NewEpoch { epoch: 7 })),
+        ("op.epoch.team", team(epoch(None))),
+        ("op.void.team", team(epoch(Some(4)))),
         ("op.confirm", team(TeamOp::Confirm { device: [0x51; 16] })),
+        ("op.rules", team(TeamOp::Rules { version: 1 })),
         ("op.revoke", folder(FolderOp::Revoke { device: [0x61; 16] })),
-        ("op.epoch.folder", folder(FolderOp::NewEpoch { epoch: 7 })),
+        ("op.epoch.folder", folder(folder_epoch(None))),
+        ("op.void.folder", folder(folder_epoch(Some(4)))),
     ];
     for (name, op) in whole {
         assert_eq!(op.to_bytes(), vector(name), "{name}");
@@ -162,7 +159,7 @@ fn every_tag_has_the_encoding_design_writes() {
 
 fn every_variant() -> Vec<Op> {
     let (a, b) = (device(1, "a", 2, 3, 4), member());
-    let proposals = [
+    let changes = [
         Proposable::AddDevice {
             person: [5; 16],
             name: "Bo".into(),
@@ -176,15 +173,15 @@ fn every_variant() -> Vec<Op> {
         Proposable::ReplaceRecovery { device: a },
     ];
     let team = [
-        TeamOp::Change(proposals[0].clone()),
-        TeamOp::Propose {
-            ops: proposals.to_vec(),
+        TeamOp::NewEpoch {
+            epoch: u32::MAX,
+            void_from: None,
         },
-        TeamOp::Approve {
-            proposals: vec![[8; 32], [9; 32]],
+        TeamOp::NewEpoch {
+            epoch: 2,
+            void_from: Some(u64::MAX),
         },
-        TeamOp::Withdraw { proposals: vec![] },
-        TeamOp::NewEpoch { epoch: u32::MAX },
+        TeamOp::Rules { version: u32::MAX },
         TeamOp::Confirm { device: [10; 16] },
     ];
     let rights = [
@@ -203,11 +200,19 @@ fn every_variant() -> Vec<Op> {
     });
     [genesis(), folder_create()]
         .into_iter()
+        .chain(changes.map(|change| Op::Team(TeamOp::Change(change))))
         .chain(team.into_iter().map(Op::Team))
         .chain(folder.into_iter().map(Op::Folder))
         .chain([
             Op::Folder(FolderOp::Revoke { device: [11; 16] }),
-            Op::Folder(FolderOp::NewEpoch { epoch: 2 }),
+            Op::Folder(FolderOp::NewEpoch {
+                epoch: 2,
+                void_from: None,
+            }),
+            Op::Folder(FolderOp::NewEpoch {
+                epoch: 2,
+                void_from: Some(7),
+            }),
         ])
         .collect()
 }
@@ -247,13 +252,8 @@ fn a_cut_short_or_trailing_encoding_is_refused() {
 fn an_unknown_tag_a_false_count_and_a_bad_string_are_refused() {
     let bad = |bytes: &[u8]| Op::from_bytes(bytes).map(drop);
     assert_eq!(bad(&[2]), Err(Error::Malformed));
-    assert_eq!(bad(&[0, 7]), Err(Error::Malformed));
+    assert_eq!(bad(&[0, 5]), Err(Error::Malformed));
     assert_eq!(bad(&[1, 4]), Err(Error::Malformed));
-    // A `Propose` that promises 4 billion proposals in the bytes it has.
-    assert_eq!(
-        bad(&[0, 2, 0xff, 0xff, 0xff, 0xff, 0]),
-        Err(Error::Malformed)
-    );
     // A `Create` whose name is 4 billion bytes long, then one that is not UTF-8.
     assert_eq!(bad(&[1, 0, 0xff, 0xff, 0xff, 0xff]), Err(Error::Malformed));
     assert_eq!(

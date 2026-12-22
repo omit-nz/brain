@@ -2,7 +2,7 @@
 //! of a good `done`, each held sealed. The relay reads none of their contents.
 
 use brain_wire::{
-    Challenged, JoinChallenge, JoinDone, JoinHold, JoinOpened, JoinRefuse, JoinRequest, JoinReveal,
+    Challenged, JoinChallenge, JoinDone, JoinOpened, JoinRefuse, JoinRequest, JoinReveal,
     JoinState, JoinWelcome, Joins, Refused, Request, Right, Wire,
 };
 
@@ -17,9 +17,6 @@ pub const MOST_OPEN: usize = 5;
 
 /// The most the body of one join step may be, the four bytes of a sealed part's length included.
 pub const MESSAGE_CAP: usize = 16384;
-
-/// How long an approver may hold a request open while a second owner is asked.
-pub const HOLD_MS: u64 = 86_400_000;
 
 /// How long a request waits for a challenge.
 const UNANSWERED_MS: u64 = 1_800_000;
@@ -45,11 +42,7 @@ pub(crate) fn serve(db: &dyn Sql, now_ms: u64, what: What, req: &Request) -> Res
     }
     let admin = matches!(
         what,
-        What::GetJoinList
-            | What::PostChallenge(_)
-            | What::PostWelcome(_)
-            | What::PostRefuse(_)
-            | What::HoldJoin(_)
+        What::GetJoinList | What::PostChallenge(_) | What::PostWelcome(_) | What::PostRefuse(_)
     );
     if admin && right_of(db, now_ms, &signed.key)? != Some(Right::Admin) {
         return Ok(refusal(Refused::Unlisted));
@@ -92,14 +85,13 @@ fn step(db: &dyn Sql, now_ms: u64, signer: [u8; 32], what: What, body: &[u8]) ->
         What::PostWelcome(n) => welcome(db, now_ms, signer, n, &decoded!(JoinWelcome)),
         What::PostDone(n) => done(db, now_ms, signer, n, &decoded!(JoinDone)),
         What::PostRefuse(n) => refuse(db, now_ms, signer, n, decoded!(JoinRefuse)),
-        What::HoldJoin(n) => hold(db, now_ms, signer, n, decoded!(JoinHold)),
         _ => Ok(refusal(Refused::NotFound)),
     }
 }
 
 /// An empty reply to a step that was taken.
 fn taken() -> Then {
-    reply(200, &JoinHold)
+    reply(200, &JoinRefuse)
 }
 
 const COLUMNS: &str = "n, key, request, opened_ms, expires_ms, refused, challenged, reveal, \
@@ -337,20 +329,5 @@ pub fn refuse(
         return Ok(refusal(Refused::Conflict));
     }
     db.exec("UPDATE joins SET refused = 1 WHERE n = ?", &[int(n)])?;
-    Ok(taken())
-}
-
-/// `POST /join/{n}/hold`, from the Admin that challenged, once the joiner has revealed: keeps the
-/// request open until `HOLD_MS` after the challenge, however often it is asked.
-pub fn hold(db: &dyn Sql, now_ms: u64, signer: [u8; 32], n: u64, hold: JoinHold) -> Result<Then> {
-    let _ = hold;
-    let state = match challenged_by(find(db, n)?, now_ms, signer) {
-        Ok(state) => state,
-        Err(refused) => return Ok(refusal(refused)),
-    };
-    let (Some(challenged), Some(_), None) = (state.challenged, state.reveal, state.welcome) else {
-        return Ok(refusal(Refused::Conflict));
-    };
-    expire_at(db, n, challenged.at_ms.saturating_add(HOLD_MS))?;
     Ok(taken())
 }
