@@ -55,18 +55,25 @@ pub enum Drift {
     Gone,
 }
 
+/// The floor file of `folder`; none only where nothing is there.
 pub(crate) fn read_file(folder: &Path) -> Option<File> {
     let file = folder.join(FILE);
-    let meta = fs::symlink_metadata(&file).ok()?;
+    let unreadable = || File {
+        hash: Sha256::digest(b"unreadable").to_vec(),
+        floor: None,
+    };
+    let meta = match fs::symlink_metadata(&file) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        // Whether one is there cannot be told.
+        Err(_) => return Some(unreadable()),
+    };
     if meta.file_type().is_symlink() || meta.len() > MAX_FILE {
         let hash = Sha256::digest(format!("unreadable:{}", meta.len()).as_bytes()).to_vec();
         return Some(File { hash, floor: None });
     }
     let Ok(bytes) = fs::read(&file) else {
-        return Some(File {
-            hash: Sha256::digest(b"unreadable").to_vec(),
-            floor: None,
-        });
+        return Some(unreadable());
     };
     let floor = std::str::from_utf8(&bytes)
         .ok()
