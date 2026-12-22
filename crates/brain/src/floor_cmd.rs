@@ -283,7 +283,10 @@ pub fn set(
         tier: Some(wish.tier),
         providers: wish.providers.clone(),
         people: wish.people.clone(),
-        id: floor::read(&place.dir(&vault)).id,
+        // Read as `accept` reads it: a file it would refuse names no id.
+        id: outside_floor_file(&place.dir(&vault))
+            .ok()
+            .and_then(|there| there.id),
     };
     plain_words(&wanted)?;
     // The id this folder's floor was known by, which a copy of the folder holds too.
@@ -480,10 +483,14 @@ fn drifted(
     vault: &Path,
     indexes: &[PathBuf],
 ) -> anyhow::Result<Vec<(String, Drift, bool)>> {
+    // The others hold no file to accept.
+    let accepts = |how| matches!(how, Drift::Unaccepted | Drift::Changed);
     let mut out = Vec::new();
     for (folder, how) in index.floor_drift()? {
-        let takes =
-            matches!(how, Drift::Unaccepted | Drift::Changed) && index.accept_takes(&folder)?;
+        let takes = accepts(how)
+            && index
+                .accept_takes(&folder)?
+                .is_some_and(|floor| plain_words(&floor).is_ok());
         out.push((folder, how, takes));
     }
     if !floors_enabled() {
@@ -493,12 +500,18 @@ fn drifted(
     // One that is not there, or is a link, is not shown to a model, so it closes nothing.
     let outside = |f: &&PathBuf| is_folder(f) && floored_in_vault(vault, f).is_none();
     for folder in indexes.iter().filter(outside) {
-        let Some(how) = store.outside_floor(folder)?.1 else {
-            continue;
+        let how = match normalise(folder) {
+            Some(_) => store.outside_floor(folder)?.1,
+            // A path brain cannot compare has no record to read, and is shown to no caller.
+            None => Some(Drift::Unreadable),
         };
+        let Some(how) = how else { continue };
         // Only a file brain reads is one `accept` takes, and it refuses what this refuses.
-        let takes = outside_floor_file(folder)
-            .is_ok_and(|floor| index.refuse_shared_id_outside(folder, &floor).is_ok());
+        let takes = accepts(how)
+            && outside_floor_file(folder).is_ok_and(|floor| {
+                plain_words(&floor).is_ok()
+                    && index.refuse_shared_id_outside(folder, &floor).is_ok()
+            });
         out.push((folder.display().to_string(), how, takes));
     }
     Ok(out)

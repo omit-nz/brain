@@ -492,17 +492,18 @@ impl Index {
         Ok(tx.commit()?)
     }
 
-    /// Whether `accept` would take the floor file `folder` holds: it has an id, and no other
-    /// folder holds that id at another floor.
-    pub fn accept_takes(&self, folder: &str) -> anyhow::Result<bool> {
+    /// The floor `accept` would take from the file `folder` holds, if any: it has an id, and no
+    /// other folder holds that id at another floor.
+    pub fn accept_takes(&self, folder: &str) -> anyhow::Result<Option<Floor>> {
         let (_, root) = self.here()?;
         let found = find_floors(&root);
         let file = found.folders.get(&key(folder)).and_then(|at| read_key(at));
         match file.and_then(|file| file.floor) {
-            Some(floor) if floor.id.is_some() => {
-                Ok(self.held_elsewhere(folder, &floor)?.is_empty())
-            }
-            _ => Ok(false),
+            Some(floor) if floor.id.is_some() => Ok(self
+                .held_elsewhere(folder, &floor)?
+                .is_empty()
+                .then_some(floor)),
+            _ => Ok(None),
         }
     }
 
