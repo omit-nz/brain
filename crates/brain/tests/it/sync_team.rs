@@ -412,6 +412,11 @@ fn the_owner_pass_revokes_a_computer_the_team_removed_and_rotates() {
 
 /// The keys of `log` as the first computer reads them.
 fn keys_of(world: &World, log: Id) -> Vec<(u32, EpochKey)> {
+    keys_opened_by(world, log, &world.first)
+}
+
+/// The keys of `log` that `computer` can open from every entry the log holds.
+fn keys_opened_by(world: &World, log: Id, computer: &Computer) -> Vec<(u32, EpochKey)> {
     let page: Page = get(&world.relay, &world.first, log, "entries?after=0");
     let read: Vec<(Vec<u8>, Payload)> = page
         .entries
@@ -430,7 +435,7 @@ fn keys_of(world: &World, log: Id) -> Vec<(u32, EpochKey)> {
         })
         .collect();
     let team = team(world);
-    log_keys(&logged, &world.first.keys.seed, ORG.0, &Anchor::Team(&team)).unwrap()
+    log_keys(&logged, &computer.keys.seed, ORG.0, &Anchor::Team(&team)).unwrap()
 }
 
 /// Revokes `computer` from `log` alone, as the first computer, by hand.
@@ -735,18 +740,20 @@ fn a_rotation_writes_a_new_key_the_removed_computer_cannot_open() {
     assert_eq!(keys_of(w, log).len(), 2, "both epochs open to the owner");
 }
 
-/// The relay, taking the first `most` commits and out of reach for every one after them.
+/// The relay, taking the first `most` commits to `log` and out of reach for every one after them.
 struct CutAfter<'a> {
     relay: &'a Relay,
+    log: Id,
     most: usize,
     commits: AtomicUsize,
 }
 
 impl<'a> CutAfter<'a> {
-    fn new(relay: &'a Relay, most: usize) -> CutAfter<'a> {
+    fn new(relay: &'a Relay, log: Id, most: usize) -> CutAfter<'a> {
         let commits = AtomicUsize::new(0);
         CutAfter {
             relay,
+            log,
             most,
             commits,
         }
@@ -755,7 +762,8 @@ impl<'a> CutAfter<'a> {
 
 impl Transport for CutAfter<'_> {
     fn send(&self, req: Request) -> Result<Response, Offline> {
-        let commit = req.method == Method::Post && req.path.ends_with("/entries");
+        let commit = req.method == Method::Post
+            && req.path.ends_with(&format!("{}/entries", self.log.hex()));
         if commit && self.commits.fetch_add(1, Ordering::SeqCst) >= self.most {
             return Err(Offline);
         }
@@ -815,7 +823,7 @@ fn a_removal_cut_short_leaves_no_computer_of_the_person_receiving() {
         for computer in [&t.bea, &t.bea2] {
             reads(w, computer, log).unwrap();
         }
-        let cut = CutAfter::new(&w.relay, most);
+        let cut = CutAfter::new(&w.relay, log, most);
         let (by, bea) = (&w.first, Id(BEA));
         remove_from_folder(&by.state, &cut, &by.access, &by.keys, bea, log).unwrap();
         both_are_out(&t, log, most);
@@ -831,7 +839,7 @@ fn a_removal_that_never_reached_the_relay_removes_no_one_and_is_asked_again() {
         reads(w, computer, log).unwrap();
     }
     let (by, bea) = (&w.first, Id(BEA));
-    let cut = CutAfter::new(&w.relay, 0);
+    let cut = CutAfter::new(&w.relay, log, 0);
     let first = remove_from_folder(&by.state, &cut, &by.access, &by.keys, bea, log).unwrap();
     assert_eq!((first.done, first.waiting), (vec![], vec![log]));
     assert_eq!(access(w, log).epoch, 1);
@@ -856,12 +864,52 @@ fn an_owner_pass_cut_short_leaves_no_removed_computer_receiving() {
             let device = computer.id;
             by_hand(w, TeamOp::Change(Proposable::RemoveDevice { device }), &[]);
         }
-        let cut = CutAfter::new(&w.relay, most);
+        let cut = CutAfter::new(&w.relay, log, most);
         let mut p = party(w, &w.first);
         p.transport = &cut;
         let _ = team::owner_pass(&p);
         both_are_out(&t, log, most);
     }
+}
+
+#[test]
+fn a_replaced_kit_is_given_no_new_key_when_a_computer_goes_with_it() {
+    let t = team3();
+    let w = &t.world;
+    let (log, _dir) = share(&t, &["Bea"]);
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    let epochs = |computer: &Computer| -> Vec<u32> {
+        let keys = keys_opened_by(w, log, computer);
+        keys.into_iter().map(|(epoch, _)| epoch).collect()
+    };
+    assert_eq!(epochs(&w.kit), [1]);
+    let new_kit = teammate(w, 13);
+    let device = t.bea2.id;
+    by_hand(w, TeamOp::Change(Proposable::RemoveDevice { device }), &[]);
+    let device = new_kit.device();
+    let replace = Proposable::ReplaceRecovery { device };
+    by_hand(w, TeamOp::Change(replace), &[new_kit.device()]);
+
+    // Stopped after its first commit, which must be the one that gives out no new key.
+    let cut = CutAfter::new(&w.relay, log, 1);
+    let mut p = party(w, &w.first);
+    p.transport = &cut;
+    let _ = team::owner_pass(&p);
+    assert_eq!(epochs(&w.kit), [1], "the old kit opens no new key");
+    assert_eq!(right_of(w, log, &new_kit), Some(Right::Recover));
+    assert_eq!(access(w, log).epoch, 1);
+
+    // The next pass takes out the computer and the old kit at once.
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    assert_eq!(epochs(&w.kit), [1], "the old kit opens no new key");
+    assert_eq!(access(w, log).epoch, 2, "one new key for both");
+    let ends = [&t.bea2, &w.kit].map(|gone| match right_of(w, log, gone) {
+        Some(Right::Removed { until_seq, .. }) => until_seq,
+        right => panic!("still listed: {right:?}"),
+    });
+    assert_eq!(ends[0].abs_diff(ends[1]), 1, "one commit: {ends:?}");
+    assert_eq!(epochs(&new_kit), [1, 2]);
+    assert_eq!(epochs(&t.bea), [1, 2]);
 }
 
 /// The relay, answering the first commit as one made on a head the log has moved past.
@@ -993,7 +1041,7 @@ fn a_folder_shared_with_over_a_hundred_computers_reaches_every_one() {
 
     // And one commit takes every one of them out again.
     let (by, eli) = (&w.first, Id([30; 16]));
-    let once = CutAfter::new(&w.relay, 1);
+    let once = CutAfter::new(&w.relay, log, 1);
     let removal = remove_from_folder(&by.state, &once, &by.access, &by.keys, eli, log).unwrap();
     assert_eq!(removal.done, [log]);
     let now = access(w, log);

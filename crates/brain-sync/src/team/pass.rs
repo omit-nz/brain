@@ -40,30 +40,15 @@ fn grant(device: &Device, right: Held, held: Option<&Member>) -> Plan {
     }
 }
 
-/// The next commit `folder` needs to match `team`, or none. Removed computers go first, all in one
-/// so that none of them is given the key that shuts out another, then the team's kit, then each
-/// owner computer as an admin, then each member's computer: one never listed is granted where
-/// another of that person's is listed, and an admin right is lowered to writing. A computer revoked
-/// from the folder alone stays out.
+/// The next commit `folder` needs to match `team`, or none. The team's kit is granted first, under
+/// the key the folder has. Then every removed computer and every kit the team replaced goes, all in
+/// one commit, so that none of them is given the key that shuts out another: a person removed may
+/// have seen the old kit. Then each owner computer is an admin, and each member's computer never
+/// listed is granted where another of that person's is listed, and an admin right is lowered to
+/// writing. A computer revoked from the folder alone stays out.
 fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
     let members = folder.members();
     let held = |id| members.iter().find(|m| m.device == id);
-    let removed = team.removed();
-    let revoke = |gone: &dyn Fn(&Member) -> bool| {
-        let gone = members.iter().filter(|m| is_listed(m) && gone(m));
-        let ops: Vec<_> = gone
-            .map(|m| {
-                (
-                    Op::Folder(FolderOp::Revoke { device: m.device }),
-                    Vec::new(),
-                )
-            })
-            .collect();
-        (!ops.is_empty()).then_some(Plan { ops, rotate: true })
-    };
-    if let Some(plan) = revoke(&|m| removed.iter().any(|r| r.device == m.device)) {
-        return Some(plan);
-    }
     // A computer listed as removed is never granted again: the team read here may be older than
     // the removal, and a relay chooses how old.
     let kit = team.kit();
@@ -72,11 +57,20 @@ fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
         return Some(grant(kit, Held::Recover, listed));
     }
     // Only a kit the team replaced goes: one it has not heard of yet may be newer than its view.
-    let retired = team.retired();
-    let old_kit =
-        |m: &Member| m.right == Held::Recover && retired.iter().any(|old| old.id == m.device);
-    if let Some(plan) = revoke(&old_kit) {
-        return Some(plan);
+    let (removed, retired) = (team.removed(), team.retired());
+    let gone = |m: &&Member| {
+        removed.iter().any(|r| r.device == m.device)
+            || m.right == Held::Recover && retired.iter().any(|old| old.id == m.device)
+    };
+    let revoke = |m: &Member| Op::Folder(FolderOp::Revoke { device: m.device });
+    let ops: Vec<_> = members
+        .iter()
+        .filter(|m| is_listed(m))
+        .filter(gone)
+        .map(|m| (revoke(m), Vec::new()))
+        .collect();
+    if !ops.is_empty() {
+        return Some(Plan { ops, rotate: true });
     }
     let people = team.people();
     let role = |person| people.iter().find(|p| p.id == person).map(|p| p.role);
