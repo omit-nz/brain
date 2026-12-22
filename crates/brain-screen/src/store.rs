@@ -228,7 +228,9 @@ fn never_key(kind: Kind, key: &str) -> anyhow::Result<String> {
         Kind::Site => normalise_host(key.trim()),
         _ => key.trim().to_string(),
     };
-    if key.is_empty() || (kind == Kind::Site && !key.contains('.')) {
+    // A site is its domain alone: an address or a path given for one would match no host.
+    let not_a_domain = !key.contains('.') || key.contains(['/', '?', '#', '@', ' ']);
+    if key.is_empty() || (kind == Kind::Site && not_a_domain) {
         bail!("{key:?} names no {}", kind.as_str());
     }
     Ok(key)
