@@ -1,8 +1,12 @@
-//! The lock as a session dictionary says it, over made-up dictionaries.
+//! The lock as a session dictionary says it, over made-up dictionaries, and the calls this
+//! Mac answers without the Accessibility grant, against the session the tests run in.
 
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 
 use super::session_locked;
+use crate::screen::Probe;
+use crate::screen::mac::front::System;
+use crate::screen::mac::{Mac, MacProbe, Unavailable};
 
 fn session(pairs: &[(&str, &CFType)]) -> CFRetained<CFDictionary<CFString, CFType>> {
     let keys: Vec<_> = pairs.iter().map(|(k, _)| CFString::from_str(k)).collect();
@@ -42,4 +46,29 @@ fn a_session_off_the_console_or_not_logged_in_reads_locked() {
     assert!(locked(&[on]));
     assert!(locked(&[done]));
     assert!(locked(&[]));
+}
+
+#[test]
+fn this_mac_answers_idle_lock_and_secure_input() {
+    let mac = System;
+    // A session with no window server may answer none, which reads as idle and locked.
+    let idle = mac.idle_secs();
+    let locked = mac.locked();
+    let secure = mac.secure_input();
+    eprintln!("idle {idle:?}, locked {locked:?}, secure input {secure}");
+    assert!(idle.is_none_or(|s| s < 10 * 365 * 24 * 3600), "{idle:?}");
+}
+
+#[test]
+fn the_probe_opens_only_with_the_accessibility_grant() {
+    let trusted = System.trusted();
+    match MacProbe::open() {
+        Ok(mut probe) => {
+            assert!(trusted);
+            // Reading the front app makes no read of any window.
+            let front = probe.frontmost();
+            eprintln!("front {:?}", front.map(|f| f.bundle_id));
+        }
+        Err(Unavailable::NoAccessibility) => assert!(!trusted),
+    }
 }
