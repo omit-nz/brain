@@ -51,6 +51,8 @@ struct FakeMac {
     slow: Duration,
     /// The elements whose children were read, in order.
     read: Arc<Mutex<Vec<usize>>>,
+    /// The attributes read, by element, in order.
+    attributes: Arc<Mutex<Vec<(usize, String)>>>,
 }
 
 impl Default for FakeMac {
@@ -68,6 +70,7 @@ impl Default for FakeMac {
             builds_on: 0,
             slow: Duration::ZERO,
             read: Arc::default(),
+            attributes: Arc::default(),
         }
     }
 }
@@ -100,6 +103,7 @@ impl Mac for FakeMac {
         self.asks.fetch_add(1, Ordering::SeqCst);
     }
     fn attribute(&self, e: &usize, name: &str) -> Result<Option<String>, Unread> {
+        self.attributes.lock().unwrap().push((*e, name.into()));
         let n = &self.nodes[*e];
         if n.unreadable {
             return Err(Unread);
@@ -430,6 +434,24 @@ fn a_window_that_changes_gets_a_new_id_and_is_not_read() {
     assert!(second.is_some());
     assert_ne!(second, first);
     assert_eq!(p.window_title(&a).as_deref(), Some("second"));
+}
+
+#[test]
+fn an_element_whose_role_matches_has_no_subrole_read() {
+    let a = app("com.example.Writer");
+    let mac = FakeMac {
+        nodes: vec![
+            node(&[("AXRole", "AXWindow")], &[1]),
+            node(&[("AXRole", "AXWebArea")], &[]),
+        ],
+        ..FakeMac::default()
+    };
+    let attributes = mac.attributes.clone();
+    let mut p = probe(mac);
+    assert!(p.web_area(&a));
+    let read = attributes.lock().unwrap().clone();
+    assert!(read.contains(&(1, "AXRole".into())), "{read:?}");
+    assert!(!read.contains(&(1, "AXSubrole".into())), "{read:?}");
 }
 
 mod applescript;

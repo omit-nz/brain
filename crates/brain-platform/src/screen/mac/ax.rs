@@ -82,9 +82,11 @@ pub(super) fn has(roles: &[Option<String>; 2], role: &str) -> bool {
     roles.iter().any(|r| r.as_deref() == Some(role))
 }
 
-/// Whether `element`'s role or subrole is `role`.
+/// Whether `element`'s role or subrole is `role`. The subrole is read only when the role does
+/// not match; a read that fails is unknown either way.
 pub(super) fn is<M: Mac>(mac: &M, element: &M::Element, role: &str) -> Result<bool, Unread> {
-    Ok(has(&roles(mac, element)?, role))
+    let named = |name| Ok::<_, Unread>(mac.attribute(element, name)?.as_deref() == Some(role));
+    Ok(named(ROLE)? || named(SUBROLE)?)
 }
 
 /// The address of the first web area in `window`; text with no colon, such as
