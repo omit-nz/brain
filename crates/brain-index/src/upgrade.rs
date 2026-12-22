@@ -119,7 +119,7 @@ pub fn ready_with(
     }
     // U2. With no store of an earlier release to fold, one is made from the vault, and from an
     // older index when there is one.
-    if !at(files::BRAIN).is_file() && !fold::holds_records(&at(files::STORE)) {
+    if !at(files::BRAIN).is_file() && !fold::holds_records(&at(files::STORE))? {
         let (records, ids_kept) = build_store(data, vault, old, had, now, &brain)?;
         let u = up.get_or_insert_with(Upgraded::default);
         (u.records, u.ids_kept) = (records, ids_kept);

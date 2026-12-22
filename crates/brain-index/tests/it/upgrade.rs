@@ -2309,6 +2309,25 @@ fn a_lost_hours_record_is_restored_with_hours_still_off() {
     assert!(notice(&f, store::FENCE_LOSS));
 }
 
+/// A store another holds cannot be read, which is not a store that holds nothing: the start
+/// fails and makes no `brain.db` from the vault over it. With no marker and no copies, nothing
+/// reads the store before the start asks whether it holds a record.
+#[test]
+fn a_held_store_is_not_taken_for_none() {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    fs::remove_file(data_file(&f, files::MADE)).unwrap();
+    let held = Connection::open(data_file(&f, files::STORE)).unwrap();
+    held.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT")
+        .unwrap();
+
+    let done = start_at(f.data.path(), &f.vault());
+    drop(held);
+
+    assert!(done.is_err());
+    assert!(!data_file(&f, files::BRAIN).exists());
+}
+
 /// A daily copy cut to nothing, by a power loss as it was written, reads as whole to SQLite. It is
 /// passed over for the older copy that holds the record, never restored as an empty one.
 #[test]

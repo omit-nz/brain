@@ -1101,10 +1101,17 @@ pub(crate) fn tell_rebuilt(data: &Path, conn: &Connection) -> anyhow::Result<()>
     Ok(())
 }
 
-/// Whether the file at `path` holds an earlier release's record, not yet folded into a stub.
-pub(crate) fn holds_records(path: &Path) -> bool {
-    db::open_read_only(path)
-        .is_ok_and(|c| c.is_some_and(|c| matches!(found(&c), Ok(Found::Records))))
+/// Whether the file at `path` holds an earlier release's record, not yet folded into a stub. One
+/// another holds, or this process cannot reach, is an error: it may hold one.
+pub(crate) fn holds_records(path: &Path) -> anyhow::Result<bool> {
+    let Some(conn) = db::open_read_only(path)? else {
+        return Ok(false);
+    };
+    match found(&conn) {
+        Ok(found) => Ok(matches!(found, Found::Records)),
+        Err(e) if of_the_file(&e) => Ok(false),
+        Err(e) => Err(anyhow::Error::from(e).context(format!("reading {}", path.display()))),
+    }
 }
 
 /// Whether nothing was ever kept at `path`: no file, or one that is no release's.
