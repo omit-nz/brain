@@ -8,7 +8,6 @@ mod screen_probe;
 #[cfg(target_os = "linux")]
 mod screen_wayland;
 mod secret;
-#[cfg(feature = "gui")]
 mod shortcut;
 
 use std::cell::RefCell;

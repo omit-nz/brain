@@ -1,4 +1,4 @@
-use brain_platform::gui::{Face, Shortcut, counts, mask, refusal};
+use brain_platform::gui::{Face, Shortcut, claim, counts, mask, refusal, x11_session};
 use global_hotkey::hotkey::{Code, HotKey};
 use global_hotkey::{Error, HotKeyState};
 
@@ -24,4 +24,37 @@ fn each_face_has_its_own_shape() {
     }
     let [ring, tick, cross] = shapes;
     assert!(ring != tick && tick != cross && cross != ring);
+}
+
+#[test]
+fn the_shortcut_registers() {
+    let mut asked = None;
+    let got = claim(true, |key| {
+        asked = Some(key.into_string());
+        Shortcut::Held
+    });
+    assert_eq!(got, Shortcut::Held);
+    let want = if cfg!(target_os = "macos") {
+        "control+alt+meta+KeyK"
+    } else {
+        "shift+control+alt+KeyK"
+    };
+    assert_eq!(asked.as_deref(), Some(want));
+}
+
+#[test]
+fn the_shortcut_is_skipped_on_wayland() {
+    let session = |vars: &'static [(&'static str, &'static str)]| {
+        x11_session(move |name| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| v.into()))
+    };
+    assert!(session(&[("DISPLAY", ":0"), ("XDG_SESSION_TYPE", "x11")]));
+    assert!(!session(&[("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "w-0")]));
+    assert!(!session(&[
+        ("DISPLAY", ":0"),
+        ("XDG_SESSION_TYPE", "wayland")
+    ]));
+    assert!(!session(&[("DISPLAY", ":0"), ("XDG_SESSION_TYPE", "tty")]));
+    assert!(!session(&[]), "no display: a grab would never fire");
+    let got = claim(false, |_| panic!("registered where it cannot fire"));
+    assert_eq!(got, Shortcut::Skipped);
 }

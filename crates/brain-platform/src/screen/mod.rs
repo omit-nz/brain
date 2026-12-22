@@ -5,6 +5,7 @@ mod catalogue;
 #[cfg(target_os = "linux")]
 pub mod linux;
 mod probe;
+pub mod session;
 #[cfg(windows)]
 mod windows;
 
