@@ -1483,11 +1483,11 @@ fn newer_schema_outside_managed_install_reports_actionable_reload_message() {
     assert!(text.contains(reload), "{text}");
 }
 
-/// The offer is for a person, once, and runs on this platform: `brain start` refuses outside macOS.
+/// The offer is for a person, once: on every system `brain start` can take their yes.
 const NO_DAEMON: &str = "brain's background updating is not running, so notes added or changed since the last index may be missing or out of date here. Say so in plain words if it could affect your answer. Do not start it yourself, and give no command. Ask the person once, in plain words, whether brain should turn it back on: on their yes call turn_updating_on with agreed true, on their no call it with agreed false, and do not ask again.";
 
-/// A brain home whose install is in place and whose `launchctl` is a stub, so a server can turn
-/// updating on without reaching the real launchd.
+/// A brain home whose install is in place, and a stub of this system's service tool, so a server
+/// can turn updating on without reaching the real one.
 fn installed(notes: &[(&str, &str)]) -> (Home, super::service::Stub) {
     let h = indexed(notes);
     h.install();

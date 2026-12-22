@@ -12,6 +12,7 @@ use super::update::archive_of;
 use super::update::{archive, key, public};
 
 mod items;
+mod refused;
 #[cfg(windows)]
 mod start;
 mod swap;
@@ -67,6 +68,18 @@ impl Stub {
             fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
         }
         Stub { dir }
+    }
+
+    /// Has every call that holds `verb` refused from now on.
+    fn refuse(&self, verb: &str) {
+        let script = fs::read_to_string(self.path()).unwrap();
+        let script = if cfg!(windows) {
+            format!("@if \"%1\"==\"{verb}\" (echo refused>&2& exit /b 5)\r\n{script}")
+        } else {
+            let refused = format!("case \"$*\" in *{verb}*) echo refused >&2; exit 5 ;; esac");
+            script.replacen('\n', &format!("\n{refused}\n"), 1)
+        };
+        fs::write(self.path(), script).unwrap();
     }
 
     const NAME: &str = if cfg!(windows) { "stub.cmd" } else { "stub" };
@@ -428,7 +441,7 @@ fn newer_release(dir: &Path) -> String {
 }
 
 /// A newer release whose brain is a script: it adds its arguments to the stub's calls, so their
-/// order against launchctl's shows, and exits `code`.
+/// order against the service tool's shows, and exits `code`.
 #[cfg(unix)]
 fn newer_script(s: &Setup, dir: &Path, code: u8) -> String {
     let k = key(7);

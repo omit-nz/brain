@@ -1094,7 +1094,7 @@ fn stub_names(main: &str) -> Vec<String> {
         .collect()
 }
 
-/// The places a stub in `names` is read with no `debug_assertions` in the three lines above.
+/// The places a stub in `names` is read with no `#[cfg(debug_assertions)]` in the three lines above.
 fn release_reads(sources: &[(PathBuf, String)], names: &[String]) -> Vec<String> {
     let mut found = Vec::new();
     for (path, text) in sources {
@@ -1107,7 +1107,7 @@ fn release_reads(sources: &[(PathBuf, String)], names: &[String]) -> Vec<String>
                 }
                 let guarded = lines[i.saturating_sub(3)..=i]
                     .iter()
-                    .any(|l| l.contains("debug_assertions"));
+                    .any(|l| l.trim() == "#[cfg(debug_assertions)]");
                 if !guarded {
                     found.push(format!("{}:{}: {name}", path.display(), i + 1));
                 }
@@ -1131,14 +1131,20 @@ fn new_tool_stubs_are_debug_only() {
     }
     assert!(!files.is_empty());
     assert_eq!(release_reads(&files, &names), Vec::<String>::new());
-    let planted = [(
-        PathBuf::from("crates/x/src/a.rs"),
-        "fn tool() {\n    std::env::var_os(\"BRAIN_SCHTASKS\");\n}\n".to_string(),
-    )];
-    assert_eq!(
-        release_reads(&planted, &names),
-        ["crates/x/src/a.rs:2: BRAIN_SCHTASKS"]
-    );
+    // No guard, the opposite of one, and one that lets some release builds through.
+    for guard in [
+        "",
+        "#[cfg(not(debug_assertions))]",
+        "#[cfg(any(debug_assertions, windows))]",
+    ] {
+        let read = format!("fn tool() {{\n{guard}\nstd::env::var_os(\"BRAIN_SCHTASKS\");\n}}\n");
+        let planted = [(PathBuf::from("crates/x/src/a.rs"), read)];
+        assert_eq!(
+            release_reads(&planted, &names),
+            ["crates/x/src/a.rs:3: BRAIN_SCHTASKS"],
+            "{guard}"
+        );
+    }
 }
 
 /// The pages under `root` beyond the crates' sources: every Markdown file under `docs` at any
