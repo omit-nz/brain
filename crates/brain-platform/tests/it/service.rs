@@ -372,6 +372,9 @@ fn a_refused_end_says_why() {
     assert!(said.contains("refused"), "{said}");
     let calls = stub.calls();
     assert!(!calls.iter().any(|c| c.starts_with("/run")), "{calls:?}");
+    // Asked once before the end and once after: what was refused is not waited for.
+    let asked = calls.iter().filter(|c| c.starts_with("/state")).count();
+    assert_eq!(asked, 2, "{calls:?}");
 }
 
 /// launchd keeps an agent loaded once it has ended, so loaded is not running.

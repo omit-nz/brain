@@ -176,16 +176,19 @@ pub(super) fn end(service: &Service, item: Item) -> io::Result<bool> {
 fn end_running(service: &Service, item: Item) -> io::Result<()> {
     // It may stop by itself first, and then there is nothing to end.
     let ended = service.run(&["/end", "/tn", name(item)]);
-    let by = Instant::now() + STOPS_WITHIN;
-    while running(service, item)? {
-        if Instant::now() > by {
-            ended?;
-            let task = name(item);
-            return Err(io::Error::other(format!("the task {task} did not stop")));
-        }
-        sleep(Duration::from_millis(200));
+    if !running(service, item)? {
+        return Ok(());
     }
-    Ok(())
+    ended?;
+    let by = Instant::now() + STOPS_WITHIN;
+    while Instant::now() < by {
+        sleep(Duration::from_millis(200));
+        if !running(service, item)? {
+            return Ok(());
+        }
+    }
+    let task = name(item);
+    Err(io::Error::other(format!("the task {task} did not stop")))
 }
 
 /// Runs again a task that runs, or that brain `ended`: one the person quit stays quit. Only once it
