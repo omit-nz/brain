@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, bail};
-use brain_note::Vault;
+use brain_note::{Vault, rel_key};
 use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
@@ -16,8 +16,8 @@ use crate::daemon::{self, writer_lock};
 use crate::out::terminal;
 
 use super::{
-    Conversation, Outcome, Provider, Rendered, conversation, export_memory, memory, parse_export,
-    write,
+    Conversation, Outcome, Provider, Rendered, conversation, export_memory, export_memory_rel,
+    memory, parse_export, write,
 };
 
 pub struct Made {
@@ -45,20 +45,8 @@ pub fn notes(
         let export = parse_export(provider, file)?;
         // The export's memory is a note of its own, so a later export never writes over what
         // the person pasted.
-        // Dated by the export itself: the memory file's own time, else its latest conversation.
-        // With neither the note has no date, and then it never replaces one that has.
-        if let Some(text) = &export.memory {
-            let latest = export
-                .conversations
-                .iter()
-                .filter_map(|c| c.updated.max(c.started))
-                .max();
-            out.push(export_memory(
-                provider,
-                text,
-                export.memory_at.or(latest),
-                me,
-            )?);
+        if let Some(m) = &export.memory {
+            out.push(export_memory(provider, &m.text, m.at, me)?);
         }
         for c in export.conversations {
             match by_id.get(&c.id) {
@@ -100,8 +88,14 @@ pub fn notes(
     })
 }
 
+/// Why a memory left as it was may be the older one, and what the person can do about it.
+const OLDER_MEMORY: &str = "a memory with no time of its own is dated by its export's latest \
+    conversation, so a newer one can look older; if this export's is the newer, delete the note \
+    and import again";
+
 pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
     let conversations = made.conversations;
+    let memory = rel_key(&export_memory_rel(provider));
     let mut lines = vec![format!(
         "{provider}: {} read; {} new, {} updated, {} unchanged",
         plural(conversations, "conversation"),
@@ -126,21 +120,29 @@ pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
             kinds.join(", ")
         ));
     }
-    for (heading, list) in [
-        ("left as you changed them:", &o.kept),
-        ("left as a later export wrote them:", &o.newer),
+    for (heading, list, by_date) in [
+        ("left as you changed them:", &o.kept, false),
+        ("left as a later export wrote them:", &o.newer, true),
         (
             "left as a dated export wrote them, this export gives no date:",
             &o.undated,
+            true,
         ),
         (
             "not copied, they look like they hold a key or password:",
             &o.withheld,
+            false,
         ),
     ] {
         if !list.is_empty() {
             lines.push(heading.into());
-            lines.extend(list.iter().map(|p| format!("  {p}")));
+            lines.extend(list.iter().map(|p| {
+                if by_date && *p == memory {
+                    format!("  {p} ({OLDER_MEMORY})")
+                } else {
+                    format!("  {p}")
+                }
+            }));
         }
     }
     lines.join("\n")
@@ -334,6 +336,7 @@ mod tests {
             ),
             "{said}"
         );
+        assert!(said.contains("delete the note and import again"), "{said}");
     }
 
     #[test]
@@ -356,5 +359,84 @@ mod tests {
             "{}",
             memory.text
         );
+    }
+
+    /// A folder two exports were unzipped into, side by side.
+    fn side_by_side(names: [&str; 2]) -> (tempfile::TempDir, [std::path::PathBuf; 2]) {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = names.map(|n| dir.path().join(n));
+        for f in &folders {
+            std::fs::create_dir(f).unwrap();
+        }
+        (dir, folders)
+    }
+
+    fn the_memory(made: &Made) -> &str {
+        let mut of = made
+            .notes
+            .iter()
+            .filter(|n| n.rel.ends_with("claude-export-memory.md"));
+        let one = of.next().unwrap();
+        assert!(of.next().is_none());
+        &one.text
+    }
+
+    #[test]
+    fn of_two_exports_the_memory_with_the_later_time_is_kept() {
+        // The later memory sits in the folder that sorts first, and beside the older conversation.
+        let (dir, [a, b]) = side_by_side(["a", "b"]);
+        claude_export(&a, "2026-01-01T00:00:00Z", "x");
+        claude_export(&b, "2026-01-02T00:00:00Z", "x");
+        for (folder, day, text) in [
+            (&a, "05", "the newer memory"),
+            (&b, "03", "the older memory"),
+        ] {
+            let m = format!(
+                r#"[{{"conversations_memory":"{text}","updated_at":"2026-01-{day}T00:00:00Z"}}]"#
+            );
+            put(folder, "memories.json", m.as_bytes());
+        }
+        let made = notes(Provider::Claude, Some(dir.path()), None, "me").unwrap();
+        let memory = the_memory(&made);
+        assert!(memory.contains("the newer memory"), "{memory}");
+        assert!(memory.contains("modified: 2026-01-05\n"), "{memory}");
+    }
+
+    #[test]
+    fn a_memory_is_dated_by_its_own_exports_conversations_alone() {
+        let (dir, [a, b]) = side_by_side(["a", "b"]);
+        claude_export(&a, "2026-01-02T00:00:00Z", "the memory");
+        claude_export(&b, "2026-01-09T00:00:00Z", "");
+        let made = notes(Provider::Claude, Some(dir.path()), None, "me").unwrap();
+        let memory = the_memory(&made);
+        assert!(memory.contains("the memory"), "{memory}");
+        assert!(memory.contains("modified: 2026-01-02\n"), "{memory}");
+    }
+
+    /// The person deleted the export's latest conversation and the memory changed, so the later
+    /// export dates its memory earlier: brain cannot tell, so it says how to take the new words.
+    #[test]
+    fn a_memory_left_as_it_is_says_how_to_take_this_exports() {
+        let vault = tempfile::tempdir().unwrap();
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        claude_export(first.path(), "2026-01-03T00:00:00Z", "the old words");
+        claude_export(second.path(), "2026-01-02T00:00:00Z", "the new words");
+        let first = notes(Provider::Claude, Some(first.path()), None, "me").unwrap();
+        write(vault.path(), &first.notes).unwrap();
+        let second = notes(Provider::Claude, Some(second.path()), None, "me").unwrap();
+        let out = write(vault.path(), &second.notes).unwrap();
+        let said = summary(Provider::Claude, &second, &out);
+        let way_out = "delete the note and import again";
+        let lines: Vec<&str> = said.lines().filter(|l| l.contains(way_out)).collect();
+        assert_eq!(lines.len(), 1, "{said}");
+        assert!(lines[0].contains("claude-export-memory.md"), "{said}");
+
+        let note = vault
+            .path()
+            .join("ai-history/claude/claude-export-memory.md");
+        std::fs::remove_file(&note).unwrap();
+        write(vault.path(), &second.notes).unwrap();
+        let memory = std::fs::read_to_string(&note).unwrap();
+        assert!(memory.contains("the new words"), "{memory}");
     }
 }

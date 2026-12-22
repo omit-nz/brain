@@ -15,6 +15,9 @@ const PART_BYTES: usize = 1_500_000;
 /// whose body no longer hashes to it was edited by the person and is left alone.
 pub(super) const MADE: &str = "import_hash";
 
+/// What the note for an export's own memory is called, after the provider.
+const EXPORT_MEMORY: &str = "export-memory";
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Rendered {
     pub rel: PathBuf,
@@ -200,13 +203,24 @@ pub fn export_memory(
     let title = format!("{} memory from its export", provider.assistant());
     memory_note(
         provider,
-        "export-memory",
+        EXPORT_MEMORY,
         &title,
         "as its data export holds it",
         text,
         at,
         me,
     )
+}
+
+fn memory_rel(provider: Provider, name: &str) -> PathBuf {
+    PathBuf::from("ai-history")
+        .join(provider.slug())
+        .join(format!("{}-{name}.md", provider.slug()))
+}
+
+/// Where the note for the memory `provider`'s own export carries goes.
+pub fn export_memory_rel(provider: Provider) -> PathBuf {
+    memory_rel(provider, EXPORT_MEMORY)
 }
 
 fn memory_note(
@@ -233,10 +247,9 @@ fn memory_note(
     if let Some(d) = modified.as_deref() {
         fields.push(("modified", d));
     }
+    let rel = memory_rel(provider, name);
     Ok(Rendered {
-        rel: PathBuf::from("ai-history")
-            .join(provider.slug())
-            .join(format!("{}-{name}.md", provider.slug())),
+        rel,
         text: note(&id, &fields, me, &body)?,
     })
 }

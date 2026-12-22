@@ -10,10 +10,12 @@ mod render;
 mod run;
 mod write;
 
+use std::collections::HashMap;
 use std::fmt;
 
 use anyhow::Context;
 
+use render::export_memory_rel;
 pub use render::{Rendered, conversation, export_memory, memory};
 pub use run::run;
 pub use write::Outcome;
@@ -79,12 +81,19 @@ pub struct Conversation {
     pub unknown: Vec<String>,
 }
 
-/// What an export holds: its conversations, and the memory text it carries, when it does.
+/// The memory text an export carries.
+pub struct Memory {
+    pub text: String,
+    /// The latest time the memory file gives, else that of the latest conversation in the same
+    /// export. With neither the note has no date, and then it never replaces one that has.
+    pub at: Option<i64>,
+}
+
+/// What an export holds: its conversations, and the memory it carries, when it does.
 pub struct Export {
     pub conversations: Vec<Conversation>,
-    pub memory: Option<String>,
-    /// The latest time the memory file gives its memory, when it gives one.
-    pub memory_at: Option<i64>,
+    /// The latest, when a folder of several exports holds several.
+    pub memory: Option<Memory>,
     /// Records of Gemini's activity that hold no prompt brain could read.
     pub unread: usize,
 }
@@ -110,9 +119,11 @@ fn parse_export(provider: Provider, path: &std::path::Path) -> anyhow::Result<Ex
     let mut export = Export {
         conversations: Vec::new(),
         memory: None,
-        memory_at: None,
         unread: 0,
     };
+    // An export's files sit in one folder, so the folder tells apart several unzipped side by side.
+    let mut memories: Vec<(String, Memory)> = Vec::new();
+    let mut latest: HashMap<String, Option<i64>> = HashMap::new();
     for f in found {
         if gemini_html(provider, &f.name) {
             continue;
@@ -124,19 +135,28 @@ fn parse_export(provider: Provider, path: &std::path::Path) -> anyhow::Result<Ex
                 Provider::Gemini => gemini::parse_counting(&f.bytes),
             }
             .map(|(c, unread)| {
+                let last = c.iter().filter_map(|c| c.updated.max(c.started)).max();
+                let at = latest.entry(read::folder(&f.name).into()).or_default();
+                *at = last.max(*at);
                 export.conversations.extend(c);
                 export.unread += unread;
             })
         } else {
             claude::memory(&f.bytes).map(|m| {
                 if let Some((text, at)) = m {
-                    export.memory = Some(text);
-                    export.memory_at = at;
+                    memories.push((read::folder(&f.name).into(), Memory { text, at }));
                 }
             })
         };
         parsed.with_context(|| f.name.clone())?;
     }
+    export.memory = memories
+        .into_iter()
+        .map(|(folder, m)| Memory {
+            at: m.at.or(latest.get(&folder).copied().flatten()),
+            ..m
+        })
+        .max_by_key(|m| m.at);
     if export.conversations.is_empty() && export.memory.is_none() {
         anyhow::bail!("{} holds no {provider} conversations", path.display());
     }

@@ -127,6 +127,11 @@ pub fn base(name: &str) -> &str {
     name.rsplit('/').next().unwrap_or(name)
 }
 
+/// The folder `name` is in: what comes before its last `/`.
+pub fn folder(name: &str) -> &str {
+    name.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::io::Write;
