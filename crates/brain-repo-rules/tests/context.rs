@@ -18,12 +18,13 @@ const KEPT: [&str; 2] = [
 ];
 
 /// The processes more than one crate enforces, by opening, with the crates whose code enforces
-/// each (grepped 9 Dec: `may_record` and `people.rs`; `RETRY`, `files.rs:14` and `holds_secret`;
+/// each (grepped 9 Dec: `may_record` and `people.rs`; `RETRY`, `files.rs` and `holds_secret`;
 /// `memory_trim` in both; `take_file`, `sessions/mod.rs` and `classify.rs`; `db::open` in
 /// `daemon.rs`, `brain-hours`' store and `brain-sync`'s state, 20 Dec; `brain-reflex`'s store and the hours
-/// bridge in `brain`, 22 Dec). A session in any of
+/// bridge in `brain`, 22 Dec; `scrub::in_every_target` in `brain-index`, `brain-hours`
+/// and `brain-reflex`, 22 Dec). A session in any of
 /// those crates must load the process.
-const SPANNING: [(&str, &[&str]); 6] = [
+const SPANNING: [(&str, &[&str]); 7] = [
     (
         "The record, in `brain.db`, holds an id per note",
         &[
@@ -34,7 +35,14 @@ const SPANNING: [(&str, &[&str]); 6] = [
             "brain-reflex",
         ],
     ),
-    ("It holds the client directory", &["brain", "brain-hours"]),
+    (
+        "What a person takes back",
+        &["brain-index", "brain", "brain-hours", "brain-reflex"],
+    ),
+    (
+        "`brain-hours` holds the client directory",
+        &["brain", "brain-hours"],
+    ),
     (
         "People are in the record (`brain_index::people`)",
         &["brain-index", "brain"],
@@ -106,6 +114,26 @@ fn contract_faults(root: &Path) -> Vec<String> {
     faults
 }
 
+/// The brain packages in the `kinds` of dependency table, for any target, renamed or not.
+fn brain_deps(manifest: &toml::Table, kinds: &[&str]) -> Vec<String> {
+    let targets = manifest.get("target").and_then(|t| t.as_table());
+    let mut out: Vec<String> = std::iter::once(manifest)
+        .chain(
+            targets
+                .into_iter()
+                .flat_map(|t| t.values().filter_map(|v| v.as_table())),
+        )
+        .flat_map(|table| kinds.iter().filter_map(|k| table.get(*k)?.as_table()))
+        .flatten()
+        .map(|(key, spec)| spec.get("package").and_then(|p| p.as_str()).unwrap_or(key))
+        .filter(|name| *name == "brain" || name.starts_with("brain-"))
+        .map(str::to_string)
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// The brain crates a contract's Inputs names against those its `[dependencies]` names. A crate
 /// is named by any `brain-` word, and `brain` itself in backticks. A sentence that says
 /// dev-dependency names dev-dependencies instead.
@@ -116,7 +144,8 @@ fn input_faults(root: &Path) -> Vec<String> {
             continue;
         };
         let (mut named, mut named_dev) = (Vec::new(), Vec::new());
-        for sentence in section(&text, "## Inputs").join("\n").split(". ") {
+        let inputs = section(&text, "## Inputs").join("\n").replace(".\n", ". ");
+        for sentence in inputs.split(". ") {
             let into = if sentence.contains("dev-dependenc") {
                 &mut named_dev
             } else {
@@ -135,26 +164,10 @@ fn input_faults(root: &Path) -> Vec<String> {
         named.sort();
         named.dedup();
         let manifest: toml::Table = read(&dir.join("Cargo.toml")).unwrap().parse().unwrap();
-        let targets = manifest.get("target").and_then(|t| t.as_table());
-        let mut deps: Vec<String> = [Some(&manifest)]
-            .into_iter()
-            .chain(
-                targets
-                    .into_iter()
-                    .flat_map(|t| t.values().map(|v| v.as_table())),
-            )
-            .flatten()
-            .flat_map(|table| {
-                ["dependencies", "build-dependencies"]
-                    .into_iter()
-                    .filter_map(|key| table.get(key).and_then(|d| d.as_table()))
-            })
-            .flat_map(|d| d.keys().filter(|k| k.starts_with("brain")).cloned())
-            .collect();
-        deps.sort();
-        let dev = manifest.get("dev-dependencies").and_then(|d| d.as_table());
+        let deps = brain_deps(&manifest, &["dependencies", "build-dependencies"]);
+        let dev = brain_deps(&manifest, &["dev-dependencies"]);
         for krate in named_dev {
-            if !dev.is_some_and(|d| d.contains_key(&krate)) {
+            if !dev.contains(&krate) {
                 faults.push(format!("{name}: {krate} is no dev-dependency"));
             }
         }
@@ -196,6 +209,9 @@ fn router_faults(root: &Path) -> Vec<String> {
     }
     for entry in fs::read_dir(root.join("processes")).into_iter().flatten() {
         let file = entry.unwrap().file_name().to_string_lossy().into_owned();
+        if !file.ends_with(".md") {
+            continue;
+        }
         let import = format!("@../../processes/{file}");
         let importers: Vec<&str> = contracts
             .iter()
@@ -208,11 +224,8 @@ fn router_faults(root: &Path) -> Vec<String> {
         let opening = format!("`processes/{file}`, loaded with ");
         let mut listed: Vec<&str> = router
             .lines()
-            .find_map(|l| l.strip_prefix(&opening))
-            .unwrap_or_default()
-            .split('`')
-            .skip(1)
-            .step_by(2)
+            .filter_map(|l| l.strip_prefix(&opening))
+            .flat_map(|l| l.split('`').skip(1).step_by(2))
             .collect();
         listed.sort();
         if listed != importers {
@@ -260,9 +273,14 @@ fn size_faults(root: &Path) -> Vec<String> {
         faults.push(format!("ARCHITECTURE.md is {router} bytes"));
     }
     for (name, dir) in crates(root) {
-        let contract = len(&dir.join("CONTEXT.md"));
+        let text = read(&dir.join("CONTEXT.md")).unwrap_or_default();
+        let imports = text.lines().filter_map(|l| l.strip_prefix('@'));
+        let contract =
+            len(&dir.join("CONTEXT.md")) + imports.map(|i| len(&dir.join(i))).sum::<usize>();
         if contract > CONTRACT_MAX {
-            faults.push(format!("{name}: CONTEXT.md is {contract} bytes"));
+            faults.push(format!(
+                "{name}: CONTEXT.md and its imports are {contract} bytes"
+            ));
         }
     }
     faults
@@ -512,4 +530,65 @@ fn the_router_keeps_what_every_crate_needs() {
         )
         .unwrap()
     });
+}
+
+#[test]
+fn a_second_router_line_for_a_process_is_checked_too() {
+    holds(router_faults, |root| {
+        let p = root.join("ARCHITECTURE.md");
+        let text = read(&p).unwrap() + "\n`processes/shared.md`, loaded with `brain-a`.\n";
+        fs::write(p, text).unwrap()
+    });
+}
+
+#[test]
+fn a_file_that_is_no_page_in_processes_is_left_alone() {
+    let dir = fixture();
+    fs::write(dir.path().join("processes/.DS_Store"), "x").unwrap();
+    assert_eq!(router_faults(dir.path()), Vec::<String>::new());
+}
+
+#[test]
+fn what_a_contract_imports_counts_toward_its_size() {
+    holds(size_faults, |root| {
+        fs::write(root.join("processes/shared.md"), "x".repeat(CONTRACT_MAX)).unwrap()
+    });
+}
+
+#[test]
+fn inputs_are_read_from_every_manifest_table_and_paragraph() {
+    let dep = "{ path = \"../brain-d\" }";
+    let unix = "[target.'cfg(unix)'";
+    for (manifest, inputs) in [
+        (
+            format!("[dependencies]\nbrain-d = {dep}\n\n[build-dependencies]\nbrain-d = {dep}\n"),
+            "It builds on brain-d.",
+        ),
+        (
+            format!("[dependencies]\nbrain-d = {dep}\n\n[dev-dependencies]\nbrain-c = {dep}\n"),
+            "It builds on brain-d.\n\nIts tests use brain-c, a dev-dependency.",
+        ),
+        (
+            format!("{unix}.dev-dependencies]\nbrain-c = {dep}\n"),
+            "No brain crate. Its tests use brain-c, a dev-dependency.",
+        ),
+        (
+            "[dependencies]\nd = { package = \"brain-d\", path = \"../brain-d\" }\n".to_string(),
+            "It builds on brain-d.",
+        ),
+        (
+            "[dependencies]\nbrainfuck = \"1\"\n".to_string(),
+            "No brain crate.",
+        ),
+    ] {
+        let dir = fixture();
+        let krate = dir.path().join("crates/brain-b");
+        fs::write(
+            krate.join("Cargo.toml"),
+            format!("[package]\nname = \"brain-b\"\n\n{manifest}"),
+        )
+        .unwrap();
+        edit(krate.join("CONTEXT.md"), "No brain crate.", inputs);
+        assert_eq!(input_faults(dir.path()), Vec::<String>::new(), "{manifest}");
+    }
 }

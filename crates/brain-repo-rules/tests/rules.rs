@@ -1119,6 +1119,7 @@ fn the_dash_scan_reaches_nested_docs_and_fixtures() {
     put("docs/omit/plans/b.txt", "not read \u{2014}");
     put("crates/x/tests/fixtures/s/c.jsonl", "{\"t\": \"\u{2013}\"}");
     put("crates/x/CONTEXT.md", "# x \u{2014} y");
+    put("crates/x/CLAUDE.md", "a \u{2014} b");
     put("processes/p.md", "a \u{2013} b");
     let mut found: Vec<String> = deep_pages(dir.path())
         .into_iter()
@@ -1126,7 +1127,10 @@ fn the_dash_scan_reaches_nested_docs_and_fixtures() {
         .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
     found.sort();
-    assert_eq!(found, ["CONTEXT.md", "a.md", "c.jsonl", "p.md"]);
+    assert_eq!(
+        found,
+        ["CLAUDE.md", "CONTEXT.md", "a.md", "c.jsonl", "p.md"]
+    );
 }
 
 #[test]
