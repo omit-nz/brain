@@ -453,3 +453,18 @@ fn an_index_pass_tells_only_the_person_what_it_counted() {
     let out = person(&h, &["index"], "");
     assert!(said(&out).contains("1 added"), "{}", said(&out));
 }
+
+#[test]
+fn the_command_offered_for_a_folder_named_like_a_flag_runs() {
+    let h = firm();
+    folder(&h, "-retainers");
+    floor_file(
+        &h.vault.path().join("-retainers"),
+        "id = \"f1\"\nmin_tier = \"commercial\"\n",
+    );
+    let line = floors_said(&h, true);
+    assert!(line.contains("`brain floor accept ./-retainers`"), "{line}");
+    let out = floored(&h, &["accept", "./-retainers"], "-retainers");
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(floors_said(&h, true), "");
+}

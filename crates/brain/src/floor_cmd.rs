@@ -404,18 +404,23 @@ pub fn accept(
 /// PowerShell would expand or end inside them: that one keeps PowerShell's literal single quotes.
 /// None for a name no one quoting holds in both shells.
 fn word(folder: &str, windows: bool) -> Option<String> {
+    // A leading dash would make it a flag.
+    let dashed = folder.starts_with('-').then(|| format!("./{folder}"));
+    let folder = dashed.as_deref().unwrap_or(folder);
     let plain = folder
         .chars()
         .all(|c| c.is_alphanumeric() || "-_./".contains(c));
-    // cmd.exe reads these inside the single quotes that PowerShell needs for the others.
-    if windows && folder.contains(['$', '`']) && folder.contains(['&', '^', '%']) {
+    // PowerShell expands these inside double quotes, or ends them there.
+    let single = folder.contains(['$', '`', '"', '\u{201C}', '\u{201D}', '\u{201E}']);
+    // cmd.exe acts on & and ^ inside single quotes, and on % inside any.
+    if windows && (folder.contains('%') || single && folder.contains(['&', '^'])) {
         return None;
     }
     Some(if plain {
         folder.to_string()
     } else if !windows {
         quote(folder)
-    } else if folder.contains(['$', '`', '"', '\u{201C}', '\u{201D}', '\u{201E}']) {
+    } else if single {
         // Doubled, as PowerShell takes a single quote, typographic ones included.
         let doubled = |c| matches!(c, '\'' | '\u{2018}'..='\u{201B}');
         let held: String = folder
@@ -557,7 +562,18 @@ mod tests {
         }
         // cmd.exe runs what follows the & inside single quotes, and PowerShell expands the $ inside
         // double ones, so a name that holds both kinds is typed by the person, never pasted.
-        for folder in ["suppliers/a$&calc&", "a`&calc", "a$^b", "a`%PATH%"] {
+        // It expands %PATH% inside double quotes too.
+        for folder in [
+            "suppliers/a$&calc&",
+            "a`&calc",
+            "a$^b",
+            "a`%PATH%",
+            "suppliers/a%PATH%",
+            "suppliers/a\u{201C}&calc&",
+            "a\u{201D}&calc",
+            "a\u{201E}^b",
+            "a\"&calc",
+        ] {
             for (how, takes) in [
                 (Drift::Unaccepted, true),
                 (Drift::Unaccepted, false),
@@ -581,6 +597,16 @@ mod tests {
                 "{told}"
             );
         }
+        // A leading dash would be read as a flag.
+        for windows in [false, true] {
+            assert_eq!(
+                word("-retainers", windows).as_deref(),
+                Some("./-retainers"),
+                "{windows}"
+            );
+        }
+        assert_eq!(word("-a b", false).as_deref(), Some("'./-a b'"));
+        assert_eq!(word("-a b", true).as_deref(), Some("\"./-a b\""));
         assert_eq!(
             word("o'brien & co", false).as_deref(),
             Some(r"'o'\''brien & co'")
