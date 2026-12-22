@@ -102,19 +102,24 @@ fn with_tag(existing: &str) -> Option<String> {
     Some(split.render())
 }
 
-/// For each conversation that says `no-ai`, the notes brain wrote of it before and does not
-/// write now, a note that holds a key or a part past where it now ends, get the tag. One the
+/// For each conversation or memory that says `no-ai`, the notes brain wrote of it before and does
+/// not write now, a note that holds a key or a part past where it now ends, get the tag. One the
 /// person wrote in is left as theirs and named under `left_kept`, unless it says the tag already.
 fn tag_left_parts(root: &Path, notes: &[Rendered], out: &mut Outcome) -> anyhow::Result<()> {
     // Each tagged conversation by its folder and stem, with the notes written of it this time.
     let mut tagged: BTreeMap<(PathBuf, &str), HashSet<&Path>> = BTreeMap::new();
+    let mut left: Vec<PathBuf> = Vec::new();
     for n in notes {
-        let (Some(stem), Some(dir)) = (n.stem.as_deref(), n.rel.parent()) else {
-            continue;
-        };
         if !kept_from_ai(&Split::parse(&n.text)) {
             continue;
         }
+        let (Some(stem), Some(dir)) = (n.stem.as_deref(), n.rel.parent()) else {
+            // A memory note has no parts: only its own file can be the older one.
+            if holds_secret(&n.text) {
+                left.push(n.rel.clone());
+            }
+            continue;
+        };
         let written = tagged.entry((dir.to_path_buf(), stem)).or_default();
         if !holds_secret(&n.text) {
             written.insert(&n.rel);
@@ -124,38 +129,39 @@ fn tag_left_parts(root: &Path, notes: &[Rendered], out: &mut Outcome) -> anyhow:
         let Ok(entries) = std::fs::read_dir(root.join(&dir)) else {
             continue;
         };
-        let mut left: Vec<PathBuf> = entries
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter(|name| is_part_of(name, stem))
-            .map(|name| dir.join(name))
-            .filter(|rel| !written.contains(rel.as_path()))
-            .collect();
-        left.sort();
-        for rel in left {
-            let shown = rel_key(&rel);
-            // One that cannot be read is held back from a model as it is.
-            let Ok(existing) = std::fs::read_to_string(root.join(&rel)) else {
-                continue;
-            };
-            if kept_from_ai(&Split::parse(&existing)) {
-                continue;
-            }
-            let Some(text) = ours(&existing).then(|| with_tag(&existing)).flatten() else {
-                if !out.kept.contains(&shown) && !out.left_kept.contains(&shown) {
-                    out.left_kept.push(shown);
-                }
-                continue;
-            };
-            replace_unchanged(
-                root,
-                &rel,
-                |now| now == Some(existing.as_bytes()),
-                text.as_bytes(),
-                Privacy::Normal,
-            )
-            .with_context(|| AtFile(format!("writing {shown}")))?;
-            out.tagged.push(shown);
+        left.extend(
+            entries
+                .filter_map(|e| e.ok()?.file_name().into_string().ok())
+                .filter(|name| is_part_of(name, stem))
+                .map(|name| dir.join(name))
+                .filter(|rel| !written.contains(rel.as_path())),
+        );
+    }
+    left.sort();
+    for rel in left {
+        let shown = rel_key(&rel);
+        // One that cannot be read is held back from a model as it is.
+        let Ok(existing) = std::fs::read_to_string(root.join(&rel)) else {
+            continue;
+        };
+        if kept_from_ai(&Split::parse(&existing)) {
+            continue;
         }
+        let Some(text) = ours(&existing).then(|| with_tag(&existing)).flatten() else {
+            if !out.kept.contains(&shown) && !out.left_kept.contains(&shown) {
+                out.left_kept.push(shown);
+            }
+            continue;
+        };
+        replace_unchanged(
+            root,
+            &rel,
+            |now| now == Some(existing.as_bytes()),
+            text.as_bytes(),
+            Privacy::Normal,
+        )
+        .with_context(|| AtFile(format!("writing {shown}")))?;
+        out.tagged.push(shown);
     }
     Ok(())
 }

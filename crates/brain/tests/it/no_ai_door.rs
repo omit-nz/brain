@@ -2158,3 +2158,39 @@ fn with_floors_on_and_no_index_a_tagged_file_is_quoted_to_no_model() {
     assert!(wrote("0-inbox/plain.md").contains("0-inbox/plain.md"));
     assert!(person(&h, &["inbox"]).contains(SECRET));
 }
+
+/// A pasted memory that says `no-ai` now and holds a key is not written, and the memory note brain
+/// wrote before gets the tag. One the person wrote in is named to them alone and left.
+#[test]
+fn a_tagged_memory_whose_new_note_is_withheld_tags_the_old_one() {
+    for edit in [false, true] {
+        let src = tempfile::tempdir().unwrap();
+        let h = released();
+        let pasted = src.path().join("memory.txt");
+        let args = ["import", "claude", "--memory", pasted.to_str().unwrap()];
+        fs::write(&pasted, format!("orders the {SECRET} from the florist\n")).unwrap();
+        person(&h, &args);
+        let [note] = conversation_parts(&h).try_into().unwrap();
+        let mut before = fs::read_to_string(&note).unwrap();
+        if edit {
+            before.push_str("A line of the person's own.\n");
+            fs::write(&note, &before).unwrap();
+        }
+        let key = "q7".repeat(6);
+        fs::write(&pasted, format!("the {SECRET} #no-ai DB_PASSWORD={key}\n")).unwrap();
+        let told = said(&piped(&h, None, &args));
+        assert!(!told.contains("ai-history"), "{told}");
+        let theirs = person(&h, &args);
+        let text = fs::read_to_string(&note).unwrap();
+        assert!(!text.contains("DB_PASSWORD"), "{text}");
+        if edit {
+            assert_eq!(text, before);
+            assert!(theirs.contains("left as you changed them"), "{theirs}");
+        } else {
+            assert!(text.lines().any(|l| l == "tags: no-ai"), "{text}");
+            let told = said(&piped(&h, None, &["search", SECRET, "--json"]));
+            assert!(!told.contains("ai-history"), "{told}");
+            assert!(person(&h, &["search", SECRET]).contains("ai-history"));
+        }
+    }
+}
