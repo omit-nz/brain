@@ -115,3 +115,35 @@ fn an_empty_web_area_is_not_a_built_tree() {
         }
     }
 }
+
+#[test]
+fn a_new_web_host_window_waits_its_own_sample() {
+    let chrome = app("com.google.Chrome");
+    let mac = FakeMac {
+        front: Some(chrome.clone()),
+        nodes: vec![
+            node(&[("AXRole", "AXWindow")], &[2]),
+            node(&[("AXRole", "AXWindow")], &[3]),
+            node(&[("AXRole", "AXWebArea")], &[4]),
+            node(&[("AXRole", "AXWebArea")], &[4]),
+            node(&[("AXRole", "AXStaticText")], &[]),
+        ],
+        ..FakeMac::default()
+    };
+    let focus = mac.focused.clone();
+    let mut p = probe(mac);
+    for first in [true, false] {
+        p.screen_locked();
+        p.window_id(&chrome);
+        assert_eq!(p.password_present(&chrome), first);
+    }
+
+    // Another window of the browser takes the focus: its tree may be no more built than the
+    // first window's was, so it waits a sample of its own.
+    focus.store(1, Ordering::SeqCst);
+    for first in [true, false] {
+        p.screen_locked();
+        p.window_id(&chrome);
+        assert_eq!(p.password_present(&chrome), first, "the second window");
+    }
+}
