@@ -258,7 +258,7 @@ A desktop app, tray icon or native window; reaching the views from another compu
 
 ## Tasks
 
-At most 800 lines of source each, JavaScript and HTML included, tests not counted. Each test fails on `origin/main` at `105ee05f` because what it calls does not exist yet, and each task's PR shows that on its parent. Tasks 1a to 4 wait on no open PR: 1a copies PR 393's user only helpers, and whichever of 1a and PR 393 merges second drops its copy. Task 0 can land any time before task 7; tasks 1a to 4 do not wait for it.
+At most 800 lines of source each, JavaScript and HTML included, tests not counted. Each test fails on `origin/main` at `105ee05f` because what it calls does not exist yet, and each task's PR shows that on its parent. Tasks 1a to 3c go up together instead, on PR 395 beside this spec, as one merge of their branches with each task's commits kept: they had only run on Linux, and each push costs one turn on the shared Mac, so one first run on macOS and Windows tests them all. Tasks 1a to 4 wait on no open PR: 1a copies PR 393's user only helpers, and whichever of 1a and PR 393 merges second drops its copy. Task 0 can land any time before task 7; tasks 1a to 4 do not wait for it.
 
 | # | Task | Lines | Depends on | Tests that fail on the old code |
 |---|---|---|---|---|
