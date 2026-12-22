@@ -50,7 +50,14 @@ fn a_failed_swap_starts_again_what_it_ended() {
         fs::set_permissions(&current, fs::Permissions::from_mode(mode)).unwrap();
     };
     #[cfg(unix)]
-    writable(false);
+    {
+        writable(false);
+        if fs::write(current.join("probe"), "x").is_ok() {
+            println!("skipped: this user writes a folder with no write permission");
+            writable(true);
+            return;
+        }
+    }
     let out = update_from(&s, releases.path(), &hex);
     #[cfg(unix)]
     writable(true);
