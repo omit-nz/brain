@@ -94,10 +94,22 @@ fn two_notes_that_differ_only_by_sigma_take_neither() {
     let note = |title: &str, body: &str| format!("---\ntitle: {title}\n---\n{body}\n");
     let (one, two) = (note("ΛΟΓΟΣ", "one"), note("λογοσ", "two"));
     let h = home(&[("3-permanent/one.md", &one), ("3-permanent/two.md", &two)]);
+    let before = files(&h);
     for target in ["ΛΟΓΟΣ", "λογοσ", "λογος"] {
-        let said = refused(&h, &["show", target]);
-        assert!(said.contains(&format!("2 notes go by {target}")), "{said}");
+        for args in [
+            vec!["show", target],
+            vec!["confirm", target],
+            vec!["correct", target, "changed"],
+        ] {
+            let said = refused(&h, &args);
+            assert!(said.contains(&format!("2 notes go by {target}")), "{said}");
+            assert!(said.contains("3-permanent/one.md"), "{said}");
+            assert!(said.contains("3-permanent/two.md"), "{said}");
+        }
     }
+    assert_eq!(files(&h), before);
+    assert_eq!(read(&h, "3-permanent/one.md"), one);
+    assert_eq!(read(&h, "3-permanent/two.md"), two);
 }
 
 #[test]
