@@ -449,6 +449,17 @@ esac
     }
 }
 
+/// A test that fails leaves no client running.
+#[cfg(unix)]
+impl Drop for Tailscale {
+    fn drop(&mut self) {
+        let pid = std::fs::read_to_string(self.dir.join("client")).unwrap_or_default();
+        if !pid.is_empty() && ps("comm=", pid.trim()).ends_with("sleep") {
+            let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+        }
+    }
+}
+
 /// How `tailscale` runs when it is the client itself, and when it is a wrapper script around it.
 #[cfg(unix)]
 const ITSELF: &str = "echo $$ > client; exec sleep 600";
@@ -567,9 +578,7 @@ fn a_port_still_served_after_a_stop_is_said() {
     h.run(&["remote", "off"]);
     let said = format!("Tailscale Funnel still serves port {}. End the ", s.port);
     let named = s.wait_for(&said);
-    let left = runs(&client);
-    let _ = std::process::Command::new("kill").arg(&client).status();
-    assert!(left);
+    assert!(runs(&client));
     assert!(
         named.starts_with(&format!("tailscale funnel {} process", s.port)),
         "{named}"
@@ -601,4 +610,36 @@ fn a_config_already_there_is_left_alone() {
         let changes = asked.lines().filter(|l| !l.ends_with("status --json"));
         assert_eq!(changes.count(), 0, "{asked}");
     }
+}
+
+/// Without --port, a Funnel left by a crash points at a port nothing else is likely to take.
+#[cfg(unix)]
+#[test]
+fn tailscale_is_given_a_port_the_system_picks() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    // 8787 being taken is no matter, whoever has it.
+    let _taken = TcpListener::bind("127.0.0.1:8787");
+    let mut brain = h
+        .command()
+        .args(["remote", "on", "--tailscale"])
+        .env("BRAIN_TAILSCALE", &ts.bin)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    ts.client();
+    let port = std::fs::read_to_string(ts.dir.join("port")).unwrap();
+    let r = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(format!(
+            "http://127.0.0.1:{}/.well-known/oauth-protected-resource",
+            port.trim()
+        ))
+        .send();
+    h.run(&["remote", "off"]);
+    assert!(brain.wait().unwrap().success());
+    assert_ne!(port.trim(), "8787");
+    assert_eq!(r.unwrap().status(), 200);
 }

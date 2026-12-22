@@ -32,8 +32,8 @@ use serde_json::{Value, json};
 
 use crate::config::Config;
 
-/// The port on `127.0.0.1` a tunnel forwards to, unless `--port` names another.
-pub const PORT: u16 = 8787;
+/// The port on `127.0.0.1` a person's own tunnel forwards to, unless `--port` names another.
+const PORT: u16 = 8787;
 /// Held while a remote connection is served, and freed by the system however the process ends.
 const LOCK: &str = "remote.lock";
 /// Left by `brain remote off` for the serving process to find.
@@ -59,7 +59,8 @@ pub struct On {
     pub url: Option<String>,
     /// Turn Tailscale Funnel on for the time this runs, and take the address from it.
     pub tailscale: bool,
-    pub port: u16,
+    /// The local port; none is `PORT` with `url`, and one the system picks with `tailscale`.
+    pub port: Option<u16>,
 }
 
 /// Serves until `brain remote off` or a stop signal (`brain_platform::stop`).
@@ -92,12 +93,14 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
+    // A Funnel left by a crash points at a port nothing is likely to take again.
+    let port = on.port.unwrap_or(if on.tailscale { 0 } else { PORT });
     let listener = runtime
         .block_on(tokio::net::TcpListener::bind(SocketAddr::from((
             Ipv4Addr::LOCALHOST,
-            on.port,
+            port,
         ))))
-        .with_context(|| format!("listening on 127.0.0.1:{}", on.port))?;
+        .with_context(|| format!("listening on 127.0.0.1:{port}"))?;
     // Listened for before there is a child, so no signal ends brain and leaves it.
     let stop = {
         let _in_runtime = runtime.enter();
@@ -538,5 +541,13 @@ mod tests {
         ] {
             assert!(origin_host(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_served_port_is_found_wherever_it_is_named_and_no_longer_one_is_not() {
+        let served = json!({"Foreground": {"s": {"Web": {"desk.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:4100/"}}}}}}});
+        assert!(names_port(&served, 4100));
+        assert!(!names_port(&served, 410));
+        assert!(!names_port(&json!({}), 4100));
     }
 }
