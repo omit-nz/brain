@@ -35,8 +35,9 @@ check meet true plugins/meet/Sources/main.swift .github/workflows/ci.yml scripts
 check meet false crates/brain/src/cli.rs plugins/other/file pkg/distribution.xml Cargo.lock
 check pkg true pkg/scripts/postinstall scripts/build-pkg.sh scripts/sign-macos.sh scripts/sign-macos.test.sh \
   crates/brain/src/keys/team_id Cargo.toml Cargo.lock crates/brain/Cargo.toml rust-toolchain.toml rust-toolchain \
+  scripts/pack-release.sh scripts/fetch-ort.sh scripts/check-notices.py NOTICE LICENSE THIRD-PARTY-CRATES.txt \
   .cargo/config.toml .gitattributes .github/workflows/ci.yml scripts/changed.sh
-check pkg false crates/brain/src/cli.rs other/pkg plugins/meet/Package.swift
+check pkg false crates/brain/src/cli.rs scripts/crate-notices.sh about.toml other/NOTICE other/pkg plugins/meet/Package.swift
 for base in '' 0000000000000000000000000000000000000000; do
   got=$(sh "$here/changed.sh" "$base" pkg)
   [ "$got" = true ] || { echo "FAIL: a base of '$base' says run, got $got"; failed=1; }

@@ -7,6 +7,7 @@ case $2 in
   meet) set -- plugins/meet ;;
   pkg)
     set -- pkg scripts/build-pkg.sh scripts/sign-macos.sh scripts/sign-macos.test.sh crates/brain/src/keys/team_id \
+      scripts/pack-release.sh scripts/fetch-ort.sh scripts/check-notices.py NOTICE LICENSE THIRD-PARTY-CRATES.txt \
       Cargo.lock ':(glob)**/Cargo.toml' rust-toolchain.toml rust-toolchain .cargo .gitattributes
     ;;
   *)
