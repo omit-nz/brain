@@ -554,4 +554,15 @@ mod tests {
         assert_eq!(out.newer, [rel_key(&newer[0].rel)], "{out:?}");
         assert!(out.withheld.is_empty(), "{out:?}");
     }
+
+    #[test]
+    fn an_older_export_after_a_shrink_counts_its_identical_further_parts_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = in_parts("first", 3, JAN_2);
+        write(dir.path(), &long).unwrap();
+        write(dir.path(), &in_parts("later", 1, JAN_3)).unwrap();
+        let out = write(dir.path(), &long).unwrap();
+        assert_eq!(out.newer, [rel_key(&long[0].rel)], "{out:?}");
+        assert_eq!(out.unchanged, long.len() - 1, "{out:?}");
+    }
 }
