@@ -19,7 +19,6 @@ section() {
 }
 
 # A draft runs Linux alone, and marking it ready is the event that runs the rest.
-# shellcheck disable=SC2016
 grep -qxF '    types: [opened, synchronize, reopened, ready_for_review]' \
   <<<"$(section on pull_request)" \
   || { echo "marking a draft ready does not run ci" >&2; exit 1; }
@@ -68,6 +67,7 @@ waits=$(awk -v exclude="$draft_exclude" -v on_matrix='    runs-on: ${{ matrix.os
   $0 == exclude {excludes=1; next}
   {
     line = tolower($0)
+    sub(/^ ? ?[^ :]+:/, "", line)
     while (match(line, /(macos|windows)-([0-9]+|latest)[a-z0-9-]*/)) {
       label = substr(line, RSTART, RLENGTH)
       wants = 1
@@ -75,7 +75,7 @@ waits=$(awk -v exclude="$draft_exclude" -v on_matrix='    runs-on: ${{ matrix.os
       line = substr(line, RSTART + RLENGTH)
     }
   }
-  /^ *(- )?include:/ {other=1}
+  /^ *(- )?["\047]?include["\047]? *:/ {other=1}
   END {close_job()}' "$ci" | tr -d '\n')
 [ -z "$waits" ] || { echo "a draft would wait for a macOS or Windows runner: $waits" >&2; exit 1; }
 # A job that needs another is skipped with it, so of the three that carry a condition only pkg and meet may.
@@ -116,7 +116,7 @@ if [ -z "${CI_YML:-}" ]; then
   planted=$(mktemp)
   trap 'rm -f "$planted"' EXIT
   # A job's section longer than a pipe holds still passes: no check may stop reading early.
-  awk '{print} /^        exclude: /{for (i = 0; i < 3000; i++) print "        # a line that makes the section long"}' "$ci" >"$planted"
+  awk '{print} /^    steps:$/{for (i = 0; i < 3000; i++) print "      - name: a line that makes the section long"}' "$ci" >"$planted"
   CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null || { echo "a long job section fails the check" >&2; exit 1; }
   # shellcheck disable=SC2016  # sed programs naming the workflow's own $BASE
   for skips in "s/(github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false')/needs.changes.outputs.pkg == 'true'/" \
@@ -144,6 +144,10 @@ if [ -z "${CI_YML:-}" ]; then
     's/^        os: \[macos-15, ubuntu-24.04, windows-2025\]$/        os: [macos-15, ubuntu-24.04, windows-2025, macos-26]/' \
     's/^        exclude: .*/&\
         include: [{os: macos-15}]/' \
+    's/^        exclude: .*/&\
+        "include": [{os: macos-15}]/' \
+    's/^        exclude: .*/&\
+    container: macos-26/' \
     '/^    types: /{h;d;}; /^  merge_group:$/{p;x;}' \
     's/^  wasm:$/  extra: # a comment\
     runs-on: macos-15\
@@ -197,7 +201,10 @@ defaults:\
     working-directory: macos-15/' \
     's/^  push:$/&\
     # main alone/' \
-    's/^jobs:$/jobs: # all/'; do
+    's/^jobs:$/jobs: # all/' \
+    's/^  wasm:$/  macos-15-lint:\
+    runs-on: ubuntu-24.04\
+  wasm:/'; do
     sed "$keeps" "$ci" >"$planted"
     ! cmp -s "$ci" "$planted" || { echo "nothing to plant on: $keeps" >&2; exit 1; }
     CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null || { echo "a harmless edit fails: $keeps" >&2; exit 1; }
