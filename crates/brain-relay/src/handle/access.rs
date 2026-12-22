@@ -5,7 +5,7 @@ use brain_wire::{
     verify_request,
 };
 
-use super::{Then, cut, store};
+use super::{Then, cut, owners, store};
 use crate::route::Route;
 use crate::sql::{Result, Sql, Value};
 
@@ -115,14 +115,12 @@ pub fn get_access(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Re
         version: state.version,
         epoch: state.epoch,
         keys,
-        // No `/owners` is taken yet.
-        number: 0,
+        number: owners::number(db)?,
     };
     Ok(reply(200, &state))
 }
 
-/// Whether `key` is Admin on this log now. The shell asks the team object before a folder log's
-/// first commit.
+/// Whether `key` is Admin on this log now.
 pub fn is_admin(db: &dyn Sql, now_ms: u64, key: &[u8; 32]) -> Result<bool> {
     Ok(right_of(db, now_ms, key)? == Some(Right::Admin))
 }

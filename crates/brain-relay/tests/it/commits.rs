@@ -26,8 +26,8 @@ fn the_first_commit_makes_the_log_and_its_signer_the_admin() {
 
 #[test]
 fn a_first_commit_without_a_current_owners_proof_is_refused() {
-    let mut log = Log::new(FOLDER);
-    log.team_admin = false;
+    let log = Log::new(FOLDER);
+    *log.team.borrow_mut() = None;
     let mine = Some(write(0, 1, &[listed(1, Right::Admin)]));
     assert_eq!(log.commit(1, log.entries(1, 1, 1), mine), 403);
     assert_eq!(log.count("sqlite_master"), 0);
@@ -35,8 +35,8 @@ fn a_first_commit_without_a_current_owners_proof_is_refused() {
 
 #[test]
 fn the_first_commit_of_the_team_log_needs_only_a_ticket() {
-    let mut log = Log::new(ORG);
-    log.team_admin = false;
+    let log = Log::new(ORG);
+    *log.team.borrow_mut() = None;
     log.make(1, &[]);
     assert_eq!(log.count("entries"), 1);
 }
@@ -90,18 +90,18 @@ fn an_end_past_what_the_worker_keeps_exactly_is_refused() {
 fn the_last_admin_cannot_be_removed() {
     let log = Log::new(FOLDER);
     log.make(1, &[]);
-    let none = Some(write(1, 1, &[listed(1, Right::Write)]));
-    assert_eq!(log.commit(1, Vec::new(), none), 400);
     let expired = Listed {
         not_after: Some(NOW),
         ..listed(1, Right::Admin)
     };
-    assert_eq!(
-        log.commit(1, Vec::new(), Some(write(1, 1, &[expired]))),
-        400
-    );
+    let lists = [vec![], vec![listed(1, Right::Write)], vec![expired]];
+    for (version, keys) in (1..).zip(lists) {
+        let taken = Some(write(version, 1, &keys));
+        // Taken but for its own row, which it still has for the next.
+        assert_eq!(log.commit(1, Vec::new(), taken), 200);
+    }
     let twice = [listed(1, Right::Admin), listed(1, Right::Write)];
-    assert_eq!(log.commit(1, Vec::new(), Some(write(1, 1, &twice))), 400);
+    assert_eq!(log.commit(1, Vec::new(), Some(write(4, 1, &twice))), 400);
 }
 
 #[test]
@@ -180,7 +180,8 @@ fn the_same_bytes_again_are_accepted() {
     // The same entries with another list are not that commit.
     let other = [listed(1, Right::Admin), listed(2, Right::Write)];
     assert_eq!(log.commit(1, entries, Some(write(0, 1, &other))), 409);
-    assert_eq!(log.count("access"), 1);
+    // The owner's and the kit's.
+    assert_eq!(log.count("access"), 2);
 }
 
 #[test]
@@ -245,7 +246,7 @@ fn a_stale_access_write_gets_409() {
         log.commit(1, log.entries(1, 1, 1), Some(write(1, 1, &keys[..1]))),
         409
     );
-    assert_eq!(log.count("access"), 2);
+    assert_eq!(log.count("access"), 3);
 }
 
 #[test]

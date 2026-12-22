@@ -4,10 +4,12 @@ pub mod access;
 mod commit;
 pub mod cut;
 pub mod entries;
+pub mod owners;
 pub mod removed;
+mod room;
 pub(crate) mod store;
 
-use brain_wire::{Id, Refused, Request, Response};
+use brain_wire::{Id, Refused, Request, Response, TeamKeys};
 use sha2::{Digest, Sha256};
 
 use crate::route::{Route, What};
@@ -67,23 +69,24 @@ pub enum Then {
     Socket,
 }
 
-/// `creator_is_team_admin` is what the shell asked the team object (through `is_admin`) before a
-/// log's first commit. For the team log itself it is true, and only "the signer is Admin in the
-/// commit's own list" applies.
+/// `team` is what the shell asked the team object (through `new_folder`) before a folder log's
+/// first commit, none where it refused. For the team log itself it is none, and only "the signer
+/// is Admin in the commit's own list" applies.
 pub fn handle(
     db: &dyn Sql,
     now_ms: u64,
     route: &Route,
     req: &Request,
-    creator_is_team_admin: bool,
+    team: Option<&TeamKeys>,
 ) -> Result<Then> {
     // A request is judged only as the operation its own signed path names.
     if crate::route::route(req) != Ok(*route) {
         return Ok(access::refuse(Refused::NotFound));
     }
     match route.what {
-        What::PostEntries => entries::post_entries(db, now_ms, route, req, creator_is_team_admin),
+        What::PostEntries => entries::post_entries(db, now_ms, route, req, team),
         What::GetEntries => entries::get_entries(db, now_ms, route, req),
+        What::PostOwners => owners::post_owners(db, now_ms, route, req),
         What::GetAccess => access::get_access(db, now_ms, route, req),
         What::PostBlobs => entries::post_blobs(db, now_ms, route, req),
         What::GetBlobs => entries::get_blobs(db, now_ms, route, req),

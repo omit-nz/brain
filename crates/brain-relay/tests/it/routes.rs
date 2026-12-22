@@ -27,6 +27,7 @@ fn every_route_has_one_path() {
         (Post, "/removed", What::PostRemoved),
         (Get, "/removed", What::GetRemoved),
         (Get, "/socket", What::Socket),
+        (Post, "/owners", What::PostOwners),
         (Post, "/join", What::PostJoin),
         (Get, "/join", What::GetJoinList),
         (Get, "/join/7", What::GetJoin(7)),

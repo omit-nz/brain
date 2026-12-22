@@ -174,10 +174,10 @@ fn all(conn: &Connection) -> Vec<(String, String, Vec<Row>)> {
     schema(conn).into_iter().map(each).collect()
 }
 
-/// Without the table only an older relay kept.
+/// Without the table only an older relay kept, and what each key sent today, which none counted.
 fn current(log: &Log) -> Vec<(String, String, Vec<Row>)> {
     let mut all = all(&log.conn);
-    all.retain(|(name, ..)| name != "receipts");
+    all.retain(|(name, ..)| name != "receipts" && name != "spent");
     all
 }
 

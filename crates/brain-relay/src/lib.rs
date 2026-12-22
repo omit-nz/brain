@@ -17,7 +17,8 @@ mod shell;
 pub mod testing;
 
 pub use handle::access::{is_admin, prove, visible};
-pub use handle::cut::{acked, cut, pending, take_report};
+pub use handle::cut::{acked, cut, pending, take_order, take_report};
+pub use handle::owners::{new_folder, take_keys};
 pub use handle::{Blob, Then, handle, record_blobs};
 pub use route::{Route, What, object_name, route};
 pub use sql::{Row, Sql, StoreError, Value};

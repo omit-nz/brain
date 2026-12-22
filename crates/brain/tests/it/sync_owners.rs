@@ -160,7 +160,14 @@ fn turned() -> (World, EpochKey) {
     let before = w.entries(FOLDER).pop().unwrap();
     let op = Op::Folder(grant(&w.second, Held::Admin));
     let made = w.control(&before, op, &w.first, &w.first, &[]);
-    let mut now: AccessState = get(&w.relay, &w.first, FOLDER, "access");
+    commit(&w.relay, &w.first, vec![made], None);
+    // Confirmed as an owner's computer, so an admin of every folder on the relay.
+    let confirm = Op::Team(TeamOp::Confirm {
+        device: w.second.id,
+    });
+    let before = w.entries(ORG).pop().unwrap();
+    let confirmed = w.control(&before, confirm, &w.first, &w.first, &[]);
+    let mut now: AccessState = get(&w.relay, &w.first, ORG, "access");
     let key = w.second.access.key.verifying_key().to_bytes();
     for listed in now.keys.iter_mut().filter(|l| l.key == key) {
         listed.right = Right::Admin;
@@ -168,8 +175,8 @@ fn turned() -> (World, EpochKey) {
     commit(
         &w.relay,
         &w.first,
-        vec![made],
-        Some((now.version, 1, now.keys)),
+        vec![confirmed],
+        Some((now.version, now.epoch, now.keys)),
     );
     sends(&w, &w.first, 1, "the owner's");
     w.first.sync(&w.relay).unwrap();

@@ -1,18 +1,21 @@
 //! A team removal reaching every log, and what a socket is told.
 
-use brain_relay::{Sql, What, acked, cut, pending, prove, take_report, visible};
+use brain_relay::{
+    Sql, What, acked, cut, new_folder, pending, prove, take_order, take_report, visible,
+};
 use brain_wire::{Cut, Head, Id, Listed, Method, Page, Prove, Report, Right, Want, Wire};
 
+use crate::owners::{owners, posts};
 use crate::support::{FOLDER, Log, NOW, ORG, body, key, listed, public, status, write};
 
 /// The team object and one folder log. Key 1 owns both, 2 is a member of both and 3 is the kit.
-struct Team {
-    team: Log,
-    folder: Log,
+pub(crate) struct Team {
+    pub(crate) team: Log,
+    pub(crate) folder: Log,
 }
 
 impl Team {
-    fn new() -> Team {
+    pub(crate) fn new() -> Team {
         let team = Log::new(ORG);
         team.make(1, &[listed(2, Right::Read), listed(3, Right::Recover)]);
         let folder = Log::new(FOLDER);
@@ -23,7 +26,7 @@ impl Team {
     }
 
     /// What the shells do: every owed report and cut, taken and acknowledged.
-    fn deliver(&self) {
+    pub(crate) fn deliver(&self) {
         for from in [&self.folder, &self.team] {
             for (id, dest, body) in owed(from) {
                 if dest == ORG {
@@ -31,8 +34,9 @@ impl Team {
                     self.team.atomically(|db| take_report(db, &report)).unwrap();
                 } else {
                     assert_eq!(dest, FOLDER);
-                    let order = Cut::from_bytes(&body).unwrap();
-                    self.folder.atomically(|db| cut(db, NOW, &order)).unwrap();
+                    self.folder
+                        .atomically(|db| take_order(db, NOW, &body))
+                        .unwrap();
                 }
                 from.atomically(|db| acked(db, id)).unwrap();
             }
@@ -62,12 +66,12 @@ impl Team {
     }
 }
 
-fn owed(log: &Log) -> Vec<(u64, Id, Vec<u8>)> {
+pub(crate) fn owed(log: &Log) -> Vec<(u64, Id, Vec<u8>)> {
     log.atomically(|db: &dyn Sql| pending(db)).unwrap()
 }
 
 /// Key `n` writing to the folder.
-fn writes(folder: &Log, n: u8) -> u16 {
+pub(crate) fn writes(folder: &Log, n: u8) -> u16 {
     folder.commit(n, folder.entries(n, 1, 1), None)
 }
 
@@ -289,11 +293,15 @@ fn a_removed_owner_makes_no_log() {
             .unwrap()
     };
     assert!(is_admin(2));
-    all.team_write(2, &[listed(2, all.team.removed(3))]);
+    assert_eq!(posts(&all.team, 1, 3, owners(1, &[1], 3)), 200);
+    all.team_write(3, &[listed(2, all.team.removed(3))]);
     assert!(!is_admin(2));
     // So the shell's question before a folder's first commit answers no.
-    let mut folder = Log::new(Id([8; 16]));
-    folder.team_admin = is_admin(2);
+    let folder = Log::new(Id([8; 16]));
+    let team = all
+        .team
+        .atomically(|db| new_folder(db, NOW, &public(2), folder.id));
+    *folder.team.borrow_mut() = team.unwrap().ok();
     let mine = Some(write(0, 1, &[listed(2, Right::Admin)]));
     assert_eq!(folder.commit(2, folder.entries(2, 1, 1), mine), 403);
 }
@@ -438,7 +446,7 @@ fn a_removed_computer_that_missed_the_push_is_told_on_reconnect() {
 fn a_cut_log_stops_a_removed_key_at_its_head_and_so_does_every_other() {
     let all = Team::new();
     let second = Log::new(Id([7; 16]));
-    second.make(1, &[listed(2, Right::Read)]);
+    second.make(1, &[listed(2, Right::Read), listed(3, Right::Recover)]);
     for (id, _, body) in owed(&second) {
         let report = Report::from_bytes(&body).unwrap();
         all.team.atomically(|db| take_report(db, &report)).unwrap();

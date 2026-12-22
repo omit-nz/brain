@@ -10,6 +10,8 @@ pub enum What {
     PostEntries,
     /// `GET /entries?after={seq}`, a `Page`.
     GetEntries,
+    /// `POST /owners`, an `Owners` on the team log.
+    PostOwners,
     /// `GET /access`, Admin.
     GetAccess,
     /// `POST /b`, Write.
@@ -92,6 +94,7 @@ fn parse(req: &Request) -> Option<Route> {
 fn on_team_log(method: Method, parts: &[&str]) -> Option<What> {
     Some(match (method, parts) {
         (Method::Get, ["socket"]) => What::Socket,
+        (Method::Post, ["owners"]) => What::PostOwners,
         (Method::Post, ["join"]) => What::PostJoin,
         (Method::Get, ["join"]) => What::GetJoinList,
         (Method::Get, ["join", n]) => What::GetJoin(number(n)?),

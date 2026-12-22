@@ -7,6 +7,7 @@ mod cuts;
 mod joins;
 mod later;
 mod older;
+mod owners;
 mod reads;
 mod routes;
 mod support;
@@ -20,9 +21,9 @@ use brain_relay::{
     Blob, Route, Sql, Then, What, acked, cut, handle, is_admin, object_name, pending, prove,
     record_blobs, route, take_report, visible,
 };
-use brain_wire::{Cut, Head, Id, Prove, Refused, Report, Request};
+use brain_wire::{Cut, Head, Id, Prove, Refused, Report, Request, TeamKeys};
 
-type Judge = fn(&dyn Sql, u64, &Route, &Request, bool) -> Result<Then>;
+type Judge = fn(&dyn Sql, u64, &Route, &Request, Option<&TeamKeys>) -> Result<Then>;
 type Serve = fn(&dyn Sql, u64, &Route, &Request) -> Result<Then>;
 type Owed = fn(&dyn Sql) -> Result<Vec<(u64, Id, Vec<u8>)>>;
 type Seen = fn(&dyn Sql, u64, [u8; 32]) -> Result<Vec<(Id, Head)>>;
@@ -66,7 +67,7 @@ fn join_step(what: What) -> Option<&'static str> {
     use What::*;
     match what {
         PostEntries | GetEntries | GetAccess | PostBlobs | GetBlobs | PostRemoved | GetRemoved
-        | Socket | PostRecovery | GetRecovery => None,
+        | Socket | PostOwners | PostRecovery | GetRecovery => None,
         PostJoin => Some("open"),
         GetJoinList => Some("list"),
         GetJoin(_) => Some("poll"),
@@ -87,6 +88,7 @@ fn a_route_added_to_what_does_not_compile_until_it_is_placed_among_the_join_step
     let steps: Vec<_> = [
         PostEntries,
         GetEntries,
+        PostOwners,
         GetAccess,
         PostBlobs,
         GetBlobs,

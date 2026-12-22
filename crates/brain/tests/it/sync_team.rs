@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use brain_seal::codes::RecoveryCode;
 use brain_seal::{
-    Anchor, Canonical, Clear, Device, EpochKey, FolderOp, Held, Logged, Member, Op, Payload,
-    Position, Proposable, Role, Sealed, SignedOp, Team, TeamOp, WrapPublic, log_keys, open_payload,
-    seal_payload,
+    Anchor, Canonical, Clear, Device, EpochKey, Folder, FolderOp, Held, Logged, Member, Op,
+    Payload, Position, Proposable, Role, Sealed, SignedOp, Team, TeamOp, WrapPublic, log_keys,
+    open_payload, seal_payload,
 };
 use brain_sync::team::{self, Party};
 use brain_sync::{Offline, State, SyncError, Transport, pull};
@@ -434,6 +434,40 @@ fn keys_of(world: &World, log: Id) -> Vec<(u32, EpochKey)> {
     log_keys(&logged, &world.first.keys.seed, ORG.0, &Anchor::Team(&team)).unwrap()
 }
 
+/// `log` as every reader judges it, which the relay's own rows may differ from.
+fn roster(world: &World, log: Id) -> Folder {
+    let keys = keys_of(world, log);
+    let page: Page = get(&world.relay, &world.first, log, "entries?after=0");
+    let mut folder: Option<Folder> = None;
+    for made in &page.entries {
+        let Some((_, key)) = keys.iter().find(|(epoch, _)| *epoch == made.epoch) else {
+            continue;
+        };
+        let payload = Payload::from_bytes(&made.payload).unwrap();
+        let plain = open_payload(key, &made.header_bytes(), &payload.sealed).unwrap();
+        let Ok(Sealed::Op(op)) = Sealed::from_bytes(&plain) else {
+            continue;
+        };
+        let (at, clear, hash) = (position(made), &payload.clear, made.hash());
+        match &mut folder {
+            Some(folder) => folder.apply(&op, &at, clear, hash).unwrap(),
+            None => {
+                let anchor = team(world);
+                let created = Folder::create(&op, &at, clear, hash, &Anchor::Team(&anchor));
+                folder = Some(created.unwrap());
+            }
+        }
+    }
+    folder.unwrap()
+}
+
+/// What the entries of `log` give `computer`.
+fn held_of(world: &World, log: Id, computer: &Computer) -> Option<Held> {
+    let key = computer.access.key.verifying_key().to_bytes();
+    let list = roster(world, log).access_list();
+    list.into_iter().find(|l| l.key == key).map(|l| l.right)
+}
+
 /// Revokes `computer` from `log` alone, as the first computer, by hand.
 fn revoke_from_folder(world: &World, log: Id, computer: &Computer) {
     let gone = computer.access.key.verifying_key().to_bytes();
@@ -450,8 +484,8 @@ fn revoke_from_folder(world: &World, log: Id, computer: &Computer) {
     });
 }
 
-/// Writes one folder operation as the first computer, its key wrapped to `to`, `list` changing
-/// the relay's list of keys to match.
+/// Writes one folder operation as the first computer, with the kit's approval where it takes one,
+/// its key wrapped to `to`, `list` changing the relay's list of keys to match.
 fn folder_by_hand(
     world: &World,
     log: Id,
@@ -476,13 +510,18 @@ fn folder_by_hand(
     } else {
         Clear::new(ORG.0, log.0, *epoch, key, None, to).unwrap()
     };
-    let op = SignedOp::new(
+    let needs_kit = roster(world, log).needs_kit(&op);
+    let mut op = SignedOp::new(
         Op::Folder(op),
         first.id,
         &first.keys.seed.identity(ORG.0),
         &position,
         &clear,
     );
+    if needs_kit {
+        let kit = &world.kit;
+        op.approve(kit.id, &kit.keys.seed.identity(ORG.0), &position, &clear);
+    }
     let mut made = Entry {
         suite: SUITE,
         org: ORG,
@@ -542,7 +581,7 @@ fn the_owner_pass_makes_each_right_match_the_role() {
     let (log, _dir) = share(&t, &["Cy"]);
     // The world's own folder lists the owner's second computer as a writer.
     let folder = crate::sync_log::FOLDER;
-    assert_eq!(right_of(w, folder, &w.second), Some(Right::Write));
+    assert_eq!(held_of(w, folder, &w.second), Some(Held::Write));
     by_hand(
         w,
         TeamOp::Change(Proposable::SetRole {
@@ -552,11 +591,13 @@ fn the_owner_pass_makes_each_right_match_the_role() {
         &[],
     );
     team::owner_pass(&party(w, &w.first)).unwrap();
-    assert_eq!(right_of(w, folder, &w.second), Some(Right::Admin));
+    assert_eq!(held_of(w, folder, &w.second), Some(Held::Admin));
     // Bea is an owner now, so holds every folder, and Cy keeps a writer's right.
     for log in [folder, log] {
-        assert_eq!(right_of(w, log, &t.bea), Some(Right::Admin));
-        assert_eq!(right_of(w, log, &t.bea2), Some(Right::Admin));
+        for computer in [&t.bea, &t.bea2] {
+            assert_eq!(held_of(w, log, computer), Some(Held::Admin));
+            assert_eq!(right_of(w, log, computer), Some(Right::Admin));
+        }
     }
     assert_eq!(right_of(w, log, &t.cy), Some(Right::Write));
 }
@@ -585,9 +626,9 @@ fn the_owner_pass_leaves_what_takes_the_kit_and_does_the_rest() {
         right_of(w, log, &t.bea2),
         Some(Right::Removed { .. })
     ));
-    assert_eq!(right_of(w, log, &t.bea), Some(Right::Admin));
-    assert_eq!(right_of(w, log, &w.kit), Some(Right::Recover));
-    assert_eq!(right_of(w, log, &kit), None);
+    assert_eq!(held_of(w, log, &t.bea), Some(Held::Admin));
+    assert_eq!(held_of(w, log, &w.kit), Some(Held::Recover));
+    assert_eq!(held_of(w, log, &kit), None);
 }
 
 #[test]
@@ -692,8 +733,8 @@ fn an_owner_computer_revoked_from_a_folder_alone_is_not_granted_again() {
     revoke_from_folder(w, log, &w.second);
     team::owner_pass(&party(w, &w.first)).unwrap();
     assert!(matches!(
-        right_of(w, log, &w.second),
-        Some(Right::Removed { .. })
+        held_of(w, log, &w.second),
+        Some(Held::Removed { .. })
     ));
 }
 
@@ -717,7 +758,9 @@ fn grant_admin(w: &World, log: Id, computer: &Computer) {
             listed.right = Right::Admin;
         }
     });
-    assert_eq!(right_of(w, log, computer), Some(Right::Admin));
+    assert_eq!(held_of(w, log, computer), Some(Held::Admin));
+    // The relay has the team's word for who is one.
+    assert_eq!(right_of(w, log, computer), Some(Right::Write));
 }
 
 #[test]
@@ -947,8 +990,7 @@ fn a_recovery_key_the_team_does_not_know_is_not_revoked() {
         });
     });
     team::owner_pass(&party(w, &w.first)).unwrap();
-    assert_eq!(right_of(w, log, &newer), Some(Right::Recover));
-    assert_eq!(right_of(w, log, &w.kit), Some(Right::Recover));
+    assert_eq!(held_of(w, log, &newer), Some(Held::Recover));
 }
 
 #[test]

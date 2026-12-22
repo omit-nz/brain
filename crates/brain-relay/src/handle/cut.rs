@@ -3,11 +3,11 @@
 
 use std::collections::HashSet;
 
-use brain_wire::{Cut, Id, Listed, Report, Right, Wire};
+use brain_wire::{Cut, Id, Listed, Report, Right, TeamKeys, Wire};
 
 use super::access::live;
-use super::store;
-use crate::route::Route;
+use super::{owners, store};
+use crate::route::{Route, What};
 use crate::sql::{Result, Sql, StoreError, Value};
 
 /// Treats `cut.key` as `Removed` at the head the log has now, or lifts that when `restore` is set.
@@ -57,6 +57,22 @@ fn reach(db: &dyn Sql, now_ms: u64, key: &[u8; 32]) -> Result<u64> {
         Some(Right::Removed { until_seq, .. }) => until_seq.min(head),
         Some(_) => head,
     })
+}
+
+/// Owes the team object the report of a folder that has just taken the team's rows.
+pub(crate) fn owe_own_report(db: &dyn Sql) -> Result<()> {
+    match store::ids(db)? {
+        Some((org, log)) => owe_report(db, org, log),
+        None => Ok(()),
+    }
+}
+
+/// Owes `log` the team's rows. Only the newest matter, so they replace any unsent; a `Cut`, which
+/// is 41 bytes, stays.
+pub(crate) fn owe_keys(db: &dyn Sql, log: Id, keys: &TeamKeys) -> Result<()> {
+    let sql = "DELETE FROM outbox WHERE dest = ? AND length(body) != 41";
+    db.exec(sql, &[store::text(log)])?;
+    owe(db, log, keys)
 }
 
 /// Owes the team object this log's report. Only the newest matters, so it replaces any unsent.
@@ -132,6 +148,7 @@ pub(crate) fn committed(
     }
     if let Some(before) = before {
         team_changed(db, now_ms, route.org, before)?;
+        owners::owe_folders(db, before, route.what == What::PostOwners)?;
     }
     let report = report(db, route.log)?;
     take_report(db, &report)
@@ -253,6 +270,9 @@ pub fn take_report(db: &dyn Sql, report: &Report) -> Result<()> {
             )?;
         }
     }
+    if newer {
+        owners::owe_if_other(db, report.log, &report.readers)?;
+    }
     // A late, older report says nothing new of who is listed.
     for reader in report.readers.iter().filter(|_| newer) {
         if matches!(reader.right, Right::Removed { .. } | Right::Recover) {
@@ -269,6 +289,17 @@ pub fn take_report(db: &dyn Sql, report: &Report) -> Result<()> {
         owe(db, report.log, &order)?;
     }
     Ok(())
+}
+
+/// What the team object owes a folder log, taken there: a `Cut` or a `TeamKeys`. The two never have
+/// one length, 41 bytes against 52 and more, so no body reads as both.
+pub fn take_order(db: &dyn Sql, now_ms: u64, body: &[u8]) -> Result<()> {
+    if let Ok(order) = Cut::from_bytes(body) {
+        return cut(db, now_ms, &order);
+    }
+    let keys = TeamKeys::from_bytes(body)
+        .map_err(|_| StoreError("neither a cut nor the team's keys".into()))?;
+    owners::take_keys(db, now_ms, &keys)
 }
 
 /// What is owed and unacknowledged: `(id, destination log, body)`.

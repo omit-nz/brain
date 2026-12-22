@@ -1,9 +1,12 @@
 //! Writing a log: catch its epoch up, seal each file, upload the blobs, then commit the changes and
 //! record what each accepted commit made.
 
+use std::cmp::Reverse;
+
 use brain_seal::{
     Act, Canonical, Change, Changes, Clear, EpochKey, FileCtx, FolderOp, Held, IdentityKey,
-    MOST_CHANGES, Op, Payload, Sealed, SignedChanges, SignedOp, TeamOp, seal_file, seal_payload,
+    Listing, MOST_CHANGES, Op, Payload, Sealed, SignedChanges, SignedOp, TeamOp, seal_file,
+    seal_payload,
 };
 use brain_wire::{
     AccessState, AccessWrite, Blobs, Commit, Entry, Head, Id, Listed, MOST_BLOB_BYTES, MOST_BLOBS,
@@ -186,6 +189,24 @@ pub(super) fn control(
     })
 }
 
+/// How many removed keys a list carries, the newest. The relay takes 1600 rows, and an older one
+/// was told long ago: left out it reads nothing, and where the team removed it the cut still tells.
+const MOST_REMOVED: usize = 1000;
+
+/// `list` with no more than the newest `MOST_REMOVED` of its removed keys.
+fn newest_removed(list: Vec<Listing>) -> Vec<Listing> {
+    let until = |listing: &Listing| match listing.right {
+        Held::Removed { until_seq } => Some(until_seq),
+        _ => None,
+    };
+    let (mut removed, mut list): (Vec<_>, Vec<_>) =
+        list.into_iter().partition(|l| until(l).is_some());
+    removed.sort_by_key(|listing| Reverse(until(listing)));
+    removed.truncate(MOST_REMOVED);
+    list.extend(removed);
+    list
+}
+
 /// The list the relay is to hold for `roster`, with the hash of the last entry each removed key
 /// reads.
 fn access(roster: &Roster, held: &[Entry], new: &Entry) -> Result<Vec<Listed>, SyncError> {
@@ -193,7 +214,8 @@ fn access(roster: &Roster, held: &[Entry], new: &Entry) -> Result<Vec<Listed>, S
         Roster::Team(team) => team.access_list(),
         Roster::Folder(folder) => folder.access_list(),
     };
-    list.into_iter()
+    newest_removed(list)
+        .into_iter()
         .map(|listing| {
             let right = match listing.right {
                 Held::Read => Right::Read,
@@ -608,5 +630,35 @@ impl Writer<'_> {
         let files: Vec<Id> = rows.iter().map(|row| row.file).collect();
         self.state.intend(log, &rows).map_err(store)?;
         self.state.written(log, &files, None).map_err(store)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_carries_the_newest_1000_removed_keys_and_every_other() {
+        let one = |n: u64, right| {
+            let mut key = [0; 32];
+            key[..8].copy_from_slice(&n.to_be_bytes());
+            Listing {
+                key,
+                right,
+                not_after: None,
+            }
+        };
+        let mut list = vec![one(0, Held::Admin)];
+        list.extend((1..=1500).map(|n| one(n, Held::Removed { until_seq: n })));
+        list.push(one(2000, Held::Write));
+
+        let left = newest_removed(list);
+
+        assert_eq!(left.len(), 1002);
+        let oldest = left.iter().filter_map(|l| match l.right {
+            Held::Removed { until_seq } => Some(until_seq),
+            _ => None,
+        });
+        assert_eq!(oldest.min(), Some(501));
     }
 }

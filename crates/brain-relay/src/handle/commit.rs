@@ -4,13 +4,13 @@ use std::collections::HashSet;
 
 use brain_wire::{
     AccessWrite, Commit, Conflicted, Entry, Listed, MOST_BLOB_BYTES, MOST_BLOBS, MOST_ENTRY_BYTES,
-    Refused, Request, Right, Wire,
+    Refused, Request, Right, TeamKeys, Wire,
 };
 
 use super::Then;
 use super::access::{self, live};
-use super::cut;
 use super::store::{self, MOST_INTEGER, State};
+use super::{cut, owners, room};
 use crate::route::Route;
 use crate::sql::{Result, Sql};
 
@@ -36,6 +36,8 @@ struct Signer {
 
 /// What is left to write once every check has passed; none for a byte identical resend.
 struct Taken {
+    /// The rows of the team that a folder's first commit starts with.
+    team: Option<TeamKeys>,
     state: State,
     entries: Vec<Entry>,
     access: Option<AccessWrite>,
@@ -46,14 +48,13 @@ pub(crate) fn take(
     now_ms: u64,
     route: &Route,
     req: &Request,
-    creator_is_team_admin: bool,
+    team: Option<&TeamKeys>,
 ) -> Result<Then> {
     let signed = match access::signed(db, now_ms, req)? {
         Ok(signed) => signed,
         Err(refused) => return Ok(access::refuse(refused)),
     };
     let state = store::state(db)?;
-    let may_create = creator_is_team_admin || route.log == route.org;
     // What the signer may do on a log that is made. A log not made yet lists no one.
     let held = match state {
         Some(_) => access::right_of(db, now_ms, &signed.key)?,
@@ -63,12 +64,17 @@ pub(crate) fn take(
         key: signed.key,
         held,
     };
-    match judge(db, now_ms, route, req, &signer, state, may_create)? {
+    match judge(db, now_ms, route, req, &signer, state, team)? {
         Ok(taken) => {
             if let Some(taken) = taken {
                 store::ensure(db)?;
                 // Only a commit that carries a list changes who is in the team.
                 let before = store::access_list(db)?;
+                let grows = grows(&taken, &before);
+                if !room::take(db, now_ms, &signed.key, req.body.len() as u64, grows)? {
+                    signed.remember(db, now_ms)?;
+                    return Ok(access::refuse(Refused::Rate));
+                }
                 let before = taken.access.is_some().then_some(before);
                 write(db, now_ms, route, taken)?;
                 cut::committed(db, now_ms, route, before.as_deref())?;
@@ -87,6 +93,15 @@ pub(crate) fn take(
             Ok(refused(no, state))
         }
     }
+}
+
+/// What a commit adds to the log: its entries, and a row for each removal that is new. A list
+/// alone that only drops keys adds nothing, so it is taken by a full log.
+fn grows(taken: &Taken, before: &[Listed]) -> u64 {
+    let entries: usize = taken.entries.iter().map(|e| e.to_bytes().len()).sum();
+    let list = taken.access.iter().flat_map(|access| &access.keys);
+    let removed = list.filter(|l| matches!(l.right, Right::Removed { .. }) && !before.contains(l));
+    entries as u64 + room::ROW_BYTES * removed.count() as u64
 }
 
 fn refused(no: No, state: Option<State>) -> Then {
@@ -138,19 +153,21 @@ fn judge(
     req: &Request,
     by: &Signer,
     state: Option<State>,
-    may_create: bool,
+    team: Option<&TeamKeys>,
 ) -> Judged<Option<Taken>> {
     // A log that is made judges its signer before the body is read. So a signer who lost the
     // right gets 403, also for a resend of what it wrote while it had it.
     if state.is_some() && !writes(by.held) {
         return Ok(Err(Refused::Unlisted.into()));
     }
-    let commit = match parse(&req.body) {
+    let mut commit = match parse(&req.body) {
         Ok(commit) => commit,
         Err(refused) => return Ok(Err(refused.into())),
     };
     // The first commit is judged by its own list: there is no other yet.
     let incoming: &[Listed] = commit.access.as_ref().map_or(&[], |a| &a.keys);
+    let on_team = route.log == route.org;
+    let may_create = on_team || team.is_some_and(|team| team.admins.contains(&by.key));
     let signer = match state {
         Some(_) => by.held,
         None => right_in(incoming, now_ms, &by.key).filter(|r| *r == Right::Admin && may_create),
@@ -163,6 +180,18 @@ fn judge(
     if state.is_none() && commit.entries.is_empty() {
         return Ok(Err(Refused::Malformed.into()));
     }
+    // What a new folder starts with is the team's, and what a new team starts with is its own.
+    let team = team.filter(|_| state.is_none() && !on_team);
+    let list = match (&commit.access, state, team) {
+        (None, ..) => Vec::new(),
+        (Some(write), Some(_), _) => {
+            owners::merged(db, on_team, &write.keys, &store::access_list(db)?)?
+        }
+        (Some(write), None, Some(team)) => {
+            owners::merged(db, on_team, &write.keys, &owners::rows(team))?
+        }
+        (Some(write), None, None) => write.keys.clone(),
+    };
     for entry in &commit.entries {
         if entry.org != route.org || entry.log != route.log {
             return Ok(Err(Refused::Malformed.into()));
@@ -172,7 +201,7 @@ fn judge(
         }
     }
     if let Some(state) = state
-        && resent(db, &state, &commit)?
+        && resent(db, &state, &commit, &list)?
     {
         return Ok(Ok(None));
     }
@@ -184,8 +213,11 @@ fn judge(
     let mut next = now;
     if let Some(write) = &commit.access {
         let most_seq = now.head.seq + commit.entries.len() as u64;
-        if let Err(no) = check_access(write, &now, state.is_none(), now_ms, most_seq) {
+        if let Err(no) = check_access(write, &list, &now, state.is_none(), now_ms, most_seq) {
             return Ok(Err(no));
+        }
+        if state.is_none() && on_team && !starts_a_team(&list) {
+            return Ok(Err(Refused::Malformed.into()));
         }
         next.epoch = write.epoch;
         next.version += 1;
@@ -199,13 +231,13 @@ fn judge(
         epoch = entry.epoch;
         let author = match state {
             Some(_) => access::right_of(db, now_ms, &entry.author)?,
-            None => right_in(incoming, now_ms, &entry.author),
+            None => right_in(&list, now_ms, &entry.author),
         };
         // An entry under a raised epoch is by a key the new list still lets write. The signer is
         // excepted: a computer removing itself writes the `NewEpoch` of its own removal.
         let dropped = entry.epoch > now.epoch
             && entry.author != by.key
-            && !writes(right_in(incoming, now_ms, &entry.author));
+            && !writes(right_in(&list, now_ms, &entry.author));
         if !writes(author) || dropped {
             return Ok(Err(Refused::Unlisted.into()));
         }
@@ -221,7 +253,11 @@ fn judge(
     {
         return Ok(Err(Refused::Malformed.into()));
     }
+    if let Some(write) = &mut commit.access {
+        write.keys = list;
+    }
     Ok(Ok(Some(Taken {
+        team: team.cloned(),
         state: next,
         entries: commit.entries,
         access: commit.access,
@@ -246,8 +282,9 @@ fn ends_match(db: &dyn Sql, write: &AccessWrite, head: u64, entries: &[Entry]) -
     Ok(true)
 }
 
-/// Whether this commit is already in the log, byte for byte, list included.
-fn resent(db: &dyn Sql, state: &State, commit: &Commit) -> Result<bool> {
+/// Whether this commit is already in the log, byte for byte, with the list it left: `list`, by
+/// key.
+fn resent(db: &dyn Sql, state: &State, commit: &Commit, list: &[Listed]) -> Result<bool> {
     // Held entries are a resend only in the order they are held in.
     if commit
         .entries
@@ -266,15 +303,24 @@ fn resent(db: &dyn Sql, state: &State, commit: &Commit) -> Result<bool> {
     let Some(write) = &commit.access else {
         return Ok(true);
     };
-    let mut keys = write.keys.clone();
-    keys.sort_by_key(|listed| listed.key);
     Ok(write.replaces.checked_add(1) == Some(state.version)
         && write.epoch == state.epoch
-        && keys == store::access_list(db)?)
+        && list == store::access_list(db)?)
 }
 
+/// Whether a team's first list has one recovery key and gives nobody an `Admin` or `Recover` that
+/// ends.
+fn starts_a_team(list: &[Listed]) -> bool {
+    let kits = list.iter().filter(|l| l.right == Right::Recover).count();
+    let ends =
+        |l: &Listed| matches!(l.right, Right::Admin | Right::Recover) && l.not_after.is_some();
+    kits == 1 && !list.iter().any(ends)
+}
+
+/// `list` is what `write` leaves once the relay has kept its own rows.
 fn check_access(
     write: &AccessWrite,
+    list: &[Listed],
     now: &State,
     first: bool,
     now_ms: u64,
@@ -295,12 +341,14 @@ fn check_access(
         };
         reaches && listed.not_after.is_none_or(|end| end <= MOST_INTEGER) && seen.insert(listed.key)
     });
-    let admin = write
-        .keys
+    let admin = list
         .iter()
         .any(|listed| listed.right == Right::Admin && live(listed, now_ms));
     if raised > u32::from(!first) || !sound || !admin {
         return Err(Refused::Malformed.into());
+    }
+    if list.len() > owners::MOST_LISTED {
+        return Err(Refused::TooLarge.into());
     }
     Ok(())
 }
@@ -312,6 +360,9 @@ fn write(db: &dyn Sql, now_ms: u64, route: &Route, taken: Taken) -> Result<()> {
     }
     if let Some(access) = &taken.access {
         store::replace_access(db, now_ms, &access.keys)?;
+    }
+    if let Some(team) = &taken.team {
+        owners::hold(db, team.number, team.version)?;
     }
     store::set_state(db, route.org, route.log, &taken.state)
 }

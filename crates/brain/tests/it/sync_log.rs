@@ -9,7 +9,9 @@ use std::time::Duration;
 use brain_platform::clock::{Clock, SystemClock};
 use brain_relay::sql::Sql;
 use brain_relay::testing::{MemoryBlobs, SqliteSql};
-use brain_relay::{Then, handle, is_admin, record_blobs, route};
+use brain_relay::{
+    Then, acked, handle, new_folder, pending, record_blobs, route, take_order, take_report,
+};
 use brain_seal::{
     Act, ActorKind, Anchor, Canonical, Change, Changes, Clear, Device, DeviceSeed, EpochKey,
     FileCtx, Folder, FolderOp, Held, Member, Op, Payload, Position, Proposable, Sealed,
@@ -21,8 +23,8 @@ use brain_sync::{
 };
 use brain_wire::{
     AccessState, AccessWrite, Code, Commit, Entry, Got, Head, Id, Listed, MOST_BLOB_BYTES, Method,
-    Page, Request, Response, Right, SIGNATURE_HEADER, SUITE, Stored, TICKET_HEADER, Want, Wire,
-    sign_request, verify_request,
+    Page, Report, Request, Response, Right, SIGNATURE_HEADER, SUITE, Stored, TICKET_HEADER, Want,
+    Wire, sign_request, verify_request,
 };
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -100,14 +102,20 @@ impl Transport for Relay {
             logs.entry(log)
                 .or_insert_with(|| Connection::open_in_memory().unwrap());
         }
-        let admin = route.log == ORG
-            || verify_request(&req, now).is_ok_and(|(key, _)| {
-                is_admin(&SqliteSql(&logs[&ORG]), now, &key).unwrap_or(false)
+        // The team object is asked before a folder's first commit alone.
+        let folder = route.log != ORG && req.path.ends_with("/entries") && !made(&logs[&route.log]);
+        let team = verify_request(&req, now)
+            .ok()
+            .filter(|_| folder)
+            .and_then(|(key, _)| {
+                new_folder(&SqliteSql(&logs[&ORG]), now, &key, route.log)
+                    .unwrap()
+                    .ok()
             });
         let conn = &logs[&route.log];
         let db: &dyn Sql = &SqliteSql(conn);
         conn.execute_batch("BEGIN").unwrap();
-        let then = handle(db, now, &route, &req, admin).unwrap();
+        let then = handle(db, now, &route, &req, team.as_ref()).unwrap();
         let answer = match then {
             Then::Reply(response) => response,
             Then::PutBlobs(put) => {
@@ -136,6 +144,7 @@ impl Transport for Relay {
             Then::Socket => unreachable!("no socket is opened here"),
         };
         conn.execute_batch("COMMIT").unwrap();
+        deliver(&mut logs, now);
         let claimed = self.claims_epoch.load(Ordering::SeqCst);
         if claimed != 0 && req.method == Method::Get && req.path.ends_with("/access") {
             let mut state = AccessState::from_bytes(&answer.body).unwrap();
@@ -143,6 +152,33 @@ impl Transport for Relay {
             return Ok(reply(200, state.to_bytes()));
         }
         Ok(answer)
+    }
+}
+
+fn made(log: &Connection) -> bool {
+    let sql = "SELECT count(*) FROM sqlite_master WHERE name = 'log'";
+    let tables: i64 = log.query_row(sql, [], |r| r.get(0)).unwrap();
+    tables > 0
+}
+
+/// Everything the objects owe each other, taken at once.
+fn deliver(logs: &mut HashMap<Id, Connection>, now: u64) {
+    loop {
+        let owed = logs.iter().find_map(|(from, conn)| {
+            let first = pending(&SqliteSql(conn)).unwrap().into_iter().next();
+            first.map(|(id, dest, body)| (*from, id, dest, body))
+        });
+        let Some((from, id, dest, body)) = owed else {
+            return;
+        };
+        let to = logs
+            .entry(dest)
+            .or_insert_with(|| Connection::open_in_memory().unwrap());
+        match Report::from_bytes(&body) {
+            Ok(report) if dest == ORG => take_report(&SqliteSql(to), &report).unwrap(),
+            _ => take_order(&SqliteSql(to), now, &body).unwrap(),
+        }
+        acked(&SqliteSql(&logs[&from]), id).unwrap();
     }
 }
 

@@ -13,7 +13,7 @@ pub(crate) const MOST_INTEGER: u64 = (1 << 53) - 1;
 /// What an object is made of, each text as SQLite keeps it. `made` brings a change here to objects
 /// already made. A new table, index or constraint needs no more; a new column, or any change to a
 /// table with a counter, which a table made again starts over, needs its own step in `migrate`.
-const TABLES: [&str; 13] = [
+const TABLES: [&str; 22] = [
     "CREATE TABLE log(one INTEGER PRIMARY KEY CHECK(one = 1), org TEXT NOT NULL, id TEXT NOT NULL, \
      epoch INTEGER NOT NULL, access_version INTEGER NOT NULL, head_seq INTEGER NOT NULL, \
      head_hash BLOB NOT NULL)",
@@ -38,6 +38,22 @@ const TABLES: [&str; 13] = [
     "CREATE TABLE joins(n INTEGER PRIMARY KEY AUTOINCREMENT, key BLOB NOT NULL, \
      request BLOB NOT NULL, opened_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL, \
      refused INTEGER NOT NULL, challenged BLOB, reveal BLOB, welcome BLOB, done BLOB)",
+    "CREATE TABLE owners(one INTEGER PRIMARY KEY CHECK(one = 1), number INTEGER NOT NULL, \
+     version INTEGER NOT NULL)",
+    "CREATE TABLE lowered(key BLOB PRIMARY KEY)",
+    "CREATE TABLE spent(key BLOB PRIMARY KEY, day INTEGER NOT NULL, bytes INTEGER NOT NULL)",
+    "CREATE TABLE room(key BLOB PRIMARY KEY, until INTEGER NOT NULL)",
+    // Kept as rows are written, so a write need not read them all. After the tables it counts,
+    // and before the triggers that count for it.
+    "CREATE TABLE size(one INTEGER PRIMARY KEY CHECK(one = 1), bytes INTEGER NOT NULL)",
+    "CREATE TRIGGER size_entries AFTER INSERT ON entries BEGIN \
+     UPDATE size SET bytes = bytes + length(NEW.bytes); END",
+    "CREATE TRIGGER size_blobs AFTER INSERT ON blobs BEGIN \
+     UPDATE size SET bytes = bytes + 100; END",
+    "CREATE TRIGGER size_removed AFTER INSERT ON removed BEGIN \
+     UPDATE size SET bytes = bytes + 100; END",
+    "CREATE TRIGGER size_cut AFTER INSERT ON cut BEGIN \
+     UPDATE size SET bytes = bytes + 100; END",
 ];
 
 /// Whether this object has its tables, which an older relay's object is first given as they are
@@ -60,8 +76,21 @@ pub(crate) fn ensure(db: &dyn Sql) -> Result<()> {
     if made(db)? {
         return Ok(());
     }
-    for table in TABLES {
-        db.exec(table, &[])?;
+    for sql in TABLES {
+        make(db, sql)?;
+    }
+    Ok(())
+}
+
+/// Makes one table, index or trigger. `size` starts with what an older object holds already.
+fn make(db: &dyn Sql, sql: &str) -> Result<()> {
+    db.exec(sql, &[])?;
+    if sql.starts_with("CREATE TABLE size(") {
+        let count = "INSERT INTO size(one, bytes) SELECT 1, \
+                     (SELECT coalesce(sum(length(bytes)), 0) FROM entries) \
+                     + 100 * ((SELECT count(*) FROM blobs) + (SELECT count(*) FROM removed) \
+                     + (SELECT count(*) FROM cut))";
+        db.exec(count, &[])?;
     }
     Ok(())
 }
@@ -74,9 +103,7 @@ fn migrate(db: &dyn Sql) -> Result<()> {
         let name = sql.split([' ', '(']).nth(2).unwrap_or_default();
         let held = "SELECT sql FROM sqlite_master WHERE name = ?";
         match first(db, held, &[Value::Text(name.into())])? {
-            None => {
-                db.exec(sql, &[])?;
-            }
+            None => make(db, sql)?,
             Some(row) if row[0] == Value::Text(sql.into()) => {}
             Some(_) => {
                 db.exec(&format!("ALTER TABLE {name} RENAME TO older"), &[])?;

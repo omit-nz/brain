@@ -1,20 +1,22 @@
 //! A log object over an in memory SQLite, and signed requests to it. Every call runs inside one
 //! transaction that is rolled back on a store failure, as the Worker's shell runs it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use brain_relay::sql::{Result, Row, Value};
 use brain_relay::testing::SqliteSql;
 use brain_relay::{Route, Sql, StoreError, Then, What, handle};
 use brain_wire::{
     AccessWrite, Commit, Entry, Head, Id, Listed, Method, Request, Right, SIGNATURE_HEADER, SUITE,
-    Wire, sign_request,
+    TeamKeys, Wire, sign_request,
 };
 use ed25519_dalek::SigningKey;
 use rusqlite::Connection;
 
 pub const ORG: Id = Id([1; 16]);
 pub const FOLDER: Id = Id([2; 16]);
+/// The recovery kit of a log whose test names none.
+pub const KIT: u8 = 250;
 pub const NOW: u64 = 1_800_000_000_000;
 
 pub fn key(n: u8) -> SigningKey {
@@ -65,7 +67,8 @@ pub struct Log {
     pub conn: Connection,
     pub id: Id,
     pub now: u64,
-    pub team_admin: bool,
+    /// What the team object says before this log's first commit, for a folder.
+    pub team: RefCell<Option<TeamKeys>>,
     /// How many writes succeed before the storage fails.
     pub writes_left: Cell<u32>,
     pub nonce: Cell<u64>,
@@ -78,7 +81,12 @@ impl Log {
             conn: Connection::open_in_memory().unwrap(),
             id,
             now: NOW,
-            team_admin: true,
+            team: RefCell::new(Some(TeamKeys {
+                number: 0,
+                version: 0,
+                admins: vec![public(1)],
+                recovery: public(KIT),
+            })),
             writes_left: Cell::new(u32::MAX),
             nonce: Cell::new(0),
             head: Cell::new(Head::default()),
@@ -143,7 +151,8 @@ impl Log {
             log: self.id,
             what,
         };
-        self.atomically(|db| handle(db, self.now, &route, req, self.team_admin))
+        let team = self.team.borrow();
+        self.atomically(|db| handle(db, self.now, &route, req, team.as_ref()))
     }
 
     pub fn call(&self, n: u8, what: What, method: Method, tail: &str, body: Vec<u8>) -> Then {
@@ -223,10 +232,20 @@ impl Log {
         Right::Removed { until_seq, hash }
     }
 
-    /// The first commit: one entry by `admin` and the list it makes.
+    /// The first commit: one entry by `admin` and the list it makes, with a recovery kit.
     pub fn make(&self, admin: u8, others: &[Listed]) {
         let mut keys = vec![listed(admin, Right::Admin)];
         keys.extend_from_slice(others);
+        let kit = keys
+            .iter()
+            .find(|l| l.right == Right::Recover)
+            .map(|l| l.key);
+        if kit.is_none() {
+            keys.push(listed(KIT, Right::Recover));
+        }
+        if let Some(team) = self.team.borrow_mut().as_mut() {
+            team.recovery = kit.unwrap_or(public(KIT));
+        }
         let entries = self.entries(admin, 1, 1);
         assert_eq!(self.commit(admin, entries, Some(write(0, 1, &keys))), 200);
     }
@@ -240,7 +259,7 @@ impl Log {
     pub fn rows(&self) -> i64 {
         [
             "log", "entries", "access", "blobs", "nonces", "removed", "outbox", "cut", "seen",
-            "readers", "refused", "joins",
+            "readers", "refused", "joins", "owners", "lowered", "spent", "room", "size",
         ]
         .iter()
         .map(|t| self.count(t))

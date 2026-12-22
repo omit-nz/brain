@@ -3,10 +3,10 @@
 use std::collections::HashSet;
 
 use brain_wire::{
-    Blobs, Entry, MOST_BLOB_BYTES, MOST_BLOBS, Page, Refused, Request, Right, Want, Wire,
+    Blobs, Entry, MOST_BLOB_BYTES, MOST_BLOBS, Page, Refused, Request, Right, TeamKeys, Want, Wire,
 };
 
-use super::{Blob, Then, access, blob_key, commit, store};
+use super::{Blob, Then, access, blob_key, commit, room, store};
 use crate::route::Route;
 use crate::sql::{Result, Sql};
 
@@ -17,9 +17,9 @@ pub fn post_entries(
     now_ms: u64,
     route: &Route,
     req: &Request,
-    creator_is_team_admin: bool,
+    team: Option<&TeamKeys>,
 ) -> Result<Then> {
-    commit::take(db, now_ms, route, req, creator_is_team_admin)
+    commit::take(db, now_ms, route, req, team)
 }
 
 /// `GET /entries?after={seq}`, a page of entries. A removed key's ends at its last.
@@ -105,6 +105,11 @@ pub fn post_blobs(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Re
     let bytes: usize = blobs.iter().map(Vec::len).sum();
     if bytes > MOST_BLOB_BYTES {
         return Ok(access::refuse(Refused::TooLarge));
+    }
+    // Each is a row here, however small.
+    let rows = room::ROW_BYTES * blobs.len() as u64;
+    if !room::take(db, now_ms, &signed.key, req.body.len() as u64 + rows, rows)? {
+        return Ok(access::refuse(Refused::Rate));
     }
     signed.remember(db, now_ms)?;
     let mut sent = HashSet::new();
