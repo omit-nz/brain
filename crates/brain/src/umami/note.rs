@@ -1,52 +1,123 @@
-//! The week's note: the totals, the top pages and sources, and the pages the person named.
+//! The week's note: the totals, the top pages and sources, and the pages the person named. A
+//! later pull of the week never replaces a note for another website, or one that holds more page
+//! views than it read, whatever the reason it read fewer: the note may be the only copy.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use brain_note::holds_secret;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use super::client::{LIMIT, Row, Stats};
-use crate::feed::{Week, one_line};
+use crate::feed::{Week, cell, cut, held, one_line};
 use crate::import::provider::{Rendered, id_of, note};
 
 /// Rows of each list the note shows.
 const TOP: usize = 10;
 /// The most of a path or source a note shows.
 const SHOWN: usize = 100;
+/// The frontmatter keys a later pull reads back: the page views, and the website.
+const VIEWS: &str = "page_views";
+const SITE: &str = "website";
 
 /// What a pull read, ready to write.
 pub(crate) struct Read {
+    pub website: String,
     pub stats: Stats,
     pub paths: Vec<Row>,
     pub sources: Vec<Row>,
 }
 
-/// A path as brain keeps it: nothing from `?` or `#` on, since a query can hold an email address,
-/// on one line and cut. Anyone can send a page view with any path.
+/// A path or source as brain keeps it: nothing from `?` or `#` on (a query can hold an email
+/// address, and Umami keeps the hash in the path), the last slash off but for `/` alone, on one
+/// line. Anyone can send a page view with any path.
 pub(crate) fn path(text: &str) -> String {
-    let bare = text.split(['?', '#']).next().unwrap_or_default();
-    one_line(bare, SHOWN)
-}
-
-/// What the note says of a page the person named.
-fn named(page: &str, paths: &[Row]) -> String {
-    match paths.iter().find(|(p, _)| path(p) == page) {
-        Some((_, n)) => n.to_string(),
-        // Absent from a list Umami cut at its limit: it may be past the cut, not at 0.
-        None if paths.len() >= LIMIT => format!("not in the first {LIMIT} pages"),
-        None => "0".into(),
+    let line = cell(text.split(['?', '#']).next().unwrap_or_default());
+    match line.strip_suffix('/') {
+        Some(bare) if !bare.is_empty() => bare.to_string(),
+        _ => line,
     }
 }
 
-fn table(head: &str, rows: &[Row]) -> String {
+/// A row as the note shows it: its path, its visitors, and whether rows were merged into it.
+struct Shown {
+    path: String,
+    visitors: u64,
+    merged: bool,
+}
+
+impl Shown {
+    /// Umami counts distinct visitors, which cannot be added: a merged row is at least its largest.
+    fn count(&self) -> String {
+        match self.merged {
+            true => format!("at least {}", self.visitors),
+            false => self.visitors.to_string(),
+        }
+    }
+
+    /// Its table row, the path written as code so no stranger's text is read as HTML, a link or
+    /// emphasis; or hidden, when the row would look like a key and stop the note.
+    fn row(&self) -> String {
+        self.row_saying(&self.count())
+    }
+
+    fn row_saying(&self, n: &str) -> String {
+        let code = self.path.replace('`', "");
+        let shown = if code.is_empty() {
+            "(none)".into()
+        } else if holds_secret(&format!("| `{code}` | {n} |")) {
+            "(hidden, it looks like a key)".into()
+        } else {
+            format!("`{}`", cut(code, SHOWN))
+        };
+        format!("| {shown} | {n} |\n")
+    }
+}
+
+/// `rows` merged by their whole path as brain keeps it, most visitors first.
+fn fold(rows: &[Row]) -> Vec<Shown> {
+    let mut out: Vec<Shown> = Vec::new();
+    for (x, n) in rows {
+        let p = path(x);
+        match out.iter_mut().find(|s| s.path == p) {
+            Some(s) => {
+                s.visitors = s.visitors.max(*n);
+                s.merged = true;
+            }
+            None => out.push(Shown {
+                path: p,
+                visitors: *n,
+                merged: false,
+            }),
+        }
+    }
+    out.sort_by_key(|s| std::cmp::Reverse(s.visitors));
+    out
+}
+
+/// The row of a page the person named; `listed` is how many rows Umami sent.
+fn named(page: &str, paths: &[Shown], listed: usize) -> String {
+    let page = path(page);
+    let found = paths.iter().find(|s| s.path == page);
+    let s = Shown {
+        path: page,
+        visitors: found.map_or(0, |s| s.visitors),
+        merged: found.is_some_and(|s| s.merged),
+    };
+    match found {
+        // Absent from a list Umami cut at its limit: it may be past the cut, not at 0.
+        None if listed >= LIMIT => s.row_saying(&format!("not in the first {LIMIT} pages")),
+        _ => s.row(),
+    }
+}
+
+fn table(head: &str, rows: &[Shown]) -> String {
     if rows.is_empty() {
         return "None this week.\n".into();
     }
     let mut t = format!("| {head} | Visitors |\n|---|---|\n");
-    for (x, n) in rows.iter().take(TOP) {
-        let x = path(x);
-        let x = if x.is_empty() { "(none)".into() } else { x };
-        t.push_str(&format!("| {x} | {n} |\n"));
+    for s in rows.iter().take(TOP) {
+        t.push_str(&s.row());
     }
     t
 }
@@ -54,6 +125,8 @@ fn table(head: &str, rows: &[Row]) -> String {
 pub(crate) struct Parts<'a> {
     pub read: &'a Read,
     pub week: Week,
+    /// Whether the week had ended when it was read.
+    pub over: bool,
     pub pages: &'a [String],
     pub host: &'a str,
     pub now: Timestamp,
@@ -67,25 +140,29 @@ pub(crate) fn render(p: &Parts) -> anyhow::Result<Rendered> {
     let mut b = format!(
         "# Umami, week {label}\n\n{} to {}, as Umami at {} counted it, read on {}. Visitors in a \
          list are counted once for each row, so the rows do not add up to the week's \
-         visitors.\n\n## The week\n\n| Visits | Visitors | Page views |\n|---|---|---|\n| {} | {} \
-         | {} |\n",
+         visitors.\n",
         p.week.monday,
         p.week.sunday(),
         one_line(p.host, SHOWN),
         p.now.to_zoned(p.tz.clone()).date(),
-        s.visits,
-        s.visitors,
-        s.views,
     );
+    if !p.over {
+        b.push_str("\nThis week is not over; read it again after Sunday.\n");
+    }
+    b.push_str(&format!(
+        "\n## The week\n\n| Visits | Visitors | Page views |\n|---|---|---|\n| {} | {} | {} |\n",
+        s.visits, s.visitors, s.views,
+    ));
     if *s == Stats::default() {
         b.push_str(
             "\nNo visits recorded; if the site had visits, check that its script is in place.\n",
         );
     }
+    let paths = fold(&p.read.paths);
     b.push_str("\n## Top pages\n\n");
-    b.push_str(&table("Page", &p.read.paths));
+    b.push_str(&table("Page", &paths));
     b.push_str("\n## Top sources\n\n");
-    b.push_str(&table("Source", &p.read.sources));
+    b.push_str(&table("Source", &fold(&p.read.sources)));
     b.push_str(
         "\nDirect visits have no source and are not in this list, so the sources do not add up \
          to all visitors.\n",
@@ -93,18 +170,17 @@ pub(crate) fn render(p: &Parts) -> anyhow::Result<Rendered> {
     if !p.pages.is_empty() {
         b.push_str("\n## Pages you named\n\n| Page | Visitors |\n|---|---|\n");
         for page in p.pages {
-            b.push_str(&format!(
-                "| {} | {} |\n",
-                path(page),
-                named(&path(page), &p.read.paths)
-            ));
+            b.push_str(&named(page, &paths, p.read.paths.len()));
         }
     }
     let title = format!("Umami visits, week {label}");
+    let views = s.views.to_string();
     let fields = [
         ("title", title.as_str()),
         ("source", "umami"),
         ("week", label.as_str()),
+        (SITE, p.read.website.as_str()),
+        (VIEWS, views.as_str()),
     ];
     Ok(Rendered {
         rel: PathBuf::from("feeds")
@@ -112,4 +188,21 @@ pub(crate) fn render(p: &Parts) -> anyhow::Result<Rendered> {
             .join(format!("{label}.md")),
         text: note(&id_of(&format!("umami:{label}")), &fields, p.me, &b)?,
     })
+}
+
+/// Why the note at `rel` under `root` is kept over `read`, if it is: one for another website, or
+/// one that holds more page views than this pull read. A note that says neither goes on to the
+/// writer, which keeps a note the person changed.
+pub(crate) fn kept(root: &Path, rel: &Path, read: &Read) -> Option<String> {
+    let views = held(root, rel, VIEWS).and_then(|n| n.trim().parse::<u64>().ok());
+    let why = if held(root, rel, SITE).is_some_and(|w| w != read.website) {
+        "it is for another website"
+    } else if views.is_some_and(|v| v > read.stats.views) {
+        "it holds more page views than this pull read"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "kept as it was; {why}; to take this pull, move or delete the note and pull again"
+    ))
 }

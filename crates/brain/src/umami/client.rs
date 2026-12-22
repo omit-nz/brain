@@ -60,6 +60,8 @@ pub(crate) enum Error {
     Gone,
     /// The share is not for one website.
     NotOneSite,
+    /// The share does not show the overview, so stats and metrics answer 401.
+    NoOverview,
     /// Any other status than success.
     Status(u16),
     /// No answer.
@@ -80,6 +82,10 @@ impl fmt::Display for Error {
                 f,
                 "this share link is not for one website; brain reads a website's share link"
             ),
+            Error::NoOverview => write!(
+                f,
+                "this share does not show the overview; turn Overview on for this share in Umami"
+            ),
             Error::Status(s) => write!(f, "Umami answered {s}"),
             Error::Unreached(why) => write!(f, "Umami could not be reached: {why}"),
             Error::Shape(why) => write!(f, "Umami's answer could not be read: {why}"),
@@ -92,6 +98,12 @@ impl fmt::Display for Error {
 pub(crate) struct Share {
     website: String,
     token: Zeroizing<String>,
+}
+
+impl Share {
+    pub(crate) fn website(&self) -> &str {
+        &self.website
+    }
 }
 
 impl fmt::Debug for Share {
@@ -140,6 +152,7 @@ impl Client<'_> {
         match reply.status {
             200..=299 => {}
             404 if share.is_none() => return Err(Error::Gone),
+            401 if share.is_some() => return Err(Error::NoOverview),
             s => return Err(Error::Status(s)),
         }
         serde_json::from_str(&reply.body).map_err(|_| Error::Shape("not JSON".into()))
@@ -150,7 +163,11 @@ impl Client<'_> {
         let url = format!("{}/api/share/{}", self.link.base(), self.link.code());
         let v = self.call(&url, None)?;
         let text = |k: &str| v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
-        let website = text("websiteId").ok_or(Error::NotOneSite)?;
+        // A share for a link, a pixel or a board is not a website's, though the first two name one.
+        let site = v.get("shareType").and_then(Value::as_u64) == Some(1);
+        let website = text("websiteId")
+            .filter(|_| site)
+            .ok_or(Error::NotOneSite)?;
         // It goes into a path: anything but an id's letters is refused, not escaped.
         if !website
             .bytes()
@@ -201,8 +218,10 @@ impl Client<'_> {
             .ok_or(Error::Shape("a metric is not a list".into()))?;
         rows.iter()
             .map(|r| {
-                // A row with no `x` is one Umami could not name, such as a visit with no source.
-                let x = r.get("x").and_then(Value::as_str).unwrap_or_default();
+                // Umami leaves empty values out of both lists, so a row with no name is a shape
+                // brain does not know.
+                let x = r.get("x").and_then(Value::as_str).filter(|x| !x.is_empty());
+                let x = x.ok_or(Error::Shape("a metric row has no name".into()))?;
                 let y = r.get("y").and_then(count);
                 y.map(|y| (self.hide(x, Some(&share.token)), y))
                     .ok_or(Error::Shape("a metric row has no count".into()))

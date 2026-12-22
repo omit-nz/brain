@@ -47,7 +47,7 @@ pub(super) fn connect_with(
 }
 
 /// Every file under `dir`, as bytes.
-fn every_file(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+pub(crate) fn every_file(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
     let mut out = Vec::new();
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(d) = dirs.pop() {
@@ -62,7 +62,7 @@ fn every_file(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
     out
 }
 
-fn holds(bytes: &[u8], key: &str) -> bool {
+pub(crate) fn holds(bytes: &[u8], key: &str) -> bool {
     bytes.windows(key.len()).any(|w| w == key.as_bytes())
 }
 

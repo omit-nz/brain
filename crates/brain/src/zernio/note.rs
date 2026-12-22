@@ -6,8 +6,6 @@
 
 use std::path::Path;
 
-use brain_note::Split;
-
 use super::Key;
 use super::client::redact;
 use super::pull::{Ask, BUSY, Cut, Got, Pulled, Row};
@@ -39,6 +37,7 @@ pub(super) struct Parts<'a> {
 }
 
 pub(super) use crate::feed::cell;
+use crate::feed::held;
 
 /// Text from Zernio as brain keeps it: the key taken out, then on one line as `cell` makes it, and
 /// cut to at most `most` characters.
@@ -243,29 +242,14 @@ pub(crate) enum Saved {
 /// as the note says it holds. A row missing from Zernio's answer is not a row brain can count as
 /// unread, so no pull is taken as whole. A file that says nothing of its numbers goes on to the
 /// writer, which keeps any file brain did not write as it is.
-fn replaces(old: Option<&str>, new: &Pulled) -> bool {
-    let Some(old) = old else {
-        return true;
-    };
-    let split = Split::parse(old);
-    let read = split
-        .fm
-        .ok()
-        .flatten()
-        .and_then(|fm| fm.words(READ))
-        .and_then(|n| n.trim().parse::<usize>().ok());
+fn replaces(root: &Path, rel: &Path, new: &Pulled) -> bool {
+    let read = held(root, rel, READ).and_then(|n| n.trim().parse::<usize>().ok());
     read.is_none_or(|n| new.read >= n)
 }
 
 /// Writes `rendered`, the note of `pulled`, under `root`, unless it would replace a fuller one.
 pub(crate) fn save(root: &Path, rendered: &Rendered, pulled: &Pulled) -> anyhow::Result<Saved> {
-    let old = match std::fs::read_to_string(root.join(&rendered.rel)) {
-        Ok(text) => Some(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        // Not text, or not readable: the writer below keeps what it cannot read as its own.
-        Err(_) => None,
-    };
-    if !replaces(old.as_deref(), pulled) {
+    if !replaces(root, &rendered.rel, pulled) {
         return Ok(Saved::KeptFuller);
     }
     Ok(Saved::Written(write(root, std::slice::from_ref(rendered))?))

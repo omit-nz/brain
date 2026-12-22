@@ -1,12 +1,14 @@
 //! Every answer here is invented, in the shape Umami 3.4.1's source gives: no real server, site,
 //! share or token. The link and token are put together at run time.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io;
 
+use brain_platform::secret::Service;
 use jiff::civil::date;
 use jiff::tz::TimeZone;
+use zeroize::Zeroizing;
 
 use super::client::{Client, Reply, Transport, count};
 use super::{Link, Secrets};
@@ -60,6 +62,8 @@ pub(super) type Call = (String, Vec<(String, String)>);
 #[derive(Default)]
 pub(super) struct Fake {
     answers: RefCell<BTreeMap<String, (u16, String)>>,
+    /// Urls that give no answer: whether it came and could not be read, and the fault's words.
+    fails: RefCell<BTreeMap<String, (bool, String)>>,
     pub(super) calls: RefCell<Vec<Call>>,
 }
 
@@ -68,6 +72,13 @@ impl Fake {
         self.answers
             .borrow_mut()
             .insert(url.to_string(), (status, body.to_string()));
+        self
+    }
+
+    pub(super) fn fail(self, url: &str, unread: bool, why: &str) -> Fake {
+        self.fails
+            .borrow_mut()
+            .insert(url.to_string(), (unread, why.to_string()));
         self
     }
 
@@ -85,6 +96,12 @@ impl Transport for Fake {
                 .map(|(n, v)| (n.to_string(), v.to_string()))
                 .collect(),
         ));
+        if let Some((unread, why)) = self.fails.borrow().get(url).cloned() {
+            return Err(match unread {
+                true => Fault::Unread(why),
+                false => Fault::Unreached(why),
+            });
+        }
         let (status, body) = self
             .answers
             .borrow()
@@ -104,17 +121,31 @@ pub(super) fn fake() -> Fake {
         .on(&metric_url("referrer"), 200, SOURCES)
 }
 
+/// A secret store that can refuse: `stores_left` stores work before the rest are refused (none
+/// set, all work), and a store `unreadable` cannot say what it holds.
 #[derive(Default)]
 pub(super) struct FakeStore {
     pub(super) kept: RefCell<Option<String>>,
+    pub(super) stores_left: Cell<Option<usize>>,
+    pub(super) unreadable: Cell<bool>,
+    pub(super) forgot: Cell<usize>,
 }
 
 impl Secrets for FakeStore {
     fn store(&self, link: &Link) -> io::Result<()> {
+        if let Some(n) = self.stores_left.get() {
+            if n == 0 {
+                return Err(io::Error::other("no secret store here"));
+            }
+            self.stores_left.set(Some(n - 1));
+        }
         *self.kept.borrow_mut() = Some(link.text().to_string());
         Ok(())
     }
     fn load(&self) -> io::Result<Option<Link>> {
+        if self.unreadable.get() {
+            return Err(io::Error::other("the store is locked"));
+        }
         Ok(self
             .kept
             .borrow()
@@ -122,7 +153,29 @@ impl Secrets for FakeStore {
             .map(|l| Link::parse(l).unwrap()))
     }
     fn forget(&self) -> io::Result<()> {
+        self.forgot.set(self.forgot.get() + 1);
         *self.kept.borrow_mut() = None;
+        Ok(())
+    }
+}
+
+/// The items of a secret store, keyed by service and item name, as both feeds ask for them.
+#[derive(Default)]
+pub(super) struct FakeItems(pub(super) RefCell<BTreeMap<(String, String), Vec<u8>>>);
+
+impl crate::feed::Items for FakeItems {
+    fn store(&self, service: Service, name: &str, secret: &[u8]) -> io::Result<()> {
+        let at = (service.name().to_string(), name.to_string());
+        self.0.borrow_mut().insert(at, secret.to_vec());
+        Ok(())
+    }
+    fn load(&self, service: Service, name: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+        let at = (service.name().to_string(), name.to_string());
+        Ok(self.0.borrow().get(&at).cloned().map(Zeroizing::new))
+    }
+    fn forget(&self, service: Service, name: &str) -> io::Result<()> {
+        let at = (service.name().to_string(), name.to_string());
+        self.0.borrow_mut().remove(&at);
         Ok(())
     }
 }
@@ -181,4 +234,11 @@ fn the_week_ends_before_the_next_begins() {
     );
     let after = Week::of(date(2026, 10, 28)).millis(&cet).unwrap();
     assert_eq!(to + 1, after.0);
+}
+
+#[test]
+fn a_lone_carriage_return_still_parts_two_words() {
+    assert_eq!(crate::feed::cell("one\rtwo"), "one two");
+    assert_eq!(crate::feed::cell("one\u{85}two\u{c}three"), "one two three");
+    assert_eq!(crate::feed::cell("one\r\ntwo\u{1b}[31m"), "one two");
 }

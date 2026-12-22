@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use brain_platform::dirs::Dirs;
+use brain_platform::secret::{self, Service};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
@@ -72,14 +73,21 @@ impl Week {
 /// in brain's notes, and a `#` would let a stranger's text tag the whole note (`#no-ai` in a body
 /// keeps the note from every model). Square brackets become round ones outright, since taking
 /// one bracket off a run only shortens it (`[[[x]]]` would still hold `[[x]]`).
+/// White space parts words, a carriage return among it: it is made a space before the controls
+/// go, and `terminal` leaves no control but the newline and tab the split takes.
 pub(crate) fn cell(text: &str) -> String {
-    crate::out::terminal(text)
+    let spaced: String = text
+        .chars()
+        .map(|c| match c {
+            '\n' | '\t' => c,
+            c if c.is_whitespace() => ' ',
+            c => c,
+        })
+        .collect();
+    crate::out::terminal(&spaced)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-        .chars()
-        .filter(|c| !c.is_control())
-        .collect::<String>()
         .replace('|', "/")
         .replace('[', "(")
         .replace(']', ")")
@@ -89,7 +97,11 @@ pub(crate) fn cell(text: &str) -> String {
 /// `text` as `cell` makes it, cut to at most `most` characters, the `...` that says so included.
 /// Take any secret out before: a cut can split one so it no longer matches.
 pub(crate) fn one_line(text: &str, most: usize) -> String {
-    let line = cell(text);
+    cut(cell(text), most)
+}
+
+/// `line` cut to at most `most` characters, the `...` that says so included.
+pub(crate) fn cut(line: String, most: usize) -> String {
     if line.chars().count() <= most {
         return line;
     }
@@ -143,6 +155,57 @@ pub(crate) fn body_of(from: impl io::Read) -> Result<String, String> {
         ));
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Blank lines skipped before an answer: the secret pasted with its own newline, then Enter.
+const BLANKS_SKIPPED: usize = 3;
+
+/// The answer to a question at `connect`: the first line that is not blank, past a few blank
+/// ones. An empty answer is the end of input.
+pub(crate) fn answer(input: &mut dyn Input) -> io::Result<String> {
+    let mut line = input.line()?;
+    for _ in 0..BLANKS_SKIPPED {
+        // An empty read is the end of input, not a blank line.
+        if line.is_empty() || !line.trim().is_empty() {
+            break;
+        }
+        line = input.line()?;
+    }
+    Ok(line)
+}
+
+/// Where a feed keeps its secret: one item, named for the feed, under a service of the system's
+/// secret store, or a fake in tests.
+pub(crate) trait Items {
+    fn store(&self, service: Service, name: &str, secret: &[u8]) -> io::Result<()>;
+    fn load(&self, service: Service, name: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>>;
+    fn forget(&self, service: Service, name: &str) -> io::Result<()>;
+}
+
+/// This computer's secret store, for brain home `.0`.
+pub(crate) struct System<'a>(pub &'a Dirs);
+
+impl Items for System<'_> {
+    fn store(&self, service: Service, name: &str, secret: &[u8]) -> io::Result<()> {
+        secret::store_in(service, self.0, name, secret)
+    }
+    fn load(&self, service: Service, name: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+        secret::load_in(service, self.0, name)
+    }
+    fn forget(&self, service: Service, name: &str) -> io::Result<()> {
+        secret::forget_in(service, self.0, name)
+    }
+}
+
+/// What field `key` of the note at `rel` under `root` says, if the note is there and says it. A
+/// note that cannot be read says nothing: the import writer keeps what it cannot read.
+pub(crate) fn held(root: &Path, rel: &Path, key: &str) -> Option<String> {
+    let text = std::fs::read_to_string(root.join(rel)).ok()?;
+    brain_note::Split::parse(&text)
+        .fm
+        .ok()
+        .flatten()?
+        .words(key)
 }
 
 /// What the person types at `connect`: the secret, read hidden on a terminal, then answers.

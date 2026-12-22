@@ -10,11 +10,7 @@ use super::note::quota_says;
 use super::pull::{platforms_read, read_platform};
 use super::{Input, Key, Secrets};
 use crate::config::Config;
-use crate::feed::{Before, Words};
-
-/// Blank lines skipped before the answer: a key pasted with its own newline, then Enter, leaves
-/// one. More than a few is not a slip, and stops.
-const BLANKS_SKIPPED: usize = 3;
+use crate::feed::{Before, Words, answer};
 
 /// One account as the person is shown it to tick.
 fn account_line(n: usize, a: &Account) -> String {
@@ -59,19 +55,6 @@ const WORDS: Words = Words {
     secret: "key",
     choice: "accounts",
 };
-
-/// The answer to which accounts: the first line that is not blank, past a few blank ones.
-fn answer(input: &mut dyn Input) -> io::Result<String> {
-    let mut line = input.line()?;
-    for _ in 0..BLANKS_SKIPPED {
-        // An empty read is the end of input, not a blank line.
-        if line.is_empty() || !line.trim().is_empty() {
-            break;
-        }
-        line = input.line()?;
-    }
-    Ok(line)
-}
 
 /// Takes the key from `input`, checks it with Zernio, shows the accounts it sees and takes which
 /// to read. Only once all of that is right is the key kept in `secrets` and the choice saved in

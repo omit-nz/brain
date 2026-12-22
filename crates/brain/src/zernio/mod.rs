@@ -90,15 +90,15 @@ pub(crate) trait Secrets {
 }
 
 /// The system's own store, through `brain_platform::secret`. With none, both refuse.
-pub(crate) struct SystemSecrets<'a>(pub &'a Dirs);
+pub(crate) struct SystemSecrets<'a>(pub &'a dyn crate::feed::Items);
 
 impl Secrets for SystemSecrets<'_> {
     fn store(&self, key: &Key) -> io::Result<()> {
-        secret::store_in(STORED_UNDER, self.0, SECRET, key.expose().as_bytes())
+        self.0.store(STORED_UNDER, SECRET, key.expose().as_bytes())
     }
 
     fn load(&self) -> io::Result<Option<Key>> {
-        let Some(bytes) = secret::load_in(STORED_UNDER, self.0, SECRET)? else {
+        let Some(bytes) = self.0.load(STORED_UNDER, SECRET)? else {
             return Ok(None);
         };
         let text = std::str::from_utf8(&bytes)
@@ -109,7 +109,7 @@ impl Secrets for SystemSecrets<'_> {
     }
 
     fn forget(&self) -> io::Result<()> {
-        secret::forget_in(STORED_UNDER, self.0, SECRET)
+        self.0.forget(STORED_UNDER, SECRET)
     }
 }
 
@@ -126,7 +126,7 @@ pub(crate) fn run_connect(dirs: &Dirs) -> anyhow::Result<()> {
         &client::Http::new()?,
         client::ZERNIO,
         &pace,
-        &SystemSecrets(dirs),
+        &SystemSecrets(&crate::feed::System(dirs)),
         &mut Typed,
         &mut io::stdout(),
     )?;
@@ -154,7 +154,7 @@ pub(crate) fn run_pull(
         transport: &http,
         api: client::ZERNIO,
         pace: &pace,
-        secrets: &SystemSecrets(dirs),
+        secrets: &SystemSecrets(&crate::feed::System(dirs)),
     };
     pull_and_save(
         dirs,

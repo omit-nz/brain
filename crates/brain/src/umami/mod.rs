@@ -21,8 +21,9 @@ use brain_platform::dirs::Dirs;
 use brain_platform::secret;
 use zeroize::Zeroizing;
 
+use crate::cli::plural;
 use crate::config::Config;
-use crate::feed::{Before, Index, Input, Typed, Week, Words};
+use crate::feed::{Before, Index, Input, Typed, Week, Words, answer};
 use crate::out::terminal;
 use client::{Client, PATHS, SOURCES, Transport};
 
@@ -51,11 +52,14 @@ impl fmt::Debug for Link {
 }
 
 impl Link {
+    /// The link as typed or copied from the open share page: the code ends at the next `/`,
+    /// `?` or `#`, and only the link up to there is kept. A host that a client could read another
+    /// way than it is shown is refused.
     pub(crate) fn parse(line: &str) -> anyhow::Result<Link> {
         let text = line.trim();
         anyhow::ensure!(!text.is_empty(), "no link was given");
         let shape = "that does not look like an Umami share link: it is one line, such as \
-                     https://stats.example.org/share/AbC123";
+                     https://stats.example.org/share/AbC123de";
         anyhow::ensure!(
             text.len() <= 2048 && text.bytes().all(|b| b.is_ascii_graphic()),
             shape
@@ -63,24 +67,34 @@ impl Link {
         let rest = text.strip_prefix("https://").ok_or_else(|| {
             anyhow::anyhow!("brain reads a share link only over https: it starts with https://")
         })?;
-        let share = text
+        let head = text.split(['?', '#']).next().unwrap_or_default();
+        let share = head
             .rfind("/share/")
             .ok_or_else(|| anyhow::anyhow!(shape))?;
         let host = rest.split('/').next().unwrap_or_default();
-        let code = text[share + "/share/".len()..].trim_end_matches('/');
+        let tail = &text[share + "/share/".len()..];
+        let code = tail.split(['/', '?', '#']).next().unwrap_or_default();
         anyhow::ensure!(
             share > "https://".len()
                 && !host.is_empty()
-                && !host.contains(['@', '?', '#'])
-                && !text[..share].contains(['?', '#'])
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-_:[]".contains(&b))
+                && !text[..share].contains('\\')
                 && !code.is_empty()
                 && code
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
             shape
         );
+        // brain takes the code out of all it says; a short one would take ordinary words too.
+        anyhow::ensure!(
+            code.len() >= 8,
+            "this share link's code is too short for brain to keep it out of what it says; make \
+             a new share link in Umami"
+        );
         Ok(Link {
-            text: Zeroizing::new(text.trim_end_matches('/').to_string()),
+            text: Zeroizing::new(text[..share + "/share/".len() + code.len()].to_string()),
             share,
         })
     }
@@ -112,20 +126,16 @@ pub(crate) trait Secrets {
     fn forget(&self) -> io::Result<()>;
 }
 
-pub(crate) struct SystemSecrets<'a>(pub &'a Dirs);
+pub(crate) struct SystemSecrets<'a>(pub &'a dyn crate::feed::Items);
 
 impl Secrets for SystemSecrets<'_> {
     fn store(&self, link: &Link) -> io::Result<()> {
-        secret::store_in(
-            secret::Service::Feed,
-            self.0,
-            SECRET,
-            link.text().as_bytes(),
-        )
+        self.0
+            .store(secret::Service::Feed, SECRET, link.text().as_bytes())
     }
 
     fn load(&self) -> io::Result<Option<Link>> {
-        let Some(bytes) = secret::load_in(secret::Service::Feed, self.0, SECRET)? else {
+        let Some(bytes) = self.0.load(secret::Service::Feed, SECRET)? else {
             return Ok(None);
         };
         let text = std::str::from_utf8(&bytes)
@@ -136,18 +146,32 @@ impl Secrets for SystemSecrets<'_> {
     }
 
     fn forget(&self) -> io::Result<()> {
-        secret::forget_in(secret::Service::Feed, self.0, SECRET)
+        self.0.forget(secret::Service::Feed, SECRET)
     }
 }
 
-/// The pages typed at `connect`, apart by spaces: each starts with `/`, and keeps nothing from
-/// `?` or `#` on. What was typed is never repeated back, since a link pasted twice would be it.
-fn pages(answer: &str) -> anyhow::Result<Vec<String>> {
+/// The pages typed at `connect`, apart by spaces or commas, or `none`: each starts with `/`, as
+/// it reads on the page. What was typed is never repeated back, since a link pasted twice would
+/// be it.
+fn pages(answer: &str, link: &Link) -> anyhow::Result<Vec<String>> {
+    let answer = answer.trim();
+    anyhow::ensure!(!answer.is_empty(), "type the pages to always show, or none");
+    if answer.eq_ignore_ascii_case("none") {
+        return Ok(Vec::new());
+    }
     let mut out: Vec<String> = Vec::new();
-    for word in answer.split_whitespace() {
+    for word in answer.split([' ', ',', '\t']).filter(|w| !w.is_empty()) {
         anyhow::ensure!(
             word.starts_with('/'),
             "each page starts with /, such as /thank-you"
+        );
+        anyhow::ensure!(
+            !word.contains(['?', '#', '%']),
+            "type each page as it reads on the page, without ?, # or %"
+        );
+        anyhow::ensure!(
+            !word.contains(link.code()),
+            "a page holds the share link's code; type the pages alone"
         );
         let page = note::path(word);
         if !out.contains(&page) {
@@ -188,16 +212,19 @@ pub(crate) fn connect(
         transport,
         link: &link,
     };
-    client
-        .share()
-        .map_err(|e| before.stopped(&WORDS, client.hide(&e.to_string(), None)))?;
+    // Its errors have the link, the code and the token out already.
+    client.share().map_err(|e| before.stopped(&WORDS, e))?;
     writeln!(
         out,
         "Umami at {host} shares one website. Pages to always show, such as /thank-you, apart by \
-         spaces; leave it blank for none. Press Enter."
+         spaces, or none. Press Enter."
     )?;
     out.flush()?;
-    let chosen = pages(&input.line()?).map_err(|e| before.stopped(&WORDS, e))?;
+    let typed = answer(input)?;
+    if typed.is_empty() {
+        return Err(before.stopped(&WORDS, "the input ended before the pages were given"));
+    }
+    let chosen = pages(&typed, &link).map_err(|e| before.stopped(&WORDS, e))?;
     secrets.store(&link).map_err(|e| {
         before.stopped(
             &WORDS,
@@ -212,8 +239,8 @@ pub(crate) fn connect(
     }
     writeln!(
         out,
-        "Connected. brain reads {host}, with {} pages you named.",
-        chosen.len()
+        "Connected. brain reads {host}, with {} you named.",
+        plural(chosen.len(), "page")
     )?;
     Ok(chosen)
 }
@@ -224,7 +251,7 @@ pub(crate) fn run_connect(dirs: &Dirs) -> anyhow::Result<()> {
     connect(
         dirs,
         &client::Http::new()?,
-        &SystemSecrets(dirs),
+        &SystemSecrets(&crate::feed::System(dirs)),
         &mut Typed,
         &mut io::stdout(),
     )?;
@@ -241,7 +268,7 @@ pub(crate) fn run_pull(
     pull_and_save(
         dirs,
         &client::Http::new()?,
-        &SystemSecrets(dirs),
+        &SystemSecrets(&crate::feed::System(dirs)),
         now,
         &jiff::tz::TimeZone::system(),
         week,
@@ -269,6 +296,13 @@ pub(crate) fn pull_and_save(
     };
     let vault = brain_note::Vault::open(&config.vault)?;
     let week = Week::asked(week, now, tz);
+    let span = week.millis(tz)?;
+    let label = week.label();
+    anyhow::ensure!(
+        now.as_millisecond() >= span.0,
+        "the week {label} has not begun; nothing was written"
+    );
+    let over = now.as_millisecond() > span.1;
     let client = Client {
         transport,
         link: &link,
@@ -276,10 +310,8 @@ pub(crate) fn pull_and_save(
     let read = (|| {
         // A token for this pull alone, dropped with it.
         let share = client.share()?;
-        let span = week
-            .millis(tz)
-            .map_err(|e| client::Error::Shape(e.to_string()))?;
         Ok::<_, client::Error>(note::Read {
+            website: share.website().to_string(),
             stats: client.stats(&share, span)?,
             paths: client.metrics(&share, PATHS, span)?,
             sources: client.metrics(&share, SOURCES, span)?,
@@ -287,17 +319,21 @@ pub(crate) fn pull_and_save(
     })()
     .map_err(|e| anyhow::anyhow!("{e}; nothing was written"))?;
     let s = &read.stats;
+    let n = |count: u64, word: &str| plural(usize::try_from(count).unwrap_or(usize::MAX), word);
     writeln!(
         out,
-        "Umami, week {}: {} visits, {} visitors, {} page views.",
-        week.label(),
-        s.visits,
-        s.visitors,
-        s.views
+        "Umami, week {label}: {}, {}, {}.",
+        n(s.visits, "visit"),
+        n(s.visitors, "visitor"),
+        n(s.views, "page view")
     )?;
+    if !over {
+        writeln!(out, "This week is not over; read it again after Sunday.")?;
+    }
     let rendered = note::render(&note::Parts {
         read: &read,
         week,
+        over,
         pages: &config.feed.umami.pages,
         host: link.host(),
         now,
@@ -305,6 +341,9 @@ pub(crate) fn pull_and_save(
         me: &config.me,
     })?;
     crate::feed::save_and_say(dirs, &vault, &rendered, out, index, |root| {
+        if let Some(kept) = note::kept(root, &rendered.rel, &read) {
+            return Ok(Err(kept));
+        }
         Ok(Ok(crate::import::provider::write(
             root,
             std::slice::from_ref(&rendered),
