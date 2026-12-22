@@ -646,20 +646,23 @@ mod actions {
     }
 
     /// Answers the windows of the waiting requests with `said`, until none waits. With a daemon
-    /// running it may be the one that asks, and `sync answer` is then refused.
-    fn settled(b: &mut Box_, said: &str) {
+    /// running it may be the one that asks, and `sync answer` is then refused. Gives the words of
+    /// each window.
+    fn settled(b: &mut Box_, said: &str) -> Vec<String> {
+        let mut shown = Vec::new();
         let queue = b.h.home.path().join("data/requests/sync");
         let mut child = b.answering();
         let began = Instant::now();
         loop {
             let running = child.try_wait().unwrap().is_none();
-            if b.windows.next(&mut child).is_some() {
+            if let Some(asked) = b.windows.next(&mut child) {
+                shown.push(asked.text);
                 b.windows.answer(said);
                 continue;
             }
             let queued = fs::read_dir(&queue).map_or(0, Iterator::count);
             if queued == 0 && !running {
-                return;
+                return shown;
             }
             assert!(began.elapsed() < Duration::from_secs(60), "never settled");
             thread::sleep(Duration::from_millis(50));
@@ -838,13 +841,22 @@ mod actions {
         let one = daemon(&a);
         let two = daemon(&b);
         // The folder is offered once the second daemon has heard of its log.
+        let mut shown = Vec::new();
         let began = Instant::now();
         while !theirs.exists() {
             assert!(began.elapsed() < Duration::from_secs(60), "never offered");
             thread::sleep(Duration::from_secs(1));
             ok(&b.run(&["accept"]));
-            settled(&mut b, "Accept");
+            shown.extend(settled(&mut b, "Accept"));
         }
+        // The yes is kept as a yes to the deletion, so the window must have said it.
+        let state = State::open(&b.db()).unwrap();
+        let (log, _) = state.folders().unwrap().remove(0);
+        assert!(state.consent(log).unwrap().is_some());
+        let words = "If this computer is later removed from the team or from this folder, brain \
+                     deletes the copies it received here that have not been changed since. Every \
+                     other file is left. Pressing Accept agrees to that.";
+        assert!(shown.iter().any(|text| text.contains(words)), "{shown:?}");
         arrives(&b, &theirs.join("first.md"), "one\n");
 
         fs::write(plans.join("first.md"), "two\n").unwrap();
