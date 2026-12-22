@@ -86,15 +86,23 @@ fn a_title_names_a_note_whatever_its_case() {
 #[test]
 fn a_plain_sigma_names_a_note_written_with_a_final_one() {
     let text = TEXT.replace("Heron Bins", "ΛΟΓΟΣ");
-    for target in ["3-permanent/οδοσ", "λογοσ"] {
+    for target in ["3-permanent/οδοσ", "3-permanent/οδοσ.md", "λογοσ"] {
         names_the_note_at("3-permanent/ΟΔΟΣ.md", &text, target);
+    }
+}
+
+#[test]
+fn a_plain_sigma_names_a_note_written_with_a_lowercase_final_one() {
+    let text = TEXT.replace("Heron Bins", "λογος");
+    for target in ["3-permanent/οδοσ", "3-permanent/οδοσ.md", "λογοσ"] {
+        names_the_note_at("3-permanent/οδος.md", &text, target);
     }
 }
 
 #[test]
 fn a_final_sigma_names_a_note_written_with_a_plain_one() {
     let text = TEXT.replace("Heron Bins", "λογοσ");
-    for target in ["3-permanent/οδος", "ΛΟΓΟΣ", "λογος"] {
+    for target in ["3-permanent/οδος", "3-permanent/οδος.md", "ΛΟΓΟΣ", "λογος"] {
         names_the_note_at("3-permanent/οδοσ.md", &text, target);
     }
 }
@@ -107,11 +115,11 @@ fn two_notes_that_differ_only_by_sigma_take_neither() {
     let before = files(&h);
     for target in ["ΛΟΓΟΣ", "λογοσ", "λογος"] {
         for args in [
-            vec!["show", target],
-            vec!["confirm", target],
-            vec!["correct", target, "changed"],
+            &["show", target][..],
+            &["confirm", target],
+            &["correct", target, "changed"],
         ] {
-            let said = refused(&h, &args);
+            let said = refused(&h, args);
             assert!(said.contains(&format!("2 notes go by {target}")), "{said}");
             assert!(said.contains("3-permanent/one.md"), "{said}");
             assert!(said.contains("3-permanent/two.md"), "{said}");
