@@ -2,7 +2,7 @@
 
 ## Inputs
 
-The brain crates it builds on, as its `Cargo.toml` names them: `brain-hours`, `brain-index`, `brain-note`, `brain-platform`, `brain-reflex`, `brain-report`, `brain-seal`, `brain-sync`, `brain-wire`. This crate itself depends on `brain-seal`, `brain-sync` and `brain-wire` only with `--features team-sync`. Its tests use brain-relay, a dev-dependency.
+The brain crates it builds on, as its `Cargo.toml` names them: `brain-hours`, `brain-index`, `brain-note`, `brain-platform`, `brain-reflex`, `brain-report`, `brain-seal`, `brain-sync`, `brain-wire`. This crate itself depends on `brain-seal`, `brain-sync` and `brain-wire` only with `--features team-sync`. Its tests use `brain-relay`, a dev-dependency.
 
 ## Process
 

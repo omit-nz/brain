@@ -2,7 +2,7 @@
 
 ## Inputs
 
-No other brain crate. Its tests use brain-platform, a dev-dependency.
+No other brain crate. Its tests use `brain-platform`, a dev-dependency.
 
 ## Process
 
