@@ -1015,11 +1015,12 @@ pub(crate) fn unless_faulted(done: anyhow::Result<bool>) -> anyhow::Result<bool>
 }
 
 /// Whether `e` is SQLite's word on what a file holds. The rest say another holds it, or this
-/// process cannot reach it or finish with it, which the next start may find changed.
+/// process cannot reach it or finish with it, which the next start may find changed; an error
+/// SQLite did not give says nothing of the file either.
 pub(crate) fn of_the_file(e: &rusqlite::Error) -> bool {
-    !matches!(
-        e.sqlite_error_code(),
-        Some(
+    e.sqlite_error_code().is_some_and(|code| {
+        !matches!(
+            code,
             ErrorCode::DatabaseBusy
                 | ErrorCode::DatabaseLocked
                 | ErrorCode::FileLockingProtocolFailed
@@ -1031,7 +1032,7 @@ pub(crate) fn of_the_file(e: &rusqlite::Error) -> bool {
                 | ErrorCode::OutOfMemory
                 | ErrorCode::OperationInterrupted
         )
-    )
+    })
 }
 
 /// Rebuilds every index of the database at `path`, and says whether SQLite then faults none of
@@ -1532,6 +1533,12 @@ mod tests {
 
     /// By SQLite's result codes: what another holds, and what this process cannot reach or
     /// finish, say nothing of the file, and every other failure does.
+    #[test]
+    fn an_error_sqlite_did_not_say_judges_no_file() {
+        assert!(!of_the_file(&rusqlite::Error::QueryReturnedNoRows));
+        assert!(!of_the_file(&rusqlite::Error::InvalidQuery));
+    }
+
     #[test]
     fn only_what_sqlite_says_of_a_file_judges_it() {
         use rusqlite::ffi::*;
