@@ -15,19 +15,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::open::gone;
 
-pub const NONE: &str = "No note brain indexes matches.";
+const NONE: &str = "No note brain indexes matches.";
+
+const BY_DAY: &str =
+    "Notes that state no day, or only a day still to come, are not in a list by date.";
 
 const DEFAULT_LIMIT: u32 = 20;
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct Ask {
-    /// The first day to list, as 2026-12-01.
+    /// The first day to list, as 2026-12-01. Leaves out notes that state no day, or only one still
+    /// to come.
     #[arg(long)]
     pub from: Option<String>,
-    /// The last day to list, as 2026-12-31.
+    /// The last day to list, as 2026-12-31. Leaves out notes that state no day, or only one still
+    /// to come.
     #[arg(long)]
     pub to: Option<String>,
-    /// One month, as 2026-12, in place of from and to.
+    /// One month, as 2026-12, in place of from and to. Leaves out notes that state no day, or only
+    /// one still to come.
     #[arg(long)]
     pub month: Option<String>,
     /// Only notes under this folder of their notes.
@@ -44,22 +50,33 @@ pub struct Page {
     pub more: bool,
     /// Matches looked at whose files are not on this computer or could not be read.
     pub unchecked: usize,
+    /// Whether days were asked for, which leaves out every note that has none.
+    pub by_day: bool,
 }
 
-/// The lines after the notes. More has no number: counting what is left would mean reading it,
-/// and counting it unread would count the notes tagged `no-ai`.
-pub fn after(more: bool, unchecked: usize) -> Vec<String> {
-    let more = more.then(|| {
-        "More not listed: narrow the dates or folder, or raise the limit (the tool names at most 100)."
-            .to_owned()
-    });
-    let unchecked = (unchecked > 0).then(|| {
-        format!(
-            "{unchecked} not checked: their files are not on this computer or could not be read, so \
-             they are left out."
-        )
-    });
-    more.into_iter().chain(unchecked).collect()
+impl Page {
+    /// The lines after the notes. More has no number: counting what is left would mean reading
+    /// it, and counting it unread would count the notes tagged `no-ai`. The line on days is the
+    /// same whatever was left out, for the same reason.
+    pub fn after(&self, more: bool) -> Vec<String> {
+        let none = (self.notes.is_empty() && self.unchecked == 0).then(|| NONE.to_owned());
+        let more = more.then(|| {
+            "More not listed: narrow the dates or folder, or raise the limit (the tool names at most 100)."
+                .to_owned()
+        });
+        let unchecked = (self.unchecked > 0).then(|| {
+            format!(
+                "{} not checked: their files are not on this computer or could not be read, so \
+                 they are left out.",
+                self.unchecked
+            )
+        });
+        let by_day = self.by_day.then(|| BY_DAY.to_owned());
+        [none, more, unchecked, by_day]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
 }
 
 fn day(text: &str) -> anyhow::Result<Date> {
@@ -180,7 +197,8 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
             "no folder {asked} holds a note brain can list"
         );
     }
-    if from.is_some() || to.is_some() {
+    let by_day = from.is_some() || to.is_some();
+    if by_day {
         all.retain(|n| {
             n.said.is_some_and(|said| {
                 from.is_none_or(|from| said >= from) && to.is_none_or(|to| said <= to)
@@ -202,6 +220,7 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
         notes,
         more,
         unchecked,
+        by_day,
     })
 }
 

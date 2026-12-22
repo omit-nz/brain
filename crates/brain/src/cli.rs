@@ -2080,10 +2080,6 @@ fn list_notes(
     let vault = Vault::open(&config.vault)?;
     let index = reader(dirs, &config, asking)?;
     let page = notes::list(&index, &vault, clock.today(), ask)?;
-    let after = notes::after(page.more, page.unchecked);
-    if page.notes.is_empty() && after.is_empty() {
-        println!("{}", notes::NONE);
-    }
     for n in &page.notes {
         let day = match n.said {
             Some(said) => said.to_string(),
@@ -2094,7 +2090,7 @@ fn list_notes(
             terminal(&format!("{day}  {}  {}  {}", n.note, n.path, n.title))
         );
     }
-    for line in after {
+    for line in page.after(page.more) {
         println!("{line}");
     }
     Ok(())

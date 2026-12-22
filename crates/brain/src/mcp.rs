@@ -808,10 +808,7 @@ fn notes_reply(page: &notes::Page) -> String {
     let mut out = Vec::new();
     let mut bytes = 0;
     // The lines after the notes, at their longest.
-    let reserve: usize = notes::after(true, page.unchecked)
-        .iter()
-        .map(|line| line.len() + 1)
-        .sum();
+    let reserve: usize = page.after(true).iter().map(|line| line.len() + 1).sum();
     for n in &page.notes {
         let day = match n.said {
             Some(said) => format!("said=\"{said}\""),
@@ -830,10 +827,7 @@ fn notes_reply(page: &notes::Page) -> String {
         out.push(line);
     }
     let more = page.more || out.len() < page.notes.len();
-    out.extend(notes::after(more, page.unchecked));
-    if out.is_empty() {
-        out.push(notes::NONE.into());
-    }
+    out.extend(page.after(more));
     out.join("\n")
 }
 
@@ -1436,7 +1430,7 @@ impl Server {
     }
 
     #[tool(
-        description = "List this person's notes by date or folder, newest first, to see what was written in a day, a month or a folder.",
+        description = "List this person's notes by date or folder, newest first, to see what was written in a day, a month or a folder. A list by date leaves out notes that state no day, or only a day still to come.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -2331,6 +2325,7 @@ mod tests {
                 notes,
                 more: true,
                 unchecked: 3,
+                by_day: true,
             });
             assert!(said.len() <= REPLY_BYTES, "{long}: {}", said.len());
         }

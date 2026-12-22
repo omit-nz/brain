@@ -10,6 +10,9 @@ use crate::mcp::{Mcp, indexed};
 const MORE: &str =
     "More not listed: narrow the dates or folder, or raise the limit (the tool names at most 100).";
 
+const BY_DAY: &str =
+    "Notes that state no day, or only a day still to come, are not in a list by date.";
+
 fn note(day: &str, body: &str) -> String {
     format!("---\ndate: {day}\n---\n{body}\n")
 }
@@ -249,6 +252,51 @@ fn a_note_that_states_no_day_shows_when_brain_first_saw_it() {
 }
 
 #[test]
+fn a_list_by_day_says_that_notes_with_no_day_are_not_in_it() {
+    let h = indexed(&[
+        ("Meeting notes.md", "What we said\n"),
+        ("ahead.md", &note("2026-12-20", "# Ahead")),
+        ("dated.md", &note("2026-12-01", "# Dated")),
+    ]);
+    let now = ["--now", "2026-12-10T00:00:00Z"];
+    for days in [
+        ["--month", "2026-12"],
+        ["--from", "2026-12-01"],
+        ["--to", "2026-12-31"],
+    ] {
+        let args: Vec<&str> = ["notes"].iter().chain(&days).chain(&now).copied().collect();
+        let said = h.run(&args);
+        assert_eq!(said.lines().count(), 2, "{said}");
+        assert!(said.contains("dated.md"), "{said}");
+        assert_eq!(said.lines().last(), Some(BY_DAY), "{said}");
+    }
+    let (said, _) = tool(&h, json!({"month": "2026-12"}));
+    assert_eq!(said.lines().last(), Some(BY_DAY), "{said}");
+    assert!(!h.run(&["notes"]).contains(BY_DAY));
+    let (said, _) = tool(&h, json!({}));
+    assert!(!said.contains(BY_DAY), "{said}");
+}
+
+/// Said before the call too, so the model does not read a list by day as every note.
+#[test]
+fn the_tool_and_its_days_say_that_notes_with_no_day_are_left_out() {
+    let h = indexed(&[]);
+    let r = Mcp::start(&h).request("tools/list", json!({}));
+    let tools = r["result"]["tools"].as_array().unwrap();
+    let tool = tools.iter().find(|t| t["name"] == "list_notes").unwrap();
+    let fields = &tool["inputSchema"]["properties"];
+    for said in [
+        &tool["description"],
+        &fields["from"]["description"],
+        &fields["to"]["description"],
+        &fields["month"]["description"],
+    ] {
+        let said = said.as_str().unwrap().replace('\n', " ");
+        assert!(said.contains("state no day"), "{said}");
+    }
+}
+
+#[test]
 fn undated_notes_are_listed_newest_first_seen_first() {
     let h = Home::new();
     h.init();
@@ -307,7 +355,7 @@ fn the_tool_takes_the_same_filters_and_gives_the_same_notes() {
     );
     assert!(!err, "{said}");
     let lines: Vec<&str> = said.lines().collect();
-    assert_eq!(lines.len(), 2, "{said}");
+    assert_eq!(lines.len(), 3, "{said}");
     assert!(lines[0].starts_with("<note id=\""), "{said}");
     assert!(
         lines[0].ends_with("path=\"studio/clay.md\" title=\"Clay order\" said=\"2026-12-15\" />"),
@@ -371,12 +419,12 @@ fn the_tool_refuses_what_the_command_refuses_and_says_when_none_match() {
     }
     let (said, err) = tool(&h, json!({"month": "2025-01"}));
     assert!(!err, "{said}");
-    assert_eq!(said, "No note brain indexes matches.");
+    assert_eq!(said, format!("No note brain indexes matches.\n{BY_DAY}"));
     let (said, _) = tool(&h, json!({"limit": 0}));
     assert!(said.starts_with("<note "), "{said}");
     assert_eq!(
         h.run(&["notes", "--month", "2025-01"]),
-        "No note brain indexes matches.\n"
+        format!("No note brain indexes matches.\n{BY_DAY}\n")
     );
 }
 
