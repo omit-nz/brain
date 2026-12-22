@@ -9,7 +9,7 @@ use std::io::Read;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow, bail, ensure};
@@ -21,8 +21,8 @@ use ll_core::embed::{EmbeddingProvider, ModelConfig};
 use ll_core::models::bge_small::ensure_model;
 use sha2::{Digest, Sha256};
 
-use crate::rerank::{GpuReranker, HOST_MAX_WORKERS, Reranker, Swappable};
-use crate::search::RERANK_FLOOR;
+use crate::rerank::{GpuReranker, Reranker, Swappable};
+use crate::search::{RERANK_FLOOR, RERANK_TOP};
 
 /// The full-precision file the int8 one was made from, at the same pinned commit.
 const MODEL_URL: &str = "https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2/resolve/a09144355adeed5f58c8ed011d209bf8ee5a1fec/onnx/model.onnx";
@@ -96,29 +96,68 @@ fn is(path: &Path, sha256: &str) -> bool {
         == sha256
 }
 
-/// Where the mark of a load running on the GPU under `root` is kept.
-fn mark(root: &Path) -> PathBuf {
-    root.with_extension(concat!("loading-", env!("CARGO_PKG_VERSION")))
+/// The steps of loading on the GPU, each with a mark of its own: one that returns takes only its
+/// own mark away, so it never clears the count of another that did not.
+const REACH: &str = "rerank-reach";
+const LOAD: &str = "rerank-load";
+const EMBED_REACH: &str = "embed-reach";
+const EMBED_LOAD: &str = "embed-load";
+const STEPS: [&str; 4] = [REACH, LOAD, EMBED_REACH, EMBED_LOAD];
+
+/// How many starts in a row may not come back from a step before the GPU is left alone. One is
+/// what an ordinary quit during a load looks like.
+const REFUSE_AT: u64 = 2;
+
+/// Where the mark of `step` running on the GPU under `root` is kept.
+fn mark(root: &Path, step: &str) -> PathBuf {
+    root.with_extension(format!("loading-{}-{step}", env!("CARGO_PKG_VERSION")))
 }
 
-/// Runs `native`, a call into the GPU's libraries, with the mark on disk. A driver can take the
-/// process down in there, which nothing here catches, so a mark found means a start did not come
-/// back from one, and this version tries no more. A panic is caught, and takes the mark with it.
-fn marked<T>(root: &Path, native: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
-    let mark = mark(root);
-    ensure!(
-        !mark.exists(),
-        "an earlier start did not come back from loading the GPU, so this version leaves it alone (delete {} to try again)",
-        mark.display()
-    );
+/// How many starts in a row did not come back from the step: the mark holds a byte for each.
+fn cut_short(mark: &Path) -> u64 {
+    fs::metadata(mark).map_or(0, |held| held.len())
+}
+
+/// Runs `native`, a step of loading on the GPU, with the step's mark on disk. A driver can take the
+/// process down in there, which nothing here catches, and so can an ordinary quit, so one start
+/// that did not come back is let pass and two in a row from any step end it for this version. A
+/// panic is caught, and takes the mark with it. Calls made after the swap carry no mark.
+fn marked<T>(
+    root: &Path,
+    step: &str,
+    native: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    // A daemon that starts over on another folder does not wait for its last load, whose mark
+    // would read as a start that did not come back.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(held) = STEPS
+        .map(|step| mark(root, step))
+        .iter()
+        .find(|held| cut_short(held) >= REFUSE_AT)
+    {
+        bail!(
+            "two starts in a row did not come back from loading the GPU, so this version leaves it alone (delete {} to try again)",
+            held.display()
+        );
+    }
+    let mark = mark(root, step);
+    let count = vec![b'.'; cut_short(&mark) as usize + 1];
     let held = mark.parent().unwrap_or(root);
     let name = Path::new(mark.file_name().unwrap_or_default());
-    create_dir_private(held)
-        .and_then(|()| write_atomic(held, name, b"", Privacy::Normal))
+    // Only a folder that is not there is made: the person's `models` folder may be a link.
+    let made = if held.is_dir() {
+        Ok(())
+    } else {
+        create_dir_private(held)
+    };
+    made.and_then(|()| write_atomic(held, name, &count, Privacy::Normal))
         .with_context(|| format!("writing {}", mark.display()))?;
     let done = panic::catch_unwind(AssertUnwindSafe(native));
-    let _ = remove(&mark);
-    done.map_err(|_| anyhow!("loading panicked"))?
+    let gone = remove(&mark);
+    let value = done.map_err(|_| anyhow!("loading panicked"))??;
+    gone.with_context(|| format!("removing {}", mark.display()))?;
+    Ok(value)
 }
 
 /// What `reach` gets from the GPU's libraries and the model `fetch` brings, which is only asked
@@ -126,10 +165,11 @@ fn marked<T>(root: &Path, native: impl FnOnce() -> anyhow::Result<T>) -> anyhow:
 /// cut.
 fn reach_then_fetch<R, M>(
     root: &Path,
+    step: &str,
     reach: impl FnOnce() -> anyhow::Result<R>,
     fetch: impl FnOnce() -> anyhow::Result<M>,
 ) -> anyhow::Result<(R, M)> {
-    let reached = marked(root, reach)?;
+    let reached = marked(root, step, reach)?;
     Ok((reached, fetch()?))
 }
 
@@ -149,6 +189,7 @@ fn pinned(root: &Path, url: &str) -> anyhow::Result<PathBuf> {
 pub fn run(slot: &Swappable, gpu: Gpu, root: &Path) -> anyhow::Result<()> {
     let ((), model) = reach_then_fetch(
         root,
+        REACH,
         || GpuReranker::reachable(gpu),
         || pinned(root, MODEL_URL),
     )?;
@@ -177,14 +218,13 @@ const WARM_QUERY: &str = "what is the capital of France";
 const WARM_ANSWERS: &str = "Paris is the capital and largest city of France.";
 const WARM_DOES_NOT: &str = "The ledger was carried over to the next page.";
 
-/// Keeps the CPU unless `gpu` does the same work in no longer than `cpu` takes, both by `time`.
+/// Keeps the CPU unless `gpu` does in no longer, by `time`, what took the CPU `cpu`.
 fn no_slower(
     time: &mut impl FnMut(Work) -> anyhow::Result<Duration>,
     backend: &str,
-    cpu: Work,
+    cpu: Duration,
     gpu: Work,
 ) -> anyhow::Result<()> {
-    let cpu = time(cpu).context("timing the CPU")?;
     let gpu = time(gpu).with_context(|| format!("timing {backend}"))?;
     ensure!(
         gpu <= cpu,
@@ -193,8 +233,8 @@ fn no_slower(
     Ok(())
 }
 
-/// A search's pairs, to time the two rerankers on: notes of a few lengths, and as many as the
-/// largest pool scores side by side, since a GPU scores them one after another.
+/// A search's pairs, to time the two rerankers on: notes of a few lengths, and as many as a search
+/// scores, since a GPU's time grows with each one and a pool's does not.
 fn timed_passages() -> Vec<String> {
     let notes = [
         "Orchard\nPrune the orchard in July, while the trees are dormant.\n".into(),
@@ -210,7 +250,7 @@ fn timed_passages() -> Vec<String> {
                 .repeat(20)
         ),
     ];
-    notes.into_iter().cycle().take(HOST_MAX_WORKERS).collect()
+    notes.into_iter().cycle().take(RERANK_TOP).collect()
 }
 
 fn upgrade(
@@ -220,7 +260,15 @@ fn upgrade(
     mut time: impl FnMut(Work) -> anyhow::Result<Duration>,
     load: impl FnOnce() -> anyhow::Result<Arc<dyn Reranker>>,
 ) -> anyhow::Result<()> {
-    let next = marked(root, || {
+    let passages = timed_passages();
+    let score = |with: &dyn Reranker| with.score(WARM_QUERY, &passages).map(drop);
+    // The pool is what `slot` still holds. It is timed before the mark: a quit in there says
+    // nothing of the GPU.
+    let pool = match gpu {
+        Gpu::DirectMl => Some(time(&mut || score(slot)).context("timing the CPU")?),
+        Gpu::CoreMl => None,
+    };
+    let next = marked(root, LOAD, || {
         let next = load()?;
         let warm = next.score(WARM_QUERY, &[WARM_ANSWERS.into(), WARM_DOES_NOT.into()])?;
         ensure!(
@@ -228,13 +276,8 @@ fn upgrade(
             "{} scored a known answer and a known non-answer as {warm:?}",
             next.backend()
         );
-        // The pool is what `slot` still holds.
-        if gpu == Gpu::DirectMl {
-            let passages = timed_passages();
-            let score = |with: &dyn Reranker| with.score(WARM_QUERY, &passages).map(drop);
-            no_slower(&mut time, &next.backend(), &mut || score(slot), &mut || {
-                score(&*next)
-            })?;
+        if let Some(pool) = pool {
+            no_slower(&mut time, &next.backend(), pool, &mut || score(&*next))?;
         }
         Ok(next)
     })?;
@@ -301,12 +344,16 @@ impl EmbeddingProvider for SwappableEmbedder {
     }
 }
 
-/// Makes the embedder on DirectML and swaps it in, under the reranker's mark for `root`: a GPU
-/// that took the process down is left alone whichever model was on it. Any failure, a panic
+/// Makes the embedder on DirectML and swaps it in, with marks of its own beside the reranker's for
+/// `root`: a GPU that took the process down is left alone whichever model was on it. Any failure, a panic
 /// included, leaves `slot` as it was and says why.
 pub fn run_embedder(slot: &SwappableEmbedder, root: &Path) -> anyhow::Result<()> {
-    let (builder, (model, tokenizer)) =
-        reach_then_fetch(root, crate::embed::directml_builder, ensure_model)?;
+    let (builder, (model, tokenizer)) = reach_then_fetch(
+        root,
+        EMBED_REACH,
+        crate::embed::directml_builder,
+        ensure_model,
+    )?;
     upgrade_embedder(slot, root, second_run, || {
         crate::embed::on_directml(builder, &model, &tokenizer)
     })
@@ -350,7 +397,7 @@ pub fn upgrade_embedder(
     mut time: impl FnMut(Work) -> anyhow::Result<Duration>,
     load: impl FnOnce() -> anyhow::Result<(Arc<dyn EmbeddingProvider>, &'static str)>,
 ) -> anyhow::Result<()> {
-    let next = marked(root, || {
+    let next = marked(root, EMBED_LOAD, || {
         let (next, backend) = load()?;
         for run in &warm_runs(slot.cpu.config()) {
             let (ours, theirs) = (slot.cpu.embed_batch(run)?, next.embed_batch(run)?);
@@ -361,12 +408,11 @@ pub fn upgrade_embedder(
                     }),
                 "{backend} does not make the vectors the CPU makes"
             );
-            no_slower(
-                &mut time,
-                backend,
-                &mut || slot.cpu.embed_batch(run).map(drop),
-                &mut || next.embed_batch(run).map(drop),
-            )?;
+            let cpu =
+                time(&mut || slot.cpu.embed_batch(run).map(drop)).context("timing the CPU")?;
+            no_slower(&mut time, backend, cpu, &mut || {
+                next.embed_batch(run).map(drop)
+            })?;
         }
         Ok((next, backend))
     })?;
@@ -701,11 +747,11 @@ mod embedder_tests {
     fn a_mark_left_in_place_keeps_the_embedder_on_the_cpu() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("directml");
-        let left = mark(&root);
+        let left = mark(&root, EMBED_LOAD);
         write_atomic(
             dir.path(),
             Path::new(left.file_name().unwrap()),
-            b"",
+            b"..",
             Privacy::Normal,
         )
         .unwrap();
@@ -737,13 +783,13 @@ mod embedder_tests {
         let root = dir.path().join("directml");
         let slot = SwappableEmbedder::new(says(Some(&[1.0, 0.0])));
         let said = upgrade_embedder(&slot, &root, alike, || {
-            assert!(mark(&root).exists(), "the load ran unmarked");
-            let gpu = Looks(says(Some(&[1.0, 0.0])), mark(&root));
+            assert!(mark(&root, EMBED_LOAD).exists(), "the load ran unmarked");
+            let gpu = Looks(says(Some(&[1.0, 0.0])), mark(&root, EMBED_LOAD));
             Ok((Arc::new(gpu), "gpu"))
         });
         said.unwrap();
         assert_eq!(slot.backend(), "gpu");
-        assert!(!mark(&root).exists(), "the mark is left");
+        assert!(!mark(&root, EMBED_LOAD).exists(), "the mark is left");
     }
 }
 
@@ -857,6 +903,7 @@ mod tests {
         let root = dir.path().join("directml");
         let asked = reach_then_fetch(
             &root,
+            REACH,
             || GpuReranker::reachable(Gpu::DirectMl),
             || pinned(&root, "file:///nowhere"),
         );
@@ -992,13 +1039,19 @@ mod tests {
         assert_eq!(fs::read(&to).unwrap(), b"the model");
     }
 
-    /// A driver can take the process down inside its library, which nothing catches. What the
-    /// last start left behind then keeps every later one off the GPU.
+    /// A driver can take the process down inside its library, which nothing catches. Two starts
+    /// that did not come back from one step then keep every later one off the GPU, at every step.
     #[test]
     fn a_mark_left_in_place_keeps_the_pool() {
+        for step in STEPS {
+            a_step_cut_short_twice_keeps_the_pool(step);
+        }
+    }
+
+    fn a_step_cut_short_twice_keeps_the_pool(step: &str) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("coreml");
-        write(&mark(&root), b"");
+        write(&mark(&root, step), b"..");
         let slot = slot();
         let said = upgrade(
             &slot,
@@ -1008,25 +1061,143 @@ mod tests {
             || panic!("the GPU was loaded over a mark"),
         );
         let why = format!("{:#}", said.unwrap_err());
-        assert!(why.contains(&mark(&root).display().to_string()), "{why}");
+        assert!(
+            why.contains(&mark(&root, step).display().to_string()),
+            "{why}"
+        );
         assert_eq!(slot.backend(), "cpu");
         // Not so much as asked whether it can be reached, and nothing fetched for it.
         let asked = reach_then_fetch(
             &root,
+            REACH,
             || -> anyhow::Result<()> { panic!("asked of the GPU over a mark") },
             || -> anyhow::Result<()> { panic!("fetched over a mark") },
         );
         let why = format!("{:#}", asked.unwrap_err());
-        assert!(why.contains(&mark(&root).display().to_string()), "{why}");
-        assert!(mark(&root).exists(), "the mark stays for the next start");
+        assert!(
+            why.contains(&mark(&root, step).display().to_string()),
+            "{why}"
+        );
+        // Nor by the daemon's own way in.
+        let why = format!("{:#}", run(&slot, Gpu::DirectMl, &root).unwrap_err());
+        assert!(
+            why.contains(&mark(&root, step).display().to_string()),
+            "{why}"
+        );
+        assert!(
+            mark(&root, step).exists(),
+            "the mark stays for the next start"
+        );
+    }
+
+    /// A daemon that starts over on another folder does not wait for the load it began before.
+    #[test]
+    fn a_load_waits_for_one_already_running_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("coreml");
+        let ended = std::sync::atomic::AtomicBool::new(false);
+        let (started, starts) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                marked(&root, LOAD, || {
+                    started.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(200));
+                    ended.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Ok(())
+                })
+                .unwrap();
+            });
+            starts.recv().unwrap();
+            marked(&root, LOAD, || {
+                assert!(
+                    ended.load(std::sync::atomic::Ordering::SeqCst),
+                    "loaded beside the load already running"
+                );
+                Ok(())
+            })
+            .unwrap();
+        });
+    }
+
+    /// A mark that stays counts against the next start, so it is not left unsaid.
+    #[test]
+    fn a_mark_that_cannot_be_removed_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("coreml");
+        let done = marked(&root, LOAD, || {
+            remove(&mark(&root, LOAD))?;
+            create_dir_private(&mark(&root, LOAD))?;
+            Ok(())
+        });
+        assert!(done.is_err());
+    }
+
+    /// An ordinary quit during a load leaves what a crash leaves, so one is not held against the
+    /// GPU. Each start reaches it and then loads, and the reach returns.
+    #[test]
+    fn one_start_cut_short_keeps_the_gpu_and_two_in_a_row_do_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("coreml");
+        // The mark is left as it was during the load.
+        let start_quit_mid_load = || {
+            let mut held = Vec::new();
+            reach_then_fetch(&root, REACH, || Ok(()), || Ok(()))?;
+            upgrade(
+                &slot(),
+                Gpu::CoreMl,
+                &root,
+                |_: Work| panic!("Core ML is not timed"),
+                || {
+                    held = fs::read(mark(&root, LOAD)).unwrap();
+                    Ok(Arc::new(Fixed(Some(2.0), "gpu")))
+                },
+            )?;
+            write(&mark(&root, LOAD), &held);
+            anyhow::Ok(())
+        };
+        start_quit_mid_load().unwrap();
+        start_quit_mid_load().unwrap();
+        assert!(
+            start_quit_mid_load().is_err(),
+            "two in a row are the GPU's doing"
+        );
+    }
+
+    /// A quit while the CPU is timed says nothing of the GPU.
+    #[test]
+    fn the_cpu_is_timed_with_no_mark_and_the_gpu_with_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("directml");
+        let slot = Swappable::new(
+            Arc::new(Fixed(Some(2.0), "cpu")),
+            Box::new(|| bail!("not asked to")),
+        );
+        let mut marked_at = Vec::new();
+        upgrade(
+            &slot,
+            Gpu::DirectMl,
+            &root,
+            |work: Work| {
+                marked_at.push(STEPS.iter().any(|step| mark(&root, step).exists()));
+                work()?;
+                Ok(Duration::from_millis(5))
+            },
+            || Ok(Arc::new(Fixed(Some(2.0), "gpu"))),
+        )
+        .unwrap();
+        assert_eq!(marked_at, [false, true], "the CPU's timing, then the GPU's");
     }
 
     /// Named for the version, so the next one tries again.
     #[test]
     fn the_mark_is_named_for_the_version_and_kept_beside_the_folder() {
-        let named = concat!("directml.loading-", env!("CARGO_PKG_VERSION"));
+        let named = concat!(
+            "directml.loading-",
+            env!("CARGO_PKG_VERSION"),
+            "-rerank-load"
+        );
         assert_eq!(
-            mark(Path::new("models/directml")),
+            mark(Path::new("models/directml"), LOAD),
             Path::new("models").join(named)
         );
     }
@@ -1057,11 +1228,11 @@ mod tests {
                 &root,
                 |_: Work| panic!("Core ML is not timed"),
                 || {
-                    assert!(mark(&root).exists(), "the load ran unmarked");
+                    assert!(mark(&root, LOAD).exists(), "the load ran unmarked");
                     match end {
                         "fails" => bail!("no gpu"),
                         "panics" => panic!("a made-up failure of the load"),
-                        _ => Ok(Arc::new(Looks(mark(&root), Fixed(Some(2.0), "gpu")))),
+                        _ => Ok(Arc::new(Looks(mark(&root, LOAD), Fixed(Some(2.0), "gpu")))),
                     }
                 },
             )
@@ -1069,7 +1240,7 @@ mod tests {
         for (end, swapped) in [("fails", false), ("panics", false), ("loads", true)] {
             let slot = slot();
             assert_eq!(ends(&slot, end).is_ok(), swapped, "{end}");
-            assert!(!mark(&root).exists(), "{end}: the mark is left");
+            assert!(!mark(&root, LOAD).exists(), "{end}: the mark is left");
         }
     }
 
@@ -1080,12 +1251,13 @@ mod tests {
         let root = dir.path().join("coreml");
         let got = reach_then_fetch(
             &root,
+            REACH,
             || {
-                assert!(mark(&root).exists(), "reaching the GPU unmarked");
+                assert!(mark(&root, REACH).exists(), "reaching the GPU unmarked");
                 Ok("reached")
             },
             || {
-                assert!(!mark(&root).exists(), "fetching under a mark");
+                assert!(!mark(&root, REACH).exists(), "fetching under a mark");
                 Ok("fetched")
             },
         );
@@ -1099,6 +1271,7 @@ mod tests {
         let root = dir.path().join("models/coreml");
         let got = reach_then_fetch(
             &root,
+            REACH,
             || -> anyhow::Result<()> { panic!("went on without a mark") },
             || Ok(()),
         );
@@ -1162,14 +1335,14 @@ mod tests {
             let (said, backend, log) = raced([NEVER, NEVER], Some(5), Some(gpu_ms));
             said.unwrap();
             assert_eq!(backend, "gpu", "{gpu_ms}");
-            // Both were timed on one search's worth, the same for each, after the warm-up.
+            // Both were timed on one search's worth, the same for each: the pool before the load.
             let log = log.lock().unwrap();
-            let [(_, warm), (first, ours), (second, theirs)] = log.as_slice() else {
+            let [(first, ours), (_, warm), (second, theirs)] = log.as_slice() else {
                 panic!("{log:?}");
             };
             assert_eq!((warm.len(), *first, *second), (2, "cpu", "gpu"));
             assert_eq!(ours, theirs);
-            assert_eq!(ours.len(), crate::rerank::HOST_MAX_WORKERS);
+            assert_eq!(ours.len(), crate::search::RERANK_TOP);
         }
     }
 
@@ -1194,6 +1367,19 @@ mod tests {
             assert!(why.starts_with(whose), "{why}");
             assert_eq!(backend, "cpu");
         }
+    }
+
+    #[test]
+    fn a_timing_is_the_second_runs_own() {
+        let mut runs = 0;
+        let took = second_run(&mut || {
+            runs += 1;
+            std::thread::sleep(Duration::from_millis(if runs == 1 { 1000 } else { 20 }));
+            Ok(())
+        })
+        .unwrap();
+        assert!(took >= Duration::from_millis(20), "{took:?}");
+        assert!(took < Duration::from_millis(1000), "{took:?}");
     }
 
     #[test]

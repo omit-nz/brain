@@ -50,9 +50,9 @@ pub type Rebuild = Box<dyn Fn() -> anyhow::Result<Arc<dyn Reranker>> + Send + Sy
 
 /// A reranker that is replaced while calls run. A call takes the reranker it finds and scores on
 /// it after the lock is let go, so a swap waits on no search, and a reranker swapped out is
-/// dropped when its last call is done: nothing else holds the first. A swapped-in one that fails a
-/// call, or scores no pair of it, is taken out at once and `rebuild` makes the first again, once
-/// however many calls failed together, so a search is never left unscored by a swap. `fingerprint`
+/// dropped when its last call is done: nothing else holds the first. A swapped-in one that fails or
+/// panics on a call, scores no pair of it, or scores one as no finite number, is taken out at once
+/// and `rebuild` makes the first again, once however many calls failed together, so a search is never left unscored by a swap. `fingerprint`
 /// is the first reranker's for good: the host answers a client by it, and every backend of one
 /// model is the same model to a client.
 pub struct Swappable {
@@ -137,8 +137,14 @@ impl Reranker for Swappable {
         if !swapped_in {
             return current.score(query, passages);
         }
-        match current.score(query, passages) {
-            Ok(scores) if passages.is_empty() || scores.iter().any(Option::is_some) => Ok(scores),
+        match panic::catch_unwind(AssertUnwindSafe(|| current.score(query, passages))) {
+            Ok(Ok(scores))
+                if passages.is_empty()
+                    || scores.iter().any(Option::is_some)
+                        && scores.iter().flatten().all(|score| score.is_finite()) =>
+            {
+                Ok(scores)
+            }
             _ => self.put_back(&current)?.score(query, passages),
         }
     }
@@ -423,7 +429,7 @@ pub fn host_workers() -> usize {
 }
 
 /// The most workers a daemon's pool takes by default.
-pub(crate) const HOST_MAX_WORKERS: usize = 12;
+const HOST_MAX_WORKERS: usize = 12;
 
 /// A deterministic scorer from the words a query and a passage share, for tests that need a
 /// reranker without a model: a passage that shares none scores below the floor. Only words of
@@ -791,6 +797,41 @@ mod tests {
             slot.swap(Arc::new(Broken(false)));
             assert_eq!(slot.score("q", &[]).unwrap(), []);
             assert_eq!(slot.backend(), "broken");
+        }
+    }
+
+    /// A swapped-in reranker that panics, or scores what is no number, is taken out as one that
+    /// fails is: a NaN is never at the floor, so it would read as no note answering.
+    #[test]
+    fn a_swapped_in_reranker_that_panics_or_scores_no_number_is_put_back_out() {
+        struct Says(Option<f64>);
+        impl Reranker for Says {
+            fn score(&self, _: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+                let score = self.0.expect("a made-up failure of the driver");
+                let mut scores = vec![Some(1.0); passages.len()];
+                scores[0] = Some(score);
+                Ok(scores)
+            }
+
+            fn fingerprint(&self) -> &str {
+                "marked"
+            }
+        }
+        for bad in [
+            None,
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+            Some(f64::NEG_INFINITY),
+        ] {
+            let (slot, made) = slot(&Arc::default());
+            slot.swap(Arc::new(Says(bad)));
+            let got = slot.score("q", &passages(&["a", "b"])).unwrap();
+            assert_eq!(got, [Some(1.0), Some(1.0)], "{bad:?}");
+            assert_eq!(
+                (slot.backend().as_str(), made.load(Ordering::SeqCst)),
+                ("marked-1", 1),
+                "{bad:?}"
+            );
         }
     }
 
