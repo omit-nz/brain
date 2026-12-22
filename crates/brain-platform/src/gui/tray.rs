@@ -184,9 +184,13 @@ impl Events {
 
     fn wait(&mut self, time: Duration) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+            DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
+            TranslateMessage,
         };
-        std::thread::sleep(time);
+        // SAFETY: it waits on no handle, only on this thread's queue.
+        unsafe {
+            MsgWaitForMultipleObjects(0, std::ptr::null(), 0, time.as_millis() as u32, QS_ALLINPUT)
+        };
         // SAFETY: an all-zero MSG is a valid one to be written over.
         let mut message: MSG = unsafe { std::mem::zeroed() };
         // SAFETY: `message` outlives each call, and only this thread's queue is read.

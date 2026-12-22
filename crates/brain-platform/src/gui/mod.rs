@@ -32,7 +32,7 @@ pub enum Step {
 }
 
 pub trait App {
-    /// Asked about ten times a second; must not block.
+    /// Asked at least about ten times a second; must not block.
     fn tick(&mut self) -> Step;
     /// A person chose the line holding `args`; must not block.
     fn clicked(&mut self, args: &[String]);
