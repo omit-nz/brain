@@ -145,7 +145,10 @@ pub fn ready_with(
     drop(store);
     // Stage B: what the old caches held goes into `cache.db`, once.
     let kept = fold::cache(data, vault, now, extra_cache)?;
-    up.iter_mut().for_each(|up| up.vectors_kept = kept);
+    // A start cut after the store was made has no other word of its upgrade, but keeps these.
+    if kept > 0 {
+        up.get_or_insert_with(Upgraded::default).vectors_kept = kept;
+    }
     // U3. The index is a cache: one SQLite cannot read is cleared, never carried from, and one no
     // pass finished is built again.
     if copies::unreadable(&at(files::CACHE)) {

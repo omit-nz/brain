@@ -3439,6 +3439,18 @@ fn an_old_index_that_cannot_be_read_never_blocks_the_upgrade() {
     assert_eq!(record_ids(&f).len(), 2);
 }
 
+/// A start cut once the store was made says, when it runs again, the vectors it kept.
+#[test]
+fn an_upgrade_from_0_6_cut_after_its_store_says_how_many_vectors_it_kept() {
+    let f = Fixture::new();
+    released(&f, "0.6.0");
+    cut_in(&f, "upgrade::start_child", "store-renamed");
+
+    let up = start(&f).expect("the vectors kept are said");
+
+    assert_eq!(up.vectors_kept, 2);
+}
+
 #[test]
 fn an_upgrade_from_0_6_says_how_many_vectors_it_kept() {
     let f = Fixture::new();
