@@ -13,6 +13,8 @@ mod no_ai;
 pub mod norm;
 mod note;
 mod prose;
+mod redact;
+mod secrets;
 pub mod sharing;
 mod vault;
 
@@ -26,6 +28,7 @@ pub use links::wikilinks;
 pub use no_ai::kept_from_ai;
 pub use note::{Kind, Lines, Note, owner, rel_key};
 pub use prose::{prose, prose_lines};
+pub use redact::{Redacted, SecretKind, redact};
 pub use vault::{
     COPY_OF, Entry, INBOX, Layout, MAX_NOTE_BYTES, POSTED, SLIP_OF, Skip, Vault, Walk, is_post,
     is_room_copy, under, under_with,

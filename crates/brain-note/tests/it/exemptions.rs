@@ -5,7 +5,7 @@
 use brain_note::holds_secret;
 use regex::Regex;
 
-const RULE: &str = include_str!("../../src/disclosure.rs");
+const RULE: &str = include_str!("../../src/secrets.rs");
 
 /// `(shape as the source writes it, a value it passes over, a look-alike that is still held)`.
 /// `{k}` is a made-up key.

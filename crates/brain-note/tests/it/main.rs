@@ -8,6 +8,7 @@ mod memory_trim;
 mod no_ai;
 mod norm;
 mod prose;
+mod redact;
 mod vault;
 mod words;
 
