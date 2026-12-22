@@ -345,15 +345,12 @@ fn hours_off_stays_off_in_brain_copies() {
     assert_eq!(listed.client("acme").unwrap().name, "Acme Ltd");
 }
 
-fn run_steps(migrations: &db::Migrations) -> Connection {
-    let conn = Connection::open_in_memory().unwrap();
+/// The tables `migrations` makes, by name.
+fn tables_of(migrations: &db::Migrations) -> Vec<String> {
+    let conn = db::open_memory().unwrap();
     for (_, sql) in migrations.steps {
         conn.execute_batch(sql).unwrap();
     }
-    conn
-}
-
-fn tables_of(conn: &Connection) -> Vec<String> {
     conn.prepare(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite~_%' ESCAPE '~'
          ORDER BY name",
@@ -375,7 +372,7 @@ fn legacy_names_every_table_of_the_file() {
         .map(|(_, old)| old.to_string())
         .collect();
     named.sort();
-    assert_eq!(named, tables_of(&run_steps(legacy.steps)));
+    assert_eq!(named, tables_of(legacy.steps));
 }
 
 /// Each table goes to its own table of the new namespace, and every one of those is filled: two
@@ -388,10 +385,7 @@ fn legacy_targets_are_the_new_namespace_one_to_one() {
         .map(|(new, _)| new.to_string())
         .collect();
     targets.sort();
-    assert_eq!(
-        targets,
-        tables_of(&run_steps(brain_hours::BRAIN_HOURS_MIGRATIONS))
-    );
+    assert_eq!(targets, tables_of(brain_hours::BRAIN_HOURS_MIGRATIONS));
 }
 
 /// One row in every table of an old hours record, as its release's last step left it.
