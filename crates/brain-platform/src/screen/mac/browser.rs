@@ -92,10 +92,16 @@ impl Osascript {
 fn finish(mut child: Child, until: Instant) -> Option<String> {
     let pid = Pid::from_raw(i32::try_from(child.id()).ok()?)?;
     let stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+    let reader = std::thread::Builder::new().spawn(move || {
         let mut out = String::new();
         stdout.take(CAP + 1).read_to_string(&mut out).map(|_| out)
     });
+    // With no thread to read it, the child is killed and reaped, and there is no answer.
+    let Ok(reader) = reader else {
+        let _ = kill_process_group(pid, Signal::KILL);
+        let _ = child.wait();
+        return None;
+    };
     let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
     let exited = loop {
         match waitid(WaitId::Pid(pid), options) {
