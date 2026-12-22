@@ -129,7 +129,7 @@ Messages, one JSON object each way:
 - `{"views": null}`: `{"port": ...}` when views are on, or `{"off": "<why>"}`.
 - `{"open": "<view>"}`: a code and its launch file; `{"port": ..., "file": "<path>", "id": "<code id>"}`, `{"off": "<why>"}` when views are off, `{"failed": "<why>"}` when they are on but this open failed (the data folder's path is not UTF-8, or the launch file could not be written), or `{"unknown": "<view>"}` for a view that does not exist. Not `error`: the daemon sends that for a message it does not know.
 - `{"spent": "<code id>"}`: `{"spent": true}` for a code spent within the last 5 minutes, `{"spent": false}` for one unknown or that ran out unspent.
-- `{"code": "<view>"}`: a fresh code with no file; `{"port": ..., "code": "<code>", "id": "<code id>"}`, or `off`, `failed` or `unknown` as for `open`. Sent by `brain open` at a terminal only.
+- `{"code": "<view>"}`: a fresh code with no file; `{"port": ..., "code": "<code>", "id": "<code id>"}`, or `off` or `unknown` as for `open`. Sent by `brain open` at a terminal only.
 
 Every read on the control endpoint, the client's and the server's, has a 5 second deadline, set with `Stream::set_io_timeout` (task 1a). The server's half matters as well: without it one silent client holds the endpoint. On the server it is one deadline for a whole client, its message and the answer, not one per read, so a client that drips is cut off too. A control message is at most 4 KiB and a longer one is refused from its length before it is read. Dropping the endpoint tries for at most 10 seconds to end its thread, then lets it go with a line in the log, so a socket taken away never holds up an update.
 

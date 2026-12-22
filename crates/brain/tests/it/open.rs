@@ -608,7 +608,7 @@ fn brain_open_says_why_a_launch_file_could_not_be_written() {
     let h = Home::new();
     let d = Daemon::start(&h);
     crate::daemon::port_of(&h, &d);
-    let web = h.home.path().join("data/web");
+    let web = h.home.path().join("data").join("web");
     fs::write(&web, "a file where the folder goes").unwrap();
     let out = open(&h, &["status"], 300, &[]);
     let words = said(&out);

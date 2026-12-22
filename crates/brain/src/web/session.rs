@@ -23,9 +23,9 @@ const SESSION_IDLE: SignedDuration = SignedDuration::from_hours(8);
 /// The most live sessions; the oldest ends to make room.
 const SESSIONS: usize = 8;
 /// The real time after which a code is ended, whatever the clock says.
+const CODE_WAIT: Duration = Duration::from_secs(61);
 /// The most codes held at once, spent ones counted; past it the oldest goes with its file.
 const CODES: usize = 16;
-const CODE_WAIT: Duration = Duration::from_secs(61);
 
 /// `bytes` from the system's generator, as lowercase hex.
 pub fn random_hex(bytes: usize) -> String {
