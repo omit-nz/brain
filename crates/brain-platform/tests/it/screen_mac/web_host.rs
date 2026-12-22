@@ -254,3 +254,27 @@ fn a_tree_built_after_a_second_ask_waits_a_sample_of_its_own() {
     p.screen_locked();
     assert!(!p.password_present(&a));
 }
+
+#[test]
+fn an_unreadable_subrole_in_web_content_reads_present() {
+    // A text field in a web page whose subrole, which would say whether it is a password
+    // field, cannot be read, on a sample after the window's ask.
+    let a = app("com.example.Shop");
+    let mac = FakeMac {
+        front: Some(a.clone()),
+        nodes: vec![
+            node(&[("AXRole", "AXWindow")], &[1]),
+            node(&[("AXRole", "AXWebArea")], &[2]),
+            Node {
+                subrole_unreadable: true,
+                ..node(&[("AXRole", "AXTextField")], &[])
+            },
+        ],
+        web: Ok(Some(Embedded::Chromium)),
+        ..FakeMac::default()
+    };
+    let mut p = probe(mac);
+    p.password_present(&a);
+    p.screen_locked();
+    assert!(p.password_present(&a));
+}
