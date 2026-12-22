@@ -9,7 +9,8 @@ use crate::store::Hours;
 impl Hours {
     /// Takes `start..end` out of every span of weeks still open, whoever placed it: a span inside
     /// goes, one across an edge is cut back to it, and one around the range keeps both sides, the
-    /// later under the first free name of its family. The range is kept in the same change. Then
+    /// later under the first free name of its family; one whose deleted part holds a whole reviewed
+    /// week keeps all of it, the open weeks beside included. The range is kept in the same change. Then
     /// each daily copy is cut the same way and keeps the range, by its own reviewed weeks: a copy
     /// made while a week was reviewed keeps that week's spans, so one brought back after the week
     /// was opened again and its time deleted still holds that time. A record from before the
@@ -182,31 +183,4 @@ fn keep(conn: &Connection, start: i64, end: i64) -> rusqlite::Result<usize> {
 }
 
 #[cfg(test)]
-mod tests {
-    use brain_index::db::{self, Durability};
-
-    use super::FAMILY;
-    use crate::store::BRAIN_HOURS_MIGRATIONS;
-
-    /// A reading asks for its piece's rows once per piece, so the ask is a search of the key.
-    #[test]
-    fn the_family_of_a_key_is_searched_by_its_index() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("brain.db");
-        let conn = db::open(&path, BRAIN_HOURS_MIGRATIONS, Durability::Full).unwrap();
-        let mut stmt = conn
-            .prepare(&format!("EXPLAIN QUERY PLAN {FAMILY}"))
-            .unwrap();
-        let plan: Vec<String> = stmt
-            .query_map(["seg:screen:1:0"], |r| r.get(3))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
-        let read = plan
-            .iter()
-            .find(|step| step.contains("hour_spans"))
-            .unwrap();
-        assert!(read.starts_with("SEARCH hour_spans"), "{plan:?}");
-        assert!(read.contains("key>? AND key<?"), "{plan:?}");
-    }
-}
+mod tests;

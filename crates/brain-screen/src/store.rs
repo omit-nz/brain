@@ -36,6 +36,10 @@ pub struct Store {
     conn: Connection,
 }
 
+/// The longest a still open segment is taken to have run when a delete must end it: a stretch's
+/// segment runs 15 minutes at most, and a row a crash left open holds no later sample.
+const OPEN_LONGEST_S: i64 = 15 * 60;
+
 impl Store {
     /// Opens the store in the data folder of `dirs`, under its key in `keys`. The first open makes
     /// the key and keeps it before the file is made; a key that cannot be read, or a store whose
@@ -146,14 +150,7 @@ impl Store {
         now_ms: i64,
     ) -> anyhow::Result<u32> {
         let tx = self.write()?;
-        let placed = self.end(id, ended_at, to, now_ms)?;
-        tx.commit()?;
-        Ok(placed)
-    }
-
-    /// `close_segment` inside a change already holding the store.
-    fn end(&self, id: i64, ended_at: i64, to: &ToHours, now_ms: i64) -> anyhow::Result<u32> {
-        let changed = self.conn.execute(
+        let changed = tx.execute(
             "UPDATE screen_segments SET ended_at = max(?2, started_at)
              WHERE id = ?1 AND ended_at IS NULL",
             [id, ended_at],
@@ -165,7 +162,9 @@ impl Store {
         // The hours store is another file: its change commits first, and a failure before this
         // one commits leaves the segment open. Closing it again writes the same keys, so a span
         // is never placed twice.
-        hours::placed(to, id, &seg, now_ms)
+        let placed = hours::placed(to, id, &seg, now_ms)?;
+        tx.commit()?;
+        Ok(placed)
     }
 
     /// Moves in one closed row of the older capture's file, kept in `history_moved` by its id
@@ -235,18 +234,17 @@ impl Store {
         hours::again(to, now_ms, list, one)
     }
 
-    /// Deletes every segment that holds time in `start..end`, one still open included, and takes
-    /// that time out of every span of weeks still open, in the hours record and its daily copies,
-    /// the person's own moves and imports too; a reviewed week keeps what the person said was
-    /// right. The time is kept as taken back, so no reading places in it again. The range ends at
-    /// now at the latest: what has not happened yet is not taken back. A segment from before the
-    /// range that reaches into it is ended at its start and placed, so its time before it stays
-    /// counted, whether or not the rules had decided it; one still open is ended earlier, at the
-    /// next segment's start, when a crash left it open, and goes when `countable` refuses it.
-    /// A segment from inside the range goes whole, so a closed one's time after the range is lost
-    /// with it, as is a still open one's up to its next close. The store is held first, so a close
-    /// placing hours meanwhile is waited for and its spans are found, and a failure in the hours
-    /// leaves the segments. How many segments went.
+    /// Deletes every segment that holds time in `start..end`, up to now, one still open included,
+    /// and takes that time out of every span of weeks still open, in the hours record and its
+    /// daily copies, the person's own moves and imports too; a reviewed week keeps what the
+    /// person said was right. The time is kept as taken back, so no reading places in it again.
+    /// A segment from before the range that reaches into it is ended at its start, after the cut,
+    /// and placed, so its time before the range stays counted even if undecided; one still open
+    /// ends earlier at brain's own next segment or `OPEN_LONGEST_S` after its start, and a moved
+    /// row `countable` refuses by its own end goes. Time after the range of a segment that
+    /// reaches past it is lost from the store, as is a still open one's up to its next close. The
+    /// store is held first, so a close placing meanwhile is waited for and its spans are found,
+    /// and a failure in the hours leaves the segments. How many segments went.
     pub fn forget(&self, start: i64, end: i64, to: &ToHours, now_ms: i64) -> anyhow::Result<usize> {
         let now = now_ms.div_euclid(1000);
         let end = end.min(now);
@@ -254,30 +252,33 @@ impl Store {
             return Ok(0);
         }
         let tx = self.write()?;
-        let across: Vec<(i64, i64, Option<i64>, Option<i64>)> = self
+        // Each row across the start: id, start, end, whether moved in, brain's own next start.
+        type Across = (i64, i64, Option<i64>, bool, Option<i64>);
+        let across: Vec<Across> = self
             .conn
             .prepare(
-                "SELECT id, started_at, ended_at, (SELECT min(n.started_at) FROM screen_segments n
-                     WHERE n.started_at > s.started_at)
+                "SELECT id, started_at, ended_at, moved_uid IS NOT NULL,
+                     (SELECT min(n.started_at) FROM screen_segments n
+                      WHERE n.started_at > s.started_at AND n.moved_uid IS NULL)
                  FROM screen_segments s
                  WHERE started_at < ?1 AND (ended_at IS NULL OR ended_at > ?1)",
             )?
             .query_map([start], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })?
             .collect::<Result<_, _>>()?;
-        for (id, began, ended, next) in across {
+        let mut kept = Vec::new();
+        for (id, began, ended, moved, next) in across {
             let at = match ended {
                 Some(_) => start,
-                None => next.map_or(start, |next| next.min(start)),
+                None => start.min(next.unwrap_or(start)).min(began + OPEN_LONGEST_S),
             };
-            if ended.is_some() || countable(began, at, now) {
+            if !moved || countable(began, ended.unwrap_or(at), now) {
                 tx.execute(
                     "UPDATE screen_segments SET ended_at = ?2 WHERE id = ?1",
                     [id, at],
                 )?;
-                let seg = self.closed(id)?.context("the segment just ended")?;
-                hours::placed(to, id, &seg, now_ms)?;
+                kept.push(id);
             }
         }
         let gone = tx.execute(
@@ -285,7 +286,14 @@ impl Store {
              WHERE started_at < ?2 AND (ended_at IS NULL OR ended_at > ?1 OR started_at >= ?1)",
             [start, end],
         )?;
-        to.hours.forget(start.saturating_mul(1000), end * 1000)?;
+        to.hours.transaction(|| {
+            to.hours.forget(start.saturating_mul(1000), end * 1000)?;
+            for &id in &kept {
+                let seg = self.closed(id)?.context("the segment just ended")?;
+                hours::placed(to, id, &seg, now_ms)?;
+            }
+            Ok(())
+        })?;
         tx.commit()?;
         Ok(gone)
     }

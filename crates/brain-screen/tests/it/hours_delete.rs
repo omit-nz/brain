@@ -7,7 +7,7 @@ use brain_index::files;
 use brain_screen::ToHours;
 use rusqlite::Connection;
 
-use crate::hours::{MIN, World, forget_to, monday, now, seg, typed};
+use crate::hours::{MIN, World, forget_to, monday, now, older, seg, typed};
 
 const HOUR: i64 = 3_600;
 const DAY: i64 = 24 * HOUR;
@@ -46,8 +46,10 @@ fn a_delete_to_the_end_of_the_day_keeps_what_comes_after() {
     );
 }
 
+/// A row a crash left open, with no segment after it: it is taken to have run a stretch's
+/// longest, not until the delete.
 #[test]
-fn a_delete_does_not_count_a_row_left_open_by_a_crash() {
+fn a_delete_counts_a_stretch_at_most_of_a_row_left_open_by_a_crash() {
     let w = World::new();
     w.store
         .open_segment(&seg("test.notes", "Moonbeam", "", monday()))
@@ -56,8 +58,10 @@ fn a_delete_does_not_count_a_row_left_open_by_a_crash() {
     let gone = w
         .store
         .forget(friday, friday + HOUR, &forget_to(&w.hours), now());
-    assert_eq!(gone.unwrap(), 1);
-    assert_eq!(spans(&w), []);
+    assert_eq!(gone.unwrap(), 0);
+    let spans = spans(&w);
+    assert_eq!(spans.first().map(|s| s.0), Some(monday()));
+    assert_eq!(spans.last().map(|s| s.1), Some(monday() + 15 * MIN));
 }
 
 /// A row a crash left open, with the capture going on after: it ends where the next began.
@@ -147,4 +151,126 @@ fn a_delete_reaches_a_record_from_before_the_forgotten_table() {
         .query_row("SELECT count(*) FROM hour_spans", [], |r| r.get(0))
         .unwrap();
     assert_eq!(held, 0);
+}
+
+/// A segment closed and counted in two pieces, a minute deleted from its first: the rest of that
+/// piece and the second stay.
+#[test]
+fn a_delete_inside_a_counted_segment_keeps_both_sides() {
+    let w = World::new();
+    w.closed(
+        seg("test.notes", "Moonbeam", "", monday()),
+        10,
+        Signals::default(),
+    );
+    let to = forget_to(&w.hours);
+    w.store
+        .forget(monday() + MIN, monday() + 2 * MIN, &to, now())
+        .unwrap();
+    let parts: Vec<_> = spans(&w)
+        .into_iter()
+        .map(|s| ((s.0 - monday()) / MIN, (s.1 - monday()) / MIN))
+        .collect();
+    assert_eq!(parts, [(0, 1), (2, 5), (5, 10)]);
+}
+
+/// A row moved in 30 hours long, refused then, is not counted once a delete shortens it.
+#[test]
+fn a_delete_does_not_count_a_moved_row_that_was_refused() {
+    let w = World::new();
+    let at = monday() - 2 * DAY;
+    let none = |_| Ok(Signals::default());
+    let to = w.to(&none);
+    let long = seg("test.notes", "Moonbeam", "", at);
+    assert!(
+        w.store
+            .move_in(&older(1, "long"), &long, at + 30 * HOUR, &to, now())
+            .unwrap()
+    );
+    w.store
+        .forget(at + 2 * HOUR, at + 3 * HOUR, &to, now())
+        .unwrap();
+    assert_eq!(spans(&w), []);
+}
+
+#[test]
+fn a_delete_wholly_after_now_takes_nothing() {
+    let w = World::new();
+    let at = now() / 1000;
+    w.store
+        .open_segment(&seg("test.notes", "Moonbeam", "", at - 60))
+        .unwrap();
+    let to = forget_to(&w.hours);
+    assert_eq!(
+        w.store
+            .forget(at + HOUR, at + 2 * HOUR, &to, now())
+            .unwrap(),
+        0
+    );
+    assert_eq!(w.ends(), [None]);
+    let conn = Connection::open(w.dirs.data.join(files::BRAIN)).unwrap();
+    let kept: i64 = conn
+        .query_row("SELECT count(*) FROM forgotten", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, 0);
+}
+
+/// An undecided terminal left open, the next segment after the range: it ends at the range.
+#[test]
+fn an_open_row_ends_at_the_range_when_the_next_began_later() {
+    let w = World::new();
+    let terminals = ["test.term".to_string()];
+    let to = ToHours {
+        terminals: &terminals,
+        ..forget_to(&w.hours)
+    };
+    w.store
+        .open_segment(&seg("test.term", "zsh", "", monday()))
+        .unwrap();
+    w.closed(
+        seg("test.other", "inbox", "", monday() + 10 * MIN),
+        4,
+        Signals::default(),
+    );
+    w.store
+        .forget(monday() + 2 * MIN, monday() + 4 * MIN, &to, now())
+        .unwrap();
+    let turn = typed(Some(&w.repo), None);
+    let read = move |_| Ok(turn.clone());
+    let to = ToHours {
+        signals: &read,
+        ..to
+    };
+    w.store.place_again(&to, now()).unwrap();
+    let on_it: Vec<_> = spans(&w).into_iter().filter(|s| s.2.is_some()).collect();
+    assert_eq!(on_it, [(monday(), monday() + 2 * MIN, Some("c1".into()))]);
+}
+
+/// A row moved in from the older capture that began while brain's own was open does not end it.
+#[test]
+fn a_moved_row_does_not_end_the_open_one() {
+    let w = World::new();
+    let none = |_| Ok(Signals::default());
+    let to = w.to(&none);
+    w.store
+        .open_segment(&seg("test.notes", "Moonbeam", "", monday()))
+        .unwrap();
+    let old = seg("test.other", "inbox", "", monday() + 5 * MIN);
+    assert!(
+        w.store
+            .move_in(&older(1, "early"), &old, monday() + 6 * MIN, &to, now())
+            .unwrap()
+    );
+    w.store
+        .forget(monday() + 15 * MIN, monday() + 30 * MIN, &to, now())
+        .unwrap();
+    let conn = Connection::open(w.dirs.data.join(files::BRAIN)).unwrap();
+    let own: i64 = conn
+        .query_row(
+            "SELECT max(end_ms) / 1000 FROM hour_spans WHERE key LIKE 'seg:screen:%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(own, monday() + 15 * MIN);
 }
