@@ -433,10 +433,19 @@ fn a_walk_past_its_budget_reads_present() {
     }
     // A window inside the budget is read to its end.
     let mac = FakeMac {
-        nodes: chain(100, plain),
+        nodes: chain(100, plain.clone()),
         ..FakeMac::default()
     };
     assert!(!probe(mac).password_present(&a));
+    // At the edge: exactly 2,000 elements are all read, and one more is past the budget.
+    // `chain(n, _)` holds n + 1 elements.
+    for (elements, present) in [(2_000, false), (2_001, true)] {
+        let mac = FakeMac {
+            nodes: chain(elements - 1, plain.clone()),
+            ..FakeMac::default()
+        };
+        assert_eq!(probe(mac).password_present(&a), present, "{elements}");
+    }
 }
 
 #[test]
