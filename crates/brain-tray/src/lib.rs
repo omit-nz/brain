@@ -79,6 +79,8 @@ pub struct Tray {
     /// Dropped with the tray, which ends the host's thread.
     _watching: Sender<()>,
     shown: Vec<Entry>,
+    /// Whether the last menu read can mark, so the shortcut has something to do.
+    can_mark: bool,
     /// How asking for the shortcut went, which the menu says.
     shortcut: Option<Shortcut>,
     flash: Duration,
@@ -158,6 +160,7 @@ impl Tray {
             asking,
             _watching: watching,
             shown,
+            can_mark: false,
             shortcut: None,
             flash,
             flashed: None,
@@ -198,6 +201,10 @@ impl App for Tray {
         &self.shown
     }
 
+    fn wants_shortcut(&self) -> bool {
+        self.can_mark
+    }
+
     fn shortcut(&mut self, shortcut: Shortcut) {
         if self.shortcut.is_none() {
             self.shortcut = Some(shortcut);
@@ -207,7 +214,9 @@ impl App for Tray {
     }
 
     fn pressed(&mut self) {
-        self.clicked(&words(MARK));
+        if self.can_mark {
+            self.clicked(&words(MARK));
+        }
     }
 
     fn tick(&mut self) -> Step {
@@ -217,6 +226,11 @@ impl App for Tray {
         }
         match self.updates.try_recv() {
             Ok(Update::Menu(menu)) => {
+                let mark = |e: &Entry| matches!(e, Entry::Item { args, .. } if marks(args));
+                self.can_mark = menu.iter().any(mark);
+                if !self.can_mark {
+                    self.shortcut = None;
+                }
                 let menu = self.noted(menu);
                 if menu == self.shown {
                     return Step::Stay;

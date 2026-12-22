@@ -5,7 +5,7 @@ mod hotkey;
 mod icons;
 mod tray;
 
-pub use hotkey::{KEYS, Shortcut, claim, counts, refusal, x11_session};
+pub use hotkey::{KEYS, Key, Shortcut, claim, counts, refusal, x11_session};
 pub use icons::mask;
 pub use tray::{act, args_from_id, host_present, id_from_args, run};
 
@@ -48,7 +48,9 @@ pub enum Step {
 pub trait App {
     /// The menu to start with.
     fn menu(&self) -> &[Entry];
-    /// Told once, before the icon shows, how asking for the shortcut went.
+    /// Whether the shortcut should be held now. Changes only in a `tick` that shows a menu.
+    fn wants_shortcut(&self) -> bool;
+    /// Told how asking for the shortcut went, each time it comes to be wanted.
     fn shortcut(&mut self, shortcut: Shortcut);
     /// A person pressed the shortcut; must not block.
     fn pressed(&mut self);

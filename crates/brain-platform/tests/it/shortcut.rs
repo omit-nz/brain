@@ -1,4 +1,8 @@
-use brain_platform::gui::{Face, Shortcut, Step, act, claim, counts, mask, refusal, x11_session};
+use std::rc::Rc;
+
+use brain_platform::gui::{
+    Face, Key, Shortcut, Step, act, claim, counts, mask, refusal, x11_session,
+};
 use global_hotkey::hotkey::{Code, HotKey};
 use global_hotkey::{Error, HotKeyState};
 
@@ -77,4 +81,19 @@ fn a_refused_key_keeps_no_manager() {
 fn a_failed_flash_keeps_the_tray_running() {
     let failed = |_| Err(std::io::Error::other("made up"));
     assert!(act(Step::Face(Face::Tick), |_| Ok(()), failed).unwrap());
+}
+
+#[test]
+fn the_key_is_held_only_while_it_is_wanted() {
+    let held = Rc::new(());
+    let grab = || (Shortcut::Held, Some(held.clone()));
+    let mut key = Key::new();
+    assert_eq!(key.follow(false, grab), None);
+    assert_eq!(Rc::strong_count(&held), 1, "taken before it was wanted");
+    assert_eq!(key.follow(true, grab), Some(Shortcut::Held));
+    assert_eq!(Rc::strong_count(&held), 2);
+    assert_eq!(key.follow(true, grab), None, "asked for again each turn");
+    assert_eq!(key.follow(false, grab), None);
+    assert_eq!(Rc::strong_count(&held), 1, "kept when it was not wanted");
+    assert_eq!(key.follow(true, grab), Some(Shortcut::Held));
 }

@@ -4,24 +4,24 @@
 use std::io;
 use std::time::Duration;
 
+use global_hotkey::GlobalHotKeyManager;
 use tray_icon::menu::{
     CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
 };
 use tray_icon::{TrayIcon, TrayIconBuilder};
 
-use super::{App, Entry, Face, Step, hotkey, icons};
+use super::{App, Entry, Face, Key, Step, hotkey, icons};
 
 const TICK: Duration = Duration::from_millis(100);
 #[cfg(target_os = "linux")]
 const PROBE: Duration = Duration::from_secs(3);
 
-/// Shows the icon and holds the shortcut until `app` says to quit. Call it on the main thread.
+/// Shows the icon until `app` says to quit, and holds the shortcut while it is wanted. Call it on the main thread.
 pub fn run(app: &mut dyn App) -> io::Result<()> {
     // The loop comes first: macOS wants it running before the icon is made.
     let mut events = Events::start()?;
     events.wait(TICK);
-    let (shortcut, _held) = hotkey::grab();
-    app.shortcut(shortcut);
+    let mut key = Key::new();
     let native = build(app.menu())?;
     let builder = TrayIconBuilder::new();
     #[cfg(target_os = "macos")]
@@ -33,12 +33,17 @@ pub fn run(app: &mut dyn App) -> io::Result<()> {
         .with_tooltip("brain")
         .build()
         .map_err(io::Error::other)?;
-    while pooled(|| turn(&mut events, &icon, app))? {}
+    while pooled(|| turn(&mut events, &mut key, &icon, app))? {}
     Ok(())
 }
 
 /// One turn of the loop. False when `app` says to quit.
-fn turn(events: &mut Events, icon: &TrayIcon, app: &mut dyn App) -> io::Result<bool> {
+fn turn(
+    events: &mut Events,
+    key: &mut Key<GlobalHotKeyManager>,
+    icon: &TrayIcon,
+    app: &mut dyn App,
+) -> io::Result<bool> {
     events.wait(TICK);
     while let Ok(event) = MenuEvent::receiver().try_recv() {
         if let Some(args) = args_from_id(&event.id.0) {
@@ -48,8 +53,14 @@ fn turn(events: &mut Events, icon: &TrayIcon, app: &mut dyn App) -> io::Result<b
     if hotkey::pressed() {
         app.pressed();
     }
+    let mut step = app.tick();
+    if let Some(shortcut) = key.follow(app.wants_shortcut(), hotkey::grab) {
+        // The menu this tick shows says how it went.
+        app.shortcut(shortcut);
+        step = Step::Show(app.menu().to_vec());
+    }
     act(
-        app.tick(),
+        step,
         |menu| {
             icon.set_menu(Some(Box::new(build(&menu)?)));
             Ok(())

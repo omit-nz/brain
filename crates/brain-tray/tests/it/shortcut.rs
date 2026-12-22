@@ -1,8 +1,9 @@
+use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use brain_platform::gui::{App, Entry, Face, Shortcut, Step};
-use brain_tray::{Controller, FLASH, LIMIT, Tray};
+use brain_tray::{Brain, Controller, FLASH, LIMIT, Tray};
 
 use super::{Stub, lines, stub, words};
 
@@ -52,6 +53,7 @@ fn a_mark_flashes_a_tick_and_a_gated_mark_a_cross() {
         brain.gated = gated;
         let brain: &'static Stub = Box::leak(Box::new(brain));
         let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, flash);
+        until(&mut tray, |step| matches!(step, Step::Show(_)));
         tray.pressed();
         let flashed = Instant::now();
         assert_eq!(face(&mut tray), want);
@@ -99,6 +101,7 @@ fn a_mark_pressed_again_while_the_menu_is_read_runs_once() {
     brain.slow = Duration::from_millis(200);
     let brain: &'static Stub = Box::leak(Box::new(brain));
     let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
+    until(&mut tray, |step| matches!(step, Step::Show(_)));
     tray.pressed();
     until(&mut tray, |_| brain.reads.load(Ordering::Relaxed) == 2);
     tray.pressed();
@@ -154,4 +157,74 @@ fn the_tray_names_the_shortcut() {
         .find(|(_, args)| *args == words("screen mark"))
         .unwrap();
     assert!(mark.contains("+K"), "{mark}");
+}
+
+#[test]
+fn the_shortcut_does_nothing_while_screen_context_is_off() {
+    let brain: &'static Stub = Box::leak(Box::new(stub("off\n")));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
+    until(&mut tray, |step| matches!(step, Step::Show(_)));
+    assert!(!tray.wants_shortcut());
+    tray.pressed();
+    // A line that does run, so the press before it has had its turn.
+    tray.clicked(&words("stop"));
+    until(&mut tray, |_| {
+        brain.ran.lock().unwrap().contains(&"stop".into())
+    });
+    assert_eq!(*brain.ran.lock().unwrap(), ["stop"]);
+}
+
+#[test]
+fn an_off_menu_says_nothing_of_the_shortcut() {
+    let brain: &'static Stub = Box::leak(Box::new(stub("off\n")));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
+    tray.shortcut(Shortcut::Taken);
+    until(&mut tray, |step| matches!(step, Step::Show(_)));
+    assert!(!names_the_key(&tray), "{:?}", tray.menu());
+}
+
+fn names_the_key(tray: &Tray) -> bool {
+    format!("{:?}", tray.menu()).contains("+K")
+}
+
+/// A `brain` whose screen context the menu turns on and off.
+struct Switch(Mutex<&'static str>);
+
+impl Brain for &Switch {
+    fn run(&self, args: &[String]) -> Option<String> {
+        let mut state = self.0.lock().unwrap();
+        match args.join(" ").as_str() {
+            "screen on" => *state = "on",
+            "screen off" => *state = "off",
+            "screen state" => return Some(state.to_string()),
+            _ => {}
+        }
+        Some(String::new())
+    }
+}
+
+#[test]
+fn the_shortcut_is_wanted_only_while_screen_context_is_on() {
+    let brain: &'static Switch = Box::leak(Box::new(Switch(Mutex::new("on"))));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
+    assert!(!tray.wants_shortcut(), "nothing is known yet");
+    until(&mut tray, |step| matches!(step, Step::Show(_)));
+    assert!(tray.wants_shortcut());
+    tray.shortcut(Shortcut::Taken);
+    assert!(names_the_key(&tray));
+
+    tray.clicked(&words("screen off"));
+    assert!(tray.wants_shortcut(), "a click alone changes nothing");
+    until(&mut tray, |step| matches!(step, Step::Show(_)));
+    assert!(!tray.wants_shortcut());
+    assert!(!names_the_key(&tray));
+
+    // Asked for again, and given this time.
+    tray.clicked(&words("screen on"));
+    until(&mut tray, |step| matches!(step, Step::Show(_)));
+    assert!(tray.wants_shortcut());
+    assert!(!names_the_key(&tray), "the old answer was kept");
+    tray.shortcut(Shortcut::Held);
+    let marks = lines(tray.menu(), "").remove(0).0;
+    assert!(marks.starts_with("Mark this moment (") && marks.contains("+K"));
 }

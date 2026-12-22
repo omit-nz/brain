@@ -70,6 +70,42 @@ pub fn refusal(error: &Error) -> Shortcut {
     }
 }
 
+/// The key while it is wanted. `M` holds it, and dropping that gives it back to the system.
+pub struct Key<M> {
+    wanted: bool,
+    _held: Option<M>,
+}
+
+impl<M> Key<M> {
+    #[allow(clippy::new_without_default)] // the derive would ask it of `M` too
+    pub fn new() -> Key<M> {
+        Key {
+            wanted: false,
+            _held: None,
+        }
+    }
+
+    /// Takes the key by `grab` once it is wanted, and lets it go once it is not. Says how asking
+    /// went, when it asked.
+    pub fn follow(
+        &mut self,
+        wanted: bool,
+        grab: impl FnOnce() -> (Shortcut, Option<M>),
+    ) -> Option<Shortcut> {
+        if wanted == self.wanted {
+            return None;
+        }
+        self.wanted = wanted;
+        self._held = None;
+        if !wanted {
+            return None;
+        }
+        let (shortcut, held) = grab();
+        self._held = held;
+        Some(shortcut)
+    }
+}
+
 /// Takes the key from the system. The key is held while the manager lives. Call it on the thread
 /// that runs the event loop.
 pub(super) fn grab() -> (Shortcut, Option<GlobalHotKeyManager>) {
