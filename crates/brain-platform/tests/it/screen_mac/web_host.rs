@@ -1,0 +1,86 @@
+//! Apps that build their trees only once asked: Chromium browsers and embedded web engines.
+
+use super::*;
+
+#[test]
+fn a_web_host_whose_tree_is_not_built_reads_present() {
+    // Chromium builds a window's tree only once something asks for it, so a window and an
+    // empty group may be all there is at first.
+    let chrome = app("com.google.Chrome");
+    let mac = FakeMac {
+        front: Some(chrome.clone()),
+        nodes: vec![
+            node(&[("AXRole", "AXWindow")], &[1]),
+            node(&[("AXRole", "AXGroup")], &[]),
+        ],
+        ..FakeMac::default()
+    };
+    let mut p = probe(mac);
+    assert!(p.password_present(&chrome));
+    assert!(p.web_area(&chrome));
+}
+
+#[test]
+fn a_web_host_is_read_once_its_tree_shows_web_content_on_a_later_sample() {
+    let built = || {
+        vec![
+            node(&[("AXRole", "AXWindow")], &[1]),
+            node(&[("AXRole", "AXWebArea")], &[2]),
+            node(&[("AXRole", "AXStaticText")], &[]),
+        ]
+    };
+    for (bundle, web) in [
+        ("com.google.Chrome", None),
+        ("com.example.Chat", Some(Embedded::Electron)),
+        ("com.example.Shop", Some(Embedded::Chromium)),
+    ] {
+        let a = app(bundle);
+        let mac = FakeMac {
+            front: Some(a.clone()),
+            nodes: built(),
+            web,
+            ..FakeMac::default()
+        };
+        let asks = mac.asks.clone();
+        let mut p = probe(mac);
+        assert!(!p.screen_locked());
+        assert!(p.web_area(&a), "{bundle}");
+        assert!(p.password_present(&a), "{bundle}: the first sample");
+        assert!(p.password_present(&a), "{bundle}: the same sample");
+        // Only Electron is asked to build its tree, once; Chrome is never asked.
+        let electron = usize::from(web == Some(Embedded::Electron));
+        assert_eq!(asks.load(Ordering::SeqCst), electron, "{bundle}");
+        assert!(!p.screen_locked());
+        assert!(!p.password_present(&a), "{bundle}: a later sample");
+        assert_eq!(
+            asks.load(Ordering::SeqCst),
+            electron,
+            "{bundle}: asked once"
+        );
+    }
+
+    // A web host whose tree shows no web content stays gated on every sample.
+    let chrome = app("com.google.Chrome");
+    let mac = FakeMac {
+        front: Some(chrome.clone()),
+        nodes: vec![
+            node(&[("AXRole", "AXWindow")], &[1]),
+            node(&[("AXRole", "AXGroup")], &[]),
+        ],
+        ..FakeMac::default()
+    };
+    let mut p = probe(mac);
+    for _ in 0..3 {
+        p.screen_locked();
+        assert!(p.password_present(&chrome));
+    }
+
+    // An app that carries no web engine is read on its first sample.
+    let mac = FakeMac {
+        nodes: vec![node(&[("AXRole", "AXWindow")], &[])],
+        ..FakeMac::default()
+    };
+    let mut p = probe(mac);
+    p.screen_locked();
+    assert!(!p.password_present(&app("com.example.Writer")));
+}
