@@ -577,6 +577,10 @@ fn inputs_are_read_from_every_manifest_table_and_paragraph() {
             "It builds on brain-d.",
         ),
         (
+            "[dependencies]\nbrain = { path = \"../brain\" }\n".to_string(),
+            "It builds on `brain`.",
+        ),
+        (
             "[dependencies]\nbrainfuck = \"1\"\n".to_string(),
             "No brain crate.",
         ),
