@@ -276,6 +276,10 @@ fn set_never_rejects_a_key_that_names_nothing() {
         // Part of an IPv4 address: a browser reads it as another address, so it gates nothing.
         "192.168.1",
         "3.14",
+        // A last label of `0x` and hex digits is a number too.
+        "192.168.1.0x14",
+        "192.168.0x1",
+        "10.0.0.0xff",
     ] {
         let row = Never {
             kind: Kind::Site,
@@ -649,4 +653,31 @@ fn a_site_with_digits_and_underscores_is_kept() {
         .map(|n| n.key)
         .collect();
     assert_eq!(kept, ["my_bank-24.example"]);
+}
+
+/// A whole IPv6 address is a site, kept in the form a browser's host has, and gates that host
+/// however it is written.
+#[test]
+fn a_whole_ipv6_address_is_kept_as_a_site() {
+    let o = open();
+    let row = Never {
+        kind: Kind::Site,
+        key: "[2001:db8::1]".into(),
+        names: vec![],
+    };
+    o.store.set_never(&row).unwrap();
+    let kept = o.store.never().unwrap().remove(0).key;
+    assert_eq!(kept, "2001:db8::1");
+    for host in ["[2001:db8::1]", "[2001:0db8:0::1]:8443"] {
+        assert!(
+            brain_platform::screen::domain_rule_matches(&kept, host),
+            "{host}"
+        );
+    }
+    let part = Never {
+        kind: Kind::Site,
+        key: "[2001:db8::]x".into(),
+        names: vec![],
+    };
+    assert!(o.store.set_never(&part).is_err());
 }

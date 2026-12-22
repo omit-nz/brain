@@ -273,8 +273,9 @@ fn range(why: String) -> rusqlite::Error {
     )
 }
 
-/// A key the never list can match: a site is a domain, its labels of ASCII letters, digits, `-`
-/// and `_` joined by single dots, and a name outside ASCII is kept in its `xn--` form.
+/// A key the never list can match: a site is a whole IPv6 address or a domain, its labels of
+/// ASCII letters, digits, `-` and `_` joined by single dots, and a name outside ASCII is kept in
+/// its `xn--` form.
 fn never_key(kind: Kind, key: &str) -> anyhow::Result<String> {
     // A site written as its hosts, `*.bank.example` or `.bank.example`, is its domain: a rule
     // covers the hosts under it.
@@ -286,19 +287,25 @@ fn never_key(kind: Kind, key: &str) -> anyhow::Result<String> {
         }
         _ => key.trim().to_string(),
     };
-    if key.is_empty() || (kind == Kind::Site && !is_domain(&key)) {
+    // A whole IPv6 address is a site too, in the form `normalise_host` gives a browser's host.
+    let ipv6 = key.parse::<std::net::Ipv6Addr>().is_ok();
+    if key.is_empty() || (kind == Kind::Site && !is_domain(&key) && !ipv6) {
         bail!("{key:?} names no {}", kind.as_str());
     }
     Ok(key)
 }
 
-/// A name whose last label is all digits is an IPv4 address, and is kept only whole: a browser
+/// A name whose last label is a number is an IPv4 address, and is kept only whole: a browser
 /// reads `192.168.1` as `192.168.0.1`, so a rule of part of one would gate nothing.
 fn is_domain(host: &str) -> bool {
     let labels: Vec<&str> = host.split('.').collect();
-    let numeric = labels
-        .last()
-        .is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit()));
+    // A browser reads a last label of digits, or `0x` and hex digits, as a number.
+    let numeric = labels.last().is_some_and(|l| {
+        l.strip_prefix("0x")
+            .map_or(l.bytes().all(|b| b.is_ascii_digit()), |hex| {
+                hex.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+    });
     labels.len() > 1
         && (!numeric || host.parse::<std::net::Ipv4Addr>().is_ok())
         && labels.iter().all(|l| {
