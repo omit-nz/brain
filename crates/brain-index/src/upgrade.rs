@@ -512,6 +512,8 @@ pub(crate) fn build_index(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn a_computer_with_no_window_is_offered_none() {
         let said = super::silent_shared(1, false);
@@ -519,5 +521,30 @@ mod tests {
             !said.contains("window") && said.contains("macOS only"),
             "{said}"
         );
+    }
+
+    /// A whole start clears an old cache like this one, or stops at its first look, before the
+    /// rebuild reads it, so only a cache damaged in between gets here. Asked of the rebuild itself.
+    #[test]
+    fn a_rebuild_names_the_old_cache_it_cannot_read() {
+        let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (data, vault) = (data.path(), Vault::open(root.path()).unwrap());
+        ready(data, &vault, Timestamp::UNIX_EPOCH).unwrap();
+        let cache = data.join(files::CACHE);
+        db::clear(&cache).unwrap();
+        let junk = "not a database ".repeat(400);
+        write_atomic(
+            data,
+            Path::new(files::CACHE),
+            junk.as_bytes(),
+            Privacy::Private,
+        )
+        .unwrap();
+
+        let migrations = [sessions::CACHE_SESSIONS_MIGRATIONS];
+        let now = Timestamp::UNIX_EPOCH;
+        let e = build_index(data, &vault, now, &migrations, &[], |_| Ok(())).unwrap_err();
+        let reading = format!("reading the tables of {}: ", cache.display());
+        assert!(format!("{e:#}").starts_with(&reading), "{e:#}");
     }
 }

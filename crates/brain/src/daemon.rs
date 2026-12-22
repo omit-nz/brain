@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -1028,18 +1028,21 @@ fn reports_within(
 ) -> bool {
     let deadline = Instant::now() + wait;
     loop {
+        // Read before the queue is, so what was queued by the deadline is always read after it.
+        let left = deadline.saturating_duration_since(Instant::now());
         take_at_most(MOST_QUEUED, rx, events);
         if events.iter().any(|e| e.is_ok() && matters(root, e)) {
             return true;
         }
-        let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return false;
         }
-        let Ok(event) = rx.recv_timeout(left) else {
-            return false;
-        };
-        events.push(event);
+        match rx.recv_timeout(left) {
+            Ok(event) => events.push(event),
+            // The next turn reads the queue once more: a report may have come as time ran out.
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return false,
+        }
     }
 }
 
@@ -1578,7 +1581,7 @@ mod tests {
     }
 
     /// With no time left, a report already queued still counts, and more than `MOST_QUEUED` of what
-    /// does not matter is not read through: a watcher that never stops sending cannot hold the loop.
+    /// does not matter is not read through: a watcher that never stops sending cannot hold this wait.
     #[test]
     fn a_wait_that_is_over_reads_what_is_queued_and_returns() {
         let (tx, rx) = mpsc::channel();

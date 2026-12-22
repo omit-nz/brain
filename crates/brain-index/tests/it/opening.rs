@@ -103,7 +103,9 @@ fn an_open_that_fails_names_the_call_the_file_and_the_systems_error() {
     );
     assert!(said.contains("PRAGMA journal_mode = WAL on"), "{said}");
     assert!(said.contains(&path.display().to_string()), "{said}");
-    // SQLite's own number for it, and never the 0 that means it kept none.
+    // SQLite's own number for it, and never the 0 that means it kept none. On Windows any number is
+    // left over from an unrelated call.
+    #[cfg(unix)]
     assert!(said.contains("(system error "), "{said}");
     assert!(!said.contains("(system error 0)"), "{said}");
 }
