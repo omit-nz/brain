@@ -77,11 +77,14 @@ pub(super) fn roles<M: Mac>(mac: &M, element: &M::Element) -> Result<[Option<Str
     ])
 }
 
+/// Whether an element of these [`roles`] is a `role`.
+pub(super) fn has(roles: &[Option<String>; 2], role: &str) -> bool {
+    roles.iter().any(|r| r.as_deref() == Some(role))
+}
+
 /// Whether `element`'s role or subrole is `role`.
 pub(super) fn is<M: Mac>(mac: &M, element: &M::Element, role: &str) -> Result<bool, Unread> {
-    Ok(roles(mac, element)?
-        .iter()
-        .any(|r| r.as_deref() == Some(role)))
+    Ok(has(&roles(mac, element)?, role))
 }
 
 /// The address of the first web area in `window`; text with no scheme, such as

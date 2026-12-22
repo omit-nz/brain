@@ -189,7 +189,7 @@ impl<M: Mac> MacProbe<M> {
         let (web, empty) = (Cell::new(false), Cell::new(false));
         let found = find(&self.mac, &window, BUDGET, Instant::now() + WALK, |e| {
             let roles = ax::roles(&self.mac, e)?;
-            let has = |role| roles.iter().any(|r| r.as_deref() == Some(role));
+            let has = |role| ax::has(&roles, role);
             if has(ax::WEB_AREA) && self.mac.children(e)?.is_empty() {
                 empty.set(true);
             }
