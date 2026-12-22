@@ -168,6 +168,26 @@ fn a_link_to_itself_ends_within_the_budget() {
     assert!(out.stderr.is_empty(), "{out:?}");
 }
 
+/// Claude Code's config folder can be anywhere: `CLAUDE_CONFIG_DIR` names it.
+#[test]
+fn the_memory_folders_of_the_config_folder_claude_code_runs_on_are_kept() {
+    let h = Home::new();
+    h.init();
+    let seat = h.user.path().join("seats/kiln");
+    let payload = json!({"tool_name": "Write",
+        "tool_input": {"file_path": seat.join("projects/p/memory/x.md")}});
+    let said = |config: &Path| {
+        h.brain()
+            .env("CLAUDE_CONFIG_DIR", config)
+            .args(["hook", "pre-write"])
+            .write_stdin(payload.to_string())
+            .output()
+            .unwrap()
+    };
+    refused(&said(&seat));
+    passed(&said(&h.user.path().join("seats/other")));
+}
+
 /// The projects folder brain follows holds memory folders too, wherever it is; a code folder
 /// with the same words in its path is never kept.
 #[test]

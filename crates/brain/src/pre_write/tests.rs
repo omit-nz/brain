@@ -9,7 +9,7 @@ fn guard() -> Guard {
     Guard::new(
         Path::new(HOME),
         Some(Path::new(VAULT)),
-        Some(Path::new("/srv/cc/projects")),
+        &[Path::new("/srv/cc/projects")],
         &[Path::new("extra")],
         &[Path::new("/home/pat/notes/scratch")],
     )
@@ -132,7 +132,7 @@ fn the_config_adds_folders_from_home_and_an_empty_entry_names_nothing() {
     let empty = Guard::new(
         Path::new(HOME),
         Some(Path::new("")),
-        Some(Path::new("")),
+        &[Path::new("")],
         &[Path::new("")],
         &[] as &[&Path],
     );
@@ -144,8 +144,8 @@ fn the_config_adds_folders_from_home_and_an_empty_entry_names_nothing() {
 fn a_path_open_by_its_link_target_is_open() {
     let guard = Guard::new(
         Path::new(HOME),
-        Some(Path::new(VAULT)),
-        None,
+        Some(Path::new("/Volumes/d/notes")),
+        &[] as &[&Path],
         &[] as &[&Path],
         &[Path::new("/Volumes/d/notes/scratch")],
     );
@@ -476,7 +476,7 @@ fn a_folder_the_config_names_is_not_told_to_use_brain_add() {
     let guard = Guard::new(
         Path::new(HOME),
         None,
-        None,
+        &[] as &[&Path],
         &[Path::new(".claude")],
         &[] as &[&Path],
     );
@@ -619,7 +619,7 @@ fn a_skipped_folder_of_the_vault_is_judged_where_it_leads() {
     let guard = Guard::new(
         Path::new(HOME),
         Some(Path::new(VAULT)),
-        None,
+        &[] as &[&Path],
         &[Path::new("notes/_kept")],
         &[] as &[&Path],
     );
@@ -642,7 +642,7 @@ fn a_skipped_folder_of_the_vault_is_judged_where_it_leads() {
     let guard = Guard::new(
         Path::new(HOME),
         Some(Path::new(HOME)),
-        None,
+        &[] as &[&Path],
         &[] as &[&Path],
         &[] as &[&Path],
     );
@@ -666,4 +666,106 @@ fn a_dot_file_brain_keeps_in_the_vault_is_refused() {
         &["rm @V/.brain", "rm @V/.brain-floor.toml"],
         &["rm @V/x/.brain", "rm @V/_ops/.brain-floor.toml"],
     );
+}
+
+/// What `decide` says of one call, with each link in `links` followed as the file system does.
+fn led(guard: &Guard, links: &[(&str, &str)], tool: &str, path: &str) -> Decision {
+    let through = |p: &str| {
+        links
+            .iter()
+            .fold(p.to_string(), |p, (l, to)| p.replace(l, to))
+    };
+    let payload = json!({"tool_name": tool, "tool_input": {"file_path": path}, "cwd": VAULT});
+    decide(guard, &payload.to_string(), |_| true, through)
+}
+
+#[test]
+fn a_link_to_a_memory_index_is_that_index() {
+    let index = format!("{MEM}/MEMORY.md");
+    let links = [
+        ("/home/pat/shop/i.md", index.as_str()),
+        ("/home/pat/notes/i.md", index.as_str()),
+        ("/home/pat/notes/mem", MEM),
+    ];
+    for path in [
+        "/home/pat/shop/i.md",
+        "/home/pat/notes/i.md",
+        "/home/pat/notes/mem/_index_user.md",
+    ] {
+        for tool in ["Edit", "Write"] {
+            let said = led(&guard(), &links, tool, path);
+            assert_eq!(said, Decision::Deny(Kind::Memory), "{tool} {path}");
+        }
+    }
+    // A memory folder that is a link out of Claude Code's own place is still one.
+    let out = [(MEM, "/srv/elsewhere")];
+    assert_eq!(
+        led(&guard(), &out, "Edit", &index),
+        Decision::Deny(Kind::Memory)
+    );
+}
+
+#[test]
+fn an_open_path_is_open_for_what_lands_in_it() {
+    let links = [
+        ("notes/scratch/l/..", "notes/x"),
+        ("notes/scratch/l", "notes/x/y"),
+        ("notes/x/out", "tmp/out"),
+    ];
+    let write = |path: &str| {
+        let through = |p: &str| {
+            links
+                .iter()
+                .fold(p.to_string(), |p, (l, to)| p.replace(l, to))
+        };
+        let payload = json!({"tool_name": "Write", "tool_input": {"file_path": path}});
+        decide(&guard(), &payload.to_string(), |_| false, through)
+    };
+    assert_eq!(write("/home/pat/notes/scratch/a.md"), Decision::Pass);
+    for path in [
+        "/home/pat/notes/scratch/l/a.md",
+        "/home/pat/notes/scratch/l/../a.md",
+    ] {
+        assert_eq!(write(path), Decision::Deny(Kind::Vault), "{path}");
+    }
+    // A link that leaves the vault leads to a file brain does not keep.
+    assert_eq!(write("/home/pat/notes/x/out/a.md"), Decision::Pass);
+}
+
+#[test]
+fn another_spelling_of_a_name_brain_keeps_is_that_name() {
+    for path in [".BRAIN", "x/.Brain-Floor.toml"] {
+        let path = format!("{VAULT}/{path}");
+        assert_eq!(
+            file("Write", &path, false),
+            Decision::Deny(Kind::Vault),
+            "{path}"
+        );
+    }
+    let path = "/home/pat/.claude/projects/p/Memory/a.md";
+    assert_eq!(file("Write", path, false), Decision::Deny(Kind::Memory));
+}
+
+#[test]
+fn two_dots_stop_at_a_drive_and_a_folder_can_be_the_root() {
+    assert_eq!(normalise("C:/../a/./b/../c"), "C:/a/c");
+    assert_eq!(normalise("../a/../../b"), "../../b");
+    assert_eq!(below("/a/b", "/"), Some("a/b"));
+    assert_eq!(below("/ab", "/a"), None);
+}
+
+#[test]
+fn a_relative_file_path_is_from_the_folder_of_the_call() {
+    let write = |cwd: &str| {
+        run(
+            &guard(),
+            "Write",
+            json!({ "file_path": "x/a.md" }),
+            cwd,
+            false,
+        )
+    };
+    assert_eq!(write(VAULT), Decision::Deny(Kind::Vault));
+    assert_eq!(write(SHOP), Decision::Pass);
+    assert_eq!(write(""), Decision::Pass);
 }

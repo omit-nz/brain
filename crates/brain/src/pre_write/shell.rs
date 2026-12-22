@@ -8,7 +8,7 @@
 use std::iter::Peekable;
 use std::str::Chars;
 
-use super::{Guard, Kind, absolute, normalise, slashed};
+use super::{Guard, Kind, from, slashed};
 
 #[derive(Debug, PartialEq)]
 enum Token {
@@ -33,20 +33,15 @@ pub fn judge(
     resolve: &dyn Fn(&str) -> String,
 ) -> Option<Kind> {
     let home = guard.home.first().map_or("", String::as_str);
-    let mut cwd = normalise(&slashed(cwd));
+    let mut cwd = cwd.to_string();
     // Inside `[[ ]]`, where `>` compares; `&&` in it splits the line, so it outlives a command.
     let mut test = false;
     let at = |word: &str, cwd: &str| {
         let word = slashed(&expand(word, home));
-        if word.is_empty() || word.contains(['$', '`']) {
+        if word.contains(['$', '`']) {
             return None;
         }
-        let path = match absolute(&word) {
-            true => word,
-            false if cwd.is_empty() => return None,
-            false => format!("{cwd}/{word}"),
-        };
-        guard.at(&path, resolve)
+        guard.at(&from(cwd, &word)?, resolve).map(|(kind, _)| kind)
     };
     commands(line)?.iter().find_map(|tokens| {
         let (mut words, mut targets) = (Vec::new(), Vec::new());

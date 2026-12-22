@@ -1,20 +1,22 @@
 //! `brain hook pre-write`: a write by hand into the vault or a memory folder, refused before it
 //! happens. A memory folder is `<root>/<project>/memory`, where the root is `projects` in a Claude
-//! Code config folder directly in home (`~/.claude`, `~/.claude-<name>`) or the projects folder
-//! brain follows. The vault and any more folders come from the config. There is no way to switch
-//! it off: the config only names more folders and the paths inside them that stay open. What the
-//! walk of the vault skips (dot files, dot and underscore folders) is open, but for the `.brain` and
-//! `.brain-floor.toml` brain itself reads there.
+//! Code config folder (`~/.claude`, `~/.claude-<name>`, or the one `CLAUDE_CONFIG_DIR` names) or
+//! the projects folder brain follows. The vault and any more folders come from the config. There
+//! is no way to switch it off: the config only names more folders and the paths inside them that
+//! stay open. What the walk of the vault skips (dot files, dot and underscore folders) is open, but
+//! for the `.brain` and `.brain-floor.toml` brain itself reads there. A path is judged where it
+//! leads.
 //!
 //! A new file is refused, and so is an edit of a memory index (`MEMORY.md`, or a name that starts
-//! with `_`). Any other `Edit`, and a `Write` over a file that exists, pass: a correction is never
-//! blocked until brain has a command for it. A shell command is read in `shell`, as a net for the
-//! obvious writes, not a wall.
+//! with `_`). Any other `Edit`, and a `Write` over a file that exists, pass, so a correction made
+//! with those tools is not blocked; one made with `sed -i` is. A shell command is read in `shell`,
+//! as a net for the obvious writes, not a wall.
 
 mod shell;
 
 use std::path::Path;
 
+use brain_note::norm::fold;
 use brain_note::{Layout, floor, mark};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -42,7 +44,7 @@ pub enum Decision {
 pub struct Guard {
     home: Vec<String>,
     vault: Vec<String>,
-    /// The projects folder brain follows.
+    /// The projects folders of Claude Code's own config folder and of the one brain follows.
     projects: Vec<String>,
     more: Vec<String>,
     except: Vec<String>,
@@ -53,7 +55,7 @@ impl Guard {
     pub fn new(
         home: &Path,
         vault: Option<&Path>,
-        projects: Option<&Path>,
+        projects: &[impl AsRef<Path>],
         more: &[impl AsRef<Path>],
         except: &[impl AsRef<Path>],
     ) -> Guard {
@@ -74,71 +76,71 @@ impl Guard {
             names
         };
         let all = |ps: &[_]| ps.iter().flat_map(|p: &&Path| names(p)).collect();
+        let projects: Vec<&Path> = projects.iter().map(AsRef::as_ref).collect();
         let more: Vec<&Path> = more.iter().map(AsRef::as_ref).collect();
         let except: Vec<&Path> = except.iter().map(AsRef::as_ref).collect();
         Guard {
             home: names(home),
             vault: vault.map(names).unwrap_or_default(),
-            projects: projects.map(names).unwrap_or_default(),
+            projects: all(&projects),
             more: all(&more),
             except: all(&except),
         }
     }
 
-    /// The kind of folder a written path is in, by its words and as the file system names it.
-    /// A path that is open by either name is open.
-    /// `..` after a link leaves the folder the link leads to, so a path with one is judged both by
-    /// its words and as it stands.
-    fn at(&self, given: &str, resolve: &dyn Fn(&str) -> String) -> Option<Kind> {
-        let path = normalise(given);
-        let as_it_stands = || self.led(&path, given, resolve);
-        let kind = self.led(&path, &path, resolve);
-        kind.or_else(|| given.contains("..").then(as_it_stands).flatten())
+    /// The kind of folder a write to `given` lands in, and whether it is a memory index. `..` after
+    /// a link leaves the folder the link leads to, so a path with one is judged both by its words
+    /// and as it stands. A memory folder is one by its own name too, wherever it is a link to.
+    fn at(&self, given: &str, resolve: &dyn Fn(&str) -> String) -> Option<(Kind, bool)> {
+        let open = |p: &String| self.except.iter().any(|f| below(p, f).is_some());
+        let lands = |p: &str| normalise(&slashed(&resolve(p)));
+        let words = normalise(given);
+        let mut names = vec![lands(&words)];
+        if given.contains("..") {
+            names.push(lands(given));
+        }
+        names.retain(|p| !open(p));
+        let kind = names.iter().find_map(|p| self.keeps(p));
+        if !names.is_empty() && !open(&words) {
+            names.push(words);
+        }
+        names.retain(|p| self.memory(p));
+        match names.is_empty() {
+            true => kind.map(|k| (k, false)),
+            false => Some((Kind::Memory, names.iter().any(|p| index(p)))),
+        }
     }
 
-    /// The kind for `path` and for where `to` leads.
-    fn led(&self, path: &str, to: &str, resolve: &dyn Fn(&str) -> String) -> Option<Kind> {
-        let real = absolute(to).then(|| normalise(&slashed(&resolve(to))));
-        let names = || std::iter::once(path).chain(real.as_deref());
-        if names().any(|p| self.except.iter().any(|f| below(p, f).is_some())) {
-            return None;
-        }
-        // The file system's name for it, when that is in the vault, says whether brain keeps it.
-        let in_vault = |p| self.vault.iter().find_map(|f| below(p, f));
-        let open = names()
-            .filter_map(in_vault)
-            .next_back()
-            .is_some_and(skipped);
-        names().find_map(|p| self.kind_of(p, open))
-    }
-
-    /// `open` says the path is one the walk of the vault skips, so the vault does not keep it.
-    fn kind_of(&self, path: &str, open: bool) -> Option<Kind> {
-        let under = |folders: &[String]| folders.iter().any(|f| below(path, f).is_some());
-        if !open && under(&self.vault) {
-            return Some(Kind::Vault);
-        }
-        // What is below a projects root: `<project>/memory`, and anything inside it.
+    /// Whether a path is in `<project>/memory` below a projects folder.
+    fn memory(&self, path: &str) -> bool {
         let claude = self.home.iter().filter_map(|h| {
             let (config, rest) = below(path, h)?.split_once('/')?;
             let config = config == ".claude" || config.starts_with(".claude-");
             config.then_some(rest)?.strip_prefix("projects/")
         });
-        let followed = self.projects.iter().filter_map(|p| below(path, p));
-        let memory = claude.chain(followed).any(|rest| {
+        let projects = self.projects.iter().filter_map(|p| below(path, p));
+        claude.chain(projects).any(|rest| {
             let mut parts = rest.split('/');
-            parts.next().is_some_and(|p| !p.is_empty()) && parts.next() == Some("memory")
-        });
-        if memory {
-            return Some(Kind::Memory);
+            parts.next().is_some_and(|p| !p.is_empty())
+                && parts.next().is_some_and(|p| fold(p) == "memory")
+        })
+    }
+
+    /// The vault or the config's folder a path is in. What the walk skips the vault does not keep.
+    fn keeps(&self, path: &str) -> Option<Kind> {
+        let under = |folders: &[String]| folders.iter().find_map(|f| below(path, f));
+        if under(&self.vault).is_some_and(|rel| !skipped(rel)) {
+            return Some(Kind::Vault);
         }
-        under(&self.more).then_some(Kind::Folder)
+        under(&self.more).map(|_| Kind::Folder)
     }
 }
 
 /// What is below `folder` in `path`, when `path` is in it: empty for the folder itself.
 fn below<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
-    let rest = path.strip_prefix(folder).filter(|_| !folder.is_empty())?;
+    let rest = path
+        .strip_prefix(folder.trim_end_matches('/'))
+        .filter(|_| !folder.is_empty())?;
     match rest {
         "" => Some(""),
         rest => rest.strip_prefix('/'),
@@ -149,8 +151,10 @@ fn below<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
 /// a folder: the walk reads no other file either. brain's own mark and floor files are kept where
 /// the folder they are in is.
 fn skipped(rel: &str) -> bool {
+    // A disk that ignores case takes `.BRAIN` for `.brain`.
+    let named = fold(rel);
     let rel = Path::new(rel);
-    if rel == Path::new(mark::MARK) || rel.file_name().is_some_and(|n| n == floor::FILE) {
+    if named == mark::MARK || named.rsplit('/').next() == Some(floor::FILE) {
         return Layout::default().leaves_out(rel.parent().unwrap_or(rel), true);
     }
     let folder = rel.extension().is_none_or(|e| e != "md");
@@ -173,19 +177,28 @@ fn absolute(path: &str) -> bool {
     path.starts_with('/') || path.as_bytes().get(1) == Some(&b':')
 }
 
+/// A path as text, slashed, from `cwd` when it has no root. None when it names nothing.
+fn from(cwd: &str, path: &str) -> Option<String> {
+    let path = slashed(path);
+    match absolute(&path) {
+        true => Some(path),
+        false if path.is_empty() || cwd.is_empty() => None,
+        false => Some(format!("{}/{path}", slashed(cwd))),
+    }
+}
+
 /// A slashed path with `.`, `..` and doubled or trailing `/` taken out, by its words alone.
 fn normalise(path: &str) -> String {
     // `//` starts a share, or the form Windows resolves a path to.
     let root = ["//", "/"].into_iter().find(|r| path.starts_with(r));
     let root = root.unwrap_or("");
+    let drive = usize::from(root.is_empty() && absolute(path));
     let mut parts: Vec<&str> = Vec::new();
     for part in path.split('/') {
         match part {
             "" | "." => {}
-            ".." if parts.last().is_some_and(|p| *p != "..") => {
-                parts.pop();
-            }
-            ".." if !root.is_empty() => {}
+            ".." if parts.len() > drive && parts.last() != Some(&"..") => _ = parts.pop(),
+            ".." if absolute(path) => {}
             part => parts.push(part),
         }
     }
@@ -202,9 +215,8 @@ struct Payload {
     cwd: String,
 }
 
-/// The decision on one call. `exists` says whether a path, as the payload gives it, is a file. A
-/// payload of another shape, or a tool it does not know, passes: it cannot refuse what it cannot
-/// read.
+/// The decision on one call. `exists` says whether a path is a file. A payload of another shape, or
+/// a tool it does not know, passes: it cannot refuse what it cannot read.
 pub fn decide(
     guard: &Guard,
     payload: &str,
@@ -215,18 +227,11 @@ pub fn decide(
         return Decision::Pass;
     };
     let given = p.tool_input.get("file_path").and_then(Value::as_str);
-    let judged = given.map(|g| {
-        let path = normalise(&slashed(g));
-        let kind = guard.at(&slashed(g), &resolve);
-        (kind, kind == Some(Kind::Memory) && index(&path))
-    });
-    match (p.tool_name.as_str(), given, judged) {
-        (_, _, Some((None, _))) => Decision::Pass,
-        ("Write", Some(given), Some((Some(kind), index))) if index || !exists(given) => {
-            Decision::Deny(kind)
-        }
-        ("Edit" | "MultiEdit", _, Some((Some(kind), true))) => Decision::Deny(kind),
-        ("Bash", _, _) => match p.tool_input.get("command").and_then(Value::as_str) {
+    let given = given.and_then(|g| from(&p.cwd, g)).unwrap_or_default();
+    match (p.tool_name.as_str(), guard.at(&given, &resolve)) {
+        ("Write", Some((kind, index))) if index || !exists(&given) => Decision::Deny(kind),
+        ("Edit" | "MultiEdit", Some((kind, true))) => Decision::Deny(kind),
+        ("Bash", _) => match p.tool_input.get("command").and_then(Value::as_str) {
             Some(command) => shell::judge(guard, command, &p.cwd, &resolve)
                 .map_or(Decision::Pass, Decision::Deny),
             None => Decision::Pass,

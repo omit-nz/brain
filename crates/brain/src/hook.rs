@@ -201,10 +201,13 @@ fn pre_write() -> anyhow::Result<Option<String>> {
     });
     let home = std::env::home_dir().context("this computer names no home folder")?;
     let hand = config.as_ref().map(|c| &c.hand_writes);
+    let followed = config.as_ref().and_then(|c| c.memory.projects.clone());
+    let seat = callers::claude_folder().ok().map(|c| c.join("projects"));
+    let projects: Vec<_> = followed.into_iter().chain(seat).collect();
     let guard = pre_write::Guard::new(
         &home,
         config.as_ref().map(|c| c.vault.as_path()),
-        config.as_ref().and_then(|c| c.memory.projects.as_deref()),
+        &projects,
         hand.map_or(&[][..], |h| &h.folders),
         hand.map_or(&[][..], |h| &h.except),
     );
