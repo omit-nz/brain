@@ -98,3 +98,21 @@ fn an_update_leaves_a_tray_the_person_quit() {
     assert!(calls.contains(&restart_call(Item::Daemon)), "{calls:?}");
     assert!(!calls.contains(&restart_call(Item::Tray)), "{calls:?}");
 }
+
+/// An item whose end failed may still stop, so it is run again after the swap.
+#[cfg(windows)]
+#[test]
+fn an_item_whose_end_failed_is_run_again() {
+    let (s, releases, hex) = started();
+    // The first question about the daemon is refused, and by the next it has stopped.
+    let refused = "@if \"%1\"==\"/state\" if \"%~3\"==\"brain\" if not exist \"%~dp0asked\" (echo x>\"%~dp0asked\"& del \"%~dp0up brain\"& echo refused>&2& exit /b 5)\r\n";
+    let stub = fs::read_to_string(s.stub.path()).unwrap();
+    fs::write(s.stub.path(), refused.to_string() + &stub).unwrap();
+    let before = s.stub.calls().len();
+    let out = update_from(&s, releases.path(), &hex);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("refused"), "{said}");
+    let calls = s.stub.calls().split_off(before);
+    assert!(calls.contains(&restart_call(Item::Daemon)), "{calls:?}");
+}
