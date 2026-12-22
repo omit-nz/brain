@@ -13,6 +13,7 @@ pub mod screen;
 #[cfg(feature = "secret")]
 pub mod secret;
 pub mod service;
+pub mod shared_memory;
 
 /// A way ONNX Runtime reaches a computer's GPU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
