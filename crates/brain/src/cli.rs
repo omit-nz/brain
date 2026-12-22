@@ -49,6 +49,7 @@ use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
 use crate::share;
 use crate::slips;
+use crate::umami;
 use crate::usage;
 use crate::zernio;
 
@@ -340,6 +341,24 @@ enum FeedFrom {
     Zernio {
         #[command(subcommand)]
         action: ZernioAction,
+    },
+    /// Your own Umami's share link: how many visited your website in a week. Read only.
+    Umami {
+        #[command(subcommand)]
+        action: UmamiAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum UmamiAction {
+    /// Paste your website's share link (read from standard input, never an argument), check it,
+    /// and name pages to always show. Again, it replaces the link and the pages.
+    Connect,
+    /// Write a week's visits into a note under feeds/umami/.
+    Pull {
+        /// A day in the week to read, as 2026-12-14: the last whole week unless given.
+        #[arg(long)]
+        week: Option<jiff::civil::Date>,
     },
 }
 
@@ -1063,6 +1082,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         } => match action {
             ZernioAction::Connect => zernio::run_connect(dirs),
             ZernioAction::Pull { week } => zernio::run_pull(dirs, clock.as_ref(), week),
+        },
+        Command::Feed {
+            from: FeedFrom::Umami { action },
+        } => match action {
+            UmamiAction::Connect => umami::run_connect(dirs),
+            UmamiAction::Pull { week } => umami::run_pull(dirs, clock.as_ref(), week),
         },
         Command::Import {
             from: ImportFrom::LearningLoop(args),

@@ -38,30 +38,12 @@ pub(super) struct Parts<'a> {
     pub read: usize,
 }
 
-/// `text` on one line, safe in one table cell, and never read as a link or a tag: a `|` would end
-/// the cell, `[[` would open a wikilink in brain's notes, and a `#` would let a caption tag the
-/// whole note (`#no-ai` in a body keeps the note from every model). Square brackets become round
-/// ones outright, since taking one bracket off a run only shortens it (`[[[x]]]` would still hold
-/// `[[x]]`); every `#` is taken out.
-pub(super) fn cell(text: &str) -> String {
-    text.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace('|', "/")
-        .replace('[', "(")
-        .replace(']', ")")
-        .replace('#', "")
-}
+pub(super) use crate::feed::cell;
 
-/// Text from Zernio as brain keeps it: the key taken out, on one line as `cell` makes it, and cut
-/// to at most `most` characters, the `...` that says so included.
+/// Text from Zernio as brain keeps it: the key taken out, then on one line as `cell` makes it, and
+/// cut to at most `most` characters.
 pub(super) fn clip(text: &str, most: usize, key: &Key) -> String {
-    let line = cell(&redact(text, key));
-    if line.chars().count() <= most {
-        return line;
-    }
-    let cut: String = line.chars().take(most.saturating_sub(3)).collect();
-    format!("{}...", cut.trim_end())
+    crate::feed::one_line(&redact(text, key), most)
 }
 
 pub(super) fn excerpt(text: Option<&str>, key: &Key) -> String {

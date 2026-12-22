@@ -20,7 +20,7 @@ mod tests_connect;
 #[cfg(test)]
 mod tests_edges;
 #[cfg(test)]
-mod tests_key;
+pub(crate) mod tests_key;
 #[cfg(test)]
 mod tests_list;
 #[cfg(test)]
@@ -36,7 +36,7 @@ mod tests_time;
 mod types;
 
 use std::fmt;
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 
 use brain_platform::dirs::Dirs;
 use brain_platform::secret;
@@ -47,7 +47,7 @@ use client::{Api, Client, Pace, Transport};
 pub(crate) use setup::connect;
 
 /// The name the key is kept under in the system's secret store.
-const SECRET: &str = "zernio-key";
+pub(crate) const SECRET: &str = "zernio-key";
 /// The key lives under the feed's own service, never sync's, so neither reads the other's item.
 const STORED_UNDER: secret::Service = secret::Service::Feed;
 
@@ -113,39 +113,8 @@ impl Secrets for SystemSecrets<'_> {
     }
 }
 
-/// What the person types at `connect`: the key, read hidden on a terminal, then the answer.
-pub(crate) trait Input {
-    fn key(&mut self) -> io::Result<Zeroizing<String>>;
-    fn line(&mut self) -> io::Result<String>;
-}
-
-/// Lines from a reader, as tests and piped input give them.
-impl<R: BufRead> Input for R {
-    fn key(&mut self) -> io::Result<Zeroizing<String>> {
-        let mut line = Zeroizing::new(String::new());
-        self.read_line(&mut line)?;
-        Ok(line)
-    }
-
-    fn line(&mut self) -> io::Result<String> {
-        let mut line = String::new();
-        self.read_line(&mut line)?;
-        Ok(line)
-    }
-}
-
-/// Standard input: the key with the terminal's echo off.
-struct Typed;
-
-impl Input for Typed {
-    fn key(&mut self) -> io::Result<Zeroizing<String>> {
-        brain_platform::console::read_line_hidden()
-    }
-
-    fn line(&mut self) -> io::Result<String> {
-        io::stdin().lock().line()
-    }
-}
+pub(crate) use crate::feed::Input;
+use crate::feed::Typed;
 
 /// `brain feed zernio connect`: the key from standard input, hidden on a terminal, the choice
 /// from the next line.
@@ -178,8 +147,6 @@ pub(crate) fn run_pull(
     clock: &dyn brain_platform::clock::Clock,
     week: Option<jiff::civil::Date>,
 ) -> anyhow::Result<()> {
-    use crate::daemon::{self, writer_index};
-
     let now = clock.now();
     let http = client::Http::new()?;
     let pace = client::RealPace(std::time::Instant::now());
@@ -196,22 +163,11 @@ pub(crate) fn run_pull(
         &jiff::tz::TimeZone::system(),
         week,
         &mut io::stdout(),
-        &mut |vault, locked, out| {
-            if locked {
-                let r = writer_index(dirs, vault, now).and_then(|mut ix| ix.reindex(vault, now))?;
-                daemon::forget(dirs, &r, now);
-            } else {
-                writeln!(out, "brain's daemon will index it")?;
-            }
-            Ok(())
-        },
+        &mut crate::feed::reindex(dirs, now),
     )
 }
 
-/// What `index` is given once a note is new or updated: the vault, whether brain holds the writer lock
-/// (else the daemon does and will index it), and where to say so.
-pub(crate) type Index<'a> =
-    dyn FnMut(&brain_note::Vault, bool, &mut dyn Write) -> anyhow::Result<()> + 'a;
+pub(crate) use crate::feed::Index;
 
 /// Pulls the week of `week` (the last whole one if none) from `from`, says what it read and what
 /// became of the note on `out`, and calls `index` only when the note is new or updated.
@@ -224,9 +180,6 @@ pub(crate) fn pull_and_save(
     out: &mut dyn Write,
     index: &mut Index,
 ) -> anyhow::Result<()> {
-    use brain_platform::fs::Lock;
-
-    use crate::daemon::writer_lock;
     use crate::out::terminal;
 
     let config = Config::load(dirs)?;
@@ -236,11 +189,10 @@ pub(crate) fn pull_and_save(
         anyhow::bail!("Zernio is not connected yet: run brain feed zernio connect first");
     };
     let vault = brain_note::Vault::open(&config.vault)?;
-    let today = now.to_zoned(tz.clone()).date();
     let pulled = pull::pull(&pull::Ask {
         client: Client::new(from.transport, from.api, &key, from.pace),
         chosen,
-        week: week.map_or(pull::Week::last(today), pull::Week::of),
+        week: pull::Week::asked(week, now, tz),
         now,
         tz,
         me: &config.me,
@@ -260,32 +212,14 @@ pub(crate) fn pull_and_save(
     let Some(rendered) = &pulled.note else {
         return Ok(());
     };
-    let lock = Lock::try_acquire(&writer_lock(dirs))?;
-    let shown = brain_note::rel_key(&rendered.rel);
-    // Only a note new or updated is announced as going to the index.
-    let (said, changed) = match note::save(&vault.root, rendered, &pulled)? {
-        note::Saved::KeptFuller => (
-            format!(
-                "{shown}: kept as it was; it holds more numbers than this pull read; to take this \
-                 pull instead, delete the note and pull again, and lines you added to it go too"
-            ),
-            false,
-        ),
-        note::Saved::Written(o) if !o.kept.is_empty() => {
-            (format!("{shown}: left as you changed it"), false)
-        }
-        note::Saved::Written(o) if !o.withheld.is_empty() => (
-            format!("{shown}: not written, it looks like it holds a key or password"),
-            false,
-        ),
-        note::Saved::Written(o) if o.new.is_empty() && o.updated.is_empty() => {
-            (format!("{shown}: already up to date"), false)
-        }
-        note::Saved::Written(_) => (format!("{shown}: written"), true),
-    };
-    writeln!(out, "{}", terminal(&said))?;
-    if !changed {
-        return Ok(());
-    }
-    index(&vault, lock.is_some(), out)
+    crate::feed::save_and_say(dirs, &vault, rendered, out, index, |root| {
+        Ok(match note::save(root, rendered, &pulled)? {
+            note::Saved::KeptFuller => Err("kept as it was; it holds more numbers than this \
+                                            pull read; to take this pull instead, delete the \
+                                            note and pull again, and lines you added to it go \
+                                            too"
+            .into()),
+            note::Saved::Written(o) => Ok(o),
+        })
+    })
 }

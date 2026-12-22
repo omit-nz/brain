@@ -131,6 +131,7 @@ impl HoursConfig {
 #[serde(default)]
 pub struct FeedConfig {
     pub zernio: ZernioConfig,
+    pub umami: UmamiConfig,
 }
 
 impl FeedConfig {
@@ -145,6 +146,14 @@ impl FeedConfig {
 #[serde(default)]
 pub struct ZernioConfig {
     pub accounts: Vec<String>,
+}
+
+/// `[feed.umami]`: the pages the person asked to always see, as paths. The share link is in the
+/// system's secret store, never here.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UmamiConfig {
+    pub pages: Vec<String>,
 }
 
 /// The checks of a written note that are off until asked for.

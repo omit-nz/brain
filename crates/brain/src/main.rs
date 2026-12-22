@@ -11,6 +11,7 @@ mod config;
 mod connect;
 mod daemon;
 mod extension;
+mod feed;
 mod floor_cmd;
 mod gaps;
 mod held_watch;
@@ -52,6 +53,7 @@ mod sync_http;
 #[allow(dead_code)] // until Task 12 calls it
 mod sync_verify;
 mod tutorial;
+mod umami;
 mod usage;
 mod zernio;
 

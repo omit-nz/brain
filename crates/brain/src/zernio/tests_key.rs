@@ -16,7 +16,7 @@ use crate::config::Config;
 use crate::import::provider::write;
 
 /// A home with a config, as `brain init` leaves one.
-pub(super) fn home() -> (tempfile::TempDir, Dirs) {
+pub(crate) fn home() -> (tempfile::TempDir, Dirs) {
     let dir = tempfile::tempdir().unwrap();
     let dirs = Dirs::from_home(&dir.path().join("home"));
     create_dir_private(&dirs.data).unwrap();

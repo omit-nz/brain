@@ -12,13 +12,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use jiff::civil::Date;
+use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, ToSpan};
 
 use super::client::{Account, Answer, Client, Error, Numbers, redact};
 use super::note::{self, Shown, cell, excerpt, quota_says};
 use super::target::{Out, entry_for, got_from, out_of, parse, time_of};
+pub(crate) use crate::feed::Week;
 use crate::import::provider::Rendered;
 
 /// The platforms brain reads, as Zernio names them and as the person does; every other target of
@@ -26,41 +26,6 @@ use crate::import::provider::Rendered;
 const PLATFORMS: &[(&str, &str)] = &[("instagram", "Instagram"), ("youtube", "YouTube")];
 /// What a pull says when Zernio answered 429 twice and the numbers loop stopped.
 pub(super) const BUSY: &str = "Zernio is busy; try again later to read the rest.";
-
-/// Monday to Sunday, in the person's time zone.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Week {
-    pub monday: Date,
-}
-
-impl Week {
-    pub(crate) fn of(day: Date) -> Week {
-        let back = i64::from(day.weekday().to_monday_zero_offset());
-        Week {
-            monday: day.checked_sub(back.days()).unwrap_or(day),
-        }
-    }
-
-    /// The week before the one `today` is in: the last whole week.
-    pub(crate) fn last(today: Date) -> Week {
-        Week::of(today.checked_sub(7.days()).unwrap_or(today))
-    }
-
-    /// As `2026-W51`.
-    pub(crate) fn label(&self) -> String {
-        let iso = self.monday.iso_week_date();
-        format!("{}-W{:02}", iso.year(), iso.week())
-    }
-
-    pub(super) fn sunday(&self) -> Date {
-        self.monday.checked_add(6.days()).unwrap_or(self.monday)
-    }
-
-    fn holds(&self, at: Timestamp, tz: &TimeZone) -> bool {
-        let day = at.to_zoned(tz.clone()).date();
-        day >= self.monday && day <= self.sunday()
-    }
-}
 
 /// Where a post came from.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -904,10 +904,14 @@ fn the_folder_scan_catches_a_case_sensitive_compare() {
 const USAGE_RS: &str = "crates/brain/src/usage.rs";
 /// The read only client of the person's own Zernio account: GETs to Zernio's hosts alone.
 const ZERNIO_RS: &str = "crates/brain/src/zernio/client.rs";
+/// The read only client of the person's own Umami, through a share link: GETs to its host alone.
+const UMAMI_RS: &str = "crates/brain/src/umami/client.rs";
+/// The HTTP client the feeds share, built in one place: a timeout and no redirect.
+const FEED_RS: &str = "crates/brain/src/feed.rs";
 
 /// No code calls a model: no API host or endpoint, no file that names the `claude` program (by
 /// name, by a path ending in it, or as its npm package) and a flag that prints an answer, and no
-/// HTTP client but the usage report's and the Zernio feed's. A model stage comes only with the person's yes in a
+/// HTTP client but the usage report's and the feeds' (Zernio, Umami, and the client they share). A model stage comes only with the person's yes in a
 /// window, so the first one fails here until its own spec moves this rule. It reads text: a name
 /// in one file and its flag in another get past it, which `http_clients` does not need to care
 /// about, since a crate with no client reaches no host.
@@ -926,9 +930,11 @@ fn model_doors(sources: &[Source]) -> Vec<String> {
         {
             out.push(format!("{}: runs claude to print an answer", s.path));
         }
-        if ![USAGE_RS, ZERNIO_RS].contains(&s.path.as_str()) && s.text.contains("reqwest") {
+        if ![USAGE_RS, ZERNIO_RS, UMAMI_RS, FEED_RS].contains(&s.path.as_str())
+            && s.text.contains("reqwest")
+        {
             out.push(format!(
-                "{}: an HTTP client outside {USAGE_RS} and {ZERNIO_RS}",
+                "{}: an HTTP client outside {USAGE_RS}, {ZERNIO_RS}, {UMAMI_RS} and {FEED_RS}",
                 s.path
             ));
         }

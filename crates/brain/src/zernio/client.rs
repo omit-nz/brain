@@ -20,6 +20,8 @@ pub(crate) use super::types::{
     Account, Accounts, Analytics, ExternalPost, ExternalPosts, Numbers, PlatformNumbers, Post,
     Posts, Target,
 };
+pub(crate) use crate::feed::Fault;
+use crate::feed::body_of;
 
 /// Where Zernio's API is. API v1 is supported until 7 Mar 2027; native posts are read from v2.
 #[derive(Clone, Copy)]
@@ -59,8 +61,6 @@ const PAGE: usize = 100;
 /// More pages than any account holds. A list still going after them is refused, not taken as
 /// whole.
 const MOST_PAGES: u64 = 200;
-/// The most of one answer brain reads; Zernio's largest page is far under it.
-pub(super) const BODY_MOST: usize = 16 << 20;
 /// Calls in any minute, under the free tier's 60 (analytics share it, and their own 60 in ten
 /// seconds is then never reached).
 pub(crate) const PER_MINUTE: usize = 55;
@@ -77,15 +77,6 @@ pub(crate) struct Reply {
     pub retry_after: Option<u64>,
 }
 
-/// Why a call gave brain no answer to read.
-#[derive(Debug)]
-pub(crate) enum Fault {
-    /// No answer came back.
-    Unreached(String),
-    /// One came back and could not be read: too large, or broken off before its end.
-    Unread(String),
-}
-
 /// A GET with the key as a bearer token, and nothing else: there is no other method.
 pub(crate) trait Transport {
     fn get(&self, url: &str, key: &str) -> Result<Reply, Fault>;
@@ -97,12 +88,7 @@ pub(crate) struct Http(reqwest::blocking::Client);
 
 impl Http {
     pub(crate) fn new() -> anyhow::Result<Http> {
-        Ok(Http(
-            reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(30))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?,
-        ))
+        Ok(Http(crate::feed::http()?))
     }
 }
 
@@ -113,7 +99,7 @@ impl Transport for Http {
             .get(url)
             .bearer_auth(key)
             .send()
-            .map_err(|e| Fault::Unreached(e.without_url().to_string()))?;
+            .map_err(crate::feed::unreached)?;
         let status = reply.status().as_u16();
         let retry_after = reply
             .headers()
@@ -126,24 +112,6 @@ impl Transport for Http {
             retry_after,
         })
     }
-}
-
-/// An answer's body, read up to `BODY_MOST` and refused past it, so a huge answer is never held.
-/// Bytes that are not text become U+FFFD, so the status still decides what the answer is (a 429
-/// whose body is not text is still waited for).
-pub(super) fn body_of(from: impl std::io::Read) -> Result<String, String> {
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    from.take(BODY_MOST as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() > BODY_MOST {
-        return Err(format!(
-            "it was too large to read (over {} MB)",
-            BODY_MOST >> 20
-        ));
-    }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// What is said of a list that runs on past `MOST_PAGES`, or gives a cursor it gave before.

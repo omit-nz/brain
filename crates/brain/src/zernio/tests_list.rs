@@ -148,10 +148,10 @@ fn a_full_page_with_no_word_of_more_is_refused() {
 #[test]
 fn an_answer_too_large_is_not_read() {
     use std::io::Read;
-    let most = super::client::BODY_MOST;
-    let e = super::client::body_of(std::io::repeat(b'a').take(most as u64 + 1)).unwrap_err();
+    let most = crate::feed::BODY_MOST;
+    let e = crate::feed::body_of(std::io::repeat(b'a').take(most as u64 + 1)).unwrap_err();
     assert!(e.contains("too large"), "{e}");
-    let fits = super::client::body_of(std::io::repeat(b'a').take(1000)).unwrap();
+    let fits = crate::feed::body_of(std::io::repeat(b'a').take(1000)).unwrap();
     assert_eq!(fits.len(), 1000);
 }
 
@@ -239,7 +239,7 @@ fn an_answer_that_cannot_be_read_is_not_called_unreachable() {
 #[test]
 fn a_status_decides_when_the_body_is_not_text() {
     // A body that is not text is read as text with U+FFFD in it, so its status still counts.
-    let lossy = super::client::body_of(&[b'o', b'k', 0xff][..]).unwrap();
+    let lossy = crate::feed::body_of(&[b'o', b'k', 0xff][..]).unwrap();
     assert_eq!(lossy, "ok\u{fffd}");
     // Through the real client, from a server on this computer: a 429 whose body is not text.
     use std::io::{Read, Write};

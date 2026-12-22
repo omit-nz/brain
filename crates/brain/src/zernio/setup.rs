@@ -1,7 +1,6 @@
 //! `connect`: the key from the person, checked with Zernio, and which accounts to read. Only once
 //! all of that is right is the key kept and the choice saved.
 
-use std::fmt;
 use std::io::{self, Write};
 
 use brain_platform::dirs::Dirs;
@@ -11,6 +10,7 @@ use super::note::quota_says;
 use super::pull::{platforms_read, read_platform};
 use super::{Input, Key, Secrets};
 use crate::config::Config;
+use crate::feed::{Before, Words};
 
 /// Blank lines skipped before the answer: a key pasted with its own newline, then Enter, leaves
 /// one. More than a few is not a slip, and stops.
@@ -54,30 +54,11 @@ fn ticked(answer: &str, accounts: &[Account]) -> anyhow::Result<Vec<String>> {
     Ok(ids)
 }
 
-/// What the store held before this connect.
-enum Before {
-    None,
-    Kept(Key),
-    /// There is an item, or the store could not say: either way it was not read, so it is
-    /// neither said to be gone nor forgotten.
-    Unreadable(String),
-}
-
-impl Before {
-    /// Why a connect stopped, said with what is still kept.
-    fn stopped(&self, why: impl fmt::Display) -> anyhow::Error {
-        match self {
-            Before::None => anyhow::anyhow!("{why}. Nothing was kept."),
-            Before::Kept(_) => {
-                anyhow::anyhow!("{why}. Nothing changed: the key connected before is still kept.")
-            }
-            Before::Unreadable(e) => anyhow::anyhow!(
-                "{why}. Nothing new was kept; whether a key was kept before could not be read \
-                 ({e}); nothing there was changed."
-            ),
-        }
-    }
-}
+/// How `connect` names the key and the choice saved beside it.
+const WORDS: Words = Words {
+    secret: "key",
+    choice: "accounts",
+};
 
 /// The answer to which accounts: the first line that is not blank, past a few blank ones.
 fn answer(input: &mut dyn Input) -> io::Result<String> {
@@ -110,11 +91,7 @@ pub(crate) fn connect(
     // and says so. A store that cannot be read is said as such, never as no key. Read before the
     // prompt: the store can open a dialog of its own, and a key pasted while it is open would be
     // typed with echo on.
-    let before = match secrets.load() {
-        Ok(None) => Before::None,
-        Ok(Some(k)) => Before::Kept(k),
-        Err(e) => Before::Unreadable(e.to_string()),
-    };
+    let before = Before::of(secrets.load());
     writeln!(
         out,
         "Paste your Zernio API key and press Enter. It goes to zernio.com to be checked and is \
@@ -122,10 +99,10 @@ pub(crate) fn connect(
     )?;
     out.flush()?;
     let typed = input.key().map_err(|e| match e.kind() {
-        io::ErrorKind::Interrupted => before.stopped("stopped with Ctrl-C"),
+        io::ErrorKind::Interrupted => before.stopped(&WORDS, "stopped with Ctrl-C"),
         _ => e.into(),
     })?;
-    let key = Key::parse(&typed).map_err(|e| before.stopped(e))?;
+    let key = Key::parse(&typed).map_err(|e| before.stopped(&WORDS, e))?;
     let client = Client::new(transport, api, &key, pace);
     // Echo is back on while Zernio answers: said, so the key is not pasted again into the open.
     writeln!(out, "Checking the key with Zernio.")?;
@@ -133,22 +110,26 @@ pub(crate) fn connect(
     let seen = match client.accounts() {
         Ok(Answer::Ready(a)) => a,
         Ok(Answer::Pending) => {
-            return Err(before.stopped("Zernio is still getting ready; try again soon"));
+            return Err(before.stopped(&WORDS, "Zernio is still getting ready; try again soon"));
         }
         Ok(Answer::Failed) => {
-            return Err(before.stopped("Zernio answered that it could not; try again later"));
+            return Err(
+                before.stopped(&WORDS, "Zernio answered that it could not; try again later")
+            );
         }
-        Ok(Answer::Quota(at)) => return Err(before.stopped(quota_says(&at))),
+        Ok(Answer::Quota(at)) => return Err(before.stopped(&WORDS, quota_says(&at))),
         Err(Error::Status {
             status: 401 | 403, ..
         }) => {
-            return Err(before.stopped("Zernio did not accept this key"));
+            return Err(before.stopped(&WORDS, "Zernio did not accept this key"));
         }
-        Err(e) => return Err(before.stopped(redact(&e.to_string(), &key))),
+        Err(e) => return Err(before.stopped(&WORDS, redact(&e.to_string(), &key))),
     };
     if seen.is_empty() {
-        return Err(before
-            .stopped("This key sees no connected accounts in Zernio; connect one there first"));
+        return Err(before.stopped(
+            &WORDS,
+            "This key sees no connected accounts in Zernio; connect one there first",
+        ));
     }
     // Only what a pull reads is offered: ticking another would give an empty note.
     let (accounts, other): (Vec<Account>, Vec<Account>) =
@@ -156,10 +137,13 @@ pub(crate) fn connect(
     // Names come from Zernio: shown as text, never as terminal controls, and without the key.
     let shown = |line: &str| crate::out::terminal(&redact(line, &key));
     if accounts.is_empty() {
-        return Err(before.stopped(format!(
-            "This key sees no {} account in Zernio, and brain reads only those",
-            platforms_read()
-        )));
+        return Err(before.stopped(
+            &WORDS,
+            format!(
+                "This key sees no {} account in Zernio, and brain reads only those",
+                platforms_read()
+            ),
+        ));
     }
     writeln!(out, "Zernio holds these accounts:")?;
     for (n, a) in accounts.iter().enumerate() {
@@ -178,40 +162,18 @@ pub(crate) fn connect(
         "Which should brain read? Type their numbers, such as 1 3, or all, and press Enter."
     )?;
     out.flush()?;
-    let chosen = ticked(&answer(input)?, &accounts).map_err(|e| before.stopped(e))?;
+    let chosen = ticked(&answer(input)?, &accounts).map_err(|e| before.stopped(&WORDS, e))?;
     secrets.store(&key).map_err(|e| {
-        before.stopped(format!(
-            "brain keeps a key only in this computer's secret store, and it could not: {e}"
-        ))
+        before.stopped(
+            &WORDS,
+            format!(
+                "brain keeps a key only in this computer's secret store, and it could not: {e}"
+            ),
+        )
     })?;
     if let Err(e) = Config::edit(dirs, |c| c.feed.zernio.accounts = chosen.clone()) {
         let saved = format!("the choice could not be saved in the config ({e:#})");
-        return Err(match &before {
-            Before::Kept(old) => match secrets.store(old) {
-                Ok(()) => anyhow::anyhow!(
-                    "{saved}. The new key was not kept; the key that worked before is kept, with \
-                     the accounts chosen before"
-                ),
-                Err(f) => anyhow::anyhow!(
-                    "{saved}, and the secret store could not be put back as it was ({f}); \
-                     connect again"
-                ),
-            },
-            Before::None => match secrets.forget() {
-                Ok(()) => before.stopped(format!("{saved}; connect again once it can be")),
-                Err(f) => anyhow::anyhow!(
-                    "{saved}, and the secret store could not be put back as it was ({f}); \
-                     connect again"
-                ),
-            },
-            // What was there could not be read, so it cannot be put back, and the new key is not
-            // forgotten: it stays in its place.
-            Before::Unreadable(old) => anyhow::anyhow!(
-                "{saved}; whether a key was kept before could not be read ({old}), so nothing \
-                 could be put back, and the new key is in the secret store with the accounts \
-                 chosen before; connect again once the config can be saved"
-            ),
-        });
+        return Err(before.put_back(&WORDS, saved, |old| secrets.store(old), || secrets.forget()));
     }
     writeln!(
         out,
