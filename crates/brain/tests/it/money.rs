@@ -114,9 +114,10 @@ fn no_figure_in_any_log_or_note() {
     assert_eq!(
         said.trim(),
         "money: everyday in NZD: 5 rows read, 5 added, 0 already held, 0 pending left out, 0 refused\n\
-         Every date in this file would also read with its day and month swapped, which the file \
-         cannot tell: check one against your bank. If it is the other way round, remove this \
-         account and import it again with the other --date-format."
+         Every date in this file would also read with the month first, which the file cannot \
+         tell: check one against your bank. brain reads the day before the month, or the year \
+         first, only, so a file with the month first cannot be imported yet; if this one is, \
+         undo this import with brain money remove --account everyday."
     );
     assert_eq!(holds(&said), Vec::<&str>::new());
     assert_eq!(holds(&err), Vec::<&str>::new());
@@ -424,7 +425,9 @@ fn remove_takes_one_account_or_all() {
         .unwrap();
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        "money: 5 records removed, here and from brain's daily copies"
+        "money: 5 records removed, here and from brain's daily copies\n\
+         What an assistant said about a total is not removed: with transcripts on, it stays in \
+         that session's record until you take it out with brain transcripts delete."
     );
     assert!(import(&h).status.success());
     let out = h
@@ -444,4 +447,207 @@ fn money_is_not_in_the_help() {
     let help = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success() && help.contains("hours"), "{help}");
     assert!(!help.to_lowercase().contains("money"), "{help}");
+}
+
+fn money_tool(m: &mut Mcp) -> Option<Value> {
+    let listed = m.request("tools/list", json!({}));
+    listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "money")
+        .cloned()
+}
+
+/// No rule can be set in this release, so a transfer between the person's own accounts is
+/// counted as what it looks like: the tool and its reply say so, not that it is left out.
+#[test]
+fn the_tool_says_an_unmarked_transfer_is_counted() {
+    let h = on();
+    assert!(import(&h).status.success());
+    let mut m = Mcp::start(&h);
+    let said = "transfer between the person's own accounts counts as money in and out until a rule of theirs marks it; transfers counts the marked ones";
+    let tool = money_tool(&mut m).unwrap();
+    let description = tool["description"].as_str().unwrap();
+    assert!(description.contains(said), "{description}");
+    assert!(
+        description.contains("may give only the net and the count"),
+        "{description}"
+    );
+    let (reply, failed) = m.text("money", json!({}));
+    assert!(!failed, "{reply}");
+    let reply: Value = serde_json::from_str(&reply).unwrap();
+    assert!(reply["amounts"].as_str().unwrap().contains(said), "{reply}");
+}
+
+/// `--spend-positive` names how a mapping reads its amount, so alone it is refused for the
+/// columns it lacks, never ignored while a kept mapping reads the file as signed.
+#[test]
+fn spend_positive_alone_is_refused() {
+    let h = on();
+    assert!(import(&h).status.success());
+    let out = h
+        .brain()
+        .args(["money", "import"])
+        .arg(fixture("mapped-everyday.csv"))
+        .args(["--account", "everyday", "--spend-positive"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("--description"),
+        "{err}"
+    );
+}
+
+/// The warning on a file that reads both ways names only what brain has: no other date
+/// format, and how to undo the import.
+#[test]
+fn the_both_ways_reply_names_only_what_exists() {
+    let h = on();
+    let out = import(&h);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        said.contains("a file with the month first cannot be imported yet"),
+        "{said}"
+    );
+    assert!(
+        said.contains("brain money remove --account everyday"),
+        "{said}"
+    );
+    assert!(!said.contains("--date-format"), "{said}");
+    let file = h.home.path().join("month-first.csv");
+    fs::write(&file, "Date,Description,Amount\n04/15/2026,A,-1.00\n").unwrap();
+    let out = h
+        .brain()
+        .args(["money", "import"])
+        .arg(&file)
+        .args([
+            "--account",
+            "other",
+            "--date",
+            "Date",
+            "--date-format",
+            "d/m/y",
+        ])
+        .args(["--amount", "Amount", "--description", "Description"])
+        .args(["--currency", "NZD"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("cannot be imported yet") && !err.contains("--date-format"),
+        "{err}"
+    );
+}
+
+/// Money is named to an assistant only once the person has turned it on, and the off reply does
+/// not name the command that turns it on.
+#[test]
+fn the_money_tool_is_listed_only_while_money_is_on() {
+    let h = Home::new();
+    h.init();
+    let mut m = Mcp::start(&h);
+    assert_eq!(money_tool(&mut m), None);
+    let (said, failed) = m.text("money", json!({}));
+    assert!(!failed && said.starts_with("money is off"), "{said}");
+    assert!(!said.contains("brain money"), "{said}");
+    sql(
+        &h,
+        "INSERT INTO money_settings(key, value) VALUES ('money', 'on')",
+    );
+    let tool = money_tool(&mut m).unwrap();
+    assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");
+    assert_eq!(tool["annotations"]["destructiveHint"], false, "{tool}");
+    h.run(&["money", "off"]);
+    assert_eq!(money_tool(&mut m), None);
+}
+
+/// A month too small to show is named, by period and currency, with no figure or count.
+#[test]
+fn a_month_left_out_is_named() {
+    let h = on();
+    assert!(import(&h).status.success());
+    let file = h.home.path().join("december.csv");
+    fs::write(
+        &file,
+        "Date,Description,Amount,Balance\n02/12/2026,SAMPLE GROCER KINGSLAND,-61.00,1.00\n",
+    )
+    .unwrap();
+    let out = h
+        .brain()
+        .args(["money", "import"])
+        .arg(&file)
+        .args(["--account", "everyday"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut m = Mcp::start(&h);
+    let (said, failed) = m.text("money", json!({}));
+    assert!(!failed, "{said}");
+    let reply: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(reply["left_out"], json!(["2026-12 NZD"]));
+    assert_eq!(reply["months"].as_array().unwrap().len(), 1);
+    assert!(!said.contains("6100") && !said.contains("61.00"), "{said}");
+}
+
+/// Flags that contradict each other, or name a pending mark by half, are refused.
+#[test]
+fn a_mapping_that_contradicts_itself_is_refused() {
+    let h = on();
+    let base = [
+        "--account",
+        "everyday",
+        "--date",
+        "Date",
+        "--date-format",
+        "d/m/y",
+        "--description",
+        "Description",
+        "--currency",
+        "NZD",
+    ];
+    for (extra, says) in [
+        (
+            &[
+                "--spend-positive",
+                "--debit",
+                "Amount",
+                "--credit",
+                "Balance",
+            ][..],
+            "--amount",
+        ),
+        (
+            &["--amount", "Amount", "--pending", "Status"][..],
+            "Status=Pending",
+        ),
+        (
+            &["--amount", "Amount", "--pending", "Balance= "][..],
+            "Status=Pending",
+        ),
+    ] {
+        let out = h
+            .brain()
+            .args(["money", "import"])
+            .arg(fixture("mapped-everyday.csv"))
+            .args(base)
+            .args(extra)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(says),
+            "{extra:?}: {err}"
+        );
+    }
+    let conn = rusqlite::Connection::open(h.store_db()).unwrap();
+    let held: i64 = conn
+        .query_row("SELECT count(*) FROM money_transactions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(held, 0);
 }

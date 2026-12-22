@@ -32,6 +32,15 @@ pub struct Money {
     data: PathBuf,
 }
 
+/// What a removal did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Removed {
+    pub records: usize,
+    /// The live write ahead log was emptied. False while another reader holds it open: the
+    /// removed rows' old pages stay in it until a later removal or checkpoint empties it.
+    pub log_emptied: bool,
+}
+
 /// Whether money is kept: never asked, or the person's last answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Switch {
@@ -161,15 +170,19 @@ impl Money {
         Ok(())
     }
 
-    /// Removes the records of `account`, or every record with `None`, here and then in
-    /// every daily copy and archived store. Rules and mappings hold no figure and stay. The
-    /// records removed here.
-    pub fn remove(&self, account: Option<&str>) -> anyhow::Result<usize> {
+    /// Removes the records of `account`, or every record with `None`, here, from the live
+    /// write ahead log, and then in every daily copy and archived store. Rules and mappings hold
+    /// no figure and stay.
+    pub fn remove(&self, account: Option<&str>) -> anyhow::Result<Removed> {
         let account = account.map(account_label).transpose()?;
         let account = account.as_deref();
-        let removed = self.transaction(|| Ok(remove_in(&self.conn, account)?))?;
+        let records = self.transaction(|| Ok(remove_in(&self.conn, account)?))?;
+        let log_emptied = db::wal_emptied(&self.conn, "main")?;
         self.in_every_copy("money_transactions", |copy| remove_in(copy, account))?;
-        Ok(removed)
+        Ok(Removed {
+            records,
+            log_emptied,
+        })
     }
 
     /// Runs `work` in every copy and archived store holding `table`, after the live change

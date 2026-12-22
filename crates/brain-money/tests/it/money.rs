@@ -366,7 +366,7 @@ fn removal_scrubs_every_copy() {
     };
     assert_eq!(in_copy("SELECT count(*) FROM money_transactions"), 8);
 
-    assert_eq!(money.remove(Some("everyday")).unwrap(), 5);
+    assert_eq!(money.remove(Some("everyday")).unwrap().records, 5);
     let everyday = "SELECT count(*) FROM money_transactions WHERE account = 'everyday'";
     assert_eq!(in_copy(everyday), 0);
     assert_eq!(count(data.path(), everyday), 0);
@@ -957,12 +957,16 @@ fn a_corrected_mapping_is_refused_not_added_beside_the_wrong_rows() {
 #[test]
 fn a_row_with_more_cells_than_the_header_is_refused() {
     let (data, money) = made();
-    let file = b"Date,Description,Amount\n02/11/2026,SAMPLE, 2,-84.20\n02/11/2026,SHORT\n02/11/2026,COFFEE CART,-5.50,\n";
+    let file = b"Date,Description,Amount\n02/11/2026,SAMPLE, 2,-84.20\n02/11/2026,SHORT\n02/11/2026,COFFEE CART,-5.50\n";
     let done = money
         .import(file, Some(everyday()), "everyday", NOW)
         .unwrap();
     assert_eq!(done.refused, [2, 3]);
     assert_eq!(amounts(data.path()), [-550]);
+    // A row one cell short of a header that ends in Balance is refused too.
+    let short = b"Date,Description,Amount,Balance\n02/11/2026,A,-5.00\n02/11/2026,B,-1.00,10.00\n";
+    let done = money.import(short, Some(everyday()), "short", NOW).unwrap();
+    assert_eq!(done.refused, [2]);
 }
 
 /// Month first dates read with a day first mapping: one that will not read refuses the file,
@@ -1015,7 +1019,10 @@ fn a_repeated_id_with_another_amount_is_refused_not_dropped() {
     let refused = money
         .import(rent, Some(ids.clone()), "everyday", NOW)
         .unwrap_err();
-    assert!(format!("{refused}").starts_with("line 3:"), "{refused}");
+    assert!(
+        format!("{refused}").starts_with("lines 2 and 3:"),
+        "{refused}"
+    );
     assert_eq!(amounts(data.path()), Vec::<i64>::new());
     let first = b"Reference,Date,Description,Amount\nA1,01/11/2026,SHOP,-5.50\n";
     money.import(first, Some(ids), "everyday", NOW).unwrap();
@@ -1154,9 +1161,10 @@ fn a_three_digit_fraction_is_not_read_as_cents() {
 /// words as the UTF-8 file's, so the row is held once and a rule with the accent places it.
 #[test]
 fn a_windows_1252_payee_matches_its_utf8_self() {
-    let (_data, money) = made();
+    let (data, money) = made();
     let utf8 = "Date,Description,Amount\n02/11/2026,CAF\u{c9} M\u{c4}NUKA,-5.50\n";
     let cp1252 = b"Date,Description,Amount\n02/11/2026,CAF\xC9 M\xC4NUKA,-5.50\n";
+    let apostrophe = b"Date,Description,Amount\n03/11/2026,KAI\x92S BAKERY,-4.00\n";
     let done = money
         .import(utf8.as_bytes(), Some(everyday()), "everyday", NOW)
         .unwrap();
@@ -1170,6 +1178,10 @@ fn a_windows_1252_payee_matches_its_utf8_self() {
         .map(|c| c.category.clone())
         .collect();
     assert_eq!(placed, [Some("cafe".to_string())]);
+    // 0x92 is a right quote in Windows-1252, not the control Latin-1 would make it.
+    money.import(apostrophe, None, "everyday", NOW).unwrap();
+    let kept = records(data.path());
+    assert_eq!(kept.last().unwrap().3, "KAI\u{2019}S BAKERY");
     let utf16 = b"\xFF\xFED\x00a\x00";
     let refused = money.import(utf16, None, "everyday", NOW).unwrap_err();
     assert!(format!("{refused}").contains("UTF-16"), "{refused}");
@@ -1206,7 +1218,7 @@ fn an_account_label_matches_whatever_its_case() {
         (again.account.as_str(), again.added, again.held),
         ("everyday", 0, 5)
     );
-    assert_eq!(money.remove(Some("EVERYDAY ")).unwrap(), 5);
+    assert_eq!(money.remove(Some("EVERYDAY ")).unwrap().records, 5);
     assert_eq!(
         count(data.path(), "SELECT count(*) FROM money_transactions"),
         0
@@ -1240,4 +1252,282 @@ fn a_linked_folder_into_a_synced_one_is_refused() {
     let lower = root.path().join("dropbox (work)").join("brain");
     fs::create_dir_all(&lower).unwrap();
     assert!(made_at(&lower).set_switch(Switch::On).is_err());
+}
+
+/// Two rows of 0.00 and one payment: the payment would be the month's net, so rows of nothing
+/// count for nothing and the month is left out; in a category they fold it into other.
+#[test]
+fn a_row_of_nothing_does_not_count_towards_the_floor() {
+    let (_data, money) = made();
+    let file = b"Date,Description,Amount\n02/10/2026,FEE WAIVED,0.00\n03/10/2026,FEE WAIVED,0.00\n04/10/2026,INVOICE 0007,500.00\n02/11/2026,A,-1.00\n03/11/2026,B,-2.00\n04/11/2026,C,-3.00\n05/11/2026,CARD CHECK,0.00\n06/11/2026,CARD CHECK,0.00\n07/11/2026,CARD SHOP,-9.00\n";
+    money
+        .import(file, Some(everyday()), "everyday", NOW)
+        .unwrap();
+    money.rule_add("card", Some("shop")).unwrap();
+    let months = money.months(None, None).unwrap();
+    let [october, november] = &months[..] else {
+        panic!("{months:?}")
+    };
+    assert_eq!(october.flow.count, 1);
+    assert_eq!(october.clone().folded(), None);
+    let shop = november
+        .categories
+        .iter()
+        .find(|c| c.category.is_some())
+        .unwrap();
+    assert_eq!((shop.flow.count, shop.flow.money_out), (1, 900));
+    let shown = november.clone().folded().unwrap();
+    assert!(
+        shown.categories.iter().all(|c| c.category.is_none()),
+        "{shown:?}"
+    );
+    assert_eq!(shown.other.map(|o| o.count), Some(4));
+}
+
+/// A bank that ends every row with a comma is read; a row shifted by an unquoted comma into an
+/// empty last column, among rows that are not, is refused, not read as the shifted cell.
+#[test]
+fn a_shifted_row_with_an_empty_last_column_is_refused() {
+    let (data, money) = made();
+    let mapping = Mapping {
+        description: vec!["Description".into()],
+        ..everyday()
+    };
+    let shifted = b"Date,Description,Amount,Reference\n02/11/2026,SMITH, 2,-84.20,\n02/11/2026,COFFEE CART,-5.50,R1\n";
+    let done = money
+        .import(shifted, Some(mapping.clone()), "everyday", NOW)
+        .unwrap();
+    assert_eq!(done.refused, [2]);
+    assert_eq!(amounts(data.path()), [-550]);
+    let trailing = b"Date,Description,Amount\n02/11/2026,A,-1.00,\n03/11/2026,B,-2.00,\n";
+    let done = money
+        .import(trailing, Some(mapping), "trailing", NOW)
+        .unwrap();
+    assert_eq!((done.added, done.refused.len()), (2, 0));
+}
+
+#[test]
+fn an_id_twice_in_one_file_is_refused_whatever_its_amount() {
+    let (data, money) = made();
+    let ids = Mapping {
+        id: Some("Id".into()),
+        ..everyday()
+    };
+    let same = b"Id,Date,Description,Amount\nA1,02/11/2026,SHOP,-5.50\nA2,02/11/2026,SHOP,-1.00\nA1,02/11/2026,SHOP,-5.50\n";
+    let refused = money.import(same, Some(ids), "everyday", NOW).unwrap_err();
+    let said = format!("{refused}");
+    assert!(
+        said.starts_with("lines 2 and 4:") && said.contains("may not be"),
+        "{said}"
+    );
+    assert_eq!(amounts(data.path()), Vec::<i64>::new());
+    assert_eq!(count(data.path(), "SELECT count(*) FROM money_layouts"), 0);
+}
+
+/// An account read from one layout, then another layout of the same bank over the same days:
+/// its rows would match nothing held, so it is refused; over later days it is taken.
+#[test]
+fn a_second_layout_over_held_days_is_refused() {
+    let (data, money) = made();
+    money
+        .import(
+            &fixture("mapped-everyday.csv"),
+            Some(everyday()),
+            "everyday",
+            NOW,
+        )
+        .unwrap();
+    let other = Mapping {
+        date: "Posted".into(),
+        description: vec!["Payee".into()],
+        ..everyday()
+    };
+    let over =
+        b"Posted,Payee,Amount\n05/11/2026,FUEL STOP EXAMPLE,-92.15\n09/11/2026,COFFEE CART,-5.50\n";
+    let refused = money
+        .import(over, Some(other.clone()), "everyday", NOW)
+        .unwrap_err();
+    let said = format!("{refused}");
+    assert!(
+        said.contains("the day after its last record (2026-11-05)"),
+        "{said}"
+    );
+    assert_eq!(amounts(data.path()).len(), 5);
+    assert_eq!(count(data.path(), "SELECT count(*) FROM money_layouts"), 1);
+    let later =
+        b"Posted,Payee,Amount\n06/11/2026,COFFEE CART,-5.50\n09/11/2026,COFFEE CART,-5.50\n";
+    let done = money.import(later, Some(other), "everyday", NOW).unwrap();
+    assert_eq!(done.added, 2);
+}
+
+/// Only a day first mapping can be read the other way round: a year first file is not warned
+/// about, whatever its days.
+#[test]
+fn a_year_first_file_is_not_warned_about() {
+    let (_data, money) = made();
+    let year_first = Mapping {
+        date_format: "y-m-d".into(),
+        ..everyday()
+    };
+    let file = b"Date,Description,Amount\n2026-03-04,A,-1.00\n2026-05-06,B,-1.00\n";
+    let done = money
+        .import(file, Some(year_first), "everyday", NOW)
+        .unwrap();
+    assert!(!done.both_ways);
+}
+
+/// The warning comes once, with the mapping it is about: a later file read by the kept mapping,
+/// or the same mapping named again, says nothing more.
+#[test]
+fn a_kept_mapping_does_not_warn_again() {
+    let (_data, money) = made();
+    let first = money
+        .import(
+            &fixture("mapped-everyday.csv"),
+            Some(everyday()),
+            "everyday",
+            NOW,
+        )
+        .unwrap();
+    assert!(first.both_ways);
+    let kept = money
+        .import(&fixture("mapped-overlap.csv"), None, "everyday", NOW)
+        .unwrap();
+    assert!(!kept.both_ways);
+    let named = money
+        .import(
+            &fixture("mapped-overlap.csv"),
+            Some(everyday()),
+            "everyday",
+            NOW,
+        )
+        .unwrap();
+    assert!(!named.both_ways);
+}
+
+/// One payment out among three in: money out would be that payment, so every figure is a net.
+#[test]
+fn one_payment_out_gives_the_net_alone() {
+    let f = month(&[100, 200, 300, -500], &[]).folded().unwrap();
+    assert_eq!(
+        figures(&f),
+        [(None, None, Some(100)), (None, None, Some(100))]
+    );
+}
+
+/// The month's sides and every kept category's are long enough, but `other` holds one payment
+/// in: shown apart, other's money in would be it, so every figure is a net.
+#[test]
+fn a_short_side_in_other_hides_the_split() {
+    let t = month(
+        &[],
+        &[
+            ("sales", &[1, 2, 3]),
+            ("a", &[500]),
+            ("b", &[-1, -2]),
+            ("c", &[-3, -4, -5]),
+        ],
+    );
+    assert!(t.flow.count_in >= FEWEST && t.flow.count_out >= FEWEST);
+    let f = t.folded().unwrap();
+    assert_eq!(f.other.map(|o| o.count), Some(3));
+    for (money_in, money_out, net) in figures(&f) {
+        assert_eq!((money_in, money_out), (None, None));
+        assert!(net.is_some());
+    }
+}
+
+/// A removed payee is gone from the live write ahead log, not only from the tables; while
+/// another reader holds the log, the removal says it could not empty it.
+#[test]
+fn a_removed_payee_is_not_in_the_live_log() {
+    let (data, money) = made();
+    money
+        .import(
+            &fixture("mapped-everyday.csv"),
+            Some(everyday()),
+            "everyday",
+            NOW,
+        )
+        .unwrap();
+    let log = data.path().join(format!("{}-wal", files::BRAIN));
+    let held = || {
+        let bytes = fs::read(&log).unwrap_or_default();
+        bytes.windows(15).any(|w| w == b"EXAMPLE WIDGETS")
+    };
+    assert!(
+        held(),
+        "the import's pages are not in the log, so this test proves nothing"
+    );
+    let removed = money.remove(Some("everyday")).unwrap();
+    assert_eq!((removed.records, removed.log_emptied), (5, true));
+    assert!(!held());
+
+    money
+        .import(
+            &fixture("mapped-everyday.csv"),
+            Some(everyday()),
+            "everyday",
+            NOW,
+        )
+        .unwrap();
+    let reader = Connection::open(data.path().join(files::BRAIN)).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT count(*) FROM money_transactions", [], |r| r.get(0))
+        .unwrap();
+    let removed = money.remove(Some("everyday")).unwrap();
+    assert_eq!((removed.records, removed.log_emptied), (5, false));
+}
+
+/// A quote opened in a cell and closed rows later, or never, joins rows into one cell: the file
+/// is refused by its line, never read short.
+#[test]
+fn a_stray_quote_never_joins_two_rows() {
+    let (data, money) = made();
+    let closed = b"Date,Description,Amount\n02/11/2026,\"SAMPLE GROCER,-84.20\n02/11/2026,COFFEE CART\",-5.50\n03/11/2026,FUEL,-9.00\n";
+    let never = b"Date,Description,Amount\n02/11/2026,COFFEE CART,-5.50\n03/11/2026,\"SAMPLE GROCER,-84.20\n04/11/2026,FUEL,-9.00\n";
+    for (file, line) in [(&closed[..], 2), (&never[..], 3)] {
+        let refused = money
+            .import(file, Some(everyday()), "everyday", NOW)
+            .unwrap_err();
+        let said = format!("{refused}");
+        assert!(said.starts_with(&format!("line {line}:")), "{said}");
+    }
+    assert_eq!(amounts(data.path()), Vec::<i64>::new());
+    assert_eq!(count(data.path(), "SELECT count(*) FROM money_layouts"), 0);
+}
+
+#[test]
+fn a_column_named_twice_is_refused() {
+    let (data, money) = made();
+    let file = b"Date,Description,Amount,Amount\n02/11/2026,A,-5.50,5.50\n";
+    let refused = money
+        .import(file, Some(everyday()), "everyday", NOW)
+        .unwrap_err();
+    assert!(format!("{refused}").contains("Amount twice"), "{refused}");
+    assert_eq!(count(data.path(), "SELECT count(*) FROM money_layouts"), 0);
+}
+
+/// The word that marks a row pending is matched without case, so naming it in another case is
+/// the same mapping, not a changed one.
+#[test]
+fn a_pending_word_in_another_case_is_the_same_mapping() {
+    let (_data, money) = made();
+    let marked = |word: &str| Mapping {
+        pending: Some(Pending {
+            column: "Status".into(),
+            word: word.into(),
+        }),
+        ..everyday()
+    };
+    let file =
+        b"Date,Description,Amount,Status\n02/11/2026,A,-5.50,Posted\n03/11/2026,B,-1.00,PENDING\n";
+    money
+        .import(file, Some(marked("Pending")), "everyday", NOW)
+        .unwrap();
+    let again = money
+        .import(file, Some(marked(" PENDING ")), "everyday", NOW)
+        .unwrap();
+    assert_eq!((again.held, again.pending), (1, 1));
 }

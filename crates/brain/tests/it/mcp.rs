@@ -273,7 +273,7 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
 }
 
 #[test]
-fn the_server_lists_the_twenty_two_tools() {
+fn the_server_lists_the_twenty_one_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
     let r = m.request("tools/list", json!({}));
@@ -289,7 +289,6 @@ fn the_server_lists_the_twenty_two_tools() {
             "correct",
             "due",
             "hours",
-            "money",
             "report_miss",
             "report_slip",
             "room_join",
@@ -323,7 +322,6 @@ fn the_server_lists_the_twenty_two_tools() {
         read_only(tools),
         [
             "due",
-            "money",
             "room_list",
             "search_company",
             "search_my_brain",

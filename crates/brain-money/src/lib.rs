@@ -15,5 +15,5 @@ pub use read::{
     Amount, DATE_FORMATS, Imported, Mapping, Pending, Unknown, Unreadable, minor_units,
 };
 pub use rules::Rule;
-pub use store::{BRAIN_MONEY_MIGRATIONS, Money, Off, Switch, account_label};
+pub use store::{BRAIN_MONEY_MIGRATIONS, Money, Off, Removed, Switch, account_label};
 pub use totals::{Category, FEWEST, Flow, Folded, Numbers, Shown, ShownCategory, Totals};

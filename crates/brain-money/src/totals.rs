@@ -214,6 +214,10 @@ impl Money {
         while let Some(r) = rows.next()? {
             let day: Date = r.get::<_, String>(0)?.parse()?;
             let (amount, description): (i64, String) = (r.get(2)?, r.get(3)?);
+            // A row of nothing moves no figure, so it is no transaction a floor could count on.
+            if amount == 0 {
+                continue;
+            }
             let sums = by.entry((period(day), r.get(1)?)).or_default();
             match placer.place(&description) {
                 Placed::Transfer => sums.transfers += 1,

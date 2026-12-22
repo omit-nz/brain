@@ -69,7 +69,8 @@ impl Columns {
             || !c.description.is_empty()
             || c.id.is_some()
             || c.currency.is_some()
-            || c.pending.is_some();
+            || c.pending.is_some()
+            || c.spend_positive;
         if !named {
             return Ok(None);
         }
@@ -138,11 +139,13 @@ pub fn import(
         said.push_str(&format!(" (lines {})", lines.join(", ")));
     }
     if done.both_ways {
-        said.push_str(
-            "\nEvery date in this file would also read with its day and month swapped, which \
-             the file cannot tell: check one against your bank. If it is the other way round, \
-             remove this account and import it again with the other --date-format.",
-        );
+        said.push_str(&format!(
+            "\nEvery date in this file would also read with the month first, which the file \
+             cannot tell: check one against your bank. brain reads the day before the month, \
+             or the year first, only, so a file with the month first cannot be imported yet; \
+             if this one is, undo this import with brain money remove --account {}.",
+            done.account
+        ));
     }
     Ok(said)
 }
@@ -155,9 +158,23 @@ pub fn remove(dirs: &Dirs, account: Option<&str>, all: bool) -> anyhow::Result<S
         (None, true) => money.remove(None)?,
         _ => bail!("name what to remove: --account <label> or --all"),
     };
-    Ok(format!(
-        "money: {removed} records removed, here and from brain's daily copies"
-    ))
+    let mut said = format!(
+        "money: {} records removed, here and from brain's daily copies",
+        removed.records
+    );
+    if removed.records > 0 {
+        if !removed.log_emptied {
+            said.push_str(
+                "\nbrain's live log still holds their old pages while another brain process \
+                 reads it; the next removal, or that process letting go, empties it.",
+            );
+        }
+        said.push_str(
+            "\nWhat an assistant said about a total is not removed: with transcripts on, it \
+             stays in that session's record until you take it out with brain transcripts delete.",
+        );
+    }
+    Ok(said)
 }
 
 /// The `money` tool: totals and counts by whole month, currency and category, folded so no
@@ -166,17 +183,24 @@ pub fn remove(dirs: &Dirs, account: Option<&str>, all: bool) -> anyhow::Result<S
 pub fn tool(dirs: &Dirs, from: Option<&str>, to: Option<&str>) -> anyhow::Result<String> {
     let money = Money::open(&dirs.data)?;
     if money.switch()? != Switch::On {
-        return Ok("money is off: brain keeps money records only after the person's yes in a window, which they give with brain money on".into());
+        return Ok(
+            "money is off: brain keeps money records only after the person's yes in a window"
+                .into(),
+        );
     }
-    let months: Vec<_> = money
-        .months(from, to)?
-        .into_iter()
-        .filter_map(|t| t.folded())
-        .collect();
+    let (mut months, mut left_out) = (Vec::new(), Vec::new());
+    for totals in money.months(from, to)? {
+        let named = format!("{} {}", totals.period, totals.currency);
+        match totals.folded() {
+            Some(folded) => months.push(folded),
+            None => left_out.push(named),
+        }
+    }
     Ok(serde_json::to_string(&json!({
         "months": months,
-        "amounts": "integer minor units of each currency, in and out both positive; never summed across currencies; a transfer between the person's own accounts is in neither, and a refund nets against its category",
-        "folded": format!("a month of fewer than {FEWEST} transactions in a currency is left out, and categories of fewer are folded into other; where money in or out of the month or a bucket would stand for fewer than {FEWEST}, the month and every bucket give only the net (in less out) and the count"),
+        "left_out": left_out,
+        "amounts": "integer minor units of each currency, in and out both positive; never summed across currencies; a transfer between the person's own accounts counts as money in and out until a rule of theirs marks it; transfers counts the marked ones; a refund nets against its category",
+        "folded": format!("a month of fewer than {FEWEST} transactions in a currency is left out and named in left_out, and categories of fewer are folded into other; where money in or out of the month or a bucket would stand for fewer than {FEWEST}, the month and every bucket give only the net (in less out) and the count"),
         "lines": "not given to an assistant; the person sees them in a terminal",
     }))?)
 }

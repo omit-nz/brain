@@ -1856,7 +1856,7 @@ impl Server {
     }
 
     #[tool(
-        description = "This person's money, from the bank exports they imported on this computer: per whole calendar month and currency, money in, money out and how many transactions, each by category, in integer minor units of the currency. Call it when they ask what came in, what went out, or where it went. It answers whole months only, never a window of days or weeks. It gives totals and counts only, never a transaction line or a description: those the person reads in a terminal. A month of fewer than 3 transactions is left out and categories of fewer are folded into other. Uncategorised is what no rule of theirs placed; transfers between their own accounts are counted apart.",
+        description = "This person's money, from the bank exports they imported on this computer: per whole calendar month and currency, money in, money out and how many transactions, each by category, in integer minor units of the currency. Call it when they ask what came in, what went out, or where it went. It answers whole months only, never a window of days or weeks. It gives totals and counts only, never a transaction line or a description: those the person reads in a terminal. A month of fewer than 3 transactions is left out, named in left_out, and categories of fewer are folded into other; a month or category may give only the net and the count, where money in or out alone would stand for fewer than 3. Uncategorised is what no rule of theirs placed. A transfer between the person's own accounts counts as money in and out until a rule of theirs marks it; transfers counts the marked ones. Listed only while the person has turned money on.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1972,9 +1972,14 @@ impl ServerHandler for Server {
         let hints = context
             .protocol_version()
             .is_some_and(|version| version >= ProtocolVersion::V_2026_07_28);
+        // Money is named to an assistant only once the person has turned it on.
+        let mut tools = self.tool_router.list_all();
+        if !money_on(&self.state.dirs) {
+            tools.retain(|t| t.name != "money");
+        }
         Ok(ListToolsResult {
             result_type: Some(ResultType::COMPLETE),
-            tools: self.tool_router.list_all(),
+            tools,
             meta: None,
             next_cursor: None,
             ttl_ms: hints.then_some(0),
@@ -2002,6 +2007,13 @@ impl ServerHandler for Server {
             }
         }
     }
+}
+
+/// Whether the person has turned money on; a store not made or migrated yet is off.
+fn money_on(dirs: &Dirs) -> bool {
+    brain_money::Money::open(&dirs.data)
+        .and_then(|m| m.switch())
+        .is_ok_and(|s| s == brain_money::Switch::On)
 }
 
 /// How long the newer brain may take over one exchange before it is taken as gone.

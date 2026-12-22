@@ -106,8 +106,9 @@ impl fmt::Display for Unknown {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(
             "brain does not know this file's layout for this account and will not guess it: name \
-             its columns once with --date, --date-format, --amount, --description and \
-             --currency, and the next file with this header for this account is read as it",
+             its columns once with --date, --date-format, --amount (or --debit and --credit), \
+             --description and --currency, and the next file with this header for this account \
+             is read as it",
         )
     }
 }
@@ -130,8 +131,9 @@ pub struct Imported {
     pub pending: usize,
     /// The file's line numbers of rows that could not be read.
     pub refused: Vec<u64>,
-    /// Every date would also read with its day and month the other way round, which the file
-    /// cannot tell: the person checks one against their bank.
+    /// A new day first mapping whose every date would also read month first, which the file
+    /// cannot tell: the person checks one against their bank. Said once, when the mapping is
+    /// kept, and never for a year first format.
     pub both_ways: bool,
 }
 
@@ -244,8 +246,9 @@ impl fmt::Display for Unreadable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "line {}: its date does not read as the mapping's date format, so the file may be in \
-             another order of day and month; nothing was kept, the mapping neither",
+            "line {}: its date does not read as the mapping's date format; nothing was kept, the \
+             mapping neither. brain reads a date with the day before the month, or the year \
+             first, only: a file with the month first cannot be imported yet",
             self.line
         )
     }
@@ -285,18 +288,44 @@ impl Columns {
         })
     }
 
-    /// What the row at `line` is. A date in another format refuses the whole file.
+    /// The columns a row is read from: a line break in one of them is a quote left open.
+    fn named(&self) -> Vec<usize> {
+        let (amount, debit, _) = self.amount;
+        let mut named = vec![self.date, amount];
+        named.extend(debit);
+        named.extend(&self.description);
+        named.extend(self.id);
+        named
+    }
+
+    /// What the row at `line` is. A date in another format, or a named cell holding a line
+    /// break, refuses the whole file. `trailing` is the length every data row of the file has,
+    /// where they all have one: a bank that ends each row with a comma.
     fn row(
         &self,
         line: u64,
         cells: &[String],
         m: &Mapping,
         decimals: u32,
-    ) -> Result<Read, Unreadable> {
+        trailing: Option<usize>,
+    ) -> anyhow::Result<Read> {
         let cell = |i: usize| cells.get(i).map(String::as_str);
+        if self
+            .named()
+            .iter()
+            .any(|&i| cell(i).is_some_and(|c| c.contains(['\n', '\r'])))
+        {
+            bail!(
+                "line {line}: a quote opened there is closed on a later line, or never, so rows \
+                 are joined in one cell; nothing was kept, the mapping neither"
+            );
+        }
         // A cell past the header's last, or one short of it, is a row the header does not fit:
-        // an unquoted comma would move every figure after it.
-        if cells.len() < self.width || cells[self.width..].iter().any(|c| !c.is_empty()) {
+        // an unquoted comma would move every figure after it. Empty cells past it are a bank's
+        // trailing comma only when every row of the file ends the same way.
+        let past = cells.len() > self.width
+            && (trailing != Some(cells.len()) || cells[self.width..].iter().any(|c| !c.is_empty()));
+        if cells.len() < self.width || past {
             return Ok(Read::Refused);
         }
         if let Some((at, word)) = &self.pending
@@ -309,7 +338,7 @@ impl Columns {
             return if date.is_empty() {
                 Ok(Read::Refused)
             } else {
-                Err(Unreadable { line })
+                Err(Unreadable { line }.into())
             };
         };
         if let Some(at) = self.currency
@@ -414,8 +443,11 @@ fn checked(mut m: Mapping) -> anyhow::Result<Mapping> {
             DATE_FORMATS.join(", ")
         );
     }
-    if m.pending.as_ref().is_some_and(|p| fold(&p.word).is_empty()) {
-        bail!("name the word that marks a row pending, as Status=Pending");
+    if let Some(p) = &mut m.pending {
+        p.word = fold(&p.word);
+        if p.word.is_empty() {
+            bail!("name the word that marks a row pending, as Status=Pending");
+        }
     }
     m.currency = m.currency.trim().to_uppercase();
     if currency::decimals(&m.currency).is_none() {
@@ -482,9 +514,19 @@ impl Money {
             return Err(Unknown.into());
         };
         let header = header_key(&records[at].1);
+        if let Some(twice) = kept_columns(&kept)
+            .into_iter()
+            .find(|name| records[at].1.iter().filter(|c| c == name).count() > 1)
+        {
+            bail!(
+                "the header names the column {twice} twice, so brain cannot tell which to read; \
+                 nothing was kept"
+            );
+        }
+        let before = self.kept_layout(&records[at].1, &account)?;
         if new
-            && let Some(before) = self.kept_layout(&records[at].1, &account)?
-            && before != kept
+            && let Some(before) = &before
+            && *before != kept
             && self.holds(&account)?
         {
             bail!(
@@ -499,13 +541,18 @@ impl Money {
             currency: kept.currency.clone(),
             ..Imported::default()
         };
+        let data: Vec<_> = records[at + 1..]
+            .iter()
+            .filter(|(_, cells)| !cells.iter().all(String::is_empty))
+            .collect();
+        let trailing = data
+            .first()
+            .map(|(_, c)| c.len())
+            .filter(|len| data.iter().all(|(_, c)| c.len() == *len));
         let mut rows = Vec::new();
-        for (line, cells) in &records[at + 1..] {
-            if cells.iter().all(String::is_empty) {
-                continue;
-            }
+        for (line, cells) in data {
             done.read += 1;
-            match columns.row(*line, cells, &kept, decimals)? {
+            match columns.row(*line, cells, &kept, decimals, trailing)? {
                 Read::Row(row) => rows.push(row),
                 Read::Pending => done.pending += 1,
                 Read::Refused => done.refused.push(*line),
@@ -514,8 +561,25 @@ impl Money {
         if rows.is_empty() && !done.refused.is_empty() {
             bail!("no row could be read by this mapping; nothing was kept, the mapping neither");
         }
+        // A second layout for an account is read only over days the account holds none of: its
+        // rows read another way would be matched by nothing held, and counted twice.
+        if before.is_none()
+            && let (Some(first), Some(last)) = (
+                rows.iter().map(|r| r.day).min(),
+                rows.iter().map(|r| r.day).max(),
+            )
+            && let Some(held) = self.last_held(&account, first, last)?
+        {
+            bail!(
+                "{account} already holds records from another layout on days this file covers, \
+                 so its rows would be counted twice; nothing was kept. Export this account from \
+                 the day after its last record ({held}), or remove the account first (brain \
+                 money remove --account {account}) and import every file again"
+            );
+        }
+        let fresh = new && before.as_ref() != Some(&kept);
         let date = columns.date;
-        done.both_ways = !rows.is_empty() && {
+        done.both_ways = fresh && kept.date_format.starts_with('d') && !rows.is_empty() && {
             let cells: HashMap<u64, &str> = records
                 .iter()
                 .map(|(line, cells)| (*line, cells.get(date).map_or("", String::as_str)))
@@ -523,14 +587,18 @@ impl Money {
             let other = |r: &Row| swapped(&kept.date_format, cells[&r.line]);
             rows.iter().all(|r| other(r).is_some()) && rows.iter().any(|r| other(r) != Some(r.day))
         };
-        // One id is one transaction: the same id on another day or amount is no duplicate.
-        let mut ids: HashMap<&str, &Row> = HashMap::new();
+        // One id is one transaction, so an id twice in one file is no id.
+        let mut ids: HashMap<&str, u64> = HashMap::new();
         for row in &rows {
             if let Some(id) = &row.id
-                && let Some(first) = ids.insert(id, row)
-                && (first.day, first.amount) != (row.day, row.amount)
+                && let Some(first) = ids.insert(id, row.line)
             {
-                bail!(clash(row.line));
+                bail!(
+                    "lines {first} and {}: the same id twice in one file, so its column may not \
+                     be the bank's transaction id; nothing was kept. Map this layout without \
+                     --id, or with the column that names each transaction once",
+                    row.line
+                );
             }
         }
         let key = |r: &Row| (r.day, r.amount, matched(&r.description));
@@ -606,6 +674,18 @@ impl Money {
         })
     }
 
+    /// The last day `account` holds a record on, when it holds one from `first` to `last`.
+    fn last_held(&self, account: &str, first: Date, last: Date) -> anyhow::Result<Option<Date>> {
+        let held: Option<String> = self.conn.query_row(
+            "SELECT CASE WHEN EXISTS(SELECT 1 FROM money_transactions WHERE account = ?1
+             AND day >= ?2 AND day <= ?3) THEN (SELECT max(day) FROM money_transactions
+             WHERE account = ?1) END",
+            params![account, first.to_string(), last.to_string()],
+            |r| r.get(0),
+        )?;
+        Ok(held.map(|d| d.parse()).transpose()?)
+    }
+
     /// Whether `account` holds a record.
     fn holds(&self, account: &str) -> anyhow::Result<bool> {
         Ok(self.conn.query_row(
@@ -619,9 +699,21 @@ impl Money {
 /// Why a row's id refuses the file: never its figure.
 fn clash(line: u64) -> String {
     format!(
-        "line {line}: its id is the id of a transaction with another day, amount or currency, \
-         in this file or already held; nothing was kept. An id column must name each \
-         transaction once: if the bank corrected a row, remove the account and import its \
-         files again"
+        "line {line}: its id is the id of a held transaction with another day, amount or \
+         currency; nothing was kept. If the bank corrected the row, remove the account and \
+         import its files again"
     )
+}
+
+/// Every column a mapping names.
+fn kept_columns(m: &Mapping) -> Vec<&String> {
+    let mut names = vec![&m.date];
+    match &m.amount {
+        Amount::Signed(c) | Amount::SpendPositive(c) => names.push(c),
+        Amount::Split { debit, credit } => names.extend([debit, credit]),
+    }
+    names.extend(&m.description);
+    names.extend(&m.id);
+    names.extend(m.pending.as_ref().map(|p| &p.column));
+    names
 }
