@@ -1805,3 +1805,134 @@ fn the_migration_scan_catches_a_renamed_moved_or_mismatched_step() {
             .any(|f| f == "sessions_cache: declared 2 times")
     );
 }
+
+/// The calls that open a listening socket.
+const BINDS: &[&str] = &["TcpListener::bind(", "UdpSocket::bind("];
+
+/// Every listener binds loopback by name, so no view brain serves is reachable from another
+/// computer. Returns each bind that does not, and how many binds were read.
+fn listeners_off_loopback(sources: &[Source]) -> (Vec<String>, usize) {
+    let mut off = Vec::new();
+    let mut seen = 0;
+    for s in sources {
+        for bind in BINDS {
+            for (at, _) in s.text.match_indices(bind) {
+                seen += 1;
+                let call = s.text[at..].split(';').next().unwrap_or_default();
+                if !call.contains("Ipv4Addr::LOCALHOST") && !call.contains("\"127.0.0.1:") {
+                    off.push(format!(
+                        "{}: {}",
+                        s.path,
+                        call.lines().next().unwrap_or_default()
+                    ));
+                }
+            }
+        }
+    }
+    (off, seen)
+}
+
+#[test]
+fn no_listener_binds_anything_but_loopback() {
+    let (off, seen) = listeners_off_loopback(&repo_sources());
+    assert_eq!(off, Vec::<String>::new());
+    assert!(
+        seen > 0,
+        "no listener was read, so the scan reads the wrong files"
+    );
+}
+
+#[test]
+fn the_listener_scan_catches_a_bind_off_loopback() {
+    let path = "crates/brain/src/a.rs";
+    for planted in [
+        "TcpListener::bind(\"0.0.0.0:0\")",
+        "TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))",
+        "TcpListener::bind((Ipv6Addr::UNSPECIFIED, 0))",
+        "TcpListener::bind(address)",
+        "UdpSocket::bind(\"[::]:0\")",
+    ] {
+        let (off, seen) = listeners_off_loopback(&[src("brain", path, planted)]);
+        assert_eq!(
+            (off.len(), seen),
+            (1, 1),
+            "{planted} passed the listener scan"
+        );
+    }
+    let fine = [src(
+        "brain-platform",
+        "crates/brain-platform/src/web.rs",
+        "TcpListener::bind((Ipv4Addr::LOCALHOST, 0)); TcpListener::bind(\"127.0.0.1:0\");",
+    )];
+    assert_eq!(listeners_off_loopback(&fine), (Vec::new(), 2));
+}
+
+/// Variables that replace what brain runs or how it waits, for tests. An installed brain never
+/// reads them.
+const DEBUG_ONLY: &[&str] = &[
+    "BRAIN_BROWSER",
+    "BRAIN_OPEN_WAIT_MS",
+    "BRAIN_TEST_NO_LISTEN",
+];
+
+/// Each read of a `DEBUG_ONLY` name must be behind `cfg!(debug_assertions)` on its own line or
+/// the line before. Returns each read that is not, and how many files name one.
+fn bare_debug_reads(sources: &[Source]) -> (Vec<String>, usize) {
+    let mut bare = Vec::new();
+    let mut files = 0;
+    for s in sources {
+        let lines: Vec<&str> = s.text.lines().collect();
+        let mut named = false;
+        for (i, line) in lines.iter().enumerate() {
+            for name in DEBUG_ONLY {
+                if !line.contains(&format!("\"{name}\"")) {
+                    continue;
+                }
+                named = true;
+                let before = i.checked_sub(1).map_or("", |b| lines[b]);
+                if !line.contains("cfg!(debug_assertions)")
+                    && !before.contains("cfg!(debug_assertions)")
+                {
+                    bare.push(format!("{}:{}: {name}", s.path, i + 1));
+                }
+            }
+        }
+        files += usize::from(named);
+    }
+    (bare, files)
+}
+
+#[test]
+fn brain_browser_is_read_in_debug_builds_only() {
+    let (bare, files) = bare_debug_reads(&repo_sources());
+    assert_eq!(bare, Vec::<String>::new());
+    assert!(
+        files > 0,
+        "no file names BRAIN_BROWSER, so the scan reads the wrong files"
+    );
+}
+
+#[test]
+fn the_debug_scan_catches_a_bare_read() {
+    let path = "crates/brain/src/a.rs";
+    for planted in [
+        "let b = std::env::var_os(\"BRAIN_BROWSER\");",
+        "let w = std::env::var(\"BRAIN_OPEN_WAIT_MS\").ok();",
+        "if std::env::var_os(\"BRAIN_TEST_NO_LISTEN\").is_some() {}",
+        "let on = cfg!(debug_assertions);\n\nlet b = std::env::var_os(\"BRAIN_BROWSER\");",
+    ] {
+        let (bare, files) = bare_debug_reads(&[src("brain", path, planted)]);
+        assert_eq!(
+            (bare.len(), files),
+            (1, 1),
+            "{planted} passed the debug scan"
+        );
+    }
+    let fine = [src(
+        "brain",
+        path,
+        "cfg!(debug_assertions)\n    .then(|| std::env::var_os(\"BRAIN_BROWSER\"))\n\
+         let w = cfg!(debug_assertions) && std::env::var_os(\"BRAIN_TEST_NO_LISTEN\").is_some();",
+    )];
+    assert_eq!(bare_debug_reads(&fine), (Vec::new(), 1));
+}

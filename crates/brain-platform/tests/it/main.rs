@@ -1,3 +1,4 @@
+mod browser;
 mod fs_frozen;
 mod ipc;
 #[cfg(target_os = "linux")]
@@ -7,6 +8,7 @@ mod screen_probe;
 mod screen_wayland;
 mod secret;
 mod user_only;
+mod web;
 
 use std::cell::RefCell;
 use std::fs;
