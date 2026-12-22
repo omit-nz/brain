@@ -1,449 +1,67 @@
 name: windows-update-proof
 
-# Temporary, and never merged: a Windows machine on a published release updates to v0.13.1, brain
-# starts there and the same search finds the same note. It reads releases and changes none.
+# Temporary, and never merged: a daemon of a published release, running on Windows, updates itself
+# to a signed release that is still a draft. It reads releases and changes none.
 
 on:
   push:
     branches: [test/windows-update-proof]
 
+env:
+  # The release run whose `signed` artifact holds the new release, and its Windows archive's SHA-256.
+  RELEASE_RUN: "50942656608"
+  SHA256: 469bc2ac4927c24074d19bd4cf12d57fe6abceebdb2314f1311b3fb03fc7c45d
+
 permissions:
   contents: read
-
-env:
-  GH_TOKEN: ${{ github.token }}
-  GH_REPO: ${{ github.repository }}
-  TARGET: x86_64-pc-windows-msvc
-  EXE: brain.exe
-  TO: 0.13.1
-  # scripts/install.ps1 as main had it on 2026-12-22.
-  INSTALLER: https://raw.githubusercontent.com/omit-nz/brain/105ee05f7b6da948fa7c04f9c9902857a540cb93/scripts/install.ps1
+  actions: read
 
 jobs:
-  # A first, then F, then the rest: each is reported as it ends, whatever the one before gave.
-  a:
-    name: ${{ matrix.name }}
+  proof:
+    name: ${{ matrix.where }}, ${{ matrix.from }} updates itself
     strategy:
+      fail-fast: false
       matrix:
-        include:
-          - name: A, 0.13.0 then brain update
-            from: 0.13.0
-            how: github
-            hops: 0.13.1
+        where: [windows-2025]
+        from: [0.11.1, 0.13.0]
     runs-on: windows-2025
-    timeout-minutes: 30
-    defaults: &bash
+    timeout-minutes: 40
+    defaults:
       run:
         shell: bash
-    env: &env
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
       FROM: ${{ matrix.from }}
-      HOPS: ${{ matrix.hops }}
-    steps: &steps
-      - &runtime
-        name: What the runner has of the Visual C++ runtime
+      HOLD: ${{ matrix.from == '0.13.0' && 'yes' || 'no' }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: The published old release and the signed new one
+        run: |
+          target=x86_64-pc-windows-msvc
+          mkdir -p kit/old kit/new signed
+          gh release download "v$FROM" -D kit/old -p "brain-$FROM-$target.tar.gz" -p SHA256SUMS
+          (cd kit/old && grep -F "$target" SHA256SUMS | sha256sum -c - && rm SHA256SUMS)
+          gh run download "$RELEASE_RUN" -n signed -D signed
+          mv signed/brain-*-"$target.tar.gz" kit/new/
+          name=$(ls kit/new)
+          echo "$SHA256 *kit/new/$name" | sha256sum -c -
+          to=${name#brain-}
+          echo "TO=${to%-"$target.tar.gz"}" >>"$GITHUB_ENV"
+          cp .github/windows-update-proof/* kit/
+      - name: On this runner
+        if: matrix.where == 'windows-2025'
+        run: |
+          kit=$(cygpath -m "$PWD/kit")
+          bash "$kit/proof.sh" "$kit" "$(cygpath -m "$RUNNER_TEMP")/proof" "$FROM" "$TO" "$HOLD" no
+      - name: On a Windows without the Visual C++ runtime
+        if: matrix.where == 'Server Core'
         shell: pwsh
         run: |
-          Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64' -ErrorAction SilentlyContinue |
-            Format-List Installed, Version
-          foreach ($n in 'msvcp140', 'msvcp140_1', 'vcruntime140', 'vcruntime140_1') {
-            $f = "$env:SystemRoot\System32\$n.dll"
-            if (Test-Path $f) { "$f $((Get-Item $f).VersionInfo.FileVersion)" } else { "$f is not there" }
-          }
-
-      - &shared
-        name: Shared steps
-        run: |
-          cat >"$RUNNER_TEMP/lib.sh" <<'LIB'
-          work=$(cygpath -m "$RUNNER_TEMP")/proof
-          export BRAIN_HOME=$(cygpath -w "$work/home")
-          current="$work/home/data/bin/brain-current"
-          brain="$current/$EXE"
-          fail() { echo "FAIL: $*" >&2; exit 1; }
-          # fetch <version> <target>: the published archive, checked against its release's sums.
-          fetch() {
-            mkdir -p "$work/dl/$1"
-            (
-              cd "$work/dl/$1"
-              gh release download "v$1" --clobber -p "brain-$1-$2.tar.gz" -p SHA256SUMS
-              grep -F "brain-$1-$2.tar.gz" SHA256SUMS | sha256sum -c -
-            )
-          }
-          # Every file under the install's parent folder, so what an update leaves is seen.
-          left_behind() { (cd "$current/.." && find . -type f -exec sha256sum {} +) || true; }
-          is_version() {
-            local v
-            v=$("$brain" --version) || fail "brain does not start"
-            echo "$v"
-            [[ $v == "brain $1 "* ]] || fail "expected $1"
-          }
-          # finds <path> <words>: a search for the words returns the note; prints its id.
-          finds() {
-            local note=$1 found
-            shift
-            found=$("$brain" search "$@" --json) || fail "search failed"
-            jq -er --arg p "$note" '.hits[] | select(.path == $p) | .id' <<<"$found" | tr -d '\r' ||
-              fail "a search for '$*' did not return $note: $found"
-          }
-          # The command docs/install.md gives, in the PowerShell every Windows has.
-          run_installer() {
-            MSYS2_ARG_CONV_EXCL='*' powershell -NoProfile -ExecutionPolicy Bypass -Command \
-              "& ([scriptblock]::Create((irm $INSTALLER))) $TO" || fail "install.ps1 exited $?"
-            left_behind
-            is_version "$TO"
-          }
-          LIB
-
-      - &published
-        name: v0.13.1 is published with a Windows file
-        run: |
-          gh api "repos/$GH_REPO/releases/tags/v$TO" --jq '.tag_name, .published_at, .assets[].name' |
-            tee "$RUNNER_TEMP/release.txt"
-          grep -qx "brain-$TO-$TARGET.tar.gz" "$RUNNER_TEMP/release.txt"
-
-      - &install
-        name: Install the published archive where brain install-dir says
-        if: matrix.from != ''
-        run: |
-          . "$RUNNER_TEMP/lib.sh"
-          mkdir -p "$work/unpacked"
-          fetch "$FROM" "$TARGET"
-          cd "$work/unpacked"
-          tar -xzf "../dl/$FROM/brain-$FROM-$TARGET.tar.gz"
-          ls -R "brain-$FROM"
-          dest=$(cygpath -m "$("./brain-$FROM/$EXE" install-dir)")
-          echo "install-dir: $dest"
-          [ "$dest" = "$current" ] || fail "expected $current"
-          mkdir -p "$(dirname "$dest")"
-          mv "brain-$FROM" "$dest"
-          is_version "$FROM"
-
-      - name: install.ps1, with nothing installed
-        if: matrix.how == 'installer' && matrix.from == ''
-        run: |
-          . "$RUNNER_TEMP/lib.sh"
-          [ ! -e "$work/home" ] || fail "this machine is not fresh"
-          run_installer
-
-      - &index
-        name: Index a made up vault and search it
-        run: |
-          . "$RUNNER_TEMP/lib.sh"
-          mkdir -p "$work/home/config" "$work/vault"
-          printf "vault = '%s'\nme = 'ci'\n" "$(cygpath -w "$work/vault")" >"$work/home/config/config.toml"
-          printf -- '---\ndate: 2026-01-01\n---\nThe spare key is under the blue pot.\n' >"$work/vault/spare-key.md"
-          # A test's counts are nobody's use of brain.
-          "$brain" usage off
-          # The model comes from its own host, which can refuse a runner for a while.
-          for _ in 1 2 3; do
-            "$brain" index | tee "$work/index.txt"
-            if grep -q '^1 embedded, 0 failed, 0 pending' "$work/index.txt"; then break; fi
-            echo "the note is not embedded yet"
-            sleep 30
-          done
-          grep -q '^1 embedded, 0 failed, 0 pending' "$work/index.txt" || fail "the note was not embedded"
-          finds spare-key.md spare key | tee "$work/id.txt"
-
-      - name: brain update, from the published releases
-        if: matrix.how == 'github'
-        run: |
-          . "$RUNNER_TEMP/lib.sh"
-          echo "GitHub API calls left to this address: $(curl -fsS https://api.github.com/rate_limit | jq -c .resources.core || true)"
-          for to in $HOPS; do
-            echo "== expecting $to"
-            "$brain" update --check
-            "$brain" update || fail "brain update exited $?"
-            left_behind
-            is_version "$to"
-            [ "$(finds spare-key.md spare key)" = "$(cat "$work/id.txt")" ] || fail "the note's id changed"
-            echo "$to finds the note under the same id"
-          done
-
-      - name: brain update, with 0.11.1 listed but its Windows file missing
-        if: matrix.how == 'folders'
-        run: |
-          . "$RUNNER_TEMP/lib.sh"
-          fetch 0.11.1 x86_64-unknown-linux-gnu
-          fetch 0.11.1 aarch64-apple-darwin
-          fetch "$TO" "$TARGET"
-          mkdir -p "$work/listed" "$work/unlisted"
-          cp "$work"/dl/0.11.1/*.tar.gz "$work/dl/$TO"/*.tar.gz "$work/listed/"
-          cp "$work/dl/$TO"/*.tar.gz "$work/unlisted/"
-          ls "$work/listed"
-          "$brain" update --check --from-dir "$work/listed" || echo "check exited $?"
-          # Recorded, not judged: this step says what happens.
-          code=0
-          "$brain" update --from-dir "$work/listed" || code=$?
-          echo "RESULT: brain update exited $code and left $("$brain" --version)"
-          finds spare-key.md spare key
-
-      - name: brain update, with no 0.11.1 release at all
-        if: matrix.how == 'folders'
-        run: |
-          . "$RUNNER_TEMP/lib.sh"
-          ls "$work/unlisted"
-          "$brain" update --check --from-dir "$work/unlisted"
-          "$brain" update --from-dir "$work/unlisted" || fail "brain update exited $?"
-          left_behind
-
-      - name: install.ps1, over the old install
-        if: matrix.how == 'installer' && matrix.from != ''
-        run: |
-          . "$RUNNER_TEMP/lib.sh"
-          run_installer
-
-      - name: After, 0.13.1 indexes, searches and runs its daemon
-        run: |
-          . "$RUNNER_TEMP/lib.sh"
-          is_version "$TO"
-          [ "$(finds spare-key.md spare key)" = "$(cat "$work/id.txt")" ] || fail "the note's id changed"
-          printf 'The boiler manual is in the hall drawer.\n' >"$work/vault/boiler.md"
-          "$brain" index | tee "$work/index.txt"
-          grep -q '^[1-9][0-9]* embedded, 0 failed, 0 pending' "$work/index.txt" || fail "0.13.1 did not embed"
-          finds boiler.md boiler manual
-          "$brain" status
-
-          "$brain" daemon >"$work/daemon.log" 2>&1 &
-          daemon=$!
-          trap 'kill $daemon 2>/dev/null || true; echo "== daemon log"; cat "$work/daemon.log"' EXIT
-          printf 'The ladder is behind the garden shed.\n' >"$work/vault/ladder.md"
-          for _ in $(seq 60); do
-            kill -0 "$daemon" 2>/dev/null || fail "the daemon stopped"
-            if (finds ladder.md garden ladder) 2>/dev/null; then seen=1; break; fi
-            sleep 2
-          done
-          [ -n "${seen:-}" ] || fail "the daemon did not index a new note within two minutes"
-          if command -v pwsh >/dev/null; then
-            pwsh -NoProfile -Command "Get-Process brain | ForEach-Object { \$_.Modules } | Where-Object { \$_.ModuleName -match 'msvcp140|vcruntime140|onnxruntime' } | ForEach-Object { \$_.FileName } | Sort-Object -Unique" || true
-          fi
-          [ "$(finds spare-key.md spare key)" = "$(cat "$work/id.txt")" ] || fail "the note's id changed"
-          echo "PASS: $("$brain" --version) starts, indexes, and finds the note first indexed by ${FROM:-this install}"
-
-  # An update while brain is running: its daemon, and in two jobs an AI app's `brain mcp` as well.
-  f:
-    needs: a
-    if: ${{ !cancelled() }}
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: F1, daemon running, brain update
-            from: 0.13.0
-            how: hand
-          - name: F2, daemon running, the daemon's own update at start
-            from: 0.13.0
-            how: daemon
-          - name: F3, daemon and brain mcp running, brain update
-            from: 0.13.0
-            how: hand
-            mcp: "yes"
-          - name: F4, daemon and brain mcp running, the daemon's own update at start
-            from: 0.13.0
-            how: daemon
-            mcp: "yes"
-    runs-on: windows-2025
-    timeout-minutes: 30
-    defaults: *bash
-    env:
-      FROM: ${{ matrix.from }}
-      HOW: ${{ matrix.how }}
-      MCP: ${{ matrix.mcp }}
-    steps:
-      - *runtime
-      - *shared
-      - name: Helpers for a running brain
-        run: |
-          cat >"$RUNNER_TEMP/procs.ps1" <<'PS'
-          # Every brain running: pid|parent|started|old or new|the file it runs from now|command.
-          # New is a process started after the installed brain.exe was unpacked, from that file.
-          param($Installed)
-          Add-Type -Namespace W -Name K -MemberDefinition '[DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern bool QueryFullProcessImageNameW(IntPtr h, uint f, System.Text.StringBuilder b, ref uint n);'
-          $made = (Get-Item -LiteralPath $Installed).CreationTimeUtc
-          $full = (Get-Item -LiteralPath $Installed).FullName
-          foreach ($c in Get-CimInstance Win32_Process -Filter "Name='brain.exe'") {
-            $p = Get-Process -Id $c.ProcessId -ErrorAction SilentlyContinue
-            if (-not $p) { continue }
-            $b = [Text.StringBuilder]::new(2048); $n = [uint32]2048
-            $path = if ([W.K]::QueryFullProcessImageNameW($p.Handle, 0, $b, [ref]$n)) { $b.ToString() } else { 'unknown' }
-            $age = if ($p.StartTime.ToUniversalTime() -gt $made -and $path -eq $full) { 'new' } else { 'old' }
-            '{0}|{1}|{2:HH:mm:ss.fff}|{3}|{4}|{5}' -f $c.ProcessId, $c.ParentProcessId, $p.StartTime, $age, $path, $c.CommandLine
-          }
-          PS
-          cat >"$RUNNER_TEMP/hold.py" <<'PY'
-          """Holds `brain mcp` open as an AI app does. A file q-<n> in the folder is a search to
-          ask; its reply goes to a-<n>. A file named stop closes stdin and waits for brain to go."""
-          import json, os, subprocess, sys, time
-          brain, folder = sys.argv[1:]
-          log = open(os.path.join(folder, "mcp.log"), "wb")
-          p = subprocess.Popen([brain, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
-          def send(m):
-              p.stdin.write(json.dumps({"jsonrpc": "2.0", **m}).encode() + b"\n")
-              p.stdin.flush()
-          def ask(i, method, params):
-              send({"id": i, "method": method, "params": params})
-              for line in p.stdout:
-                  m = json.loads(line)
-                  if m.get("id") == i and "method" not in m:
-                      return m
-              return {"gone": "brain mcp closed its output", "exit": p.wait()}
-          def put(name, text):
-              path = os.path.join(folder, name)
-              with open(path + ".part", "w", encoding="utf-8") as f:
-                  f.write(text)
-              os.replace(path + ".part", path)
-          hello = ask(0, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                                        "clientInfo": {"name": "proof", "version": "1"}})
-          send({"method": "notifications/initialized"})
-          put("a-0", json.dumps(hello.get("result", hello).get("serverInfo", hello)))
-          n = 1
-          while not os.path.exists(os.path.join(folder, "stop")):
-              q = os.path.join(folder, f"q-{n}")
-              if not os.path.exists(q):
-                  time.sleep(0.2)
-                  continue
-              words = open(q, encoding="utf-8").read().strip()
-              try:
-                  got = ask(n, "tools/call", {"name": "search_my_brain", "arguments": {"query": words}})
-              except OSError as e:
-                  got = {"gone": str(e), "exit": p.poll()}
-              put(f"a-{n}", json.dumps(got))
-              n += 1
-          p.stdin.close()
-          put("stopped", f"brain mcp exited {p.wait(30)}")
-          PY
-          cat >>"$RUNNER_TEMP/lib.sh" <<'LIB'
-          procs() { pwsh -NoProfile -File "$(cygpath -w "$RUNNER_TEMP/procs.ps1")" "$(cygpath -w "$brain")" | tr -d '\r' || true; }
-          mcp="$work/mcp"
-          asked=0
-          # asks <path> <words>: the open `brain mcp` answers a search with the note.
-          asks() {
-            local note=$1
-            shift
-            asked=$((asked + 1))
-            echo "$*" >"$mcp/q.part"
-            mv "$mcp/q.part" "$mcp/q-$asked"
-            for _ in $(seq 60); do [ -e "$mcp/a-$asked" ] && break; sleep 1; done
-            [ -e "$mcp/a-$asked" ] || { echo "no answer in a minute"; return 1; }
-            grep -qF "$note" "$mcp/a-$asked" || { head -c 600 "$mcp/a-$asked"; echo; return 1; }
-          }
-          # soon <path> <words>: the daemon indexes the note and a search finds it.
-          soon() {
-            for _ in $(seq 45); do
-              if (finds "$@") 2>/dev/null; then return; fi
-              sleep 2
-            done
-            echo "not found in 90 seconds"
-            return 1
-          }
-          red=0
-          pass() { echo "PASS: $*"; }
-          no() { echo "RED: $*"; red=1; }
-          LIB
-      - *published
-      - *install
-      - *index
-      - name: Update while brain is running
-        run: |
-          . "$RUNNER_TEMP/lib.sh"
-          same_id() { [ "$(finds spare-key.md spare key)" = "$(cat "$work/id.txt")" ]; }
-          logs() {
-            echo "== first daemon's log"; cat "$work/daemon.log" || true
-            echo "== second daemon's log"; cat "$work/again.log" 2>/dev/null || true
-            echo "== brain mcp's log"; cat "$mcp/mcp.log" 2>/dev/null || true
-          }
-          trap logs EXIT
-          mkdir -p "$work/none" "$mcp"
-          echo "== $FROM before the update"
-          left_behind
-          if [ "$MCP" = yes ]; then
-            python "$(cygpath -w "$RUNNER_TEMP/hold.py")" "$(cygpath -w "$brain")" "$(cygpath -w "$mcp")" &
-            if asks spare-key.md spare key; then pass "brain mcp $(cat "$mcp/a-0") answers"; else no "brain mcp does not answer before the update"; fi
-          fi
-          if [ "$HOW" = hand ]; then
-            # Its own check at start would take 0.13.1 first, so it is given an empty folder of releases.
-            "$brain" daemon --from-dir "$work/none" >"$work/daemon.log" 2>&1 &
-            for _ in $(seq 60); do
-              if grep -q '^pass 1' "$work/daemon.log" && "$brain" status | grep -q '^daemon: running'; then break; fi
-              sleep 1
-            done
-            "$brain" status | grep '^daemon: running' || fail "the $FROM daemon does not run"
-            echo "== running before"; procs
-            if "$brain" update; then pass "brain update exited 0"; else no "brain update exited $?"; fi
-          else
-            "$brain" daemon >"$work/daemon.log" 2>&1 &
-            for _ in $(seq 180); do
-              if grep -qE '^installed brain|^update failed' "$work/daemon.log"; then break; fi
-              sleep 1
-            done
-            if grep "^installed brain $TO; starting it" "$work/daemon.log"; then pass "the daemon installed $TO by itself"; else no "the daemon did not install $TO"; fi
-            sleep 10
-          fi
-          if (is_version "$TO"); then pass "the installed brain is $TO"; else no "the installed brain is not $TO"; fi
-          echo "== running after"; procs | tee "$work/after.txt"
-          [ -s "$work/after.txt" ] || no "the proof could not list the running brains"
-          echo "== files after, brain running"; left_behind
-          if awk -F'|' '$4 == "new" && $6 ~ / daemon/' "$work/after.txt" | grep -q .; then
-            pass "the running daemon is $TO"
-          else
-            no "no daemon started from $TO is running"
-          fi
-
-          if same_id; then pass "the old note is found, same id"; else no "the old note is not found"; fi
-          printf 'The ladder is behind the garden shed.\n' >"$work/vault/ladder.md"
-          if soon ladder.md garden ladder; then pass "a new note is found"; else no "a new note is not found"; fi
-          if [ "$MCP" = yes ]; then
-            if asks spare-key.md spare key; then pass "the open brain mcp finds the old note"; else no "the open brain mcp does not find the old note"; fi
-            if asks ladder.md garden ladder; then pass "the open brain mcp finds the new note"; else no "the open brain mcp does not find the new note"; fi
-          fi
-
-          echo "== brain stopped and its daemon started again by hand"
-          touch "$mcp/stop"
-          if [ "$MCP" = yes ]; then sleep 5; cat "$mcp/stopped" && echo || echo "brain mcp is still there"; fi
-          MSYS2_ARG_CONV_EXCL='*' taskkill /F /IM "$EXE" || true
-          sleep 3
-          "$brain" daemon >"$work/again.log" 2>&1 &
-          sleep 10
-          procs | tee "$work/again.txt"
-          if awk -F'|' '$4 == "new" && $6 ~ / daemon/' "$work/again.txt" | grep -q .; then pass "a daemon started again is $TO"; else no "a daemon started again is not $TO"; fi
-          printf 'The boiler manual is in the hall drawer.\n' >"$work/vault/boiler.md"
-          if same_id && soon ladder.md garden ladder && soon boiler.md boiler manual; then pass "it finds the old notes and a new one"; else no "after a restart a note is not found"; fi
-          echo "== files after the restart"; left_behind
-          for d in "$current"/../.tmp*; do
-            [ -e "$d" ] || continue
-            du -sh "$d"
-            if rm -rf "$d"; then echo "$d is left behind, and can be deleted now"; else echo "$d is left behind, and cannot be deleted"; fi
-          done
-          MSYS2_ARG_CONV_EXCL='*' taskkill /F /IM "$EXE" || true
-          exit $red
-
-  rest:
-    needs: f
-    if: ${{ !cancelled() }}
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: B, 0.11.1 then brain update
-            from: 0.11.1
-            how: github
-            hops: 0.13.1
-          # The same minor comes first, so this one takes two updates.
-          - name: C, 0.11.0 then brain update twice
-            from: 0.11.0
-            how: github
-            hops: 0.11.1 0.13.1
-          # From folders, not GitHub: 0.11.1 with no Windows file, then no 0.11.1 at all.
-          - name: C second run, 0.11.0 with no Windows file for 0.11.1
-            from: 0.11.0
-            how: folders
-          - name: D, install.ps1 0.13.1 on a fresh machine
-            how: installer
-          - name: E, 0.11.0 then install.ps1 0.13.1 over it
-            from: 0.11.0
-            how: installer
-    runs-on: windows-2025
-    timeout-minutes: 30
-    defaults: *bash
-    env: *env
-    steps: *steps
+          Start-Service docker
+          docker run --rm -v "${PWD}\kit:C:\kit" -v "C:\Program Files\Git:C:\git:ro" `
+            mcr.microsoft.com/windows/servercore:ltsc2025 C:\git\bin\bash.exe -l C:/kit/proof.sh `
+            C:/kit C:/proof $env:FROM $env:TO $env:HOLD yes
+          exit $LASTEXITCODE
