@@ -157,6 +157,24 @@ impl Mcp {
         m
     }
 
+    /// The id the next request will be sent with.
+    #[cfg(unix)]
+    pub(crate) fn next_id(&self) -> u64 {
+        self.next
+    }
+
+    /// Every line the server writes from here until its output closes.
+    #[cfg(unix)]
+    pub(crate) fn read_until_closed(&mut self) -> Vec<Value> {
+        let mut said = Vec::new();
+        let mut line = String::new();
+        while self.stdout.read_line(&mut line).unwrap_or(0) > 0 {
+            said.push(serde_json::from_str(&line).unwrap_or_else(|_| json!(line)));
+            line.clear();
+        }
+        said
+    }
+
     /// `send_call`, to a server that may already have exited: a call it cannot take is not sent.
     pub(crate) fn send_call_if_open(&mut self, tool: &str, args: Value) {
         let id = self.next;
@@ -3348,7 +3366,8 @@ fn a_first_call_before_setup_carries_no_brief() {
 /// with "stand-in ok", writing what it was started with and asked into its own folder. Flags
 /// make it crash at start, refuse to start, exit at the lists and calls numbered in `FAIL_AT`,
 /// hang, stop reading, write a line that is not JSON or an error, ignore its stdin closing, or
-/// send a notification and a request of its own before it answers.
+/// send a notification and a request of its own before it answers, or take `SLOW_CALL` seconds
+/// over each call.
 #[cfg(unix)]
 const STAND_IN: &str = r#"echo "$$" > "$STAND_IN_DIR/child.pid"
 spawns=$(( $(cat "$STAND_IN_DIR/spawns.count" 2>/dev/null || echo 0) + 1 ))
@@ -3379,6 +3398,7 @@ while IFS= read -r line; do
       n=$(( $(cat "$STAND_IN_DIR/calls.count" 2>/dev/null || echo 0) + 1 ))
       echo "$n" > "$STAND_IN_DIR/calls.count"
       case " ${FAIL_AT:-} " in *" $n "*) exit 1 ;; esac
+      [ -n "${SLOW_CALL:-}" ] && sleep "$SLOW_CALL"
       [ "${HANG_CALL:-0}" = "1" ] && { trap "" TERM PIPE; exec sleep 60; }
       [ "${GARBAGE:-0}" = "1" ] && printf 'not json\n'
       if [ "${CALL_ERROR:-0}" = "1" ]; then
@@ -3403,7 +3423,7 @@ exit 0
 /// Puts the stand-in in place of the installed brain the way an update does, renamed over it
 /// whole, with its folder and flags written into it so each version keeps its own.
 #[cfg(unix)]
-fn install_stand_in(bin: &Path, state: &Path, flags: &[(&str, &str)]) {
+pub(crate) fn install_stand_in(bin: &Path, state: &Path, flags: &[(&str, &str)]) {
     use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(state).unwrap();
     let mut script = format!("#!/bin/sh\nSTAND_IN_DIR='{}'\n", state.display());
@@ -3422,16 +3442,23 @@ fn install_stand_in(bin: &Path, state: &Path, flags: &[(&str, &str)]) {
 /// `bin` folder.
 #[cfg(unix)]
 fn installed_server(h: &Home, env: &[(&str, &str)], extra: &[&str]) -> (Mcp, PathBuf) {
+    let (exe, bin) = installed_brain(h);
+    (Mcp::from_exe(&exe, h, "other", env, extra), bin)
+}
+
+/// This build, put where a managed install keeps brain, and that install's `bin` folder.
+#[cfg(unix)]
+pub(crate) fn installed_brain(h: &Home) -> (PathBuf, PathBuf) {
     let bin = h.home.path().join("data/bin");
     let current = bin.join("brain-current");
     fs::create_dir_all(&current).unwrap();
     let exe = current.join(brain::update::exe_name());
     fs::copy(crate::built(), &exe).unwrap();
-    (Mcp::from_exe(&exe, h, "other", env, extra), bin)
+    (exe, bin)
 }
 
 #[cfg(unix)]
-fn read(dir: &Path, file: &str) -> String {
+pub(crate) fn read(dir: &Path, file: &str) -> String {
     fs::read_to_string(dir.join(file))
         .unwrap_or_default()
         .trim()
@@ -3439,7 +3466,7 @@ fn read(dir: &Path, file: &str) -> String {
 }
 
 #[cfg(unix)]
-fn alive(dir: &Path) -> bool {
+pub(crate) fn alive(dir: &Path) -> bool {
     std::process::Command::new("kill")
         .args(["-0", &read(dir, "child.pid")])
         .stderr(Stdio::null())

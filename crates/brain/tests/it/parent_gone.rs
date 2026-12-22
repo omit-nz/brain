@@ -13,6 +13,8 @@ use serde_json::json;
 use super::Home;
 use super::calls::{db, one_note, written};
 use super::mcp::{Mcp, indexed};
+#[cfg(unix)]
+use super::mcp::{alive as stand_in_alive, install_stand_in, installed_brain, read};
 
 /// A helper looks at its parent every 2 s, so a working one ends about 2 s after its parent and a
 /// broken one never does. 20 s is ten looks: a loaded runner has that much slack, and a run that
@@ -43,7 +45,10 @@ enum Shape {
     /// Under a shell, its output thrown away.
     Parent,
     /// Under a shell that an app started, as the plugin runs `brain listen`: the app is killed.
+    #[cfg(unix)]
     Shell,
+    /// Under a shell, an app, whose own parent has gone before the helper starts.
+    Launched,
     /// Under a shell, its output the test's to read.
     Speaking,
 }
@@ -54,6 +59,7 @@ impl Orphan {
     }
 
     /// `start`, with a shell between the helper and the process the test kills.
+    #[cfg(unix)]
     pub(crate) fn through_a_shell(command: &Command) -> Orphan {
         Orphan::held(command, Shape::Shell)
     }
@@ -67,7 +73,11 @@ impl Orphan {
 
     /// A server spoken to by the test through its parent, as an AI app runs `brain mcp`.
     fn speaking(command: &Command, err: &Path, modelled: Option<PathBuf>) -> (Orphan, Mcp) {
-        let err = fs::File::create(err).unwrap().into();
+        Orphan::speaking_to(command, fs::File::create(err).unwrap().into(), modelled)
+    }
+
+    /// `speaking`, its stderr `err`.
+    fn speaking_to(command: &Command, err: Stdio, modelled: Option<PathBuf>) -> (Orphan, Mcp) {
         let (orphan, top, input, output) = Orphan::spawn(command, Shape::Speaking, err);
         (orphan, Mcp::attach(top, input, output, modelled))
     }
@@ -120,7 +130,11 @@ impl Orphan {
             None => kill(self.top),
         }
         if let Some(wrapper) = self.wrapper {
-            assert!(alive(wrapper), "the shell went with the app");
+            // The helper can see its app gone and end, and its shell with it, before this looks.
+            // The shell is looked at first: one gone while the helper is still there went with
+            // the app.
+            let shell_there = alive(wrapper);
+            assert!(shell_there || !self.alive(), "the shell went with the app");
         }
     }
 
@@ -164,10 +178,16 @@ impl Drop for Orphan {
 /// A shell that starts `command` in the background on its own input, says the ids it started,
 /// and waits. A background job's input is /dev/null unless it is named, so it is passed on by
 /// hand. With `Shape::Shell` a second shell sits between, waiting on the helper as the monitor's
-/// `sh -c` does.
+/// `sh -c` does. With `Shape::Launched` the first shell exits at once, and the second, given its
+/// id, starts the helper once it is no longer that shell's child.
 #[cfg(unix)]
 fn shell(command: &Command, shape: Shape) -> Command {
     let script = match shape {
+        Shape::Launched => concat!(
+            r#"exec 3<&0; sh -c 't=$1; shift; while [ "$(ps -o ppid= -p $$ | tr -d " ")" = "$t" ]; "#,
+            r#"do sleep 0.05; done; echo shell $$; exec 4<&0; "$@" <&4 4<&- >/dev/null 2>&1 & "#,
+            r#"echo helper $!; exec 4<&-; wait' sh "$$" "$@" <&3 3<&- & exec 3<&-"#
+        ),
         Shape::Parent => {
             r#"exec 3<&0; "$@" <&3 3<&- >/dev/null 2>&1 & echo helper $!; exec 3<&-; wait"#
         }
@@ -191,7 +211,8 @@ fn shell(command: &Command, shape: Shape) -> Command {
 fn started(_: &Child, output: &mut BufReader<ChildStdout>, shape: Shape) -> (Option<u32>, u32) {
     use std::io::BufRead;
     let (mut wrapper, mut helper) = (None, None);
-    while helper.is_none() || (shape == Shape::Shell && wrapper.is_none()) {
+    let between = matches!(shape, Shape::Shell | Shape::Launched);
+    while helper.is_none() || (between && wrapper.is_none()) {
         let mut line = String::new();
         assert!(
             output.read_line(&mut line).unwrap() > 0,
@@ -221,23 +242,38 @@ fn kill(pid: u32) {
     let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
 }
 
-/// `cmd` runs `command` as its child, which inherits its input and output. With `Shape::Shell` a
-/// second `cmd` sits between, waiting on the helper.
+/// `cmd` runs `command` as its child, which inherits its input. Its output is the test's to read
+/// only with `Shape::Speaking`, and thrown away otherwise. With `Shape::Launched` the first `cmd`
+/// starts a second one, which runs the helper, and exits at once. The line is quoted by hand, for
+/// `cmd /s /c` keeps it as given: each word in quotes, so spaces and `&`, `^` or `)` are kept, and
+/// `%` and `"`, which quotes do not keep, refused.
 #[cfg(windows)]
 fn shell(command: &Command, shape: Shape) -> Command {
+    use std::os::windows::process::CommandExt;
+    let line = std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(|word| {
+            let word = word.to_str().expect("a word cmd can be given");
+            assert!(!word.contains(['%', '"']), "cmd cannot be given {word:?}");
+            format!("\"{word}\"")
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let body = match shape {
+        Shape::Speaking => line,
+        Shape::Parent => format!("{line} >NUL 2>&1"),
+        Shape::Launched => format!("start \"\" /b cmd /d /s /c \"{line} >NUL 2>&1\""),
+    };
     let mut cmd = Command::new("cmd");
-    cmd.args(["/d", "/c"]);
-    if shape == Shape::Shell {
-        cmd.args(["cmd", "/d", "/c"]);
-    }
-    cmd.arg(command.get_program()).args(command.get_args());
+    cmd.raw_arg(format!("/d /s /c \"{body}\""));
     cmd
 }
 
-/// Windows has no `$!`, so each child is found by its parent's id.
+/// Windows has no `$!`, so each child is found by its parent's id, which Windows keeps after the
+/// parent has gone.
 #[cfg(windows)]
 fn started(top: &Child, _: &mut BufReader<ChildStdout>, shape: Shape) -> (Option<u32>, u32) {
-    let wrapper = (shape == Shape::Shell).then(|| child_of(top.id(), "cmd.exe"));
+    let wrapper = (shape == Shape::Launched).then(|| child_of(top.id(), "cmd.exe"));
     let helper = child_of(wrapper.unwrap_or(top.id()), "brain.exe");
     (wrapper, helper)
 }
@@ -305,7 +341,9 @@ fn a_listener_ends_when_its_parent_is_gone() {
 }
 
 /// The plugin's monitor runs `brain listen` through a shell, which waits on it and outlives the
-/// app: the listener ends with the app all the same.
+/// app: the listener ends with the app all the same. Not on Windows, which watches the parent
+/// alone.
+#[cfg(unix)]
 #[test]
 fn a_listener_started_through_a_shell_ends_when_the_app_is_gone() {
     let h = Home::new();
@@ -313,6 +351,25 @@ fn a_listener_started_through_a_shell_ends_when_the_app_is_gone() {
     let mut listen = h.command();
     listen.arg("listen").env("CLAUDE_CODE_SESSION_ID", "s1");
     Orphan::through_a_shell(&listen).ends_with_its_parent("brain listen under a shell", BOUND);
+}
+
+/// An app's own parent can be gone before the app starts a listener, a launcher that has done its
+/// work. Windows keeps the ids of processes that have ended, and once took that for the app going,
+/// so the listener ended as it began: it listens until the app goes.
+#[test]
+fn a_listener_whose_apps_launcher_has_gone_listens_until_the_app_goes() {
+    let h = Home::new();
+    h.init();
+    let mut listen = h.command();
+    listen.arg("listen").env("CLAUDE_CODE_SESSION_ID", "s1");
+    let orphan = Orphan::held(&listen, Shape::Launched);
+    std::thread::sleep(SETTLED);
+    assert!(
+        orphan.alive(),
+        "brain listen ended with its app still there"
+    );
+    kill(orphan.wrapper.expect("the app"));
+    assert!(orphan.ends_within(BOUND), "brain listen outlived its app");
 }
 
 /// Before setup, with no session, a listener only waits for its reader, and still ends.
@@ -416,14 +473,7 @@ fn a_call_arriving_after_the_parent_is_gone_is_not_begun() {
     orphan.lose_parent();
     // Sent once the server says it is closing, not after a fixed time a loaded runner can
     // outlast; the running save still has seconds of its pause left.
-    let end = Instant::now() + BOUND;
-    while !fs::read_to_string(&err)
-        .unwrap_or_default()
-        .contains("has gone; finishing the calls running")
-    {
-        assert!(Instant::now() < end, "the server never said it was closing");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    closing(&err);
     m.send_call_if_open("capture", json!({"text": "Quotes hold for 30 days."}));
     assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
     assert_eq!(h.inbox().len(), 1, "{:?}", h.inbox());
@@ -445,5 +495,149 @@ fn a_call_that_never_ends_does_not_hold_a_server_past_its_bound() {
     assert!(
         orphan.ends_within(Duration::from_secs(46)),
         "a call held the server past its bound"
+    );
+}
+
+/// Waits for the server writing to `err` to say it is closing.
+fn closing(err: &Path) {
+    let end = Instant::now() + BOUND;
+    while !fs::read_to_string(err)
+        .unwrap_or_default()
+        .contains("has gone; no new call starts")
+    {
+        assert!(Instant::now() < end, "the server never said it was closing");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A server run from the installed brain and spoken to through its parent, the install's `bin`
+/// folder, and the server's stderr.
+#[cfg(unix)]
+fn installed(h: &Home, env: &[(&str, &str)]) -> (Orphan, Mcp, PathBuf, PathBuf) {
+    let (exe, bin) = installed_brain(h);
+    let (command, err, modelled) = Mcp::command(&exe, h, "other", env, &[], "mcp.err");
+    let (orphan, m) = Orphan::speaking(&command, &err, modelled);
+    (orphan, m, bin, err)
+}
+
+/// The newer brain an update put in place, which a server hands its calls to, is ended with the
+/// server when the parent goes, even one that does not end when its input closes.
+#[cfg(unix)]
+#[test]
+fn a_newer_brain_calls_are_handed_to_ends_with_a_server_whose_parent_goes() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    let (mut orphan, mut m, bin, _) = installed(&h, &[]);
+    let newer = h.home.path().join("stubborn");
+    install_stand_in(&bin, &newer, &[("IGNORE_EOF", "1")]);
+    assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
+    orphan.lose_parent();
+    assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
+    assert!(
+        !stand_in_alive(&newer),
+        "the newer brain outlived the server"
+    );
+}
+
+/// Input that ends as the parent goes, as when an app quits: the server's own end, which gives a
+/// newer brain a moment to go before it kills it, is not cut short by the watch on the parent.
+#[cfg(unix)]
+#[test]
+fn a_newer_brain_is_ended_when_input_ends_as_the_parent_goes() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    // Longer than the server takes to see its parent gone.
+    let (mut orphan, mut m, bin, _) = installed(&h, &[("BRAIN_TEST_MCP_CHILD_GRACE_MS", "6000")]);
+    let newer = h.home.path().join("stubborn");
+    install_stand_in(&bin, &newer, &[("IGNORE_EOF", "1")]);
+    assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
+    m.hang_up();
+    orphan.lose_parent();
+    assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
+    assert!(
+        !stand_in_alive(&newer),
+        "the newer brain outlived the server"
+    );
+}
+
+/// A call handed to the newer brain is a call running: one in flight when the parent goes is
+/// answered before the server ends, and one that arrives once it is closing is never handed on.
+#[cfg(unix)]
+#[test]
+fn a_call_handed_on_is_answered_and_none_is_handed_on_once_closing() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    let (mut orphan, mut m, bin, err) = installed(&h, &[]);
+    let newer = h.home.path().join("slow");
+    // Longer than the server takes to see its parent gone.
+    install_stand_in(&bin, &newer, &[("SLOW_CALL", "4")]);
+    let first = m.next_id();
+    m.send_call("room_own", json!({}));
+    let end = Instant::now() + BOUND;
+    while read(&newer, "calls.count") != "1" {
+        assert!(Instant::now() < end, "the call was not handed on");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    orphan.lose_parent();
+    closing(&err);
+    m.send_call_if_open("room_own", json!({}));
+    let said = m.read_until_closed();
+    assert!(
+        said.iter()
+            .any(|r| r["id"] == first && r["result"]["content"][0]["text"] == "stand-in ok"),
+        "{said:?}"
+    );
+    assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
+    assert_eq!(read(&newer, "calls.count"), "1");
+}
+
+/// A server whose stderr is a pipe that something holds and nothing drains still ends when its
+/// parent goes: what it says as it closes cannot hold it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_server_whose_stderr_is_full_still_ends_when_its_parent_goes() {
+    use std::io::{ErrorKind, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    #[cfg(target_os = "linux")]
+    const NONBLOCK: i32 = 0o4000;
+    #[cfg(target_os = "macos")]
+    const NONBLOCK: i32 = 0x0004;
+    let h = Home::new();
+    h.init();
+    let fifo = h.home.path().join("err.fifo");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    // Held and never read. Opened first, so the opens to write to it do not wait.
+    let _reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    let err = fs::OpenOptions::new().write(true).open(&fifo).unwrap();
+    let (command, _, modelled) =
+        Mcp::command(&crate::built(), &h, "claude-code", &[], &[], "mcp.err");
+    let (mut orphan, mut m) = Orphan::speaking_to(&command, err.into(), modelled);
+    m.text("room_list", json!({}));
+    // Filled through an open of its own, which alone does not wait.
+    let mut fill = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    for size in [4096, 1] {
+        loop {
+            match fill.write(&vec![b'.'; size]) {
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+    orphan.lose_parent();
+    assert!(
+        orphan.ends_within(BOUND),
+        "brain mcp outlived its parent, held by its stderr"
     );
 }
