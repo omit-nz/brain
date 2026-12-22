@@ -127,7 +127,8 @@ impl Rules {
         let folders = doc.parent().into_iter().flat_map(Path::components);
         let client = folders.into_iter().any(|c| match c {
             Component::Normal(name) => {
-                let name = name.to_string_lossy();
+                // A slug folder writes a name's spaces as - or _.
+                let name = name.to_string_lossy().replace(['-', '_'], " ");
                 self.clients.iter().any(|client| names(&name, client))
             }
             _ => false,

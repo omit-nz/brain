@@ -138,7 +138,7 @@ fn a_stretch_closes_on_idle_pause_and_lock() {
         assert_ne!(run.at(40, &titled("quote.md")), b, "{gated:?}");
     }
     // A window gated or dropped is another window, which closes nothing before two minutes.
-    for gated in [Gated::Password, Gated::Changed] {
+    for gated in [Gated::Password, Gated::Changed, Gated::NoTitle] {
         let mut run = Run::new();
         let a = run.at(0, &titled("plan.md"));
         run.gated(10, gated.clone());

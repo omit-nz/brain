@@ -50,10 +50,11 @@ fn name(g: &Gated) -> &'static str {
         Gated::Folder => "Folder",
         Gated::NoAddress => "NoAddress",
         Gated::Changed => "Changed",
+        Gated::NoTitle => "NoTitle",
     }
 }
 
-const EVERY: usize = 18;
+const EVERY: usize = 19;
 
 struct Case {
     what: &'static str,
@@ -149,7 +150,7 @@ fn cases() -> Vec<Case> {
     c.probe.browser_url = [Some("https://portal.tuiglass.example/invoices".into())].into();
     out.push(c);
     // A title that cannot be read could hold a never client or folder.
-    let mut c = case("unreadable title", editor(), Gated::Unreadable, 3);
+    let mut c = case("no title", editor(), Gated::NoTitle, 3);
     c.probe.window_title = [None].into();
     out.push(c);
     let mut c = case("changed", editor(), Gated::Changed, 5);
@@ -238,6 +239,11 @@ fn a_window_changed_mid_read_drops_the_sample() {
 
     let mut p = probe(editor());
     p.frontmost = [Some(app(editor())), None].into();
+    assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Changed));
+
+    // A window with no id cannot be told from another window of its app.
+    let mut p = probe(editor());
+    p.window_id = [None, None].into();
     assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Changed));
 }
 
@@ -350,7 +356,13 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
     )
     .unwrap();
     std::fs::write(root.join("Private Letters/a.txt"), "x").unwrap();
-    for dir in ["Tui Glassworks", "work/tui glassworks 2026", "Kea Joinery"] {
+    for dir in [
+        "Tui Glassworks",
+        "work/tui glassworks 2026",
+        "work/tui-glassworks",
+        "work/Tui_Glassworks",
+        "Kea Joinery",
+    ] {
         std::fs::create_dir_all(root.join(dir)).unwrap();
     }
     std::fs::create_dir_all(root.join("broken")).unwrap();
@@ -378,6 +390,8 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
         // Named for a never client, with only the file's name in the title.
         ("Tui Glassworks/quote.txt", true),
         ("work/tui glassworks 2026/plan.txt", true),
+        ("work/tui-glassworks/quote.txt", true),
+        ("work/Tui_Glassworks/quote.txt", true),
         ("Kea Joinery/quote.txt", false),
         ("open/plain.md", false),
         ("open/missing.md", true),

@@ -35,7 +35,6 @@ pub enum Gated {
     Paused,
     NoTray,
     OtherCapturer,
-    /// The rules, or the window's title, could not be read.
     Unreadable,
     Locked,
     Idle,
@@ -51,8 +50,12 @@ pub enum Gated {
     Client,
     Folder,
     NoAddress,
-    /// The window changed while it was read, or none was in front: the sample is dropped.
+    /// The window changed while it was read, none was in front, or it has no id to tell it
+    /// from another window of its app: the sample is dropped.
     Changed,
+    /// The window has no title, or one the probe could not read, which could name a never
+    /// client or folder. A splash or a palette often has none, so it does not stop capture.
+    NoTitle,
 }
 
 fn gate(gated: bool, why: Gated) -> Result<(), Gated> {
@@ -86,8 +89,7 @@ pub fn read(
     let privacy = probe.privacy(&app);
     let web = probe.web_area(&app);
     let document = probe.document(&app);
-    // A title that cannot be read could name a never client or folder.
-    let title = title.ok_or(Gated::Unreadable)?;
+    let title = title.ok_or(Gated::NoTitle)?;
     gate(password, Gated::Password)?;
     gate(privacy == Privacy::Private, Gated::Private)?;
     gate(privacy == Privacy::Unknown, Gated::UnknownPrivacy)?;
@@ -113,7 +115,9 @@ pub fn read(
     let id_again = probe.window_id(&app);
     let password = probe.password_present(&app);
     let same = again.is_some_and(|f| f.pid == app.pid && f.bundle_id == app.bundle_id);
-    gate(!same || id_again != window_id, Gated::Changed)?;
+    // A window with no id cannot be told from another window of its app.
+    let changed = !same || window_id.is_none() || id_again != window_id;
+    gate(changed, Gated::Changed)?;
     gate(password, Gated::Password)?;
     Ok(Window {
         app,
