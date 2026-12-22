@@ -155,7 +155,7 @@ pub(super) fn load(service: &Service, item: Item) -> io::Result<()> {
     let file = service.file(item);
     let file = file.to_string_lossy();
     service.run(&["/create", "/tn", name(item), "/xml", &file, "/f"])?;
-    restart(service, item).map(drop)
+    restart(service, item, true).map(drop)
 }
 
 pub(super) fn unload(service: &Service, item: Item) -> io::Result<()> {
@@ -169,12 +169,12 @@ pub(super) fn unload(service: &Service, item: Item) -> io::Result<()> {
     remove(&service.file(item))
 }
 
-/// Ends the task and waits until it has stopped. `Ok(false)` when there is no such task.
+/// Ends the task and waits until it has stopped. `Ok(false)` when it does not run.
 pub(super) fn end(service: &Service, item: Item) -> io::Result<bool> {
-    if query(service, item)?.is_none() {
+    if !running(service, item)? {
         return Ok(false);
     }
-    // Ending one that is not running fails, and leaves nothing to wait for.
+    // It may stop by itself first, and then there is nothing to end.
     let ended = service.run(&["/end", "/tn", name(item)]);
     let by = Instant::now() + STOPS_WITHIN;
     while running(service, item)? {
@@ -188,9 +188,10 @@ pub(super) fn end(service: &Service, item: Item) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Only once it has stopped: `IgnoreNew` drops a run of a task that still runs, and says nothing.
-pub(super) fn restart(service: &Service, item: Item) -> io::Result<bool> {
-    if !end(service, item)? {
+/// Runs again a task that runs, or that brain `ended`: one the person quit stays quit. Only once it
+/// has stopped: `IgnoreNew` drops a run of a task that still runs, and says nothing.
+pub(super) fn restart(service: &Service, item: Item, ended: bool) -> io::Result<bool> {
+    if !end(service, item)? && !ended {
         return Ok(false);
     }
     service.run(&["/run", "/tn", name(item)])?;

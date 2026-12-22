@@ -82,7 +82,7 @@ pub(crate) fn restart_daemon(dirs: &Dirs) -> bool {
         start_daemon(dirs);
         return false;
     }
-    let restarted = restart(Item::Daemon);
+    let restarted = restart(Item::Daemon, false);
     match &restarted {
         Ok(true) => println!("brain's daemon restarted."),
         Ok(false) => println!(
@@ -93,8 +93,8 @@ pub(crate) fn restart_daemon(dirs: &Dirs) -> bool {
     restarted.unwrap_or(false)
 }
 
-fn restart(item: Item) -> anyhow::Result<bool> {
-    Ok(items()?.restart_if_loaded(item)?)
+fn restart(item: Item, ended: bool) -> anyhow::Result<bool> {
+    Ok(items()?.restart_if_loaded(item, ended)?)
 }
 
 fn say_not_restarted(what: &str, e: &anyhow::Error) {
@@ -125,14 +125,14 @@ pub(crate) fn end_for_update(
     (before, ended)
 }
 
-/// Restarts each of `which` that is loaded, after an update.
-pub(crate) fn restart_after_update(which: impl IntoIterator<Item = Item>) {
-    for item in which {
+/// Restarts each of `which` that is loaded or that the update `ended`.
+pub(crate) fn restart_after_update(which: &[Item], ended: &[Item]) {
+    for &item in which {
         let what = match item {
             Item::Daemon => "daemon",
             Item::Tray => "tray",
         };
-        match restart(item) {
+        match restart(item, ended.contains(&item)) {
             Ok(true) => println!("restarted the {what}"),
             Ok(false) => {}
             Err(e) => say_not_restarted(what, &e),

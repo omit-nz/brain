@@ -494,11 +494,13 @@ fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Optio
         }
         None => update::newer(|| update::GitHub, &trust, &current, version, before),
     };
-    if matches!(installed, Ok(Some(_))) {
-        login::restart_after_update([Item::Tray]);
+    let ended: Vec<Item> = ended.try_iter().collect();
+    let again: &[Item] = if matches!(installed, Ok(Some(_))) {
+        &[Item::Tray]
     } else {
-        login::restart_after_update(ended.try_iter());
-    }
+        &ended
+    };
+    login::restart_after_update(again, &ended);
     installed
         .map_err(|e| {
             eprintln!("{}", terminal(&format!("update failed: {e:#}")));

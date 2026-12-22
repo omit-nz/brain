@@ -138,14 +138,15 @@ impl Service {
 
     /// Restarts the item when this home has it and it is loaded; `Ok(false)` when either is
     /// missing. The system knows an item by its name alone, so a brain in a home with no item of
-    /// its own would otherwise restart the person's.
-    pub fn restart_if_loaded(&self, item: Item) -> io::Result<bool> {
+    /// its own would otherwise restart the person's. One that `end_for_update` ended is not loaded,
+    /// so the caller says it `ended` it.
+    pub fn restart_if_loaded(&self, item: Item, ended: bool) -> io::Result<bool> {
         if !self.has(item)? {
             return Ok(false);
         }
         let restarted = match OS {
             Os::Launchd => launchd::restart(self, item),
-            Os::Schtasks => schtasks::restart(self, item),
+            Os::Schtasks => schtasks::restart(self, item, ended),
             Os::Systemd => systemd::restart(self, item),
         };
         restarted.map_err(|e| io::Error::other(format!("{e}; `brain start` tries again")))

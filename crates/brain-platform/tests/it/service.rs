@@ -127,7 +127,7 @@ fn a_task_is_run_again_only_once_it_has_stopped() {
         stub.calls();
         match again {
             "start" => stub.start(Item::Daemon).unwrap(),
-            _ => assert!(stub.items().restart_if_loaded(Item::Daemon).unwrap()),
+            _ => assert!(stub.items().restart_if_loaded(Item::Daemon, false).unwrap()),
         }
         let calls = stub.calls();
         let at = |verb: &str| calls.iter().position(|c| c.starts_with(verb)).unwrap();
@@ -147,8 +147,56 @@ fn a_task_that_does_not_stop_is_said_and_not_run() {
     let stub = Stub::new(&task(false));
     stub.start(Item::Daemon).unwrap();
     stub.calls();
-    let failed = stub.items().restart_if_loaded(Item::Daemon).unwrap_err();
+    let failed = stub
+        .items()
+        .restart_if_loaded(Item::Daemon, false)
+        .unwrap_err();
     assert!(failed.to_string().contains("did not stop"), "{failed}");
     let calls = stub.calls();
     assert!(!calls.iter().any(|c| c.starts_with("/run")), "{calls:?}");
+}
+
+/// Registered is not running: a tray the person quit is still registered.
+#[cfg(windows)]
+#[test]
+fn a_tray_the_person_quit_is_neither_ended_nor_started() {
+    let stub = Stub::new(&task(true));
+    stub.start(Item::Tray).unwrap();
+    fs::remove_file(stub.dir.path().join("up")).unwrap();
+    stub.calls();
+    assert!(!stub.items().end_for_update(Item::Tray).unwrap());
+    assert!(!stub.items().restart_if_loaded(Item::Tray, false).unwrap());
+    let calls = stub.calls();
+    assert!(calls.iter().all(|c| c.starts_with("/query")), "{calls:?}");
+
+    // One that brain ended is started again.
+    assert!(stub.items().restart_if_loaded(Item::Tray, true).unwrap());
+    assert!(stub.dir.path().join("up").exists());
+}
+
+/// Its status is in the person's language; its last result is a number in any.
+#[cfg(windows)]
+#[test]
+fn a_task_is_seen_to_run_in_any_language() {
+    let stub = Stub::new("exit /b 0");
+    stub.start(Item::Daemon).unwrap();
+    stub.answers(
+        "if \"%1\"==\"/end\" echo x>ended\r\n\
+         if not exist ended echo \"PC\",\"\\brain\",\"N/A\",\"L\u{e4}uft\",\"X\",\"X\",\"267009\"\r\n\
+         exit /b 0",
+    );
+    assert!(stub.items().end_for_update(Item::Daemon).unwrap());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_task_that_cannot_be_asked_after_is_said() {
+    let stub = Stub::new("exit /b 0");
+    stub.start(Item::Tray).unwrap();
+    stub.answers("echo refused>&2\r\nexit /b -2147024891");
+    let failed = stub
+        .items()
+        .restart_if_loaded(Item::Tray, false)
+        .unwrap_err();
+    assert!(failed.to_string().contains("refused"), "{failed}");
 }

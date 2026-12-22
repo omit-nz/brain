@@ -2136,9 +2136,10 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
     let trust = update::release_trust();
     let (before, ended) = login::end_for_update(&[Item::Tray, Item::Daemon]);
     let newer = update::newer(|| source.clone(), &trust, &current, version, before);
+    let ended: Vec<Item> = ended.try_iter().collect();
     // A swap that did not happen leaves what was ended to be started again.
     if !matches!(newer, Ok(Some(_))) {
-        login::restart_after_update(ended.try_iter());
+        login::restart_after_update(&ended, &ended);
     }
     let newer = newer?;
     let installed = newer.unwrap_or_else(|| version.to_string());
@@ -2155,7 +2156,7 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
             );
         }
         // The new release is in place either way, so an item left as it was is only said.
-        login::restart_after_update([Item::Daemon, Item::Tray]);
+        login::restart_after_update(&[Item::Daemon, Item::Tray], &ended);
     }
     Ok(())
 }

@@ -286,7 +286,7 @@ fn a_scratch_home_never_replaces_the_real_item() {
     }
     let scratch = items(&s, Some(s.h.home.path()));
     for item in [Item::Daemon, Item::Tray] {
-        assert!(scratch.restart_if_loaded(item).is_err());
+        assert!(scratch.restart_if_loaded(item, false).is_err());
         assert!(scratch.stop(item).is_err());
     }
     assert_eq!(

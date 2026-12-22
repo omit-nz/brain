@@ -82,3 +82,19 @@ fn an_update_that_fails_its_check_touches_neither_item() {
     let calls = s.stub.calls().split_off(before);
     assert!(calls.is_empty(), "{calls:?}");
 }
+
+#[cfg(windows)]
+#[test]
+fn an_update_leaves_a_tray_the_person_quit() {
+    let (s, releases, hex) = started();
+    fs::remove_file(s.stub.path().with_file_name("up brain tray")).unwrap();
+    let before = s.stub.calls().len();
+    let out = update_from(&s, releases.path(), &hex);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("restarted the daemon"), "{said}");
+    assert!(!said.contains("restarted the tray"), "{said}");
+    let calls = s.stub.calls().split_off(before);
+    assert!(calls.contains(&restart_call(Item::Daemon)), "{calls:?}");
+    assert!(!calls.contains(&restart_call(Item::Tray)), "{calls:?}");
+}
