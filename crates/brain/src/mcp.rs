@@ -445,6 +445,11 @@ struct State {
     clock: Box<dyn Clock>,
     records: calls::Records,
     gaps: Mutex<Vec<usage::Logged>>,
+    /// Whether this answers apps signed in through `brain remote`: other people's servers and no
+    /// session of this computer, with a few of the tools.
+    remote: bool,
+    /// The most gaps held for a save to take back, the newest kept.
+    gaps_held: usize,
     /// What the AI is told of brain when it connects.
     instructions: String,
 }
@@ -452,6 +457,17 @@ struct State {
 impl State {
     fn gaps(&self) -> MutexGuard<'_, Vec<usage::Logged>> {
         self.gaps.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Holds a gap a search logged, letting the longest unasked go past `gaps_held`.
+    fn hold(&self, gap: usage::Asked) {
+        let mut held = self.gaps();
+        gap.hold(&mut held);
+        let over = held.len().saturating_sub(self.gaps_held);
+        if over > 0 {
+            held.sort_by_key(|g| g.at);
+            held.drain(..over);
+        }
     }
 
     /// Takes back the gaps the note just written answers. A copy of the list is judged, unlocked,
@@ -539,12 +555,9 @@ impl State {
             if store.settings()?.switch != Some(sessions::Switch::On) {
                 return Ok(Vec::new());
             }
-            store.search(
-                query,
-                SESSION_HITS,
-                Some(&self.infer),
-                crate::sessions::asking().as_deref(),
-            )
+            // An app elsewhere is none of the sessions here, whichever brain remote was run from.
+            let asking = (!self.remote).then(crate::sessions::asking).flatten();
+            store.search(query, SESSION_HITS, Some(&self.infer), asking.as_deref())
         });
         let hits = match found {
             Ok(hits) => hits,
@@ -1073,7 +1086,7 @@ impl Call<'_> {
         let gap = usage::searched(&self.activity, &*self.clock, self.door, query, &found, ms);
         // A save lands in the inbox, which a shared-only search may never read.
         if let (Scope::Mine, Some(gap)) = (scope, gap) {
-            gap.hold(&mut self.gaps());
+            self.hold(gap);
         }
         let mut out = Vec::new();
         if !daemon::running(&self.dirs) {
@@ -2287,6 +2300,8 @@ pub fn run(
             caller,
             installed_exe,
             instructions: INSTRUCTIONS.to_string(),
+            remote: false,
+            gaps_held: usize::MAX,
         },
     )?;
     let server = Server {
@@ -2320,7 +2335,8 @@ pub fn run(
 
 /// Who a server answers and what it tells them, beside the folders and the clock: the door and
 /// its name, the session's name, whether the brief was already given, the caller's id, the
-/// installed brain calls may be handed to, and the instructions `get_info` answers with.
+/// installed brain calls may be handed to, the instructions `get_info` answers with, whether it
+/// answers apps elsewhere, and how many gaps it holds.
 struct Opened {
     door: Door,
     door_name: String,
@@ -2329,6 +2345,8 @@ struct Opened {
     caller: Option<String>,
     installed_exe: Option<(PathBuf, FileStamp)>,
     instructions: String,
+    remote: bool,
+    gaps_held: usize,
 }
 
 /// A server's state over `dirs` and `clock`, answering as `o` says, with no ledger, gap, record
@@ -2342,6 +2360,8 @@ fn open_state(dirs: &Dirs, clock: Box<dyn Clock>, o: Opened) -> anyhow::Result<S
         caller,
         installed_exe,
         instructions,
+        remote,
+        gaps_held,
     } = o;
     Ok(State {
         ledger: Mutex::new(None),
@@ -2366,6 +2386,8 @@ fn open_state(dirs: &Dirs, clock: Box<dyn Clock>, o: Opened) -> anyhow::Result<S
         clock,
         records: calls::Records::start()?,
         gaps: Mutex::default(),
+        remote,
+        gaps_held,
         instructions,
     })
 }
@@ -2374,6 +2396,9 @@ fn open_state(dirs: &Dirs, clock: Box<dyn Clock>, o: Opened) -> anyhow::Result<S
 pub const REMOTE_READS: &[&str] = &["search_my_brain", "search_company", "due"];
 /// The tools a remote connection may also save with, once the person turns saving on.
 pub const REMOTE_WRITES: &[&str] = &["capture", "correct"];
+
+/// The gaps a server that never ends with a session holds at most.
+const REMOTE_GAPS: usize = 256;
 
 /// What an AI reached through a remote connection is told: `INSTRUCTIONS` with only the tools it
 /// has, since naming one it cannot call sends it looking.
@@ -2423,6 +2448,9 @@ impl Remote {
                 caller: None,
                 installed_exe: None,
                 instructions: remote_instructions(writes),
+                remote: true,
+                // With no save to take one back, a gap has nothing to be held for.
+                gaps_held: if writes { REMOTE_GAPS } else { 0 },
             },
         )?);
         if let Err(e) = open(&state)
@@ -2488,16 +2516,50 @@ mod tests {
 
     use super::*;
 
+    fn dirs(home: &Path) -> Dirs {
+        Dirs {
+            config: home.join("config"),
+            data: home.join("data"),
+            models: home.join("models"),
+            bin: home.join("bin"),
+        }
+    }
+
+    /// A remote server runs for as long as its person likes, so what it holds is bounded: no gap
+    /// where nothing saves, and the newest 256 where something does.
+    #[test]
+    fn a_remote_server_holds_no_gap_unless_it_saves_and_then_the_newest_256() {
+        for (writes, held) in [(false, 0), (true, 256)] {
+            let home = tempfile::tempdir().unwrap();
+            let dirs = dirs(home.path());
+            usage::make(&dirs.data);
+            let clock = || Box::new(brain_platform::clock::SystemClock);
+            let remote = Remote::new(&dirs, clock(), writes, Vec::new(), Vec::new()).unwrap();
+            let state = &remote.state;
+            let none = brain_index::Found {
+                hits: Vec::new(),
+                near: Vec::new(),
+                words: false,
+                reranked: false,
+            };
+            for n in 0..260 {
+                let query = format!("question {n}");
+                let gap =
+                    usage::searched(&state.activity, &*state.clock, state.door, &query, &none, 1);
+                state.hold(gap.unwrap());
+            }
+            let gaps = state.gaps();
+            assert_eq!(gaps.len(), held);
+            assert!(gaps.iter().all(|g| g.query != "question 3"));
+            assert_eq!(writes, gaps.iter().any(|g| g.query == "question 4"));
+        }
+    }
+
     /// A server tells the AI the instructions it was opened with, not a constant of its own.
     #[test]
     fn a_server_gives_the_instructions_it_was_opened_with() {
         let home = tempfile::tempdir().unwrap();
-        let dirs = Dirs {
-            config: home.path().join("config"),
-            data: home.path().join("data"),
-            models: home.path().join("models"),
-            bin: home.path().join("bin"),
-        };
+        let dirs = dirs(home.path());
         let state = open_state(
             &dirs,
             Box::new(brain_platform::clock::SystemClock),
@@ -2509,6 +2571,8 @@ mod tests {
                 caller: None,
                 installed_exe: None,
                 instructions: "x".into(),
+                remote: false,
+                gaps_held: 0,
             },
         )
         .unwrap();
