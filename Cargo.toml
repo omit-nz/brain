@@ -58,3 +58,11 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 # off sccache can cache workspace crates too. Opt back in for one shell with
 # CARGO_PROFILE_DEV_INCREMENTAL=true.
 incremental = false
+
+# A debug brain compiles the secret patterns (case-insensitive, over all of Unicode) once per run,
+# and unoptimised that is 0.4 s of processor time. The tests start brain thousands of times.
+[profile.dev.package.regex-syntax]
+opt-level = 3
+
+[profile.dev.package.regex-automata]
+opt-level = 3

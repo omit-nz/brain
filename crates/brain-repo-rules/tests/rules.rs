@@ -338,6 +338,65 @@ fn every_copied_test_vector_is_named_in_notice() {
     }
 }
 
+/// The crates a debug brain spends its start in: they compile the secret patterns, once per run.
+const PATTERN_COMPILERS: [&str; 2] = ["regex-syntax", "regex-automata"];
+
+/// Whether the dev profile, which the tests build with, optimises every one of
+/// `PATTERN_COMPILERS`.
+fn compiles_patterns_fast(manifest: &toml::Table) -> Result<(), String> {
+    for name in PATTERN_COMPILERS {
+        let level = manifest
+            .get("profile")
+            .and_then(|p| p.get("dev"))
+            .and_then(|p| p.get("package"))
+            .and_then(|p| p.get(name))
+            .and_then(|p| p.get("opt-level"))
+            .and_then(toml::Value::as_integer);
+        if level != Some(3) {
+            return Err(format!("{name} is built at {level:?}, not 3"));
+        }
+    }
+    Ok(())
+}
+
+/// Unoptimised, each run of brain a test starts costs 0.4 s of processor time before its work.
+#[test]
+fn the_tests_brain_compiles_its_patterns_fast() {
+    let manifest = fs::read_to_string(root().join("Cargo.toml")).unwrap();
+    assert_eq!(compiles_patterns_fast(&manifest.parse().unwrap()), Ok(()));
+    for name in PATTERN_COMPILERS {
+        let line = format!("[profile.dev.package.{name}]");
+        let without = planted(&manifest, &line, "[profile.dev.package.other]");
+        assert!(
+            compiles_patterns_fast(&without.parse().unwrap()).is_err(),
+            "{name}"
+        );
+    }
+}
+
+/// The overrides in nextest's config that hold threads back for a test without holding all of
+/// them, by their filter. With more threads than processors, "num-cpus" leaves room beside it.
+fn not_quite_alone(config: &toml::Table) -> Vec<String> {
+    config["profile"]["default"]["overrides"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| {
+            o.get("threads-required")
+                .is_some_and(|n| n.as_str() != Some("num-test-threads"))
+        })
+        .map(|o| o["filter"].as_str().unwrap().trim().to_string())
+        .collect()
+}
+
+#[test]
+fn a_test_that_runs_alone_runs_alone_at_any_thread_count() {
+    let config = fs::read_to_string(root().join(".config/nextest.toml")).unwrap();
+    assert_eq!(not_quite_alone(&config.parse().unwrap()), [""; 0]);
+    let swapped = planted(&config, "\"num-test-threads\"", "\"num-cpus\"");
+    assert_eq!(not_quite_alone(&swapped.parse().unwrap()).len(), 1);
+}
+
 /// Fuzz targets are outside the workspace, so only a step of their own sees a change to the library
 /// that breaks one.
 #[test]

@@ -5,7 +5,7 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 # turns no timing test on a small runner into a flake.
 [[profile.default.overrides]]
 filter = 'test(=room::tests::a_room_removed_while_it_is_listed_holds_no_posts)'
-threads-required = "num-cpus"
+threads-required = "num-test-threads"
 
 # These daemons hear of a save from the system's watcher or not at all. With the rest of the suite
 # writing beside them, macOS has held a report for 90 seconds, so nothing runs beside them. A test
