@@ -245,17 +245,26 @@ pub fn run(
 }
 
 /// Whether the binary and the runtime library in the release folder `release`, unpacked and not
-/// yet installed, and the app bundle when there is one, are signed as `code` asks. Each must be a
-/// plain file along a path of plain folders: codesign follows a link, but the swap installs the
-/// link itself.
+/// yet installed, and the tray and app bundle when there are any, are signed as `code` asks.
+/// Each must be a plain file along a path of plain folders: codesign follows a link, but the swap
+/// installs the link itself.
 fn meets(release: &Path, code: &Code) -> self_update::errors::Result<()> {
     let plain = |inside: &Path| {
         std::fs::symlink_metadata(release.join(inside)).is_ok_and(|m| !m.file_type().is_symlink())
     };
+    let tray = PathBuf::from("brain-tray");
+    let tray = release
+        .join(&tray)
+        .symlink_metadata()
+        .is_ok()
+        .then_some((tray, &code.tray));
     for (inside, requirement) in [
         (PathBuf::from(exe_name()), &code.brain),
         (Path::new("lib").join(runtime_name()), &code.runtime),
-    ] {
+    ]
+    .into_iter()
+    .chain(tray)
+    {
         let file = release.join(&inside);
         if !inside
             .ancestors()
