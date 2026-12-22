@@ -100,7 +100,7 @@ pub fn summary(r: &Reindexed) -> String {
 const CONFIG_EVERY: Duration = Duration::from_secs(2);
 /// Every read and write on the control endpoint, the client's and the daemon's; for the daemon,
 /// one client's whole message and answer.
-const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
 /// The largest control message the daemon reads. A longer one is refused from its length.
 const CONTROL_MAX: usize = 4 * 1024;
 /// How long dropping the control endpoint tries to end its thread before it lets it go.

@@ -10,7 +10,8 @@ mod confirm;
 mod connect;
 mod daemon;
 mod due;
-#[cfg(unix)]
+// Release builds read no stand in, so these would reach the real browser and launchctl.
+#[cfg(debug_assertions)]
 mod open;
 // Extensions in the tests are shell scripts.
 #[cfg(unix)]

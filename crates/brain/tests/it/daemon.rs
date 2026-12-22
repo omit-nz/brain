@@ -2507,7 +2507,7 @@ fn a_tick_held_up_costs_the_daemon_no_cpu() {
 // Views before setup: the host and the control endpoint start once, before the daemon's notes.
 
 /// What the daemon's control endpoint says of its views, or nothing while it does not answer.
-fn ask_views(h: &Home) -> Option<brain::web::Views> {
+pub(crate) fn ask_views(h: &Home) -> Option<brain::web::Views> {
     use brain_platform::ipc;
     let wait = Duration::from_secs(5);
     let data = h.home.path().join("data");
@@ -2796,7 +2796,7 @@ fn brain_status_says_why_views_are_off() {
     let h = Home::new();
     h.init();
     assert!(!h.run(&["status"]).contains("views:"));
-    // A daemon whose views are on says nothing of them until `brain open` can open them.
+    // A daemon whose views are on says nothing of them; `brain open` opens them.
     let healthy = Daemon::start(&h);
     healthy.wait_for_passes(1);
     views_of(&h, &healthy);

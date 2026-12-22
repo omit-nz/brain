@@ -2188,7 +2188,7 @@ pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
     Ok(log)
 }
 
-fn started(log: &Path) -> String {
+pub(crate) fn started(log: &Path) -> String {
     format!(
         "brain's daemon is running and starts at every login; its log is {}",
         log.display()
@@ -2495,7 +2495,7 @@ fn status(
         },
     ];
     // Asked only of a running daemon; an older one has no control endpoint and says nothing.
-    // Only what is off is said until `brain open` can open what is on.
+    // Only what is off is said: views that are on are opened with `brain open`.
     if let Some(brain::web::Views::Off(why)) = daemon.then(|| daemon::views(dirs)).flatten() {
         lines.push(format!("views: off, {why}"));
     }

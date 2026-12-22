@@ -3,6 +3,7 @@
 //! log line and in no error. Only a person at a terminal is ever shown an address, and only when
 //! the page did not load.
 
+use std::path::PathBuf;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -14,19 +15,19 @@ use serde_json::{Value, json};
 
 use crate::callers;
 use crate::daemon;
+use crate::out::terminal;
 
 const NOT_RUNNING: &str = "brain is not running; run `brain daemon`, then ask again";
 const OLDER: &str = "brain is running an older release: restart brain";
 
-/// How long a daemon that holds its lock may go without a control endpoint: a new one looks the
-/// same for a moment at start.
+/// How long a daemon not started here may go without a control endpoint: one just starting, or
+/// between two releases with its lock free for a moment, looks the same at first.
 const OLDER_WAIT: Duration = Duration::from_secs(2);
 /// How long a daemon this call started has to answer.
 const START_WAIT: Duration = Duration::from_secs(10);
 /// How long a person at a terminal waits for the page to load before an address is printed.
 const LOAD_WAIT: Duration = Duration::from_secs(60);
 const LOOK_EVERY: Duration = Duration::from_millis(200);
-const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One of the waits, or what a test set `BRAIN_OPEN_WAIT_MS` to in a debug build.
 fn wait(default: Duration) -> Duration {
@@ -39,7 +40,9 @@ fn wait(default: Duration) -> Duration {
 pub fn run(dirs: &Dirs, view: Option<&str>) -> anyhow::Result<()> {
     // Until task 5 adds `setup`, every unnamed open is the status view.
     let view = view.unwrap_or("status");
-    let opened = asked(dirs, &json!({ "open": view }), view)?;
+    // The log of a daemon this call started, once it has.
+    let mut started = None;
+    let opened = asked(dirs, &json!({ "open": view }), view, &mut started)?;
     let (Some(file), Some(id), Some(port)) = (
         opened["file"].as_str(),
         opened["id"].as_str(),
@@ -56,15 +59,20 @@ pub fn run(dirs: &Dirs, view: Option<&str>) -> anyhow::Result<()> {
         );
         return Ok(());
     }
+    eprintln!(
+        "Waiting for the page to load; if it does not within a minute, brain prints an address to open."
+    );
     let until = Instant::now() + wait(LOAD_WAIT);
     while Instant::now() < until {
-        if exchange(dirs, &json!({ "spent": id }))?["spent"] == true {
+        // A look that fails is "not yet": a daemon away for a moment, at an update say, is back
+        // by the next. One that is really gone is said by the ask for a fresh code.
+        if spent(dirs, id) {
             println!("brain's {view} page is open in your browser.");
             return Ok(());
         }
         sleep(LOOK_EVERY);
     }
-    let fresh = asked(dirs, &json!({ "code": view }), view)?;
+    let fresh = asked(dirs, &json!({ "code": view }), view, &mut started)?;
     let Some(code) = fresh["code"].as_str() else {
         bail!(OLDER);
     };
@@ -77,8 +85,13 @@ pub fn run(dirs: &Dirs, view: Option<&str>) -> anyhow::Result<()> {
 
 /// The daemon's answer to `message`, starting the daemon where brain can (macOS), and saying what
 /// is wrong with an answer that is no view.
-fn asked(dirs: &Dirs, message: &Value, view: &str) -> anyhow::Result<Value> {
-    let answer = reached(dirs, message)?;
+fn asked(
+    dirs: &Dirs,
+    message: &Value,
+    view: &str,
+    started: &mut Option<PathBuf>,
+) -> anyhow::Result<Value> {
+    let answer = reached(dirs, message, started)?;
     if let Some(why) = answer["off"].as_str() {
         bail!("brain's views are off: {why}");
     }
@@ -88,60 +101,88 @@ fn asked(dirs: &Dirs, message: &Value, view: &str) -> anyhow::Result<Value> {
     Ok(answer)
 }
 
-/// `exchange`, once a daemon is there to answer: started here on macOS through the same function
-/// as `brain start`, waited for while one that holds its lock has no endpoint yet.
-fn reached(dirs: &Dirs, message: &Value) -> anyhow::Result<Value> {
+/// The daemon's answer to `message`. A daemon with no endpoint is asked again for a moment, as
+/// one between two releases or just starting has none yet; on macOS one that is down is started
+/// first, through the same function as `brain start`, and given longer.
+fn reached(dirs: &Dirs, message: &Value, started: &mut Option<PathBuf>) -> anyhow::Result<Value> {
     let mut deadline: Option<Instant> = None;
     loop {
         match connect(dirs) {
-            Ok(stream) => return talk(stream, message),
+            Ok(stream) => return talk(dirs, stream, message, started.as_deref()),
             Err(ConnectError::NotFound | ConnectError::Refused) => {}
             Err(e) => bail!("brain's control endpoint: {e}"),
         }
         let deadline = *deadline.get_or_insert_with(|| {
-            if daemon::running(dirs) {
-                return Instant::now() + wait(OLDER_WAIT);
-            }
-            if service::SUPPORTED {
-                if let Err(e) = crate::cli::start(dirs) {
-                    eprintln!("brain's daemon did not start: {e:#}");
-                    return Instant::now();
+            if service::SUPPORTED && started.is_none() && !daemon::running(dirs) {
+                match crate::cli::start(dirs) {
+                    Ok(log) => {
+                        eprintln!("{}", terminal(&crate::cli::started(&log)));
+                        *started = Some(log);
+                    }
+                    Err(e) => {
+                        let why = format!("brain's daemon did not start: {e:#}");
+                        eprintln!("{}", terminal(&why));
+                        return Instant::now();
+                    }
                 }
-                return Instant::now() + wait(START_WAIT);
             }
             Instant::now()
+                + wait(if started.is_some() {
+                    START_WAIT
+                } else {
+                    OLDER_WAIT
+                })
         });
         if Instant::now() >= deadline {
-            // A daemon that holds its lock with no endpoint, after its moment to start, is older.
-            bail!(if daemon::running(dirs) {
-                OLDER
-            } else {
-                NOT_RUNNING
-            });
+            bail!(unanswered(dirs, false, started.as_deref()));
         }
         sleep(LOOK_EVERY);
     }
 }
 
-fn connect(dirs: &Dirs) -> Result<ipc::Stream, ConnectError> {
-    ipc::connect(&dirs.data, ipc::CONTROL, CONTROL_TIMEOUT, CONTROL_TIMEOUT)
+/// What is said of a daemon that gave no answer, from `daemon.lock`, whether it `took` the
+/// connection, and the log of one this call `started`.
+fn unanswered(dirs: &Dirs, took: bool, started: Option<&std::path::Path>) -> String {
+    if !daemon::running(dirs) {
+        return NOT_RUNNING.into();
+    }
+    if took {
+        return "brain is running but did not answer; ask again".into();
+    }
+    match started {
+        Some(log) => format!(
+            "brain started but does not answer; its log is {}",
+            log.display()
+        ),
+        None => OLDER.into(),
+    }
 }
 
-/// The daemon's answer to `message` over a daemon already there.
-fn exchange(dirs: &Dirs, message: &Value) -> anyhow::Result<Value> {
-    match connect(dirs) {
-        Ok(stream) => talk(stream, message),
-        Err(_) => bail!(NOT_RUNNING),
-    }
+fn connect(dirs: &Dirs) -> Result<ipc::Stream, ConnectError> {
+    let wait = daemon::CONTROL_TIMEOUT;
+    ipc::connect(&dirs.data, ipc::CONTROL, wait, wait)
+}
+
+/// Whether the code named `id` was spent; a daemon that does not answer has not said so.
+fn spent(dirs: &Dirs, id: &str) -> bool {
+    connect(dirs)
+        .ok()
+        .and_then(|stream| talk(dirs, stream, &json!({ "spent": id }), None).ok())
+        .is_some_and(|answer| answer["spent"] == true)
 }
 
 /// One message and its answer. An answer that is no JSON object is an older daemon's, and so is
 /// one without what was asked for, which its caller says.
-fn talk(mut stream: ipc::Stream, message: &Value) -> anyhow::Result<Value> {
+fn talk(
+    dirs: &Dirs,
+    mut stream: ipc::Stream,
+    message: &Value,
+    started: Option<&std::path::Path>,
+) -> anyhow::Result<Value> {
     let answered = ipc::write_frame(&mut stream, message.to_string().as_bytes())
         .and_then(|()| ipc::read_frame(&mut stream));
     let Ok(answer) = answered else {
-        bail!(NOT_RUNNING);
+        bail!(unanswered(dirs, true, started));
     };
     match serde_json::from_slice::<Value>(&answer) {
         Ok(answer) if answer.is_object() => Ok(answer),

@@ -4,19 +4,26 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use brain_platform::ipc;
+use serde_json::Value;
+
 use crate::Home;
+#[cfg(unix)]
 use crate::connect::script;
-use crate::daemon::{
-    Daemon, assert_runs_9_9_9, fetch, port_of, post_to, releases, stderr_with, updating_daemon,
-};
+use crate::daemon::{Daemon, fetch, port_of, post_to};
+#[cfg(unix)]
+use crate::daemon::{assert_runs_9_9_9, releases, stderr_with, updating_daemon};
 
 const NOT_RUNNING: &str = "brain is not running; run `brain daemon`, then ask again";
 const OLDER: &str = "brain is running an older release: restart brain";
+const NO_ANSWER: &str = "brain is running but did not answer; ask again";
 
 /// A stand in browser that writes its arguments to `calls` beside it and says something of its
 /// own, which must reach no stream of brain's.
+#[cfg(unix)]
 fn browser(h: &Home) -> PathBuf {
     let program = h.user.path().join("browser");
     let calls = h.user.path().join("calls");
@@ -30,12 +37,37 @@ fn browser(h: &Home) -> PathBuf {
     program
 }
 
-/// A stand in launchctl that writes its arguments to `launchctl-calls`.
-fn launchctl(h: &Home) -> PathBuf {
+/// No browser: a test that needs none sees any try fail.
+#[cfg(not(unix))]
+fn browser(h: &Home) -> PathBuf {
+    h.user.path().join("no-browser")
+}
+
+/// A stand in launchctl that writes its arguments to `launchctl-calls`, and runs `then` on a
+/// bootstrap.
+#[cfg(unix)]
+fn launchctl_doing(h: &Home, then: &str) -> PathBuf {
     let program = h.user.path().join("launchctl");
     let calls = h.user.path().join("launchctl-calls");
-    script(&program, &format!("echo \"$@\" >> '{}'", calls.display()));
+    script(
+        &program,
+        &format!(
+            "echo \"$@\" >> '{}'\ncase \"$1\" in bootstrap) {then} ;; esac",
+            calls.display()
+        ),
+    );
     program
+}
+
+#[cfg(unix)]
+fn launchctl(h: &Home) -> PathBuf {
+    launchctl_doing(h, ":")
+}
+
+/// No launchctl: off macOS nothing asks for one.
+#[cfg(not(unix))]
+fn launchctl(h: &Home) -> PathBuf {
+    h.user.path().join("no-launchctl")
 }
 
 fn calls(h: &Home, name: &str) -> String {
@@ -44,11 +76,21 @@ fn calls(h: &Home, name: &str) -> String {
 
 /// `brain open <args>`, not at a terminal unless `env` says so, with each wait at `wait_ms`.
 fn open(h: &Home, args: &[&str], wait_ms: u64, env: &[(&str, &str)]) -> Output {
+    open_with(h, &launchctl(h), args, wait_ms, env)
+}
+
+fn open_with(
+    h: &Home,
+    launchctl: &Path,
+    args: &[&str],
+    wait_ms: u64,
+    env: &[(&str, &str)],
+) -> Output {
     h.command()
         .arg("open")
         .args(args)
         .env("BRAIN_BROWSER", browser(h))
-        .env("BRAIN_LAUNCHCTL", launchctl(h))
+        .env("BRAIN_LAUNCHCTL", launchctl)
         .env("BRAIN_OPEN_WAIT_MS", wait_ms.to_string())
         .env_remove("BRAIN_TEST_TERMINAL")
         .envs(env.iter().copied())
@@ -72,12 +114,68 @@ fn handed(h: &Home) -> (PathBuf, String) {
     (file, code.to_string())
 }
 
+/// A stand in daemon over this home's data folder: `daemon.lock`, held now or only once
+/// `bind_after` has passed, and then a control endpoint that answers each message with what
+/// `answer` gives, or reads it and closes with none. It runs to the end of the test process.
+struct Fake {
+    asked: Arc<Mutex<Vec<Value>>>,
+}
+
+fn fake(
+    h: &Home,
+    lock_now: bool,
+    bind_after: Duration,
+    answer: impl Fn(&Value) -> Option<Value> + Send + 'static,
+) -> Fake {
+    let data = h.home.path().join("data");
+    brain_platform::fs::create_dir_private(&data).unwrap();
+    let lock_path = data.join(brain_index::files::DAEMON_LOCK);
+    let held = lock_now.then(|| brain_platform::fs::Lock::acquire(&lock_path).unwrap());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&asked);
+    std::thread::spawn(move || {
+        std::thread::sleep(bind_after);
+        let _lock = held.unwrap_or_else(|| brain_platform::fs::Lock::acquire(&lock_path).unwrap());
+        let server = ipc::Server::bind(&data, ipc::CONTROL).unwrap();
+        while let Ok(mut stream) = server.accept() {
+            let Ok(message) = ipc::read_frame(&mut stream) else {
+                continue;
+            };
+            let message: Value = serde_json::from_slice(&message).unwrap();
+            let said = answer(&message);
+            kept.lock().unwrap().push(message);
+            if let Some(said) = said {
+                let _ = ipc::write_frame(&mut stream, said.to_string().as_bytes());
+            }
+        }
+    });
+    Fake { asked }
+}
+
+impl Fake {
+    fn kinds(&self) -> Vec<String> {
+        let asked = self.asked.lock().unwrap();
+        asked
+            .iter()
+            .filter_map(|m| m.as_object()?.keys().next().cloned())
+            .collect()
+    }
+}
+
+/// A stand in launch file for a fake's `open` answer.
+fn launch_file(h: &Home) -> PathBuf {
+    let file = h.user.path().join("open-fake.html");
+    fs::write(&file, "a page").unwrap();
+    file
+}
+
 /// Whether `text` holds a run of 64 hex digits, as a code is.
 fn holds_a_code(text: &str) -> bool {
     text.split(|c: char| !c.is_ascii_hexdigit())
         .any(|run| run.len() >= 64)
 }
 
+#[cfg(unix)]
 #[test]
 fn the_browser_is_opened_with_no_secret_in_its_arguments() {
     let h = Home::new();
@@ -125,6 +223,7 @@ fn the_browser_is_opened_with_no_secret_in_its_arguments() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn brain_open_with_no_view_opens_status() {
     let h = Home::new();
@@ -149,6 +248,7 @@ fn brain_open_with_no_view_opens_status() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn brain_open_outside_a_terminal_prints_no_address() {
     let h = Home::new();
@@ -172,8 +272,19 @@ fn brain_open_outside_a_terminal_prints_no_address() {
         !words.contains("open-"),
         "the launch file was named: {words}"
     );
+
+    // Nothing but `open` is asked: no code is made for an address no one will see.
+    let h = Home::new();
+    let file = launch_file(&h);
+    let daemon = fake(&h, true, Duration::ZERO, move |_| {
+        Some(serde_json::json!({ "port": 1, "file": file, "id": "fake" }))
+    });
+    let out = open(&h, &["status"], 30_000, &[]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(daemon.kinds(), ["open"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn brain_open_prints_a_fresh_address_when_the_page_did_not_load() {
     let h = Home::new();
@@ -192,6 +303,8 @@ fn brain_open_prints_a_fresh_address_when_the_page_did_not_load() {
         .unwrap();
     assert_ne!(code, first, "the address carries a fresh code");
     assert!(words.contains("good once, for the next minute"), "{words}");
+    let waited = String::from_utf8_lossy(&out.stderr);
+    assert!(waited.contains("Waiting for the page to load"), "{waited}");
     assert!(post_to(port, "/session", "", code).starts_with("HTTP/1.1 200"));
 
     // A page that loads within the wait is said to be open, and no address is printed.
@@ -200,7 +313,8 @@ fn brain_open_prints_a_fresh_address_when_the_page_did_not_load() {
         let calls = h.user.path().join("calls");
         move || {
             let started = Instant::now();
-            while !calls.exists() {
+            // Read once the stand in has written its whole line.
+            while !fs::read_to_string(&calls).is_ok_and(|c| c.ends_with('\n')) {
                 assert!(started.elapsed() < Duration::from_secs(30));
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -216,40 +330,179 @@ fn brain_open_prints_a_fresh_address_when_the_page_did_not_load() {
     assert!(out.status.success(), "{words}");
     assert!(words.contains("is open in your browser"), "{words}");
     assert!(!words.contains("http://"), "{words}");
+
+    // The address names the port the fresh code was given on.
+    let h = Home::new();
+    let file = launch_file(&h);
+    fake(&h, true, Duration::ZERO, move |asked| {
+        Some(match asked.as_object()?.keys().next()?.as_str() {
+            "open" => serde_json::json!({ "port": 1, "file": file, "id": "fake" }),
+            "spent" => serde_json::json!({ "spent": false }),
+            _ => serde_json::json!({ "port": 2, "code": "c".repeat(64), "id": "fresh" }),
+        })
+    });
+    let out = open(&h, &["status"], 300, &[("BRAIN_TEST_TERMINAL", "1")]);
+    let words = said(&out);
+    assert!(
+        words.contains(&format!("http://127.0.0.1:2/status#c={}", "c".repeat(64))),
+        "{words}"
+    );
+}
+
+/// A look at whether the code was spent that gets no answer is "not yet", not the end.
+#[cfg(unix)]
+#[test]
+fn brain_open_waits_through_a_failed_poll() {
+    let h = Home::new();
+    let file = launch_file(&h);
+    let looks = std::sync::atomic::AtomicUsize::new(0);
+    fake(&h, true, Duration::ZERO, move |asked| {
+        match asked.as_object()?.keys().next()?.as_str() {
+            "open" => Some(serde_json::json!({ "port": 1, "file": file, "id": "fake" })),
+            // The first look is closed with no answer, as by a daemon away for a moment.
+            "spent" if looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 => None,
+            "spent" => Some(serde_json::json!({ "spent": true })),
+            _ => None,
+        }
+    });
+    let out = open(&h, &["status"], 20_000, &[("BRAIN_TEST_TERMINAL", "1")]);
+    let words = said(&out);
+    assert!(out.status.success(), "{words}");
+    assert!(words.contains("is open in your browser"), "{words}");
+}
+
+/// `brain start` needs an install to point launchd at.
+fn plant_install(h: &Home) {
+    let current = h.home.path().join("data/bin/brain-current");
+    fs::create_dir_all(&current).unwrap();
+    fs::copy(crate::built(), current.join(brain::update::exe_name())).unwrap();
 }
 
 #[test]
 fn brain_open_starts_the_daemon_or_says_it_cannot() {
     let h = Home::new();
-    if brain_platform::service::SUPPORTED {
-        // `brain start` needs an install to point launchd at.
-        let current = h.home.path().join("data/bin/brain-current");
-        fs::create_dir_all(&current).unwrap();
-        fs::copy(crate::built(), current.join(brain::update::exe_name())).unwrap();
+    let supported = brain_platform::service::SUPPORTED;
+    if supported {
+        // With no install the start fails, and is said.
+        let out = open(&h, &["status"], 300, &[]);
+        assert!(!out.status.success());
+        let words = said(&out);
+        assert!(words.contains("brain's daemon did not start"), "{words}");
+        assert!(words.contains(NOT_RUNNING), "{words}");
+        plant_install(&h);
     }
     let out = open(&h, &["status"], 300, &[]);
     assert!(!out.status.success());
-    assert!(said(&out).contains(NOT_RUNNING), "{}", said(&out));
+    let words = said(&out);
+    assert!(words.contains(NOT_RUNNING), "{words}");
+    assert!(
+        !words.contains("could not open your browser"),
+        "a browser was asked: {words}"
+    );
     let started = calls(&h, "launchctl-calls");
-    if brain_platform::service::SUPPORTED {
+    if supported {
         // The stand in launchctl starts nothing, so after its wait the line is said all the same.
         assert!(started.contains("bootstrap"), "{started}");
+        assert!(
+            words.contains("starts at every login"),
+            "the start was not said: {words}"
+        );
     } else {
         assert_eq!(started, "", "launchctl was asked off macOS");
         assert!(
-            !said(&out).contains("did not start"),
+            !words.contains("did not start"),
             "a start was tried off macOS"
         );
     }
+}
+
+/// On macOS a start's failure reaches the person only through `terminal()`.
+#[cfg(unix)]
+#[test]
+fn a_failed_start_is_said_with_no_control_characters() {
+    if !brain_platform::service::SUPPORTED {
+        return;
+    }
+    let h = Home::new();
+    plant_install(&h);
+    let launchctl = launchctl_doing(&h, "printf '\\033[31mred' >&2; exit 1");
+    let out = open_with(&h, &launchctl, &["status"], 300, &[]);
+    let words = said(&out);
+    assert!(words.contains("did not start"), "{words}");
+    assert!(!words.contains('\x1b'), "{words:?}");
+}
+
+/// On macOS the daemon `brain open` starts is the one it opens the page with.
+#[cfg(unix)]
+#[test]
+fn brain_open_opens_the_daemon_it_started() {
+    if !brain_platform::service::SUPPORTED {
+        return;
+    }
+    let h = Home::new();
+    plant_install(&h);
+    let asked = h.user.path().join("launchctl-calls");
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let started = Instant::now();
+            while !fs::read_to_string(&asked).is_ok_and(|c| c.contains("bootstrap")) {
+                assert!(started.elapsed() < Duration::from_secs(30));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let d = Daemon::start(&h);
+            port_of(&h, &d);
+            // Kept running until the open below has its answer.
+            std::thread::sleep(Duration::from_secs(5));
+        });
+        let out = open(&h, &["status"], 20_000, &[]);
+        assert!(out.status.success(), "{}", said(&out));
+        assert!(calls(&h, "calls").contains("open-"));
+    });
+}
+
+/// A daemon this call started that holds its lock and does not answer is no older release.
+#[cfg(unix)]
+#[test]
+fn brain_open_does_not_call_a_daemon_it_started_older() {
+    if !brain_platform::service::SUPPORTED {
+        return;
+    }
+    let h = Home::new();
+    plant_install(&h);
+    let asked = h.user.path().join("launchctl-calls");
+    let lock_path = h
+        .home
+        .path()
+        .join("data")
+        .join(brain_index::files::DAEMON_LOCK);
+    let holder = std::thread::spawn(move || {
+        let started = Instant::now();
+        while !fs::read_to_string(&asked).is_ok_and(|c| c.contains("bootstrap")) {
+            assert!(started.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let lock = brain_platform::fs::Lock::acquire(&lock_path).unwrap();
+        std::thread::sleep(Duration::from_secs(5));
+        drop(lock);
+    });
+    let out = open(&h, &["status"], 1_000, &[]);
+    holder.join().unwrap();
+    let words = said(&out);
+    assert!(!out.status.success());
     assert!(
-        !calls(&h, "calls").contains("open-"),
-        "a browser was opened"
+        words.contains("brain started but does not answer; its log is"),
+        "{words}"
     );
+    assert!(!words.contains("older release"), "{words}");
 }
 
 #[test]
 fn brain_open_names_an_older_daemon() {
     let h = Home::new();
+    if brain_platform::service::SUPPORTED {
+        // So a start, if one were wrongly tried, would reach launchctl.
+        plant_install(&h);
+    }
     let data = h.home.path().join("data");
     brain_platform::fs::create_dir_private(&data).unwrap();
     let lock =
@@ -259,20 +512,14 @@ fn brain_open_names_an_older_daemon() {
     let out = open(&h, &["status"], 300, &[]);
     assert!(!out.status.success());
     assert!(said(&out).contains(OLDER), "{}", said(&out));
+    assert!(!said(&out).contains("did not start"), "{}", said(&out));
+    drop(lock);
 
     // Older than `open`: its endpoint answers only `views`.
-    let server = brain_platform::ipc::Server::bind(&data, brain_platform::ipc::CONTROL).unwrap();
-    let answering = std::thread::spawn(move || {
-        let mut stream = server.accept().unwrap();
-        let _ = brain_platform::ipc::read_frame(&mut stream);
-        brain_platform::ipc::write_frame(
-            &mut stream,
-            br#"{"error":"not a message this daemon knows"}"#,
-        )
-        .unwrap();
+    fake(&h, true, Duration::ZERO, |_| {
+        Some(serde_json::json!({ "error": "not a message this daemon knows" }))
     });
     let out = open(&h, &["status"], 300, &[]);
-    answering.join().unwrap();
     assert!(!out.status.success());
     assert!(said(&out).contains(OLDER), "{}", said(&out));
     assert_eq!(
@@ -280,11 +527,97 @@ fn brain_open_names_an_older_daemon() {
         "",
         "an older daemon was restarted"
     );
-    assert_eq!(calls(&h, "calls"), "", "a browser was opened");
-    drop(lock);
+    assert!(
+        !said(&out).contains("could not open your browser"),
+        "{}",
+        said(&out)
+    );
+}
+
+#[test]
+fn brain_open_says_a_daemon_did_not_answer() {
+    let h = Home::new();
+    let daemon = fake(&h, true, Duration::ZERO, |_| None);
+    let out = open(&h, &["status"], 300, &[]);
+    let words = said(&out);
+    assert!(!out.status.success());
+    assert!(words.contains(NO_ANSWER), "{words}");
+    assert!(!words.contains("is not running"), "{words}");
+    assert_eq!(daemon.kinds(), ["open"]);
+}
+
+/// Off macOS, a daemon between two releases, its lock free for a moment, is waited for.
+#[test]
+fn brain_open_finds_a_daemon_that_is_just_starting() {
+    if brain_platform::service::SUPPORTED {
+        return;
+    }
+    let h = Home::new();
+    fake(&h, false, Duration::from_millis(500), |_| {
+        Some(serde_json::json!({ "unknown": "status" }))
+    });
+    let out = open(&h, &["status"], 5_000, &[]);
+    let words = said(&out);
+    assert!(words.contains("no page named status"), "{words}");
+}
+
+/// A daemon that holds its lock and binds its endpoint a moment later is no older release.
+#[test]
+fn brain_open_waits_for_a_new_daemons_endpoint() {
+    let h = Home::new();
+    fake(&h, true, Duration::from_millis(500), |_| {
+        Some(serde_json::json!({ "unknown": "status" }))
+    });
+    let out = open(&h, &["status"], 10_000, &[]);
+    let words = said(&out);
+    assert!(words.contains("no page named status"), "{words}");
+    assert!(!words.contains(OLDER), "{words}");
+}
+
+#[test]
+fn brain_open_says_why_views_are_off() {
+    let h = Home::new();
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_NO_LISTEN", "1")]);
+    let started = Instant::now();
+    while crate::daemon::ask_views(&h).is_none() {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "{}",
+            d.stderr()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = open(&h, &["status"], 300, &[]);
+    let words = said(&out);
+    assert!(!out.status.success());
+    assert!(
+        words.contains("brain's views are off: the web host could not listen"),
+        "{words}"
+    );
+    assert!(!words.contains("could not open your browser"), "{words}");
+}
+
+/// A daemon waiting for setup looks for an update once, not at every look for a config.
+#[cfg(unix)]
+#[test]
+fn a_waiting_daemon_looks_for_an_update_once() {
+    let h = Home::new();
+    let current = h.home.path().join("data/bin/brain-current");
+    fs::create_dir_all(current.join("lib")).unwrap();
+    let exe = current.join(brain::update::exe_name());
+    fs::copy(crate::built(), &exe).unwrap();
+    let (dir, hex) = releases(8);
+    let d = updating_daemon(&h, &exe, dir.path(), &hex);
+    stderr_with(&h, "update failed");
+    // Past two looks for a config, 2 seconds apart.
+    std::thread::sleep(Duration::from_secs(5));
+    let err = fs::read_to_string(h.home.path().join("daemon.err")).unwrap();
+    drop(d);
+    assert_eq!(err.matches("update failed").count(), 1, "{err}");
 }
 
 /// A daemon waiting for setup installs a newer release and hands over to it.
+#[cfg(unix)]
 #[test]
 fn a_waiting_daemon_takes_an_update() {
     let h = Home::new();
@@ -301,5 +634,5 @@ fn a_waiting_daemon_takes_an_update() {
         waiting < err.find("installed brain 9.9.9").unwrap(),
         "{err}"
     );
-    assert!(!Path::new(&h.home.path().join("config.toml")).exists());
+    assert!(!h.home.path().join("config/config.toml").exists());
 }
