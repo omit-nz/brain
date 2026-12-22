@@ -208,17 +208,20 @@ fn write_checked(
     };
     check(&path)?;
     let parent = parent_dirs(root, &path)?;
-    let mut tmp = temp_in(parent, privacy)?;
-    tmp.write_all(bytes)?;
-    // Set on the open file, after the write: the create mode is masked by the umask, this is not.
-    if let Some(p) = existing {
-        tmp.as_file().set_permissions(p)?;
-    }
-    if sync {
-        #[cfg(any(test, feature = "count-syncs"))]
-        SYNCS.with(|s| s.set(s.get() + 1));
-        tmp.as_file().sync_all()?;
-    }
+    let tmp = temp_in(parent, privacy, |tmp| {
+        tmp.write_all(bytes)?;
+        // Set on the open file, after the write: the create mode is masked by the umask, this is
+        // not.
+        if let Some(p) = &existing {
+            tmp.as_file().set_permissions(p.clone())?;
+        }
+        if sync {
+            #[cfg(any(test, feature = "count-syncs"))]
+            SYNCS.with(|s| s.set(s.get() + 1));
+            tmp.as_file().sync_all()?;
+        }
+        Ok(())
+    })?;
     let (file, from) = tmp.keep().map_err(|e| e.error)?;
     drop(file);
     rename_when_free(&from, &path, || check(&path)).inspect_err(|_| {
@@ -231,17 +234,18 @@ fn write_checked(
 /// bytes once the second picks another.
 pub fn create_new(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> io::Result<()> {
     let path = checked(root, rel)?;
-    let mut tmp = temp_in(parent_dirs(root, &path)?, privacy)?;
-    tmp.write_all(bytes)?;
-    tmp.as_file().sync_all()?;
+    let tmp = temp_in(parent_dirs(root, &path)?, privacy, |tmp| {
+        tmp.write_all(bytes)?;
+        tmp.as_file().sync_all()
+    })?;
     persist_new(tmp, &path)
 }
 
 /// Renames `tmp` to `path` unless a file is there (`AlreadyExists`). Windows can deny this rename
-/// for a moment with "access denied" or a sharing violation while another writer's rename of the
-/// same name is in flight (sixteen `brain add` processes with one title met it on CI, 10 Dec
-/// 2026), so it is tried again for up to five seconds. A denial that outlasts the tries while a
-/// file is at `path` means the name is taken, so it is `AlreadyExists` and the writer moves on.
+/// for a moment with "access denied" or a sharing violation for no cause brain can see (sixteen
+/// `brain add` processes with one title met it on CI, 10 Dec 2026), so it is tried again for up to
+/// five seconds. A denial that outlasts the tries while a file is at `path` leaves the name taken,
+/// so it is `AlreadyExists` and the writer moves on.
 fn persist_new(mut tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
     let mut tries = 0;
     loop {
@@ -264,15 +268,30 @@ fn persist_new(mut tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> 
     }
 }
 
-/// A temporary file beside its target, created with the mode `privacy` asks for.
-fn temp_in(parent: &Path, privacy: Privacy) -> io::Result<tempfile::NamedTempFile> {
+/// A temporary file beside its target, created with the mode `privacy` asks for and filled by
+/// `fill`. Windows can deny creating or writing it for a moment for no cause brain can see (a
+/// capture on CI, PR 406, 21 Dec 2026), so a denial drops the file and both are tried again, as a
+/// rename is.
+fn temp_in(
+    parent: &Path,
+    privacy: Privacy,
+    fill: impl Fn(&mut tempfile::NamedTempFile) -> io::Result<()>,
+) -> io::Result<tempfile::NamedTempFile> {
     let mut builder = tempfile::Builder::new();
     builder.prefix(".brain-");
     if let Some(p) = permissions(privacy) {
         builder.permissions(p);
     }
-    injected_at_create()?;
-    builder.tempfile_in(parent)
+    let mut tries = 0;
+    loop {
+        let made = injected_at_create()
+            .and_then(|()| builder.tempfile_in(parent))
+            .and_then(|mut tmp| fill(&mut tmp).map(|()| tmp));
+        match made {
+            Err(e) if wait_if_denied(&e, &mut tries) => {}
+            r => return r,
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -297,7 +316,7 @@ fn permissions(_: Privacy) -> Option<fs::Permissions> {
 pub fn ensure_private_file(root: &Path, rel: &Path) -> io::Result<()> {
     let path = checked(root, rel)?;
     let parent = parent_dirs(root, &path)?;
-    match persist_new(temp_in(parent, Privacy::Private)?, &path) {
+    match persist_new(temp_in(parent, Privacy::Private, |_| Ok(()))?, &path) {
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
             #[cfg(unix)]
             {
@@ -487,12 +506,28 @@ fn wait_if_denied(e: &io::Error, tries: &mut u32) -> bool {
     true
 }
 
-/// Whether Windows refused a rename for now: "access denied" (os error 5), or a sharing violation
-/// (os error 32), which std gives no kind of its own. A unit test stands in for Windows.
+/// Whether Windows refused a file step for now: "access denied" (os error 5), or a sharing
+/// violation (os error 32), which std gives no kind of its own. `tempfile` wraps its errors with
+/// the path, so the OS error is looked for in the sources too. A unit test stands in for Windows.
 fn denied(e: &io::Error) -> bool {
     const SHARING_VIOLATION: i32 = 32;
     (cfg!(windows) || cfg!(test))
-        && (e.kind() == ErrorKind::PermissionDenied || e.raw_os_error() == Some(SHARING_VIOLATION))
+        && (e.kind() == ErrorKind::PermissionDenied || raw_os_error(e) == Some(SHARING_VIOLATION))
+}
+
+/// The OS error code of `e`, or of the first error under it that has one.
+fn raw_os_error(e: &io::Error) -> Option<i32> {
+    let mut next: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(err) = next {
+        if let Some(code) = err
+            .downcast_ref::<io::Error>()
+            .and_then(io::Error::raw_os_error)
+        {
+            return Some(code);
+        }
+        next = err.source();
+    }
+    None
 }
 
 /// What the OS says before a rename is tried: nothing in a build; in a unit test, the denials the
