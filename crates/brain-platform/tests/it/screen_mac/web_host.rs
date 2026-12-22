@@ -215,6 +215,8 @@ fn a_later_walk_stops_at_an_empty_web_area() {
     let mut p = probe(mac);
     p.screen_locked();
     assert!(p.password_present(&chrome));
+    // The first walk reads on past it, which prompts Chromium to build the rest of the tree.
+    assert!(read.lock().unwrap().contains(&2), "the first walk stopped");
     p.screen_locked();
     read.lock().unwrap().clear();
     assert!(p.password_present(&chrome));
