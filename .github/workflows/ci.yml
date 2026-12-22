@@ -146,11 +146,13 @@ jobs:
       - if: matrix.os == 'ubuntu-24.04'
         run: cargo check --locked --manifest-path crates/brain-seal/fuzz/Cargo.toml
       # The release's own step. It refuses a file with no notice and, on Windows, a program or a
-      # library that a Windows with no Visual C++ runtime cannot load.
+      # library that a Windows with no Visual C++ runtime cannot load. Built again first, as
+      # release.yml builds it: the brain the tests left has team sync in it.
       - name: Pack as the release does
         run: |
           exe=brain
           if [ "$TARGET" = x86_64-pc-windows-msvc ]; then exe=brain.exe; fi
+          cargo build --locked -p brain
           scripts/pack-release.sh "$TARGET" "target/debug/$exe" "$RUNNER_TEMP/packed"
 
   # brain.pkg, unsigned, built from pkg/ and installed the way a person installs it: into the

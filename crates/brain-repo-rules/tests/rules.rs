@@ -1550,6 +1550,56 @@ fn a_release_that_skips_a_check_of_what_ships_is_found() {
     }
 }
 
+/// ci.yml packs a brain with the features that ship. Its tests build others over the same path, so
+/// each step that packs one builds it first, as release.yml does, or follows a step that only does.
+fn packs_what_ships(workflow: &str) -> Result<(), String> {
+    const BUILD: &str = "cargo build --locked -p brain";
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let jobs = docs[0]["jobs"].as_hash().ok_or("no jobs")?;
+    let mut packed = 0;
+    for (name, job) in jobs {
+        let mut before = "";
+        for step in job["steps"].as_vec().into_iter().flatten() {
+            let run = step["run"].as_str().unwrap_or("");
+            if let Some((above, _)) = run.split_once("scripts/pack-release.sh ") {
+                packed += 1;
+                if before != BUILD && !above.lines().any(|line| line.trim() == BUILD) {
+                    return Err(format!("{name:?} packs what an earlier step left"));
+                }
+            }
+            before = run.trim();
+        }
+    }
+    if packed == 0 {
+        return Err("no step packs a release".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn ci_packs_what_ships() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(packs_what_ships(&workflow), Ok(()));
+}
+
+#[test]
+fn a_packed_brain_of_other_features_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    for (from, to) in [
+        ("          cargo build --locked -p brain\n", ""),
+        ("      - run: cargo build --locked -p brain\n", ""),
+        (
+            "          cargo build --locked -p brain\n",
+            "          cargo build --locked -p brain --features team-sync\n",
+        ),
+        ("scripts/pack-release.sh ", "scripts/other.sh "),
+    ] {
+        assert!(workflow.contains(from), "nothing to plant on: {from}");
+        let planted = workflow.replace(from, to);
+        assert!(packs_what_ships(&planted).is_err(), "{to:?} passed");
+    }
+}
+
 /// A release signs the ONNX Runtime it built itself: nothing checks what a cache holds, so the
 /// models, which the build checks by hash, are the only thing release.yml takes from one.
 fn builds_its_own_runtime(workflow: &str) -> Result<(), String> {
