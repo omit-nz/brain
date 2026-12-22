@@ -112,7 +112,7 @@ Today:
 
 | Store | What happens to a pasted secret |
 |---|---|
-| Past sessions (`brain.db`, `cache.db`) | A turn `holds_secret` matches is left out. A kit, invite or ticket matches nothing, so it is kept up to 90 days and can be searched. |
+| Past sessions (`brain.db`, `cache.db`) | A turn `holds_secret` matches is left out. A kit, invite or ticket matches nothing, so it is kept up to 90 days by default and can be searched. |
 | Traces (`traces.db`) | Scrubbed by `omit-agent-trace`, which does not know brain's shapes. 30 days. |
 | Questions in tool calls and the gap log | Kept as asked. |
 | `capture`, `correct`, room posts | No check found. |
