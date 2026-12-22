@@ -158,5 +158,22 @@ fn a_stretch_closes_at_fifteen_minutes() {
     }
     let b = run.at(now, &titled("plan.md"));
     assert_ne!(a, b);
-    assert_eq!(run.closed, vec![closed(a, 0, LONGEST_SECS)]);
+    // It ends at its last sample, as every closed stretch does.
+    assert_eq!(run.closed, vec![closed(a, 0, LONGEST_SECS - 10)]);
+
+    // Away for under two minutes across the limit: the time away is not in the stretch.
+    let mut run = Run::new();
+    let a = run.at(0, &titled("plan.md"));
+    let mut now = 10;
+    while now < LONGEST_SECS {
+        run.at(now, &titled("plan.md"));
+        now += 10;
+    }
+    while now < LONGEST_SECS + AWAY_SECS - 20 {
+        run.at(now, &titled("quote.md"));
+        now += 10;
+    }
+    assert!(run.closed.is_empty());
+    assert_ne!(run.at(now, &titled("plan.md")), a);
+    assert_eq!(run.closed, vec![closed(a, 0, LONGEST_SECS - 10)]);
 }

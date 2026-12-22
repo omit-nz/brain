@@ -104,7 +104,10 @@ impl Stretches {
                 step.on = Some(self.open[at].stretch.id);
                 return step;
             }
-            step.closed.push(self.open.remove(at).close(now));
+            // It ends at its last sample, so time away before this one is not in it.
+            let open = self.open.remove(at);
+            let seen = open.seen;
+            step.closed.push(open.close(seen));
         }
         let stretch = Stretch {
             id: new_id(),
