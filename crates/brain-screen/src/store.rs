@@ -36,7 +36,7 @@ impl Store {
         dirs.data.join(files::SCREEN).is_file()
     }
 
-    pub fn open(dirs: &Dirs, keys: &impl Keys) -> anyhow::Result<Store> {
+    pub fn open(dirs: &Dirs, keys: &(impl Keys + ?Sized)) -> anyhow::Result<Store> {
         if keys.load()?.is_none() {
             anyhow::bail!("the screen record's key is missing");
         }

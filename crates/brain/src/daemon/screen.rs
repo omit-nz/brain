@@ -1,9 +1,9 @@
 //! The screen capture job: a sample every ten seconds on its own thread, so a slow or stuck
 //! probe never holds up the daemon's loop. It captures only while `brain-tray` holds its lock,
-//! and each sample's probe calls are bounded by a timeout, past which the sample is dropped and
-//! the probe opened afresh for the next.
+//! and each sample's probe calls are bounded by a timeout. A read past it is dropped, and the
+//! samples after it are skipped until that read comes back: a blocked probe keeps one thread.
 
-use std::sync::mpsc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
@@ -24,7 +24,9 @@ const EXPIRE_EVERY: Duration = Duration::from_secs(24 * 3600);
 
 type ProbeFn<'a> = Box<dyn FnMut() -> Result<Box<dyn Probe>, String> + 'a>;
 type DirectoryFn<'a> = Box<dyn Fn() -> anyhow::Result<Directory> + 'a>;
+type NoteFn<'a> = Box<dyn FnMut(String) + 'a>;
 type Read = Result<brain_screen::Window, Gated>;
+type Answer = Receiver<(Box<dyn Probe>, Read)>;
 
 /// Starts the job once a process: the daemon's loop may start over on another vault.
 pub(super) fn start(dirs: &Dirs, clock: Arc<dyn Clock>) {
@@ -44,12 +46,13 @@ pub(super) fn start(dirs: &Dirs, clock: Arc<dyn Clock>) {
                 run(job, &*clock)
             });
         if let Err(e) = spawned {
-            eprintln!(
-                "{}",
-                terminal(&format!("screen capture did not start: {e}"))
-            );
+            note(format!("screen capture did not start: {e}"));
         }
     });
+}
+
+fn note(said: String) {
+    eprintln!("{}", terminal(&said));
 }
 
 fn run(mut job: Job, clock: &dyn Clock) {
@@ -58,7 +61,7 @@ fn run(mut job: Job, clock: &dyn Clock) {
         let off = job.sample(clock.now().as_second()).err();
         if off != said {
             if let Some(why) = &off {
-                eprintln!("{}", terminal(&format!("screen capture: {why}")));
+                note(format!("screen capture: {why}"));
             }
             said = off;
         }
@@ -71,9 +74,13 @@ pub(super) struct Job<'a> {
     keys: Box<dyn Keys + 'a>,
     open_probe: ProbeFn<'a>,
     directory: DirectoryFn<'a>,
+    /// Where a fault that does not stop capture is said.
+    note: NoteFn<'a>,
     timeout: Duration,
     capturer: Option<Capturer>,
     probe: Option<Box<dyn Probe>>,
+    /// A read that went past its timeout and has not come back.
+    pending: Option<Answer>,
     expired: Option<Instant>,
 }
 
@@ -89,9 +96,11 @@ impl<'a> Job<'a> {
             keys,
             open_probe,
             directory,
+            note: Box::new(note),
             timeout: TIMEOUT,
             capturer: None,
             probe: None,
+            pending: None,
             expired: None,
         }
     }
@@ -104,15 +113,20 @@ impl<'a> Job<'a> {
             return Ok(());
         }
         if self.capturer.is_none() {
-            let store = Store::open(self.dirs, &Held(&*self.keys))
+            let store = Store::open(self.dirs, &*self.keys)
                 .map_err(|e| format!("the screen record's key cannot be read: {e:#}"))?;
             self.capturer = Some(Capturer::new(store));
         }
         let Some(capturer) = self.capturer.as_mut() else {
             return Ok(());
         };
+        // Expiry is tried once a day: a fault is said and capture goes on.
         if self.expired.is_none_or(|t| t.elapsed() >= EXPIRE_EVERY) {
-            capturer.expire(now).map_err(|e| e.to_string())?;
+            if let Err(e) = capturer.expire(now) {
+                (self.note)(format!(
+                    "screen capture: old segments were not removed: {e}"
+                ));
+            }
             self.expired = Some(Instant::now());
         }
         let tray = Lock::is_held(&self.dirs.data.join(files::TRAY_LOCK));
@@ -125,6 +139,17 @@ impl<'a> Job<'a> {
                 .write(seen, Err(gate), now)
                 .map_err(|e| e.to_string());
         }
+        if let Some(answer) = self.pending.take() {
+            match answer.recv_timeout(self.timeout) {
+                // Its read is stale; the probe answers again below.
+                Ok((probe, _)) => self.probe = Some(probe),
+                Err(RecvTimeoutError::Timeout) => {
+                    self.pending = Some(answer);
+                    return Err("the screen probe has not answered; samples wait for it".into());
+                }
+                Err(RecvTimeoutError::Disconnected) => {}
+            }
+        }
         let probe = match self.probe.take() {
             Some(probe) => probe,
             None => match (self.open_probe)() {
@@ -136,41 +161,33 @@ impl<'a> Job<'a> {
                 }
             },
         };
-        let (probe, read) = read_within(probe, before, self.timeout)?;
-        self.probe = Some(probe);
-        capturer.write(seen, read, now).map_err(|e| e.to_string())
+        let answer = read_on_its_own(probe, before);
+        match answer.recv_timeout(self.timeout) {
+            Ok((probe, read)) => {
+                self.probe = Some(probe);
+                capturer.write(seen, read, now).map_err(|e| e.to_string())
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                self.pending = Some(answer);
+                Err(format!(
+                    "a sample took longer than {} ms and was dropped",
+                    self.timeout.as_millis()
+                ))
+            }
+            Err(RecvTimeoutError::Disconnected) => Err("the screen probe failed".into()),
+        }
     }
 }
 
-/// The job's keys, which are chosen when it is made.
-struct Held<'k>(&'k dyn Keys);
-
-impl Keys for Held<'_> {
-    fn load(&self) -> std::io::Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
-        self.0.load()
-    }
-}
-
-/// Reads the window in front on a thread of its own. A probe that does not answer within
-/// `timeout` stays with its thread, and the next sample opens another.
-fn read_within(
-    probe: Box<dyn Probe>,
-    before: Before,
-    timeout: Duration,
-) -> Result<(Box<dyn Probe>, Read), String> {
+/// Reads the window in front on a thread of its own, which sends the probe back with the read.
+fn read_on_its_own(probe: Box<dyn Probe>, before: Before) -> Answer {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut probe = probe;
         let read = brain_screen::read(&mut *probe, &before.ctx, &before.rules);
         let _ = tx.send((probe, read));
     });
-    rx.recv_timeout(timeout).map_err(|e| match e {
-        mpsc::RecvTimeoutError::Timeout => format!(
-            "a sample took longer than {} ms and was dropped",
-            timeout.as_millis()
-        ),
-        mpsc::RecvTimeoutError::Disconnected => "the screen probe failed".into(),
-    })
+    rx
 }
 
 #[cfg(test)]

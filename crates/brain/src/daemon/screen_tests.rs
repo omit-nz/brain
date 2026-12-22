@@ -1,10 +1,12 @@
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use brain_hours::Directory;
+use brain_index::db::Durability;
 use brain_index::files;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
@@ -98,8 +100,13 @@ fn job(dirs: &Dirs, probes: Vec<Box<dyn Probe>>) -> (Job<'_>, Arc<AtomicUsize>) 
     (job, opened)
 }
 
-/// A probe whose first question never comes back.
-struct Stuck;
+/// A probe whose first question does not come back until its sender says so or goes.
+struct Stuck(Mutex<mpsc::Receiver<()>>);
+
+fn stuck() -> (Stuck, Sender<()>) {
+    let (tx, rx) = mpsc::channel();
+    (Stuck(Mutex::new(rx)), tx)
+}
 
 impl Probe for Stuck {
     fn frontmost(&mut self) -> Option<Frontmost> {
@@ -112,7 +119,7 @@ impl Probe for Stuck {
         0
     }
     fn screen_locked(&self) -> bool {
-        std::thread::sleep(Duration::from_secs(600));
+        let _ = self.0.lock().unwrap().recv();
         false
     }
     fn privacy(&mut self, _: &Frontmost) -> Privacy {
@@ -142,17 +149,82 @@ impl Probe for Stuck {
 fn a_stuck_probe_does_not_stop_the_daemon() {
     let (_dir, dirs) = on();
     let _tray = tray(&dirs);
-    let (mut job, opened) = job(&dirs, vec![Box::new(Stuck), Box::new(window())]);
+    let (probe, _held) = stuck();
+    let (mut job, _) = job(&dirs, vec![Box::new(probe)]);
     job.timeout = Duration::from_millis(200);
     let started = Instant::now();
     let said = job.sample(NOW).unwrap_err();
     assert!(started.elapsed() < Duration::from_secs(5), "{said}");
     assert!(said.contains("dropped"), "{said}");
     assert_eq!(segments(&dirs), 0);
-    // The stuck probe stays with its thread; the next sample opens another and captures.
+}
+
+#[test]
+fn a_blocked_probe_is_waited_for_not_opened_again() {
+    let (_dir, dirs) = on();
+    let _tray = tray(&dirs);
+    let (probe, release) = stuck();
+    let (mut job, opened) = job(&dirs, vec![Box::new(probe), Box::new(window())]);
+    job.timeout = Duration::from_millis(200);
+    assert!(job.sample(NOW).unwrap_err().contains("dropped"));
+    // While the read is out, each sample is skipped: no second probe, no second thread.
+    for at in [NOW + 10, NOW + 20] {
+        let said = job.sample(at).unwrap_err();
+        assert!(said.contains("has not answered"), "{said}");
+    }
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
+    assert_eq!(segments(&dirs), 0);
+    // Once it answers, the same probe reads again.
+    drop(release);
+    job.timeout = Duration::from_secs(30);
+    job.sample(NOW + 30).unwrap();
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn no_tray_opens_no_probe() {
+    let (_dir, dirs) = on();
+    let (mut job, opened) = job(&dirs, vec![Box::new(window())]);
+    job.sample(NOW).unwrap();
     job.sample(NOW + 10).unwrap();
-    assert_eq!(opened.load(Ordering::SeqCst), 2);
-    assert_eq!(segments(&dirs), 1);
+    assert_eq!(segments(&dirs), 0);
+    assert_eq!(opened.load(Ordering::SeqCst), 0, "no probe is opened");
+}
+
+#[test]
+fn a_failed_expiry_is_said_and_capture_goes_on() {
+    let (_dir, dirs) = on();
+    let _tray = tray(&dirs);
+    // A segment past its keep, which the job will try to remove.
+    let mut capturer = Capturer::new(Store::open(&dirs, &TestKey).unwrap());
+    let old = NOW - KEEP_SECS - 3_600;
+    capturer
+        .tick(&mut window(), old, true, &directory())
+        .unwrap();
+    capturer
+        .tick(&mut window(), old + 10, false, &directory())
+        .unwrap();
+    let path = dirs.data.join(files::SCREEN);
+    let conn = brain_index::db::open(&path, brain_screen::MIGRATIONS, Durability::Normal).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER held BEFORE DELETE ON screen_segments
+         BEGIN SELECT RAISE(ABORT, 'the record is held'); END;",
+    )
+    .unwrap();
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let notes = Arc::clone(&said);
+    let (mut job, _) = job(&dirs, vec![Box::new(window())]);
+    job.note = Box::new(move |s| notes.lock().unwrap().push(s));
+    job.sample(NOW).unwrap();
+    job.sample(NOW + 10).unwrap();
+    assert_eq!(
+        segments(&dirs),
+        2,
+        "the old segment stayed and the samples were written"
+    );
+    let said = said.lock().unwrap();
+    assert_eq!(said.len(), 1, "tried once a day, not each sample: {said:?}");
+    assert!(said[0].contains("the record is held"), "{said:?}");
 }
 
 #[test]
