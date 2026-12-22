@@ -156,17 +156,21 @@ impl HandWritesConfig {
 }
 
 impl Config {
-    /// Names `to` as where the notes folder moved: what the guards name in full under the old
-    /// place moves with it.
+    /// Names `to` as where the notes folder moved: what the guards and `[hand_writes]` name in full
+    /// under the old place moves with it.
     pub fn move_vault(&mut self, to: &Path) {
         let from = std::mem::replace(&mut self.vault, to.to_path_buf());
-        for entry in self
-            .guards
-            .require_in
-            .iter_mut()
-            .filter(|e| e.is_absolute())
-        {
-            if let Some(rel) = GuardsConfig::folder(&from, entry) {
+        let guards = self.guards.require_in.iter_mut();
+        // A `[hand_writes]` entry with no root is from home, as the hook reads it.
+        let home = std::env::home_dir().unwrap_or_default();
+        let hand = self.hand_writes.folders.iter_mut();
+        let hand = hand.chain(&mut self.hand_writes.except);
+        let hand = hand.filter(|e| !e.as_os_str().is_empty());
+        let named = guards
+            .map(|e| (e.clone(), e))
+            .chain(hand.map(|e| (home.join(e.strip_prefix("~").unwrap_or(e)), e)));
+        for (full, entry) in named.filter(|(full, _)| full.is_absolute()) {
+            if let Some(rel) = GuardsConfig::folder(&from, &full) {
                 // Joining nothing would leave a separator on the end.
                 *entry = match rel.as_os_str().is_empty() {
                     true => to.to_path_buf(),

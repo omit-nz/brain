@@ -150,6 +150,7 @@ fn connect_installs_the_plugin_beside_the_mcp_server() {
         ("UserPromptSubmit", "prompt"),
         ("Stop", "stop"),
         ("SessionEnd", "session-end"),
+        ("PreToolUse", "pre-write"),
         ("PostToolUse", "post-write"),
     ] {
         let expected = format!("'{}' hook {point} || true", exe.display());
@@ -157,6 +158,8 @@ fn connect_installs_the_plugin_beside_the_mcp_server() {
     }
     let hooks = json(plugin(&h).join("brain/hooks/hooks.json"));
     assert_eq!(hooks["hooks"]["PostToolUse"][0]["matcher"], "Write|Edit");
+    let before = &hooks["hooks"]["PreToolUse"][0]["matcher"];
+    assert_eq!(before, "Write|Edit|MultiEdit|Bash");
     let skill = fs::read_to_string(plugin(&h).join("brain/skills/brain/SKILL.md")).unwrap();
     assert!(skill.starts_with("---\nname: brain\n"), "{skill}");
     assert!(

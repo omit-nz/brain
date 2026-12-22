@@ -1799,12 +1799,44 @@ mod tests {
         let kept = root.join("elsewhere");
         Config::edit(&dirs, |c| {
             c.guards.require_in = vec![old.join("work"), old.clone(), "plain".into(), kept.clone()];
+            c.hand_writes.folders =
+                vec![old.join("_kept"), "".into(), "plain".into(), kept.clone()];
+            c.hand_writes.except = vec![old.join("scratch")];
         })
         .unwrap();
         rename_within(&root, Path::new("old"), Path::new("new")).unwrap();
         settle(&dirs, &id, &old, &old, &new, &identity).unwrap();
-        let held = Config::load(&dirs).unwrap().guards.require_in;
-        assert_eq!(held, [new.join("work"), new.clone(), "plain".into(), kept]);
+        let config = Config::load(&dirs).unwrap();
+        let held = config.guards.require_in;
+        assert_eq!(
+            held,
+            [new.join("work"), new.clone(), "plain".into(), kept.clone()]
+        );
+        let hand = config.hand_writes;
+        assert_eq!(
+            hand.folders,
+            [new.join("_kept"), "".into(), "plain".into(), kept]
+        );
+        assert_eq!(hand.except, [new.join("scratch")]);
+    }
+
+    #[test]
+    fn a_hand_writes_entry_from_home_moves_with_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (dirs, ..) = recorded(&root);
+        let mut config = Config::load(&dirs).unwrap();
+        // Never made: only its name is read.
+        config.vault = std::env::home_dir().unwrap().join("kiln-notes-moved");
+        config.hand_writes.folders = vec!["~/kiln-notes-moved/_kept".into(), "~/other".into()];
+        config.hand_writes.except = vec!["kiln-notes-moved/scratch".into()];
+        let new = root.join("new");
+        config.move_vault(&new);
+        assert_eq!(
+            config.hand_writes.folders,
+            [new.join("_kept"), "~/other".into()]
+        );
+        assert_eq!(config.hand_writes.except, [new.join("scratch")]);
     }
 
     #[test]
