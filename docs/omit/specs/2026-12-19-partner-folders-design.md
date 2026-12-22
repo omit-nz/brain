@@ -1,6 +1,6 @@
 # Partner folders: a client and its provider share one folder
 
-Status: design, not approved, not built. 19 December 2026. Written against `origin/docs/b2-e2ee-sync-plan` at `bb31b62`. It builds on that plan (cited below as B2), and above all on its section Two authorities and Task 17 (partner access that ends). Two authorities is marked not ready to build, so nothing here is built before it is.
+Status: design, not approved, not built. 19 December 2026. Written against `origin/docs/b2-e2ee-sync-plan` at `bb31b62`. It builds on that plan (cited below as B2), and above all on its section Two authorities and Task 17 (partner access that ends). Two authorities is not built yet, so nothing here is built before it is.
 
 ## Why
 
@@ -106,7 +106,7 @@ Why: the reasons, in words.
 - **The undo is twofold.** The provider's `undo` is words for the person. The mechanical undo is brain's own: on acceptance brain archives the file's prior bytes (`brain_platform::fs::archive`) and keeps the inverse diff in `store.db`; an `Undo` decision applies it only when the file still holds the accepted bytes, and otherwise shows the three versions and changes nothing.
 - **Only the computer that accepted applies.** A received decision writes no file outside the folder on any other computer, whoever signed it. Test: `a_received_decision_writes_no_target_file`.
 - **Order of effect.** Accept writes and commits the decision entry first, then applies the change through `replace_unchanged` against `target_before`. A change is never in effect without a committed record. If the file changed between the window and the write, nothing is written, the decision stands as accepted and not applied, and `due` offers the window again against the new text (which needs a new suggestion version if the diff no longer applies). If the commit fails, nothing is applied.
-- **What a suggestion may touch.** Only files the client listed, in a window, as open to suggestion. A suggestion can never add a new file, change a hook command or a permission line, or touch anything outside the list, unless the client listed it. Hook and permission files are off the default list because a one line change there runs code (Open questions 5).
+- **What a suggestion may touch.** Only files the client listed, in a window, as open to suggestion. A suggestion can never add a new file, change a hook command or a permission line, or touch anything outside the list, unless the client listed it. Hook and permission files are off the default list because a one line change there runs code.
 - **Written by the provider's brain.** The provider writes suggestions with a `suggest` tool (or by hand), which checks the schema before writing and refuses what the client's brain would refuse. Each is a `Put` labelled `Agent` or `Unrecorded` (B2 Task 11) and signed by the provider computer (B2 `SignedChanges`).
 - Tests: `a_suggestion_takes_effect_only_after_its_decision_is_committed`, `a_declined_suggestion_changes_nothing`, `a_target_changed_since_drafting_is_not_written`, `an_undo_restores_the_archived_bytes`, `an_undo_over_a_later_edit_changes_nothing`, `a_suggestion_for_an_unlisted_file_has_no_accept_button`, `the_window_shows_the_parsed_diff_not_the_agents_words`.
 
