@@ -3,7 +3,8 @@
 //! Code config folder directly in home (`~/.claude`, `~/.claude-<name>`) or the projects folder
 //! brain follows. The vault and any more folders come from the config. There is no way to switch
 //! it off: the config only names more folders and the paths inside them that stay open. What the
-//! walk of the vault skips (dot files, dot and underscore folders) is not kept, and is open.
+//! walk of the vault skips (dot files, dot and underscore folders) is open, but for the `.brain` and
+//! `.brain-floor.toml` brain itself reads there.
 //!
 //! A new file is refused, and so is an edit of a memory index (`MEMORY.md`, or a name that starts
 //! with `_`). Any other `Edit`, and a `Write` over a file that exists, pass: a correction is never

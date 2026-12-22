@@ -146,6 +146,28 @@ fn a_link_in_a_skipped_folder_is_judged_where_it_leads() {
     }
 }
 
+/// The hook also exits 0 and says nothing on standard output when it runs over its budget, so the
+/// error output tells the two apart: without a limit on links this one never comes back.
+#[cfg(unix)]
+#[test]
+fn a_link_to_itself_ends_within_the_budget() {
+    let h = Home::new();
+    h.init();
+    let path = h.vault.path().join("_ops/loop.md");
+    fs::create_dir(h.vault.path().join("_ops")).unwrap();
+    std::os::unix::fs::symlink("loop.md", &path).unwrap();
+    let payload = json!({"tool_name": "Write", "tool_input": {"file_path": path}});
+    let out = h
+        .brain()
+        .env("BRAIN_TEST_HOOK_BUDGET_MS", "10000")
+        .args(["hook", "pre-write"])
+        .write_stdin(payload.to_string())
+        .output()
+        .unwrap();
+    passed(&out);
+    assert!(out.stderr.is_empty(), "{out:?}");
+}
+
 /// The projects folder brain follows holds memory folders too, wherever it is; a code folder
 /// with the same words in its path is never kept.
 #[test]
