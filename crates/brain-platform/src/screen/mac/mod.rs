@@ -180,14 +180,19 @@ impl<M: Mac> MacProbe<M> {
                 false
             }
         };
-        let web = Cell::new(false);
+        // Chromium opens each frame with a placeholder, a web area with nothing under it, so
+        // the tree counts as built only when every web area has content and one was seen.
+        let (web, empty) = (Cell::new(false), Cell::new(false));
         let found = find(&self.mac, &window, BUDGET, Instant::now() + WALK, |e| {
             let roles = ax::roles(&self.mac, e)?;
             let has = |role| roles.iter().any(|r| r.as_deref() == Some(role));
+            if has(ax::WEB_AREA) && self.mac.children(e)?.is_empty() {
+                empty.set(true);
+            }
             web.set(web.get() || has(ax::WEB_AREA));
             Ok(has(ax::SECURE_TEXT_FIELD))
         });
-        !(matches!(found, Found::No) && web.get() && earlier)
+        !(matches!(found, Found::No) && web.get() && !empty.get() && earlier)
     }
 }
 

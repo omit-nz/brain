@@ -84,3 +84,34 @@ fn a_web_host_is_read_once_its_tree_shows_web_content_on_a_later_sample() {
     p.screen_locked();
     assert!(!p.password_present(&app("com.example.Writer")));
 }
+
+#[test]
+fn an_empty_web_area_is_not_a_built_tree() {
+    // Chromium opens a frame with a placeholder page: one web area with nothing under it,
+    // until the page's own tree arrives. A window that keeps its id through a navigation
+    // shows the same.
+    let chrome = app("com.google.Chrome");
+    let placeholder = vec![
+        node(&[("AXRole", "AXWindow")], &[1]),
+        node(&[("AXRole", "AXWebArea")], &[]),
+    ];
+    // A page whose own frame has loaded while a frame inside it has not.
+    let partial = vec![
+        node(&[("AXRole", "AXWindow")], &[1, 2]),
+        node(&[("AXRole", "AXWebArea")], &[3]),
+        node(&[("AXRole", "AXWebArea")], &[]),
+        node(&[("AXRole", "AXStaticText")], &[]),
+    ];
+    for (tree, nodes) in [("placeholder", placeholder), ("partial", partial)] {
+        let mac = FakeMac {
+            front: Some(chrome.clone()),
+            nodes,
+            ..FakeMac::default()
+        };
+        let mut p = probe(mac);
+        for sample in 0..2 {
+            p.screen_locked();
+            assert!(p.password_present(&chrome), "{tree}, sample {sample}");
+        }
+    }
+}
