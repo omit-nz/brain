@@ -8,9 +8,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use brain_index::embed;
 use brain_index::gpu::{self, SwappableEmbedder, cache_dir};
 use brain_index::rerank::{self, GpuReranker, LocalReranker, Reranker, Swappable, WordOverlap};
+use brain_index::{HashEmbedder, embed};
 use brain_platform::Gpu;
 use ll_core::embed::EmbeddingProvider;
 
@@ -24,6 +24,11 @@ fn core_ml_model() -> Option<PathBuf> {
         eprintln!("skipped: BRAIN_GPU_MODEL_PATH names no full-precision model");
     }
     path
+}
+
+/// An embedder for the reranker's turn to hold quiet.
+fn embedder() -> SwappableEmbedder {
+    SwappableEmbedder::new(Arc::new(HashEmbedder::new(8)))
 }
 
 const QUERIES: [&str; 4] = [
@@ -116,7 +121,7 @@ fn this_computer_reranks_on_what_is_expected_of_it() {
     let slot = Swappable::new(pool().unwrap(), Box::new(pool));
     let root = tempfile::tempdir().unwrap();
     // A folder inside, as the daemon's is: the load's mark is kept beside it.
-    let made = gpu::run(&slot, gpu, &root.path().join("gpu"));
+    let made = gpu::run(&slot, &embedder(), gpu, &root.path().join("gpu"));
     match &made {
         Ok(()) => eprintln!("{gpu:?}: bound"),
         Err(e) => eprintln!("{gpu:?}: not bound: {e:#}"),
@@ -195,7 +200,8 @@ fn a_linked_models_folder_does_not_keep_the_gpu_from_being_asked() {
     std::os::unix::fs::symlink(&real, dir.path().join("models")).unwrap();
     let pool = || -> anyhow::Result<Arc<dyn Reranker>> { Ok(Arc::new(WordOverlap)) };
     let slot = Swappable::new(pool().unwrap(), Box::new(pool));
-    let made = gpu::run(&slot, Gpu::DirectMl, &dir.path().join("models/directml"));
+    let root = dir.path().join("models/directml");
+    let made = gpu::run(&slot, &embedder(), Gpu::DirectMl, &root);
     let why = format!("{:#}", made.unwrap_err());
     assert!(why.contains("DirectML"), "{why}");
 }

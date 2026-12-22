@@ -1098,7 +1098,7 @@ fn start_gpu(
             each_on(
                 gpu,
                 &stop,
-                || match gpu::run(&slot, gpu, &root) {
+                || match gpu::run(&slot, &embedder, gpu, &root) {
                     Ok(()) => forget_held(&scores),
                     Err(e) => stays("reranking", e),
                 },

@@ -184,16 +184,21 @@ fn pinned(root: &Path, url: &str) -> anyhow::Result<PathBuf> {
     Ok(model)
 }
 
-/// Makes the reranker on `gpu` under `root` and swaps it in. Any failure, a panic included, leaves
-/// `slot` as it was and says why.
-pub fn run(slot: &Swappable, gpu: Gpu, root: &Path) -> anyhow::Result<()> {
+/// Makes the reranker on `gpu` under `root` and swaps it in. `embedder` embeds nothing while the
+/// two are timed. Any failure, a panic included, leaves `slot` as it was and says why.
+pub fn run(
+    slot: &Swappable,
+    embedder: &SwappableEmbedder,
+    gpu: Gpu,
+    root: &Path,
+) -> anyhow::Result<()> {
     let ((), model) = reach_then_fetch(
         root,
         REACH,
         || GpuReranker::reachable(gpu),
         || pinned(root, MODEL_URL),
     )?;
-    upgrade(slot, gpu, root, second_run, || {
+    upgrade(slot, embedder, gpu, root, second_run, || {
         let loaded = GpuReranker::load(gpu, &model, &cache_dir(root))?;
         prune_older(root);
         Ok(Arc::new(loaded))
@@ -255,11 +260,13 @@ fn timed_passages() -> Vec<String> {
 
 fn upgrade(
     slot: &Swappable,
+    embedder: &SwappableEmbedder,
     gpu: Gpu,
     root: &Path,
-    mut time: impl FnMut(Work) -> anyhow::Result<Duration>,
+    time: impl FnMut(Work) -> anyhow::Result<Duration>,
     load: impl FnOnce() -> anyhow::Result<Arc<dyn Reranker>>,
 ) -> anyhow::Result<()> {
+    let mut time = embedder.alone(time);
     let passages = timed_passages();
     let score = |with: &dyn Reranker| with.score(WARM_QUERY, &passages).map(drop);
     // The pool is what `slot` still holds. It is timed before the mark: a quit in there says
@@ -290,6 +297,8 @@ fn upgrade(
 pub struct SwappableEmbedder {
     cpu: Arc<dyn EmbeddingProvider>,
     gpu: RwLock<Option<(Arc<dyn EmbeddingProvider>, &'static str)>>,
+    /// Held to read by every call, and to write while a GPU is timed against the CPU.
+    timing: RwLock<()>,
 }
 
 impl SwappableEmbedder {
@@ -297,6 +306,19 @@ impl SwappableEmbedder {
         SwappableEmbedder {
             cpu,
             gpu: RwLock::default(),
+            timing: RwLock::default(),
+        }
+    }
+
+    /// `time`, with nothing embedded here while it runs. The CPU embeds one call at a time, so a
+    /// time taken beside indexing would include the wait for it, and favour the GPU.
+    fn alone(
+        &self,
+        mut time: impl FnMut(Work) -> anyhow::Result<Duration>,
+    ) -> impl FnMut(Work) -> anyhow::Result<Duration> {
+        move |work| {
+            let _alone = self.timing.write().unwrap_or_else(PoisonError::into_inner);
+            time(work)
         }
     }
 
@@ -318,6 +340,7 @@ impl EmbeddingProvider for SwappableEmbedder {
     /// answer, and takes the GPU out if the CPU can: texts neither takes say nothing against the
     /// GPU.
     fn embed_batch(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
+        let _beside = self.timing.read().unwrap_or_else(PoisonError::into_inner);
         let Some((gpu, backend)) = self.current() else {
             return self.cpu.embed_batch(texts);
         };
@@ -394,9 +417,10 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
 pub fn upgrade_embedder(
     slot: &SwappableEmbedder,
     root: &Path,
-    mut time: impl FnMut(Work) -> anyhow::Result<Duration>,
+    time: impl FnMut(Work) -> anyhow::Result<Duration>,
     load: impl FnOnce() -> anyhow::Result<(Arc<dyn EmbeddingProvider>, &'static str)>,
 ) -> anyhow::Result<()> {
+    let mut time = slot.alone(time);
     // The CPU's part comes before the mark: a quit in it says nothing of the GPU.
     let runs = warm_runs(slot.cpu.config());
     let tried = runs
@@ -751,6 +775,41 @@ mod embedder_tests {
         }
     }
 
+    /// Whether `slot` answers a call while this one waits: indexing goes through it, and a time
+    /// taken beside indexing includes the wait for the CPU's one session.
+    pub(super) fn answers_meanwhile(slot: &Arc<SwappableEmbedder>) -> bool {
+        let (slot, (done, finished)) = (Arc::clone(slot), std::sync::mpsc::channel());
+        std::thread::spawn(move || {
+            slot.embed_batch(&["a note being indexed".into()]).unwrap();
+            let _ = done.send(());
+        });
+        finished.recv_timeout(Duration::from_millis(200)).is_ok()
+    }
+
+    #[test]
+    fn nothing_else_is_embedded_while_the_two_are_timed() {
+        let slot = Arc::new(SwappableEmbedder::new(says(Some(&[1.0, 0.0]))));
+        let dir = tempfile::tempdir().unwrap();
+        let indexing = Arc::clone(&slot);
+        let mut timings = 0;
+        let time = |work: Work| {
+            anyhow::ensure!(
+                !answers_meanwhile(&indexing),
+                "a note was indexed during a timing"
+            );
+            timings += 1;
+            work()?;
+            Ok(Duration::from_millis(5))
+        };
+        upgrade_embedder(&slot, &dir.path().join("directml"), time, || {
+            Ok((says(Some(&[1.0, 0.0])), "gpu"))
+        })
+        .unwrap();
+        // The CPU's and the GPU's, and both are let go of again.
+        assert!(timings >= 6, "{timings}");
+        assert!(answers_meanwhile(&slot));
+    }
+
     /// A quit while the CPU embeds or is timed says nothing of the GPU.
     #[test]
     fn the_cpu_embeds_for_the_comparison_and_the_timing_with_no_mark() {
@@ -824,7 +883,7 @@ mod embedder_tests {
         assert_eq!(held(), [true, false]);
         let pool: Arc<dyn Reranker> = Arc::new(crate::rerank::WordOverlap);
         let reranker = Swappable::new(pool, Box::new(|| bail!("not asked to")));
-        assert!(run(&reranker, Gpu::DirectMl, &root).is_err());
+        assert!(run(&reranker, &embedder, Gpu::DirectMl, &root).is_err());
         assert_eq!(held(), [false, false]);
     }
 
@@ -929,6 +988,10 @@ mod tests {
         )
     }
 
+    fn embedder() -> SwappableEmbedder {
+        SwappableEmbedder::new(Arc::new(crate::HashEmbedder::new(8)))
+    }
+
     fn asked(slot: &Swappable) -> Option<f64> {
         slot.score("q", &["a".to_string()]).unwrap()[0]
     }
@@ -942,6 +1005,7 @@ mod tests {
         let root = dir.path().join("coreml");
         upgrade(
             slot,
+            &embedder(),
             Gpu::CoreMl,
             &root,
             |_: Work| panic!("Core ML is not timed"),
@@ -1140,6 +1204,7 @@ mod tests {
         let slot = slot();
         let said = upgrade(
             &slot,
+            &embedder(),
             Gpu::CoreMl,
             &root,
             |_: Work| panic!("Core ML is not timed"),
@@ -1164,7 +1229,10 @@ mod tests {
             "{why}"
         );
         // Nor by the daemon's own way in.
-        let why = format!("{:#}", run(&slot, Gpu::DirectMl, &root).unwrap_err());
+        let why = format!(
+            "{:#}",
+            run(&slot, &embedder(), Gpu::DirectMl, &root).unwrap_err()
+        );
         assert!(
             why.contains(&mark(&root, step).display().to_string()),
             "{why}"
@@ -1229,6 +1297,7 @@ mod tests {
             reach_then_fetch(&root, REACH, || Ok(()), || Ok(()))?;
             upgrade(
                 &slot(),
+                &embedder(),
                 Gpu::CoreMl,
                 &root,
                 |_: Work| panic!("Core ML is not timed"),
@@ -1248,6 +1317,31 @@ mod tests {
         );
     }
 
+    #[test]
+    fn nothing_is_embedded_while_the_two_rerankers_are_timed() {
+        let quiet = Arc::new(embedder());
+        let pool: Arc<dyn Reranker> = Arc::new(Fixed(Some(2.0), "cpu"));
+        let slot = Swappable::new(pool, Box::new(|| bail!("not asked to")));
+        let dir = tempfile::tempdir().unwrap();
+        upgrade(
+            &slot,
+            &quiet,
+            Gpu::DirectMl,
+            &dir.path().join("directml"),
+            |work: Work| {
+                ensure!(
+                    !super::embedder_tests::answers_meanwhile(&quiet),
+                    "a note was indexed during a timing"
+                );
+                work()?;
+                Ok(Duration::from_millis(5))
+            },
+            || Ok(Arc::new(Fixed(Some(2.0), "gpu"))),
+        )
+        .unwrap();
+        assert!(super::embedder_tests::answers_meanwhile(&quiet));
+    }
+
     /// A quit while the CPU is timed says nothing of the GPU.
     #[test]
     fn the_cpu_is_timed_with_no_mark_and_the_gpu_with_one() {
@@ -1260,6 +1354,7 @@ mod tests {
         let mut marked_at = Vec::new();
         upgrade(
             &slot,
+            &embedder(),
             Gpu::DirectMl,
             &root,
             |work: Work| {
@@ -1309,6 +1404,7 @@ mod tests {
         let ends = |slot: &Swappable, end: &str| {
             upgrade(
                 slot,
+                &embedder(),
                 Gpu::CoreMl,
                 &root,
                 |_: Work| panic!("Core ML is not timed"),
@@ -1397,6 +1493,7 @@ mod tests {
         let timed = log.clone();
         let said = upgrade(
             &slot,
+            &embedder(),
             Gpu::DirectMl,
             &dir.path().join("directml"),
             |work: Work| {
