@@ -19,6 +19,9 @@ CRATE = "  one 1.0.0  https://crates.io/crates/one/1.0.0\n"
 # As much of each licence as shows which one it is.
 MIT = "Copyright (c) One\nThe above copyright notice and this permission notice shall be included in all copies\n"
 APACHE = "Apache License\nVersion 2.0, January 2004\n"
+BSD = "Redistributions of source code must retain this. Neither the name\n"
+WTFPL = "DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE\n"
+SQLCIPHER = {"sqlcipher/LICENSE-sqlcipher": BSD, "sqlcipher/LICENSE-libtomcrypt": WTFPL}
 MPL = "Mozilla Public License Version 2.0\n"
 NOTICE = (
     "SQLite\nONNX Runtime\nCopyright (c) Microsoft Corporation\nThe Windows library is built by omit\n"
@@ -95,15 +98,17 @@ def listed(*under, text=""):
     return OURS | {"THIRD-PARTY-CRATES.txt": f"The crates compiled into brain\n{parts}\n{text}"}
 
 
-def checkout(box, tree, ours, sources, build, model):
+def checkout(box, tree, ours, sources, build, model, clarified=""):
     root = Path(box, "checkout").resolve()
-    put(root, ours | {"about.toml": 'targets = ["t"]', "crates/brain/Cargo.toml": "", "crates/brain/build.rs": model})
+    put(root, ours | {"about.toml": f'targets = ["t"]\n{clarified}', "crates/brain/Cargo.toml": "", "crates/brain/build.rs": model})
     put(root / "registry", {"one/Cargo.toml": "", "two-src/Cargo.toml": ""})
     put(root / "registry/one", dict(sources))
     put(root / "registry/two-src", {"LICENSE": MIT.replace("One", "Two \u2014 and others")})
+    put(root / "registry/sqlcipher-src", {"LICENSE": MIT, "Cargo.toml": ""} | SQLCIPHER)
     packages = [
         {"name": "brain", "version": "9.9.9", "source": None, "manifest_path": f"{root}/crates/brain/Cargo.toml"},
         {"name": "one", "version": "1.0.0", "source": "registry", "manifest_path": f"{root}/registry/one/Cargo.toml"},
+        {"name": "sqlcipher-src", "version": "4.0.0", "source": "registry", "manifest_path": f"{root}/registry/sqlcipher-src/Cargo.toml"},
         {"name": "two-src", "version": "2.0.0", "source": "registry", "manifest_path": f"{root}/registry/two-src/Cargo.toml"},
     ]
     own = f"brain v9.9.9 ({root}/crates/brain)|Apache-2.0\n"
@@ -117,12 +122,12 @@ def checkout(box, tree, ours, sources, build, model):
     return root
 
 
-def crates(tree, ours=OURS, sources=(), build="", model="", whole=False):
+def crates(tree, ours=OURS, sources=(), build="", model="", whole=False, clarified=""):
     """`tree` is what cargo tree prints; `sources` are files in the crate named one, with their text,
-    all there are when `whole`, or beside its MIT licence."""
+    all there are when `whole`, or beside its MIT licence. `clarified` is the end of about.toml."""
     with tempfile.TemporaryDirectory() as box:
         sources = dict(sources) if whole else {"LICENSE": MIT} | dict(sources)
-        root = checkout(box, tree, ours, sources, build, model)
+        root = checkout(box, tree, ours, sources, build, model, clarified)
         return run(root, "crates", PATH=f"{root}/bin:{os.environ['PATH']}")
 
 
@@ -281,7 +286,40 @@ refused("half of MIT AND ISC with no text is refused", crates(half, listed("MIT"
 passes("both halves, each with a file, pass", crates(half, listed("MIT", "ISC", text=MIT + ISC), {"LICENSE-ISC": ISC}))
 cut = {"src/queue.rs": "/* Permission to use for any purpose with or without fee\n * is hereby granted, provided that\n */"}
 said = "/* Permission to use for any purpose with or without fee\n * is hereby granted, provided that"
-passes("a licence cut from a crate's source passes", crates("one v1.0.0|ISC\n", listed("ISC", text=said), cut, whole=True))
+clarify = '[one.clarify]\nlicense = "ISC"\n[[one.clarify.files]]\npath = "src/queue.rs"\nlicense = "ISC"\n'
+isc = "one v1.0.0|ISC\n"
+passes("a licence cut from the source about.toml names passes", crates(isc, listed("ISC", text=said), cut, whole=True, clarified=clarify))
+refused("a licence cut from source it does not name is refused", crates(isc, listed("ISC", text=said), cut, whole=True), "it has no file of ISC")
+refused("a named file without the licence is refused", crates(isc, listed("ISC", text="mod"), {"src/queue.rs": "mod"}, whole=True, clarified=clarify), "it has no file of ISC")
+refused("a text that is not in the named file is refused", crates(isc, listed("ISC", text=ISC), {"src/queue.rs": "mod"}, whole=True, clarified=clarify), "it has no file of ISC")
+carried = f"\n{'=' * 80}\nAlso carried, by:\n  one 1.0.0  LICENSE\n{'-' * 80}\n\n{MIT}"
+for order, does in ((("MIT", "ISC"), passes), (("ISC", "MIT"), lambda *a: refused(*a, "it has no file of ISC"))):
+    does(
+        f"a text of the ISC listed under {order[-1]}, {'passes' if does is passes else 'is refused'}",
+        crates(half, listed(*order, text=said + carried), cut, clarified=clarify),
+    )
+
+# A licence of what a crate carries is not the crate's own, held or not.
+for name in ("vendor/foo/LICENSE", "THIRD-PARTY-LICENSE", "NOTICE"):
+    for below in ("", "x"):
+        refused(
+            f"a crate under MIT with {name} alone is refused, {'with' if below else 'with no'} more in it",
+            crates(ONE, listed("MIT", text=MIT + below), {name: MIT + below}, whole=True),
+            "it has no file of MIT",
+        )
+passes("vendor/foo/LICENSE held beside the crate's own passes", crates(ONE, listed("MIT", text=MIT + "Copyright (c) Foo"), {"vendor/foo/LICENSE": MIT + "Copyright (c) Foo", "LICENSE": MIT}, whole=True))
+refused("and not held is refused", crates(ONE, sources={"vendor/foo/LICENSE": MIT + "Copyright (c) Foo"}), "does not hold its vendor/foo/LICENSE")
+nested = clarify.replace("src/queue.rs", "vendor/foo/LICENSE")
+passes("a file below the root that about.toml names passes", crates(isc, listed("ISC", text=ISC), {"vendor/foo/LICENSE": ISC}, whole=True, clarified=nested))
+
+# SQLite's blessing has no file, so NOTICE says it.
+under = "BSD-3-Clause AND MIT AND WTFPL AND blessing"
+cipher = f"\n{'=' * 80}\nSource code ({under}), used by:\n  sqlcipher-src 4.0.0  https://crates.io/crates/sqlcipher-src/4.0.0\n\n{MIT}{BSD}{WTFPL}"
+ours = OURS | {"THIRD-PARTY-CRATES.txt": OURS["THIRD-PARTY-CRATES.txt"] + cipher}
+blessed = NOTICE + "public domain (https://www.sqlite.org/copyright.html)"
+built = f"sqlcipher-src v4.0.0|{under}\n"
+passes("SQLite's blessing in NOTICE passes", crates(ONE, ours | {"NOTICE": blessed}, build=built))
+refused("SQLite's blessing not in NOTICE is refused", crates(ONE, ours, build=built), "sqlcipher-src 4.0.0: NOTICE does not say 'public domain")
 refused("a text that is not the crate's own is no file of it", crates("one v1.0.0|ISC\n", listed("ISC", text=ISC), {}, whole=True), "it has no file of ISC")
 for unknown in ("NCSA", "blessing"):
     refused(

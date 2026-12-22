@@ -96,6 +96,14 @@ SAYS = {
 # A licence with no file in the crate that carries it, and the words of ours that stand for it. The
 # blessing is how SQLite's authors give it to the public domain, in place of a licence.
 SAID_BY = {("sqlcipher-src", "blessing"): ("NOTICE", "public domain (https://www.sqlite.org/copyright.html)")}
+# The files below the root that hold a licence the crate names as its own, for a crate cargo-about does
+# not read. For any other, about.toml names them.
+FILES = {
+    ("sqlcipher-src", "BSD-3-Clause"): "sqlcipher/LICENSE-sqlcipher",
+    ("sqlcipher-src", "WTFPL"): "sqlcipher/LICENSE-libtomcrypt",
+}
+# A file that by its name is of what the crate carries, not of the crate.
+OF_ANOTHER = re.compile(r"notice|third.?party", re.IGNORECASE)
 # What a file with one licence's text and no more is called. Any other word in its name says that
 # it holds something else, so THIRD-PARTY, NOTICE and COPYRIGHT are in none.
 PLAIN = re.compile(
@@ -276,7 +284,7 @@ def crates():
     if "<year>" in notices[CRATES]:
         wrong.append(f"{CRATES} holds a licence with no copyright line: name its file in about.toml")
 
-    held = plain(notices[CRATES])
+    held, named = plain(notices[CRATES]), stated()
     for package in packages():
         folder = Path(package["manifest_path"]).parent
         key = package["name"], package["version"]
@@ -292,7 +300,7 @@ def crates():
             ]
             wrong += [
                 f"{key[0]} {key[1]}: {w}"
-                for w in unsaid(key[0], folder, listed.get(key, set()), needed, given.get(key, []), notices)
+                for w in unsaid(key[0], folder, listed.get(key, set()), needed, given.get(key, []), notices, named)
             ]
             wrong += models(folder, notices)
     return sorted(set(wrong))
@@ -310,25 +318,46 @@ def native(name, folder, notices):
     return lacking(NATIVE[name], notices)
 
 
-def unsaid(name, folder, under, needed, given, notices):
+def stated():
+    """{(crate, licence): the files that hold it}, as about.toml's clarify sections and FILES name them."""
+    found = {crate: {path} for crate, path in FILES.items()}
+    for name, path, licence in re.findall(
+        r'^\[\[(\S+)\.clarify\.files\]\]\npath = "([^"]+)"\nlicense = "([^"]+)"',
+        (ROOT / "about.toml").read_text("utf-8"),
+        re.M,
+    ):
+        for one in set().union(*ways(licence)):
+            found.setdefault((name, one), set()).add(path)
+    return found
+
+
+def unsaid(name, folder, under, needed, given, notices, named):
     """What is wrong with each licence a crate is taken under. The crate must say it itself: in a
-    file the notices must hold, or in the text they give for it, cut from any file of the crate."""
+    file of its own, at its root, or in one a person has named for that licence. Any other, below the
+    root or called a notice or a third party's, is of what the crate carries."""
     if name in NO_FILE and under == {"Apache-2.0"} and not needed:
         return []
-    said = set().union(*map(licences_in, needed.values()))
+    own = [text for path, text in needed.items() if path.parent == folder and not OF_ANOTHER.search(path.name)]
     wrong = []
-    for licence in sorted(under - said):
+    for licence in sorted(under - set().union(*map(licences_in, own))):
         if (name, licence) in SAID_BY:
             wrong += lacking([SAID_BY[name, licence]], notices)
         elif licence not in SAYS:
             wrong.append(f"it is taken under {licence}, which has no words to know it by (SAYS in check-notices.py)")
-        elif not any(licence in of and licence in licences_in(text) and carries(folder, text) for of, text in given):
-            wrong.append(f"it has no file of {licence}, the licence taken: clarify it in about.toml")
+        else:
+            files = [folder / path for path in named.get((name, licence), ())]
+            # The file whole, which the notices hold, or what they give under this licence, cut from it.
+            texts = [needed[path] for path in files if path in needed]
+            texts += [
+                text
+                for path in files
+                if path.is_file()
+                for of, text in given
+                if licence in of and text in plain(path.read_text("utf-8", "replace"))
+            ]
+            if not any(licence in licences_in(text) for text in texts):
+                wrong.append(f"it has no file of {licence}, the licence taken: clarify it in about.toml")
     return wrong
-
-
-def carries(folder, text):
-    return any(text in plain(path.read_text("utf-8", "replace")) for path in folder.rglob("*") if path.is_file())
 
 
 def models(folder, notices):
