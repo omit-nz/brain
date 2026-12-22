@@ -14,16 +14,12 @@ env:
 jobs:
   # The job id stays `test`, so it restores the cache main's test job saved.
   test:
-    name: speed (threads ${{ matrix.threads }}, tmp ${{ matrix.tmp }})
+    name: speed (threads ${{ matrix.threads }}, ${{ matrix.go }})
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {threads: 4, tmp: disk}
-          - {threads: 8, tmp: disk}
-          - {threads: 12, tmp: disk}
-          - {threads: 4, tmp: memory}
-          - {threads: 8, tmp: memory}
+        threads: [4, 8, 12, 16]
+        go: [a, b]
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -50,10 +46,6 @@ jobs:
         run: |
           lib=$(scripts/fetch-ort.sh x86_64-unknown-linux-gnu "$RUNNER_TEMP/ort")
           echo "ORT_DYLIB_PATH=$lib" >>"$GITHUB_ENV"
-      - if: matrix.tmp == 'memory'
-        run: |
-          mkdir -p /dev/shm/t
-          echo "TMPDIR=/dev/shm/t" >>"$GITHUB_ENV"
       - run: cargo nextest run --workspace --locked --no-run
       - name: Workspace tests
         run: |
