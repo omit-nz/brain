@@ -521,6 +521,8 @@ pub fn revoke(dirs: &Dirs, which: &str) -> anyhow::Result<String> {
 mod tests {
     use std::io::Cursor;
 
+    use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
+
     use super::*;
 
     /// With no index and nothing floored a tool is shown what is there, but an archived copy may
@@ -529,10 +531,9 @@ mod tests {
     fn with_no_index_a_tool_is_shown_nothing_archived() {
         let home = tempfile::tempdir().unwrap();
         let (data, root) = (home.path().join("data"), home.path().join("vault"));
+        create_dir_private(&root).unwrap();
         for rel in ["suppliers/roses.md", "_archive/retainers/fees.md"] {
-            let file = root.join(rel);
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(file, "words\n").unwrap();
+            write_atomic(&root, Path::new(rel), b"words\n", Privacy::Normal).unwrap();
         }
         crate::usage::make(&data);
         let vault = Vault::open(&root).unwrap();
