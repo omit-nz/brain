@@ -1087,3 +1087,23 @@ fn a_range_after_a_code_word_reads_as_a_code() {
         "Code review: [CODE] lines"
     );
 }
+
+/// Any space within a line separates a name, its value and a token, a no break or thin space
+/// too; a line break still ends the value.
+#[test]
+fn a_space_within_a_line_is_any_space_but_a_break() {
+    for (title, want) in [
+        ("password:\u{a0}hunter2", "password:\u{a0}[SECRET]"),
+        ("password\u{a0}: hunter2", "password\u{a0}: [SECRET]"),
+        ("Bearer\u{a0}abc123def456", "Bearer\u{a0}[SECRET]"),
+        (
+            "Card 4111\u{2009}1111\u{2009}1111\u{2009}1111",
+            "Card [CARD]",
+        ),
+        ("Your code is 482\u{3000}913", "Your code is [CODE]"),
+        ("password:\nkeep", "password:\nkeep"),
+        ("Your code is 482\n913", "Your code is 482\n913"),
+    ] {
+        assert_eq!(scrub_title(title), want, "{title:?}");
+    }
+}

@@ -56,7 +56,8 @@ const ASSIGNED_NAMES: &[&str] = &[
     "-key",
 ];
 
-const CARD_GAP: &[char] = &[' ', '\u{a0}', '-', '.'];
+/// What may join a card's groups besides a space: a `-` or a `.`.
+const CARD_MARKS: &[char] = &['-', '.'];
 
 const QUOTES: &[(char, char)] = &[('"', '"'), ('\'', '\''), ('“', '”'), ('‘', '’')];
 
@@ -188,7 +189,10 @@ fn cards(s: &str, spans: &mut Vec<Span>) {
         for j in i..runs.len() {
             let glued = j == i || {
                 let gap = &s[runs[j - 1].end..runs[j].start];
-                (1..=2).contains(&gap.chars().count()) && gap.chars().all(|c| CARD_GAP.contains(&c))
+                (1..=2).contains(&gap.chars().count())
+                    && gap
+                        .chars()
+                        .all(|c| inline_space(c) || CARD_MARKS.contains(&c))
             };
             digits += runs[j].len();
             if !glued || digits > 19 {
@@ -342,7 +346,7 @@ fn dense_runs(s: &str, spans: &mut Vec<Span>) {
 fn assignments(s: &str, spans: &mut Vec<Span>) {
     for (i, _) in s.match_indices(['=', ':']) {
         let name_end = s[..i]
-            .trim_end_matches(|c: char| matches!(c, ' ' | '\t' | BLANK) || is_quote(c))
+            .trim_end_matches(|c: char| inline_space(c) || c == BLANK || is_quote(c))
             .len();
         let name_start = s[..name_end]
             .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
@@ -353,7 +357,7 @@ fn assignments(s: &str, spans: &mut Vec<Span>) {
         }
         // `==`, `:=` and `=>` are one operator: the value starts after all of it.
         let after = s[i + 1..].trim_start_matches(['=', '>']);
-        let value = s.len() - after.trim_start_matches([' ', '\t']).len();
+        let value = s.len() - after.trim_start_matches(inline_space).len();
         let Some(first) = s[value..].chars().next() else {
             continue;
         };
@@ -380,10 +384,7 @@ fn assignments(s: &str, spans: &mut Vec<Span>) {
                 let mut end = word_end(value);
                 if s[value..end].contains(BLANK) {
                     loop {
-                        let next = s.len()
-                            - s[end..]
-                                .trim_start_matches(|c: char| c.is_whitespace() && c != '\n')
-                                .len();
+                        let next = s.len() - s[end..].trim_start_matches(inline_space).len();
                         if next == end {
                             break;
                         }
@@ -402,6 +403,12 @@ fn assignments(s: &str, spans: &mut Vec<Span>) {
     }
 }
 
+/// A space within a line: any whitespace but a line break, so a no break or thin space too. Every
+/// trim and gap in scrub takes this, not a list of its own.
+fn inline_space(c: char) -> bool {
+    c.is_whitespace() && c != '\n'
+}
+
 fn is_quote(c: char) -> bool {
     QUOTES.iter().any(|&(o, e)| c == o || c == e)
 }
@@ -412,7 +419,7 @@ fn bearers(s: &str, spans: &mut Vec<Span>) {
     for scheme in ["bearer", "basic"] {
         for (i, m) in lower.match_indices(scheme) {
             let after = &s[i + m.len()..];
-            let gap = after.trim_start_matches([' ', '\t']);
+            let gap = after.trim_start_matches(inline_space);
             if gap.len() == after.len() {
                 continue;
             }

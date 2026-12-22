@@ -2,12 +2,9 @@
 
 use std::ops::Range;
 
-use super::{BLANK, CODE, Span, digit_runs};
+use super::{BLANK, CODE, Span, digit_runs, inline_space};
 
 const CODE_WORDS: &[&str] = &["code", "otp", "passcode", "pin", "2fa", "mfa", "password"];
-
-/// What may join the two groups of a code: a space, a no break or thin space, or a `-`.
-const GROUP_GAP: &[char] = &[' ', '-', '\u{a0}', '\u{2009}', '\u{202f}'];
 
 fn mentions_code<'a>(words: impl Iterator<Item = &'a str>) -> bool {
     words
@@ -46,7 +43,7 @@ pub(super) fn codes(s: &str, spans: &mut Vec<Span>) {
             let mut gap = s[run.end..n.start].chars();
             run.len() == 3
                 && n.len() == 3
-                && gap.next().is_some_and(|c| GROUP_GAP.contains(&c))
+                && gap.next().is_some_and(|c| c == '-' || inline_space(c))
                 && gap.next().is_none()
         });
         if let Some(next) = grouped {
@@ -59,7 +56,7 @@ pub(super) fn codes(s: &str, spans: &mut Vec<Span>) {
         let line_start = s[..run.start].rfind('\n').map_or(0, |i| i + 1);
         let line_end = s[run.end..].find('\n').map_or(s.len(), |i| run.end + i);
         let after =
-            s[run.end..line_end].trim_start_matches(|c: char| c.is_whitespace() || c == BLANK);
+            s[run.end..line_end].trim_start_matches(|c: char| inline_space(c) || c == BLANK);
         let announced = mentions_code(s[line_start..run.start].rsplit(not_word));
         let followed = after
             .get(..3)

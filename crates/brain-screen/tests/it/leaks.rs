@@ -267,6 +267,33 @@ fn rows() -> Vec<(As, String, String)> {
             "password: https://a.com/login -\u{a0}hunter2",
             "hunter2",
         ),
+        // Round seven.
+        (Title, "password:\u{a0}hunter2", "hunter2"),
+        (
+            Title,
+            "password:\u{a0}https://a.com/login hunter2",
+            "hunter2",
+        ),
+        (Title, "password\u{a0}: hunter2", "hunter2"),
+        (Title, "password:\u{2009}hunter2", "hunter2"),
+        (Title, "Bearer\u{a0}abc123def456", "abc123def456"),
+        (
+            Title,
+            "Authorization: Basic\u{202f}dXNlcjpwYXNz",
+            "dXNlcjpwYXNz",
+        ),
+        (
+            Title,
+            "Card 4111\u{2009}1111\u{2009}1111\u{2009}1111",
+            "1111",
+        ),
+        (
+            Title,
+            "Card 4111\u{202f}1111\u{202f}1111\u{202f}1111",
+            "1111",
+        ),
+        (Title, "Your code is 482\u{3000}913", "482"),
+        (Title, "482913\u{a0}is your code", "482913"),
         // Tokens.
         (Title, "Qwertyuiopasdfgh48291", "Qwertyuiopasdfgh48291"),
     ]
