@@ -315,6 +315,26 @@ fn launchd_starts_no_tray_the_person_quit() {
     }
 }
 
+/// Output that does not say the tray's state is not taken for a tray the person quit.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_tray_whose_state_launchd_does_not_say_is_an_error() {
+    for printed in [
+        "",
+        "x = {\\n\\tgroup = {\\n\\t\\tstate = active\\n\\t}\\n}\\n",
+    ] {
+        let stub = Stub::new("exit 0");
+        stub.start(Item::Tray).unwrap();
+        stub.answers(&format!("[ \"$1\" != print ] || printf '{printed}'"));
+        stub.calls();
+        let failed = stub.items().restart_if_loaded(Item::Tray, false);
+        let said = failed.unwrap_err().to_string();
+        assert!(said.contains("gave no state"), "{said}");
+        let calls = stub.calls();
+        assert!(calls.iter().all(|c| c.starts_with("print ")), "{calls:?}");
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn a_task_that_cannot_be_asked_after_is_said() {
@@ -382,7 +402,7 @@ fn what_is_said_of_the_tray_names_no_command() {
          if \"%1\"==\"/run\" exit /b 5\r\n\
          exit /b 0"
     } else {
-        "case \"$*\" in kickstart* | *restart*) exit 5 ;; print*) echo 'state = running' ;; esac"
+        "case \"$*\" in kickstart* | *restart*) exit 5 ;; print*) printf '\\tstate = running\\n' ;; esac"
     };
     for (item, command) in [(Item::Daemon, true), (Item::Tray, false)] {
         let stub = Stub::new(if cfg!(windows) { "exit /b 0" } else { "exit 0" });
