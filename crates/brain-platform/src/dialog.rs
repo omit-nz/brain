@@ -269,12 +269,20 @@ fn parts<'a>(ask: &'a Ask<'_>) -> (&'a str, &'a str, &'static str) {
 /// Runs a built window: the words go in on standard input, then it is closed. Exit 0 is the
 /// answer, `NO` (or 1 from a stand-in) is none, and anything else is an error.
 fn open(window: &Window, ask: &Ask<'_>, stub: bool) -> io::Result<Option<Zeroizing<String>>> {
-    let mut child = Command::new(&window.program)
+    let mut command = Command::new(&window.program);
+    command
         .args(&window.args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+        .stderr(Stdio::piped());
+    // The daemon has no console to share, so without this PowerShell opens one beside its window.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn()?;
     if let Some(mut stdin) = child.stdin.take() {
         match stdin.write_all(&window.stdin) {
             Err(e) if e.kind() != io::ErrorKind::BrokenPipe => return Err(e),
@@ -632,10 +640,12 @@ fn base64(bytes: &[u8]) -> String {
 /// What the `zenity` window runs: the title and text are shown from standard input in a text
 /// window, whose own title is a fixed word, and the button labels, brain's own fixed words, are
 /// the script's arguments. For `Type` a second window takes the line, with a fixed prompt.
-/// Not now, a close and the give-up (`zenity` exits 1 or 5) leave with `NO`. Return presses OK in a
-/// text window, so a yes or no has Not now as OK and the yes as a button of its own, which exits 1
-/// and prints its label.
-const ZENITY: &str = r#"answered() { case $1 in 0) ;; 1|5) exit 3 ;; *) exit 2 ;; esac; }
+/// Not now, a close and the give-up leave with `NO`. `zenity` exits 1 both for a close and when it
+/// cannot open a display, so the script names the status of each way a window ends, and only a
+/// failure is left on 1. Return presses OK in a text window, so a yes or no has Not now as OK and
+/// the yes as a button of its own, which exits 1 and prints its label.
+const ZENITY: &str = r#"export ZENITY_CANCEL=10 ZENITY_ESC=10 ZENITY_TIMEOUT=5
+answered() { case $1 in 0) ;; 5|10) exit 3 ;; *) exit 2 ;; esac; }
 if [ "$4" = confirm ]; then
     said=$(zenity --text-info --title=brain --width=520 --height=360 --timeout="$2" \
         --ok-label='Not now' --cancel-label=Close --extra-button="$1")

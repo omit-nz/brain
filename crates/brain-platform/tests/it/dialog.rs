@@ -770,7 +770,8 @@ mod zenity {
 
     /// Runs the window with a `zenity` that keeps its arguments and input, and exits with
     /// `text_exit` from the text window and `entry_exit` from the entry, which prints a code.
-    fn run(ask: &Ask<'_>, text_exit: i32, entry_exit: i32) -> (Option<i32>, String, String) {
+    /// Each exit is a shell word, so it can be the status the script told `zenity` to use.
+    fn run(ask: &Ask<'_>, text_exit: &str, entry_exit: &str) -> (Option<i32>, String, String) {
         run_saying(ask, "shown", text_exit, entry_exit)
     }
 
@@ -778,8 +779,8 @@ mod zenity {
     fn run_saying(
         ask: &Ask<'_>,
         text_says: &str,
-        text_exit: i32,
-        entry_exit: i32,
+        text_exit: &str,
+        entry_exit: &str,
     ) -> (Option<i32>, String, String) {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("log");
@@ -825,7 +826,7 @@ mod zenity {
 
     #[test]
     fn the_line_typed_is_the_answer_and_the_words_came_on_standard_input() {
-        let (code, said, log) = run(&TYPE, 0, 0);
+        let (code, said, log) = run(&TYPE, "0", "0");
         assert_eq!(code, Some(0), "{log}");
         assert_eq!(said, "4817-2290\n", "only the entry's line is printed");
         assert!(
@@ -840,9 +841,20 @@ mod zenity {
 
     #[test]
     fn a_cancel_or_a_give_up_is_a_no_and_a_failure_is_not() {
-        for (text_exit, entry_exit, want) in
-            [(1, 0, 3), (5, 0, 3), (0, 1, 3), (0, 5, 3), (255, 0, 2)]
-        {
+        // `zenity` exits with what these name, and with 1 when it cannot open a display.
+        let close = "${ZENITY_CANCEL:-1}";
+        let escape = "${ZENITY_ESC:-1}";
+        let give_up = "${ZENITY_TIMEOUT:-5}";
+        for (text_exit, entry_exit, want) in [
+            (close, "0", 3),
+            (escape, "0", 3),
+            (give_up, "0", 3),
+            ("0", close, 3),
+            ("0", give_up, 3),
+            ("1", "0", 2),
+            ("0", "1", 2),
+            ("255", "0", 2),
+        ] {
             let (code, _, log) = run(&TYPE, text_exit, entry_exit);
             assert_eq!(code, Some(want), "{text_exit} {entry_exit}: {log}");
         }
@@ -858,13 +870,14 @@ mod zenity {
             yes: "Join",
         };
         for (says, exit, want) in [
-            ("Join", 1, 0),
-            ("", 0, 3),
-            ("", 1, 3),
-            ("", 5, 3),
-            ("", 255, 2),
+            ("Join", "1", 0),
+            ("", "0", 3),
+            ("", "${ZENITY_CANCEL:-1}", 3),
+            ("", "${ZENITY_TIMEOUT:-5}", 3),
+            ("", "1", 2),
+            ("", "255", 2),
         ] {
-            let (code, said, log) = run_saying(&ask, says, exit, 0);
+            let (code, said, log) = run_saying(&ask, says, exit, "0");
             assert_eq!(code, Some(want), "{says:?} {exit}: {log}");
             assert_eq!(said, "", "the label is not the window's output");
             assert!(
@@ -882,8 +895,8 @@ mod zenity {
                 text: "orbit lamp",
                 done: "Done",
             },
-            0,
-            0,
+            "0",
+            "0",
         );
         assert_eq!(code, Some(0));
         assert_eq!(said, "");
@@ -904,8 +917,8 @@ mod zenity {
                 value: "brain1-abc-def",
                 done: "Done",
             },
-            0,
-            0,
+            "0",
+            "0",
         );
         assert_eq!(code, Some(0), "{log}");
         let (args, read) = log
