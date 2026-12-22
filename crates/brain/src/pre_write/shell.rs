@@ -95,6 +95,7 @@ fn named<'a, 'b>(words: &'b [&'a str]) -> (&'a str, &'b [&'a str]) {
 /// The operands a simple command writes, by its name, and those it puts another file in place of.
 fn written<'a>(name: &str, rest: &[&'a str]) -> (Vec<&'a str>, Vec<&'a str>) {
     let (mut operands, mut target, mut in_place, mut scripted) = (Vec::new(), None, false, false);
+    let mut follows = false;
     let mut rest = rest.iter().copied().peekable();
     while let Some(word) = rest.next() {
         if word == "--" {
@@ -131,6 +132,7 @@ fn written<'a>(name: &str, rest: &[&'a str]) -> (Vec<&'a str>, Vec<&'a str>) {
                                 rest.next();
                             }
                         }
+                        "follow-symlinks" => follows = true,
                         "i" | "in-place" => {
                             in_place = true;
                             // `-i ''` and `-i .bak` on a Mac: a suffix, where no script starts so.
@@ -154,7 +156,7 @@ fn written<'a>(name: &str, rest: &[&'a str]) -> (Vec<&'a str>, Vec<&'a str>) {
         // What it moves leaves its folder. A target that is surely a folder is not replaced.
         "mv" => {
             if let (None, [_, to]) = (target, &operands[..])
-                && !to.ends_with('/')
+                && !matches!(to.rsplit('/').next(), Some("" | "."))
             {
                 replaces.push(*to);
             }
@@ -163,7 +165,10 @@ fn written<'a>(name: &str, rest: &[&'a str]) -> (Vec<&'a str>, Vec<&'a str>) {
         "cp" => target.or(operands.last().copied()).into_iter().collect(),
         "sed" if in_place => {
             replaces = operands.split_off(usize::from(!scripted).min(operands.len()));
-            Vec::new()
+            match follows {
+                true => std::mem::take(&mut replaces),
+                false => Vec::new(),
+            }
         }
         _ => Vec::new(),
     };
@@ -296,7 +301,7 @@ fn commands(line: &str) -> Option<Vec<Vec<Token>>> {
                         // `>&2` and `2>& -` copy or close a stream: the word is its number.
                         let stream = chars.next_if_eq(&'&').is_some() && {
                             let ends = |c: &char| c.is_whitespace() || ";|&()<>".contains(*c);
-                            let word = chars.clone().skip_while(|c| *c == ' ');
+                            let word = chars.clone().skip_while(|c| matches!(c, ' ' | '\t'));
                             let word: String = word.take_while(|c| !ends(c)).collect();
                             let number = word.trim_end_matches('-');
                             number.chars().all(|c| c.is_ascii_digit())

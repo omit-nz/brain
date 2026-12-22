@@ -865,11 +865,13 @@ fn a_redirect_to_a_file_named_by_digits_is_a_write() {
             "echo x >&2026-12-19.md",
             "echo x >&2026-12-19",
             "echo x >& a.md",
+            "echo x >&\ta.md",
         ],
         &[
             "ls >&2",
             "ls 2>&1",
             "ls 2>& 1",
+            "ls 2>&\t1",
             "ls 2>&-",
             "ls 2>&1-",
             "ls /tmp 2>&1 >/dev/null",
@@ -899,7 +901,7 @@ fn refused_on(path: &str, commands: &[&str]) -> Vec<String> {
     };
     let said = |c: &str| {
         let input = json!({ "command": c.replace("@P", path) });
-        let payload = json!({"tool_name": "Bash", "tool_input": input, "cwd": SHOP});
+        let payload = json!({"tool_name": "Bash", "tool_input": input, "cwd": path});
         decide(&guard(), &payload.to_string(), |_| false, through)
     };
     let refused = commands.iter().filter(|c| said(c) != Decision::Pass);
@@ -916,8 +918,15 @@ fn a_command_that_replaces_a_link_is_judged_by_its_name() {
         "mv /tmp/a.md @P/",
         "mv /tmp/a /tmp/b @P",
         "mv -t @P /tmp/a",
+        "mv -t /tmp /tmp/b @P",
+        "mv /tmp/a.md @P/.",
+        "mv /tmp/a.md .",
+        "sed -i --follow-symlinks s/a/b/ @P",
     ];
-    assert!(refused_on("/home/pat/notes/x/out", &through).is_empty());
+    let refused = refused_on("/home/pat/notes/x/out", &through);
+    assert!(refused.is_empty(), "{refused:?}");
+    let followed = ["sed -i --follow-symlinks s/a/b/ @P"];
+    assert_eq!(refused_on("/home/pat/notes/in", &followed), followed);
 }
 
 #[test]
