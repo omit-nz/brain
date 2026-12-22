@@ -257,6 +257,12 @@ fn set_never_rejects_a_key_that_names_nothing() {
         "bank.example/login",
         "bank.example?x=1",
         "me@bank.example",
+        "bank.example#top",
+        "bank example.com",
+        "*",
+        "*.",
+        ".",
+        "a*.bank.example",
     ] {
         let row = Never {
             kind: Kind::Site,
@@ -272,6 +278,35 @@ fn set_never_rejects_a_key_that_names_nothing() {
     };
     assert!(o.store.set_never(&empty).is_err());
     assert!(o.store.never().unwrap().is_empty());
+}
+
+/// A site written as its hosts (`*.bank.example`, `.bank.example`) is kept as the domain, which
+/// gates the domain and every host under it; kept as written it would match no host.
+#[test]
+fn a_site_written_as_its_hosts_gates_the_domain() {
+    let o = open();
+    for rule in [".bank.example", "*.bank.example", " *.Bank.Example. "] {
+        let row = Never {
+            kind: Kind::Site,
+            key: rule.into(),
+            names: vec![],
+        };
+        o.store.set_never(&row).unwrap();
+    }
+    let kept: Vec<String> = o
+        .store
+        .never()
+        .unwrap()
+        .into_iter()
+        .map(|n| n.key)
+        .collect();
+    assert_eq!(kept, ["bank.example"]);
+    for host in ["bank.example", "www.bank.example"] {
+        assert!(
+            brain_platform::screen::domain_rule_matches(&kept[0], host),
+            "{host}"
+        );
+    }
 }
 
 #[test]

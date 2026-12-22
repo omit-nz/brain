@@ -224,12 +224,18 @@ fn first_key(dirs: &Dirs, keys: &impl Keys) -> anyhow::Result<Zeroizing<Vec<u8>>
 }
 
 fn never_key(kind: Kind, key: &str) -> anyhow::Result<String> {
+    // A site written as its hosts, `*.bank.example` or `.bank.example`, is its domain: a rule
+    // covers the hosts under it.
     let key = match kind {
-        Kind::Site => normalise_host(key.trim()),
+        Kind::Site => {
+            let key = key.trim();
+            let key = key.strip_prefix('*').unwrap_or(key);
+            normalise_host(key.strip_prefix('.').unwrap_or(key))
+        }
         _ => key.trim().to_string(),
     };
-    // A site is its domain alone: an address or a path given for one would match no host.
-    let not_a_domain = !key.contains('.') || key.contains(['/', '?', '#', '@', ' ']);
+    // A site is its domain alone: an address, a path or a wildcard would match no host.
+    let not_a_domain = !key.contains('.') || key.contains(['/', '?', '#', '@', ' ', '*']);
     if key.is_empty() || (kind == Kind::Site && not_a_domain) {
         bail!("{key:?} names no {}", kind.as_str());
     }
