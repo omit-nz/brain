@@ -2,6 +2,8 @@
 //! and crates depend only downward. Each scan is a function over files read in, so a fixture can
 //! show it fails on a violation.
 
+#[path = "source/ignored.rs"]
+mod ignored;
 #[path = "source/screen_read.rs"]
 mod screen_read;
 
