@@ -4,81 +4,92 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// How the system's default browser for `http` is started: `program`, then `args`, then the file.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Browser {
     pub program: PathBuf,
     pub args: Vec<OsString>,
-}
-
-/// The program a debug build with `BRAIN_BROWSER=<program>` runs in the browser's place, with the
-/// file as its one argument, so no test opens the browser of whoever runs it.
-fn stand_in() -> Option<PathBuf> {
-    cfg!(debug_assertions)
-        .then(|| std::env::var_os("BRAIN_BROWSER"))
-        .flatten()
-        .map(PathBuf::from)
 }
 
 fn could_not(why: impl std::fmt::Display) -> io::Error {
     io::Error::other(format!("could not open your browser: {why}"))
 }
 
+/// Runs `program` with `args` and gives its output, naming the program if it cannot start.
+#[cfg(not(windows))]
+fn output(program: &Path, args: &[&str]) -> io::Result<std::process::Output> {
+    Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| could_not(format!("{}: {e}", program.display())))
+}
+
 /// Opens `file` in the default browser for `http`. The file's path is the only argument that
-/// names it, so whatever it holds is on no command line.
+/// names it, so whatever it holds is on no command line. A debug build with
+/// `BRAIN_BROWSER=<program>` runs that program in the browser's place, with the file as its one
+/// argument. The browser gets none of the caller's streams: a caller whose output is captured, or
+/// is a protocol, neither waits for the browser to close nor reads what it prints.
 pub fn open(file: &Path) -> io::Result<()> {
-    let stand_in = stand_in();
-    let mut command = match &stand_in {
-        Some(program) => Command::new(program),
-        None => {
-            let browser = default_for_http()?;
-            let mut command = Command::new(&browser.program);
-            command.args(&browser.args);
-            command
-        }
+    let stand_in = crate::debug::var("BRAIN_BROWSER").map(PathBuf::from);
+    let browser = match stand_in {
+        Some(program) => Browser {
+            program,
+            args: Vec::new(),
+        },
+        None => sys::default_for_http()?,
     };
-    command.arg(file);
+    let mut command = Command::new(&browser.program);
+    command
+        .args(&browser.args)
+        .arg(file)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let named = |e: io::Error| could_not(format!("{}: {e}", browser.program.display()));
     // A browser run by its own program on Windows may stay in the foreground until it is closed.
-    if cfg!(windows) && stand_in.is_none() {
-        return command.spawn().map(drop).map_err(could_not);
+    if cfg!(windows) {
+        return command.spawn().map(drop).map_err(named);
     }
-    let status = command.status().map_err(could_not)?;
+    let status = command.status().map_err(named)?;
     if status.success() {
         Ok(())
     } else {
         Err(could_not(format!(
             "{} failed ({status})",
-            command.get_program().to_string_lossy()
+            browser.program.display()
         )))
     }
 }
 
-/// The default browser for `http` on this computer.
-pub fn default_for_http() -> io::Result<Browser> {
-    sys::default_for_http()
-}
-
 #[cfg(target_os = "macos")]
 mod sys {
-    use super::{Browser, could_not};
+    use super::{Browser, could_not, output};
     use std::io;
-    use std::process::Command;
+    use std::path::Path;
 
-    /// Asks `NSWorkspace` which application opens an `http` address.
+    /// Asks `NSWorkspace` which application opens an `http` address. Nothing that does prints an
+    /// empty line.
     const ASK: &str = "ObjC.import('AppKit'); \
         var app = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL(\
         $.NSURL.URLWithString('http://127.0.0.1/')); \
         app.isNil() ? '' : app.path.js";
 
     pub fn default_for_http() -> io::Result<Browser> {
-        let out = Command::new("/usr/bin/osascript")
-            .args(["-l", "JavaScript", "-e", ASK])
-            .output()
-            .map_err(could_not)?;
+        let program = Path::new("/usr/bin/osascript");
+        let out = output(program, &["-l", "JavaScript", "-e", ASK])?;
+        if !out.status.success() {
+            return Err(could_not(format!(
+                "{} failed ({}): {}",
+                program.display(),
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
         let app = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !out.status.success() || app.is_empty() {
+        if app.is_empty() {
             return Err(could_not("no application opens http addresses"));
         }
         Ok(Browser {
@@ -99,6 +110,10 @@ mod sys {
         ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, AssocQueryStringW,
     };
 
+    /// The program registered for `http`, run with the file alone. This drops the rest of the
+    /// registered command: its arguments (a profile, `-osint -url`) and what a launcher stub is
+    /// told to start. A Store browser registers an app id and may name no program that runs.
+    /// Both are to be tried on a Windows computer before `brain open` ships.
     pub fn default_for_http() -> io::Result<Browser> {
         let scheme: Vec<u16> = "http".encode_utf16().chain([0]).collect();
         let mut buffer = vec![0u16; 1024];
@@ -145,7 +160,6 @@ mod sys {
             .filter(|d| !d.is_empty())
             .unwrap_or_else(|| "/usr/local/share:/usr/share".into())
             .split(':')
-            .filter(|d| !d.is_empty())
             .map(PathBuf::from)
             .collect();
         super::default_for_http_in(Path::new("xdg-settings"), &data_home, &data_dirs)
@@ -154,23 +168,22 @@ mod sys {
 
 /// The default browser for `http` as `xdg-settings` names it: its desktop file found under
 /// `applications/` in `data_home`, then each of `data_dirs`, started by `gio launch` with the
-/// file's full path.
+/// file's full path. A folder that is not a full path is skipped, as the XDG base directory rules
+/// say, so no file in whatever folder brain runs from is ever started.
 #[cfg(not(any(target_os = "macos", windows)))]
 pub fn default_for_http_in(
     xdg_settings: &Path,
     data_home: &Path,
     data_dirs: &[PathBuf],
 ) -> io::Result<Browser> {
-    let out = Command::new(xdg_settings)
-        .args(["get", "default-web-browser"])
-        .output()
-        .map_err(could_not)?;
+    let out = output(xdg_settings, &["get", "default-web-browser"])?;
     let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if !out.status.success() || id.is_empty() || id.contains('/') {
         return Err(could_not("no default browser is set"));
     }
     std::iter::once(data_home)
         .chain(data_dirs.iter().map(PathBuf::as_path))
+        .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join("applications").join(&id))
         .find(|file| file.is_file())
         .map(|file| Browser {

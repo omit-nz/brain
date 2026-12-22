@@ -1806,26 +1806,47 @@ fn the_migration_scan_catches_a_renamed_moved_or_mismatched_step() {
     );
 }
 
-/// The calls that open a listening socket.
-const BINDS: &[&str] = &["TcpListener::bind(", "UdpSocket::bind("];
+/// How a listener is opened: `bind` on a standard socket type, written out whole.
+const BINDS: &[&str] = &["TcpListener::bind", "UdpSocket::bind"];
+
+/// Ways to open a socket that the bind scan could not follow, refused in production code: an
+/// alias of a socket type, a socket built in pieces, and the crates that do it by hand.
+const OTHER_SOCKETS: &[&str] = &[
+    "TcpListener as",
+    "UdpSocket as",
+    "TcpSocket",
+    "socket2::",
+    "rustix::net::bind",
+    "AddressFamily::INET",
+];
 
 /// Every listener binds loopback by name, so no view brain serves is reachable from another
-/// computer. Returns each bind that does not, and how many binds were read.
+/// computer: the text right after `bind(` must be `(Ipv4Addr::LOCALHOST,` or `"127.0.0.1:`.
+/// Returns each bind or socket that is not, and how many binds were read.
 fn listeners_off_loopback(sources: &[Source]) -> (Vec<String>, usize) {
     let mut off = Vec::new();
     let mut seen = 0;
     for s in sources {
+        let first_line = |at: usize| s.text[at..].lines().next().unwrap_or_default().to_string();
         for bind in BINDS {
             for (at, _) in s.text.match_indices(bind) {
                 seen += 1;
-                let call = s.text[at..].split(';').next().unwrap_or_default();
-                if !call.contains("Ipv4Addr::LOCALHOST") && !call.contains("\"127.0.0.1:") {
-                    off.push(format!(
-                        "{}: {}",
-                        s.path,
-                        call.lines().next().unwrap_or_default()
-                    ));
+                let after: String = s.text[at + bind.len()..]
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .take(32)
+                    .collect();
+                let to_loopback = ["((Ipv4Addr::LOCALHOST,", "(\"127.0.0.1:"]
+                    .iter()
+                    .any(|good| after.starts_with(good));
+                if !to_loopback {
+                    off.push(format!("{}: {}", s.path, first_line(at)));
                 }
+            }
+        }
+        for other in OTHER_SOCKETS {
+            for (at, _) in s.text.match_indices(other) {
+                off.push(format!("{}: {}", s.path, first_line(at)));
             }
         }
     }
@@ -1851,49 +1872,59 @@ fn the_listener_scan_catches_a_bind_off_loopback() {
         "TcpListener::bind((Ipv6Addr::UNSPECIFIED, 0))",
         "TcpListener::bind(address)",
         "UdpSocket::bind(\"[::]:0\")",
+        // The address a later statement names is not this call's.
+        "fn a(x: &str) -> io::Result<TcpListener> { TcpListener::bind(x) }\nlet l = (Ipv4Addr::LOCALHOST, 0);",
+        "TcpListener::bind(if open { \"0.0.0.0:0\" } else { \"127.0.0.1:0\" })",
+        "addresses.map(TcpListener::bind)",
+        "use std::net::TcpListener as L;",
+        "use std::net::UdpSocket as U;",
+        "let s = tokio::net::TcpSocket::new_v4()?;",
+        "let s = socket2::Socket::new(d, t, None)?;",
+        "rustix::net::bind(&fd, &address)?;",
+        "let fd = socket(AddressFamily::INET, SocketType::STREAM, None)?;",
+        "let fd = socket(AddressFamily::INET6, SocketType::STREAM, None)?;",
     ] {
-        let (off, seen) = listeners_off_loopback(&[src("brain", path, planted)]);
-        assert_eq!(
-            (off.len(), seen),
-            (1, 1),
-            "{planted} passed the listener scan"
-        );
+        let (off, _) = listeners_off_loopback(&[src("brain", path, planted)]);
+        assert_eq!(off.len(), 1, "{planted} passed the listener scan: {off:?}");
     }
     let fine = [src(
         "brain-platform",
         "crates/brain-platform/src/web.rs",
-        "TcpListener::bind((Ipv4Addr::LOCALHOST, 0)); TcpListener::bind(\"127.0.0.1:0\");",
+        "TcpListener::bind((Ipv4Addr::LOCALHOST, 0)); TcpListener::bind( \"127.0.0.1:0\" );\n\
+         let fd = socket(AddressFamily::UNIX, SocketType::STREAM, None)?;",
     )];
     assert_eq!(listeners_off_loopback(&fine), (Vec::new(), 2));
 }
 
 /// Variables that replace what brain runs or how it waits, for tests. An installed brain never
-/// reads them.
+/// reads them: each is read through `brain_platform::debug::var` alone.
 const DEBUG_ONLY: &[&str] = &[
     "BRAIN_BROWSER",
     "BRAIN_OPEN_WAIT_MS",
     "BRAIN_TEST_NO_LISTEN",
 ];
+const DEBUG_RS: &str = "crates/brain-platform/src/debug.rs";
 
-/// Each read of a `DEBUG_ONLY` name must be behind `cfg!(debug_assertions)` on its own line or
-/// the line before. Returns each read that is not, and how many files name one.
+/// Each `DEBUG_ONLY` name in production code stands only as the argument of `debug::var`, and
+/// that function's body holds the `cfg!`. Returns each name that stands anywhere else, and how
+/// many files name one.
 fn bare_debug_reads(sources: &[Source]) -> (Vec<String>, usize) {
     let mut bare = Vec::new();
     let mut files = 0;
     for s in sources {
-        let lines: Vec<&str> = s.text.lines().collect();
+        if s.path == DEBUG_RS {
+            let body = s.text.split("pub fn var(").nth(1).unwrap_or_default();
+            let body = body.split("\n}\n").next().unwrap_or_default();
+            if !body.contains("if cfg!(debug_assertions) {") {
+                bare.push(format!("{DEBUG_RS}: var does not hold the cfg!"));
+            }
+        }
         let mut named = false;
-        for (i, line) in lines.iter().enumerate() {
-            for name in DEBUG_ONLY {
-                if !line.contains(&format!("\"{name}\"")) {
-                    continue;
-                }
+        for name in DEBUG_ONLY {
+            for (at, _) in s.text.match_indices(&format!("\"{name}\"")) {
                 named = true;
-                let before = i.checked_sub(1).map_or("", |b| lines[b]);
-                if !line.contains("cfg!(debug_assertions)")
-                    && !before.contains("cfg!(debug_assertions)")
-                {
-                    bare.push(format!("{}:{}: {name}", s.path, i + 1));
+                if !s.text[..at].ends_with("debug::var(") {
+                    bare.push(format!("{}: {name} read outside debug::var", s.path));
                 }
             }
         }
@@ -1919,7 +1950,12 @@ fn the_debug_scan_catches_a_bare_read() {
         "let b = std::env::var_os(\"BRAIN_BROWSER\");",
         "let w = std::env::var(\"BRAIN_OPEN_WAIT_MS\").ok();",
         "if std::env::var_os(\"BRAIN_TEST_NO_LISTEN\").is_some() {}",
-        "let on = cfg!(debug_assertions);\n\nlet b = std::env::var_os(\"BRAIN_BROWSER\");",
+        "const NAME: &str = \"BRAIN_BROWSER\";",
+        // The review's four: each holds the cfg! text beside a read that runs in a release build.
+        "if !cfg!(debug_assertions) {\n    std::env::var_os(\"BRAIN_BROWSER\")",
+        "let on = cfg!(debug_assertions);\nlet b = std::env::var_os(\"BRAIN_BROWSER\");",
+        "cfg!(debug_assertions) || std::env::var_os(\"BRAIN_BROWSER\").is_some()",
+        "std::env::var_os(\"BRAIN_BROWSER\") // cfg!(debug_assertions)",
     ] {
         let (bare, files) = bare_debug_reads(&[src("brain", path, planted)]);
         assert_eq!(
@@ -1928,11 +1964,25 @@ fn the_debug_scan_catches_a_bare_read() {
             "{planted} passed the debug scan"
         );
     }
-    let fine = [src(
-        "brain",
-        path,
-        "cfg!(debug_assertions)\n    .then(|| std::env::var_os(\"BRAIN_BROWSER\"))\n\
-         let w = cfg!(debug_assertions) && std::env::var_os(\"BRAIN_TEST_NO_LISTEN\").is_some();",
-    )];
+    let fine = [
+        src(
+            "brain",
+            path,
+            "let b = brain_platform::debug::var(\"BRAIN_BROWSER\");",
+        ),
+        src(
+            "brain-platform",
+            DEBUG_RS,
+            "pub fn var(name: &str) -> Option<OsString> {\n    if cfg!(debug_assertions) {\n        \
+             std::env::var_os(name)\n    } else {\n        None\n    }\n}\n",
+        ),
+    ];
     assert_eq!(bare_debug_reads(&fine), (Vec::new(), 1));
+    // The function itself, without its cfg!, is caught.
+    let unguarded = [src(
+        "brain-platform",
+        DEBUG_RS,
+        "pub fn var(name: &str) -> Option<OsString> {\n    std::env::var_os(name)\n}\n",
+    )];
+    assert_eq!(bare_debug_reads(&unguarded).0.len(), 1);
 }

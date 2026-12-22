@@ -4,6 +4,7 @@ pub mod account;
 pub mod browser;
 pub mod clock;
 pub mod codesign;
+pub mod debug;
 pub mod dialog;
 pub mod dirs;
 pub mod editor;

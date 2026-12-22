@@ -1,65 +1,183 @@
-//! Finding the default browser for `http`, with a planted data folder and `xdg-settings`.
+//! Finding the default browser for `http`, with a planted data folder and `xdg-settings`, and
+//! opening a launch file through a stand-in browser.
 
-#![cfg(target_os = "linux")]
+#![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
 
-use brain_platform::browser::default_for_http_in;
-
-fn stub_xdg_settings(dir: &Path, answer: &str) -> PathBuf {
-    let stub = dir.join("xdg-settings");
-    std::fs::write(
-        &stub,
-        format!("#!/bin/sh\n[ \"$1 $2\" = \"get default-web-browser\" ] && echo '{answer}'\n"),
-    )
-    .unwrap();
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    stub
+fn script(path: &Path, body: &str) -> PathBuf {
+    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_path_buf()
 }
 
-fn plant(dir: &Path, id: &str) -> PathBuf {
-    let apps = dir.join("applications");
-    std::fs::create_dir_all(&apps).unwrap();
-    let file = apps.join(id);
-    std::fs::write(&file, "[Desktop Entry]\nType=Application\nExec=true %u\n").unwrap();
-    file
+/// When run by `open_in_a_child`, opens the file this variable names and says how it went.
+const CHILD_FILE: &str = "BRAIN_TEST_OPEN_FILE";
+
+#[test]
+fn open_as_a_child() {
+    let Some(file) = std::env::var_os(CHILD_FILE) else {
+        return;
+    };
+    match brain_platform::browser::open(Path::new(&file)) {
+        Ok(()) => println!("open: ok"),
+        Err(e) => println!("open: {e}"),
+    }
 }
 
-fn launched(file: &Path) -> Vec<std::ffi::OsString> {
-    vec!["launch".into(), file.into()]
+/// Runs `open` in a copy of this test binary with `browser` as its `BRAIN_BROWSER`, capturing its
+/// output as an agent's shell would. Gives what `open` said and how long the copy's streams
+/// stayed open.
+fn open_in_a_child(browser: &Path, file: &Path) -> (String, Duration) {
+    let started = Instant::now();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["browser::open_as_a_child", "--exact", "--nocapture"])
+        .env("BRAIN_BROWSER", browser)
+        .env(CHILD_FILE, file)
+        .output()
+        .unwrap();
+    let took = started.elapsed();
+    let said = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix("open: ").map(str::to_string))
+        .unwrap_or_else(|| panic!("open said nothing: {out:?}"));
+    (said, took)
 }
 
 #[test]
-fn the_default_browser_for_http_is_found() {
+fn the_browser_holds_none_of_the_callers_streams() {
     let root = tempfile::tempdir().unwrap();
-    let xdg = stub_xdg_settings(root.path(), "example-browser.desktop");
-    let home = root.path().join("home");
-    let (first, second) = (root.path().join("first"), root.path().join("second"));
-    std::fs::create_dir_all(&first).unwrap();
-    let dirs = [first.clone(), second.clone()];
+    // A browser that starts and stays: the opener returns, its process lives on.
+    let browser = script(&root.path().join("browser"), "sleep 5 &");
+    let (said, took) = open_in_a_child(&browser, &root.path().join("open-x.html"));
+    assert_eq!(said, "ok");
+    assert!(took < Duration::from_secs(3), "the caller waited {took:?}");
+}
 
-    // In a data folder after one that lacks it, by its full path.
-    let shared = plant(&second, "example-browser.desktop");
-    let found = default_for_http_in(&xdg, &home, &dirs).unwrap();
-    assert_eq!(found.program, Path::new("gio"));
-    assert_eq!(found.args, launched(&shared));
-
-    // The person's own data folder comes first.
-    let own = plant(&home, "example-browser.desktop");
-    assert_eq!(
-        default_for_http_in(&xdg, &home, &dirs).unwrap().args,
-        launched(&own)
+#[test]
+fn open_gives_the_browser_the_launch_file_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let args = root.path().join("args");
+    let browser = script(
+        &root.path().join("browser"),
+        &format!("printf '%s\\n' \"$@\" > '{}'", args.display()),
     );
+    let file = root.path().join("open-x.html");
+    let (said, _) = open_in_a_child(&browser, &file);
+    assert_eq!(said, "ok");
+    assert_eq!(
+        std::fs::read_to_string(&args).unwrap(),
+        format!("{}\n", file.display())
+    );
+}
 
-    // A named file that is nowhere, no answer, or no xdg-settings: the browser cannot be opened.
-    let missing = stub_xdg_settings(&first, "other-browser.desktop");
-    let none = stub_xdg_settings(&second, "");
-    for program in [missing, none, root.path().join("no-xdg-settings")] {
-        let err = default_for_http_in(&program, &home, &dirs).unwrap_err();
-        assert!(
-            err.to_string().starts_with("could not open your browser"),
-            "{err}"
+#[test]
+fn a_browser_that_fails_is_reported() {
+    let root = tempfile::tempdir().unwrap();
+    let browser = script(&root.path().join("browser"), "exit 1");
+    let (said, _) = open_in_a_child(&browser, &root.path().join("open-x.html"));
+    let expected = format!("could not open your browser: {} failed", browser.display());
+    assert!(said.starts_with(&expected), "{said}");
+    // A browser that is not there names itself.
+    let missing = root.path().join("no-browser");
+    let (said, _) = open_in_a_child(&missing, &root.path().join("open-x.html"));
+    let expected = format!("could not open your browser: {}: ", missing.display());
+    assert!(said.starts_with(&expected), "{said}");
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::path::{Path, PathBuf};
+
+    use brain_platform::browser::default_for_http_in;
+
+    use super::script;
+
+    fn stub_xdg_settings(dir: &Path, body: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        script(
+            &dir.join("xdg-settings"),
+            &format!("[ \"$1 $2\" = \"get default-web-browser\" ] || exit 2\n{body}"),
+        )
+    }
+
+    fn plant(dir: &Path, id: &str) -> PathBuf {
+        let apps = dir.join("applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        let file = apps.join(id);
+        std::fs::write(&file, "[Desktop Entry]\nType=Application\nExec=true %u\n").unwrap();
+        file
+    }
+
+    fn launched(file: &Path) -> Vec<std::ffi::OsString> {
+        vec!["launch".into(), file.into()]
+    }
+
+    fn refused(xdg: &Path, home: &Path, dirs: &[PathBuf]) -> String {
+        default_for_http_in(xdg, home, dirs)
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[test]
+    fn the_default_browser_for_http_is_found() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "example-browser.desktop";
+        let xdg = stub_xdg_settings(&root.path().join("good"), &format!("echo {id}"));
+        let home = root.path().join("home");
+        let (first, second) = (root.path().join("first"), root.path().join("second"));
+        std::fs::create_dir_all(&first).unwrap();
+        let dirs = [first.clone(), second.clone()];
+
+        // In a data folder after one that lacks it, by its full path.
+        let shared = plant(&second, id);
+        let found = default_for_http_in(&xdg, &home, &dirs).unwrap();
+        assert_eq!(found.program, Path::new("gio"));
+        assert_eq!(found.args, launched(&shared));
+
+        // A data folder that is not a full path is skipped, though it holds the file: it would be
+        // read from wherever brain runs.
+        let here = tempfile::tempdir_in(".").unwrap();
+        let relative = Path::new(here.path().file_name().unwrap());
+        plant(here.path(), id);
+        assert!(relative.join("applications").join(id).is_file());
+        let found = default_for_http_in(&xdg, relative, &dirs).unwrap();
+        assert_eq!(found.args, launched(&shared));
+
+        // The person's own data folder comes first.
+        let own = plant(&home, id);
+        assert_eq!(
+            default_for_http_in(&xdg, &home, &dirs).unwrap().args,
+            launched(&own)
         );
+
+        // A named file that is nowhere.
+        let missing = stub_xdg_settings(&root.path().join("missing"), "echo other.desktop");
+        assert_eq!(
+            refused(&missing, &home, &dirs),
+            "could not open your browser: other.desktop was not found"
+        );
+        // No answer, a name that climbs out of `applications/` to a file that is there, and a
+        // good name given with a failure: none is a default browser.
+        for (name, body) in [
+            ("empty", "echo".to_string()),
+            ("climbs", format!("echo ../applications/{id}")),
+            ("failed", format!("echo {id}; exit 1")),
+        ] {
+            let stub = stub_xdg_settings(&root.path().join(name), &body);
+            assert_eq!(
+                refused(&stub, &home, &dirs),
+                "could not open your browser: no default browser is set",
+                "{name}"
+            );
+        }
+        // No xdg-settings at all names it.
+        let absent = root.path().join("no-xdg-settings");
+        let said = refused(&absent, &home, &dirs);
+        let expected = format!("could not open your browser: {}: ", absent.display());
+        assert!(said.starts_with(&expected), "{said}");
     }
 }
