@@ -240,6 +240,27 @@ fn a_name_that_is_not_a_file_name_is_refused() {
 }
 
 #[test]
+fn a_name_windows_keeps_for_a_device_is_refused_on_every_system() {
+    let h = home();
+    let folder = Folder::routed();
+    let t = ["--topic", "design"];
+    let ports = ["com", "lpt"].map(|port| (1..=9).map(move |n| format!("{port}{n}")));
+    let names = ["con", "prn", "aux", "nul", "NUL", "Com1", "LPT9"].map(String::from);
+    for name in names.into_iter().chain(ports.into_iter().flatten()) {
+        let why = refused(&h, &folder, &name, "x", "x", &t);
+        assert!(why.contains("Windows keeps"), "{name}: {why}");
+    }
+    // With an end after a dot it is no name brain takes either.
+    let why = refused(&h, &folder, "con.old", "x", "x", &t);
+    assert!(why.contains("not a file name"), "{why}");
+    // Only the whole name is kept.
+    for name in ["console", "com10", "com0", "nul-values"] {
+        let (ok, _, why) = run(&h, &folder, name, name, "x", &t);
+        assert!(ok, "{name}: {why}");
+    }
+}
+
+#[test]
 fn a_title_description_or_body_that_is_wrong_is_refused() {
     let h = home();
     let folder = Folder::routed();

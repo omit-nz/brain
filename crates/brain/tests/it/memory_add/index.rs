@@ -409,6 +409,8 @@ fn a_resumed_memory_keeps_the_stamp_of_the_add_that_was_cut_short() {
     assert_eq!(folder.read("cut.md"), left);
     let index = folder.read("_index_feedback_design.md");
     assert_eq!(index.matches("(cut.md)").count(), 1, "{index}");
+    // The line has the day it was added, not the memory's.
+    assert!(!index.contains("2026-01-01"), "{index}");
 }
 
 #[test]

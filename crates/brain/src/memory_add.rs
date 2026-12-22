@@ -68,6 +68,9 @@ pub fn add(
             "the name `{name}` is not a file name: use letters, digits, `-` and `_`, from a letter or digit"
         );
     }
+    if is_device(name) {
+        bail!("the name `{name}` is one Windows keeps for a device; give the memory another");
+    }
     // As a space, a tab reads back the same whatever unescapes the file.
     let one_line = |text: &str| text.trim().replace('\t', " ");
     let (title, description) = (&one_line(title), &one_line(description));
@@ -176,6 +179,15 @@ pub fn add(
         Err(e) => said.push_str(&format!("\nthe trim after it did not run: {e:#}")),
     }
     Ok(said)
+}
+
+/// Whether Windows keeps `name` for a device, in any case and whatever its extension. Refused on
+/// every system, since a memory folder may be synced to one.
+fn is_device(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let port = name.strip_prefix("com").or(name.strip_prefix("lpt"));
+    matches!(&*name, "con" | "prn" | "aux" | "nul")
+        || port.is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
 }
 
 /// The real path of `folder`, once it is a memory folder brain may write in: no link, named
