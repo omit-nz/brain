@@ -73,7 +73,7 @@ old-index-*)
 old-search-*)
   refuse index-2.db
   [ -z "${LOST:-}" ] || exit 1
-  if [ -n "${ANEW_BACK:-}" ] && ls -d before-going-back.* >/dev/null 2>&1; then
+  if [ -n "${ANEW_BACK:-}" ] && ls -d legacy-pre-brain-db/before-going-back.* >/dev/null 2>&1; then
     echo '  "id": "b2",'
   elif [ -f index-2.db ]; then
     echo '  "id": "a1",'
@@ -397,13 +397,24 @@ is brain.made ""
 is cache.db words
 again going-back
 restored
-aside=$(find "$d"/before-going-back.* -type f | wc -l | tr -d ' ')
+# In the archive, where a later delete reaches them.
+[ -z "$(ls -d "$d"/before-going-back.* 2>/dev/null)" ] || {
+  echo "FAIL: the stubs are set aside outside the archive"
+  failures=1
+}
+aside=$({ find "$a"/before-going-back.* -type f 2>/dev/null || true; } | wc -l | tr -d ' ')
 [ "$aside" = 7 ] || {
   echo "FAIL: $aside files set aside, not the 7 of the four stubs"
   failures=1
 }
 again going-back
 restored
+# A run with nothing to set aside makes no folder for it.
+folders=$({ ls -d "$a"/before-going-back.* 2>/dev/null || true; } | wc -l | tr -d ' ')
+[ "$folders" = 1 ] || {
+  echo "FAIL: $folders folders set aside, not one"
+  failures=1
+}
 
 # A copy cut part way, of a file and then of a folder: the next run finishes.
 layout cut-file
@@ -417,6 +428,17 @@ layout cut-folder
 cut going-back legacy-pre-brain-db/store-copies.2
 again going-back
 restored
+# The part a cut copy left is a copy of records: it goes where a later delete reaches it.
+[ "$(cat "$a"/before-going-back.*/store-copies.part/day 2>/dev/null)" = sec ] || {
+  echo "FAIL: the part of a cut copy is not in the archive"
+  failures=1
+}
+
+# A name only like a record's is not taken for its copy.
+layout dots
+echo stray >"$a/storeXdb.11"
+again going-back
+is store.db ten
 
 # set_aside: coming forward went through, on $d.
 set_aside() {

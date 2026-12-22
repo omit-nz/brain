@@ -23,29 +23,34 @@ Nothing may write while files are moved.
 
 ## Going back
 
-The data folder is `~/Library/Application Support/nz.omit.brain` on macOS, `$XDG_DATA_HOME/brain` on Linux (`~/.local/share/brain` when that is not set) and `%LOCALAPPDATA%\omit\brain\data` on Windows, or `data` under `BRAIN_HOME` when that is set. Save this as `going-back.sh` and run `sh going-back.sh "<data folder>"`. It deletes nothing: the stubs it takes out are moved into a `before-going-back` folder. If it stops, mend what it says and run it again: it takes up what it did not finish.
+The data folder is `~/Library/Application Support/nz.omit.brain` on macOS, `$XDG_DATA_HOME/brain` on Linux (`~/.local/share/brain` when that is not set) and `%LOCALAPPDATA%\omit\brain\data` on Windows, or `data` under `BRAIN_HOME` when that is set. Save this as `going-back.sh` and run `sh going-back.sh "<data folder>"`. It deletes nothing: the stubs it takes out are moved into a `before-going-back` folder in `legacy-pre-brain-db/`, where a later delete still reaches them. If it stops, mend what it says and run it again: it takes up what it did not finish.
 
 ```sh
 set -eu
 cd "$1"
 [ -d legacy-pre-brain-db ] || { echo "no legacy-pre-brain-db here: the upgrade replaced nothing" >&2; exit 1; }
-aside=$(mktemp -d before-going-back.XXXXXX)
+# Made at the first file set aside, in the archive, so a later delete still reaches what it holds.
+aside=
+set_aside() {
+  [ -n "$aside" ] || aside=$(mktemp -d legacy-pre-brain-db/before-going-back.XXXXXX)
+  mv "$1" "$aside/"
+}
 # A stub is told by its trigger as SQLite keeps it, in the file or in its log, whatever its size.
 # A record that quotes the trigger, its words or this page does not hold these bytes: the
 # brackets keep the pattern from matching itself.
 stubbed() {
   LC_ALL=C grep -qs 'triggermeta_insertedmeta[C]REATE TRIGGER meta_inserted' "$1" "$1-wal"
 }
-# The newest copy of a name is the one with the highest number.
+# The newest copy of a name is the one with the highest number. The name's dots are only dots.
 newest() {
-  ls legacy-pre-brain-db | grep -E "^$1(\.[0-9]+)?$" | awk -F. '{ print $NF + 0, $0 }' | sort -n | tail -n 1 | cut -d' ' -f2-
+  ls legacy-pre-brain-db | grep -E "^$(printf %s "$1" | sed 's/\./\\./g')(\.[0-9]+)?$" | awk -F. '{ print $NF + 0, $0 }' | sort -n | tail -n 1 | cut -d' ' -f2-
 }
 for name in store.db hours.db transcripts.db activity.db verdicts.db index-2.db; do
   # Only a stub is replaced, or a name a cut run left empty: a file the upgrade never reached is
   # still the old release's own.
   [ ! -e "$name" ] || stubbed "$name" || continue
   for end in '' -wal -shm; do
-    if [ -e "$name$end" ]; then mv "$name$end" "$aside/"; fi
+    if [ -e "$name$end" ]; then set_aside "$name$end"; fi
   done
   copy=$(newest "$name")
   [ -n "$copy" ] || continue
@@ -57,7 +62,7 @@ done
 for name in store-copies hours-copies store.made hours.made; do
   copy=$(newest "$name")
   [ -n "$copy" ] && [ ! -e "$name" ] || continue
-  if [ -e "$name.part" ]; then mv "$name.part" "$aside/"; fi
+  if [ -e "$name.part" ]; then set_aside "$name.part"; fi
   cp -R "legacy-pre-brain-db/$copy" "$name.part"
   mv "$name.part" "$name"
 done
@@ -83,7 +88,7 @@ stubbed() {
 # Only after going back: a stub left, or a name not yet given its copy, means the folder is still
 # the new release's.
 for name in store.db hours.db transcripts.db activity.db verdicts.db index-2.db; do
-  if stubbed "$name" || { [ ! -e "$name" ] && ls legacy-pre-brain-db | grep -qE "^$name(\.[0-9]+)?$"; }; then
+  if stubbed "$name" || { [ ! -e "$name" ] && ls legacy-pre-brain-db | grep -qE "^$(printf %s "$name" | sed 's/\./\\./g')(\.[0-9]+)?$"; }; then
     echo "going back has not finished: $name is not the earlier release's own" >&2
     exit 1
   fi
