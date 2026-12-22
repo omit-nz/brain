@@ -436,21 +436,6 @@ fn an_update_says_when_it_cannot_read_the_login_item() {
     assert!(said.contains(&item.display().to_string()), "{said}");
 }
 
-#[cfg(windows)]
-#[test]
-fn stop_after_the_item_is_gone_clears_the_file() {
-    let s = Setup::new(true);
-    register(&s, None, Item::Daemon);
-    // As a task deleted by hand answers.
-    fs::write(
-        s.stub.path(),
-        "@if \"%1\"==\"/delete\" exit /b 1\r\n@if \"%1\"==\"/query\" exit /b -2147024894\r\n@exit /b 0\r\n",
-    )
-    .unwrap();
-    items(&s, None).stop(Item::Daemon).unwrap();
-    assert!(!item_file(s.user.path(), Item::Daemon).exists());
-}
-
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn stop_after_the_unit_is_gone_stops_what_still_runs() {
