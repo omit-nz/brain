@@ -8,9 +8,11 @@ use std::path::Path;
 use brain_note::Split;
 
 use super::client::Account;
-use super::pull::{Ask, BUSY, Cut, Got, Pulled, Row, cell, shown};
+use super::pull::{Ask, BUSY, Cut, Got, Pulled, Row};
 use crate::import::provider::{Outcome, id_of, note, write};
 
+/// How much of a post's text the note shows.
+const EXCERPT: usize = 60;
 /// The frontmatter key that holds how many rows hold numbers.
 const READ: &str = "numbers_read";
 const COMPLETE: &str = "complete";
@@ -27,12 +29,49 @@ pub(super) struct Parts<'a> {
     pub read: usize,
 }
 
+/// `text` on one line, safe in one table cell, and never read as a link: a `|` would end the cell
+/// and `[[` would open a wikilink in brain's notes. Square brackets become round ones outright,
+/// since taking one bracket off a run only shortens it (`[[[x]]]` would still hold `[[x]]`).
+pub(super) fn cell(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('|', "/")
+        .replace('[', "(")
+        .replace(']', ")")
+}
+
+pub(super) fn excerpt(text: Option<&str>) -> String {
+    let line = cell(text.unwrap_or_default());
+    if line.is_empty() {
+        return "(no text)".into();
+    }
+    let cut: String = line.chars().take(EXCERPT).collect();
+    if cut.len() < line.len() {
+        format!("{cut}...")
+    } else {
+        cut
+    }
+}
+
+pub(super) fn shown(n: Option<f64>) -> String {
+    match n {
+        None => "no data".into(),
+        Some(n) if n.fract() == 0.0 => format!("{n:.0}"),
+        Some(n) => format!("{n:.1}"),
+    }
+}
+
 pub(super) fn missing_line(missing: &[String]) -> String {
     format!(
         "Zernio no longer shows {} ticked account(s): {}. Run brain feed zernio connect to choose \
          again.",
         missing.len(),
-        missing.join(", ")
+        missing
+            .iter()
+            .map(|id| cell(id))
+            .collect::<Vec<_>>()
+            .join(", ")
     )
 }
 
@@ -115,7 +154,16 @@ fn body(p: &Parts) -> String {
         p.rows
             .iter()
             .filter_map(|r| {
-                pick(&r.got).map(|why| format!("- {} {} post {}: {why}", r.at, r.platform, r.post))
+                pick(&r.got).map(|why| {
+                    // Zernio's words and ids, on one line and never a link, as in the table.
+                    format!(
+                        "- {} {} post {}: {}",
+                        r.at,
+                        r.platform,
+                        cell(&r.post),
+                        cell(&why)
+                    )
+                })
             })
             .collect()
     };
@@ -135,7 +183,8 @@ fn body(p: &Parts) -> String {
     }
     if let Some(at) = &p.cut.quota {
         b.push_str(&format!(
-            "\nZernio's quota ran out during this pull; try again after {at} to read the rest.\n"
+            "\nZernio's quota ran out during this pull; try again after {} to read the rest.\n",
+            cell(at)
         ));
     }
     if p.cut.busy {

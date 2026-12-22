@@ -6,8 +6,8 @@
 use super::note::{Saved, save};
 use super::pull::{Got, Origin};
 use super::tests::{
-    ACCOUNTS, BASE, FakeSecrets, NATIVE_IG, NONE_V2, P1_NUMBERS, POSTS_1, chosen, fake, note_text,
-    run, test_key,
+    ACCOUNTS, FakeSecrets, NATIVE_IG, NONE_V2, P1_NUMBERS, POSTS_1, chosen, fake, note_text, run,
+    test_key,
 };
 use super::tests_key::{connect_with, home};
 
@@ -239,5 +239,4 @@ fn a_bad_new_key_says_the_old_one_is_still_kept() {
     assert!(e.contains("the key connected before is still kept"), "{e}");
     assert!(!e.contains("Nothing was kept"), "{e}");
     assert_eq!(s.kept.borrow().as_deref(), Some(k.as_str()));
-    let _ = BASE;
 }

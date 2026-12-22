@@ -12,6 +12,8 @@ mod tests;
 #[cfg(test)]
 mod tests_answers;
 #[cfg(test)]
+mod tests_edges;
+#[cfg(test)]
 mod tests_key;
 #[cfg(test)]
 mod tests_spec;

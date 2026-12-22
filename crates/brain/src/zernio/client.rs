@@ -178,7 +178,11 @@ pub(crate) fn redact(text: &str, key: &Key) -> String {
     // A JSON value turned back into text escapes a quote or backslash in the key, so the key
     // as typed is no longer in it; take that form out too.
     let json = serde_json::to_string(key).unwrap_or_default();
-    let json = json.trim_matches('"');
+    // Only the two quotes JSON puts around it: a key ending in a quote ends in `\"` here.
+    let json = json
+        .strip_prefix('"')
+        .and_then(|j| j.strip_suffix('"'))
+        .unwrap_or_default();
     if json != key && !json.is_empty() {
         text = text.replace(json, "[key]");
     }

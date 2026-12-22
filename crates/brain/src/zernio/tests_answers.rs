@@ -4,7 +4,7 @@
 
 use super::Key;
 use super::client::{Client, Error};
-use super::pull::Got;
+use super::pull::{Got, Origin};
 use super::tests::{API, BASE, Fake, POSTS_1, chosen, fake, note_text, run, test_key};
 
 #[test]
@@ -110,7 +110,8 @@ fn error_message_is_redacted_and_shown_short() {
     assert!(why.starts_with("token [key] expired"), "{why}");
     assert!(why.chars().count() <= 100, "{} chars", why.chars().count());
     let text = note_text(&p);
-    assert!(text.contains("Zernio says: token [key] expired"), "{text}");
+    // The note writes square brackets as round ones, the redaction mark too.
+    assert!(text.contains("Zernio says: token (key) expired"), "{text}");
     assert!(!text.contains(&k));
 }
 
@@ -129,4 +130,49 @@ fn shape_error_is_redacted_where_built() {
     };
     assert!(why.contains("invalid type"), "{why}");
     assert!(!why.contains(&k), "the key is in the error as built: {why}");
+}
+
+#[test]
+fn status_pending_renders_pending() {
+    let pending = r#"{"platformAnalytics":[
+      {"platform":"instagram","status":"published","syncStatus":"pending","accountId":"acc_ig",
+       "analytics":null}]}"#;
+    let p = run(&fake().on("/analytics?postId=p1", 200, pending), &chosen());
+    let ig = p
+        .rows
+        .iter()
+        .find(|r| r.post == "p1" && r.platform == "instagram")
+        .unwrap();
+    assert_eq!(ig.got, Got::Pending, "{:?}", p.rows);
+    let text = note_text(&p);
+    let line = text
+        .lines()
+        .find(|l| l.contains("| instagram | booked") && l.contains("Planting"))
+        .unwrap();
+    assert!(
+        line.ends_with("| pending | pending | pending | pending | pending |"),
+        "{line}"
+    );
+}
+
+#[test]
+fn unmatched_native_and_booked_both_shown() {
+    // The booked post carries no platformPostId, so its native copy cannot be matched by id.
+    let unmatched = POSTS_1.replace(r#","platformPostId":"ig1""#, "");
+    let p = run(
+        &fake().on("/posts?limit=100&page=1", 200, &unmatched),
+        &chosen(),
+    );
+    let planting: Vec<(&str, Origin)> = p
+        .rows
+        .iter()
+        .filter(|r| r.excerpt.contains("winter beds") && r.platform == "instagram")
+        .map(|r| (r.post.as_str(), r.origin))
+        .collect();
+    assert_eq!(
+        planting,
+        [("p1", Origin::Booked), ("n_dup", Origin::Native)],
+        "{:?}",
+        p.rows
+    );
 }

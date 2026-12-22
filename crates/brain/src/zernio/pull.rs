@@ -16,13 +16,11 @@ use jiff::{Timestamp, ToSpan};
 use super::client::{
     Account, Answer, Client, Error, Numbers, PlatformNumbers, Post, Target, redact,
 };
-use super::note;
+use super::note::{self, cell, excerpt};
 use crate::import::provider::Rendered;
 
 /// The platforms brain reads; every other target of a post is left out.
 const PLATFORMS: &[&str] = &["instagram", "youtube"];
-/// How much of a post's text the note shows.
-const EXCERPT: usize = 60;
 /// The most of Zernio's own words on why there is no data that a note shows.
 const REASON_SHOWN: usize = 100;
 /// What a pull says when Zernio answered 429 twice and the numbers loop stopped.
@@ -194,38 +192,6 @@ fn time_of(post: &Post) -> Option<Timestamp> {
         })
 }
 
-/// `text` safe in one table cell, and never read as a link: a `|` would end the cell and `[[`
-/// would open a wikilink in brain's notes.
-pub(super) fn cell(text: &str) -> String {
-    text.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace('|', "/")
-        .replace("[[", "[")
-        .replace("]]", "]")
-}
-
-fn excerpt(text: Option<&str>) -> String {
-    let line = cell(text.unwrap_or_default());
-    if line.is_empty() {
-        return "(no text)".into();
-    }
-    let cut: String = line.chars().take(EXCERPT).collect();
-    if cut.len() < line.len() {
-        format!("{cut}...")
-    } else {
-        cut
-    }
-}
-
-pub(super) fn shown(n: Option<f64>) -> String {
-    match n {
-        None => "no data".into(),
-        Some(n) if n.fract() == 0.0 => format!("{n:.0}"),
-        Some(n) => format!("{n:.1}"),
-    }
-}
-
 fn read_platform(p: &str) -> bool {
     PLATFORMS.iter().any(|r| p.eq_ignore_ascii_case(r))
 }
@@ -256,8 +222,10 @@ fn got_from(entry: Option<&PlatformNumbers>, hide: &dyn Fn(&str) -> String) -> G
     if is(&e.sync_status, "pending") {
         return Got::Pending;
     }
+    // Numbers count only once synced: a platform that could not sync can still send zeros.
+    let synced = e.sync_status.is_none() || is(&e.sync_status, "synced");
     let numbers = e.analytics.as_ref().map(Numbers::from).unwrap_or_default();
-    if !numbers.is_empty() {
+    if synced && !numbers.is_empty() {
         return Got::Numbers(numbers);
     }
     let why = e.error.as_deref().or(e.sync_status.as_deref());
