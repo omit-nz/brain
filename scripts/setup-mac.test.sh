@@ -14,7 +14,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-version=0.13.0
+version=0.13.2
 mcpb="brain-$version.mcpb"
 failed=0
 
@@ -32,11 +32,19 @@ setup() {
   cat >"$box/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 echo "ran curl $*" >>"$LOG"
+all=" $* "
 out=
 while [ $# -gt 1 ]; do
   case "$1" in -o) out=$2; shift ;; esac
   shift
 done
+# A stalled transfer: curl gives up only where it is told how long a stall may last.
+if [ "$STALL" = 1 ]; then
+  case "$all" in
+    *" --speed-time "*) exit 28 ;;
+    *) echo "ran curl that would wait for ever" >>"$LOG"; exit 99 ;;
+  esac
+fi
 src="$RELEASE/${1##*/}"
 [ -f "$src" ] || exit 22
 cp "$src" "$out"
@@ -85,18 +93,28 @@ EOF
   cat >"$box/brain" <<'EOF'
 #!/usr/bin/env bash
 echo "ran brain $*" >>"$LOG"
+config="$HOME/Library/Application Support/nz.omit.brain/config.toml"
 case "$1" in
+  --version) echo "brain $version_said (protocol 1)" ;;
   setup)
+    me=
     while [ $# -gt 0 ]; do
-      case "$1" in --vault) vault=$2; shift ;; esac
+      case "$1" in --vault) vault=$2; shift ;; --me) me=$2; shift ;; esac
       shift
     done
+    # As brain does: a name given, or the one set up before.
+    if [ -z "$me" ] && [ ! -f "$config" ]; then
+      echo "brain setup needs your name: run brain setup --me <name>"
+      exit 1
+    fi
     mkdir -p "$vault"
     printf 'id = "00000000-0000-0000-0000-000000000000"\nmade = true\n' >"$vault/.brain"
+    printf 'vault = "%s"\n' "$vault" >"$config"
     echo "brain is set up."
     echo "To connect Claude Code, run \`brain connect claude-code\`, then start a new session."
     ;;
   status)
+    [ -f "$config" ] || exit 1
     cat <<JSON
 {
   "daemon": $STATUS_DAEMON,
@@ -113,8 +131,14 @@ EOF
   cat >"$box/bin/open" <<'EOF'
 #!/usr/bin/env bash
 echo "ran open $*" >>"$LOG"
-echo "$1" >"$OPENED"
-cp "$1" "$OPENED.file"
+case "$1" in
+  https://*) [ "$OPEN_PAGE" = works ] ;;
+  *)
+    [ "$OPEN_MCPB" = works ] || exit 1
+    echo "$1" >"$OPENED"
+    cp "$1" "$OPENED.file"
+    ;;
+esac
 EOF
   cat >"$box/bin/sudo" <<'EOF'
 #!/usr/bin/env bash
@@ -124,13 +148,29 @@ EOF
   printf '#!/bin/sh\n' >"$box/bin/sleep"
   chmod +x "$box/bin/"* "$box/brain"
   ARCH=arm64 ARM=1 MACOS=26.0 SIGNATURE=good STATUS_DAEMON=true STATUS_INDEX=true
+  OPEN_PAGE=works OPEN_MCPB=works STALL=0 NAME="Test Person"
+  : >"$box/tty"
+}
+
+# A brain installed before this run: version $1, set up over notes at $2 if one is given.
+installed() {
+  local config="$box/home/Library/Application Support/nz.omit.brain/config.toml"
+  mkdir -p "$box/home/.local/bin" "${config%/*}"
+  sed "s/version_said=.*//; s/\$version_said/$1/; s/$version/$1/g" "$box/brain" >"$box/home/.local/bin/brain"
+  chmod +x "$box/home/.local/bin/brain"
+  if [ -n "${2:-}" ]; then
+    printf 'vault = "%s"\n' "$2" >"$config"
+    sed -i.bak "s|\"vault\": \"\$HOME/brain\"|\"vault\": \"$2\"|" "$box/home/.local/bin/brain"
+    rm "$box/home/.local/bin/brain.bak"
+  fi
 }
 
 run_setup() {
   set +e
   PATH="$box/bin:$PATH" HOME="$box/home" TMPDIR="$box/tmp" LOG="$box/all" RELEASE="$box/release" \
     OPENED="$box/opened" ARCH="$ARCH" ARM="$ARM" MACOS="$MACOS" SIGNATURE="$SIGNATURE" \
-    STATUS_DAEMON="$STATUS_DAEMON" STATUS_INDEX="$STATUS_INDEX" BRAIN_NAME="Test Person" \
+    STATUS_DAEMON="$STATUS_DAEMON" STATUS_INDEX="$STATUS_INDEX" BRAIN_NAME="$NAME" \
+    BRAIN_SETUP_TTY="$box/tty" OPEN_PAGE="$OPEN_PAGE" OPEN_MCPB="$OPEN_MCPB" STALL="$STALL" \
     "$BASH" "$here/setup-mac.sh" "$@" >>"$box/all" 2>&1 </dev/null
   status=$?
   set -e
@@ -177,7 +217,7 @@ sets_up_a_new_mac() {
   check "$t" "grep -qx 'PASS index built' '$box/all'"
   check "$t" "grep -qx 'PASS notes folder $box/home/brain' '$box/all'"
   check "$t" "grep -qx 'PASS brain $version' '$box/all'"
-  check "$t" "[ \"\$(tail -n 1 '$box/all')\" = 'Now in Claude Desktop, ask: what is in my brain?' ]"
+  check "$t" "grep -qx 'Now in Claude Desktop, ask: what is in my brain?' '$box/all'"
   check "$t" "grep -qF 'claude.com/download' '$box/all'"
   check "$t" "! grep -qi 'chatgpt\\|tunnel\\|brain connect' '$box/all'"
   # Nothing written outside ~/brain, ~/.local, the data folder and the temp dir, which is gone.
@@ -340,7 +380,7 @@ opens_the_mcpb_last() {
   setup
   run_setup "$version"
   check "$t" '[ "$status" = 0 ]'
-  check "$t" "[ \"\$(grep -c '^ran open' '$box/all')\" = 1 ]"
+  check "$t" "[ \"\$(grep -c '^ran open .*\\.mcpb\$' '$box/all')\" = 1 ]"
   # After the open, only the check reads; nothing else runs.
   check "$t" "! sed -n \"\$(line_of 'ran open'),\\\$p\" '$box/all' | grep '^ran ' | grep -v '^ran open\\|^ran brain status' | grep -q ."
   check "$t" "[ \"\$(line_of 'ran installer')\" -lt \"\$(line_of 'ran open')\" ]"
@@ -351,9 +391,162 @@ opens_the_mcpb_last() {
   check "$t" "[ -f '$box/home/Library/Application Support/nz.omit.brain/$mcpb' ]"
 }
 
+ready='https://brain.omit.nz/setup#ready'
+
+opens_the_ready_page_when_every_check_passes() {
+  local t=${FUNCNAME[0]}
+  setup
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  # The exact address, once, and the last thing the run does, after every line it prints.
+  check "$t" "[ \"\$(grep -c '^ran open https://' '$box/all')\" = 1 ]"
+  check "$t" "[ \"\$(tail -n 1 '$box/all')\" = 'ran open $ready' ]"
+  check "$t" "[ \"\$(tail -n 2 '$box/all' | head -n 1)\" = 'Opening $ready in your browser, so the setup page shows that brain is ready.' ]"
+  check "$t" "[ \"\$(tail -n 3 '$box/all' | head -n 1)\" = 'Now in Claude Desktop, ask: what is in my brain?' ]"
+  # Fixed: no version, name or path in it, and none in the script's own address.
+  check "$t" "grep -qx 'ready=https://brain.omit.nz/setup#ready' '$here/setup-mac.sh'"
+}
+
+opens_no_page_when_a_check_fails() {
+  local t=${FUNCNAME[0]} failing
+  for failing in daemon extension; do
+    setup
+    case "$failing" in daemon) STATUS_DAEMON=false ;; extension) OPEN_MCPB=fails ;; esac
+    run_setup "$version"
+    check "$t" '[ "$status" != 0 ]'
+    check "$t" "grep -q '^FAIL ' '$box/all'"
+    check "$t" "! grep -q '^ran open https://' '$box/all'"
+    check "$t" "! grep -q 'brain.omit.nz' '$box/all'"
+    rm -rf "$box"
+  done
+  setup
+}
+
+a_page_that_does_not_open_is_no_failure() {
+  local t=${FUNCNAME[0]}
+  setup
+  OPEN_PAGE=fails
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "grep -qx 'PASS brain $version' '$box/all'"
+  check "$t" "grep -qx 'ran open $ready' '$box/all'"
+  check "$t" "! grep -q '^FAIL\\|could not\\|did not' '$box/all'"
+}
+
+# Claude Desktop missing at first: the extension does not open and the run fails; once it is
+# there, the same line pasted again passes, and asks for no name, since brain keeps it.
+a_second_run_passes_and_asks_no_name_again() {
+  local t=${FUNCNAME[0]}
+  setup
+  OPEN_MCPB=fails
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -qx 'FAIL Claude Desktop opened the extension' '$box/all'"
+  check "$t" "grep -qF 'claude.com/download' '$box/all'"
+  : >"$box/all"
+  OPEN_MCPB=works NAME=
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "! grep -q 'Type your name' '$box/all'"
+  check "$t" "grep -qF 'ran brain setup --vault $box/home/brain --usage off' '$box/all'"
+  check "$t" "grep -qx 'PASS Claude Desktop opened the extension' '$box/all'"
+}
+
+# Pasting the line twice leaves the second copy waiting where the name is read: it is not taken
+# for a name, and the name typed after it is.
+a_second_paste_is_not_taken_for_a_name() {
+  local t=${FUNCNAME[0]}
+  setup
+  NAME=
+  printf '%s\n%s\n' "curl --proto '=https' -fsSL https://raw.githubusercontent.com/omit-nz/brain/main/scripts/setup-mac.sh | bash -s -- $version" "Test Person" >"$box/tty"
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "grep -q 'That is the setup line, pasted twice, and not a name' '$box/all'"
+  check "$t" "grep -qF 'ran brain setup --me Test Person --vault' '$box/all'"
+  check "$t" "! grep -q 'ran brain setup --me curl' '$box/all'"
+}
+
+# A run that stopped inside `brain setup` leaves ~/brain holding brain's own empty folders and no
+# .brain yet: the next run takes it again.
+a_half_made_notes_folder_is_taken_again() {
+  local t=${FUNCNAME[0]}
+  setup
+  mkdir -p "$box/home/brain/inbox" "$box/home/brain/private" "$box/home/brain/memory"
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "grep -qx 'PASS notes folder $box/home/brain' '$box/all'"
+  # A folder holding a file of the person's is still theirs.
+  rm -rf "$box"
+  setup
+  mkdir -p "$box/home/brain/inbox"
+  echo "my own words" >"$box/home/brain/inbox/today.md"
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -q 'brain did not make' '$box/all'"
+  check "$t" "! grep -q '^ran ' '$box/all'"
+}
+
+a_newer_brain_is_left_as_it_is() {
+  local t=${FUNCNAME[0]}
+  setup
+  installed 0.14.0 "$box/home/brain"
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -q 'brain 0.14.0 is already on this Mac, newer than $version' '$box/all'"
+  check "$t" "! grep -q '^ran curl\\|^ran installer' '$box/all'"
+  check "$t" "grep -q '0.14.0' '$box/home/.local/bin/brain'"
+}
+
+an_older_brain_is_brought_up_to_this_version() {
+  local t=${FUNCNAME[0]}
+  setup
+  installed 0.12.1 "$box/home/brain"
+  NAME=
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "grep -qx 'PASS brain $version' '$box/all'"
+  check "$t" "! grep -q 'Type your name' '$box/all'"
+}
+
+a_brain_set_up_over_other_notes_is_left_as_it_is() {
+  local t=${FUNCNAME[0]}
+  setup
+  installed "$version" /elsewhere/notes
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -q 'already set up on this Mac with its notes at /elsewhere/notes' '$box/all'"
+  check "$t" "! grep -q '^ran curl\\|^ran installer\\|^ran brain setup' '$box/all'"
+  check "$t" "[ ! -e '$box/home/brain' ]"
+}
+
+# A download that stalls, as when the Wi-Fi drops, is given up after a minute and said.
+a_stalled_download_gives_up_and_says_so() {
+  local t=${FUNCNAME[0]}
+  setup
+  STALL=1
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "! grep -q 'would wait for ever' '$box/all'"
+  check "$t" "grep -q 'could not be downloaded; check this Mac is online' '$box/all'"
+  nothing_installed "$t"
+}
+
+the_example_is_named_once() {
+  local t=${FUNCNAME[0]}
+  setup
+  check "$t" "[ \"\$(grep -c '0\\.[0-9]*\\.[0-9]' '$here/setup-mac.sh')\" = 1 ]"
+  check "$t" "grep -qx 'example=$version' '$here/setup-mac.sh'"
+}
+
 for t in sets_up_a_new_mac refuses_without_a_version refuses_intel_mac refuses_a_bad_checksum \
   refuses_a_bad_signature never_uses_sudo stops_on_a_notes_folder_brain_did_not_make \
-  says_each_step_before_it_starts exits_nonzero_when_status_fails opens_the_mcpb_last; do
+  says_each_step_before_it_starts exits_nonzero_when_status_fails opens_the_mcpb_last \
+  opens_the_ready_page_when_every_check_passes opens_no_page_when_a_check_fails \
+  a_page_that_does_not_open_is_no_failure a_second_run_passes_and_asks_no_name_again \
+  a_second_paste_is_not_taken_for_a_name a_half_made_notes_folder_is_taken_again \
+  a_newer_brain_is_left_as_it_is an_older_brain_is_brought_up_to_this_version \
+  a_brain_set_up_over_other_notes_is_left_as_it_is a_stalled_download_gives_up_and_says_so \
+  the_example_is_named_once; do
   this_failed=0
   "$t"
   [ "$this_failed" = 0 ] && echo "ok $t"
