@@ -1,5 +1,6 @@
 //! Notes listed by date or folder, as `brain notes` and the `list_notes` tool both give them.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::Context;
@@ -147,10 +148,12 @@ fn pick<T>(rows: Vec<T>, limit: usize, mut judge: impl FnMut(&T) -> Seen) -> (Ve
 }
 
 /// The indexed notes `ask` matches, newest first. Only the files of the notes named are read,
-/// with those passed over on the way and the one that shows there are more.
+/// with those passed over on the way, the one that shows there are more and those that overtake
+/// one named.
 pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Result<Page> {
     let (from, to) = days(ask)?;
-    let mut all = index.listed(today)?;
+    let every = index.listed(today)?;
+    let mut all: Vec<&Listed> = every.iter().collect();
     let judge = |n: &Listed| {
         let path = Path::new(&n.path);
         seen(
@@ -185,7 +188,16 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
         });
     }
     let limit = ask.limit.unwrap_or(DEFAULT_LIMIT) as usize;
-    let (notes, more, unchecked) = pick(all, limit, judge);
+    let (named, more, unchecked) = pick(all, limit, |n| judge(n));
+    let mut notes: Vec<Listed> = named.into_iter().cloned().collect();
+    // A mark names the note that overtakes, so one that may not be named leaves no mark.
+    let at: HashMap<&str, &Listed> = every.iter().map(|n| (n.path.as_str(), n)).collect();
+    for note in &mut notes {
+        note.overtaken_by = note
+            .overtaken_by
+            .take()
+            .filter(|by| at.get(by.as_str()).is_some_and(|n| judge(n) == Seen::Named));
+    }
     Ok(Page {
         notes,
         more,

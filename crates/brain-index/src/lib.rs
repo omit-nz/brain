@@ -413,6 +413,8 @@ impl Index {
     /// Every note but room posts that this caller may see, newest said first and the undated last,
     /// they too newest first by the day brain first saw them.
     pub fn listed(&self, today: jiff::civil::Date) -> anyhow::Result<Vec<Listed>> {
+        let named = self.named("notes", today)?;
+        let overtaken = recent::overtakers(&named);
         let mut st = self.conn.prepare_cached(
             "SELECT note, path, title, told_said, first_seen, hash FROM known
              WHERE path NOT LIKE 'rooms/%'",
@@ -425,9 +427,13 @@ impl Index {
                 said: recent::said(r.get::<_, Option<String>>(3)?.as_deref(), today),
                 first_seen: r.get(4)?,
                 hash: r.get(5)?,
+                overtaken_by: None,
             })
         })?;
         let mut out = rows.collect::<Result<Vec<_>, _>>()?;
+        for note in &mut out {
+            note.overtaken_by = overtaken.get(note.path.as_str()).map(|by| by.to_string());
+        }
         out.sort_by(|a, b| {
             b.said
                 .cmp(&a.said)
@@ -571,6 +577,8 @@ pub struct Listed {
     pub first_seen: String,
     /// The SHA-256 of the file's text as the index read it.
     pub hash: [u8; 32],
+    /// The path of the note that corrects or supersedes this one.
+    pub overtaken_by: Option<String>,
 }
 
 impl Listed {

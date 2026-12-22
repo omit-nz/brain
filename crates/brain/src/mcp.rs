@@ -288,6 +288,11 @@ fn due_reply(due: &[Due], today: Date, within: i64, open: &Open, lost: &[Lost]) 
     out
 }
 
+/// The mark on a note that the one at `by` corrects or supersedes.
+fn overtaken(by: &str) -> String {
+    format!(" overtaken_by=\"{}\"", escape(by))
+}
+
 /// A hit with its body, cut to keep it within `room` bytes, as data the AI cannot mistake for
 /// instructions; `None` when its name alone is over that.
 pub fn fence(hit: &Hit, source_newer: bool, room: usize) -> Option<String> {
@@ -301,7 +306,7 @@ pub fn fence(hit: &Hit, source_newer: bool, room: usize) -> Option<String> {
         attrs.push_str(&format!(" changed=\"{day}\""));
     }
     if let Some(by) = &hit.overtaken_by {
-        attrs.push_str(&format!(" overtaken_by=\"{}\"", escape(by)));
+        attrs.push_str(&overtaken(by));
     }
     if let Some(newer) = &hit.older_than {
         attrs.push_str(&format!(" older_than=\"{}\"", escape(newer)));
@@ -812,7 +817,12 @@ fn notes_reply(page: &notes::Page) -> String {
             Some(said) => format!("said=\"{said}\""),
             None => format!("first_seen=\"{}\"", escape(&n.first_seen)),
         };
-        let line = format!("<note{} {day} />", attrs(n.note, &n.path, &n.title, None));
+        let mut attrs = attrs(n.note, &n.path, &n.title, None);
+        attrs.push_str(&format!(" {day}"));
+        if let Some(by) = &n.overtaken_by {
+            attrs.push_str(&overtaken(by));
+        }
+        let line = format!("<note{attrs} />");
         if bytes + line.len() + 1 > REPLY_BYTES - reserve {
             break;
         }
@@ -2314,6 +2324,7 @@ mod tests {
                     said: Some(jiff::civil::date(2026, 12, 1)),
                     first_seen: String::new(),
                     hash: [0; 32],
+                    overtaken_by: None,
                 })
                 .collect();
             let said = notes_reply(&notes::Page {

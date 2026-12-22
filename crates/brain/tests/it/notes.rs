@@ -320,6 +320,44 @@ fn the_tool_takes_the_same_filters_and_gives_the_same_notes() {
     assert!(!said.contains("clay.md"), "{said}");
 }
 
+/// The line of the tool's reply that lists `path`.
+fn line_of<'a>(said: &'a str, path: &str) -> &'a str {
+    let path = format!(" path=\"{path}\"");
+    said.lines().find(|l| l.contains(&path)).expect(said)
+}
+
+#[test]
+fn the_tool_marks_a_note_another_supersedes_and_not_the_other() {
+    let h = indexed(&[
+        ("old.md", "point the quince at the copy\n"),
+        ("r&d.md", "---\nsupersedes: old\n---\nlater\n"),
+    ]);
+    let (said, _) = tool(&h, json!({}));
+    let old = line_of(&said, "old.md");
+    assert!(old.ends_with(" overtaken_by=\"r&amp;d.md\" />"), "{said}");
+    let new = line_of(&said, "r&amp;d.md");
+    assert!(!new.contains("overtaken_by"), "{said}");
+    // The mark stands when the note that overtakes is itself outside what was asked for.
+    let (said, _) = tool(&h, json!({"limit": 1}));
+    assert!(said.contains("overtaken_by=\"r&amp;d.md\""), "{said}");
+    let listed = h.run(&["notes"]);
+    assert!(!listed.contains("overtaken"), "{listed}");
+}
+
+#[test]
+fn a_tagged_note_that_supersedes_one_is_not_named_by_its_mark() {
+    let h = indexed(&[
+        ("old.md", "point the quince at the copy\n"),
+        (
+            "tagged.md",
+            "---\nsupersedes: old\ntags: [no-ai]\n---\nlater\n",
+        ),
+    ]);
+    let (said, _) = tool(&h, json!({}));
+    assert!(said.contains("path=\"old.md\""), "{said}");
+    assert!(!said.contains("tagged"), "{said}");
+}
+
 #[test]
 fn the_tool_refuses_what_the_command_refuses_and_says_when_none_match() {
     let h = kept();
