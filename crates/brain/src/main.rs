@@ -64,14 +64,14 @@ use brain_platform::dirs::Dirs;
 use clap::Parser;
 
 /// Runs the app bundle's brain in place of the root one, which the keychain does not answer. An
-/// update stays here: a bundle whose profile has lapsed does not start, and an update replaces it.
+/// update stays here, so it can replace a bundle that does not start for any reason.
 /// Returns when this is the brain to run.
 fn hand_over(dirs: &Dirs) {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|a| a == "update") {
         return;
     }
-    if let Some(program) = update::bundle_beside(&dirs.bin) {
+    if let Some(program) = update::bundle_beside(&dirs.bin, cli::today_utc()) {
         let e = brain_platform::process::replace(&program, &args);
         // All but the team keys work from here too.
         eprintln!(

@@ -15,10 +15,13 @@ use std::time::Duration;
 
 use anyhow::Context;
 use brain_platform::fs::Lock;
+use jiff::civil::Date;
 use self_update::http::HeaderMap;
 use self_update::http_client::{HttpClient, HttpResponse};
 use self_update::version::{bump_is_compatible, bump_is_greater, cmp_versions};
 use self_update::{Release, ReleaseAsset, ReleaseSource};
+
+use crate::status_profile;
 
 mod bundle;
 
@@ -69,6 +72,17 @@ pub fn program(bin: &Path) -> PathBuf {
     installed_binary(bin, exe_name())
 }
 
+/// `program`, or the root brain where the bundle's profile has lapsed by `today`: the brain that
+/// can start.
+pub fn startable(bin: &Path, today: Date) -> PathBuf {
+    let install = install_dir(bin);
+    if status_profile::lapsed(&install, today) {
+        install.join(exe_name())
+    } else {
+        program(bin)
+    }
+}
+
 /// The installed tray, beside `program`.
 pub fn tray_program(bin: &Path) -> PathBuf {
     installed_binary(bin, format!("brain-tray{EXE_SUFFIX}"))
@@ -97,10 +111,10 @@ pub fn runs_from(install: &Path) -> bool {
 
 /// The app bundle's brain, when this process is the root brain of the install beside it. Only the
 /// bundle's may read the keychain, and a login item or a command link made before the bundle, or
-/// by the package, names the root one.
-pub fn bundle_beside(bin: &Path) -> Option<PathBuf> {
+/// by the package, names the root one. None where the bundle cannot start.
+pub fn bundle_beside(bin: &Path, today: Date) -> Option<PathBuf> {
     let root = install_dir(bin).join(exe_name());
-    let program = program(bin);
+    let program = startable(bin, today);
     if program == root {
         return None;
     }

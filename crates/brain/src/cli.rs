@@ -2231,17 +2231,24 @@ fn launchctl() -> anyhow::Result<Launchctl> {
     })
 }
 
+/// The day a provisioning profile's date is compared with.
+pub(crate) fn today_utc() -> jiff::civil::Date {
+    let now = SystemClock.now();
+    now.to_zoned(jiff::tz::TimeZone::UTC).date()
+}
+
 /// The login item that runs the installed brain's daemon, and the log it names.
 fn login_item(dirs: &Dirs, agent: &Launchctl) -> (String, PathBuf) {
     let log = agent.home.join("Library/Logs/brain/daemon.log");
-    let exe = update::program(&dirs.bin);
+    let exe = update::startable(&dirs.bin, today_utc());
     let plist = service::plist(&exe, &log, agent.brain_home.as_deref());
     (plist, log)
 }
 
 /// Has the login item name the brain an update installed: one written before the app bundle names
-/// the root brain. The daemon calls this as it starts, whichever release or process updated it. A
-/// build run from outside the install changes nothing.
+/// the root brain, and once the bundle's profile has lapsed only that one starts. The daemon calls
+/// this as it starts, whichever release or process updated it. A build run from outside the install
+/// changes nothing.
 pub(crate) fn repoint_login_item(dirs: &Dirs) -> anyhow::Result<()> {
     if update::runs_from(&update::install_dir(&dirs.bin)) {
         let agent = launchctl()?;
@@ -2258,7 +2265,7 @@ pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
         service::SUPPORTED,
         "brain start runs the daemon as a launchd agent, which is macOS only in this release; run `brain daemon` in a terminal instead"
     );
-    let exe = update::program(&dirs.bin);
+    let exe = update::startable(&dirs.bin, today_utc());
     anyhow::ensure!(
         exe.is_file(),
         "no install at {}; {} first",

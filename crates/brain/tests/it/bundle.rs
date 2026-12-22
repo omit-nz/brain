@@ -176,3 +176,24 @@ fn a_brain_outside_the_install_or_with_no_bundle_program_runs_itself() {
     let alone = run(&link, home.path(), &["install-dir"]);
     assert!(alone.contains("brain-current"), "{alone}");
 }
+
+/// macOS kills a bundle whose profile has lapsed once it is started, too late to run anything
+/// else. An unreadable date may be a lapsed one.
+#[cfg(unix)]
+#[test]
+fn the_root_brain_does_not_hand_over_to_a_bundle_whose_profile_has_lapsed() {
+    let home = tempfile::tempdir().unwrap();
+    let link = root_beside_a_bundle(home.path());
+    let resources =
+        update::install_dir(&home.path().join("data/bin")).join("Brain.app/Contents/Resources");
+    fs::create_dir_all(&resources).unwrap();
+    for (expires, hands_over) in [
+        ("2999-01-01\n", true),
+        ("2000-01-01\n", false),
+        ("?", false),
+    ] {
+        fs::write(resources.join("profile-expires"), expires).unwrap();
+        let said = run(&link, home.path(), &["install-dir"]);
+        assert_eq!(said.contains("the bundle"), hands_over, "{expires}: {said}");
+    }
+}

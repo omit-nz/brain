@@ -1090,10 +1090,23 @@ fn installed_home() -> (Home, std::path::PathBuf) {
 }
 
 /// An update from a release that knew no bundle leaves a login item naming the root brain. The
-/// daemon it starts is the bundle's, and names the bundle in the item for the next login.
+/// daemon it starts is the bundle's, and names the bundle in the item for the next login. Once the
+/// bundle's profile has lapsed, the item names the brain that still starts.
 #[cfg(unix)]
 #[test]
-fn a_daemon_started_by_an_old_login_item_points_it_at_the_bundle() {
+fn a_daemon_points_its_login_item_at_the_brain_that_can_start() {
+    login_item_goes(None, |root, bundle| [root.into(), bundle.into()]);
+    login_item_goes(Some("2000-01-01\n"), |root, bundle| {
+        [bundle.into(), root.into()]
+    });
+}
+
+/// Runs the root brain's daemon until its login item, first naming one program, names the other.
+#[cfg(unix)]
+fn login_item_goes(
+    lapses: Option<&str>,
+    from_to: impl Fn(&std::path::Path, &std::path::Path) -> [std::path::PathBuf; 2],
+) {
     let (h, root) = installed_home();
     let bin = h.home.path().join("data/bin");
     let bundle = brain::update::install_dir(&bin).join("Brain.app/Contents/MacOS");
@@ -1108,19 +1121,21 @@ fn a_daemon_started_by_an_old_login_item_points_it_at_the_bundle() {
     let log = h.user.path().join("Library/Logs/brain/daemon.log");
     let item =
         |exe: &std::path::Path| brain_platform::service::plist(exe, &log, Some(h.home.path()));
-    std::fs::write(&agent, item(&root)).unwrap();
+    if let Some(date) = lapses {
+        let resources = bundle.with_file_name("Resources");
+        std::fs::create_dir_all(&resources).unwrap();
+        std::fs::write(resources.join("profile-expires"), date).unwrap();
+    }
+    let [from, to] = from_to(&root, &program);
+    std::fs::write(&agent, item(&from)).unwrap();
 
     let releases = tempfile::tempdir().unwrap();
     let _daemon = updating_daemon(&h, &root, releases.path(), "");
-    let started = std::time::Instant::now();
-    while std::fs::read_to_string(&agent).unwrap() != item(&program) {
-        assert!(
-            started.elapsed().as_secs() < 60,
-            "{}",
-            std::fs::read_to_string(h.home.path().join("daemon.err")).unwrap()
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    until(
+        "login item of the other program",
+        || std::fs::read_to_string(&agent).unwrap() == item(&to),
+        || std::fs::read_to_string(h.home.path().join("daemon.err")).unwrap(),
+    );
 }
 
 /// A release folder with 9.9.9 signed by `signer`, and the hex of the key the daemon trusts. The

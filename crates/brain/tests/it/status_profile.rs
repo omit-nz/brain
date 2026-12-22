@@ -22,6 +22,14 @@ fn status_warns_30_days_before_the_profile_lapses() {
         assert_eq!(said.is_some(), warns, "{expires}: {said:?}");
     }
 
+    // The day it lapses is one the bundle may not start on.
+    for (expires, lapsed) in [("2026-12-20", false), ("2026-12-19", true), ("soon", true)] {
+        fs::write(resources.join("profile-expires"), expires).unwrap();
+        assert_eq!(status_profile::lapsed(install.path(), today), lapsed);
+    }
+    fs::remove_file(resources.join("profile-expires")).unwrap();
+    assert!(!status_profile::lapsed(install.path(), today));
+
     // A date that cannot be read is said, not passed over.
     for damaged in ["", "soon\n"] {
         fs::write(resources.join("profile-expires"), damaged).unwrap();
