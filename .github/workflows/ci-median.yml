@@ -1,0 +1,28 @@
+name: ci-median
+
+# The median time of each test job over the last 20 green merge queue runs, in the run's summary.
+# It reports and judges nothing.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+# workflow_run runs main's copy of this file and of the script, whatever branch the ci run was for.
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  report:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'merge_group'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=merge_group&status=success&per_page=20" --jq '.workflow_runs[].id')
+          for run in $runs; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq .jobs
+          done | python3 -I scripts/ci-median.py | tee -a "$GITHUB_STEP_SUMMARY"
