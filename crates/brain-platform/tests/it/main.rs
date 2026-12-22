@@ -1,9 +1,12 @@
 mod fs_frozen;
 mod ipc;
+mod screen_capturer;
 #[cfg(target_os = "linux")]
 mod screen_linux;
 #[cfg(target_os = "macos")]
 mod screen_mac;
+#[cfg(target_os = "macos")]
+mod screen_permission;
 mod screen_probe;
 #[cfg(target_os = "linux")]
 mod screen_wayland;

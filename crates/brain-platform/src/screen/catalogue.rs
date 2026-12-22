@@ -220,6 +220,14 @@ const APPS: &[App] = &[
         &["org.gnome.Settings", "gnome-control-center", "systemsettings"]),
 ];
 
+/// The macOS bundle id of every Chromium browser: each takes its own Automation grant.
+#[cfg(target_os = "macos")]
+pub(super) fn mac_chromium_ids() -> impl Iterator<Item = &'static str> {
+    APPS.iter()
+        .filter(|a| a.kind == CHROMIUM)
+        .flat_map(|a| a.mac.iter().copied())
+}
+
 /// The kind of the app with this id on `os`; `None` for an app the catalogue does not name.
 pub fn app_kind(os: Os, id: &str) -> Option<AppKind> {
     APPS.iter()

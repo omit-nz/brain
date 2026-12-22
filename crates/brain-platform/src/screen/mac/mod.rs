@@ -6,8 +6,10 @@
 
 mod ax;
 mod browser;
+mod capturer;
 mod front;
 mod input;
+mod permission;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -15,6 +17,8 @@ use std::time::Instant;
 
 pub use self::ax::document_path;
 pub use self::browser::Osascript;
+pub(super) use self::capturer::held_by_another;
+pub use self::permission::{Grants, Lapse, Permission, SystemGrants, ask, screen_recording_lapse};
 
 use self::ax::{BUDGET, Found, WALK, find};
 use self::front::System;

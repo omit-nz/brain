@@ -32,13 +32,17 @@ keyring-core = { version = "1.1", optional = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1.0.3", features = ["protected"], optional = true }
 # What the screen probe asks macOS: the app in front, the accessibility tree, idle, the lock and
-# the window list's numbers. Each crate with only the features the probe calls.
+# the window list's numbers, and the grants it asks the person for. Each crate with only the
+# features the probe and those grants call.
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSWorkspace"] }
 objc2-application-services = { version = "0.3", default-features = false, features = ["std", "libc", "AXError", "AXUIElement", "HIServices"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFBase", "CFDictionary", "CFNumber", "CFString", "CFURL"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes", "CGSession", "CGWindow"] }
+objc2-core-services = { version = "0.3", default-features = false, features = ["std", "AE", "AEDataModel", "AppleEvents"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+# libproc, for which process holds the other capture's file open.
+libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"], optional = true }
