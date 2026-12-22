@@ -55,13 +55,16 @@ echo '[{"message":"Process completed with exit code 101."}]' >"$work/said.3"
 echo '[]' >"$work/said.4"
 printf '[{"message":"%s"}]' "$lost" >"$work/said.5"
 
-# 1 and 2 lost their runner, 3 failed, 4 was cancelled unexplained, 5 ran and quotes the lost words.
+# 1 and 2 lost their runner, 3 failed, 4 was cancelled unexplained, 5 ran and quotes the lost words. 6 and
+# 7 only repeat what the shards they need did.
 job() {
   case $1 in
     1 | 2) echo "{\"id\":$1,\"conclusion\":\"cancelled\",\"runner_name\":\"\"}" ;;
     3) echo '{"id":3,"conclusion":"failure","runner_name":"r"}' ;;
     4) echo '{"id":4,"conclusion":"cancelled","runner_name":""}' ;;
     5) echo '{"id":5,"conclusion":"failure","runner_name":"r"}' ;;
+    6) echo '{"id":6,"name":"test (ubuntu-24.04)","conclusion":"failure","runner_name":"r"}' ;;
+    7) echo '{"id":7,"name":"test (windows-2025)","conclusion":"failure","runner_name":"r"}' ;;
   esac
 }
 echo '{"event":"pull_request","head_branch":"b","head_repository":{"full_name":"o/r"}}' >"$work/run.json"
@@ -100,6 +103,9 @@ check "a real failure beside a lost job" 1 leave 1 3
 check "a real failure first" 1 leave 3 1
 check "a job cancelled with nothing said" 1 leave 1 4
 check "a job that ran and quotes the lost words" 1 leave 5
+check "a shard that lost its runner, and the check that waits for it" 1 rerun 6 1 7
+check "a shard that failed, and the check that waits for it" 1 leave 6 3
+check "a check that failed with every shard green" 1 leave 6
 check "a green run" 1 leave
 newest 90 o/r 77 o/r
 check "a newer run of the branch, which a rerun would cancel" 1 leave 1
