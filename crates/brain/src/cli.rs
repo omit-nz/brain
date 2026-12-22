@@ -543,9 +543,10 @@ enum RemoteAction {
         /// Turn Tailscale Funnel on while this runs, and serve at this computer's ts.net name.
         #[arg(long)]
         tailscale: bool,
-        /// The port on 127.0.0.1 the tunnel forwards to.
-        #[arg(long, default_value_t = crate::remote::PORT)]
-        port: u16,
+        /// The port on 127.0.0.1 the tunnel forwards to: 8787 unless given, and with --tailscale
+        /// one the system picks.
+        #[arg(long)]
+        port: Option<u16>,
         /// Let a connected app save new notes and correct notes too.
         #[arg(long)]
         writes: bool,
