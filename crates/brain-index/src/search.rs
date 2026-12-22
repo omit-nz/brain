@@ -461,7 +461,7 @@ const HELD_FROM: i64 = 10_000;
 /// The most texts asked of the host: past it the scan costs less than the answer.
 const HELD_MOST: usize = 3200;
 /// How many of the top the cross-encoder reorders.
-const RERANK_TOP: usize = 30;
+pub(crate) const RERANK_TOP: usize = 30;
 const SEEDS: usize = 5;
 const SNIPPET_CHARS: usize = 200;
 

@@ -18,8 +18,8 @@ use brain_platform::fs::{
 };
 use sha2::{Digest, Sha256};
 
-use crate::rerank::{GpuReranker, HOST_MAX_WORKERS, Reranker, Swappable};
-use crate::search::RERANK_FLOOR;
+use crate::rerank::{GpuReranker, Reranker, Swappable};
+use crate::search::{RERANK_FLOOR, RERANK_TOP};
 
 /// The full-precision file the int8 one was made from, at the same pinned commit.
 const MODEL_URL: &str = "https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2/resolve/a09144355adeed5f58c8ed011d209bf8ee5a1fec/onnx/model.onnx";
@@ -183,8 +183,8 @@ fn no_slower(
     Ok(())
 }
 
-/// A search's pairs, to time the two rerankers on: notes of a few lengths, and as many as the
-/// largest pool scores side by side, since a GPU scores them one after another.
+/// A search's pairs, to time the two rerankers on: notes of a few lengths, and as many as a search
+/// scores, since a GPU's time grows with each one and a pool's does not.
 fn timed_passages() -> Vec<String> {
     let notes = [
         "Orchard\nPrune the orchard in July, while the trees are dormant.\n".into(),
@@ -200,7 +200,7 @@ fn timed_passages() -> Vec<String> {
                 .repeat(20)
         ),
     ];
-    notes.into_iter().cycle().take(HOST_MAX_WORKERS).collect()
+    notes.into_iter().cycle().take(RERANK_TOP).collect()
 }
 
 fn upgrade(
@@ -638,7 +638,7 @@ mod tests {
             };
             assert_eq!((warm.len(), *first, *second), (2, "cpu", "gpu"));
             assert_eq!(ours, theirs);
-            assert_eq!(ours.len(), crate::rerank::HOST_MAX_WORKERS);
+            assert_eq!(ours.len(), crate::search::RERANK_TOP);
         }
     }
 

@@ -423,7 +423,7 @@ pub fn host_workers() -> usize {
 }
 
 /// The most workers a daemon's pool takes by default.
-pub(crate) const HOST_MAX_WORKERS: usize = 12;
+const HOST_MAX_WORKERS: usize = 12;
 
 /// A deterministic scorer from the words a query and a passage share, for tests that need a
 /// reranker without a model: a passage that shares none scores below the floor. Only words of
