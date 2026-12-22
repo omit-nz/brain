@@ -290,6 +290,10 @@ fn a_client_is_gated_by_domain_name_or_contact_in_the_title() {
         read(&mut p, &on(), &rules)
     };
     assert_eq!(title("quote.md - tui glassworks"), Err(Gated::Client));
+    // A slug in a title writes the name's spaces as - or _.
+    assert_eq!(title("tui-glassworks - Editor"), Err(Gated::Client));
+    assert_eq!(title("~/jobs/Tui_Glassworks/quote.md"), Err(Gated::Client));
+    assert!(title("tui-glassworkshop - Editor").is_ok());
     assert_eq!(
         title("Re: accounts@tuiglass.example - Draft"),
         Err(Gated::Client)

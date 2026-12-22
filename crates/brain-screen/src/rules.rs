@@ -110,8 +110,15 @@ impl Rules {
         (sensitive && !on).then_some(Gated::Sensitive)
     }
 
+    /// Whether `text` names a never client. A slug writes a name's spaces as - or _, so both
+    /// sides are read with them as spaces, which also matches every name as written.
+    fn client_named(&self, text: &str) -> bool {
+        let text = spaced(text);
+        self.clients.iter().any(|c| names(&text, &spaced(c)))
+    }
+
     pub(crate) fn title(&self, title: &str) -> Option<Gated> {
-        if self.clients.iter().any(|c| names(title, c)) {
+        if self.client_named(title) {
             Some(Gated::Client)
         } else if self.folders.iter().any(|f| names(title, f)) {
             Some(Gated::Folder)
@@ -126,14 +133,7 @@ impl Rules {
     pub(crate) fn document(&self, doc: &Path) -> Option<Gated> {
         let folders = doc.parent().into_iter().flat_map(Path::components);
         let client = folders.into_iter().any(|c| match c {
-            Component::Normal(name) => {
-                // A slug folder writes a name's spaces as - or _, so both sides are read with
-                // them as spaces, beside the names as written.
-                let name = name.to_string_lossy();
-                let slug = spaced(&name);
-                (self.clients.iter())
-                    .any(|client| names(&name, client) || names(&slug, &spaced(client)))
-            }
+            Component::Normal(name) => self.client_named(&name.to_string_lossy()),
             _ => false,
         });
         if client {
