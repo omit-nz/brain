@@ -288,7 +288,9 @@ pub fn listen(
     crate::callers::say_if_unknown(&dirs.data, caller, "listener");
     // Its reader can be a file, or a pipe another process still holds, so a session that ends
     // need not end it: the session's own going does. The plugin's monitor starts it through a
-    // shell, which waits on it and outlives the app, so the app is its grandparent.
+    // shell, which waits on it and outlives the app, so the app is its grandparent: one shell was
+    // seen on a Mac. On Windows the chain is unconfirmed, and two processes between the app and
+    // this one would leave the app out of sight (ARCHITECTURE.md).
     brain_platform::process::end_with_grandparent(brain_platform::process::PARENT_EVERY, || {})?;
     let Some(session) = session() else {
         return idle("no session to listen for");
