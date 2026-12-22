@@ -32,6 +32,7 @@ sha2.workspace = true
 [dev-dependencies]
 cpu-time = "1"
 ll-core.workspace = true
+memmap2.workspace = true
 rusqlite = { workspace = true, features = ["limits"] }
 tempfile.workspace = true
 
