@@ -130,21 +130,20 @@ const NO_WINDOW: &str = "brain's background updating is not running, so it canno
 
 /// The index still holds another vault's notes, which only a writer rebuilds. A writer at work
 /// may also be failing every pass, so asking again is not all that is said.
-fn rebuilding(dirs: &Dirs, other: &OtherVault) -> String {
+fn rebuilding(state: &State, other: &OtherVault) -> String {
     let what = format!(
         "brain's index still holds {}; it has to be rebuilt for {} before it can answer.",
         other.held,
         other.asked.display()
     );
-    if crate::out::writer_at_work(dirs) {
+    if crate::out::writer_at_work(&state.dirs) {
         return format!(
             "{what} Ask again in a moment; if this stays the same, say that brain could not rebuild it."
         );
     }
-    left_stopped(
-        dirs,
-        &format!("{what} brain's background updating is not running. Say so in plain words."),
-    )
+    state.stopped(&format!(
+        "{what} brain's background updating is not running. Say so in plain words."
+    ))
 }
 
 /// A reply that finds no daemon: the person is never handed a command unasked, and a daemon they
@@ -173,6 +172,8 @@ fn left_stopped(dirs: &Dirs, what: &str) -> String {
         "{what} Do not start it yourself, and give no command. Ask the person once, in plain words, whether brain should turn it back on: on their yes call turn_updating_on with agreed true, on their no call it with agreed false, and do not ask again."
     )
 }
+/// brain remote on starts only once brain is set up, so this is a config taken away since.
+const NO_LONGER_SET_UP: &str = "brain is no longer set up on their computer, so it has no notes to answer from. Say so in plain words.";
 const GAP: &str = "Nothing in your brain answers this yet; it is logged as a gap.";
 const MAX_QUERY: usize = 2_000;
 /// In bytes, about 8,000 tokens: the most one tool reply holds, so none can flood a session.
@@ -455,6 +456,15 @@ struct State {
 }
 
 impl State {
+    /// `what` a reply says when it finds no daemon, with what the AI may do about it: nothing for
+    /// a remote app, which has no tool to turn it on with.
+    fn stopped(&self, what: &str) -> String {
+        if self.remote {
+            return what.to_string();
+        }
+        left_stopped(&self.dirs, what)
+    }
+
     fn gaps(&self) -> MutexGuard<'_, Vec<usage::Logged>> {
         self.gaps.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -561,7 +571,7 @@ impl State {
         });
         let hits = match found {
             Ok(hits) => hits,
-            Err(e) => return past_failed(&e),
+            Err(e) => return past_failed(&e, self.remote),
         };
         // Words alone would put any shared word in the reply.
         let hits: Vec<_> = hits.into_iter().filter(|h| h.score.is_some()).collect();
@@ -980,12 +990,12 @@ impl std::ops::Deref for Call<'_> {
 
 /// What a reply says in place of past sessions that could not be searched. The notes still
 /// answer; the person is told the sessions were left out, and a busy host is theirs to ask again.
-fn past_failed(e: &anyhow::Error) -> Vec<String> {
+fn past_failed(e: &anyhow::Error, remote: bool) -> Vec<String> {
     if e.downcast_ref::<InferBusy>().is_some() {
         return vec![SESSIONS_BUSY.into()];
     }
     eprintln!("{}", terminal(&format!("brain: past sessions: {e:#}")));
-    vec![newer_message(e).unwrap_or_else(|| SESSIONS_UNAVAILABLE.into())]
+    vec![newer_message(e, remote).unwrap_or_else(|| SESSIONS_UNAVAILABLE.into())]
 }
 
 impl Call<'_> {
@@ -1090,7 +1100,7 @@ impl Call<'_> {
         }
         let mut out = Vec::new();
         if !daemon::running(&self.dirs) {
-            out.push(left_stopped(&self.dirs, NO_DAEMON));
+            out.push(self.stopped(NO_DAEMON));
         }
         let shown: Vec<&Hit> = found.hits.iter().chain(&found.near).collect();
         if is_gap(&found) {
@@ -1189,15 +1199,15 @@ impl Server {
             // An error can repeat what was asked, however long that was.
             let failed_as = |e: anyhow::Error| {
                 let said = match e.downcast_ref::<OtherVault>() {
-                    Some(other) => rebuilding(&state.dirs, other),
-                    None => newer_message(&e).unwrap_or_else(|| format!("{e:#}")),
+                    Some(other) => rebuilding(&state, other),
+                    None => newer_message(&e, state.remote).unwrap_or_else(|| format!("{e:#}")),
                 };
                 e.downcast_ref::<Unresolved>()
                     .map_or_else(|| cut(&said, ERROR_BYTES), fenced)
             };
             let updating = || {
                 Ok(crate::out::updating(&state.dirs, || {
-                    left_stopped(&state.dirs, NO_RECORD)
+                    state.stopped(NO_RECORD)
                 }))
             };
             // A tool that went on without the record, and then needed it, is answered too.
@@ -1222,6 +1232,7 @@ impl Server {
                 // Not a failure: every tool answers once a writer has made brain's record.
                 Err(e) if e.is::<Updating>() => updating(),
                 Err(e) => Err(failed_as(e)),
+                Ok(None) if state.remote => Ok(NO_LONGER_SET_UP.into()),
                 Ok(None) if tool != "setup" => {
                     let due = offer::due(&state.dirs.data, state.clock.now());
                     Ok(if due { offer::OFFER } else { offer::NOT_SET_UP }.to_string())
@@ -2247,13 +2258,18 @@ fn open(state: &Arc<State>) -> anyhow::Result<Option<Index>> {
 
 /// A database a newer brain migrated, said as the update it is: the files moved on while this
 /// server kept running the binary it started with, and a reload starts the new one.
-fn newer_message(e: &anyhow::Error) -> Option<String> {
+fn newer_message(e: &anyhow::Error, remote: bool) -> Option<String> {
     let newer = e.downcast_ref::<Newer>()?;
-    Some(format!(
-        "brain was updated on disk (this MCP server is v{}, and this database {}). Reload MCP servers or start a new session.",
-        env!("CARGO_PKG_VERSION"),
-        newer.reason()
-    ))
+    let (version, reason) = (env!("CARGO_PKG_VERSION"), newer.reason());
+    Some(if remote {
+        format!(
+            "brain was updated on their computer (this server is v{version}, and this database {reason}), so brain remote on needs restarting there. Say so in plain words."
+        )
+    } else {
+        format!(
+            "brain was updated on disk (this MCP server is v{version}, and this database {reason}). Reload MCP servers or start a new session."
+        )
+    })
 }
 
 /// The command that hears a room in the background, as this server would run it.
@@ -2690,7 +2706,7 @@ mod past_tests {
     #[test]
     fn a_busy_host_is_said_in_place_of_past_sessions() {
         let busy: anyhow::Error = InferBusy { queue_depth: 4 }.into();
-        assert_eq!(past_failed(&busy), [SESSIONS_BUSY]);
+        assert_eq!(past_failed(&busy, false), [SESSIONS_BUSY]);
     }
 
     #[test]
