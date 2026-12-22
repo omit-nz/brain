@@ -43,6 +43,8 @@ impl Serving {
             .args(["remote", "on", "--port", &port.to_string()])
             .args(args)
             .envs(env.iter().copied())
+            // Open for as long as this is, so a child that reads it waits.
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -135,6 +137,14 @@ impl Serving {
         path: &str,
         pairs: &[(K, V)],
     ) -> Response {
+        self.form(path, pairs).send().unwrap()
+    }
+
+    fn form<K: AsRef<str>, V: AsRef<str>>(
+        &self,
+        path: &str,
+        pairs: &[(K, V)],
+    ) -> reqwest::blocking::RequestBuilder {
         let body = form_urlencoded::Serializer::new(String::new())
             .extend_pairs(pairs)
             .finish();
@@ -142,8 +152,6 @@ impl Serving {
             .post(format!("{}{path}", self.local))
             .header("content-type", "application/x-www-form-urlencoded")
             .body(body)
-            .send()
-            .unwrap()
     }
 
     pub(crate) fn register(&self, redirect: &str) -> Response {
@@ -162,6 +170,14 @@ impl Serving {
             .as_str()
             .unwrap()
             .to_string()
+    }
+
+    /// The page `client` sends the person's browser to.
+    pub(crate) fn page(&self, client: &str) -> Response {
+        let query = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(asked(client))
+            .finish();
+        self.get(&format!("/authorize?{query}"))
     }
 
     /// An allowed sign-in of `client` with `code`, as the page posts it: the app's code.
@@ -265,6 +281,20 @@ impl Serving {
             .collect();
         names.sort();
         names
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn signal(&self, name: &str) {
+        let kill = std::process::Command::new("kill")
+            .args([format!("-{name}"), self.child.id().to_string()])
+            .status();
+        assert!(kill.unwrap().success());
+    }
+
+    /// Every line it printed after the last one waited for, once it has ended.
+    #[cfg(unix)]
+    pub(crate) fn rest(&self) -> String {
+        self.lines.iter().collect::<Vec<_>>().join("\n")
     }
 
     pub(crate) fn stopped_within(&mut self, wait: Duration) -> bool {
@@ -523,6 +553,19 @@ fn a_connection_that_cannot_be_taken_does_not_end_the_server() {
     );
 }
 
+/// Ctrl-C, SIGTERM and a closed terminal end it as `brain remote off` does, not where it stands.
+#[cfg(unix)]
+#[test]
+fn every_stop_signal_ends_it_in_order() {
+    let h = gardened();
+    for signal in ["INT", "TERM", "HUP"] {
+        let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+        s.signal(signal);
+        s.wait_for("brain is no longer reachable remotely.");
+        assert!(s.child.wait().unwrap().success(), "{signal}");
+    }
+}
+
 #[test]
 fn an_address_or_tailscale_is_named() {
     let h = gardened();
@@ -532,31 +575,114 @@ fn an_address_or_tailscale_is_named() {
     assert!(err.contains("--url, or use --tailscale"), "{err}");
 }
 
-/// A stand-in `tailscale` that answers as one signed in, with `funnel` as its Funnel's status,
-/// and keeps what it was asked.
+/// A stand-in `tailscale`, signed in, which keeps what it was asked. Its `funnel <port>` is a
+/// client that runs until it is ended, and Funnel serves the port for as long as one does.
 #[cfg(unix)]
-fn fake_tailscale(h: &Home, funnel: &str) -> (String, std::path::PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
-    let log = h.user.path().join("tailscale.log");
-    let bin = h.user.path().join("tailscale");
-    std::fs::write(
-        &bin,
-        format!(
-            "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in\n  'status --json') echo '{{\"Self\":{{\"DNSName\":\"desk.tail1.ts.net.\"}}}}' ;;\n  'funnel status --json') echo '{funnel}' ;;\nesac\n",
-            log.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    (bin.to_str().unwrap().to_string(), log)
+struct Tailscale {
+    dir: std::path::PathBuf,
+    bin: String,
 }
 
 #[cfg(unix)]
+impl Tailscale {
+    /// `run` is how it starts its client, and `held` what Tailscale serves before that.
+    fn fake(h: &Home, run: &str, held: &str) -> Tailscale {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = h.user.path().to_path_buf();
+        let bin = dir.join("tailscale");
+        let script = r#"#!/bin/sh
+cd 'DIR'
+echo "$*" >> asked
+case "$*" in
+  'status --json') echo '{"Self":{"DNSName":"desk.tail1.ts.net."}}' ;;
+  'funnel status --json')
+    if [ -f client ] && kill -0 "$(cat client)" 2>/dev/null; then
+      echo '{"Foreground":{"s":{"Web":{"desk.tail1.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:'"$(cat port)"'"}}}}}}}'
+    else
+      echo 'HELD'
+    fi ;;
+  'funnel '*)
+    cat > stdin
+    echo "$2" > port
+    RUN ;;
+esac
+"#;
+        let script = script
+            .replace("DIR", dir.to_str().unwrap())
+            .replace("HELD", held)
+            .replace("RUN", run);
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = bin.to_str().unwrap().to_string();
+        Tailscale { dir, bin }
+    }
+
+    fn asked(&self) -> String {
+        std::fs::read_to_string(self.dir.join("asked")).unwrap_or_default()
+    }
+
+    /// The client's process id, once it runs.
+    fn client(&self) -> String {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            match std::fs::read_to_string(self.dir.join("client")) {
+                Ok(pid) if pid.ends_with('\n') => return pid.trim().to_string(),
+                _ => assert!(Instant::now() < until, "no client in: {}", self.asked()),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn serve(&self, h: &Home) -> Serving {
+        Serving::start(
+            h,
+            &["--tailscale"],
+            &[("BRAIN_TAILSCALE", &self.bin)],
+            READY,
+        )
+    }
+}
+
+/// A test that fails leaves no client running.
+#[cfg(unix)]
+impl Drop for Tailscale {
+    fn drop(&mut self) {
+        let pid = std::fs::read_to_string(self.dir.join("client")).unwrap_or_default();
+        if !pid.is_empty() && ps("comm=", pid.trim()).ends_with("sleep") {
+            let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+        }
+    }
+}
+
+/// How `tailscale` runs when it is the client itself, and when it is a wrapper script around it.
+#[cfg(unix)]
+const ITSELF: &str = "echo $$ > client; exec sleep 600";
+#[cfg(unix)]
+const WRAPPER: &str = "sleep 600 & echo $! > client; wait";
+
+#[cfg(unix)]
+fn ps(what: &str, pid: &str) -> String {
+    let out = std::process::Command::new("ps")
+        .args(["-o", what, "-p", pid])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[cfg(unix)]
+fn runs(pid: &str) -> bool {
+    let state = ps("stat=", pid);
+    !state.is_empty() && !state.starts_with('Z')
+}
+
+/// Funnel is a child in brain's own process group, never left to Tailscale with --bg, with no
+/// standard input to wait on, and off ends it.
+#[cfg(unix)]
 #[test]
-fn tailscale_funnel_is_turned_on_and_off_with_it() {
+fn tailscale_funnel_runs_as_a_child_for_as_long_as_it_serves() {
     let h = gardened();
-    let (bin, log) = fake_tailscale(&h, "{}");
-    let mut s = Serving::start(&h, &["--tailscale"], &[("BRAIN_TAILSCALE", &bin)], READY);
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    let mut s = ts.serve(&h);
     assert!(
         s.said
             .iter()
@@ -564,76 +690,152 @@ fn tailscale_funnel_is_turned_on_and_off_with_it() {
         "{:?}",
         s.said
     );
-    let asked = std::fs::read_to_string(&log).unwrap();
-    assert!(
-        asked.contains(&format!("funnel --bg {}", s.port)),
-        "{asked}"
-    );
-    let off = h
-        .brain()
-        .env("BRAIN_TAILSCALE", &bin)
-        .args(["remote", "off"])
-        .output()
-        .unwrap();
-    assert!(off.status.success());
-    assert!(s.stopped_within(Duration::from_secs(5)));
-    let asked = std::fs::read_to_string(&log).unwrap();
-    assert!(asked.ends_with("funnel --https=443 off\n"), "{asked}");
-    assert_eq!(asked.matches("off").count(), 1, "{asked}");
+    let client = ts.client();
+    let asked = ts.asked();
+    assert!(asked.contains(&format!("funnel {}\n", s.port)), "{asked}");
+    assert!(!asked.contains("--bg"), "{asked}");
+    assert_eq!(ps("pgid=", &client), ps("pgid=", &s.child.id().to_string()));
+    h.run(&["remote", "off"]);
+    assert!(!runs(&client), "off waits for the client to end");
+    s.wait_for("brain is no longer reachable remotely.");
+    assert!(s.child.wait().unwrap().success());
+    assert!(!s.rest().contains("still serves"));
 }
 
-/// A server that ended without turning its Funnel off leaves the marker, and off turns it off.
+/// Each stop signal, sent to brain alone, ends the client too, and Ctrl-C, which the terminal
+/// sends to both, is a stop like any other. The last has no screen left to print on.
 #[cfg(unix)]
 #[test]
-fn a_funnel_left_on_by_a_crash_is_turned_off_by_off() {
+fn every_stop_ends_the_funnel_client() {
+    use std::os::unix::process::CommandExt;
     let h = gardened();
-    let (bin, log) = fake_tailscale(&h, "{}");
-    let mut s = Serving::start(&h, &["--tailscale"], &[("BRAIN_TAILSCALE", &bin)], READY);
-    s.child.kill().unwrap();
-    s.child.wait().unwrap();
-    assert!(!std::fs::read_to_string(&log).unwrap().contains("off"));
-    let off = h
-        .brain()
-        .env("BRAIN_TAILSCALE", &bin)
-        .args(["remote", "off"])
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&off.stdout);
-    assert!(
-        said.contains("was not reachable remotely. Tailscale Funnel is off."),
-        "{said}"
-    );
-    assert!(
-        std::fs::read_to_string(&log)
-            .unwrap()
-            .ends_with("funnel --https=443 off\n")
-    );
-    // The marker is gone, so a second off asks nothing of Tailscale.
-    let again = h.run(&["remote", "off"]);
-    assert!(!again.contains("Funnel"), "{again}");
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    for (signal, group) in [
+        ("INT", false),
+        ("TERM", false),
+        ("INT", true),
+        ("HUP", false),
+    ] {
+        let _ = std::fs::remove_file(ts.dir.join("client"));
+        let mut brain = h
+            .command()
+            .args(["remote", "on", "--tailscale", "--port", "0"])
+            .env("BRAIN_TAILSCALE", &ts.bin)
+            .process_group(0)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut out = BufReader::new(brain.stdout.take().unwrap());
+        let mut line = String::new();
+        while !line.starts_with(READY) {
+            line.clear();
+            assert!(out.read_line(&mut line).unwrap() > 0);
+        }
+        let client = ts.client();
+        // What it prints from here on goes nowhere, as in a terminal that closed.
+        drop(out);
+        let to = format!("{}{}", if group { "-" } else { "" }, brain.id());
+        let sent = std::process::Command::new("kill")
+            .args(["-s", signal, "--", &to])
+            .status();
+        assert!(sent.unwrap().success());
+        let ended = brain.wait().unwrap();
+        assert!(!runs(&client), "{signal}");
+        assert!(ended.success(), "{signal}: {ended}");
+    }
 }
 
+/// With no client there is no Funnel, so brain says so and ends.
 #[cfg(unix)]
 #[test]
-fn a_funnel_already_serving_is_left_alone() {
+fn a_funnel_client_that_ends_ends_it() {
     let h = gardened();
-    let (bin, log) = fake_tailscale(&h, r#"{"Web":{"desk.tail1.ts.net:443":{}}}"#);
-    let out = h
-        .brain()
-        .env("BRAIN_TAILSCALE", &bin)
-        .args(["remote", "on", "--tailscale", "--port", "0"])
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    let mut s = ts.serve(&h);
+    let kill = std::process::Command::new("kill").arg(ts.client()).status();
+    assert!(kill.unwrap().success());
+    s.wait_for("brain is no longer reachable remotely.");
+    assert!(!s.child.wait().unwrap().success());
+    let err = s.stderr();
+    assert!(err.contains("tailscale funnel ended"), "{err}");
+}
+
+/// A `tailscale` that is a script around the client leaves it running, and the person is told
+/// which process to end.
+#[cfg(unix)]
+#[test]
+fn a_port_still_served_after_a_stop_is_said() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, WRAPPER, "{}");
+    let mut s = ts.serve(&h);
+    let client = ts.client();
+    h.run(&["remote", "off"]);
+    let said = format!("Tailscale Funnel still serves port {}. End the ", s.port);
+    let named = s.wait_for(&said);
+    assert!(runs(&client));
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("which brain leaves alone"),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+        named.starts_with(&format!("tailscale funnel {} process", s.port)),
+        "{named}"
     );
-    let asked = std::fs::read_to_string(&log).unwrap();
-    assert!(!asked.contains("--bg") && !asked.contains("off"), "{asked}");
-    let status = h.run(&["remote", "off"]);
-    assert!(!status.contains("Funnel"), "no marker is left: {status}");
+}
+
+/// Whatever Tailscale already serves, a foreground session included, is left alone.
+#[cfg(unix)]
+#[test]
+fn a_config_already_there_is_left_alone() {
+    let h = gardened();
+    for held in [
+        r#"{"Web":{"desk.tail1.ts.net:443":{}}}"#,
+        r#"{"TCP":{"22":{"TCPForward":"127.0.0.1:22"}}}"#,
+        r#"{"Foreground":{"s":{"TCP":{"443":{"HTTPS":true}}}}}"#,
+    ] {
+        let ts = Tailscale::fake(&h, ITSELF, held);
+        let out = h
+            .brain()
+            .env("BRAIN_TAILSCALE", &ts.bin)
+            .args(["remote", "on", "--tailscale", "--port", "0"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{held}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("which brain leaves alone"), "{err}");
+        assert!(err.contains("tailscale funnel <port> process"), "{err}");
+        let asked = ts.asked();
+        let changes = asked.lines().filter(|l| !l.ends_with("status --json"));
+        assert_eq!(changes.count(), 0, "{asked}");
+    }
+}
+
+/// Without --port, a Funnel left by a crash points at a port nothing else is likely to take.
+#[cfg(unix)]
+#[test]
+fn tailscale_is_given_a_port_the_system_picks() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    // 8787 being taken is no matter, whoever has it.
+    let _taken = TcpListener::bind("127.0.0.1:8787");
+    let mut brain = h
+        .command()
+        .args(["remote", "on", "--tailscale"])
+        .env("BRAIN_TAILSCALE", &ts.bin)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    ts.client();
+    let port = std::fs::read_to_string(ts.dir.join("port")).unwrap();
+    let r = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(format!(
+            "http://127.0.0.1:{}/.well-known/oauth-protected-resource",
+            port.trim()
+        ))
+        .send();
+    h.run(&["remote", "off"]);
+    assert!(brain.wait().unwrap().success());
+    assert_ne!(port.trim(), "8787");
+    assert_eq!(r.unwrap().status(), 200);
 }
 
 #[test]
@@ -652,10 +854,7 @@ fn a_sign_in_goes_back_only_to_an_allowed_app_and_only_with_the_code_on_screen()
     }
 
     let client = s.client(CALLBACK);
-    let query = form_urlencoded::Serializer::new(String::new())
-        .extend_pairs(asked(&client))
-        .finish();
-    let page = s.get(&format!("/authorize?{query}"));
+    let page = s.page(&client);
     assert_eq!(page.status(), 200);
     assert_eq!(page.headers()["x-frame-options"], "DENY");
     // The form's redirect back to the app is held to form-action, so each callback is named.
@@ -700,6 +899,8 @@ fn a_sign_in_goes_back_only_to_an_allowed_app_and_only_with_the_code_on_screen()
     denied.push(("answer", "deny".into()));
     let back = location_query(&s.post_form("/authorize", &denied));
     assert_eq!(back["error"], "access_denied");
+    assert_eq!(back["state"], "the-apps-state");
+    assert_eq!(back["iss"], PUBLIC);
     assert!(!back.contains_key("code"));
 
     // The code typed is used up, and the next is printed.
@@ -708,21 +909,30 @@ fn a_sign_in_goes_back_only_to_an_allowed_app_and_only_with_the_code_on_screen()
     assert_ne!(s.code(), used);
 }
 
-/// Each sign-in step takes twenty a minute, in all, and then says how long to wait.
+/// The page's form is taken with the Origin a browser posts it with, which the page's own
+/// Referrer-Policy decides (Fetch, "append a request Origin header"), and from no other page: not
+/// an allowed app's, and not one that names none.
 #[test]
-fn each_sign_in_step_takes_twenty_a_minute() {
+fn the_sign_in_form_is_taken_as_a_browser_posts_it() {
     let h = gardened();
     let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
-    let clients: Vec<String> = (0..20).map(|_| s.client(CALLBACK)).collect();
-    let r = s.register(CALLBACK);
-    assert_eq!(r.status(), 429);
-    assert!(r.headers().contains_key("retry-after"));
-    let mut denied = asked(&clients[0]).to_vec();
+    let client = s.client(CALLBACK);
+    let policy = s.page(&client).headers()["referrer-policy"].clone();
+    let origin = if policy == "no-referrer" {
+        "null"
+    } else {
+        PUBLIC
+    };
+    let mut denied = asked(&client).to_vec();
     denied.push(("answer", "deny".into()));
-    for _ in 0..20 {
-        assert_eq!(s.post_form("/authorize", &denied).status(), 303);
+    let form = |origin: &str| {
+        let form = s.form("/authorize", &denied).header("origin", origin);
+        form.send().unwrap().status()
+    };
+    assert_eq!(form(origin), 303);
+    for other in ["https://claude.ai", "null"] {
+        assert_eq!(form(other), 403, "{other}");
     }
-    assert_eq!(s.post_form("/authorize", &denied).status(), 429);
 }
 
 #[test]
@@ -786,6 +996,69 @@ fn another_apps_redirect_is_allowed_only_once_named() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("not an https address"));
 }
 
+/// Each sign-in step takes twenty a minute, in all, and then says how long to wait.
+#[test]
+fn each_sign_in_step_takes_twenty_a_minute() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let clients: Vec<String> = (0..20).map(|_| s.client(CALLBACK)).collect();
+    let r = s.register(CALLBACK);
+    assert_eq!(r.status(), 429);
+    assert!(r.headers().contains_key("retry-after"));
+    let mut denied = asked(&clients[0]).to_vec();
+    denied.push(("answer", "deny".into()));
+    for _ in 0..20 {
+        assert_eq!(s.post_form("/authorize", &denied).status(), 303);
+    }
+    assert_eq!(s.post_form("/authorize", &denied).status(), 429);
+}
+
+/// brain takes public clients alone: an app that means to send a secret is told so.
+#[test]
+fn an_app_with_a_secret_is_not_registered() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let register = |method: Value| {
+        let app = json!({"redirect_uris": [CALLBACK], "token_endpoint_auth_method": method});
+        let r = (s.http.post(format!("{}/register", s.local))).json(&app);
+        r.send().unwrap()
+    };
+    assert_eq!(register(json!("none")).status(), 201);
+    assert_eq!(register(Value::Null).status(), 201);
+    for method in [json!("client_secret_basic"), json!(5), json!(["none"])] {
+        let r = register(method.clone());
+        assert_eq!(r.status(), 400, "{method}");
+        assert_eq!(
+            r.json::<Value>().unwrap()["error"],
+            "invalid_client_metadata"
+        );
+    }
+}
+
+/// What an app calls itself is shown on the page as text, never as markup.
+#[test]
+fn an_apps_name_is_shown_as_text() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let app = json!({
+        "client_name": "<img src=x onerror=alert(1)>\"'&\u{7}",
+        "redirect_uris": [CALLBACK],
+    });
+    let r = (s.http.post(format!("{}/register", s.local)))
+        .json(&app)
+        .send()
+        .unwrap();
+    let id = r.json::<Value>().unwrap()["client_id"].clone();
+    let page = s.page(id.as_str().unwrap()).text().unwrap();
+    assert!(
+        page.contains(
+            "<h1>Let &lt;img src=x onerror=alert(1)&gt;&quot;&#39;&amp; reach your brain?</h1>"
+        ),
+        "{page}"
+    );
+    assert!(!page.contains("<img"), "{page}");
+}
+
 /// An app trades its code, with its verifier, for tokens, and a refresh token for new ones.
 #[test]
 fn an_app_trades_its_code_for_tokens_and_refreshes_them() {
@@ -843,6 +1116,65 @@ fn an_app_trades_its_code_for_tokens_and_refreshes_them() {
         r.json::<Value>().unwrap()["error"],
         "unsupported_grant_type"
     );
+}
+
+/// Junk at /token cannot use up a signed-in app's refresh, which has twenty a minute of its own.
+#[test]
+fn a_live_refresh_token_is_served_past_the_token_limit_and_has_its_own() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let sign_in = |s: &mut Serving| {
+        let client = s.client(CALLBACK);
+        let code = s.code();
+        let code = s.allow(&client, &code);
+        let r = s.post_form(
+            "/token",
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("redirect_uri", CALLBACK),
+                ("client_id", &client),
+                ("code_verifier", VERIFIER),
+                ("resource", &format!("{PUBLIC}/mcp")),
+            ],
+        );
+        let tokens: Value = r.json().unwrap();
+        (
+            client,
+            tokens["refresh_token"].as_str().unwrap().to_string(),
+        )
+    };
+    let (one, mut token) = sign_in(&mut s);
+    let (other, others) = sign_in(&mut s);
+    let refresh = |client: &str, token: &str| {
+        let asked = [
+            ("grant_type", "refresh_token"),
+            ("refresh_token", token),
+            ("client_id", client),
+        ];
+        s.post_form("/token", &asked)
+    };
+    // The two trades were two of the twenty.
+    for _ in 2..20 {
+        assert_eq!(refresh(&one, "junk").status(), 400);
+    }
+    assert_eq!(refresh(&one, "junk").status(), 429);
+    // Nor does a live token beside another grant get past it.
+    let beside = [
+        ("grant_type", "authorization_code"),
+        ("refresh_token", token.as_str()),
+    ];
+    assert_eq!(s.post_form("/token", &beside).status(), 429);
+    for n in 0..20 {
+        let r = refresh(&one, &token);
+        assert_eq!(r.status(), 200, "refresh {n}");
+        let tokens: Value = r.json().unwrap();
+        token = tokens["refresh_token"].as_str().unwrap().to_string();
+    }
+    let r = refresh(&one, &token);
+    assert_eq!(r.status(), 429);
+    assert!(r.headers().contains_key("retry-after"));
+    assert_eq!(refresh(&other, &others).status(), 200, "each has its own");
 }
 
 /// A signed-in app reaches the reading tools and nothing else, and no reply carries the brief.
@@ -903,60 +1235,6 @@ fn a_signed_in_app_reads_with_the_reading_tools_alone() {
     );
 }
 
-#[test]
-fn saving_is_served_only_once_turned_on() {
-    let h = gardened();
-    let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &[], READY);
-    let token = s.sign_in();
-    let tools = s.tools(&token);
-    assert_eq!(
-        tools,
-        [
-            "capture",
-            "correct",
-            "due",
-            "search_company",
-            "search_my_brain"
-        ]
-    );
-    let saved = s.call(
-        &token,
-        "capture",
-        json!({"text": "Water the beans on Fridays."}),
-    );
-    assert!(saved.starts_with("Saved to the inbox:"), "{saved}");
-}
-
-/// Claude asks `server/discover` first and keeps no session, as the 2026-07-28 protocol has it.
-#[test]
-fn the_newest_protocol_is_answered_without_a_session() {
-    let h = gardened();
-    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
-    let token = s.sign_in();
-    let meta = json!({
-        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
-        "io.modelcontextprotocol/clientCapabilities": {},
-    });
-    let (_, found) = s.rpc_as(
-        &token,
-        "2026-07-28",
-        "server/discover",
-        json!({"_meta": meta}),
-    );
-    let versions = found["result"]["supportedVersions"].as_array();
-    assert!(
-        versions.is_some_and(|v| v.contains(&json!("2026-07-28"))),
-        "{found}"
-    );
-    let (_, listed) = s.rpc_as(&token, "2026-07-28", "tools/list", json!({"_meta": meta}));
-    assert_eq!(
-        listed["result"]["tools"].as_array().map(Vec::len),
-        Some(3),
-        "{listed}"
-    );
-}
-
 /// A token has 120 MCP requests a minute, and a request body is at most 256 KiB, read only once
 /// the token is good.
 #[test]
@@ -989,42 +1267,6 @@ fn a_token_has_120_requests_a_minute_of_at_most_256_kib() {
     }
     let (status, _) = s.rpc_as(&token, "2025-11-25", "tools/list", json!({}));
     assert_eq!(status, 429);
-}
-
-/// A note tagged no-ai that would be due, answer a search and be corrected.
-const TAGGED: &str = "---\ntags: [no-ai]\nowner: riley\nreview: 2020-01-01\n---\n# Kelp mix\n\nThe tomato beds are fed the kelp mix.\n";
-
-/// A note or a room post tagged no-ai is as though it were not there for a signed-in app: in a
-/// search with rooms, in due, and to correct, whatever the build's features.
-#[test]
-fn a_no_ai_note_or_post_never_reaches_a_signed_in_app() {
-    let h = gardened();
-    h.put("kelp.md", TAGGED);
-    h.put(
-        "rooms/squads/20261201T080000Z-p.md",
-        "---\nauthor: lane\n---\nthe tomato kelp batch is mixed #no-ai\n",
-    );
-    h.run(&["index"]);
-    let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &[], READY);
-    let token = s.sign_in();
-    let asked = json!({"query": "tomato kelp mix", "include_rooms": true});
-    let found = s.call(&token, "search_my_brain", asked);
-    assert!(!found.contains("kelp"), "{found}");
-    let due = s.call(&token, "due", json!({}));
-    assert!(!due.contains("kelp"), "{due}");
-    let fix = json!({"target": "kelp.md", "correction": "Feed them on Mondays."});
-    let fixed = s.rpc(
-        &token,
-        "tools/call",
-        json!({"name": "correct", "arguments": fix}),
-    );
-    assert_eq!(fixed["result"]["isError"], true, "{fixed}");
-    assert!(
-        !fixed.to_string().to_lowercase().contains("kelp"),
-        "{fixed}"
-    );
-    // The person at a terminal still reads it.
-    assert!(h.run(&["search", "tomato kelp mix"]).contains("kelp.md"));
 }
 
 /// Nor is it among the closest notes of a gap.
@@ -1086,5 +1328,95 @@ fn past_sessions_hold_back_the_tag_and_the_company_search_private_notes() {
     assert!(
         !company.contains("plan.md") && !company.contains("<session"),
         "{company}"
+    );
+}
+
+/// A note tagged no-ai that would be due, answer a search and be corrected.
+const TAGGED: &str = "---\ntags: [no-ai]\nowner: riley\nreview: 2020-01-01\n---\n# Kelp mix\n\nThe tomato beds are fed the kelp mix.\n";
+
+/// A note or a room post tagged no-ai is as though it were not there for a signed-in app: in a
+/// search with rooms, in due, and to correct, whatever the build's features.
+#[test]
+fn a_no_ai_note_or_post_never_reaches_a_signed_in_app() {
+    let h = gardened();
+    h.put("kelp.md", TAGGED);
+    h.put(
+        "rooms/squads/20261201T080000Z-p.md",
+        "---\nauthor: lane\n---\nthe tomato kelp batch is mixed #no-ai\n",
+    );
+    h.run(&["index"]);
+    let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &[], READY);
+    let token = s.sign_in();
+    let asked = json!({"query": "tomato kelp mix", "include_rooms": true});
+    let found = s.call(&token, "search_my_brain", asked);
+    assert!(!found.contains("kelp"), "{found}");
+    let due = s.call(&token, "due", json!({}));
+    assert!(!due.contains("kelp"), "{due}");
+    let fix = json!({"target": "kelp.md", "correction": "Feed them on Mondays."});
+    let fixed = s.rpc(
+        &token,
+        "tools/call",
+        json!({"name": "correct", "arguments": fix}),
+    );
+    assert_eq!(fixed["result"]["isError"], true, "{fixed}");
+    assert!(
+        !fixed.to_string().to_lowercase().contains("kelp"),
+        "{fixed}"
+    );
+    // The person at a terminal still reads it.
+    assert!(h.run(&["search", "tomato kelp mix"]).contains("kelp.md"));
+}
+
+#[test]
+fn saving_is_served_only_once_turned_on() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &[], READY);
+    let token = s.sign_in();
+    let tools = s.tools(&token);
+    assert_eq!(
+        tools,
+        [
+            "capture",
+            "correct",
+            "due",
+            "search_company",
+            "search_my_brain"
+        ]
+    );
+    let saved = s.call(
+        &token,
+        "capture",
+        json!({"text": "Water the beans on Fridays."}),
+    );
+    assert!(saved.starts_with("Saved to the inbox:"), "{saved}");
+}
+
+/// Claude asks `server/discover` first and keeps no session, as the 2026-07-28 protocol has it.
+#[test]
+fn the_newest_protocol_is_answered_without_a_session() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let token = s.sign_in();
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    let (_, found) = s.rpc_as(
+        &token,
+        "2026-07-28",
+        "server/discover",
+        json!({"_meta": meta}),
+    );
+    let versions = found["result"]["supportedVersions"].as_array();
+    assert!(
+        versions.is_some_and(|v| v.contains(&json!("2026-07-28"))),
+        "{found}"
+    );
+    let (_, listed) = s.rpc_as(&token, "2026-07-28", "tools/list", json!({"_meta": meta}));
+    assert_eq!(
+        listed["result"]["tools"].as_array().map(Vec::len),
+        Some(3),
+        "{listed}"
     );
 }

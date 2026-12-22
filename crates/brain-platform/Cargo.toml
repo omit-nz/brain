@@ -24,6 +24,8 @@ anyhow.workspace = true
 directories.workspace = true
 jiff.workspace = true
 tempfile.workspace = true
+# The stop signals (`stop`).
+tokio = { workspace = true, features = ["signal"] }
 zeroize = "1"
 # Not the `keyring` crate: its default feature uses the old macOS file keychain, which has no
 # access policy. One store crate a system, each behind `secret`.

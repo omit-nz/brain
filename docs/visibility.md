@@ -6,7 +6,7 @@ A note gets one of three disclosures:
 
 - **Shared**: `search_company` answers from it.
 - **Listed**: its title and a short scrubbed summary may be found, but it may not be read.
-- **Private**: it never leaves the person's machine.
+- **Private**: `search_company` never answers from it, and it goes to no other person. It leaves the person's machine only in an answer to an AI tool of theirs. From the next release that may be an app they signed in through `brain remote` ([Remote](remote.md)): a private note can be sent to it, as to any AI tool of theirs.
 
 ## The shared folder
 
@@ -54,13 +54,13 @@ Nothing sends a listed note yet. What builds its summary has to read the whole b
 
 ## Past sessions
 
-What was said in past sessions is not a note. It is held apart, private to the person: `search_my_brain` may answer from it, inside `<session>` tags, and `search_company` never does. It is never shared or sent.
+What was said in past sessions is not a note. It is held apart, private to the person: `search_my_brain` may answer from it, inside `<session>` tags, and `search_company` never does. It is never shared, and leaves the machine only as a private note does: in an answer to an AI tool of theirs, which from the next release may be an app they signed in through `brain remote`.
 
 ## The `no-ai` tag
 
 A note tagged `no-ai` is one its writer marked as reaching no model (`brain_note::kept_from_ai`). The tag is read from the frontmatter's `tags`, or the older `tag` (a block list, an inline list, or one string parted by commas or spaces, in any case, with or without `#`), as YAML reads the whole frontmatter in one pass over its events, under a key however it is spelled; from a comment in the frontmatter that names it, such as `tags: #no-ai`; and from `#no-ai` anywhere in the body. Doubt keeps the note back: frontmatter that does not close or that YAML cannot read (`tags: [#a, #b]` is one: write `tags: [a, b]` to release it); `tags` written twice or in another case; a block scalar or a mapping under the tag key; nesting deeper than 32 levels; and an alias anywhere in the frontmatter, which is never expanded.
 
-Nothing reads this rule yet; publishing to a knowledge service, which is designed and not built, will. Search and the other ways in are unchanged by it.
+From the next release `brain remote` reads this rule: an app signed in through it is answered as though a tagged note or room post were not there. Publishing to a knowledge service, which is designed and not built, will read it too. Search and the other ways in are unchanged by it.
 
 ## Folder floors
 

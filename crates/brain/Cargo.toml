@@ -62,8 +62,8 @@ self_update.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 socket2 = { version = "0.6", features = ["all"], optional = true }
-# net, signal, sync and time: the remote connector's listener, its stop on Ctrl-C and its time limits.
-tokio = { workspace = true, features = ["net", "signal", "sync", "time"] }
+# net, sync and time: the remote connector's listener, its connection cap and its time limits.
+tokio = { workspace = true, features = ["net", "sync", "time"] }
 toml.workspace = true
 tungstenite = { version = "0.30", optional = true }
 unicode-normalization = "0.1"

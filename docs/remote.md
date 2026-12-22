@@ -12,7 +12,7 @@ You need Tailscale on this computer, signed in, with MagicDNS and HTTPS turned o
 2. In claude.ai, add a custom connector with that address, which ends in `/mcp`.
 3. Claude opens a brain page asking whether to let it in. Type the pairing code from step 1 and press Allow.
 
-Leave the terminal open; it shows each tool an app calls. Ctrl-C there, or `brain remote off` from another terminal, turns it off. If the terminal is closed instead, brain stops answering at once, but Tailscale Funnel stays on until you run `brain remote off`.
+Leave the terminal open; it shows each tool an app calls. Ctrl-C there, closing it, or `brain remote off` from another terminal turns it off, Tailscale Funnel included.
 
 Each app you connect uses up the pairing code, and brain prints the next one. A code also runs out after ten minutes, or after five wrong tries, and brain prints a new one.
 
@@ -34,7 +34,9 @@ No other brain tool is reachable from outside.
 
 ## Turn it off
 
-`brain remote off`. Every app signed in is signed out at once, and Tailscale Funnel is turned off. Next time, add the connector again with the new code.
+`brain remote off`. Every app signed in is signed out at once, and Tailscale Funnel ends with it. Next time, add the connector again with the new code.
+
+If brain is killed or crashes, or your `tailscale` command is a script around the real one, Funnel can stay up with nothing behind it. End the `tailscale funnel <port>` process or restart the computer; `--tailscale` will not start until then.
 
 `brain remote status` says whether it is on.
 
@@ -42,11 +44,12 @@ No other brain tool is reachable from outside.
 
 Any tunnel you run that serves `https://<your name>` on port 443 and forwards to `http://127.0.0.1:8787` works: `brain remote on --url https://<your name>`. With Cloudflare Tunnel or ngrok, that company can read what passes, your notes in the replies included; with Tailscale Funnel no one in between can. A Cloudflare rule that blocks AI bots also blocks Claude.
 
-`--port` picks another local port. To sign in another app, `--allow-redirect <its sign-in callback>`, an https address with no user name, `#`, space, `;` or comma.
+`--port` picks another local port; with `--tailscale` the system picks one unless you do. To sign in another app, `--allow-redirect <its sign-in callback>`, an https address in plain ASCII with no user name, query, `#`, space, `;`, comma or single quote.
 
 ## Limits
 
 - claude.ai reaches port 443 only, and a name with an IPv4 address. Whether a Tailscale Funnel name has one is not known yet.
 - A restart of `brain remote on` signs every app out.
-- Up to 120 requests a minute for each connected app, and 20 a minute for each sign-in step.
+- Up to 120 requests a minute for each connected app, and 20 a minute for each sign-in step. Up to 32 apps can sign in while it runs.
+- After brain updates, restart `brain remote on`.
 - If Tailscale already serves something on this computer, brain leaves it alone and will not start with `--tailscale`.
