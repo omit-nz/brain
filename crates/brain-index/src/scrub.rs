@@ -160,6 +160,27 @@ fn files_in(dir: &Path) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
+/// Runs `work` on every target in `data` that SQLite can read, opened only to read: nothing is
+/// changed, held or said. A target SQLite cannot read is passed over, as a scrub says it. One
+/// that fails otherwise does not stop the rest, and the first such failure is returned once they
+/// are done. An index of a kept target may be out of step with its rows, so `work` reads none.
+pub fn read_every_target(
+    data: &Path,
+    mut work: impl FnMut(&Connection) -> rusqlite::Result<()>,
+) -> anyhow::Result<()> {
+    let mut failed = None;
+    for (path, _) in walk_sqlite_targets(data) {
+        let read = db::open_read_only(&path).and_then(|conn| match conn {
+            Some(conn) => Ok(readable(work(&conn))?),
+            None => Ok(None),
+        });
+        if let Err(e) = read {
+            failed.get_or_insert(e.context(format!("reading {}", path.display())));
+        }
+    }
+    failed.map_or(Ok(()), Err)
+}
+
 /// Runs `work` on every target in `data`, which says how many rows it changed and begins no
 /// transaction of its own, since it may be inside one. A target SQLite cannot read is deleted
 /// where brain makes copies; where brain keeps it, it is said, as is a damaged one no rebuild
