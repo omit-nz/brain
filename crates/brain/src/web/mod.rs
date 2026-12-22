@@ -4,9 +4,13 @@
 //! and Origin exactly, the route, its cap and its session.
 
 mod request;
+mod session;
 mod views;
 
-pub use views::{Views, answer as answer_control, read_answer, table};
+pub use session::{CODE_LIFE, SESSION_IDLE, SESSIONS, Store};
+pub use views::{
+    Launcher, Views, answer as answer_control, clear_launch_files, read_answer, sessions, table,
+};
 
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
@@ -81,6 +85,10 @@ impl Response {
     }
 
     /// A refusal, which says nothing past its status.
+    pub fn refused(status: u16) -> Response {
+        Response::bare(status)
+    }
+
     fn bare(status: u16) -> Response {
         Response {
             status,
@@ -102,6 +110,8 @@ enum Answer {
         run: ChangeFn,
         cap: Option<u64>,
     },
+    /// A `POST` for a live session, with no body, answered with that session's proof.
+    Alive,
 }
 
 /// One entry of the view table. A file or a read is a `GET`, a change is a `POST`, so no `GET`
@@ -143,6 +153,15 @@ impl Route {
         }
     }
 
+    /// The route that proves the daemon: a live session's `POST` with no body is answered with
+    /// that session's proof, which no other server has seen.
+    pub fn alive(path: &'static str) -> Route {
+        Route {
+            path,
+            answer: Answer::Alive,
+        }
+    }
+
     /// The launch route: a `POST` with no session, whose body of at most `Limits::launch_body`
     /// comes whole within the header deadline.
     pub fn launch(
@@ -159,8 +178,8 @@ impl Route {
     }
 }
 
-/// Whether a bearer token is a live session's.
-pub type Sessions = Box<dyn Fn(&str) -> bool + Send + Sync>;
+/// A live session's proof for its bearer token, or nothing for a token that is no live session's.
+pub type Sessions = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 struct Shared {
     routes: Vec<Route>,
@@ -283,7 +302,7 @@ fn handle(stream: &mut TcpStream, shared: &Shared) -> io::Result<()> {
             return Ok(());
         }
     };
-    let (route, length) = match check(&head, shared) {
+    let (route, length, proof) = match check(&head, shared) {
         Ok(checked) => checked,
         Err(status) => {
             answer(stream, Response::bare(status), drain);
@@ -311,6 +330,11 @@ fn handle(stream: &mut TcpStream, shared: &Shared) -> io::Result<()> {
             }
             run(&body)
         }
+        Answer::Alive => {
+            let proof = proof.unwrap_or_default();
+            let body = format!("{{\"proof\":\"{proof}\"}}").into_bytes();
+            Response::ok("application/json", body)
+        }
     };
     answer(stream, response, drain);
     Ok(())
@@ -319,7 +343,10 @@ fn handle(stream: &mut TcpStream, shared: &Shared) -> io::Result<()> {
 /// The route a request may have and the length of its body, or the status that refuses it, from
 /// its headers alone: the form of the headers, Host, Origin, then the route, its method, its
 /// session, and last the length and its cap.
-fn check<'a>(head: &request::Head, shared: &'a Shared) -> Result<(&'a Route, u64), u16> {
+fn check<'a>(
+    head: &request::Head,
+    shared: &'a Shared,
+) -> Result<(&'a Route, u64, Option<String>), u16> {
     let repeated = head.hosts.len() > 1 || head.lengths.len() > 1 || head.authorizations.len() > 1;
     if head.transfer_encoding || repeated {
         return Err(400);
@@ -342,21 +369,37 @@ fn check<'a>(head: &request::Head, shared: &'a Shared) -> Result<(&'a Route, u64
         .iter()
         .find(|r| r.path == head.path)
         .ok_or(404u16)?;
-    let live = || head.bearer().is_some_and(|token| (shared.sessions)(token));
+    // Asked once, and only of a route that needs a session.
+    let needs = matches!(
+        (&route.answer, &head.method),
+        (Answer::Read(_), Method::Get)
+            | (
+                Answer::Change { cap: Some(_), .. } | Answer::Alive,
+                Method::Post
+            )
+    );
+    let proof = if needs {
+        Some(
+            head.bearer()
+                .and_then(|token| (shared.sessions)(token))
+                .ok_or(401u16)?,
+        )
+    } else {
+        None
+    };
     let cap = match (&route.answer, &head.method) {
-        (Answer::File(..), Method::Get) => None,
-        (Answer::Read(_), Method::Get) if live() => None,
+        (Answer::File(..), Method::Get) | (Answer::Read(_), Method::Get) => None,
+        (Answer::Alive, Method::Post) => None,
         (Answer::Change { cap: None, .. }, Method::Post) => Some(shared.limits.launch_body),
-        (Answer::Change { cap: Some(cap), .. }, Method::Post) if live() => Some(*cap),
-        (Answer::Read(_), Method::Get) | (Answer::Change { .. }, Method::Post) => return Err(401),
+        (Answer::Change { cap: Some(cap), .. }, Method::Post) => Some(*cap),
         _ => return Err(405),
     };
     match (cap, length) {
-        (None, None | Some(0)) => Ok((route, 0)),
+        (None, None | Some(0)) => Ok((route, 0, proof)),
         (None, Some(_)) => Err(400),
         (Some(_), None) => Err(411),
         (Some(cap), Some(length)) if length > cap => Err(413),
-        (Some(_), Some(length)) => Ok((route, length)),
+        (Some(_), Some(length)) => Ok((route, length, proof)),
     }
 }
 

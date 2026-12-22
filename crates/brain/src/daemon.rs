@@ -535,7 +535,9 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
     // writer's.
     let daemon = wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
     // Started once, so they outlive a change of notes folder and a missing drive.
-    let (host, control) = start_views(dirs);
+    // Only now: a launch file of a daemon still running is that daemon's.
+    web::clear_launch_files(&dirs.data);
+    let (host, control) = start_views(dirs, &clock);
     // A `brain init` over another folder ends one service and starts the next on that vault.
     let v = loop {
         wait_for_config(dirs);
@@ -590,13 +592,14 @@ fn wait_for_config(dirs: &Dirs) {
 
 /// The web host and the control endpoint. Neither stops the daemon: views are off, and why is
 /// logged and answered over the endpoint, or the endpoint is missing and that is logged.
-fn start_views(dirs: &Dirs) -> (Option<web::Host>, Option<Control>) {
+fn start_views(dirs: &Dirs, clock: &Arc<dyn Clock>) -> (Option<web::Host>, Option<Control>) {
+    // In this process alone, so every session ends with it.
+    let store = Arc::new(web::Store::new(Arc::clone(clock)));
     let host = listen().and_then(|listener| {
         web::serve(
             listener,
-            web::table(),
-            // No session is made before task 3b, so every API route answers 401.
-            Box::new(|_| false),
+            web::table(&store),
+            web::sessions(&store),
             web::Limits::default(),
         )
     });
@@ -608,7 +611,12 @@ fn start_views(dirs: &Dirs) -> (Option<web::Host>, Option<Control>) {
             Views::Off(why)
         }
     };
-    let control = Control::start(&dirs.data, views)
+    let launcher = web::Launcher {
+        views,
+        store,
+        data: dirs.data.clone(),
+    };
+    let control = Control::start(&dirs.data, launcher)
         .inspect_err(|e| {
             eprintln!(
                 "{}",
@@ -634,7 +642,7 @@ struct Control {
 }
 
 impl Control {
-    fn start(data: &Path, views: Views) -> io::Result<Control> {
+    fn start(data: &Path, launcher: web::Launcher) -> io::Result<Control> {
         let server = ipc::Server::bind(data, ipc::CONTROL)?;
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
@@ -654,7 +662,7 @@ impl Control {
                     let deadline = Instant::now() + CONTROL_TIMEOUT;
                     let _ = read_control(&mut stream, deadline).and_then(|asked| {
                         stream.set_io_timeout(left(deadline)?)?;
-                        ipc::write_frame(&mut stream, &web::answer_control(&asked, &views))
+                        ipc::write_frame(&mut stream, &web::answer_control(&asked, &launcher))
                     });
                 }
                 // The server is dropped here, which takes its socket away.
@@ -2006,7 +2014,10 @@ mod tests {
         brain_platform::fs::create_dir_private(&dirs.data).unwrap();
         let lock_path = dirs.data.join(brain_index::files::DAEMON_LOCK);
         let lock = Lock::acquire(&lock_path).unwrap();
-        let (host, control) = start_views(&dirs);
+        let (host, control) = start_views(
+            &dirs,
+            &(Arc::new(brain_platform::clock::SystemClock) as Arc<dyn Clock>),
+        );
         let port = host.as_ref().unwrap().port();
         assert_eq!(views(&dirs), Some(Views::On(port)));
         let free = hand_over(host, control, lock, || {
@@ -2048,7 +2059,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dirs = Dirs::from_home(dir.path());
         brain_platform::fs::create_dir_private(&dirs.data).unwrap();
-        let (host, control) = start_views(&dirs);
+        let (host, control) = start_views(
+            &dirs,
+            &(Arc::new(brain_platform::clock::SystemClock) as Arc<dyn Clock>),
+        );
         assert!(host.is_some() && control.is_some());
         (dir, dirs, host, control)
     }

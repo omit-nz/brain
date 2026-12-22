@@ -1,16 +1,60 @@
-//! The view table and the control endpoint's answers: what the daemon serves, and what it says
-//! over its private channel about whether it serves it.
+//! The view table and the control endpoint's answers: what the daemon serves, the launch codes it
+//! gives over its private channel, and the launch files that carry them to the browser.
 
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use brain_platform::fs::{Privacy, create_dir_user_only, remove, write_atomic};
 use serde_json::{Value, json};
 
-use super::Route;
+use super::session::Store;
+use super::{Response, Route};
 
-/// The one view so far: a shell page with no script, which the status view fills.
-const STATUS: &[u8] = include_bytes!("../../web/status.html");
+/// The views, by name: each is served at `/<name>` and is a page a launch code opens. The one
+/// list; the status view fills its shell page in task 4.
+const VIEWS: &[(&str, &str, &[u8])] =
+    &[("status", "/status", include_bytes!("../../web/status.html"))];
 
-/// The view table: every page the host serves, each a file built into the binary.
-pub fn table() -> Vec<Route> {
-    vec![Route::file("/status", "text/html; charset=utf-8", STATUS)]
+const SESSION_JS: &[u8] = include_bytes!("../../web/session.js");
+
+/// Where launch files are written, in the data folder.
+const LAUNCH_DIR: &str = "web";
+
+/// The view table: every view, `session.js`, the route that spends a launch code for a session,
+/// and the one that proves the daemon to a live session.
+pub fn table(store: &Arc<Store>) -> Vec<Route> {
+    let mut routes: Vec<Route> = VIEWS
+        .iter()
+        .map(|(_, path, page)| Route::file(path, "text/html; charset=utf-8", page))
+        .collect();
+    routes.push(Route::file(
+        "/session.js",
+        "text/javascript; charset=utf-8",
+        SESSION_JS,
+    ));
+    let spender = Arc::clone(store);
+    routes.push(Route::launch("/session", move |code| {
+        let code = std::str::from_utf8(code).unwrap_or_default().trim();
+        match spender.session(code) {
+            Some((token, proof)) => Response::ok(
+                "application/json",
+                json!({ "token": token, "proof": proof })
+                    .to_string()
+                    .into_bytes(),
+            ),
+            None => Response::refused(401),
+        }
+    }));
+    routes.push(Route::alive("/alive"));
+    routes
+}
+
+/// The session check the host is given: a live token's proof.
+pub fn sessions(store: &Arc<Store>) -> super::Sessions {
+    let store = Arc::clone(store);
+    Box::new(move |token| store.check(token))
 }
 
 /// Whether views are served, and on which port, or why not.
@@ -20,17 +64,110 @@ pub enum Views {
     Off(String),
 }
 
-/// The answer to one control message, a JSON object each way. Only `views` is known so far.
-pub fn answer(message: &[u8], views: &Views) -> Vec<u8> {
+/// What the control endpoint answers from: the views, the store their codes go in, and the data
+/// folder their launch files are written in.
+pub struct Launcher {
+    pub views: Views,
+    pub store: Arc<Store>,
+    pub data: PathBuf,
+}
+
+/// The answer to one control message, a JSON object each way.
+pub fn answer(message: &[u8], launcher: &Launcher) -> Vec<u8> {
     let asked: Option<Value> = serde_json::from_slice(message).ok();
-    let answer = match asked.as_ref().and_then(Value::as_object) {
-        Some(asked) if asked.len() == 1 && asked.contains_key("views") => match views {
+    let one = asked
+        .as_ref()
+        .and_then(Value::as_object)
+        .filter(|asked| asked.len() == 1)
+        .and_then(|asked| asked.iter().next());
+    let answer = match one {
+        Some((kind, Value::Null)) if kind == "views" => match &launcher.views {
             Views::On(port) => json!({ "port": port }),
             Views::Off(why) => json!({ "off": why }),
         },
+        Some((kind, Value::String(id))) if kind == "spent" => {
+            json!({ "spent": launcher.store.spent(id) })
+        }
+        Some((kind, Value::String(view))) if kind == "open" || kind == "code" => {
+            launch(launcher, view, kind == "open")
+        }
         _ => json!({ "error": "not a message this daemon knows" }),
     };
     answer.to_string().into_bytes()
+}
+
+/// A fresh code for `view`: in a launch file with `file`, else given whole, for a terminal.
+fn launch(launcher: &Launcher, view: &str, file: bool) -> Value {
+    let port = match &launcher.views {
+        Views::On(port) => *port,
+        Views::Off(why) => return json!({ "off": why }),
+    };
+    if !VIEWS.iter().any(|(name, ..)| *name == view) {
+        return json!({ "unknown": view });
+    }
+    let (code, id) = launcher.store.code();
+    if !file {
+        return json!({ "port": port, "code": code, "id": id });
+    }
+    let address = format!("http://127.0.0.1:{port}/{view}#c={code}");
+    match write_launch_file(&launcher.data, &address) {
+        Ok(path) => {
+            launcher.store.keep_file(&id, path.clone());
+            // A file whose code is never spent goes after a minute, whether or not anything else
+            // asks the store meanwhile.
+            let store = Arc::clone(&launcher.store);
+            let _ = std::thread::Builder::new().spawn(move || {
+                std::thread::sleep(Duration::from_secs(61));
+                store.sweep();
+            });
+            json!({ "port": port, "file": path, "id": id })
+        }
+        Err(e) => json!({ "off": format!("the launch file could not be written: {e}") }),
+    }
+}
+
+/// Writes the one line page that sends the browser to `address`, in a file this user's alone from
+/// its first byte: the folder is locked to the user first, and the file is made private, never
+/// changed to private after.
+fn write_launch_file(data: &Path, address: &str) -> io::Result<PathBuf> {
+    let dir = data.join(LAUNCH_DIR);
+    create_dir_user_only(&dir)?;
+    let name = format!("open-{}.html", super::session::random_hex(16));
+    let page =
+        format!("<!doctype html><meta http-equiv=\"refresh\" content=\"0; url={address}\">\n");
+    write_atomic(&dir, Path::new(&name), page.as_bytes(), Privacy::Private)?;
+    Ok(dir.join(name))
+}
+
+/// Whether `name` is a launch file's: `open-`, 32 lowercase hex digits, `.html`.
+fn is_launch_name(name: &str) -> bool {
+    name.strip_prefix("open-")
+        .and_then(|rest| rest.strip_suffix(".html"))
+        .is_some_and(|hex| {
+            hex.len() == 32
+                && hex
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
+/// Removes the launch files an earlier daemon left, and nothing else: only plain files whose name
+/// has a launch file's exact shape, in a launch folder that is no link. Called once the daemon
+/// holds `daemon.lock`, so no other daemon's file is taken.
+pub fn clear_launch_files(data: &Path) {
+    let dir = data.join(LAUNCH_DIR);
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let plain = entry.file_type().is_ok_and(|kind| kind.is_file());
+        if plain && entry.file_name().to_str().is_some_and(is_launch_name) {
+            let _ = remove(&entry.path());
+        }
+    }
 }
 
 /// What an answer to `views` says, for the asker.
@@ -47,24 +184,88 @@ pub fn read_answer(answer: &[u8]) -> Option<Views> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Views, answer, read_answer};
+    use std::sync::Arc;
+
+    use brain_platform::clock::SystemClock;
+    use serde_json::Value;
+
+    use super::{Launcher, Views, answer, is_launch_name, read_answer};
+    use crate::web::session::Store;
+
+    fn launcher(views: Views, data: &std::path::Path) -> Launcher {
+        Launcher {
+            views,
+            store: Arc::new(Store::new(Arc::new(SystemClock))),
+            data: data.to_path_buf(),
+        }
+    }
+
+    fn ask(launcher: &Launcher, message: &str) -> Value {
+        serde_json::from_slice(&answer(message.as_bytes(), launcher)).unwrap()
+    }
 
     #[test]
     fn views_is_answered_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
         for views in [Views::On(4321), Views::Off("no listener".into())] {
+            let said = answer(br#"{"views":null}"#, &launcher(views.clone(), dir.path()));
+            assert_eq!(read_answer(&said), Some(views));
+        }
+        let on = launcher(Views::On(1), dir.path());
+        for asked in [
+            "{}",
+            "not json",
+            r#"{"views":1,"x":2}"#,
+            r#"{"views":1}"#,
+            r#"{"open":1}"#,
+            r#"{"spent":null}"#,
+            r#"{"close":"status"}"#,
+        ] {
+            assert!(ask(&on, asked).get("error").is_some(), "{asked}");
+        }
+    }
+
+    #[test]
+    fn open_spent_and_code_answer_as_the_spec_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let on = launcher(Views::On(4321), dir.path());
+        let opened = ask(&on, r#"{"open":"status"}"#);
+        assert_eq!(opened["port"], 4321);
+        let file = opened["file"].as_str().unwrap();
+        let page = std::fs::read_to_string(file).unwrap();
+        assert!(page.contains("http://127.0.0.1:4321/status#c="), "{page}");
+        let id = opened["id"].as_str().unwrap();
+        assert_eq!(ask(&on, &format!(r#"{{"spent":"{id}"}}"#))["spent"], false);
+        let code = page.split("#c=").nth(1).unwrap().split('"').next().unwrap();
+        assert!(on.store.session(code).is_some());
+        assert_eq!(ask(&on, &format!(r#"{{"spent":"{id}"}}"#))["spent"], true);
+        let fresh = ask(&on, r#"{"code":"status"}"#);
+        assert_eq!(fresh["port"], 4321);
+        assert_eq!(fresh["code"].as_str().unwrap().len(), 64);
+        assert!(fresh.get("file").is_none());
+        for kind in ["open", "code"] {
+            let unknown = ask(&on, &format!(r#"{{"{kind}":"nowhere"}}"#));
+            assert_eq!(unknown["unknown"], "nowhere");
+            let off = launcher(Views::Off("no listener".into()), dir.path());
             assert_eq!(
-                read_answer(&answer(br#"{"views":null}"#, &views)),
-                Some(views)
+                ask(&off, &format!(r#"{{"{kind}":"status"}}"#))["off"],
+                "no listener"
             );
         }
-        for asked in [
-            &b"{}"[..],
-            br#"{"open":"status"}"#,
-            b"not json",
-            br#"{"views":1,"x":2}"#,
+    }
+
+    #[test]
+    fn a_launch_name_has_one_shape() {
+        assert!(is_launch_name(&format!("open-{}.html", "0a".repeat(16))));
+        for other in [
+            "open-.html".to_string(),
+            format!("open-{}.html", "0A".repeat(16)),
+            format!("open-{}.htm", "0a".repeat(16)),
+            format!("open-{}.html", "0a".repeat(17)),
+            format!("xopen-{}.html", "0a".repeat(16)),
+            format!("open-{}.html.bak", "0a".repeat(16)),
         ] {
-            let said = String::from_utf8(answer(asked, &Views::On(1))).unwrap();
-            assert!(said.contains("\"error\""), "{said}");
+            assert!(!is_launch_name(&other), "{other}");
         }
     }
 }

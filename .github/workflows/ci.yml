@@ -281,6 +281,7 @@ jobs:
       - run: bash scripts/fetch-ort.test.sh
       - run: python3 -I scripts/windows-runtime.test.py
       - run: bash scripts/ci-queue.test.sh
+      - run: node --test scripts/web-views.test.mjs
       - run: sh scripts/changed.test.sh
       - run: bash scripts/upgrade-check.test.sh
       - run: npm ci --ignore-scripts --prefix mcpb/tool

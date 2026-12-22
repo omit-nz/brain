@@ -2790,3 +2790,105 @@ fn brain_status_says_why_views_are_off() {
         "{said}"
     );
 }
+
+// Sessions with a real daemon.
+
+/// What the daemon's control endpoint answers `message`.
+fn control(h: &Home, message: &str) -> Value {
+    use brain_platform::ipc;
+    let wait = Duration::from_secs(5);
+    let data = h.home.path().join("data");
+    let mut stream = ipc::connect(&data, ipc::CONTROL, wait, wait).unwrap();
+    ipc::write_frame(&mut stream, message.as_bytes()).unwrap();
+    serde_json::from_slice(&ipc::read_frame(&mut stream).unwrap()).unwrap()
+}
+
+/// The whole answer to a `POST` of `body` to `path`.
+fn post_to(port: u16, path: &str, extra: &str, body: &str) -> String {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        stream,
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n{extra}\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut answer = String::new();
+    let _ = stream.read_to_string(&mut answer);
+    answer
+}
+
+#[test]
+fn a_session_ends_when_the_daemon_stops() {
+    let h = Home::new();
+    let mut first = Daemon::start(&h);
+    let port = port_of(&h, &first);
+    let opened = control(&h, r#"{"open":"status"}"#);
+    let page = fs::read_to_string(opened["file"].as_str().unwrap()).unwrap();
+    let code = page.split("#c=").nth(1).unwrap().split('"').next().unwrap();
+    let answer = post_to(port, "/session", "", code);
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    let session: Value = serde_json::from_str(answer.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let bearer = format!(
+        "Authorization: Bearer {}\r\n",
+        session["token"].as_str().unwrap()
+    );
+    assert!(post_to(port, "/alive", &bearer, "").starts_with("HTTP/1.1 200"));
+    assert!(
+        !first.stderr().contains(code),
+        "the launch code reached the log"
+    );
+    first.kill();
+    let second = Daemon::start(&h);
+    let port = port_of(&h, &second);
+    assert!(post_to(port, "/alive", &bearer, "").starts_with("HTTP/1.1 401"));
+}
+
+#[test]
+fn a_daemon_start_removes_old_launch_files_and_nothing_else() {
+    let h = Home::new();
+    let web = h.home.path().join("data/web");
+    fs::create_dir_all(&web).unwrap();
+    let hex = "0123456789abcdef0123456789abcdef";
+    let old = web.join(format!("open-{hex}.html"));
+    let kept = [
+        format!("open-{hex}.txt"),
+        "open-0123.html".to_string(),
+        // Other digits than the old file's, so a disk that ignores case holds both.
+        format!("open-{}.html", "A".repeat(32)),
+        "notes.html".to_string(),
+    ];
+    for name in [&old.file_name().unwrap().to_string_lossy().into_owned()]
+        .into_iter()
+        .chain(&kept)
+    {
+        fs::write(web.join(name), "a page").unwrap();
+    }
+    let folder = web.join(format!("open-{}.html", "1".repeat(32)));
+    fs::create_dir(&folder).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let target = elsewhere.path().join("open-target.html");
+    fs::write(&target, "not brain's").unwrap();
+    #[cfg(unix)]
+    let link = {
+        let link = web.join(format!("open-{}.html", "2".repeat(32)));
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        link
+    };
+    let d = Daemon::start(&h);
+    views_of(&h, &d);
+    assert!(!old.exists(), "{}", d.stderr());
+    for name in &kept {
+        assert!(web.join(name).exists(), "{name}");
+    }
+    assert!(folder.is_dir());
+    assert!(target.exists());
+    #[cfg(unix)]
+    assert!(
+        fs::symlink_metadata(&link).is_ok(),
+        "a link was followed or taken"
+    );
+}

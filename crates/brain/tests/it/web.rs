@@ -47,7 +47,8 @@ fn host_with(limits: Limits, more: Vec<Route>) -> (Host, Arc<AtomicUsize>) {
     ];
     routes.extend(more);
     let listener = brain_platform::web::listen().unwrap();
-    let host = serve(listener, routes, Box::new(|t| t == LIVE), limits).unwrap();
+    let sessions = Box::new(|t: &str| (t == LIVE).then(|| "proof".to_string()));
+    let host = serve(listener, routes, sessions, limits).unwrap();
     (host, ran)
 }
 
@@ -769,4 +770,244 @@ fn no_get_changes_anything() {
     assert_eq!(ran.load(Ordering::SeqCst), 0);
     assert_eq!(status(&post(&host, "/change", &bearer(), "x")), 200);
     assert_eq!(ran.load(Ordering::SeqCst), 1);
+}
+
+// Sessions, over the real view table, with a store on a clock the test moves and launch files in
+// a folder of the test's own.
+
+/// A clock that stands still until a test moves it.
+struct Moved(std::sync::Mutex<jiff::Timestamp>);
+
+impl brain_platform::clock::Clock for Moved {
+    fn now(&self) -> jiff::Timestamp {
+        *self.0.lock().unwrap()
+    }
+
+    fn today(&self) -> jiff::civil::Date {
+        self.now().to_zoned(jiff::tz::TimeZone::UTC).date()
+    }
+}
+
+impl Moved {
+    fn pass(&self, by: jiff::SignedDuration) {
+        let mut now = self.0.lock().unwrap();
+        *now = now.checked_add(by).unwrap();
+    }
+}
+
+struct Viewed {
+    host: Host,
+    launcher: brain::web::Launcher,
+    clock: Arc<Moved>,
+    _data: tempfile::TempDir,
+}
+
+fn viewed() -> Viewed {
+    let clock = Arc::new(Moved(std::sync::Mutex::new(
+        "2026-12-22T09:00:00Z".parse().unwrap(),
+    )));
+    let store = Arc::new(brain::web::Store::new(clock.clone()));
+    let limits = Limits {
+        launch_body: 1024,
+        ..fast()
+    };
+    let listener = brain_platform::web::listen().unwrap();
+    let host = serve(
+        listener,
+        brain::web::table(&store),
+        brain::web::sessions(&store),
+        limits,
+    )
+    .unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let launcher = brain::web::Launcher {
+        views: brain::web::Views::On(host.port()),
+        store,
+        data: data.path().to_path_buf(),
+    };
+    Viewed {
+        host,
+        launcher,
+        clock,
+        _data: data,
+    }
+}
+
+/// What the control endpoint answers `message`, as the daemon's would.
+fn control(v: &Viewed, message: &str) -> serde_json::Value {
+    serde_json::from_slice(&brain::web::answer_control(message.as_bytes(), &v.launcher)).unwrap()
+}
+
+/// A launch file for the status view: its code and its path.
+fn opened(v: &Viewed) -> (String, std::path::PathBuf) {
+    let answer = control(v, r#"{"open":"status"}"#);
+    let file = std::path::PathBuf::from(answer["file"].as_str().unwrap());
+    let page = std::fs::read_to_string(&file).unwrap();
+    let code = page.split("#c=").nth(1).unwrap().split('"').next().unwrap();
+    (code.to_string(), file)
+}
+
+/// Spends `code`: the session's token and proof, or the status that refused it.
+fn spend(v: &Viewed, code: &str) -> Result<(String, String), u16> {
+    let answer = post(&v.host, "/session", "", code);
+    if status(&answer) != 200 {
+        return Err(status(&answer));
+    }
+    let session: serde_json::Value = serde_json::from_str(body(&answer)).unwrap();
+    let field = |name: &str| session[name].as_str().unwrap().to_string();
+    Ok((field("token"), field("proof")))
+}
+
+fn as_session(token: &str) -> String {
+    format!("Authorization: Bearer {token}\r\n")
+}
+
+/// What `/alive` answers `token`: its status and body.
+fn alive(v: &Viewed, token: &str) -> (u16, String) {
+    let answer = post(&v.host, "/alive", &as_session(token), "");
+    (status(&answer), body(&answer).to_string())
+}
+
+fn session(v: &Viewed) -> (String, String) {
+    spend(v, &opened(v).0).unwrap()
+}
+
+#[test]
+fn an_api_request_without_a_session_gets_nothing() {
+    let v = viewed();
+    let (token, _) = session(&v);
+    for extra in [
+        String::new(),
+        as_session(""),
+        as_session(&"0".repeat(64)),
+        as_session(&token[..63]),
+        format!("Authorization: Basic {token}\r\n"),
+    ] {
+        let answer = post(&v.host, "/alive", &extra, "");
+        assert_eq!((status(&answer), body(&answer)), (401, ""), "{extra}");
+    }
+    assert_eq!(alive(&v, &token).0, 200);
+}
+
+#[test]
+fn the_view_files_are_the_same_with_and_without_a_session() {
+    let v = viewed();
+    let (token, _) = session(&v);
+    for path in ["/status", "/session.js"] {
+        let without = get(&v.host, path, "");
+        assert_eq!(status(&without), 200, "{path}");
+        assert_eq!(without, get(&v.host, path, &as_session(&token)), "{path}");
+        assert!(!without.contains(&token));
+    }
+}
+
+#[test]
+fn a_launch_code_works_once() {
+    let v = viewed();
+    let (code, _) = opened(&v);
+    assert!(spend(&v, &code).is_ok());
+    assert_eq!(spend(&v, &code), Err(401));
+    assert_eq!(spend(&v, &"0".repeat(64)), Err(401));
+    // Two requests at once with one code: one session.
+    let (code, _) = opened(&v);
+    let won = thread::scope(|scope| {
+        let tries: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| spend(&v, &code).is_ok()))
+            .collect();
+        tries
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .filter(|won| *won)
+            .count()
+    });
+    assert_eq!(won, 1);
+}
+
+#[test]
+fn a_launch_code_expires_after_a_minute() {
+    let v = viewed();
+    let (code, _) = opened(&v);
+    v.clock.pass(jiff::SignedDuration::from_secs(59));
+    assert!(spend(&v, &code).is_ok());
+    let (code, file) = opened(&v);
+    v.clock.pass(jiff::SignedDuration::from_secs(60));
+    assert_eq!(spend(&v, &code), Err(401));
+    assert!(!file.exists(), "a launch file outlived its code");
+}
+
+#[test]
+fn a_launch_code_is_given_only_over_the_private_channel() {
+    let v = viewed();
+    let store = &v.launcher.store;
+    let (token, _) = session(&v);
+    assert_eq!(store.codes_made(), 1);
+    for path in ["/status", "/session.js", "/session", "/alive"] {
+        for extra in [String::new(), as_session(&token)] {
+            get(&v.host, path, &extra);
+            post(&v.host, path, &extra, "");
+            post(&v.host, path, &extra, &"0".repeat(64));
+        }
+    }
+    assert_eq!(store.codes_made(), 1);
+    control(&v, r#"{"open":"status"}"#);
+    assert_eq!(store.codes_made(), 2);
+}
+
+#[test]
+fn the_launch_file_is_this_users_alone_and_goes_once_used() {
+    let v = viewed();
+    let (code, file) = opened(&v);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(mode(file.parent().unwrap()), 0o700);
+    }
+    assert!(spend(&v, &code).is_ok());
+    assert!(!file.exists(), "the launch file outlived its use");
+}
+
+#[test]
+fn an_unused_session_ends() {
+    let v = viewed();
+    let (token, _) = session(&v);
+    let almost = jiff::SignedDuration::from_secs(8 * 3600 - 60);
+    v.clock.pass(almost);
+    assert_eq!(alive(&v, &token).0, 200);
+    // Used a moment ago, so it lives on past 8 hours from its start.
+    v.clock.pass(almost);
+    assert_eq!(alive(&v, &token).0, 200);
+    v.clock.pass(jiff::SignedDuration::from_secs(8 * 3600));
+    assert_eq!(alive(&v, &token), (401, String::new()));
+}
+
+#[test]
+fn a_ninth_session_ends_the_oldest() {
+    let v = viewed();
+    let tokens: Vec<String> = (0..9).map(|_| session(&v).0).collect();
+    assert_eq!(alive(&v, &tokens[0]).0, 401);
+    for token in &tokens[1..] {
+        assert_eq!(alive(&v, token).0, 200);
+    }
+}
+
+#[test]
+fn alive_answers_the_proof_only_to_a_live_session() {
+    let v = viewed();
+    let (first, first_proof) = session(&v);
+    let (second, second_proof) = session(&v);
+    assert_ne!(first_proof, second_proof);
+    for (token, proof) in [(&first, &first_proof), (&second, &second_proof)] {
+        let (said, answer) = alive(&v, token);
+        assert_eq!(said, 200);
+        let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(answer["proof"].as_str(), Some(proof.as_str()));
+        assert_ne!(token, proof);
+    }
+    let without = post(&v.host, "/alive", "", "");
+    assert_eq!((status(&without), body(&without)), (401, ""));
+    assert!(!without.contains(&first_proof));
+    // A GET changes nothing and proves nothing.
+    assert_eq!(status(&get(&v.host, "/alive", &as_session(&first))), 405);
 }
