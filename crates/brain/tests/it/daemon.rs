@@ -1258,6 +1258,10 @@ fn a_fold_that_fails_still_updates() {
     let (dir, hex) = releases(7);
     let d = updating_daemon(&h, &exe, dir.path(), &hex);
     assert_runs_9_9_9(&h, d, dir.path());
+    // It updated from the failed start, before any pass ran.
+    let err = said(&h);
+    assert!(err.contains(NOT_STARTED), "{err}");
+    assert!(!err.contains("pass 1:"), "{err}");
 }
 
 #[test]
