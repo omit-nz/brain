@@ -2311,17 +2311,46 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
     let vault = Vault::open(&config.vault)?;
     // Who asks, read once for the whole answer.
     let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
-    let person = matches!(asker, callers::Asker::Person);
-    let resolved =
-        reader_for(dirs, &config, &asker).and_then(|idx| idx.resolve(target, clock.today()));
+    let person = asker.is_person();
+    let sight = Sight::of(&dirs.data, &asker, &config.vault);
+    // The words of the file at `path`, or none where the asker may not have them: for anyone but
+    // the person that is also a file brain cannot read out, since saying so names it. The bytes
+    // read out are what is judged: a tag written since the index last read the file, at the same
+    // size and time, is met here.
+    let read_out = |path: &str| -> anyhow::Result<Option<String>> {
+        let path = Path::new(path);
+        match vault.read(path) {
+            Ok(text) => {
+                let may =
+                    person || !kept_from_ai(&Split::parse(&text)) && sight.shows(&vault, path);
+                Ok(may.then_some(text))
+            }
+            Err(why) if person => anyhow::bail!("cannot show {}: {why:?}", path.display()),
+            Err(_) => Ok(None),
+        }
+    };
+    let found = reader_for(dirs, &config, &asker).and_then(|idx| {
+        // Notes the index answers with that the asker may not read now: the name is asked again
+        // as though they were not there.
+        let mut refused = Vec::new();
+        loop {
+            let noted = idx.resolve_without(target, clock.today(), &refused)?;
+            if let Some(text) = read_out(&noted.path)? {
+                return Ok(text);
+            }
+            refused.push(noted.path);
+        }
+    });
     // Only a failure to read the index is hidden: for anyone but the person it answers as a name
     // no note has. Its near list is empty by design, since a model that cannot read the index is
     // told nothing of the vault. What names no note passes as it is: a miss, an index of another
-    // vault, and an index that is being made or brought up to date or is busy, which are states to
-    // ask again in. A record whose file is not there (`Updating::gone`) is a failure, and is
-    // hidden.
+    // vault, one a newer brain wrote, and an index that is being made or brought up to date or is
+    // busy, which are states to ask again in. A record whose file is not there (`Updating::gone`)
+    // while no writer makes one is a failure, and is hidden.
     let plain = |e: anyhow::Error| -> anyhow::Error {
-        let updating = e.downcast_ref::<Updating>().is_some_and(|u| !u.gone);
+        let updating = e
+            .downcast_ref::<Updating>()
+            .is_some_and(|u| !u.gone || crate::out::writer_at_work(dirs));
         let busy = e.chain().any(|c| {
             c.downcast_ref::<rusqlite::Error>()
                 .is_some_and(|r| r.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy))
@@ -2330,7 +2359,7 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
             || updating
             || busy
             || e.downcast_ref::<Unresolved>().is_some()
-            || e.chain().any(|c| c.is::<OtherVault>())
+            || (e.chain()).any(|c| c.is::<OtherVault>() || c.is::<brain_index::db::Newer>())
         {
             return e;
         }
@@ -2341,12 +2370,11 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
         }
         .into()
     };
-    // The answer a name no note has gets, which a file the asker may not read gets too.
-    let mut missed = None;
-    let path = match resolved {
-        Ok(noted) => noted.path,
+    let text = match found {
+        Ok(text) => text,
         // Whoever meets every floor is also shown a file they name that the index does not hold,
-        // or cannot yet, judged below by its bytes. Anyone else reads only what the index shows.
+        // or cannot yet, judged by its bytes. Anyone else reads only what the index shows. What
+        // the asker may not read answers as the miss, so a tagged file is not told from no file.
         Err(e) => {
             // A title two notes have is a name already taken, whatever file is called it.
             if e.downcast_ref::<Unresolved>()
@@ -2358,37 +2386,12 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
             if !asker.meets_every_floor() || !file.is_ok_and(|m| !m.is_dir()) {
                 return Err(plain(e));
             }
-            missed = Some(plain(e));
-            target.to_string()
-        }
-    };
-    // What the asker may not read answers as a file that is not there: as the miss, when the
-    // name missed, so a tagged file is not told from no file.
-    let sight = Sight::of(&dirs.data, &asker, &config.vault);
-    // A name the index answered, for a file the asker may not read now: the same miss, with that
-    // note left out of the near ones.
-    let miss = |missed: Option<anyhow::Error>| -> anyhow::Error {
-        match missed {
-            Some(e) => e,
-            None => {
-                match reader_for(dirs, &config, &asker).and_then(|idx| idx.missed(target, &path)) {
-                    Ok(miss) => miss.into(),
-                    Err(e) => plain(e),
-                }
+            match read_out(target)? {
+                Some(text) => text,
+                None => return Err(plain(e)),
             }
         }
     };
-    if !sight.shows(&vault, Path::new(&path)) {
-        return Err(miss(missed));
-    }
-    let text = vault
-        .read(Path::new(&path))
-        .map_err(|why| anyhow::anyhow!("cannot show {path}: {why:?}"))?;
-    // The bytes read out are judged too: a tag written since the index last read the file, at
-    // the same size and time, is met here.
-    if !asker.is_person() && kept_from_ai(&Split::parse(&text)) {
-        return Err(miss(missed));
-    }
     print!("{}", terminal(&text));
     Ok(())
 }

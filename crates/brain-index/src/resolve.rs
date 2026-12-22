@@ -66,10 +66,24 @@ impl std::error::Error for Unresolved {}
 impl Index {
     /// The indexed note `target` names; an `Unresolved` error when it names none or several.
     pub fn resolve(&self, target: &str, today: jiff::civil::Date) -> anyhow::Result<Noted> {
-        if let Some(noted) = self.lookup(target)? {
+        self.resolve_without(target, today, &[])
+    }
+
+    /// `resolve` as though the notes at the paths `without` were not there: those this asker may
+    /// not read after all, though the index answered with them.
+    pub fn resolve_without(
+        &self,
+        target: &str,
+        today: jiff::civil::Date,
+        without: &[String],
+    ) -> anyhow::Result<Noted> {
+        if let Some(noted) = self.lookup(target)?
+            && !without.contains(&noted.path)
+        {
             return Ok(noted);
         }
-        let notes = self.known_names()?;
+        let mut notes = self.known_names()?;
+        notes.retain(|(path, ..)| !without.contains(path));
         let wanted = fold(target);
         // Paths whose title is the name only once an old correction's label is off it.
         let mut labelled: HashSet<&str> = HashSet::new();
@@ -131,22 +145,6 @@ impl Index {
             near: named(near)?,
         }
         .into())
-    }
-
-    /// What `resolve` says of `target` when no note answers to it, `without` being a note this
-    /// asker may not read after all: the same miss, its near notes leaving that one out.
-    pub fn missed(&self, target: &str, without: &str) -> anyhow::Result<Unresolved> {
-        let mut notes = self.known_names()?;
-        notes.retain(|(path, ..)| path != without);
-        let mut out = Vec::new();
-        for path in near(&notes, &fold(target)) {
-            out.extend(self.lookup(path)?);
-        }
-        Ok(Unresolved {
-            target: target.to_string(),
-            same: Vec::new(),
-            near: out,
-        })
     }
 
     /// Every note the asker may read, as a name is matched against it: its path, its title, and

@@ -2194,3 +2194,119 @@ fn a_tagged_memory_whose_new_note_is_withheld_tags_the_old_one() {
         }
     }
 }
+
+/// What `show name` answers to a tool's shell, with the name made alike.
+fn shown(h: &Home, name: &str) -> String {
+    said(&piped(h, None, &["show", name])).replace(name, "NAME")
+}
+
+/// What `show name` answers to the person, the name made alike, whether it is shown or not.
+fn shown_to_person(h: &Home, name: &str) -> String {
+    let mut c = h.command();
+    c.args(["show", name]);
+    said(&typed(c, "")).replace(name, "NAME")
+}
+
+/// A name that leads out of the vault, or to a file brain cannot read out, answers a model as a
+/// name no note has: whether such a file is there, tagged or readable is not told.
+#[test]
+fn show_tells_a_model_nothing_of_a_file_it_cannot_read_out() {
+    let h = released();
+    h.put(OPEN, "# Plain\n\nwords\n");
+    h.run(&["index"]);
+    let outside = tempfile::tempdir().unwrap();
+    let out = |name: &str| outside.path().join(name).to_str().unwrap().to_string();
+    fs::write(out("held.md"), "words #no-ai\n").unwrap();
+    fs::write(out("open.md"), "words\n").unwrap();
+    fs::write(h.vault.path().join("odd.md"), [b'a', 0xff, 0xfe, b'\n']).unwrap();
+    // Both folders are temporary ones, side by side.
+    let beside = outside.path().file_name().unwrap().to_str().unwrap();
+    let above = format!("../{beside}/open.md");
+    assert!(h.vault.path().join(&above).is_file());
+    let miss = shown(&h, "Kumquat");
+    for name in [&out("held.md"), &out("open.md"), &above, "odd.md"] {
+        assert_eq!(shown(&h, name), miss, "{name}");
+    }
+    // The person is told why.
+    assert!(shown_to_person(&h, "odd.md").contains("cannot show"));
+    assert!(shown(&h, OPEN).contains("words"));
+}
+
+/// While a writer makes the index, a model naming a note is told what the person is: that brain is
+/// updating, not that there is no such note.
+#[test]
+fn show_tells_a_model_the_index_is_being_made_while_a_writer_makes_it() {
+    let h = released();
+    noted(&h);
+    let id = id_of(&h, PLAIN, OPEN);
+    fs::remove_file(h.index_db()).unwrap();
+    let writer =
+        brain_platform::fs::Lock::acquire(&h.home.path().join("data/writer.lock")).unwrap();
+    for name in [id.as_str(), "Kumquat", DIARY] {
+        let told = shown(&h, name);
+        assert!(told.contains("updating its record"), "{name}: {told}");
+    }
+    drop(writer);
+    assert!(shown(&h, &id).contains("no note is"));
+}
+
+/// A database a newer brain wrote is told to a model as to the person: update brain. One that is
+/// damaged, or a store that is not there, stays a miss.
+#[test]
+fn show_tells_a_model_to_update_brain_and_nothing_of_a_damaged_record() {
+    let h = released();
+    noted(&h);
+    let id = id_of(&h, PLAIN, OPEN);
+    let miss = shown(&h, "Kumquat");
+    rusqlite::Connection::open(h.index_db())
+        .unwrap()
+        .execute(
+            "UPDATE schema_migrations SET id = '9999_later' WHERE id = '0005_no_ai'",
+            [],
+        )
+        .unwrap();
+    let told = shown(&h, &id);
+    assert!(told.contains("update brain"), "{told}");
+    assert_eq!(told, shown_to_person(&h, &id));
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", h.index_db().display()));
+    }
+    fs::write(h.index_db(), "0123456789".repeat(1000)).unwrap();
+    for name in [id.as_str(), DIARY] {
+        assert_eq!(shown(&h, name), miss, "{name}, a damaged index");
+    }
+    assert_ne!(shown_to_person(&h, &id), miss);
+    fs::remove_file(h.index_db()).unwrap();
+    h.run(&["index"]);
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(h.home.path().join(format!("data/brain.db{end}")));
+    }
+    for name in [id.as_str(), DIARY] {
+        assert_eq!(shown(&h, name), miss, "{name}, no store");
+    }
+}
+
+/// A correction tagged since the last pass, at the same size and time, is held back once its file
+/// is read: the name then answers with the note a model may read, as if the correction were gone.
+#[test]
+fn a_name_whose_correction_is_tagged_since_shows_a_model_the_note_it_may_read() {
+    let h = released();
+    let id = "0195f2e0-0000-7000-8000-0000000000d1";
+    h.put(
+        OPEN,
+        &format!("---\nid: {id}\ntitle: Rose order\n---\nthe {PLAIN}\n"),
+    );
+    let correction = |last: &str| {
+        format!("---\ntitle: \"Correction: Rose order\"\ncorrects: {id}\n---\n{SECRET} {last}\n")
+    };
+    h.put(LATE, &correction("quiet!"));
+    h.run(&["index"]);
+    assert!(shown(&h, "Rose order").contains(SECRET));
+    let late = h.vault.path().join(LATE);
+    let at = fs::metadata(&late).unwrap().modified().unwrap();
+    h.put(LATE, &correction("#no-ai"));
+    let file = fs::File::options().write(true).open(&late).unwrap();
+    file.set_modified(at).unwrap();
+    let told = shown(&h, "Rose order");
+    assert!(told.contains(PLAIN) && !told.contains(SECRET), "{told}");
+}

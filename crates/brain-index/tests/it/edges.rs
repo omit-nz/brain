@@ -1,6 +1,6 @@
 use std::fs;
 
-use brain_index::{Index, db};
+use brain_index::{Index, db, store};
 
 use super::{Fixture, ID_A};
 
@@ -514,4 +514,16 @@ fn a_missing_record_says_it_is_updating_once() {
     for shown in [format!("{e}"), format!("{e:#}")] {
         assert_eq!(shown.matches(sentence).count(), 1, "{shown}");
     }
+    let gone = |e: &anyhow::Error| e.downcast_ref::<store::Updating>().map(|u| u.gone);
+    assert_eq!(gone(&e), Some(true));
+    // One that is there and empty is one a writer is still making.
+    fs::write(dir.path().join("cache.db"), "").unwrap();
+    let e = db::open_current(
+        &dir.path().join("cache.db"),
+        db::INDEX_MIGRATIONS,
+        db::Durability::Normal,
+        std::time::Duration::from_millis(10),
+    )
+    .expect_err("an empty file");
+    assert_eq!(gone(&e), Some(false));
 }

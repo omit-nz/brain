@@ -222,7 +222,12 @@ impl Vault {
             }
         }
         let unreadable = |e: std::io::Error| Skip::Unreadable(e.to_string());
-        let len = fs::metadata(&at).map_err(unreadable)?.len();
+        let meta = fs::metadata(&at).map_err(unreadable)?;
+        // A pipe or a device never ends.
+        if !meta.is_file() {
+            return Err(Skip::Unreadable("not a file".to_string()));
+        }
+        let len = meta.len();
         if len > MAX_NOTE_BYTES {
             return Err(Skip::TooLarge(len));
         }
