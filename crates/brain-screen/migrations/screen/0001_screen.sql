@@ -30,8 +30,15 @@ CREATE TABLE screen_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 -- for one the checkpoint finished.
 CREATE TABLE screen_purges (id INTEGER PRIMARY KEY AUTOINCREMENT, requested_at INTEGER NOT NULL);
 
--- A request to mark the moment, which the daemon folds onto the stretch it falls in.
-CREATE TABLE screen_marks (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, tag TEXT);
+-- A request to mark the moment, which the daemon folds onto the stretch it falls in. The fold
+-- writes `stretch_id`, so a forget finds the mark's stretch by it, not by time against segments
+-- a forget may have taken; none until folded, and none for a mark that marked nothing.
+CREATE TABLE screen_marks (
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    tag TEXT,
+    stretch_id INTEGER
+);
 
 -- What the person never wants read. A client row keeps the client's names, domains and contacts
 -- as written (a JSON array), so a client renamed or removed in the directory stays never read.

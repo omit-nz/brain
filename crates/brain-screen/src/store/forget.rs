@@ -45,19 +45,11 @@ impl Store {
         }
         let mut gone = 0;
         self.deleting(|tx| {
-            // Read before anything goes: the stretches a mark in the span falls on, less those a
-            // mark outside it falls on too, each as the stretch was.
-            let unmarked: Vec<i64> = tx
+            // The stretches the span's marks were folded onto, read before they go.
+            let stretches: Vec<i64> = tx
                 .prepare(
-                    "SELECT DISTINCT t.stretch_id FROM screen_marks m JOIN screen_segments t
-                     ON NOT t.private AND t.started_at <= m.at
-                        AND m.at <= COALESCE(t.ended_at, m.at)
-                     WHERE m.at >= ?1 AND m.at < ?2 AND t.stretch_id IS NOT NULL
-                     AND NOT EXISTS (
-                         SELECT 1 FROM screen_marks o JOIN screen_segments u
-                         ON u.stretch_id = t.stretch_id AND NOT u.private
-                            AND u.started_at <= o.at AND o.at <= COALESCE(u.ended_at, o.at)
-                         WHERE o.at < ?1 OR o.at >= ?2)",
+                    "SELECT DISTINCT stretch_id FROM screen_marks
+                     WHERE at >= ?1 AND at < ?2 AND stretch_id IS NOT NULL",
                 )?
                 .query_map([from, to], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
@@ -71,9 +63,10 @@ impl Store {
                 "DELETE FROM screen_marks WHERE at >= ?1 AND at < ?2",
                 [from, to],
             )?;
-            for stretch in &unmarked {
+            for stretch in &stretches {
                 tx.execute(
-                    "UPDATE screen_segments SET marked = 0 WHERE stretch_id = ?1",
+                    "UPDATE screen_segments SET marked = 0 WHERE stretch_id = ?1
+                     AND NOT EXISTS (SELECT 1 FROM screen_marks WHERE stretch_id = ?1)",
                     [stretch],
                 )?;
             }
@@ -84,14 +77,17 @@ impl Store {
 
     /// Removes the segments older than `before`, seconds since 1970, and the marks made before
     /// it; how many segments went. A segment counts by its end, or by its start while it is open:
-    /// one open that long was left by a daemon that died. The capture job calls it with 90 days
-    /// ago.
+    /// one open that long was left by a daemon that died. A private one counts by its start, as a
+    /// gated window left open ends only when the daemon starts again, however late. The capture
+    /// job calls it with 90 days ago.
     pub fn expire(&self, before: i64) -> rusqlite::Result<usize> {
         let before = seconds(before)?;
         let mut segments = 0;
         self.deleting(|tx| {
             segments = tx.execute(
-                "DELETE FROM screen_segments WHERE COALESCE(ended_at, started_at) < ?1",
+                "DELETE FROM screen_segments
+                 WHERE CASE WHEN private THEN started_at ELSE COALESCE(ended_at, started_at) END
+                       < ?1",
                 [before],
             )?;
             let marks = tx.execute("DELETE FROM screen_marks WHERE at < ?1", [before])?;

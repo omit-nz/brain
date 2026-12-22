@@ -280,6 +280,7 @@ fn set_never_rejects_a_key_that_names_nothing() {
         "192.168.1.0x14",
         "192.168.0x1",
         "10.0.0.0xff",
+        "10.0x",
     ] {
         let row = Never {
             kind: Kind::Site,

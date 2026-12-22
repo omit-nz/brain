@@ -75,6 +75,21 @@ fn mark(o: &Opened, at: i64) {
         .unwrap();
 }
 
+/// A mark the daemon folded onto `stretch`, and the stretch marked, as the fold leaves them.
+fn mark_on(o: &Opened, at: i64, stretch: i64) {
+    let conn = raw(o);
+    conn.execute(
+        "INSERT INTO screen_marks (at, stretch_id) VALUES (?1, ?2)",
+        [at, stretch],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE screen_segments SET marked = 1 WHERE stretch_id = ?1",
+        [stretch],
+    )
+    .unwrap();
+}
+
 /// A connection in a read transaction, which keeps a checkpoint from finishing.
 fn hold_read(o: &Opened) -> Connection {
     let reader = raw(o);
@@ -474,12 +489,13 @@ fn a_forgotten_mark_leaves_its_stretch_unmarked() {
     on(5, 100, 200);
     on(5, 200, 300);
     on(5, 300, 400);
-    mark(&o, 150);
+    mark_on(&o, 150, 5);
     on(6, 500, 600);
     on(6, 600, 700);
-    mark(&o, 550);
-    mark(&o, 650);
-    // A mark that falls on a private segment marked nothing, so it keeps no stretch marked.
+    mark_on(&o, 550, 6);
+    mark_on(&o, 650, 6);
+    // A mark that falls on a private segment marked nothing: it was folded onto no stretch, so it
+    // keeps none marked.
     let mut private = segment("p", "", 800);
     private.stretch_id = Some(7);
     private.private = true;
@@ -487,10 +503,7 @@ fn a_forgotten_mark_leaves_its_stretch_unmarked() {
     o.store.close_segment(id, 900).unwrap();
     on(7, 900, 1_000);
     mark(&o, 850);
-    mark(&o, 950);
-    raw(&o)
-        .execute("UPDATE screen_segments SET marked = 1", [])
-        .unwrap();
+    mark_on(&o, 950, 7);
 
     o.store.delete_range(100, 200).unwrap();
     o.store.delete_range(500, 600).unwrap();
@@ -593,10 +606,7 @@ fn a_mark_on_an_open_segment_outlives_a_delete() {
     let mut s = segment("s", "", 1_000);
     s.stretch_id = Some(8);
     o.store.open_segment(&s).unwrap();
-    mark(&o, 1_010);
-    raw(&o)
-        .execute("UPDATE screen_segments SET marked = 1", [])
-        .unwrap();
+    mark_on(&o, 1_010, 8);
     o.store.delete_range(100, 200).unwrap();
     assert_eq!(
         count(
@@ -684,10 +694,7 @@ fn a_forget_beside_a_mark_keeps_its_stretch_marked() {
         let id = o.store.open_segment(&s).unwrap();
         o.store.close_segment(id, to).unwrap();
     }
-    mark(&o, 1_500);
-    raw(&o)
-        .execute("UPDATE screen_segments SET marked = 1", [])
-        .unwrap();
+    mark_on(&o, 1_500, 5);
     assert_eq!(o.store.delete_range(1_600, 2_500).unwrap(), 1);
     assert_eq!(stretch_marks(&o), [(1_000, true)]);
 }
@@ -699,10 +706,95 @@ fn a_forget_elsewhere_leaves_every_mark() {
     let o = open();
     let id = o.store.open_segment(&segment("s", "", 100)).unwrap();
     o.store.close_segment(id, 110).unwrap();
-    mark(&o, 118);
-    raw(&o)
-        .execute("UPDATE screen_segments SET marked = 1", [])
-        .unwrap();
+    mark_on(&o, 118, 7);
     assert_eq!(o.store.delete_range(90_000, 90_100).unwrap(), 0);
     assert_eq!(stretch_marks(&o), [(100, true)]);
+}
+
+fn closed(o: &Opened, stretch: i64, from: i64, to: i64) {
+    let mut s = segment("s", "", from);
+    s.stretch_id = Some(stretch);
+    let id = o.store.open_segment(&s).unwrap();
+    o.store.close_segment(id, to).unwrap();
+}
+
+/// A forget that takes a stretch's last mark unmarks it, though a forget before took the segment
+/// the mark fell on: the mark knows its stretch, so no segment is needed to find it.
+#[test]
+fn a_forget_of_a_mark_whose_segment_is_gone_unmarks_its_stretch() {
+    let o = open();
+    closed(&o, 5, 1_000, 1_300);
+    closed(&o, 5, 1_350, 2_000);
+    mark_on(&o, 1_500, 5);
+    o.store.delete_range(1_600, 2_500).unwrap();
+    assert_eq!(stretch_marks(&o), [(1_000, true)]);
+    o.store.delete_range(1_400, 1_600).unwrap();
+    assert_eq!(stretch_marks(&o), [(1_000, false)]);
+}
+
+/// A mark folded while its segment was open, past the end the segment later got, still unmarks
+/// its stretch when a forget takes it.
+#[test]
+fn a_forget_of_a_mark_past_its_segment_unmarks_its_stretch() {
+    let o = open();
+    closed(&o, 1, 100, 110);
+    closed(&o, 1, 200, 300);
+    mark_on(&o, 118, 1);
+    o.store.delete_range(100, 125).unwrap();
+    assert_eq!(stretch_marks(&o), [(200, false)]);
+}
+
+/// A stretch keeps its mark while one of its marks is left, an open segment's or one exactly at
+/// the span's end; the span holds its start.
+#[test]
+fn a_stretch_keeps_its_mark_while_one_is_left() {
+    let o = open();
+    closed(&o, 8, 100, 200);
+    let mut open_one = segment("s", "", 300);
+    open_one.stretch_id = Some(8);
+    o.store.open_segment(&open_one).unwrap();
+    mark_on(&o, 150, 8);
+    mark_on(&o, 310, 8);
+    o.store.delete_range(140, 160).unwrap();
+    assert_eq!(stretch_marks(&o), [(300, true)]);
+
+    let o = open();
+    closed(&o, 9, 100, 200);
+    closed(&o, 9, 450, 500);
+    mark_on(&o, 150, 9);
+    mark_on(&o, 400, 9);
+    o.store.delete_range(140, 400).unwrap();
+    assert_eq!(stretch_marks(&o), [(450, true)]);
+
+    let o = open();
+    closed(&o, 10, 100, 200);
+    closed(&o, 10, 300, 400);
+    mark_on(&o, 350, 10);
+    o.store.delete_range(350, 360).unwrap();
+    assert_eq!(stretch_marks(&o), [(100, false)]);
+}
+
+/// A gated window left open for days ends only when the daemon starts again, so a private row
+/// expires by its start: kept no longer than 90 days from when it began. Another row counts by
+/// its end.
+#[test]
+fn a_private_row_expires_by_its_start() {
+    let o = open();
+    let day = 86_400;
+    let mut gated = segment("", "", 0);
+    gated.private = true;
+    gated.stretch_id = None;
+    let id = o.store.open_segment(&gated).unwrap();
+    o.store.close_segment(id, 100 * day).unwrap();
+    let kept = o.store.open_segment(&segment("s", "", 0)).unwrap();
+    o.store.close_segment(kept, 100 * day).unwrap();
+    assert_eq!(o.store.expire(10 * day).unwrap(), 1);
+    assert_eq!(stretch_marks(&o), [(0, false)]);
+    assert_eq!(
+        count(
+            &raw(&o),
+            "SELECT count(*) FROM screen_segments WHERE private"
+        ),
+        0
+    );
 }
