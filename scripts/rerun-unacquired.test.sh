@@ -12,32 +12,52 @@ failed=0
 cat >"$work/gh" <<'STUB'
 #!/bin/sh
 here=$(dirname "$0")
-# A rerun fails while the refusals file counts down; what "later" and "later.jobs" hold appears on the first one.
+echo "$*" >>"$here/calls"
+# A call whose words match the broken file fails.
+[ ! -f "$here/broken" ] || case $* in *"$(cat "$here/broken")"*) exit 1 ;; esac
+# A rerun fails while the refusals file counts down; what "later" and "later.jobs" hold appears on the
+# first one. A run named in "stuck" is always refused.
 if [ "$1" != api ]; then
   echo "$*" >>"$here/reran"
   [ ! -f "$here/later" ] || mv "$here/later" "$here/runs.json"
   [ ! -f "$here/later.jobs" ] || mv "$here/later.jobs" "$here/jobs.77"
+  [ ! -f "$here/later.broken" ] || mv "$here/later.broken" "$here/broken"
+  [ ! -f "$here/stuck" ] || [ "$3" != "$(cat "$here/stuck")" ] || exit 1
   [ "$(wc -l <"$here/reran")" -gt "$(cat "$here/refusals" 2>/dev/null || echo 0)" ]
   exit
 fi
-path='' filter='' status='' branch=''
+path='' filter='' status='' branch='' event='' created='' head='' get='' fields='' paged=''
 while [ $# -gt 0 ]; do
   case $1 in
     repos/*) path=$1 ;;
     -q) filter=$2; shift ;;
+    -X) get=$2; shift ;;
+    -f) fields=1 ;;
+    --paginate) paged=1 ;;
     status=*) status=${1#status=} ;;
     branch=*) branch=${1#branch=} ;;
+    event=*) event=${1#event=} ;;
+    created=*) created=${1#created=>=} ;;
+    head=*) head=${1#head=} ;;
   esac
   shift
 done
+# gh posts whatever carries a field unless told to get.
+[ -z "$fields" ] || [ "$get" = GET ] || exit 1
+listing() {
+  jq -s --arg s "$status" --arg b "$branch" --arg e "$event" --arg c "$created" '
+    {workflow_runs: [.[].workflow_runs[] | select(($s == "" or .status == $s) and ($b == "" or .head_branch == $b)
+      and ($e == "" or .event == $e) and ($c == "" or .created_at >= $c))]}' "$@" | jq -r "$filter"
+}
 case $path in
   */jobs*) id=${path%/jobs*}; reply=$here/jobs.${id##*/} ;;
   */annotations*) id=${path%/annotations}; reply=$here/said.${id##*/} ;;
   */workflows/ci.yml/runs)
-    [ ! -f "$here/blind" ] || [ ! -f "$here/reran" ] || { rm "$here/blind"; exit 1; }
-    jq --arg s "$status" --arg b "$branch" '.workflow_runs |= map(select(
-      ($s == "" or .status == $s) and ($b == "" or .head_branch == $b)))' "$here/runs.json" | jq -r "$filter"
-    exit ;;
+    # One page holds a day only if the script asks for the rest.
+    [ -z "$created" ] || [ -n "$paged" ] || exit 1
+    listing "$here/runs.json"; exit ;;
+  */actions/runs) listing "$here/runs.json" "$here/other.json"; exit ;;
+  */pulls) if grep -qx "$head" "$here/closed" 2>/dev/null; then echo 0; else echo 1; fi; exit ;;
   *) exit 1 ;;
 esac
 jq -r "$filter" "$reply"
@@ -66,37 +86,41 @@ job() {
 }
 # jobs <run> <job id...>: those beside one green and one skipped.
 jobs() {
-  run=$1
+  of=$1
   shift
   list='{"id":8,"status":"completed","conclusion":"success","runner_name":"r"},{"id":9,"status":"completed","conclusion":"skipped","runner_name":""}'
   for id in "$@"; do list="$list,$(job "$id")"; done
-  echo "{\"jobs\":[$list]}" >"$work/jobs.$run"
+  echo "{\"jobs\":[$list]}" >"$work/jobs.$of"
 }
 # live <run> <status> <label>: a run with one job still to go on that runner.
 live() {
-  echo "{\"jobs\":[{\"id\":7,\"status\":\"$2\",\"conclusion\":null,\"runner_name\":\"\",\"labels\":[\"$3\"]}]}" >"$work/jobs.$1"
+  echo "{\"jobs\":[{\"id\":7,\"status\":\"$2\",\"conclusion\":null,\"runner_name\":null,\"labels\":[\"$3\"]}]}" >"$work/jobs.$1"
 }
 # run <id> [status] [conclusion] [attempt] [branch] [repo] [event] [age in seconds]
 run() {
   jq -nc --argjson id "$1" --arg s "${2:-completed}" --arg c "${3:-cancelled}" --argjson a "${4:-1}" \
     --arg b "${5:-b}" --arg r "${6:-o/r}" --arg e "${7:-pull_request}" --argjson age "${8:-60}" \
     '{id: $id, status: $s, conclusion: $c, run_attempt: $a, head_branch: $b,
-      head_repository: {full_name: $r}, event: $e, updated_at: (now - $age | floor | todate)}'
+      head_repository: {full_name: $r}, event: $e, created_at: (now - $age | floor | todate)}'
 }
-# listed <run json...>: every ci run, newest first.
-listed() {
-  printf '%s\n' "$@" | jq -s '{workflow_runs: .}' >"$work/runs.json"
-}
+# listed <run json...>: every ci run, newest first. others: the runs of other workflows.
+listed() { printf '%s\n' "$@" | jq -s '{workflow_runs: .}' >"$work/runs.json"; }
+others() { printf '%s\n' "$@" | jq -s '{workflow_runs: .}' >"$work/other.json"; }
+others
 
-# reruns <name> <run id, or none>
+# ask: one run of the script; sets got (the reruns asked) and status.
+ask() {
+  rm -f "$work/reran" "$work/calls" "$work/slept"
+  status=0
+  PATH="$work:$PATH" GITHUB_REPOSITORY=o/r sh "$here/rerun-unacquired.sh" >/dev/null 2>&1 || status=$?
+  got=''
+  [ ! -f "$work/reran" ] || got=$(sed 's/^run rerun \([0-9]*\) --failed -R o\/r$/\1/' "$work/reran" | tr '\n' ' ')
+  got=${got% }
+}
+# reruns <name> <run id, or none> [exit]
 reruns() {
-  rm -f "$work/reran"
-  PATH="$work:$PATH" GITHUB_REPOSITORY=o/r sh "$here/rerun-unacquired.sh" >/dev/null 2>&1 || true
-  got=none
-  [ ! -f "$work/reran" ] || got=$(cat "$work/reran")
-  want=none
-  [ "$2" = none ] || want="run rerun $2 --failed -R o/r"
-  [ "$got" = "$want" ] || { echo "FAIL: $1: expected $want, got $got"; failed=1; }
+  ask
+  [ "${got:-none} $status" = "$2 ${3:-0}" ] || { echo "FAIL: $1: expected $2 and exit ${3:-0}, got ${got:-none} and $status"; failed=1; }
 }
 
 jobs 77 1 2
@@ -111,7 +135,7 @@ reruns "a green run" none
 listed "$(run 77 completed cancelled 1 b o/r merge_group)"
 reruns "a merge queue run" none
 listed "$(run 77 completed cancelled 1 b o/r pull_request 90000)"
-reruns "a run a day old" none
+reruns "a run made over a day ago" none
 listed "$(run 77)"
 jobs 77 1 3
 reruns "a real failure beside a lost job" none
@@ -121,63 +145,114 @@ jobs 77 1 4
 reruns "a job cancelled with nothing said" none
 jobs 77 5
 reruns "a job that ran and quotes the lost words" none
-rm "$work/jobs.77"
-reruns "a job list that cannot be read" none
+
+jobs 77 1
+echo o:b >"$work/closed"
+reruns "a closed pull request" none
+listed "$(run 77 completed cancelled 1 b o/r push)"
+reruns "a push has no pull request to close" 77
+rm "$work/closed"
 
 jobs 77 1
 listed "$(run 90 completed success)" "$(run 77)"
 reruns "a newer run of the branch, which a rerun would cancel" none
+[ "$(grep -c annotations "$work/calls" || true)" = 0 ] || { echo "FAIL: a superseded run is not read"; failed=1; }
 listed "$(run 90 completed success 1 b fork/r)" "$(run 77)"
 reruns "a fork's newer run on a branch of the same name" 77
+listed "$(run 90 completed success 1 b o/r push)" "$(run 77)"
+reruns "a newer run of another event on the branch" 77
 
-for status in queued in_progress; do
-  live 90 queued macos-15
-  listed "$(run 90 "$status" '' 1 other)" "$(run 77)"
-  reruns "a $status run waiting for a Mac" none
-  live 90 in_progress macos-15
-  reruns "a $status run on a Mac" none
+for status_of in queued in_progress; do
+  for label in macos-15 macos-26; do
+    live 90 queued "$label"
+    listed "$(run 90 "$status_of" '' 1 other)" "$(run 77)"
+    reruns "a $status_of run waiting for $label" none
+  done
 done
-live 90 in_progress ubuntu-24.04
+[ "$(grep -c annotations "$work/calls" || true)" = 0 ] || { echo "FAIL: a held Mac ends the ask before any run is read"; failed=1; }
+live 90 queued ubuntu-24.04
 reruns "a running run with no Mac job to go" 77
 live 90 completed macos-15
 reruns "a running run whose Mac job is done" 77
+listed "$(run 90 pending '' 1 other)" "$(run 77)"
+reruns "a pending ci run, which has no job yet" none
+listed "$(run 77)"
+others "$(run 91 in_progress '' 1 v1 o/r push)"
+live 91 in_progress macos-15
+reruns "a release on a Mac" none
+others
 
 jobs 66 1
-listed "$(run 77 completed cancelled 1 b)" "$(run 66 completed cancelled 1 c)"
+listed "$(run 77)" "$(run 66 completed cancelled 1 c)"
 reruns "one at a time, the oldest first" 66
 jobs 66 3
 reruns "an older real failure does not hold up a lost run" 77
+listed "$(run 90 completed success 1 c)" "$(run 77)" "$(run 66 completed cancelled 1 c)"
+jobs 66 1
+reruns "an older superseded run does not hold up a lost run" 77
+
+# A read that fails never counts as a free Mac or a newest run, and it turns the ask red.
+listed "$(run 77)"
+for word in status=pending status=queued status=in_progress created= annotations jobs /pulls event=pull_request; do
+  echo "$word" >"$work/broken"
+  reruns "$word cannot be read" none 1
+done
+live 90 queued macos-15
+listed "$(run 90 queued '' 1 other)" "$(run 77)"
+echo actions/runs/90/jobs >"$work/broken"
+reruns "a running run's jobs cannot be read" none 1
+jobs 66 1
+listed "$(run 77)" "$(run 66 completed cancelled 1 c)"
+echo actions/runs/66/jobs >"$work/broken"
+reruns "an unreadable run does not hold up a lost run" 77 1
+rm "$work/broken"
 
 # GitHub answers a rerun with a 500 for minutes at a time.
-# refused <name> <refusals> <calls> <exit>
+# refused <name> <refusals> <reruns> <exit>
 refused() {
   echo "$2" >"$work/refusals"
-  rm -f "$work/reran"
-  status=0
-  PATH="$work:$PATH" GITHUB_REPOSITORY=o/r sh "$here/rerun-unacquired.sh" >/dev/null 2>&1 || status=$?
-  calls=$(($(wc -l <"$work/reran")))
-  [ "$calls $status" = "$3 $4" ] || { echo "FAIL: $1: expected $3 calls and exit $4, got $calls and $status"; failed=1; }
+  ask
+  [ "$got $status" = "$3 $4" ] || { echo "FAIL: $1: expected $3 and exit $4, got $got and $status"; failed=1; }
 }
 listed "$(run 77)"
-rm -f "$work/slept"
-refused "a rerun refused twice is asked again" 2 3 0
+refused "a rerun refused twice is asked again" 2 "77 77 77" 0
 [ "$(tr '\n' ' ' <"$work/slept")" = "60 60 " ] || { echo "FAIL: a minute between tries"; failed=1; }
-touch "$work/blind"
-refused "a lookup that fails once does not end the tries" 1 2 0
+refused "a rerun always refused gives up and goes red" 99 "77 77 77 77 77" 1
+
 listed "$(run 77)"
-listed_later=$(run 77 queued '' 2)
-printf '%s\n' "$listed_later" | jq -s '{workflow_runs: .}' >"$work/later"
+printf '%s\n' "$(run 77 queued '' 2)" | jq -s '{workflow_runs: .}' >"$work/later"
 live 77 queued macos-15
 mv "$work/jobs.77" "$work/later.jobs"
 jobs 77 1
-refused "a rerun that landed although it reported failure" 99 1 0
+refused "a rerun that landed although it reported failure" 99 77 0
+
+# The new attempt has listed no job yet, so only its number says the rerun landed.
+jobs 66 1
+jobs 77 1
+listed "$(run 77)" "$(run 66 completed cancelled 1 c)"
+printf '%s\n' "$(run 77)" "$(run 66 completed cancelled 2 c)" | jq -s '{workflow_runs: .}' >"$work/later"
+refused "a landed rerun with no job yet ends the ask" 99 66 0
+
 jobs 77 1
 listed "$(run 77)"
-refused "a rerun always refused gives up and goes red" 99 5 1
-listed "$(run 90 completed success)" "$(run 77)"
-mv "$work/runs.json" "$work/later"
+printf '%s\n' "$(run 90 completed success)" "$(run 77)" | jq -s '{workflow_runs: .}' >"$work/later"
+refused "a newer run that arrived between tries" 99 77 0
+
 listed "$(run 77)"
-refused "a newer run that arrived between tries" 99 1 0
+echo status=queued >"$work/later.broken"
+refused "a Mac that cannot be read between tries is not free" 99 77 1
+rm "$work/broken"
+
+listed "$(run 77)" "$(run 66 completed cancelled 1 c)"
+printf '%s\n' "$(run 90 completed success 1 c)" "$(run 77)" "$(run 66 completed cancelled 1 c)" | jq -s '{workflow_runs: .}' >"$work/later"
+echo 1 >"$work/refusals"
+ask
+[ "$got $status" = "66 77 0" ] || { echo "FAIL: a run superseded between tries gives way to the next: got $got and $status"; failed=1; }
+
+rm "$work/refusals"
+listed "$(run 77)" "$(run 66 completed cancelled 1 c)"
+echo 66 >"$work/stuck"
+reruns "a run GitHub always refuses does not block the next" "66 66 66 66 66 77" 1
 
 [ "$failed" = 0 ] || exit 1
 echo ok

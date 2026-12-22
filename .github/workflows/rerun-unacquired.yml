@@ -1,10 +1,11 @@
 name: rerun-unacquired
 
 # GitHub cancels a job it could not find a runner for, after 15 minutes. This reruns such a ci run, once
-# no other run holds or waits for a Mac. Every finished ci run asks, so a waiting rerun needs no timer.
+# no other run holds or waits for a Mac. Every finished ci or release run asks, so a waiting rerun needs
+# no timer.
 on:
   workflow_run:
-    workflows: [ci]
+    workflows: [ci, release]
     types: [completed]
 
 # workflow_run runs main's copy of this file and of the script, whatever branch the ci run was for.
@@ -12,6 +13,7 @@ permissions:
   contents: read
   actions: write
   checks: read
+  pull-requests: read
 
 # Two askers at once would both find the Mac free.
 concurrency:
