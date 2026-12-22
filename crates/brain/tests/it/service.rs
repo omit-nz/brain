@@ -531,7 +531,8 @@ fn an_update_in_a_home_with_no_login_item_restarts_no_daemon() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{stdout}");
     assert!(stdout.contains("9.9.9 installed"), "{stdout}");
-    assert!(!stdout.contains("restarted the daemon"), "{stdout}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("restarted the daemon"), "{stderr}");
     assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
 }
 
@@ -544,13 +545,10 @@ fn update_restarts_a_loaded_daemon() {
     let hex = newer_release(releases.path());
     let out = update_from(&s, releases.path(), &hex);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
     assert!(stdout.contains("9.9.9 installed"), "{stdout}");
-    assert!(stdout.contains("restarted the daemon"), "{stdout}");
+    assert!(stderr.contains("restarted the daemon"), "{stderr}");
     let uid = uid();
     assert_eq!(
         s.stub.calls(),

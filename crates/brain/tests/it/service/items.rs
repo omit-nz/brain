@@ -214,9 +214,9 @@ fn an_update_restarts_the_daemon_on_each_os() {
     let hex = newer_release(releases.path());
     let out = update_from(&s, releases.path(), &hex);
     ok(&out);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("restarted the daemon"), "{stdout}");
-    assert!(!stdout.contains("restarted the tray"), "{stdout}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("restarted the daemon"), "{stderr}");
+    assert!(!stderr.contains("restarted the tray"), "{stderr}");
     let calls = s.stub.calls().split_off(before);
     assert!(calls.contains(&restart_call(Item::Daemon)), "{calls:?}");
 }
@@ -231,8 +231,8 @@ fn an_update_restarts_the_tray() {
     let hex = newer_release(releases.path());
     let out = update_from(&s, releases.path(), &hex);
     ok(&out);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("restarted the tray"), "{stdout}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("restarted the tray"), "{stderr}");
     let calls = s.stub.calls().split_off(before);
     assert!(calls.contains(&restart_call(Item::Tray)), "{calls:?}");
     // Both are ended before the swap, which a running program would block.

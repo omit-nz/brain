@@ -6,7 +6,6 @@ mod screen_probe;
 #[cfg(target_os = "linux")]
 mod screen_wayland;
 mod secret;
-#[cfg(windows)]
 mod service;
 
 use std::cell::RefCell;

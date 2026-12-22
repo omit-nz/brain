@@ -133,7 +133,7 @@ pub(crate) fn restart_after_update(which: &[Item], ended: &[Item]) {
             Item::Tray => "tray",
         };
         match restart(item, ended.contains(&item)) {
-            Ok(true) => println!("restarted the {what}"),
+            Ok(true) => eprintln!("restarted the {what}"),
             Ok(false) => {}
             Err(e) => say_not_restarted(what, &e),
         }

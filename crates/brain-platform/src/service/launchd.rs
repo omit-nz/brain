@@ -75,8 +75,12 @@ pub(super) fn load(service: &Service, item: Item) -> io::Result<()> {
     service
         .run(&["bootstrap", &domain, &service.file(item).to_string_lossy()])
         .map_err(|e| {
+            let next = item.said(
+                "run `brain start` in a new Terminal window",
+                "it starts at the next login",
+            );
             io::Error::other(format!(
-                "{e}. If this ran outside your desktop login (a background or SSH session, or one started before you last logged in), run `brain start` in a new Terminal window"
+                "{e}. If this ran outside your desktop login (a background or SSH session, or one started before you last logged in), {next}"
             ))
         })
 }

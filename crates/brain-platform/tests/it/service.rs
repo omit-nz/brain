@@ -200,3 +200,81 @@ fn a_task_that_cannot_be_asked_after_is_said() {
         .unwrap_err();
     assert!(failed.to_string().contains("refused"), "{failed}");
 }
+
+/// Windows takes two spellings of a folder that differ in case for one folder.
+#[cfg(windows)]
+#[test]
+fn a_brain_home_in_another_case_is_still_its_own() {
+    let stub = Stub::new("exit /b 0");
+    let under = |brain_home: &str| Service {
+        brain_home: Some(PathBuf::from(brain_home)),
+        ..stub.items()
+    };
+    fs::create_dir_all(stub.items().home).unwrap();
+    let start =
+        |brain_home| under(brain_home).start(Item::Daemon, Path::new("brain"), Path::new("log"));
+    start("C:\\Users\\Zo\u{eb}\\Brain").unwrap();
+    start("c:\\users\\ZO\u{cb}\\brain\\").unwrap();
+    let said = start("C:\\Users\\Zoe\\Brain").unwrap_err().to_string();
+    assert!(said.contains("belongs to another brain"), "{said}");
+}
+
+/// `is-active` exits 3 for a unit that is not active and 4 for one that is not there. Any other
+/// failure is not an answer.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_unit_that_cannot_be_asked_after_is_said() {
+    let stub = Stub::new("exit 0");
+    stub.start(Item::Daemon).unwrap();
+    stub.calls();
+    for code in [3, 4] {
+        stub.answers(&format!("[ \"$2\" != is-active ] || exit {code}"));
+        assert!(!stub.items().restart_if_loaded(Item::Daemon, false).unwrap());
+        assert_eq!(stub.calls().len(), 1, "{code}");
+    }
+    stub.answers("echo 'Failed to connect to bus' >&2\nexit 1");
+    let failed = stub.items().restart_if_loaded(Item::Daemon, false);
+    let said = failed.unwrap_err().to_string();
+    assert!(said.contains("Failed to connect to bus"), "{said}");
+}
+
+/// No command starts the tray, so what is said of one names none.
+#[test]
+fn what_is_said_of_the_tray_names_no_command() {
+    let fails = if cfg!(windows) {
+        "if \"%1\"==\"/end\" echo x>ended\r\n\
+         if not exist ended echo \"Running\"\r\n\
+         if \"%1\"==\"/run\" exit /b 5\r\n\
+         exit /b 0"
+    } else {
+        "case \"$*\" in kickstart* | *restart*) exit 5 ;; esac"
+    };
+    for (item, command) in [(Item::Daemon, true), (Item::Tray, false)] {
+        let stub = Stub::new(if cfg!(windows) { "exit /b 0" } else { "exit 0" });
+        stub.start(item).unwrap();
+        stub.calls();
+        let scratch = Service {
+            brain_home: Some(stub.dir.path().join("scratch")),
+            ..stub.items()
+        };
+        let said = scratch.stop(item).unwrap_err().to_string();
+        assert!(said.contains("belongs to another brain"), "{said}");
+        assert_eq!(said.contains("`brain daemon`"), command, "{said}");
+        assert_eq!(said.contains('`'), command, "{said}");
+        assert!(stub.calls().is_empty());
+
+        stub.answers(fails);
+        let failed = stub.items().restart_if_loaded(item, false).unwrap_err();
+        let said = failed.to_string();
+        assert_eq!(said.contains("`brain start`"), command, "{said}");
+        assert_eq!(said.contains("next login"), !command, "{said}");
+
+        #[cfg(target_os = "macos")]
+        {
+            stub.answers("[ \"$1\" != bootstrap ] || exit 5");
+            let said = stub.start(item).unwrap_err().to_string();
+            assert!(said.contains("outside your desktop login"), "{said}");
+            assert_eq!(said.contains("`brain start`"), command, "{said}");
+        }
+    }
+}

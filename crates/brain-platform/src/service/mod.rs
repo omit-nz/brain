@@ -33,6 +33,17 @@ pub enum Item {
     Tray,
 }
 
+impl Item {
+    /// `daemon` where a message on the item may name a command, else `tray`: no command starts the
+    /// tray.
+    fn said(self, daemon: &'static str, tray: &'static str) -> &'static str {
+        match self {
+            Item::Daemon => daemon,
+            Item::Tray => tray,
+        }
+    }
+}
+
 /// Where each system keeps an item and how the text of one names its `BRAIN_HOME`.
 #[derive(Clone, Copy)]
 enum Os {
@@ -54,6 +65,22 @@ fn xml(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+/// A path as this system tells two apart: Windows does not by case, taken a character at a time.
+fn folded(path: &str) -> PathBuf {
+    let upper = |c: char| {
+        let mut upper = c.to_uppercase();
+        match (upper.next(), upper.next()) {
+            (Some(one), None) => one,
+            _ => c,
+        }
+    };
+    if cfg!(windows) {
+        path.chars().map(upper).collect::<String>().into()
+    } else {
+        path.into()
+    }
 }
 
 /// The system's own tool, or the stub a debug build is handed in its place.
@@ -151,7 +178,8 @@ impl Service {
             Os::Schtasks => schtasks::restart(self, item, ended),
             Os::Systemd => systemd::restart(self, item),
         };
-        restarted.map_err(|e| io::Error::other(format!("{e}; `brain start` tries again")))
+        let next = item.said("`brain start` tries again", "it starts at the next login");
+        restarted.map_err(|e| io::Error::other(format!("{e}; {next}")))
     }
 
     /// Ends the item before an update on Windows, which will not move a folder a program runs
@@ -210,11 +238,12 @@ impl Service {
             .split_once(before)
             .and_then(|(_, rest)| rest.split_once(after));
         // As paths, so a trailing slash or `.` is the same brain.
-        if theirs.is_some_and(|(theirs, _)| Path::new(theirs) == Path::new(&mine)) {
+        if theirs.is_some_and(|(theirs, _)| folded(theirs) == folded(&mine)) {
             Ok(())
         } else {
+            let instead = item.said("; run `brain daemon` in a terminal for this one", "");
             Err(io::Error::other(format!(
-                "the login item {} belongs to another brain, so it is left as it is; run `brain daemon` in a terminal for this one",
+                "the login item {} belongs to another brain, so it is left as it is{instead}",
                 path.display()
             )))
         }

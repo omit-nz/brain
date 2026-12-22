@@ -88,12 +88,13 @@ pub(super) fn unload(service: &Service, item: Item) -> io::Result<()> {
 }
 
 pub(super) fn restart(service: &Service, item: Item) -> io::Result<bool> {
-    if service
-        .run(&["--user", "is-active", "--quiet", name(item)])
-        .is_err()
-    {
+    let args = ["--user", "is-active", "--quiet", name(item)];
+    let active = service.output(&args)?;
+    // Not active, or no such unit. Any other failure, as of the user bus, is no answer.
+    if let Some(3 | 4) = active.status.code() {
         return Ok(false);
     }
+    service.checked(&args, active)?;
     service.run(&["--user", "daemon-reload"])?;
     service.run(&["--user", "restart", name(item)])?;
     Ok(true)
