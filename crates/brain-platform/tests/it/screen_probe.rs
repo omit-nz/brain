@@ -155,3 +155,22 @@ fn the_catalogue_turns_every_sensitive_kind_off() {
         assert!(kind.on_by_default());
     }
 }
+
+#[test]
+fn a_host_typed_with_accents_is_compared_in_ascii() {
+    use brain_platform::screen::{domain_rule_matches, host_in_letters, normalise_host};
+    assert_eq!(normalise_host("Rūrū.Example"), "xn--rr-guab.example");
+    // A label that has no ASCII form is kept lowercase, and the rest still matches by suffix.
+    assert_eq!(
+        normalise_host("Ä\u{fffd}.rūrū.example"),
+        "ä\u{fffd}.xn--rr-guab.example"
+    );
+    assert!(domain_rule_matches(
+        "rūrū.example",
+        "Ä\u{fffd}.rūrū.example"
+    ));
+    assert_eq!(
+        host_in_letters("www.xn--rr-guab.example"),
+        "www.rūrū.example"
+    );
+}

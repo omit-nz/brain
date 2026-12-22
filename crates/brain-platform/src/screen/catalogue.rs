@@ -19,9 +19,18 @@ pub fn normalise_host(host: &str) -> String {
     match host.parse::<std::net::Ipv6Addr>() {
         Ok(address) => address.to_string(),
         Err(_) if host.is_ascii() => host.to_ascii_lowercase(),
-        // One that cannot be written in ASCII is kept as typed, lowercase.
-        Err(_) => idna::domain_to_ascii(host).unwrap_or_else(|_| host.to_lowercase()),
+        // Label by label, so one that cannot be written in ASCII, kept as typed in lowercase,
+        // leaves the rest of the host to match the rule of its parent domain.
+        Err(_) => (host.split('.'))
+            .map(|label| idna::domain_to_ascii(label).unwrap_or_else(|_| label.to_lowercase()))
+            .collect::<Vec<_>>()
+            .join("."),
     }
+}
+
+/// A host as a person writes it: an `xn--` label in the letters it stands for.
+pub fn host_in_letters(host: &str) -> String {
+    idna::domain_to_unicode(host).0
 }
 
 /// Whether `host` is `rule` or a host under it.
