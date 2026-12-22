@@ -75,6 +75,14 @@ license = "ISC"
 start = "ISC license\n"
 checksum = "545bfe039977ebc637009eb455e17a65d5be6c2a5bfa342fd5ea3032024a48e1"
 
+# Offered under Apache-2.0 too, and carries the MIT file alone.
+[arraydeque.clarify]
+license = "MIT"
+[[arraydeque.clarify.files]]
+path = "LICENSE"
+license = "MIT"
+checksum = "0aab2eeeaa27c8e946c235e5e605c6d52cb0a56d254c660bdcf618d6f7faf4af"
+
 # It holds code of futures.
 [atomic-waker.clarify]
 license = "Apache-2.0 AND MIT"
