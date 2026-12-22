@@ -18,7 +18,13 @@ pub enum Shortcut {
     Skipped,
 }
 
-/// Control Option Command K on macOS, Control Alt Shift K elsewhere.
+/// The key, as a person reads it.
+pub const KEYS: &str = if cfg!(target_os = "macos") {
+    "Control+Option+Command+K"
+} else {
+    "Control+Alt+Shift+K"
+};
+
 fn key() -> HotKey {
     let third = if cfg!(target_os = "macos") {
         Modifiers::META
@@ -50,7 +56,7 @@ pub fn claim<M>(
     match make().and_then(|made| register(&made, key()).map(|()| made)) {
         Ok(made) => (Shortcut::Held, Some(made)),
         Err(e) => {
-            eprintln!("the shortcut: {e}");
+            eprintln!("{KEYS}: {e}");
             (refusal(&e), None)
         }
     }

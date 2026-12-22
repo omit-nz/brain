@@ -13,7 +13,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use brain_platform::fs::Lock;
-use brain_platform::gui::{App, Entry, Face, Shortcut, Step};
+use brain_platform::gui::{App, Entry, Face, KEYS, Shortcut, Step};
 
 use menu::{MARK, asks, marks, words};
 
@@ -79,8 +79,8 @@ pub struct Tray {
     /// Dropped with the tray, which ends the host's thread.
     _watching: Sender<()>,
     shown: Vec<Entry>,
-    /// Why there is no shortcut, which the menu says.
-    note: Option<&'static str>,
+    /// How asking for the shortcut went, which the menu says.
+    shortcut: Option<Shortcut>,
     flash: Duration,
     flashed: Option<Instant>,
     ended: Ended,
@@ -158,18 +158,32 @@ impl Tray {
             asking,
             _watching: watching,
             shown,
-            note: None,
+            shortcut: None,
             flash,
             flashed: None,
             ended: Ended::Quit,
         }
     }
 
-    /// `menu` with what the tray itself has to say, under its first line.
+    /// `menu` with the shortcut named on the line it runs, or why there is none under the first.
     fn noted(&self, mut menu: Vec<Entry>) -> Vec<Entry> {
-        if let Some(note) = self.note {
-            menu.insert(1.min(menu.len()), Entry::Text(note.into()));
-        }
+        let note = match self.shortcut {
+            None => return menu,
+            Some(Shortcut::Held) => {
+                for entry in &mut menu {
+                    if let Entry::Item { label, args } = entry
+                        && marks(args)
+                    {
+                        *label = format!("{label} ({KEYS})");
+                    }
+                }
+                return menu;
+            }
+            Some(Shortcut::Taken) => format!("Another app holds {KEYS}"),
+            Some(Shortcut::Failed) => format!("{KEYS} could not be set up"),
+            Some(Shortcut::Skipped) => format!("{KEYS} does not work in this session"),
+        };
+        menu.insert(1.min(menu.len()), Entry::Text(note));
         menu
     }
 
@@ -185,14 +199,8 @@ impl App for Tray {
     }
 
     fn shortcut(&mut self, shortcut: Shortcut) {
-        let note = match shortcut {
-            Shortcut::Held => None,
-            Shortcut::Taken => Some("Another app holds the shortcut"),
-            Shortcut::Failed => Some("The shortcut could not be set up"),
-            Shortcut::Skipped => Some("This session has no shortcut"),
-        };
-        if self.note.is_none() && note.is_some() {
-            self.note = note;
+        if self.shortcut.is_none() {
+            self.shortcut = Some(shortcut);
             let shown = std::mem::take(&mut self.shown);
             self.shown = self.noted(shown);
         }

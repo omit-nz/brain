@@ -13,7 +13,7 @@ fn a_taken_shortcut_is_said_once_and_the_menu_item_still_marks() {
     let said = |tray: &Tray| {
         tray.menu()
             .iter()
-            .filter(|e| matches!(e, Entry::Text(t) if t == "Another app holds the shortcut"))
+            .filter(|e| matches!(e, Entry::Text(t) if t.starts_with("Another app holds")))
             .count()
     };
     tray.shortcut(Shortcut::Taken);
@@ -64,14 +64,18 @@ fn a_mark_flashes_a_tick_and_a_gated_mark_a_cross() {
 fn a_session_with_no_shortcut_says_so_once() {
     let brain: &'static Stub = Box::leak(Box::new(stub("on\n")));
     for (got, note) in [
-        (Shortcut::Skipped, "This session has no shortcut"),
-        (Shortcut::Failed, "The shortcut could not be set up"),
+        (Shortcut::Skipped, "does not work in this session"),
+        (Shortcut::Failed, "could not be set up"),
     ] {
         let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
         tray.shortcut(got);
         until(&mut tray, |step| matches!(step, Step::Show(_)));
         let said = tray.menu().iter();
-        assert_eq!(said.filter(|e| **e == Entry::Text(note.into())).count(), 1);
+        assert_eq!(
+            said.filter(|e| matches!(e, Entry::Text(t) if t.contains(note)))
+                .count(),
+            1
+        );
     }
 }
 
@@ -131,4 +135,23 @@ fn a_mark_pressed_while_a_question_is_open_is_refused_at_once() {
         until(&mut tray, |step| matches!(step, Step::Face(Face::Tick)));
         assert_eq!(*brain.ran.lock().unwrap(), [asks, "screen mark --tag=beta"]);
     }
+}
+
+/// A person can only press, or free, a shortcut they are told.
+#[test]
+fn the_tray_names_the_shortcut() {
+    let brain: &'static Stub = Box::leak(Box::new(stub("on\n")));
+    let mut taken = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
+    taken.shortcut(Shortcut::Taken);
+    let said = |e: &Entry| matches!(e, Entry::Text(t) if t.contains("+K"));
+    assert!(taken.menu().iter().any(said));
+
+    let mut held = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
+    held.shortcut(Shortcut::Held);
+    until(&mut held, |step| matches!(step, Step::Show(_)));
+    let (mark, _) = lines(held.menu(), "")
+        .into_iter()
+        .find(|(_, args)| *args == words("screen mark"))
+        .unwrap();
+    assert!(mark.contains("+K"), "{mark}");
 }
