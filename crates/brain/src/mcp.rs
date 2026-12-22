@@ -2279,6 +2279,12 @@ pub fn run(
     let ending = Arc::downgrade(&state);
     brain_platform::process::end_with_parent(brain_platform::process::PARENT_EVERY, move || {
         if let Some(state) = ending.upgrade() {
+            // Said before anything waits, so a test knows the server is closing. The client may
+            // have taken stderr with it, which is no reason to stop.
+            let _ = writeln!(
+                std::io::stderr(),
+                "brain: the app that started this server has gone; finishing the calls running"
+            );
             state.running.close(LAST_CALLS_WAIT);
             state.records.flush();
         }

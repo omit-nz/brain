@@ -375,13 +375,73 @@ fn a_save_in_flight_when_the_parent_goes_is_finished() {
     );
     // Into the pause, with the note written and its gap still held. A fixed sleep can end before
     // a loaded runner has begun the save, which a closing server then rightly never begins.
+    noted(&h);
+    orphan.lose_parent();
+    assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
+    let gaps = h.run(&["gaps", "--json"]);
+    assert!(!gaps.contains("garage"), "{gaps}");
+}
+
+/// Waits for the first save's note, which a save writes before it judges the gaps.
+fn noted(h: &Home) {
     let end = Instant::now() + BOUND;
     while h.inbox().is_empty() {
         assert!(Instant::now() < end, "the save wrote no note");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// A server spoken to through its parent, whose saves pause for `pause_ms` after their note.
+fn pausing(h: &Home, pause_ms: &str) -> (Orphan, Mcp, PathBuf) {
+    let env = [("BRAIN_TEST_JUDGING_PAUSE_MS", pause_ms)];
+    let (command, err, modelled) =
+        Mcp::command(&crate::built(), h, "claude-code", &env, &[], "mcp.err");
+    let (orphan, m) = Orphan::speaking(&command, &err, modelled);
+    (orphan, m, err)
+}
+
+/// A call that reaches a server once it has seen its parent gone is never begun, so the exit
+/// that follows the running save cannot cut it.
+#[test]
+fn a_call_arriving_after_the_parent_is_gone_is_not_begun() {
+    let h = indexed(&[]);
+    let (mut orphan, mut m, err) = pausing(&h, "6000");
+    m.send_call(
+        "capture",
+        json!({"text": "The van goes to the garage on Friday."}),
+    );
+    noted(&h);
     orphan.lose_parent();
+    // Sent once the server says it is closing, not after a fixed time a loaded runner can
+    // outlast; the running save still has seconds of its pause left.
+    let end = Instant::now() + BOUND;
+    while !fs::read_to_string(&err)
+        .unwrap_or_default()
+        .contains("has gone; finishing the calls running")
+    {
+        assert!(Instant::now() < end, "the server never said it was closing");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    m.send_call_if_open("capture", json!({"text": "Quotes hold for 30 days."}));
     assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
-    let gaps = h.run(&["gaps", "--json"]);
-    assert!(!gaps.contains("garage"), "{gaps}");
+    assert_eq!(h.inbox().len(), 1, "{:?}", h.inbox());
+}
+
+/// A call that never ends holds a server whose parent has gone for at most its bound.
+#[test]
+fn a_call_that_never_ends_does_not_hold_a_server_past_its_bound() {
+    let h = indexed(&[]);
+    let (mut orphan, mut m, _) = pausing(&h, "60000");
+    m.send_call(
+        "capture",
+        json!({"text": "The van goes to the garage on Friday."}),
+    );
+    noted(&h);
+    orphan.lose_parent();
+    // The server sees its parent gone within about 2 s and waits 30 s for the calls running, so
+    // it ends about 32 s on; held by the call it would end with the 60 s pause. 46 s is halfway.
+    assert!(
+        orphan.ends_within(Duration::from_secs(46)),
+        "a call held the server past its bound"
+    );
 }

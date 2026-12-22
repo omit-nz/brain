@@ -157,6 +157,16 @@ impl Mcp {
         m
     }
 
+    /// `send_call`, to a server that may already have exited: a call it cannot take is not sent.
+    pub(crate) fn send_call_if_open(&mut self, tool: &str, args: Value) {
+        let id = self.next;
+        self.next += 1;
+        let params = json!({"name": tool, "arguments": args});
+        let call = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params});
+        let stdin = self.stdin.as_mut().expect("the client hung up");
+        let _ = writeln!(stdin, "{call}").and_then(|()| stdin.flush());
+    }
+
     /// Sends a call of `tool` and does not wait for its reply.
     pub(crate) fn send_call(&mut self, tool: &str, args: Value) {
         let id = self.next;
