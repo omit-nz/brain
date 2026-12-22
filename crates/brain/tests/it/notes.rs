@@ -538,11 +538,15 @@ fn an_evicted_note_is_left_out_and_said_to_be_unchecked() {
         .args(["notes", "--folder", "studio"])
         .output()
         .unwrap();
+    assert!(out.status.success(), "{out:?}");
     let said = String::from_utf8(out.stdout).unwrap();
+    assert!(said.contains("studio/glaze.md"), "{said}");
     assert!(!said.contains("clay"), "{said}");
     assert_eq!(said.lines().last(), Some(UNCHECKED), "{said}");
     let mut m = Mcp::start_with(&h, &[("BRAIN_TEST_EVICTED", "clay.md")]);
-    let (said, _) = m.text("list_notes", json!({"folder": "studio"}));
+    let (said, err) = m.text("list_notes", json!({"folder": "studio"}));
+    assert!(!err, "{said}");
+    assert!(said.contains("path=\"studio/glaze.md\""), "{said}");
     assert!(!said.contains("clay"), "{said}");
     assert_eq!(said.lines().last(), Some(UNCHECKED), "{said}");
 }
