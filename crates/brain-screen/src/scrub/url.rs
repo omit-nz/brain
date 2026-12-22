@@ -9,8 +9,17 @@ const URL_KEYWORDS: &[&str] = &[
 ];
 
 /// An address cut to its scheme, host and path: no userinfo, query or fragment, and the path ends
-/// before a segment that reads as a token, or after one that names a reset, login or invite.
+/// before a segment that reads as a token, or after one that names a reset, login or invite. A
+/// `data:` or `javascript:` address is page content, not a place, so it keeps its scheme alone.
 pub fn scrub_url(url: &str) -> String {
+    for scheme in ["data:", "javascript:"] {
+        if url
+            .get(..scheme.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(scheme))
+        {
+            return scheme.to_string();
+        }
+    }
     let (scheme, rest) = url.find("://").map_or(("", url), |i| url.split_at(i + 3));
     let userinfo = userinfo_at(rest);
     let after = userinfo.map_or(rest, |at| &rest[at + 1..]);
