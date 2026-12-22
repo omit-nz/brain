@@ -133,7 +133,13 @@ jobs:
           printf -- '---\ndate: 2026-01-01\n---\nThe spare key is under the blue pot.\n' >"$work/vault/spare-key.md"
           # A test's counts are nobody's use of brain.
           "$brain" usage off
-          "$brain" index | tee "$work/index.txt"
+          # The model comes from its own host, which can refuse a runner for a while.
+          for _ in 1 2 3; do
+            "$brain" index | tee "$work/index.txt"
+            if grep -q '^1 embedded, 0 failed, 0 pending' "$work/index.txt"; then break; fi
+            echo "the note is not embedded yet"
+            sleep 30
+          done
           grep -q '^1 embedded, 0 failed, 0 pending' "$work/index.txt" || fail "the note was not embedded"
           finds spare-key.md spare key | tee "$work/id.txt"
 
