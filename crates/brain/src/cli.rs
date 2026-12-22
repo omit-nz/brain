@@ -2832,7 +2832,7 @@ fn clear_review_dates(
                 .into(),
         );
     } else if a.apply && writer.is_none() {
-        lines.push("brain's daemon will index them".into());
+        lines.push(daemon::who_indexes(dirs).into());
     }
     // Only one error can end the run, so the index's trouble is said in the report when the
     // clearing stopped as well.
