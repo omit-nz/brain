@@ -506,21 +506,31 @@ pub(crate) struct BgeSession {
     config: ModelConfig,
 }
 
-/// bge-small on DirectML, or why not: the same file the CPU runs, since the index holds that
-/// file's vectors. The provider is registered before the model is looked for, so a computer with
-/// no GPU downloads nothing.
-pub(crate) fn on_directml() -> anyhow::Result<(Arc<dyn EmbeddingProvider>, &'static str)> {
+/// What the embedder on DirectML is called.
+const DIRECTML_EMBEDDER: &str = "directml-gpu";
+
+/// A session builder on DirectML, or why there is none. Asked before the model is looked for, so
+/// a computer with no GPU downloads nothing.
+pub(crate) fn directml_builder() -> anyhow::Result<SessionBuilder> {
     load_directml(&runtime()?)?;
-    let builder = Session::builder()?
+    Session::builder()?
         .with_memory_pattern(false)
         .map_err(|e| anyhow!("{e}"))?
         .with_parallel_execution(false)
         .map_err(|e| anyhow!("{e}"))?
         .with_execution_providers([rerank::directml().error_on_failure()])
-        .map_err(|e| rerank::unregistered(rerank::DIRECTML_BACKEND, e))?;
-    let (model, tokenizer) = ensure_model()?;
-    let session = BgeSession::new(builder, &model, &tokenizer)?;
-    Ok((Arc::new(session), rerank::DIRECTML_BACKEND))
+        .map_err(|e| rerank::unregistered(DIRECTML_EMBEDDER, e))
+}
+
+/// bge-small on DirectML from `builder`: the same file the CPU runs, since the index holds that
+/// file's vectors.
+pub(crate) fn on_directml(
+    builder: SessionBuilder,
+    model: &Path,
+    tokenizer: &Path,
+) -> anyhow::Result<(Arc<dyn EmbeddingProvider>, &'static str)> {
+    let session = BgeSession::new(builder, model, tokenizer)?;
+    Ok((Arc::new(session), DIRECTML_EMBEDDER))
 }
 
 impl BgeSession {
@@ -648,6 +658,12 @@ mod directml_tests {
     use std::path::Path;
 
     use brain_platform::fs::{Privacy, write_atomic};
+
+    /// The reranker's label says it runs one pair at a time, which an embedder does not.
+    #[test]
+    fn the_embedders_gpu_label_names_no_batch_size() {
+        assert_eq!(super::DIRECTML_EMBEDDER, "directml-gpu");
+    }
 
     #[test]
     fn a_runtime_path_ort_would_read_as_unset_is_refused() {

@@ -691,9 +691,16 @@ fn an_embedder_swapped_in_under_a_host_shows_in_its_status() {
     let _host = InferHost::start(dir.path(), slot.clone(), scorer, 2, calm()).unwrap();
     let said = brain_index::infer::status(dir.path()).unwrap();
     assert_eq!(said.embed_backend, "cpu");
-    gpu::upgrade_embedder(&slot, || Ok((embedder(), "directml-gpu(b1)"))).unwrap();
+    // A timer of the test's own: which of two fakes is quicker is no matter of this computer.
+    gpu::upgrade_embedder(
+        &slot,
+        &dir.path().join("directml"),
+        |work: gpu::Work| work().map(|()| Duration::ZERO),
+        || Ok((embedder(), "directml-gpu")),
+    )
+    .unwrap();
     let said = brain_index::infer::status(dir.path()).unwrap();
-    assert_eq!(said.embed_backend, "directml-gpu(b1)");
+    assert_eq!(said.embed_backend, "directml-gpu");
     let mut older = serde_json::to_value(&said).unwrap();
     older.as_object_mut().unwrap().remove("embed_backend");
     let older: brain_index::infer::HostStatus = serde_json::from_value(older).unwrap();

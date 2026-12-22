@@ -975,6 +975,8 @@ fn ll_runtime_fetches(sources: &[Source]) -> Vec<String> {
         .filter(|s| {
             s.text.contains("ll_core::dylib")
                 || s.text.contains("bge_small::load")
+                // Through a glob or another name for the crate.
+                || s.text.contains("dylib::ensure_dylib")
                 || in_a_group(&s.text, "ll_core::{", "dylib")
                 || in_a_group(&s.text, "bge_small::{", "load")
         })
@@ -991,6 +993,8 @@ fn no_source_reaches_ll_cores_runtime_download() {
         "use ll_core::{\n    embed::EmbeddingProvider,\n    dylib,\n};",
         "let p = ll_core::models::bge_small::load()?;",
         "use ll_core::models::bge_small::{ensure_model, load};",
+        "use ll_core::*;\nlet ort = dylib::ensure_dylib()?;",
+        "use ll_core as ll;\nlet ort = ll::dylib::ensure_dylib()?;",
     ] {
         assert_eq!(
             ll_runtime_fetches(&planted(reaching)).len(),

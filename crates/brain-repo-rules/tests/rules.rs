@@ -3220,19 +3220,6 @@ fn a_captured_payload_with_real_looking_text_is_caught() {
     }
 }
 
-/// ll-core's search for an ONNX Runtime downloads one, with no time limit, whenever it reads
-/// `ORT_DYLIB_PATH` as unset, which a path that is not Unicode is to it. brain names its runtime
-/// itself.
-#[test]
-fn brain_never_asks_ll_core_to_find_a_runtime() {
-    let runtime = include_str!("../../brain/src/runtime.rs");
-    let rerank = include_str!("../../brain-index/src/rerank.rs");
-    let embed = include_str!("../../brain-index/src/embed.rs");
-    for source in [runtime, rerank, embed] {
-        assert!(!source.contains("dylib::ensure_dylib()"));
-    }
-}
-
 /// The daemon tests whose body waits on the system's watcher, by the way each one says so.
 fn waits_on_a_report(source: &str) -> std::collections::BTreeSet<String> {
     const MARKS: [&str; 4] = [

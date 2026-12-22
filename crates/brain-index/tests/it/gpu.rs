@@ -1,5 +1,7 @@
-//! The models on a GPU. The cross-encoder on Core ML is held to the CPU pool's answers. It needs the full-precision file
-//! (`BRAIN_GPU_MODEL_PATH`) and a Mac with Apple silicon, and says so where it is skipped.
+//! The models on a GPU. The cross-encoder on Core ML is held to the CPU pool's answers, which
+//! needs the full-precision file (`BRAIN_GPU_MODEL_PATH`) and a Mac with Apple silicon. What a
+//! computer does when brain tries its GPU is held to `BRAIN_TEST_GPU_EXPECT`: the reranker's needs
+//! that file too, the embedder's is DirectML's alone. Each says so where it is skipped.
 
 use std::fs;
 use std::path::PathBuf;
@@ -158,8 +160,11 @@ fn this_computer_embeds_on_what_is_expected_of_it() {
         eprintln!("skipped: only DirectML has an embedder");
         return;
     }
+    // The one variable names the reranker, whose label says its batch size. The embedder's does not.
+    let expected = expected.trim_end_matches("(b1)");
     let slot = SwappableEmbedder::new(Arc::from(embed::load().unwrap()));
-    let made = gpu::run_embedder(&slot);
+    let root = tempfile::tempdir().unwrap();
+    let made = gpu::run_embedder(&slot, &root.path().join("directml"));
     match &made {
         Ok(()) => eprintln!("embedder: bound"),
         Err(e) => eprintln!("embedder: not bound: {e:#}"),
@@ -168,7 +173,7 @@ fn this_computer_embeds_on_what_is_expected_of_it() {
     if expected == "cpu" {
         let why = format!("{:#}", made.unwrap_err());
         assert!(
-            why.starts_with("registering directml-gpu(b1): ")
+            why.starts_with("registering directml-gpu: ")
                 && why.contains("No devices detected that match the filter criteria"),
             "{why}"
         );

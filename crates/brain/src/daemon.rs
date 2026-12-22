@@ -1103,7 +1103,7 @@ fn start_gpu(
                     Err(e) => stays("reranking", e),
                 },
                 || {
-                    if let Err(e) = gpu::run_embedder(&embedder) {
+                    if let Err(e) = gpu::run_embedder(&embedder, &root) {
                         stays("embedding", e);
                     }
                 },

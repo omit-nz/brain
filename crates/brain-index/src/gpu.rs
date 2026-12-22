@@ -1,7 +1,8 @@
-//! The cross-encoder on the computer's GPU: the same MiniLM as `rerank`, at full precision, on Core
-//! ML or DirectML. The daemon starts on its CPU pool, fetches and loads this in the background, and
-//! swaps it in when it judges as the model should, on DirectML no slower than the pool; any failure
-//! leaves the pool where it is.
+//! The models on the computer's GPU. The cross-encoder is the same MiniLM as `rerank`, at full
+//! precision, on Core ML or DirectML. The embedder, on DirectML alone, is the CPU's own bge-small
+//! file. The daemon starts on the CPU, fetches and loads each in the background, and swaps it in
+//! when it judges or embeds as the CPU does, on DirectML no slower; any failure leaves the CPU
+//! where it is.
 
 use std::fs;
 use std::io::Read;
@@ -17,6 +18,7 @@ use brain_platform::fs::{
     Privacy, create_dir_private, remove, remove_any, replace_file, write_atomic,
 };
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
+use ll_core::models::bge_small::ensure_model;
 use sha2::{Digest, Sha256};
 
 use crate::rerank::{GpuReranker, HOST_MAX_WORKERS, Reranker, Swappable};
@@ -26,8 +28,9 @@ use crate::search::RERANK_FLOOR;
 const MODEL_URL: &str = "https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2/resolve/a09144355adeed5f58c8ed011d209bf8ee5a1fec/onnx/model.onnx";
 const MODEL_SHA256: &str = "c623d0bcb99f4622beb413eaef00cfbe5db20df9f1dd982da4b4f26022881870";
 
-/// Whether to start the GPU reranker: the computer supports it and nothing switches it off.
-/// `BRAIN_RERANK_BACKEND` outranks the config's `[rerank] backend`; `cpu` in either keeps the pool.
+/// Whether to put the models on the GPU: the computer supports it and nothing switches it off.
+/// `BRAIN_RERANK_BACKEND` outranks the config's `[rerank] backend`; `cpu` in either keeps both
+/// models on the CPU.
 pub fn enabled(supported: bool, env: Option<&str>, config: Option<&str>) -> bool {
     let named = env.filter(|e| !e.trim().is_empty()).or(config);
     supported && !named.is_some_and(|n| n.trim().eq_ignore_ascii_case("cpu"))
@@ -118,15 +121,16 @@ fn marked<T>(root: &Path, native: impl FnOnce() -> anyhow::Result<T>) -> anyhow:
     done.map_err(|_| anyhow!("loading panicked"))?
 }
 
-/// The model `fetch` brings, for a GPU that can be reached: nothing is fetched for one that cannot.
-/// No mark is held over the fetch, which an ordinary shutdown may cut.
-fn model_for(
-    gpu: Gpu,
+/// What `reach` gets from the GPU's libraries and the model `fetch` brings, which is only asked
+/// for where the GPU was reached. No mark is held over the fetch, which an ordinary shutdown may
+/// cut.
+fn reach_then_fetch<R, M>(
     root: &Path,
-    fetch: impl FnOnce() -> anyhow::Result<PathBuf>,
-) -> anyhow::Result<PathBuf> {
-    marked(root, || GpuReranker::reachable(gpu))?;
-    fetch()
+    reach: impl FnOnce() -> anyhow::Result<R>,
+    fetch: impl FnOnce() -> anyhow::Result<M>,
+) -> anyhow::Result<(R, M)> {
+    let reached = marked(root, reach)?;
+    Ok((reached, fetch()?))
 }
 
 /// The file `BRAIN_GPU_MODEL_PATH` names, or the pinned one fetched into `root`.
@@ -143,7 +147,11 @@ fn pinned(root: &Path, url: &str) -> anyhow::Result<PathBuf> {
 /// Makes the reranker on `gpu` under `root` and swaps it in. Any failure, a panic included, leaves
 /// `slot` as it was and says why.
 pub fn run(slot: &Swappable, gpu: Gpu, root: &Path) -> anyhow::Result<()> {
-    let model = model_for(gpu, root, || pinned(root, MODEL_URL))?;
+    let ((), model) = reach_then_fetch(
+        root,
+        || GpuReranker::reachable(gpu),
+        || pinned(root, MODEL_URL),
+    )?;
     upgrade(slot, gpu, root, second_run, || {
         let loaded = GpuReranker::load(gpu, &model, &cache_dir(root))?;
         prune_older(root);
@@ -152,7 +160,8 @@ pub fn run(slot: &Swappable, gpu: Gpu, root: &Path) -> anyhow::Result<()> {
 }
 
 /// One run of the work to be timed.
-type Work<'a> = &'a mut dyn FnMut() -> anyhow::Result<()>;
+#[doc(hidden)]
+pub type Work<'a> = &'a mut dyn FnMut() -> anyhow::Result<()>;
 
 /// How long the second of two runs of `work` takes: the first pays for what later ones do not.
 fn second_run(work: Work) -> anyhow::Result<Duration> {
@@ -262,13 +271,15 @@ impl SwappableEmbedder {
 }
 
 impl EmbeddingProvider for SwappableEmbedder {
-    /// A call the GPU fails, or answers with what is no vector, is the CPU's to answer, and takes
-    /// the GPU out if the CPU can: texts neither takes say nothing against the GPU.
+    /// A call the GPU fails or panics on, or answers with what is no vector, is the CPU's to
+    /// answer, and takes the GPU out if the CPU can: texts neither takes say nothing against the
+    /// GPU.
     fn embed_batch(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
         let Some((gpu, backend)) = self.current() else {
             return self.cpu.embed_batch(texts);
         };
-        if let Ok(vectors) = gpu.embed_batch(texts)
+        // A panic on the daemon's loop would end it, and the next start would bind the same GPU.
+        if let Ok(Ok(vectors)) = panic::catch_unwind(AssertUnwindSafe(|| gpu.embed_batch(texts)))
             && vectors.len() == texts.len()
             && vectors.iter().all(|v| {
                 let norm: f32 = v.iter().map(|x| x * x).sum();
@@ -290,20 +301,36 @@ impl EmbeddingProvider for SwappableEmbedder {
     }
 }
 
-/// Makes the embedder on DirectML and swaps it in. Any failure, a panic included, leaves `slot` as
-/// it was and says why.
-pub fn run_embedder(slot: &SwappableEmbedder) -> anyhow::Result<()> {
-    upgrade_embedder(slot, crate::embed::on_directml)
+/// Makes the embedder on DirectML and swaps it in, under the reranker's mark for `root`: a GPU
+/// that took the process down is left alone whichever model was on it. Any failure, a panic
+/// included, leaves `slot` as it was and says why.
+pub fn run_embedder(slot: &SwappableEmbedder, root: &Path) -> anyhow::Result<()> {
+    let (builder, (model, tokenizer)) =
+        reach_then_fetch(root, crate::embed::directml_builder, ensure_model)?;
+    upgrade_embedder(slot, root, second_run, || {
+        crate::embed::on_directml(builder, &model, &tokenizer)
+    })
 }
 
-/// What a GPU embedder is tried on before it is trusted: texts of different lengths in one run, so
-/// padding is tried too, one past the model's window, and letters outside ASCII.
-fn warm_texts() -> [String; 4] {
+/// What a GPU embedder is tried and timed on before it is trusted, each in one run: texts of
+/// different lengths, so padding is tried, one past the model's window and letters outside ASCII;
+/// notes of a middle width, as most of an index run is; and one alone behind the query prefix, as
+/// a search sends it.
+fn warm_runs(config: &ModelConfig) -> [Vec<String>; 3] {
+    let pruning = "Prune the orchard in July, while the trees are dormant. ";
+    let query = "when is the orchard pruned";
     [
-        "when is the orchard pruned".into(),
-        "Prune the orchard in July, while the trees are dormant. ".repeat(80),
-        "Zoë signs off the café's invoices on Fridays.".into(),
-        "brain".into(),
+        vec![
+            query.into(),
+            pruning.repeat(80),
+            "Zoë signs off the café's invoices on Fridays.".into(),
+            "brain".into(),
+        ],
+        vec![pruning.repeat(15); 8],
+        vec![format!(
+            "{}{query}",
+            config.query_prefix.as_deref().unwrap_or_default()
+        )],
     ]
 }
 
@@ -319,13 +346,13 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
 #[doc(hidden)]
 pub fn upgrade_embedder(
     slot: &SwappableEmbedder,
+    root: &Path,
+    mut time: impl FnMut(Work) -> anyhow::Result<Duration>,
     load: impl FnOnce() -> anyhow::Result<(Arc<dyn EmbeddingProvider>, &'static str)>,
 ) -> anyhow::Result<()> {
-    let next = panic::catch_unwind(AssertUnwindSafe(|| {
+    let next = marked(root, || {
         let (next, backend) = load()?;
-        let texts = warm_texts();
-        // All in one run, as notes are embedded, and one alone, as a search's query is.
-        for run in [&texts[..], &texts[texts.len() - 1..]] {
+        for run in &warm_runs(slot.cpu.config()) {
             let (ours, theirs) = (slot.cpu.embed_batch(run)?, next.embed_batch(run)?);
             ensure!(
                 ours.len() == theirs.len()
@@ -334,10 +361,15 @@ pub fn upgrade_embedder(
                     }),
                 "{backend} does not make the vectors the CPU makes"
             );
+            no_slower(
+                &mut time,
+                backend,
+                &mut || slot.cpu.embed_batch(run).map(drop),
+                &mut || next.embed_batch(run).map(drop),
+            )?;
         }
         Ok((next, backend))
-    }))
-    .map_err(|_| anyhow!("loading panicked"))??;
+    })?;
     *slot.gpu.write().unwrap_or_else(PoisonError::into_inner) = Some(next);
     Ok(())
 }
@@ -345,6 +377,8 @@ pub fn upgrade_embedder(
 #[cfg(test)]
 mod embedder_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use brain_platform::fs::{Privacy, write_atomic};
 
     use super::*;
 
@@ -359,7 +393,10 @@ mod embedder_tests {
         Arc::new(Says {
             vector: vector.map(<[f32]>::to_vec),
             calls: AtomicUsize::new(0),
-            config: ModelConfig::new("says".into(), 2, 512),
+            config: ModelConfig {
+                query_prefix: Some("query: ".into()),
+                ..ModelConfig::new("says".into(), 2, 512)
+            },
         })
     }
 
@@ -379,6 +416,20 @@ mod embedder_tests {
         let slot = SwappableEmbedder::new(cpu.clone());
         *slot.gpu.write().unwrap() = Some((gpu.clone(), "gpu"));
         slot
+    }
+
+    /// `upgrade_embedder` with a GPU that times as the CPU does, over a folder of its own.
+    fn upgraded(
+        slot: &SwappableEmbedder,
+        load: impl FnOnce() -> anyhow::Result<(Arc<dyn EmbeddingProvider>, &'static str)>,
+    ) -> anyhow::Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        upgrade_embedder(slot, &dir.path().join("directml"), alike, load)
+    }
+
+    fn alike(work: Work) -> anyhow::Result<Duration> {
+        work()?;
+        Ok(Duration::from_millis(5))
     }
 
     fn ask(slot: &SwappableEmbedder) -> anyhow::Result<Vec<Vec<f32>>> {
@@ -412,6 +463,56 @@ mod embedder_tests {
             ask(&slot).unwrap();
             assert_eq!(gpu.calls.load(Ordering::SeqCst), 1, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_call_the_gpu_panics_on_is_answered_by_the_cpu_and_the_gpu_is_taken_out() {
+        let slot = SwappableEmbedder::new(says(Some(&[1.0, 0.0])));
+        let panics = Odd(says(Some(&[0.0, 1.0])), |_| {
+            panic!("a made-up failure of the driver")
+        });
+        *slot.gpu.write().unwrap() = Some((Arc::new(panics), "gpu"));
+        assert_eq!(ask(&slot).unwrap(), [[1.0, 0.0], [1.0, 0.0]]);
+        assert_eq!(slot.backend(), "cpu");
+    }
+
+    #[test]
+    fn an_embedder_wrong_only_for_a_run_of_middle_width_is_not_swapped_in() {
+        // Notes of a couple of hundred tokens, eight to a run, as an index run mostly is.
+        let slot = SwappableEmbedder::new(says(Some(&[1.0, 0.0])));
+        let odd = Odd(says(Some(&[1.0, 0.0])), |v| {
+            if v.len() == 8 {
+                v[7] = vec![0.0, 1.0];
+            }
+        });
+        assert!(upgraded(&slot, || Ok((Arc::new(odd), "gpu"))).is_err());
+        assert_eq!(slot.backend(), "cpu");
+    }
+
+    #[test]
+    fn the_text_tried_alone_is_a_query_as_a_search_sends_it() {
+        /// Keeps the texts it was given on their own.
+        struct Alone(Arc<Says>, Arc<std::sync::Mutex<Vec<String>>>);
+        impl EmbeddingProvider for Alone {
+            fn embed_batch(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
+                if let [one] = texts {
+                    self.1.lock().unwrap().push(one.clone());
+                }
+                self.0.embed_batch(texts)
+            }
+            fn config(&self) -> &ModelConfig {
+                self.0.config()
+            }
+        }
+        let asked = Arc::default();
+        let slot = SwappableEmbedder::new(says(Some(&[1.0, 0.0])));
+        let gpu = Alone(says(Some(&[1.0, 0.0])), Arc::clone(&asked));
+        upgraded(&slot, || Ok((Arc::new(gpu), "gpu"))).unwrap();
+        let asked = asked.lock().unwrap();
+        assert!(
+            !asked.is_empty() && asked.iter().all(|a| a.starts_with("query: ")),
+            "{asked:?}"
+        );
     }
 
     /// Answers as `Says` does, one vector short, or with another vector for a text on its own.
@@ -449,7 +550,7 @@ mod embedder_tests {
                 v[0] = vec![0.0, 1.0];
             }
         });
-        assert!(upgrade_embedder(&slot, || Ok((Arc::new(odd), "gpu"))).is_err());
+        assert!(upgraded(&slot, || Ok((Arc::new(odd), "gpu"))).is_err());
         assert_eq!(slot.backend(), "cpu");
     }
 
@@ -464,7 +565,7 @@ mod embedder_tests {
     #[test]
     fn an_embedder_that_agrees_with_the_cpu_is_swapped_in() {
         let slot = SwappableEmbedder::new(says(Some(&[1.0, 0.0])));
-        upgrade_embedder(&slot, || Ok((says(Some(&[0.9999, 0.01])), "gpu"))).unwrap();
+        upgraded(&slot, || Ok((says(Some(&[0.9999, 0.01])), "gpu"))).unwrap();
         assert_eq!(slot.backend(), "gpu");
     }
 
@@ -481,7 +582,7 @@ mod embedder_tests {
         ] {
             let slot = SwappableEmbedder::new(says(Some(&[1.0, 0.0])));
             assert!(
-                upgrade_embedder(&slot, || Ok((says(Some(wrong)), "gpu"))).is_err(),
+                upgraded(&slot, || Ok((says(Some(wrong)), "gpu"))).is_err(),
                 "{wrong:?}"
             );
             assert_eq!(slot.backend(), "cpu", "{wrong:?}");
@@ -491,10 +592,158 @@ mod embedder_tests {
     #[test]
     fn an_embedder_that_fails_to_load_to_run_or_panics_leaves_the_cpu() {
         let slot = SwappableEmbedder::new(says(Some(&[1.0, 0.0])));
-        assert!(upgrade_embedder(&slot, || Err(anyhow!("no gpu"))).is_err());
-        assert!(upgrade_embedder(&slot, || Ok((says(None), "gpu"))).is_err());
-        assert!(upgrade_embedder(&slot, || panic!("a made-up failure of DirectML")).is_err());
+        assert!(upgraded(&slot, || Err(anyhow!("no gpu"))).is_err());
+        assert!(upgraded(&slot, || Ok((says(None), "gpu"))).is_err());
+        assert!(upgraded(&slot, || panic!("a made-up failure of DirectML")).is_err());
         assert_eq!(slot.backend(), "cpu");
+    }
+
+    /// Who embedded how many texts, for a timer that goes by it and not by a clock.
+    type Log = Arc<std::sync::Mutex<Vec<(&'static str, usize)>>>;
+
+    /// Answers as `Says` does, keeps who was asked for how many, and fails a call `fails` picks by
+    /// what was kept before it.
+    struct Logged(&'static str, Arc<Says>, Log, Fails);
+
+    impl EmbeddingProvider for Logged {
+        fn embed_batch(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
+            let mut log = self.2.lock().unwrap();
+            log.push((self.0, texts.len()));
+            anyhow::ensure!(!(self.3)(&log), "{} is made to fail", self.0);
+            self.1.embed_batch(texts)
+        }
+
+        fn config(&self) -> &ModelConfig {
+            self.1.config()
+        }
+    }
+
+    /// Whether a call is made to fail, by who has embedded what so far.
+    type Fails = fn(&[(&str, usize)]) -> bool;
+
+    const NEVER: Fails = |_| false;
+
+    /// Upgrades a CPU to a GPU that agrees with it, timed by `ms`: what the run of so many texts
+    /// takes on the one asked, or none where it cannot be timed.
+    fn raced(
+        fails: [Fails; 2],
+        ms: impl Fn(&str, usize) -> Option<u64>,
+    ) -> (anyhow::Result<()>, &'static str, Log) {
+        let log = Log::default();
+        let one = |name, fails| {
+            let says = says(Some(&[1.0, 0.0]));
+            Arc::new(Logged(name, says, log.clone(), fails))
+        };
+        let slot = SwappableEmbedder::new(one("cpu", fails[0]));
+        let gpu = one("gpu", fails[1]);
+        let dir = tempfile::tempdir().unwrap();
+        let timed = log.clone();
+        let said = upgrade_embedder(
+            &slot,
+            &dir.path().join("directml"),
+            |work: Work| {
+                work()?;
+                let (who, texts) = *timed.lock().unwrap().last().unwrap();
+                Ok(Duration::from_millis(ms(who, texts).context("no clock")?))
+            },
+            || Ok((gpu, "gpu")),
+        );
+        (said, slot.backend(), log)
+    }
+
+    #[test]
+    fn a_gpu_embedder_no_slower_on_every_run_is_swapped_in() {
+        for gpu_ms in [1, 5] {
+            let (said, backend, log) = raced([NEVER, NEVER], |who, _| {
+                Some(if who == "cpu" { 5 } else { gpu_ms })
+            });
+            said.unwrap();
+            assert_eq!(backend, "gpu", "{gpu_ms}");
+            // Each run: made by both to be compared, then by each in turn to be timed.
+            let each = |texts| [("cpu", texts), ("gpu", texts)].repeat(2);
+            assert_eq!(*log.lock().unwrap(), [each(4), each(8), each(1)].concat());
+        }
+    }
+
+    #[test]
+    fn a_gpu_embedder_slower_on_any_one_run_is_not_swapped_in() {
+        for slow in [4, 8, 1] {
+            let (said, backend, _) = raced([NEVER, NEVER], |who, texts| {
+                Some(if who == "gpu" && texts == slow { 6 } else { 5 })
+            });
+            let why = format!("{:#}", said.unwrap_err());
+            assert!(why.starts_with("gpu is slower than the CPU: "), "{why}");
+            assert_eq!(backend, "cpu", "{slow}");
+        }
+    }
+
+    #[test]
+    fn a_gpu_embedder_that_cannot_be_timed_is_not_swapped_in() {
+        // The second time the one asked embeds the batch is the one that is timed.
+        let cpu_fails: Fails = |log| log.iter().filter(|c| **c == ("cpu", 4)).count() == 2;
+        let gpu_fails: Fails = |log| {
+            log.last() == Some(&("gpu", 4)) && log.iter().filter(|c| c.0 == "gpu").count() > 1
+        };
+        for (fails, untimed, whose) in [
+            ([NEVER, NEVER], "cpu", "timing the CPU"),
+            ([NEVER, NEVER], "gpu", "timing gpu"),
+            ([cpu_fails, NEVER], "", "timing the CPU"),
+            ([NEVER, gpu_fails], "", "timing gpu"),
+        ] {
+            let (said, backend, _) = raced(fails, |who, _| (who != untimed).then_some(5));
+            let why = format!("{:#}", said.unwrap_err());
+            assert!(why.starts_with(whose), "{why}");
+            assert_eq!(backend, "cpu");
+        }
+    }
+
+    #[test]
+    fn a_mark_left_in_place_keeps_the_embedder_on_the_cpu() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("directml");
+        let left = mark(&root);
+        write_atomic(
+            dir.path(),
+            Path::new(left.file_name().unwrap()),
+            b"",
+            Privacy::Normal,
+        )
+        .unwrap();
+        let slot = SwappableEmbedder::new(says(Some(&[1.0, 0.0])));
+        // Neither asked of DirectML nor loaded.
+        let asked = run_embedder(&slot, &root);
+        let loaded = upgrade_embedder(&slot, &root, alike, || panic!("loaded over a mark"));
+        for said in [asked, loaded] {
+            let why = format!("{:#}", said.unwrap_err());
+            assert!(why.contains(&left.display().to_string()), "{why}");
+        }
+        assert_eq!(slot.backend(), "cpu");
+    }
+
+    #[test]
+    fn the_mark_is_there_while_the_embedder_loads_and_runs_and_gone_after() {
+        /// Says whether the mark was there each time it ran.
+        struct Looks(Arc<Says>, std::path::PathBuf);
+        impl EmbeddingProvider for Looks {
+            fn embed_batch(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
+                assert!(self.1.exists(), "the warm-up ran unmarked");
+                self.0.embed_batch(texts)
+            }
+            fn config(&self) -> &ModelConfig {
+                self.0.config()
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("directml");
+        let slot = SwappableEmbedder::new(says(Some(&[1.0, 0.0])));
+        let said = upgrade_embedder(&slot, &root, alike, || {
+            assert!(mark(&root).exists(), "the load ran unmarked");
+            let gpu = Looks(says(Some(&[1.0, 0.0])), mark(&root));
+            Ok((Arc::new(gpu), "gpu"))
+        });
+        said.unwrap();
+        assert_eq!(slot.backend(), "gpu");
+        assert!(!mark(&root).exists(), "the mark is left");
     }
 }
 
@@ -606,7 +855,11 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("directml");
-        let asked = model_for(Gpu::DirectMl, &root, || pinned(&root, "file:///nowhere"));
+        let asked = reach_then_fetch(
+            &root,
+            || GpuReranker::reachable(Gpu::DirectMl),
+            || pinned(&root, "file:///nowhere"),
+        );
         assert!(asked.is_err());
         assert!(!root.exists());
     }
@@ -758,7 +1011,11 @@ mod tests {
         assert!(why.contains(&mark(&root).display().to_string()), "{why}");
         assert_eq!(slot.backend(), "cpu");
         // Not so much as asked whether it can be reached, and nothing fetched for it.
-        let asked = model_for(Gpu::CoreMl, &root, || panic!("fetched over a mark"));
+        let asked = reach_then_fetch(
+            &root,
+            || -> anyhow::Result<()> { panic!("asked of the GPU over a mark") },
+            || -> anyhow::Result<()> { panic!("fetched over a mark") },
+        );
         let why = format!("{:#}", asked.unwrap_err());
         assert!(why.contains(&mark(&root).display().to_string()), "{why}");
         assert!(mark(&root).exists(), "the mark stays for the next start");
@@ -821,11 +1078,18 @@ mod tests {
     fn no_mark_is_held_while_the_model_is_fetched() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("coreml");
-        let got = model_for(Gpu::CoreMl, &root, || {
-            assert!(!mark(&root).exists(), "fetching under a mark");
-            Ok(PathBuf::from("fetched"))
-        });
-        assert_eq!(got.unwrap(), Path::new("fetched"));
+        let got = reach_then_fetch(
+            &root,
+            || {
+                assert!(mark(&root).exists(), "reaching the GPU unmarked");
+                Ok("reached")
+            },
+            || {
+                assert!(!mark(&root).exists(), "fetching under a mark");
+                Ok("fetched")
+            },
+        );
+        assert_eq!(got.unwrap(), ("reached", "fetched"));
     }
 
     #[test]
@@ -833,7 +1097,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(&dir.path().join("models"), b"a file where the folder goes");
         let root = dir.path().join("models/coreml");
-        let got = model_for(Gpu::CoreMl, &root, || panic!("went on without a mark"));
+        let got = reach_then_fetch(
+            &root,
+            || -> anyhow::Result<()> { panic!("went on without a mark") },
+            || Ok(()),
+        );
         assert!(got.is_err());
     }
 

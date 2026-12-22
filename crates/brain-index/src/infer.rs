@@ -128,7 +128,7 @@ pub struct HostStatus {
     /// before this field says nothing.
     #[serde(default)]
     pub rerank_backend: String,
-    /// What embeds now: `cpu`, or `directml-gpu(b1)`. A host from before this field says nothing.
+    /// What embeds now: `cpu`, or `directml-gpu`. A host from before this field says nothing.
     #[serde(default)]
     pub embed_backend: String,
     pub embed_calls: usize,

@@ -279,7 +279,7 @@ impl Reranker for LocalReranker {
     }
 }
 
-pub(crate) const DIRECTML_BACKEND: &str = "directml-gpu(b1)";
+const DIRECTML_BACKEND: &str = "directml-gpu(b1)";
 
 /// DirectML on a GPU, and of two the faster.
 pub(crate) fn directml() -> ep::ExecutionProviderDispatch {
