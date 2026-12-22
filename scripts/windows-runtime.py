@@ -74,7 +74,7 @@ def main():
     if folder / "brain.exe" not in code:
         sys.exit(f"windows-runtime.py: there is no brain.exe in {folder}")
     wrong = [
-        f"windows-runtime.py: {path.relative_to(folder).as_posix()} loads {name}, which Windows does not bring"
+        f"windows-runtime.py: {path.relative_to(folder).as_posix()} loads {name}, which is not named as part of Windows"
         for path in code
         for name in imports(path)
         if name.lower() not in WINDOWS and not name.lower().startswith(WINDOWS_SETS)
