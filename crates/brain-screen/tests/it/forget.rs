@@ -32,7 +32,11 @@ fn plain_pages(o: &Opened) -> Vec<u8> {
 /// Every page in the store's WAL, decrypted: a 32 byte header, then frames of a 24 byte header
 /// (the page number first) and a page.
 fn plain_wal(o: &Opened) -> Vec<u8> {
-    let bytes = std::fs::read(file(&o.dirs).with_extension("db-wal")).unwrap_or_default();
+    let bytes = match std::fs::read(file(&o.dirs).with_extension("db-wal")) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => panic!("reading the WAL: {e}"),
+    };
     let frames = bytes.get(32..).unwrap_or_default().chunks(24 + PAGE);
     frames
         .flat_map(|frame| {
@@ -86,7 +90,24 @@ fn a_delete_removes_segments_and_marks_in_its_span() {
     o.store.open_segment(&segment("open", "", 400)).unwrap();
     let after = o.store.open_segment(&segment("after", "", 600)).unwrap();
     o.store.close_segment(after, 700).unwrap();
-    for at in [150, 300, 450, 650] {
+    // The span's edges: a segment that ends at its start and one that starts at its end stay,
+    // and so does a mark at its end; a segment with no length at its start goes.
+    let ends_at_from = o
+        .store
+        .open_segment(&segment("ends at from", "", 280))
+        .unwrap();
+    o.store.close_segment(ends_at_from, 300).unwrap();
+    let starts_at_to = o
+        .store
+        .open_segment(&segment("starts at to", "", 500))
+        .unwrap();
+    o.store.close_segment(starts_at_to, 520).unwrap();
+    let no_length = o
+        .store
+        .open_segment(&segment("no length", "", 300))
+        .unwrap();
+    o.store.close_segment(no_length, 300).unwrap();
+    for at in [150, 300, 450, 500, 650] {
         mark(&o, at);
     }
 
@@ -100,7 +121,7 @@ fn a_delete_removes_segments_and_marks_in_its_span() {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(titles, ["before", "after"]);
+    assert_eq!(titles, ["before", "ends at from", "starts at to", "after"]);
     let marks: Vec<i64> = conn
         .prepare("SELECT at FROM screen_marks ORDER BY at")
         .unwrap()
@@ -108,7 +129,7 @@ fn a_delete_removes_segments_and_marks_in_its_span() {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(marks, [150, 650]);
+    assert_eq!(marks, [150, 500, 650]);
 
     // One transaction: a mark that cannot go keeps every segment too.
     conn.execute_batch(
@@ -117,8 +138,8 @@ fn a_delete_removes_segments_and_marks_in_its_span() {
     )
     .unwrap();
     assert!(o.store.delete_range(0, 1_000).is_err());
-    assert_eq!(count(&conn, "SELECT count(*) FROM screen_segments"), 2);
-    assert_eq!(count(&conn, "SELECT count(*) FROM screen_marks"), 2);
+    assert_eq!(count(&conn, "SELECT count(*) FROM screen_segments"), 4);
+    assert_eq!(count(&conn, "SELECT count(*) FROM screen_marks"), 3);
     assert!(!o.store.purge_pending().unwrap());
 
     assert!(o.store.delete_range(10, 5).is_err());
@@ -129,7 +150,7 @@ fn a_delete_reaches_the_bytes() {
     let o = open();
     let id = o
         .store
-        .open_segment(&segment("pelican canary title", "", 100))
+        .open_segment(&segment("pelican canary in the file", "", 100))
         .unwrap();
     o.store.close_segment(id, 160).unwrap();
     raw(&o)
@@ -137,23 +158,23 @@ fn a_delete_reaches_the_bytes() {
         .unwrap();
     assert!(
         holds(&plain_pages(&o), CANARY),
-        "the decryption reads the row before its delete"
+        "the decryption reads the file before the delete"
     );
-    let reader = hold_read(&o);
-    o.store
-        .set_setting("written", "after the checkpoint, into the WAL")
+    let id = o
+        .store
+        .open_segment(&segment("pelican canary in the WAL", "", 200))
         .unwrap();
+    o.store.close_segment(id, 260).unwrap();
     assert!(
-        holds(&plain_wal(&o), b"into the WAL"),
-        "the decryption reads the WAL"
+        holds(&plain_wal(&o), CANARY),
+        "the decryption reads the WAL before the delete"
     );
-    drop(reader);
 
     o.store.delete_range(0, 1_000).unwrap();
 
     assert!(!o.store.purge_pending().unwrap());
-    assert!(!holds(&plain_pages(&o), CANARY), "the title is in the file");
-    assert!(!holds(&plain_wal(&o), CANARY), "the title is in the WAL");
+    assert!(!holds(&plain_pages(&o), CANARY), "a title is in the file");
+    assert!(!holds(&plain_wal(&o), CANARY), "a title is in the WAL");
 }
 
 #[test]
@@ -163,7 +184,12 @@ fn a_checkpoint_a_reader_blocks_leaves_a_purge_row() {
     o.store.close_segment(id, 160).unwrap();
 
     let reader = hold_read(&o);
+    let began = std::time::Instant::now();
     o.store.delete_range(0, 1_000).unwrap();
+    // Its tries wait for no lock: about a second in all, where a 5 second wait on each would
+    // take near a minute.
+    let took = began.elapsed();
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
     assert!(o.store.purge_pending().unwrap());
     assert_eq!(count(&reader, "SELECT count(*) FROM screen_segments"), 1);
 
@@ -181,9 +207,39 @@ fn a_checkpoint_a_reader_blocks_leaves_a_purge_row() {
 #[test]
 fn nothing_deleted_leaves_no_purge_row() {
     let o = open();
+    // A reader keeps the checkpoint from finishing, so a purge row written here would stay.
+    let reader = hold_read(&o);
+    o.store.set_setting("k", "v").unwrap();
+    o.store.delete_range(5_000, 6_000).unwrap();
+    assert_eq!(o.store.expire(0).unwrap(), 0);
+    assert!(!o.store.purge_pending().unwrap());
+    drop(reader);
+}
+
+#[test]
+fn a_checkpoint_finishes_when_the_reader_leaves() {
+    let o = open();
+    let id = o.store.open_segment(&segment("pelican", "", 100)).unwrap();
+    o.store.close_segment(id, 160).unwrap();
+    let reader = hold_read(&o);
+    let leaves = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(reader);
+    });
     o.store.delete_range(0, 1_000).unwrap();
-    assert_eq!(o.store.expire(1_000).unwrap(), 0);
-    assert_eq!(count(&raw(&o), "SELECT count(*) FROM screen_purges"), 0);
+    leaves.join().unwrap();
+    assert!(!o.store.purge_pending().unwrap());
+}
+
+#[test]
+fn a_purge_id_is_never_used_twice() {
+    let o = open();
+    let conn = raw(&o);
+    let insert = "INSERT INTO screen_purges (requested_at) VALUES (1) RETURNING id";
+    let first: i64 = conn.query_row(insert, [], |r| r.get(0)).unwrap();
+    conn.execute("DELETE FROM screen_purges", []).unwrap();
+    let second: i64 = conn.query_row(insert, [], |r| r.get(0)).unwrap();
+    assert!(second > first, "{second} after {first}");
 }
 
 #[test]
@@ -191,36 +247,55 @@ fn expiry_removes_segments_after_90_days() {
     let o = open();
     let now = 400 * DAY;
     let keep = 90 * DAY;
-    let old = o
-        .store
-        .open_segment(&segment("old", "", now - 91 * DAY))
-        .unwrap();
-    o.store.close_segment(old, now - 91 * DAY + 60).unwrap();
-    let recent = o
-        .store
-        .open_segment(&segment("recent", "", now - 89 * DAY))
-        .unwrap();
-    o.store.close_segment(recent, now - 89 * DAY + 60).unwrap();
-    // An open segment is the one being written; expiry leaves it to close first.
+    let closed = |title: &str, at: i64| {
+        let id = o.store.open_segment(&segment(title, "", at)).unwrap();
+        o.store.close_segment(id, at + 60).unwrap();
+    };
+    closed("old", now - 91 * DAY);
+    closed("recent", now - 89 * DAY);
+    // A segment left open by a daemon that died goes by its start; the one being written stays.
     o.store
-        .open_segment(&segment("open", "", now - 100 * DAY))
+        .open_segment(&segment("left open", "", now - 100 * DAY))
+        .unwrap();
+    o.store
+        .open_segment(&segment("being written", "", now - 60))
         .unwrap();
     mark(&o, now - 91 * DAY);
     mark(&o, now - DAY);
 
-    assert_eq!(o.store.expire(now - keep).unwrap(), 1);
+    assert_eq!(o.store.expire(now - keep).unwrap(), 2);
 
     let conn = raw(&o);
-    assert_eq!(count(&conn, "SELECT count(*) FROM screen_segments"), 2);
-    assert_eq!(
-        count(
-            &conn,
-            "SELECT count(*) FROM screen_segments WHERE title = 'old'"
-        ),
-        0
-    );
+    let titles: Vec<String> = conn
+        .prepare("SELECT title FROM screen_segments ORDER BY started_at")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(titles, ["recent", "being written"]);
     assert_eq!(count(&conn, "SELECT count(*) FROM screen_marks"), 1);
     assert!(!o.store.purge_pending().unwrap());
+}
+
+#[test]
+fn a_segment_left_open_closes_where_it_began() {
+    let o = open();
+    let left = o.store.open_segment(&segment("left", "", 100)).unwrap();
+    let done = o.store.open_segment(&segment("done", "", 200)).unwrap();
+    o.store.close_segment(done, 260).unwrap();
+
+    assert_eq!(o.store.close_left_open().unwrap(), 1);
+    assert_eq!(o.store.close_left_open().unwrap(), 0);
+
+    let ends: Vec<(i64, Option<i64>)> = raw(&o)
+        .prepare("SELECT id, ended_at FROM screen_segments ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(ends, [(left, Some(100)), (done, Some(260))]);
 }
 
 #[test]
@@ -229,17 +304,18 @@ fn the_screen_folder_is_out_of_backups() {
     let dir = o.dirs.data.join(brain_index::files::SCREEN_DIR);
     if cfg!(target_os = "macos") {
         assert!(excluded(&dir), "{} is in backups", dir.display());
-        assert!(!excluded(&o.dirs.data), "the data folder is excluded too");
+        assert!(!excluded(&o.dirs.data), "the data folder is marked too");
     }
 }
 
-/// What `tmutil` says of `path`: `[Excluded]` when it is kept out of backups.
+/// Whether `path` carries the sticky backup mark `tmutil addexclusion` sets. The mark itself is
+/// read, not `tmutil isexcluded`, which also answers yes under a folder macOS leaves out, as the
+/// temporary folder a test runs in.
 fn excluded(path: &Path) -> bool {
-    let out = std::process::Command::new("/usr/bin/tmutil")
-        .arg("isexcluded")
+    let out = std::process::Command::new("/usr/bin/xattr")
         .arg(path)
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
-    String::from_utf8_lossy(&out.stdout).contains("[Excluded]")
+    String::from_utf8_lossy(&out.stdout).contains("com.apple.metadata:com_apple_backup_excludeItem")
 }

@@ -1,8 +1,6 @@
 //! The one door to the screen store, `files::SCREEN`: no other file names it. The port's store,
 //! without its text, link, client and change tables, keyed from the system's secret store.
 
-use std::path::PathBuf;
-
 use anyhow::{Context, bail};
 use brain_index::db::{self, Migrations};
 use brain_index::files;
@@ -30,9 +28,6 @@ pub const MIGRATIONS: &Migrations = &Migrations {
 /// of a segment to its caller: segments are written, and read by no door.
 pub struct Store {
     conn: Connection,
-    /// The file and its key, for the second connection a checkpoint runs on.
-    path: PathBuf,
-    key: Zeroizing<Vec<u8>>,
 }
 
 impl Store {
@@ -56,7 +51,7 @@ impl Store {
                 .with_context(|| format!("keeping {} out of backups", dir.display()))?;
         }
         let conn = db::open_keyed(&path, MIGRATIONS, &key)?;
-        Ok(Store { conn, path, key })
+        Ok(Store { conn })
     }
 
     pub fn setting(&self, key: &str) -> rusqlite::Result<Option<String>> {

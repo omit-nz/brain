@@ -393,7 +393,7 @@ fn a_store_that_cannot_be_read_is_paused_and_off() {
 fn the_store_has_no_text_link_client_or_change_table() {
     let o = open();
     let tables: Vec<String> = raw(&o)
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
         .unwrap()
         .query_map([], |r| r.get(0))
         .unwrap()
