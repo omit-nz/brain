@@ -1128,7 +1128,7 @@ fn a_copy_of_the_addressees_own_ask_is_no_answer() {
     );
     assert!(said.contains("copied to lane-bo"), "{said}");
     // With the original gone, only the copy speaks to bo.
-    let original = said.lines().next().unwrap().trim();
+    let original = h.post_path(&said);
     fs::remove_file(h.vault.path().join(original)).unwrap();
     tick(&h, "2026-12-06T07:24:36Z");
     let slips = slips_in(&h, "slips-inbox");
@@ -1164,7 +1164,7 @@ fn a_copy_is_no_post_against_unanswered() {
         ],
     );
     assert!(said.contains("copied to lane-bo"), "{said}");
-    let original = said.lines().next().unwrap().trim();
+    let original = h.post_path(&said);
     fs::remove_file(h.vault.path().join(original)).unwrap();
     assert_eq!(
         tick(&h, "2026-12-06T07:24:36Z").trim(),
@@ -1185,12 +1185,12 @@ fn a_copy_is_no_post_against_unanswered() {
 fn an_answered_ask_stays_shown_after_the_answer_goes() {
     let h = home();
     slips_room(&h, "slips-inbox");
-    let answer = asked_and_answered(&h, "lane-bo", "ana", ANSWER);
+    let answer = h.post_path(&asked_and_answered(&h, "lane-bo", "ana", ANSWER));
     assert_eq!(
         tick(&h, "2026-12-06T07:24:36Z").trim(),
         "0 unread asks posted"
     );
-    fs::remove_file(h.vault.path().join(answer.trim())).unwrap();
+    fs::remove_file(h.vault.path().join(answer)).unwrap();
     assert_eq!(
         tick(&h, "2026-12-06T17:52:36Z").trim(),
         "0 unread asks posted"

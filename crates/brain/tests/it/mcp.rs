@@ -3022,7 +3022,7 @@ fn report_slip_records_and_lists() {
         "bo",
         "For ana: the export is in.",
     ]);
-    let rel = posted.lines().next().unwrap().to_string();
+    let rel = h.post_path(&posted);
     let before = snapshot(h.vault.path());
     let mut m = Mcp::start(&h);
     let args = json!({"room": "lane-bo", "post": rel, "owes": "ana", "what": "never answered"});
@@ -3084,7 +3084,7 @@ fn report_slip_on_a_copy_keeps_the_ask_and_refuses_a_post_with_no_id() {
         "For ana: the export is in.",
     ]);
     assert!(posted.contains("copied to lane-ana"), "{posted}");
-    let ask = posted.lines().next().unwrap().to_string();
+    let ask = h.post_path(&posted);
     let copy_id = fs::read_dir(h.vault.path().join("rooms/lane-ana"))
         .unwrap()
         .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
