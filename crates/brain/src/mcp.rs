@@ -474,10 +474,18 @@ impl Running {
         Runs(self)
     }
 
-    /// Lets no new call start, and waits at most `bound` for the running ones to end.
+    /// Lets no new call start, says so on stderr, and waits at most `bound` for the running ones
+    /// to end. The line comes only once no call can start, so a test that sends a call on reading
+    /// it knows that call is held; it is written with the lock let go, so a slow stderr cannot hold
+    /// up a call that is finishing. The client may have taken stderr with it, which is no reason
+    /// to stop.
     fn close(&self, bound: Duration) {
-        let mut now = self.now();
-        now.1 = true;
+        self.now().1 = true;
+        let _ = writeln!(
+            std::io::stderr(),
+            "brain: the app that started this server has gone; finishing the calls running"
+        );
+        let now = self.now();
         let _ = self.changed.wait_timeout_while(now, bound, |now| now.0 > 0);
     }
 }
@@ -2279,12 +2287,6 @@ pub fn run(
     let ending = Arc::downgrade(&state);
     brain_platform::process::end_with_parent(brain_platform::process::PARENT_EVERY, move || {
         if let Some(state) = ending.upgrade() {
-            // Said before anything waits, so a test knows the server is closing. The client may
-            // have taken stderr with it, which is no reason to stop.
-            let _ = writeln!(
-                std::io::stderr(),
-                "brain: the app that started this server has gone; finishing the calls running"
-            );
             state.running.close(LAST_CALLS_WAIT);
             state.records.flush();
         }
