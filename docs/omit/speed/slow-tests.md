@@ -93,7 +93,7 @@ Seconds in one baseline run on main, https://github.com/omit-nz/brain/actions/ru
 ## Risk
 
 - Eight tests at once can upset a test that depends on timing. All ten full runs at eight threads with the fix passed on Linux. `mcp::no_tool_can_flood_a_session` took up to 38 s there, and nextest stops a test at 120 s.
-- The compile cache does not notice a profile change, so each job rebuilds the regex crates and what uses them until `Cargo.lock` next changes. Builds before the tests took about 15 to 20 s longer on Linux; the numbers above do not include that.
+- The compile cache does not notice a profile change, so each job rebuilds the regex crates and what uses them until `Cargo.lock` next changes. The two builds together took about 26 s longer on Linux, which the numbers above do not include: until then the 4.4 min is nearer 4.
 - The merge gate is as it was: same jobs, same conditions, same required checks.
 
 Extra macOS or Windows jobs this asks for: none.
