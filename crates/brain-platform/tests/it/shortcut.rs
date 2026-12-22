@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use brain_platform::gui::{
-    Face, Key, Shortcut, Step, act, claim, counts, mask, refusal, x11_session,
+    Face, KEYS, Key, Shortcut, Step, act, claim, counts, mask, refusal, x11_session,
 };
 use global_hotkey::hotkey::{Code, HotKey};
 use global_hotkey::{Error, HotKeyState};
@@ -42,12 +42,13 @@ fn the_shortcut_registers() {
         },
     );
     assert_eq!(got, (Shortcut::Held, Some("manager")));
-    let want = if cfg!(target_os = "macos") {
-        "control+alt+meta+KeyK"
+    let (want, named) = if cfg!(target_os = "macos") {
+        ("control+alt+meta+KeyK", "Control+Option+Command+K")
     } else {
-        "shift+control+alt+KeyK"
+        ("shift+control+alt+KeyK", "Control+Alt+Shift+K")
     };
     assert_eq!(asked.as_deref(), Some(want));
+    assert_eq!(KEYS, named, "the menu names another key");
 }
 
 #[test]
