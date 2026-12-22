@@ -404,6 +404,21 @@ fn warm_runs(config: &ModelConfig) -> [Vec<String>; 3] {
     ]
 }
 
+/// Queries of a new width each call, as searches are. The runs above are timed at a shape met
+/// twice before, and a GPU can be much slower at one it has not met.
+fn new_widths<'a>(
+    embedder: &'a dyn EmbeddingProvider,
+    prefix: &'a str,
+) -> impl FnMut() -> anyhow::Result<()> + 'a {
+    // In words, past the width of the query compared above.
+    let mut words = 16;
+    move || {
+        words += 1;
+        let query = format!("{prefix}{}", "orchard ".repeat(words));
+        embedder.embed_batch(&[query]).map(drop)
+    }
+}
+
 /// How close a GPU's vector must be to the CPU's for the same text. Vectors already in the index
 /// were made on the CPU, and are compared with what this one makes.
 const SAME_VECTOR: f32 = 0.999;
@@ -431,6 +446,13 @@ pub fn upgrade_embedder(
             Ok((run, ours, took.context("timing the CPU")?))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
+    let prefix = slot
+        .cpu
+        .config()
+        .query_prefix
+        .as_deref()
+        .unwrap_or_default();
+    let cpu_new = time(&mut new_widths(&*slot.cpu, prefix)).context("timing the CPU")?;
     let next = marked(root, EMBED_LOAD, || {
         let (next, backend) = load()?;
         for (run, ours, took) in &tried {
@@ -446,6 +468,7 @@ pub fn upgrade_embedder(
                 next.embed_batch(run).map(drop)
             })?;
         }
+        no_slower(&mut time, backend, cpu_new, &mut new_widths(&*next, prefix))?;
         Ok((next, backend))
     })?;
     *slot.gpu.write().unwrap_or_else(PoisonError::into_inner) = Some(next);
@@ -591,6 +614,9 @@ mod embedder_tests {
             !asked.is_empty() && asked.iter().all(|a| a.starts_with("query: ")),
             "{asked:?}"
         );
+        // The last is the one of a new width: past the width of the one compared.
+        let words = |at: Option<&String>| at.unwrap().split_whitespace().count();
+        assert!(words(asked.last()) > words(asked.first()), "{asked:?}");
     }
 
     /// Answers as `Says` does, one vector short, or with another vector for a text on its own.
@@ -738,7 +764,11 @@ mod embedder_tests {
             said.unwrap();
             assert_eq!(backend, "gpu", "{gpu_ms}");
             // Each run is made to be compared and again to be timed: all of the CPU's, then the GPU's.
-            let all = |who| [4, 8, 1].map(|texts| [(who, texts); 2]).concat();
+            // Then one query of a new width.
+            let all = |who| {
+                let runs = [4, 8, 1].map(|texts| [(who, texts); 2]).concat();
+                [runs, vec![(who, 1)]].concat()
+            };
             assert_eq!(*log.lock().unwrap(), [all("cpu"), all("gpu")].concat());
         }
     }
@@ -755,6 +785,61 @@ mod embedder_tests {
         }
     }
 
+    /// Adds what a call costs to a clock: `.2` at a shape not met before, else `.3`.
+    struct Costs(
+        Arc<Says>,
+        Arc<AtomicUsize>,
+        usize,
+        usize,
+        std::sync::Mutex<Vec<(usize, usize)>>,
+    );
+
+    impl EmbeddingProvider for Costs {
+        fn embed_batch(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
+            let width = texts.iter().map(String::len).max().unwrap_or(0);
+            let shape = (texts.len(), width);
+            let mut met = self.4.lock().unwrap();
+            let cost = if met.contains(&shape) { self.3 } else { self.2 };
+            met.push(shape);
+            self.1.fetch_add(cost, Ordering::SeqCst);
+            self.0.embed_batch(texts)
+        }
+        fn config(&self) -> &ModelConfig {
+            self.0.config()
+        }
+    }
+
+    #[test]
+    fn a_gpu_slow_at_each_new_width_is_not_swapped_in() {
+        let clock = Arc::new(AtomicUsize::new(0));
+        let one = |new, met| {
+            let says = says(Some(&[1.0, 0.0]));
+            Arc::new(Costs(
+                says,
+                Arc::clone(&clock),
+                new,
+                met,
+                Default::default(),
+            ))
+        };
+        let slot = SwappableEmbedder::new(one(5, 5));
+        let gpu = one(100, 1);
+        let dir = tempfile::tempdir().unwrap();
+        let second = |work: Work| {
+            work()?;
+            let at = clock.load(Ordering::SeqCst);
+            work()?;
+            let took = clock.load(Ordering::SeqCst) - at;
+            Ok(Duration::from_millis(took as u64))
+        };
+        let said = upgrade_embedder(&slot, &dir.path().join("directml"), second, || {
+            Ok((gpu, "gpu"))
+        });
+        let why = format!("{:#}", said.unwrap_err());
+        assert!(why.starts_with("gpu is slower than the CPU: "), "{why}");
+        assert_eq!(slot.backend(), "cpu");
+    }
+
     #[test]
     fn a_gpu_embedder_that_cannot_be_timed_is_not_swapped_in() {
         // The second time the one asked embeds the batch is the one that is timed.
@@ -762,7 +847,15 @@ mod embedder_tests {
         let gpu_fails: Fails = |log| {
             log.last() == Some(&("gpu", 4)) && log.iter().filter(|c| c.0 == "gpu").count() > 1
         };
+        let cpu_fails_new: Fails = |log| {
+            log.last() == Some(&("cpu", 1)) && log.iter().filter(|c| **c == ("cpu", 1)).count() == 3
+        };
+        let gpu_fails_new: Fails = |log| {
+            log.last() == Some(&("gpu", 1)) && log.iter().filter(|c| **c == ("gpu", 1)).count() == 3
+        };
         for (fails, untimed, whose) in [
+            ([cpu_fails_new, NEVER], "", "timing the CPU"),
+            ([NEVER, gpu_fails_new], "", "timing gpu"),
             ([NEVER, NEVER], "cpu", "timing the CPU"),
             ([NEVER, NEVER], "gpu", "timing gpu"),
             ([cpu_fails, NEVER], "", "timing the CPU"),
