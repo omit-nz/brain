@@ -1580,6 +1580,18 @@ mod tests {
         assert_eq!(events.len(), 2);
     }
 
+    /// The wait is a minute, so only one that goes on with nobody left to report can take half.
+    #[test]
+    fn a_watcher_that_is_gone_ends_the_wait() {
+        let (tx, rx) = mpsc::channel();
+        drop(tx);
+        let mut events = Vec::new();
+        let minute = Duration::from_secs(60);
+        let started = Instant::now();
+        assert!(!reports_within(minute, Path::new("/v"), &rx, &mut events));
+        assert!(started.elapsed() < minute / 2, "{:?}", started.elapsed());
+    }
+
     /// With no time left, a report already queued still counts, and more than `MOST_QUEUED` of what
     /// does not matter is not read through: a watcher that never stops sending cannot hold this wait.
     #[test]
