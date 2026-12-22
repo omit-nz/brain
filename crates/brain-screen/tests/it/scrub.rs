@@ -1107,3 +1107,17 @@ fn a_space_within_a_line_is_any_space_but_a_break() {
         assert_eq!(scrub_title(title), want, "{title:?}");
     }
 }
+
+/// A number glued before a card cannot take its first groups and leave the rest, and `is` before
+/// a code word takes any space within a line after it, but not a longer word.
+#[test]
+fn a_card_after_a_number_and_a_code_before_is_are_read_whole() {
+    for (title, want) in [
+        ("Card 100000007 4111 1111 1111 1111", "Card [CARD]"),
+        ("Card 100000007\t4111 1111 1111 1111 ok", "Card [CARD] ok"),
+        ("482913 is\u{a0}your code", "[CODE] is\u{a0}your code"),
+        ("482913 isn't a code", "482913 isn't a code"),
+    ] {
+        assert_eq!(scrub_title(title), want, "{title:?}");
+    }
+}

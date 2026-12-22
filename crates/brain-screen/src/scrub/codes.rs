@@ -58,9 +58,8 @@ pub(super) fn codes(s: &str, spans: &mut Vec<Span>) {
         let after =
             s[run.end..line_end].trim_start_matches(|c: char| inline_space(c) || c == BLANK);
         let announced = mentions_code(s[line_start..run.start].rsplit(not_word));
-        let followed = after
-            .get(..3)
-            .is_some_and(|p| p.eq_ignore_ascii_case("is "))
+        let followed = after.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("is"))
+            && after[2..].chars().next().is_some_and(inline_space)
             && mentions_code(after.split(not_word));
         if announced || followed {
             spans.push((run, CODE));

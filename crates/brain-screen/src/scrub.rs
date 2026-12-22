@@ -202,13 +202,12 @@ fn cards(s: &str, spans: &mut Vec<Span>) {
                 found = Some(j);
             }
         }
-        match found {
-            Some(j) => {
-                spans.push((runs[i].start..runs[j].end, CARD));
-                i = j + 1;
-            }
-            None => i += 1,
+        // Every start is tried, so a number glued before a card cannot take its first groups and
+        // leave the rest: the spans overlap and the merge hides them all.
+        if let Some(j) = found {
+            spans.push((runs[i].start..runs[j].end, CARD));
         }
+        i += 1;
     }
 }
 
