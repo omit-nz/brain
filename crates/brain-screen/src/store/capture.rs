@@ -5,9 +5,6 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::Store;
 
-/// The setting that holds since when the job has waited on a probe that does not answer.
-const WAITING: &str = "probe_waiting";
-
 impl Store {
     /// A write transaction, for the job's sample: everything inside it sees the same store.
     pub(crate) fn begin(&self) -> rusqlite::Result<Transaction<'_>> {
@@ -86,14 +83,6 @@ impl Store {
         Ok(())
     }
 
-    /// How many marks fell on a gated window since the tray was last told, and from now told.
-    pub fn take_gated_marks(&self) -> rusqlite::Result<usize> {
-        self.conn.execute(
-            "UPDATE screen_marks SET told = 1 WHERE outcome = 'gated' AND told = 0",
-            [],
-        )
-    }
-
     /// The times of the marks within `[from, to)` that carry no tag, oldest first; a mark on a
     /// gated window marked nothing and is left out.
     pub fn untagged_marks(&self, from: i64, to: i64) -> rusqlite::Result<Vec<i64>> {
@@ -106,16 +95,6 @@ impl Store {
             )?
             .query_map([from, to], |r| r.get(0))?
             .collect()
-    }
-
-    /// Since when the job has waited on a probe that does not answer, if it does.
-    pub fn waiting_since(&self) -> rusqlite::Result<Option<i64>> {
-        Ok(self.setting(WAITING)?.and_then(|v| v.parse().ok()))
-    }
-
-    /// Says the job waits on its probe from `since`, or with `None` that it does not.
-    pub fn set_waiting(&self, since: Option<i64>) -> rusqlite::Result<()> {
-        self.set_setting(WAITING, &since.map(|t| t.to_string()).unwrap_or_default())
     }
 
     /// The store's own connection, for the tests of crates that may not name its file.

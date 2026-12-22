@@ -1,30 +1,37 @@
 //! What brain's doors say of the screen record: the marks the person has not tagged. Nothing
 //! here reads a title, an address or an app name.
 
+use std::path::Path;
+
 use brain_platform::clock::day_start;
 use brain_platform::dirs::Dirs;
-use brain_screen::{Keys, Store};
+use brain_screen::{Keys, Store, SystemKeys};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-/// The `due` tool's reply, with the marks line under it when today has untagged marks.
-pub fn due_with_marks(
-    reply: String,
-    dirs: &Dirs,
-    now: Timestamp,
-    tz: &TimeZone,
-    keys: &impl Keys,
-) -> String {
-    match marks_line(dirs, now, tz, keys) {
-        Some(marks) => format!("{reply}\n{marks}"),
-        None => reply,
+/// The marks line of the screen record in `data`, the data folder this brain runs on.
+pub fn marks_in(data: &Path, now: Timestamp) -> Option<String> {
+    let dirs = Dirs::resolve().ok().filter(|d| d.data == data)?;
+    marks_line(&dirs, now, &TimeZone::system(), &SystemKeys(&dirs))
+}
+
+/// What brain has to tell, then the marks the person has not tagged, which the agent asks about.
+pub fn with_marks(notice: Option<String>, marks: Option<String>) -> Option<String> {
+    match (notice, marks) {
+        (Some(notice), Some(marks)) => Some(format!("{notice}\n\n{marks}")),
+        (notice, marks) => notice.or(marks),
     }
 }
 
 /// The one line the `due` tool and a session's brief carry while today has marks with no tag:
 /// how many and at what times, so the agent asks the person what they were for. `None` when
 /// there are none, or the record is not there or cannot be read.
-pub fn marks_line(dirs: &Dirs, now: Timestamp, tz: &TimeZone, keys: &impl Keys) -> Option<String> {
+pub fn marks_line(
+    dirs: &Dirs,
+    now: Timestamp,
+    tz: &TimeZone,
+    keys: &(impl Keys + ?Sized),
+) -> Option<String> {
     if !Store::exists(dirs) {
         return None;
     }

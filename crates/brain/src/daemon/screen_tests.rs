@@ -70,6 +70,12 @@ fn count(dirs: &Dirs, sql: &str) -> i64 {
     store(dirs).conn().query_row(sql, [], |r| r.get(0)).unwrap()
 }
 
+/// Since when the job says it has waited on its probe.
+fn waiting(dirs: &Dirs) -> Option<i64> {
+    let since = store(dirs).setting(crate::status_screen::WAITING).unwrap();
+    since.and_then(|s| s.parse().ok())
+}
+
 fn segments(dirs: &Dirs) -> i64 {
     count(dirs, "SELECT count(*) FROM screen_segments")
 }
@@ -104,15 +110,21 @@ fn job(dirs: &Dirs, probes: Vec<Box<dyn Probe>>) -> (Job<'_>, Arc<AtomicUsize>) 
     let opened = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&opened);
     let mut probes = probes.into_iter();
-    let job = Job::new(
+    let job = Job {
         dirs,
-        Box::new(TestKey),
-        Box::new(move || {
+        keys: Box::new(TestKey),
+        open_probe: Box::new(move || {
             count.fetch_add(1, Ordering::SeqCst);
             probes.next().ok_or_else(|| "no probe left".to_string())
         }),
-        Box::new(directory),
-    );
+        directory: Box::new(directory),
+        note: Box::new(super::note),
+        timeout: super::TIMEOUT,
+        capturer: None,
+        reader: None,
+        pending: false,
+        expired: None,
+    };
     (job, opened)
 }
 
@@ -201,17 +213,13 @@ fn a_blocked_probe_is_waited_for_not_opened_again() {
     }
     assert_eq!(opened.load(Ordering::SeqCst), 1);
     assert_eq!(segments(&dirs), 0);
-    assert_eq!(
-        store(&dirs).waiting_since().unwrap(),
-        Some(NOW),
-        "status can say so"
-    );
+    assert_eq!(waiting(&dirs), Some(NOW), "status can say so");
     // Once it answers, the same probe reads again.
     drop(release);
     job.timeout = Duration::from_secs(30);
     job.sample(NOW + 30).unwrap();
     assert_eq!(opened.load(Ordering::SeqCst), 1);
-    assert_eq!(store(&dirs).waiting_since().unwrap(), None);
+    assert_eq!(waiting(&dirs), None);
 }
 
 #[test]
@@ -324,7 +332,7 @@ fn a_probe_that_dies_after_its_timeout_is_opened_afresh() {
     job.sample(NOW + 10).unwrap();
     assert_eq!(opened.load(Ordering::SeqCst), 2);
     assert_eq!(segments(&dirs), 1);
-    assert_eq!(store(&dirs).waiting_since().unwrap(), None);
+    assert_eq!(waiting(&dirs), None);
 }
 
 #[test]
@@ -343,9 +351,19 @@ fn a_segment_left_open_is_closed_when_the_job_starts() {
     job.sample(NOW).unwrap();
     let open = "SELECT count(*) FROM screen_segments WHERE ended_at IS NULL";
     assert_eq!(count(&dirs, open), 0);
-    assert_eq!(
-        store(&dirs).take_gated_marks().unwrap(),
-        1,
-        "the mark marked nothing"
-    );
+    let gated = "SELECT count(*) FROM screen_marks WHERE outcome = 'gated'";
+    assert_eq!(count(&dirs, gated), 1, "the mark marked nothing");
+}
+
+#[test]
+fn a_probe_that_will_not_open_closes_the_segment() {
+    let (_dir, dirs) = on();
+    let _tray = tray(&dirs);
+    let (mut job, _) = job(&dirs, vec![Box::new(window())]);
+    job.sample(NOW).unwrap();
+    // The probe went with its thread, and none opens in its place.
+    job.reader = None;
+    assert_eq!(job.sample(NOW + 10).unwrap_err(), "no probe left");
+    let open = "SELECT count(*) FROM screen_segments WHERE ended_at IS NULL";
+    assert_eq!((segments(&dirs), count(&dirs, open)), (1, 0));
 }

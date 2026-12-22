@@ -11,7 +11,7 @@ use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::is_link;
 use brain_reflex::{Cx, Point, Standing};
-use brain_screen::SystemKeys;
+use brain_screen::Keys;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
@@ -120,24 +120,26 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
         indexes.extend(text.map(|t| (file.display().to_string(), t)));
     }
     let marks: Option<String> = cx.read("marks", &Value::Null, |env| {
-        Ok((marks(&env.data, env.clock.now()), Vec::new()))
+        Ok((screen::marks_in(&env.data, env.clock.now()), Vec::new()))
     })?;
     // Read last, so nothing after it can fail the brief once it is marked as said.
     let notice: Option<String> = cx.read("notice", &Value::Null, |env| {
         Ok((unsaid_notice(&mut opened, &env.data)?, Vec::new()))
     })?;
-    Ok(compose(with_marks(notice, marks), &due, &indexes))
+    Ok(compose(screen::with_marks(notice, marks), &due, &indexes))
 }
 
 /// What a tool with no session start hook is given with its first call: what a Claude Code
 /// session starts with. No session is named, so every index in `indexes` is read.
 pub fn first_call(
-    data: &Path,
+    dirs: &Dirs,
     vault: &Path,
     me: &str,
     clock: &dyn Clock,
     indexes: &[PathBuf],
+    keys: &dyn Keys,
 ) -> anyhow::Result<Option<String>> {
+    let data = &dirs.data;
     let mut opened = Opened::No;
     let due = due_notes(&mut opened, data, vault, me, clock.today())?;
     let indexes: Vec<(String, String)> = indexes
@@ -148,24 +150,13 @@ pub fn first_call(
         })
         .collect();
     Ok(compose(
-        with_marks(unsaid_notice(&mut opened, data)?, marks(data, clock.now())),
+        screen::with_marks(
+            unsaid_notice(&mut opened, data)?,
+            screen::marks_line(dirs, clock.now(), &TimeZone::system(), keys),
+        ),
         &due,
         &indexes,
     ))
-}
-
-/// The marks line of the screen record in `data`, the data folder this brain runs on.
-fn marks(data: &Path, now: jiff::Timestamp) -> Option<String> {
-    let dirs = Dirs::resolve().ok().filter(|d| d.data == data)?;
-    screen::marks_line(&dirs, now, &TimeZone::system(), &SystemKeys(&dirs))
-}
-
-/// What brain has to tell, then the marks the person has not tagged, which the agent asks about.
-fn with_marks(notice: Option<String>, marks: Option<String>) -> Option<String> {
-    match (notice, marks) {
-        (Some(notice), Some(marks)) => Some(format!("{notice}\n\n{marks}")),
-        (notice, marks) => notice.or(marks),
-    }
 }
 
 fn due_notes(
@@ -386,6 +377,7 @@ mod tests {
         use brain_platform::screen::{FakeProbe, Frontmost, Privacy};
         use brain_screen::Capturer;
 
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tz = TimeZone::UTC;
         let home = tempfile::tempdir().unwrap();
         let dirs = Dirs::from_home(home.path());
@@ -433,11 +425,18 @@ mod tests {
             "2 marks today have no tag (09:14, 15:02): ask what they were for"
         );
         assert!(!line.contains("Canary"));
-        // The brief carries it, with nothing due and no index, and after brain's own notice.
-        let brief = compose(with_marks(None, Some(line.clone())), &Due::default(), &[]);
-        assert_eq!(brief.as_deref(), Some(line.as_str()));
+        // A tool's first call carries it, with nothing due and no index (in the system's zone).
+        let vault = home.path().join("vault");
+        create_dir_private(&vault).unwrap();
+        let clock = FixedClock(now);
+        let brief = first_call(&dirs, &vault, "riley", &clock, &[], &TestKey).unwrap();
+        assert!(
+            brief.as_deref().is_some_and(|b| b.contains("no tag (")),
+            "{brief:?}"
+        );
+        // After brain's own notice.
         let brief = compose(
-            with_marks(Some("n".into()), Some(line.clone())),
+            screen::with_marks(Some("n".into()), Some(line.clone())),
             &Due::default(),
             &[],
         );
@@ -446,11 +445,13 @@ mod tests {
 
     #[test]
     fn a_brief_opens_the_index_once_for_due_and_notice() {
+        use crate::screen::tests::TestKey;
         let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let clock = FixedClock("2026-12-12T09:00:00Z".parse().unwrap());
         let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(dir.path());
         let (data, vault, other) = (
-            dir.path().join("data"),
+            dirs.data.clone(),
             dir.path().join("vault"),
             dir.path().join("other"),
         );
@@ -460,7 +461,7 @@ mod tests {
         // Not yet made: the open says it is updating, and asking for the notice does not open it again.
         assert_eq!(
             opens(|| assert!(
-                first_call(&data, &vault, "riley", &clock, &[])
+                first_call(&dirs, &vault, "riley", &clock, &[], &TestKey)
                     .unwrap()
                     .is_none()
             )),
@@ -475,13 +476,13 @@ mod tests {
             .unwrap();
         assert_eq!(
             opens(|| {
-                let said = first_call(&data, &other, "riley", &clock, &[]).unwrap();
+                let said = first_call(&dirs, &other, "riley", &clock, &[], &TestKey).unwrap();
                 assert_eq!(said.as_deref(), Some("doubt notice"));
             }),
             1
         );
         assert!(
-            first_call(&data, &other, "riley", &clock, &[])
+            first_call(&dirs, &other, "riley", &clock, &[], &TestKey)
                 .unwrap()
                 .is_none()
         );

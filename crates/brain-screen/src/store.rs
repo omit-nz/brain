@@ -38,8 +38,7 @@ pub struct Store {
 }
 
 impl Store {
-    /// Whether the store was ever made in the data folder of `dirs`. A door that only reads asks
-    /// first, since an open makes the key and the file.
+    /// Whether the store was made in `dirs`: a door that only reads asks, since an open makes it.
     pub fn exists(dirs: &Dirs) -> bool {
         dirs.data.join(files::SCREEN).is_file()
     }

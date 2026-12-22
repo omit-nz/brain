@@ -36,6 +36,7 @@ use brain_platform::dirs::Dirs;
 use brain_platform::fs::{FileStamp, Privacy, create_dir_private, file_stamp, write_atomic};
 use brain_platform::{process, service};
 use brain_report::{Door, Event};
+use brain_screen::SystemKeys;
 use jiff::ToSpan;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -486,11 +487,12 @@ impl State {
         }
         let made = Config::load(&self.dirs).and_then(|config| {
             brief::first_call(
-                &self.data,
+                &self.dirs,
                 &config.vault,
                 &config.me,
                 &*self.clock,
                 &config.session.indexes,
+                &SystemKeys(&self.dirs),
             )
         });
         made.unwrap_or_else(|e| {
@@ -1389,15 +1391,9 @@ impl Server {
             let open = open::notes(&index, &vault, &me, today)?;
             let lost = index.lost_told(s.clock.now())?;
             let reply = due_reply(&due, today, within, &open, &lost);
-            let tz = jiff::tz::TimeZone::system();
-            let keys = brain_screen::SystemKeys(&s.dirs);
-            Ok(screen::due_with_marks(
-                reply,
-                &s.dirs,
-                s.clock.now(),
-                &tz,
-                &keys,
-            ))
+            let (tz, keys) = (jiff::tz::TimeZone::system(), SystemKeys(&s.dirs));
+            let marks = screen::marks_line(&s.dirs, s.clock.now(), &tz, &keys);
+            Ok(screen::with_marks(Some(reply), marks).unwrap_or_default())
         })
         .await
     }
@@ -2257,16 +2253,6 @@ mod tests {
     use brain_index::Written;
 
     use super::*;
-
-    /// The due tool's keys are the system's, which a test cannot give a record to, so its call is
-    /// pinned here and `screen::due_with_marks` is tested on its own.
-    #[test]
-    fn the_due_tool_carries_the_marks_line() {
-        let production = include_str!("mcp.rs").split("mod tests {").next().unwrap();
-        let due = production.split("async fn due(").nth(1).unwrap();
-        let due = due.split("#[tool(").next().unwrap();
-        assert!(due.contains("screen::due_with_marks("), "{due}");
-    }
 
     /// Linux can only be made to say this by replacing a running binary, so the name is built here.
     #[test]

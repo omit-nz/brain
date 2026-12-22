@@ -120,7 +120,8 @@ fn status_says_why_capture_is_off() {
     let (_waiting, dirs) = record(true);
     let _tray = tray(&dirs);
     let store = Store::open(&dirs, &TestKey).unwrap();
-    store.set_waiting(Some(now().as_second() - 30)).unwrap();
+    let since = (now().as_second() - 30).to_string();
+    store.set_setting(super::WAITING, &since).unwrap();
     let said = lines(&dirs, now(), &TestKey, ready).join("\n");
     assert!(
         said.starts_with("screen context: on, but the screen probe has not answered since "),

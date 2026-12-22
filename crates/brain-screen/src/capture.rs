@@ -30,27 +30,13 @@ pub struct Before {
     pub seen: Seen,
 }
 
-impl Before {
-    /// The gate this sample stops at before the probe is asked, if any: then no probe is opened.
-    pub fn gate(&self) -> Option<Gated> {
-        let ctx = &self.ctx;
-        [
-            (!ctx.on, Gated::Off),
-            (ctx.paused_until.is_some(), Gated::Paused),
-            (!ctx.tray_held, Gated::NoTray),
-            (ctx.other_capturer, Gated::OtherCapturer),
-            (self.rules.is_err(), Gated::Unreadable),
-        ]
-        .into_iter()
-        .find_map(|(gated, why)| gated.then_some(why))
-    }
-}
-
 /// The segment being written.
+#[derive(Clone)]
 struct Open {
     id: i64,
-    /// The window it is on; `None` for a gated window, which keeps its times only.
+    /// The window it is on, and its stretch; `None` for a gated window, which keeps its times only.
     place: Option<Place>,
+    stretch: Option<i64>,
     started: i64,
     last: i64,
 }
@@ -101,8 +87,24 @@ impl Capturer {
     }
 
     /// Writes what a sample read at `now`, unless the store changed since `seen`: then the sample
-    /// is dropped and the next one reads afresh.
+    /// is dropped and the next one reads afresh. A write that fails rolls back, and what this
+    /// capturer holds goes back with it.
     pub fn write(
+        &mut self,
+        seen: Seen,
+        read: Result<Window, Gated>,
+        now: i64,
+    ) -> rusqlite::Result<()> {
+        let kept = self.open.clone();
+        let wrote = self.write_in(seen, read, now);
+        if wrote.is_err() {
+            self.open = kept;
+            self.stretches = Stretches::default();
+        }
+        wrote
+    }
+
+    fn write_in(
         &mut self,
         seen: Seen,
         read: Result<Window, Gated>,
@@ -114,13 +116,14 @@ impl Capturer {
             stretches,
         } = self;
         let tx = store.begin()?;
+        // A delete since the last sample may have taken the open row: then capture starts afresh.
+        if let Some(o) = open
+            && !store.has_segment(o.id)?
+        {
+            *open = None;
+            *stretches = Stretches::default();
+        }
         if Seen(store.changes()?) != seen {
-            if let Some(o) = open
-                && !store.has_segment(o.id)?
-            {
-                *open = None;
-                *stretches = Stretches::default();
-            }
             return tx.commit();
         }
         if let Some(last) = open.as_ref().map(|o| o.last)
@@ -170,7 +173,11 @@ fn enter(
     stretch_id: Option<i64>,
 ) -> rusqlite::Result<()> {
     let (window, place) = window.unzip();
-    if let Some(open) = open.as_mut().filter(|o| o.place == place) {
+    // A window carries on only within its stretch: a stretch past its longest starts a segment.
+    if let Some(open) = open
+        .as_mut()
+        .filter(|o| o.place == place && o.stretch == stretch_id)
+    {
         open.last = now;
         return Ok(());
     }
@@ -188,6 +195,7 @@ fn enter(
     *open = Some(Open {
         id,
         place,
+        stretch: stretch_id,
         started: now,
         last: now,
     });

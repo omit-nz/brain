@@ -13,7 +13,7 @@ mod stretch;
 mod types;
 
 pub use capture::{Before, Capturer, KEEP_SECS, SAMPLE_SECS, Seen};
-pub use gate::{Context, Gated, IDLE_SECS, Window, read};
+pub use gate::{Context, Gated, IDLE_SECS, Window, before_probe, read};
 pub use keys::{Keys, SystemKeys};
 pub use rules::{Lists, Rules, Unreadable};
 pub use scrub::{scrub_title, scrub_url};

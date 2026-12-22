@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use zeroize::Zeroizing;
 
-use super::due_with_marks;
+use super::{marks_line, with_marks};
 
 /// A key a test keeps itself.
 pub(crate) struct TestKey;
@@ -35,24 +35,16 @@ fn the_due_reply_carries_the_untagged_marks_only() {
     let dirs = Dirs::from_home(dir.path());
     let tz = TimeZone::UTC;
     let now: Timestamp = "2026-12-12T15:00:00Z".parse().unwrap();
-    let reply = "2 notes are due".to_string();
-    // No record: the reply is as it was.
-    assert_eq!(
-        due_with_marks(reply.clone(), &dirs, now, &tz, &TestKey),
-        reply
-    );
-
+    // No record: nothing to add to the reply.
+    assert_eq!(marks_line(&dirs, now, &tz, &TestKey), None);
     let store = Store::open(&dirs, &TestKey).unwrap();
     let at = |s: &str| s.parse::<Timestamp>().unwrap().as_second();
     mark(&store, at("2026-12-12T09:30:00Z"), None);
     mark(&store, at("2026-12-12T11:00:00Z"), Some("pricing"));
-    let said = due_with_marks(reply.clone(), &dirs, now, &tz, &TestKey);
+    let marks = marks_line(&dirs, now, &tz, &TestKey);
+    let said = with_marks(Some("2 notes are due".into()), marks).unwrap();
     assert_eq!(
         said,
-        "2 notes are due\n1 mark today has no tag (09:30): ask what it was for"
-    );
-    assert!(
-        !said.contains("11:00"),
-        "a tagged mark is not raised: {said}"
+        "2 notes are due\n\n1 mark today has no tag (09:30): ask what it was for"
     );
 }

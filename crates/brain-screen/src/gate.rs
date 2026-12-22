@@ -62,16 +62,24 @@ fn gate(gated: bool, why: Gated) -> Result<(), Gated> {
     if gated { Err(why) } else { Ok(()) }
 }
 
+/// The gates a sample stops at before the probe is asked, so no probe need be open for them.
+pub fn before_probe<'r>(
+    ctx: &Context,
+    rules: &'r Result<Rules, Unreadable>,
+) -> Result<&'r Rules, Gated> {
+    gate(!ctx.on, Gated::Off)?;
+    gate(ctx.paused_until.is_some(), Gated::Paused)?;
+    gate(!ctx.tray_held, Gated::NoTray)?;
+    gate(ctx.other_capturer, Gated::OtherCapturer)?;
+    rules.as_ref().map_err(|_| Gated::Unreadable)
+}
+
 pub fn read(
     probe: &mut dyn Probe,
     ctx: &Context,
     rules: &Result<Rules, Unreadable>,
 ) -> Result<Window, Gated> {
-    gate(!ctx.on, Gated::Off)?;
-    gate(ctx.paused_until.is_some(), Gated::Paused)?;
-    gate(!ctx.tray_held, Gated::NoTray)?;
-    gate(ctx.other_capturer, Gated::OtherCapturer)?;
-    let rules = rules.as_ref().map_err(|_| Gated::Unreadable)?;
+    let rules = before_probe(ctx, rules)?;
 
     let locked = probe.screen_locked();
     let idle = probe.idle_secs();

@@ -3,7 +3,7 @@
 
 use brain_hours::Directory;
 use brain_platform::screen::{FakeProbe, Frontmost, Privacy};
-use brain_screen::{Capturer, Store, read};
+use brain_screen::{Capturer, Gated, Kind, LONGEST_SECS, Never, Store, read};
 use rusqlite::{Connection, params};
 
 use crate::store::{Opened, TestKeys, open, raw};
@@ -63,6 +63,17 @@ impl Fixture {
             )
             .unwrap();
         st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    fn stretch_ids(&self) -> Vec<i64> {
+        let conn = self.sql();
+        let mut st = conn
+            .prepare("SELECT stretch_id FROM screen_segments ORDER BY id")
+            .unwrap();
+        st.query_map([], |r| r.get(0))
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap()
@@ -175,9 +186,6 @@ fn a_mark_in_a_gated_span_marks_nothing() {
     assert_eq!(f.segments(), [(100, None, true, false)]);
     assert_eq!(f.titles(), [""], "a gated window keeps its times only");
     assert_eq!(f.outcomes(), [Some("gated".to_string())]);
-    let tray = f.command();
-    assert_eq!(tray.take_gated_marks().unwrap(), 1);
-    assert_eq!(tray.take_gated_marks().unwrap(), 0, "the tray is told once");
 }
 
 #[test]
@@ -256,4 +264,83 @@ fn untagged_marks_are_counted_by_day() {
     f.mark(5_000, None);
     let store = Store::open(&f.o.dirs, f.keys()).unwrap();
     assert_eq!(store.untagged_marks(0, 1_000).unwrap(), [100, 300]);
+}
+
+#[test]
+fn a_delete_between_samples_starts_capture_afresh() {
+    let mut f = Fixture::on();
+    f.tick(&mut window("Plan"), 100, true);
+    f.command().delete_range(0, 1_000).unwrap();
+    f.tick(&mut window("Plan"), 110, true);
+    assert_eq!(f.segments(), [(110, None, false, false)]);
+}
+
+#[test]
+fn a_stretch_past_its_longest_is_a_segment_of_its_own() {
+    let mut f = Fixture::on();
+    let mut at = 100;
+    while at <= 100 + LONGEST_SECS + 20 {
+        f.tick(&mut window("Plan"), at, true);
+        at += 10;
+    }
+    f.tick(&mut window("Mail"), at, true);
+    let ids = f.stretch_ids();
+    assert_eq!(ids.len(), 3, "{:?}", f.segments());
+    assert!(
+        ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2],
+        "{ids:?}"
+    );
+}
+
+#[test]
+fn a_gap_ends_the_segment_at_the_last_sample() {
+    let mut f = Fixture::on();
+    f.tick(&mut window("Plan"), 100, true);
+    f.tick(&mut window("Plan"), 110, true);
+    f.tick(&mut window("Plan"), 500, true);
+    assert_eq!(f.segments()[0], (100, Some(110), false, false));
+}
+
+#[test]
+fn a_changed_window_writes_nothing() {
+    let mut f = Fixture::on();
+    f.tick(&mut window("Plan"), 100, true);
+    let before = f.capturer.before(110, true, &directory()).unwrap();
+    f.capturer
+        .write(before.seen, Err(Gated::Changed), 110)
+        .unwrap();
+    assert_eq!(f.segments(), [(100, None, false, false)]);
+}
+
+#[test]
+fn a_never_made_mid_sample_holds_over_it() {
+    let mut f = Fixture::on();
+    let before = f.capturer.before(100, true, &directory()).unwrap();
+    let read = read(&mut window("Plan"), &before.ctx, &before.rules);
+    assert!(read.is_ok());
+    let never = Never {
+        kind: Kind::App,
+        key: app().bundle_id,
+        names: Vec::new(),
+    };
+    f.command().set_never(&never).unwrap();
+    f.capturer.write(before.seen, read, 100).unwrap();
+    assert!(f.segments().is_empty());
+}
+
+#[test]
+fn a_failed_write_leaves_the_capturer_as_the_store_is() {
+    let mut f = Fixture::on();
+    f.tick(&mut window("Plan"), 100, true);
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON screen_segments
+                  BEGIN SELECT RAISE(ABORT, 'refused'); END;";
+    f.sql().execute_batch(refuse).unwrap();
+    // The write closes the open row and fails to open the next: all of it rolls back.
+    let before = f.capturer.before(110, true, &directory()).unwrap();
+    let read = read(&mut window("Mail"), &before.ctx, &before.rules);
+    assert!(f.capturer.write(before.seen, read, 110).is_err());
+    f.sql().execute_batch("DROP TRIGGER refuse").unwrap();
+    f.tick(&mut window("Plan"), 120, true);
+    let open = f.segments().iter().filter(|s| s.1.is_none()).count();
+    assert_eq!(open, 1, "{:?}", f.segments());
 }
