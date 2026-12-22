@@ -200,6 +200,21 @@ fn a_task_that_is_not_there_does_not_run() {
     assert!(!brain_platform::service::task_runs(&name).unwrap());
 }
 
+/// A window's thread has COM started apartment threaded before brain asks anything on it.
+#[cfg(windows)]
+#[test]
+fn a_task_is_asked_after_on_a_thread_com_already_has() {
+    use ::windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+
+    let name = format!("brain test {}", std::process::id());
+    let asked = std::thread::spawn(move || {
+        // SAFETY: the first call on a thread of the test's own, which ends with it.
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.unwrap();
+        brain_platform::service::task_runs(&name)
+    });
+    assert!(!asked.join().unwrap().unwrap());
+}
+
 /// A task of its own on the real Task Scheduler, through a start `IgnoreNew` refuses and its end.
 /// Run it by hand, signed in to a desktop.
 #[cfg(windows)]
