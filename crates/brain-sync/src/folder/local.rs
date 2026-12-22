@@ -10,7 +10,7 @@ use brain_platform::fs::is_link;
 use brain_seal::ActorKind;
 use brain_wire::Id;
 
-use super::names::{Shared, composed, fold, in_vault, key, sha, shared};
+use super::names::{Shared, aside, composed, fold, in_vault, key, sha, shared};
 use super::{Changed, Excluded, FolderError, Here, LeftOut, Why, excluded};
 use crate::log::Local;
 use crate::state::{FileRow, State};
@@ -19,7 +19,9 @@ use crate::state::{FileRow, State};
 /// which files it leaves out. Nothing is sent before a pull has written the log here: after a lost
 /// `sync.db` every file would read as new. A first pass that one file holds back has written the
 /// others. A folder left completely empty with two or more files
-/// gone is away, as a disk that is not mounted leaves its mount point.
+/// gone is away, as a disk that is not mounted leaves its mount point. A new or renamed file whose
+/// name another note has in the log, but for its case, is first renamed to a numbered one: the log
+/// names no two notes alike.
 pub fn local_changes(
     state: &State,
     vault: &Vault,
@@ -117,6 +119,13 @@ pub fn local_changes(
         return Err(FolderError::Away);
     }
 
+    // The names the log has once this is sent. A copy not sent yet has none.
+    let left: HashSet<Id> = gone.iter().map(|row| row.file).collect();
+    let mut names: HashSet<String> = files
+        .iter()
+        .filter(|row| row.version > 0 && !left.contains(&row.file))
+        .map(|row| fold(&row.path))
+        .collect();
     let mut moved: HashMap<&str, &FileRow> = HashMap::new();
     for row in gone {
         if let Some(to) = renamed.get(&row.file) {
@@ -149,8 +158,32 @@ pub fn local_changes(
             actor,
         });
     }
-    changes.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(Changed { changes, left_out })
+    // A name is given up in the log before it is taken.
+    let takes = |c: &Local| (c.base.is_none(), c.moved);
+    changes.sort_by(|a, b| (takes(a), &a.path).cmp(&(takes(b), &b.path)));
+    let mut named = Vec::new();
+    for mut change in changes {
+        if takes(&change) != (false, false) && !names.insert(fold(&change.path)) {
+            let promised = |path: &str| names.contains(&fold(path));
+            let Ok(to) = aside(vault, &shared, &change.path, promised) else {
+                left_out.push(LeftOut {
+                    path: change.path.into(),
+                    why: Why::Unreadable,
+                });
+                continue;
+            };
+            names.insert(fold(&to));
+            if let (ActorKind::Agent, Some(body)) = (change.actor, &change.body) {
+                state.record_agent_write(&key(&in_vault(&shared, &to)), sha(body))?;
+            }
+            change.path = to;
+        }
+        named.push(change);
+    }
+    Ok(Changed {
+        changes: named,
+        left_out,
+    })
 }
 
 /// Each entry of a walk of the whole folder with the row its file has, none for a new file.

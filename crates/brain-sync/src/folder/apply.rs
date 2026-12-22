@@ -1,6 +1,6 @@
 //! Writing a pull into the folder, so that a death at any point loses no edit and sends nothing.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,9 @@ use brain_wire::Id;
 
 use super::Conflict;
 use super::local::{new_id, renames, rows_of};
-use super::names::{Shared, conflict_name, fold, in_vault, key, numbered, sha, shared, spells};
+use super::names::{
+    Shared, aside, conflict_name, fold, in_vault, key, numbered, sha, shared, spells,
+};
 use super::{Arrived, Excluded, FolderError, Here, LeftOut, Why, excluded, safe_path};
 use crate::log::{Applied, Pulled};
 use crate::state::{FileRow, Intent, Origin, State};
@@ -98,25 +100,62 @@ pub fn apply(
     run.settle_copies()?;
     let changed = last_of_each(&pulled.applied);
     run.find_renamed(&changed)?;
-    for (file, last) in changed {
-        let held = run.rows.get(&file);
-        // This computer's own change coming back, or one already applied.
-        if held.is_some_and(|row| row.written && last.seq <= row.version) {
-            continue;
+    let mut changed: VecDeque<_> = changed
+        .into_iter()
+        .filter(|(file, last)| {
+            // This computer's own change coming back, or one already applied.
+            let held = run.rows.get(file);
+            !held.is_some_and(|row| row.written && last.seq <= row.version)
+        })
+        .collect();
+    // Where each file goes, none for a delete, so that a name is given up before it is taken.
+    let mut going: HashMap<Id, Option<String>> = changed
+        .iter()
+        .map(|(file, last)| (*file, (!last.deleted).then(|| fold(&last.path))))
+        .collect();
+    // The names a file could not be taken from: what waits for one is read again with it.
+    let mut stuck = HashSet::new();
+    let mut waited = 0;
+    while let Some((file, last)) = changed.pop_front() {
+        let want = fold(&last.path);
+        let mut done = Ok(());
+        if let Some(by) = run.waits_for(file, &last, &want, &going) {
+            if waited <= changed.len() {
+                waited += 1;
+                changed.push_back((file, last));
+                continue;
+            }
+            // Each waits for another: this one's place is made, and the other goes on from aside.
+            done = run.set_aside(by, &want);
+            if done.is_ok() {
+                changed.push_front((file, last));
+                continue;
+            }
         }
-        let deleted = last.deleted;
-        let path = match held {
-            Some(row) if last.path.is_empty() => row.path.clone(),
+        waited = 0;
+        going.remove(&file);
+        let old = run.rows.get(&file).map(|row| row.path.clone());
+        let path = match &old {
+            Some(old) if last.path.is_empty() => old.clone(),
             _ => last.path.clone(),
         };
-        let done = if deleted {
-            run.delete(file)
-        } else {
-            run.place(file, last)
-        };
+        let deleted = last.deleted;
+        if done.is_ok() {
+            done = if deleted {
+                run.delete(file)
+            } else if stuck.contains(&want) {
+                Err(std::io::Error::from(ErrorKind::ResourceBusy).into())
+            } else {
+                run.place(file, last)
+            };
+        }
         // One file that cannot be handled is named, and stops no other.
         match done {
-            Err(FolderError::Io(_)) => run.failed(&path),
+            Err(FolderError::Io(_)) => {
+                run.failed(&path);
+                let old = old.map(|old| fold(&old));
+                stuck.extend(old.filter(|old| deleted || *old != want));
+            }
             done => done?,
         }
     }
@@ -229,9 +268,13 @@ impl Run<'_> {
     }
 
     /// Finds the files the person renamed since the last pass, by the rule `local_changes` sends a
-    /// move by, when `changed` holds a file this computer has.
+    /// move by, when `changed` holds a file this computer has or a name it has a file at.
     fn find_renamed(&mut self, changed: &[(Id, Last)]) -> Result<(), FolderError> {
-        if !changed.iter().any(|(file, _)| self.rows.contains_key(file)) {
+        let met = |(file, last): &(Id, Last)| {
+            let there = |at| self.shared.at.join(at).symlink_metadata().is_ok();
+            self.rows.contains_key(file) || safe_path(&last.path).is_ok_and(there)
+        };
+        if !changed.iter().any(met) {
             return Ok(());
         }
         let mut seen = HashSet::new();
@@ -254,7 +297,6 @@ impl Run<'_> {
         }
         let unseen = self.rows.values().filter(|row| !seen.contains(&row.file));
         self.renamed = renames(&self.shared, unseen, &new).1;
-        // No other file of this pull is given a name the person gave one.
         for (file, path) in self.renamed.clone() {
             self.promise(file, &path);
         }
@@ -397,6 +439,18 @@ impl Run<'_> {
         };
         self.record(file, path, 0, body, Origin::Local)?;
         self.promise(file, path);
+        let row = FileRow {
+            log: self.log,
+            file,
+            path: path.to_string(),
+            version: 0,
+            body_hash: held,
+            replaces_hash: Some(held),
+            body: Some(body.to_vec()),
+            origin: Origin::Local,
+            written: true,
+        };
+        self.rows.insert(file, row);
         Ok(true)
     }
 
@@ -411,13 +465,11 @@ impl Run<'_> {
                 .any(|a| fs::metadata(a).is_ok_and(|m| !m.is_dir()))
     }
 
-    /// Whether the disk holds a name that folds with `path` and is spelled another way, other
+    /// The name the disk holds that folds with that of `path` and is spelled another way, other
     /// than `own`, the file being placed.
-    fn spelled_otherwise(&mut self, path: &str, own: Option<&str>) -> bool {
+    fn spelled_otherwise(&mut self, path: &str, own: Option<&str>) -> Option<String> {
         let rel = in_vault(&self.shared, path);
-        let (Some(folder), Some(name)) = (rel.parent(), rel.file_name()) else {
-            return false;
-        };
+        let (folder, name) = (rel.parent()?, rel.file_name()?);
         let name = name.to_string_lossy().into_owned();
         let at = self.vault.root.join(folder);
         let held = self.listed.entry(at).or_insert_with_key(|at| {
@@ -429,10 +481,12 @@ impl Run<'_> {
         });
         let own = own.map(|own| own.rsplit('/').next().unwrap_or(own));
         let want = fold(&name);
-        !held.contains(&name)
-            && held
-                .iter()
-                .any(|h| Some(h.as_str()) != own && fold(h) == want)
+        if held.contains(&name) {
+            return None;
+        }
+        held.iter()
+            .find(|h| Some(h.as_str()) != own && fold(h) == want)
+            .cloned()
     }
 
     /// Whether `path` is promised to another file than `file`.
@@ -440,6 +494,115 @@ impl Run<'_> {
         self.names
             .get(&fold(path))
             .is_some_and(|held| held.iter().any(|other| *other != file))
+    }
+
+    /// The file at the name `file` takes that this pull is still to move away or delete.
+    fn waits_for(
+        &self,
+        file: Id,
+        last: &Last,
+        want: &str,
+        going: &HashMap<Id, Option<String>>,
+    ) -> Option<Id> {
+        let stays = |row: &FileRow| row.path == last.path;
+        if last.deleted || self.rows.get(&file).is_some_and(stays) {
+            return None;
+        }
+        let leaves = |id: &Id| going.get(id).is_some_and(|to| to.as_deref() != Some(want));
+        let held = self.names.get(want)?.iter();
+        held.copied().find(|id| *id != file && leaves(id))
+    }
+
+    /// Frees `path` for `file`, which the log gave it: a note the log does not name so, one not
+    /// sent yet or renamed here since, was named later and takes a number.
+    fn make_way(&mut self, file: Id, path: &str, own: Option<&str>) -> Result<(), FolderError> {
+        let want = fold(path);
+        let held = self.names.get(&want).cloned().unwrap_or_default();
+        for id in held.into_iter().filter(|id| *id != file) {
+            let unsent = self.rows.get(&id).is_some_and(|row| {
+                let renamed = self.renamed.contains_key(&id);
+                row.version == 0 || (renamed && fold(&row.path) != want)
+            });
+            if unsent {
+                self.set_aside(id, &want)?;
+            }
+        }
+        if self.taken(file, path) || self.spelled_otherwise(path, own).is_none() {
+            return Ok(());
+        }
+        // What the folder held may have moved in this pull.
+        self.listed.clear();
+        let Some(other) = self.spelled_otherwise(path, own) else {
+            return Ok(());
+        };
+        let other = match path.rsplit_once('/') {
+            Some((folder, _)) => format!("{folder}/{other}"),
+            None => other,
+        };
+        let at = self.vault.root.join(in_vault(&self.shared, &other));
+        if fs::symlink_metadata(&at).is_ok_and(|m| m.is_file()) {
+            self.step_aside(&other)?;
+        }
+        Ok(())
+    }
+
+    /// Takes the file `id` from the name `want`, and its row and what is to be written to it.
+    fn set_aside(&mut self, id: Id, want: &str) -> Result<(), FolderError> {
+        let Some(row) = self.rows.get(&id).cloned() else {
+            return Ok(());
+        };
+        let from = match self.renamed.get(&id) {
+            // Its file is where the person renamed it to, and only its row says this name.
+            Some(to) if fold(to) != want => {
+                self.release(id, &row.path);
+                return Ok(());
+            }
+            Some(to) => to.clone(),
+            None => row.path.clone(),
+        };
+        let renamed = self.renamed.contains_key(&id);
+        if !renamed && row.written {
+            self.state.unsettle(self.log, id)?;
+        }
+        let to = self.step_aside(&from)?;
+        self.release(id, &from);
+        self.promise(id, &to);
+        let rel = in_vault(&self.shared, &to);
+        for write in self.writes.iter_mut().filter(|w| w.intent.file == id) {
+            write.rel = rel.clone();
+        }
+        if renamed {
+            self.renamed.insert(id, to);
+            return Ok(());
+        }
+        let moved = Intent {
+            file: id,
+            path: to.clone(),
+            version: row.version,
+            body_hash: row.body_hash,
+            replaces_hash: if row.written {
+                Some(row.body_hash)
+            } else {
+                row.replaces_hash
+            },
+            body: row.body,
+            origin: row.origin,
+        };
+        self.state.intend(self.log, &[moved])?;
+        if row.written {
+            self.state.written(self.log, &[id], None)?;
+        }
+        if let Some(row) = self.rows.get_mut(&id) {
+            row.path = to;
+        }
+        Ok(())
+    }
+
+    /// Renames the file at `from` to its first numbered name that is free, and returns that.
+    fn step_aside(&mut self, from: &str) -> Result<String, FolderError> {
+        self.listed.clear();
+        let promised = |path: &str| self.names.get(&fold(path)).is_some_and(|n| !n.is_empty());
+        Ok(aside(self.vault, &self.shared, from, promised)?)
     }
 
     /// Leaves `file` out of this pull. A row still unwritten is settled as the disk has it, or
@@ -478,6 +641,9 @@ impl Run<'_> {
             row.path = to.clone();
         }
         let here = row.as_ref().map(|row| row.path.clone());
+        if own.as_ref() != Some(&last.path) {
+            self.make_way(file, &last.path, here.as_deref())?;
+        }
         let path = match &own {
             // A number sync gave it stays while another file still holds the plain name.
             Some(own)
@@ -488,7 +654,9 @@ impl Run<'_> {
             }
             _ => (1..)
                 .map(|n| numbered(&last.path, n))
-                .find(|p| !self.taken(file, p) && !self.spelled_otherwise(p, here.as_deref()))
+                .find(|p| {
+                    !self.taken(file, p) && self.spelled_otherwise(p, here.as_deref()).is_none()
+                })
                 .unwrap_or_else(|| last.path.clone()),
         };
         // The team kept the name, so the text lands on the file where the person renamed it to. The

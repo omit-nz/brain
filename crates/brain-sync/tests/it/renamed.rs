@@ -125,7 +125,7 @@ fn an_edited_or_a_never_sent_file_is_not_taken_for_a_missing_note() {
 }
 
 #[test]
-fn another_note_arriving_at_the_new_name_writes_over_nothing() {
+fn another_note_arriving_at_the_new_name_takes_it_and_writes_over_nothing() {
     let p = renamed("b.md");
     let got = p.arrive(vec![
         put(2, FILE_2, "b.md", "theirs\n"),
@@ -135,9 +135,9 @@ fn another_note_arriving_at_the_new_name_writes_over_nothing() {
     assert_eq!(p.files(), ["b (2).md", "b.md"]);
     assert_eq!(
         (p.read("b (2).md"), p.read("b.md")),
-        ("theirs\n".into(), "two\n".into())
+        ("two\n".into(), "theirs\n".into())
     );
-    only_the_rename(&p.changes(), "b.md", 3);
+    only_the_rename(&p.changes(), "b (2).md", 3);
 }
 
 /// A death after the intent of the edit is recorded, before and after its write.

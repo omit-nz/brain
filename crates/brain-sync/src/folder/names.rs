@@ -1,9 +1,10 @@
 //! Paths as `sync.db` and the log spell them, and the names a note can be given beside another.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use brain_note::{Vault, rel_key};
-use brain_platform::fs::is_folder;
+use brain_platform::fs::{is_folder, rename_within};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
@@ -53,6 +54,30 @@ pub(super) fn numbered(path: &str, n: u32) -> String {
     match n {
         1 => path.to_string(),
         n => beside(path, &format!(" ({n})")),
+    }
+}
+
+/// Renames the file at `from` to its first numbered spelling that is not `promised` and that no
+/// file has, and returns that. A file that has gone leaves its name just the same.
+pub(super) fn aside(
+    vault: &Vault,
+    shared: &Shared,
+    from: &str,
+    promised: impl Fn(&str) -> bool,
+) -> std::io::Result<String> {
+    let mut n = 2;
+    loop {
+        let to = numbered(from, n);
+        n += 1;
+        if promised(&to) {
+            continue;
+        }
+        let (at, free) = (in_vault(shared, from), in_vault(shared, &to));
+        match rename_within(&vault.root, &at, &free) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+            _ => return Ok(to),
+        }
     }
 }
 

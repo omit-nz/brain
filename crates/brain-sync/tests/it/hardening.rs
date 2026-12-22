@@ -65,12 +65,13 @@ fn a_numbered_file_takes_the_plain_name_once_it_is_free() {
 }
 
 #[test]
-fn a_name_a_local_file_holds_in_another_case_is_numbered() {
+fn a_local_file_that_holds_an_arriving_name_in_another_case_is_numbered() {
     let p = pass();
     p.write("Plan.md", "mine\n");
     p.arrive(vec![put(1, FILE, "plan.md", "theirs\n")]);
-    assert_eq!(p.read("Plan.md"), "mine\n");
-    assert_eq!(p.read("plan (2).md"), "theirs\n");
+    assert_eq!(p.files(), ["Plan (2).md", "plan.md"]);
+    assert_eq!(p.read("Plan (2).md"), "mine\n");
+    assert_eq!(p.read("plan.md"), "theirs\n");
 }
 
 #[test]
