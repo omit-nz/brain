@@ -763,13 +763,20 @@ impl App {
         })
     }
 
-    /// A browser's Origin, when one is sent, is one this server allows.
+    /// A browser's Origin, when one is sent, is one this server allows: only its own for the
+    /// sign-in form, which no app's page has a reason to post.
     fn origin_allowed<B>(&self, req: &Request<B>) -> bool {
+        let form = req.method() == Method::POST && req.uri().path() == "/authorize";
+        let allowed = if form {
+            std::slice::from_ref(&self.base)
+        } else {
+            &self.origins
+        };
         match req.headers().get(header::ORIGIN) {
             None => true,
             Some(o) => o
                 .to_str()
-                .is_ok_and(|o| self.origins.iter().any(|a| a.eq_ignore_ascii_case(o))),
+                .is_ok_and(|o| allowed.iter().any(|a| a.eq_ignore_ascii_case(o))),
         }
     }
 

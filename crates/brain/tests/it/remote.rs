@@ -817,7 +817,8 @@ fn a_sign_in_goes_back_only_to_an_allowed_app_and_only_with_the_code_on_screen()
 }
 
 /// The page's form is taken with the Origin a browser posts it with, which the page's own
-/// Referrer-Policy decides (Fetch, "append a request Origin header").
+/// Referrer-Policy decides (Fetch, "append a request Origin header"), and from no other page: not
+/// an allowed app's, and not one that names none.
 #[test]
 fn the_sign_in_form_is_taken_as_a_browser_posts_it() {
     let h = gardened();
@@ -836,4 +837,7 @@ fn the_sign_in_form_is_taken_as_a_browser_posts_it() {
         form.send().unwrap().status()
     };
     assert_eq!(form(origin), 303);
+    for other in ["https://claude.ai", "null"] {
+        assert_eq!(form(other), 403, "{other}");
+    }
 }
