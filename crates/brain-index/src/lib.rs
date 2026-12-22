@@ -306,8 +306,8 @@ impl Index {
         for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (path, why) = row?;
             // Nothing of a file under a floor is counted or named to a caller below it, nor of
-            // one tagged `no-ai` to a model, or one in doubt.
-            if self.hides(&path, "") || self.tagged(&path)? || self.skip_in_doubt(&path, &why)? {
+            // one tagged `no-ai` to a model, or one in doubt, which is not read to find out.
+            if self.hides(&path, "") || self.skip_in_doubt(&path, &why)? || self.tagged(&path)? {
                 continue;
             }
             let reason = why.split(':').next().unwrap_or_default().to_string();

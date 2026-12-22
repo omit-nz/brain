@@ -200,7 +200,7 @@ pub fn last(dirs: &Dirs, n: usize, reader: &Asker) -> anyhow::Result<Vec<Value>>
     // with the rooms read once, and only when a note neither holds is named.
     let mut posts: Option<room::PostIds> = None;
     let mut kept_back = |id: &str| -> anyhow::Result<bool> {
-        if let Some(held) = index.note_kept_from_ai(id)? {
+        if let Some(held) = index.note_kept_from_ai(id, archive.place_of(id))? {
             return Ok(held);
         }
         if posts.is_none() {

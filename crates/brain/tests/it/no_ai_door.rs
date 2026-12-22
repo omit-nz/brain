@@ -2286,6 +2286,42 @@ fn show_tells_a_model_to_update_brain_and_nothing_of_a_damaged_record() {
     }
 }
 
+/// A note an earlier reply named, tagged since and then gone, or made one no pass reads, before a
+/// pass read the tag: the store still says untagged, and its id is named to the person alone.
+#[test]
+fn an_earlier_reply_names_no_note_tagged_and_then_unread_to_a_model() {
+    for gone in [true, false] {
+        let h = released();
+        noted(&h);
+        h.put(
+            LATE,
+            &format!("---\nowner: riley\n---\n# Late\n\nThe {PLAIN}.\n"),
+        );
+        h.run(&["index"]);
+        let (late, open) = (id_of(&h, PLAIN, LATE), id_of(&h, PLAIN, OPEN));
+        let mut m = serving(&h, None);
+        let told = search(&mut m, PLAIN);
+        assert!(told.contains(&late) && told.contains(&open), "{told}");
+        drop(m);
+        super::calls::written(&h, 1);
+        let at = h.vault.path().join(LATE);
+        if gone {
+            h.put(LATE, "# Late\n\n#no-ai\n");
+            fs::remove_file(&at).unwrap();
+        } else {
+            let huge = fs::File::create(&at).unwrap();
+            huge.set_len(brain_note::MAX_NOTE_BYTES + 1).unwrap();
+        }
+        h.run(&["index"]);
+        let told = said(&piped(&h, None, &["calls", "--json"]));
+        assert!(
+            told.contains(&open) && !told.contains(&late),
+            "{gone}: {told}"
+        );
+        assert!(person(&h, &["calls", "--json"]).contains(&late));
+    }
+}
+
 /// A correction tagged since the last pass, at the same size and time, is held back once its file
 /// is read: the name then answers with the note a model may read, as if the correction were gone.
 #[test]

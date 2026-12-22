@@ -7,13 +7,13 @@
 //! never by SQL `LIKE`, which fails open on case, Unicode forms and the vault root.
 
 use std::collections::HashSet;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use brain_note::floor::{Caller, Floor, Tier, caller_satisfies, strictest};
 use brain_note::norm::{normalise, within};
-use brain_note::{MAX_NOTE_BYTES, Split, kept_from_ai};
+use brain_note::{MAX_NOTE_BYTES, Skip, Split, kept_from_ai};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OptionalExtension};
 
@@ -145,17 +145,29 @@ fn held(folders: &[String], paths: &HashSet<String>, path: &str) -> bool {
 }
 
 /// Whether the file at `at` says `no-ai`, or may: one that is there and cannot be read is held
-/// back, and so is one larger than a note may be, which is not read to find out. Nothing at `at`
-/// holds no words, so it is not, and nor is a folder.
+/// back, and so are a link to nothing, a pipe or a device, and a file larger than a note may be,
+/// none of which is read to find out. Nothing at `at` holds no words, so it is not, and nor is a
+/// folder.
 pub fn file_tagged(at: &Path) -> bool {
-    if std::fs::metadata(at).is_ok_and(|m| m.is_file() && m.len() > MAX_NOTE_BYTES) {
+    if std::fs::symlink_metadata(at).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+        return false;
+    }
+    let Ok(meta) = std::fs::metadata(at) else {
+        return true;
+    };
+    if meta.is_dir() {
+        return false;
+    }
+    if !meta.is_file() || meta.len() > MAX_NOTE_BYTES {
         return true;
     }
-    match std::fs::read(at) {
-        Ok(bytes) => kept_from_ai(&Split::parse(&String::from_utf8_lossy(&bytes))),
-        Err(e) if e.kind() == ErrorKind::NotFound => false,
-        Err(_) => !at.is_dir(),
-    }
+    let mut bytes = Vec::new();
+    // Bounded, since a file may grow once its size is read.
+    let read = std::fs::File::open(at)
+        .and_then(|file| file.take(MAX_NOTE_BYTES + 1).read_to_end(&mut bytes));
+    read.is_err()
+        || bytes.len() as u64 > MAX_NOTE_BYTES
+        || kept_from_ai(&Split::parse(&String::from_utf8_lossy(&bytes)))
 }
 
 /// Registers `hidden`, `floored` and `kept_back` over `state`.
@@ -322,7 +334,8 @@ impl Index {
     }
 
     /// Whether `no-ai` keeps the caller from what is at `rel`: by its row as the view judges it,
-    /// and by the file where the index holds none.
+    /// and by the file where the index holds none. An index that names no vault, as before its
+    /// first pass, cannot find the file, so it is kept.
     pub(crate) fn tagged(&self, rel: &str) -> anyhow::Result<bool> {
         if !self.for_model() {
             return Ok(false);
@@ -337,18 +350,22 @@ impl Index {
         Ok(match (row, &h.root) {
             (Some((no_ai, size, mtime)), _) => h.kept_back(rel, no_ai, (size, mtime)),
             (None, Some(root)) => file_tagged(&root.join(rel)),
-            (None, None) => false,
+            (None, None) => true,
         })
     }
 
     /// Whether a file a pass skipped for `why` is in doubt to a model, so neither named nor
-    /// counted: one gone since, which may have been tagged before it went, and a room copy or an
-    /// unread-ask slip, which repeats a post this index cannot judge by its tag.
+    /// counted: one gone since, which may have been tagged before it went, a link, which is
+    /// followed no more to look for a tag than to read it, and a room copy or an unread-ask slip,
+    /// which repeats a post this index cannot judge by its tag.
     pub(crate) fn skip_in_doubt(&self, rel: &str, why: &str) -> anyhow::Result<bool> {
         if !self.for_model() {
             return Ok(false);
         }
-        if why == brain_note::Skip::RoomCopy.describe() {
+        if [Skip::RoomCopy, Skip::Link]
+            .iter()
+            .any(|skip| skip.describe() == why)
+        {
             return Ok(true);
         }
         let Some(root) = self.model()?.root else {
@@ -358,9 +375,16 @@ impl Index {
     }
 
     /// Whether the note `id` is kept from a model by `no-ai`, whoever this index answers: as the
-    /// view judges its row where the index holds it, else as the store last read it. None for an
-    /// id neither holds, such as a room post no pass has read, which the caller judges.
-    pub fn note_kept_from_ai(&self, id: &str) -> anyhow::Result<Option<bool>> {
+    /// view judges its row where the index holds it, else as the store last read it. One still
+    /// recorded as here that the index does not hold, missed by a pass or passed over by it, may
+    /// have been tagged since, so it is judged by its file, and kept once that is missed unless
+    /// brain moved it to `aside`, whose file is then judged. None for an id neither holds, such as
+    /// a room post no pass has read, which the caller judges.
+    pub fn note_kept_from_ai(
+        &self,
+        id: &str,
+        aside: Option<&Path>,
+    ) -> anyhow::Result<Option<bool>> {
         let row: Option<(String, bool, Option<i64>, Option<i64>)> = self
             .conn
             .prepare_cached("SELECT path, no_ai, size, mtime_ns FROM main.notes WHERE note = ?1")?
@@ -369,11 +393,27 @@ impl Index {
         if let Some((path, no_ai, size, mtime)) = row {
             return Ok(Some(self.model()?.kept_back(&path, no_ai, (size, mtime))));
         }
-        Ok(self
+        let record: Option<(String, bool, bool, bool)> = self
             .conn
-            .prepare_cached("SELECT no_ai FROM store.notes WHERE id = ?1")?
-            .query_row([id], |r| r.get(0))
-            .optional()?)
+            .prepare_cached("SELECT path, no_ai, here, missed > 0 FROM store.notes WHERE id = ?1")?
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .optional()?;
+        let Some((path, no_ai, here, missed)) = record else {
+            return Ok(None);
+        };
+        if no_ai || !here {
+            return Ok(Some(no_ai));
+        }
+        let Some(root) = self.model()?.root else {
+            return Ok(Some(true));
+        };
+        if !missed {
+            return Ok(Some(file_tagged(&root.join(path))));
+        }
+        let moved = aside
+            .map(|aside| root.join(aside))
+            .filter(|at| at.is_file());
+        Ok(Some(moved.is_none_or(|at| file_tagged(&at))))
     }
 
     /// Whether the gone note `id` is kept from the caller by `no-ai`: it has left the index, so

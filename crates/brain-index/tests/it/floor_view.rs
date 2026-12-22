@@ -934,3 +934,50 @@ fn an_untagged_note_taken_away_since_the_last_pass_is_held_back_from_a_model() {
         assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 2, "{floors}");
     }
 }
+
+/// What is no plain file is held back without being read, since a pipe or a device never ends: so
+/// is a link to nothing, which is no file brain can judge. Nothing at all, and a folder, are not.
+#[cfg(unix)]
+#[test]
+fn a_pipe_a_device_or_a_link_to_nothing_is_held_back_unread() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let pipe = at("pipe.md");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    symlink(&pipe, at("to-pipe.md")).unwrap();
+    symlink("/dev/zero", at("to-zero.md")).unwrap();
+    symlink(at("nowhere.md"), at("to-nothing.md")).unwrap();
+    fs::write(at("plain.md"), "words\n").unwrap();
+    symlink(at("plain.md"), at("to-plain.md")).unwrap();
+    fs::create_dir(at("folder")).unwrap();
+    for (name, held) in [
+        ("to-nothing.md", true),
+        ("pipe.md", true),
+        ("to-pipe.md", true),
+        ("to-zero.md", true),
+        ("plain.md", false),
+        ("to-plain.md", false),
+        ("folder", false),
+        ("missing.md", false),
+    ] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = at(name);
+        std::thread::spawn(move || tx.send(brain_index::file_tagged(&path)));
+        let told = rx.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(told, Ok(held), "{name}");
+    }
+}
+
+/// Before the first pass the index names no vault, so it cannot judge a file: a model sees none.
+#[test]
+fn before_the_first_pass_a_model_sees_no_file() {
+    let f = Fixture::new();
+    f.put("notes/held.md", "quokka held #no-ai\n");
+    let idx = f.index().with_floors(false).unwrap();
+    idx.as_caller(None).unwrap();
+    assert!(!idx.sees("notes/held.md"));
+    idx.as_person();
+    assert!(idx.sees("notes/held.md"));
+}

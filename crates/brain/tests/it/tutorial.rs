@@ -113,6 +113,21 @@ fn a_first_run_before_the_index_says_it_is_still_reading() {
     assert_eq!(reached(&h), None);
 }
 
+/// Before the first pass a file is judged by its bytes: an untagged one is coming, and one tagged
+/// `no-ai` is not for a model.
+#[test]
+fn a_first_run_waits_for_an_untagged_note_and_for_no_tagged_one() {
+    for (text, waits) in [("egret\n", true), ("egret #no-ai\n", false)] {
+        let h = Home::new();
+        h.init();
+        h.put(NOTE, text);
+        let held = writing(&h);
+        let said = step(&mut server(&h), Some(1));
+        drop(held);
+        assert_eq!(said.contains("still reading"), waits, "{text}: {said}");
+    }
+}
+
 /// Nothing is coming: no daemon to read it, or nothing to read.
 #[test]
 fn an_empty_brain_does_not_wait_forever() {

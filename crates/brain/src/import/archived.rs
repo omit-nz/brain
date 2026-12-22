@@ -156,6 +156,12 @@ impl Archive {
         self.0.iter().any(|r| r.id.as_deref() == Some(id))
     }
 
+    /// Where brain put the archived copy that is the note `id`, relative to its vault.
+    pub fn place_of(&self, id: &str) -> Option<&Path> {
+        let record = self.0.iter().find(|r| r.id.as_deref() == Some(id))?;
+        Some(&record.path)
+    }
+
     /// How many archived copies of `vault` are there to come back.
     pub fn waiting(&self, vault: &Vault, of: &VaultId) -> usize {
         self.0

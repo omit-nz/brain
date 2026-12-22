@@ -109,7 +109,11 @@ fn still_reading(dirs: &Dirs, config: &Config, vault: &Vault, index: &Index) -> 
             Entry::Note { rel, .. } => Some(rel),
             _ => None,
         })
-        .filter(|rel| index.sees(&rel_key(rel)))
+        // Judged by its file: an index with nothing in it cannot say what a note is tagged.
+        .filter(|rel| {
+            index.sees_frontmatter(&rel_key(rel))
+                && !brain_index::file_tagged(&vault.root.join(rel))
+        })
         .peekable();
     if notes.peek().is_none() {
         return config
