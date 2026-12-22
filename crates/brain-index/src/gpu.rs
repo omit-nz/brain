@@ -495,6 +495,9 @@ mod tests {
         let asked = model_for(Gpu::CoreMl, &root, || panic!("fetched over a mark"));
         let why = format!("{:#}", asked.unwrap_err());
         assert!(why.contains(&mark(&root).display().to_string()), "{why}");
+        // Nor by the daemon's own way in.
+        let why = format!("{:#}", run(&slot, Gpu::DirectMl, &root).unwrap_err());
+        assert!(why.contains(&mark(&root).display().to_string()), "{why}");
         assert!(mark(&root).exists(), "the mark stays for the next start");
     }
 
