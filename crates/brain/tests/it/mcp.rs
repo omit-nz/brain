@@ -85,6 +85,28 @@ impl Mcp {
         extra: &[&str],
         err: &str,
     ) -> Mcp {
+        let (mut command, err, modelled) = Mcp::command(exe, h, door, env, extra, err);
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(fs::File::create(err).unwrap())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        Mcp::attach(child, stdin, stdout, modelled)
+    }
+
+    /// The server `launch` starts, not yet started: the command, the file its stderr goes to, and
+    /// that file again when it was given the runtime.
+    pub(crate) fn command(
+        exe: &Path,
+        h: &Home,
+        door: &str,
+        env: &[(&str, &str)],
+        extra: &[&str],
+        err: &str,
+    ) -> (std::process::Command, PathBuf, Option<PathBuf>) {
         crate::seed_models_for_runtime(h.home.path(), env);
         let runtime = env.iter().any(|(k, _)| *k == "ORT_DYLIB_PATH");
         // A file of its own, so no other server in this home writes what this one is judged by.
@@ -94,28 +116,34 @@ impl Mcp {
         } else {
             err.to_string()
         };
-        let mut child = crate::confined(exe, h.user.path())
+        let mut command = crate::confined(exe, h.user.path());
+        command
             .args(["mcp", "--door", door])
             .args(extra)
             .env("BRAIN_HOME", h.home.path())
             .env_remove("ORT_DYLIB_PATH")
             .env_remove("LL_MODELS_DIR")
             .envs(env.iter().copied())
-            .envs(h.floors.then_some(("BRAIN_FLOORS_ON", "1")))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(fs::File::create(h.home.path().join(&err)).unwrap())
-            .spawn()
-            .unwrap();
-        let stdin = child.stdin.take().unwrap();
-        let stdout = BufReader::new(child.stdout.take().unwrap());
+            .envs(h.floors.then_some(("BRAIN_FLOORS_ON", "1")));
+        let err = h.home.path().join(&err);
+        let modelled = runtime.then(|| err.clone());
+        (command, err, modelled)
+    }
+
+    /// Speaks to a server on `stdin` and `stdout`, which `child` started, and opens the session.
+    pub(crate) fn attach(
+        child: Child,
+        stdin: ChildStdin,
+        stdout: BufReader<ChildStdout>,
+        modelled: Option<PathBuf>,
+    ) -> Mcp {
         let mut m = Mcp {
             child,
             stdin: Some(stdin),
             stdout,
             next: 1,
             init: Value::Null,
-            modelled: runtime.then(|| h.home.path().join(&err)),
+            modelled,
         };
         m.init = m.request(
             "initialize",
@@ -127,6 +155,14 @@ impl Mcp {
         );
         m.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         m
+    }
+
+    /// Sends a call of `tool` and does not wait for its reply.
+    pub(crate) fn send_call(&mut self, tool: &str, args: Value) {
+        let id = self.next;
+        self.next += 1;
+        let params = json!({"name": tool, "arguments": args});
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params}));
     }
 
     /// Closes the client's side, as an AI app quitting does.
@@ -3561,6 +3597,8 @@ fn upgraded_child_hang_times_out_kills_child_and_unblocks_server() {
     assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
 }
 
+/// Also holds the server's watch on its parent to a weak hold of its state: a strong one keeps the
+/// state, and the child with it, past the end of input, and the clean child is left running.
 #[cfg(unix)]
 #[test]
 fn dropping_upgraded_child_lets_a_clean_child_finish_and_kills_a_hung_one() {
