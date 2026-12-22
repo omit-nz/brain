@@ -139,8 +139,13 @@ pub(crate) fn stem(path: &str) -> String {
 
 /// A name as notes are matched by it: lowercased, with the final sigma written as the plain one,
 /// since a name typed either way means the same note.
-pub(crate) fn fold(name: &str) -> String {
-    name.to_lowercase().replace('ς', "σ")
+fn fold(name: &str) -> String {
+    plain_sigma(&name.to_lowercase())
+}
+
+/// `lowered` with the final sigma written as the plain one.
+pub(crate) fn plain_sigma(lowered: &str) -> String {
+    lowered.replace('ς', "σ")
 }
 
 /// What a line of `supersedes` may name, the line itself first and then the link inside it: `[[x]]`,

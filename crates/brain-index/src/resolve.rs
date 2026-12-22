@@ -65,7 +65,7 @@ impl std::error::Error for Unresolved {}
 
 /// A name as `recent` matches it, its accents composed as well.
 fn fold(name: &str) -> String {
-    recent::fold(&norm::fold(name))
+    recent::plain_sigma(&norm::fold(name))
 }
 
 impl Index {
@@ -94,12 +94,12 @@ impl Index {
         let mut same: Vec<&str> = notes
             .iter()
             .filter(|(path, title, post)| {
-                let bare = path.strip_suffix(".md").unwrap_or(path);
                 if wanted.trim().is_empty() {
                     return false;
                 }
-                if fold(path) == wanted || fold(bare) == wanted || (!post && fold(title) == wanted)
-                {
+                let held = fold(path);
+                let bare = held.strip_suffix(".md").unwrap_or(&held);
+                if held == wanted || bare == wanted || (!post && fold(title) == wanted) {
                     return true;
                 }
                 // Labelled once for each correction of a correction.
