@@ -320,6 +320,14 @@ fn a_brain_home_in_another_case_is_still_its_own() {
     start("c:\\users\\ZO\u{cb}\\brain\\").unwrap();
     let said = start("C:\\Users\\Zoe\\Brain").unwrap_err().to_string();
     assert!(said.contains("belongs to another brain"), "{said}");
+
+    // It folds a character to one other, never to two: a sharp s is not a double s.
+    under("C:\\Users\\Zo\u{eb}\\Brain")
+        .stop(Item::Daemon)
+        .unwrap();
+    start("C:\\Users\\stra\u{df}e").unwrap();
+    let said = start("C:\\Users\\STRASSE").unwrap_err().to_string();
+    assert!(said.contains("belongs to another brain"), "{said}");
 }
 
 /// `is-active` exits 3 for a unit that is not active and 4 for one that is not there. Any other
