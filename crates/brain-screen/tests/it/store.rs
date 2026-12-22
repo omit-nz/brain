@@ -273,6 +273,9 @@ fn set_never_rejects_a_key_that_names_nothing() {
         "bank.example!",
         // Outside ASCII with no `xn--` form: UTS 46 refuses a label that starts with a mark.
         "\u{301}bank.example",
+        // Part of an IPv4 address: a browser reads it as another address, so it gates nothing.
+        "192.168.1",
+        "3.14",
     ] {
         let row = Never {
             kind: Kind::Site,
@@ -572,6 +575,61 @@ fn the_store_takes_its_times_in_seconds() {
     let id = o.store.open_segment(&segment("t", "", now_s)).unwrap();
     assert!(o.store.close_segment(id, now_ms).is_err());
     o.store.close_segment(id, now_s + 60).unwrap();
+    // The last second of the year 9999 is the last time kept.
+    o.store.pause(now_s, 253_402_300_799, "manual").unwrap();
+    assert!(o.store.pause(now_s, 253_402_300_800, "manual").is_err());
+}
+
+#[test]
+fn a_pause_that_ends_before_it_starts_is_refused() {
+    let o = open();
+    assert!(o.store.pause(1_766_400_000, 3_600, "manual").is_err());
+    assert!(
+        o.store
+            .pause(1_766_400_000, 1_766_400_000, "manual")
+            .is_err()
+    );
+    assert!(!o.store.paused(1_766_400_000));
+    o.store
+        .pause(1_766_400_000, 1_766_400_001, "manual")
+        .unwrap();
+}
+
+#[test]
+fn a_whole_ipv4_address_is_kept_as_a_site() {
+    let o = open();
+    let row = Never {
+        kind: Kind::Site,
+        key: "192.168.1.20".into(),
+        names: vec![],
+    };
+    o.store.set_never(&row).unwrap();
+    let kept = o.store.never().unwrap().remove(0).key;
+    assert_eq!(kept, "192.168.1.20");
+    assert!(brain_platform::screen::domain_rule_matches(
+        &kept,
+        "192.168.1.20:8080"
+    ));
+}
+
+#[test]
+fn a_closing_ideographic_dot_is_no_part_of_a_host() {
+    assert!(brain_platform::screen::domain_rule_matches(
+        "bank.example",
+        "bank.example\u{3002}"
+    ));
+    assert_eq!(
+        brain_platform::screen::normalise_host("bank.example\u{3002}"),
+        "bank.example"
+    );
+}
+
+#[test]
+fn an_ascii_rule_gates_a_host_with_no_xn_form() {
+    assert!(brain_platform::screen::domain_rule_matches(
+        "bank.example",
+        "\u{301}x.bank.example"
+    ));
 }
 
 #[test]

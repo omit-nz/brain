@@ -85,7 +85,13 @@ impl Store {
         self.set_setting("enabled", if on { "1" } else { "0" })
     }
 
+    /// A pause that ends before it starts, as a length passed for its end would, is refused.
     pub fn pause(&self, now: i64, until: i64, reason: &str) -> rusqlite::Result<()> {
+        if until <= now {
+            return Err(range(format!(
+                "a pause to {until} ends before it starts at {now}"
+            )));
+        }
         self.conn.execute(
             "INSERT INTO screen_pauses (started_at, ended_at, reason) VALUES (?1, ?2, ?3)",
             params![seconds(now)?, seconds(until)?, reason],
@@ -230,8 +236,9 @@ fn first_key(dirs: &Dirs, keys: &impl Keys) -> anyhow::Result<Zeroizing<Vec<u8>>
         .with_context(|| format!("looking for {}", path.display()))?
     {
         // A person lands here when the data folder moves or is copied to another computer, as
-        // the key is kept for one folder on one computer. Deleting the store must therefore never
-        // need it opened: the delete that gives this a way out removes the folder without a key.
+        // the key is kept for one folder on one computer. The way out is the commands task's
+        // `brain screen off --delete`, which removes the store without opening it, so needs no
+        // key; nothing here deletes it.
         bail!(
             "{} is there but its key is gone from the system's secret store",
             path.display()
@@ -249,15 +256,19 @@ fn first_key(dirs: &Dirs, keys: &impl Keys) -> anyhow::Result<Zeroizing<Vec<u8>>
 const LAST_SECOND: i64 = 253_402_300_799;
 
 /// `t`, if it reads as seconds since 1970.
-pub(crate) fn seconds(t: i64) -> rusqlite::Result<i64> {
+fn seconds(t: i64) -> rusqlite::Result<i64> {
     if (0..=LAST_SECOND).contains(&t) {
         Ok(t)
     } else {
-        Err(rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_RANGE),
-            Some(format!("{t} is not a time in seconds since 1970")),
-        ))
+        Err(range(format!("{t} is not a time in seconds since 1970")))
     }
+}
+
+fn range(why: String) -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_RANGE),
+        Some(why),
+    )
 }
 
 /// A key the never list can match: a site is a domain, its labels of ASCII letters, digits, `-`
@@ -279,9 +290,15 @@ fn never_key(kind: Kind, key: &str) -> anyhow::Result<String> {
     Ok(key)
 }
 
+/// A name whose last label is all digits is an IPv4 address, and is kept only whole: a browser
+/// reads `192.168.1` as `192.168.0.1`, so a rule of part of one would gate nothing.
 fn is_domain(host: &str) -> bool {
     let labels: Vec<&str> = host.split('.').collect();
+    let numeric = labels
+        .last()
+        .is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit()));
     labels.len() > 1
+        && (!numeric || host.parse::<std::net::Ipv4Addr>().is_ok())
         && labels.iter().all(|l| {
             !l.is_empty()
                 && l.bytes()

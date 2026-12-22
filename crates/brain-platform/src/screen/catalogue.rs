@@ -17,13 +17,12 @@ pub fn normalise_host(host: &str) -> String {
         .strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
         .unwrap_or(host);
-    match host.parse::<std::net::Ipv6Addr>() {
+    let host = match host.parse::<std::net::Ipv6Addr>() {
         Ok(address) => address.to_string(),
-        Err(_) if !host.is_ascii() => {
-            idna::domain_to_ascii(host).unwrap_or_else(|_| host.to_lowercase())
-        }
-        Err(_) => host.to_ascii_lowercase(),
-    }
+        Err(_) => idna::domain_to_ascii(host).unwrap_or_else(|_| host.to_lowercase()),
+    };
+    // The conversion turns an ideographic full stop into a dot, so a closing one goes after it.
+    host.trim_end_matches('.').to_string()
 }
 
 /// Whether `host` is `rule` or a host under it.
