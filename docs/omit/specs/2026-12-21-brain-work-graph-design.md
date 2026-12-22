@@ -162,7 +162,7 @@ CREATE TABLE work_clears(                      -- a node that closes itself when
   since  INTEGER NOT NULL                      -- only a post after this counts
 );
 
-CREATE TABLE ruling_links(
+CREATE TABLE ruling_links(                     -- made by 1b's migration, not by 1a's first
   rule_note TEXT NOT NULL,                     -- the rule note's stable id, never a file stem
   node      TEXT NOT NULL REFERENCES work_nodes(id),
   PRIMARY KEY (rule_note, node)
@@ -254,7 +254,7 @@ An adapter writes through the same verbs and keeps its own data under `extension
 | Phase | Carries | Target |
 |---|---|---|
 | 1a | `brain_work/0001` migration, the write door (shared), CLI and the read tool, invariant tests, `work open`, room-post clearing, `room post --replaces` and its overtaken mark | About 29 Dec: our build time, CI and the merges set it |
-| 1b | health function, backtest fixture, `work health`, ruling links with read-time staleness, the standing-promise refusal by `applies_to`, and the two interrupt posts (At risk flip, stale rule halting work) | Follows 1a, before 4 Jan |
+| 1b | health function, backtest fixture, `work health`, the `ruling_links` table and its links with read-time staleness, the standing-promise refusal by `applies_to`, and the two interrupt posts (At risk flip, stale rule halting work) | Follows 1a, before 4 Jan |
 | 1c | the read-only view on the web host, with the who-owns-what list | 4 Jan as a static page written by `brain work show --html`; the host view follows once PR 395's host has merged and 1b is in |
 | 2 | editable view, tier intake, brief cards, the digest, guarded changes through requests, roadmap and build-pipeline adapters | 11 Jan for the editable view with four one-tap actions (approve a brief, defer 48 hours, mark blocked with a reason, add a standing rule); the rest after. Their model: approve adds `brief` (the card) and `approved_at` to the node in `0002`; defer moves `target_date` by 48 hours (the owner's own date, never `due`, which stays a guarded change); mark blocked is `work block`; add a standing rule writes a rule note and a `ruling_links` row |
 | 2b | a graph a team shares over brain's team sync | its own spec; no build date until team sync has one |
