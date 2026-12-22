@@ -193,19 +193,18 @@ const SHOW_FOR: u32 = 900;
 /// build with `BRAIN_TEST_DIALOG=<program>` runs that program with the question's kind as its one
 /// argument and the words on standard input; it answers on standard output, and exit 1 is a no.
 pub fn typed(ask: &Ask<'_>) -> io::Result<Option<Zeroizing<String>>> {
-    let (window, after, stub) = match (stand_in(), screen().then(|| built(ask)).flatten()) {
-        (Some(program), _) => {
-            let window = Window {
-                program,
-                args: vec![kind(ask).to_string()],
-                stdin: words(ask),
-            };
-            (window, None, true)
-        }
-        (None, Some((window, after))) => (window, after, false),
-        (None, None) => return terminal_prompt(ask),
-    };
-    open(window, after, ask, stub)
+    if let Some(program) = stand_in() {
+        let window = Window {
+            program,
+            args: vec![kind(ask).to_string()],
+            stdin: words(ask),
+        };
+        return open(window, None, ask, true);
+    }
+    match screen().then(|| built(ask)).flatten() {
+        Some((window, after)) => open(window, after, ask, false),
+        None => terminal_prompt(ask),
+    }
 }
 
 /// This system's window of `ask` and what follows it, or `None` where the system has no window.
@@ -288,7 +287,11 @@ fn start(window: Window, set: fn(&mut Command)) -> io::Result<Child> {
         .take()
         .map_or(Ok(()), |mut stdin| stdin.write_all(&window.stdin));
     match sent {
-        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(e),
+        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(e)
+        }
         _ => Ok(child),
     }
 }
@@ -310,9 +313,13 @@ pub fn open(
     let said = Zeroizing::new(out.stdout);
     match out.status.code() {
         Some(0) => {
-            if let Some(after) = after {
-                let mut child = start(after, apart)?;
-                std::thread::spawn(move || child.wait());
+            // The person has answered: what follows failing to start does not undo that.
+            match after.map(|after| start(after, apart)) {
+                Some(Ok(mut child)) => {
+                    std::thread::spawn(move || child.wait());
+                }
+                Some(Err(e)) => eprintln!("the clipboard will not be cleared: {e}"),
+                None => {}
             }
             Ok(answer(ask, &said))
         }
@@ -702,21 +709,28 @@ fn powershell(script: &str, ask: &Ask<'_>) -> Window {
 }
 
 /// The Windows process of `osascript_clear`. Another program may hold the clipboard, so it tries
-/// more than once.
+/// more than once. The count of copies reads 0 where it cannot be had (a locked screen, a policy
+/// that blocks compiling its declaration), and then the same words are enough.
 pub fn powershell_clear(ask: &Ask<'_>) -> Option<Window> {
-    let script = format!(
-        r#"{PS_READ}Add-Type -Namespace brain -Name Clipboard -MemberDefinition '[DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();'
-$copies = [brain.Clipboard]::GetClipboardSequenceNumber()
+    matches!(ask, Ask::Copy { .. }).then(|| {
+        let script = format!(
+            r#"{PS_READ}try {{
+    Add-Type -Namespace brain -Name Clipboard -MemberDefinition '[DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();'
+    $count = {{ [brain.Clipboard]::GetClipboardSequenceNumber() }}
+}} catch {{ $count = {{ 0 }} }}
+$copies = & $count
 Start-Sleep -Seconds {CLEAR_AFTER}
 foreach ($try in 1..5) {{
     try {{
-        if ([brain.Clipboard]::GetClipboardSequenceNumber() -eq $copies -and [Windows.Forms.Clipboard]::GetText() -ceq $w[3]) {{ [Windows.Forms.Clipboard]::Clear() }}
+        $now = & $count
+        if (($now -eq $copies -or $now -eq 0) -and [Windows.Forms.Clipboard]::GetText() -ceq $w[3]) {{ [Windows.Forms.Clipboard]::Clear() }}
         break
     }} catch {{ Start-Sleep -Seconds 1 }}
 }}
 "#
-    );
-    matches!(ask, Ask::Copy { .. }).then(|| powershell(&script, ask))
+        );
+        powershell(&script, ask)
+    })
 }
 
 /// Standard base64 with padding, as `-EncodedCommand` takes it.

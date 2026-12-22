@@ -403,13 +403,14 @@ mod words {
         const GENERAL: &str = "$.NSPasteboard.generalPasteboard";
         const AGAIN: &str = "board.clearContents; \
              board.setStringForType(w[3], $.NSPasteboardTypeString)";
-        for (held, meanwhile, left) in [
+        let cases = [
             ("brain1-abc-def", "delay(0)", ""),
             ("something else", "delay(0)", "something else"),
             ("brain1-abc-def", AGAIN, "brain1-abc-def"),
-        ] {
+        ];
+        for (case, (held, meanwhile, left)) in cases.into_iter().enumerate() {
             let clear = osascript_clear(&CARRIED).unwrap();
-            let name = format!("brain-test-{}-clear-{}", std::process::id(), left.len());
+            let name = format!("brain-test-{}-clear-{case}", std::process::id());
             let board = format!("$.NSPasteboard.pasteboardWithName('{name}')");
             let script = &clear.args[3];
             // Without these the test waits, or empties the real clipboard.
@@ -455,7 +456,8 @@ mod words {
         let script = decoded(clear.args.last().unwrap());
         for part in [
             "Start-Sleep -Seconds 90",
-            "-eq $copies -and [Windows.Forms.Clipboard]::GetText() -ceq $w[3]",
+            "($now -eq $copies -or $now -eq 0) -and [Windows.Forms.Clipboard]::GetText() -ceq $w[3]",
+            "catch { $count = { 0 } }",
             "[Windows.Forms.Clipboard]::Clear()",
         ] {
             assert!(script.contains(part), "{part}: {script}");
@@ -474,14 +476,16 @@ mod words {
             return;
         }
         let clear = powershell_clear(&CARRIED).unwrap();
-        let script = decoded(clear.args.last().unwrap())
-            .replace("Start-Sleep -Seconds 90", "Start-Sleep -Seconds 0");
+        const WAIT: &str = "Start-Sleep -Seconds 90";
+        let script = decoded(clear.args.last().unwrap());
+        assert!(script.contains(WAIT), "{script}");
         let run = |script: &str, stdin: &[u8]| {
             let mut child = Command::new(&clear.program)
                 .args(["-NoProfile", "-NonInteractive", "-Sta", "-EncodedCommand"])
                 .arg(encoded(script))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
                 .spawn()
                 .unwrap();
             child.stdin.take().unwrap().write_all(stdin).unwrap();
@@ -489,9 +493,14 @@ mod words {
             assert!(out.status.success(), "{out:?}");
             String::from_utf8_lossy(&out.stdout).trim_end().to_string()
         };
-        for (held, left) in [("brain1-abc-def", ""), ("something else", "something else")] {
+        const AGAIN: &str = "[Windows.Forms.Clipboard]::SetText($w[3])";
+        for (held, meanwhile, left) in [
+            ("brain1-abc-def", "", ""),
+            ("something else", "", "something else"),
+            ("brain1-abc-def", AGAIN, "brain1-abc-def"),
+        ] {
             run(&format!("Set-Clipboard -Value '{held}'"), b"");
-            run(&script, &clear.stdin);
+            run(&script.replace(WAIT, meanwhile), &clear.stdin);
             assert_eq!(run("Get-Clipboard -Raw", b""), left, "{held}");
         }
     }
@@ -503,8 +512,10 @@ mod words {
         let windows = |ask| decoded(powershell_window(ask).args.last().unwrap());
         assert!(mac(&CARRIED).contains(SAID));
         assert!(windows(&CARRIED).contains(SAID));
-        let [confirm, show, ..] = asks(TITLE, TEXT);
-        for ask in [&confirm, &show] {
+        for ask in asks(TITLE, TEXT)
+            .iter()
+            .filter(|ask| !matches!(ask, Ask::Copy { .. }))
+        {
             assert!(!mac(ask).contains(SAID));
             assert!(!windows(ask).contains(SAID));
         }
@@ -515,6 +526,25 @@ mod words {
     fn a_screen_copy_is_followed_by_its_clearer() {
         let (_, after) = built(&CARRIED).unwrap();
         assert_eq!(after.is_some(), cfg!(any(target_os = "macos", windows)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_follower_that_cannot_start_leaves_the_answer_standing() {
+        use brain_platform::dialog::open;
+
+        let window = Window {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "exit 0".into()],
+            stdin: Vec::new(),
+        };
+        let then = Window {
+            program: "/no/such/program".into(),
+            args: Vec::new(),
+            stdin: Vec::new(),
+        };
+        let answer = open(window, Some(then), &CARRIED, false).unwrap();
+        assert_eq!(answer.as_deref().map(String::as_str), Some("Done"));
     }
 
     /// The clearer is in a process group of its own, so ending brain's group leaves it.
@@ -566,7 +596,7 @@ mod words {
             }
         };
         if std::env::var_os(AS_BRAIN).is_some() {
-            let then = sh("exec sleep 60", "ping -n 60 127.0.0.1 >NUL");
+            let then = sh("exec sleep 30", "ping -n 30 127.0.0.1 >NUL");
             open(sh("exit 0", "exit 0"), Some(then), &CARRIED, false).unwrap();
             return;
         }
@@ -575,14 +605,15 @@ mod words {
         let began = std::time::Instant::now();
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
-                "what_follows_a_window_holds_no_pipe_of_brains",
+                "dialog::words::what_follows_a_window_holds_no_pipe_of_brains",
+                "--exact",
                 "--nocapture",
             ])
             .env(AS_BRAIN, "1")
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
-        assert!(began.elapsed().as_secs() < 30, "held by what follows");
+        assert!(began.elapsed().as_secs() < 20, "held by what follows");
         // A filter that matches no test passes too.
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(said.contains("1 passed"), "{said}");
@@ -590,8 +621,10 @@ mod words {
 
     #[test]
     fn only_a_value_to_copy_is_cleared() {
-        let [confirm, show, ..] = asks(TITLE, TEXT);
-        for ask in [&confirm, &show] {
+        for ask in asks(TITLE, TEXT)
+            .iter()
+            .filter(|ask| !matches!(ask, Ask::Copy { .. }))
+        {
             assert!(osascript_clear(ask).is_none());
             assert!(powershell_clear(ask).is_none());
         }
