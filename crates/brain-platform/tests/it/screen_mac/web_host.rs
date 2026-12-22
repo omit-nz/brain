@@ -69,11 +69,14 @@ fn a_web_host_is_read_once_its_tree_shows_web_content_on_a_later_sample() {
         ],
         ..FakeMac::default()
     };
+    let asks = mac.asks.clone();
     let mut p = probe(mac);
     for _ in 0..3 {
         p.screen_locked();
         assert!(p.password_present(&chrome));
     }
+    // Only Electron is asked to build its tree, on a later sample as on the first.
+    assert_eq!(asks.load(Ordering::SeqCst), 0);
 
     // An app that carries no web engine is read on its first sample.
     let mac = FakeMac {
