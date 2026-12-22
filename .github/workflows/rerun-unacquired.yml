@@ -1,6 +1,7 @@
 name: rerun-unacquired
 
-# GitHub cancels a job it could not find a runner for, after 15 minutes. This reruns such a ci run.
+# GitHub cancels a job it could not find a runner for, after 15 minutes. This reruns such a ci run, once
+# no other run holds or waits for a Mac. Every finished ci run asks, so a waiting rerun needs no timer.
 on:
   workflow_run:
     workflows: [ci]
@@ -12,14 +13,15 @@ permissions:
   actions: write
   checks: read
 
+# Two askers at once would both find the Mac free.
+concurrency:
+  group: rerun-unacquired
+
 jobs:
   rerun:
-    if: github.event.workflow_run.conclusion != 'success'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - env:
           GH_TOKEN: ${{ github.token }}
-          RUN: ${{ github.event.workflow_run.id }}
-          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-        run: sh scripts/rerun-unacquired.sh "$RUN" "$ATTEMPT"
+        run: sh scripts/rerun-unacquired.sh
