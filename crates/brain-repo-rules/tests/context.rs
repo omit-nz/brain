@@ -170,7 +170,8 @@ fn brain_deps(manifest: &toml::Table, kinds: &[&str]) -> Vec<String> {
 
 /// The brain crates a contract's Inputs names against those its `[dependencies]` names. A crate
 /// is named by any `brain-` word, and `brain` itself in backticks. A sentence that says
-/// dev-dependency names dev-dependencies instead.
+/// dev-dependency names dev-dependencies instead; it ends at `.`, `?`, `!`, a bullet or a blank
+/// line.
 fn input_faults(root: &Path) -> Vec<String> {
     let mut faults = Vec::new();
     for (name, dir) in crates(root) {
@@ -178,7 +179,13 @@ fn input_faults(root: &Path) -> Vec<String> {
             continue;
         };
         let (mut named, mut named_dev) = (Vec::new(), Vec::new());
-        let inputs = section(&text, "## Inputs").join("\n").replace(".\n", ". ");
+        let inputs = section(&text, "## Inputs")
+            .join("\n")
+            .replace("\n\n", ". ")
+            .replace("\n- ", ". ")
+            .replace("\n* ", ". ")
+            .replace(['?', '!'], ".")
+            .replace(".\n", ". ");
         for sentence in inputs.split(". ") {
             let into = if sentence.to_ascii_lowercase().contains("dev-dependenc") {
                 &mut named_dev
@@ -188,6 +195,7 @@ fn input_faults(root: &Path) -> Vec<String> {
             into.extend(
                 sentence
                     .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+                    .map(|w| w.trim_end_matches('-'))
                     .filter(|w| w.starts_with("brain-"))
                     .map(str::to_string),
             );
@@ -836,4 +844,39 @@ fn a_process_line_lists_whole_crate_names_only() {
             )
         });
     }
+}
+
+#[test]
+fn a_sentence_of_inputs_ends_at_a_mark_a_bullet_or_a_blank_line() {
+    let both = "[dependencies]\nbrain-d = { path = \"../brain-d\" }\n\n[dev-dependencies]\nbrain-c = { path = \"../brain-c\" }\n";
+    let one = "[dependencies]\nbrain-d = { path = \"../brain-d\" }\n";
+    let tests = "Its tests use brain-c, a dev-dependency.";
+    let mut faults = Vec::new();
+    for (manifest, inputs) in [
+        (both, format!("- It builds on brain-d\n- {tests}")),
+        (both, format!("* It builds on brain-d\n* {tests}")),
+        (both, format!("It builds on brain-d\n\n{tests}")),
+        (both, format!("Does it build on brain-d? {tests}")),
+        (both, format!("It builds on brain-d!\n{tests}")),
+        (one, "It builds on brain-d- and no other.".to_string()),
+        (
+            "",
+            "No brain crate, and none as `brain-<name>`.".to_string(),
+        ),
+    ] {
+        let dir = fixture();
+        let krate = dir.path().join("crates/brain-b");
+        fs::write(
+            krate.join("Cargo.toml"),
+            format!("[package]\nname = \"brain-b\"\n\n{manifest}"),
+        )
+        .unwrap();
+        edit(krate.join("CONTEXT.md"), "No brain crate.", &inputs);
+        faults.extend(
+            input_faults(dir.path())
+                .into_iter()
+                .map(|f| format!("{inputs:?}: {f}")),
+        );
+    }
+    assert_eq!(faults, Vec::<String>::new());
 }
