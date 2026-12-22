@@ -1517,7 +1517,7 @@ fn a_yes_turns_updating_back_on() {
     } else if cfg!(windows) {
         "/run /tn brain"
     } else {
-        "--user enable --now "
+        "--user restart brain.service"
     };
     assert!(
         stub.calls().iter().any(|c| c.starts_with(load)),

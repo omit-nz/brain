@@ -16,7 +16,7 @@ pub(super) fn loaded_call() -> String {
     } else if cfg!(windows) {
         "/create /tn brain /xml".into()
     } else {
-        "--user enable --now brain.service".into()
+        "--user enable brain.service".into()
     }
 }
 
@@ -157,7 +157,7 @@ fn start_on_linux_writes_the_user_unit() {
         [
             "--user show-environment",
             "--user daemon-reload",
-            "--user enable --now brain.service",
+            "--user enable brain.service",
             "--user restart brain.service",
         ]
     );

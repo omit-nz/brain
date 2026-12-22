@@ -69,8 +69,8 @@ pub(super) fn user_bus(service: &Service) -> io::Result<()> {
 
 pub(super) fn load(service: &Service, item: Item) -> io::Result<()> {
     service.run(&["--user", "daemon-reload"])?;
-    service.run(&["--user", "enable", "--now", name(item)])?;
-    // `enable --now` leaves one already running as it was.
+    service.run(&["--user", "enable", name(item)])?;
+    // Starts one that does not run too, so `enable --now` would start it twice.
     service.run(&["--user", "restart", name(item)])
 }
 
