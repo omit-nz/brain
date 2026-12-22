@@ -110,6 +110,14 @@ fn prose(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// What Claude Code imports from `text`: each word starting `@`, outside code.
+fn imports(text: &str) -> impl Iterator<Item = &str> {
+    prose(text)
+        .flat_map(|line| line.split('`').step_by(2))
+        .flat_map(str::split_whitespace)
+        .filter_map(|word| word.strip_prefix('@'))
+}
+
 /// The lines under `heading` in `text`, up to the next `## ` heading.
 fn section<'a>(text: &'a str, heading: &str) -> Vec<&'a str> {
     prose(text)
@@ -278,17 +286,34 @@ fn router_faults(root: &Path) -> Vec<String> {
 }
 
 /// What a session in each crate loads beyond the root: the router, the crate's contract and every
-/// file the contract imports. An import that names no file is a fault, since it loads nothing.
+/// page the contract imports. Claude Code follows an import from any file it loads, so only a
+/// contract imports, on a line of its own and only a page of `processes/`: what a session loads
+/// is then what the contract lists. An import that names no file is a fault, since it loads nothing.
 fn loaded_faults(root: &Path, spanning: &[(&str, &[&str])]) -> Vec<String> {
     let router = read(&root.join("ARCHITECTURE.md")).unwrap_or_default();
-    let mut faults = Vec::new();
+    let mut faults: Vec<String> = imports(&router)
+        .map(|import| format!("ARCHITECTURE.md imports @{import}"))
+        .collect();
     let mut loaded = std::collections::HashMap::new();
     for (name, dir) in crates(root) {
         let contract = read(&dir.join("CONTEXT.md")).unwrap_or_default();
         let mut text = format!("{router}\n{contract}");
-        for import in prose(&contract).filter_map(|l| l.strip_prefix('@')) {
+        for import in imports(&contract) {
+            let page = import
+                .strip_prefix("../../processes/")
+                .is_some_and(|page| page.ends_with(".md") && !page.contains('/'));
+            let own_line = prose(&contract).any(|l| l.strip_prefix('@') == Some(import));
+            if !page || !own_line {
+                faults.push(format!("{name}: @{import} is no line importing a process"));
+            }
             match read(&dir.join(import)) {
-                Some(imported) => text.push_str(&format!("\n{imported}")),
+                Some(imported) => {
+                    faults.extend(
+                        imports(&imported)
+                            .map(|inner| format!("{name}: @{import} imports @{inner}")),
+                    );
+                    text.push_str(&format!("\n{imported}"));
+                }
                 None => faults.push(format!("{name}: @{import} names no file")),
             }
         }
@@ -314,9 +339,8 @@ fn size_faults(root: &Path) -> Vec<String> {
     }
     for (name, dir) in crates(root) {
         let text = read(&dir.join("CONTEXT.md")).unwrap_or_default();
-        let imports = prose(&text).filter_map(|l| l.strip_prefix('@'));
         let contract =
-            len(&dir.join("CONTEXT.md")) + imports.map(|i| len(&dir.join(i))).sum::<usize>();
+            len(&dir.join("CONTEXT.md")) + imports(&text).map(|i| len(&dir.join(i))).sum::<usize>();
         if contract > CONTRACT_MAX {
             faults.push(format!(
                 "{name}: CONTEXT.md and its imports are {contract} bytes"
@@ -689,5 +713,36 @@ fn a_fenced_example_is_no_heading_and_no_import() {
             Vec::<String>::new(),
             "{fence}"
         );
+    }
+}
+
+#[test]
+fn only_a_contract_imports_and_only_a_page_of_processes() {
+    let shared: [(&str, &[&str]); 1] = [("Shared rule", &["brain-a", "brain-b"])];
+    let planted = |file: &str, line: &str| {
+        let dir = fixture();
+        fs::write(dir.path().join("README.md"), "x\n").unwrap();
+        fs::write(dir.path().join("processes/more.txt"), "x\n").unwrap();
+        let p = dir.path().join(file);
+        fs::write(&p, format!("{}\n{line}\n", read(&p).unwrap())).unwrap();
+        loaded_faults(dir.path(), &shared)
+    };
+    for (file, line) in [
+        ("processes/shared.md", "@../README.md"),
+        ("processes/shared.md", "See @../README.md for more."),
+        ("ARCHITECTURE.md", "@README.md"),
+        ("crates/brain-b/CONTEXT.md", "@../../README.md"),
+        ("crates/brain-b/CONTEXT.md", "@../../processes/../README.md"),
+        ("crates/brain-b/CONTEXT.md", "@../../processes/more.txt"),
+        (
+            "crates/brain-b/CONTEXT.md",
+            "See @../../README.md for more.",
+        ),
+    ] {
+        assert_ne!(planted(file, line), Vec::<String>::new(), "{file}: {line}");
+    }
+    for file in ["processes/shared.md", "crates/brain-b/CONTEXT.md"] {
+        let line = "A package is `@scope/name`, and mail goes to a@b.example.";
+        assert_eq!(planted(file, line), Vec::<String>::new(), "{file}");
     }
 }
