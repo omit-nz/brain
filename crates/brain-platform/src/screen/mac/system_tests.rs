@@ -102,3 +102,9 @@ fn a_bundle_says_which_web_engine_it_carries() {
     // A bundle no longer at its path, as when an updater has moved it while the app runs.
     assert_eq!(engine(&dir.path().join("Gone.app")), Err(Unread));
 }
+
+#[test]
+fn an_app_that_cannot_be_found_has_an_unread_engine() {
+    // No process has this pid, so there is no app and no bundle to look in.
+    assert_eq!(System.embedded_web(i32::MAX), Err(Unread));
+}
