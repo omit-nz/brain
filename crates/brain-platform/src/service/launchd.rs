@@ -93,7 +93,14 @@ pub(super) fn unload(service: &Service, item: Item) -> io::Result<()> {
 
 pub(super) fn restart(service: &Service, item: Item) -> io::Result<bool> {
     let target = format!("{}/{}", domain()?, label(item));
-    if service.run(&["print", &target]).is_err() {
+    let loaded = service.output(&["print", &target])?;
+    // An agent that ended stays loaded. A daemon the person stopped does not, so one that is
+    // loaded is wanted; a tray the person quit does, and stays quit.
+    let quit = item == Item::Tray
+        && !String::from_utf8_lossy(&loaded.stdout)
+            .lines()
+            .any(|line| line.trim() == "state = running");
+    if !loaded.status.success() || quit {
         return Ok(false);
     }
     service.run(&["kickstart", "-k", &target])?;

@@ -248,6 +248,30 @@ fn a_real_task_runs_until_it_is_ended() {
     assert!(task.becomes(false));
 }
 
+/// launchd keeps an agent loaded once it has ended, so loaded is not running.
+#[cfg(target_os = "macos")]
+#[test]
+fn launchd_starts_no_tray_the_person_quit() {
+    for (state, item, restarts) in [
+        ("running", Item::Tray, true),
+        ("not running", Item::Tray, false),
+        // Between a crash and its next start, a daemon is restarted at once.
+        ("spawn scheduled", Item::Daemon, true),
+    ] {
+        let stub = Stub::new("exit 0");
+        stub.start(item).unwrap();
+        stub.answers(&format!(
+            "[ \"$1\" != print ] || printf 'gui/501/x = {{\\n\\tstate = {state}\\n}}\\n'"
+        ));
+        stub.calls();
+        let restarted = stub.items().restart_if_loaded(item, false).unwrap();
+        assert_eq!(restarted, restarts, "{item:?} {state}");
+        let calls = stub.calls();
+        let started = calls.iter().any(|c| c.starts_with("kickstart"));
+        assert_eq!(started, restarts, "{calls:?}");
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn a_task_that_cannot_be_asked_after_is_said() {
@@ -307,7 +331,7 @@ fn what_is_said_of_the_tray_names_no_command() {
          if \"%1\"==\"/run\" exit /b 5\r\n\
          exit /b 0"
     } else {
-        "case \"$*\" in kickstart* | *restart*) exit 5 ;; esac"
+        "case \"$*\" in kickstart* | *restart*) exit 5 ;; print*) echo 'state = running' ;; esac"
     };
     for (item, command) in [(Item::Daemon, true), (Item::Tray, false)] {
         let stub = Stub::new(if cfg!(windows) { "exit /b 0" } else { "exit 0" });
