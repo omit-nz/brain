@@ -66,6 +66,71 @@ impl Stub {
     }
 }
 
+/// The order Microsoft's schema gives a logon trigger's children: those of every trigger
+/// (`triggerBaseType`), then its own.
+#[test]
+fn a_logon_trigger_keeps_the_schemas_order() {
+    const ORDER: [&str; 7] = [
+        "Enabled",
+        "StartBoundary",
+        "EndBoundary",
+        "Repetition",
+        "ExecutionTimeLimit",
+        "UserId",
+        "Delay",
+    ];
+    for (item, holds) in [
+        (Item::Daemon, &["Repetition", "UserId"][..]),
+        (Item::Tray, &["UserId"]),
+    ] {
+        let xml = brain_platform::service::task_xml(item, Path::new("C:\\brain.exe"), "u", None);
+        let (_, trigger) = xml.split_once("<LogonTrigger>").unwrap();
+        let (trigger, _) = trigger.split_once("</LogonTrigger>").unwrap();
+        let mut children = Vec::new();
+        let mut depth = 0;
+        for tag in trigger.split('<').skip(1) {
+            if tag.starts_with('/') {
+                depth -= 1;
+                continue;
+            }
+            if depth == 0 {
+                children.push(tag.split_once('>').unwrap().0);
+            }
+            depth += 1;
+        }
+        let place = |child: &&str| ORDER.iter().position(|o| o == child).unwrap();
+        assert!(children.is_sorted_by_key(place), "{children:?}");
+        assert!(holds.iter().all(|h| children.contains(h)), "{children:?}");
+    }
+}
+
+/// Task Scheduler reads each task. Nothing is registered.
+#[cfg(windows)]
+#[test]
+fn task_scheduler_reads_each_task() {
+    use ::windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+    };
+    use ::windows::Win32::System::TaskScheduler::{ITaskService, TaskScheduler};
+    use ::windows::Win32::System::Variant::VARIANT;
+    use ::windows::core::BSTR;
+
+    // SAFETY: the class implements the interface, and each call is made on a live object.
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
+        let service: ITaskService =
+            CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER).unwrap();
+        let here = VARIANT::default();
+        service.Connect(&here, &here, &here, &here).unwrap();
+        for item in [Item::Daemon, Item::Tray] {
+            let xml =
+                brain_platform::service::task_xml(item, Path::new("C:\\brain.exe"), "u", None);
+            let task = service.NewTask(0).unwrap();
+            task.SetXmlText(&BSTR::from(xml.as_str())).unwrap();
+        }
+    }
+}
+
 /// Only "no such task" means there is nothing left to delete: a tool that is missing, refused or
 /// broken leaves the task in place, and its file is what says whose it is.
 #[cfg(windows)]
