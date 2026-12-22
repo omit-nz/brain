@@ -142,11 +142,16 @@ passes("a build tool passes", crates(ONE, build="cc v2.0.0|MIT\n"))
 model = "https://huggingface.co/who/model/resolve/abc"
 refused("a model NOTICE does not name is refused", crates(ONE, model=model), "who/model")
 passes("a model it names passes", crates(ONE, OURS | {"NOTICE": NOTICE + "who/model"}, model=model))
-part = {"LICENSE": "The crate's", "src/tables/LICENSE-PART": "Copyright (c)\n  The Part"}
+part = {"LICENSE": "", "src/tables/LICENSE-PART": "Copyright (c)\n  The Part"}
 refused("a licence inside a crate that the notices do not hold is refused", crates(ONE, sources=part), "src/tables/LICENSE-PART")
 whole = OURS | {"THIRD-PARTY-CRATES.txt": OURS["THIRD-PARTY-CRATES.txt"] + "Copyright (c) The Part\n"}
 passes("a licence inside a crate that they hold passes", crates(ONE, whole, part))
-passes("the crate's own licence inside it again passes", crates(ONE, sources=part | {"LICENSE": part["src/tables/LICENSE-PART"]}))
+passes("the crate's own licence inside it again passes", crates(sources=part | {"LICENSE": part["src/tables/LICENSE-PART"]}, tree="one v1.0.0|MIT OR ISC\n"))
+two = {"LICENSE": "Apache License, and for some of it\nCopyright (c) The Part"}
+refused("a crate's own licence that the notices do not hold is refused", crates(ONE, sources=two), "its LICENSE")
+passes("a crate's own licence that they hold passes", crates(ONE, OURS | {"THIRD-PARTY-CRATES.txt": OURS["THIRD-PARTY-CRATES.txt"] + two["LICENSE"]}, two))
+for choice in ("MIT OR ISC", "MIT/ISC"):
+    passes(f"a licence not taken of {choice} passes", crates(f"one v1.0.0|{choice}\n", sources=two))
 passes("a licence of a crate's tests passes", crates(ONE, sources={"tests/x/LICENSE": "The tests'"}))
 passes("source named as a licence passes", crates(ONE, sources={"src/license.rs": "mod"}))
 blank = OURS | {"THIRD-PARTY-CRATES.txt": OURS["THIRD-PARTY-CRATES.txt"] + "Copyright (c) <year> <owner>"}

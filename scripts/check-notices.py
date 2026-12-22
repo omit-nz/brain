@@ -117,7 +117,7 @@ def crates():
             ours.append(folder)
         elif key in built or key in sources:
             wrong += [f"{key[0]} {key[1]}: {w}" for w in native(key[0], folder, notices)]
-            wrong += [f"{key[0]} {key[1]}: {w}" for w in inner_licences(folder, notices)]
+            wrong += [f"{key[0]} {key[1]}: {w}" for w in licences(folder, (built | sources)[key], notices)]
             wrong += models(folder, notices)
     for folder in ours:
         wrong += models(folder, notices)
@@ -136,9 +136,12 @@ def native(name, folder, notices):
     return lacking(NATIVE[name], notices)
 
 
-def inner_licences(folder, notices):
+def licences(folder, licence, notices):
     """A licence below a crate's root is for a part of it, which its licence field may not name, so
-    the crates' notices hold its text. One that only repeats the root's is the crate's own."""
+    the crates' notices hold its text. One that only repeats the root's is the crate's own. Those at
+    the root are held too, unless the crate is offered under a choice: then only the one taken is."""
+    choice = " OR " in licence or "/" in licence
+
     def text(path):
         return " ".join(path.read_text("utf-8", "replace").split())
 
@@ -152,9 +155,9 @@ def inner_licences(folder, notices):
     return [
         f"{CRATES} does not hold its {path.relative_to(folder).as_posix()}: name the file in about.toml"
         for path in found
-        if path.parent != folder
+        if not (path.parent == folder and choice)
         and not NOT_BUILT & set(path.relative_to(folder).parts)
-        and text(path) not in own
+        and (path.parent == folder or text(path) not in own)
         and text(path) not in held
     ]
 
