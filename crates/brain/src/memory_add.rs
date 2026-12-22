@@ -5,14 +5,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, bail};
-use brain_note::holds_secret;
-use brain_note::memory_trim::{LOAD_BYTES, LOAD_LINES};
+use anyhow::{Context, bail, ensure};
+use brain_note::memory_trim::{LOAD_BYTES, LOAD_LINES, leaves_comment_open};
+use brain_note::{MAX_NOTE_BYTES, Skip, Split, holds_secret};
+use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, create_new, is_link, remove, replace_unchanged};
 use jiff::Timestamp;
 
+use crate::import::left_out_by;
 use crate::memory_trim;
+use crate::sessions::left_out;
 
 const EVERY_SESSION: &str = "MEMORY.md";
 
@@ -30,9 +33,10 @@ pub struct Memory<'a> {
     pub body: &'a str,
 }
 
-/// Writes the memory in its folder, adds its line to the index it routes to, and then trims when
-/// the person has said yes to it. Says what it did.
-pub fn add(dirs: &Dirs, memory: &Memory<'_>, now: Timestamp) -> anyhow::Result<String> {
+/// Writes the memory in its folder, adds its line to the index it routes to, and then trims that
+/// project's `MEMORY.md` when the line went there and the person has said yes to it. Says what it
+/// did.
+pub fn add(dirs: &Dirs, memory: &Memory<'_>, clock: &dyn Clock) -> anyhow::Result<String> {
     let Memory {
         kind,
         name,
@@ -53,7 +57,9 @@ pub fn add(dirs: &Dirs, memory: &Memory<'_>, now: Timestamp) -> anyhow::Result<S
             "the name `{name}` is not a file name: use letters, digits, `-` and `_`, from a letter or digit"
         );
     }
-    let (title, description) = (title.trim(), description.trim());
+    let title = title.trim();
+    // As a space, a tab reads back the same whatever unescapes the file.
+    let description = &description.trim().replace('\t', " ");
     let topic = topic.map(str::trim);
     if topic.is_some_and(|t| t.is_empty() || !t.chars().all(char::is_alphanumeric)) {
         bail!("the topic is one word of letters and digits");
@@ -61,44 +67,55 @@ pub fn add(dirs: &Dirs, memory: &Memory<'_>, now: Timestamp) -> anyhow::Result<S
     if title.is_empty() || title.contains(['\n', '\r', '[', ']']) {
         bail!("the title is one line, not empty, and has no square brackets");
     }
-    if description.is_empty() || description.contains(['\n', '\r']) {
-        bail!("the description is one line, and not empty");
+    if description.is_empty() || description.contains(char::is_control) {
+        bail!("the description is one line, not empty, and has no control characters");
+    }
+    // The trim would take every line after it in the index for a part of the comment.
+    if leaves_comment_open(title) || leaves_comment_open(description) {
+        bail!("the title or the description opens a comment with `<!--` and does not close it");
     }
     if body.trim().is_empty() {
         bail!("the memory's words come on standard input, and there were none");
     }
-    if is_link(folder) {
-        bail!("{}: the folder is a link", folder.display());
-    }
-    let dir = fs::canonicalize(folder)
-        .with_context(|| format!("{}: no such folder", folder.display()))?;
-    if dir.file_name().is_none_or(|n| n != "memory") {
-        bail!(
-            "{}: not a memory folder: brain adds to a folder named `memory`",
-            dir.display()
-        );
-    }
+    let dir = memory_folder(dirs, folder)?;
     let file = format!("{name}.md");
-    // A JSON string is a YAML string: a description with `: ` or a leading `#` still reads back.
+    // A JSON string is a YAML string: a name such as `2026` stays one, and a description with
+    // `: ` or a leading `#` still reads back.
+    let quoted_name = serde_json::to_string(name)?;
     let quoted = serde_json::to_string(description)?;
+    let now = clock.now();
     // A whole second in UTC, with no fraction: `2026-12-20T09:30:05Z`.
     let stamp = Timestamp::from_second(now.as_second())?;
     let memory_file = format!(
-        "---\nname: {name}\ndescription: {quoted}\nmetadata:\n  type: {kind}\n  modified: {stamp}\n---\n\n{}\n",
+        "---\nname: {quoted_name}\ndescription: {quoted}\nmetadata:\n  type: {kind}\n  modified: {stamp}\n---\n\n{}\n",
         body.trim_end()
     );
-    if holds_secret(&memory_file) || holds_secret(title) {
+    // The import skips a memory over this.
+    ensure!(
+        memory_file.len() as u64 <= MAX_NOTE_BYTES,
+        "a memory is at most {} MiB, with the lines brain puts before it",
+        MAX_NOTE_BYTES >> 20
+    );
+    let line = format!("- [{title}]({file}): {description} ({})\n", clock.today());
+    // The file holds the description escaped, which can hide a quoted key.
+    if [&memory_file, title, description, &line]
+        .into_iter()
+        .any(holds_secret)
+    {
         bail!("the memory looks like it holds a key or password, so it is not written");
     }
 
-    let index = route(&dir, kind, topic, every_session)?;
-    let index_name = index.file_name().unwrap_or_default().to_string_lossy();
-    let day = now.to_zoned(jiff::tz::TimeZone::system()).date();
-    let line = format!("- [{title}]({file}): {description} ({day})\n");
-    {
+    let index_name = {
         let _held = Lock::acquire(&memory_trim::lock(dirs))?;
-        let old = fs::read_to_string(&index)
-            .with_context(|| format!("{}: cannot be read", index.display()))?;
+        let indexes = read_indexes(&dir)?;
+        let Index {
+            name: index_name,
+            text: old,
+        } = if every_session {
+            every_session_index(&dir, &indexes)?
+        } else {
+            route(&dir, &indexes, kind, topic)?
+        };
         // A last line with no newline gets one before the new line.
         let joint = usize::from(!old.is_empty() && !old.ends_with('\n'));
         if every_session
@@ -108,7 +125,7 @@ pub fn add(dirs: &Dirs, memory: &Memory<'_>, now: Timestamp) -> anyhow::Result<S
                 "{index_name}: it is over what Claude Code loads, so no line goes there; add without --every-session"
             );
         }
-        let resume = match covered(&dir, &index, name, description, &memory_file)? {
+        let resume = match covered(&dir, &indexes, &file, description, &memory_file)? {
             Standing::Covers(covers) => {
                 bail!(
                     "{covers}: it covers this already; change that one, or give this another name"
@@ -122,10 +139,14 @@ pub fn add(dirs: &Dirs, memory: &Memory<'_>, now: Timestamp) -> anyhow::Result<S
             new.push('\n');
         }
         new.push_str(&line);
-        write_pair(&dir, &file, &memory_file, resume, &index_name, &old, &new)?;
-    }
+        write_pair(&dir, &file, &memory_file, resume, index_name, old, &new)?;
+        index_name.clone()
+    };
     let mut said = format!("memory add: wrote {file} and added its line to {index_name}");
-    match memory_trim::after_add(dirs) {
+    if !every_session {
+        return Ok(said);
+    }
+    match memory_trim::after_add(dirs, &dir) {
         Ok(Some(trimmed)) => {
             said.push('\n');
             said.push_str(&trimmed);
@@ -137,99 +158,168 @@ pub fn add(dirs: &Dirs, memory: &Memory<'_>, now: Timestamp) -> anyhow::Result<S
     Ok(said)
 }
 
+/// The real path of `folder`, once it is a memory folder brain may write in: no link, named
+/// `memory`, and of no project the person left out.
+fn memory_folder(dirs: &Dirs, folder: &Path) -> anyhow::Result<PathBuf> {
+    // Its parts put together again, since a path that ends in `/` or `/.` leads through a link.
+    let given: PathBuf = std::path::absolute(folder)
+        .with_context(|| format!("{}: no such folder", folder.display()))?
+        .components()
+        .collect();
+    if is_link(&given) {
+        bail!("{}: the folder is a link", folder.display());
+    }
+    let dir = fs::canonicalize(&given)
+        .with_context(|| format!("{}: no such folder", folder.display()))?;
+    // A path that ends in `..` names no folder, and may have come through a link.
+    if given.file_name().is_none() || dir.file_name().is_none_or(|n| n != "memory") || !dir.is_dir()
+    {
+        bail!(
+            "{}: not a memory folder: brain adds to a folder named `memory`",
+            dir.display()
+        );
+    }
+    // By the name it was given under and, where that is a link, the one it leads to.
+    let project = |path: &Path| {
+        let name = path.parent().and_then(Path::file_name).unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    };
+    let projects = dir.ancestors().nth(2).unwrap_or(&dir);
+    let skips = left_out(dirs)?;
+    if let Some(skip) = left_out_by(projects, &project(&given), &dir, &skips) {
+        bail!(
+            "{}: {}; brain adds no memory there",
+            project(&given),
+            Skip::LeftOut(skip.clone()).describe()
+        );
+    }
+    Ok(dir)
+}
+
+/// An index of a memory folder, as read.
+struct Index {
+    name: String,
+    text: String,
+}
+
+/// The folder's `MEMORY.md` and its `_` files, which are the indexes and what the trim moved
+/// lines into. One that is a link or cannot be read stops the add: a line pointing at the name
+/// could be in it.
+fn read_indexes(dir: &Path) -> anyhow::Result<Vec<Index>> {
+    let mut out = Vec::new();
+    for name in markdown_in(dir)? {
+        if !is_index(&name) {
+            continue;
+        }
+        let path = dir.join(&name);
+        if is_link(&path) {
+            bail!("{name}: the index is a link, which brain does not follow; put the file there");
+        }
+        let text = fs::read_to_string(&path).with_context(|| {
+            format!("{name}: an index that cannot be read; repair or remove it")
+        })?;
+        out.push(Index { name, text });
+    }
+    Ok(out)
+}
+
+/// The names of the Markdown files in `dir`, in order.
+fn markdown_in(dir: &Path) -> anyhow::Result<Vec<String>> {
+    let reading = || format!("reading {}", dir.display());
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).with_context(reading)? {
+        let name = entry.with_context(reading)?.file_name();
+        out.extend(name.into_string().ok().filter(|n| n.ends_with(".md")));
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// In any case, since a file system that folds case takes `memory.md` for `MEMORY.md`.
+fn is_index(name: &str) -> bool {
+    name.eq_ignore_ascii_case(EVERY_SESSION) || name.starts_with('_')
+}
+
+/// The index every session loads.
+fn every_session_index<'a>(dir: &Path, indexes: &'a [Index]) -> anyhow::Result<&'a Index> {
+    let every = dir.join(EVERY_SESSION);
+    let named = |same: fn(&str) -> bool| indexes.iter().find(|i| same(&i.name));
+    named(|n| n == EVERY_SESSION)
+        // Under another case only where the file system folds it, or no session would load it.
+        .or_else(|| named(|n| n.eq_ignore_ascii_case(EVERY_SESSION)).filter(|_| every.is_file()))
+        .with_context(|| format!("{}: no such index", every.display()))
+}
+
 /// The index a memory of `kind` and `topic` goes to. The folder's `_index_*` files are the
 /// routing table: an index is for a type when its name says so (`_index_feedback_design` is for
-/// feedback), and for a topic when the topic is in the rest of its name or its first line.
-fn route(
+/// feedback), and for a topic when the topic is in the rest of its name or its first line. With
+/// no topic, the type's general index (`_index_feedback`) goes before the others.
+fn route<'a>(
     dir: &Path,
+    indexes: &'a [Index],
     kind: &str,
     topic: Option<&str>,
-    every_session: bool,
-) -> anyhow::Result<PathBuf> {
-    let every = dir.join(EVERY_SESSION);
-    if every_session {
-        if is_link(&every) || !every.is_file() {
-            bail!("{}: no such index", every.display());
-        }
-        return Ok(every);
+) -> anyhow::Result<&'a Index> {
+    /// An index of the type, by the rest of its name and its first line, in small letters.
+    struct Fit<'a> {
+        rest: String,
+        first: String,
+        index: &'a Index,
     }
-    let mut indexes = Vec::new();
-    for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
-        let path = entry?.path();
-        let Some(stem) = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .and_then(|n| n.strip_prefix("_index_"))
-            .and_then(|n| n.strip_suffix(".md"))
-        else {
-            continue;
-        };
-        if is_link(&path) {
-            continue;
-        }
-        indexes.push((stem.to_lowercase(), path));
-    }
-    indexes.sort();
-    // Only the indexes of this type are read here for their first line; `covered` reads them all.
-    let mut of_kind = Vec::new();
-    for (stem, path) in &indexes {
-        if stem == kind || stem.starts_with(&format!("{kind}_")) {
-            let text = fs::read_to_string(path).with_context(|| {
-                format!(
-                    "{}: an index that cannot be read; repair or remove it",
-                    path.display()
-                )
-            })?;
-            let first = text.lines().next().unwrap_or_default().to_lowercase();
-            of_kind.push((stem.clone(), first, path.clone()));
-        }
-    }
-    let topic = topic.map(str::to_lowercase);
-    let fits: Vec<_> = of_kind
-        .iter()
-        .filter(|(stem, first, _)| {
-            topic.as_deref().is_none_or(|t| {
-                let rest = stem.strip_prefix(kind).unwrap_or(stem);
-                rest.split('_').any(|w| w == t)
-                    || first.split(|c: char| !c.is_alphanumeric()).any(|w| w == t)
+    let routing = || indexes.iter().filter(|i| i.name.starts_with("_index_"));
+    let of_kind: Vec<Fit<'_>> = routing()
+        .filter_map(|index| {
+            let stem = index.name.strip_prefix("_index_")?.strip_suffix(".md")?;
+            let stem = stem.to_lowercase();
+            let rest = stem.strip_prefix(kind)?;
+            (rest.is_empty() || rest.starts_with(['_', '-'])).then(|| Fit {
+                rest: rest.to_string(),
+                first: index.text.lines().next().unwrap_or_default().to_lowercase(),
+                index,
             })
         })
         .collect();
-    if let [(_, _, path)] = fits[..] {
-        return Ok(path.clone());
+    let topic = topic.map(str::to_lowercase);
+    let fits: Vec<&Fit<'_>> = of_kind
+        .iter()
+        .filter(|fit| {
+            topic.as_deref().is_none_or(|t| {
+                [&fit.rest, &fit.first]
+                    .iter()
+                    .any(|s| s.split(|c: char| !c.is_alphanumeric()).any(|w| w == t))
+            })
+        })
+        .collect();
+    let general: Vec<_> = fits.iter().filter(|fit| fit.rest.is_empty()).collect();
+    match (&fits[..], &general[..]) {
+        ([fit], _) => return Ok(fit.index),
+        (_, [fit]) if topic.is_none() => return Ok(fit.index),
+        _ => {}
     }
-    let choices = |list: &[&(String, String, PathBuf)]| {
+    let choices = |list: &[&Fit<'_>]| {
         list.iter()
-            .map(|(_, first, path)| {
+            .map(|fit| {
                 format!(
                     "  {} ({})",
-                    path.file_name().unwrap_or_default().to_string_lossy(),
-                    first.trim_start_matches('#').trim()
+                    fit.index.name,
+                    fit.first.trim_start_matches('#').trim()
                 )
             })
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let all = indexes
-        .iter()
-        .map(|(_, path)| {
-            format!(
-                "  {}",
-                path.file_name().unwrap_or_default().to_string_lossy()
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let of_kind: Vec<_> = of_kind.iter().collect();
     match (fits.len(), of_kind.len()) {
         (0, 0) => bail!(
             "no index in {} is for {kind}; the indexes are:\n{}\nor add with --every-session to put the line in MEMORY.md",
             dir.display(),
-            all
+            routing()
+                .map(|i| format!("  {}", i.name))
+                .collect::<Vec<_>>()
+                .join("\n")
         ),
         (0, _) => bail!(
             "no {kind} index fits that topic; they are:\n{}\npass --topic with a word from one of them",
-            choices(&of_kind)
+            choices(&of_kind.iter().collect::<Vec<_>>())
         ),
         _ => bail!(
             "more than one {kind} index fits; pass --topic with a word that picks one:\n{}",
@@ -238,8 +328,8 @@ fn route(
     }
 }
 
-/// What stands in the way of a memory called `name` described as `description`: a line in one of
-/// the folder's indexes already pointing at the name, a file of that name, or one saying the same.
+/// What stands in the way of a memory in `file` described as `description`: a link in one of the
+/// folder's indexes already pointing at the file, a file of that name, or one saying the same.
 /// A file of that name with the memory's own words and no line pointing at it is what a kill
 /// between the two writes leaves; it is `Resume`, and the add finishes it.
 enum Standing {
@@ -250,59 +340,32 @@ enum Standing {
 
 fn covered(
     dir: &Path,
-    index: &Path,
-    name: &str,
+    indexes: &[Index],
+    file: &str,
     description: &str,
     memory_file: &str,
 ) -> anyhow::Result<Standing> {
-    let file = format!("{name}.md");
-    let pointing = format!("({file})");
-    let mut texts = Vec::new();
-    for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
-        let path = entry?.path();
-        if path.extension().is_none_or(|e| e != "md") || is_link(&path) {
+    if let Some(index) = indexes.iter().find(|i| links_to(&i.text, file)) {
+        return Ok(Standing::Covers(format!(
+            "a line of {} pointing at {file}",
+            index.name
+        )));
+    }
+    let mut resume = false;
+    for there in markdown_in(dir)? {
+        let path = dir.join(&there);
+        if is_index(&there) || is_link(&path) {
             continue;
         }
-        let there = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        // The `_` files are the indexes and what the trim moved lines into: a line may be in any.
-        let is_index = path == index || there == EVERY_SESSION || there.starts_with('_');
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if is_index => {
-                return Err(e).with_context(|| {
-                    format!("{there}: an index that cannot be read; repair or remove it")
-                });
-            }
-            Err(_) => continue,
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
         };
-        if is_index && text.contains(&pointing) {
-            return Ok(Standing::Covers(format!(
-                "a line of {there} pointing at {file}"
-            )));
-        }
-        if !is_index {
-            texts.push((there, text));
-        }
-    }
-    let words = |text: &str| -> Vec<String> {
-        text.split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .map(str::to_lowercase)
-            .collect()
-    };
-    let wanted = words(description);
-    let mut resume = false;
-    for (there, text) in &texts {
-        if *there == file && unstamped(text) == unstamped(memory_file) {
+        if there == file && unstamped(&text) == unstamped(memory_file) {
             resume = true;
-        } else if there.eq_ignore_ascii_case(&file)
-            || said(text).is_some_and(|d| words(&d) == wanted)
+        } else if there.eq_ignore_ascii_case(file)
+            || said(&text).is_some_and(|d| says_the_same(&d, description))
         {
-            return Ok(Standing::Covers(there.clone()));
+            return Ok(Standing::Covers(there));
         }
     }
     Ok(if resume {
@@ -312,12 +375,41 @@ fn covered(
     })
 }
 
-/// A memory without its `modified` stamp, which is the time of the try.
-fn unstamped(text: &str) -> String {
-    text.lines()
+/// Whether a Markdown link in `text` leads to `file`, in any case, since a file system may fold
+/// it. A name only written in brackets is no link.
+fn links_to(text: &str, file: &str) -> bool {
+    text.split("](").skip(1).any(|rest| {
+        let rest = rest.trim_start_matches([' ', '<']);
+        let end = rest.find([')', '>', '#', ' ', '\t', '\n', '\r']);
+        let target = &rest[..end.unwrap_or(rest.len())];
+        let target = target.strip_prefix("./").unwrap_or(target);
+        target.eq_ignore_ascii_case(file)
+    })
+}
+
+/// Whether two descriptions are the same words, case and marks aside. Two with no words are the
+/// same only as written.
+fn says_the_same(a: &str, b: &str) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let wanted = words(b);
+    words(a) == wanted && (!wanted.is_empty() || a.trim() == b.trim())
+}
+
+/// A memory brain wrote, its front without the `modified` stamp, which is the time of the try,
+/// and its body.
+fn unstamped(text: &str) -> (String, &str) {
+    let (front, body) = text.split_once("\n---\n").unwrap_or((text, ""));
+    let front = front
+        .lines()
         .filter(|l| !l.starts_with("  modified: "))
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    (front, body)
 }
 
 /// Writes the memory file, then the index with the new line in it. The index is replaced only if
@@ -361,18 +453,9 @@ fn write_pair(
     }
 }
 
-/// A memory's `description`, from the front of the file.
+/// A memory's `description`, as the import reads it.
 fn said(text: &str) -> Option<String> {
-    let front = text.strip_prefix("---\n")?;
-    front
-        .lines()
-        .take_while(|l| *l != "---")
-        .find_map(|l| l.strip_prefix("description:"))
-        .map(|d| d.trim())
-        .map(|d| match serde_json::from_str::<String>(d) {
-            Ok(unquoted) => unquoted,
-            Err(_) => d.trim_matches(['"', '\'']).to_string(),
-        })
+    Split::parse(text).fm.ok()??.words("description")
 }
 
 #[cfg(test)]

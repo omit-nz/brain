@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use brain_index::sessions::project_name;
 use brain_platform::clock::{Clock, SystemClock};
 
 use super::Home;
@@ -145,7 +146,7 @@ fn a_memory_is_written_and_its_line_goes_to_the_index_its_type_and_topic_route_t
     assert!(said.contains("_index_feedback_design.md"), "{said}");
     let memory = folder.read("tabs-over-spaces.md");
     assert!(memory.starts_with(
-        "---\nname: tabs-over-spaces\ndescription: \"the person wants tabs\"\nmetadata:\n  type: feedback\n  modified: "
+        "---\nname: \"tabs-over-spaces\"\ndescription: \"the person wants tabs\"\nmetadata:\n  type: feedback\n  modified: "
     ));
     assert!(memory.ends_with("---\n\nUse tabs.\n"), "{memory}");
     let line = folder.read("_index_feedback_design.md");
@@ -337,6 +338,10 @@ fn an_index_that_is_a_link_is_never_routed_to() {
     std::os::unix::fs::symlink(&real, folder.dir().join("_index_reference.md")).unwrap();
     let (ok, _, why) = run_as(&h, &folder, "reference", "x", "x", "x", &[]);
     assert!(!ok, "{why}");
+    assert!(
+        why.contains("_index_reference.md: the index is a link"),
+        "{why}"
+    );
     assert_eq!(fs::read_to_string(&real).unwrap(), "# Rules\n");
     assert!(!folder.dir().join("x.md").exists());
 }
@@ -602,7 +607,8 @@ fn a_memory_md_that_is_a_link_and_a_folder_that_is_a_link_are_refused() {
     fs::write(&real, "- [a](a.md): a\n").unwrap();
     fs::remove_file(folder.index()).unwrap();
     std::os::unix::fs::symlink(&real, folder.index()).unwrap();
-    refused(&h, &folder, "x", "x", "x", &["--every-session"]);
+    let why = refused(&h, &folder, "x", "x", "x", &["--every-session"]);
+    assert!(why.contains("MEMORY.md: the index is a link"), "{why}");
     assert_eq!(fs::read_to_string(&real).unwrap(), "- [a](a.md): a\n");
 
     let linked = folder.root.path().join("projects/-linked");
@@ -627,7 +633,7 @@ fn a_memory_md_that_is_a_link_and_a_folder_that_is_a_link_are_refused() {
         .output()
         .unwrap();
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("a link"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("the folder is a link"));
     assert_eq!(folder.files(), before);
 }
 
@@ -907,7 +913,7 @@ fn a_resumed_memory_keeps_the_stamp_of_the_add_that_was_cut_short() {
     let h = home();
     let folder = Folder::routed();
     // What an add on the first day of the year wrote before it was killed: the file, no line.
-    let left = "---\nname: cut\ndescription: \"cut short\"\nmetadata:\n  type: feedback\n  modified: 2026-01-01T10:00:00Z\n---\n\nWords.\n";
+    let left = "---\nname: \"cut\"\ndescription: \"cut short\"\nmetadata:\n  type: feedback\n  modified: 2026-01-01T10:00:00Z\n---\n\nWords.\n";
     fs::write(folder.dir().join("cut.md"), left).unwrap();
     let (ok, said, why) = run(
         &h,
@@ -973,4 +979,611 @@ fn two_adds_of_one_name_at_once_write_one_memory_and_one_line() {
         .filter(|n| n.starts_with("race") || n.starts_with('.'))
         .collect();
     assert_eq!(others, ["race.md"]);
+}
+
+/// A key no one uses, built here so that no secret-shaped text sits in the file.
+fn key() -> String {
+    ["Kq7x", "W2mPz9"].concat()
+}
+
+#[test]
+fn a_description_that_quotes_a_key_is_refused() {
+    let h = home();
+    let folder = Folder::routed();
+    let key = key();
+    for description in [
+        format!("log in with api_key=\"{key}\""),
+        format!("the password: \"{key}\""),
+    ] {
+        let why = refused(
+            &h,
+            &folder,
+            "login",
+            &description,
+            "x",
+            &["--topic", "design"],
+        );
+        assert!(why.contains("key or password"), "{why}");
+        assert!(!why.contains(&key), "{why}");
+    }
+}
+
+#[test]
+fn a_description_with_a_tab_before_its_key_is_refused() {
+    let h = home();
+    let folder = Folder::routed();
+    let bearer = format!("send Bearer\t{}{}", key(), key().repeat(2));
+    let basic = format!("send Authorization: Basic\t{}", key());
+    for description in [bearer, basic] {
+        let why = refused(
+            &h,
+            &folder,
+            "login",
+            &description,
+            "x",
+            &["--topic", "design"],
+        );
+        assert!(why.contains("key or password"), "{description:?}: {why}");
+    }
+}
+
+#[test]
+fn a_tab_in_a_description_is_written_as_a_space_and_still_covers() {
+    let h = home();
+    let folder = Folder::routed();
+    let t = ["--topic", "design"];
+    let (ok, _, why) = run(&h, &folder, "tab", "one\ttwo", "x", &t);
+    assert!(ok, "{why}");
+    assert_eq!(described(&folder.read("tab.md")), "one two");
+    let why = refused(&h, &folder, "tab2", "one\ttwo", "x", &t);
+    assert!(why.contains("tab.md"), "{why}");
+    // Any other control character is no part of one line of words.
+    let why = refused(&h, &folder, "esc", "one\u{1b}[31mtwo", "x", &t);
+    assert!(why.contains("one line"), "{why}");
+}
+
+/// A folder of memories for the project at `work`, as Claude Code names it.
+fn project_of(work: &std::path::Path) -> (tempfile::TempDir, PathBuf) {
+    let projects = tempfile::tempdir().unwrap();
+    let name = project_name(&work.canonicalize().unwrap());
+    let dir = projects.path().join(name).join("memory");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("MEMORY.md"), "").unwrap();
+    fs::write(dir.join("_index_reference.md"), "# Gotchas\n").unwrap();
+    (projects, dir)
+}
+
+/// `brain memory add` of a reference memory called `x` in `folder`, whatever it is.
+fn add_in(h: &Home, folder: &std::path::Path) -> std::process::Output {
+    h.brain()
+        .args(["memory", "add", "--type", "reference", "--name", "x"])
+        .args(["--title", "t", "--description", "x", "--folder"])
+        .arg(folder)
+        .write_stdin("x")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_project_the_person_left_out_gets_no_memory() {
+    let h = home();
+    let work = tempfile::tempdir().unwrap();
+    let (_projects, dir) = project_of(work.path());
+    // An index no add gets past: the refusal comes before the folder is read.
+    fs::create_dir(dir.join("_index_odd.md")).unwrap();
+    h.run(&["transcripts", "skip", work.path().to_str().unwrap()]);
+    let out = add_in(&h, &dir);
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(why.contains("left out"), "{why}");
+    assert!(!dir.join("x.md").exists());
+
+    h.run(&["transcripts", "unskip", work.path().to_str().unwrap()]);
+    fs::remove_dir(dir.join("_index_odd.md")).unwrap();
+    let out = add_in(&h, &dir);
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_left_out_project_reached_by_a_link_or_that_is_one_gets_no_memory() {
+    let h = home();
+    let work = tempfile::tempdir().unwrap();
+    let (projects, dir) = project_of(work.path());
+    let link = projects.path().join("-other");
+    std::os::unix::fs::symlink(dir.parent().unwrap(), &link).unwrap();
+    h.run(&["transcripts", "skip", work.path().to_str().unwrap()]);
+    let out = add_in(&h, &link.join("memory"));
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(why.contains("left out"), "{why}");
+    assert!(!dir.join("x.md").exists());
+
+    // The project left out is itself a link to one that is not.
+    let other = tempfile::tempdir().unwrap();
+    let (kept, real) = project_of(other.path());
+    let name = project_name(&work.path().canonicalize().unwrap());
+    let link = kept.path().join(name);
+    std::os::unix::fs::symlink(real.parent().unwrap(), &link).unwrap();
+    let out = add_in(&h, &link.join("memory"));
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(why.contains("left out"), "{why}");
+    assert!(!real.join("x.md").exists());
+}
+
+#[test]
+fn a_skip_list_that_cannot_be_read_stops_the_add() {
+    let h = home();
+    let folder = Folder::routed();
+    fs::write(
+        h.home.path().join("data/brain.db"),
+        "not a database".repeat(300),
+    )
+    .unwrap();
+    let why = refused(&h, &folder, "x", "x", "x", &["--topic", "design"]);
+    assert!(why.contains("left out"), "{why}");
+}
+
+#[test]
+fn the_general_index_of_a_type_takes_a_memory_with_no_topic() {
+    let h = home();
+    let folder = Folder::routed();
+    fs::write(folder.dir().join("_index_feedback.md"), "# The rest\n").unwrap();
+    let (ok, said, why) = run(&h, &folder, "general", "general", "x", &[]);
+    assert!(ok, "{why}");
+    assert!(said.contains("_index_feedback.md"), "{said}");
+    // A topic still picks the narrower one.
+    let (ok, said, why) = run(&h, &folder, "ui", "ui", "x", &["--topic", "design"]);
+    assert!(ok, "{why}");
+    assert!(said.contains("_index_feedback_design.md"), "{said}");
+}
+
+#[test]
+fn a_description_is_read_as_the_import_reads_it() {
+    let h = home();
+    let folder = Folder::routed();
+    for (file, text) in [
+        (
+            "crlf.md",
+            "---\r\nname: crlf\r\ndescription: windows line ends\r\n---\r\nx\r\n",
+        ),
+        (
+            "mark.md",
+            "\u{feff}---\nname: mark\ndescription: a byte order mark\n---\nx\n",
+        ),
+        (
+            "folded.md",
+            "---\nname: folded\ndescription: >\n  written over\n  two lines\n---\nx\n",
+        ),
+        (
+            "spaced.md",
+            "--- \nname: spaced\ndescription: a fence with a space\n--- \nx\n",
+        ),
+    ] {
+        fs::write(folder.dir().join(file), text).unwrap();
+    }
+    for (description, file) in [
+        ("Windows line ends", "crlf.md"),
+        ("A byte order mark", "mark.md"),
+        ("Written over two lines", "folded.md"),
+        ("A fence with a space", "spaced.md"),
+    ] {
+        let why = refused(
+            &h,
+            &folder,
+            "again",
+            description,
+            "x",
+            &["--topic", "design"],
+        );
+        assert!(why.contains(file), "{why}");
+    }
+}
+
+#[test]
+fn a_name_in_brackets_that_no_link_leads_to_is_free() {
+    let h = home();
+    let folder = Folder::routed();
+    fs::write(
+        folder.dir().join("_index_reference.md"),
+        "# Gotchas\n- [Indent](indent.md): replaces the old file (tabs.md)\n",
+    )
+    .unwrap();
+    let (ok, _, why) = run(
+        &h,
+        &folder,
+        "tabs",
+        "tabs it is",
+        "x",
+        &["--topic", "design"],
+    );
+    assert!(ok, "{why}");
+}
+
+#[test]
+fn a_link_to_the_name_in_any_spelling_covers_it() {
+    let h = home();
+    let folder = Folder::routed();
+    for link in [
+        "[T](Tabs.md)",
+        "[T](./tabs.md)",
+        "[T](<tabs.md>)",
+        "[T](tabs.md \"the title\")",
+        "[T](tabs.md#why)",
+    ] {
+        fs::write(
+            folder.dir().join("_index_reference.md"),
+            format!("# Gotchas\n- {link}: about tabs\n"),
+        )
+        .unwrap();
+        let why = refused(
+            &h,
+            &folder,
+            "tabs",
+            "tabs it is",
+            "x",
+            &["--topic", "design"],
+        );
+        assert!(why.contains("pointing at tabs.md"), "{link}: {why}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_index_that_is_a_link_is_named_whatever_index_the_line_goes_to() {
+    let h = home();
+    let folder = Folder::routed();
+    // A line pointing at the name may be behind it, and brain reads nothing through a link.
+    let real = folder.root.path().join("real.md");
+    fs::write(&real, "- [x](x.md): x\n").unwrap();
+    for index in ["_brain_feedback.md", "_index_project.md"] {
+        let link = folder.dir().join(index);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let why = refused(&h, &folder, "x", "other", "x", &["--topic", "design"]);
+        assert!(
+            why.contains(&format!("{index}: the index is a link")),
+            "{why}"
+        );
+        fs::remove_file(link).unwrap();
+    }
+}
+
+#[test]
+fn a_title_or_description_that_opens_a_comment_is_refused() {
+    let h = home();
+    let folder = Folder::routed();
+    let t = ["--topic", "design"];
+    for open in ["use <!-- here", "a <!-- b --> c <!-- d"] {
+        let why = refused(&h, &folder, "x", open, "x", &t);
+        assert!(why.contains("<!--"), "{why}");
+        let before = folder.files();
+        let out = h
+            .brain()
+            .args(["memory", "add", "--type", "reference", "--name", "x"])
+            .args(["--title", open, "--description", "x", "--folder"])
+            .arg(folder.dir())
+            .write_stdin("x")
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("<!--"));
+        assert_eq!(folder.files(), before);
+    }
+    let (ok, _, why) = run(&h, &folder, "closed", "a <!-- b --> c", "x", &t);
+    assert!(ok, "{why}");
+}
+
+#[test]
+fn a_memory_over_the_note_limit_is_refused_and_the_limit_named() {
+    let h = home();
+    let folder = Folder::routed();
+    let cap = brain_note::MAX_NOTE_BYTES as usize;
+    // Over it on its own, over it only in trailing space, and over it once its front is added.
+    for body in [
+        "a".repeat(cap + 1),
+        format!("a{}", " ".repeat(cap)),
+        "a".repeat(cap),
+    ] {
+        let why = refused(&h, &folder, "big", "big", &body, &["--topic", "design"]);
+        assert!(why.contains("at most 2 MiB"), "{why}");
+    }
+}
+
+#[test]
+fn standard_input_is_read_no_further_than_the_note_limit() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let h = home();
+    let folder = Folder::routed();
+    let mut child = h
+        .command()
+        .args(["memory", "add", "--type", "reference", "--name", "x"])
+        .args(["--title", "t", "--description", "x", "--folder"])
+        .arg(folder.dir())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut pipe = child.stdin.take().unwrap();
+    let block = vec![b' '; 1 << 20];
+    // A reader with a limit goes away; one without takes all of it.
+    let cut = (0..8).any(|_| pipe.write_all(&block).is_err());
+    drop(pipe);
+    assert!(!child.wait().unwrap().success());
+    assert!(cut, "brain read 8 MiB of standard input");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_a_link_is_refused_however_its_path_ends() {
+    let h = home();
+    let folder = Folder::routed();
+    let linked = folder.root.path().join("projects/-linked");
+    fs::create_dir_all(&linked).unwrap();
+    std::os::unix::fs::symlink(folder.dir(), linked.join("memory")).unwrap();
+    let before = folder.files();
+    for end in ["memory/", "memory/.", "memory//./"] {
+        let out = add_in(&h, &linked.join(end));
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{end}");
+        assert!(why.contains("the folder is a link"), "{end}: {why}");
+        assert_eq!(folder.files(), before);
+    }
+    // Down into the folder the link leads to and up again.
+    fs::create_dir(folder.dir().join("sub")).unwrap();
+    let out = add_in(&h, &linked.join("memory/sub/.."));
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(why.contains("not a memory folder"), "{why}");
+    assert!(!folder.dir().join("x.md").exists());
+}
+
+#[test]
+fn a_memory_folder_with_a_trailing_slash_or_named_from_inside_is_taken() {
+    let h = home();
+    let folder = Folder::routed();
+    let out = add_in(&h, &folder.dir().join(""));
+    assert!(out.status.success(), "{out:?}");
+    let out = h
+        .brain()
+        .current_dir(folder.dir())
+        .args(["memory", "add", "--type", "reference", "--name", "y"])
+        .args(["--title", "t", "--description", "y", "--folder", "."])
+        .write_stdin("y")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn an_add_to_an_index_file_trims_nothing() {
+    let h = home();
+    let folder = Folder::new("");
+    followed_with_long_index(&folder, &h);
+    h.run(&["memory", "trim", "on"]);
+    fs::write(folder.dir().join("_index_reference.md"), "# Gotchas\n").unwrap();
+    // A session writes its index long again; a line in another index is no cause to trim it.
+    let long: String = (0..190)
+        .map(|i| format!("- [feedback_{i:03}](feedback_{i:03}.md): rule {i}\n"))
+        .collect();
+    fs::write(folder.index(), &long).unwrap();
+    let (ok, said, why) = run_as(&h, &folder, "reference", "ci", "ci", "x", &[]);
+    assert!(ok, "{why}");
+    assert!(!said.contains("memory trim"), "{said}");
+    assert_eq!(folder.read("MEMORY.md"), long);
+}
+
+#[test]
+fn an_add_trims_only_the_project_it_wrote_in() {
+    let h = home();
+    let folder = Folder::new("");
+    followed_with_long_index(&folder, &h);
+    h.run(&["memory", "trim", "on"]);
+    let long: String = (0..190)
+        .map(|i| format!("- [feedback_{i:03}](feedback_{i:03}.md): rule {i}\n"))
+        .collect();
+    fs::write(folder.index(), &long).unwrap();
+    // A folder brain does not follow.
+    let apart = Folder::new("");
+    let every = ["--every-session"];
+    let (ok, said, why) = run(&h, &apart, "a", "a", "x", &every);
+    assert!(ok, "{why}");
+    assert!(!said.contains("memory trim"), "{said}");
+    assert_eq!(folder.read("MEMORY.md"), long);
+    // Another project of the followed folder.
+    let beside = folder.root.path().join("projects/-loom/memory");
+    fs::create_dir_all(&beside).unwrap();
+    fs::write(beside.join("MEMORY.md"), "").unwrap();
+    let out = h
+        .brain()
+        .args(["memory", "add", "--type", "reference", "--name", "x"])
+        .args(["--title", "t", "--description", "x", "--every-session"])
+        .arg("--folder")
+        .arg(&beside)
+        .write_stdin("x")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(folder.read("MEMORY.md"), long);
+}
+
+#[test]
+fn an_add_before_brain_is_set_up_does_not_speak_of_the_trim() {
+    let h = Home::new();
+    let folder = Folder::new("");
+    let (ok, said, why) = run(&h, &folder, "a", "a", "x", &["--every-session"]);
+    assert!(ok, "{why}");
+    assert!(!said.contains("trim"), "{said}");
+    assert!(!said.contains("not set up"), "{said}");
+}
+
+#[test]
+fn a_memory_md_in_another_case_is_an_index_too() {
+    let h = home();
+    let folder = Folder::routed();
+    fs::remove_file(folder.index()).unwrap();
+    fs::write(
+        folder.dir().join("memory.md"),
+        "- [spaces](spaces.md): spaces\n",
+    )
+    .unwrap();
+    let why = refused(&h, &folder, "spaces", "other", "x", &["--topic", "design"]);
+    assert!(why.contains("memory.md pointing at spaces.md"), "{why}");
+    // Where the file system folds case that file is MEMORY.md; elsewhere no session loads it.
+    let folds = folder.index().is_file();
+    let (ok, _, why) = run(&h, &folder, "tabs", "tabs", "x", &["--every-session"]);
+    assert_eq!(ok, folds, "{why}");
+    assert_eq!(folder.read("memory.md").contains("(tabs.md)"), folds);
+}
+
+#[test]
+fn a_topic_finds_an_index_whose_name_has_a_hyphen() {
+    let h = home();
+    let folder = Folder::routed();
+    for index in ["_index_feedback_ui-motion.md", "_index_feedback-print.md"] {
+        fs::write(folder.dir().join(index), "# Rules\n").unwrap();
+    }
+    for (topic, index) in [
+        ("motion", "_index_feedback_ui-motion.md"),
+        ("print", "_index_feedback-print.md"),
+    ] {
+        let (ok, said, why) = run(&h, &folder, topic, topic, "x", &["--topic", topic]);
+        assert!(ok, "{topic}: {why}");
+        assert!(said.contains(index), "{said}");
+    }
+}
+
+#[test]
+fn an_add_that_waits_for_the_trim_routes_by_the_indexes_it_leaves() {
+    use std::io::{Read as _, Write as _};
+    use std::process::Stdio;
+
+    let h = home();
+    let folder = Folder::routed();
+    let held =
+        brain_platform::fs::Lock::acquire(&h.home.path().join("data/memory-trim.lock")).unwrap();
+    let mut child = h
+        .command()
+        .args(["memory", "add", "--type", "reference", "--name", "x"])
+        .args(["--title", "t", "--description", "x", "--folder"])
+        .arg(folder.dir())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"x").unwrap();
+    // Time for the add to reach the lock. One that is slower only makes this test easier.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    fs::rename(
+        folder.dir().join("_index_reference.md"),
+        folder.dir().join("_index_reference_tools.md"),
+    )
+    .unwrap();
+    drop(held);
+    let mut why = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut why)
+        .unwrap();
+    assert!(child.wait().unwrap().success(), "{why}");
+    assert!(
+        folder
+            .read("_index_reference_tools.md")
+            .contains("(x.md): x (")
+    );
+}
+
+#[test]
+fn a_file_whose_body_differs_in_a_line_like_the_stamp_is_not_finished() {
+    let h = home();
+    let folder = Folder::routed();
+    let left = "---\nname: \"cut\"\ndescription: \"cut short\"\nmetadata:\n  type: feedback\n  modified: 2026-01-01T10:00:00Z\n---\n\nThe front holds:\n  modified: one\n";
+    // The name as brain writes it now, and as it did before it was quoted.
+    for left in [left.to_string(), left.replace("\"cut\"", "cut")] {
+        fs::write(folder.dir().join("cut.md"), left).unwrap();
+        let why = refused(
+            &h,
+            &folder,
+            "cut",
+            "cut short",
+            "The front holds:\n  modified: two\n",
+            &["--topic", "design"],
+        );
+        assert!(why.contains("cut.md"), "{why}");
+    }
+}
+
+#[test]
+fn two_descriptions_with_no_letters_are_the_same_only_when_written_the_same() {
+    let h = home();
+    let folder = Folder::routed();
+    let t = ["--topic", "design"];
+    let (ok, _, why) = run(&h, &folder, "arrows", "=> =>", "x", &t);
+    assert!(ok, "{why}");
+    let (ok, _, why) = run(&h, &folder, "marks", "?!", "x", &t);
+    assert!(ok, "{why}");
+    let why = refused(&h, &folder, "marks2", "?!", "x", &t);
+    assert!(why.contains("marks.md"), "{why}");
+}
+
+#[test]
+fn a_name_that_yaml_reads_as_something_else_is_written_as_a_string() {
+    let h = home();
+    let folder = Folder::routed();
+    for name in ["true", "null", "2026", "2026-12-20", "1e5"] {
+        let (ok, _, why) = run(
+            &h,
+            &folder,
+            name,
+            &format!("about {name}"),
+            "x",
+            &["--topic", "design"],
+        );
+        assert!(ok, "{why}");
+        let memory = folder.read(&format!("{name}.md"));
+        let front = memory
+            .strip_prefix("---\n")
+            .and_then(|m| m.split("\n---\n").next())
+            .unwrap();
+        let docs = yaml_rust2::YamlLoader::load_from_str(front).unwrap();
+        assert_eq!(docs[0]["name"].as_str(), Some(name), "{memory}");
+        // YAML 1.1 reads a bare day as a date, which the reader above does not.
+        assert!(memory.contains(&format!("name: \"{name}\"\n")), "{memory}");
+    }
+}
+
+#[test]
+fn the_day_in_the_line_is_the_clocks() {
+    let h = home();
+    let folder = Folder::routed();
+    // `--now` stops the clock and reads it in UTC, whatever zone the computer is in.
+    let out = h
+        .brain()
+        .env("TZ", "Pacific/Auckland")
+        .args(["--now", "2026-03-04T23:30:00Z", "memory", "add"])
+        .args(["--type", "reference", "--name", "x", "--title", "t"])
+        .args(["--description", "x", "--folder"])
+        .arg(folder.dir())
+        .write_stdin("x")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let index = folder.read("_index_reference.md");
+    assert!(index.ends_with("x (2026-03-04)\n"), "{index}");
+}
+
+#[test]
+fn a_file_named_memory_is_called_what_it_is() {
+    let h = home();
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("memory");
+    fs::write(&file, "x").unwrap();
+    let out = add_in(&h, &file);
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(why.contains("not a memory folder"), "{why}");
 }

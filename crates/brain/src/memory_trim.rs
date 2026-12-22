@@ -286,15 +286,16 @@ fn write(
     Ok(())
 }
 
-/// One look over every project, each planned by `how`. The caller holds the lock.
+/// One look over `projects`, each planned by `how`. The caller holds the lock.
 fn pass(
     dirs: &Dirs,
-    followed: &Path,
+    projects: Projects,
     how: impl Fn(&Path, &str, &BrainFiles) -> Option<Plan>,
 ) -> anyhow::Result<Pass> {
-    let mut out = Pass::default();
-    let projects = projects(dirs, followed)?;
-    out.left_out = projects.left_out;
+    let mut out = Pass {
+        left_out: projects.left_out,
+        ..Pass::default()
+    };
     for (project, dir) in projects.open {
         let (index, files) = match open(&dir) {
             Ok(Some(read)) => read,
@@ -332,7 +333,7 @@ fn pass(
 }
 
 fn trimmed(dirs: &Dirs, followed: &Path) -> anyhow::Result<Pass> {
-    pass(dirs, followed, planned)
+    pass(dirs, projects(dirs, followed)?, planned)
 }
 
 /// Records what changed as counts: no line and no file name.
@@ -458,16 +459,28 @@ impl Trimmer {
     }
 }
 
-/// One pass after `brain memory add` wrote a line, where there is a yes for the followed folder.
-/// Says what it moved.
-pub fn after_add(dirs: &Dirs) -> anyhow::Result<Option<String>> {
-    let Some(followed) = Config::load(dirs)?.memory.projects else {
+/// One look at the project whose memory folder is `dir`, after `brain memory add` wrote a line in
+/// its `MEMORY.md`, where it is in the followed folder and there is a yes for that. Says what it
+/// moved. `dir` is a real path.
+pub fn after_add(dirs: &Dirs, dir: &Path) -> anyhow::Result<Option<String>> {
+    let Some(followed) = Config::find(dirs)?.and_then(|c| c.memory.projects) else {
         return Ok(None);
     };
+    if !followed
+        .canonicalize()
+        .is_ok_and(|real| dir.ancestors().nth(2) == Some(&real))
+    {
+        return Ok(None);
+    }
     let _held = Lock::acquire(&dirs.data.join(LOCK))?;
     let state = State::read(dirs)?;
     if state.on == Some(true) && state.folder.as_ref() == Some(&followed) {
-        return Ok(trimmed(dirs, &followed)?.said());
+        let mut projects = projects(dirs, &followed)?;
+        let own = dir.parent().and_then(Path::file_name);
+        projects
+            .open
+            .retain(|(_, open)| open.parent().and_then(Path::file_name) == own);
+        return Ok(pass(dirs, projects, planned)?.said());
     }
     Ok(None)
 }
@@ -518,7 +531,9 @@ pub fn undo(dirs: &Dirs) -> anyhow::Result<String> {
     let Some(followed) = followed else {
         return Ok("memory trim: off; brain has moved nothing".to_string());
     };
-    let done = pass(dirs, &followed, |_, index, files| trim::undo(index, files))?;
+    let done = pass(dirs, projects(dirs, &followed)?, |_, index, files| {
+        trim::undo(index, files)
+    })?;
     let mut said = format!("memory trim: off; {} lines put back", done.moved);
     let left = done.skipped.iter().chain(&done.not_ours);
     for line in left.map(|l| left_alone(l)).chain(done.left_out_lines()) {
@@ -588,11 +603,15 @@ mod tests {
 
     /// A pass during which a session saves `name`, after brain has read it and before it writes.
     fn pass_with_a_save(long: &Long, name: &str, saved: &str) -> Pass {
-        pass(&long.dirs, &long.followed, |dir, index, files| {
-            let plan = planned(dir, index, files);
-            put(dir, name, saved);
-            plan
-        })
+        pass(
+            &long.dirs,
+            projects(&long.dirs, &long.followed).unwrap(),
+            |dir, index, files| {
+                let plan = planned(dir, index, files);
+                put(dir, name, saved);
+                plan
+            },
+        )
         .unwrap()
     }
 

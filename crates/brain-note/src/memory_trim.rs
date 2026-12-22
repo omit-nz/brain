@@ -152,6 +152,12 @@ fn comment_after(open: bool, line: &str) -> bool {
         })
 }
 
+/// Whether an index line holding `text` leaves an HTML comment open, which hides the lines after
+/// it from a trim.
+pub fn leaves_comment_open(text: &str) -> bool {
+    comment_after(false, text)
+}
+
 /// The entries of `lines`, none from inside a code fence or an HTML comment.
 fn entries<'a>(lines: &[&'a str]) -> Vec<Entry<'a>> {
     let mut out: Vec<Entry<'a>> = Vec::new();

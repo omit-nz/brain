@@ -1128,10 +1128,7 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
             topic,
             every_session,
         } => {
-            let mut body = String::new();
-            std::io::stdin()
-                .read_to_string(&mut body)
-                .context("reading the memory from standard input")?;
+            let body = stdin_text("memory")?;
             let memory = memory_add::Memory {
                 kind: kind.as_str(),
                 name: &name,
@@ -1142,10 +1139,7 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
                 every_session,
                 body: &body,
             };
-            println!(
-                "{}",
-                terminal(&memory_add::add(dirs, &memory, clock.now())?)
-            );
+            println!("{}", terminal(&memory_add::add(dirs, &memory, clock)?));
             return Ok(());
         }
         MemoryAction::Trim { action } => {
@@ -1748,21 +1742,24 @@ fn clients_action(action: ClientsAction) -> clients_cmd::Action {
 
 /// A post's text: as given, or read from stdin when it was not (clap asks for one or the other).
 fn post_text(text: Option<String>) -> anyhow::Result<String> {
-    if let Some(t) = text {
-        return Ok(t);
-    }
+    text.map_or_else(|| stdin_text("post"), Ok)
+}
+
+/// The words of a `what` on stdin, up to what a note may hold.
+fn stdin_text(what: &str) -> anyhow::Result<String> {
     let mut bytes = Vec::new();
     std::io::stdin()
         .take(brain_note::MAX_NOTE_BYTES + 1)
         .read_to_end(&mut bytes)
-        .context("reading the post from stdin")?;
+        .with_context(|| format!("reading the {what} from stdin"))?;
     // Measured before the trim and the decode, which could hide a cut.
     anyhow::ensure!(
         bytes.len() as u64 <= brain_note::MAX_NOTE_BYTES,
-        "a post is at most {} MiB",
+        "a {what} is at most {} MiB",
         brain_note::MAX_NOTE_BYTES >> 20
     );
-    let t = String::from_utf8(bytes).context("the post on stdin is not UTF-8")?;
+    let t =
+        String::from_utf8(bytes).with_context(|| format!("the {what} on stdin is not UTF-8"))?;
     // A file saved with a byte order mark would hide its address line.
     Ok(t.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(t))
 }
