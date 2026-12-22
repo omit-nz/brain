@@ -12,10 +12,16 @@ grep -qx '  merge_group:' "$ci" || { echo "ci.yml does not run on merge_group" >
 # shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
 grep -qF 'group: ci-${{ github.event_name }}-${{ github.ref }}' "$ci" || { echo "the ci concurrency group does not name the event" >&2; exit 1; }
 
+# section <top> <key>: the lines under that key of that top-level mapping. A key at two spaces or fewer
+# ends them, however its line goes on.
+section() {
+  awk -v top="$1:" -v key="  $2:" '/^[^ #]/{at=$0} /^ ? ?[^ #]/{on = at == top && $0 == key; next} on' "$ci"
+}
+
 # A draft runs Linux alone, and marking it ready is the event that runs the rest.
 # shellcheck disable=SC2016
 grep -qxF '    types: [opened, synchronize, reopened, ready_for_review]' \
-  <<<"$(awk '/^  pull_request:$/{on=1;next} /^ ? ?[^ #]/{on=0} on' "$ci")" \
+  <<<"$(section on pull_request)" \
   || { echo "marking a draft ready does not run ci" >&2; exit 1; }
 # GitHub counts a job skipped by its condition as a passed required check, so the test matrix does not
 # skip on a draft: it leaves the macOS and Windows entries out. Their two required checks then never
@@ -35,24 +41,30 @@ pkg_if="    if: \${{ !cancelled() && !github.event.pull_request.draft && (github
 windows_if="    if: \${{ !github.event.pull_request.draft }}"
 # holds <job> <line>: the job carries exactly that condition.
 holds() {
-  grep -qxF "$2" <<<"$(awk -v job="  $1:" '$0 == job {on=1;next} /^  [a-z-]+:$/{on=0} on' "$ci")" \
+  grep -qxF "$2" <<<"$(section jobs "$1")" \
     || { echo "$1 does not skip the one way it may" >&2; exit 1; }
 }
 holds meet "$meet_if"
 holds pkg "$pkg_if"
 holds install-windows "$windows_if"
 holds test "$draft_exclude"
-# Every job that names a macOS or Windows runner label, under any key, leaves a draft out one of those
-# two ways. The exclude leaves out its own two labels only, and an include would put one back.
-waits=$(awk -v exclude="$draft_exclude" '
+# Every job that names a macOS or Windows runner label, under any key but its steps, which choose no
+# runner, leaves a draft out one of those two ways. The exclude leaves out its own two labels only, from
+# a job that runs on the matrix, and an include would put one back.
+# shellcheck disable=SC2016
+waits=$(awk -v exclude="$draft_exclude" -v on_matrix='    runs-on: ${{ matrix.os }}' '
   function close_job() {
-    if (job != "" && !skips && (excludes ? other : wants)) print job
-    wants = other = skips = excludes = 0
+    if (!skips && (excludes && matrixed ? other : wants)) print job
+    wants = other = skips = excludes = matrixed = steps = 0
   }
-  /^jobs:$/ {jobs=1; next}
-  !jobs || /^ *#/ {next}
-  /^  [^ ]/ {close_job(); job=$1}
+  {sub(/(^| +)#.*/, "")}
+  /^ ? ?[^ #]/ {close_job(); job=$1}
+  /^[^ ]/ {jobs = $0 == "jobs:"}
+  !jobs {next}
+  /^    [^ -]/ {steps = /^    steps:/}
+  steps {next}
   /^    if: .*!github\.event\.pull_request\.draft/ {skips=1}
+  $0 == on_matrix {matrixed=1}
   $0 == exclude {excludes=1; next}
   {
     line = $0
@@ -67,9 +79,9 @@ waits=$(awk -v exclude="$draft_exclude" '
   END {close_job()}' "$ci" | tr -d '\n')
 [ -z "$waits" ] || { echo "a draft would wait for a macOS or Windows runner: $waits" >&2; exit 1; }
 # A job that needs another is skipped with it, so of the three that carry a condition only pkg and meet may.
-needing=$(awk '/^  [a-z-]+:$/{job=$1} /^    needs:/{print job}' "$ci" | tr -d '\n')
+needing=$(awk '/^ ? ?[^ #]/{job=$1} /^    needs:/{print job}' "$ci" | tr -d '\n')
 [ "$needing" = "pkg:meet:" ] || { echo "a job other than pkg and meet needs another: $needing" >&2; exit 1; }
-if awk '/^  pkg:$/{on=1;next} /^  [a-z-]+:$/{on=0} on' "$ci" | grep -E '^ {6,}(- )?if:'; then
+if section jobs pkg | grep -E '^ {6,}(- )?if:'; then
   echo "a pkg step has a condition: pkg would pass the queue without building" >&2
   exit 1
 fi
@@ -97,7 +109,7 @@ grep -q "if: github.event_name == 'pull_request'" "$ci" || { echo "the title che
 
 # A bare `push:` runs the whole matrix a second time for every commit on a pull request's branch
 # and for the queue's own branch; the pull_request and merge_group runs already cover them.
-grep -qx '    branches: \[main\]' <<<"$(awk '/^  push:$/{getline; print}' "$ci")" \
+grep -qx '    branches: \[main\]' <<<"$(section on push)" \
   || { echo "ci.yml runs on push to any branch, not main alone" >&2; exit 1; }
 # The rule itself: each planted way to lose a required check in the queue is refused.
 if [ -z "${CI_YML:-}" ]; then
@@ -137,6 +149,15 @@ if [ -z "${CI_YML:-}" ]; then
     runs-on: macos-15\
   wasm:/' \
     's/^  wasm:$/  extra: {runs-on: macos-15, steps: []}\
+  wasm:/' \
+    's/^    if: .*outputs.meet != .*/  extra_2:\
+&/' \
+    '/^  meet:$/{n;d;}; s/^  wasm:$/  extra_2:\
+    needs: changes\
+  wasm:/' \
+    's/^    runs-on: ${{ matrix.os }}$/    runs-on: macos-15/' \
+    's/^    branches: \[main\]$/    branches: ["**"]/; s/^  wasm:$/  push:\
+    branches: [main]\
   wasm:/'; do
     sed "$skips" "$ci" >"$planted"
     ! cmp -s "$ci" "$planted" || { echo "nothing to plant on: $skips" >&2; exit 1; }
@@ -144,6 +165,30 @@ if [ -z "${CI_YML:-}" ]; then
       echo "a planted fault passes: $skips" >&2
       exit 1
     fi
+  done
+  # And an edit that loses no check is let through.
+  # shellcheck disable=SC2016  # a sed program on the last line
+  for keeps in 's/^  changes:$/  extra_2:\
+    runs-on: ubuntu-24.04\
+    steps:\
+      - if: always()\
+        run: true\
+  changes:/' \
+    's/^  wasm:$/  extra:\
+    runs-on: ubuntu-24.04\
+    steps:\
+    - run: echo macos-15\
+  wasm:/' \
+    's/^    runs-on: ubuntu-24.04$/& # not macos-15/' \
+    '$s/$/\
+defaults:\
+  run:\
+    working-directory: macos-15/' \
+    's/^  push:$/&\
+    # main alone/'; do
+    sed "$keeps" "$ci" >"$planted"
+    ! cmp -s "$ci" "$planted" || { echo "nothing to plant on: $keeps" >&2; exit 1; }
+    CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null || { echo "a harmless edit fails: $keeps" >&2; exit 1; }
   done
 fi
 echo ok
