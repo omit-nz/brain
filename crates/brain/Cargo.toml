@@ -69,6 +69,7 @@ brain-relay = { path = "../brain-relay", features = ["testing"] }
 brain-platform = { path = "../brain-platform", features = ["count-syncs"] }
 assert_cmd.workspace = true
 flate2.workspace = true
+memmap2.workspace = true
 omit-agent-trace.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
