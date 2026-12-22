@@ -18,6 +18,13 @@ const ASKING: Duration = Duration::from_secs(360);
 /// How long to read on after the exit, when something the command started still holds the output.
 const TRAILING: Duration = Duration::from_secs(1);
 
+/// What is sent until `end` and had been by then, that capped since a writer may never pause.
+pub fn trailing(said: &mpsc::Receiver<Vec<u8>>, end: Instant) -> Vec<u8> {
+    let left = || end.checked_duration_since(Instant::now());
+    let read = std::iter::from_fn(|| said.recv_timeout(left()?).ok());
+    read.chain(said.try_iter().take(16)).flatten().collect()
+}
+
 /// The `brain` at `program`, each command stopped after `limit`.
 pub struct Installed {
     pub program: PathBuf,
@@ -63,14 +70,7 @@ impl Brain for Installed {
             }
         };
         status.success().then_some(())?;
-        let end = Instant::now() + TRAILING;
-        let mut out = Vec::new();
-        while let Some(left) = end.checked_duration_since(Instant::now())
-            && let Ok(chunk) = said.recv_timeout(left)
-        {
-            out.extend(chunk);
-        }
-        out.extend(said.try_iter().take(16).flatten()); // capped: a writer may never pause
+        let out = trailing(&said, Instant::now() + TRAILING);
         Some(String::from_utf8_lossy(&out).into())
     }
 }

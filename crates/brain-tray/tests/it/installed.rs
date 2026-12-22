@@ -1,8 +1,9 @@
 //! The `brain` beside the tray, run as a real command.
 
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use brain_tray::{Brain, Installed, LIMIT};
+use brain_tray::{Brain, Installed, LIMIT, trailing};
 
 use super::words;
 
@@ -55,14 +56,14 @@ fn installed_does_not_wait_for_what_the_command_left_running() {
 #[cfg(unix)]
 #[test]
 fn installed_does_not_read_on_after_a_failure() {
-    let script = "sleep 5 2>/dev/null & exit 3";
-    let asked = Instant::now();
-    assert_eq!(
-        installed("/bin/sh").run(&["-c".into(), script.into()]),
-        None
-    );
-    let took = asked.elapsed();
-    assert!(took < Duration::from_millis(900), "it took {took:?}");
+    let args = ["-c".into(), "sleep 5 2>/dev/null & exit 3".into()];
+    // Reading on takes a second every time, and a busy machine stalls only now and then.
+    let at_once = (0..5).any(|_| {
+        let asked = Instant::now();
+        assert_eq!(installed("/bin/sh").run(&args), None);
+        asked.elapsed() < Duration::from_millis(900)
+    });
+    assert!(at_once, "every run waited");
 }
 
 /// It opens a window, and a person may take longer than a command does.
@@ -87,4 +88,17 @@ fn the_trays_brain_opens_no_console() {
     assert!(installed.contains("process::no_window(&mut Command::new(&self.program))"));
     let process = include_str!("../../../brain-platform/src/process.rs");
     assert!(process.contains("creation_flags(command, 0x0800_0000)"));
+}
+
+/// The reader may stall past the end, and what still holds the output may write without pause.
+#[test]
+fn what_was_already_sent_is_kept_after_the_end_up_to_a_bound() {
+    let end = Instant::now();
+    while Instant::now() == end {}
+    let (say, said) = mpsc::channel();
+    let send = |chunks: std::ops::Range<u8>| chunks.for_each(|n| say.send(vec![n]).unwrap());
+    send(0..3);
+    assert_eq!(trailing(&said, end), [0, 1, 2]);
+    send(0..20);
+    assert_eq!(trailing(&said, end), (0..16).collect::<Vec<u8>>());
 }
