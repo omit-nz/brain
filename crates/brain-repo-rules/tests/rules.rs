@@ -1251,6 +1251,14 @@ fn a_folding_release_has_its_way_back() {
     for said in ["Leave them out", "`$XDG_DATA_HOME/brain`"] {
         assert!(back.contains(said), "docs/going-back.md must say: {said}");
     }
+    // What "Before you start" stopped is started again.
+    let (_, forward) = back.split_once("\n## Coming forward again\n").unwrap();
+    for said in ["`brain start`", "hooks and MCP server back"] {
+        assert!(
+            forward.contains(said),
+            "docs/going-back.md, Coming forward again, must say: {said}"
+        );
+    }
 }
 
 #[test]

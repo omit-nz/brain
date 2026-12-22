@@ -93,10 +93,24 @@ for name in store.db hours.db transcripts.db activity.db verdicts.db index-2.db;
     exit 1
   fi
 done
-# The record's own date, so a run after a cut one names its files alike.
+# The record's own date, so a run after a cut one names its files alike; a name already taken, by
+# a record set aside in that second, moves it on. A log moved before its database is this run's.
 sec=$(date -r brain.db +%s)
+while [ -e "brain.db.unreadable-$sec" ] || { [ -d brain-copies ] && [ -e "legacy-pre-brain-db/brain-copies.$sec" ]; }; do
+  sec=$((sec + 1))
+done
 # In the archive, a later delete still reaches them.
 if [ -d brain-copies ]; then mv brain-copies "legacy-pre-brain-db/brain-copies.$sec"; fi
+# A record set aside before, whose fences brain.db took in, is kept in the archive too: without
+# brain.made, which says it was taken, the new release would hold it lost and pause sessions.
+if [ -f brain.made ]; then
+  while IFS= read -r taken; do
+    case $taken in brain.db.unreadable-*[0-9]) ;; *) continue ;; esac
+    for end in '' -wal -shm; do
+      if [ -e "$taken$end" ]; then mv "$taken$end" legacy-pre-brain-db/; fi
+    done
+  done <brain.made
+fi
 rm -f brain.made cache.db cache.db-wal cache.db-shm
 # The database last: until it has moved, these steps run again.
 for end in -shm -wal ''; do
@@ -104,4 +118,6 @@ for end in -shm -wal ''; do
 done
 ```
 
-The new release then says it could not read its record and set it aside: that is the file the step above renamed.
+The new release then says it could not read its record and set it aside: that is the file the step above renamed. A record brain had set aside before and already taken in is moved into `legacy-pre-brain-db/` with it.
+
+Then undo what "Before you start" did: start the daemon again and let it start at login (`brain start` on macOS; on Linux and Windows start `brain daemon` as you did before), and put brain's hooks and MCP server back into each AI tool.

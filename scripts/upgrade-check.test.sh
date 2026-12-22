@@ -485,6 +485,35 @@ for stop in brain-copies brain.db-wal brain.db; do
   set_aside
 done
 
+# A record set aside in the same second as the one coming forward sets aside keeps its name.
+layout same-second
+again going-back
+touch -t 203001010000.00 "$d/brain.db"
+sec=$(date -r "$d/brain.db" +%s)
+echo older >"$d/brain.db.unreadable-$sec"
+again coming-forward
+is "brain.db.unreadable-$sec" older
+[ "$(cat "$d/brain.db.unreadable-$((sec + 1))" 2>/dev/null)" = new ] || {
+  echo "FAIL: brain.db is not set aside beside the one already there"
+  failures=1
+}
+
+# One brain had set aside and taken in before is kept in the archive: the record coming forward
+# no longer says it was taken, and the new release would hold it lost.
+layout taken-before
+again going-back
+echo older >"$d/brain.db.unreadable-1"
+echo "older log" >"$d/brain.db.unreadable-1-wal"
+echo brain.db.unreadable-1 >"$d/brain.made"
+again coming-forward
+is brain.db.unreadable-1 -
+is brain.db.unreadable-1-wal -
+[ "$(cat "$a/brain.db.unreadable-1" 2>/dev/null)" = older ] && [ "$(cat "$a/brain.db.unreadable-1-wal" 2>/dev/null)" = "older log" ] || {
+  echo "FAIL: a record taken in before is not kept in the archive"
+  failures=1
+}
+set_aside
+
 # Neither touches a folder it was not written for.
 mkdir "$work/elsewhere"
 for steps in going-back coming-forward; do
