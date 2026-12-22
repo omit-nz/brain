@@ -2,8 +2,10 @@
 
 -- What was in front, a segment at a time: metadata only, the title and address already scrubbed.
 -- A stretch is a run of segments on one window; `marked` is set when the daemon folds in a mark.
+-- AUTOINCREMENT: an id is never used twice, so a close by id never ends a row that took the id of
+-- one a forget deleted.
 CREATE TABLE screen_segments (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     bundle_id TEXT NOT NULL,
     title TEXT NOT NULL,
     url TEXT NOT NULL,

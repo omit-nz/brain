@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use aes::Aes256;
+use brain_platform::clock::{Clock, SystemClock};
 use cbc::cipher::block_padding::NoPadding;
 use cbc::cipher::{BlockModeDecrypt, KeyIvInit};
 use rusqlite::Connection;
@@ -279,13 +280,22 @@ fn expiry_removes_segments_after_90_days() {
 }
 
 #[test]
-fn a_segment_left_open_closes_where_it_began() {
+fn a_segment_left_open_closes_at_the_latest_it_ran() {
     let o = open();
+    // Left open with another after it: it ran until the next began at the latest.
     let left = o.store.open_segment(&segment("left", "", 100)).unwrap();
     let done = o.store.open_segment(&segment("done", "", 200)).unwrap();
     o.store.close_segment(done, 260).unwrap();
+    // Left open last: it ran no longer than the longest stretch, 15 minutes.
+    let last = o.store.open_segment(&segment("last", "", 5_000)).unwrap();
+    // Left open a minute ago: it ran until now at the latest, not into the future.
+    let now = SystemClock.now().as_second();
+    let recent = o
+        .store
+        .open_segment(&segment("recent", "", now - 60))
+        .unwrap();
 
-    assert_eq!(o.store.close_left_open().unwrap(), 1);
+    assert_eq!(o.store.close_left_open().unwrap(), 3);
     assert_eq!(o.store.close_left_open().unwrap(), 0);
 
     let ends: Vec<(i64, Option<i64>)> = raw(&o)
@@ -295,7 +305,176 @@ fn a_segment_left_open_closes_where_it_began() {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(ends, [(left, Some(100)), (done, Some(260))]);
+    assert_eq!(
+        ends,
+        [
+            (left, Some(200)),
+            (done, Some(260)),
+            (last, Some(5_000 + 900)),
+            (recent, ends[3].1)
+        ]
+    );
+    let end = ends[3].1.unwrap();
+    let after = SystemClock.now().as_second();
+    assert!((now..=after).contains(&end), "{end} is not now");
+}
+
+/// A window opened at 900 and was on screen when the daemon died; it starts again at 1,640 and
+/// closes the row. A forget from 1,200 reaches into the minutes it may have run, so it takes it.
+#[test]
+fn a_forget_reaches_a_segment_a_restart_closed() {
+    let o = open();
+    o.store
+        .open_segment(&segment("pelican canary", "", 900))
+        .unwrap();
+    o.store.close_left_open().unwrap();
+    assert_eq!(o.store.delete_range(1_200, 2_100).unwrap(), 1);
+    assert_eq!(count(&raw(&o), "SELECT count(*) FROM screen_segments"), 0);
+}
+
+/// Rows whose ids are not in time order, as history copied in beside live capture gives, make
+/// SQLite rebuild pages as it deletes; a rebuild moves live cells and leaves their old bytes in
+/// the page's gap, which `secure_delete` never zeroes. None of a deleted title may stay.
+///
+/// The stores are drawn by a fixed xorshift: rows at random times with titles of random length,
+/// then one delete. Of the first 175 draws these four left a deleted title in the file before
+/// the store vacuumed; each is built and checked.
+#[test]
+fn a_delete_reaches_bytes_a_page_rebuild_left() {
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut draw = |m: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % m) as i64
+    };
+    let token = |k: usize| format!("pelican{k:03}q");
+    for run in 0..175 {
+        let n = 20 + draw(60);
+        let rows: Vec<(i64, usize)> = (0..n)
+            .map(|_| (draw(1_000) * 10, 1 + draw(40) as usize))
+            .collect();
+        let from = draw(5_000);
+        let to = from + 1 + draw(5_000);
+        if ![34, 99, 166, 174].contains(&run) {
+            continue;
+        }
+        let o = open();
+        for (k, &(at, length)) in rows.iter().enumerate() {
+            let title = vec![token(k); length].join(" ");
+            let id = o.store.open_segment(&segment(&title, "", at)).unwrap();
+            o.store.close_segment(id, at + 1).unwrap();
+        }
+        o.store.delete_range(from, to).unwrap();
+        assert!(!o.store.purge_pending().unwrap());
+        let (pages, wal) = (plain_pages(&o), plain_wal(&o));
+        for (k, &(at, _)) in rows.iter().enumerate() {
+            let gone = (from..to).contains(&at);
+            let t = token(k);
+            assert_eq!(
+                holds(&pages, t.as_bytes()),
+                !gone,
+                "run {run}: {t} in the file"
+            );
+            assert!(
+                !gone || !holds(&wal, t.as_bytes()),
+                "run {run}: {t} in the WAL"
+            );
+        }
+    }
+}
+
+/// `[from, to)` with `from == to` holds no moment, so it deletes nothing.
+#[test]
+fn an_empty_span_deletes_nothing() {
+    let o = open();
+    let id = o.store.open_segment(&segment("kept", "", 250)).unwrap();
+    o.store.close_segment(id, 350).unwrap();
+    o.store.open_segment(&segment("open", "", 100)).unwrap();
+    mark(&o, 300);
+    assert_eq!(o.store.delete_range(300, 300).unwrap(), 0);
+    let conn = raw(&o);
+    assert_eq!(count(&conn, "SELECT count(*) FROM screen_segments"), 2);
+    assert_eq!(count(&conn, "SELECT count(*) FROM screen_marks"), 1);
+}
+
+#[test]
+fn a_segment_id_is_never_used_twice() {
+    let o = open();
+    let first = o.store.open_segment(&segment("a", "", 100)).unwrap();
+    o.store.delete_range(0, 1_000).unwrap();
+    let second = o.store.open_segment(&segment("b", "", 100)).unwrap();
+    assert!(second > first, "{second} after {first}");
+}
+
+/// A delete's span is in seconds since 1970, as every time the store takes; a span in
+/// milliseconds is refused rather than taken as one thousands of years away that deletes nothing.
+#[test]
+fn a_delete_takes_its_span_in_seconds() {
+    let o = open();
+    let now_s = 1_766_400_000;
+    let id = o
+        .store
+        .open_segment(&segment("a", "", now_s - 600))
+        .unwrap();
+    o.store.close_segment(id, now_s - 300).unwrap();
+    let ms = now_s * 1_000;
+    assert!(o.store.delete_range(ms - 900_000, ms).is_err());
+    assert!(o.store.expire(ms).is_err());
+    assert_eq!(o.store.delete_range(now_s - 900, now_s).unwrap(), 1);
+}
+
+/// A mark forgotten takes its mark off the rest of its stretch; a stretch keeps its mark while
+/// another mark still falls in it.
+#[test]
+fn a_forgotten_mark_leaves_its_stretch_unmarked() {
+    let o = open();
+    let on = |stretch: i64, from: i64, to: i64| {
+        let mut s = segment("s", "", from);
+        s.stretch_id = Some(stretch);
+        let id = o.store.open_segment(&s).unwrap();
+        o.store.close_segment(id, to).unwrap();
+    };
+    on(5, 100, 200);
+    on(5, 200, 300);
+    on(5, 300, 400);
+    mark(&o, 150);
+    on(6, 500, 600);
+    on(6, 600, 700);
+    mark(&o, 550);
+    mark(&o, 650);
+    // A mark that falls on a private segment marked nothing, so it keeps no stretch marked.
+    let mut private = segment("p", "", 800);
+    private.stretch_id = Some(7);
+    private.private = true;
+    let id = o.store.open_segment(&private).unwrap();
+    o.store.close_segment(id, 900).unwrap();
+    on(7, 900, 1_000);
+    mark(&o, 850);
+    raw(&o)
+        .execute("UPDATE screen_segments SET marked = 1", [])
+        .unwrap();
+
+    o.store.delete_range(100, 200).unwrap();
+    o.store.delete_range(500, 600).unwrap();
+
+    let marked: Vec<(i64, i64, bool)> = raw(&o)
+        .prepare("SELECT stretch_id, started_at, marked FROM screen_segments ORDER BY started_at")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        marked,
+        [
+            (5, 200, false),
+            (5, 300, false),
+            (6, 600, true),
+            (7, 800, false),
+            (7, 900, false)
+        ]
+    );
 }
 
 #[test]

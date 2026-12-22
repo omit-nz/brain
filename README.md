@@ -79,6 +79,6 @@ Your notes, the search and the index.
 
 None of it exists yet, and the plans can change: [docs/planned.md](docs/planned.md).
 
-- Screen context, and your privacy. What was on screen would be kept as each window's app, scrubbed title and address and times, never its text or pixels, in one file encrypted under a key in your system's secret store, for 90 days. A delete takes the span whole and reaches the bytes on disk, not only the rows. On a Mac the screen folder is kept out of Time Machine; on Windows and Linux a backup tool may copy the encrypted file, and a delete does not reach that copy.
+- Screen context, and your privacy. What was on screen would be kept as each window's app, scrubbed title and address and times, never its text or pixels, in one file encrypted under a key in your system's secret store, for 90 days. A delete takes the span whole and reaches the bytes in the file, not only the rows. On a Mac the screen folder is kept out of Time Machine, but a local snapshot macOS already took keeps the encrypted file until the snapshot expires; on Windows and Linux a backup tool may copy the encrypted file. A delete does not reach those copies.
 
 Built by [omit](https://omit.nz).
