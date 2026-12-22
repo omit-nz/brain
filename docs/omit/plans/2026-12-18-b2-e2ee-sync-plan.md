@@ -276,6 +276,12 @@ Also decided: the relay checks no identity signature on access writes (it checks
 
 15. Revoking a stolen owner computer: every owner level change takes two distinct authorities, on the team log and on every folder log (the section Two authorities). An authority is an owner (all of one owner's computers together) or the recovery kit. It replaces the second yes rules of 13 and 14 where they differ.
 
+Decided on 22 December. These replace the kit window of Tasks 10 and 11 and the separate `accept` press of Task 11 where they differ. Neither is built.
+
+- The recovery kit is never shown on screen. One window offers two ways to keep it: copy it into a password manager and paste it back, or print it and type the check characters printed at its foot. brain clears the clipboard before it asks for the paste. It is still never written to a file.
+- Joining keeps both codes. The `join` press also accepts the folders already shared, so its window says where they are kept and that removal deletes the received copies; that press is the consent of 9. A folder shared later arrives in the same place without another press.
+- Two authorities (15) is to be built. Restore on two authorities, removing a computer and a computer that was off through a change are each tried in a throwaway build before the dates are set again.
+
 Open:
 
 16. One door to the notes (see the Requirement section). Is a refusal by the harness enough, or must the files be out of a session's reach on the computer itself? Recommended: the refusal first, said as exactly that; the harder boundary as its own design.
