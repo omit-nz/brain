@@ -12,11 +12,12 @@ const ON_CONSOLE: &str = "kCGSSessionOnConsoleKey";
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
     /// Whether any app has turned secure input on, as a password field does while focused.
-    safe fn IsSecureEventInputEnabled() -> bool;
+    /// The header returns a `Boolean`, which is a byte, not Rust's `bool`.
+    safe fn IsSecureEventInputEnabled() -> u8;
 }
 
 pub(super) fn secure_input() -> bool {
-    IsSecureEventInputEnabled()
+    IsSecureEventInputEnabled() != 0
 }
 
 /// Seconds since the last input of any kind in this session.
