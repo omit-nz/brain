@@ -419,20 +419,19 @@ impl Index {
             "SELECT note, path, title, told_said, first_seen, hash FROM known
              WHERE path NOT LIKE 'rooms/%'",
         )?;
-        let rows = st.query_map([], |r| {
-            Ok(Listed {
+        let mut rows = st.query([])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            let path: String = r.get(1)?;
+            out.push(Listed {
                 note: record_id(r, 0)?,
-                path: r.get(1)?,
                 title: r.get(2)?,
                 said: recent::said(r.get::<_, Option<String>>(3)?.as_deref(), today),
-                first_seen: r.get(4)?,
+                first_seen: r.get::<_, String>(4)?.parse()?,
                 hash: r.get(5)?,
-                overtaken_by: None,
-            })
-        })?;
-        let mut out = rows.collect::<Result<Vec<_>, _>>()?;
-        for note in &mut out {
-            note.overtaken_by = overtaken.get(note.path.as_str()).map(|by| by.to_string());
+                overtaken_by: overtaken.get(path.as_str()).map(|by| by.to_string()),
+                path,
+            });
         }
         out.sort_by(|a, b| {
             b.said
@@ -578,7 +577,7 @@ pub struct Listed {
     pub title: String,
     pub said: Option<jiff::civil::Date>,
     /// The day brain first saw the note, which is not the day it was written.
-    pub first_seen: String,
+    pub first_seen: jiff::civil::Date,
     /// The SHA-256 of the file's text as the index read it.
     pub hash: [u8; 32],
     /// The path of the note that corrects or supersedes this one.

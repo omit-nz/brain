@@ -817,7 +817,7 @@ fn notes_reply(page: &notes::Page, limit: Option<u32>) -> String {
     for n in &page.notes {
         let day = match n.said {
             Some(said) => format!("said=\"{said}\""),
-            None => format!("first_seen=\"{}\"", escape(&n.first_seen)),
+            None => format!("first_seen=\"{}\"", n.first_seen),
         };
         let mut attrs = attrs(n.note, &n.path, &n.title, None);
         attrs.push_str(&format!(" {day}"));
@@ -2323,7 +2323,7 @@ mod tests {
                     path: "p".repeat(long),
                     title: "t".into(),
                     said: Some(jiff::civil::date(2026, 12, 1)),
-                    first_seen: String::new(),
+                    first_seen: jiff::civil::date(2026, 12, 1),
                     hash: [0; 32],
                     overtaken_by: None,
                 })
