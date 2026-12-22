@@ -600,21 +600,24 @@ fn cut_in_a_shut_room(h: &Home) -> impl Drop + use<> {
     shut
 }
 
+/// The state of each unread ask, as `brain unread-asks --json` lists them.
+#[cfg(unix)]
+fn states(h: &Home) -> Vec<String> {
+    let listed = h.json(&["unread-asks", "--json"]);
+    let rows = listed.as_array().unwrap().iter();
+    rows.map(|r| r["state"].as_str().unwrap().to_string())
+        .collect()
+}
+
 /// The hold ends with the week an ask is looked for, never with a state that ends the slip.
 #[cfg(unix)]
 #[test]
 fn a_slip_in_an_unreadable_room_is_held_not_failed() {
     let h = home();
     let shut = cut_in_a_shut_room(&h);
-    let states = || -> Vec<String> {
-        let listed = h.json(&["unread-asks", "--json"]);
-        let rows = listed.as_array().unwrap().iter();
-        rows.map(|r| r["state"].as_str().unwrap().to_string())
-            .collect()
-    };
     for n in 1..=6 {
         tick(&h, &format!("2026-12-06T08:0{n}:00Z"));
-        assert_eq!(states(), ["posting", "posting"], "tick {n}");
+        assert_eq!(states(&h), ["posting", "posting"], "tick {n}");
     }
     let db = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
     assert!(db.execute("UPDATE slips SET state = 'failed'", []).is_err());
@@ -642,6 +645,7 @@ fn a_slip_whose_room_reads_again_in_time_is_posted() {
         "2 unread asks posted"
     );
     assert_eq!(slips_in(&h, "slips-inbox").len(), 2);
+    assert_eq!(states(&h), ["posted", "posted"]);
 }
 
 #[cfg(unix)]

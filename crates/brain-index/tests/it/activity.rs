@@ -563,7 +563,33 @@ fn a_day_in_a_state_brain_does_not_know_is_an_error() {
     for unknown in ["lost", "Sent", "refused: 400", ""] {
         raw.execute("UPDATE activity_sends SET state = ?1", [unknown])
             .unwrap();
-        assert!(a.send(SENT_ON).is_err(), "{unknown:?}");
-        assert!(a.sends().is_err(), "{unknown:?}");
+        for read in [a.send(SENT_ON).map(drop), a.sends().map(drop)] {
+            let said = format!("{:#}", read.unwrap_err());
+            let why = format!("activity_sends.state holds {unknown:?}");
+            assert!(said.contains(&why), "{said}");
+        }
+    }
+}
+
+/// One in a state brain does not know is never posted, and is no reason to post no other.
+#[test]
+fn a_slip_in_a_state_brain_does_not_know_is_an_error() {
+    let (dir, a) = store();
+    let at: Timestamp = "2026-12-06T07:30:00Z".parse().unwrap();
+    for ask in ["ask-1", "ask-2"] {
+        a.record_slip(at, &slip(ask, "unshown")).unwrap();
+    }
+    let raw = rusqlite::Connection::open(dir.path().join(files::BRAIN)).unwrap();
+    raw.execute_batch("PRAGMA ignore_check_constraints = ON")
+        .unwrap();
+    for unknown in ["lost", "Posted", "failed", ""] {
+        raw.execute("UPDATE slips SET state = ?1 WHERE ask = 'ask-1'", [unknown])
+            .unwrap();
+        let said = format!("{:#}", a.slips().unwrap_err());
+        let why = format!("slips.state holds {unknown:?}");
+        assert!(said.contains(&why), "{said}");
+        let unposted = a.unposted_slips().unwrap();
+        let asks: Vec<&str> = unposted.iter().map(|s| s.ask.as_str()).collect();
+        assert_eq!(asks, ["ask-2"], "{unknown:?}");
     }
 }

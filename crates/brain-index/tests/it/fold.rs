@@ -554,22 +554,25 @@ fn what_a_fold_brings_in_is_in_the_state_its_record_says() {
         .execute_batch(
             "INSERT INTO sends VALUES ('2026-01-02', 't', x'00', 'sig', 'refused: 400');
              INSERT INTO sends VALUES ('2026-01-03', 't', x'00', 'sig', 'failed: 503');
+             INSERT INTO sends VALUES ('2026-01-04', 't', x'00', 'sig', 'pending');
              INSERT INTO slips SELECT 2, at, source, kind, 'ask-2', room, asker, owes, asked_at,
                                       title, rel, what, 'room', 't' FROM slips WHERE id = 1;
              INSERT INTO slips SELECT 3, at, source, 'unanswered', ask, room, asker, owes,
                                       asked_at, title, rel, what, NULL, NULL
-                               FROM slips WHERE id = 1;",
+                               FROM slips WHERE id = 1;
+             INSERT INTO slips SELECT 4, at, source, kind, 'ask-4', room, asker, owes, asked_at,
+                                      title, rel, what, 'room', NULL FROM slips WHERE id = 1;",
         )
         .unwrap();
     run(&f);
     let states = |sql| column(&brain_db(&f), sql);
     assert_eq!(
         states("SELECT state FROM activity_sends ORDER BY day"),
-        ["sent", "refused", "failed"]
+        ["sent", "refused", "failed", "pending"]
     );
     assert_eq!(
         states("SELECT state FROM slips ORDER BY id"),
-        ["pending", "posted", "kept"]
+        ["pending", "posted", "kept", "posting"]
     );
 }
 

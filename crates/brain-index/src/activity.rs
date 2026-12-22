@@ -198,7 +198,8 @@ pub struct Slip {
     pub rel: String,
     pub what: Option<String>,
     pub state: SlipState,
-    /// The room its post is being written to.
+    /// The room its post is being written to. That it is set does not mean the state is
+    /// `Posting`: a slip posted before migration `0003_slip_states` still holds its room here.
     pub posting: Option<String>,
     pub posted: Option<Timestamp>,
 }
@@ -252,6 +253,12 @@ impl SendState {
 fn quoted(states: &[&str]) -> String {
     let quoted: Vec<String> = states.iter().map(|s| format!("'{s}'")).collect();
     quoted.join(", ")
+}
+
+/// The error of a row of `table` whose state, read at `index`, is none brain knows.
+fn unknown_state(index: usize, table: &str, state: &str) -> rusqlite::Error {
+    let why = format!("{table}.state holds {state:?}, which is no state brain knows");
+    rusqlite::Error::FromSqlConversionFailure(index, Type::Text, why.into())
 }
 
 /// A day's report as ledgered: the bytes sent, their signature and what came of sending them.
@@ -342,7 +349,7 @@ impl Activity {
                 {
                     let state: String = r.get(5)?;
                     let known = SendState::ALL.into_iter().find(|s| s.as_str() == state);
-                    known.ok_or(rusqlite::Error::InvalidColumnType(5, state, Type::Text))?
+                    known.ok_or_else(|| unknown_state(5, "activity_sends", &state))?
                 },
             ))
         })?;
@@ -728,7 +735,7 @@ impl Activity {
                 state: {
                     let state: String = r.get(14)?;
                     let known = SlipState::ALL.into_iter().find(|s| s.as_str() == state);
-                    known.ok_or(rusqlite::Error::InvalidColumnType(14, state, Type::Text))?
+                    known.ok_or_else(|| unknown_state(14, "slips", &state))?
                 },
                 posting: r.get(13)?,
                 posted: r
@@ -774,7 +781,8 @@ mod tests {
     use super::*;
 
     /// Whether `sql`, once the `fills` it holds are taken out, still has a word that writes rows.
-    /// Comments count too, so nothing here has to tell a comment from a statement.
+    /// Comments count too, so nothing here has to tell a comment from a statement. No DELETE is
+    /// looked for: `store_migrations_only_add` refuses one, and a new table may say ON DELETE.
     fn writes_beside(sql: &str, fills: &[&str]) -> bool {
         let mut rest = sql.to_string();
         for fill in fills {
@@ -782,18 +790,78 @@ mod tests {
         }
         rest.to_lowercase()
             .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .any(|w| matches!(w, "update" | "insert" | "replace" | "delete"))
+            .any(|w| matches!(w, "update" | "insert" | "replace"))
+    }
+
+    /// A namespace of `brain.db`: its steps, how many of them what a fold brings in already went
+    /// through, and what a fold runs on it of the steps after those.
+    struct Folded {
+        steps: Vec<(String, String)>,
+        carried: usize,
+        fills: &'static [&'static str],
+    }
+
+    impl Folded {
+        fn of(m: &db::Migrations, carried: usize, fills: &'static [&'static str]) -> Folded {
+            let steps = m
+                .steps
+                .iter()
+                .map(|(n, sql)| (n.to_string(), sql.to_string()));
+            Folded {
+                steps: steps.collect(),
+                carried,
+                fills,
+            }
+        }
+
+        /// The later steps that write rows, or say so in a comment, and that no fold runs again.
+        fn unfilled(&self) -> Vec<&str> {
+            let later = self.steps[self.carried..].iter();
+            later
+                .filter(|(_, sql)| writes_beside(sql, self.fills))
+                .map(|(name, _)| name.as_str())
+                .collect()
+        }
+    }
+
+    /// Every namespace of `brain.db`. The hours' steps are read from their files: their crate is
+    /// built on this one.
+    fn namespaces() -> [Folded; 4] {
+        let hours = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../brain-hours/migrations/brain_hours"
+        );
+        let mut steps: Vec<(String, String)> = std::fs::read_dir(hours)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .map(|path| {
+                let sql = std::fs::read_to_string(&path).unwrap();
+                (path.display().to_string(), sql)
+            })
+            .collect();
+        steps.sort();
+        let of_the_store = crate::store::LEGACY_STORE_MIGRATIONS.steps.len();
+        [
+            Folded::of(crate::store::MIGRATIONS, of_the_store, &[]),
+            Folded::of(crate::sessions::BRAIN_SESSIONS_MIGRATIONS, 1, &[]),
+            Folded::of(BRAIN_ACTIVITY_MIGRATIONS, 1, FILLS),
+            Folded {
+                steps,
+                carried: 1,
+                fills: &[],
+            },
+        ]
     }
 
     #[test]
     fn every_backfill_of_a_later_step_is_run_on_a_fold() {
-        let later = &BRAIN_ACTIVITY_MIGRATIONS.steps[1..];
-        for (name, sql) in later {
-            assert!(
-                !writes_beside(sql, FILLS),
-                "{name} writes rows, or says so in a comment, outside FILLS"
-            );
+        for mut namespace in namespaces() {
+            assert_eq!(namespace.unfilled(), Vec::<&str>::new());
+            let planted = "ALTER TABLE t ADD COLUMN x TEXT;\nUPDATE t SET x = 'a';";
+            namespace.steps.push(("planted".into(), planted.into()));
+            assert_eq!(namespace.unfilled(), ["planted"]);
         }
+        let later = &BRAIN_ACTIVITY_MIGRATIONS.steps[1..];
         let all: String = later.iter().map(|(_, sql)| *sql).collect();
         let at: Vec<_> = FILLS.iter().map(|fill| all.find(fill)).collect();
         assert!(at.iter().all(Option::is_some) && at.is_sorted(), "{at:?}");
