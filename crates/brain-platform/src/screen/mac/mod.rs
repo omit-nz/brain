@@ -70,7 +70,7 @@ pub trait Mac: Send {
     fn locked(&self) -> Option<bool>;
     fn focused_window(&self, pid: i32) -> Option<Self::Element>;
     /// The web engine the bundle of app `pid` carries, if any.
-    fn embedded_web(&self, pid: i32) -> Option<Embedded>;
+    fn embedded_web(&self, pid: i32) -> Result<Option<Embedded>, Unread>;
     /// Asks Electron app `pid` to build its windows' trees.
     fn ask_for_tree(&self, pid: i32);
     /// An attribute as a string (a URL as its text); `Ok(None)` when the element has none.
@@ -158,17 +158,19 @@ fn kind(app: &Frontmost) -> Option<AppKind> {
 
 impl<M: Mac> MacProbe<M> {
     /// Whether `app` builds its windows' trees only once asked: a catalogued Chromium browser,
-    /// or an app that carries a web engine.
+    /// an app that carries a web engine, or one whose bundle could not be read.
     fn web_host(&self, app: &Frontmost) -> bool {
         kind(app) == Some(AppKind::Browser(Engine::Chromium))
-            || self.mac.embedded_web(app.pid).is_some()
+            || self.mac.embedded_web(app.pid) != Ok(None)
     }
 
     /// Whether a web host's window may hold a password field. Its tree may be partial, so a
     /// walk that finds none counts only once it saw the web content and the window was first
     /// asked on an earlier sample. An Electron app is asked to build its tree at the first ask.
+    /// An app whose bundle could not be read may carry any engine, so it always gates.
     fn web_password(&mut self, app: &Frontmost) -> bool {
-        let Some((window, id)) = self.window(app) else {
+        let (Ok(engine), Some((window, id))) = (self.mac.embedded_web(app.pid), self.window(app))
+        else {
             return true;
         };
         let sample = self.samples.get();
@@ -176,7 +178,7 @@ impl<M: Mac> MacProbe<M> {
             Some((asked, at)) if asked == id => at < sample,
             _ => {
                 self.asked = Some((id, sample));
-                if self.mac.embedded_web(app.pid) == Some(Embedded::Electron) {
+                if engine == Some(Embedded::Electron) {
                     self.mac.ask_for_tree(app.pid);
                 }
                 false

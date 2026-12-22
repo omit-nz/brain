@@ -55,7 +55,7 @@ impl Mac for System {
         ax::focused_window(pid).map(Element)
     }
 
-    fn embedded_web(&self, pid: i32) -> Option<Embedded> {
+    fn embedded_web(&self, pid: i32) -> Result<Option<Embedded>, Unread> {
         embedded_web(pid)
     }
 
@@ -96,23 +96,26 @@ fn about(app: &NSRunningApplication, pid: i32) -> Option<Frontmost> {
     })
 }
 
-/// The web engine the bundle of app `pid` carries among its frameworks, if any.
-fn embedded_web(pid: i32) -> Option<Embedded> {
+/// The web engine the bundle of app `pid` carries among its frameworks, if any; unread when
+/// the app or its bundle cannot be found.
+fn embedded_web(pid: i32) -> Result<Option<Embedded>, Unread> {
     let bundle = autoreleasepool(|_| {
         let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
         Some(PathBuf::from(app.bundleURL()?.path()?.to_string()))
-    })?;
-    engine(&bundle)
+    });
+    engine(&bundle.ok_or(Unread)?)
 }
 
-/// The web engine the app bundle at `bundle` carries among its frameworks, if any.
-pub(super) fn engine(bundle: &Path) -> Option<Embedded> {
-    let has = |name: &str| bundle.join("Contents/Frameworks").join(name).exists();
-    if has("Electron Framework.framework") {
+/// The web engine the app bundle at `bundle` carries among its frameworks, if any; unread when
+/// a framework's presence cannot be told, as when a folder may not be read.
+pub(super) fn engine(bundle: &Path) -> Result<Option<Embedded>, Unread> {
+    let frameworks = bundle.join("Contents/Frameworks");
+    let has = |name: &str| frameworks.join(name).try_exists().map_err(|_| Unread);
+    Ok(if has("Electron Framework.framework")? {
         Some(Embedded::Electron)
-    } else if has("Chromium Embedded Framework.framework") {
+    } else if has("Chromium Embedded Framework.framework")? {
         Some(Embedded::Chromium)
     } else {
         None
-    }
+    })
 }

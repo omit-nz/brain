@@ -2,12 +2,14 @@
 //! dictionaries and bundles, and the calls this Mac answers without the Accessibility grant,
 //! against the session the tests run in.
 
+use std::path::Path;
+
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 
 use super::front::{System, engine};
 use super::input::session_locked;
-use super::{Embedded, Mac, MacProbe, Unavailable};
-use crate::fs::create_dir_private;
+use super::{Embedded, Mac, MacProbe, Unavailable, Unread};
+use crate::fs::{Privacy, create_dir_private, write_atomic};
 use crate::screen::Probe;
 
 fn session(pairs: &[(&str, &CFType)]) -> CFRetained<CFDictionary<CFString, CFType>> {
@@ -86,7 +88,14 @@ fn a_bundle_says_which_web_engine_it_carries() {
     let chat = bundle("Chat.app", "Electron Framework.framework");
     let shop = bundle("Shop.app", "Chromium Embedded Framework.framework");
     let notes = bundle("Notes.app", "Sparkle.framework");
-    assert_eq!(engine(&chat), Some(Embedded::Electron));
-    assert_eq!(engine(&shop), Some(Embedded::Chromium));
-    assert_eq!(engine(&notes), None);
+    assert_eq!(engine(&chat), Ok(Some(Embedded::Electron)));
+    assert_eq!(engine(&shop), Ok(Some(Embedded::Chromium)));
+    assert_eq!(engine(&notes), Ok(None));
+
+    // A bundle whose frameworks cannot be looked in may carry any engine: here `Contents` is a
+    // file, so whether a framework is under it cannot be told.
+    let odd = dir.path().join("Odd.app");
+    create_dir_private(&odd).unwrap();
+    write_atomic(&odd, Path::new("Contents"), b"", Privacy::Normal).unwrap();
+    assert_eq!(engine(&odd), Err(Unread));
 }

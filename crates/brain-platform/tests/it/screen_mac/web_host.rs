@@ -30,9 +30,9 @@ fn a_web_host_is_read_once_its_tree_shows_web_content_on_a_later_sample() {
         ]
     };
     for (bundle, web) in [
-        ("com.google.Chrome", None),
-        ("com.example.Chat", Some(Embedded::Electron)),
-        ("com.example.Shop", Some(Embedded::Chromium)),
+        ("com.google.Chrome", Ok(None)),
+        ("com.example.Chat", Ok(Some(Embedded::Electron))),
+        ("com.example.Shop", Ok(Some(Embedded::Chromium))),
     ] {
         let a = app(bundle);
         let mac = FakeMac {
@@ -48,7 +48,7 @@ fn a_web_host_is_read_once_its_tree_shows_web_content_on_a_later_sample() {
         assert!(p.password_present(&a), "{bundle}: the first sample");
         assert!(p.password_present(&a), "{bundle}: the same sample");
         // Only Electron is asked to build its tree, once; Chrome is never asked.
-        let electron = usize::from(web == Some(Embedded::Electron));
+        let electron = usize::from(web == Ok(Some(Embedded::Electron)));
         assert_eq!(asks.load(Ordering::SeqCst), electron, "{bundle}");
         assert!(!p.screen_locked());
         assert!(!p.password_present(&a), "{bundle}: a later sample");
@@ -146,4 +146,28 @@ fn a_new_web_host_window_waits_its_own_sample() {
         p.window_id(&chrome);
         assert_eq!(p.password_present(&chrome), first, "the second window");
     }
+}
+
+#[test]
+fn an_app_whose_bundle_cannot_be_read_is_a_web_host_that_gates() {
+    // Whether the app carries a web engine is not known, so its tree may be partial however
+    // built it looks, on every sample.
+    let a = app("com.example.Writer");
+    let mac = FakeMac {
+        front: Some(a.clone()),
+        nodes: vec![
+            node(&[("AXRole", "AXWindow")], &[1]),
+            node(&[("AXRole", "AXWebArea")], &[2]),
+            node(&[("AXRole", "AXStaticText")], &[]),
+        ],
+        web: Err(Unread),
+        ..FakeMac::default()
+    };
+    let asks = mac.asks.clone();
+    let mut p = probe(mac);
+    for sample in 0..3 {
+        p.screen_locked();
+        assert!(p.password_present(&a), "sample {sample}");
+    }
+    assert_eq!(asks.load(Ordering::SeqCst), 0);
 }

@@ -42,7 +42,7 @@ struct FakeMac {
     nodes: Vec<Node>,
     focused: Arc<AtomicUsize>,
     /// The web engine the app's bundle carries.
-    web: Option<Embedded>,
+    web: Result<Option<Embedded>, Unread>,
     /// How many times the app was asked to build its tree.
     asks: Arc<AtomicUsize>,
     /// How long reading the window's own children takes, to run a walk past its deadline.
@@ -59,7 +59,7 @@ impl Default for FakeMac {
             locked: Some(false),
             nodes: Vec::new(),
             focused: Arc::new(AtomicUsize::new(0)),
-            web: None,
+            web: Ok(None),
             asks: Arc::new(AtomicUsize::new(0)),
             slow: Duration::ZERO,
         }
@@ -87,7 +87,7 @@ impl Mac for FakeMac {
     fn focused_window(&self, _pid: i32) -> Option<usize> {
         (!self.nodes.is_empty()).then(|| self.focused.load(Ordering::SeqCst))
     }
-    fn embedded_web(&self, _pid: i32) -> Option<Embedded> {
+    fn embedded_web(&self, _pid: i32) -> Result<Option<Embedded>, Unread> {
         self.web
     }
     fn ask_for_tree(&self, _pid: i32) {
