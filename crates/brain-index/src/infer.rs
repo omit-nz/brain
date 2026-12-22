@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::embed::{self, EMBED_MODEL_FINGERPRINT};
 use crate::files;
+use crate::gpu::SwappableEmbedder;
 use crate::matrix::{CEILING, Matrix};
 use crate::rerank::{self, RERANK_MODEL_FINGERPRINT, Reranker};
 
@@ -122,10 +123,14 @@ pub struct HostStatus {
     pub embed_model: String,
     pub rerank_model: String,
     pub rerank_workers: usize,
-    /// What scores now: `cpu`, or `coreml-gpu(b1)` once the daemon has swapped it in. A host from
+    /// What scores now: `cpu`, or `coreml-gpu(b1)` or `directml-gpu(b1)` once the daemon has swapped
+    /// a GPU in. A host from
     /// before this field says nothing.
     #[serde(default)]
     pub rerank_backend: String,
+    /// What embeds now: `cpu`, or `directml-gpu(b1)`. A host from before this field says nothing.
+    #[serde(default)]
+    pub embed_backend: String,
     pub embed_calls: usize,
     pub rerank_calls: usize,
     pub busy_rejections: usize,
@@ -178,7 +183,7 @@ struct Job {
 }
 
 struct Shared {
-    embedder: Arc<dyn EmbeddingProvider>,
+    embedder: Arc<SwappableEmbedder>,
     reranker: Arc<dyn Reranker>,
     rerank_workers: usize,
     limits: Limits,
@@ -221,7 +226,7 @@ impl InferHost {
     /// no other host is up. `rerank_workers` is what the reranker was loaded with, for the status.
     pub fn start(
         data_dir: &Path,
-        embedder: Arc<dyn EmbeddingProvider>,
+        embedder: Arc<SwappableEmbedder>,
         reranker: Arc<dyn Reranker>,
         rerank_workers: usize,
         limits: Limits,
@@ -337,6 +342,7 @@ impl Shared {
             rerank_model: self.reranker.fingerprint().to_string(),
             rerank_workers: self.rerank_workers,
             rerank_backend: self.reranker.backend(),
+            embed_backend: self.embedder.backend().to_string(),
             embed_calls: self.embed_calls.load(Ordering::SeqCst),
             rerank_calls: self.rerank_calls.load(Ordering::SeqCst),
             busy_rejections: self.busy_rejections.load(Ordering::SeqCst),
@@ -563,6 +569,8 @@ pub struct InferClient {
     load_reranker: LoadReranker,
     /// A host that is not this build is not asked again by this process.
     local_only: AtomicBool,
+    /// Whether the last rerank was scored by a model loaded here.
+    scored_here: AtomicBool,
     gone_until: Mutex<Option<Instant>>,
     remote_calls: AtomicUsize,
     local_loads: AtomicUsize,
@@ -592,6 +600,7 @@ impl InferClient {
             load_embedder,
             load_reranker,
             local_only: AtomicBool::new(false),
+            scored_here: AtomicBool::new(false),
             gone_until: Mutex::new(None),
             remote_calls: AtomicUsize::new(0),
             local_loads: AtomicUsize::new(0),
@@ -825,7 +834,10 @@ impl Reranker for InferClient {
                 .map(|p| embed::read_part(p).to_string())
                 .collect(),
         };
-        match self.ask(&request)? {
+        let outcome = self.ask(&request)?;
+        self.scored_here
+            .store(matches!(outcome, Outcome::Local), Ordering::SeqCst);
+        match outcome {
             Outcome::Answer(Response::Reranked(scores)) => Ok(scores),
             Outcome::Answer(other) => bail!("the model host answered a rerank with {other:?}"),
             Outcome::Local => self.local_reranker()?.score(query, passages),
@@ -834,6 +846,22 @@ impl Reranker for InferClient {
 
     fn fingerprint(&self) -> &str {
         RERANK_MODEL_FINGERPRINT
+    }
+
+    /// What the host scores on, asked of it now, or `unknown` where it does not say in time. A
+    /// reranker loaded here is on the CPU.
+    fn backend(&self) -> String {
+        if self.scored_here.load(Ordering::SeqCst) {
+            return "cpu".into();
+        }
+        status(&self.data_dir)
+            .filter(|host| {
+                !self.local_only.load(Ordering::SeqCst)
+                    && host.rerank_model == RERANK_MODEL_FINGERPRINT
+            })
+            .map(|host| host.rerank_backend)
+            .filter(|backend| !backend.is_empty())
+            .unwrap_or_else(|| "unknown".into())
     }
 }
 
@@ -891,7 +919,9 @@ mod tests {
     #[test]
     fn a_rerank_after_stop_is_refused_at_once() {
         let shared = Shared {
-            embedder: Arc::new(crate::HashEmbedder::new(4)),
+            embedder: Arc::new(SwappableEmbedder::new(Arc::new(crate::HashEmbedder::new(
+                4,
+            )))),
             reranker: Arc::new(Idle),
             rerank_workers: 1,
             limits: Limits {

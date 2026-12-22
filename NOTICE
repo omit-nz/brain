@@ -4,6 +4,17 @@ Copyright 2026 omit
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 The omit name and marks are not licensed.
 
+Every release archive carries ONNX Runtime 1.24.2 in lib/ (libonnxruntime.dylib,
+libonnxruntime.so or onnxruntime.dll), by Microsoft, Copyright (c) Microsoft Corporation, under the
+MIT License (lib/ONNXRuntime-LICENSE.txt), with its third-party notices in
+lib/ONNXRuntime-ThirdPartyNotices.txt. The Windows archive carries its DirectML build.
+https://github.com/microsoft/onnxruntime
+
+The Windows archive carries DirectML.dll in lib/, DirectML 1.15.4 by Microsoft, under the Microsoft
+Software License Terms for Microsoft DirectX Machine Learning (DirectML), not under brain's licence:
+the terms are in lib/DirectML-LICENSE.txt and its third-party notices in
+lib/DirectML-ThirdPartyNotices.txt.
+
 brain builds in, for its keyed stores:
 
 - SQLCipher, by Zetetic LLC, under the licence below. It carries SQLite, which is in the public

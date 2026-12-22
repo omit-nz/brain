@@ -1,5 +1,4 @@
 mod activity;
-mod coreml;
 mod db_keyed;
 mod due_perf_timing;
 mod edges;
@@ -9,6 +8,7 @@ mod floor_view;
 #[cfg(debug_assertions)]
 mod floors;
 mod fold;
+mod gpu;
 mod identity;
 mod infer;
 mod latest;

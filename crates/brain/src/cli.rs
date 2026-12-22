@@ -2463,14 +2463,12 @@ fn status(
         },
         format!("daemon: {}", if daemon { "running" } else { "not running" }),
         match &models {
+            // A host from before it said what a model runs on had it on the CPU.
             Some(m) => format!(
-                "Shared models: ready ({} workers, reranking on {}, {} searches, {} busy)",
+                "Shared models: ready ({} workers, reranking on {}, embedding on {}, {} searches, {} busy)",
                 m.rerank_workers,
-                if m.rerank_backend.is_empty() {
-                    "cpu"
-                } else {
-                    &m.rerank_backend
-                },
+                or_cpu(&m.rerank_backend),
+                or_cpu(&m.embed_backend),
                 m.rerank_calls,
                 m.busy_rejections
             ),
@@ -2849,6 +2847,10 @@ fn clear_review_dates(
         .context("the notes are written but the index could not be updated; run `brain index`")?;
     anyhow::ensure!(undone == 0, "{} left undone", plural(undone, "note"));
     Ok(())
+}
+
+fn or_cpu(backend: &str) -> &str {
+    if backend.is_empty() { "cpu" } else { backend }
 }
 
 #[cfg(test)]

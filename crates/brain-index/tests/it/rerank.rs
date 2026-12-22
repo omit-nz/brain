@@ -70,8 +70,9 @@ fn brain_scores_each_pair_as_ll_core_does() {
     }
 }
 
-/// brain never downloads a runtime: with none named there is none, and ll-core's folder for its
-/// own copy is never made.
+/// brain never downloads a runtime: with none named there is none, and none is looked for or
+/// downloaded, so ll-core's folder for its own copy, which its search would make before fetching
+/// one from GitHub with no time limit, is never made.
 #[test]
 fn the_runtime_is_only_ever_the_one_named() {
     let named = std::env::var_os("ORT_DYLIB_PATH").expect("set ORT_DYLIB_PATH; CI does");

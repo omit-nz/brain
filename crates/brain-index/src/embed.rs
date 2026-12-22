@@ -5,16 +5,21 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use jiff::civil::Date;
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
 use ll_core::models::bge_small::{BgeSmallProvider, ensure_model};
 use ort::environment::GlobalThreadPoolOptions;
+use ort::session::Session;
+use ort::session::builder::SessionBuilder;
+use ort::value::Tensor;
 use rusqlite::OptionalExtension;
 use rusqlite::params;
+use tokenizers::{Tokenizer, TruncationParams};
 
-use crate::{Index, db, files};
+use crate::{Index, db, files, rerank};
 
 static RUNTIME_LOADED: AtomicBool = AtomicBool::new(false);
 
@@ -30,10 +35,20 @@ pub fn runtime_loaded() -> bool {
 /// The process's one thread pool is given here, before any model loads, so a caller that checks
 /// the runtime first has it.
 pub fn runtime() -> anyhow::Result<PathBuf> {
-    let ort = PathBuf::from(
-        std::env::var_os("ORT_DYLIB_PATH")
-            .context("ORT_DYLIB_PATH is not set, so there is no ONNX Runtime")?,
-    );
+    runtime_at(PathBuf::from(std::env::var_os("ORT_DYLIB_PATH").context(
+        "ORT_DYLIB_PATH is not set, so there is no ONNX Runtime",
+    )?))
+}
+
+fn runtime_at(ort: PathBuf) -> anyhow::Result<PathBuf> {
+    // The ort crate reads the variable as a String and, when it cannot, loads by bare name, which
+    // on Windows finds System32's older runtime.
+    if ort.to_str().is_none() {
+        bail!(
+            "ORT_DYLIB_PATH names {}, which is not Unicode, so ONNX Runtime cannot be loaded from it",
+            ort.display()
+        );
+    }
     if !ort.is_file() {
         bail!(
             "ORT_DYLIB_PATH names {}, which is not a file",
@@ -79,6 +94,19 @@ pub fn runtime() -> anyhow::Result<PathBuf> {
     share_threads()?;
     RUNTIME_LOADED.store(true, Ordering::Relaxed);
     Ok(ort)
+}
+
+/// Loads for good the DirectML.dll staged beside `ort`. ONNX Runtime loads that name only when the
+/// DirectML provider is first used, and Windows would answer it from System32, never from the
+/// runtime's own folder, unless a library of that name is loaded already. An error is a reason not
+/// to use the provider, and nothing more: the runtime runs on the CPU without it.
+pub(crate) fn load_directml(ort: &Path) -> anyhow::Result<()> {
+    let staged = ort.with_file_name("DirectML.dll");
+    // SAFETY: the library brain ships for ONNX Runtime to load; this only loads it first.
+    let lib = unsafe { libloading::Library::new(&staged) }
+        .with_context(|| format!("{} cannot be loaded", staged.display()))?;
+    std::mem::forget(lib);
+    Ok(())
 }
 
 /// The model that embeds, and the bytes ll-core pins for it.
@@ -467,5 +495,194 @@ impl Index {
             self.conn
                 .query_row(PENDING_COUNT_SQL, [], |r| r.get::<_, i64>(0))? as usize;
         Ok(out)
+    }
+}
+
+/// bge-small in a session of brain's own, so it can be given a provider: ll-core's holds its
+/// session to the CPU. It reads and pools as ll-core's does, which the vectors in the index need.
+pub(crate) struct BgeSession {
+    session: Mutex<Session>,
+    tokenizer: Tokenizer,
+    config: ModelConfig,
+}
+
+/// bge-small on DirectML, or why not: the same file the CPU runs, since the index holds that
+/// file's vectors. The provider is registered before the model is looked for, so a computer with
+/// no GPU downloads nothing.
+pub(crate) fn on_directml() -> anyhow::Result<(Arc<dyn EmbeddingProvider>, &'static str)> {
+    load_directml(&runtime()?)?;
+    let builder = Session::builder()?
+        .with_memory_pattern(false)
+        .map_err(|e| anyhow!("{e}"))?
+        .with_parallel_execution(false)
+        .map_err(|e| anyhow!("{e}"))?
+        .with_execution_providers([rerank::directml().error_on_failure()])
+        .map_err(|e| rerank::unregistered(rerank::DIRECTML_BACKEND, e))?;
+    let (model, tokenizer) = ensure_model()?;
+    let session = BgeSession::new(builder, &model, &tokenizer)?;
+    Ok((Arc::new(session), rerank::DIRECTML_BACKEND))
+}
+
+impl BgeSession {
+    fn new(builder: SessionBuilder, model: &Path, tokenizer: &Path) -> anyhow::Result<BgeSession> {
+        let session = { builder }
+            .commit_from_file(model)
+            .map_err(|e| anyhow!("making the embedding session: {e}"))?;
+        let config = ll_core::models::bge_small::config();
+        let mut tokenizer = Tokenizer::from_file(tokenizer)
+            .map_err(|e| anyhow!("reading the embedder's tokenizer: {e}"))?;
+        tokenizer
+            .with_truncation(Some(TruncationParams {
+                max_length: config.max_tokens,
+                ..Default::default()
+            }))
+            .map_err(|e| anyhow!("{e}"))?
+            .with_padding(None);
+        Ok(BgeSession {
+            session: Mutex::new(session),
+            tokenizer,
+            config,
+        })
+    }
+}
+
+impl EmbeddingProvider for BgeSession {
+    fn embed_batch(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let encodings = self
+            .tokenizer
+            .encode_batch(texts.to_vec(), true)
+            .map_err(|e| anyhow!("{e}"))?;
+        let width = encodings.iter().map(|e| e.len()).max().unwrap_or(0);
+        // Each text's row, filled out with zeros to the longest.
+        let rows = |of: fn(&tokenizers::Encoding) -> &[u32]| {
+            let mut flat = vec![0i64; texts.len() * width];
+            for (row, encoding) in flat.chunks_mut(width.max(1)).zip(&encodings) {
+                for (to, &from) in row.iter_mut().zip(of(encoding)) {
+                    *to = i64::from(from);
+                }
+            }
+            Tensor::from_array(([texts.len(), width], flat.into_boxed_slice()))
+        };
+        let inputs = ort::inputs! {
+            "input_ids" => rows(tokenizers::Encoding::get_ids)?,
+            "attention_mask" => rows(tokenizers::Encoding::get_attention_mask)?,
+            "token_type_ids" => rows(tokenizers::Encoding::get_type_ids)?,
+        };
+        let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+        let outputs = session.run(inputs)?;
+        let (_, output) = outputs
+            .iter()
+            .next()
+            .context("the embedding session returned no outputs")?;
+        let (shape, data) = output.try_extract_tensor::<f32>()?;
+        let dim = self.config.dim;
+        if shape.len() != 3 || data.len() != texts.len() * width * dim {
+            bail!("expected a [batch, tokens, {dim}] embedding output, got shape {shape:?}");
+        }
+        Ok(encodings
+            .iter()
+            .zip(data.chunks(width * dim))
+            .map(|(encoding, tokens)| {
+                let mut pooled = vec![0f32; dim];
+                let held = encoding.len();
+                for token in tokens.chunks(dim).take(held) {
+                    for (sum, x) in pooled.iter_mut().zip(token) {
+                        *sum += x;
+                    }
+                }
+                pooled.iter_mut().for_each(|x| *x /= held as f32);
+                let norm = pooled.iter().map(|x| x * x).sum::<f32>().sqrt();
+                if norm > 0.0 {
+                    pooled.iter_mut().for_each(|x| *x /= norm);
+                }
+                pooled
+            })
+            .collect())
+    }
+
+    fn config(&self) -> &ModelConfig {
+        &self.config
+    }
+}
+
+#[cfg(test)]
+mod bge_tests {
+    use super::*;
+
+    /// On the CPU, where both run, brain's session makes ll-core's vectors: one batch of texts of
+    /// different lengths, one past the model's window.
+    #[test]
+    fn a_session_of_our_own_makes_the_vectors_ll_cores_does() {
+        runtime().expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+        let (model, tokenizer) = ensure_model().unwrap();
+        let ours = BgeSession::new(Session::builder().unwrap(), &model, &tokenizer).unwrap();
+        let theirs = BgeSmallProvider::from_files(&model, &tokenizer).unwrap();
+        let texts = [
+            "when is the orchard pruned".to_string(),
+            "Prune the orchard in July, while the trees are dormant. ".repeat(80),
+            "Zoë signs off the café's invoices on Fridays.".to_string(),
+        ];
+        let (got, want) = (
+            ours.embed_batch(&texts).unwrap(),
+            theirs.embed_batch(&texts).unwrap(),
+        );
+        assert_eq!(got.len(), want.len());
+        for (got, want) in got.iter().zip(&want) {
+            assert_eq!(got.len(), want.len());
+            let apart = got
+                .iter()
+                .zip(want)
+                .map(|(g, w)| (g - w).abs())
+                .fold(0f32, f32::max);
+            assert!(apart < 1e-5, "{apart}");
+        }
+        assert!(ours.embed_batch(&[]).unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod directml_tests {
+    use std::path::Path;
+
+    use brain_platform::fs::{Privacy, write_atomic};
+
+    #[test]
+    fn a_runtime_path_ort_would_read_as_unset_is_refused() {
+        let refused = super::runtime_at(brain_platform::not_unicode().into()).unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("not Unicode"),
+            "{refused:#}"
+        );
+    }
+
+    /// DirectML is optional: a DLL that will not load costs the GPU and nothing else, so only the
+    /// DirectML load asks for it and `runtime`, which every model goes through, never does.
+    #[test]
+    fn only_the_directml_load_needs_the_staged_directml() {
+        let dir = tempfile::tempdir().unwrap();
+        let ort = dir.path().join("onnxruntime.dll");
+        let absent = super::load_directml(&ort).unwrap_err();
+        assert!(format!("{absent:#}").contains("DirectML.dll"), "{absent:#}");
+        write_atomic(
+            dir.path(),
+            Path::new("DirectML.dll"),
+            b"not a library",
+            Privacy::Normal,
+        )
+        .unwrap();
+        let broken = super::load_directml(&ort).unwrap_err();
+        assert!(format!("{broken:#}").contains("DirectML.dll"), "{broken:#}");
+        let real = std::env::var_os("ORT_DYLIB_PATH").expect("ORT_DYLIB_PATH names ONNX Runtime");
+        write_atomic(
+            dir.path(),
+            Path::new("onnxruntime.dll"),
+            &std::fs::read(real).unwrap(),
+            Privacy::Normal,
+        )
+        .unwrap();
+        super::runtime_at(ort).unwrap();
     }
 }

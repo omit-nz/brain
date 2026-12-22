@@ -1493,6 +1493,287 @@ fn a_release_that_skips_the_shipped_step_check_is_found() {
     assert!(checks_every_shipped_step(&workflow, &renamed).is_err());
 }
 
+/// Each package lib/ ships, and the licence files NOTICE promises beside it. What fetch-ort.sh
+/// actually stages, and at which versions, scripts/fetch-ort.test.sh judges by running it.
+const PROMISED: [(&str, [&str; 2]); 2] = [
+    (
+        "ONNX Runtime",
+        [
+            "ONNXRuntime-LICENSE.txt",
+            "ONNXRuntime-ThirdPartyNotices.txt",
+        ],
+    ),
+    (
+        "DirectML",
+        ["DirectML-LICENSE.txt", "DirectML-ThirdPartyNotices.txt"],
+    ),
+];
+
+const STAGES_THE_RUNTIME: &str = r#"scripts/fetch-ort.sh "$TARGET" "$dir/lib" >/dev/null"#;
+const COPIES_THE_NOTICES: &str = r#"cp NOTICE LICENSE "$dir/""#;
+
+/// Every target's archive carries brain's NOTICE and LICENSE, and the runtime with its licence
+/// files in lib/, which fetch-ort.sh stages: the Pack step does both for every target, outside any
+/// `if`, before it packs the folder, and NOTICE has an entry for each package lib/ ships.
+fn carries_its_notices(workflow: &str, notice: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let pack = docs[0]["jobs"]["build"]["steps"]
+        .as_vec()
+        .into_iter()
+        .flatten()
+        .find(|s| s["name"].as_str() == Some("Pack"))
+        .ok_or("build: no Pack step")?;
+    if !pack["if"].is_badvalue() || !pack["continue-on-error"].is_badvalue() {
+        return Err("Pack does not run for every target".into());
+    }
+    let run = pack["run"].as_str().ok_or("Pack: no run")?;
+    let mut depth = 0usize;
+    let (mut staged, mut copied) = (false, false);
+    for line in run.lines().map(str::trim) {
+        if line.starts_with("if ") {
+            depth += 1;
+        } else if line == "fi" {
+            depth = depth.saturating_sub(1);
+        } else if depth == 0 && line == STAGES_THE_RUNTIME {
+            staged = true;
+        } else if depth == 0 && line == COPIES_THE_NOTICES {
+            copied = true;
+        } else if line.starts_with("tar ") {
+            break;
+        }
+    }
+    if !staged {
+        return Err(format!(
+            "Pack does not run `{STAGES_THE_RUNTIME}` for every target"
+        ));
+    }
+    if !copied {
+        return Err(format!(
+            "Pack does not run `{COPIES_THE_NOTICES}` for every target"
+        ));
+    }
+    notice_entries(notice)
+}
+
+/// NOTICE's entry for each package lib/ ships, the one paragraph that says an archive carries it,
+/// lists every licence file promised for it under lib/.
+fn notice_entries(notice: &str) -> Result<(), String> {
+    let entries: Vec<String> = notice
+        .split("\n\n")
+        .map(|p| p.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    for (package, names) in PROMISED {
+        let carries = format!("carries {package}");
+        let entry = match entries
+            .iter()
+            .filter(|e| e.contains(&carries))
+            .collect::<Vec<_>>()[..]
+        {
+            [entry] => entry,
+            [] => {
+                return Err(format!(
+                    "NOTICE has no entry that says an archive carries {package}"
+                ));
+            }
+            _ => return Err(format!("NOTICE has more than one entry for {package}")),
+        };
+        for name in names {
+            if !entry.contains(&format!("lib/{name}")) {
+                return Err(format!("NOTICE's {package} entry does not list lib/{name}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn release_and_notice() -> (String, String) {
+    (
+        fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap(),
+        fs::read_to_string(root().join("NOTICE")).unwrap(),
+    )
+}
+
+#[test]
+fn every_release_archive_carries_its_notices() {
+    let (workflow, notice) = release_and_notice();
+    assert_eq!(carries_its_notices(&workflow, &notice), Ok(()));
+}
+
+#[test]
+fn a_release_archive_without_its_notices_is_found() {
+    let (workflow, notice) = release_and_notice();
+    let windows_only = format!(
+        "if [ \"$TARGET\" = x86_64-pc-windows-msvc ]; then\n            {COPIES_THE_NOTICES}\n          fi"
+    );
+    for (from, to) in [
+        (
+            STAGES_THE_RUNTIME,
+            r#"scripts/fetch-ort.sh "$TARGET" "$dir" >/dev/null"#,
+        ),
+        (STAGES_THE_RUNTIME, "true"),
+        (COPIES_THE_NOTICES, r#"cp LICENSE "$dir/""#),
+        (COPIES_THE_NOTICES, r#"cp NOTICE "$dir/""#),
+        (COPIES_THE_NOTICES, r#"cp NOTICE LICENSE "$dir/" || true"#),
+        (COPIES_THE_NOTICES, windows_only.as_str()),
+        (
+            "      - name: Pack\n        run: |\n          set -euo pipefail\n          dir=",
+            "      - name: Pack\n        if: false\n        run: |\n          set -euo pipefail\n          dir=",
+        ),
+    ] {
+        assert!(workflow.contains(from), "nothing to plant on: {from}");
+        let planted = workflow.replacen(from, to, 1);
+        assert!(
+            carries_its_notices(&planted, &notice).is_err(),
+            "{to} passed"
+        );
+    }
+    let late = workflow.replace(&format!("          {COPIES_THE_NOTICES}\n"), "").replace(
+        "          mkdir -p dist\n",
+        &format!("          mkdir -p dist\n          tar -czf x.tar.gz .\n          {COPIES_THE_NOTICES}\n"),
+    );
+    assert!(
+        carries_its_notices(&late, &notice).is_err(),
+        "a copy after the tar passed"
+    );
+    let notice_with = |pairs: &[(&str, &str)]| {
+        pairs.iter().fold(notice.clone(), |text, (from, to)| {
+            assert!(text.contains(from), "nothing to plant on: {from}");
+            text.replacen(from, to, 1)
+        })
+    };
+    let mut broken: Vec<(String, String)> = Vec::new();
+    for (package, names) in PROMISED {
+        broken.push((
+            format!("NOTICE without {package}"),
+            notice_with(&[]).replace(package, "a library"),
+        ));
+        for name in names {
+            broken.push((
+                format!("NOTICE without lib/{name}"),
+                notice_with(&[(&format!("lib/{name}"), "a file beside it")]),
+            ));
+        }
+    }
+    broken.push((
+        "DirectML's notices listed in the ONNX Runtime entry only".into(),
+        notice_with(&[
+            (
+                "and its third-party notices in\nlib/DirectML-ThirdPartyNotices.txt.",
+                "and its third-party notices beside it.",
+            ),
+            (
+                "The Windows archive carries its DirectML build.",
+                "The Windows archive carries its DirectML build. lib/DirectML-ThirdPartyNotices.txt.",
+            ),
+        ]),
+    ));
+    broken.push((
+        "ONNX Runtime named only outside its entry".into(),
+        notice_with(&[
+            ("carries ONNX Runtime 1.24.2", "carries a runtime"),
+            (
+                "The omit name and marks are not licensed.",
+                "The omit name and marks are not licensed. ONNX Runtime is by Microsoft.",
+            ),
+        ]),
+    ));
+    broken.push((
+        "DirectML named only outside its entry".into(),
+        notice_with(&[
+            (
+                "carries DirectML.dll in lib/, DirectML 1.15.4 by Microsoft",
+                "carries a library in lib/, by Microsoft",
+            ),
+            ("Machine Learning (DirectML)", "Machine Learning"),
+        ]),
+    ));
+    for (what, notice) in broken {
+        assert!(
+            carries_its_notices(&workflow, &notice).is_err(),
+            "{what} passed"
+        );
+    }
+}
+
+const FETCH_ORT_TEST: &str = "bash scripts/fetch-ort.test.sh";
+
+/// What lib/ stages, and that NOTICE names it, is judged by running fetch-ort.sh, in
+/// scripts/fetch-ort.test.sh. CI runs it on every pull request and in the merge queue whatever
+/// files changed: ci.yml runs on pull_request and merge_group with no filter, the scripts job has
+/// no condition, needs no other job and cannot pass when it fails, and its step cannot be passed
+/// over.
+fn runs_the_fetch_ort_test(ci: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(ci).map_err(|e| e.to_string())?;
+    let on = &docs[0]["on"];
+    for event in ["pull_request", "merge_group"] {
+        match &on[event] {
+            Yaml::Null => {}
+            Yaml::BadValue => return Err(format!("ci.yml does not run on {event}")),
+            _ => return Err(format!("ci.yml runs on {event} only for some changes")),
+        }
+    }
+    let job = &docs[0]["jobs"]["scripts"];
+    if !job["if"].is_badvalue() {
+        return Err("the scripts job has a condition".into());
+    }
+    if !job["needs"].is_badvalue() {
+        return Err("the scripts job needs another job, and is skipped with it".into());
+    }
+    if !job["continue-on-error"].is_badvalue() {
+        return Err("the scripts job passes when it fails".into());
+    }
+    let steps = job["steps"].as_vec().ok_or("scripts: no steps")?;
+    if steps.iter().any(|s| {
+        s["run"].as_str().map(str::trim) == Some(FETCH_ORT_TEST)
+            && s["if"].is_badvalue()
+            && s["continue-on-error"].is_badvalue()
+    }) {
+        Ok(())
+    } else {
+        Err(format!("the scripts job does not run `{FETCH_ORT_TEST}`"))
+    }
+}
+
+#[test]
+fn ci_runs_the_fetch_ort_test() {
+    let ci = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(runs_the_fetch_ort_test(&ci), Ok(()));
+}
+
+#[test]
+fn ci_that_skips_the_fetch_ort_test_is_found() {
+    let ci = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    let run = format!("- run: {FETCH_ORT_TEST}");
+    let job = "  scripts:\n    runs-on: ubuntu-24.04\n";
+    for (from, to) in [
+        (run.as_str(), "- run: 'true'".to_string()),
+        (run.as_str(), format!("{run} || true")),
+        (
+            run.as_str(),
+            format!("- if: false\n        run: {FETCH_ORT_TEST}"),
+        ),
+        (
+            run.as_str(),
+            format!("- continue-on-error: true\n        run: {FETCH_ORT_TEST}"),
+        ),
+        (
+            job,
+            format!("{job}    if: github.event_name == 'pull_request'\n"),
+        ),
+        (job, format!("{job}    needs: changes\n")),
+        (job, format!("{job}    continue-on-error: true\n")),
+        (
+            "  pull_request:\n",
+            "  pull_request:\n    paths: ['crates/**']\n".to_string(),
+        ),
+        ("  merge_group:\n", String::new()),
+    ] {
+        assert!(ci.contains(from), "nothing to plant on: {from}");
+        let planted = ci.replacen(from, &to, 1);
+        assert!(runs_the_fetch_ort_test(&planted).is_err(), "{to} passed");
+    }
+}
+
 #[test]
 fn a_release_is_drafted_with_notes() {
     let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
@@ -2916,6 +3197,19 @@ fn a_captured_payload_with_real_looking_text_is_caught() {
     let bad = not_made_up(line).join("\n");
     for needle in ["conversationId", "/Users/pat/work", "Acme"] {
         assert!(bad.contains(needle), "{needle} in {bad}");
+    }
+}
+
+/// ll-core's search for an ONNX Runtime downloads one, with no time limit, whenever it reads
+/// `ORT_DYLIB_PATH` as unset, which a path that is not Unicode is to it. brain names its runtime
+/// itself.
+#[test]
+fn brain_never_asks_ll_core_to_find_a_runtime() {
+    let runtime = include_str!("../../brain/src/runtime.rs");
+    let rerank = include_str!("../../brain-index/src/rerank.rs");
+    let embed = include_str!("../../brain-index/src/embed.rs");
+    for source in [runtime, rerank, embed] {
+        assert!(!source.contains("dylib::ensure_dylib()"));
     }
 }
 
