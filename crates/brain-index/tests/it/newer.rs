@@ -297,6 +297,23 @@ fn a_possessive_names_its_subject() {
     assert_eq!(hit(&found, OLD).older_than.as_deref(), Some(NEW));
 }
 
+#[test]
+fn a_word_typed_twice_is_still_the_subject() {
+    let f = Fixture::new();
+    f.put(
+        OLD,
+        "---\ntitle: Acme's firing price\ndate: 2026-11-20\n---\nAcme's firing price is NZ$40 a load.\n",
+    );
+    f.put(
+        NEW,
+        "---\ntitle: Power costs\ndate: 2026-11-27\n---\nPower went up, so a firing at Acme now costs NZ$55 a load: that is the price from here on.\n",
+    );
+    fillers(&f, "", 6, "firing price");
+    let found = ask(&f, "what is Acme's Acme firing price");
+    assert!(at(&found, NEW) < at(&found, OLD), "{:?}", paths(&found));
+    assert_eq!(hit(&found, OLD).older_than.as_deref(), Some(NEW));
+}
+
 /// A word eight notes of 509 hold is rare enough in the whole vault, and common in a shared
 /// folder of eight.
 #[test]

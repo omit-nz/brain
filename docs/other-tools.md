@@ -12,7 +12,7 @@ brain connect codex
 
 It runs Codex's own `codex mcp remove brain` and `codex mcp add`, so it replaces a server named `brain` that you added yourself, and a `BRAIN_HOME`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME` or (on Windows) `APPDATA` you have set goes into the entry. Start a new session afterwards.
 
-It also writes a short block of instructions, between `<!-- brain:begin -->` and `<!-- brain:end -->`, into `AGENTS.md` in Codex's folder (`CODEX_HOME`, else `~/.codex`), so Codex searches brain before it answers and saves to it when asked. What you wrote outside the markers is never touched, and running connect again changes nothing. `brain connect codex --remove` takes only that block out and leaves the server and the hooks in place.
+It also writes a short block of instructions, between `<!-- brain:begin -->` and `<!-- brain:end -->`, into `AGENTS.md` in Codex's folder (`CODEX_HOME`, else `~/.codex`), so Codex searches brain before it answers and saves to it when asked. What you wrote outside the markers is never touched, and running connect again changes nothing. From the next release `brain connect codex --remove` takes out that block, brain's two hooks and its server (0.13.0 and earlier take out only the block), and leaves your own hooks as they were, except a command that runs brain's own `hook --door codex` behind a wrapper or a variable, which goes with brain's. If it cannot read `hooks.json`, or brain's hooks are in it behind a link, it leaves the file, says so and exits with an error.
 
 From the next release it also adds brain's two hooks, one at session start and one at each prompt, to `hooks.json` in `$CODEX_HOME` (`~/.codex` when that is not set), because Codex has no command to add a hook. Every other hook in the file stays as it was, except a command that runs brain's own `hook --door codex` for the same point behind a wrapper or a variable (`nice brain …`, `BRAIN_HOME=… brain …`), which is taken for brain's and replaced. A file brain cannot read as Codex's hooks is left alone and said. Codex skips a hook until you trust it: open `/hooks` in Codex once and trust brain's two. The hooks run with the variables of the shell Codex starts from, so a set `BRAIN_HOME` must be set there too.
 
@@ -24,7 +24,7 @@ Tried with Codex CLI 0.175.0 signed in to ChatGPT: asked a question without nami
 brain connect antigravity
 ```
 
-From the next release. It runs `agy mcp add` and `agy plugin install`, which adds hooks for recall, rooms and the check after a write; [docs/install.md](install.md) says what each does. `brain connect antigravity --remove` takes both out. Start a new conversation afterwards.
+From the next release. It runs `agy mcp add` and `agy plugin install`, which adds hooks for recall, rooms and the check after a write; [docs/connections.md](connections.md) says what each does. `brain connect antigravity --remove` takes both out. Start a new conversation afterwards.
 
 ## ChatGPT
 

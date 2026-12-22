@@ -1610,6 +1610,30 @@ fn the_release_checks_what_an_update_checks() {
     }
 }
 
+/// SQLCipher's licence asks a binary release to carry its notice, so what a release packs brain
+/// into takes it: the archive, which the package is built from, and the `.mcpb`.
+fn packs_the_notice(workflow: &str) -> Result<(), String> {
+    for copy in [
+        r#"cp NOTICE LICENSE "$dir/""#,
+        r#"cp NOTICE LICENSE "$ext/""#,
+    ] {
+        if !workflow.lines().any(|l| l.trim() == copy) {
+            return Err(format!("no line reads {copy}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_release_carries_the_notice() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert_eq!(packs_the_notice(&workflow), Ok(()));
+    for into in ["$dir/", "$ext/"] {
+        let planted = workflow.replace(&format!("cp NOTICE LICENSE \"{into}\""), "true");
+        assert!(packs_the_notice(&planted).is_err(), "{into} passed");
+    }
+}
+
 /// A command file has the assistant put a person's answers on a command line, where a shell
 /// still runs `$(...)` and backticks inside double quotes.
 #[test]
@@ -2893,4 +2917,55 @@ fn a_captured_payload_with_real_looking_text_is_caught() {
     for needle in ["conversationId", "/Users/pat/work", "Acme"] {
         assert!(bad.contains(needle), "{needle} in {bad}");
     }
+}
+
+/// The daemon tests whose body waits on the system's watcher, by the way each one says so.
+fn waits_on_a_report(source: &str) -> std::collections::BTreeSet<String> {
+    const MARKS: [&str; 4] = [
+        "Daemon::watching",
+        "Daemon::reporting",
+        "wait_for_report",
+        "wait_for_wake",
+    ];
+    source
+        .split("\n#[test]\n")
+        .skip(1)
+        .filter_map(|test| test.split("\n}\n").next())
+        .filter(|body| MARKS.iter().any(|mark| body.contains(mark)))
+        .filter_map(|body| {
+            body.split_once("fn ")?
+                .1
+                .split_once('(')
+                .map(|(n, _)| n.into())
+        })
+        .collect()
+}
+
+/// The daemon tests nextest runs with nothing beside them.
+fn run_alone(config: &str) -> std::collections::BTreeSet<String> {
+    config
+        .split("test(=daemon::")
+        .skip(1)
+        .filter_map(|rest| rest.split_once(')').map(|(n, _)| n.into()))
+        .collect()
+}
+
+#[test]
+fn a_report_waiting_test_is_found_by_how_it_starts_its_daemon() {
+    let source = "\n#[test]\nfn a() {\n    Daemon::watching(&h);\n}\n\n#[test]\nfn b() {\n    Daemon::start(&h);\n}\n\nfn helper() {\n    Daemon::reporting(&h);\n}\n";
+    assert_eq!(waits_on_a_report(source), ["a".to_string()].into());
+}
+
+#[test]
+fn every_daemon_test_that_waits_on_a_report_runs_alone() {
+    let read = |path: &str| fs::read_to_string(root().join(path)).unwrap();
+    assert!(
+        read(".config/nextest.toml").contains("'''\nthreads-required = \"num-test-threads\""),
+        "the daemon group takes every test thread"
+    );
+    assert_eq!(
+        waits_on_a_report(&read("crates/brain/tests/it/daemon.rs")),
+        run_alone(&read(".config/nextest.toml")),
+        "the daemon group in .config/nextest.toml holds exactly the tests that wait on a report"
+    );
 }
