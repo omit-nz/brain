@@ -213,6 +213,11 @@ fn a_chrome_family_address_comes_from_applescript() {
         "{said}"
     );
     assert!(said.contains("URL of active tab of front window"), "{said}");
+    // A browser that has just quit is not started again to be asked.
+    assert!(
+        said.contains("if application id \"com.google.Chrome\" is running then"),
+        "{said}"
+    );
 
     // In a debug build the probe runs the stub `BRAIN_OSASCRIPT` names. That a release build
     // ignores it is not run here, since CI tests debug builds: the source scan

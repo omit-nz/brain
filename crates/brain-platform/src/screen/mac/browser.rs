@@ -65,7 +65,9 @@ impl Osascript {
         if bundle_id.is_empty() || !bundle_id.bytes().all(plain) {
             return None;
         }
-        let script = format!("tell application id \"{bundle_id}\" to get {what}");
+        // `tell` alone starts a browser that has just quit; one not running answers nothing.
+        let app = format!("application id \"{bundle_id}\"");
+        let script = format!("if {app} is running then tell {app} to get {what}");
         let child = Command::new(&self.program)
             .args(["-e", &script])
             .stdin(Stdio::null())
