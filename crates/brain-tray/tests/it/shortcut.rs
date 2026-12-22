@@ -1,9 +1,10 @@
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use brain_platform::gui::{App, Entry, Face, Shortcut, Step, claim, x11_session};
 use brain_tray::{Controller, FLASH, LIMIT, Tray};
 
-use super::{Stub, lines, stub};
+use super::{Stub, lines, stub, words};
 
 #[test]
 fn the_shortcut_registers() {
@@ -120,4 +121,32 @@ fn a_session_with_no_shortcut_says_so_once() {
         let said = tray.menu().iter();
         assert_eq!(said.filter(|e| **e == Entry::Text(note.into())).count(), 1);
     }
+}
+
+/// Ticks until `done`, and returns the last step.
+fn until(tray: &mut Tray, done: impl Fn(&Step) -> bool) -> Step {
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end {
+        let step = tray.tick();
+        if done(&step) {
+            return step;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("it never came");
+}
+
+/// A double tap is one mark.
+#[test]
+fn a_mark_pressed_again_while_the_menu_is_read_runs_once() {
+    let mut brain = stub("on\n");
+    brain.slow = Duration::from_millis(200);
+    let brain: &'static Stub = Box::leak(Box::new(brain));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
+    tray.pressed();
+    until(&mut tray, |_| brain.reads.load(Ordering::Relaxed) == 2);
+    tray.pressed();
+    tray.clicked(&words("tray off"));
+    until(&mut tray, |step| matches!(step, Step::Quit));
+    assert_eq!(*brain.ran.lock().unwrap(), ["screen mark", "tray off"]);
 }
