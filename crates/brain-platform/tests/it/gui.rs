@@ -52,7 +52,9 @@ fn host_present_is_false_on_a_bus_that_never_answers() {
 
 /// The bus itself, as far as the probe asks it. Served here, since a machine that runs the tests
 /// may have no bus daemon.
-struct Bus;
+struct Bus {
+    watcher_owned: bool,
+}
 
 #[zbus::interface(name = "org.freedesktop.DBus")]
 impl Bus {
@@ -61,7 +63,7 @@ impl Bus {
     }
 
     fn name_has_owner(&self, name: &str) -> bool {
-        name == "org.kde.StatusNotifierWatcher"
+        self.watcher_owned && name == "org.kde.StatusNotifierWatcher"
     }
 }
 
@@ -81,8 +83,8 @@ struct Bare;
 #[zbus::interface(name = "org.kde.StatusNotifierWatcher")]
 impl Bare {}
 
-/// Probes a bus of its own, where `watcher` is owned and answers.
-fn probe_watcher(watcher: impl zbus::object_server::Interface, want: &str) {
+/// Probes a bus of its own, where `watcher` answers.
+fn probe_watcher(watcher_owned: bool, watcher: impl zbus::object_server::Interface, want: &str) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("bus");
     let listener = UnixListener::bind(&path).unwrap();
@@ -92,7 +94,7 @@ fn probe_watcher(watcher: impl zbus::object_server::Interface, want: &str) {
             .server(zbus::Guid::generate())
             .unwrap()
             .p2p()
-            .serve_at("/org/freedesktop/DBus", Bus)
+            .serve_at("/org/freedesktop/DBus", Bus { watcher_owned })
             .unwrap()
             .serve_at("/StatusNotifierWatcher", watcher)
             .unwrap()
@@ -105,15 +107,21 @@ fn probe_watcher(watcher: impl zbus::object_server::Interface, want: &str) {
 
 #[test]
 fn a_watcher_with_a_host_is_somewhere_to_show_the_icon() {
-    probe_watcher(Watcher(true), "host");
+    probe_watcher(true, Watcher(true), "host");
 }
 
 #[test]
 fn a_watcher_with_no_host_is_nowhere_to_show_the_icon() {
-    probe_watcher(Watcher(false), "none");
+    probe_watcher(true, Watcher(false), "none");
 }
 
 #[test]
 fn a_watcher_that_cannot_say_is_nowhere_to_show_the_icon() {
-    probe_watcher(Bare, "none");
+    probe_watcher(true, Bare, "none");
+}
+
+/// A call to a name nobody owns may start a program.
+#[test]
+fn a_watcher_name_nobody_owns_is_never_called() {
+    probe_watcher(false, Watcher(true), "none");
 }
