@@ -174,7 +174,7 @@ pub fn run(
 
 #[cfg(test)]
 mod tests {
-    use brain_platform::fs::{Privacy, write_atomic};
+    use brain_platform::fs::{Privacy, create_dir_private, remove_any, write_atomic};
 
     use super::*;
 
@@ -366,7 +366,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folders = names.map(|n| dir.path().join(n));
         for f in &folders {
-            std::fs::create_dir(f).unwrap();
+            create_dir_private(f).unwrap();
         }
         (dir, folders)
     }
@@ -434,7 +434,7 @@ mod tests {
         let note = vault
             .path()
             .join("ai-history/claude/claude-export-memory.md");
-        std::fs::remove_file(&note).unwrap();
+        remove_any(&note).unwrap();
         write(vault.path(), &second.notes).unwrap();
         let memory = std::fs::read_to_string(&note).unwrap();
         assert!(memory.contains("the new words"), "{memory}");

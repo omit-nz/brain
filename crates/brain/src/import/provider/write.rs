@@ -174,7 +174,7 @@ pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use brain_platform::fs::{Privacy, write_atomic};
+    use brain_platform::fs::{Privacy, remove_any, write_atomic};
 
     use crate::import::provider::render::conversation_in_parts;
     use crate::import::provider::{Conversation, Message, Provider, Who, conversation};
@@ -423,7 +423,7 @@ mod tests {
                 let mine = format!("{}mine\n", std::fs::read_to_string(&first).unwrap());
                 write_atomic(dir.path(), &newer[0].rel, mine.as_bytes(), Privacy::Normal).unwrap();
             } else {
-                std::fs::remove_file(&first).unwrap();
+                remove_any(&first).unwrap();
             }
             // One note where the newer export made several, so the later part is not among its own.
             let out = write(dir.path(), &in_parts("older", 1, JAN_2)).unwrap();
