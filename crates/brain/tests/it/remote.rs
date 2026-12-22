@@ -904,3 +904,66 @@ fn another_apps_redirect_is_allowed_only_once_named() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("not an https address"));
 }
+
+/// Each sign-in step takes twenty a minute, in all, and then says how long to wait.
+#[test]
+fn each_sign_in_step_takes_twenty_a_minute() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let clients: Vec<String> = (0..20).map(|_| s.client(CALLBACK)).collect();
+    let r = s.register(CALLBACK);
+    assert_eq!(r.status(), 429);
+    assert!(r.headers().contains_key("retry-after"));
+    let mut denied = asked(&clients[0]).to_vec();
+    denied.push(("answer", "deny".into()));
+    for _ in 0..20 {
+        assert_eq!(s.post_form("/authorize", &denied).status(), 303);
+    }
+    assert_eq!(s.post_form("/authorize", &denied).status(), 429);
+}
+
+/// brain takes public clients alone: an app that means to send a secret is told so.
+#[test]
+fn an_app_with_a_secret_is_not_registered() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let register = |method: Value| {
+        let app = json!({"redirect_uris": [CALLBACK], "token_endpoint_auth_method": method});
+        let r = (s.http.post(format!("{}/register", s.local))).json(&app);
+        r.send().unwrap()
+    };
+    assert_eq!(register(json!("none")).status(), 201);
+    assert_eq!(register(Value::Null).status(), 201);
+    for method in [json!("client_secret_basic"), json!(5), json!(["none"])] {
+        let r = register(method.clone());
+        assert_eq!(r.status(), 400, "{method}");
+        assert_eq!(
+            r.json::<Value>().unwrap()["error"],
+            "invalid_client_metadata"
+        );
+    }
+}
+
+/// What an app calls itself is shown on the page as text, never as markup.
+#[test]
+fn an_apps_name_is_shown_as_text() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let app = json!({
+        "client_name": "<img src=x onerror=alert(1)>\"'&\u{7}",
+        "redirect_uris": [CALLBACK],
+    });
+    let r = (s.http.post(format!("{}/register", s.local)))
+        .json(&app)
+        .send()
+        .unwrap();
+    let id = r.json::<Value>().unwrap()["client_id"].clone();
+    let page = s.page(id.as_str().unwrap()).text().unwrap();
+    assert!(
+        page.contains(
+            "<h1>Let &lt;img src=x onerror=alert(1)&gt;&quot;&#39;&amp; reach your brain?</h1>"
+        ),
+        "{page}"
+    );
+    assert!(!page.contains("<img"), "{page}");
+}

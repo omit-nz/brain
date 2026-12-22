@@ -1197,4 +1197,49 @@ mod tests {
         assert_eq!(f["code"], "");
         assert_eq!(f["state"], "s");
     }
+
+    #[test]
+    fn a_redirect_to_allow_is_an_https_address_with_nothing_that_ends_a_header() {
+        assert!(redirect_allowed("https://app.example:8443/oauth/callback"));
+        let refused = [
+            "http://app.example/cb",
+            "https:///cb",
+            "https://:443/cb",
+            "https://*.example/cb",
+            "https://u@app.example/cb",
+            "https://u:p@app.example/cb",
+            "https://app.example/cb?x=1",
+            "https://app.example/cb'x",
+            "https://app.example/caf\u{e9}",
+            "https://app.example/cb\u{7f}x",
+            "https://app.example/cb#x",
+            "https://app.example/c b",
+            "https://app.example/cb;x",
+            "https://app.example/cb,x",
+            "https://app.example/cb\nx",
+        ];
+        let taken: Vec<_> = refused.iter().filter(|r| redirect_allowed(r)).collect();
+        assert!(taken.is_empty(), "{taken:?}");
+    }
+
+    #[test]
+    fn a_pairing_code_works_once_and_not_past_ten_minutes_or_five_wrong_tries() {
+        let start = Instant::now();
+        let mut auth = Auth::new(start);
+        let first = auth.pairing.code.clone();
+        for _ in 0..WRONG_CODES - 1 {
+            assert!(!auth.pair("AAAA-AAAA", start));
+        }
+        assert_eq!(auth.pairing.code, first);
+        assert!(!auth.pair("AAAA-AAAA", start));
+        assert_ne!(auth.pairing.code, first, "five wrong tries replace it");
+        let now = auth.pairing.code.clone();
+        assert!(auth.pair(&now, start));
+        assert!(!auth.pair(&now, start), "a code pairs once");
+        let late = auth.pairing.code.clone();
+        assert!(!auth.pair(&late, start + PAIRING_LIFE));
+        assert_ne!(auth.pairing.code, late, "a code past its life is replaced");
+        let fresh = auth.pairing.code.clone();
+        assert!(auth.pair(&fresh, start + PAIRING_LIFE));
+    }
 }
