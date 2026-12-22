@@ -90,6 +90,7 @@ Each row is one PR, in order; rows on one line of the order column run side by s
 | after 10a | T10b the shortcut | 300 | Linux cloud | three CI jobs, each machine |
 | after 1a, 2a | T12 uninstall | 450 | Linux cloud | three CI jobs, each machine |
 | after 6b, 7b | T13 hours from segments | 600 | Linux cloud | three CI jobs, the Mac |
+| after 13 and PR 379 | T14 the seat check on screen-derived hours | 250 | Linux cloud | three CI jobs |
 | last | T11 the real-screen check | 300 | this lane | the Mac, the Windows machine, a Linux cloud session |
 
 A PR whose numstat passes 800 is cut before review, at a module boundary.
@@ -536,6 +537,19 @@ Walked 18 Dec: the maintainer wants the port's source stopped, so hours move in 
 | `no_title_reaches_the_hours_store` | byte scan of the hours file for the canary |
 
 - [ ] Step 1 to 3 as T1a. Live check on the Mac: a week of hours matches the bridge's week within the blocks the rules decide, then the port's source is stopped.
+
+### Task 14: the seat check on screen-derived hours
+
+Added 22 Dec (chief of staff): a client's name, project and times worked out from the screen are screen content, so they get the same seat check as screen content. Needs PR 379 (the model filter's seat tiers) and Task 13. No release reaches anyone, the maintainer's Mac included, without it.
+
+The `hours` tool gives spans whose key starts `seg:` (screen capture, the earlier capture included) only to a commercial or owner seat. It fails closed: a seat that cannot be identified gets none of them, and the reply says that hours were left out. Spans from a person's own move are unchanged.
+
+| Test | Shows |
+|---|---|
+| `screen_hours_reach_commercial_and_owner_seats` | both get the screen spans |
+| `screen_hours_are_left_out_for_other_seats` | consumer and unknown get none, and the reply says so |
+
+Open: `brain hours` prints the same spans, and an AI with a shell can run it. Recommendation: the command keeps printing to a terminal and gives nothing screen-derived when its output is not one.
 
 ### Task 11: the real-screen check
 
