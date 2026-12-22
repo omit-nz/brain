@@ -2,6 +2,7 @@
 //! macOS, the Credential Manager on Windows and the Secret Service on Linux. A release build never
 //! falls back to a file: with no store, `store` and `load` refuse.
 
+use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 
@@ -66,31 +67,40 @@ fn refused(e: Error) -> io::Error {
     io::Error::new(kind, format!("the system's secret store: {why}"))
 }
 
-/// The item `name` of this data folder under `service`, in `store`.
+/// What brain asks of an item when it writes one, on top of the store crate's defaults.
+type Modifiers = HashMap<&'static str, &'static str>;
+
+/// The item `name` of this data folder under `service`, in `store`, made with `modifiers`.
 fn entry(
     store: &Arc<CredentialStore>,
     service: Service,
     dirs: &Dirs,
     name: &str,
+    modifiers: &Modifiers,
 ) -> io::Result<Entry> {
     let folder: String = Sha256::digest(dirs.data.to_string_lossy().as_bytes())[..8]
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
     let user = format!("{name}.{folder}");
-    // Windows keeps an item as the store crate's default, Enterprise, which can roam with a
-    // domain profile to other computers. These are this computer's secrets, so Local. It is set
-    // when an item is written.
-    #[cfg(windows)]
-    let made = Entry::new_in_store_with_modifiers(
-        store,
-        service.name(),
-        &user,
-        &std::collections::HashMap::from([("persistence", "Local")]),
-    );
-    #[cfg(not(windows))]
-    let made = Entry::new_in_store(store, service.name(), &user);
+    // A store that takes no modifiers, such as the tests' mock, refuses even an empty set.
+    let made = if modifiers.is_empty() {
+        Entry::new_in_store(store, service.name(), &user)
+    } else {
+        Entry::new_in_store_with_modifiers(store, service.name(), &user, modifiers)
+    };
     made.map_err(refused)
+}
+
+/// The item `name` in this system's store. Windows keeps an item as the store crate's default,
+/// Enterprise, which can roam with a domain profile to other computers; these are this computer's
+/// secrets, so Local. It is set when an item is written, and only for the system's own store.
+fn system_entry(service: Service, dirs: &Dirs, name: &str) -> io::Result<Entry> {
+    #[cfg(windows)]
+    let modifiers = Modifiers::from([("persistence", "Local")]);
+    #[cfg(not(windows))]
+    let modifiers = Modifiers::new();
+    entry(&system_store()?, service, dirs, name, &modifiers)
 }
 
 fn set(e: &Entry, secret: &[u8]) -> io::Result<()> {
@@ -125,7 +135,7 @@ pub fn forget(dirs: &Dirs, name: &str) -> io::Result<()> {
 }
 
 pub fn store_in(service: Service, dirs: &Dirs, name: &str, secret: &[u8]) -> io::Result<()> {
-    set(&entry(&system_store()?, service, dirs, name)?, secret)
+    set(&system_entry(service, dirs, name)?, secret)
 }
 
 pub fn load_in(
@@ -133,11 +143,11 @@ pub fn load_in(
     dirs: &Dirs,
     name: &str,
 ) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    get(&entry(&system_store()?, service, dirs, name)?)
+    get(&system_entry(service, dirs, name)?)
 }
 
 pub fn forget_in(service: Service, dirs: &Dirs, name: &str) -> io::Result<()> {
-    delete(&entry(&system_store()?, service, dirs, name)?)
+    delete(&system_entry(service, dirs, name)?)
 }
 
 /// A hash of this machine's id. A seed whose stored hash is not this one was copied here.
@@ -157,7 +167,7 @@ mod tests {
     fn feed_and_sync_never_read_each_other() {
         let store: Arc<CredentialStore> = keyring_core::mock::Store::new().unwrap();
         let d = dirs();
-        let at = |service| entry(&store, service, &d, "same-name").unwrap();
+        let at = |service| entry(&store, service, &d, "same-name", &Modifiers::new()).unwrap();
         set(&at(Service::Feed), b"feed secret").unwrap();
         assert_eq!(
             get(&at(Service::Sync)).unwrap(),
@@ -184,13 +194,7 @@ mod tests {
     fn a_windows_item_stays_on_this_computer() {
         let home = tempfile::tempdir().unwrap();
         let d = Dirs::from_home(home.path());
-        let e = entry(
-            &system_store().unwrap(),
-            Service::Feed,
-            &d,
-            "persistence-test",
-        )
-        .unwrap();
+        let e = system_entry(Service::Feed, &d, "persistence-test").unwrap();
         set(&e, b"not a real key").unwrap();
         let persistence = e.get_attributes().map(|a| a.get("persistence").cloned());
         delete(&e).unwrap();
@@ -202,8 +206,13 @@ mod tests {
         let store: Arc<CredentialStore> = keyring_core::mock::Store::new().unwrap();
         let real = dirs();
         let scratch = Dirs::from_home(std::path::Path::new("/nowhere/scratch-home"));
-        set(&entry(&store, Service::Feed, &real, "k").unwrap(), b"real").unwrap();
-        let other = entry(&store, Service::Feed, &scratch, "k").unwrap();
+        let none = Modifiers::new();
+        set(
+            &entry(&store, Service::Feed, &real, "k", &none).unwrap(),
+            b"real",
+        )
+        .unwrap();
+        let other = entry(&store, Service::Feed, &scratch, "k", &none).unwrap();
         assert_eq!(
             get(&other).unwrap(),
             None,

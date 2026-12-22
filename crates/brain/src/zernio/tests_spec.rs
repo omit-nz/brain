@@ -3,8 +3,9 @@
 //! cut short over a fuller note, accounts gone, and names that would break the note or the
 //! terminal. Every value is invented, as in `tests`.
 
-use super::note::{Saved, save};
+use super::note::Saved;
 use super::pull::{Got, Origin};
+use super::tests::save;
 use super::tests::{
     ACCOUNTS, FakeSecrets, NATIVE_IG, NONE_V2, P1_NUMBERS, POSTS_1, chosen, fake, note_text, run,
     test_key,
@@ -22,7 +23,11 @@ const PUBLISHED_AT_ONCE: &str = r#"{"posts":[
 fn publish_now_post_with_a_native_copy_gets_one_row() {
     // `n1` in the native list carries `ig9`, the platform id of the booked post.
     let t = fake()
-        .on("/posts?limit=100&page=1", 200, PUBLISHED_AT_ONCE)
+        .on(
+            "/posts?limit=100&page=1&includeHidden=true",
+            200,
+            PUBLISHED_AT_ONCE,
+        )
         .on("/analytics?postId=p7", 200, P1_NUMBERS);
     let p = run(&t, &chosen());
     let rows: Vec<_> = p
@@ -84,7 +89,7 @@ fn drafts_cancelled_and_failed_posts_say_so_and_are_not_asked() {
       {"_id":"f1","content":"Never went","status":"failed","scheduledFor":"2026-12-16T11:00:00.000Z",
        "platforms":[{"platform":"instagram","status":"failed","accountId":"acc_ig"}]}],
      "pagination":{"page":1,"limit":100,"total":3,"pages":1}}"#;
-    let t = fake().on("/posts?limit=100&page=1", 200, posts);
+    let t = fake().on("/posts?limit=100&page=1&includeHidden=true", 200, posts);
     let p = run(&t, &chosen());
     let got = |id: &str| &p.rows.iter().find(|r| r.post == id).unwrap().got;
     assert_eq!(got("d1"), &Got::NotOut("draft"));
@@ -129,7 +134,14 @@ fn a_pull_cut_short_never_replaces_a_fuller_note() {
     ));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 
-    let failing = run(&fake().on("/analytics?postId=p1", 500, "{}"), &chosen());
+    // Every other post read, p1 failing: the failed read alone makes the pull incomplete.
+    let failing = run(
+        &fake()
+            .on("/analytics?postId=p1", 500, "{}")
+            .on("/analytics?postId=p2", 200, P1_NUMBERS),
+        &chosen(),
+    );
+    assert!(!failing.complete);
     assert!(matches!(
         save(vault.path(), &failing).unwrap(),
         Saved::KeptFuller
@@ -175,9 +187,11 @@ fn a_ticked_account_zernio_no_longer_shows_is_named() {
 fn names_and_text_cannot_break_the_table_or_make_a_link() {
     let named = ACCOUNTS.replace("Garden Notes Video", "Garden | Notes [[Video]]");
     let posts = POSTS_1.replace("Seed swap this weekend", "Seed swap, see [[Swap list]]");
-    let t = fake()
-        .on("/accounts", 200, &named)
-        .on("/posts?limit=100&page=1", 200, &posts);
+    let t = fake().on("/accounts", 200, &named).on(
+        "/posts?limit=100&page=1&includeHidden=true",
+        200,
+        &posts,
+    );
     let text = note_text(&run(&t, &chosen()));
     let yt = text
         .lines()

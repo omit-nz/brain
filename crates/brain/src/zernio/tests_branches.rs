@@ -103,11 +103,9 @@ fn a_slot_still_ahead_says_not_out_yet() {
     let posts = r#"{"posts":[{"_id":"q1","content":"Friday",
         "scheduledFor":"2026-12-18T09:00:00.000Z",
         "platforms":[{"platform":"instagram","accountId":"acc_ig"}]}],"pagination":{"pages":1}}"#;
-    let t = fake().on("/posts?limit=100&page=1", 200, posts).on_v2(
-        "/accounts/acc_ig/external-posts?limit=100",
-        200,
-        NONE_V2,
-    );
+    let t = fake()
+        .on("/posts?limit=100&page=1&includeHidden=true", 200, posts)
+        .on_v2("/accounts/acc_ig/external-posts?limit=100", 200, NONE_V2);
     let key = Key::parse(&test_key()).unwrap();
     let p = pull(&Ask {
         client: Client::new(&t, API, &key, &t),
@@ -138,7 +136,7 @@ fn ids_and_quota_times_never_make_a_link() {
         "syncStatus":"unavailable","accountId":"acc_ig","errorMessage":"Deleted."}]}"#;
     let quota = r#"{"details":{"quotaExhausted":true,"resetsAt":"[[y]]"}}"#;
     let t = fake()
-        .on("/posts?limit=100&page=1", 200, posts)
+        .on("/posts?limit=100&page=1&includeHidden=true", 200, posts)
         .on("/analytics?postId=%5B%5Bx%5D%5D", 200, gone)
         .on("/analytics?postId=q2", 429, quota);
     let p = run(&t, &chosen());

@@ -9,7 +9,7 @@ use super::tests::{NATIVE_IG, NONE_V2, P1_NUMBERS, chosen, fake, note_text, run}
 fn booked(posts: &str) -> super::tests::Fake {
     fake()
         .on(
-            "/posts?limit=100&page=1",
+            "/posts?limit=100&page=1&includeHidden=true",
             200,
             &format!(r#"{{"posts":[{posts}],"pagination":{{"pages":1}}}}"#),
         )

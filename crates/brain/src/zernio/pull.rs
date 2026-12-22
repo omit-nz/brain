@@ -1,11 +1,12 @@
 //! A week of the person's posts and their numbers, as one note, `feeds/zernio/<year>-W<week>.md`.
 //! Posts booked through Zernio and posts published natively (in the platform's own app) are both
-//! read, merged by post id, and each row says which it is. Each platform of a post is placed by
-//! its own time, so the row of a platform and its native copy fall in the same week. Only the
-//! accounts the person ticked
-//! are read. A number Zernio did not give is written as no data and one it is still collecting as
-//! pending, never as zero. A post that did not go out (a draft, a failure, one cancelled) is a row
-//! that says so, never one that looks published. The same week again makes the same path, so a
+//! read, merged by post id, and each row says which it is. Each platform of a booked post is
+//! placed by `target::time_of`: when it went out there, else its own slot, else the post's slot,
+//! else when the post went out. Only the accounts the person ticked are read. A number Zernio did
+//! not give is written as no data and one it is still collecting as pending, never as zero. A
+//! post that did not go out (a draft, one awaiting approval or not out yet, a failure) is a row
+//! that says so, never one that looks published; so is one cancelled, which went out and was
+//! taken down, and whose numbers are then not read. The same week again makes the same path, so a
 //! second pull brings that note up to date instead of adding one; how it is written is in `note`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,8 +21,9 @@ use super::note::{self, Shown, cell, excerpt, quota_says};
 use super::target::{Out, entry_for, got_from, out_of, parse, time_of, unread};
 use crate::import::provider::Rendered;
 
-/// The platforms brain reads; every other target of a post is left out.
-const PLATFORMS: &[&str] = &["instagram", "youtube"];
+/// The platforms brain reads, as Zernio names them and as the person does; every other target of
+/// a post is left out.
+const PLATFORMS: &[(&str, &str)] = &[("instagram", "Instagram"), ("youtube", "YouTube")];
 /// What a pull says when Zernio answered 429 twice and the numbers loop stopped.
 pub(super) const BUSY: &str = "Zernio is busy; try again later to read the rest.";
 
@@ -92,7 +94,8 @@ pub(crate) enum Got {
     /// Zernio says the post did not go out on this platform.
     PostFailed,
     /// Not out on this platform for another reason Zernio gives, in a word or two: a draft,
-    /// cancelled, awaiting approval, still going out.
+    /// awaiting approval, still going out, or cancelled (it went out and was taken down by
+    /// unpublish, so it is no longer out).
     NotOut(&'static str),
 }
 
@@ -123,7 +126,7 @@ pub(crate) struct Pulled {
     pub note: Option<Rendered>,
     pub lines: Vec<String>,
     pub rows: Vec<Row>,
-    /// Every ticked account was there and every row that went out was read. A pull that is not
+    /// Every ticked account was there and every row was read or never went out. A pull that is not
     /// complete replaces a note only when it read at least as many numbers.
     pub complete: bool,
     /// How many rows hold numbers.
@@ -149,7 +152,13 @@ struct Slot {
 }
 
 pub(super) fn read_platform(p: &str) -> bool {
-    PLATFORMS.iter().any(|r| p.eq_ignore_ascii_case(r))
+    PLATFORMS.iter().any(|(r, _)| p.eq_ignore_ascii_case(r))
+}
+
+/// The platforms brain reads, as the person names them: `Instagram or YouTube`.
+pub(super) fn platforms_read() -> String {
+    let names: Vec<&str> = PLATFORMS.iter().map(|(_, n)| *n).collect();
+    names.join(" or ")
 }
 
 /// A pull that stops with nothing written, saying why.
@@ -222,13 +231,14 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         .collect();
     let posts = ready!(ask.client.posts().map_err(fail)?, hide);
     let mut items: Vec<Item> = Vec::new();
-    let mut no_slot = 0;
+    let mut no_slot = note::NoSlot::default();
     // The booked targets that got a row and their posts, so the native copy of one is not a
     // second row. A booked target with no row in this week does not hide its native copy.
     let mut booked: BTreeSet<String> = BTreeSet::new();
     let mut seen = BTreeSet::new();
     for post in &posts {
         let mut timeless = false;
+        let mut timed = false;
         let mut targets = Vec::new();
         for t in post.platforms.iter().filter(|t| read_platform(&t.platform)) {
             let Some(id) = t.account.as_ref().map(|a| a.id()) else {
@@ -240,7 +250,9 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
                 continue;
             }
             let out = out_of(post, t);
-            match time_of(post, t) {
+            let at = time_of(post, t);
+            timed |= at.is_some();
+            match at {
                 Some(at) if ask.week.holds(at, ask.tz) => {
                     booked.extend(t.platform_post_id.clone());
                     targets.push(Slot {
@@ -256,7 +268,10 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
                 None => timeless |= matches!(out, Out::Yes | Out::Failed),
             }
         }
-        no_slot += usize::from(timeless);
+        if timeless {
+            no_slot.posts += 1;
+            no_slot.some_timed |= timed;
+        }
         if targets.is_empty() {
             continue;
         }
@@ -399,14 +414,15 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     if !missing.is_empty() {
         lines.push(note::missing_line(&missing));
     }
-    if no_slot > 0 {
-        lines.push(note::no_slot_line(no_slot));
+    if no_slot.posts > 0 {
+        lines.push(note::no_slot_line(&no_slot));
     }
     if undated > 0 {
         lines.push(note::undated_line(undated));
     }
-    // One rule: complete only when every ticked account was there and every row that went out
-    // was read. Pending, no data, not read and failed reads each make it incomplete.
+    // One rule: complete only when every ticked account was there and every row was read or
+    // never went out. Pending, no data, not read, a failed read and cancelled each make it
+    // incomplete.
     let complete = missing.is_empty() && !rows.iter().any(|r| unread(&r.got));
     let shown: Vec<Shown> = accounts
         .iter()
@@ -421,7 +437,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         accounts: &shown,
         rows: &rows,
         missing: &missing,
-        no_slot,
+        no_slot: &no_slot,
         undated,
         cut: &cut,
         read,

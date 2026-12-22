@@ -22,6 +22,10 @@ mod tests_edges;
 #[cfg(test)]
 mod tests_key;
 #[cfg(test)]
+mod tests_list;
+#[cfg(test)]
+mod tests_rows;
+#[cfg(test)]
 mod tests_rules;
 #[cfg(test)]
 mod tests_run;
@@ -204,13 +208,13 @@ pub(crate) fn run_pull(
     )
 }
 
-/// What `index` is given once a note is written: the vault, whether brain holds the writer lock
+/// What `index` is given once a note is new or updated: the vault, whether brain holds the writer lock
 /// (else the daemon does and will index it), and where to say so.
 pub(crate) type Index<'a> =
     dyn FnMut(&brain_note::Vault, bool, &mut dyn Write) -> anyhow::Result<()> + 'a;
 
 /// Pulls the week of `week` (the last whole one if none) from `from`, says what it read and what
-/// became of the note on `out`, and calls `index` only when the note was written.
+/// became of the note on `out`, and calls `index` only when the note is new or updated.
 pub(crate) fn pull_and_save(
     dirs: &Dirs,
     from: &Source,
@@ -253,30 +257,35 @@ pub(crate) fn pull_and_save(
             of(pull::Origin::Native)
         )?;
     }
-    if pulled.note.is_none() {
+    let Some(rendered) = &pulled.note else {
         return Ok(());
-    }
+    };
     let lock = Lock::try_acquire(&writer_lock(dirs))?;
-    let saved = note::save(&vault.root, &pulled)?;
-    let shown = pulled
-        .note
-        .as_ref()
-        .map(|n| brain_note::rel_key(&n.rel))
-        .unwrap_or_default();
-    let said = match &saved {
-        note::Saved::KeptFuller => format!(
-            "{shown}: kept as it was; it holds more numbers than this pull read, and this pull \
-             did not read every post"
+    let shown = brain_note::rel_key(&rendered.rel);
+    // Only a note new or updated is announced as going to the index.
+    let (said, changed) = match note::save(&vault.root, rendered, &pulled)? {
+        note::Saved::KeptFuller => (
+            format!(
+                "{shown}: kept as it was; it holds more numbers than this pull read, and this \
+                 pull did not read every post; to take this pull instead, delete the note and \
+                 pull again"
+            ),
+            false,
         ),
-        note::Saved::Written(o) if !o.kept.is_empty() => format!("{shown}: left as you changed it"),
-        note::Saved::Written(o) if !o.withheld.is_empty() => {
-            format!("{shown}: not written, it looks like it holds a key or password")
+        note::Saved::Written(o) if !o.kept.is_empty() => {
+            (format!("{shown}: left as you changed it"), false)
         }
-        note::Saved::Written(_) => format!("{shown}: written"),
-        note::Saved::Nothing => return Ok(()),
+        note::Saved::Written(o) if !o.withheld.is_empty() => (
+            format!("{shown}: not written, it looks like it holds a key or password"),
+            false,
+        ),
+        note::Saved::Written(o) if o.new.is_empty() && o.updated.is_empty() => {
+            (format!("{shown}: already up to date"), false)
+        }
+        note::Saved::Written(_) => (format!("{shown}: written"), true),
     };
     writeln!(out, "{}", terminal(&said))?;
-    if !matches!(saved, note::Saved::Written(_)) {
+    if !changed {
         return Ok(());
     }
     index(&vault, lock.is_some(), out)

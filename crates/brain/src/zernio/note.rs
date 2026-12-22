@@ -1,7 +1,7 @@
 //! The week's note as text, and when it may replace the one already there. A pull that did not
 //! read every post that went out (Zernio still counting, no data, its quota, a busy or refused
-//! answer, a failed read, a ticked account gone) never replaces a note that holds more numbers:
-//! the frontmatter says how many rows hold numbers, so the next pull can tell.
+//! answer, a failed read, a post taken down, a ticked account gone) never replaces a note that
+//! holds more numbers: the frontmatter says how many rows hold numbers, so the next pull can tell.
 
 use std::path::Path;
 
@@ -10,7 +10,7 @@ use brain_note::Split;
 use super::Key;
 use super::client::redact;
 use super::pull::{Ask, BUSY, Cut, Got, Pulled, Row};
-use crate::import::provider::{Outcome, id_of, note, write};
+use crate::import::provider::{Outcome, Rendered, id_of, note, write};
 
 /// How much of a post's text the note shows.
 const EXCERPT: usize = 60;
@@ -30,15 +30,17 @@ pub(super) struct Parts<'a> {
     pub rows: &'a [Row],
     /// Ticked account ids Zernio no longer shows, already redacted.
     pub missing: &'a [String],
-    pub no_slot: usize,
+    pub no_slot: &'a NoSlot,
     pub undated: usize,
     pub cut: &'a Cut,
     pub read: usize,
 }
 
-/// `text` on one line, safe in one table cell, and never read as a link: a `|` would end the cell
-/// and `[[` would open a wikilink in brain's notes. Square brackets become round ones outright,
-/// since taking one bracket off a run only shortens it (`[[[x]]]` would still hold `[[x]]`).
+/// `text` on one line, safe in one table cell, and never read as a link or a tag: a `|` would end
+/// the cell, `[[` would open a wikilink in brain's notes, and a `#` would let a caption tag the
+/// whole note (`#no-ai` in a body keeps the note from every model). Square brackets become round
+/// ones outright, since taking one bracket off a run only shortens it (`[[[x]]]` would still hold
+/// `[[x]]`); every `#` is taken out.
 pub(super) fn cell(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
@@ -46,6 +48,7 @@ pub(super) fn cell(text: &str) -> String {
         .replace('|', "/")
         .replace('[', "(")
         .replace(']', ")")
+        .replace('#', "")
 }
 
 /// Text from Zernio as brain keeps it: the key taken out, on one line as `cell` makes it, and cut
@@ -92,8 +95,23 @@ pub(super) fn undated_line(undated: usize) -> String {
     format!("{undated} native posts have no publish time brain can read, so they are in no week.")
 }
 
-pub(super) fn no_slot_line(no_slot: usize) -> String {
-    format!("{no_slot} booked posts have no time in Zernio, so they are in no week's note.")
+/// Booked posts that went out, or failed to, on a platform with no time in Zernio.
+#[derive(Default)]
+pub(super) struct NoSlot {
+    pub posts: usize,
+    /// Some of those posts have a time on another platform.
+    pub some_timed: bool,
+}
+
+pub(super) fn no_slot_line(no_slot: &NoSlot) -> String {
+    let n = no_slot.posts;
+    if no_slot.some_timed {
+        format!(
+            "Some platforms of {n} booked posts have no time in Zernio, so they are in no week's note."
+        )
+    } else {
+        format!("{n} booked posts have no time in Zernio, so they are in no week's note.")
+    }
 }
 
 /// When to try again, with no stop at the end, so each place can end it as it needs.
@@ -218,7 +236,7 @@ fn body(p: &Parts) -> String {
     if let Some(status) = p.cut.refused {
         b.push_str(&format!("\n{}\n", refused_line(status)));
     }
-    if p.no_slot > 0 {
+    if p.no_slot.posts > 0 {
         b.push_str(&format!("\n{}\n", no_slot_line(p.no_slot)));
     }
     if p.undated > 0 {
@@ -230,17 +248,18 @@ fn body(p: &Parts) -> String {
 /// What saving a pull did.
 #[derive(Debug)]
 pub(crate) enum Saved {
+    /// Handed to the note writer, which says whether it was new, updated, unchanged, kept as the
+    /// person changed it or withheld.
     Written(Outcome),
     /// The note there holds more numbers than this pull read, and this pull did not read every
     /// post that went out.
     KeptFuller,
-    Nothing,
 }
 
-/// Whether `new` may replace a note that reads `old`. A complete pull (every post that went out was
-/// read) may; any other only when it read at least as many numbers as the note there says it
-/// holds. A note that says nothing of its numbers was not written by a pull that counted them, so
-/// only a complete pull replaces it.
+/// Whether `new` may replace a note that reads `old`. A complete pull (every row read or never
+/// out) may; any other only when it read at least as many numbers as the note there says it holds.
+/// A file that says nothing of its numbers goes on to the writer, which keeps any file brain did
+/// not write as it is.
 fn replaces(old: Option<&str>, new: &Pulled) -> bool {
     let Some(old) = old else {
         return true;
@@ -255,14 +274,11 @@ fn replaces(old: Option<&str>, new: &Pulled) -> bool {
         .flatten()
         .and_then(|fm| fm.words(READ))
         .and_then(|n| n.trim().parse::<usize>().ok());
-    read.is_some_and(|n| new.read >= n)
+    read.is_none_or(|n| new.read >= n)
 }
 
-/// Writes the note of `pulled` under `root`, unless it would replace a fuller one.
-pub(crate) fn save(root: &Path, pulled: &Pulled) -> anyhow::Result<Saved> {
-    let Some(rendered) = &pulled.note else {
-        return Ok(Saved::Nothing);
-    };
+/// Writes `rendered`, the note of `pulled`, under `root`, unless it would replace a fuller one.
+pub(crate) fn save(root: &Path, rendered: &Rendered, pulled: &Pulled) -> anyhow::Result<Saved> {
     let old = match std::fs::read_to_string(root.join(&rendered.rel)) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,

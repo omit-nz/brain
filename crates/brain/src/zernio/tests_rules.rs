@@ -8,8 +8,9 @@ use jiff::tz::TimeZone;
 
 use super::Key;
 use super::client::Client;
-use super::note::{Saved, save};
+use super::note::Saved;
 use super::pull::{Ask, Got, Week, pull};
+use super::tests::save;
 use super::tests::{
     ACCOUNTS, API, Fake, P1_NUMBERS, POSTS_1, chosen, fake, note_text, run, test_key,
 };
@@ -98,7 +99,7 @@ fn an_equal_pull_refreshes_the_note() {
            {"_id":"p3""#,
     );
     let t = full()
-        .on("/posts?limit=100&page=1", 200, &more)
+        .on("/posts?limit=100&page=1&includeHidden=true", 200, &more)
         .on("/analytics?postId=p9", 202, "{}");
     let p = run(&t, &chosen());
     assert!(!p.complete);
@@ -137,7 +138,7 @@ fn an_answer_without_its_list_is_refused() {
     for t in [
         fake().on("/accounts", 200, r#"{"hasAnalyticsAccess":true}"#),
         fake().on(
-            "/posts?limit=100&page=1",
+            "/posts?limit=100&page=1&includeHidden=true",
             200,
             r#"{"pagination":{"pages":1}}"#,
         ),
@@ -167,8 +168,14 @@ fn the_summary_counts_posts_not_rows() {
 
 #[test]
 fn a_refused_analytics_plan_stops_asking() {
+    for status in [401, 402, 403] {
+        refused_once(status);
+    }
+}
+
+fn refused_once(status: u16) {
     let refused = r#"{"error":"Analytics add-on required"}"#;
-    let t = fake().on("/analytics?postId=p1", 402, refused);
+    let t = fake().on("/analytics?postId=p1", status, refused);
     let p = run(&t, &chosen());
     assert!(
         !t.asked("/analytics?postId=p2"),
@@ -187,6 +194,11 @@ fn a_refused_analytics_plan_stops_asking() {
         p.lines
     );
     assert_eq!(said(&note_text(&p)), 1, "{}", note_text(&p));
+    assert!(
+        note_text(&p).contains(&format!("({status})")),
+        "{}",
+        note_text(&p)
+    );
     assert!(!p.complete);
 }
 
@@ -202,7 +214,7 @@ fn an_entry_with_no_account_is_not_shared_by_two() {
       {"platform":"instagram","status":"published","syncStatus":"synced","analytics":{"likes":42}}]}"#;
     let t = fake()
         .on("/accounts", 200, &accounts)
-        .on("/posts?limit=100&page=1", 200, posts)
+        .on("/posts?limit=100&page=1&includeHidden=true", 200, posts)
         .on("/analytics?postId=p1", 200, one)
         .on_v2(
             "/accounts/acc_ig2/external-posts?limit=100",
@@ -213,6 +225,13 @@ fn an_entry_with_no_account_is_not_shared_by_two() {
     let p1: Vec<_> = p.rows.iter().filter(|r| r.post == "p1").collect();
     assert_eq!(p1.len(), 2);
     assert!(p1.iter().all(|r| r.got == Got::NoData(None)), "{p1:?}");
+
+    // With only one of the two ticked, the post is still on Instagram twice: the entry could be
+    // the other account's.
+    let p = run(&t, &["acc_ig".into()]);
+    let p1: Vec<_> = p.rows.iter().filter(|r| r.post == "p1").collect();
+    assert_eq!(p1.len(), 1);
+    assert_eq!(p1[0].got, Got::NoData(None), "{p1:?}");
 
     // On one account, the entry is that account's.
     let t = fake().on("/analytics?postId=p1", 200, one);

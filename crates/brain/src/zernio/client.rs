@@ -36,11 +36,13 @@ pub(crate) const ZERNIO: Api<'static> = Api {
 fn accounts_path() -> String {
     "/accounts".into()
 }
+/// Hidden posts too: Zernio leaves them out unless asked, and one hidden there is still live on its
+/// platform.
 fn posts_path(page: u64) -> String {
-    format!("/posts?limit=100&page={page}")
+    format!("/posts?limit={PAGE}&page={page}&includeHidden=true")
 }
 fn external_posts_path(account: &str, cursor: Option<&str>) -> String {
-    let mut p = format!("/accounts/{}/external-posts?limit=100", escaped(account));
+    let mut p = format!("/accounts/{}/external-posts?limit={PAGE}", escaped(account));
     if let Some(c) = cursor {
         p.push_str(&format!("&cursor={}", escaped(c)));
     }
@@ -52,8 +54,13 @@ fn analytics_path(post: &str) -> String {
 
 /// How much of an error's body brain shows.
 const BODY_SHOWN: usize = 300;
-/// More pages than any account holds, so a reply that never says it is the last cannot loop.
+/// Items asked for in one page of a list.
+const PAGE: usize = 100;
+/// More pages than any account holds. A list still going after them is refused, not taken as
+/// whole.
 const MOST_PAGES: u64 = 200;
+/// The most of one answer brain reads; Zernio's largest page is far under it.
+pub(super) const BODY_MOST: usize = 16 << 20;
 /// Calls in any minute, under the free tier's 60 (analytics share it, and their own 60 in ten
 /// seconds is then never reached).
 pub(crate) const PER_MINUTE: usize = 55;
@@ -104,13 +111,43 @@ impl Transport for Http {
             .headers()
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|v| v.to_str().ok()?.trim().parse().ok());
-        let body = reply.text().map_err(|e| e.without_url().to_string())?;
+        let body = body_of(reply)?;
         Ok(Reply {
             status,
             body,
             retry_after,
         })
     }
+}
+
+/// An answer's body, read up to `BODY_MOST` and refused past it, so a huge answer is never held.
+pub(super) fn body_of(from: impl std::io::Read) -> Result<String, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    from.take(BODY_MOST as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > BODY_MOST {
+        return Err(format!(
+            "Zernio's answer was too large to read (over {} MB)",
+            BODY_MOST >> 20
+        ));
+    }
+    String::from_utf8(bytes).map_err(|_| "Zernio's answer was not text".to_string())
+}
+
+/// What is said of a list that runs on past `MOST_PAGES`, or gives a cursor it gave before.
+fn no_end(what: &str) -> Error {
+    Error::Shape(format!(
+        "Zernio's list of {what} did not end, so it was not read as whole"
+    ))
+}
+
+/// A full page that says nothing of whether more follow: brain cannot tell it is the last.
+fn unsaid(what: &str) -> Error {
+    Error::Shape(format!(
+        "Zernio gave a full page of {what} and did not say whether more follow"
+    ))
 }
 
 /// Time for the pacing: a clock that only goes forward, and a wait.
@@ -336,7 +373,8 @@ impl<'a> Client<'a> {
         )
     }
 
-    /// Every post booked through Zernio, page by page until Zernio says there are no more.
+    /// Every post booked through Zernio, hidden ones too, page by page until Zernio says there
+    /// are no more. A list that does not end, or a full page that says nothing of more, is refused.
     pub(crate) fn posts(&self) -> Result<Answer<Vec<Post>>, Error> {
         let mut all = Vec::new();
         for page in 1..=MOST_PAGES {
@@ -346,18 +384,25 @@ impl<'a> Client<'a> {
                 Answer::Failed => return Ok(Answer::Failed),
                 Answer::Quota(at) => return Ok(Answer::Quota(at)),
             };
+            let full = got.posts.len() >= PAGE;
             all.extend(got.posts);
-            if page >= got.pagination.and_then(|p| p.pages).unwrap_or(1) {
-                break;
+            match got.pagination.and_then(|p| p.pages) {
+                Some(pages) if page >= pages => return Ok(Answer::Ready(all)),
+                Some(_) => {}
+                None if full => return Err(unsaid("posts")),
+                None => return Ok(Answer::Ready(all)),
             }
         }
-        Ok(Answer::Ready(all))
+        Err(no_end("posts"))
     }
 
-    /// Every post `account` published natively that Zernio's sync holds, cursor by cursor.
+    /// Every post `account` published natively that Zernio's sync holds, cursor by cursor. A
+    /// list that does not end, gives a cursor twice, or fills a page and says nothing of more is
+    /// refused.
     pub(crate) fn external_posts(&self, account: &str) -> Result<Answer<Vec<ExternalPost>>, Error> {
         let mut all = Vec::new();
         let mut cursor: Option<String> = None;
+        let mut followed = std::collections::BTreeSet::new();
         for _ in 0..MOST_PAGES {
             let path = external_posts_path(account, cursor.as_deref());
             let got = match self.read::<ExternalPosts>(self.api.v2, &path)? {
@@ -366,16 +411,24 @@ impl<'a> Client<'a> {
                 Answer::Failed => return Ok(Answer::Failed),
                 Answer::Quota(at) => return Ok(Answer::Quota(at)),
             };
+            let full = got.data.len() >= PAGE;
             all.extend(got.data);
             match got.pagination {
                 Some(Cursor {
                     next: Some(next),
                     more: true,
-                }) => cursor = Some(next),
-                _ => break,
+                }) => {
+                    if !followed.insert(next.clone()) {
+                        return Err(no_end("native posts"));
+                    }
+                    cursor = Some(next);
+                }
+                Some(_) => return Ok(Answer::Ready(all)),
+                None if full => return Err(unsaid("native posts")),
+                None => return Ok(Answer::Ready(all)),
             }
         }
-        Ok(Answer::Ready(all))
+        Err(no_end("native posts"))
     }
 
     /// One post's numbers: a booked post's id or a native post's.

@@ -133,7 +133,13 @@ fn an_unreadable_old_key_is_not_called_nothing() {
         connect_to(&dirs, &refused, &s, &format!("{}\nall\n", test_key())).unwrap_err()
     );
     assert!(!e.contains("Nothing was kept"), "{e}");
-    assert!(e.contains("the key kept before could not be read"), "{e}");
+    // On a first connect there was none: the words must not say one was kept.
+    assert!(!e.contains("the key kept before"), "{e}");
+    assert!(
+        e.contains("whether a key was kept before could not be read"),
+        "{e}"
+    );
+    assert!(e.contains("nothing there was changed"), "{e}");
     assert_eq!(s.forgot.get(), 0);
 
     // A connect that works still replaces it.
@@ -159,6 +165,119 @@ fn a_failed_save_after_an_unreadable_key_forgets_nothing() {
         "an item brain could not read was forgotten: {e}"
     );
     assert!(!e.contains("Nothing was kept"), "{e}");
-    assert!(e.contains("the key kept before could not be read"), "{e}");
+    assert!(!e.contains("the key kept before"), "{e}");
+    assert!(
+        e.contains("whether a key was kept before could not be read"),
+        "{e}"
+    );
     assert!(e.contains("connect again"), "{e}");
+}
+
+/// One log for every part of a connect, so the order they were used in can be read back.
+type Log = RefCell<Vec<String>>;
+
+/// A store that logs each read before it answers.
+struct LoggedStore<'a>(&'a Log, FakeSecrets);
+
+impl Secrets for LoggedStore<'_> {
+    fn store(&self, key: &Key) -> io::Result<()> {
+        self.0.borrow_mut().push("store".into());
+        self.1.store(key)
+    }
+    fn load(&self) -> io::Result<Option<Key>> {
+        self.0.borrow_mut().push("load".into());
+        self.1.load()
+    }
+    fn forget(&self) -> io::Result<()> {
+        self.1.forget()
+    }
+}
+
+/// What the person types, logging when the key and each line are read.
+struct LoggedInput<'a>(&'a Log, io::Cursor<Vec<u8>>);
+
+impl super::Input for LoggedInput<'_> {
+    fn key(&mut self) -> io::Result<zeroize::Zeroizing<String>> {
+        self.0.borrow_mut().push("key".into());
+        self.1.key()
+    }
+    fn line(&mut self) -> io::Result<String> {
+        self.0.borrow_mut().push("line".into());
+        super::Input::line(&mut self.1)
+    }
+}
+
+/// The screen, logging each whole line as it is written.
+struct LoggedOut<'a>(&'a Log);
+
+impl io::Write for LoggedOut<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let text = String::from_utf8_lossy(buf);
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            self.0.borrow_mut().push(format!("out: {line}"));
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Zernio, logging each call.
+struct LoggedZernio<'a>(&'a Log, super::tests::Fake);
+
+impl super::client::Transport for LoggedZernio<'_> {
+    fn get(&self, url: &str, key: &str) -> Result<super::client::Reply, String> {
+        self.0.borrow_mut().push("get".into());
+        self.1.get(url, key)
+    }
+}
+
+/// The log of one connect that works.
+fn logged_connect() -> Vec<String> {
+    let (_dir, dirs) = home();
+    let log = Log::default();
+    let pace = fake();
+    let zernio = LoggedZernio(&log, fake());
+    let store = LoggedStore(&log, FakeSecrets::default());
+    let mut input = LoggedInput(
+        &log,
+        io::Cursor::new(format!("{}\n1\n", test_key()).into_bytes()),
+    );
+    connect(
+        &dirs,
+        &zernio,
+        super::tests::API,
+        &pace,
+        &store,
+        &mut input,
+        &mut LoggedOut(&log),
+    )
+    .unwrap();
+    log.into_inner()
+}
+
+fn first(log: &[String], what: &str) -> usize {
+    log.iter()
+        .position(|l| l.starts_with(what))
+        .unwrap_or_else(|| panic!("{what:?} not in {log:?}"))
+}
+
+#[test]
+fn the_store_is_read_before_the_key_is_asked_for() {
+    // The store can open a dialog of its own; it must be done before the person is asked to
+    // paste, or the key goes into the screen with echo on.
+    let log = logged_connect();
+    let prompt = first(&log, "out: Paste your Zernio API key");
+    assert!(first(&log, "load") < prompt, "{log:?}");
+    assert!(prompt < first(&log, "key"), "{log:?}");
+    assert_eq!(log.iter().filter(|l| *l == "load").count(), 1, "{log:?}");
+}
+
+#[test]
+fn checking_is_said_before_zernio_is_asked() {
+    let log = logged_connect();
+    let checking = first(&log, "out: Checking the key with Zernio.");
+    assert!(first(&log, "key") < checking, "{log:?}");
+    assert!(checking < first(&log, "get"), "{log:?}");
 }

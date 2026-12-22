@@ -206,8 +206,8 @@ pub(super) const N1_NUMBERS: &str = r#"{"postId":"n1","status":"published","sync
 pub(super) fn fake() -> Fake {
     Fake::default()
         .on("/accounts", 200, ACCOUNTS)
-        .on("/posts?limit=100&page=1", 200, POSTS_1)
-        .on("/posts?limit=100&page=2", 200, POSTS_2)
+        .on("/posts?limit=100&page=1&includeHidden=true", 200, POSTS_1)
+        .on("/posts?limit=100&page=2&includeHidden=true", 200, POSTS_2)
         .on("/analytics?postId=p1", 200, P1_NUMBERS)
         .on("/analytics?postId=p2", 202, P2_SYNCING)
         .on("/analytics?postId=n1", 200, N1_NUMBERS)
@@ -236,6 +236,11 @@ pub(super) fn run(t: &Fake, chosen: &[String]) -> super::pull::Pulled {
         me: "me",
     })
     .unwrap()
+}
+
+/// Saves the note of a pull that made one.
+pub(super) fn save(root: &Path, p: &super::pull::Pulled) -> anyhow::Result<super::note::Saved> {
+    super::note::save(root, p.note.as_ref().unwrap(), p)
 }
 
 pub(super) fn note_text(p: &super::pull::Pulled) -> String {
@@ -426,7 +431,7 @@ fn analytics_calls_stay_under_the_rate_limit() {
         })
         .collect();
     let mut t = fake().on(
-        "/posts?limit=100&page=1",
+        "/posts?limit=100&page=1&includeHidden=true",
         200,
         &format!(
             r#"{{"posts":[{}],"pagination":{{"pages":1}}}}"#,

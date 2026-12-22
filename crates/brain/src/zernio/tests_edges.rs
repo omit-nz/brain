@@ -7,8 +7,9 @@ use std::cell::{Cell, RefCell};
 use std::io;
 
 use super::client::redact;
-use super::note::{Saved, cell, save};
+use super::note::{Saved, cell};
 use super::pull::{Got, Origin};
+use super::tests::save;
 use super::tests::{API, NONE_V2, P1_NUMBERS, POSTS_1, chosen, fake, note_text, run, test_key};
 use super::tests_key::home;
 use super::{Key, Secrets};
@@ -112,11 +113,9 @@ fn a_booked_post_outside_the_week_does_not_hide_its_native_copy() {
         .replace("2026-12-15T09:00:00.000Z", "2026-12-08T09:00:00.000Z")
         .replace("2026-12-15T09:00:05.000Z", "2026-12-08T09:00:05.000Z")
         .replace("2026-12-15T09:00:06.000Z", "2026-12-08T09:00:06.000Z");
-    let t = fake().on("/posts?limit=100&page=1", 200, &earlier).on(
-        "/analytics?postId=n_dup",
-        200,
-        P1_NUMBERS,
-    );
+    let t = fake()
+        .on("/posts?limit=100&page=1&includeHidden=true", 200, &earlier)
+        .on("/analytics?postId=n_dup", 200, P1_NUMBERS);
     let p = run(&t, &chosen());
     assert!(!p.rows.iter().any(|r| r.post == "p1"), "{:?}", p.rows);
     let dup = p.rows.iter().find(|r| r.post == "n_dup");
@@ -137,12 +136,12 @@ fn one_post(post_status: &str, target_status: Option<&str>) -> String {
 pub(super) fn got_for(post_status: &str, target_status: Option<&str>) -> (Got, bool) {
     let t = fake()
         .on(
-            "/posts?limit=100&page=1",
+            "/posts?limit=100&page=1&includeHidden=true",
             200,
             &one_post(post_status, target_status),
         )
         .on(
-            "/posts?limit=100&page=2",
+            "/posts?limit=100&page=2&includeHidden=true",
             200,
             r#"{"posts":[],"pagination":{"pages":1}}"#,
         )

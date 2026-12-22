@@ -71,7 +71,7 @@ fn failed_booked_post_shows_failed() {
         r#"{"platform":"instagram","status":"failed","accountId":"acc_ig"}]},"#,
     );
     assert_ne!(failed, POSTS_1, "nothing to plant on");
-    let t = fake().on("/posts?limit=100&page=1", 200, &failed);
+    let t = fake().on("/posts?limit=100&page=1&includeHidden=true", 200, &failed);
     let p = run(&t, &chosen());
     let seed = p.rows.iter().find(|r| r.post == "p2").unwrap();
     assert_eq!(seed.got, Got::PostFailed, "{:?}", p.rows);
@@ -161,7 +161,11 @@ fn unmatched_native_and_booked_both_shown() {
     // The booked post carries no platformPostId, so its native copy cannot be matched by id.
     let unmatched = POSTS_1.replace(r#","platformPostId":"ig1""#, "");
     let p = run(
-        &fake().on("/posts?limit=100&page=1", 200, &unmatched),
+        &fake().on(
+            "/posts?limit=100&page=1&includeHidden=true",
+            200,
+            &unmatched,
+        ),
         &chosen(),
     );
     let planting: Vec<(&str, Origin)> = p

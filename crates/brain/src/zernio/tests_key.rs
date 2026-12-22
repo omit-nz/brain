@@ -175,7 +175,7 @@ fn key_never_appears_in_errors_or_notes() {
     let network = format!("{}", lost.posts().unwrap_err());
     // A successful pull whose post text holds the key.
     let echoed = fake().on(
-        "/posts?limit=100&page=1",
+        "/posts?limit=100&page=1&includeHidden=true",
         200,
         &POSTS_1.replace("Seed swap", &k),
     );

@@ -10,6 +10,10 @@ use super::pull::Got;
 /// The most of Zernio's own words on why there is no data that a note shows.
 const REASON_SHOWN: usize = 100;
 
+/// Zernio's word for a post taken down from its platform by unpublish: it did go out, so its
+/// numbers were there to be read.
+pub(super) const CANCELLED: &str = "cancelled";
+
 /// Whether a post went out on one platform, from its own status and the post's.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Out {
@@ -23,14 +27,14 @@ pub(super) fn out_of(post: &Post, t: &Target) -> Out {
     let not_yet = |post: Option<&str>| match post {
         Some("draft") => Out::Not("draft"),
         Some("pending_approval") => Out::Not("awaiting approval"),
-        Some("cancelled") => Out::Not("cancelled"),
+        Some("cancelled") => Out::Not(CANCELLED),
         _ => Out::Not("not out yet"),
     };
     let post_status = low(&post.status);
     match low(&t.status).as_deref() {
         Some("published") => Out::Yes,
         Some("failed") => Out::Failed,
-        Some("cancelled") => Out::Not("cancelled"),
+        Some("cancelled") => Out::Not(CANCELLED),
         Some(_) => not_yet(post_status.as_deref()),
         // A target with no status of its own goes by the post's; with neither, as before, out.
         None => match post_status.as_deref() {
@@ -47,7 +51,8 @@ pub(super) fn parse(s: &Option<String>) -> Option<Timestamp> {
 
 /// When a booked post is on one platform: when it went out there, else that platform's own slot,
 /// else the post's slot, else when the post went out. One time serves the week, the date shown
-/// and whether its numbers can be in yet.
+/// and whether its numbers can be in yet. A platform with no time of its own takes the post's, so
+/// it and its native copy can fall in different weeks.
 pub(super) fn time_of(post: &Post, t: &Target) -> Option<Timestamp> {
     parse(&t.published_at)
         .or_else(|| parse(&t.scheduled_for))
@@ -102,10 +107,13 @@ pub(super) fn got_from(entry: Option<&PlatformNumbers>, platform: &str, key: &Ke
     Got::NoData(why.map(|w| clip(w, REASON_SHOWN, key)))
 }
 
-/// Whether a row's numbers are not in though it went out: a pull with one is not complete.
+/// Whether a row went out and its numbers are not in: a pull with one is not complete. A row
+/// that never went out (a draft, awaiting approval, not out yet, failed to post) has none to read.
+/// One cancelled went out and was taken down, so its numbers are lost to this pull, not absent.
 pub(super) fn unread(got: &Got) -> bool {
     match got {
         Got::Pending | Got::NoData(_) | Got::NotRead | Got::Failed(_) => true,
-        Got::Numbers(_) | Got::NotYet | Got::PostFailed | Got::NotOut(_) => false,
+        Got::NotOut(word) => *word == CANCELLED,
+        Got::Numbers(_) | Got::NotYet | Got::PostFailed => false,
     }
 }

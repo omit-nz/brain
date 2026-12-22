@@ -8,7 +8,7 @@ use brain_platform::dirs::Dirs;
 
 use super::client::{Account, Answer, Api, Client, Error, Pace, Transport, redact};
 use super::note::quota_says;
-use super::pull::read_platform;
+use super::pull::{platforms_read, read_platform};
 use super::{Input, Key, Secrets};
 use crate::config::Config;
 
@@ -17,7 +17,7 @@ use crate::config::Config;
 const BLANKS_SKIPPED: usize = 3;
 
 /// One account as the person is shown it to tick.
-pub(crate) fn account_line(n: usize, a: &Account) -> String {
+fn account_line(n: usize, a: &Account) -> String {
     let name = match (a.handle(), &a.display_name) {
         (Some(h), Some(d)) if h.trim_start_matches('@') != d => format!("{h} ({d})"),
         (Some(h), _) => h,
@@ -33,7 +33,7 @@ pub(crate) fn account_line(n: usize, a: &Account) -> String {
 /// The accounts `answer` ticks out of `accounts`: `all`, or their numbers apart by spaces or
 /// commas. What was typed is never repeated back: a key pasted twice would be the answer, and a
 /// key can hold a comma, so no part of it is shown.
-pub(crate) fn ticked(answer: &str, accounts: &[Account]) -> anyhow::Result<Vec<String>> {
+fn ticked(answer: &str, accounts: &[Account]) -> anyhow::Result<Vec<String>> {
     let answer = answer.trim();
     if answer.eq_ignore_ascii_case("all") {
         return Ok(accounts.iter().map(|a| a.id.clone()).collect());
@@ -72,8 +72,8 @@ impl Before {
                 anyhow::anyhow!("{why}. Nothing changed: the key connected before is still kept.")
             }
             Before::Unreadable(e) => anyhow::anyhow!(
-                "{why}. Nothing new was kept; the key kept before could not be read ({e}) and was \
-                 left as it was."
+                "{why}. Nothing new was kept; whether a key was kept before could not be read \
+                 ({e}); nothing there was changed."
             ),
         }
     }
@@ -106,25 +106,30 @@ pub(crate) fn connect(
     input: &mut dyn Input,
     out: &mut dyn Write,
 ) -> anyhow::Result<Vec<String>> {
+    // A key kept from an earlier connect, so a connect that fails half way leaves it as it was
+    // and says so. A store that cannot be read is said as such, never as no key. Read before the
+    // prompt: the store can open a dialog of its own, and a key pasted while it is open would be
+    // typed with echo on.
+    let before = match secrets.load() {
+        Ok(None) => Before::None,
+        Ok(Some(k)) => Before::Kept(k),
+        Err(e) => Before::Unreadable(e.to_string()),
+    };
     writeln!(
         out,
         "Paste your Zernio API key and press Enter. It goes to zernio.com to be checked and is \
          then kept in this computer's secret store."
     )?;
     out.flush()?;
-    // A key kept from an earlier connect, so a connect that fails half way leaves it as it was
-    // and says so. A store that cannot be read is said as such, never as no key.
-    let before = match secrets.load() {
-        Ok(None) => Before::None,
-        Ok(Some(k)) => Before::Kept(k),
-        Err(e) => Before::Unreadable(e.to_string()),
-    };
     let typed = input.key().map_err(|e| match e.kind() {
         io::ErrorKind::Interrupted => before.stopped("stopped with Ctrl-C"),
         _ => e.into(),
     })?;
     let key = Key::parse(&typed).map_err(|e| before.stopped(e))?;
     let client = Client::new(transport, api, &key, pace);
+    // Echo is back on while Zernio answers: said, so the key is not pasted again into the open.
+    writeln!(out, "Checking the key with Zernio.")?;
+    out.flush()?;
     let seen = match client.accounts() {
         Ok(Answer::Ready(a)) => a,
         Ok(Answer::Pending) => {
@@ -151,9 +156,10 @@ pub(crate) fn connect(
     // Names come from Zernio: shown as text, never as terminal controls, and without the key.
     let shown = |line: &str| crate::out::terminal(&redact(line, &key));
     if accounts.is_empty() {
-        return Err(before.stopped(
-            "This key sees no Instagram or YouTube account in Zernio, and brain reads only those",
-        ));
+        return Err(before.stopped(format!(
+            "This key sees no {} account in Zernio, and brain reads only those",
+            platforms_read()
+        )));
     }
     writeln!(out, "Zernio holds these accounts:")?;
     for (n, a) in accounts.iter().enumerate() {
@@ -198,12 +204,12 @@ pub(crate) fn connect(
                      connect again"
                 ),
             },
-            // The item there could not be read, so it cannot be put back, and it is not
-            // forgotten: the new key stays in its place.
+            // What was there could not be read, so it cannot be put back, and the new key is not
+            // forgotten: it stays in its place.
             Before::Unreadable(old) => anyhow::anyhow!(
-                "{saved}; the key kept before could not be read ({old}), so it could not be put \
-                 back, and the new key is in the secret store with the accounts chosen before; \
-                 connect again once the config can be saved"
+                "{saved}; whether a key was kept before could not be read ({old}), so nothing \
+                 could be put back, and the new key is in the secret store with the accounts \
+                 chosen before; connect again once the config can be saved"
             ),
         });
     }
