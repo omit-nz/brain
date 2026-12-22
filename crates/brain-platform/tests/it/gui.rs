@@ -2,6 +2,8 @@
 
 use std::os::unix::net::UnixListener;
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use zbus::blocking::connection::Builder;
@@ -62,18 +64,27 @@ impl Bus {
         ":1.1"
     }
 
-    fn name_has_owner(&self, name: &str) -> bool {
-        self.watcher_owned && name == "org.kde.StatusNotifierWatcher"
+    fn get_name_owner(&self, name: &str) -> zbus::fdo::Result<&str> {
+        if self.watcher_owned && name == "org.kde.StatusNotifierWatcher" {
+            return Ok(":1.2");
+        }
+        Err(zbus::fdo::Error::NameHasNoOwner(name.into()))
     }
 }
 
-struct Watcher(bool);
+#[derive(Default)]
+struct Watcher {
+    host: bool,
+    /// Whether anyone asked.
+    read: Arc<AtomicBool>,
+}
 
 #[zbus::interface(name = "org.kde.StatusNotifierWatcher")]
 impl Watcher {
     #[zbus(property)]
     fn is_status_notifier_host_registered(&self) -> bool {
-        self.0
+        self.read.store(true, Ordering::Relaxed);
+        self.host
     }
 }
 
@@ -107,12 +118,16 @@ fn probe_watcher(watcher_owned: bool, watcher: impl zbus::object_server::Interfa
 
 #[test]
 fn a_watcher_with_a_host_is_somewhere_to_show_the_icon() {
-    probe_watcher(true, Watcher(true), "host");
+    let watcher = Watcher {
+        host: true,
+        ..Watcher::default()
+    };
+    probe_watcher(true, watcher, "host");
 }
 
 #[test]
 fn a_watcher_with_no_host_is_nowhere_to_show_the_icon() {
-    probe_watcher(true, Watcher(false), "none");
+    probe_watcher(true, Watcher::default(), "none");
 }
 
 #[test]
@@ -123,5 +138,11 @@ fn a_watcher_that_cannot_say_is_nowhere_to_show_the_icon() {
 /// A call to a name nobody owns may start a program.
 #[test]
 fn a_watcher_name_nobody_owns_is_never_called() {
-    probe_watcher(false, Watcher(true), "none");
+    let read = Arc::new(AtomicBool::new(false));
+    let watcher = Watcher {
+        host: true,
+        read: read.clone(),
+    };
+    probe_watcher(false, watcher, "none");
+    assert!(!read.load(Ordering::Relaxed), "it was asked all the same");
 }

@@ -143,12 +143,12 @@ fn host_registered() -> zbus::Result<bool> {
     const WATCHER: &str = "org.kde.StatusNotifierWatcher";
     let session = zbus::blocking::Connection::session()?;
     let bus = zbus::blocking::fdo::DBusProxy::new(&session)?;
-    // Asked first, since a call to a name nobody owns may start a program.
-    if !bus.name_has_owner(WATCHER.try_into()?)? {
+    // The owner is called, not the name: a call to a name nobody owns may start a program.
+    let Ok(owner) = bus.get_name_owner(WATCHER.try_into()?) else {
         return Ok(false);
-    }
+    };
     zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(&session)
-        .destination(WATCHER)?
+        .destination(owner)?
         .path("/StatusNotifierWatcher")?
         .interface(WATCHER)?
         .cache_properties(zbus::proxy::CacheProperties::No)
