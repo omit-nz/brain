@@ -1,5 +1,5 @@
 //! The cross-encoder that judges what a search ranked: ms-marco MiniLM, compiled in, and run on
-//! threads that live as long as the process, each with a session of its own.
+//! threads that live as long as the reranker does, each with a session of its own.
 
 use std::num::NonZeroUsize;
 use std::panic::{self, AssertUnwindSafe};
