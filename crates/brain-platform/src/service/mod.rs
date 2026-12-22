@@ -15,10 +15,12 @@ pub use launchd::{LABEL, plist};
 pub use schtasks::task_xml;
 pub use systemd::unit;
 
-/// What a "not installed" message tells a person to do: the signed package on macOS, the install
-/// script where there is no package yet.
+/// What a "not installed" message tells a person to do: the signed package on macOS, the system's
+/// install script where there is no package yet.
 pub const HOW_TO_INSTALL: &str = if cfg!(target_os = "macos") {
     "install brain from brain.pkg"
+} else if cfg!(windows) {
+    "install brain with scripts/install.ps1"
 } else {
     "install brain with scripts/install.sh"
 };

@@ -96,6 +96,23 @@ fn ok(out: &std::process::Output) {
     );
 }
 
+/// Each names what is run on its own system.
+#[test]
+fn how_to_install_names_this_systems_installer() {
+    let installer = if cfg!(target_os = "macos") {
+        "brain.pkg"
+    } else if cfg!(windows) {
+        "scripts/install.ps1"
+    } else {
+        "scripts/install.sh"
+    };
+    assert!(
+        service::HOW_TO_INSTALL.ends_with(installer),
+        "{}",
+        service::HOW_TO_INSTALL
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn start_on_windows_registers_a_logon_task() {
