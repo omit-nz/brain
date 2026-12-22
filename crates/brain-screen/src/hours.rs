@@ -16,8 +16,11 @@ const SINCE: &str = "screen_since";
 /// placing again reads every closed segment.
 const PLACED_BY: &str = "screen_placed_by";
 
-/// Placing again reads what ended this long before, as the bridge does: a session is read once
-/// it is quiet, and a decision is quoted after its minute.
+/// When placing again last ran, in milliseconds.
+const PLACED_AT: &str = "screen_placed_at";
+
+/// Placing again reads what ended this long before the last placing, as the bridge does: a
+/// session is read once it is quiet, and a decision is quoted after its minute.
 const AGAIN_MS: i64 = 24 * 3_600_000;
 
 /// What placing a closed segment needs beyond it: the hours store, which apps the person counts as
@@ -78,22 +81,35 @@ fn placed_by(to: &ToHours) -> anyhow::Result<String> {
     Ok(format!("{version}:{}", to.terminals.join("\n")))
 }
 
-/// From when, in seconds, placing again reads the closed segments: the day before `now_ms`, or
-/// the start when a full placing is owed. `None` while hours are off.
-pub(crate) fn again_from(to: &ToHours, now_ms: i64) -> anyhow::Result<Option<i64>> {
-    if !on(to.hours)? {
-        return Ok(None);
-    }
-    let full = to.hours.setting(PLACED_BY)? != Some(placed_by(to)?);
-    Ok(Some(match full {
-        true => i64::MIN,
-        false => (now_ms - AGAIN_MS).div_euclid(1000),
-    }))
-}
-
-/// Keeps that every closed segment was placed by the directory and terminals of now.
-pub(crate) fn placed_all(to: &ToHours) -> anyhow::Result<()> {
-    to.hours.set_setting(PLACED_BY, Some(&placed_by(to)?))
+/// Places again, in one change of the hours store, so neither the directory nor the switch moves
+/// under it: `work` places the closed segments that ended from the second it is given, the day
+/// before the last placing, or every one when a full placing is owed. What it places by is read
+/// first and kept after, with when it ran. Nothing while hours are off.
+pub(crate) fn again(
+    to: &ToHours,
+    now_ms: i64,
+    work: impl FnOnce(i64) -> anyhow::Result<u32>,
+) -> anyhow::Result<u32> {
+    to.hours.transaction(|| {
+        if !on(to.hours)? {
+            return Ok(0);
+        }
+        let by = placed_by(to)?;
+        let last = to
+            .hours
+            .setting(PLACED_AT)?
+            .and_then(|ms| ms.parse::<i64>().ok());
+        let from = match last {
+            Some(last) if to.hours.setting(PLACED_BY)? == Some(by.clone()) => {
+                (last - AGAIN_MS).div_euclid(1000)
+            }
+            _ => i64::MIN,
+        };
+        let placed = work(from)?;
+        to.hours.set_setting(PLACED_BY, Some(&by))?;
+        to.hours.set_setting(PLACED_AT, Some(&now_ms.to_string()))?;
+        Ok(placed)
+    })
 }
 
 /// The kind of app `bundle_id` is: a terminal the person named, else the older file's kind for a

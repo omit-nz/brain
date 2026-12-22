@@ -185,3 +185,71 @@ fn a_delete_before_the_first_close_is_not_counted_again() {
     assert!(b.pass(NOW + 600).contains("segments 1"));
     assert_eq!(keys(&b), Vec::<String>::new());
 }
+
+/// A delete through brain's own screen store, as the person makes it.
+fn forget(b: &Bridge, from: i64, to: i64) {
+    let dirs = Dirs::from_home(b.h.home.path());
+    let hours = Hours::open(&dirs.data).unwrap();
+    let store = Store::open(&dirs, &TestKey).unwrap();
+    let signals = |_| Ok(Signals::default());
+    let to_hours = ToHours {
+        hours: &hours,
+        terminals: &[],
+        signals: &signals,
+    };
+    store.forget(from, to, &to_hours, NOW * 1000).unwrap();
+}
+
+/// A row its app sign placed, cut by a delete at its start and then in its middle; the app is
+/// then named a terminal. Read again, each part left is written under the name the delete gave
+/// it, so no older row keeps the time on the client.
+#[test]
+fn a_span_cut_by_a_delete_is_still_read_again() {
+    // Two five minute pieces, each under its own key.
+    let key = format!("seg:old:chat:{}", T * 1000);
+    let next = format!("seg:old:chat:{}", (T + 300) * 1000);
+    let after = format!("{key}:after");
+    let ms = |s: i64| s * 1000;
+    let second = (next, ms(T + 300), ms(T + 600));
+    let cases = [
+        (
+            (T, T + 120),
+            vec![(key.clone(), ms(T + 120), ms(T + 300)), second.clone()],
+        ),
+        (
+            (T + 120, T + 240),
+            vec![
+                (key.clone(), ms(T), ms(T + 120)),
+                (after, ms(T + 240), ms(T + 300)),
+                second,
+            ],
+        ),
+    ];
+    for ((from, to), parts) in cases {
+        let b = Bridge::with(&[seg("chat", "test.chat", "inbox", T, 600)]);
+        b.h.run(&["clients", "project", "p2", "c2", "Borealis chat"]);
+        b.h.run(&["clients", "sign", "p2", "app", "test.chat"]);
+        b.pass(NOW);
+        forget(&b, from, to);
+        let path = b.h.home.path().join("config/config.toml");
+        let config = std::fs::read_to_string(&path).unwrap();
+        let named = config.replace(
+            r#"terminals = ["test.mux"]"#,
+            r#"terminals = ["test.mux", "test.chat"]"#,
+        );
+        std::fs::write(&path, named).unwrap();
+        b.pass(NOW + 60);
+
+        let conn = b.hours();
+        let mut stmt = conn
+            .prepare("SELECT key, start_ms, end_ms, client_id FROM hour_spans ORDER BY start_ms")
+            .unwrap();
+        let rows: Vec<(String, i64, i64, Option<String>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let want: Vec<_> = parts.into_iter().map(|(k, s, e)| (k, s, e, None)).collect();
+        assert_eq!(rows, want, "deleted {from}..{to}");
+    }
+}

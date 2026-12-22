@@ -46,7 +46,7 @@ fn a_turn_read_after_the_close_still_places_its_segment() {
         ..forget_to(&w.hours)
     };
     // A full placing first, so the reading again is the day's.
-    w.store.place_again(&to, now()).unwrap();
+    w.store.place_again(&to, monday() * 1000).unwrap();
     w.store
         .close_segment(id, monday() + 3 * MIN, &to, now())
         .unwrap();
@@ -131,6 +131,8 @@ fn history_moved_in_while_hours_are_off_counts_once_they_are_on() {
     );
     assert_eq!(placed(&w), []);
     assert_eq!(took_over(&w.hours).unwrap(), None);
+    // The hourly placing runs while hours are off, and owes all of it still.
+    assert_eq!(w.store.place_again(&to, now()).unwrap(), 0);
 
     w.hours.set_switch(Switch::On).unwrap();
     assert_eq!(w.store.place_again(&to, now()).unwrap(), 2);
@@ -222,6 +224,11 @@ fn a_screen_delete_reaches_the_daily_copies() {
         .query_row("SELECT count(*) FROM hour_spans", [], |r| r.get(0))
         .unwrap();
     assert_eq!(held, 0);
+    // The range too, so a copy brought back does not let a reading place in it again.
+    let kept: i64 = conn
+        .query_row("SELECT count(*) FROM forgotten", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, 1);
 }
 
 #[test]

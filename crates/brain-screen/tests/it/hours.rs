@@ -166,6 +166,14 @@ impl World {
     }
 
     /// Each segment's end, in the order they were opened, read under the test's key.
+    /// Deletes segment `id` through a connection of its own, as another process would.
+    pub(crate) fn drop_segment(&self, id: i64) {
+        let path = self.dirs.data.join(files::SCREEN_DIR).join("screen.db");
+        let conn = db::open_keyed(&path, MIGRATIONS, &KEY).unwrap();
+        conn.execute("DELETE FROM screen_segments WHERE id = ?1", [id])
+            .unwrap();
+    }
+
     pub(crate) fn ends(&self) -> Vec<Option<i64>> {
         let path = self.dirs.data.join(files::SCREEN_DIR).join("screen.db");
         let conn = db::open_keyed(&path, MIGRATIONS, &KEY).unwrap();

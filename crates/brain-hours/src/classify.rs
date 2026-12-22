@@ -296,26 +296,31 @@ fn pieces(
     if seg.private || seg.started_at_ms >= seg.ended_at_ms {
         return Ok(out);
     }
-    for (from, to) in hours.not_forgotten(seg.started_at_ms, seg.ended_at_ms)? {
-        let mut start = from;
-        while start < to {
-            let end = to.min((start.div_euclid(BLOCK_MS) + 1) * BLOCK_MS);
+    let mut start = seg.started_at_ms;
+    while start < seg.ended_at_ms {
+        let end = seg
+            .ended_at_ms
+            .min((start.div_euclid(BLOCK_MS) + 1) * BLOCK_MS);
+        // Time taken back is cut out of the block's piece; what is left keeps the names a delete
+        // gives a span it cuts: the piece's key, then `:after` for each later part.
+        let mut key = format!("{key_prefix}:{}:{start}", seg.uid);
+        for (from, to) in hours.not_forgotten(start, end)? {
             let piece = Segment {
-                started_at_ms: start,
-                ended_at_ms: end,
+                started_at_ms: from,
+                ended_at_ms: to,
                 ..seg.clone()
             };
-            let decision = classify(&piece, dir, &signals(end)?);
+            let decision = classify(&piece, dir, &signals(to)?);
             let placed = decision.client_id.is_some();
-            let key = format!("{key_prefix}:{}:{start}", seg.uid);
-            start = end;
-            if !placed && !undecided && !hours.has_span(&key)? {
+            let this = key.clone();
+            key.push_str(":after");
+            if !placed && !undecided && !hours.has_span(&this)? {
                 continue;
             }
             let put = hours.put_span(&Span {
-                key,
-                start_ms: piece.started_at_ms,
-                end_ms: end,
+                key: this,
+                start_ms: from,
+                end_ms: to,
                 client_id: decision.client_id,
                 project_id: decision.project_id,
                 out: false,
@@ -336,6 +341,7 @@ fn pieces(
                 Put::Locked | Put::Off => {}
             }
         }
+        start = end;
     }
     Ok(out)
 }

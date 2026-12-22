@@ -160,7 +160,7 @@ impl Store {
         if changed == 0 {
             return Ok(0);
         }
-        let seg = self.closed(id)?;
+        let seg = self.closed(id)?.context("the segment just closed")?;
         // The hours store is another file: its change commits first, and a failure before this
         // one commits leaves the segment open. Closing it again writes the same keys, so a span
         // is never placed twice.
@@ -196,7 +196,7 @@ impl Store {
              WHERE id = ?1",
             params![id, ended_at, older.uid, older.kind.as_str()],
         )?;
-        let seg = self.closed(id)?;
+        let seg = self.closed(id)?.context("the row just moved in")?;
         // Two files, written in this order: the hours commit first, then the row and its
         // `history_moved` mark. A failure in the hours leaves nothing moved; a failure after
         // them leaves the row unmarked, and moving it again writes the same keys, so its time is
@@ -213,26 +213,25 @@ impl Store {
     /// meanwhile is lost. Nothing while hours are off. Run as often as the bridge is. How many
     /// spans were placed on a client.
     pub fn place_again(&self, to: &ToHours, now_ms: i64) -> anyhow::Result<u32> {
-        let Some(from) = hours::again_from(to, now_ms)? else {
-            return Ok(0);
-        };
-        // Brain's own first, so the takeover is the earliest before a moved row is cut at it.
-        let ids: Vec<i64> = self
-            .conn
-            .prepare(
-                "SELECT id FROM screen_segments WHERE ended_at IS NOT NULL AND ended_at >= ?1
-                 ORDER BY moved_uid IS NOT NULL, started_at",
-            )?
-            .query_map([from], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        let mut placed = 0;
-        for id in ids {
-            placed += hours::placed(to, id, &self.closed(id)?, now_ms)?;
-        }
-        if from == i64::MIN {
-            hours::placed_all(to)?;
-        }
-        Ok(placed)
+        hours::again(to, now_ms, |from| {
+            // Brain's own first, so the takeover is the earliest before a moved row is cut at it.
+            let ids: Vec<i64> = self
+                .conn
+                .prepare(
+                    "SELECT id FROM screen_segments WHERE ended_at IS NOT NULL AND ended_at >= ?1
+                     ORDER BY moved_uid IS NOT NULL, started_at",
+                )?
+                .query_map([from], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            let mut placed = 0;
+            for id in ids {
+                // One deleted since the list was read is gone, and its time is kept out.
+                if let Some(seg) = self.closed(id)? {
+                    placed += hours::placed(to, id, &seg, now_ms)?;
+                }
+            }
+            Ok(placed)
+        })
     }
 
     /// Deletes every segment that holds time in `start..end`, one still open included, and takes
@@ -268,10 +267,9 @@ impl Store {
         Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
     }
 
-    /// A closed segment, read for placing its hours only.
-    fn closed(&self, id: i64) -> anyhow::Result<Closed> {
-        let seg = self
-            .conn
+    /// A closed segment, read for placing its hours only; none when it is gone or open.
+    fn closed(&self, id: i64) -> rusqlite::Result<Option<Closed>> {
+        self.conn
             .query_row(
                 "SELECT bundle_id, title, url, started_at, ended_at, private, moved_uid, moved_kind
                  FROM screen_segments WHERE id = ?1 AND ended_at IS NOT NULL",
@@ -289,8 +287,7 @@ impl Store {
                     })
                 },
             )
-            .optional()?;
-        seg.ok_or_else(|| anyhow::anyhow!("segment {id} is not closed"))
+            .optional()
     }
 
     /// Adds `row` to the never list, or writes its names again. A site is kept as its domain.
