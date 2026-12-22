@@ -9,8 +9,8 @@ on:
 
 env:
   # The release run whose `signed` artifact holds the new release, and its Windows archive's SHA-256.
-  RELEASE_RUN: "50942656608"
-  SHA256: 469bc2ac4927c24074d19bd4cf12d57fe6abceebdb2314f1311b3fb03fc7c45d
+  RELEASE_RUN: "51158532387"
+  SHA256: c851d05c789439d3004efa1ab2c84899d2b52091bdfc6673b512146c050b2f46
 
 permissions:
   contents: read
