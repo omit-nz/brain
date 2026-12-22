@@ -959,17 +959,13 @@ pub fn create_dir_user_only(path: &Path) -> io::Result<()> {
 
 /// Writes `bytes` to `name` in `dir` whole, in a file that is this user's alone from before the
 /// first byte: `dir` is locked first, so the new file takes its one rule, and the file is locked
-/// again in its own name once in place. A failure leaves any file that was there as it was.
+/// again in its own name once in place. A failure before the new file is in place leaves any file
+/// that was there as it was; if only the last lock fails, the new file is in place, still this
+/// user's alone through its folder, and the error comes back.
 pub fn write_user_only(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     create_dir_user_only(dir)?;
     write_atomic(dir, Path::new(name), bytes, Privacy::Private)?;
     lock_to_user(&dir.join(name))
-}
-
-/// The SID of the user this process runs as, in its `S-1-5-...` form.
-#[cfg(windows)]
-pub fn current_user_sid() -> io::Result<String> {
-    acl::current_user_sid()
 }
 
 #[cfg(windows)]

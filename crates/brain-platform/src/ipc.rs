@@ -165,24 +165,17 @@ mod sys {
 
     impl Server {
         /// Listens on endpoint `name` for `data_dir`. A socket left by a dead server is replaced:
-        /// the caller holds the lock that says no other server is up.
+        /// the caller holds the lock that says no other server is up. The binds and drops of one
+        /// data folder's endpoints do not overlap, so none takes the shared folder from another
+        /// mid bind.
         pub fn bind(data_dir: &Path, name: &str) -> io::Result<Server> {
             check_name(name)?;
             let (socket, made_dir) = locate(data_dir, name);
-            // Another endpoint's server, dropping, takes away the shared folder once it is empty,
-            // which can be between making it here and binding in it: then it is made again.
-            let mut tries = 0;
-            let listener = loop {
-                tries += 1;
-                if let Some(dir) = &made_dir {
-                    private_dir(dir, true)?;
-                }
-                files::remove(&socket)?;
-                match UnixListener::bind(&socket) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound && tries < 3 => continue,
-                    bound => break bound?,
-                }
-            };
+            if let Some(dir) = &made_dir {
+                private_dir(dir, true)?;
+            }
+            files::remove(&socket)?;
+            let listener = UnixListener::bind(&socket)?;
             rustix::fs::chmod(&socket, rustix::fs::Mode::from_raw_mode(0o600))?;
             Ok(Server {
                 listener,
@@ -237,7 +230,12 @@ mod sys {
     /// finds one refusing beside a held lock would call the daemon busy for ever.
     pub fn clear(data_dir: &Path, name: &str) -> io::Result<()> {
         check_name(name)?;
-        files::remove(&locate(data_dir, name).0)
+        let (socket, made_dir) = locate(data_dir, name);
+        files::remove(&socket)?;
+        match made_dir {
+            Some(dir) => files::remove_empty_dir(&dir),
+            None => Ok(()),
+        }
     }
 
     /// Connects to endpoint `name` of `data_dir`, waiting at most `connect_timeout` for it to
@@ -346,7 +344,8 @@ mod sys {
     use crate::fs::{self as files, Privacy};
 
     /// Where the server of endpoint `name` publishes its pipe's name. The pipe's name is random
-    /// and the file is the user's alone, so no other user can know the name to take it first.
+    /// and the file is the user's alone, but any user can list the pipes that are open, and after
+    /// a crash the file still names a pipe nobody holds, which another user can then make.
     fn pipe_file(name: &str) -> String {
         format!("{name}.pipe")
     }
@@ -375,8 +374,7 @@ mod sys {
 
     pub struct Server {
         name: Vec<u16>,
-        /// Whether a read on this endpoint keeps the deadline it is given (`Stream::timed`).
-        timed: bool,
+        endpoint: String,
         published: std::path::PathBuf,
         descriptor: *mut core::ffi::c_void,
         first: bool,
@@ -410,7 +408,7 @@ mod sys {
             let pipe = format!("{}{}", pipe_prefix(endpoint), nonce());
             let mut server = Server {
                 name: wide(&pipe),
-                timed: endpoint != INFER,
+                endpoint: endpoint.to_string(),
                 published: data_dir.join(pipe_file(endpoint)),
                 descriptor,
                 first: true,
@@ -475,7 +473,7 @@ mod sys {
                 return Err(io::Error::last_os_error());
             }
             *waiting = Some(self.instance()?);
-            Ok(Stream::new(File::from(pipe), self.timed))
+            Ok(Stream::new(File::from(pipe), &self.endpoint))
         }
     }
 
@@ -497,16 +495,17 @@ mod sys {
     }
 
     impl Stream {
-        fn new(file: File, timed: bool) -> Stream {
+        /// A stream on `endpoint`. The one place that says which endpoints keep a read deadline.
+        fn new(file: File, endpoint: &str) -> Stream {
             Stream {
                 file,
-                timed,
+                timed: endpoint != INFER,
                 deadline_ms: AtomicU64::new(0),
             }
         }
 
         /// Gives up on a read that waits longer than `timeout`, on every endpoint but the
-        /// inference one. A write has no deadline: the pipe's buffer takes a message whole.
+        /// inference one. A write has no deadline: one past the 64 KiB buffer waits for the peer to read.
         pub fn set_io_timeout(&self, timeout: Duration) -> io::Result<()> {
             if self.timed {
                 let ms = u64::try_from(timeout.as_millis())
@@ -617,7 +616,7 @@ mod sys {
             if handle != INVALID_HANDLE_VALUE {
                 // SAFETY: a handle just opened, owned by no one else.
                 let file = File::from(unsafe { OwnedHandle::from_raw_handle(handle as _) });
-                let stream = Stream::new(file, endpoint != INFER);
+                let stream = Stream::new(file, endpoint);
                 stream
                     .set_io_timeout(io_timeout)
                     .map_err(ConnectError::Io)?;

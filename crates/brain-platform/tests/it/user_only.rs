@@ -1,9 +1,8 @@
 //! Files only this user can read, on a real temporary folder of the machine the tests run on.
-//! Copied from PR 393 at 8dad485a; whichever of the two merges second drops its copy.
 
 use std::path::Path;
 
-use brain_platform::fs::write_user_only;
+use brain_platform::fs::{lock_to_user, write_user_only};
 
 /// The rules on `path`: on Windows the SIDs its access list grants, whether that list ignores
 /// its folder's, and this user's SID; on Unix its mode.
@@ -80,4 +79,38 @@ fn a_user_only_file_and_its_folder_are_this_users_alone() {
     write_user_only(&dir, "key", b"second").unwrap();
     assert_mine(&dir.join("key"));
     assert_eq!(std::fs::read(dir.join("key")).unwrap(), b"second");
+}
+
+#[test]
+fn a_link_is_not_locked() {
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("target");
+    std::fs::write(&target, "x").unwrap();
+    let link = root.path().join("link");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    #[cfg(windows)]
+    if std::os::windows::fs::symlink_file(&target, &link).is_err() {
+        // Making a link needs developer mode or admin rights.
+        return;
+    }
+    assert!(lock_to_user(&link).is_err());
+}
+
+/// A file and a folder others could read become this user's alone.
+#[cfg(unix)]
+#[test]
+fn locking_takes_away_what_others_had() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("file");
+    let folder = root.path().join("folder");
+    std::fs::write(&file, "x").unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    lock_to_user(&file).unwrap();
+    lock_to_user(&folder).unwrap();
+    assert_mine(&file);
+    assert_mine(&folder);
 }

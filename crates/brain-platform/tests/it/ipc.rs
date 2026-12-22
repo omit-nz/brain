@@ -124,15 +124,23 @@ fn the_socket_is_for_its_owner_alone() {
     assert_eq!(mode & 0o777, 0o600);
 }
 
+/// The private folder under `/tmp` that a data folder too deep to bind in gets: this user's id
+/// and a 64-bit FNV-1a hash of the folder's canonical path. Older releases use the same name, so
+/// it is worked out here, not looked for.
 #[cfg(unix)]
-fn sockets_in_tmp() -> Vec<std::path::PathBuf> {
-    std::fs::read_dir("/tmp")
-        .unwrap()
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with("brain-"))
-        .map(|e| e.path().join("infer.sock"))
-        .filter(|p| p.exists())
-        .collect()
+fn private_folder(data_dir: &Path) -> std::path::PathBuf {
+    let path = data_dir.canonicalize().unwrap();
+    let digest = path
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+    std::path::PathBuf::from(format!(
+        "/tmp/brain-{}-{digest:016x}",
+        rustix::process::geteuid().as_raw()
+    ))
 }
 
 #[cfg(unix)]
@@ -144,10 +152,7 @@ fn a_data_folder_too_deep_for_a_socket_path_still_serves() {
     std::fs::create_dir_all(&deep).unwrap();
     assert!(deep.join("infer.sock").as_os_str().len() > 104);
 
-    let before = sockets_in_tmp();
-    // A socket some other test binds in /tmp meanwhile is not this one's private folder.
-    let neighbour = tempfile::tempdir_in("/tmp").unwrap();
-    let _neighbour = Server::bind(neighbour.path(), INFER).unwrap();
+    let folder = private_folder(&deep);
     let server = Server::bind(&deep, INFER).unwrap();
     let (done, hold) = std::sync::mpsc::channel::<()>();
     let serving = thread::spawn(move || {
@@ -161,14 +166,9 @@ fn a_data_folder_too_deep_for_a_socket_path_still_serves() {
     write_frame(&mut stream, b"far down").unwrap();
     assert_eq!(read_frame(&mut stream).unwrap(), b"far down");
 
-    let private: Vec<_> = sockets_in_tmp()
-        .into_iter()
-        .filter(|p| !before.contains(p))
-        .collect();
-    assert_eq!(private.len(), 1, "{private:?}");
-    let folder = private[0].parent().unwrap();
+    assert!(folder.join("infer.sock").exists(), "{}", folder.display());
     assert_eq!(
-        std::fs::metadata(folder).unwrap().permissions().mode() & 0o777,
+        std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777,
         0o700
     );
     // The thread owned the server, so its end is the server dropping.
@@ -284,5 +284,93 @@ fn an_endpoint_name_is_lowercase_letters_alone() {
     for bad in ["", "Infer", "in/fer", "../x", "a b"] {
         assert!(Server::bind(dir.path(), bad).is_err(), "{bad:?}");
         assert!(connect(dir.path(), bad, CONNECT, IO).is_err(), "{bad:?}");
+        assert!(
+            brain_platform::ipc::clear(dir.path(), bad).is_err(),
+            "{bad:?}"
+        );
     }
+}
+
+/// The control endpoint keeps a read deadline, which on Windows is its own read path. An answer
+/// that comes late and larger than one pipe buffer arrives whole, and a peer that closes after
+/// half a frame is the end of the stream, not a timeout.
+#[test]
+fn a_control_answer_comes_whole_and_a_closed_peer_is_an_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Arc::new(Server::bind(dir.path(), CONTROL).unwrap());
+    let answer: Vec<u8> = (0..200 * 1024).map(|i| (i % 251) as u8).collect();
+    let sent = answer.clone();
+    let accepting = Arc::clone(&server);
+    let serving = thread::spawn(move || {
+        let mut whole = accepting.accept().unwrap();
+        read_frame(&mut whole).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        write_frame(&mut whole, &sent).unwrap();
+        let mut half = accepting.accept().unwrap();
+        read_frame(&mut half).unwrap();
+        half.write_all(&100u32.to_le_bytes()).unwrap();
+        half.write_all(&[7u8; 50]).unwrap();
+    });
+    let mut stream = connect(dir.path(), CONTROL, Duration::from_secs(2), IO).unwrap();
+    write_frame(&mut stream, b"ask").unwrap();
+    assert!(read_frame(&mut stream).unwrap() == answer);
+    let mut cut = connect(dir.path(), CONTROL, Duration::from_secs(2), IO).unwrap();
+    write_frame(&mut cut, b"ask").unwrap();
+    serving.join().unwrap();
+    let err = read_frame(&mut cut).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof, "{err:?}");
+}
+
+/// The inference endpoint keeps the Windows behaviour it had before endpoints had names: its
+/// reads wait for the answer, whatever timeout its client passes.
+#[cfg(windows)]
+#[test]
+fn the_infer_pipe_still_waits_past_its_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::bind(dir.path(), INFER).unwrap();
+    let serving = thread::spawn(move || {
+        let mut stream = server.accept().unwrap();
+        read_frame(&mut stream).unwrap();
+        thread::sleep(Duration::from_millis(300));
+        write_frame(&mut stream, b"late").unwrap();
+    });
+    let mut stream = connect(
+        dir.path(),
+        INFER,
+        Duration::from_secs(2),
+        Duration::from_millis(50),
+    )
+    .unwrap();
+    write_frame(&mut stream, b"ask").unwrap();
+    assert_eq!(read_frame(&mut stream).unwrap(), b"late");
+    serving.join().unwrap();
+}
+
+/// Clearing one endpoint takes only its own socket, and the shared folder under `/tmp` only once
+/// nothing else is in it.
+#[test]
+fn clearing_one_endpoint_leaves_the_other() {
+    let root = tempfile::tempdir().unwrap();
+    let deep = root.path().join("a".repeat(60)).join("b".repeat(60));
+    std::fs::create_dir_all(&deep).unwrap();
+    // A dead inference server leaves its socket.
+    std::mem::forget(Server::bind(&deep, INFER).unwrap());
+    let control = Arc::new(Server::bind(&deep, CONTROL).unwrap());
+    brain_platform::ipc::clear(&deep, INFER).unwrap();
+    let accepting = Arc::clone(&control);
+    let serving = thread::spawn(move || {
+        let mut stream = accepting.accept().unwrap();
+        let frame = read_frame(&mut stream).unwrap();
+        write_frame(&mut stream, &frame).unwrap();
+    });
+    let mut stream = connect(&deep, CONTROL, Duration::from_secs(2), IO).unwrap();
+    write_frame(&mut stream, b"still here").unwrap();
+    assert_eq!(read_frame(&mut stream).unwrap(), b"still here");
+    serving.join().unwrap();
+    drop(stream);
+    drop(Arc::into_inner(control).unwrap());
+    std::mem::forget(Server::bind(&deep, INFER).unwrap());
+    brain_platform::ipc::clear(&deep, INFER).unwrap();
+    #[cfg(unix)]
+    assert!(!private_folder(&deep).exists());
 }
