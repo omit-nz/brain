@@ -2,6 +2,7 @@
 # Stage the ONNX Runtime library ll-core loads, from NuGet's Microsoft.ML.OnnxRuntime package.
 # GitHub's microsoft/onnxruntime releases have returned 404 since 2026-11-18, and ll-core's own
 # download points there. One package carries every platform's library; its SHA-256 is pinned here.
+# Its LICENSE and ThirdPartyNotices.txt are staged beside the library, as they are in the package.
 #
 # Needs curl and python3.
 #
@@ -35,6 +36,9 @@ fi
 
 out="$dir/$(basename "$member")"
 # Python reads the zip, since Git Bash on the 20261207 Windows runner image has no unzip.
-python3 -c 'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' "$pkg" "$member" >"$out"
-[ -s "$out" ] || { echo "fetch-ort.sh: $member missing from the package" >&2; exit 1; }
+for part in "$member" LICENSE ThirdPartyNotices.txt; do
+  to="$dir/$(basename "$part")"
+  python3 -c 'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' "$pkg" "$part" >"$to"
+  [ -s "$to" ] || { echo "fetch-ort.sh: $part missing from the package" >&2; exit 1; }
+done
 echo "$out"

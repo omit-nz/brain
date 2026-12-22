@@ -43,6 +43,7 @@ jobs:
           esac
           lib=$(scripts/fetch-ort.sh "$target" "$RUNNER_TEMP/ort")
           echo "ORT_DYLIB_PATH=$lib" >>"$GITHUB_ENV"
+          echo "TARGET=$target" >>"$GITHUB_ENV"
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo nextest run --workspace --locked
@@ -55,14 +56,13 @@ jobs:
           cargo tree --locked --color never -p brain -e normal,features -i rustls |
             grep -F 'rustls feature "prefer-post-quantum"' >/dev/null
       - run: cargo test --doc --workspace --locked
-      # The release's own step, against this runner's Visual Studio.
-      - if: matrix.os == 'windows-2025'
+      # The release's own step, on Windows against this runner's Visual Studio. It refuses a file
+      # with no notice.
+      - name: Pack as the release does
         run: |
-          dir="$RUNNER_TEMP/runtime-check"
-          mkdir -p "$dir/lib"
-          cp target/debug/brain.exe "$dir/"
-          cp "$ORT_DYLIB_PATH" "$dir/lib/"
-          python3 -I scripts/windows-runtime.py "$dir"
+          exe=brain
+          if [ "$TARGET" = x86_64-pc-windows-msvc ]; then exe=brain.exe; fi
+          scripts/pack-release.sh "$TARGET" "target/debug/$exe" "$RUNNER_TEMP/packed"
 
   # brain.pkg, unsigned, built from pkg/ and installed the way a person installs it: into the
   # runner's own home, with no admin password.
@@ -77,14 +77,17 @@ jobs:
         run: |
           set -euo pipefail
           release="$RUNNER_TEMP/brain-0.0.1"
-          mkdir -p "$release/lib"
-          cp target/debug/brain "$release/"
+          scripts/pack-release.sh aarch64-apple-darwin target/debug/brain "$release"
           scripts/build-pkg.sh "$release" 0.0.1 "$RUNNER_TEMP/brain.pkg"
           pkgutil --expand "$RUNNER_TEMP/brain.pkg" "$RUNNER_TEMP/expanded"
           if lsbom "$RUNNER_TEMP/expanded/brain-component.pkg/Bom" | grep -q '/\._'; then
             echo "the payload carries ._ files" >&2
             exit 1
           fi
+          # As the release's verify job reads what brain.pkg installs.
+          pkgutil --expand-full "$RUNNER_TEMP/brain.pkg" "$RUNNER_TEMP/pkg"
+          python3 -I scripts/check-notices.py files \
+            "$RUNNER_TEMP/pkg/brain-component.pkg/Payload/Library/Application Support/nz.omit.brain/bin/brain-current"
           installer -pkg "$RUNNER_TEMP/brain.pkg" -target CurrentUserHomeDirectory
           "$HOME/.local/bin/brain" --version
           test "$("$HOME/.local/bin/brain" install-dir)" = "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"
@@ -118,6 +121,18 @@ jobs:
           cd crates/brain-usage
           worker-build --release
           test -f build/index.js
+
+  # The notices of the crates compiled into brain, for all three release targets.
+  notices:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Every crate compiled in has its notice
+        run: python3 -I scripts/check-notices.py crates
+      - name: The committed notices are what cargo-about writes
+        run: scripts/crate-notices.sh check
 
   # A version that does not match its commits is refused before it can be tagged; release.yml
   # asks again of the tag.
@@ -158,6 +173,7 @@ jobs:
       - run: bash scripts/install.test.sh
       - run: bash scripts/fetch-ort.test.sh
       - run: python3 -I scripts/windows-runtime.test.py
+      - run: python3 -I scripts/check-notices.test.py
       - run: bash scripts/upgrade-check.test.sh
       - run: npm ci --ignore-scripts --prefix mcpb/tool
       - run: bash scripts/verify-mcpb.test.sh

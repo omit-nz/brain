@@ -4,6 +4,36 @@ Copyright 2026 omit
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 The omit name and marks are not licensed.
 
+Each release archive, brain.pkg and the .mcpb hold brain, which builds in:
+
+- Rust crates, among them AWS-LC, sais-lite and esaxx. THIRD-PARTY-CRATES.txt lists every one with
+  its licence and its copyright lines.
+- option-ext 0.2.0, by Simon Ochsenreither, under the Mozilla Public License 2.0, the text in
+  THIRD-PARTY-CRATES.txt. Its source code is at https://crates.io/crates/option-ext/0.2.0 and
+  https://github.com/soc/option-ext. brain does not change it.
+- the Rust standard library, under the licences in COPYRIGHT-library.html.
+- SQLite, which is in the public domain. https://www.sqlite.org/copyright.html
+- the reranker model ms-marco-MiniLM-L-6-v2 and its tokenizer, Apache License 2.0, the text in
+  LICENSE, published at https://huggingface.co/cross-encoder/ms-marco-MiniLM-L-6-v2 and taken in the
+  ONNX form of https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2. It is trained from MiniLM, by
+  Microsoft, under the MIT License below.
+  https://huggingface.co/microsoft/MiniLM-L12-H384-uncased
+
+Each release archive and brain.pkg also hold, in lib, ONNX Runtime, unmodified but for a signature
+on macOS, under the MIT License in lib/LICENSE:
+
+Copyright (c) Microsoft Corporation
+https://github.com/microsoft/onnxruntime
+
+What it builds in is named in lib/ThirdPartyNotices.txt. Both files are as Microsoft packs them.
+
+The Windows archive also holds four files of the Microsoft Visual C++ runtime, unmodified:
+msvcp140.dll, msvcp140_1.dll, vcruntime140.dll and vcruntime140_1.dll. They are Microsoft's, not
+under the Apache License: they are "Distributable Code" of Visual Studio, under the Microsoft
+Software License Terms for Visual Studio.
+https://aka.ms/VisualStudioLicenses
+https://aka.ms/vs/18/redistribution
+
 brain-meet (plugins/meet) builds in:
 
 - FluidAudio, by Fluid Inference, Apache License 2.0.

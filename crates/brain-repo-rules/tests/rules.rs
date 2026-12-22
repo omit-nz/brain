@@ -993,6 +993,56 @@ fn a_release_that_skips_the_upgrade_check_is_found() {
     }
 }
 
+/// A release is verified only when every crate built in and every asset a person gets has passed
+/// the notice check, in a step that cannot be passed over.
+fn ships_with_its_notices(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let job = &docs[0]["jobs"]["verify"];
+    let runs: Vec<&str> = job["steps"]
+        .as_vec()
+        .into_iter()
+        .flatten()
+        .filter(|s| s["if"].is_badvalue() && s["continue-on-error"].is_badvalue())
+        .filter_map(|s| s["run"].as_str())
+        .collect();
+    if !job["if"].is_badvalue() {
+        return Err("the verify job can be passed over".into());
+    }
+    for check in [
+        "python3 -I ../scripts/check-notices.py crates\n",
+        "python3 -I ../scripts/check-notices.py files ./*.tar.gz ./*.mcpb \\\n  \"pkg/brain-component.pkg/Payload/Library/Application Support/nz.omit.brain/bin/brain-current\"\n",
+    ] {
+        if !runs.iter().any(|run| run.contains(check)) {
+            return Err(format!("verify does not run {check}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_release_ships_with_its_notices() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert_eq!(ships_with_its_notices(&workflow), Ok(()));
+}
+
+#[test]
+fn a_release_that_skips_a_notice_check_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    for (from, to) in [
+        (
+            "check-notices.py crates\n",
+            "check-notices.py crates || true\n",
+        ),
+        ("files ./*.tar.gz ./*.mcpb", "files ./*.tar.gz"),
+        ("bin/brain-current\"\n", "bin/brain-current\" || true\n"),
+        ("  verify:\n", "  verify:\n    if: false\n"),
+    ] {
+        assert!(workflow.contains(from), "nothing to plant on: {from}");
+        let planted = workflow.replace(from, to);
+        assert!(ships_with_its_notices(&planted).is_err(), "{to} passed");
+    }
+}
+
 #[test]
 fn a_release_is_drafted_with_notes() {
     let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
