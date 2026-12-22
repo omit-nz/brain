@@ -82,7 +82,7 @@ pub(crate) struct Reply {
 pub(crate) enum Fault {
     /// No answer came back.
     Unreached(String),
-    /// One came back and could not be read: too large, or not text.
+    /// One came back and could not be read: too large, or broken off before its end.
     Unread(String),
 }
 
@@ -129,6 +129,8 @@ impl Transport for Http {
 }
 
 /// An answer's body, read up to `BODY_MOST` and refused past it, so a huge answer is never held.
+/// Bytes that are not text become U+FFFD, so the status still decides what the answer is (a 429
+/// whose body is not text is still waited for).
 pub(super) fn body_of(from: impl std::io::Read) -> Result<String, String> {
     use std::io::Read;
     let mut bytes = Vec::new();
@@ -137,11 +139,11 @@ pub(super) fn body_of(from: impl std::io::Read) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     if bytes.len() > BODY_MOST {
         return Err(format!(
-            "Zernio's answer was too large to read (over {} MB)",
+            "it was too large to read (over {} MB)",
             BODY_MOST >> 20
         ));
     }
-    String::from_utf8(bytes).map_err(|_| "Zernio's answer was not text".to_string())
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// What is said of a list that runs on past `MOST_PAGES`, or gives a cursor it gave before.
@@ -445,17 +447,11 @@ impl<'a> Client<'a> {
                 Some(Cursor {
                     more: Some(false), ..
                 }) => return Ok(Answer::Ready(all)),
-                // More with no cursor to them, or a cursor with no word of more: brain cannot
-                // tell where the list ends.
-                Some(Cursor {
-                    more: Some(true), ..
-                })
-                | Some(Cursor {
-                    next: Some(_),
-                    more: None,
-                }) => return Err(unread_pages("native posts")),
-                Some(Cursor { .. }) | None if full => return Err(unsaid("native posts")),
-                Some(Cursor { .. }) | None => return Ok(Answer::Ready(all)),
+                // A pagination that says neither that there is no more nor where to go on: brain
+                // cannot tell where the list ends, short page or full.
+                Some(_) => return Err(unread_pages("native posts")),
+                None if full => return Err(unsaid("native posts")),
+                None => return Ok(Answer::Ready(all)),
             }
         }
         Err(no_end("native posts"))

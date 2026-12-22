@@ -150,7 +150,7 @@ fn a_pull_cut_short_never_replaces_a_fuller_note() {
         &fake().on("/analytics?postId=p2", 200, P1_NUMBERS),
         &chosen(),
     );
-    assert_eq!(all.read, 4);
+    assert_eq!(all.read, super::tests::ALL_READ);
     assert!(matches!(
         save(vault.path(), &all).unwrap(),
         Saved::Written(_)

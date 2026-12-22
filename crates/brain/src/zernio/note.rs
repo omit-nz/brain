@@ -1,8 +1,8 @@
 //! The week's note as text, and when it may replace the one already there. A pull never replaces
 //! a note that holds more numbers than it read, whatever the cause (Zernio still counting, no
 //! data, its quota, a busy or refused answer, a failed read, a post taken down or deleted, an
-//! account gone or another account's key): the frontmatter says how many rows hold numbers, so
-//! the next pull can tell.
+//! account gone, another account's key, a metric no longer given): the frontmatter says how many
+//! numbers the note holds, each filled cell counted, so the next pull can tell.
 
 use std::path::Path;
 
@@ -15,7 +15,8 @@ use crate::import::provider::{Outcome, Rendered, id_of, note, write};
 
 /// How much of a post's text the note shows.
 const EXCERPT: usize = 60;
-/// The frontmatter key that holds how many rows hold numbers: what the next pull reads back.
+/// The frontmatter key that holds how many numbers the rows hold, each filled cell (a 0 among
+/// them, no data not): what the next pull reads back.
 const READ: &str = "numbers_read";
 
 /// An account as the note lists it, its name already redacted and on one line.

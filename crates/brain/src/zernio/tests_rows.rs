@@ -11,8 +11,8 @@ use super::client::Client;
 use super::note::Saved;
 use super::pull::{Ask, Got, Pulled, Week, pull};
 use super::tests::{
-    API, Fake, N1_NUMBERS, NATIVE_IG, NONE_V2, P1_NUMBERS, POSTS_1, chosen, fake, note_text, run,
-    save, test_key,
+    ALL_READ, API, Fake, N1_NUMBERS, NATIVE_IG, NONE_V2, P1_NUMBERS, POSTS_1, chosen, fake,
+    note_text, run, save, test_key,
 };
 
 const PAGE_1: &str = "/posts?limit=100&page=1&includeHidden=true";
@@ -180,7 +180,7 @@ fn counted_week() -> (tempfile::TempDir, std::path::PathBuf, String) {
         &fake().on("/analytics?postId=p2", 200, P1_NUMBERS),
         &chosen(),
     );
-    assert_eq!(full.read, 4, "{:?}", full.rows);
+    assert_eq!(full.read, ALL_READ, "{:?}", full.rows);
     assert!(matches!(
         save(vault.path(), &full).unwrap(),
         Saved::Written(_)
@@ -208,13 +208,13 @@ fn a_native_post_deleted_in_the_app_never_loses_its_numbers() {
     );
     let p = run(&t, &chosen());
     assert!(p.rows.iter().all(|r| r.post != "n1"), "{:?}", p.rows);
-    assert_eq!(p.read, 3);
+    assert_eq!(p.read, ALL_READ - 3);
     assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
 
 #[test]
-fn a_key_for_another_account_never_replaces_a_counted_week() {
+fn another_account_with_fewer_numbers_never_replaces_a_counted_week() {
     let (vault, path, before) = counted_week();
     // Another Zernio account with the same Instagram and YouTube accounts connected, and none of
     // the posts booked in the first: every row it has is read.
@@ -222,7 +222,7 @@ fn a_key_for_another_account_never_replaces_a_counted_week() {
         .on(PAGE_1, 200, r#"{"posts":[],"pagination":{"pages":1}}"#)
         .on("/analytics?postId=n_dup", 200, N1_NUMBERS);
     let p = run(&t, &chosen());
-    assert!(p.read < 4 && p.read > 0, "{:?}", p.rows);
+    assert!(p.read < ALL_READ && p.read > 0, "{:?}", p.rows);
     assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
@@ -247,4 +247,25 @@ fn a_note_holding_no_numbers_is_replaced_by_any_pull() {
         Saved::Written(_)
     ));
     assert_ne!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+#[test]
+fn a_row_that_lost_a_metric_never_replaces_a_fuller_one() {
+    let (vault, path, before) = counted_week();
+    // Every row read again, and Instagram no longer gives p1's saves.
+    let fewer = P1_NUMBERS.replace(r#""saves":7,"#, "");
+    let t =
+        fake()
+            .on("/analytics?postId=p1", 200, &fewer)
+            .on("/analytics?postId=p2", 200, P1_NUMBERS);
+    let p = run(&t, &chosen());
+    assert!(
+        p.rows.iter().all(|r| matches!(r.got, Got::Numbers(_))),
+        "{:?}",
+        p.rows
+    );
+    assert_eq!(p.read, ALL_READ - 1);
+    assert!(p.lines[0].ends_with("numbers for 4 rows."), "{:?}", p.lines);
+    assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }

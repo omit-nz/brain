@@ -126,7 +126,7 @@ pub(crate) struct Pulled {
     pub note: Option<Rendered>,
     pub lines: Vec<String>,
     pub rows: Vec<Row>,
-    /// How many rows hold numbers.
+    /// How many numbers the rows hold: each metric filled, a 0 among them.
     pub read: usize,
 }
 
@@ -207,12 +207,25 @@ pub(crate) fn posts_in<'r>(rows: impl IntoIterator<Item = &'r Row>) -> usize {
 pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     let key = ask.client.key;
     let hide = |s: &str| redact(s, key);
-    // A key Zernio refuses is one to replace: said with the way to do it.
+    // On accounts and booked posts a 401 is the key, and a 403 a right the key lacks: said with
+    // the way to each.
     let fail = |e: super::client::Error| match e {
-        Error::Status {
-            status: 401 | 403, ..
-        } => anyhow::anyhow!(
+        Error::Status { status: 401, .. } => anyhow::anyhow!(
             "{}; Zernio did not accept the key, so run brain feed zernio connect again",
+            hide(&e.to_string())
+        ),
+        Error::Status { status: 403, .. } => anyhow::anyhow!(
+            "{}; the key may lack a right brain needs, so run brain feed zernio connect with a \
+             key that has it",
+            hide(&e.to_string())
+        ),
+        e => anyhow::anyhow!(hide(&e.to_string())),
+    };
+    // On native posts a 401 is one social account to reconnect inside Zernio, and a 403 the
+    // platform refusing: Zernio's own words stand.
+    let native_fail = |e: super::client::Error| match e {
+        Error::Status { status: 401, .. } => anyhow::anyhow!(
+            "{}; that account may need reconnecting in Zernio",
             hide(&e.to_string())
         ),
         e => anyhow::anyhow!(hide(&e.to_string())),
@@ -295,7 +308,12 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     }
     let mut undated = 0;
     for account in accounts.iter().filter(|a| read_platform(&a.platform)) {
-        for post in ready!(ask.client.external_posts(&account.id).map_err(fail)?, hide) {
+        for post in ready!(
+            ask.client
+                .external_posts(&account.id)
+                .map_err(native_fail)?,
+            hide
+        ) {
             let is_booked = booked.contains(&post.id)
                 || post
                     .platform_post_id
@@ -398,13 +416,24 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     }
     // By time; at the same moment a booked post before a native one, then by id.
     rows.sort_by(|a, b| (a.at, a.origin.word(), &a.post).cmp(&(b.at, b.origin.word(), &b.post)));
-    let read = rows
+    let numbered = rows
         .iter()
         .filter(|r| matches!(r.got, Got::Numbers(_)))
         .count();
+    // Every filled cell, a 0 among them: a row that lost one metric holds fewer numbers.
+    let read: usize = rows
+        .iter()
+        .map(|r| match &r.got {
+            Got::Numbers(n) => [n.likes, n.comments, n.views, n.reach, n.saves]
+                .iter()
+                .filter(|m| m.is_some())
+                .count(),
+            _ => 0,
+        })
+        .sum();
     let label = ask.week.label();
     let mut lines = vec![format!(
-        "Zernio, week {label}: {} posts this week, numbers for {read} rows.",
+        "Zernio, week {label}: {} posts this week, numbers for {numbered} rows.",
         posts_in(&rows)
     )];
     if let Some(at) = &cut.quota {

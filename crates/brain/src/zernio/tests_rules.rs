@@ -12,7 +12,7 @@ use super::note::Saved;
 use super::pull::{Ask, Got, Week, pull};
 use super::tests::save;
 use super::tests::{
-    ACCOUNTS, API, Fake, P1_NUMBERS, POSTS_1, chosen, fake, note_text, run, test_key,
+    ACCOUNTS, ALL_READ, API, Fake, P1_NUMBERS, POSTS_1, chosen, fake, note_text, run, test_key,
 };
 
 /// A pull with every post's numbers in: p1 on two platforms, p2 and n1.
@@ -24,7 +24,7 @@ fn full() -> Fake {
 fn vault_with_full_note() -> (tempfile::TempDir, std::path::PathBuf, String) {
     let vault = tempfile::tempdir().unwrap();
     let p = run(&full(), &chosen());
-    assert_eq!(p.read, 4, "{:?}", p.rows);
+    assert_eq!(p.read, ALL_READ, "{:?}", p.rows);
     assert!(matches!(save(vault.path(), &p).unwrap(), Saved::Written(_)));
     let path = vault.path().join("feeds/zernio/2026-W51.md");
     let text = std::fs::read_to_string(&path).unwrap();
@@ -100,7 +100,7 @@ fn an_equal_pull_refreshes_the_note() {
         .on("/posts?limit=100&page=1&includeHidden=true", 200, &more)
         .on("/analytics?postId=p9", 202, "{}");
     let p = run(&t, &chosen());
-    assert_eq!(p.read, 4);
+    assert_eq!(p.read, ALL_READ);
     assert!(matches!(save(vault.path(), &p).unwrap(), Saved::Written(_)));
     let after = std::fs::read_to_string(&path).unwrap();
     assert_ne!(after, before);
@@ -184,6 +184,13 @@ fn refused_once(status: u16) {
         "{}",
         note_text(&p)
     );
+    // A refused pull reads fewer numbers than a full one, and keeps the full note.
+    let vault = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        save(vault.path(), &run(&full(), &chosen())).unwrap(),
+        Saved::Written(_)
+    ));
+    assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
 }
 
 #[test]

@@ -205,6 +205,10 @@ pub(super) const N1_NUMBERS: &str = r#"{"postId":"n1","status":"published","sync
  "platformAnalytics":[{"platform":"instagram","status":"published","syncStatus":"synced",
   "accountId":"acc_ig","analytics":{"likes":30,"comments":2,"reach":400}}]}"#;
 
+/// The numbers a pull with every post read holds, each filled cell: p1 on Instagram 4 (no
+/// views), p1 on YouTube 3 (no reach or saves), p2 4, n1 3.
+pub(super) const ALL_READ: usize = 14;
+
 pub(super) fn fake() -> Fake {
     Fake::default()
         .on("/accounts", 200, ACCOUNTS)
