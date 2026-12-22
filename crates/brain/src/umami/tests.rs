@@ -45,6 +45,22 @@ pub(super) const SOURCES: &str = r#"[{"x":"example.com","y":9},{"x":"search.exam
 pub(super) const WEEK_FROM: i64 = 1_797_206_400_000;
 pub(super) const WEEK_TO: i64 = 1_797_811_199_999;
 
+/// When a test connect is made, and the overview it asks for: the minute before.
+pub(super) const CONNECTED_AT: jiff::Timestamp = jiff::Timestamp::constant(1_797_811_200, 0);
+
+pub(super) fn overview_url() -> String {
+    overview_at(BASE)
+}
+
+/// The overview a connect asks of the Umami at `base`.
+pub(super) fn overview_at(base: &str) -> String {
+    let to = CONNECTED_AT.as_millisecond();
+    format!(
+        "{base}/api/websites/{SITE}/stats?startAt={}&endAt={to}",
+        to - super::OVERVIEW_SPAN_MS
+    )
+}
+
 pub(super) fn stats_url() -> String {
     format!("{BASE}/api/websites/{SITE}/stats?startAt={WEEK_FROM}&endAt={WEEK_TO}")
 }
@@ -117,6 +133,7 @@ pub(super) fn fake() -> Fake {
     Fake::default()
         .on(&format!("{BASE}/api/share/{CODE}"), 200, &share_body())
         .on(&stats_url(), 200, STATS)
+        .on(&overview_url(), 200, STATS)
         .on(&metric_url("path"), 200, PATHS)
         .on(&metric_url("referrer"), 200, SOURCES)
 }

@@ -1086,7 +1086,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Feed {
             from: FeedFrom::Umami { action },
         } => match action {
-            UmamiAction::Connect => umami::run_connect(dirs),
+            UmamiAction::Connect => umami::run_connect(dirs, clock.now()),
             UmamiAction::Pull { week } => umami::run_pull(dirs, clock.as_ref(), week),
         },
         Command::Import {

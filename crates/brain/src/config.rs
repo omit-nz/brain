@@ -130,13 +130,28 @@ impl HoursConfig {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FeedConfig {
+    /// A feed not set up writes no section of its own.
+    #[serde(skip_serializing_if = "ZernioConfig::is_default")]
     pub zernio: ZernioConfig,
+    #[serde(skip_serializing_if = "UmamiConfig::is_default")]
     pub umami: UmamiConfig,
 }
 
 impl FeedConfig {
     fn is_default(&self) -> bool {
         *self == FeedConfig::default()
+    }
+}
+
+impl ZernioConfig {
+    fn is_default(&self) -> bool {
+        *self == ZernioConfig::default()
+    }
+}
+
+impl UmamiConfig {
+    fn is_default(&self) -> bool {
+        *self == UmamiConfig::default()
     }
 }
 

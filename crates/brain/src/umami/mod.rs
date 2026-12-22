@@ -12,6 +12,8 @@ mod tests;
 #[cfg(test)]
 mod tests_connect;
 #[cfg(test)]
+mod tests_more;
+#[cfg(test)]
 mod tests_pull;
 
 use std::fmt;
@@ -35,6 +37,8 @@ const WORDS: Words = Words {
 };
 /// Pages the person may name.
 const MOST_PAGES: usize = 20;
+/// The span `connect` asks the overview for, to see that the share shows it: the last minute.
+pub(crate) const OVERVIEW_SPAN_MS: i64 = 60_000;
 
 /// A share link, `https://<host>[/<path>]/share/<code>`. It shows as `Link(..)`, and its buffer
 /// is zeroed when dropped.
@@ -53,8 +57,10 @@ impl fmt::Debug for Link {
 
 impl Link {
     /// The link as typed or copied from the open share page: the code ends at the next `/`,
-    /// `?` or `#`, and only the link up to there is kept. A host that a client could read another
-    /// way than it is shown is refused.
+    /// `?` or `#`, and only the link up to there is kept. A host that the HTTP client reads
+    /// another way than it is typed (in lower case) is refused, and so is a path with `/share/`
+    /// twice or with a slash just before it, so the code is the one part brain keeps out of what
+    /// it says.
     pub(crate) fn parse(line: &str) -> anyhow::Result<Link> {
         let text = line.trim();
         anyhow::ensure!(!text.is_empty(), "no link was given");
@@ -76,10 +82,9 @@ impl Link {
         let code = tail.split(['/', '?', '#']).next().unwrap_or_default();
         anyhow::ensure!(
             share > "https://".len()
-                && !host.is_empty()
-                && host
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b".-_:[]".contains(&b))
+                && client::host_as_typed(text, host)
+                && head.matches("/share/").count() == 1
+                && !text[..share].ends_with('/')
                 && !text[..share].contains('\\')
                 && !code.is_empty()
                 && code
@@ -178,6 +183,8 @@ fn pages(answer: &str, link: &Link) -> anyhow::Result<Vec<String>> {
             out.push(page);
         }
     }
+    // Only commas is no answer either.
+    anyhow::ensure!(!out.is_empty(), "type the pages to always show, or none");
     anyhow::ensure!(out.len() <= MOST_PAGES, "name at most {MOST_PAGES} pages");
     Ok(out)
 }
@@ -189,6 +196,7 @@ pub(crate) fn connect(
     dirs: &Dirs,
     transport: &dyn Transport,
     secrets: &dyn Secrets,
+    now: jiff::Timestamp,
     input: &mut dyn Input,
     out: &mut dyn Write,
 ) -> anyhow::Result<Vec<String>> {
@@ -212,8 +220,13 @@ pub(crate) fn connect(
         transport,
         link: &link,
     };
-    // Its errors have the link, the code and the token out already.
-    client.share().map_err(|e| before.stopped(&WORDS, e))?;
+    // Its errors have the link, the code and the token out already. A share that does not show
+    // the overview is refused here, before it replaces a link that works: every pull would fail.
+    let share = client.share().map_err(|e| before.stopped(&WORDS, e))?;
+    let to = now.as_millisecond();
+    client
+        .stats(&share, (to - OVERVIEW_SPAN_MS, to))
+        .map_err(|e| before.stopped(&WORDS, e))?;
     writeln!(
         out,
         "Umami at {host} shares one website. Pages to always show, such as /thank-you, apart by \
@@ -246,12 +259,13 @@ pub(crate) fn connect(
 }
 
 /// `brain feed umami connect`.
-pub(crate) fn run_connect(dirs: &Dirs) -> anyhow::Result<()> {
+pub(crate) fn run_connect(dirs: &Dirs, now: jiff::Timestamp) -> anyhow::Result<()> {
     Config::load(dirs)?;
     connect(
         dirs,
         &client::Http::new()?,
         &SystemSecrets(&crate::feed::System(dirs)),
+        now,
         &mut Typed,
         &mut io::stdout(),
     )?;
@@ -341,12 +355,6 @@ pub(crate) fn pull_and_save(
         me: &config.me,
     })?;
     crate::feed::save_and_say(dirs, &vault, &rendered, out, index, |root| {
-        if let Some(kept) = note::kept(root, &rendered.rel, &read) {
-            return Ok(Err(kept));
-        }
-        Ok(Ok(crate::import::provider::write(
-            root,
-            std::slice::from_ref(&rendered),
-        )?))
+        note::save(root, &rendered, &read)
     })
 }

@@ -509,7 +509,7 @@ fn a_week_of_zeros_never_replaces_a_note_with_visits() {
     assert!(
         ran.said.contains(
             "2026-W51.md: kept as it was; it holds more page views than this pull read; to take \
-             this pull, move or delete the note and pull again"
+             this pull instead, delete the note and pull again, and lines you added to it go too"
         ),
         "{}",
         ran.said
@@ -547,7 +547,10 @@ fn another_sites_pull_keeps_the_first_note() {
         ran.said
     );
     assert!(
-        ran.said.contains("move or delete the note and pull again"),
+        ran.said.contains(
+            "to take this pull instead, delete the note and pull again, and lines you added to \
+             it go too"
+        ),
         "{}",
         ran.said
     );

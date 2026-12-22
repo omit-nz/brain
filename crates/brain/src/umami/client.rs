@@ -135,14 +135,14 @@ pub(crate) struct Client<'a> {
 }
 
 impl Client<'_> {
-    /// `text` with the link, its code and `token` taken out.
+    /// `text` with the link, `token` and the link's code taken out, the token before the code,
+    /// so a token that holds the code is still found whole.
     pub(crate) fn hide(&self, text: &str, token: Option<&str>) -> String {
         let mut text = text.replace(self.link.text(), "[link]");
-        text = text.replace(self.link.code(), "[code]");
         if let Some(t) = token.filter(|t| !t.is_empty()) {
             text = text.replace(t, "[token]");
         }
-        text
+        text.replace(self.link.code(), "[code]")
     }
 
     fn call(&self, url: &str, share: Option<&Share>) -> Result<Value, Error> {
@@ -170,6 +170,10 @@ impl Client<'_> {
         let v = self.call(&url, None)?;
         let text = |k: &str| v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
         // A share for a link, a pixel or a board is not a website's, though the first two name one.
+        // An answer with neither a website nor a token is not a share brain can read, old or new.
+        if text("websiteId").is_none() && text("token").is_none() {
+            return Err(Error::Shape("it gave neither a website nor a token".into()));
+        }
         let kind = v.get("shareType").ok_or(Error::OldUmami)?;
         let site = kind.as_u64() == Some(1);
         let website = text("websiteId")
@@ -223,7 +227,9 @@ impl Client<'_> {
         let rows = v
             .as_array()
             .ok_or(Error::Shape("a metric is not a list".into()))?;
+        // Never more than asked for, whatever the server sends.
         rows.iter()
+            .take(LIMIT)
             .map(|r| {
                 // Umami leaves empty values out of both lists, so a row with no name is a shape
                 // brain does not know.
@@ -246,4 +252,18 @@ pub(crate) fn count(v: &Value) -> Option<u64> {
         }
         _ => None,
     }
+}
+
+/// Whether the host reqwest's own `Url` reads in `text` is `host` as typed, in lower case, a port
+/// after it allowed: a host written as a number, in hex, in brackets that hold no address, or with
+/// a name and password before it, is read as another and refused.
+pub(super) fn host_as_typed(text: &str, host: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(text) else {
+        return false;
+    };
+    let typed = match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    };
+    !typed.is_empty() && url.host_str() == Some(typed.to_ascii_lowercase().as_str())
 }

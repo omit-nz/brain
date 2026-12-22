@@ -4,13 +4,16 @@
 
 use std::io;
 
-use super::tests::{BASE, CODE, Fake, FakeItems, FakeStore, SITE, fake, link, share_body, token};
+use super::tests::{
+    BASE, CODE, CONNECTED_AT, Fake, FakeItems, FakeStore, SITE, STATS, fake, link, overview_at,
+    overview_url, share_body, token,
+};
 use super::{SECRET, Secrets, connect};
 use crate::config::Config;
 use crate::zernio::tests_key::{every_file, holds, home};
 
 /// One connect: what it gave back and what it said.
-fn connect_to(
+pub(super) fn connect_to(
     dirs: &brain_platform::dirs::Dirs,
     t: &Fake,
     s: &dyn Secrets,
@@ -18,7 +21,7 @@ fn connect_to(
 ) -> (anyhow::Result<Vec<String>>, String) {
     let mut out = Vec::new();
     let mut typed = io::Cursor::new(typed.as_bytes().to_vec());
-    let r = connect(dirs, t, s, &mut typed, &mut out);
+    let r = connect(dirs, t, s, CONNECTED_AT, &mut typed, &mut out);
     (r, String::from_utf8(out).unwrap())
 }
 
@@ -100,11 +103,17 @@ fn a_link_with_a_path_before_share_works() {
     let (_dir, dirs) = home();
     let s = FakeStore::default();
     let under = format!("https://example.invalid/tools/umami/share/{CODE}");
-    let t = Fake::default().on(
-        &format!("https://example.invalid/tools/umami/api/share/{CODE}"),
-        200,
-        &share_body(),
-    );
+    let t = Fake::default()
+        .on(
+            &format!("https://example.invalid/tools/umami/api/share/{CODE}"),
+            200,
+            &share_body(),
+        )
+        .on(
+            &overview_at("https://example.invalid/tools/umami"),
+            200,
+            STATS,
+        );
     let (r, said) = connect_to(&dirs, &t, &s, &format!("{under}/\nnone\n"));
     assert_eq!(r.unwrap(), Vec::<String>::new());
     assert!(
@@ -195,11 +204,13 @@ fn the_end_of_input_at_the_pages_is_a_connect_that_stopped() {
         .0
         .unwrap();
     let other = format!("{BASE}/share/AnotherCode1");
-    let t = Fake::default().on(
-        &format!("{BASE}/api/share/AnotherCode1"),
-        200,
-        &share_body(),
-    );
+    let t = Fake::default()
+        .on(
+            &format!("{BASE}/api/share/AnotherCode1"),
+            200,
+            &share_body(),
+        )
+        .on(&overview_url(), 200, STATS);
     for typed in [format!("{other}\n"), format!("{other}\n\n")] {
         let e = format!("{:#}", connect_to(&dirs, &t, &s, &typed).0.unwrap_err());
         assert!(
@@ -316,11 +327,13 @@ fn a_failed_config_save_puts_the_old_link_back() {
         .unwrap();
     break_config(&dirs);
     let other = format!("{BASE}/share/AnotherCode1");
-    let t = Fake::default().on(
-        &format!("{BASE}/api/share/AnotherCode1"),
-        200,
-        &share_body(),
-    );
+    let t = Fake::default()
+        .on(
+            &format!("{BASE}/api/share/AnotherCode1"),
+            200,
+            &share_body(),
+        )
+        .on(&overview_url(), 200, STATS);
     let (r, _) = connect_to(&dirs, &t, &s, &format!("{other}\n/about\n"));
     let e = format!("{:#}", r.unwrap_err());
     assert!(e.contains("the link that worked before is kept"), "{e}");
@@ -338,11 +351,13 @@ fn a_failed_save_that_cannot_put_the_old_link_back_says_connect_again() {
     // The new link is stored; putting the old one back is refused.
     s.stores_left.set(Some(1));
     let other = format!("{BASE}/share/AnotherCode1");
-    let t = Fake::default().on(
-        &format!("{BASE}/api/share/AnotherCode1"),
-        200,
-        &share_body(),
-    );
+    let t = Fake::default()
+        .on(
+            &format!("{BASE}/api/share/AnotherCode1"),
+            200,
+            &share_body(),
+        )
+        .on(&overview_url(), 200, STATS);
     let (r, _) = connect_to(&dirs, &t, &s, &format!("{other}\n/about\n"));
     let e = format!("{:#}", r.unwrap_err());
     assert!(
@@ -410,7 +425,7 @@ fn ctrl_c_at_the_link_prompt_keeps_nothing() {
     let (_dir, dirs) = home();
     let s = FakeStore::default();
     let t = fake();
-    let e = connect(&dirs, &t, &s, &mut CtrlC, &mut Vec::new()).unwrap_err();
+    let e = connect(&dirs, &t, &s, CONNECTED_AT, &mut CtrlC, &mut Vec::new()).unwrap_err();
     assert_eq!(format!("{e:#}"), "stopped with Ctrl-C. Nothing was kept.");
     assert!(t.calls.borrow().is_empty(), "Umami was asked after Ctrl-C");
     assert!(s.kept.borrow().is_none());
@@ -499,7 +514,15 @@ fn the_store_is_read_before_the_link_is_asked_for() {
     let log = Log::default();
     let s = LoggedStore(&log, FakeStore::default());
     let mut typed = io::Cursor::new(format!("{}\nnone\n", link()).into_bytes());
-    connect(&dirs, &fake(), &s, &mut typed, &mut LoggedOut(&log)).unwrap();
+    connect(
+        &dirs,
+        &fake(),
+        &s,
+        CONNECTED_AT,
+        &mut typed,
+        &mut LoggedOut(&log),
+    )
+    .unwrap();
     let log = log.borrow();
     assert_eq!(log.first().map(String::as_str), Some("load"), "{log:?}");
 }
