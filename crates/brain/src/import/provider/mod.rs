@@ -84,8 +84,8 @@ pub struct Conversation {
 /// The memory text an export carries.
 pub struct Memory {
     pub text: String,
-    /// The latest time the memory file gives, else that of the latest conversation in the same
-    /// export. With neither the note has no date, and then it never replaces one that has.
+    /// When the memory file says it last changed, else the time of the latest conversation in the
+    /// same export. With neither the note has no date, and then it never replaces one that has.
     pub at: Option<i64>,
 }
 

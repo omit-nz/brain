@@ -89,7 +89,7 @@ pub fn notes(
 }
 
 /// Why a memory left as it was may be the older one, and what the person can do about it.
-const OLDER_MEMORY: &str = "a memory with no time of its own is dated by its export's latest \
+const OLDER_MEMORY: &str = "a memory that does not say when it last changed is dated by its export's latest \
     conversation, so a newer one can look older; if this export's is the newer, delete the note \
     and import again";
 
@@ -438,5 +438,34 @@ mod tests {
         write(vault.path(), &second.notes).unwrap();
         let memory = std::fs::read_to_string(&note).unwrap();
         assert!(memory.contains("the new words"), "{memory}");
+    }
+
+    /// The day a memory was first kept is the same in every export of the account.
+    #[test]
+    fn the_day_a_memory_was_first_kept_does_not_date_it() {
+        // The newer export sits in the folder that sorts first, so a tie would pick the other.
+        let (dir, [a, b]) = side_by_side(["a", "b"]);
+        claude_export(&a, "2026-01-09T00:00:00Z", "x");
+        claude_export(&b, "2026-01-05T00:00:00Z", "x");
+        for (folder, text) in [(&a, "the newer memory"), (&b, "the older memory")] {
+            let m = format!(
+                r#"[{{"conversations_memory":"{text}","created_at":"2025-12-01T00:00:00Z"}}]"#
+            );
+            put(folder, "memories.json", m.as_bytes());
+        }
+        let made = notes(Provider::Claude, Some(dir.path()), None, "me").unwrap();
+        let memory = the_memory(&made);
+        assert!(memory.contains("the newer memory"), "{memory}");
+        assert!(memory.contains("modified: 2026-01-09\n"), "{memory}");
+
+        let vault = tempfile::tempdir().unwrap();
+        write(vault.path(), &made.notes).unwrap();
+        let older = notes(Provider::Claude, Some(&b), None, "me").unwrap();
+        write(vault.path(), &older.notes).unwrap();
+        let note = vault
+            .path()
+            .join("ai-history/claude/claude-export-memory.md");
+        let kept = std::fs::read_to_string(note).unwrap();
+        assert!(kept.contains("the newer memory"), "{kept}");
     }
 }

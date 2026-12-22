@@ -81,16 +81,15 @@ pub fn is_memories(name: &str) -> bool {
 }
 
 /// The memory text Claude keeps about the person: the global one, then each project's by its id;
-/// with the latest time the file gives a record, when it gives one.
+/// with the latest time the file says a record changed, when it says one.
 pub fn memory(bytes: &[u8]) -> anyhow::Result<Option<(String, Option<i64>)>> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let all: Value = serde_json::from_slice(bytes).context("memories.json is not JSON")?;
     let mut out = Vec::new();
     let mut when = None;
     for m in all.as_array().into_iter().flatten() {
-        for key in ["updated_at", "created_at"] {
-            when = when.max(at(m.get(key)));
-        }
+        // Not `created_at`: every export of the account would give that same day.
+        when = when.max(at(m.get("updated_at")));
         if let Some(t) = m.get("conversations_memory").and_then(Value::as_str) {
             out.push(t.trim().to_string());
         }
