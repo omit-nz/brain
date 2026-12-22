@@ -19,6 +19,7 @@ accepted = [
     "BSD-2-Clause",
     "BSD-3-Clause",
     "Unicode-3.0",
+    "Unicode-DFS-2016",
     "Zlib",
     "BSL-1.0",
     "CC0-1.0",
@@ -125,3 +126,15 @@ license = "BSD-2-Clause"
 end = " */"
 checksum = "9aa540d518486b915a8d422db43288c62ccb11758672d7e97de4b619d3237917"
 
+
+# Its tables are made from Unicode's data files, under a licence that lies beside them.
+[regex-syntax.clarify]
+license = "Apache-2.0 AND Unicode-DFS-2016"
+[[regex-syntax.clarify.files]]
+path = "LICENSE-APACHE"
+license = "Apache-2.0"
+checksum = "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+[[regex-syntax.clarify.files]]
+path = "src/unicode_tables/LICENSE-UNICODE"
+license = "Unicode-DFS-2016"
+checksum = "74db5baf44a41b1000312c673544b3374e4198af5605c7f9080a402cec42cfa3"

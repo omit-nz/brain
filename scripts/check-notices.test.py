@@ -68,11 +68,11 @@ def files(held, kind="folder", ours=OURS):
 
 
 def crates(tree, ours=OURS, sources=(), build="", model=""):
-    """`tree` is what cargo tree prints; `sources` are files in the crate named one."""
+    """`tree` is what cargo tree prints; `sources` are files in the crate named one, with their text."""
     with tempfile.TemporaryDirectory() as box:
         root = Path(box, "checkout").resolve()
         put(root, ours | {"about.toml": 'targets = ["t"]', "crates/brain/Cargo.toml": "", "crates/brain/build.rs": model})
-        put(root / "registry", {"one/Cargo.toml": ""} | dict.fromkeys((f"one/{s}" for s in sources), ""))
+        put(root / "registry", {"one/Cargo.toml": ""} | {f"one/{s}": text for s, text in dict(sources).items()})
         packages = [
             {"name": "brain", "version": "9.9.9", "source": None, "manifest_path": f"{root}/crates/brain/Cargo.toml"},
             {"name": "one", "version": "1.0.0", "source": "registry", "manifest_path": f"{root}/registry/one/Cargo.toml"},
@@ -135,13 +135,20 @@ refused("a crate from git is refused as any other", crates("two v2.0.0 (https://
 refused("a tree with no crate is refused", crates(""), "names no crate")
 refused("an MPL crate with no source named is refused", crates("one v1.0.0|MPL-2.0\n"), "https://crates.io/crates/one/1.0.0")
 passes("an MPL crate offered under MIT too passes", crates("one v1.0.0|MIT OR MPL-2.0\n"))
-refused("C no notice is named for is refused", crates(ONE, sources=["vendor/x.c"]), "holds C or C++")
-passes("C in a crate's tests passes", crates(ONE, sources=["tests/x.c"]))
+refused("C no notice is named for is refused", crates(ONE, sources={"vendor/x.c": ""}), "holds C or C++")
+passes("C in a crate's tests passes", crates(ONE, sources={"tests/x.c": ""}))
 refused("a source crate only a build uses is refused", crates(ONE, build="two-src v2.0.0|MIT\n"), "two-src 2.0.0")
 passes("a build tool passes", crates(ONE, build="cc v2.0.0|MIT\n"))
 model = "https://huggingface.co/who/model/resolve/abc"
 refused("a model NOTICE does not name is refused", crates(ONE, model=model), "who/model")
 passes("a model it names passes", crates(ONE, OURS | {"NOTICE": NOTICE + "who/model"}, model=model))
+part = {"LICENSE": "The crate's", "src/tables/LICENSE-PART": "Copyright (c)\n  The Part"}
+refused("a licence inside a crate that the notices do not hold is refused", crates(ONE, sources=part), "src/tables/LICENSE-PART")
+whole = OURS | {"THIRD-PARTY-CRATES.txt": OURS["THIRD-PARTY-CRATES.txt"] + "Copyright (c) The Part\n"}
+passes("a licence inside a crate that they hold passes", crates(ONE, whole, part))
+passes("the crate's own licence inside it again passes", crates(ONE, sources=part | {"LICENSE": part["src/tables/LICENSE-PART"]}))
+passes("a licence of a crate's tests passes", crates(ONE, sources={"tests/x/LICENSE": "The tests'"}))
+passes("source named as a licence passes", crates(ONE, sources={"src/license.rs": "mod"}))
 blank = OURS | {"THIRD-PARTY-CRATES.txt": OURS["THIRD-PARTY-CRATES.txt"] + "Copyright (c) <year> <owner>"}
 refused("a licence with no holder's name is refused", crates(ONE, blank), "no copyright line")
 sys.exit(0 if all(passed) else 1)

@@ -55,6 +55,8 @@ NATIVE = {
 }
 NATIVE_SOURCE = {".c", ".cc", ".cpp", ".cxx", ".hxx", ".s", ".asm"}
 NOT_BUILT = {"tests", "test", "benches", "examples", "compare"}
+# A file that is a licence by its name, whatever follows it.
+LICENCE = re.compile(r"(un)?licen[cs]e|copying|copyright|notice", re.IGNORECASE)
 
 
 def cargo(*args):
@@ -115,6 +117,7 @@ def crates():
             ours.append(folder)
         elif key in built or key in sources:
             wrong += [f"{key[0]} {key[1]}: {w}" for w in native(key[0], folder, notices)]
+            wrong += [f"{key[0]} {key[1]}: {w}" for w in inner_licences(folder, notices)]
             wrong += models(folder, notices)
     for folder in ours:
         wrong += models(folder, notices)
@@ -131,6 +134,29 @@ def native(name, folder, notices):
     if name not in NATIVE:
         return ["it holds C or C++ no notice is named for (NATIVE in check-notices.py)"]
     return lacking(NATIVE[name], notices)
+
+
+def inner_licences(folder, notices):
+    """A licence below a crate's root is for a part of it, which its licence field may not name, so
+    the crates' notices hold its text. One that only repeats the root's is the crate's own."""
+    def text(path):
+        return " ".join(path.read_text("utf-8", "replace").split())
+
+    found = [
+        path
+        for path in folder.rglob("*")
+        if LICENCE.match(path.name) and path.suffix.lower() != ".rs" and path.is_file()
+    ]
+    own = {text(path) for path in found if path.parent == folder}
+    held = " ".join(notices[CRATES].split())
+    return [
+        f"{CRATES} does not hold its {path.relative_to(folder).as_posix()}: name the file in about.toml"
+        for path in found
+        if path.parent != folder
+        and not NOT_BUILT & set(path.relative_to(folder).parts)
+        and text(path) not in own
+        and text(path) not in held
+    ]
 
 
 def models(folder, notices):
