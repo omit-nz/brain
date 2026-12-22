@@ -611,11 +611,19 @@ fn a_login_item_is_repointed_only_when_it_is_this_brains_and_names_another_progr
     }
     let scratch = Some(Path::new("/scratch"));
     let edited = item("/new & on", None).replace("Background", "Standard");
+    // Written another way, so neither its program nor whose it is can be told.
+    let respaced = |held: String| held.replace("</key>\n", "</key>");
     for (held, home) in [
         (item("/old", None), scratch),
         (item("/old", scratch), None),
         (item("/old", Some(Path::new("/other"))), scratch),
         (edited, None),
+        (respaced(item("/old", None)), None),
+        (respaced(item("/old", scratch)), None),
+        (
+            item("/old", scratch).replace("</key>\n    <string>/scr", "</key><string>/scr"),
+            None,
+        ),
     ] {
         assert_eq!(repointed(Some(&held), home), (false, Some(held.clone())));
     }

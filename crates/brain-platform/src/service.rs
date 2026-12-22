@@ -154,7 +154,8 @@ impl Launchctl {
 
     /// Puts `plist` in place of a login item of the same brain that names another program, for the
     /// next login, and says whether it did. The job launchd has loaded stays as it is, so the
-    /// daemon may call this of itself. An item that is not there, or is another brain's, is left.
+    /// daemon may call this of itself. An item that is not there, is another brain's, or is not as
+    /// `plist` writes one, so that neither can be told, is left.
     pub fn repoint(&self, plist: &str) -> io::Result<bool> {
         let rel = agent();
         let path = self.home.join(&rel);
@@ -164,7 +165,13 @@ impl Launchctl {
                 read.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?
             }
         };
-        if owner(&found) != owner(plist) || after(&found, PROGRAM_KEY) == after(plist, PROGRAM_KEY)
+        let Some(program) = after(&found, PROGRAM_KEY) else {
+            return Ok(false);
+        };
+        let hidden_owner = owner(&found).is_none() && found.contains("BRAIN_HOME");
+        if hidden_owner
+            || owner(&found) != owner(plist)
+            || Some(program) == after(plist, PROGRAM_KEY)
         {
             return Ok(false);
         }
