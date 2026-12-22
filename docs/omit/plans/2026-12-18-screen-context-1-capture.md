@@ -547,6 +547,8 @@ Open (23 Dec, asked of the maintainer, due 29 Dec): a delete inside a reviewed w
 - Leave it: nothing to build. The hours spec then says a delete does not reach a reviewed week, reopened or not.
 - Reopening takes past deletes out: the reopen cuts the recorded `forgotten` ranges out of that week's spans (about 2 h of agent work, guess), with a test that deletes inside a reviewed week, reopens it and finds the time gone. The chief of staff leans this way: a person who deletes time expects it gone everywhere, and reviewed hours can go to a client.
 
+Held with the same answer (second read of T13, 23 Dec): a yes to reopening a week owes no full placing, so a client added while the week was locked never claims its time there. The fix counts a change on reopen, in one transaction, with the test `a_reopened_week_is_placed_by_the_directory_of_now`; while the bridge runs, that full reading also cuts deletes out of the reopened week.
+
 - [ ] Step 1 to 3 as T1a. Live check on the Mac: a week of hours matches the bridge's week within the blocks the rules decide, then the port's source is stopped.
 
 ### Task 14: the seat check on screen-derived hours
