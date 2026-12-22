@@ -1340,7 +1340,7 @@ fn raise_slips(dirs: &Dirs, root: &Path, clock: Arc<dyn Clock>) -> JoinHandle<()
     std::thread::spawn(move || {
         let raised = Vault::open(&root).and_then(|vault| {
             let config = Config::load(&dirs)?;
-            slips::tick(&dirs.data, &vault, &config, clock.now())
+            slips::tick(&dirs.data, &vault, &config, clock.now(), &slips::say)
         });
         match raised {
             Ok(0) => {}

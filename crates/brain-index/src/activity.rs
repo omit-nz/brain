@@ -153,6 +153,29 @@ pub fn kept(by: &Asker) -> (&'static str, Option<&str>, Option<&str>) {
     }
 }
 
+/// The kind of a slip a session reported: each that reports one has a row of its own.
+pub const REPORTED: &str = "reported";
+
+/// The kind a slip's row is keyed by. The table holds one row for an ask, its owner and its kind,
+/// a key no migration can widen without making the table again, so a report by anyone but the
+/// person says after the kind who made it; `kind_of` reads it back.
+fn kind_key(s: &NewSlip) -> String {
+    if s.kind != REPORTED || s.by.is_person() {
+        return s.kind.to_string();
+    }
+    let (tier, provider, person) = kept(s.by);
+    let (provider, person) = (provider.unwrap_or_default(), person.unwrap_or_default());
+    format!("{}/{tier}/{provider}/{person}", s.kind)
+}
+
+/// The kind of a slip kept under `key`.
+fn kind_of(key: String) -> String {
+    match key.split_once('/') {
+        Some((kind, _)) => kind.to_string(),
+        None => key,
+    }
+}
+
 /// The asker `kept` words say, none for a record from before askers were kept or one that reads
 /// as no asker.
 pub fn asked(tier: Option<&str>, provider: Option<&str>, person: Option<&str>) -> Option<Asker> {
@@ -525,7 +548,8 @@ impl Activity {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Keeps a slip, once for its ask, owner and kind: `None` when it was kept already.
+    /// Keeps a slip, once for its ask, owner and kind, and a reported one once for each that
+    /// reports it: `None` when it was kept already.
     pub fn record_slip(&self, at: Timestamp, s: &NewSlip) -> anyhow::Result<Option<i64>> {
         let (tier, provider, person) = kept(s.by);
         let n = self.conn.execute(
@@ -535,7 +559,7 @@ impl Activity {
             params![
                 at.to_string(),
                 s.source,
-                s.kind,
+                kind_key(s),
                 s.ask,
                 s.room,
                 s.asker,
@@ -648,7 +672,7 @@ impl Activity {
                 id: r.get(0)?,
                 at: time(r, 1)?,
                 source: r.get(2)?,
-                kind: r.get(3)?,
+                kind: kind_of(r.get(3)?),
                 ask: r.get(4)?,
                 room: r.get(5)?,
                 asker: r.get(6)?,

@@ -436,6 +436,33 @@ fn slips_are_recorded_once() {
     assert!(a.unposted_slips().unwrap().is_empty());
 }
 
+/// A session's report is one for each that makes it, and reads back as what it is; what the daemon
+/// raises is one for all.
+#[test]
+fn a_reported_slip_is_kept_once_for_each_that_reports_it() {
+    let (_d, a) = store();
+    let at: Timestamp = "2026-12-07T01:00:00Z".parse().unwrap();
+    let askers = [
+        Asker::Person,
+        Asker::Unknown,
+        tool(Tier::Consumer, "anthropic", None),
+        tool(Tier::Commercial, "anthropic", Some("sam")),
+    ];
+    for by in &askers {
+        let reported = NewSlip {
+            by,
+            ..slip("a", "reported")
+        };
+        assert!(a.record_slip(at, &reported).unwrap().is_some(), "{by:?}");
+        assert_eq!(a.record_slip(at, &reported).unwrap(), None, "{by:?}");
+    }
+    assert!(a.record_slip(at, &slip("a", "unshown")).unwrap().is_some());
+    assert_eq!(a.record_slip(at, &slip("a", "unshown")).unwrap(), None);
+    let kinds: Vec<String> = a.slips().unwrap().into_iter().map(|s| s.kind).collect();
+    let reported = kinds.iter().filter(|k| *k == "reported").count();
+    assert_eq!((reported, kinds.len()), (askers.len(), askers.len() + 1));
+}
+
 #[test]
 fn slips_since_is_set_once() {
     let (_d, a) = store();

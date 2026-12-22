@@ -1163,6 +1163,9 @@ fn a_tick_raises_nothing_into_a_vault_the_index_does_not_hold() {
         format!("vault = {}\n{}", json!(other), kept.join("\n")),
     )
     .unwrap();
+    let db = rusqlite::Connection::open(h.store_db()).unwrap();
+    db.execute("DELETE FROM activity_meta WHERE key = 'slips_since'", [])
+        .unwrap();
     let out = person(
         &h,
         &["--now", "2026-12-06T07:24:36Z", "unread-asks", "tick"],
@@ -1170,6 +1173,15 @@ fn a_tick_raises_nothing_into_a_vault_the_index_does_not_hold() {
     );
     assert!(!out.status.success(), "{}", said(&out));
     assert!(!other.join("rooms").exists(), "{}", said(&out));
+    // Nor is anything kept of the look: the next tick over the right folder starts afresh.
+    let since: i64 = db
+        .query_row(
+            "SELECT count(*) FROM activity_meta WHERE key = 'slips_since'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(since, 0);
 }
 
 /// The client list and the hours take their floors from the config: open unless written, and the
@@ -2049,9 +2061,11 @@ fn a_shell_below_is_not_told_there_is_nothing_where_brain_cannot_tell() {
         "no unread asks",
         "0 unread asks",
         "\"unread_asks\"",
+        "no post",
         "are under a floor",
     ];
-    let asks: [&[&str]; 8] = [
+    let report = report("lane-cy", "none", "ana");
+    let asks: [&[&str]; 9] = [
         &["meetings"],
         &["meetings", "open", "1"],
         &["inbox"],
@@ -2059,6 +2073,7 @@ fn a_shell_below_is_not_told_there_is_nothing_where_brain_cannot_tell() {
         &["unread-asks"],
         &["unread-asks", "--json"],
         &["unread-asks", "cases"],
+        &report,
         &CLEAR,
     ];
     for args in asks {
@@ -2237,4 +2252,39 @@ fn a_tool_moves_no_floored_capture_out_from_under_its_floor() {
         &h,
         &["inbox", "keep", "0-inbox/clients/other.md", "--to", "maps"],
     );
+}
+
+/// What the person reported is told to no caller below them, not by its own report counting for
+/// nothing either: each keeps the one it made.
+#[test]
+fn a_report_of_an_ask_the_person_reported_is_kept_as_the_callers_own() {
+    let h = firm();
+    let ask = "For ana: the spring catalogue.";
+    h.run(&["room", "post", "--room", "lane-cy", "--as", "bo", ask]);
+    let (id, _) = post(&h, "lane-cy", "spring");
+    let report = report("lane-cy", &id, "ana");
+    assert_eq!(owner(&h, &report), "unread ask 1\n");
+    assert_eq!(shell(&h, &["unread-asks"]), "0 unread asks\n");
+    for _ in 0..2 {
+        shell(&h, &report);
+        assert_eq!(shell(&h, &["unread-asks"]), "1 unread ask\n");
+    }
+    assert_eq!(owner(&h, &report), "unread ask 1\n");
+    let listed = owner(&h, &["unread-asks"]);
+    assert_eq!(listed.matches("reported (cli)").count(), 2, "{listed}");
+}
+
+/// What a tick could not do names rooms and asks, so only the person is told it.
+#[test]
+fn a_tick_says_what_went_wrong_to_the_person_alone() {
+    let h = firm();
+    slips_room(&h, "slips-inbox");
+    two_asks(&h);
+    h.put("rooms/slips-inbox", "a file where the room would be\n");
+    let tick = ["--now", "2026-12-06T07:24:36Z", "unread-asks", "tick"];
+    let out = piped(&h, &tick);
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(said(&out), "the unread asks due now were raised\n");
+    let out = person(&h, &tick, "");
+    assert!(said(&out).contains("not posted"), "{}", said(&out));
 }

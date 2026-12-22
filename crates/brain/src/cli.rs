@@ -1555,7 +1555,12 @@ fn slips_cmd(
             }
         }
         Some(SlipsAction::Tick) => {
-            let n = slips::tick(&dirs.data, &vault, &config, clock.now())?;
+            let tell = |line| {
+                if asker.is_person() {
+                    slips::say(line);
+                }
+            };
+            let n = slips::tick(&dirs.data, &vault, &config, clock.now(), &tell)?;
             // How many were due is counted over every floor, so only the person is told.
             if asker.is_person() {
                 println!("{} posted", plural(n, "unread ask"));
