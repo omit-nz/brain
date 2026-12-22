@@ -1,14 +1,13 @@
 //! `tray-icon` over each system's event loop: AppKit's on macOS, the message queue on Windows,
 //! and none on Linux, where the StatusNotifierItem backend has its own thread.
 
-use std::collections::HashMap;
 use std::io;
 use std::time::Duration;
 
 use tray_icon::menu::{
-    CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
+    CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
 };
-use tray_icon::{Icon, TrayIconBuilder};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use super::{App, Entry, Step};
 
@@ -16,14 +15,12 @@ const TICK: Duration = Duration::from_millis(100);
 #[cfg(target_os = "linux")]
 const PROBE: Duration = Duration::from_secs(3);
 
-type Actions = HashMap<MenuId, Vec<String>>;
-
 /// Shows the icon with `menu` until `app` says to quit. Call it on the main thread.
 pub fn run(menu: &[Entry], app: &mut dyn App) -> io::Result<()> {
     // The loop comes first: macOS wants it running before the icon is made.
     let mut events = Events::start()?;
     events.wait(TICK);
-    let (native, mut actions) = build(menu)?;
+    let native = build(menu)?;
     let builder = TrayIconBuilder::new();
     #[cfg(target_os = "macos")]
     let builder = builder.with_icon_templated(ring()?);
@@ -34,56 +31,59 @@ pub fn run(menu: &[Entry], app: &mut dyn App) -> io::Result<()> {
         .with_tooltip("brain")
         .build()
         .map_err(io::Error::other)?;
-    loop {
-        events.wait(TICK);
-        while let Ok(event) = MenuEvent::receiver().try_recv() {
-            if let Some(args) = actions.get(&event.id) {
-                app.clicked(args);
-            }
-        }
-        match app.tick() {
-            Step::Stay => {}
-            Step::Show(menu) => {
-                let (native, next) = build(&menu)?;
-                icon.set_menu(Some(Box::new(native)));
-                actions = next;
-            }
-            Step::Quit => return Ok(()),
-        }
-    }
+    while turn(&mut events, &icon, app)? {}
+    Ok(())
 }
 
-fn build(entries: &[Entry]) -> io::Result<(Menu, Actions)> {
+/// One turn of the loop. False when `app` says to quit.
+fn turn(events: &mut Events, icon: &TrayIcon, app: &mut dyn App) -> io::Result<bool> {
+    events.wait(TICK);
+    while let Ok(event) = MenuEvent::receiver().try_recv() {
+        if !event.id.0.is_empty() {
+            let args: Vec<String> = event.id.0.split('\n').map(str::to_string).collect();
+            app.clicked(&args);
+        }
+    }
+    match app.tick() {
+        Step::Stay => {}
+        Step::Show(menu) => icon.set_menu(Some(Box::new(build(&menu)?))),
+        Step::Quit => return Ok(false),
+    }
+    Ok(true)
+}
+
+fn build(entries: &[Entry]) -> io::Result<Menu> {
     let menu = Menu::new();
-    let mut actions = Actions::new();
     for entry in entries {
-        menu.append(item(entry, &mut actions)?.as_ref())
+        menu.append(item(entry)?.as_ref())
             .map_err(io::Error::other)?;
     }
-    Ok((menu, actions))
+    Ok(menu)
 }
 
-fn item(entry: &Entry, actions: &mut Actions) -> io::Result<Box<dyn IsMenuItem>> {
+/// A line's id is its command, one argument a line, so a click on a menu already replaced still
+/// runs. A line with no command has an empty id.
+fn item(entry: &Entry) -> io::Result<Box<dyn IsMenuItem>> {
     Ok(match entry {
-        Entry::Text(text) => Box::new(MenuItem::new(text, false, None)),
+        Entry::Text(text) => Box::new(MenuItem::with_id("", text, false, None)),
         Entry::Item { label, args } => {
-            let item = MenuItem::new(label, true, None);
-            actions.insert(item.id().clone(), args.clone());
-            Box::new(item)
+            Box::new(MenuItem::with_id(args.join("\n"), label, true, None))
         }
         Entry::Check {
             label,
             checked,
             args,
-        } => {
-            let item = CheckMenuItem::new(label, true, *checked, None);
-            actions.insert(item.id().clone(), args.clone());
-            Box::new(item)
-        }
+        } => Box::new(CheckMenuItem::with_id(
+            args.join("\n"),
+            label,
+            true,
+            *checked,
+            None,
+        )),
         Entry::Sub { label, entries } => {
-            let sub = Submenu::new(label, true);
+            let sub = Submenu::with_id("", label, true);
             for entry in entries {
-                sub.append(item(entry, actions)?.as_ref())
+                sub.append(item(entry)?.as_ref())
                     .map_err(io::Error::other)?;
             }
             Box::new(sub)
