@@ -831,7 +831,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Daemon { from_dir } => daemon::run(dirs, clock.into(), from_dir.as_deref()),
         Command::Search { text, s } => search(dirs, &*clock, &text.join(" "), s, asking),
         Command::Gaps { json } => list_gaps(dirs, &*clock, json),
-        Command::Calls { last, json } => list_calls(dirs, last, json),
+        Command::Calls { last, json } => list_calls(dirs, last, json, asking),
         Command::Misses { json, action } => misses_cmd(dirs, &*clock, json, action, asking),
         Command::Meetings { action } => {
             let config = Config::load(dirs)?;
@@ -1929,7 +1929,12 @@ fn list_scheduled(
     Ok(())
 }
 
-fn list_calls(dirs: &Dirs, last: u32, as_json: bool) -> anyhow::Result<()> {
+fn list_calls(dirs: &Dirs, last: u32, as_json: bool, asking: Option<&str>) -> anyhow::Result<()> {
+    // It holds what every tool asked, and says of a note under any floor whether it is there.
+    anyhow::ensure!(
+        callers::resolve(&dirs.data, asking, callers::at_terminal()).is_person(),
+        "the calls your tools made are listed only at your terminal"
+    );
     let calls = calls::last(dirs, usize::try_from(last)?)?;
     if as_json {
         println!("{}", serde_json::to_string_pretty(&calls)?);

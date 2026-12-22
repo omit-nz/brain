@@ -753,3 +753,26 @@ fn a_memory_index_is_named_through_a_link_or_in_another_case() {
         fs::remove_file(listed.join(".brain-floor.toml")).unwrap();
     }
 }
+
+/// The list holds what was asked of brain by every tool, under any floor.
+#[test]
+fn the_calls_list_is_told_to_the_person_alone() {
+    let h = firm();
+    let (low, high) = seats(&h);
+    let mut m = high.served(&h);
+    m.text("search_my_brain", json!({"query": "retainer wombat"}));
+    // A record is written after its reply.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !person(&h, &["calls", "--json"]).contains("wombat") {
+        assert!(std::time::Instant::now() < until, "no call was written");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    for seat in [None, Some(&low), Some(&high)] {
+        for args in [&["calls"][..], &["calls", "--json"]] {
+            let out = piped(&h, seat, args);
+            assert!(!out.status.success(), "{}", said(&out));
+            assert!(!said(&out).contains("wombat"), "{}", said(&out));
+            assert!(said(&out).contains("at your terminal"), "{}", said(&out));
+        }
+    }
+}
