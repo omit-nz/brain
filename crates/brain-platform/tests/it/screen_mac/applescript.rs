@@ -157,3 +157,22 @@ fn a_long_answer_from_applescript_is_read_whole() {
     assert_eq!(address.len(), "https://example.com/".len() + 200_000);
     assert!(started.elapsed() < Duration::from_secs(2));
 }
+
+#[test]
+fn an_answer_past_the_cap_is_no_address() {
+    let dir = tempfile::tempdir().unwrap();
+    // Past the 4 MB brain reads of an answer.
+    let long = stub(
+        dir.path(),
+        "osascript",
+        "printf 'https://example.com/'\nhead -c 5000000 /dev/zero | tr '\\0' a\necho",
+    );
+    let chrome = app("com.google.Chrome");
+    let mac = FakeMac {
+        front: Some(chrome.clone()),
+        ..FakeMac::default()
+    };
+    let mut p = MacProbe::with(mac, Osascript::at(long)).unwrap();
+    let address = p.browser_url(&chrome).map(|a| a.len());
+    assert_eq!(address, None, "an address this many bytes long");
+}
