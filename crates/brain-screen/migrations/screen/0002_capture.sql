@@ -13,6 +13,9 @@ CREATE TRIGGER screen_setting_changed AFTER UPDATE ON screen_settings
 BEGIN UPDATE screen_changes SET n = n + 1; END;
 CREATE TRIGGER screen_segment_deleted AFTER DELETE ON screen_segments
 BEGIN UPDATE screen_changes SET n = n + 1; END;
+-- A delete over a span with no segment yet deletes no row, so the purge it records is what counts.
+CREATE TRIGGER screen_purge_made AFTER INSERT ON screen_purges
+BEGIN UPDATE screen_changes SET n = n + 1; END;
 
 -- What the daemon made of a mark: on a stretch, or on a gated window, which marks nothing. The
 -- tray is told of a gated mark once.

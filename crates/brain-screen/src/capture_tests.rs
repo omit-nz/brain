@@ -197,6 +197,18 @@ fn a_delete_mid_sample_leaves_no_row() {
 }
 
 #[test]
+fn a_delete_over_a_span_with_no_segment_drops_the_sample() {
+    // The first sample after the tray returns: no segment yet, so the delete removes no row.
+    let mut f = Fixture::on();
+    let before = f.capturer.before(110, true, &directory()).unwrap();
+    let read = crate::read(&mut window("Plan"), &before.ctx, &before.rules);
+    assert!(read.is_ok());
+    f.command().delete_range(0, 1_000).unwrap();
+    f.capturer.write(before.seen, read, 110).unwrap();
+    assert!(f.segments().is_empty(), "{:?}", f.segments());
+}
+
+#[test]
 fn untagged_marks_are_counted_by_day() {
     let f = Fixture::on();
     let store = f.command();
