@@ -97,16 +97,13 @@ fn status_says_why_capture_is_off() {
     let said = lines(&dirs, now(), &TestKey, ready).join("\n");
     assert!(said.starts_with("screen context: paused until "), "{said}");
 
-    // Each reason the probe gives for not opening (no bus, no display, no idle signal) is said
-    // as it gives it.
+    // Each reason the probe gives for not opening is said as it gives it.
     let (_on, dirs) = record(true);
     let _tray = tray(&dirs);
-    for why in [
-        "no accessibility bus: the desktop needs at-spi2-core running",
-        "no X11 or Wayland display in this session",
-        "neither GNOME's idle monitor nor logind says how long this session has been idle",
-    ] {
-        let said = lines(&dirs, now(), &TestKey, || Err(why.to_string())).join("\n");
+    let reasons = brain_platform::screen::unavailable();
+    assert!(!reasons.is_empty());
+    for why in reasons {
+        let said = lines(&dirs, now(), &TestKey, || Err(why.clone())).join("\n");
         assert_eq!(said, format!("screen context: off, {why}"));
     }
     assert_eq!(lines(&dirs, now(), &TestKey, ready), ["screen context: on"]);

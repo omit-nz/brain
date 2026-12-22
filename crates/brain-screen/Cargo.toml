@@ -1,6 +1,6 @@
 [package]
 name = "brain-screen"
-description = "What brain keeps of the screen: the gates a window passes before its metadata is read, and the stretches samples group into. Nothing here reads a window's text or pixels."
+description = "What brain keeps of the screen: the gates a window passes before its metadata is read, the stretches samples group into, the capture that writes them and the record they are kept in. Nothing here reads a window's text or pixels."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,7 +14,7 @@ brain-index = { path = "../brain-index" }
 brain-note = { path = "../brain-note" }
 brain-platform = { path = "../brain-platform" }
 rusqlite.workspace = true
-zeroize = "1"
+zeroize.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

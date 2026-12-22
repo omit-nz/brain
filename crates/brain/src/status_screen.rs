@@ -8,18 +8,6 @@ use brain_screen::{Keys, Store};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-/// Whether `brain-tray` is a login item here, which starts it with the person's session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TrayItem {
-    /// This brain cannot register the tray at login yet: login start per system is its own task.
-    Unavailable,
-}
-
-/// The tray's login item. Answers `Unavailable` until brain registers it on every system.
-pub(crate) fn tray_item() -> TrayItem {
-    TrayItem::Unavailable
-}
-
 /// The lines, none until the person has ever turned screen context on.
 pub(crate) fn lines(
     dirs: &Dirs,
@@ -48,12 +36,10 @@ pub(crate) fn lines(
         (_, Err(e)) => format!("off, its record cannot be read: {e}"),
         (false, _) => "off; it has not been turned on".to_string(),
         (true, Ok(Some(until))) => format!("paused until {}", local(until, now)),
+        // This brain cannot register the tray at login yet: login start per system is its own task.
         (true, Ok(None)) if !Lock::is_held(&dirs.data.join(files::TRAY_LOCK)) => {
-            match tray_item() {
-                TrayItem::Unavailable => "off while brain-tray is not running, and this brain \
-                                     cannot start it at login yet"
-                    .to_string(),
-            }
+            "off while brain-tray is not running, and this brain cannot start it at login yet"
+                .to_string()
         }
         (true, Ok(None)) => match probe() {
             Ok(()) => "on".to_string(),
