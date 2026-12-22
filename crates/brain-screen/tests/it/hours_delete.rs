@@ -274,3 +274,68 @@ fn a_moved_row_does_not_end_the_open_one() {
         .unwrap();
     assert_eq!(own, monday() + 15 * MIN);
 }
+
+/// Each span of the record or copy at `path`: start and end in minutes from Monday.
+fn minutes(path: &std::path::Path) -> Vec<(i64, i64)> {
+    let conn = Connection::open(path).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT start_ms / 1000, end_ms / 1000 FROM hour_spans ORDER BY start_ms")
+        .unwrap();
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+        .unwrap();
+    rows.map(|r| r.unwrap())
+        .map(|(s, e)| ((s - monday()) / MIN, (e - monday()) / MIN))
+        .collect()
+}
+
+/// A delete whose placing fails, as when the turn cannot be read: the record, today's copy and
+/// the segment are as they were.
+#[test]
+fn a_delete_whose_placing_fails_changes_nothing() {
+    let w = World::new();
+    w.closed(
+        seg("test.notes", "Moonbeam", "", monday()),
+        10,
+        Signals::default(),
+    );
+    let today = "2027-01-06".parse().unwrap();
+    assert!(brain_index::store::copy_today(&w.dirs.data, today).unwrap());
+    let copies = w.dirs.data.join(files::BRAIN_COPIES);
+    let copy = std::fs::read_dir(copies)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+
+    let fail = |_| anyhow::bail!("the turn cannot be read");
+    let to = ToHours {
+        signals: &fail,
+        ..forget_to(&w.hours)
+    };
+    assert!(
+        w.store
+            .forget(monday() + MIN, monday() + 2 * MIN, &to, now())
+            .is_err()
+    );
+    assert_eq!(minutes(&w.dirs.data.join(files::BRAIN)), [(0, 5), (5, 10)]);
+    assert_eq!(minutes(&copy), [(0, 5), (5, 10)]);
+    assert_eq!(w.ends(), [Some(monday() + 10 * MIN)]);
+}
+
+/// Brain's own row closed past now, as when the clock was set back: the delete keeps its time
+/// before the range rather than taking it whole.
+#[test]
+fn a_delete_keeps_an_own_row_that_ends_after_now() {
+    let w = World::new();
+    let at = now() / 1000;
+    let to = forget_to(&w.hours);
+    let id = w
+        .store
+        .open_segment(&seg("test.notes", "Moonbeam", "", at - 600))
+        .unwrap();
+    w.store.close_segment(id, at + 600, &to, now()).unwrap();
+    assert_eq!(w.store.forget(at - 300, at - 240, &to, now()).unwrap(), 0);
+    assert_eq!(w.ends(), [Some(at - 300)]);
+}

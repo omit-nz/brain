@@ -244,7 +244,8 @@ impl Store {
     /// row `countable` refuses by its own end goes. Time after the range of a segment that
     /// reaches past it is lost from the store, as is a still open one's up to its next close. The
     /// store is held first, so a close placing meanwhile is waited for and its spans are found,
-    /// and a failure in the hours leaves the segments. How many segments went.
+    /// and a failure in the record, the placing included, leaves the segments and the copies; one
+    /// in a copy is returned once the record and the segments are done. How many segments went.
     pub fn forget(&self, start: i64, end: i64, to: &ToHours, now_ms: i64) -> anyhow::Result<usize> {
         let now = now_ms.div_euclid(1000);
         let end = end.min(now);
@@ -286,8 +287,9 @@ impl Store {
              WHERE started_at < ?2 AND (ended_at IS NULL OR ended_at > ?1 OR started_at >= ?1)",
             [start, end],
         )?;
+        let ms = (start.saturating_mul(1000), end * 1000);
         to.hours.transaction(|| {
-            to.hours.forget(start.saturating_mul(1000), end * 1000)?;
+            to.hours.forget_here(ms.0, ms.1)?;
             for &id in &kept {
                 let seg = self.closed(id)?.context("the segment just ended")?;
                 hours::placed(to, id, &seg, now_ms)?;
@@ -295,6 +297,8 @@ impl Store {
             Ok(())
         })?;
         tx.commit()?;
+        // The copies only once both changes have committed, so a failure before leaves them be.
+        to.hours.forget_in_copies(ms.0, ms.1)?;
         Ok(gone)
     }
 

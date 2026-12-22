@@ -16,11 +16,21 @@ impl Hours {
     /// was opened again and its time deleted still holds that time. A record from before the
     /// range was kept is cut and keeps no range.
     pub fn forget(&self, start: i64, end: i64) -> anyhow::Result<()> {
+        self.forget_here(start, end)?;
+        self.forget_in_copies(start, end)
+    }
+
+    /// `forget` in the record alone, one change, nested in a caller's own when it has one.
+    pub fn forget_here(&self, start: i64, end: i64) -> anyhow::Result<()> {
         self.transaction(|| {
             self.cut(&self.conn, start, end)?;
             keep(&self.conn, start, end)?;
             Ok(())
-        })?;
+        })
+    }
+
+    /// `forget` in the copies and archived records, once the record's change has committed.
+    pub fn forget_in_copies(&self, start: i64, end: i64) -> anyhow::Result<()> {
         self.in_every_copy("hour_spans", |copy| {
             let kept = match brain_index::db::has_table(copy, "forgotten")? {
                 true => keep(copy, start, end)?,
