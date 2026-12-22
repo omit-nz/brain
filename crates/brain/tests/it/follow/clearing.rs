@@ -130,6 +130,44 @@ fn a_follow_pass_started_during_a_clearing_waits() {
     comes_back_and_takes_a_change(&h, &p);
 }
 
+/// A clearing that leaves a note undone is not told to a model as done.
+#[test]
+fn a_clearing_left_undone_is_not_said_to_be_cleared_to_a_model() {
+    for undone in [true, false] {
+        let (h, _p) = stamped_with_one_archived();
+        let gate = h.home.path().join("gate");
+        let waiting = h.home.path().join("gate.waiting");
+        fs::write(&gate, "").unwrap();
+        let child = h
+            .command()
+            .args(CLEAR)
+            .env("BRAIN_TEST_CLEAR_GATE", &gate)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while !waiting.exists() {
+            assert!(
+                std::time::Instant::now() < until,
+                "it never reached the gate"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if undone {
+            let path = h.vault.path().join("working-memory/-proj/stays.md");
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(&path, format!("{text}\nmine\n")).unwrap();
+        }
+        fs::remove_file(&waiting).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.success(), !undone, "{out:?}");
+        assert_eq!(said.contains("are cleared"), !undone, "{said}");
+    }
+}
+
 /// The ledger saved, the archive's records not, or both saved and no note written.
 #[test]
 fn a_clearing_killed_before_writing_loses_no_archived_record() {

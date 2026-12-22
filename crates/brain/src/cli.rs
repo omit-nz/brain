@@ -3186,7 +3186,9 @@ fn clear_review_dates(
         ));
     }
     if !person {
-        lines = vec![if a.apply {
+        lines = vec![if a.apply && (stopped.is_err() || undone > 0) {
+            "the clearing did not finish; what it left is said only at your terminal"
+        } else if a.apply {
             "the review dates an import wrote are cleared; what and how many is said only at your \
              terminal"
         } else {

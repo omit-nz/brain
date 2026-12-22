@@ -316,8 +316,11 @@ fn pass(
         // not say it, and what moved before the tag was written comes back.
         if tagged(&index) {
             let Some(plan) = trim::undo(&index, &files) else {
-                out.skipped
-                    .push(format!("{project}: it says no-ai, so its lines stay in it"));
+                // One short enough to need no trim has nothing to be told of.
+                if trim::over(&index) {
+                    out.skipped
+                        .push(format!("{project}: it says no-ai, so its lines stay in it"));
+                }
                 continue;
             };
             if let Err(e) = write(dirs, &project, &dir, &index, &files, &plan) {

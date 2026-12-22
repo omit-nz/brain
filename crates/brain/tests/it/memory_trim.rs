@@ -467,6 +467,20 @@ fn an_index_tagged_no_ai_moves_no_line_into_an_untagged_file() {
     );
 }
 
+/// A tagged index short enough to need no trim is not talked about: there is nothing to leave.
+#[test]
+fn a_short_index_tagged_no_ai_is_passed_over_without_a_word() {
+    let claude = Claude::new(10);
+    fs::write(
+        claude.dir().join("MEMORY.md"),
+        format!("{}#no-ai\n", claude.index),
+    )
+    .unwrap();
+    let h = claude.followed();
+    let said = h.person(&["memory", "trim", "on"]);
+    assert!(!said.contains("no-ai"), "{said}");
+}
+
 /// Lines put back into an index tagged since they moved are told as put back, by `undo` and by a
 /// pass, not as an index left alone.
 #[test]
