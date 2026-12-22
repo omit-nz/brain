@@ -150,3 +150,29 @@ fn a_mark_pressed_again_while_the_menu_is_read_runs_once() {
     until(&mut tray, |step| matches!(step, Step::Quit));
     assert_eq!(*brain.ran.lock().unwrap(), ["screen mark", "tray off"]);
 }
+
+/// A mark kept until the person has answered would be recorded with the wrong time.
+#[test]
+fn a_mark_pressed_while_a_question_is_open_is_refused_at_once() {
+    for asks in ["screen off", "uninstall"] {
+        let mut brain = stub("on\n");
+        brain.slow = Duration::from_millis(200);
+        // The person says "Not now".
+        brain.fails = asks;
+        let brain: &'static Stub = Box::leak(Box::new(brain));
+        let flash = Duration::from_millis(1);
+        let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, flash);
+        until(&mut tray, |step| matches!(step, Step::Show(_)));
+        tray.clicked(&words(asks));
+        tray.clicked(&words(asks));
+        until(&mut tray, |_| !brain.ran.lock().unwrap().is_empty());
+        tray.pressed();
+        assert_eq!(face(&mut tray), Face::Cross);
+        let reads = brain.reads.load(Ordering::Relaxed);
+        assert_eq!(reads, 1, "{asks} had already returned");
+        until(&mut tray, |step| matches!(step, Step::Show(_)));
+        tray.pressed();
+        until(&mut tray, |step| matches!(step, Step::Face(Face::Tick)));
+        assert_eq!(*brain.ran.lock().unwrap(), [asks, "screen mark"]);
+    }
+}

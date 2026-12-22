@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use brain_platform::process;
 
 use crate::Brain;
+use crate::menu::asks;
 
 /// How long a command may take before it is stopped.
 pub const LIMIT: Duration = Duration::from_secs(30);
@@ -26,8 +27,7 @@ pub struct Installed {
 impl Brain for Installed {
     fn run(&self, args: &[String]) -> Option<String> {
         let line = args.join(" ");
-        let asks = ["screen on", "screen off", "uninstall"].contains(&line.as_str());
-        let limit = if asks { ASKING } else { self.limit };
+        let limit = if asks(args) { ASKING } else { self.limit };
         let spawned = process::no_window(&mut Command::new(&self.program))
             .args(args)
             .stdin(Stdio::null())

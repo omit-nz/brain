@@ -7,13 +7,15 @@ mod menu;
 
 use std::collections::VecDeque;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use brain_platform::fs::Lock;
 use brain_platform::gui::{App, Entry, Face, Shortcut, Step};
 
-use menu::{MARK, words};
+use menu::{MARK, asks, words};
 
 pub use installed::{Installed, LIMIT};
 pub use menu::{Clicked, Controller};
@@ -70,6 +72,10 @@ enum Update {
 pub struct Tray {
     clicks: Sender<Vec<String>>,
     updates: Receiver<Update>,
+    /// The tray's own way to say a mark was refused.
+    own: Sender<Update>,
+    /// How many commands that wait for the person's answer are queued or running.
+    asking: Arc<AtomicUsize>,
     /// Dropped with the tray, which ends the host's thread.
     _watching: Sender<()>,
     shown: Vec<Entry>,
@@ -92,7 +98,9 @@ impl Tray {
         let (clicks, clicked) = mpsc::channel::<Vec<String>>();
         let (send, updates) = mpsc::channel();
         let (watching, dropped) = mpsc::channel::<()>();
-        let lost = send.clone();
+        let (lost, own) = (send.clone(), send.clone());
+        let asking = Arc::new(AtomicUsize::new(0));
+        let open = asking.clone();
         std::thread::spawn(move || {
             while dropped.recv_timeout(host_every) == Err(RecvTimeoutError::Timeout) {
                 if !host() {
@@ -103,14 +111,18 @@ impl Tray {
         });
         std::thread::spawn(move || {
             let mut waiting = VecDeque::new();
-            let mut ran = None;
+            let mut ran: Option<Vec<String>> = None;
             loop {
                 let menu = controller.menu();
                 // The old menu showed until now, so its line clicked again is impatience, not a
                 // second wish.
                 waiting.extend(clicked.try_iter());
                 if let Some(ran) = ran.take() {
+                    let before = waiting.len();
                     waiting.retain(|again| *again != ran);
+                    if asks(&ran) {
+                        open.fetch_sub(before - waiting.len(), Ordering::Relaxed);
+                    }
                 }
                 if send.send(Update::Menu(menu)).is_err() {
                     return;
@@ -133,12 +145,17 @@ impl Tray {
                     }
                     Clicked::Done => {}
                 }
+                if asks(&args) {
+                    open.fetch_sub(1, Ordering::Relaxed);
+                }
                 ran = Some(args);
             }
         });
         Tray {
             clicks,
             updates,
+            own,
+            asking,
             _watching: watching,
             shown,
             note: None,
@@ -213,6 +230,13 @@ impl App for Tray {
     }
 
     fn clicked(&mut self, args: &[String]) {
+        if asks(args) {
+            self.asking.fetch_add(1, Ordering::Relaxed);
+        } else if args.starts_with(&words(MARK)) && self.asking.load(Ordering::Relaxed) > 0 {
+            // Kept until the person has answered, it would be recorded with the wrong time.
+            let _ = self.own.send(Update::Marked(false));
+            return;
+        }
         // The thread is gone only once it has said to quit.
         let _ = self.clicks.send(args.to_vec());
         // The system flips a check mark on the click, whether or not the command then works.

@@ -14,6 +14,11 @@ enum Screen {
 /// The command a mark runs, from the menu or the shortcut.
 pub(crate) const MARK: &str = "screen mark";
 
+/// Whether a command opens a window and waits for the person's answer.
+pub(crate) fn asks(args: &[String]) -> bool {
+    ["screen on", "screen off", "uninstall"].contains(&args.join(" ").as_str())
+}
+
 /// What came of a clicked line.
 pub enum Clicked {
     Quit,
