@@ -233,7 +233,7 @@ fn first_key(dirs: &Dirs, keys: &impl Keys) -> anyhow::Result<Zeroizing<Vec<u8>>
 }
 
 /// The last second of the year 9999: no time in seconds the store keeps is past it, and every
-/// millisecond time since 1970 plus a few months is.
+/// millisecond time of this century is.
 const LAST_SECOND: i64 = 253_402_300_799;
 
 /// `t`, if it reads as seconds since 1970.

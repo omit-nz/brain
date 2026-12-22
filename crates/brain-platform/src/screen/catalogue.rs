@@ -1,6 +1,7 @@
 /// A host as it is compared: no port, no closing dot, lowercase, an IPv6 address without its
 /// brackets in one form however it was written, and a name outside ASCII in the `xn--` form a
-/// browser gives it in. A name that has no such form is left as it was, and matches no host.
+/// browser gives it in. A name that has no such form is only lowercased; the never list refuses
+/// it.
 pub fn normalise_host(host: &str) -> String {
     let host = match host.rsplit_once(':') {
         Some((h, port))
