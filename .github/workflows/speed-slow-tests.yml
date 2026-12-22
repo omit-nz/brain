@@ -14,22 +14,33 @@ env:
 jobs:
   # The job id stays `test`, so it restores the cache main's test job saved.
   test:
-    name: speed (threads ${{ matrix.threads }}, ${{ matrix.go }})
+    name: speed (${{ matrix.os }}, ${{ matrix.tree }}, ${{ matrix.go }})
     strategy:
       fail-fast: false
       matrix:
-        threads: [4, 8, 12, 16]
-        go: [a, b]
-    runs-on: ubuntu-24.04
+        os: [macos-15, ubuntu-24.04, windows-2025]
+        tree: [before, after]
+        go: [a, b, c]
+        # One macOS and one Windows job in all.
+        exclude:
+          - {os: macos-15, tree: before}
+          - {os: windows-2025, tree: before}
+          - {os: macos-15, go: b}
+          - {os: macos-15, go: c}
+          - {os: windows-2025, go: b}
+          - {os: windows-2025, go: c}
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: bash
     env:
       LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache
       LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models
-      NEXTEST_TEST_THREADS: ${{ matrix.threads }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ matrix.tree == 'before' && '4b37b149b31d50b2648311509ffd9da9435eff9f' || github.sha }}
+          fetch-depth: 0
       - name: Toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -44,17 +55,40 @@ jobs:
           key: ll-core-models-0.2.3-bge-small
       - name: ONNX Runtime
         run: |
-          lib=$(scripts/fetch-ort.sh x86_64-unknown-linux-gnu "$RUNNER_TEMP/ort")
+          case "${{ matrix.os }}" in
+            macos-*) target=aarch64-apple-darwin ;;
+            ubuntu-*) target=x86_64-unknown-linux-gnu ;;
+            windows-*) target=x86_64-pc-windows-msvc ;;
+          esac
+          lib=$(scripts/fetch-ort.sh "$target" "$RUNNER_TEMP/ort")
           echo "ORT_DYLIB_PATH=$lib" >>"$GITHUB_ENV"
-      - run: cargo nextest run --workspace --locked --no-run
+      # The tests make their homes in the temporary folder, and a flushed save costs far more on
+      # the runner's C: than on its D:.
+      - name: Temporary files on D
+        if: matrix.os == 'windows-2025'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force D:\t | Out-Null
+          "TMP=D:\t" >> $env:GITHUB_ENV
+          "TEMP=D:\t" >> $env:GITHUB_ENV
+      # OpenSSL, built from source for SQLCipher, is configured by a full Perl; the one first on
+      # the path in Git's shell lacks modules it needs.
+      - name: Perl for OpenSSL
+        if: matrix.os == 'windows-2025'
+        run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >>"$GITHUB_ENV"
+      - if: matrix.tree == 'after'
+        run: echo "NEXTEST_TEST_THREADS=${{ matrix.os == 'macos-15' && 6 || 8 }}" >>"$GITHUB_ENV"
+      - name: Workspace build
+        run: cargo nextest run --workspace --locked --no-run
       - name: Workspace tests
         run: |
-          TIMEFORMAT="cpu workspace: wall=%R user=%U sys=%S nproc=$(nproc)"
+          TIMEFORMAT="cpu workspace: wall=%R user=%U sys=%S"
           time cargo nextest run --workspace --locked --no-fail-fast
-      - if: ${{ !cancelled() }}
+      - name: Team sync build
+        if: ${{ !cancelled() }}
         run: cargo nextest run -p brain --locked --features team-sync --no-run
       - name: Team sync tests
         if: ${{ !cancelled() }}
         run: |
-          TIMEFORMAT="cpu team-sync: wall=%R user=%U sys=%S nproc=$(nproc)"
+          TIMEFORMAT="cpu team-sync: wall=%R user=%U sys=%S"
           time cargo nextest run -p brain --locked --features team-sync --no-fail-fast
