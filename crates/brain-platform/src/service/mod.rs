@@ -185,7 +185,8 @@ impl Service {
     }
 
     /// Ends the item before an update on Windows, which will not move a folder a program runs
-    /// from. Returns once it has stopped, with whether it was ended.
+    /// from. Returns once it has stopped, with whether it was ended. A `TimedOut` failure is of an
+    /// item that was asked to end and may stop yet.
     pub fn end_for_update(&self, item: Item) -> io::Result<bool> {
         Ok(matches!(OS, Os::Schtasks) && self.has(item)? && schtasks::end(self, item)?)
     }

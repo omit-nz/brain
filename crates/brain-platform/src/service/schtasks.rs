@@ -163,11 +163,17 @@ pub(super) fn unload(service: &Service, item: Item) -> io::Result<()> {
     remove(&service.file(item))
 }
 
-/// Ends the task and waits until it has stopped. `Ok(false)` when it does not run.
+/// Ends the task and waits until it has stopped. `Ok(false)` when it does not run. A failure once
+/// it was asked to end is `TimedOut`: it may stop yet.
 pub(super) fn end(service: &Service, item: Item) -> io::Result<bool> {
     if !running(service, item)? {
         return Ok(false);
     }
+    end_running(service, item).map_err(|e| io::Error::new(io::ErrorKind::TimedOut, e))?;
+    Ok(true)
+}
+
+fn end_running(service: &Service, item: Item) -> io::Result<()> {
     // It may stop by itself first, and then there is nothing to end.
     let ended = service.run(&["/end", "/tn", name(item)]);
     let by = Instant::now() + STOPS_WITHIN;
@@ -179,7 +185,7 @@ pub(super) fn end(service: &Service, item: Item) -> io::Result<bool> {
         }
         sleep(Duration::from_millis(200));
     }
-    Ok(true)
+    Ok(())
 }
 
 /// Runs again a task that runs, or that brain `ended`: one the person quit stays quit. Only once it

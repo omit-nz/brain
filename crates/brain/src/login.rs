@@ -106,7 +106,8 @@ fn say_not_restarted(what: &str, e: &anyhow::Error) {
 
 /// What an update runs just before its swap, to end each of `which` where a program that runs
 /// from the install keeps it from being moved, and the items it ended. A failure is only said: the
-/// update then says what stopped it, and the item counts as ended, for it may stop yet.
+/// update then says what stopped it, and an item that was asked to end counts as ended, for it may
+/// stop yet.
 pub(crate) fn end_for_update(
     which: &'static [Item],
 ) -> (impl Fn() + Send + Sync + 'static, Receiver<Item>) {
@@ -117,7 +118,11 @@ pub(crate) fn end_for_update(
             if let Err(e) = &end {
                 eprintln!("{}", terminal(&format!("{e:#}")));
             }
-            if end.unwrap_or(true) {
+            let asked = |e: anyhow::Error| {
+                e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut)
+            };
+            if end.unwrap_or_else(asked) {
                 let _ = tell.send(item);
             }
         }
