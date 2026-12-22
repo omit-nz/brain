@@ -67,6 +67,18 @@ impl Store {
             .optional()?)
     }
 
+    /// Every floor the person accepted for a folder outside the vault, whichever it is.
+    pub fn accepted_outside_floors(&self) -> anyhow::Result<Vec<Floor>> {
+        let mut st = self.conn.prepare(
+            "SELECT a.tier, a.providers, a.people, a.id FROM floor_paths p
+             JOIN floors_accepted a ON a.id = p.id WHERE p.vault = ?1",
+        )?;
+        let rows = st.query_map([OUTSIDE], |r| {
+            Ok(floor_of(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The floor in force for `folder`, outside the vault, and how its file has come apart from
     /// what the person accepted, where it has. A folder with no record and no floor file is open.
     pub fn outside_floor(&self, folder: &Path) -> anyhow::Result<(Floor, Option<Drift>)> {

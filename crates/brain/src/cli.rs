@@ -952,7 +952,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Usage { action } => match action {
             // What was sent counts the notes due under every floor.
             None => {
-                callers::need_every_floor(dirs, &asker())?;
+                callers::need_every_floor(dirs, &asker(), None)?;
                 usage::show(dirs, clock.today())
             }
             Some(UsageAction::On) => usage::set(dirs, &*clock, true),
@@ -1060,7 +1060,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         }
         Command::PluginRefresh => plugin::refresh(dirs),
         Command::Import { from } => {
-            callers::need_every_floor(dirs, &asker())?;
+            let memories = match &from {
+                ImportFrom::LearningLoop(args) => args.memory.as_deref(),
+                _ => None,
+            };
+            callers::need_every_floor(dirs, &asker(), memories)?;
             match from {
                 ImportFrom::LearningLoop(args) => import_learning_loop(dirs, clock.today(), args),
                 ImportFrom::Chatgpt(a) => {
@@ -1100,6 +1104,9 @@ fn memory_cmd(
     action: MemoryAction,
     asker: &callers::Asker,
 ) -> anyhow::Result<()> {
+    if !matches!(action, MemoryAction::Run) {
+        callers::need_person_where_floored(dirs, asker)?;
+    }
     let config = match action {
         MemoryAction::Unfollow => {
             Config::edit(dirs, |config| config.memory.off())?;

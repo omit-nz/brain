@@ -56,6 +56,7 @@ mod sync_verify;
 mod tutorial;
 mod usage;
 
+use std::ffi::OsString;
 use std::process::ExitCode;
 
 use brain::{brief, out};
@@ -63,16 +64,20 @@ use brain::{brief, out};
 use brain_platform::dirs::Dirs;
 use clap::Parser;
 
+/// What is answered before the command line is parsed, by its first word.
+const EARLY: &[(&str, Answer)] = &[("hook", hook::main), ("people", people::main)];
+type Answer = fn(Vec<OsString>) -> ExitCode;
+
 fn main() -> ExitCode {
     // A hook, and the call recorder's questions about people, are taken before anything that
     // could exit another way or load a model.
     let mut args = std::env::args_os().skip(1);
-    match args.next() {
-        Some(a) if a == "hook" => {
-            return hook::main(args.collect());
-        }
-        Some(a) if a == "people" => return people::main(args.collect()),
-        _ => {}
+    let first = args.next();
+    if let Some((_, run)) = EARLY
+        .iter()
+        .find(|(name, _)| first.as_ref().is_some_and(|a| a == name))
+    {
+        return run(args.collect());
     }
     let result = Dirs::resolve().and_then(|dirs| {
         runtime::prepare(&dirs);

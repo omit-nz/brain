@@ -8,11 +8,12 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use brain::brief::in_vault;
 pub use brain_index::Asker;
 use brain_index::Index;
 use brain_index::callers::{CallerRow, NewCaller};
 use brain_index::store::{Store, Updating};
-use brain_note::floor::{Caller, Tier, floors_enabled};
+use brain_note::floor::{Caller, Floor, Tier, caller_satisfies, floors_enabled};
 use brain_note::norm::{normalise, within};
 use brain_note::{Vault, rel_key, under};
 use brain_platform::dirs::Dirs;
@@ -96,14 +97,69 @@ impl Sight {
     }
 }
 
-/// The refusal of what reads, writes over or counts the whole vault at once, or points brain at
-/// another, to a caller below any floor of the notes: no floor can be held to a part of it.
-pub fn need_every_floor(dirs: &Dirs, asker: &Asker) -> anyhow::Result<()> {
-    let vault = Config::load(dirs)?.vault;
-    let sight = Sight::of(&dirs.data, asker, &vault);
+/// The floors on the memories outside the vault: each the person accepted, and those of the
+/// folders the config names, or that are under `also`, a folder of projects, as they stand now.
+fn outside_floors(dirs: &Dirs, config: &Config, also: Option<&Path>) -> anyhow::Result<Vec<Floor>> {
+    let store = Store::open(&dirs.data)?;
+    let mut floors = store.accepted_outside_floors()?;
+    let memories = [config.memory.projects.as_deref(), also]
+        .into_iter()
+        .flatten()
+        .filter_map(|projects| std::fs::read_dir(projects).ok())
+        .flatten()
+        .flatten()
+        .map(|project| project.path().join("memory"));
+    let indexes = config.session.indexes.iter().cloned();
+    // One inside the vault is under the vault's own floors.
+    for folder in indexes
+        .chain(memories)
+        .filter(|folder| in_vault(&config.vault, folder).is_none())
+    {
+        floors.push(store.outside_floor(&folder)?.0);
+    }
+    Ok(floors)
+}
+
+/// The refusal of what changes which folders brain reads, follows or writes in to anyone but the
+/// person, once a floor may be in force on the notes or on a memory outside them: a folder inside
+/// a floored one says nothing of the floor above it, so meeting every floor is not enough. With
+/// nothing floored, or no brain set up yet, it refuses no one.
+pub fn need_person_where_floored(dirs: &Dirs, asker: &Asker) -> anyhow::Result<()> {
+    if asker.is_person() {
+        return Ok(());
+    }
+    let Some(config) = Config::find(dirs)? else {
+        return Ok(());
+    };
+    let open = || -> anyhow::Result<bool> {
+        Ok(Store::open(&dirs.data)?.nothing_floored(&config.vault)?
+            && outside_floors(dirs, &config, None)?
+                .iter()
+                .all(Floor::is_open))
+    };
+    anyhow::ensure!(
+        matches!(open(), Ok(true)),
+        "this changes which folders brain reads and keeps, and some may be under a floor, so only \
+         you do it: run it yourself in a terminal"
+    );
+    Ok(())
+}
+
+/// The refusal of what reads, writes over or counts the whole vault at once to a caller below any
+/// floor of the notes, or of a memory outside them, those under the projects folder `also`
+/// included: no floor can be held to a part of it.
+pub fn need_every_floor(dirs: &Dirs, asker: &Asker, also: Option<&Path>) -> anyhow::Result<()> {
+    let config = Config::load(dirs)?;
+    if asker.is_person() {
+        return Ok(());
+    }
+    let sight = Sight::of(&dirs.data, asker, &config.vault);
     anyhow::ensure!(!matches!(sight, Sight::Nothing), UNTOLD);
     anyhow::ensure!(
-        sight.everything(),
+        sight.everything()
+            && outside_floors(dirs, &config, also)?
+                .iter()
+                .all(|floor| caller_satisfies(floor, asker.caller())),
         "this reaches all of your notes at once, and some are under a floor this tool does not \
          meet: run it yourself in a terminal"
     );

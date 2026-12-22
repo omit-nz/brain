@@ -3,7 +3,8 @@
 //! tool, command or hook is decided about before it ships: it is a door with an enforcing call, or
 //! it is named in `NOT_DOORS` with the reason it shows no vault text, and each command under
 //! another is named in `UNDER`. A door a later task of the plan holds says which in `pending`, and
-//! claims no more than it does today.
+//! claims no more than it does today. What `main` answers before it parses a command, and the one
+//! extension brain knows by name, are held to the same.
 
 /// What kind of entry point a door is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +52,7 @@ const CLI_VIEW: &str = "cli::reader -> Index::as_caller: every read goes through
 const ROW: &str = "activity rows record the asker; readable() and counts for anyone but the person";
 const ADMIT: &str = "Config::admit: the floor the config puts on it";
 const MOVE: &str =
-    "setup::take_folder -> callers::need_every_floor before brain is pointed at another folder";
+    "callers::need_person_where_floored before brain is pointed at another folder or set up again";
 const SILENT: &str = "shows no vault text";
 const ROOMS: &str = "task 6: the room resolver and its shadow";
 const POSTS: &str = "task 6: posts in rooms the conversation follows";
@@ -116,7 +117,7 @@ pub const DOORS: &[Door] = &[
     door(
         Command,
         "import",
-        "callers::need_every_floor: it reads and writes over the whole vault and names what it finds",
+        "callers::need_every_floor: it reads and writes over the whole vault, and the memories it is given, and names what it finds",
     ),
     partly(
         Command,
@@ -178,7 +179,7 @@ pub const DOORS: &[Door] = &[
     partly(
         Command,
         "memory",
-        "import::memory::hold copies a floored memory only into a folder that holds its floor; a pass is told to the person alone",
+        "callers::need_person_where_floored for what changes what is followed or trimmed; import::memory::hold copies a floored memory only into a folder that holds its floor; a pass is told to the person alone",
         "task 7: a project whose code folder carries a floor",
     ),
     partly(
@@ -235,6 +236,14 @@ pub const NOT_DOORS: &[(&str, &str)] = &[
     ("release-verify", "a release archive"),
     ("install-dir", "a folder"),
     ("plugin-refresh", "stages brain's own plugin"),
+    (
+        "people",
+        "answers the call recorder, which runs with no terminal, yes or no about the names it gives, and keeps a no; it says no name and nothing of a note",
+    ),
+    (
+        "meet",
+        "the call recorder, an extension: meetings::notes_dir picks where its notes go, and holds retry to a terminal",
+    ),
 ];
 
 /// The commands under another, each held by the call of the one it is under or showing no vault
@@ -349,6 +358,15 @@ mod tests {
             .iter()
             .flat_map(|(c, subs)| subs.iter().map(move |sub| format!("{c} {sub}")))
             .collect();
+        // Taken in `main` before the commands are parsed: what brain answers there itself, and the
+        // one extension it knows by name.
+        let mut commands = commands;
+        let early = crate::EARLY.iter().map(|(name, _)| *name);
+        for name in early.chain([crate::meetings::NAME]) {
+            if !commands.iter().any(|c| c == name) {
+                commands.push(name.to_string());
+            }
+        }
         let undecided: Vec<_> = nested.iter().filter(|c| !under.contains(c)).collect();
         assert!(undecided.is_empty(), "commands not decided: {undecided:?}");
         let gone: Vec<_> = under.iter().filter(|c| !nested.contains(c)).collect();

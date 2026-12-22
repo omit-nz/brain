@@ -71,6 +71,8 @@ pub struct SetupArgs {
 }
 
 pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs, asker: &Asker) -> anyhow::Result<()> {
+    // It turns following, past sessions and connections on and off, and names what it follows.
+    callers::need_person_where_floored(dirs, asker)?;
     let guided = args.guided && !args.auto;
     // An unreadable config stops here, before anything is asked or written.
     let before = Config::find(dirs)?;
@@ -550,7 +552,7 @@ pub(crate) fn take_folder(
     check_reach(root, named)?;
     // A folder inside the notes holds none of the floor files above it.
     if configured.is_some_and(|old| resolved(root) != resolved(old)) {
-        callers::need_every_floor(dirs, asker)?;
+        callers::need_person_where_floored(dirs, asker)?;
     }
     let recorded = recorded(dirs, root)?;
     // A folder on record is brain's already, wherever it is now.

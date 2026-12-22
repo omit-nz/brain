@@ -1593,17 +1593,15 @@ fn a_memory_pass_tells_a_caller_below_no_name_and_no_count() {
     set(&h, secret.to_str().unwrap());
     let projects = claude.projects();
     let follows = ["memory", "follow", projects.to_str().unwrap()];
-    for args in [&follows[..], &["memory", "run"], &["memory", "trim", "on"]] {
-        let out = piped(&h, args);
-        let told = said(&out);
-        assert!(out.status.success(), "{told}");
-        assert!(told.contains("at your terminal"), "{args:?}: {told}");
-        assert!(
-            !told.contains("retainers") && !told.contains("copied"),
-            "{args:?}: {told}"
-        );
-    }
-    assert!(copied(&h, "-retainers-work", "fees.md"));
+    owner(&h, &follows);
+    fs::write(secret.join("plans.md"), "the numbat plan\n").unwrap();
+    let told = shell(&h, &["memory", "run"]);
+    assert!(told.contains("at your terminal"), "{told}");
+    assert!(
+        !told.contains("retainers") && !told.contains("copied"),
+        "{told}"
+    );
+    assert!(copied(&h, "-retainers-work", "plans.md"));
     assert!(said(&person(&h, &["memory", "run"], "")).contains("copied"));
 }
 
@@ -2069,5 +2067,139 @@ fn a_shell_below_is_not_told_there_is_nothing_where_brain_cannot_tell() {
         for word in none {
             assert!(!told.contains(word), "{args:?}: {told}");
         }
+    }
+}
+
+/// A home with nothing floored in the notes, and the memory of one project its config names.
+fn open_notes_and_a_memory(claude: &Claude) -> (Home, std::path::PathBuf) {
+    let h = Home::with_floors();
+    h.init();
+    h.put("suppliers/roses.md", "---\nowner: riley\n---\nMondays.\n");
+    h.run(&["index"]);
+    let secret = memory_fact(claude, "-retainers-work", "quokkamemory");
+    configure(&h, &format!("[session]\nindexes = {}", json!([&secret])));
+    (h, secret)
+}
+
+fn config_text(h: &Home) -> String {
+    fs::read_to_string(h.home.path().join("config/config.toml")).unwrap()
+}
+
+/// A folder inside a floored one holds no floor of its own, so meeting every floor is not enough
+/// to point brain at it: only the person does, wherever anything is floored.
+#[test]
+fn a_tool_that_meets_every_floor_points_brain_at_no_other_folder() {
+    let h = firm();
+    h.put(
+        "retainers/2026/memo.md",
+        "---\nid: 0195f2e0-0000-7000-8000-000000000001\n---\nThe quokka retainer.\n",
+    );
+    h.run(&["index"]);
+    let id = connected(&h, brain_note::floor::Tier::Commercial);
+    let sub = h.vault.path().join("retainers/2026");
+    let sub = sub.to_str().unwrap();
+    let before = config_text(&h);
+    for args in [
+        &["--caller", &id, "init", "--me", "riley", "--vault", sub][..],
+        &["--caller", &id, "setup", "--vault", sub, "--memory", "off"],
+    ] {
+        let out = h.brain().args(args).write_stdin("no\n").output().unwrap();
+        assert!(!out.status.success(), "{args:?}: {}", said(&out));
+        assert!(said(&out).contains("terminal"), "{args:?}: {}", said(&out));
+        assert_eq!(config_text(&h), before, "{args:?}");
+    }
+}
+
+#[test]
+fn with_nothing_floored_any_caller_points_brain_at_another_folder() {
+    let claude = Claude::new();
+    for command in ["init", "setup"] {
+        let (h, _) = open_notes_and_a_memory(&claude);
+        let other = tempfile::tempdir().unwrap();
+        let other = other.path().canonicalize().unwrap().join("notes");
+        let to = other.to_str().unwrap();
+        shell(&h, &[command, "--me", "riley", "--vault", to]);
+        assert!(config_text(&h).contains("notes"), "{command}");
+        assert!(other.is_dir(), "{command}");
+    }
+}
+
+/// What is followed, trimmed and set up decides what brain keeps of a floored memory, and trimming
+/// writes inside it. With a floor anywhere, a memory outside the notes included, only the person
+/// changes it; with none, any caller does, as before.
+#[test]
+fn only_the_person_changes_what_is_followed_once_a_floor_is_in_force() {
+    for floored_memory in [false, true] {
+        let claude = Claude::new();
+        let (h, secret) = open_notes_and_a_memory(&claude);
+        let projects = claude.projects();
+        let follow = ["memory", "follow", projects.to_str().unwrap()];
+        if floored_memory {
+            set(&h, secret.to_str().unwrap());
+        }
+        owner(&h, &follow);
+        let trim = h.home.path().join("data/memory-trim.json");
+        let kept = || (config_text(&h), fs::read_to_string(&trim).ok());
+        for args in [
+            &["memory", "trim", "on"][..],
+            &["memory", "trim", "off"],
+            &["memory", "trim", "undo"],
+            &["memory", "unfollow"],
+            &follow,
+            &["setup", "--memory", "off", "--sessions", "off"],
+        ] {
+            let before = kept();
+            let out = piped(&h, args);
+            let told = said(&out);
+            assert_eq!(out.status.success(), !floored_memory, "{args:?}: {told}");
+            if floored_memory {
+                assert!(told.contains("in a terminal"), "{args:?}: {told}");
+                assert!(!told.contains("retainers"), "{args:?}: {told}");
+                assert_eq!(kept(), before, "{args:?}");
+            }
+        }
+        for args in [&["memory", "trim", "off"][..], &["memory", "unfollow"]] {
+            owner(&h, args);
+        }
+    }
+}
+
+/// An import names and counts the memories it reads, so it is for a caller that meets the floors
+/// on them too, whether the person accepted one or it waits for them.
+#[test]
+fn an_import_is_refused_to_a_caller_below_the_floor_of_a_memory_outside_the_notes() {
+    let from = tempfile::tempdir().unwrap();
+    for accepted in [true, false] {
+        let claude = Claude::new();
+        let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+        let h = Home::with_floors();
+        h.init();
+        h.run(&["index"]);
+        let id = connected(&h, brain_note::floor::Tier::Commercial);
+        let projects = claude.projects();
+        let import = [
+            "import",
+            "learning-loop",
+            "--from",
+            from.path().to_str().unwrap(),
+            "--memory",
+            projects.to_str().unwrap(),
+            "--dry-run",
+        ];
+        shell(&h, &import);
+        if accepted {
+            configure(&h, &format!("[session]\nindexes = {}", json!([&secret])));
+            set(&h, secret.to_str().unwrap());
+        } else {
+            floor_file(&secret, "id = \"f1\"\nmin_tier = \"commercial\"\n");
+        }
+        let out = piped(&h, &import);
+        assert!(!out.status.success(), "{accepted}: {}", said(&out));
+        assert!(!said(&out).contains("retainers"), "{}", said(&out));
+        let as_tool = [&["--caller", &id][..], &import].concat();
+        // One waiting for the person is the person's alone.
+        let out = piped(&h, &as_tool);
+        assert_eq!(out.status.success(), accepted, "{}", said(&out));
+        owner(&h, &import);
     }
 }
