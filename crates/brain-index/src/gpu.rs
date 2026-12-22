@@ -673,6 +673,21 @@ mod embedder_tests {
         assert_eq!(slot.backend(), "gpu");
     }
 
+    /// The daemon's own load, on the CPU here: it passes the trial against the CPU embedder, and
+    /// is what `brain status` then names, with no batch size as the reranker's label has.
+    #[test]
+    fn the_session_the_daemon_loads_is_swapped_in_and_named_for_directml() {
+        crate::embed::runtime().expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+        let (model, tokenizer) = ensure_model().unwrap();
+        let slot = SwappableEmbedder::new(Arc::from(crate::embed::load().unwrap()));
+        upgraded(&slot, || {
+            let builder = ort::session::Session::builder()?;
+            crate::embed::on_directml(builder, &model, &tokenizer)
+        })
+        .unwrap();
+        assert_eq!(slot.backend(), "directml-gpu");
+    }
+
     #[test]
     fn an_embedder_that_does_not_agree_with_the_cpu_is_not_swapped_in() {
         // Cosines of 0.995, 0 and -1 to the CPU's vector, then no number, no length and another width.

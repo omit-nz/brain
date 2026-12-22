@@ -659,12 +659,6 @@ mod directml_tests {
 
     use brain_platform::fs::{Privacy, write_atomic};
 
-    /// The reranker's label says it runs one pair at a time, which an embedder does not.
-    #[test]
-    fn the_embedders_gpu_label_names_no_batch_size() {
-        assert_eq!(super::DIRECTML_EMBEDDER, "directml-gpu");
-    }
-
     #[test]
     fn a_runtime_path_ort_would_read_as_unset_is_refused() {
         let refused = super::runtime_at(brain_platform::not_unicode().into()).unwrap_err();
