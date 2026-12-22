@@ -1,9 +1,9 @@
 //! The web host over a raw `TcpStream`, with a test view table and limits in milliseconds.
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,6 +20,7 @@ fn fast() -> Limits {
         write_idle: Duration::from_millis(300),
         connections: 4,
         launch_body: 64,
+        drain: Duration::from_millis(300),
     }
 }
 
@@ -35,7 +36,7 @@ fn host_with(limits: Limits, more: Vec<Route>) -> (Host, Arc<AtomicUsize>) {
     let mut routes = vec![
         Route::file("/view", "text/html", VIEW),
         Route::read("/data", || Response::ok("application/json", b"{}".to_vec())),
-        Route::change("/change", move |body| {
+        Route::change("/change", BODY_CAP, move |body| {
             change.fetch_add(1, Ordering::SeqCst);
             Response::ok("text/plain", body.to_vec())
         }),
@@ -63,18 +64,63 @@ fn here(host: &Host) -> String {
     format!("Host: 127.0.0.1:{}\r\n", host.port())
 }
 
-/// Everything the server sends until it closes.
+/// Whether a read error is the server closing the connection, as against the client giving up.
+fn closed(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe
+    )
+}
+
+/// Everything the server sends until it closes. A reset is an end; the client's own read limit
+/// running out fails the test, since the server neither answered nor closed.
 fn read_all(stream: &mut TcpStream) -> String {
     let mut out = Vec::new();
-    let _ = stream.read_to_end(&mut out);
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => out.extend_from_slice(&chunk[..n]),
+            Err(e) if closed(&e) => break,
+            Err(e) => panic!("the server neither answered nor closed: {e}"),
+        }
+    }
     String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Sends `raw` whole and gives the answer.
 fn ask(host: &Host, raw: &str) -> String {
+    ask_bytes(host, raw.as_bytes())
+}
+
+fn ask_bytes(host: &Host, raw: &[u8]) -> String {
     let mut stream = connect(host);
-    stream.write_all(raw.as_bytes()).unwrap();
+    stream.write_all(raw).unwrap();
     read_all(&mut stream)
+}
+
+/// Asks for `path` until it is served, for up to 5 seconds, taking a 503 or a reset as not yet:
+/// a slot may be held a moment after its client has its answer.
+fn served(host: &Host, path: &str) -> String {
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let mut stream = connect(host);
+        let sent =
+            stream.write_all(format!("GET {path} HTTP/1.1\r\n{}\r\n", here(host)).as_bytes());
+        let answer = if sent.is_ok() {
+            read_all(&mut stream)
+        } else {
+            String::new()
+        };
+        if !answer.is_empty() && status(&answer) != 503 {
+            return answer;
+        }
+        assert!(
+            Instant::now() < until,
+            "{path} was not served within 5 seconds"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn status(answer: &str) -> u16 {
@@ -111,12 +157,70 @@ fn bearer() -> String {
     format!("Authorization: Bearer {LIVE}\r\n")
 }
 
+/// Reads the first 12 bytes of the answer within 2 seconds, far less than any server limit the
+/// caller sets, so an answer that waited for the body would be late.
+fn first_line_soon(stream: &mut TcpStream) -> String {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut first = [0u8; 12];
+    stream.read_exact(&mut first).unwrap();
+    String::from_utf8_lossy(&first).into_owned()
+}
+
+#[test]
+fn the_default_limits_are_the_specs() {
+    let limits = Limits::default();
+    assert_eq!(limits.header_time, Duration::from_secs(10));
+    assert_eq!(limits.header_bytes, 16 * 1024);
+    assert_eq!(limits.body_idle, Duration::from_secs(10));
+    assert_eq!(limits.write_idle, Duration::from_secs(10));
+    assert_eq!(limits.connections, 16);
+    assert_eq!(limits.launch_body, 1024);
+    assert_eq!(limits.drain, Duration::from_secs(1));
+    assert_eq!(BODY_CAP, 1024 * 1024);
+}
+
 #[test]
 fn a_get_with_a_body_is_refused() {
     let (host, _) = host(fast());
     assert_eq!(status(&get(&host, "/view", "")), 200);
     assert_eq!(status(&get(&host, "/view", "Content-Length: 0\r\n")), 200);
     assert_eq!(status(&get(&host, "/view", "Content-Length: 5\r\n")), 400);
+}
+
+#[test]
+fn a_length_that_is_not_a_number_is_refused() {
+    let (host, ran) = host(fast());
+    for length in ["+1", "x", "2, 2", "", "18446744073709551616"] {
+        let line = format!("Content-Length: {length}\r\n");
+        assert_eq!(status(&get(&host, "/view", &line)), 400, "GET {length:?}");
+        let answer = ask(
+            &host,
+            &format!(
+                "POST /change HTTP/1.1\r\n{}{}{line}\r\nhi",
+                here(&host),
+                bearer()
+            ),
+        );
+        assert_eq!(status(&answer), 400, "POST {length:?}");
+    }
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_body_is_its_length_and_no_more() {
+    let (host, _) = host(fast());
+    let answer = ask(
+        &host,
+        &format!(
+            "POST /change HTTP/1.1\r\n{}{}Content-Length: 2\r\n\r\nhiEXTRA",
+            here(&host),
+            bearer()
+        ),
+    );
+    assert_eq!(status(&answer), 200);
+    assert_eq!(body(&answer), "hi");
 }
 
 #[test]
@@ -140,16 +244,17 @@ fn a_request_for_another_host_is_refused() {
 fn a_request_from_another_origin_is_refused() {
     let (host, _) = host(fast());
     let port = host.port();
-    for wrong in [
-        "http://evil.example".to_string(),
-        format!("http://localhost:{port}"),
-        format!("https://127.0.0.1:{port}"),
-        "null".to_string(),
-    ] {
-        let answer = get(&host, "/view", &format!("Origin: {wrong}\r\n"));
-        assert_eq!(status(&answer), 403, "{wrong}");
-    }
     let right = format!("Origin: http://127.0.0.1:{port}\r\n");
+    for wrong in [
+        "Origin: http://evil.example\r\n".to_string(),
+        format!("Origin: http://localhost:{port}\r\n"),
+        format!("Origin: https://127.0.0.1:{port}\r\n"),
+        "Origin: null\r\n".to_string(),
+        // A right Origin does not cover a wrong one after it.
+        format!("{right}Origin: http://evil.example\r\n"),
+    ] {
+        assert_eq!(status(&get(&host, "/view", &wrong)), 403, "{wrong}");
+    }
     assert_eq!(status(&get(&host, "/view", &right)), 200);
 }
 
@@ -197,12 +302,29 @@ fn a_repeated_host_or_length_is_refused() {
         "hi",
     );
     assert_eq!(status(&answer), 400);
+    // A second Authorization, live first or last, is refused, not read either way.
+    let wrong = "Authorization: Bearer wrong\r\n";
+    for twice in [
+        format!("{wrong}{}", bearer()),
+        format!("{}{wrong}", bearer()),
+    ] {
+        assert_eq!(
+            status(&post(&host, "/change", &twice, "hi")),
+            400,
+            "{twice}"
+        );
+    }
     assert_eq!(ran.load(Ordering::SeqCst), 0);
 }
 
 #[test]
 fn a_refused_request_is_answered_before_its_body() {
-    let (host, ran) = host(fast());
+    let limits = Limits {
+        body_idle: Duration::from_secs(10),
+        header_time: Duration::from_secs(10),
+        ..fast()
+    };
+    let (host, ran) = host(limits);
     // Headers alone, with a body promised that never comes: each is answered from the headers.
     for (path, extra, length, expected) in [
         ("/change", String::new(), 100, 401),
@@ -216,17 +338,55 @@ fn a_refused_request_is_answered_before_its_body() {
             here(&host)
         );
         stream.write_all(head.as_bytes()).unwrap();
-        // Far shorter than the body wait, so an answer after reading the body would be late.
-        stream
-            .set_read_timeout(Some(Duration::from_millis(200)))
-            .unwrap();
-        let mut first = [0u8; 12];
-        stream
-            .read_exact(&mut first)
-            .unwrap_or_else(|e| panic!("{path}: {e}"));
-        let first = String::from_utf8_lossy(&first).into_owned();
-        assert_eq!(first, format!("HTTP/1.1 {expected}"), "{path}");
+        assert_eq!(
+            first_line_soon(&mut stream),
+            format!("HTTP/1.1 {expected}"),
+            "{path}"
+        );
     }
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_change_without_a_session_is_refused_before_its_length() {
+    let (host, ran) = host(fast());
+    let no_length = ask(
+        &host,
+        &format!("POST /change HTTP/1.1\r\n{}\r\n", here(&host)),
+    );
+    assert_eq!(status(&no_length), 401);
+    let past_cap = format!("Content-Length: {}\r\n", BODY_CAP + 1);
+    let past_cap = ask(
+        &host,
+        &format!("POST /change HTTP/1.1\r\n{}{past_cap}\r\n", here(&host)),
+    );
+    assert_eq!(status(&past_cap), 401);
+    assert_eq!(body(&past_cap), "");
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_refused_upload_still_reads_its_answer() {
+    let small = Route::change("/small", 10, |_| Response::ok("text/plain", Vec::new()));
+    let (host, ran) = host_with(
+        Limits {
+            drain: Duration::from_secs(1),
+            ..fast()
+        },
+        vec![small],
+    );
+    let mut stream = connect(&host);
+    let upload = vec![b'a'; 1024 * 1024];
+    let head = format!(
+        "POST /small HTTP/1.1\r\n{}{}Content-Length: {}\r\n\r\n",
+        here(&host),
+        bearer(),
+        upload.len()
+    );
+    stream.write_all(head.as_bytes()).unwrap();
+    // Written whole, as a browser sends a file, whatever the server answered meanwhile.
+    let _ = stream.write_all(&upload);
+    assert_eq!(status(&read_all(&mut stream)), 413);
     assert_eq!(ran.load(Ordering::SeqCst), 0);
 }
 
@@ -242,12 +402,29 @@ fn a_request_past_the_header_cap_is_refused() {
     stream
         .write_all(format!("GET /view HTTP/1.1\r\nX-Pad: {}", "a".repeat(2000)).as_bytes())
         .unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_millis(200)))
-        .unwrap();
-    let mut first = [0u8; 12];
-    stream.read_exact(&mut first).unwrap();
-    assert_eq!(&first, b"HTTP/1.1 431");
+    assert_eq!(first_line_soon(&mut stream), "HTTP/1.1 431");
+}
+
+#[test]
+fn a_head_just_inside_the_cap_is_taken_however_it_is_split() {
+    let (host, _) = host(fast());
+    let start = format!("GET /view HTTP/1.1\r\n{}X-Pad: ", here(&host));
+    // The head, without its blank line, is exactly the cap of 1024 bytes.
+    let head = format!("{start}{}", "a".repeat(1024 - start.len()));
+    assert_eq!(head.len(), 1024);
+    let mut stream = connect(&host);
+    stream.write_all(format!("{head}\r\n").as_bytes()).unwrap();
+    thread::sleep(Duration::from_millis(50));
+    stream.write_all(b"\r\n").unwrap();
+    assert_eq!(status(&read_all(&mut stream)), 200);
+}
+
+#[test]
+fn a_cookie_that_is_not_utf8_is_ignored() {
+    let (host, _) = host(fast());
+    let mut raw = format!("GET /view HTTP/1.1\r\n{}Cookie: a=", here(&host)).into_bytes();
+    raw.extend_from_slice(b"\xe9\r\n\r\n");
+    assert_eq!(status(&ask_bytes(&host, &raw)), 200);
 }
 
 #[test]
@@ -257,19 +434,16 @@ fn a_slow_header_is_dropped() {
     let started = Instant::now();
     stream.write_all(b"GET /view HTTP/1.1\r\n").unwrap();
     // A header line every 100 ms: each comes soon, the whole never does within 400 ms.
-    let mut sent_all = true;
     for _ in 0..15 {
         thread::sleep(Duration::from_millis(100));
         if stream.write_all(b"X-Drip: a\r\n").is_err() {
-            sent_all = false;
             break;
         }
     }
     let _ = stream.write_all(here(&host).as_bytes());
     let _ = stream.write_all(b"\r\n");
-    let answer = read_all(&mut stream);
-    assert_eq!(answer, "", "a slow header was answered");
-    assert!(!sent_all || started.elapsed() < Duration::from_secs(5));
+    assert_eq!(read_all(&mut stream), "", "a slow header was answered");
+    assert!(started.elapsed() < Duration::from_secs(4));
 }
 
 #[test]
@@ -285,6 +459,31 @@ fn a_stalled_body_is_dropped() {
     let started = Instant::now();
     assert_eq!(read_all(&mut stream), "");
     assert!(started.elapsed() < Duration::from_secs(4));
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_body_is_held_to_the_idle_limit_not_the_header_one() {
+    let limits = Limits {
+        header_time: Duration::from_secs(3),
+        body_idle: Duration::from_millis(300),
+        ..fast()
+    };
+    let (host, ran) = host(limits);
+    let mut stream = connect(&host);
+    let head = format!(
+        "POST /change HTTP/1.1\r\n{}{}Content-Length: 10\r\n\r\nhalf.",
+        here(&host),
+        bearer()
+    );
+    stream.write_all(head.as_bytes()).unwrap();
+    let started = Instant::now();
+    assert_eq!(read_all(&mut stream), "");
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
     assert_eq!(ran.load(Ordering::SeqCst), 0);
 }
 
@@ -320,7 +519,7 @@ fn a_dripped_session_body_is_dropped() {
 
 #[test]
 fn a_body_past_its_routes_cap_is_refused() {
-    let small = Route::change("/small", |_| Response::ok("text/plain", Vec::new())).cap(10);
+    let small = Route::change("/small", 10, |_| Response::ok("text/plain", Vec::new()));
     let (host, _) = host_with(fast(), vec![small]);
     assert_eq!(
         status(&post(&host, "/small", &bearer(), &"a".repeat(10))),
@@ -355,10 +554,95 @@ fn a_slow_reader_is_dropped() {
     stalled
         .write_all(format!("GET /big HTTP/1.1\r\n{}\r\n", here(&host)).as_bytes())
         .unwrap();
-    thread::sleep(Duration::from_millis(1500));
     // Dropped after the write limit, the one connection is free again.
-    assert_eq!(status(&get(&host, "/view", "")), 200);
+    assert_eq!(status(&served(&host, "/view")), 200);
     drop(stalled);
+}
+
+#[test]
+fn a_slow_but_steady_reader_gets_it_all() {
+    let big: &'static [u8] = Box::leak(vec![b'a'; 8 * 1024 * 1024].into_boxed_slice());
+    let (host, _) = host_with(fast(), vec![Route::file("/big", "text/plain", big)]);
+    let mut stream = connect(&host);
+    stream
+        .write_all(format!("GET /big HTTP/1.1\r\n{}\r\n", here(&host)).as_bytes())
+        .unwrap();
+    let mut got = 0usize;
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        thread::sleep(Duration::from_millis(10));
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) => panic!("cut off after {got} bytes: {e}"),
+        }
+    }
+    assert!(got > big.len(), "got {got} of {}", big.len());
+}
+
+#[test]
+fn a_handler_that_panics_gives_its_connection_back() {
+    let boom = Route::read("/boom", || panic!("a handler that fails"));
+    let limits = Limits {
+        connections: 1,
+        ..fast()
+    };
+    let (host, _) = host_with(limits, vec![boom]);
+    let answer = get(&host, "/boom", &bearer());
+    assert_eq!(answer, "");
+    assert_eq!(status(&served(&host, "/view")), 200);
+}
+
+#[test]
+fn a_change_does_not_run_once_the_host_is_dropped() {
+    let limits = Limits {
+        body_idle: Duration::from_secs(5),
+        ..fast()
+    };
+    let (host, ran) = host(limits);
+    let mut stream = connect(&host);
+    let head = format!(
+        "POST /change HTTP/1.1\r\n{}{}Content-Length: 10\r\n\r\nhalf.",
+        here(&host),
+        bearer()
+    );
+    stream.write_all(head.as_bytes()).unwrap();
+    thread::sleep(Duration::from_millis(200));
+    drop(host);
+    let _ = stream.write_all(b"rest.");
+    assert_eq!(read_all(&mut stream), "");
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_running_change_has_finished_when_the_host_is_dropped() {
+    let (started, done) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (s, d) = (Arc::clone(&started), Arc::clone(&done));
+    let slow = Route::change("/slow", 10, move |_| {
+        s.store(true, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(300));
+        d.store(true, Ordering::SeqCst);
+        Response::ok("text/plain", Vec::new())
+    });
+    let (host, _) = host_with(fast(), vec![slow]);
+    let mut stream = connect(&host);
+    let head = format!(
+        "POST /slow HTTP/1.1\r\n{}{}Content-Length: 1\r\n\r\nx",
+        here(&host),
+        bearer()
+    );
+    stream.write_all(head.as_bytes()).unwrap();
+    while !started.load(Ordering::SeqCst) {
+        thread::sleep(Duration::from_millis(5));
+    }
+    drop(host);
+    assert!(
+        done.load(Ordering::SeqCst),
+        "the host was dropped with a change still running"
+    );
 }
 
 #[test]
@@ -375,13 +659,19 @@ fn connections_past_the_cap_are_refused() {
         stream.write_all(b"GET /view HTTP/1.1\r\n").unwrap();
         held.push(stream);
     }
-    thread::sleep(Duration::from_millis(100));
-    let answer = get(&host, "/view", "");
+    // The third sends nothing and only reads: the 503 is sent without reading the request.
+    let until = Instant::now() + Duration::from_secs(5);
+    let answer = loop {
+        let answer = read_all(&mut connect(&host));
+        if !answer.is_empty() {
+            break answer;
+        }
+        assert!(Instant::now() < until, "no 503 within 5 seconds");
+    };
     assert_eq!(status(&answer), 503);
     assert!(answer.contains("Content-Security-Policy"));
     // Once the held ones are dropped at their header deadline, a new one is served.
-    thread::sleep(Duration::from_millis(900));
-    assert_eq!(status(&get(&host, "/view", "")), 200);
+    assert_eq!(status(&served(&host, "/view")), 200);
 }
 
 #[test]
@@ -398,7 +688,7 @@ fn every_answer_carries_the_security_headers() {
         get(&host, "/change", ""),
         ask(
             &host,
-            &format!("POST /change HTTP/1.1\r\n{}\r\n", here(&host)),
+            &format!("POST /change HTTP/1.1\r\n{}{}\r\n", here(&host), bearer()),
         ),
         post(&host, "/session", "", &"a".repeat(65)),
         ask(

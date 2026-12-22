@@ -5,10 +5,10 @@
 
 mod request;
 
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,9 @@ pub struct Limits {
     pub connections: usize,
     /// The launch route's body, which comes whole within `header_time`.
     pub launch_body: u64,
+    /// After an answer, how long what the client still sends is read and thrown away, so that
+    /// closing with it unread does not reset the connection before the answer arrives.
+    pub drain: Duration,
 }
 
 impl Default for Limits {
@@ -38,6 +41,7 @@ impl Default for Limits {
             write_idle: Duration::from_secs(10),
             connections: 16,
             launch_body: 1024,
+            drain: Duration::from_secs(1),
         }
     }
 }
@@ -89,10 +93,11 @@ type ChangeFn = Box<dyn Fn(&[u8]) -> Response + Send + Sync>;
 enum Answer {
     File(&'static str, &'static [u8]),
     Read(ReadFn),
+    /// A `POST`. With no cap it is the launch route: no session, and a body of at most
+    /// `Limits::launch_body` that comes whole within the header deadline.
     Change {
         run: ChangeFn,
-        cap: u64,
-        launch: bool,
+        cap: Option<u64>,
     },
 }
 
@@ -120,17 +125,17 @@ impl Route {
         }
     }
 
-    /// A `POST` for a live session, with a body of at most `BODY_CAP` unless `cap` says more.
+    /// A `POST` for a live session, with a body of at most `cap` bytes, `BODY_CAP` for most.
     pub fn change(
         path: &'static str,
+        cap: u64,
         run: impl Fn(&[u8]) -> Response + Send + Sync + 'static,
     ) -> Route {
         Route {
             path,
             answer: Answer::Change {
                 run: Box::new(run),
-                cap: BODY_CAP,
-                launch: false,
+                cap: Some(cap),
             },
         }
     }
@@ -145,19 +150,9 @@ impl Route {
             path,
             answer: Answer::Change {
                 run: Box::new(run),
-                cap: 0,
-                launch: true,
+                cap: None,
             },
         }
-    }
-
-    /// A body cap of `cap` bytes for a change.
-    pub fn cap(mut self, cap: u64) -> Route {
-        if let Answer::Change { cap: c, launch, .. } = &mut self.answer {
-            assert!(!*launch, "the launch route's cap is in Limits");
-            *c = cap;
-        }
-        self
     }
 }
 
@@ -169,12 +164,18 @@ struct Shared {
     sessions: Sessions,
     limits: Limits,
     port: u16,
+    /// False once the host is dropped. A handler runs only under a read lock of it, so dropping
+    /// waits for one that is running and lets no other start.
+    open: RwLock<bool>,
 }
 
-/// A running host. Dropping it stops taking connections.
+/// A running host. Dropping it stops taking connections, waits for any handler that is running,
+/// and lets no other run. A client still sending may keep its thread a moment, with nothing to
+/// run.
 pub struct Host {
     port: u16,
     stop: Arc<AtomicBool>,
+    shared: Arc<Shared>,
     accepting: Option<JoinHandle<()>>,
 }
 
@@ -187,11 +188,29 @@ impl Host {
 impl Drop for Host {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // Wakes the accept loop, which then sees `stop`.
-        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
+        *self
+            .shared
+            .open
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = false;
         if let Some(accepting) = self.accepting.take() {
+            // Wakes the accept loop, which then sees `stop`. A connect can fail while the process
+            // is out of file descriptors, so it is tried until the loop has ended.
+            while !accepting.is_finished() {
+                let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
+                thread::sleep(Duration::from_millis(10));
+            }
             let _ = accepting.join();
         }
+    }
+}
+
+/// One of the connections at once, given back when its thread ends, however it ends.
+struct Slot(Arc<AtomicUsize>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -208,72 +227,105 @@ pub fn serve(
         sessions,
         limits,
         port,
+        open: RwLock::new(true),
     });
     let stop = Arc::new(AtomicBool::new(false));
-    let stopping = Arc::clone(&stop);
+    let (stopping, serving) = (Arc::clone(&stop), Arc::clone(&shared));
     let active = Arc::new(AtomicUsize::new(0));
-    let accepting = thread::spawn(move || {
-        for stream in listener.incoming() {
-            if stopping.load(Ordering::SeqCst) {
-                break;
+    let accepting = thread::Builder::new()
+        .name("web host".into())
+        .spawn(move || {
+            for stream in listener.incoming() {
+                if stopping.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut stream) = stream else {
+                    // Out of file descriptors, say: wait rather than spin.
+                    thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                if active.load(Ordering::SeqCst) >= serving.limits.connections {
+                    // Answered without waiting, so the accept loop never stalls.
+                    let _ = stream.set_write_timeout(Some(serving.limits.write_idle));
+                    answer(&mut stream, Response::bare(503), None);
+                    continue;
+                }
+                active.fetch_add(1, Ordering::SeqCst);
+                let slot = Slot(Arc::clone(&active));
+                let shared = Arc::clone(&serving);
+                // A thread the system refuses drops the stream and the slot with the closure.
+                let _ = thread::Builder::new().spawn(move || {
+                    let _slot = slot;
+                    let _ = handle(&mut stream, &shared);
+                });
             }
-            let Ok(mut stream) = stream else { continue };
-            if active.load(Ordering::SeqCst) >= shared.limits.connections {
-                let _ = stream.set_write_timeout(Some(shared.limits.write_idle));
-                answer(&mut stream, Response::bare(503));
-                continue;
-            }
-            active.fetch_add(1, Ordering::SeqCst);
-            let (shared, active) = (Arc::clone(&shared), Arc::clone(&active));
-            thread::spawn(move || {
-                let _ = handle(&mut stream, &shared);
-                active.fetch_sub(1, Ordering::SeqCst);
-            });
-        }
-    });
+        })?;
     Ok(Host {
         port,
         stop,
+        shared,
         accepting: Some(accepting),
     })
 }
 
 fn handle(stream: &mut TcpStream, shared: &Shared) -> io::Result<()> {
     stream.set_write_timeout(Some(shared.limits.write_idle))?;
+    let drain = Some(shared.limits.drain);
     let deadline = Instant::now() + shared.limits.header_time;
     let (head, already) = match request::read_head(stream, deadline, shared.limits.header_bytes) {
         Ok(read) => read,
         Err(Refusal::Drop) => return Ok(()),
         Err(Refusal::Status(status)) => {
-            answer(stream, Response::bare(status));
+            answer(stream, Response::bare(status), drain);
             return Ok(());
         }
     };
-    let response = match check(&head, shared) {
-        Err(status) => Response::bare(status),
-        Ok(route) => match &route.answer {
-            Answer::File(kind, bytes) => Response::ok(kind, bytes.to_vec()),
-            Answer::Read(run) => run(),
-            Answer::Change { run, launch, .. } => {
-                let length = head.lengths.first().copied().flatten().unwrap_or(0);
-                let until = launch.then_some(deadline);
-                let idle = shared.limits.body_idle;
-                match request::read_body(stream, already, length, until, idle) {
-                    Some(body) => run(&body),
-                    None => return Ok(()),
-                }
-            }
-        },
+    let (route, length) = match check(&head, shared) {
+        Ok(checked) => checked,
+        Err(status) => {
+            answer(stream, Response::bare(status), drain);
+            return Ok(());
+        }
     };
-    answer(stream, response);
+    let response = match &route.answer {
+        Answer::File(kind, bytes) => Response::ok(kind, bytes.to_vec()),
+        Answer::Read(run) => {
+            let open = shared.open.read().unwrap_or_else(PoisonError::into_inner);
+            if !*open {
+                return Ok(());
+            }
+            run()
+        }
+        Answer::Change { run, cap } => {
+            let until = cap.is_none().then_some(deadline);
+            let idle = shared.limits.body_idle;
+            let Some(body) = request::read_body(stream, already, length, until, idle) else {
+                return Ok(());
+            };
+            let open = shared.open.read().unwrap_or_else(PoisonError::into_inner);
+            if !*open {
+                return Ok(());
+            }
+            run(&body)
+        }
+    };
+    answer(stream, response, drain);
     Ok(())
 }
 
-/// The route a request may have, or the status that refuses it, from its headers alone.
-fn check<'a>(head: &request::Head, shared: &'a Shared) -> Result<&'a Route, u16> {
-    if head.transfer_encoding || head.hosts.len() > 1 || head.lengths.len() > 1 {
+/// The route a request may have and the length of its body, or the status that refuses it, from
+/// its headers alone: the form of the headers, Host, Origin, then the route, its method, its
+/// session, and last the length and its cap.
+fn check<'a>(head: &request::Head, shared: &'a Shared) -> Result<(&'a Route, u64), u16> {
+    let repeated = head.hosts.len() > 1 || head.lengths.len() > 1 || head.authorizations.len() > 1;
+    if head.transfer_encoding || repeated {
         return Err(400);
     }
+    let length = match head.lengths.first() {
+        None => None,
+        Some(Some(length)) => Some(*length),
+        Some(None) => return Err(400),
+    };
     let here = format!("127.0.0.1:{}", shared.port);
     if head.hosts.first() != Some(&here) {
         return Err(421);
@@ -282,42 +334,26 @@ fn check<'a>(head: &request::Head, shared: &'a Shared) -> Result<&'a Route, u16>
     if head.origins.iter().any(|o| *o != origin) || head.method == Method::Options {
         return Err(403);
     }
-    let length = match head.lengths.first() {
-        None => None,
-        Some(Some(length)) => Some(*length),
-        Some(None) => return Err(400),
-    };
-    if head.method == Method::Get && length.is_some_and(|l| l > 0) {
-        return Err(400);
-    }
     let route = shared
         .routes
         .iter()
         .find(|r| r.path == head.path)
         .ok_or(404u16)?;
-    let live = || {
-        head.bearer
-            .as_deref()
-            .is_some_and(|token| (shared.sessions)(token))
+    let live = || head.bearer().is_some_and(|token| (shared.sessions)(token));
+    let cap = match (&route.answer, &head.method) {
+        (Answer::File(..), Method::Get) => None,
+        (Answer::Read(_), Method::Get) if live() => None,
+        (Answer::Change { cap: None, .. }, Method::Post) => Some(shared.limits.launch_body),
+        (Answer::Change { cap: Some(cap), .. }, Method::Post) if live() => Some(*cap),
+        (Answer::Read(_), Method::Get) | (Answer::Change { .. }, Method::Post) => return Err(401),
+        _ => return Err(405),
     };
-    match (&route.answer, &head.method) {
-        (Answer::File(..), Method::Get) => Ok(route),
-        (Answer::Read(_), Method::Get) if live() => Ok(route),
-        (Answer::Read(_), Method::Get) => Err(401),
-        (Answer::Change { cap, launch, .. }, Method::Post) => {
-            let cap = if *launch {
-                shared.limits.launch_body
-            } else {
-                *cap
-            };
-            match length {
-                None => Err(411),
-                Some(length) if length > cap => Err(413),
-                Some(_) if *launch || live() => Ok(route),
-                Some(_) => Err(401),
-            }
-        }
-        _ => Err(405),
+    match (cap, length) {
+        (None, None | Some(0)) => Ok((route, 0)),
+        (None, Some(_)) => Err(400),
+        (Some(_), None) => Err(411),
+        (Some(cap), Some(length)) if length > cap => Err(413),
+        (Some(_), Some(length)) => Ok((route, length)),
     }
 }
 
@@ -338,9 +374,11 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-/// Sends `response` and closes the connection. A client that does not take it within the write
-/// limit is dropped.
-fn answer(stream: &mut TcpStream, response: Response) {
+/// Sends `response` and closes the connection, in pieces so that the write limit is for each
+/// piece the client takes, not for the whole. A client that takes none within the limit is
+/// dropped. With `drain`, what the client still sends is read and thrown away until it closes,
+/// for at most that long, so that its unread bytes do not reset the connection first.
+fn answer(stream: &mut TcpStream, response: Response, drain: Option<Duration>) {
     let mut head = format!(
         "HTTP/1.1 {} {}\r\n",
         response.status,
@@ -354,7 +392,28 @@ fn answer(stream: &mut TcpStream, response: Response) {
         head += &format!("{name}: {value}\r\n");
     }
     head += "Connection: close\r\n\r\n";
-    if stream.write_all(head.as_bytes()).is_ok() && stream.write_all(&response.body).is_ok() {
-        let _ = stream.shutdown(Shutdown::Write);
+    if stream.write_all(head.as_bytes()).is_err() {
+        return;
+    }
+    for piece in response.body.chunks(16 * 1024) {
+        if stream.write_all(piece).is_err() {
+            return;
+        }
+    }
+    if stream.shutdown(Shutdown::Write).is_err() {
+        return;
+    }
+    let Some(within) = drain else { return };
+    let until = Instant::now() + within;
+    let mut thrown = [0u8; 16 * 1024];
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            return;
+        }
+        match stream.read(&mut thrown) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
     }
 }

@@ -25,7 +25,18 @@ pub struct Head {
     /// Each `Content-Length`, or `None` for one that is not a number.
     pub lengths: Vec<Option<u64>>,
     pub transfer_encoding: bool,
-    pub bearer: Option<String>,
+    /// Each `Authorization` value.
+    pub authorizations: Vec<String>,
+}
+
+impl Head {
+    /// The token of the one `Authorization: Bearer` header, if that is what was sent.
+    pub fn bearer(&self) -> Option<&str> {
+        match self.authorizations.as_slice() {
+            [one] => one.strip_prefix("Bearer "),
+            _ => None,
+        }
+    }
 }
 
 /// Why no head was read: the connection is dropped with no answer, or answered with a status.
@@ -48,7 +59,8 @@ pub fn read_head(
         if let Some(at) = find(&buffer, b"\r\n\r\n") {
             break at;
         }
-        if buffer.len() > cap {
+        // With no blank line in it yet, a head this long cannot end within the cap.
+        if buffer.len() >= cap + 4 {
             return Err(Refusal::Status(431));
         }
         let left = deadline.saturating_duration_since(Instant::now());
@@ -64,8 +76,10 @@ pub fn read_head(
         return Err(Refusal::Status(431));
     }
     let rest = buffer.split_off(end + 4);
-    let text = std::str::from_utf8(&buffer[..end]).map_err(|_| Refusal::Status(400))?;
-    parse(text)
+    // A byte that is not UTF-8 in a header this server does not read, a cookie another local
+    // server set, must not refuse the request. What it reads is compared exactly.
+    let text = String::from_utf8_lossy(&buffer[..end]);
+    parse(&text)
         .map(|head| (head, rest))
         .ok_or(Refusal::Status(400))
 }
@@ -98,7 +112,7 @@ fn parse(text: &str) -> Option<Head> {
         origins: Vec::new(),
         lengths: Vec::new(),
         transfer_encoding: false,
-        bearer: None,
+        authorizations: Vec::new(),
     };
     for line in lines {
         let (name, value) = line.split_once(':')?;
@@ -116,7 +130,7 @@ fn parse(text: &str) -> Option<Head> {
                     .flatten(),
             ),
             "transfer-encoding" => head.transfer_encoding = true,
-            "authorization" => head.bearer = value.strip_prefix("Bearer ").map(str::to_string),
+            "authorization" => head.authorizations.push(value),
             _ => {}
         }
     }
@@ -167,7 +181,7 @@ mod tests {
         assert_eq!(head.path, "/a");
         assert_eq!(head.hosts, ["127.0.0.1:9"]);
         assert_eq!(head.lengths, [Some(12)]);
-        assert_eq!(head.bearer.as_deref(), Some("t"));
+        assert_eq!(head.bearer(), Some("t"));
         assert_eq!(
             parse("GET / HTTP/1.1\r\nContent-Length: +1")
                 .unwrap()
