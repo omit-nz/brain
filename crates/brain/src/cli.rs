@@ -811,6 +811,15 @@ pub fn is_command(name: &str) -> bool {
     name == "help" || Cli::command().find_subcommand(name).is_some()
 }
 
+/// The `--brain-home` this brain was started with, as the parser reads it. Arguments it refuses
+/// are said when they are parsed to be run.
+pub(crate) fn brain_home() -> Option<PathBuf> {
+    match Cli::try_parse().ok()?.command {
+        Command::Daemon { brain_home, .. } => brain_home,
+        _ => None,
+    }
+}
+
 pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     match command(cli, dirs) {
         // Not a failure: brain answers once a writer has made its record.

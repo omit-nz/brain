@@ -74,13 +74,11 @@ fn main() -> ExitCode {
             return hook::main(args.collect());
         }
         Some(a) if a == "people" => return people::main(args.collect()),
-        Some(a) if a == "daemon" && args.next().is_some_and(|a| a == "--brain-home") => {
-            if let Some(home) = args.next() {
-                // SAFETY: no other thread is running yet.
-                unsafe { std::env::set_var("BRAIN_HOME", home) };
-            }
-        }
         _ => {}
+    }
+    if let Some(home) = cli::brain_home() {
+        // SAFETY: no other thread is running yet.
+        unsafe { std::env::set_var("BRAIN_HOME", home) };
     }
     let result = Dirs::resolve().and_then(|dirs| {
         runtime::prepare(&dirs);

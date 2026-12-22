@@ -338,16 +338,23 @@ fn a_daemon_takes_its_home_as_an_argument() {
     let s = Setup::new(true);
     s.h.init();
     let empty = tempfile::tempdir().unwrap();
+    let home = empty.path().to_str().unwrap();
+    let joined = format!("--brain-home={home}");
     // Under the home it is given there is no config; under the one it inherited it would run.
-    let out =
-        s.h.brain()
-            .args(["daemon", "--brain-home", empty.path().to_str().unwrap()])
-            .timeout(std::time::Duration::from_secs(60))
-            .output()
-            .unwrap();
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{said}");
-    assert!(said.contains("brain is not set up yet"), "{said}");
+    for args in [
+        &["daemon", "--brain-home", home][..],
+        &["daemon", &joined],
+        &["daemon", "--from-dir", home, "--brain-home", home],
+        &["--caller=", "daemon", &joined],
+    ] {
+        let mut brain = s.h.brain();
+        let brain = brain.args(args);
+        let out = brain.timeout(std::time::Duration::from_secs(30)).output();
+        let out = out.unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {said}");
+        assert!(said.contains("brain is not set up yet"), "{args:?}: {said}");
+    }
 }
 
 #[test]
