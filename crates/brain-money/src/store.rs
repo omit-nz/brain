@@ -21,6 +21,8 @@ pub const BRAIN_MONEY_MIGRATIONS: &db::Migrations = &db::Migrations {
 const BUSY: Duration = Duration::from_secs(5);
 
 const SWITCH: &str = "money";
+/// Whether the person's assistant may read money's totals: a yes of its own.
+const ASSISTANT: &str = "assistant";
 
 /// Folders a file sync or a cloud drive keeps, by the start of a name in their path, in any case,
 /// once links are followed. A guard on names, not a wall: a sync tool that keeps a folder of
@@ -77,6 +79,11 @@ impl Money {
         })
     }
 
+    /// How long a change, or emptying the live log, waits for another brain process.
+    pub fn set_busy(&self, wait: Duration) -> anyhow::Result<()> {
+        Ok(self.conn.busy_timeout(wait)?)
+    }
+
     /// Runs `work` as one change, taken at the start: all of it is kept, or none.
     pub(crate) fn transaction<T>(
         &self,
@@ -94,15 +101,19 @@ impl Money {
         done
     }
 
-    pub fn switch(&self) -> anyhow::Result<Switch> {
-        let said: Option<String> = self
+    fn setting(&self, key: &str) -> anyhow::Result<Option<String>> {
+        Ok(self
             .conn
             .query_row(
                 "SELECT value FROM money_settings WHERE key = ?1",
-                [SWITCH],
+                [key],
                 |r| r.get(0),
             )
-            .optional()?;
+            .optional()?)
+    }
+
+    pub fn switch(&self) -> anyhow::Result<Switch> {
+        let said = self.setting(SWITCH)?;
         Ok(match said.as_deref() {
             Some("on") => Switch::On,
             Some(_) => Switch::Off,
@@ -137,8 +148,44 @@ impl Money {
         Ok(())
     }
 
+    /// Whether the person's assistant may read money's totals: only on its own yes, and only
+    /// while money is on.
+    pub fn assistant(&self) -> anyhow::Result<bool> {
+        Ok(self.switch()? == Switch::On && self.setting(ASSISTANT)?.as_deref() == Some("on"))
+    }
+
+    /// Keeps the person's answer on the assistant reading totals. Yes is refused while money is
+    /// off; off reaches every copy, so a restored record never turns it back on.
+    pub fn set_assistant(&self, on: bool) -> anyhow::Result<()> {
+        if on {
+            self.must_be_on()?;
+        }
+        let value = if on { "on" } else { "off" };
+        self.conn.execute(
+            "INSERT INTO money_settings(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![ASSISTANT, value],
+        )?;
+        if !on {
+            self.off_in_every_copy(ASSISTANT)?;
+        }
+        Ok(())
+    }
+
+    /// Writes `key` off into every copy and archived store.
+    fn off_in_every_copy(&self, key: &str) -> anyhow::Result<usize> {
+        self.in_every_copy("money_settings", |copy| {
+            copy.execute(
+                "INSERT INTO money_settings(key, value) VALUES (?1, 'off')
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [key],
+            )
+        })
+    }
+
     /// Keeps the person's answer. Off reaches every copy too, so a restored record never turns
-    /// money back on. What was imported stays until it is removed.
+    /// money back on, and turns the assistant off with it, so money on again does not bring it
+    /// back. What was imported stays until it is removed.
     pub fn set_switch(&self, switch: Switch) -> anyhow::Result<()> {
         if switch == Switch::On {
             self.must_not_sync()?;
@@ -159,13 +206,8 @@ impl Money {
             )?,
         };
         if switch == Switch::Off {
-            self.in_every_copy("money_settings", |copy| {
-                copy.execute(
-                    "INSERT INTO money_settings(key, value) VALUES (?1, 'off')
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    [SWITCH],
-                )
-            })?;
+            self.set_assistant(false)?;
+            self.off_in_every_copy(SWITCH)?;
         }
         Ok(())
     }
@@ -174,14 +216,39 @@ impl Money {
     /// write ahead log, and then in every daily copy and archived store. Rules and mappings hold
     /// no figure and stay.
     pub fn remove(&self, account: Option<&str>) -> anyhow::Result<Removed> {
+        self.remove_with(account, |conn| db::wal_emptied(conn, "main"))
+    }
+
+    /// `remove`, with `empty_log` emptying the live log. Once the live rows are gone, the log
+    /// and the copies are both tried, whichever fails, and what was not done is said after.
+    /// Public for a test that makes the log fail; nothing else calls it.
+    #[doc(hidden)]
+    pub fn remove_with(
+        &self,
+        account: Option<&str>,
+        empty_log: impl FnOnce(&Connection) -> anyhow::Result<bool>,
+    ) -> anyhow::Result<Removed> {
         let account = account.map(account_label).transpose()?;
         let account = account.as_deref();
         let records = self.transaction(|| Ok(remove_in(&self.conn, account)?))?;
-        let log_emptied = db::wal_emptied(&self.conn, "main")?;
-        self.in_every_copy("money_transactions", |copy| remove_in(copy, account))?;
+        let log = empty_log(&self.conn);
+        let copies = self.in_every_copy("money_transactions", |copy| remove_in(copy, account));
+        let mut not_done = Vec::new();
+        if let Err(e) = &log {
+            not_done.push(format!("brain could not empty its live log ({e:#})"));
+        }
+        if let Err(e) = &copies {
+            not_done.push(format!("brain could not reach its daily copies ({e:#})"));
+        }
+        if !not_done.is_empty() {
+            anyhow::bail!(
+                "{records} records were removed here, but {}; run this again to finish",
+                not_done.join(", and ")
+            );
+        }
         Ok(Removed {
             records,
-            log_emptied,
+            log_emptied: log?,
         })
     }
 

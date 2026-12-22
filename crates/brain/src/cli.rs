@@ -547,6 +547,11 @@ enum MoneyAction {
     Off,
     /// Read one bank CSV export; name its columns the first time brain meets its layout.
     Import(Box<MoneyImport>),
+    /// Whether your AI assistant may read money's totals, asked in a window of its own.
+    Assistant {
+        #[arg(value_enum)]
+        state: Switch,
+    },
     /// Remove records, here and from brain's daily copies.
     Remove {
         #[arg(long)]
@@ -1754,6 +1759,8 @@ fn money(dirs: &Dirs, clock: &dyn Clock, action: MoneyAction) -> anyhow::Result<
             let now = clock.now().as_millisecond();
             money_cmd::import(dirs, now, &file, &account, columns)
         }
+        MoneyAction::Assistant { state: Switch::On } => money_cmd::assistant_on(dirs),
+        MoneyAction::Assistant { state: Switch::Off } => money_cmd::assistant_off(dirs),
         MoneyAction::Remove { account, all } => money_cmd::remove(dirs, account.as_deref(), all),
     }
 }

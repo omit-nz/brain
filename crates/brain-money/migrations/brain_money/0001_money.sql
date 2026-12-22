@@ -19,6 +19,9 @@ CREATE TABLE money_transactions(
     matched     TEXT NOT NULL,
     -- The bank's own id for the transaction, where its export has one.
     bank_id     TEXT,
+    -- The header row of the layout it was read by: a file is never read over a day its account
+    -- holds from another layout, whose rows the same transactions would not match.
+    layout      TEXT NOT NULL,
     imported_ms INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX money_transactions_bank_id ON money_transactions(account, bank_id)
@@ -33,6 +36,8 @@ CREATE TABLE money_layouts(
     header  TEXT NOT NULL,
     account TEXT NOT NULL,
     mapping TEXT NOT NULL,
+    -- Whether the person was told its dates would also read month first.
+    warned  INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(header, account)
 );
 

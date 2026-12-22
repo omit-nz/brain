@@ -11,14 +11,26 @@ use brain_platform::dirs::Dirs;
 use serde_json::json;
 
 const TITLE: &str = "brain";
-const QUESTION: &str = "Let brain keep the transactions from the bank exports you give it, on this computer only, so your assistant can answer money questions from their totals?";
+const QUESTION: &str =
+    "Let brain keep the transactions from the bank exports you give it, on this computer only?";
 const YES: &str = "Keep my money records";
+const ASSISTANT_QUESTION: &str = "Let your AI assistant read the totals of your money records: money in and out by month and category, never a transaction? What it reads goes to the company behind that assistant.";
+const ASSISTANT_YES: &str = "Let my assistant read totals";
+/// Said whenever money is on and the assistant is not yet.
+const NOT_YET: &str = "Your assistant cannot read money totals until you say yes to that too (brain money assistant on); a session already open may need a restart to see the money tool.";
 
 /// `brain money on`: the window, here and now; only a yes turns money on.
 pub fn on(dirs: &Dirs) -> anyhow::Result<String> {
     let money = Money::open(&dirs.data)?;
+    let on = |money: &Money| -> anyhow::Result<String> {
+        Ok(if money.assistant()? {
+            "money: on".into()
+        } else {
+            format!("money: on\n{NOT_YET}")
+        })
+    };
     if money.switch()? == Switch::On {
-        return Ok("money: on".into());
+        return on(&money);
     }
     anyhow::ensure!(
         dialog::can_ask(),
@@ -32,12 +44,54 @@ pub fn on(dirs: &Dirs) -> anyhow::Result<String> {
     .context("the window did not open")?;
     let yes = answer == Answer::Yes;
     money.set_switch(if yes { Switch::On } else { Switch::Off })?;
-    Ok(if yes { "money: on" } else { "money: still off" }.into())
+    if yes {
+        on(&money)
+    } else {
+        Ok("money: still off".into())
+    }
+}
+
+/// `brain money assistant on`: a window of its own, asked only while money is on; only a yes
+/// lets the person's assistant read money's totals.
+pub fn assistant_on(dirs: &Dirs) -> anyhow::Result<String> {
+    let money = Money::open(&dirs.data)?;
+    if money.switch()? != Switch::On {
+        bail!(
+            "money is off: your assistant can read its totals only once money is on (brain money on)"
+        );
+    }
+    if money.assistant()? {
+        return Ok("money: your assistant can read totals".into());
+    }
+    anyhow::ensure!(
+        dialog::can_ask(),
+        "your assistant reads money totals only with your yes in a window, and this computer cannot open one"
+    );
+    let answer = dialog::ask(&Ask::Confirm {
+        title: TITLE,
+        text: ASSISTANT_QUESTION,
+        yes: ASSISTANT_YES,
+    })
+    .context("the window did not open")?;
+    let yes = answer == Answer::Yes;
+    money.set_assistant(yes)?;
+    Ok(if yes {
+        "money: your assistant can read totals; a session already open may need a restart to see the money tool"
+    } else {
+        "money: your assistant still cannot read totals"
+    }
+    .into())
+}
+
+/// `brain money assistant off`: here and in every daily copy.
+pub fn assistant_off(dirs: &Dirs) -> anyhow::Result<String> {
+    Money::open(&dirs.data)?.set_assistant(false)?;
+    Ok("money: your assistant can no longer read totals".into())
 }
 
 pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
     Money::open(&dirs.data)?.set_switch(Switch::Off)?;
-    Ok("money: off; nothing more is imported, and what was stays until you remove it".into())
+    Ok("money: off; nothing more is imported, your assistant reads no totals, and what was imported stays until you remove it".into())
 }
 
 /// The columns an import names, by their header text, when a layout is not yet known.
@@ -142,8 +196,9 @@ pub fn import(
         said.push_str(&format!(
             "\nEvery date in this file would also read with the month first, which the file \
              cannot tell: check one against your bank. brain reads the day before the month, \
-             or the year first, only, so a file with the month first cannot be imported yet; \
-             if this one is, undo this import with brain money remove --account {}.",
+             or the year first, only, so a file with the month first cannot be imported yet. \
+             If this one is, brain money remove --account \"{}\" takes it out, and with it \
+             everything held for that account, so import its other files again after.",
             done.account
         ));
     }
@@ -153,6 +208,14 @@ pub fn import(
 /// `brain money remove`: typed by the person, so it is their say; every copy is scrubbed too.
 pub fn remove(dirs: &Dirs, account: Option<&str>, all: bool) -> anyhow::Result<String> {
     let money = Money::open(&dirs.data)?;
+    // A test holding a reader sets a short wait; release builds never do.
+    if cfg!(debug_assertions)
+        && let Some(ms) = std::env::var("BRAIN_TEST_BUSY_MS")
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+    {
+        money.set_busy(std::time::Duration::from_millis(ms))?;
+    }
     let removed = match (account, all) {
         (Some(account), false) => money.remove(Some(account))?,
         (None, true) => money.remove(None)?,
@@ -162,16 +225,17 @@ pub fn remove(dirs: &Dirs, account: Option<&str>, all: bool) -> anyhow::Result<S
         "money: {} records removed, here and from brain's daily copies",
         removed.records
     );
+    if !removed.log_emptied {
+        said.push_str(
+            "\nTheir old pages are still in brain's files while another brain process reads \
+             them; run this again in a minute.",
+        );
+    }
     if removed.records > 0 {
-        if !removed.log_emptied {
-            said.push_str(
-                "\nbrain's live log still holds their old pages while another brain process \
-                 reads it; the next removal, or that process letting go, empties it.",
-            );
-        }
         said.push_str(
             "\nWhat an assistant said about a total is not removed: with transcripts on, it \
-             stays in that session's record until you take it out with brain transcripts delete.",
+             stays in that session's record until you take it out with brain transcripts delete \
+             --from <day> --to <day>, which says what it would take until --apply.",
         );
     }
     Ok(said)
@@ -188,6 +252,9 @@ pub fn tool(dirs: &Dirs, from: Option<&str>, to: Option<&str>) -> anyhow::Result
                 .into(),
         );
     }
+    if !money.assistant()? {
+        return Ok("money's totals are not for an assistant: the person has not said yes to that in a window".into());
+    }
     let (mut months, mut left_out) = (Vec::new(), Vec::new());
     for totals in money.months(from, to)? {
         let named = format!("{} {}", totals.period, totals.currency);
@@ -201,6 +268,6 @@ pub fn tool(dirs: &Dirs, from: Option<&str>, to: Option<&str>) -> anyhow::Result
         "left_out": left_out,
         "amounts": "integer minor units of each currency, in and out both positive; never summed across currencies; a transfer between the person's own accounts counts as money in and out until a rule of theirs marks it; transfers counts the marked ones; a refund nets against its category",
         "folded": format!("a month of fewer than {FEWEST} transactions in a currency is left out and named in left_out, and categories of fewer are folded into other; where money in or out of the month or a bucket would stand for fewer than {FEWEST}, the month and every bucket give only the net (in less out) and the count"),
-        "lines": "not given to an assistant; the person sees them in a terminal",
+        "lines": "never given to an assistant; brain shows no transaction lines yet; they are in the person's own bank export",
     }))?)
 }

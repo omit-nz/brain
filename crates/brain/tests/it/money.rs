@@ -30,8 +30,19 @@ const HELD_BACK: &[&str] = &[
     "9215",
 ];
 
-/// Set up, with money turned on as a yes in the window does.
+/// Set up, with money turned on as a yes in the window does, and the assistant let read its
+/// totals as a yes in its own window does.
 fn on() -> Home {
+    let h = kept_only();
+    sql(
+        &h,
+        "INSERT INTO money_settings(key, value) VALUES ('assistant', 'on')",
+    );
+    h
+}
+
+/// Set up, with money turned on and no yes yet for the assistant.
+fn kept_only() -> Home {
     let h = Home::new();
     h.init();
     sql(
@@ -116,8 +127,9 @@ fn no_figure_in_any_log_or_note() {
         "money: everyday in NZD: 5 rows read, 5 added, 0 already held, 0 pending left out, 0 refused\n\
          Every date in this file would also read with the month first, which the file cannot \
          tell: check one against your bank. brain reads the day before the month, or the year \
-         first, only, so a file with the month first cannot be imported yet; if this one is, \
-         undo this import with brain money remove --account everyday."
+         first, only, so a file with the month first cannot be imported yet. If this one is, \
+         brain money remove --account \"everyday\" takes it out, and with it everything held \
+         for that account, so import its other files again after."
     );
     assert_eq!(holds(&said), Vec::<&str>::new());
     assert_eq!(holds(&err), Vec::<&str>::new());
@@ -260,7 +272,12 @@ fn money_turns_on_only_with_the_yes_in_a_window() {
         .env("BRAIN_TEST_DIALOG", &yes)
         .output()
         .unwrap();
-    assert_eq!(String::from_utf8_lossy(&said.stdout).trim(), "money: on");
+    assert_eq!(
+        String::from_utf8_lossy(&said.stdout).trim(),
+        "money: on\nYour assistant cannot read money totals until you say yes to that too \
+         (brain money assistant on); a session already open may need a restart to see the \
+         money tool."
+    );
     assert!(shown(&h)[0].starts_with("Let brain keep the transactions"));
     assert!(import(&h).status.success());
 }
@@ -427,7 +444,8 @@ fn remove_takes_one_account_or_all() {
         String::from_utf8_lossy(&out.stdout).trim(),
         "money: 5 records removed, here and from brain's daily copies\n\
          What an assistant said about a total is not removed: with transcripts on, it stays in \
-         that session's record until you take it out with brain transcripts delete."
+         that session's record until you take it out with brain transcripts delete --from <day> \
+         --to <day>, which says what it would take until --apply."
     );
     assert!(import(&h).status.success());
     let out = h
@@ -512,7 +530,7 @@ fn the_both_ways_reply_names_only_what_exists() {
         "{said}"
     );
     assert!(
-        said.contains("brain money remove --account everyday"),
+        said.contains("brain money remove --account \"everyday\""),
         "{said}"
     );
     assert!(!said.contains("--date-format"), "{said}");
@@ -541,8 +559,8 @@ fn the_both_ways_reply_names_only_what_exists() {
     );
 }
 
-/// Money is named to an assistant only once the person has turned it on, and the off reply does
-/// not name the command that turns it on.
+/// Money is named to an assistant only once the person has turned it on and let the assistant
+/// read its totals, and the off reply does not name the command that turns it on.
 #[test]
 fn the_money_tool_is_listed_only_while_money_is_on() {
     let h = Home::new();
@@ -554,7 +572,7 @@ fn the_money_tool_is_listed_only_while_money_is_on() {
     assert!(!said.contains("brain money"), "{said}");
     sql(
         &h,
-        "INSERT INTO money_settings(key, value) VALUES ('money', 'on')",
+        "INSERT INTO money_settings(key, value) VALUES ('money', 'on'), ('assistant', 'on')",
     );
     let tool = money_tool(&mut m).unwrap();
     assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");
@@ -650,4 +668,280 @@ fn a_mapping_that_contradicts_itself_is_refused() {
         .query_row("SELECT count(*) FROM money_transactions", [], |r| r.get(0))
         .unwrap();
     assert_eq!(held, 0);
+}
+
+/// While another brain process reads the live log, a removal says its pages are still in
+/// brain's files, every time, even when it removed nothing.
+#[test]
+fn a_removal_says_when_the_log_is_still_held() {
+    let h = on();
+    assert!(import(&h).status.success());
+    let reader = rusqlite::Connection::open(h.store_db()).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT count(*) FROM money_transactions", [], |r| r.get(0))
+        .unwrap();
+    for removed in [5, 0] {
+        let out = h
+            .brain()
+            .args(["money", "remove", "--account", "everyday"])
+            .env("BRAIN_TEST_BUSY_MS", "100")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            said.starts_with(&format!("money: {removed} records removed"))
+                && said.contains(
+                    "Their old pages are still in brain's files while another brain process \
+                     reads them; run this again in a minute."
+                ),
+            "{said}"
+        );
+    }
+}
+
+/// The advice that removes an account says it removes all of it, and names a label that holds
+/// a space so that it can be typed back.
+#[test]
+fn the_undo_advice_says_it_removes_the_whole_account() {
+    let h = on();
+    let mapping = [
+        "--date",
+        "Date",
+        "--date-format",
+        "d/m/y",
+        "--amount",
+        "Amount",
+        "--description",
+        "Description",
+        "--currency",
+        "NZD",
+    ];
+    let named = |extra: &[&str]| {
+        let mut args = vec!["--account", "joint savings"];
+        args.extend(mapping);
+        args.extend(extra);
+        args.into_iter().map(String::from).collect::<Vec<_>>()
+    };
+    let out = h
+        .brain()
+        .args(["money", "import"])
+        .arg(fixture("mapped-everyday.csv"))
+        .args(named(&[]))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        said.contains(
+            "brain money remove --account \"joint savings\" takes it out, and with it \
+             everything held for that account"
+        ),
+        "{said}"
+    );
+    // The same layout read another way, and another layout over its days: both name it quoted.
+    let out = h
+        .brain()
+        .args(["money", "import"])
+        .arg(fixture("mapped-everyday.csv"))
+        .args(named(&["--spend-positive"]))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("--account \"joint savings\"), which removes everything it holds"),
+        "{err}"
+    );
+    let file = h.home.path().join("other.csv");
+    fs::write(&file, "Posted,Payee,Amount\n05/11/2026,FUEL,-1.00\n").unwrap();
+    let out = h
+        .brain()
+        .args(["money", "import"])
+        .arg(&file)
+        .args(["--account", "joint savings", "--date", "Posted"])
+        .args(["--date-format", "d/m/y", "--amount", "Amount"])
+        .args(["--description", "Payee", "--currency", "NZD"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("(brain money remove --account \"joint savings\")"),
+        "{err}"
+    );
+}
+
+/// brain has no command that shows transaction lines yet: neither the tool nor its reply sends
+/// the person to one.
+#[test]
+fn the_tool_names_no_way_to_read_lines_before_there_is_one() {
+    let h = on();
+    assert!(import(&h).status.success());
+    let mut m = Mcp::start(&h);
+    let said = "brain shows no transaction lines yet; they are in the person's own bank export";
+    let tool = money_tool(&mut m).unwrap();
+    let description = tool["description"].as_str().unwrap();
+    let (reply, failed) = m.text("money", json!({}));
+    assert!(!failed, "{reply}");
+    for text in [description, reply.as_str()] {
+        assert!(text.contains(said) && !text.contains("terminal"), "{text}");
+    }
+}
+
+/// The question that turns money on keeps records on this computer and says nothing of an
+/// assistant; the assistant's own question says where its totals go.
+#[cfg(unix)]
+#[test]
+fn the_money_question_names_no_assistant() {
+    use crate::clients::window::{shown, stub};
+    let h = Home::new();
+    h.init();
+    let yes = stub(&h, 0, 0);
+    let out = h
+        .brain()
+        .args(["money", "on"])
+        .env("BRAIN_TEST_DIALOG", &yes)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let out = h
+        .brain()
+        .args(["money", "assistant", "on"])
+        .env("BRAIN_TEST_DIALOG", &yes)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let asked = shown(&h);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(
+        !asked[0].to_lowercase().contains("assistant"),
+        "{}",
+        asked[0]
+    );
+    assert!(
+        asked[1].contains("goes to the company behind that assistant"),
+        "{}",
+        asked[1]
+    );
+}
+
+/// The yes to money keeps records and nothing more: the tool is not listed and gives no total
+/// until the assistant's own yes, a no in its window changes nothing, and only a yes opens it.
+#[cfg(unix)]
+#[test]
+fn the_assistant_reads_no_total_without_its_own_yes() {
+    use crate::clients::window::stub;
+    let h = kept_only();
+    assert!(import(&h).status.success());
+    let mut m = Mcp::start(&h);
+    let closed = |m: &mut Mcp| {
+        assert_eq!(money_tool(m), None);
+        let (said, failed) = m.text("money", json!({}));
+        assert!(!failed && said.contains("not for an assistant"), "{said}");
+        assert_eq!(holds(&said), Vec::<&str>::new());
+        assert!(!said.contains("months"), "{said}");
+    };
+    closed(&mut m);
+    let no = stub(&h, 1, 0);
+    let out = h
+        .brain()
+        .args(["money", "assistant", "on"])
+        .env("BRAIN_TEST_DIALOG", &no)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "money: your assistant still cannot read totals"
+    );
+    closed(&mut m);
+    let yes = stub(&h, 0, 0);
+    let out = h
+        .brain()
+        .args(["money", "assistant", "on"])
+        .env("BRAIN_TEST_DIALOG", &yes)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(money_tool(&mut m).is_some());
+    let (said, failed) = m.text("money", json!({}));
+    assert!(!failed && said.contains("\"months\""), "{said}");
+    h.run(&["money", "assistant", "off"]);
+    closed(&mut m);
+}
+
+/// Money off takes the assistant's yes with it: money on again keeps records, and the
+/// assistant waits for a yes of its own; asked while money is off, it is refused.
+#[cfg(unix)]
+#[test]
+fn the_assistant_yes_ends_with_money_off() {
+    use crate::clients::window::stub;
+    let h = on();
+    assert!(import(&h).status.success());
+    h.run(&["money", "off"]);
+    let yes = stub(&h, 0, 0);
+    let out = h
+        .brain()
+        .args(["money", "assistant", "on"])
+        .env("BRAIN_TEST_DIALOG", &yes)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("only once money is on"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = h
+        .brain()
+        .args(["money", "on"])
+        .env("BRAIN_TEST_DIALOG", &yes)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        said.contains("Your assistant cannot read money totals until you say yes to that too"),
+        "{said}"
+    );
+    let mut m = Mcp::start(&h);
+    assert_eq!(money_tool(&mut m), None);
+    let (said, _) = m.text("money", json!({}));
+    assert!(said.contains("not for an assistant"), "{said}");
+}
+
+/// A copy taken while the assistant could read totals is restored with it off: the no reaches
+/// every daily copy.
+#[test]
+fn a_restored_copy_never_turns_the_assistant_on() {
+    use brain_index::files;
+    let h = on();
+    assert!(import(&h).status.success());
+    let data = h.home.path().join("data");
+    let store = data.join(files::BRAIN);
+    fs::create_dir_all(data.join(files::BRAIN_COPIES)).unwrap();
+    let copy = data.join(files::BRAIN_COPIES).join("1.2026-11-30.db");
+    rusqlite::Connection::open(&store)
+        .unwrap()
+        .execute("VACUUM INTO ?1", [copy.to_str().unwrap()])
+        .unwrap();
+    h.run(&["money", "assistant", "off"]);
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", store.display()));
+    }
+    let out = h.brain().args(["index"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && said.contains("restored"), "{said}");
+    let assistant: String = rusqlite::Connection::open(&store)
+        .unwrap()
+        .query_row(
+            "SELECT value FROM money_settings WHERE key = 'assistant'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(assistant, "off");
+    let mut m = Mcp::start(&h);
+    assert_eq!(money_tool(&mut m), None);
 }
