@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   GH_TOKEN: ${{ github.token }}
@@ -21,6 +22,8 @@ env:
 
 jobs:
   update:
+    # Until v0.13.1 is published.
+    if: false
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -57,7 +60,8 @@ jobs:
       FROM: ${{ matrix.from }}
       HOPS: ${{ matrix.hops }}
     steps:
-      - name: What the runner has of the Visual C++ runtime
+      - &runtime
+        name: What the runner has of the Visual C++ runtime
         shell: pwsh
         run: |
           Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64' -ErrorAction SilentlyContinue |
@@ -67,7 +71,8 @@ jobs:
             if (Test-Path $f) { "$f $((Get-Item $f).VersionInfo.FileVersion)" } else { "$f is not there" }
           }
 
-      - name: Shared steps
+      - &shared
+        name: Shared steps
         run: |
           cat >"$RUNNER_TEMP/lib.sh" <<'LIB'
           work=$(cygpath -m "$RUNNER_TEMP")/proof
@@ -113,7 +118,8 @@ jobs:
             tee "$RUNNER_TEMP/release.txt"
           grep -qx "brain-$TO-$TARGET.tar.gz" "$RUNNER_TEMP/release.txt"
 
-      - name: Install the published archive where brain install-dir says
+      - &install
+        name: Install the published archive where brain install-dir says
         if: matrix.from != ''
         run: |
           . "$RUNNER_TEMP/lib.sh"
@@ -136,7 +142,8 @@ jobs:
           [ ! -e "$work/home" ] || fail "this machine is not fresh"
           run_installer
 
-      - name: Index a made up vault and search it
+      - &index
+        name: Index a made up vault and search it
         run: |
           . "$RUNNER_TEMP/lib.sh"
           mkdir -p "$work/home/config" "$work/vault"
@@ -222,3 +229,74 @@ jobs:
           fi
           [ "$(finds spare-key.md spare key)" = "$(cat "$work/id.txt")" ] || fail "the note's id changed"
           echo "PASS: $("$brain" --version) starts, indexes, and finds the note first indexed by ${FROM:-this install}"
+
+  # The signed archive the draft holds, before it is published.
+  draft:
+    name: ${{ matrix.name }}
+    strategy:
+      matrix:
+        include:
+          - name: The signed draft of 0.13.1 over 0.13.0
+            from: 0.13.0
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      FROM: ${{ matrix.from }}
+      RELEASE_RUN: "50942656608"
+      SHA256: 469bc2ac4927c24074d19bd4cf12d57fe6abceebdb2314f1311b3fb03fc7c45d
+    steps:
+      - *runtime
+      - *shared
+      - name: The draft's archive, from the release run
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          mkdir -p "$work/signed" "$work/draft"
+          gh run download "$RELEASE_RUN" -n signed -D "$work/signed"
+          cp "$work/signed/brain-$TO-$TARGET.tar.gz" "$work/draft/"
+          cd "$work/draft"
+          echo "$SHA256 *brain-$TO-$TARGET.tar.gz" | sha256sum -c -
+      - *install
+      - *index
+      - name: 1, the old brain's own update installs it
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          "$brain" release-verify "$work/draft/brain-$TO-$TARGET.tar.gz"
+          "$brain" update --check --from-dir "$work/draft"
+          "$brain" update --from-dir "$work/draft" || fail "brain update exited $?"
+          ls -la "$current" "$current/.."
+          is_version "$TO"
+          echo "PASS 1: 0.13.0's own brain update installed $TO"
+      - name: 2 and 3, its daemon runs, and the old note and a new one are found
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          "$brain" daemon >"$work/daemon.log" 2>&1 &
+          daemon=$!
+          trap 'kill $daemon 2>/dev/null || true; echo "== daemon log"; cat "$work/daemon.log"' EXIT
+          for _ in $(seq 60); do
+            kill -0 "$daemon" 2>/dev/null || fail "the daemon stopped"
+            "$brain" status >"$work/status.txt"
+            if grep -q '^daemon: running' "$work/status.txt"; then up=1; break; fi
+            sleep 1
+          done
+          cat "$work/status.txt"
+          [ -n "${up:-}" ] || fail "brain status does not say the daemon runs"
+          if command -v pwsh >/dev/null; then
+            pwsh -NoProfile -Command "Get-Process brain | Format-List Id, Path, FileVersion, StartTime; Get-Process brain | ForEach-Object { \$_.Modules } | Where-Object { \$_.ModuleName -match 'msvcp140|vcruntime140|onnxruntime' } | ForEach-Object { \$_.FileName } | Sort-Object -Unique" || true
+          fi
+          echo "PASS 2: $("$brain" --version) starts and its daemon runs"
+
+          [ "$(finds spare-key.md spare key)" = "$(cat "$work/id.txt")" ] || fail "the old note was not found under its id"
+          echo "PASS 3a: the note 0.13.0 indexed is found, same id"
+          printf 'The ladder is behind the garden shed.\n' >"$work/vault/ladder.md"
+          for _ in $(seq 60); do
+            kill -0 "$daemon" 2>/dev/null || fail "the daemon stopped"
+            if (finds ladder.md garden ladder) 2>/dev/null; then seen=1; break; fi
+            sleep 2
+          done
+          [ -n "${seen:-}" ] || fail "the new note was not found within two minutes"
+          echo "PASS 3b: the note added after the update is found"
+          "$brain" status
+          kill -0 "$daemon" || fail "the daemon stopped"
