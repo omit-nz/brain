@@ -2,7 +2,7 @@
 
 use anyhow::{Result, bail, ensure};
 use brain_wire::Id;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::{State, count, hash, id, int, set_cursor};
 
@@ -78,47 +78,7 @@ impl State {
     /// - Written, and the intent is of an older version, or of another path or text at the same
     ///   one: refused, and none of the batch is recorded.
     pub fn intend(&self, log: Id, rows: &[Intent]) -> Result<()> {
-        self.write(|tx| {
-            let mut put = tx.prepare(
-                "INSERT INTO files
-                 (log, file, path, version, body_hash, replaces_hash, body, origin, written)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)
-                 ON CONFLICT(log, file) DO UPDATE SET
-                     path = excluded.path, version = excluded.version,
-                     body_hash = excluded.body_hash, replaces_hash = excluded.replaces_hash,
-                     body = excluded.body, origin = excluded.origin, written = 0
-                 WHERE written = 0 OR excluded.version > version",
-            )?;
-            let mut landed = tx.prepare(
-                "SELECT 1 FROM files WHERE log = ?1 AND file = ?2 AND written = 1
-                 AND version = ?3 AND path = ?4 AND body_hash = ?5",
-            )?;
-            for row in rows {
-                let recorded = put.execute(params![
-                    log.hex(),
-                    row.file.hex(),
-                    row.path,
-                    int(row.version)?,
-                    row.body_hash,
-                    row.replaces_hash,
-                    row.body,
-                    row.origin.name(),
-                ])?;
-                ensure!(
-                    recorded == 1
-                        || landed.exists(params![
-                            log.hex(),
-                            row.file.hex(),
-                            int(row.version)?,
-                            row.path,
-                            row.body_hash,
-                        ])?,
-                    "file {} is written at this version or a later one",
-                    row.file.hex()
-                );
-            }
-            Ok(())
-        })
+        self.write(|tx| put_rows(tx, log, rows))
     }
 
     /// Marks a file's row unwritten before the file is moved away, so that a death in between
@@ -142,7 +102,20 @@ impl State {
     /// read the entries raises the high water before `apply` calls this. A pass of control entries
     /// alone has no file to mark: it moves the cursor with `written(log, &[], Some(seq))`.
     pub fn written(&self, log: Id, files: &[Id], cursor: Option<u64>) -> Result<()> {
+        self.written_with(log, &[], files, cursor)
+    }
+
+    /// `written`, with `rows` recorded again in the same transaction, so that no death leaves one
+    /// of them rewritten and not marked.
+    pub(crate) fn written_with(
+        &self,
+        log: Id,
+        rows: &[Intent],
+        files: &[Id],
+        cursor: Option<u64>,
+    ) -> Result<()> {
         self.write(|tx| {
+            put_rows(tx, log, rows)?;
             let mut mark =
                 tx.prepare("UPDATE files SET written = 1 WHERE log = ?1 AND file = ?2")?;
             for file in files {
@@ -243,6 +216,49 @@ impl State {
         )?;
         Ok(())
     }
+}
+
+/// Records `rows` as not yet written, by the rule `State::intend` gives.
+fn put_rows(tx: &Transaction<'_>, log: Id, rows: &[Intent]) -> Result<()> {
+    let mut put = tx.prepare(
+        "INSERT INTO files
+         (log, file, path, version, body_hash, replaces_hash, body, origin, written)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)
+         ON CONFLICT(log, file) DO UPDATE SET
+             path = excluded.path, version = excluded.version,
+             body_hash = excluded.body_hash, replaces_hash = excluded.replaces_hash,
+             body = excluded.body, origin = excluded.origin, written = 0
+         WHERE written = 0 OR excluded.version > version",
+    )?;
+    let mut landed = tx.prepare(
+        "SELECT 1 FROM files WHERE log = ?1 AND file = ?2 AND written = 1
+         AND version = ?3 AND path = ?4 AND body_hash = ?5",
+    )?;
+    for row in rows {
+        let recorded = put.execute(params![
+            log.hex(),
+            row.file.hex(),
+            row.path,
+            int(row.version)?,
+            row.body_hash,
+            row.replaces_hash,
+            row.body,
+            row.origin.name(),
+        ])?;
+        ensure!(
+            recorded == 1
+                || landed.exists(params![
+                    log.hex(),
+                    row.file.hex(),
+                    int(row.version)?,
+                    row.path,
+                    row.body_hash,
+                ])?,
+            "file {} is written at this version or a later one",
+            row.file.hex()
+        );
+    }
+    Ok(())
 }
 
 const SELECT_FILE: &str =

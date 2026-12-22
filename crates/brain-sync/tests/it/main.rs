@@ -7,6 +7,7 @@ mod hardening;
 mod keys;
 mod local;
 mod log;
+mod merge;
 mod pass;
 mod recovery;
 mod renamed;
