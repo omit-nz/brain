@@ -16,6 +16,8 @@ env:
   TARGET: x86_64-pc-windows-msvc
   EXE: brain.exe
   TO: 0.13.1
+  # scripts/install.ps1 as main had it on 2026-12-22.
+  INSTALLER: https://raw.githubusercontent.com/omit-nz/brain/105ee05f7b6da948fa7c04f9c9902857a540cb93/scripts/install.ps1
 
 jobs:
   update:
@@ -26,18 +28,26 @@ jobs:
         include:
           - name: A, 0.13.0 then brain update
             from: 0.13.0
+            how: github
             hops: 0.13.1
           - name: B, 0.11.1 then brain update
             from: 0.11.1
+            how: github
             hops: 0.13.1
           # The same minor comes first, so this one takes two updates.
           - name: C, 0.11.0 then brain update twice
             from: 0.11.0
+            how: github
             hops: 0.11.1 0.13.1
           # From folders, not GitHub: 0.11.1 with no Windows file, then no 0.11.1 at all.
           - name: C second run, 0.11.0 with no Windows file for 0.11.1
             from: 0.11.0
-            hops: ""
+            how: folders
+          - name: D, install.ps1 0.13.1 on a fresh machine
+            how: installer
+          - name: E, 0.11.0 then install.ps1 0.13.1 over it
+            from: 0.11.0
+            how: installer
     runs-on: windows-2025
     timeout-minutes: 30
     defaults:
@@ -61,7 +71,7 @@ jobs:
         run: |
           cat >"$RUNNER_TEMP/lib.sh" <<'LIB'
           work=$(cygpath -m "$RUNNER_TEMP")/proof
-          export BRAIN_HOME="$work/home"
+          export BRAIN_HOME=$(cygpath -w "$work/home")
           current="$work/home/data/bin/brain-current"
           brain="$current/$EXE"
           fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -88,6 +98,13 @@ jobs:
             jq -er --arg p "$note" '.hits[] | select(.path == $p) | .id' <<<"$found" | tr -d '\r' ||
               fail "a search for '$*' did not return $note: $found"
           }
+          # The command docs/install.md gives, in the PowerShell every Windows has.
+          run_installer() {
+            MSYS2_ARG_CONV_EXCL='*' powershell -NoProfile -ExecutionPolicy Bypass -Command \
+              "& ([scriptblock]::Create((irm $INSTALLER))) $TO" || fail "install.ps1 exited $?"
+            ls -la "$current" "$current/.."
+            is_version "$TO"
+          }
           LIB
 
       - name: v0.13.1 is published with a Windows file
@@ -97,9 +114,10 @@ jobs:
           grep -qx "brain-$TO-$TARGET.tar.gz" "$RUNNER_TEMP/release.txt"
 
       - name: Install the published archive where brain install-dir says
+        if: matrix.from != ''
         run: |
           . "$RUNNER_TEMP/lib.sh"
-          mkdir -p "$work/home/config" "$work/vault" "$work/unpacked"
+          mkdir -p "$work/unpacked"
           fetch "$FROM" "$TARGET"
           cd "$work/unpacked"
           tar -xzf "../dl/$FROM/brain-$FROM-$TARGET.tar.gz"
@@ -111,10 +129,18 @@ jobs:
           mv "brain-$FROM" "$dest"
           is_version "$FROM"
 
-      - name: Before, index a made up vault and search it
+      - name: install.ps1, with nothing installed
+        if: matrix.how == 'installer' && matrix.from == ''
         run: |
           . "$RUNNER_TEMP/lib.sh"
-          printf "vault = '%s'\nme = 'ci'\n" "$work/vault" >"$work/home/config/config.toml"
+          [ ! -e "$work/home" ] || fail "this machine is not fresh"
+          run_installer
+
+      - name: Index a made up vault and search it
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          mkdir -p "$work/home/config" "$work/vault"
+          printf "vault = '%s'\nme = 'ci'\n" "$(cygpath -w "$work/vault")" >"$work/home/config/config.toml"
           printf -- '---\ndate: 2026-01-01\n---\nThe spare key is under the blue pot.\n' >"$work/vault/spare-key.md"
           # A test's counts are nobody's use of brain.
           "$brain" usage off
@@ -123,7 +149,7 @@ jobs:
           finds spare-key.md spare key | tee "$work/id.txt"
 
       - name: brain update, from the published releases
-        if: matrix.hops != ''
+        if: matrix.how == 'github'
         run: |
           . "$RUNNER_TEMP/lib.sh"
           echo "GitHub API calls left to this address: $(curl -fsS https://api.github.com/rate_limit | jq -c .resources.core || true)"
@@ -138,7 +164,7 @@ jobs:
           done
 
       - name: brain update, with 0.11.1 listed but its Windows file missing
-        if: matrix.hops == ''
+        if: matrix.how == 'folders'
         run: |
           . "$RUNNER_TEMP/lib.sh"
           fetch 0.11.1 x86_64-unknown-linux-gnu
@@ -156,13 +182,19 @@ jobs:
           finds spare-key.md spare key
 
       - name: brain update, with no 0.11.1 release at all
-        if: matrix.hops == ''
+        if: matrix.how == 'folders'
         run: |
           . "$RUNNER_TEMP/lib.sh"
           ls "$work/unlisted"
           "$brain" update --check --from-dir "$work/unlisted"
           "$brain" update --from-dir "$work/unlisted" || fail "brain update exited $?"
           ls -la "$current" "$current/.."
+
+      - name: install.ps1, over the old install
+        if: matrix.how == 'installer' && matrix.from != ''
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          run_installer
 
       - name: After, 0.13.1 indexes, searches and runs its daemon
         run: |
@@ -189,4 +221,4 @@ jobs:
             pwsh -NoProfile -Command "Get-Process brain | ForEach-Object { \$_.Modules } | Where-Object { \$_.ModuleName -match 'msvcp140|vcruntime140|onnxruntime' } | ForEach-Object { \$_.FileName } | Sort-Object -Unique" || true
           fi
           [ "$(finds spare-key.md spare key)" = "$(cat "$work/id.txt")" ] || fail "the note's id changed"
-          echo "PASS: $("$brain" --version) starts, indexes, and finds the note first indexed by $FROM"
+          echo "PASS: $("$brain" --version) starts, indexes, and finds the note first indexed by ${FROM:-this install}"
