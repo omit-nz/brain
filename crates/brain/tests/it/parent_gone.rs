@@ -337,11 +337,13 @@ fn a_server_whose_parent_goes_still_writes_its_last_call_record() {
     let held = db(&h);
     held.execute_batch("BEGIN IMMEDIATE").unwrap();
     m.text("due", json!({"within_days": 7}));
-    // The record waits up to 5 s for the store; the server sees its parent gone within about 2 s,
-    // and the store is let go between the two.
+    // The record waits up to 5 s for the store, and the reply comes 1 s into that wait
+    // (`calls::WAIT`), so the record gives up about 4 s after the reply. The server sees its parent
+    // gone within about 2 s of it. The store is let go 2.5 s after the reply: after a server that
+    // wrote no record on its way out would have gone, and 1.5 s before the record gives up.
     let called = Instant::now();
     orphan.lose_parent();
-    std::thread::sleep(Duration::from_millis(3500).saturating_sub(called.elapsed()));
+    std::thread::sleep(Duration::from_millis(2500).saturating_sub(called.elapsed()));
     held.execute_batch("COMMIT").unwrap();
     assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
     let listed = written(&h, 2);
