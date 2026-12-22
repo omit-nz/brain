@@ -82,9 +82,14 @@ struct Watcher {
 #[zbus::interface(name = "org.kde.StatusNotifierWatcher")]
 impl Watcher {
     #[zbus(property)]
-    fn is_status_notifier_host_registered(&self) -> bool {
+    fn is_status_notifier_host_registered(
+        &self,
+        #[zbus(header)] header: Option<zbus::message::Header<'_>>,
+    ) -> bool {
         self.read.store(true, Ordering::Relaxed);
-        self.host
+        // Asked of the owner the bus named. Asked by the name, a bus may start a program.
+        let asked = header.and_then(|h| h.destination().map(|to| to.to_string()));
+        self.host && asked.as_deref() == Some(":1.2")
     }
 }
 
