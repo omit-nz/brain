@@ -1861,15 +1861,17 @@ impl Server {
     async fn hours(&self, Parameters(a): Parameters<HoursArgs>) -> Result<String, String> {
         self.blocking("hours", a, |s, a| {
             use crate::hours_cmd;
-            Config::admit(&s.dirs, &s.asker(), "hours", hours_cmd::CLOSED)?;
+            let asker = s.asker();
+            Config::admit(&s.dirs, &asker, "hours", hours_cmd::CLOSED)?;
             let now = s.clock.now();
             let need = |v: &Option<String>, what: &str| {
                 v.clone().with_context(|| format!("move needs {what}"))
             };
             match a.action.as_str() {
-                "week" => hours_cmd::tool_week(&s.dirs, now, a.week.as_deref()),
+                "week" => hours_cmd::tool_week(&s.dirs, &asker, now, a.week.as_deref()),
                 "move" => hours_cmd::tool_move(
                     &s.dirs,
+                    &asker,
                     now,
                     &need(&a.start, "start")?,
                     &need(&a.end, "end")?,

@@ -923,9 +923,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Hours { action, week, json } => {
-            Config::admit(dirs, &asker(), "hours", hours_cmd::CLOSED)?;
+            let asker = asker();
+            Config::admit(dirs, &asker, "hours", hours_cmd::CLOSED)?;
             let said = match action {
-                None => hours_cmd::show(dirs, clock.now(), week.flatten().as_deref(), json)?,
+                None => {
+                    hours_cmd::show(dirs, &asker, clock.now(), week.flatten().as_deref(), json)?
+                }
                 Some(HoursAction::On) => hours_cmd::on(dirs)?,
                 Some(HoursAction::Off) => hours_cmd::off(dirs)?,
                 Some(HoursAction::Bridge) => {
