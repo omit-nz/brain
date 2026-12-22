@@ -29,27 +29,26 @@ pub(crate) struct Read {
 }
 
 /// A path or source as brain keeps it: nothing from `?` or `#` on (a query can hold an email
-/// address, and Umami keeps the hash in the path), the last slash off but for `/` alone, on one
-/// line. Anyone can send a page view with any path.
+/// address, and Umami keeps the hash in the path), no backticks, since it is written as code, the
+/// last slash off but for `/` alone, on one line. Anyone can send a page view with any path.
 pub(crate) fn path(text: &str) -> String {
-    let line = cell(text.split(['?', '#']).next().unwrap_or_default());
+    let line = cell(text.split(['?', '#']).next().unwrap_or_default()).replace('`', "");
     match line.strip_suffix('/') {
         Some(bare) if !bare.is_empty() => bare.to_string(),
         _ => line,
     }
 }
 
-/// A row as the note shows it: its path, its visitors, and whether rows were merged into it.
+/// A row as the note shows it: its path, its visitors, and whether that is only the least it had.
 struct Shown {
     path: String,
     visitors: u64,
-    merged: bool,
+    at_least: bool,
 }
 
 impl Shown {
-    /// Umami counts distinct visitors, which cannot be added: a merged row is at least its largest.
     fn count(&self) -> String {
-        match self.merged {
+        match self.at_least {
             true => format!("at least {}", self.visitors),
             false => self.visitors.to_string(),
         }
@@ -61,33 +60,37 @@ impl Shown {
         self.row_saying(&self.count())
     }
 
+    /// The row is hidden when it looks like a key whole, or as it would be written: a cut can
+    /// split a key, and it can also make one, closing no brace a placeholder opened.
     fn row_saying(&self, n: &str) -> String {
-        let code = self.path.replace('`', "");
-        let shown = if code.is_empty() {
-            "(none)".into()
-        } else if holds_secret(&format!("| `{code}` | {n} |")) {
-            "(hidden, it looks like a key)".into()
-        } else {
-            format!("`{}`", cut(code, SHOWN))
-        };
-        format!("| {shown} | {n} |\n")
+        if self.path.is_empty() {
+            return format!("| (none) | {n} |\n");
+        }
+        let written = format!("| `{}` | {n} |\n", cut(self.path.clone(), SHOWN));
+        if holds_secret(&format!("| `{}` | {n} |", self.path)) || holds_secret(&written) {
+            return format!("| (hidden, it looks like a key) | {n} |\n");
+        }
+        written
     }
 }
 
-/// `rows` merged by their whole path as brain keeps it, most visitors first.
+/// `rows` merged by their whole path as brain keeps it, most visitors first. Umami counts distinct
+/// visitors, which cannot be added, so a merged row is at least its largest; and every count from
+/// a list Umami cut at its limit is at least what it says, since rows past the cut may share it.
 fn fold(rows: &[Row]) -> Vec<Shown> {
+    let full = rows.len() >= LIMIT;
     let mut out: Vec<Shown> = Vec::new();
     for (x, n) in rows {
         let p = path(x);
         match out.iter_mut().find(|s| s.path == p) {
             Some(s) => {
                 s.visitors = s.visitors.max(*n);
-                s.merged = true;
+                s.at_least = true;
             }
             None => out.push(Shown {
                 path: p,
                 visitors: *n,
-                merged: false,
+                at_least: full,
             }),
         }
     }
@@ -102,7 +105,7 @@ fn named(page: &str, paths: &[Shown], listed: usize) -> String {
     let s = Shown {
         path: page,
         visitors: found.map_or(0, |s| s.visitors),
-        merged: found.is_some_and(|s| s.merged),
+        at_least: found.is_some_and(|s| s.at_least),
     };
     match found {
         // Absent from a list Umami cut at its limit: it may be past the cut, not at 0.

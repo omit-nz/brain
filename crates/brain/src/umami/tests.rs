@@ -242,3 +242,50 @@ fn a_lone_carriage_return_still_parts_two_words() {
     assert_eq!(crate::feed::cell("one\u{85}two\u{c}three"), "one two three");
     assert_eq!(crate::feed::cell("one\r\ntwo\u{1b}[31m"), "one two");
 }
+
+#[test]
+fn no_path_brain_writes_stops_the_note() {
+    // Paths built from what the key patterns know, at every place the cut can fall, from a fixed
+    // list: each is written in a row, and the note as a whole must never look like a key.
+    let pieces = [
+        "token=abc defg".to_string(),
+        format!("token={{{}}}", "a".repeat(30)),
+        format!("token=<{}>", "slot-name".repeat(3)),
+        "key: \"abcdefgh ijkl\"".into(),
+        "password: 'abcdefgh ijk'".into(),
+        "api_key=".to_string() + &"Q".repeat(40),
+        ["AKIA", &"Q".repeat(16)].concat(),
+        "token= \"{a}\" <b> ".into(),
+    ];
+    let span = Week::of(date(2026, 12, 16));
+    let mut seen = 0;
+    for piece in &pieces {
+        for at in 80..=110 {
+            let x = format!("/{}{piece}", "a".repeat(at));
+            let read = super::note::Read {
+                website: SITE.into(),
+                stats: super::client::Stats {
+                    visits: 2,
+                    visitors: 2,
+                    views: 2,
+                },
+                paths: vec![(x.clone(), 1)],
+                sources: Vec::new(),
+            };
+            let r = super::note::render(&super::note::Parts {
+                read: &read,
+                week: span,
+                over: true,
+                pages: &[],
+                host: "stats.example.invalid",
+                now: "2026-12-22T08:00:00Z".parse().unwrap(),
+                tz: &TimeZone::UTC,
+                me: "me",
+            })
+            .unwrap();
+            assert!(!brain_note::holds_secret(&r.text), "{x}\n{}", r.text);
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, pieces.len() * 31);
+}

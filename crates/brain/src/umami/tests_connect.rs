@@ -441,3 +441,65 @@ fn the_two_feeds_never_read_each_others_secret() {
     let left = crate::zernio::Secrets::load(&zernio).unwrap().unwrap();
     assert_eq!(left.expose(), key);
 }
+
+#[test]
+fn a_share_that_does_not_say_its_type_names_the_version() {
+    let old = format!(r#"{{"websiteId":"{SITE}","token":"{}"}}"#, token());
+    let t = Fake::default().on(&format!("{BASE}/api/share/{CODE}"), 200, &old);
+    let e = refused(&t, &format!("{}\nnone\n", link()));
+    assert!(e.contains("brain needs Umami 3.1 or newer"), "{e}");
+    assert!(e.contains("Nothing was kept"), "{e}");
+}
+
+#[test]
+fn more_than_twenty_pages_are_refused() {
+    let pages: Vec<String> = (0..21).map(|n| format!("/p{n}")).collect();
+    let e = refused(&fake(), &format!("{}\n{}\n", link(), pages.join(" ")));
+    assert!(e.contains("name at most 20 pages"), "{e}");
+    let (_dir, dirs) = home();
+    let s = FakeStore::default();
+    let twenty = pages[..20].join(" ");
+    let (r, _) = connect_to(&dirs, &fake(), &s, &format!("{}\n{twenty}\n", link()));
+    assert_eq!(r.unwrap().len(), 20);
+}
+
+/// One log for the store and the screen, so the order they were used in can be read back.
+type Log = std::cell::RefCell<Vec<String>>;
+
+struct LoggedStore<'a>(&'a Log, FakeStore);
+
+impl Secrets for LoggedStore<'_> {
+    fn store(&self, link: &super::Link) -> io::Result<()> {
+        self.1.store(link)
+    }
+    fn load(&self) -> io::Result<Option<super::Link>> {
+        self.0.borrow_mut().push("load".into());
+        self.1.load()
+    }
+    fn forget(&self) -> io::Result<()> {
+        self.1.forget()
+    }
+}
+
+struct LoggedOut<'a>(&'a Log);
+
+impl io::Write for LoggedOut<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().push("out".into());
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn the_store_is_read_before_the_link_is_asked_for() {
+    let (_dir, dirs) = home();
+    let log = Log::default();
+    let s = LoggedStore(&log, FakeStore::default());
+    let mut typed = io::Cursor::new(format!("{}\nnone\n", link()).into_bytes());
+    connect(&dirs, &fake(), &s, &mut typed, &mut LoggedOut(&log)).unwrap();
+    let log = log.borrow();
+    assert_eq!(log.first().map(String::as_str), Some("load"), "{log:?}");
+}

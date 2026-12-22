@@ -60,6 +60,8 @@ pub(crate) enum Error {
     Gone,
     /// The share is not for one website.
     NotOneSite,
+    /// The share does not say what it is for, as Umami before 3.1 does not.
+    OldUmami,
     /// The share does not show the overview, so stats and metrics answer 401.
     NoOverview,
     /// Any other status than success.
@@ -77,6 +79,10 @@ impl fmt::Display for Error {
                 f,
                 "Umami says this share link is gone: make a new share link in Umami and run brain \
                  feed umami connect again"
+            ),
+            Error::OldUmami => write!(
+                f,
+                "this Umami does not say what the share is for; brain needs Umami 3.1 or newer"
             ),
             Error::NotOneSite => write!(
                 f,
@@ -164,7 +170,8 @@ impl Client<'_> {
         let v = self.call(&url, None)?;
         let text = |k: &str| v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
         // A share for a link, a pixel or a board is not a website's, though the first two name one.
-        let site = v.get("shareType").and_then(Value::as_u64) == Some(1);
+        let kind = v.get("shareType").ok_or(Error::OldUmami)?;
+        let site = kind.as_u64() == Some(1);
         let website = text("websiteId")
             .filter(|_| site)
             .ok_or(Error::NotOneSite)?;

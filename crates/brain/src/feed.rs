@@ -73,16 +73,11 @@ impl Week {
 /// in brain's notes, and a `#` would let a stranger's text tag the whole note (`#no-ai` in a body
 /// keeps the note from every model). Square brackets become round ones outright, since taking
 /// one bracket off a run only shortens it (`[[[x]]]` would still hold `[[x]]`).
-/// White space parts words, a carriage return among it: it is made a space before the controls
-/// go, and `terminal` leaves no control but the newline and tab the split takes.
+/// White space parts words, a carriage return among it: it is made a space before the controls go.
 pub(crate) fn cell(text: &str) -> String {
     let spaced: String = text
         .chars()
-        .map(|c| match c {
-            '\n' | '\t' => c,
-            c if c.is_whitespace() => ' ',
-            c => c,
-        })
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
         .collect();
     crate::out::terminal(&spaced)
         .split_whitespace()

@@ -643,3 +643,114 @@ fn one_of_each_is_said_as_one() {
         ran.said
     );
 }
+
+#[test]
+fn a_long_path_cut_into_a_key_shape_does_not_stop_the_note() {
+    for odd in [
+        format!("/{}token=abc defg", "a".repeat(87)),
+        format!("/token={{{}}}", "a".repeat(100)),
+    ] {
+        let home = Home::new(&[]);
+        let note = home.note_of(&format!(r#"[{{"x":"{odd}","y":1}},{{"x":"/","y":9}}]"#));
+        assert!(
+            note.contains("| (hidden, it looks like a key) | 1 |"),
+            "{note}"
+        );
+        assert!(note.contains("| 52 | 45 | 120 |"), "{note}");
+    }
+    let home = Home::new(&[]);
+    // A real key past what is shown is hidden too, though the cut leaves none of it.
+    let key = ["AKIA", &"Q".repeat(16)].concat();
+    let note = home.note_of(&format!(
+        r#"[{{"x":"/{}{key}","y":1}},{{"x":"/","y":9}}]"#,
+        "a".repeat(100)
+    ));
+    assert!(
+        note.contains("| (hidden, it looks like a key) | 1 |"),
+        "{note}"
+    );
+}
+
+#[test]
+fn a_count_from_a_full_list_says_at_least() {
+    let home = Home::new(&["/thank-you"]);
+    let mut rows: Vec<String> = (0..499)
+        .map(|n| format!(r#"{{"x":"/p{n}","y":{}}}"#, 600 - n))
+        .collect();
+    rows.push(r#"{"x":"/thank-you#form","y":3}"#.into());
+    let note = home.note_of(&format!("[{}]", rows.join(",")));
+    assert!(note.contains("| `/thank-you` | at least 3 |"), "{note}");
+    assert!(note.contains("| `/p0` | at least 600 |"), "{note}");
+}
+
+#[test]
+fn a_full_list_that_folds_is_still_full() {
+    let home = Home::new(&["/pricing"]);
+    let mut rows: Vec<String> = (0..499)
+        .map(|n| format!(r#"{{"x":"/p{n}","y":{}}}"#, 600 - n))
+        .collect();
+    rows.push(r#"{"x":"/p0#a","y":1}"#.into());
+    let note = home.note_of(&format!("[{}]", rows.join(",")));
+    assert!(
+        note.contains("| `/pricing` | not in the first 500 pages |"),
+        "{note}"
+    );
+}
+
+#[test]
+fn rows_that_differ_only_by_a_backtick_are_one_row() {
+    let home = Home::new(&["/pricing"]);
+    let note =
+        home.note_of(r#"[{"x":"/pricing","y":7},{"x":"/pricing`","y":1},{"x":"/a`/","y":2}]"#);
+    assert_eq!(
+        note.matches("| `/pricing` | at least 7 |").count(),
+        2,
+        "{note}"
+    );
+    assert_eq!(note.matches("`/pricing`").count(), 2, "{note}");
+    assert!(note.contains("| `/a` | 2 |"), "{note}");
+}
+
+#[test]
+fn stats_without_a_count_are_refused() {
+    let home = Home::new(&[]);
+    let ran = home.pull(&fake().on(&stats_url(), 200, r#"{"pageviews":120,"visitors":45}"#));
+    let e = format!("{:#}", ran.result.unwrap_err());
+    assert!(e.contains("the stats gave no visits"), "{e}");
+    assert!(e.contains("nothing was written"), "{e}");
+    assert!(!home.note_path().exists());
+}
+
+#[test]
+fn a_metric_row_with_no_count_is_refused() {
+    let home = Home::new(&[]);
+    for rows in [r#"[{"x":"/pricing"}]"#, r#"[{"x":"/pricing","y":null}]"#] {
+        let ran = home.pull(&fake().on(&metric_url("path"), 200, rows));
+        let e = format!("{:#}", ran.result.unwrap_err());
+        assert!(e.contains("a metric row has no count"), "{e}");
+        assert!(!home.note_path().exists());
+    }
+}
+
+#[test]
+fn a_website_id_that_is_not_an_id_is_refused() {
+    let home = Home::new(&[]);
+    let share = super::tests::share_body().replace(super::tests::SITE, "../../x");
+    let t = fake().on(&format!("{BASE}/api/share/{CODE}"), 200, &share);
+    let e = format!("{:#}", home.pull(&t).result.unwrap_err());
+    assert!(e.contains("the website id is not an id"), "{e}");
+    assert_eq!(t.urls(), [format!("{BASE}/api/share/{CODE}")]);
+}
+
+#[test]
+fn the_same_week_pulled_twice_is_up_to_date() {
+    let home = Home::new(&[]);
+    home.pull(&fake()).result.unwrap();
+    let ran = home.pull(&fake());
+    ran.result.unwrap();
+    assert!(
+        ran.said.contains("2026-W51.md: already up to date"),
+        "{}",
+        ran.said
+    );
+}
