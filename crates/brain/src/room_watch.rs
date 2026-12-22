@@ -552,7 +552,8 @@ pub(crate) fn hear(
     let mut errored = false;
     let mut printed = false;
     let mut said_ready = false;
-    let started_under = brain_platform::process::Parent::now();
+    // A once watch alone ends with its parent; a running one is ended by its reader.
+    let started_under = once.then(brain_platform::process::Parent::now);
     // The posts a peek has given, which no seen set on disk records.
     let mut peeked: std::collections::HashSet<PathBuf> = Default::default();
     loop {
@@ -769,7 +770,7 @@ pub(crate) fn hear(
         };
         loop {
             // A session that ended leaves its `--once` watch to launchd, waiting for ever.
-            if once && started_under.gone() {
+            if started_under.as_ref().is_some_and(|p| p.gone()) {
                 return Ok(());
             }
             // What is due by the clock comes first, so events that never stop hold nothing off.

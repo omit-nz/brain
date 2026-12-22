@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Context;
@@ -100,8 +100,12 @@ pub fn hand_over(
     if let Some(name) = name {
         args.push(format!("--as={name}").into());
     }
-    Err(anyhow::Error::new(process::replace(&exe, &args))
-        .context(format!("starting {}", exe.display())))
+    // A process that stands in for the served brain, as outside Unix, ends with the app, so the
+    // served brain, which watches it in place of the app, ends too.
+    Err(
+        anyhow::Error::new(process::replace_ending_with_parent(&exe, &args))
+            .context(format!("starting {}", exe.display())),
+    )
 }
 
 pub const INSTRUCTIONS: &str = "brain holds this person's own notes, kept on this computer.
@@ -476,15 +480,19 @@ impl Running {
 
     /// Lets no new call start, says so on stderr, and waits at most `bound` for the running ones
     /// to end. The line comes only once no call can start, so a test that sends a call on reading
-    /// it knows that call is held; it is written with the lock let go, so a slow stderr cannot hold
-    /// up a call that is finishing. The client may have taken stderr with it, which is no reason
-    /// to stop.
+    /// it knows that call is held. It is written on a thread of its own: stderr can be a pipe that
+    /// another process holds and nothing drains, and a write that never returns must not keep this
+    /// server from ending.
     fn close(&self, bound: Duration) {
         self.now().1 = true;
-        let _ = writeln!(
-            std::io::stderr(),
-            "brain: the app that started this server has gone; finishing the calls running"
-        );
+        let _ = std::thread::Builder::new()
+            .name("closing".into())
+            .spawn(|| {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "brain: the app that started this server has gone; no new call starts"
+                );
+            });
         let now = self.now();
         let _ = self.changed.wait_timeout_while(now, bound, |now| now.0 > 0);
     }
@@ -650,6 +658,18 @@ impl State {
     /// running, with the client's `hello`; `None` while calls are this server's to answer. Waits
     /// on the child, so it runs on the blocking pool, and reads the install under the lock, so a
     /// call queued behind another sees what that one left.
+    /// Ends the newer brain calls are handed to, if there is one: an exit alone leaves one that
+    /// ignores its input closing. One a call that never ended still holds is left to end with its
+    /// own parent, this server.
+    fn let_go_upgraded(&self) {
+        let mut held = match self.upgraded.try_lock() {
+            Ok(held) => held,
+            Err(TryLockError::Poisoned(held)) => held.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        drop(held.take());
+    }
+
     fn send_on(&self, hello: Value, method: &str, params: Value) -> Option<Sent> {
         let mut held = self.upgraded.lock().unwrap_or_else(PoisonError::into_inner);
         let (exe, stamp) = self.upgrade_target()?;
@@ -1968,7 +1988,12 @@ impl Server {
         self.state.installed_exe.as_ref()?;
         let hello = json!(context.peer.peer_info().as_deref());
         let state = self.state.clone();
-        let sent = tokio::task::spawn_blocking(move || state.send_on(hello, method, params));
+        // A call handed on is a call running: a server whose parent has gone waits for it, and
+        // hands on none once it is closing.
+        let sent = tokio::task::spawn_blocking(move || {
+            let _runs = state.running.enter();
+            state.send_on(hello, method, params)
+        });
         sent.await.unwrap_or(Some(Sent::Lost))
     }
 }
@@ -2283,31 +2308,43 @@ pub fn run(
     // A client that is killed can leave this server's input open (a pipe another of its children
     // still holds), so the end of input never comes; the client's own going ends the server too.
     // Held weakly, so a server that ends the usual way still drops its state, and a child with it.
-    // The calls still running finish first, then their records are written.
+    // The calls still running finish first, then their records are written, then the newer brain
+    // calls are handed to is ended.
     let ending = Arc::downgrade(&state);
-    brain_platform::process::end_with_parent(brain_platform::process::PARENT_EVERY, move || {
-        if let Some(state) = ending.upgrade() {
-            state.running.close(LAST_CALLS_WAIT);
-            state.records.flush();
+    let watch = brain_platform::process::end_with_parent(
+        brain_platform::process::PARENT_EVERY,
+        move || {
+            if let Some(state) = ending.upgrade() {
+                state.running.close(LAST_CALLS_WAIT);
+                state.records.flush();
+                state.let_go_upgraded();
+            }
+        },
+    )?;
+    let served = (|| {
+        // A configured server whose vault is gone is refused here, not at its first call. One
+        // whose record a writer has still to make, or a newer brain has moved on, opens it at a
+        // later call, which says so.
+        if let Err(e) = open(&state)
+            && !e.is::<Updating>()
+            && !e.is::<Newer>()
+        {
+            return Err(e);
         }
-    })?;
-    // A configured server whose vault is gone is refused here, not at its first call. One whose
-    // record a writer has still to make, or a newer brain has moved on, opens it at a later call,
-    // which says so.
-    if let Err(e) = open(&state)
-        && !e.is::<Updating>()
-        && !e.is::<Newer>()
-    {
-        return Err(e);
-    }
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(async {
-            let service = server.serve(rmcp::transport::stdio()).await?;
-            service.waiting().await?;
-            anyhow::Ok(())
-        })?;
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let service = server.serve(rmcp::transport::stdio()).await?;
+                service.waiting().await?;
+                anyhow::Ok(())
+            })
+    })();
+    // From here the end is this thread's, with its error if it has one: the watch cannot exit
+    // under the last records, a newer brain's end, or that error. One already ending the server
+    // ends it here.
+    drop(watch);
+    served?;
     // The client may quit as soon as it has its reply; its record is still brain's to write.
     state.records.flush();
     audit(&state.infer);
