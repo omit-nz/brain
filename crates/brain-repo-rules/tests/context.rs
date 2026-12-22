@@ -214,32 +214,50 @@ fn input_faults(root: &Path) -> Vec<String> {
     faults
 }
 
-/// Each crate's router line points at its own contract. Each process is a page in `processes/`
-/// itself, imported by some contract, and its one router line names exactly the crates whose
-/// contracts import it. A router line reads the same with a bullet or without.
+/// The crates a process's router line lists after its page, sorted; none where the line is not
+/// `, loaded with ` and whole names in backticks.
+fn crate_list(line: &str) -> Option<Vec<&str>> {
+    let list = line.strip_prefix(", loaded with ")?;
+    let mut names: Vec<&str> = list
+        .strip_suffix('.')
+        .unwrap_or(list)
+        .split(", ")
+        .map(|name| name.strip_prefix('`')?.strip_suffix('`'))
+        .collect::<Option<_>>()?;
+    names.sort();
+    Some(names)
+}
+
+/// Each crate has one router line, with one pointer, at its own contract. Each process is a page in
+/// `processes/` itself, imported by some contract, and its one router line names exactly the crates
+/// whose contracts import it. A router line reads the same with a bullet or without.
 fn router_faults(root: &Path) -> Vec<String> {
     let router = read(&root.join("ARCHITECTURE.md")).unwrap_or_default();
-    let mut faults = Vec::new();
-    let mut contracts = Vec::new();
-    for (name, dir) in crates(root) {
-        let pointer = format!("Contract: `crates/{name}/CONTEXT.md`");
-        let starts = [format!("- `{name}`"), format!("`{name}`")];
-        if !router
-            .lines()
-            .any(|l| starts.iter().any(|s| l.starts_with(s)) && l.contains(&pointer))
-        {
-            faults.push(format!("{name}: its router line lacks {pointer}"));
-        }
-        contracts.push((name, read(&dir.join("CONTEXT.md")).unwrap_or_default()));
-    }
     let bare: Vec<&str> = router
         .lines()
         .map(|l| l.strip_prefix("- ").unwrap_or(l))
         .collect();
+    let mut faults = Vec::new();
+    let mut contracts = Vec::new();
+    for (name, dir) in crates(root) {
+        let start = format!("`{name}`");
+        let own = format!("`crates/{name}/CONTEXT.md`");
+        let lines: Vec<&&str> = bare.iter().filter(|l| l.starts_with(&start)).collect();
+        let pointers: Vec<&str> = lines
+            .iter()
+            .flat_map(|l| l.split("Contract: ").skip(1))
+            .collect();
+        if lines.len() != 1 || pointers.len() != 1 || !pointers[0].starts_with(&own) {
+            faults.push(format!(
+                "{name}: it wants one router line with Contract: {own}"
+            ));
+        }
+        contracts.push((name, read(&dir.join("CONTEXT.md")).unwrap_or_default()));
+    }
     for line in &bare {
         let process = line.strip_prefix("`processes/").map(|l| ("processes/", l));
-        let contract = line.split_once("Contract: `").map(|(_, l)| ("", l));
-        for (folder, rest) in process.into_iter().chain(contract) {
+        let pointers = line.split("Contract: `").skip(1).map(|l| ("", l));
+        for (folder, rest) in process.into_iter().chain(pointers) {
             let named = format!("{folder}{}", rest.split('`').next().unwrap_or_default());
             if !root.join(&named).is_file() {
                 faults.push(format!("the router names {named}, which is no file"));
@@ -267,20 +285,18 @@ fn router_faults(root: &Path) -> Vec<String> {
         if importers.is_empty() {
             faults.push(format!("processes/{file}: no contract imports it"));
         }
-        let opening = format!("`processes/{file}`, loaded with ");
+        let opening = format!("`processes/{file}`");
         let lines: Vec<&str> = bare
             .iter()
             .filter_map(|l| l.strip_prefix(&opening))
             .collect();
-        let mut listed: Vec<&str> = lines
-            .iter()
-            .flat_map(|l| l.split('`').skip(1).step_by(2))
-            .collect();
-        listed.sort();
-        if lines.len() != 1 || listed != importers {
+        let listed = match lines[..] {
+            [line] => crate_list(line),
+            _ => None,
+        };
+        if listed.as_ref() != Some(&importers) {
             faults.push(format!(
-                "processes/{file}: {} router lines say {listed:?}, imported by {importers:?}",
-                lines.len()
+                "processes/{file}: router lines say {lines:?}, imported by {importers:?}"
             ));
         }
     }
@@ -759,4 +775,65 @@ fn a_processes_folder_that_cannot_be_read_is_a_fault() {
             "",
         );
     });
+}
+
+fn append(path: PathBuf, line: &str) {
+    let text = read(&path).unwrap();
+    fs::write(path, format!("{text}\n{line}\n")).unwrap();
+}
+
+#[test]
+fn a_crate_has_one_router_line() {
+    for line in [
+        "- `brain-a`: again. Contract: `crates/brain-a/CONTEXT.md`.",
+        "- `brain-a`: again.",
+    ] {
+        holds(router_faults, |root| {
+            append(root.join("ARCHITECTURE.md"), line)
+        });
+    }
+}
+
+#[test]
+fn every_contract_pointer_on_a_line_is_checked() {
+    for second in ["crates/brain-b", "crates/brain-gone"] {
+        holds(router_faults, |root| {
+            edit(
+                root.join("ARCHITECTURE.md"),
+                "`crates/brain-a/CONTEXT.md`.",
+                &format!("`crates/brain-a/CONTEXT.md`. Contract: `{second}/CONTEXT.md`."),
+            )
+        });
+    }
+    holds(router_faults, |root| {
+        append(
+            root.join("ARCHITECTURE.md"),
+            "More. Contract: `CLAUDE.md`, Contract: `crates/brain-gone/CONTEXT.md`.",
+        )
+    });
+}
+
+#[test]
+fn a_second_process_line_that_is_malformed_is_a_fault() {
+    for line in [
+        "`processes/shared.md` loaded with `brain-a`.",
+        "- `processes/shared.md`, read by `brain-a`.",
+    ] {
+        holds(router_faults, |root| {
+            append(root.join("ARCHITECTURE.md"), line)
+        });
+    }
+}
+
+#[test]
+fn a_process_line_lists_whole_crate_names_only() {
+    for list in ["`brain-a`, `brain-b.", "`brain-a` `brain-b`."] {
+        holds(router_faults, |root| {
+            edit(
+                root.join("ARCHITECTURE.md"),
+                "loaded with `brain-a`, `brain-b`.",
+                &format!("loaded with {list}"),
+            )
+        });
+    }
 }
