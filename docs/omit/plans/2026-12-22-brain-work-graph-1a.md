@@ -73,6 +73,7 @@ none
 - To the adapters: make a decision node per approval raised and close it with `adapter:` evidence when answered, after T5 merges.
 - To the push slice: write the `adapter:<name>:<ref>` evidence prefix when it calls `work done`, after T5 merges.
 - To the final reviewer: the search regression gate (`scripts/eval-search.py`, private cases, Mac only, `docs/release.md:38`) runs on T1's branch before merge; a cloud session cannot run it.
+- To whatever keeps the owner's open asks by hand today: that list stops taking new entries the day 1a is installed, and is removed within a week, once each open entry is a node or archived. 1a is not done until the list it replaces is gone.
 
 ## Library contract
 
