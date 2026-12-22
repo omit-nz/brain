@@ -18,12 +18,10 @@ pub use menu::Controller;
 /// How often the menu is read again when nobody clicked.
 const REFRESH: Duration = Duration::from_secs(10);
 
-/// The `brain` the menu runs, and the one question the tray asks itself.
+/// The `brain` the menu runs.
 pub trait Brain: Send {
     /// What the command printed, or `None` when it failed.
     fn run(&self, args: &[String]) -> Option<String>;
-    /// Whether to delete what was recorded as screen context is turned off.
-    fn delete_too(&self) -> bool;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

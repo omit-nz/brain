@@ -48,11 +48,7 @@ impl<B: Brain> Controller<B> {
 
     /// Runs a clicked line. True when the tray should quit.
     pub fn click(&mut self, args: &[String]) -> bool {
-        let mut args = args.to_vec();
-        if args == ["screen", "off"] && self.brain.delete_too() {
-            args.push("--delete".into());
-        }
-        if self.brain.run(&args).is_none() {
+        if self.brain.run(args).is_none() {
             return false;
         }
         match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
