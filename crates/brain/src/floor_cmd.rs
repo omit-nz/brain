@@ -402,11 +402,16 @@ pub fn accept(
 /// A folder as a word of a command a person may paste: quoted where a shell would read it as more
 /// than a name. cmd.exe passes single quotes through, so Windows gets double ones, but for a name
 /// PowerShell would expand or end inside them: that one keeps PowerShell's literal single quotes.
-fn word(folder: &str, windows: bool) -> String {
+/// None for a name no one quoting holds in both shells.
+fn word(folder: &str, windows: bool) -> Option<String> {
     let plain = folder
         .chars()
         .all(|c| c.is_alphanumeric() || "-_./".contains(c));
-    if plain {
+    // cmd.exe reads these inside the single quotes that PowerShell needs for the others.
+    if windows && folder.contains(['$', '`']) && folder.contains(['&', '^', '%']) {
+        return None;
+    }
+    Some(if plain {
         folder.to_string()
     } else if !windows {
         quote(folder)
@@ -422,6 +427,39 @@ fn word(folder: &str, windows: bool) -> String {
         // A backslash before the closing quote would make the quote part of the word.
         let trailing = folder.len() - folder.trim_end_matches('\\').len();
         format!("\"{folder}{}\"", "\\".repeat(trailing))
+    })
+}
+
+/// What `brain status` says of one drifted folder to the person. `takes` is whether `accept` would
+/// take its file.
+fn line(folder: &str, how: Drift, takes: bool, windows: bool) -> String {
+    // A folder's name is a tool's to choose, so it is never a line of its own.
+    let folder = folder.replace(char::is_control, " ");
+    let name = label(&folder);
+    let arg = word(name, windows);
+    let offer = |verb: &str, flags: &str| match &arg {
+        Some(arg) => format!("`brain floor {verb} {arg}{flags}`"),
+        None => format!("brain floor {verb}{flags} with the folder typed by you"),
+    };
+    let differs = format!("floor of {name} differs from the one you accepted");
+    let unaccepted = format!("floor of {name} is not one you accepted, so it reads as owner only");
+    let accept = offer("accept", "");
+    let again = offer("set", " --min-tier <tier>");
+    match how {
+        Drift::Unaccepted if takes => format!("{unaccepted}; {accept} accepts it"),
+        Drift::Unaccepted => format!("{unaccepted}; {again} sets one"),
+        Drift::Changed if takes => format!("{differs}; {accept} accepts it"),
+        Drift::Changed => format!("{differs}; {again} replaces it"),
+        Drift::Removed => format!(
+            "{differs}: its file is gone and the accepted floor holds; {again} writes it again"
+        ),
+        Drift::Unreadable => format!(
+            "{} cannot be read, so {name} is owner only; fix it, or run {again}",
+            Path::new(&folder).join(FILE).display()
+        ),
+        Drift::Gone => format!(
+            "{differs}: the folder is gone, and the floor holds for what was in it; {accept} forgets it"
+        ),
     }
 }
 
@@ -480,45 +518,20 @@ pub fn status_lines(
     let windows = std::env::consts::FAMILY == "windows";
     Ok(drift
         .into_iter()
-        .map(|(folder, how, takes)| {
-            // A folder's name is a tool's to choose, so it is never a line of its own.
-            let folder = folder.replace(char::is_control, " ");
-            let (name, arg) = (label(&folder), word(label(&folder), windows));
-            let differs = format!("floor of {name} differs from the one you accepted");
-            let unaccepted =
-                format!("floor of {name} is not one you accepted, so it reads as owner only");
-            let accept = format!("`brain floor accept {arg}`");
-            let again = format!("`brain floor set {arg} --min-tier <tier>`");
-            match how {
-                Drift::Unaccepted if takes => format!("{unaccepted}; {accept} accepts it"),
-                Drift::Unaccepted => format!("{unaccepted}; {again} sets one"),
-                Drift::Changed if takes => format!("{differs}; {accept} accepts it"),
-                Drift::Changed => format!("{differs}; {again} replaces it"),
-                Drift::Removed => format!(
-                    "{differs}: its file is gone and the accepted floor holds; {again} writes it again"
-                ),
-                Drift::Unreadable => format!(
-                    "{} cannot be read, so {name} is owner only; fix it, or run {again}",
-                    Path::new(&folder).join(FILE).display()
-                ),
-                Drift::Gone => format!(
-                    "{differs}: the folder is gone, and the floor holds for what was in it; {accept} forgets it"
-                ),
-            }
-        })
+        .map(|(folder, how, takes)| line(&folder, how, takes, windows))
         .collect())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::word;
+    use super::{Drift, line, word};
 
     #[test]
     fn the_offered_memory_command_is_quoted_for_the_shell() {
         for windows in [false, true] {
             assert_eq!(
-                word("suppliers/memory-2", windows),
-                "suppliers/memory-2",
+                word("suppliers/memory-2", windows).as_deref(),
+                Some("suppliers/memory-2"),
                 "{windows}"
             );
         }
@@ -540,8 +553,37 @@ mod tests {
             ("a\";calc", "'a\";calc'"),
             ("o'$x\u{2019}", "'o''$x\u{2019}\u{2019}'"),
         ] {
-            assert_eq!(word(folder, true), windows);
+            assert_eq!(word(folder, true).as_deref(), Some(windows));
         }
-        assert_eq!(word("o'brien & co", false), r"'o'\''brien & co'");
+        // cmd.exe runs what follows the & inside single quotes, and PowerShell expands the $ inside
+        // double ones, so a name that holds both kinds is typed by the person, never pasted.
+        for folder in ["suppliers/a$&calc&", "a`&calc", "a$^b", "a`%PATH%"] {
+            for (how, takes) in [
+                (Drift::Unaccepted, true),
+                (Drift::Unaccepted, false),
+                (Drift::Changed, true),
+                (Drift::Changed, false),
+                (Drift::Removed, false),
+                (Drift::Unreadable, false),
+                (Drift::Gone, false),
+            ] {
+                let told = line(folder, how, takes, true);
+                assert!(
+                    !told.contains("`brain") && !told.contains(&format!("'{folder}'")),
+                    "a command to paste: {told}"
+                );
+                assert!(told.contains("with the folder typed by you"), "{told}");
+            }
+            // One quoting holds it in a POSIX shell, so there the command is offered.
+            let told = line(folder, Drift::Unaccepted, true, false);
+            assert!(
+                told.contains(&format!("`brain floor accept '{folder}'`")),
+                "{told}"
+            );
+        }
+        assert_eq!(
+            word("o'brien & co", false).as_deref(),
+            Some(r"'o'\''brien & co'")
+        );
     }
 }
