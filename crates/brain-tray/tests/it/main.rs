@@ -398,6 +398,28 @@ fn a_failed_stop_shows_the_menu_again() {
     assert_eq!(next_shown(&mut tray), before);
 }
 
+#[test]
+fn a_line_clicked_again_while_it_runs_runs_once() {
+    let mut brain = stub("on\n");
+    brain.slow = Duration::from_millis(200);
+    let brain: &'static Stub = Box::leak(Box::new(brain));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT);
+    tray.clicked(&words("screen off"));
+    let end = Instant::now() + Duration::from_secs(10);
+    while brain.ran.lock().unwrap().is_empty() {
+        assert!(Instant::now() < end, "the click never ran");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Quitting is the different line: it still runs, after what queued before it.
+    tray.clicked(&words("screen off"));
+    tray.clicked(&words("tray off"));
+    while !matches!(tray.tick(), Step::Quit) {
+        assert!(Instant::now() < end, "the tray never quit");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(*brain.ran.lock().unwrap(), ["screen off", "tray off"]);
+}
+
 fn installed(program: &str) -> Installed {
     Installed {
         program: program.into(),

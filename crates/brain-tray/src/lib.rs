@@ -5,6 +5,7 @@
 mod installed;
 mod menu;
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
@@ -91,20 +92,26 @@ impl Tray {
             }
         });
         std::thread::spawn(move || {
+            let mut waiting = VecDeque::new();
             loop {
                 if send.send(Update::Menu(controller.menu())).is_err() {
                     return;
                 }
-                match clicked.recv_timeout(REFRESH) {
-                    Ok(args) => {
-                        if controller.click(&args) {
-                            let _ = send.send(Update::Quit);
-                            return;
-                        }
-                    }
-                    Err(RecvTimeoutError::Timeout) => {}
+                let next = waiting
+                    .pop_front()
+                    .map_or_else(|| clicked.recv_timeout(REFRESH), Ok);
+                let args = match next {
+                    Ok(args) => args,
+                    Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => return,
+                };
+                if controller.click(&args) {
+                    let _ = send.send(Update::Quit);
+                    return;
                 }
+                // The same line clicked again while it ran is impatience, not a second wish.
+                waiting.extend(clicked.try_iter());
+                waiting.retain(|again| *again != args);
             }
         });
         Tray {
