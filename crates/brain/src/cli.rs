@@ -278,7 +278,10 @@ enum Command {
         folder: String,
     },
     /// Open one of brain's pages in your browser: its status, or the page named.
-    Open { view: Option<String> },
+    Open {
+        /// The page to open, such as `status`; brain's status page when none is named.
+        page: Option<String>,
+    },
     /// What the index holds.
     Status {
         #[arg(long)]
@@ -1005,7 +1008,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         }
         Command::Show { target } => show(dirs, &*clock, &target, asking),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
-        Command::Open { view } => crate::launch::run(dirs, view.as_deref()),
+        Command::Open { page } => crate::launch::run(dirs, page.as_deref()),
         Command::Status { json } => status(dirs, clock.now(), json, asking),
         Command::Update { check, from_dir } => match from_dir {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
@@ -2953,6 +2956,19 @@ mod tests {
         assert!(line.ends_with("and 2 more days"), "{line}");
         let eleven = days.into_iter().take(11).collect();
         assert!(days_line(&eleven).ends_with("and 1 more day"));
+    }
+
+    #[test]
+    fn brain_open_names_its_argument_as_the_docs_do() {
+        let mut cli = Cli::command();
+        let help = cli
+            .find_subcommand_mut("open")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        assert!(help.contains("[PAGE]"), "{help}");
+        assert!(help.contains("The page to open"), "{help}");
+        assert!(COMMANDS.contains("`brain open <page>`"));
     }
 
     #[test]

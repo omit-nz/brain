@@ -13,7 +13,7 @@ const STOPPED = "brain stopped or restarted. Open it again from brain.";
 
 // A tab at `hash`, whose fetch answers with `answers(path, options)`, loaded with `kept` already in
 // its sessionStorage. Every request is kept, and every line the page says.
-function tab(hash, answers, kept = null) {
+function tab(hash, answers, kept = null, throws = []) {
   const stored = new Map();
   if (kept) stored.set("brain-session", JSON.stringify(kept));
   const asked = [];
@@ -25,8 +25,14 @@ function tab(hash, answers, kept = null) {
     lines: [],
     sessionStorage: {
       getItem: (k) => (stored.has(k) ? stored.get(k) : null),
-      setItem: (k, v) => stored.set(k, String(v)),
-      removeItem: (k) => stored.delete(k),
+      setItem: (k, v) => {
+        if (throws.includes("setItem")) throw new Error("storage is off");
+        stored.set(k, String(v));
+      },
+      removeItem: (k) => {
+        if (throws.includes("removeItem")) throw new Error("storage is off");
+        stored.delete(k);
+      },
     },
     location: { hash, pathname: "/status", search: "" },
     history: { replaceState: (_, __, to) => { page.location.hash = ""; page.replaced = to; } },
@@ -189,5 +195,39 @@ test("the code goes to /session alone, and every other request carries the token
 test("session_js_keeps_nothing_that_outlives_the_tab", () => {
   for (const kept of ["localStorage", "indexedDB", "document.cookie", "caches"]) {
     assert.ok(!SOURCE.includes(kept), kept);
+  }
+});
+
+test("session_js_clears_the_fields_and_says_why_when_storage_throws", async () => {
+  // A token that cannot be removed: the fields are cleared, the line said, and it is not used again.
+  let down = false;
+  const page = tab("#c=" + CODE, (path, options) => {
+    if (down) throw new TypeError("failed to fetch");
+    return daemon(PROOF)(path, options);
+  }, null, ["removeItem"]);
+  assert.equal(await page.brainSession.ready, true);
+  down = true;
+  assert.equal(await page.brainSession.request("/api/status"), null);
+  assert.deepEqual(page.fields.map((f) => f.value), ["", ""]);
+  assert.deepEqual(said(page), [STOPPED]);
+  down = false;
+  const before = page.asked.length;
+  assert.equal(await page.brainSession.request("/api/status"), null);
+  assert.equal(page.asked.length, before, "the kept token was used after the stop");
+
+  // A session that cannot be kept is no session.
+  const unkept = tab("#c=" + CODE, daemon(PROOF), null, ["setItem"]);
+  assert.equal(await unkept.brainSession.ready, false);
+  assert.deepEqual(unkept.fields.map((f) => f.value), ["", ""]);
+  assert.deepEqual(said(unkept), [STOPPED]);
+});
+
+test("session_js_sends_no_cookie", async () => {
+  const page = tab("#c=" + CODE, daemon(PROOF));
+  await page.brainSession.ready;
+  await page.brainSession.send("/api/x", { method: "POST", body: "k" });
+  assert.deepEqual(page.asked.map((r) => r.path), ["/session", "/alive", "/api/x"]);
+  for (const r of page.asked) {
+    assert.equal(r.options.credentials, "omit", r.path);
   }
 });

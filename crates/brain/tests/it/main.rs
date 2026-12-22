@@ -10,7 +10,8 @@ mod confirm;
 mod connect;
 mod daemon;
 mod due;
-// Release builds read no stand in, so these would reach the real browser and launchctl.
+// Release builds read no stand in browser, so these would reach the real one. `BRAIN_LAUNCHCTL` is
+// read in every build.
 #[cfg(debug_assertions)]
 mod open;
 // Extensions in the tests are shell scripts.

@@ -11,7 +11,13 @@ const brainSession = (() => {
   const OPEN = "Open this page from brain.";
   const STOPPED = "brain stopped or restarted. Open it again from brain.";
 
+  // Set once the session has ended: a token storage would not let go of is not used again.
+  let ended = false;
+
   function held() {
+    if (ended) {
+      return null;
+    }
     try {
       const kept = JSON.parse(sessionStorage.getItem(KEY));
       return kept && typeof kept.token === "string" && typeof kept.proof === "string" ? kept : null;
@@ -22,8 +28,10 @@ const brainSession = (() => {
 
   // Drops the token, clears every field and says `line`. The first line said stays: a later
   // stop adds no second one.
+  // The fields are cleared and the line said first, so storage that throws leaves no typed key in
+  // the page and still says why.
   function stop(line) {
-    sessionStorage.removeItem(KEY);
+    ended = true;
     for (const field of document.querySelectorAll("input, textarea")) {
       field.value = "";
     }
@@ -32,6 +40,21 @@ const brainSession = (() => {
       said.id = "brain-stopped";
       said.textContent = line;
       document.body.prepend(said);
+    }
+    try {
+      sessionStorage.removeItem(KEY);
+    } catch {
+      // `ended` keeps the token from being used again.
+    }
+  }
+
+  // Keeps the session in this tab, or says it cannot.
+  function keep(session) {
+    try {
+      sessionStorage.setItem(KEY, JSON.stringify({ token: session.token, proof: session.proof }));
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -47,13 +70,20 @@ const brainSession = (() => {
       return true;
     }
     history.replaceState(null, "", location.pathname + location.search);
-    const answer = await fetch("/session", { method: "POST", body: found[1] }).catch(() => null);
+    // No cookie: those of 127.0.0.1 are shared by every port, so another local server's would be
+    // sent to brain.
+    const answer = await fetch("/session", { method: "POST", body: found[1], credentials: "omit" })
+      .catch(() => null);
     const session = answer && answer.ok ? await answer.json().catch(() => null) : null;
     if (!session || typeof session.token !== "string" || typeof session.proof !== "string") {
       stop(answer && answer.status === 401 ? OPEN : STOPPED);
       return false;
     }
-    sessionStorage.setItem(KEY, JSON.stringify({ token: session.token, proof: session.proof }));
+    // A session that cannot be kept cannot be used.
+    if (!keep(session)) {
+      stop(STOPPED);
+      return false;
+    }
     return true;
   }
 
@@ -69,7 +99,8 @@ const brainSession = (() => {
       return null;
     }
     const headers = Object.assign({}, options.headers, { Authorization: "Bearer " + session.token });
-    const answer = await fetch(path, Object.assign({}, options, { headers })).catch(() => null);
+    const sent = Object.assign({}, options, { headers, credentials: "omit" });
+    const answer = await fetch(path, sent).catch(() => null);
     if (!answer || answer.status === 401) {
       stop(STOPPED);
       return null;

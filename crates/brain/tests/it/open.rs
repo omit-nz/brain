@@ -134,12 +134,23 @@ fn fake(
     brain_platform::fs::create_dir_private(&data).unwrap();
     let lock_path = data.join(brain_index::files::DAEMON_LOCK);
     let held = lock_now.then(|| brain_platform::fs::Lock::acquire(&lock_path).unwrap());
+    // With no wait, bound before this returns, so no test meets a daemon with no endpoint yet.
+    let bind = move || {
+        let lock = held.unwrap_or_else(|| brain_platform::fs::Lock::acquire(&lock_path).unwrap());
+        (lock, ipc::Server::bind(&data, ipc::CONTROL).unwrap())
+    };
+    let bound = if bind_after.is_zero() {
+        Ok(bind())
+    } else {
+        Err(bind)
+    };
     let asked = Arc::new(Mutex::new(Vec::new()));
     let kept = Arc::clone(&asked);
     std::thread::spawn(move || {
-        std::thread::sleep(bind_after);
-        let _lock = held.unwrap_or_else(|| brain_platform::fs::Lock::acquire(&lock_path).unwrap());
-        let server = ipc::Server::bind(&data, ipc::CONTROL).unwrap();
+        let (_lock, server) = bound.unwrap_or_else(|bind| {
+            std::thread::sleep(bind_after);
+            bind()
+        });
         while let Ok(mut stream) = server.accept() {
             let Ok(message) = ipc::read_frame(&mut stream) else {
                 continue;
@@ -448,7 +459,7 @@ fn brain_open_opens_the_daemon_it_started() {
     plant_install(&h);
     let asked = h.user.path().join("launchctl-calls");
     std::thread::scope(|scope| {
-        scope.spawn(|| {
+        let starting = scope.spawn(|| {
             let started = Instant::now();
             while !fs::read_to_string(&asked).is_ok_and(|c| c.contains("bootstrap")) {
                 assert!(started.elapsed() < Duration::from_secs(30));
@@ -456,10 +467,12 @@ fn brain_open_opens_the_daemon_it_started() {
             }
             let d = Daemon::start(&h);
             port_of(&h, &d);
-            // Kept running until the open below has its answer.
-            std::thread::sleep(Duration::from_secs(5));
+            d
         });
-        let out = open(&h, &["status"], 20_000, &[]);
+        // Each wait 10 seconds: 10 for an endpoint before the start, then 10 for the daemon.
+        let out = open(&h, &["status"], 10_000, &[]);
+        // Kept running until the open has its answer.
+        drop(starting.join().unwrap());
         assert!(out.status.success(), "{}", said(&out));
         assert!(calls(&h, "calls").contains("open-"));
     });
@@ -486,12 +499,11 @@ fn brain_open_does_not_call_a_daemon_it_started_older() {
             assert!(started.elapsed() < Duration::from_secs(30));
             std::thread::sleep(Duration::from_millis(20));
         }
-        let lock = brain_platform::fs::Lock::acquire(&lock_path).unwrap();
-        std::thread::sleep(Duration::from_secs(5));
-        drop(lock);
+        brain_platform::fs::Lock::acquire(&lock_path).unwrap()
     });
     let out = open(&h, &["status"], 1_000, &[]);
-    holder.join().unwrap();
+    // Held until the open has said what it says.
+    drop(holder.join().unwrap());
     let words = said(&out);
     assert!(!out.status.success());
     assert!(
@@ -521,10 +533,12 @@ fn brain_open_names_an_older_daemon() {
     drop(lock);
 
     // Older than `open`: its endpoint answers only `views`.
-    fake(&h, true, Duration::ZERO, |_| {
+    let daemon = fake(&h, true, Duration::ZERO, |_| {
         Some(serde_json::json!({ "error": "not a message this daemon knows" }))
     });
     let out = open(&h, &["status"], 300, &[]);
+    // Its endpoint was reached: the line is for the answer, not for no endpoint.
+    assert_eq!(daemon.kinds(), ["open"]);
     assert!(!out.status.success());
     assert!(said(&out).contains(OLDER), "{}", said(&out));
     assert_eq!(
@@ -554,16 +568,20 @@ fn brain_open_says_a_daemon_did_not_answer() {
 /// Off macOS, a daemon between two releases, its lock free for a moment, is waited for.
 #[test]
 fn brain_open_finds_a_daemon_that_is_just_starting() {
-    if brain_platform::service::SUPPORTED {
-        return;
-    }
     let h = Home::new();
+    if brain_platform::service::SUPPORTED {
+        // So a start, if one were tried before the wait, would reach launchctl.
+        plant_install(&h);
+    }
     fake(&h, false, Duration::from_millis(500), |_| {
         Some(serde_json::json!({ "unknown": "status" }))
     });
     let out = open(&h, &["status"], 5_000, &[]);
     let words = said(&out);
     assert!(words.contains("no page named status"), "{words}");
+    // On macOS too: waited for, never started beside it.
+    assert_eq!(calls(&h, "launchctl-calls"), "", "{words}");
+    assert!(!words.contains("starts at every login"), "{words}");
 }
 
 /// A daemon that holds its lock and binds its endpoint a moment later is no older release.
@@ -600,6 +618,84 @@ fn brain_open_says_why_views_are_off() {
         "{words}"
     );
     assert!(!words.contains("could not open your browser"), "{words}");
+}
+
+/// A stand in daemon for a terminal's open: `open` answered with a launch file, `spent` with
+/// `spent`, and `code` with `code`, or nothing for a message it should not get.
+#[cfg(unix)]
+fn terminal_fake(h: &Home, spent: bool, code: Option<Value>) -> Fake {
+    let file = launch_file(h);
+    fake(h, true, Duration::ZERO, move |asked| {
+        Some(match asked.as_object()?.keys().next()?.as_str() {
+            "open" => serde_json::json!({ "port": 1, "file": file, "id": "fake" }),
+            "spent" => serde_json::json!({ "spent": spent }),
+            _ => code.clone()?,
+        })
+    })
+}
+
+/// The look at whether the code was spent is made once more after the time is up, so a page that
+/// loaded during the last sleep is said to be open.
+#[cfg(unix)]
+#[test]
+fn brain_open_looks_once_more_when_the_time_is_up() {
+    let h = Home::new();
+    let daemon = terminal_fake(&h, true, None);
+    // A wait of none: the one look is the one after the time is up.
+    let out = open(&h, &["status"], 0, &[("BRAIN_TEST_TERMINAL", "1")]);
+    let words = said(&out);
+    assert!(out.status.success(), "{words}");
+    assert!(words.contains("is open in your browser"), "{words}");
+    assert_eq!(daemon.kinds(), ["open", "spent"]);
+}
+
+/// A fresh answer without its port is an older daemon's, not the first answer's port.
+#[cfg(unix)]
+#[test]
+fn a_fresh_answer_without_a_port_is_an_older_daemons() {
+    let h = Home::new();
+    terminal_fake(
+        &h,
+        false,
+        Some(serde_json::json!({ "code": "c".repeat(64), "id": "fresh" })),
+    );
+    let out = open(&h, &["status"], 300, &[("BRAIN_TEST_TERMINAL", "1")]);
+    let words = said(&out);
+    assert!(!out.status.success(), "{words}");
+    assert!(words.contains(OLDER), "{words}");
+    assert!(
+        !words.contains("http://") && !holds_a_code(&words),
+        "{words}"
+    );
+}
+
+/// The ask for a fresh code never starts a daemon: one stopped in the minute stays stopped.
+#[cfg(unix)]
+#[test]
+fn the_fresh_ask_starts_no_daemon() {
+    let h = Home::new();
+    if brain_platform::service::SUPPORTED {
+        // So a start, if one were tried, would reach launchctl.
+        plant_install(&h);
+    }
+    let calls_file = h.user.path().join("calls");
+    let d = Daemon::start(&h);
+    port_of(&h, &d);
+    // Stopped once the browser was handed the file: a person ran `brain stop` in the minute.
+    let stopping = std::thread::spawn(move || {
+        let started = Instant::now();
+        while !fs::read_to_string(&calls_file).is_ok_and(|c| c.ends_with('\n')) {
+            assert!(started.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(d);
+    });
+    let out = open(&h, &["status"], 1_000, &[("BRAIN_TEST_TERMINAL", "1")]);
+    stopping.join().unwrap();
+    let words = said(&out);
+    assert!(!out.status.success(), "{words}");
+    assert!(words.contains(NOT_RUNNING), "{words}");
+    assert_eq!(calls(&h, "launchctl-calls"), "", "{words}");
 }
 
 /// A launch file that cannot be written is one open that failed, not views that are off.
