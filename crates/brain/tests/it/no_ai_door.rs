@@ -2124,3 +2124,37 @@ fn a_slip_is_no_ask_to_report() {
     assert!(!out.status.success(), "{}", said(&out));
     assert!(said(&out).contains("slip"), "{}", said(&out));
 }
+
+/// With floors on, nothing floored and no index to read, a tool is judged by each file's bytes: the
+/// inbox and the post-write hook tell it nothing of a tagged note, and of an untagged one as ever.
+#[test]
+fn with_floors_on_and_no_index_a_tagged_file_is_quoted_to_no_model() {
+    let h = Home::with_floors();
+    h.init();
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{config}\n[guards]\ndashes = true\n")).unwrap();
+    h.put(
+        "0-inbox/held.md",
+        &format!("# The {SECRET} order\n\none \u{2014} two #no-ai\n"),
+    );
+    h.put(
+        "0-inbox/plain.md",
+        &format!("# The {PLAIN} order\n\none \u{2014} two\n"),
+    );
+    h.run(&["index"]);
+    fs::remove_file(h.index_db()).unwrap();
+    let told = said(&piped(&h, None, &["inbox"]));
+    assert!(told.contains(PLAIN) && !told.contains(SECRET), "{told}");
+    let wrote = |rel: &str| {
+        let payload = json!({
+            "tool_name": "Write",
+            "tool_input": { "file_path": h.vault.path().join(rel) },
+            "tool_response": { "type": "create", "originalFile": null, "structuredPatch": [] },
+        });
+        hook(&h, &["post-write"], &payload.to_string())
+    };
+    assert_eq!(wrote("0-inbox/held.md"), "");
+    assert!(wrote("0-inbox/plain.md").contains("0-inbox/plain.md"));
+    assert!(person(&h, &["inbox"]).contains(SECRET));
+}

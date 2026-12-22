@@ -34,7 +34,8 @@ pub enum Sight {
     Nothing,
     Index(Box<Index>),
     /// Every file in the vault at the path held but one tagged `no-ai`, judged by the bytes it
-    /// holds now: what a tool sees while floors are off, when no floor holds it back.
+    /// holds now: what a tool sees while floors are off, and with them on where no index can say
+    /// and nothing is floored.
     Untagged(PathBuf),
 }
 
@@ -56,7 +57,8 @@ impl Sight {
         let unfloored = || Store::open(data).and_then(|store| store.nothing_floored(vault));
         match open() {
             Ok(index) => Sight::Index(Box::new(index)),
-            Err(_) if matches!(unfloored(), Ok(true)) => Sight::All,
+            // No floor to hold, so only the tag is judged, by each file.
+            Err(_) if matches!(unfloored(), Ok(true)) => Sight::Untagged(vault.to_path_buf()),
             Err(_) => Sight::Nothing,
         }
     }

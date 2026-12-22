@@ -2386,7 +2386,7 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
         .map_err(|why| anyhow::anyhow!("cannot show {path}: {why:?}"))?;
     // The bytes read out are judged too: a tag written since the index last read the file, at
     // the same size and time, is met here.
-    if !matches!(sight, Sight::All) && kept_from_ai(&Split::parse(&text)) {
+    if !asker.is_person() && kept_from_ai(&Split::parse(&text)) {
         return Err(miss(missed));
     }
     print!("{}", terminal(&text));
