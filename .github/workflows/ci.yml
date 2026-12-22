@@ -122,7 +122,9 @@ jobs:
       # Team sync is off by default until its review is recorded, so the feature is its own lint and
       # test, and the default build above is the one that ships.
       - run: cargo clippy --workspace --all-targets --locked --features team-sync -- -D warnings
-      - run: cargo nextest run -p brain --locked --features team-sync
+      # On a pull request macOS and Windows run the tests the feature adds, whose modules are named
+      # sync: the rest have just run there without it. Linux, the queue and main run them all.
+      - run: cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == 'pull_request' && matrix.os != 'ubuntu-24.04' && '-E "test(#sync*)"' || '' }}
       # The dropped-asks proof needs the brain nextest just built, so it runs here, not in scripts.
       - if: matrix.os != 'windows-2025'
         run: python3 -I scripts/slips-replay.test.py target/debug/brain

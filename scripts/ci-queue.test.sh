@@ -92,6 +92,16 @@ for job in test pkg wasm semver scripts repo gitleaks; do
 done
 grep -q 'os: \[macos-15, ubuntu-24.04, windows-2025\]' "$ci" || { echo "the test matrix is not the three required systems" >&2; exit 1; }
 
+# A pull request's macOS and Windows jobs run the team sync pass on the tests the feature adds alone: the
+# rest have just run there without it. Linux, the queue and main run the whole pass, and an event this
+# line does not name runs the whole pass too. brain-repo-rules holds the tests to the name it filters by.
+# shellcheck disable=SC2016
+team_sync='      - run: cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == '"'pull_request'"' && matrix.os != '"'ubuntu-24.04'"' && '"'-E \"test(#sync*)\"'"' || '"''"' }}'
+[ "$(grep -F 'cargo nextest run -p brain ' "$ci")" = "$team_sync" ] \
+  || { echo "the team sync pass is not whole on Linux, in the queue and on main" >&2; exit 1; }
+[ "$(grep -cxF '      - run: cargo nextest run --workspace --locked' "$ci")" = 1 ] \
+  || { echo "the default pass does not run every test on every system" >&2; exit 1; }
+
 # The title check needs a pull request's title, so it is that event's alone.
 grep -q "if: github.event_name == 'pull_request'" "$ci" || { echo "the title check is not held to pull_request" >&2; exit 1; }
 
@@ -137,7 +147,13 @@ if [ -z "${CI_YML:-}" ]; then
     runs-on: macos-15\
   wasm:/' \
     's/^  wasm:$/  extra: {runs-on: macos-15, steps: []}\
-  wasm:/'; do
+  wasm:/' \
+    "/team-sync /s/event_name == 'pull_request'/event_name != 'push'/" \
+    "/team-sync /s/event_name == 'pull_request' \&\& //" \
+    "/team-sync /s/matrix.os != 'ubuntu-24.04' \&\& //" \
+    '/team-sync /s/#sync\*/#none*/' \
+    's/^      - run: cargo nextest run --workspace --locked$/& -E "test(#sync*)"/' \
+    '/^      - run: cargo nextest run -p brain /d'; do
     sed "$skips" "$ci" >"$planted"
     ! cmp -s "$ci" "$planted" || { echo "nothing to plant on: $skips" >&2; exit 1; }
     if CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null 2>&1; then

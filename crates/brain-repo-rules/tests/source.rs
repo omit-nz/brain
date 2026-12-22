@@ -1805,3 +1805,127 @@ fn the_migration_scan_catches_a_renamed_moved_or_mismatched_step() {
             .any(|f| f == "sessions_cache: declared 2 times")
     );
 }
+
+/// The top module of a file of the brain crate; none for a crate root, whose own tests have no module.
+fn top_module(path: &str) -> Option<&str> {
+    let inside = path
+        .strip_prefix("crates/brain/src/")
+        .or_else(|| path.strip_prefix("crates/brain/tests/it/"))?;
+    let top = inside.split('/').next()?.trim_end_matches(".rs");
+    (!matches!(top, "main" | "lib")).then_some(top)
+}
+
+/// The attributes and line comments `text` opens with, and what follows them.
+fn attributes(text: &str) -> (String, &str) {
+    let (mut seen, mut rest) = (String::new(), text.trim_start());
+    loop {
+        let end = if rest.starts_with("//") {
+            rest.find('\n')
+        } else if rest.starts_with("#[") {
+            seen.push_str(&rest[..rest.find(']').map_or(rest.len(), |k| k + 1)]);
+            rest.find(']').map(|k| k + 1)
+        } else {
+            return (seen, rest);
+        };
+        rest = rest[end.unwrap_or(rest.len())..].trim_start();
+    }
+}
+
+/// Tests only the `team-sync` feature builds that `test(#sync*)` would miss. ci.yml runs that filter
+/// alone on a pull request's macOS and Windows, so one named otherwise would first run there in the
+/// queue.
+fn unfiltered_sync_tests(files: &[(String, String)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (path, text) in files {
+        let module = top_module(path);
+        if module.is_some_and(|m| m.starts_with("sync")) {
+            continue;
+        }
+        for (at, _) in text.match_indices("[cfg(") {
+            let Some(end) = text[at..].find(")]").map(|k| at + k) else {
+                continue;
+            };
+            let predicate = text[at + 5..end].replace(' ', "");
+            if !predicate.contains("\"team-sync\"") || predicate == "not(feature=\"team-sync\")" {
+                continue;
+            }
+            let (after, item) = attributes(&text[end + 2..]);
+            let item = item
+                .trim_start_matches("pub(crate)")
+                .trim_start_matches("pub");
+            let declared = item.trim_start().strip_prefix("mod ");
+            let test = after.contains("test]")
+                || text[..at].ends_with("#!")
+                || text[..at.saturating_sub(1)].trim_end().ends_with("test]");
+            let sync = module.is_none() && declared.is_some_and(|m| m.starts_with("sync"));
+            if test || declared.is_some() && !sync {
+                out.push(format!("{path}: {}", item.lines().next().unwrap_or("")));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn every_team_sync_test_is_named_sync() {
+    let root = root();
+    let mut found = Vec::new();
+    rs_files(&root.join("crates/brain"), &mut found);
+    let files: Vec<_> = found
+        .iter()
+        .map(|f| {
+            let rel: Vec<_> = f.strip_prefix(&root).unwrap().iter().collect();
+            let rel: Vec<_> = rel.iter().map(|c| c.to_string_lossy()).collect();
+            (rel.join("/"), fs::read_to_string(f).unwrap())
+        })
+        .collect();
+    assert!(files.iter().any(|(_, t)| t.contains("\"team-sync\"")));
+    assert_eq!(unfiltered_sync_tests(&files), Vec::<String>::new());
+}
+
+#[test]
+fn a_team_sync_test_by_another_name_is_refused() {
+    let gate = "#[cfg(feature = \"team-sync\")]\n";
+    let refused = |path: &str, text: String| {
+        !unfiltered_sync_tests(&[(format!("crates/brain/{path}"), text)]).is_empty()
+    };
+    assert!(refused("src/main.rs", format!("{gate}mod team;")));
+    assert!(refused(
+        "tests/it/main.rs",
+        format!("{gate}// why\n#[allow(dead_code)]\npub(crate) mod team;")
+    ));
+    assert!(refused("src/mcp.rs", format!("{gate}mod sync_tests {{}}")));
+    assert!(refused(
+        "src/mcp.rs",
+        "#[cfg(all(test, feature = \"team-sync\"))]\nmod tests {}".into()
+    ));
+    assert!(refused(
+        "tests/it/mcp.rs",
+        format!("{gate}#[test]\nfn a() {{}}")
+    ));
+    assert!(refused(
+        "tests/it/mcp.rs",
+        format!("#[test]\n{gate}fn a() {{}}")
+    ));
+    assert!(refused(
+        "tests/it/team.rs",
+        "#![cfg(feature = \"team-sync\")]".into()
+    ));
+
+    assert!(!refused(
+        "src/main.rs",
+        format!("{gate}#[allow(dead_code)] // until it is called\nmod sync_run;")
+    ));
+    assert!(!refused(
+        "tests/it/sync/actions.rs",
+        format!("{gate}#[test]\nfn a() {{}}")
+    ));
+    assert!(!refused(
+        "src/daemon.rs",
+        format!("{gate}let mut sync = run();")
+    ));
+    assert!(!refused(
+        "tests/it/mcp.rs",
+        "#[cfg(not(feature = \"team-sync\"))]\n#[test]\nfn a() {}".into()
+    ));
+}
