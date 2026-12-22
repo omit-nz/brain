@@ -11,10 +11,6 @@ permissions:
 
 jobs:
   ort:
-    strategy:
-      fail-fast: false
-      matrix:
-        toolset: ["--msvc_toolset 14.44", "--msvc_toolset 14.44.17.14", ""]
     runs-on: windows-2025
     timeout-minutes: 330
     defaults:
@@ -22,18 +18,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - name: What is here
-        run: |
-          ls -d "/c/Program Files/Microsoft Visual Studio"/*/*/VC/Tools/MSVC/* "/c/Program Files/Microsoft Visual Studio"/*/*/VC/Auxiliary/Build/*
-          cmake --version
-          python --version
-          docker version || true
-          docker images || true
-          df -h
       - name: Build ONNX Runtime
         run: |
-          sed -i 's/--msvc_toolset 14.44/${{ matrix.toolset }}/' scripts/build-ort.sh
-          grep -n cmake_generator scripts/build-ort.sh
           SECONDS=0
           ORT_BUILT="$PWD/ort-built" scripts/build-ort.sh "$RUNNER_TEMP/ort"
           echo "built in $SECONDS s" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -41,6 +27,6 @@ jobs:
           sha256sum ort-built/*
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: ort-${{ strategy.job-index }}
+          name: ort-ninja
           path: ort-built
           if-no-files-found: error
