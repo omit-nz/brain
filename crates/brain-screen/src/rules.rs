@@ -28,7 +28,7 @@ pub struct Rules {
     sites: Vec<String>,
     /// Private folders' names, as [`words`] gives them.
     folders: Vec<String>,
-    /// Private folders whose names fold to no word (symbols alone), in lower case as written.
+    /// Private folders whose names fold to no word (symbols alone), as written.
     marks: Vec<String>,
     /// Private folders given as a full path, as [`normalise`] gives them.
     folder_paths: Vec<String>,
@@ -72,8 +72,7 @@ impl Rules {
                     // A name with no word is found as it is written, never dropped.
                     match words(&row.key) {
                         Some(w) => rules.folders.push(w),
-                        None if row.key.trim().is_empty() => {}
-                        None => rules.marks.push(row.key.trim().to_lowercase()),
+                        None => rules.marks.push(row.key.trim().to_string()),
                     }
                 }
                 Kind::Client => {
@@ -127,10 +126,9 @@ impl Rules {
     pub(crate) fn title(&self, text: &str) -> Option<Gated> {
         let folded = scripts_apart(&fold(text));
         let any = |list: &[String]| list.iter().any(|w| folded.contains(w.as_str()));
-        let written = text.to_lowercase();
         if any(&self.clients) {
             Some(Gated::Client)
-        } else if any(&self.folders) || self.marks.iter().any(|m| written.contains(m.as_str())) {
+        } else if any(&self.folders) || self.marks.iter().any(|m| text.contains(m.as_str())) {
             Some(Gated::Folder)
         } else {
             None
