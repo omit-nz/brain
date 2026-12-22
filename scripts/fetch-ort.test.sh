@@ -18,6 +18,8 @@ python3 - "$box/pkg.nupkg" <<'PY'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as z:
     z.writestr("runtimes/osx-arm64/native/libonnxruntime.dylib", "LIBRARY-BYTES")
+    z.writestr("LICENSE", "MIT\r\n")
+    z.writestr("ThirdPartyNotices.txt", "THIRD\r\n")
 PY
 
 sha=$(grep '^sha256=' "$here/fetch-ort.sh" | cut -d= -f2)
@@ -34,3 +36,8 @@ if [ "$got" != "LIBRARY-BYTES" ]; then
   exit 1
 fi
 echo "ok: the library is staged with no working unzip"
+if [ "$(cat "$box/out/LICENSE" "$box/out/ThirdPartyNotices.txt")" != $'MIT\r\nTHIRD\r' ]; then
+  echo "FAIL: the package's LICENSE and ThirdPartyNotices.txt are not beside the library as packed" >&2
+  exit 1
+fi
+echo "ok: the package's own notices are staged as they are"

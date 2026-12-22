@@ -1,0 +1,4 @@
+# The Visual C++ runtime linked into brain.exe and the C it is built with, so a Windows without it
+# starts brain. scripts/windows-runtime.py refuses a release that asks for it.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -1,0 +1,148 @@
+# What cargo-about collects into THIRD-PARTY-CRATES.txt, the notices of the crates compiled into
+# brain. scripts/crate-notices.sh runs it, at the version pinned there.
+
+# The three release targets, as in .github/workflows/release.yml.
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# In order of preference: a crate offered under several is taken under the first it offers. One
+# under none of these fails the run, so a new licence is read by a person before it ships.
+accepted = [
+    "Apache-2.0",
+    "MIT",
+    "ISC",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "Zlib",
+    "BSL-1.0",
+    "CC0-1.0",
+    "MPL-2.0",
+]
+
+# What follows names the files of crates that carry more than their licence field or cargo-about's
+# own reading says. The checksum is of the text taken, so a crate that changes it is read again.
+
+# AWS-LC: the whole of its LICENSE, cut where each licence's text starts. The copyright lines of
+# every part are in the first cut.
+[aws-lc-sys.clarify]
+license = "Apache-2.0 AND ISC AND MIT AND BSD-3-Clause"
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+license = "Apache-2.0"
+end = "END OF TERMS AND CONDITIONS"
+checksum = "09f8869c7ff86f431accf0b6e02cd8c0fbb1cab05b884b84f3713b1f003c6e63"
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+license = "ISC"
+start = "ISC License\n-----"
+end = "PERFORMANCE OF THIS SOFTWARE."
+checksum = "44dec10b6577f5726bd40eebd9aec6ce18e09c58df7d233dc493f32a98f73f3a"
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+license = "MIT"
+start = "MIT License\n-----"
+end = "SOFTWARE."
+checksum = "f950f2ead1474b17ec594a32d1483cb39e8fe84f4a3b791727b558f318dae339"
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+license = "BSD-3-Clause"
+start = "BSD 3-Clause License\n-----"
+end = "SUCH DAMAGE."
+checksum = "636ab24d0ebae802ea87599d6ea0aa9466fff495c5be10be483860abba2f98c7"
+[[aws-lc-sys.clarify.files]]
+path = "aws-lc/third_party/fiat/LICENSE"
+license = "MIT"
+checksum = "43e358d7b6eb109d0f51f7b3a090fd82607965767c25fadee39e922475de2061"
+
+[aws-lc-rs.clarify]
+license = "Apache-2.0 AND ISC"
+[[aws-lc-rs.clarify.files]]
+path = "LICENSE"
+license = "Apache-2.0"
+start = "Apache 2.0 license\n"
+end = "END OF TERMS AND CONDITIONS"
+checksum = "b5f4692ccc2932100828d41c6b3049cf797c1f635f3d495821a4ceb487348811"
+[[aws-lc-rs.clarify.files]]
+path = "LICENSE"
+license = "ISC"
+start = "ISC license\n"
+checksum = "545bfe039977ebc637009eb455e17a65d5be6c2a5bfa342fd5ea3032024a48e1"
+
+# It holds code of futures.
+[atomic-waker.clarify]
+license = "Apache-2.0 AND MIT"
+[[atomic-waker.clarify.files]]
+path = "LICENSE-APACHE"
+license = "Apache-2.0"
+checksum = "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+[[atomic-waker.clarify.files]]
+path = "LICENSE-THIRD-PARTY"
+license = "MIT"
+checksum = "6226d0632e2e1a80c23597e964da9812ae193c535fe058154afb034e94167aa5"
+
+# Its LICENSE holds the Go authors' licence too.
+[curve25519-dalek.clarify]
+license = "BSD-3-Clause"
+[[curve25519-dalek.clarify.files]]
+path = "LICENSE"
+license = "BSD-3-Clause"
+checksum = "cca0bd3c4fcdba74145ef9d49c62337e2c9fbf9368288f11d0547f1b0273219f"
+
+# Its Rust is a port of the C++ beside it: sais-lite (sais.hxx) and esaxx (esa.hxx).
+[esaxx-rs.clarify]
+license = "Apache-2.0 AND MIT"
+[[esaxx-rs.clarify.files]]
+path = "LICENSE"
+license = "Apache-2.0"
+checksum = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+[[esaxx-rs.clarify.files]]
+path = "src/sais.hxx"
+license = "MIT"
+end = " */"
+checksum = "162a72e52ad69921a67676af4fb59911233566dce1637e2e33db27659fcac523"
+[[esaxx-rs.clarify.files]]
+path = "src/esa.hxx"
+license = "MIT"
+end = " */"
+checksum = "520e11a426645351e8923569914e75ae65f7a8c450cae3143c41fccc1e6578e5"
+
+# Its queue is Dmitry Vyukov's.
+[futures-channel.clarify]
+license = "Apache-2.0 AND BSD-2-Clause"
+[[futures-channel.clarify.files]]
+path = "LICENSE-APACHE"
+license = "Apache-2.0"
+checksum = "275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427"
+[[futures-channel.clarify.files]]
+path = "src/mpsc/queue.rs"
+license = "BSD-2-Clause"
+end = " */"
+checksum = "9aa540d518486b915a8d422db43288c62ccb11758672d7e97de4b619d3237917"
+
+
+# Its tables are made from Unicode's data files, under a licence that lies beside them.
+[regex-syntax.clarify]
+license = "Apache-2.0 AND Unicode-DFS-2016"
+[[regex-syntax.clarify.files]]
+path = "LICENSE-APACHE"
+license = "Apache-2.0"
+checksum = "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+[[regex-syntax.clarify.files]]
+path = "src/unicode_tables/LICENSE-UNICODE"
+license = "Unicode-DFS-2016"
+checksum = "74db5baf44a41b1000312c673544b3374e4198af5605c7f9080a402cec42cfa3"
+
+# Its LICENSE holds the MIT licence too, for what is not yet under the other. Taken whole.
+[rmcp.clarify]
+license = "Apache-2.0 AND MIT"
+[[rmcp.clarify.files]]
+path = "LICENSE"
+license = "Apache-2.0 AND MIT"
+checksum = "0382b0057770ca05e9c350a50aa3b1c1fea84da0bc81d723bf00b9aa841be58a"
