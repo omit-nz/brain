@@ -7,7 +7,7 @@ mod tray;
 
 pub use hotkey::{Shortcut, claim, counts, refusal, x11_session};
 pub use icons::mask;
-pub use tray::{host_present, run};
+pub use tray::{args_from_id, host_present, id_from_args, run};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Face {
@@ -52,7 +52,7 @@ pub trait App {
     fn shortcut(&mut self, shortcut: Shortcut);
     /// A person pressed the shortcut; must not block.
     fn pressed(&mut self);
-    /// Asked about ten times a second; must not block.
+    /// Asked at least about ten times a second; must not block.
     fn tick(&mut self) -> Step;
     /// A person chose the line holding `args`; must not block.
     fn clicked(&mut self, args: &[String]);

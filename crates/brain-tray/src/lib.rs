@@ -5,6 +5,7 @@
 mod installed;
 mod menu;
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -22,12 +23,10 @@ const REFRESH: Duration = Duration::from_secs(10);
 /// How long a tick or a cross stays on the icon.
 pub const FLASH: Duration = Duration::from_secs(1);
 
-/// The `brain` the menu runs, and the one question the tray asks itself.
+/// The `brain` the menu runs.
 pub trait Brain: Send {
     /// What the command printed, or `None` when it failed.
     fn run(&self, args: &[String]) -> Option<String>;
-    /// Whether to delete what was recorded as screen context is turned off.
-    fn delete_too(&self) -> bool;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,18 +39,22 @@ pub enum Ended {
     Quit,
 }
 
-/// Takes the lock before anything touches a display, and holds it for as long as `ui` runs.
+/// Asks for a tray host with the lock still free, so nothing records before there can be an icon,
+/// then holds the lock for as long as `ui` runs.
 pub fn start(
     lock: &Path,
     host: impl Fn() -> bool,
     ui: impl FnOnce() -> anyhow::Result<Ended>,
 ) -> anyhow::Result<Ended> {
-    let Some(_held) = Lock::try_acquire(lock)? else {
+    if Lock::is_held(lock) {
         return Ok(Ended::Another);
-    };
+    }
     if !host() {
         return Ok(Ended::NoHost);
     }
+    let Some(_held) = Lock::try_acquire(lock)? else {
+        return Ok(Ended::Another);
+    };
     ui()
 }
 
@@ -99,24 +102,38 @@ impl Tray {
             }
         });
         std::thread::spawn(move || {
+            let mut waiting = VecDeque::new();
+            let mut ran = None;
             loop {
-                if send.send(Update::Menu(controller.menu())).is_err() {
+                let menu = controller.menu();
+                // The old menu showed until now, so its line clicked again is impatience, not a
+                // second wish.
+                waiting.extend(clicked.try_iter());
+                if let Some(ran) = ran.take() {
+                    waiting.retain(|again| *again != ran);
+                }
+                if send.send(Update::Menu(menu)).is_err() {
                     return;
                 }
-                match clicked.recv_timeout(REFRESH) {
-                    Ok(args) => match controller.click(&args) {
-                        Clicked::Quit => {
-                            let _ = send.send(Update::Quit);
-                            return;
-                        }
-                        Clicked::Marked(recorded) => {
-                            let _ = send.send(Update::Marked(recorded));
-                        }
-                        Clicked::Done => {}
-                    },
-                    Err(RecvTimeoutError::Timeout) => {}
+                let next = waiting
+                    .pop_front()
+                    .map_or_else(|| clicked.recv_timeout(REFRESH), Ok);
+                let args = match next {
+                    Ok(args) => args,
+                    Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => return,
+                };
+                match controller.click(&args) {
+                    Clicked::Quit => {
+                        let _ = send.send(Update::Quit);
+                        return;
+                    }
+                    Clicked::Marked(recorded) => {
+                        let _ = send.send(Update::Marked(recorded));
+                    }
+                    Clicked::Done => {}
                 }
+                ran = Some(args);
             }
         });
         Tray {
@@ -198,5 +215,7 @@ impl App for Tray {
     fn clicked(&mut self, args: &[String]) {
         // The thread is gone only once it has said to quit.
         let _ = self.clicks.send(args.to_vec());
+        // The system flips a check mark on the click, whether or not the command then works.
+        self.shown.clear();
     }
 }

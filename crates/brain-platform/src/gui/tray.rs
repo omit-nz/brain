@@ -1,12 +1,11 @@
 //! `tray-icon` over each system's event loop: AppKit's on macOS, the message queue on Windows,
 //! and none on Linux, where the StatusNotifierItem backend has its own thread.
 
-use std::collections::HashMap;
 use std::io;
 use std::time::Duration;
 
 use tray_icon::menu::{
-    CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
+    CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
 };
 use tray_icon::{TrayIcon, TrayIconBuilder};
 
@@ -16,8 +15,6 @@ const TICK: Duration = Duration::from_millis(100);
 #[cfg(target_os = "linux")]
 const PROBE: Duration = Duration::from_secs(3);
 
-type Actions = HashMap<MenuId, Vec<String>>;
-
 /// Shows the icon and holds the shortcut until `app` says to quit. Call it on the main thread.
 pub fn run(app: &mut dyn App) -> io::Result<()> {
     // The loop comes first: macOS wants it running before the icon is made.
@@ -25,7 +22,7 @@ pub fn run(app: &mut dyn App) -> io::Result<()> {
     events.wait(TICK);
     let (shortcut, _held) = hotkey::grab();
     app.shortcut(shortcut);
-    let (native, mut actions) = build(app.menu())?;
+    let native = build(app.menu())?;
     let builder = TrayIconBuilder::new();
     #[cfg(target_os = "macos")]
     let builder = builder.with_icon_templated(icons::draw(Face::Ring)?);
@@ -36,60 +33,79 @@ pub fn run(app: &mut dyn App) -> io::Result<()> {
         .with_tooltip("brain")
         .build()
         .map_err(io::Error::other)?;
-    loop {
-        events.wait(TICK);
-        while let Ok(event) = MenuEvent::receiver().try_recv() {
-            if let Some(args) = actions.get(&event.id) {
-                app.clicked(args);
-            }
-        }
-        if hotkey::pressed() {
-            app.pressed();
-        }
-        match app.tick() {
-            Step::Stay => {}
-            Step::Show(menu) => {
-                let (native, next) = build(&menu)?;
-                icon.set_menu(Some(Box::new(native)));
-                actions = next;
-            }
-            Step::Face(face) => show(&icon, face)?,
-            Step::Quit => return Ok(()),
-        }
-    }
+    while pooled(|| turn(&mut events, &icon, app))? {}
+    Ok(())
 }
 
-fn build(entries: &[Entry]) -> io::Result<(Menu, Actions)> {
+/// One turn of the loop. False when `app` says to quit.
+fn turn(events: &mut Events, icon: &TrayIcon, app: &mut dyn App) -> io::Result<bool> {
+    events.wait(TICK);
+    while let Ok(event) = MenuEvent::receiver().try_recv() {
+        if let Some(args) = args_from_id(&event.id.0) {
+            app.clicked(&args);
+        }
+    }
+    if hotkey::pressed() {
+        app.pressed();
+    }
+    match app.tick() {
+        Step::Stay => {}
+        Step::Show(menu) => icon.set_menu(Some(Box::new(build(&menu)?))),
+        Step::Face(face) => show(icon, face)?,
+        Step::Quit => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// Runs `work` in an autorelease pool of its own, which AppKit's own loop would give each turn.
+fn pooled<T>(work: impl FnOnce() -> T) -> T {
+    #[cfg(target_os = "macos")]
+    return objc2::rc::autoreleasepool(|_| work());
+    #[cfg(not(target_os = "macos"))]
+    work()
+}
+
+fn build(entries: &[Entry]) -> io::Result<Menu> {
     let menu = Menu::new();
-    let mut actions = Actions::new();
     for entry in entries {
-        menu.append(item(entry, &mut actions)?.as_ref())
+        menu.append(item(entry)?.as_ref())
             .map_err(io::Error::other)?;
     }
-    Ok((menu, actions))
+    Ok(menu)
 }
 
-fn item(entry: &Entry, actions: &mut Actions) -> io::Result<Box<dyn IsMenuItem>> {
+/// A menu line's id is its command, one argument a line, so a click on a menu already replaced
+/// still runs.
+pub fn id_from_args(args: &[String]) -> String {
+    args.join("\n")
+}
+
+/// The command in a clicked id. A line with none has an empty id.
+pub fn args_from_id(id: &str) -> Option<Vec<String>> {
+    (!id.is_empty()).then(|| id.split('\n').map(str::to_string).collect())
+}
+
+fn item(entry: &Entry) -> io::Result<Box<dyn IsMenuItem>> {
     Ok(match entry {
-        Entry::Text(text) => Box::new(MenuItem::new(text, false, None)),
+        Entry::Text(text) => Box::new(MenuItem::with_id("", text, false, None)),
         Entry::Item { label, args } => {
-            let item = MenuItem::new(label, true, None);
-            actions.insert(item.id().clone(), args.clone());
-            Box::new(item)
+            Box::new(MenuItem::with_id(id_from_args(args), label, true, None))
         }
         Entry::Check {
             label,
             checked,
             args,
-        } => {
-            let item = CheckMenuItem::new(label, true, *checked, None);
-            actions.insert(item.id().clone(), args.clone());
-            Box::new(item)
-        }
+        } => Box::new(CheckMenuItem::with_id(
+            id_from_args(args),
+            label,
+            true,
+            *checked,
+            None,
+        )),
         Entry::Sub { label, entries } => {
-            let sub = Submenu::new(label, true);
+            let sub = Submenu::with_id("", label, true);
             for entry in entries {
-                sub.append(item(entry, actions)?.as_ref())
+                sub.append(item(entry)?.as_ref())
                     .map_err(io::Error::other)?;
             }
             Box::new(sub)
@@ -115,7 +131,7 @@ pub fn host_present() -> bool {
     {
         // A bus that does not answer is no host: nobody may be seeing the icon.
         let (say, said) = std::sync::mpsc::channel();
-        std::thread::spawn(move || say.send(watcher_owned().unwrap_or(false)));
+        std::thread::spawn(move || say.send(host_registered().unwrap_or(false)));
         said.recv_timeout(PROBE).unwrap_or(false)
     }
     #[cfg(not(target_os = "linux"))]
@@ -125,10 +141,21 @@ pub fn host_present() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn watcher_owned() -> zbus::Result<bool> {
+fn host_registered() -> zbus::Result<bool> {
+    const WATCHER: &str = "org.kde.StatusNotifierWatcher";
     let session = zbus::blocking::Connection::session()?;
     let bus = zbus::blocking::fdo::DBusProxy::new(&session)?;
-    Ok(bus.name_has_owner("org.kde.StatusNotifierWatcher".try_into()?)?)
+    // Asked first, since a call to a name nobody owns may start a program.
+    if !bus.name_has_owner(WATCHER.try_into()?)? {
+        return Ok(false);
+    }
+    zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(&session)
+        .destination(WATCHER)?
+        .path("/StatusNotifierWatcher")?
+        .interface(WATCHER)?
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()?
+        .get_property("IsStatusNotifierHostRegistered")
 }
 
 #[cfg(target_os = "macos")]
@@ -175,9 +202,13 @@ impl Events {
 
     fn wait(&mut self, time: Duration) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+            DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
+            TranslateMessage,
         };
-        std::thread::sleep(time);
+        // SAFETY: it waits on no handle, only on this thread's queue.
+        unsafe {
+            MsgWaitForMultipleObjects(0, std::ptr::null(), 0, time.as_millis() as u32, QS_ALLINPUT)
+        };
         // SAFETY: an all-zero MSG is a valid one to be written over.
         let mut message: MSG = unsafe { std::mem::zeroed() };
         // SAFETY: `message` outlives each call, and only this thread's queue is read.

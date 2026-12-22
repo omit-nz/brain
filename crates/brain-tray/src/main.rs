@@ -13,8 +13,10 @@ const HOST_CHECK: Duration = Duration::from_secs(5);
 
 fn run() -> anyhow::Result<Ended> {
     let lock = Dirs::resolve()?.data.join(brain_index::files::TRAY_LOCK);
-    let brain =
-        std::env::current_exe()?.with_file_name(format!("brain{}", std::env::consts::EXE_SUFFIX));
+    // `brain` is beside the program itself, not beside a link to it.
+    let brain = std::env::current_exe()?
+        .canonicalize()?
+        .with_file_name(format!("brain{}", std::env::consts::EXE_SUFFIX));
     start(&lock, gui::host_present, || {
         let controller = Controller::new(Installed {
             program: brain,
@@ -30,8 +32,11 @@ fn run() -> anyhow::Result<Ended> {
 /// Anything else is refused: a tray that skipped it would run on a folder nobody named.
 fn take_brain_home() -> anyhow::Result<()> {
     let mut args = std::env::args_os().skip(1);
+    let mut named = false;
     while let Some(arg) = args.next() {
         anyhow::ensure!(arg == "--brain-home", "unknown argument {arg:?}");
+        anyhow::ensure!(!named, "--brain-home is given twice");
+        named = true;
         let home = args.next().context("--brain-home needs a folder")?;
         // SAFETY: no other thread is running yet.
         unsafe { std::env::set_var("BRAIN_HOME", home) };

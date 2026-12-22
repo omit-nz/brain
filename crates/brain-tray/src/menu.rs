@@ -59,11 +59,7 @@ impl<B: Brain> Controller<B> {
 
     /// Runs a clicked line.
     pub fn click(&mut self, args: &[String]) -> Clicked {
-        let mut args = args.to_vec();
-        if args == ["screen", "off"] && self.brain.delete_too() {
-            args.push("--delete".into());
-        }
-        let ran = self.brain.run(&args).is_some();
+        let ran = self.brain.run(args).is_some();
         if args.starts_with(&words(MARK)) {
             return Clicked::Marked(ran);
         }

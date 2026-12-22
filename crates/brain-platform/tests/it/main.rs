@@ -1,5 +1,5 @@
 mod fs_frozen;
-#[cfg(all(target_os = "linux", feature = "gui"))]
+#[cfg(target_os = "linux")]
 mod gui;
 mod ipc;
 #[cfg(target_os = "linux")]
@@ -48,6 +48,14 @@ fn closed_pipe_child() {
     assert!(!brain_platform::process::reader_gone(&writer));
     drop(reader);
     assert!(brain_platform::process::reader_gone(&writer));
+}
+
+#[test]
+fn a_menu_id_gives_back_its_command() {
+    use brain_platform::gui::{args_from_id, id_from_args};
+    let args = ["screen", "mark", "--tag=two words"].map(str::to_string);
+    assert_eq!(args_from_id(&id_from_args(&args)).unwrap(), args);
+    assert_eq!(args_from_id(""), None);
 }
 
 #[test]

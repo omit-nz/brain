@@ -6,7 +6,6 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::process;
 
 use crate::Brain;
@@ -15,7 +14,7 @@ use crate::Brain;
 pub const LIMIT: Duration = Duration::from_secs(30);
 /// The same for a command that opens a window, which gives up after 300 seconds itself.
 const ASKING: Duration = Duration::from_secs(360);
-/// How long the output may trail the exit, when something the command started still holds it.
+/// How long to read on after the exit, when something the command started still holds the output.
 const TRAILING: Duration = Duration::from_secs(1);
 
 /// The `brain` at `program`, each command stopped after `limit`.
@@ -26,7 +25,8 @@ pub struct Installed {
 
 impl Brain for Installed {
     fn run(&self, args: &[String]) -> Option<String> {
-        let asks = args == ["screen", "on"] || args == ["uninstall"];
+        let line = args.join(" ");
+        let asks = ["screen on", "screen off", "uninstall"].contains(&line.as_str());
         let limit = if asks { ASKING } else { self.limit };
         let spawned = process::no_window(&mut Command::new(&self.program))
             .args(args)
@@ -43,9 +43,10 @@ impl Brain for Installed {
         let mut stdout = child.stdout.take()?;
         let (say, said) = mpsc::channel();
         std::thread::spawn(move || {
-            let mut out = Vec::new();
-            if stdout.read_to_end(&mut out).is_ok() {
-                let _ = say.send(out);
+            let mut chunk = [0; 4096];
+            // Read to the end even once nobody listens: what still holds the output may write.
+            while let Ok(read @ 1..) = stdout.read(&mut chunk) {
+                let _ = say.send(chunk[..read].to_vec());
             }
         });
         let end = Instant::now() + limit;
@@ -56,23 +57,20 @@ impl Brain for Installed {
                 _ => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    eprintln!("brain {} did not finish", args.join(" "));
+                    eprintln!("brain {line} did not finish");
                     return None;
                 }
             }
         };
-        let out = said.recv_timeout(TRAILING).ok()?;
+        let end = Instant::now() + TRAILING;
+        let mut out = Vec::new();
+        while let Some(left) = end.checked_duration_since(Instant::now())
+            && let Ok(chunk) = said.recv_timeout(left)
+        {
+            out.extend(chunk);
+        }
         status
             .success()
             .then(|| String::from_utf8_lossy(&out).into())
-    }
-
-    fn delete_too(&self) -> bool {
-        let ask = Ask::Confirm {
-            title: "Turn off screen context",
-            text: "Delete everything brain recorded from your screen too?",
-            yes: "Delete it all",
-        };
-        dialog::can_ask() && matches!(dialog::ask(&ask), Ok(Answer::Yes))
     }
 }

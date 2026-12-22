@@ -59,6 +59,7 @@ fn the_binary_refuses_arguments_it_cannot_read() {
         &["--other"],
         &["--other", "--brain-home", folder],
         &["--brain-home", folder, "--other"],
+        &["--brain-home", folder, "--brain-home", folder],
     ] {
         let args: Vec<&std::ffi::OsStr> = args.iter().map(|a| a.as_ref()).collect();
         let out = tray(home.path(), &args);

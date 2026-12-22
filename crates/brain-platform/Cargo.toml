@@ -11,7 +11,7 @@ repository.workspace = true
 # Counts the writes that flush to disk, for a test in another crate to read.
 count-syncs = []
 # The tray. Only brain-tray turns it on, so brain links no GUI library.
-gui = ["dep:tray-icon", "dep:global-hotkey", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "windows-sys/Win32_UI_WindowsAndMessaging"]
+gui = ["dep:tray-icon", "dep:global-hotkey", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
 # The system's own secret store, for the device seed of team sync (Task 9). Off in a build with no
 # team sync, so that build links none of the three stores.
 secret = [
@@ -60,7 +60,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 windows = { version = "0.62", default-features = false, features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Accessibility"] }
 
 [dev-dependencies]
-brain-platform = { path = ".", features = ["secret"] }
+brain-platform = { path = ".", features = ["gui", "secret"] }
 memmap2.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]

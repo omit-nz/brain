@@ -3,6 +3,7 @@ mod shortcut;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use brain_platform::fs::Lock;
@@ -15,35 +16,37 @@ struct Stub {
     state: &'static str,
     tags: &'static str,
     never: &'static str,
-    delete_too: bool,
     /// `brain screen mark` fails, as it does on a gated window.
     gated: bool,
+    /// The one command that fails.
+    fails: &'static str,
     /// How long each answer takes.
     slow: Duration,
     ran: Mutex<Vec<String>>,
+    /// How many times the menu has begun to be read.
+    reads: AtomicUsize,
 }
 
 impl Brain for &Stub {
     fn run(&self, args: &[String]) -> Option<String> {
-        std::thread::sleep(self.slow);
         let line = args.join(" ");
         if self.gated && line.starts_with("screen mark") {
             return None;
         }
         let out = match line.as_str() {
-            "screen state" => self.state,
+            "screen state" => {
+                self.reads.fetch_add(1, Ordering::Relaxed);
+                self.state
+            }
             "screen tags" => self.tags,
             "screen never --list" => self.never,
             _ => {
-                self.ran.lock().unwrap().push(line);
+                self.ran.lock().unwrap().push(line.clone());
                 ""
             }
         };
-        Some(out.to_string())
-    }
-
-    fn delete_too(&self) -> bool {
-        self.delete_too
+        std::thread::sleep(self.slow);
+        (line != self.fails).then(|| out.to_string())
     }
 }
 
@@ -160,14 +163,12 @@ fn a_state_nobody_can_read_is_never_called_recording() {
     );
 }
 
+/// The command asks whether to delete, so an answer of "Not now" there can still cancel.
 #[test]
-fn turning_off_deletes_only_on_a_yes() {
-    for (delete_too, want) in [(false, "screen off"), (true, "screen off --delete")] {
-        let mut brain = stub("on\n");
-        brain.delete_too = delete_too;
-        click(&mut Controller::new(&brain), "Turn off screen context...");
-        assert_eq!(*brain.ran.lock().unwrap(), [want]);
-    }
+fn turning_off_runs_the_plain_command() {
+    let brain = stub("on\n");
+    click(&mut Controller::new(&brain), "Turn off screen context...");
+    assert_eq!(*brain.ran.lock().unwrap(), ["screen off"]);
 }
 
 #[test]
@@ -215,6 +216,43 @@ fn a_second_tray_exits() {
         &lock,
         || panic!("the second tray asked for a host"),
         || panic!("the second tray opened the GUI"),
+    );
+    assert_eq!(ended.unwrap(), Ended::Another);
+}
+
+#[test]
+fn the_lock_is_free_while_a_host_is_asked_for() {
+    let (_dir, lock) = lock_path();
+    for host in [true, false] {
+        let ended = start(
+            &lock,
+            || {
+                assert!(!Lock::is_held(&lock), "held before there is an icon");
+                host
+            },
+            || {
+                assert!(Lock::is_held(&lock), "free while the icon shows");
+                Ok(Ended::Quit)
+            },
+        );
+        assert_eq!(
+            ended.unwrap(),
+            if host { Ended::Quit } else { Ended::NoHost }
+        );
+    }
+}
+
+#[test]
+fn a_tray_that_came_while_the_host_was_asked_for_wins() {
+    let (_dir, lock) = lock_path();
+    let other = Mutex::new(None);
+    let ended = start(
+        &lock,
+        || {
+            *other.lock().unwrap() = Lock::try_acquire(&lock).unwrap();
+            true
+        },
+        || panic!("two trays opened the GUI"),
     );
     assert_eq!(ended.unwrap(), Ended::Another);
 }
@@ -355,6 +393,63 @@ fn a_slow_host_probe_does_not_stall_the_icon() {
     assert!(ticked.elapsed() < Duration::from_secs(1));
 }
 
+fn next_shown(tray: &mut Tray) -> Vec<Entry> {
+    for _ in 0..300 {
+        if let Step::Show(menu) = tray.tick() {
+            return menu;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("no menu was shown");
+}
+
+/// The system flips a check mark on the click itself, so only a new menu puts it right.
+#[test]
+fn a_failed_stop_shows_the_menu_again() {
+    let mut brain = stub("on\n");
+    brain.fails = "stop";
+    let brain: &'static Stub = Box::leak(Box::new(brain));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
+    let before = next_shown(&mut tray);
+    tray.clicked(&words("stop"));
+    assert_eq!(next_shown(&mut tray), before);
+}
+
+/// Clicks "screen off", then again with "tray off" once `again` holds, and gives what ran.
+fn clicked_twice(again: fn(&Stub) -> bool) -> Vec<String> {
+    let mut brain = stub("on\n");
+    brain.slow = Duration::from_millis(200);
+    let brain: &'static Stub = Box::leak(Box::new(brain));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
+    tray.clicked(&words("screen off"));
+    let end = Instant::now() + Duration::from_secs(10);
+    while !again(brain) {
+        assert!(Instant::now() < end, "the second click never came due");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Quitting is the different line: it still runs, after what queued before it.
+    tray.clicked(&words("screen off"));
+    tray.clicked(&words("tray off"));
+    while !matches!(tray.tick(), Step::Quit) {
+        assert!(Instant::now() < end, "the tray never quit");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    brain.ran.lock().unwrap().clone()
+}
+
+#[test]
+fn a_line_clicked_again_while_it_runs_runs_once() {
+    let ran = clicked_twice(|brain| !brain.ran.lock().unwrap().is_empty());
+    assert_eq!(ran, ["screen off", "tray off"]);
+}
+
+/// The old menu still shows while the new one is read, which starts once the command returned.
+#[test]
+fn a_line_clicked_again_while_the_menu_is_read_runs_once() {
+    let ran = clicked_twice(|brain| brain.reads.load(Ordering::Relaxed) == 2);
+    assert_eq!(ran, ["screen off", "tray off"]);
+}
+
 fn installed(program: &str) -> Installed {
     Installed {
         program: program.into(),
@@ -389,25 +484,30 @@ fn installed_gives_up_on_a_stuck_brain() {
     assert!(asked.elapsed() < Duration::from_secs(10));
 }
 
-/// Runs itself again with a program standing in for the delete window, which only a child's
-/// environment can name.
+/// `brain start` leaves the daemon behind, which may still hold the output it was given.
 #[cfg(unix)]
 #[test]
-fn delete_too_is_the_windows_answer() {
-    const WANT: &str = "BRAIN_TEST_TRAY_WANT";
-    if let Some(want) = std::env::var_os(WANT) {
-        assert_eq!(installed("brain").delete_too(), want == "yes");
-        return;
-    }
-    for (stand_in, want) in [("true", "yes"), ("false", "no")] {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "delete_too_is_the_windows_answer"])
-            .env("BRAIN_TEST_DIALOG", stand_in)
-            .env(WANT, want)
-            .status()
-            .unwrap();
-        assert!(status.success(), "{stand_in}");
-    }
+fn installed_does_not_wait_for_what_the_command_left_running() {
+    let script = "echo made-up; sleep 5 2>/dev/null &";
+    let asked = Instant::now();
+    let out = installed("/bin/sh").run(&["-c".into(), script.into()]);
+    assert_eq!(out.unwrap().trim(), "made-up");
+    assert!(asked.elapsed() < Duration::from_secs(4), "it waited");
+}
+
+/// It opens a window, and a person may take longer than a command does.
+#[cfg(unix)]
+#[test]
+fn turning_off_waits_for_the_persons_answer() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("brain");
+    std::fs::write(&program, "#!/bin/sh\nsleep 1 2>/dev/null\necho made-up\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut slow = installed(program.to_str().unwrap());
+    slow.limit = Duration::from_millis(100);
+    assert_eq!(slow.run(&words("screen off")).unwrap().trim(), "made-up");
+    assert_eq!(slow.run(&words("screen state")), None);
 }
 
 /// A console window would flash for each command of every refresh.
