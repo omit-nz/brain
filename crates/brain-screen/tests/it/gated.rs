@@ -113,6 +113,17 @@ const ROWS: &[(&str, W, &[N], Gated)] = &[
     ("r9 M1", Title("名古屋 建設の見積"), &[("client", "n", &["名古屋建設"])], G),
     ("r9 M1", Title("키위건설의 견적"), &[("client", "k", &["키위건설"])], G),
     ("r9 M2", UnixDoc("x.txt"), &[("folder", "/", &[])], F),
+    // Round 10.
+    ("r10 I1", Title("kāinga.example - Brand guide"), &[("client", "a", &["www.kāinga.example"])], G),
+    ("r10 I1", Title("kāinga.example - Brand guide"), &[("client", "a", &["https://kāinga.example"])], G),
+    ("r10 I1", Title("kāinga.example - Brand guide"), &[("client", "a", &["kāinga.example/portal"])], G),
+    ("r10 I1", Title("kāinga.example - Brand guide"), &[("client", "a", &["https://me@www.kāinga.example"])], G),
+    ("r10 I1", Title("kāinga.example - Brand guide"), &[("client", "a", &["www.xn--kinga-fwa.example"])], G),
+    ("r10 I2", UnixDoc("open/alias"), &[], F),
+    ("r10 I3", Title("Tui Glassworks℠ - Brand guide"), &[TUI], G),
+    ("r10 I3", Title("x - private - Editor"), &[("folder", "clients\\private\\", &[])], F),
+    ("r10 M1", Title("Plan - Made Up"), &[("raw", " ", &[])], Gated::Unreadable),
+    ("r10 M2", Title("Ruru Glassworks™ - Brand guide"), &[("client", "g", &["Ruru GlassworksTM"])], G),
 ];
 
 #[test]

@@ -9,7 +9,8 @@ use brain_note::norm::{self, normalise, within};
 use brain_note::script::written_unspaced;
 use brain_note::{MAX_NOTE_BYTES, Split, floor, kept_from_ai};
 use brain_platform::screen::{
-    AppKind, Os, app_kind, domain_rule_matches, normalise_host, site_kind, split_web_url,
+    AppKind, Os, app_kind, domain_rule_matches, host_in_letters, normalise_host, site_kind,
+    split_web_url,
 };
 
 use crate::gate::Gated;
@@ -69,13 +70,16 @@ impl Rules {
                 Kind::App => rules.apps.push(row.key),
                 Kind::Site => rules.sites.push(row.key),
                 Kind::Folder => {
+                    // A blank folder row, written past the store, names nothing: unreadable.
+                    if row.key.trim().is_empty() {
+                        return Err(Unreadable { what: "never" });
+                    }
                     if Path::new(&row.key).is_absolute() {
                         rules.folder_paths.extend(normalise(Path::new(&row.key)));
                     }
                     // A folder given as a path is found by its own name too, as a title gives it.
-                    let mut parts = row.key.trim_end_matches(['/', '\\']).rsplit(['/', '\\']);
-                    let last = parts.next().filter(|l| !l.is_empty() && *l != row.key);
-                    for name in [row.key.as_str()].into_iter().chain(last) {
+                    let last = row.key.trim_end_matches(['/', '\\']).rsplit(['/', '\\']);
+                    for name in [row.key.as_str()].into_iter().chain(last.take(1)) {
                         found_by(name, &mut rules.folders, &mut rules.marks);
                     }
                 }
@@ -88,8 +92,10 @@ impl Rules {
                     let hosts: Vec<String> = said.iter().filter_map(|n| host(n)).collect();
                     let count = |r: &Rules| r.clients.len() + r.client_marks.len();
                     let before = count(&rules);
-                    // A domain typed as an address or under www is found in a title by its host.
-                    for name in said.iter().chain(&hosts) {
+                    // A domain typed as an address or under www is found in a title by its host,
+                    // in ASCII and in the letters it stands for.
+                    let letters: Vec<String> = hosts.iter().map(|h| host_in_letters(h)).collect();
+                    for name in said.iter().chain(&hosts).chain(&letters) {
                         found_by(name, &mut rules.clients, &mut rules.client_marks);
                     }
                     rules.domains.extend(hosts);
@@ -130,10 +136,14 @@ impl Rules {
 
     /// A never client, else a private folder, named in `text`.
     pub(crate) fn title(&self, text: &str) -> Option<Gated> {
-        let folded = scripts_apart(&fold(text));
+        // A trade mark sign is a space to the fold; a name may also hold it as the letters.
+        let glued = text.replace('\u{2122}', "tm").replace('\u{2120}', "sm");
+        let folded = [scripts_apart(&fold(text)), scripts_apart(&fold(&glued))];
         let written = norm::fold(text);
         let any = |words: &[String], marks: &[String]| {
-            words.iter().any(|w| folded.contains(w.as_str()))
+            words
+                .iter()
+                .any(|w| folded.iter().any(|f| f.contains(w.as_str())))
                 || marks.iter().any(|m| written.contains(m.as_str()))
         };
         if any(&self.clients, &self.client_marks) {
@@ -277,7 +287,7 @@ fn found_by(name: &str, words_of: &mut Vec<String>, marks: &mut Vec<String>) {
     }
 }
 
-/// Hangul, as syllables and as the jamo they fold to.
+/// Hangul as it folds: a syllable decomposes to these jamo.
 fn hangul(c: char) -> bool {
-    matches!(c as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7FF)
+    matches!(c as u32, 0x1100..=0x11FF)
 }
