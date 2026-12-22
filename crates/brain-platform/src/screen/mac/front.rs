@@ -1,6 +1,7 @@
 //! The app in front and the number of its front window, and the calls of [`Mac`] on this Mac.
 
-use objc2_app_kit::NSWorkspace;
+use objc2::rc::autoreleasepool;
+use objc2_app_kit::NSRunningApplication;
 use objc2_application_services::AXUIElement;
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_core_graphics::{
@@ -54,14 +55,20 @@ impl Mac for System {
     }
 }
 
-/// The app the workspace says is in front. An app with no bundle id is not read: the
-/// catalogue and the never list know apps by it.
+/// The app that has the keyboard, as the accessibility tree says it now. The workspace's
+/// front app only changes as a main run loop turns, which the daemon has none of. An app
+/// that does not answer, or has no bundle id, is not read: the catalogue and the never list
+/// know apps by it. Objects the lookup hands back autoreleased are freed here, since no run
+/// loop drains them.
 fn frontmost() -> Option<Frontmost> {
-    let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-    let pid = app.processIdentifier();
-    if pid <= 0 {
-        return None;
-    }
+    autoreleasepool(|_| {
+        let pid = ax::focused_pid()?;
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+        about(&app, pid)
+    })
+}
+
+fn about(app: &NSRunningApplication, pid: i32) -> Option<Frontmost> {
     Some(Frontmost {
         bundle_id: app.bundleIdentifier()?.to_string(),
         name: app

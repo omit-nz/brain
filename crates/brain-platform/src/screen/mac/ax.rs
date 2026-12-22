@@ -28,6 +28,7 @@ pub(super) const DOCUMENT: &str = "AXDocument";
 const URL: &str = "AXURL";
 const CHILDREN: &str = "AXChildren";
 const FOCUSED_WINDOW: &str = "AXFocusedWindow";
+const FOCUSED_APPLICATION: &str = "AXFocusedApplication";
 pub(super) const WEB_AREA: &str = "AXWebArea";
 pub(super) const SECURE_TEXT_FIELD: &str = "AXSecureTextField";
 
@@ -123,6 +124,18 @@ pub(super) fn bound_reads() {
     let everything = unsafe { AXUIElement::new_system_wide() };
     // SAFETY: a valid element and a plain number.
     unsafe { everything.set_messaging_timeout(READ) };
+}
+
+/// The pid of the app that has the keyboard; `None` when it cannot be read.
+pub(super) fn focused_pid() -> Option<i32> {
+    // SAFETY: the system-wide element makes no call to an app.
+    let everything = unsafe { AXUIElement::new_system_wide() };
+    let app = value(&everything, FOCUSED_APPLICATION).ok()??;
+    let app = app.downcast::<AXUIElement>().ok()?;
+    let mut pid = 0;
+    // SAFETY: `pid` is a valid place for the answer.
+    let error = unsafe { app.pid(NonNull::from(&mut pid)) };
+    (error == AXError::Success && pid > 0).then_some(pid)
 }
 
 /// The window app `pid` has focused.
