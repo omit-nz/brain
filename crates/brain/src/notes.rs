@@ -68,13 +68,18 @@ impl Page {
     pub fn after(&self, more: Option<&str>) -> Vec<String> {
         let none = (self.notes.is_empty() && self.unchecked == 0).then(|| NONE.to_owned());
         let more = more.map(str::to_owned);
-        let unchecked = (self.unchecked > 0).then(|| {
-            format!(
-                "{} not checked: their files are not on this computer or could not be read, so \
-                 they are left out.",
-                self.unchecked
-            )
-        });
+        let unchecked = match self.unchecked {
+            0 => None,
+            1 => Some(
+                "1 not checked: its file is not on this computer or could not be read, so it is \
+                 left out."
+                    .to_owned(),
+            ),
+            n => Some(format!(
+                "{n} not checked: their files are not on this computer or could not be read, so \
+                 they are left out."
+            )),
+        };
         let by_day = self.by_day.then(|| BY_DAY.to_owned());
         [none, more, unchecked, by_day]
             .into_iter()

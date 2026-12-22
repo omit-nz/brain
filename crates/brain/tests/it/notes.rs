@@ -526,8 +526,8 @@ fn what_the_tools_reply_has_no_room_for_is_said_to_be_left() {
     assert_eq!(last, MORE_BY_COMMAND);
 }
 
-const UNCHECKED: &str = "1 not checked: their files are not on this computer or could not be read, \
-                         so they are left out.";
+const UNCHECKED: &str = "1 not checked: its file is not on this computer or could not be read, so \
+                         it is left out.";
 
 #[test]
 fn an_evicted_note_is_left_out_and_said_to_be_unchecked() {
@@ -581,6 +581,16 @@ fn a_note_that_cannot_be_read_is_said_to_be_unchecked() {
     let said = h.run(&["notes"]);
     assert_eq!(said.lines().count(), 4, "{said}");
     assert_eq!(said.lines().last(), Some(UNCHECKED), "{said}");
+    fs::write(h.vault.path().join("kiln.md"), [0xff, 0xfe, 0x00]).unwrap();
+    let said = h.run(&["notes"]);
+    assert_eq!(
+        said.lines().last(),
+        Some(
+            "2 not checked: their files are not on this computer or could not be read, so they \
+             are left out."
+        ),
+        "{said}"
+    );
 }
 
 #[cfg(unix)]
