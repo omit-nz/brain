@@ -232,7 +232,6 @@ fn the_operands_of_the_listed_commands_are_writes() {
         &[
             "cat @V/a.md",
             "cp @V/a.md /tmp/",
-            "mv @V/a.md /tmp/a.md",
             "sed s/a/b/ @V/a.md",
             "ln -s @V/a.md /tmp/a.md",
             "brain add --title T",
@@ -768,4 +767,96 @@ fn a_relative_file_path_is_from_the_folder_of_the_call() {
     assert_eq!(write(VAULT), Decision::Deny(Kind::Vault));
     assert_eq!(write(SHOP), Decision::Pass);
     assert_eq!(write(""), Decision::Pass);
+}
+
+#[test]
+fn a_move_out_of_a_kept_folder_is_refused() {
+    shell(
+        SHOP,
+        &["mv @V/a.md /tmp/a.md", "mv -t /tmp /tmp/b.md @M/x.md"],
+        &["mv /tmp/a.md /tmp/b.md", "cp -t /tmp @V/a.md"],
+    );
+}
+
+#[test]
+fn the_target_folder_is_read_however_it_is_given() {
+    shell(
+        SHOP,
+        &[
+            "cp --target-directory @V /tmp/a.md",
+            "cp -t@V /tmp/a.md",
+            "cp /tmp/a.md @V/ -S .bak",
+        ],
+        &[
+            "cp --target-directory /tmp @V/a.md",
+            "cp -t/tmp/out @V/a.md",
+        ],
+    );
+}
+
+#[test]
+fn a_sed_word_is_read_up_to_the_option_that_takes_a_value() {
+    shell(
+        "@V",
+        &[
+            "sed -i -es/a/b/ a.md",
+            "sed -i -fx.sed a.md",
+            "sed -Ei.bak s/a/b/ a.md",
+            "sed -i .bak s/a/b/ a.md",
+            "sed -i -e s/a/b/ ./a.md",
+            "sed -e s/a/b/ -i ./a.md",
+        ],
+        &[
+            "sed -es/hi/ho/ a.md b.md",
+            "sed -flist.sed a.md b.md",
+            "sed -ne s/hi/ho/p a.md",
+            "sed -i .bak s/a/b/ /tmp/a",
+            "sed -i -es/a/e/ /tmp/a",
+        ],
+    );
+}
+
+#[test]
+fn an_ansi_quote_is_one_word() {
+    shell(
+        SHOP,
+        &[
+            "rm $'@V/a b.md'",
+            "echo $'it\\'s' > @V/a.md",
+            "echo $'a\\\\'; rm @V/a.md",
+        ],
+        &["echo $'it\\'s > @V/a.md'"],
+    );
+}
+
+#[test]
+fn only_the_home_variable_is_home() {
+    shell(
+        SHOP,
+        &[
+            "rm $HOME/notes/a.md",
+            "rm \"$HOME\"/notes/a.md",
+            "rm ${HOME}/notes/a.md",
+        ],
+        &["rm $HOME_DIR/notes/a.md", "rm $HOMEBREW_PREFIX/notes/a.md"],
+    );
+    // A home whose name goes on where the variable's does.
+    let home = Guard::new(
+        Path::new("/home/pat"),
+        Some(Path::new("/home/pat_DIR")),
+        &[] as &[&Path],
+        &[] as &[&Path],
+        &[] as &[&Path],
+    );
+    let input = json!({ "command": "rm $HOME_DIR/a.md" });
+    assert_eq!(run(&home, "Bash", input, SHOP, false), Decision::Pass);
+}
+
+#[test]
+fn a_redirect_to_a_file_named_by_digits_is_a_write() {
+    shell(
+        "@V",
+        &["echo x > 2026", "echo x >> 7"],
+        &["ls >&2", "ls 2>&1", "ls 2>&-", "ls /tmp 2>&1 >/dev/null"],
+    );
 }

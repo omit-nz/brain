@@ -1,7 +1,7 @@
 //! The obvious writes of a shell command line, read from its words: a net, not a wall. Each
 //! simple command (split on `;`, `&&`, `||`, `|`, `&`, parentheses and new lines) writes to its
-//! redirect targets, the operands of `tee`, `rm`, `touch` and `mkdir`, the destination of `cp`
-//! and `mv`, and the files of `sed -i`. Nothing else is read: no variable but `$HOME`, no command
+//! redirect targets, the operands of `tee`, `rm`, `touch` and `mkdir`, the destination of `cp`, all
+//! `mv` names, and the files of `sed -i`. Nothing else is read: no variable but `$HOME`, no command
 //! substitution, no script. After a `cd`, `pushd` or `popd` a relative word names nothing. A word
 //! it cannot read, or a line with a quote left open, names nothing.
 
@@ -37,7 +37,7 @@ pub fn judge(
     // Inside `[[ ]]`, where `>` compares; `&&` in it splits the line, so it outlives a command.
     let mut test = false;
     let at = |word: &str, cwd: &str| {
-        let word = slashed(&expand(word, home));
+        let word = expand(&slashed(word), home);
         if word.contains(['$', '`']) {
             return None;
         }
@@ -58,8 +58,6 @@ pub fn judge(
                 targets.push(w.as_str());
             }
         }
-        // `>&2` and `2>&1` copy a stream: the word is its number.
-        targets.retain(|t| !(*t == "-" || t.chars().all(|c| c.is_ascii_digit())));
         let (name, rest) = named(&words);
         let mut writes = targets.into_iter().chain(written(name, rest));
         let kind = writes.find_map(|w| at(w, &cwd));
@@ -90,28 +88,51 @@ fn named<'a, 'b>(words: &'b [&'a str]) -> (&'a str, &'b [&'a str]) {
 /// The operands a simple command writes, by its name.
 fn written<'a>(name: &str, rest: &[&'a str]) -> Vec<&'a str> {
     let (mut operands, mut target, mut in_place, mut scripted) = (Vec::new(), None, false, false);
-    let mut rest = rest.iter().copied();
+    let mut rest = rest.iter().copied().peekable();
     while let Some(word) = rest.next() {
         if word == "--" {
             operands.extend(rest.by_ref());
         } else if word.len() > 1 && word.starts_with('-') {
             // The last letter of `-rt` or `-pm` is the one that takes the next word.
             let last = word.chars().last().filter(|_| !word.starts_with("--"));
-            match (name, word) {
-                ("cp" | "mv", _) if last == Some('t') => target = rest.next(),
-                ("touch", _) if matches!(last, Some('r' | 't' | 'd')) => _ = rest.next(),
-                ("mkdir", _) if last == Some('m') => _ = rest.next(),
-                ("cp" | "mv", w) => {
-                    target = w.strip_prefix("--target-directory=").or(target);
+            let joined = ["--target-directory=", "-t"]
+                .iter()
+                .find_map(|o| word.strip_prefix(o));
+            match (name, last) {
+                ("cp" | "mv", _) if joined.is_some_and(|d| !d.is_empty()) => target = joined,
+                ("cp" | "mv", _) if last == Some('t') || word == "--target-directory" => {
+                    target = rest.next();
                 }
-                ("sed", "-e" | "-f" | "--expression" | "--file") => {
-                    scripted = true;
+                ("touch", Some('r' | 't' | 'd'))
+                | ("mkdir", Some('m'))
+                | ("cp" | "mv", Some('S')) => {
                     rest.next();
                 }
-                ("sed", w) => {
-                    scripted |= w.starts_with("--expression=") || w.starts_with("--file=");
-                    in_place |=
-                        w.starts_with("--in-place") || (!w.starts_with("--") && w.contains('i'));
+                ("sed", _) => {
+                    // An option and what is joined to it: `-ne`, `-es/a/b/`, `-i.bak`, `--file=x`.
+                    let (option, joined) = match word.strip_prefix("--") {
+                        Some(long) => long.split_once('=').unwrap_or((long, "")),
+                        None => match word.find(['e', 'f', 'i']) {
+                            Some(at) => (&word[at..=at], &word[at + 1..]),
+                            None => continue,
+                        },
+                    };
+                    match option {
+                        "e" | "f" | "expression" | "file" => {
+                            scripted = true;
+                            if joined.is_empty() {
+                                rest.next();
+                            }
+                        }
+                        "i" | "in-place" => {
+                            in_place = true;
+                            // `-i ''` and `-i .bak` on a Mac: a suffix, where no script starts so.
+                            rest.next_if(|w| {
+                                w.is_empty() || w.starts_with('.') && !w.contains('/')
+                            });
+                        }
+                        _ => {}
+                    }
                 }
                 _ => {}
             }
@@ -119,23 +140,25 @@ fn written<'a>(name: &str, rest: &[&'a str]) -> Vec<&'a str> {
             operands.push(word);
         }
     }
-    // `sed -i ''` on a Mac: the empty word is the suffix, no file.
-    operands.retain(|o| !o.is_empty());
     match name {
         "rm" | "touch" | "mkdir" | "tee" => operands,
-        "cp" | "mv" => target.or(operands.last().copied()).into_iter().collect(),
+        // What it moves leaves its folder.
+        "mv" => operands.into_iter().chain(target).collect(),
+        "cp" => target.or(operands.last().copied()).into_iter().collect(),
         "sed" if in_place => operands.split_off(usize::from(!scripted).min(operands.len())),
         _ => Vec::new(),
     }
 }
 
-/// `~` at the start of a word, and `$HOME`, put in.
+/// `~` or `$HOME` as the first part of a path, put in.
 fn expand(word: &str, home: &str) -> String {
-    let word = match word.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{home}{rest}"),
-        _ => word.to_string(),
-    };
-    word.replace("${HOME}", home).replace("$HOME", home)
+    let rest = ["~", "$HOME", "${HOME}"]
+        .iter()
+        .find_map(|h| word.strip_prefix(h));
+    match rest.filter(|r| r.is_empty() || r.starts_with('/')) {
+        Some(rest) => format!("{home}{rest}"),
+        None => word.to_string(),
+    }
 }
 
 /// The simple commands of a line, by their tokens; none when a quote is left open. A command
@@ -203,6 +226,17 @@ fn commands(line: &str) -> Option<Vec<Vec<Token>>> {
                 Some('\n') | None => {}
                 Some(e) => word.get_or_insert_default().push(e),
             },
+            // `$'..'`, where a backslash keeps a quote.
+            '$' if chars.next_if_eq(&'\'').is_some() => {
+                let w = word.get_or_insert_default();
+                loop {
+                    match chars.next()? {
+                        '\'' => break,
+                        '\\' => w.push(chars.next()?),
+                        q => w.push(q),
+                    }
+                }
+            }
             '$' if chars.peek() == Some(&'(') => {
                 let w = word.get_or_insert_default();
                 w.push_str("$(");
@@ -238,8 +272,16 @@ fn commands(line: &str) -> Option<Vec<Vec<Token>>> {
                 let doubled = chars.next_if_eq(&c).is_some();
                 here |= c == '<' && doubled && chars.next_if_eq(&'<').is_none();
                 let token = match c {
+                    // `>&2` and `2>&-` copy or close a stream: the word names one.
+                    '>' if chars.next_if_eq(&'&').is_some()
+                        && chars
+                            .peek()
+                            .is_some_and(|c| *c == '-' || c.is_ascii_digit()) =>
+                    {
+                        Token::From
+                    }
                     '>' => {
-                        chars.next_if(|c| matches!(c, '&' | '|'));
+                        chars.next_if_eq(&'|');
                         Token::To
                     }
                     _ => Token::From,
