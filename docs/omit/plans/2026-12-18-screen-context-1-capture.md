@@ -163,6 +163,8 @@ One table per crate at its pinned version, read from the crate's source: the tab
 
 - [ ] Step 1 to 3 as T1a. Step 4: run the spike (Live check); keep the launch route that charged `Brain.app`, and write it into T1c before it starts.
 
+Added 23 Dec (second read of PR 285): a root `brain-tray`, the one outside the bundle, meets the tray's code requirement too, with a test that refuses a plain file there. It must be on main before any release that carries the tray and its login item.
+
 ### Task 1c: the bridge release
 
 **Files:**
@@ -357,6 +359,8 @@ Split out of T6a (walked 18 Dec) so the OS probes start before the store: `crate
 | `the_job_expires_old_segments` | the job calls expiry daily |
 | `an_unreadable_key_keeps_capture_off` | Review Focus 3 |
 | `status_says_why_capture_is_off` | one case per reason: no yes, no tray, no key, no bus, no display, no idle signal, paused |
+
+Added 23 Dec (read of T13): the job calls `Store::place_again` hourly, or the hours' second reading never runs. Test: `the_job_places_closed_segments_again`. It goes in whichever of T6b and T13 lands second.
 
 - [ ] Step 1 to 3 as T1a.
 
