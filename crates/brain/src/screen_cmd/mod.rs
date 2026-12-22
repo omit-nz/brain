@@ -165,7 +165,8 @@ pub fn screen(action: ScreenAction, here: &mut Here) -> Result<String> {
         ScreenAction::Pause { duration, until } => {
             let end = match (duration, until) {
                 (Some(d), _) => now.checked_add(d)?,
-                (None, _) => when::tomorrow(&now)?,
+                (None, Some(Until::Tomorrow)) => when::tomorrow(&now)?,
+                (None, None) => bail!("say how long: --for 1h or --until tomorrow"),
             };
             let screen = (here.screen)()?;
             screen.pause(ms(&now), ms(&end))?;
@@ -179,7 +180,8 @@ pub fn screen(action: ScreenAction, here: &mut Here) -> Result<String> {
         ScreenAction::Forget { last, today } => {
             let (from, said) = match (last, today) {
                 (Some(d), _) => (now.checked_sub(d)?, "the span asked for"),
-                (None, _) => (when::day_start(&now)?, "today, since 04:00"),
+                (None, true) => (when::day_start(&now)?, "today, since 04:00"),
+                (None, false) => bail!("say what: --last 15m or --today"),
             };
             (here.screen)()?.forget(ms(&from), ms(&now) + 1)?;
             Ok(format!("deleted {said}"))
@@ -278,9 +280,11 @@ fn mark(here: &mut Here, tag: Option<&str>) -> Result<String> {
     Ok("marked".into())
 }
 
-pub fn tray(action: TrayAction, tray: &dyn LoginItem) -> Result<String> {
+/// `brain tray`: `on` refuses until screen context is released, as `brain screen on` does.
+pub fn tray(action: TrayAction, tray: &dyn LoginItem, ready: bool) -> Result<String> {
     match action {
         TrayAction::On => {
+            ensure!(ready, "the tray is not released yet; nothing was started");
             tray.start()?;
             Ok("the tray is on, and starts at every login".into())
         }

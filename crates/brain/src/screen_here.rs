@@ -64,7 +64,7 @@ pub fn screen(dirs: &Dirs, action: ScreenAction, now: Timestamp) -> Result<Strin
 }
 
 pub fn tray(action: TrayAction) -> Result<String> {
-    screen_cmd::tray(action, &NoTray)
+    screen_cmd::tray(action, &NoTray, screen_cmd::ready())
 }
 
 /// The tray's item beside the daemon's: registered and started at `brain start`, started again at

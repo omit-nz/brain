@@ -14,8 +14,10 @@ use brain_platform::screen::Frontmost;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use jiff::Zoned;
 use jiff::tz::{self, TimeZone};
+use serde_json::{Value, json};
 
 use crate::Home;
+use crate::mcp::{Mcp, indexed};
 
 const CANARY_APP: &str = "Canary Ledger Pro";
 const CANARY_ID: &str = "com.example.canaryledger";
@@ -352,13 +354,13 @@ fn the_tray_starts_with_brain() {
     assert!(screen_cmd::start_with_brain(&tray, true).unwrap());
     assert!(screen_cmd::restart_with_brain(&tray, true).unwrap());
     assert_eq!(*tray.log.borrow(), ["start", "start"]);
-    screen_cmd::tray(TrayAction::Off, &tray).unwrap();
+    screen_cmd::tray(TrayAction::Off, &tray, true).unwrap();
     assert!(!tray.registered.get());
     assert!(
         !screen_cmd::restart_with_brain(&tray, true).unwrap(),
         "an update leaves a hidden tray hidden"
     );
-    screen_cmd::tray(TrayAction::On, &tray).unwrap();
+    screen_cmd::tray(TrayAction::On, &tray, true).unwrap();
     assert!(tray.registered.get(), "`brain tray on` brings it back");
     assert_eq!(*tray.log.borrow(), ["start", "start", "stop", "start"]);
 }
@@ -615,6 +617,80 @@ fn screen_on_refuses_until_ready() {
     assert!(!home.home.path().join("screen").exists());
 }
 
+#[test]
+fn a_gated_window_is_not_marked() {
+    let mut w = World::new();
+    w.run(&["on"]).unwrap();
+    w.front.readable = false;
+    let e = w.run(&["mark"]).unwrap_err().to_string();
+    assert!(e.contains("not recorded"), "{e}");
+    assert!(w.run(&["mark", "--tag", "invoice"]).is_err());
+    assert!(w.screen.marks.borrow().is_empty());
+}
+
+#[test]
+fn again_takes_back_a_client_the_directory_no_longer_names() {
+    let mut w = World::new();
+    w.run(&["never", "--client", "harbourside"]).unwrap();
+    w.directory.clients.clear();
+    assert_eq!(
+        w.run(&["again", "--client", "harbourside"]).unwrap(),
+        "recorded again from now on"
+    );
+    assert_eq!(
+        w.run(&["never", "--list"]).unwrap(),
+        "the never list is empty"
+    );
+}
+
+#[test]
+fn tray_on_refuses_until_ready() {
+    let tray = FakeTray::default();
+    let e = screen_cmd::tray(TrayAction::On, &tray, false).unwrap_err();
+    assert!(e.to_string().contains("not released"), "{e}");
+    assert!(tray.log.borrow().is_empty());
+    let home = Home::new();
+    let out = home.brain().args(["tray", "on"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not released"));
+}
+
+/// Every hook brain's plugins register, from their own `hooks.json`, as the words after `hook`.
+fn every_hook() -> Vec<Vec<String>> {
+    fn commands(v: &Value, found: &mut Vec<String>) {
+        match v {
+            Value::Object(m) => {
+                if let Some(Value::String(c)) = m.get("command") {
+                    found.push(c.clone());
+                }
+                m.values().for_each(|v| commands(v, found));
+            }
+            Value::Array(a) => a.iter().for_each(|v| commands(v, found)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for file in [
+        include_str!("../../../../plugin/hooks.json"),
+        include_str!("../../../../plugin-agy/hooks.json"),
+    ] {
+        commands(&serde_json::from_str(file).unwrap(), &mut found);
+    }
+    let hooks: Vec<Vec<String>> = found
+        .iter()
+        .filter_map(|c| c.split_once(" hook").map(|(_, rest)| rest))
+        .map(|rest| {
+            rest.replace("{{caller}}", "")
+                .replace("|| true", "")
+                .split_whitespace()
+                .map(str::to_string)
+                .collect()
+        })
+        .collect();
+    assert!(hooks.len() >= 9, "{hooks:?}");
+    hooks
+}
+
 /// Every command `brain screen` and `brain tray` have, from their own definition, with each of
 /// its arguments, as `args` to run.
 fn every_command() -> Vec<Vec<String>> {
@@ -681,8 +757,11 @@ fn screen_metadata_never_leaves() {
     }
     assert!(ran >= 14, "{ran}");
 
-    // The binary, each line, and every byte it left in the test's home.
-    let home = Home::new();
+    // The binary, each line, every MCP tool and every hook, and every byte they left in the
+    // test's homes, brain's log folder included.
+    let home = indexed(&[]);
+    let logs = home.user.path().join("Library/Logs/brain");
+    std::fs::create_dir_all(&logs).unwrap();
     for args in every_command()
         .into_iter()
         .chain([vec!["tray".into(), "on".into()]])
@@ -707,9 +786,43 @@ fn screen_metadata_never_leaves() {
         );
         assert!(!leaks(&said), "{args:?}: {said}");
     }
-    for root in [home.home.path(), home.user.path()] {
+    let no_dialog = home.user.path().join("no-dialog");
+    let mut m = Mcp::start_with(&home, &[("BRAIN_TEST_DIALOG", no_dialog.to_str().unwrap())]);
+    let listed = m.request("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap().clone();
+    assert!(tools.len() >= 20, "{listed}");
+    for tool in &tools {
+        let name = tool["name"].as_str().unwrap();
+        let said = m.request("tools/call", json!({"name": name, "arguments": {}}));
+        assert!(!leaks(&said.to_string()), "{name}: {said}");
+    }
+    drop(m);
+    let payload = json!({
+        "session_id": "screen-canary-check",
+        "cwd": home.vault.path(),
+        "prompt": "what changed today",
+    });
+    for hook in every_hook() {
+        let out = home
+            .brain()
+            .arg("hook")
+            .args(&hook)
+            .write_stdin(payload.to_string())
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!leaks(&said), "hook {hook:?}: {said}");
+    }
+    let mut walked = Vec::new();
+    for root in [home.home.path(), home.user.path(), home.vault.path()] {
+        walked.push(root.to_path_buf());
         for entry in walk(root) {
             let bytes = std::fs::read(&entry).unwrap_or_default();
+            walked.push(entry.clone());
             for c in canaries {
                 assert!(
                     !bytes.windows(c.len()).any(|w| w == c.as_bytes()),
@@ -719,6 +832,9 @@ fn screen_metadata_never_leaves() {
             }
         }
     }
+    assert!(
+        walked.iter().any(|p| p.starts_with(&logs)) || logs.read_dir().unwrap().next().is_none()
+    );
 }
 
 fn walk(root: &std::path::Path) -> Vec<std::path::PathBuf> {

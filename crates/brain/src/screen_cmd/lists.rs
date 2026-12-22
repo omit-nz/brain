@@ -133,8 +133,17 @@ fn off_by_default(kind: Kind, key: &str) -> bool {
     found.is_some_and(|k| !k.on_by_default())
 }
 
+/// A client is taken back by its id alone, with no lookup: the directory may have renamed or
+/// removed it since its row was written.
 pub fn again(which: &Which, here: &mut Here) -> Result<String> {
-    let row = row(which, here)?;
+    let row = match &which.client {
+        Some(id) => Row {
+            kind: Kind::Client,
+            key: given(id, "the client's id")?,
+            names: Vec::new(),
+        },
+        None => row(which, here)?,
+    };
     let screen = (here.screen)()?;
     let removed = screen.again(row.kind, &row.key)?;
     let sensitive = off_by_default(row.kind, &row.key);
