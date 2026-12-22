@@ -44,8 +44,7 @@ const ASSIGNED_NAMES: &[&str] = &[
     "token",
     "credential",
     "apikey",
-    "api_key",
-    "api-key",
+    // `api_key` and `api-key` are held by these two.
     "_key",
     "-key",
 ];
@@ -57,28 +56,26 @@ const CARD_GAP: &[char] = &[' ', '\u{a0}', '-', '.'];
 const QUOTES: &[(char, char)] = &[('"', '"'), ('\'', '\''), ('“', '”'), ('‘', '’')];
 
 /// A window title with what reads as a secret, a card number or a one-time code replaced by a
-/// label, and each address in it cut as `scrub_url` cuts one.
+/// label, and each address in it cut as `scrub_url` cuts one. The title is read whole, its
+/// addresses blanked, so a word before an address still names a code after it.
 pub fn scrub_title(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut at = 0;
-    for url in find_urls(s) {
-        out.push_str(&redact(&s[at..url.start]));
-        out.push_str(&scrub_url(&s[url.clone()]));
-        at = url.end;
+    let urls = find_urls(s);
+    let mut blanked = s.to_string();
+    for url in &urls {
+        blanked.replace_range(url.clone(), &" ".repeat(url.len()));
     }
-    out.push_str(&redact(&s[at..]));
-    out
-}
-
-fn redact(s: &str) -> String {
-    let mut spans = scan(s);
+    let mut spans: Vec<(Range<usize>, String)> = scan(&blanked)
+        .into_iter()
+        .map(|(r, label)| (r, label.to_string()))
+        .collect();
+    spans.extend(urls.into_iter().map(|u| (u.clone(), scrub_url(&s[u]))));
     spans.sort_by_key(|(r, _)| (r.start, Reverse(r.end)));
     let mut out = String::with_capacity(s.len());
     let mut at = 0;
     for (range, label) in spans {
         if range.start >= at {
             out.push_str(&s[at..range.start]);
-            out.push_str(label);
+            out.push_str(&label);
         }
         at = at.max(range.end);
     }

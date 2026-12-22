@@ -10,8 +10,9 @@ repository.workspace = true
 [features]
 # Counts the writes that flush to disk, for a test in another crate to read.
 count-syncs = []
-# The system's own secret store, for the device seed of team sync (Task 9). Off in a build with no
-# team sync, so that build links none of the three stores.
+# The system's own secret store, for the device seed of team sync (Task 9) and the screen store's
+# key. `brain`, `brain-sync` and `brain-screen` turn it on, so a shipping build links the three
+# stores; a build of this crate alone links none.
 secret = [
     "dep:keyring-core",
     "dep:apple-native-keyring-store",
@@ -53,6 +54,7 @@ windows = { version = "0.62", default-features = false, features = ["Win32_Found
 
 [dev-dependencies]
 brain-platform = { path = ".", features = ["secret"] }
+memmap2.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 # A test window registers its own class, whose struct needs `Win32_Graphics_Gdi`.

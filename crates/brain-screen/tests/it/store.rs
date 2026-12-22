@@ -156,10 +156,14 @@ fn two_first_opens_keep_one_key() {
         both_looked: Barrier,
     }
     impl Keys for Racing {
+        /// The first two loads meet at the barrier; each later one is slow to answer, so two
+        /// opens with no lock between them both read no key and keep two.
         fn load(&self) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
             let key = self.keys.load();
             if self.loads.fetch_add(1, Ordering::SeqCst) < 2 {
                 self.both_looked.wait();
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
             key
         }
@@ -242,9 +246,24 @@ fn never_holds_four_kinds() {
 }
 
 #[test]
-fn set_domain_rejects_rules_that_name_no_domain() {
+fn set_never_rejects_a_key_that_names_nothing() {
     let o = open();
-    for rule in ["", ".", "localhost", "  "] {
+    for rule in [
+        "",
+        ".",
+        "localhost",
+        "  ",
+        "https://bank.example/",
+        "bank.example/login",
+        "bank.example?x=1",
+        "me@bank.example",
+        "bank.example#top",
+        "bank example.com",
+        "*",
+        "*.",
+        ".",
+        "a*.bank.example",
+    ] {
         let row = Never {
             kind: Kind::Site,
             key: rule.into(),
@@ -259,6 +278,35 @@ fn set_domain_rejects_rules_that_name_no_domain() {
     };
     assert!(o.store.set_never(&empty).is_err());
     assert!(o.store.never().unwrap().is_empty());
+}
+
+/// A site written as its hosts (`*.bank.example`, `.bank.example`) is kept as the domain, which
+/// gates the domain and every host under it; kept as written it would match no host.
+#[test]
+fn a_site_written_as_its_hosts_gates_the_domain() {
+    let o = open();
+    for rule in [".bank.example", "*.bank.example", " *.Bank.Example. "] {
+        let row = Never {
+            kind: Kind::Site,
+            key: rule.into(),
+            names: vec![],
+        };
+        o.store.set_never(&row).unwrap();
+    }
+    let kept: Vec<String> = o
+        .store
+        .never()
+        .unwrap()
+        .into_iter()
+        .map(|n| n.key)
+        .collect();
+    assert_eq!(kept, ["bank.example"]);
+    for host in ["bank.example", "www.bank.example"] {
+        assert!(
+            brain_platform::screen::domain_rule_matches(&kept[0], host),
+            "{host}"
+        );
+    }
 }
 
 #[test]
@@ -341,27 +389,15 @@ fn a_segment_is_kept_scrubbed_and_closes() {
 }
 
 #[test]
-fn the_file_holds_no_title_in_plain_text() {
+fn the_file_holds_nothing_in_plain_text() {
     let o = open();
     o.store
         .open_segment(&segment("pelican canary title", "", 1))
         .unwrap();
-    drop(o.store);
-    let mut bytes = std::fs::read(file(&o.dirs)).unwrap();
-    if let Ok(wal) = std::fs::read(file(&o.dirs).with_extension("db-wal")) {
-        bytes.extend(wal);
-    }
-    let found = bytes.windows(7).any(|w| w == b"pelican");
-    assert!(!found, "the title is in the file in plain text");
-}
-
-#[test]
-fn the_file_holds_nothing_in_plain_text() {
-    let o = open();
     let client = Never {
         kind: Kind::Client,
         key: "c-9".into(),
-        names: vec!["Pelican Plumbing".into()],
+        names: vec!["Heron Plumbing".into()],
     };
     o.store.set_never(&client).unwrap();
     drop(o.store);
@@ -369,10 +405,23 @@ fn the_file_holds_nothing_in_plain_text() {
     if let Ok(wal) = std::fs::read(file(&o.dirs).with_extension("db-wal")) {
         bytes.extend(wal);
     }
-    for plain in [&b"Pelican"[..], b"CREATE TABLE"] {
+    for plain in [&b"pelican"[..], b"Heron", b"CREATE TABLE"] {
         let found = bytes.windows(plain.len()).any(|w| w == plain);
         assert!(!found, "{} is in the file", String::from_utf8_lossy(plain));
     }
+}
+
+#[test]
+fn a_store_that_cannot_be_read_is_paused_and_off() {
+    let o = open();
+    o.store.set_enabled(true).unwrap();
+    assert!(o.store.enabled());
+    assert!(!o.store.paused(100));
+    raw(&o)
+        .execute_batch("DROP TABLE screen_pauses; DROP TABLE screen_settings;")
+        .unwrap();
+    assert!(o.store.paused(100));
+    assert!(!o.store.enabled());
 }
 
 #[test]
