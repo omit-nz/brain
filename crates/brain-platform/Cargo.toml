@@ -11,7 +11,7 @@ repository.workspace = true
 # Counts the writes that flush to disk, for a test in another crate to read.
 count-syncs = []
 # The tray. Only brain-tray turns it on, so brain links no GUI library.
-gui = ["dep:tray-icon", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "windows-sys/Win32_UI_WindowsAndMessaging"]
+gui = ["dep:tray-icon", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
 # The system's own secret store, for the device seed of team sync (Task 9). Off in a build with no
 # team sync, so that build links none of the three stores.
 secret = [
