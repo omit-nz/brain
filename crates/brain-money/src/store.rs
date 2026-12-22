@@ -183,6 +183,12 @@ impl Money {
         self.conn.execute(&sql, rusqlite::params_from_iter(keys))?;
         self.in_every_copy("money_settings", |copy| {
             copy.execute(&sql, rusqlite::params_from_iter(keys))
+        })
+        .map_err(|e| {
+            e.context(
+                "it is off here, but a daily copy still says on, and would turn it on again if \
+             restored; run this again to finish",
+            )
         })?;
         Ok(())
     }

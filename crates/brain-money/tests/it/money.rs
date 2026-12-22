@@ -987,7 +987,8 @@ fn money_off_reaches_the_other_copies_when_one_fails() {
     let other = second_copy(data.path());
     let lock = Connection::open(&held).unwrap();
     lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    assert!(money.set_switch(false).is_err());
+    let said = format!("{:#}", money.set_switch(false).unwrap_err());
+    assert!(said.starts_with(OFF_MISSED), "{said}");
     assert_eq!(setting(&other, "money").as_deref(), Some("off"));
     assert_eq!(setting(&other, "assistant").as_deref(), Some("off"));
     assert_eq!(money.switch().unwrap(), Switch::Off);
@@ -1034,4 +1035,109 @@ fn copies_that_cannot_be_reached_are_said() {
     assert!(said.starts_with("5 records were removed here"), "{said}");
     assert!(said.contains("could not reach its daily copies"), "{said}");
     assert!(said.contains("still in its live log"), "{said}");
+}
+
+/// What an off that cannot reach every copy says: off here, a copy still on, and the way to
+/// finish. One wording for money's off and the assistant's.
+const OFF_MISSED: &str = "it is off here, but a daily copy still says on, and would turn it on again if restored; run this again to finish";
+
+/// The assistant's off alone, with a copy that cannot be changed, says the same.
+#[test]
+fn an_off_that_misses_a_copy_says_so() {
+    let (data, money) = made();
+    money.set_assistant(true).unwrap();
+    let held = copy(data.path());
+    let lock = Connection::open(&held).unwrap();
+    lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let said = format!("{:#}", money.set_assistant(false).unwrap_err());
+    assert!(said.starts_with(OFF_MISSED), "{said}");
+    assert!(!money.assistant().unwrap());
+}
+
+/// With money off, an import says so before anything about the file.
+#[test]
+fn money_off_is_said_before_anything_about_the_file() {
+    let (_data, money) = made();
+    money.set_switch(false).unwrap();
+    let refused = money
+        .import(b"\xFF\xFEa\x00", Some(everyday()), "everyday", NOW)
+        .unwrap_err();
+    assert!(refused.is::<Off>(), "{refused:#}");
+}
+
+/// Runs `work` on its own `Money` in another thread while a second connection holds the write
+/// lock with money's off written and not yet committed, then commits. A thread that looks at the
+/// switch inside its own change waits for the commit and sees the off. One that is slow to start
+/// sees it too, so the test can pass on a slow machine where the guard is gone, but never fail
+/// where it holds.
+fn while_an_off_waits<T: Send + 'static>(
+    data: &Path,
+    work: impl FnOnce(Money) -> T + Send + 'static,
+) -> T {
+    let blocker = Connection::open(data.join(files::BRAIN)).unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    blocker
+        .execute(
+            "UPDATE money_settings SET value = 'off' WHERE key = 'money'",
+            [],
+        )
+        .unwrap();
+    let (started, wait) = std::sync::mpsc::channel();
+    let path = data.to_path_buf();
+    let thread = std::thread::spawn(move || {
+        let money = Money::open(&path).unwrap();
+        started.send(()).unwrap();
+        work(money)
+    });
+    wait.recv_timeout(std::time::Duration::from_secs(30))
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    blocker.execute_batch("COMMIT").unwrap();
+    thread.join().unwrap()
+}
+
+/// A yes that waits behind an off is refused: the switch is looked at in the change that
+/// keeps the yes.
+#[test]
+fn a_yes_waiting_on_an_off_is_refused() {
+    let (data, _money) = made();
+    let said = while_an_off_waits(data.path(), |money| money.set_assistant(true));
+    let refused = said.unwrap_err();
+    assert!(refused.is::<Off>(), "{refused:#}");
+    assert_ne!(
+        setting(&data.path().join(files::BRAIN), "assistant").as_deref(),
+        Some("on")
+    );
+}
+
+/// An import that waits behind an off is refused and keeps nothing.
+#[test]
+fn an_import_waiting_on_an_off_is_refused() {
+    let (data, _money) = made();
+    let done = while_an_off_waits(data.path(), |money| {
+        money.import(
+            &fixture("mapped-everyday.csv"),
+            Some(everyday()),
+            "everyday",
+            NOW,
+        )
+    });
+    let refused = done.unwrap_err();
+    assert!(refused.is::<Off>(), "{refused:#}");
+    assert_eq!(amounts(data.path()), Vec::<i64>::new());
+}
+
+/// The assistant's yes is read only beside money's own: a record that says money off and the
+/// assistant on, which no command leaves, still lets the assistant read nothing.
+#[test]
+fn the_assistant_reads_nothing_while_money_is_off() {
+    let (data, money) = made();
+    Connection::open(data.path().join(files::BRAIN))
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO money_settings(key, value) VALUES ('money', 'off'), ('assistant', 'on')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .unwrap();
+    assert!(!money.assistant().unwrap());
 }

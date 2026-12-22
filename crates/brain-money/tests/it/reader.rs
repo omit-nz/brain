@@ -502,6 +502,24 @@ fn an_id_twice_in_one_file_is_refused_whatever_its_amount() {
     );
     assert_eq!(amounts(data.path()), Vec::<i64>::new());
     assert_eq!(count(data.path(), "SELECT count(*) FROM money_layouts"), 0);
+    // Over a kept mapping with an id, imported with no flags, the advice is one that can be
+    // followed: name the columns again, leaving out --id.
+    let good = b"Id,Date,Description,Amount\nA1,02/11/2026,SHOP,-5.50\n";
+    money
+        .import(good, Some(ids_mapping()), "kept", NOW)
+        .unwrap();
+    let said = format!("{}", money.import(same, None, "kept", NOW).unwrap_err());
+    assert!(
+        said.contains("Name this file's columns again, leaving out --id"),
+        "{said}"
+    );
+}
+
+fn ids_mapping() -> Mapping {
+    Mapping {
+        id: Some("Id".into()),
+        ..everyday()
+    }
 }
 
 /// An account read from one layout, then another layout of the same bank over the same days:
@@ -530,6 +548,7 @@ fn a_second_layout_over_held_days_is_refused() {
     let said = format!("{refused}");
     assert!(
         said.contains("another layout on 2026-11-05, inside")
+            && said.contains("the new layout's files first")
             && said.contains("Import only files whose days do not overlap"),
         "{said}"
     );
@@ -818,6 +837,37 @@ fn one_shifted_row_does_not_refuse_a_trailing_comma_file() {
         said.contains("Line 3 has another number of cells than line 2"),
         "{said}"
     );
+    // A short line under rows that end with a comma, as A's footer: it stops short of the
+    // header's comma but has no date, so the rows are read and it alone is refused.
+    let footer = b"Date,Description,Amount,\n02/11/2026,A,-1.00,\n03/11/2026,B,-2.00,\n,Total\n";
+    let done = money
+        .import(footer, Some(everyday()), "footer", NOW)
+        .unwrap();
+    assert_eq!((done.added, done.refused.clone()), (2, vec![4]));
+    // The same footer where the date is the last named column: the footer has no date cell at
+    // all, so it is passed over by its length before its date is looked at.
+    let last = Mapping {
+        date: "Date".into(),
+        ..everyday()
+    };
+    let date_last = b"Description,Amount,Date,\nA,-1.00,02/11/2026,\nB,-2.00,03/11/2026,\n,Total\n";
+    let done = money
+        .import(date_last, Some(last), "date last", NOW)
+        .unwrap();
+    assert_eq!((done.added, done.refused.clone()), (2, vec![4]));
+}
+
+/// A summary line under rows that end with a comma, with no date of its own, does not say the
+/// bank's rows stop short of the header's comma: the rows are read and it alone is refused.
+#[test]
+fn a_summary_line_does_not_refuse_a_trailing_comma_file() {
+    let (data, money) = made();
+    let file = b"Date,Description,Amount,\n02/11/2026,COFFEE CART,-5.50,\n03/11/2026,FUEL,-9.00,\n,Closing balance,100.00\n";
+    let done = money
+        .import(file, Some(everyday()), "everyday", NOW)
+        .unwrap();
+    assert_eq!((done.added, done.refused.clone()), (2, vec![4]));
+    assert_eq!(amounts(data.path()), [-550, -900]);
 }
 
 /// Where the mapping names an id column, a row with an empty id could not be told from the same
@@ -848,10 +898,15 @@ fn a_file_with_an_empty_id_is_refused() {
         said.contains("Name its columns again, leaving out --id"),
         "{said}"
     );
+    // Followed to the end: the account holds this layout read with --id, so it is removed
+    // first, and then the same file reads with its columns named without --id.
+    money.remove(Some("kept")).unwrap();
+    let done = money.import(file, Some(everyday()), "kept", NOW).unwrap();
+    assert_eq!(done.added, 2);
 }
 
 /// A first file whose dates read the same either way keeps its mapping unwarned; the warning
-/// comes with the first file it can be about, once, and never once the account holds a day past
+/// comes with the first file it can be about, once, and never once that layout holds a day past
 /// the 12th.
 #[test]
 fn the_warning_waits_for_a_file_it_can_be_about() {
@@ -1063,5 +1118,15 @@ fn a_file_of_bad_amounts_does_not_blame_its_footer() {
             .unwrap_err()
     );
     assert!(said.starts_with("no row could be read"), "{said}");
+    assert!(!said.contains("number of cells"), "{said}");
+    // The same, with a header and rows that end with a comma: no row is longer than the header
+    // with its comma, so the cells are not blamed either.
+    let comma = b"Date,Description,Amount,\n02/11/2026,A,5.50 CR,\n03/11/2026,B,6.00 CR,\nTotal\n";
+    let said = format!(
+        "{}",
+        money
+            .import(comma, Some(everyday()), "comma", NOW)
+            .unwrap_err()
+    );
     assert!(!said.contains("number of cells"), "{said}");
 }

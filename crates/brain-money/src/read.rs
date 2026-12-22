@@ -127,9 +127,10 @@ pub struct Imported {
     pub pending: usize,
     /// The file's line numbers of rows that could not be read.
     pub refused: Vec<u64>,
-    /// A new day first mapping whose every date would also read month first, which the file
-    /// cannot tell: the person checks one against their bank. Said once, when the mapping is
-    /// kept, and never for a year first format.
+    /// A day first layout whose every date in this file would also read month first, which the
+    /// file cannot tell: the person checks one against their bank. Said once for a layout, with
+    /// the first file it can be about, again after a removal of its records, never once that
+    /// layout holds a day past the 12th, and never for a year first format.
     pub both_ways: bool,
 }
 
@@ -513,8 +514,8 @@ impl Money {
     /// many as the record does not already hold are added, so exports that overlap come to the
     /// same record whatever their order, or the order of a day's rows.
     ///
-    /// A mapping that differs from the one kept, for an account that holds records, writes
-    /// nothing: the rows it would add sit beside the ones read the other way.
+    /// A mapping that differs from the one kept, for an account that holds records read by that
+    /// layout, writes nothing: the rows it would add sit beside the ones read the other way.
     pub fn import(
         &self,
         bytes: &[u8],
@@ -522,12 +523,17 @@ impl Money {
         account: &str,
         now_ms: i64,
     ) -> anyhow::Result<Imported> {
-        let account = account_label(account)?;
-        let mapping = mapping.map(checked).transpose()?;
-        let records = records(bytes)?;
-        // The file is read first; then one change, taken at the start, looks up the switch, the
-        // kept mapping and everything held, once, so nothing it judges can change under it.
-        self.transaction(|| self.import_in(&records, mapping, &account, now_ms))
+        // One change, taken at the start: the switch is looked at first and once, so money off
+        // is said before anything about the file, and then the file (already in memory) is read
+        // and the kept mapping and everything held looked up, once, so nothing it judges can
+        // change under it.
+        self.transaction(|| {
+            self.must_be_on()?;
+            let account = account_label(account)?;
+            let mapping = mapping.map(checked).transpose()?;
+            let records = records(bytes)?;
+            self.import_in(&records, mapping, &account, now_ms)
+        })
     }
 
     fn import_in(
@@ -537,7 +543,6 @@ impl Money {
         account: &str,
         now_ms: i64,
     ) -> anyhow::Result<Imported> {
-        self.must_be_on()?;
         // The row the header is on, its mapping, and the mapping kept for it before, if any.
         let mut found = None;
         for (at, (_, cells)) in records.iter().take(HEADER_WITHIN).enumerate() {
@@ -597,12 +602,15 @@ impl Money {
             .first()
             .map(|(_, c)| c.len())
             .filter(|len| data.iter().all(|(_, c)| c.len() == *len));
-        // The header's own trailing commas count only where no row stops short of them: a row
-        // that does is from a bank that does not end its rows so, and a longer one is shifted.
-        if data
-            .iter()
-            .any(|(_, c)| c.len() >= columns.width && c.len() < columns.cells)
-        {
+        // The header's own trailing commas count only where no dated row stops short of them: a
+        // row that does is from a bank that does not end its rows so, and a longer one is shifted.
+        if data.iter().any(|(_, c)| {
+            // The lower bound comes first: a shorter row may have no date cell to index. A
+            // row whose date does not read, a summary line, says nothing of the bank's rows.
+            c.len() >= columns.width
+                && c.len() < columns.cells
+                && day(&kept.date_format, &c[columns.date]).is_some()
+        }) {
             columns.cells = columns.width;
         }
         let mut rows = Vec::new();
@@ -615,10 +623,11 @@ impl Money {
             }
         }
         if rows.is_empty() && !done.refused.is_empty() {
-            // Said only where a row was longer than the header and empty past it: a trailing
-            // comma with no common length is then the likely cause, not the amounts.
+            // Said only where a row was longer than the header, its own trailing commas counted,
+            // and empty past its last named column: a trailing comma with no common length is
+            // then the likely cause, not the amounts.
             let ends = data.iter().any(|(_, c)| {
-                c.len() > columns.width && c[columns.width..].iter().all(String::is_empty)
+                c.len() > columns.cells && c[columns.width..].iter().all(String::is_empty)
             });
             let odd = data.windows(2).find(|w| w[0].1.len() != w[1].1.len());
             let because = odd.filter(|_| ends).map_or(String::new(), |w| {
