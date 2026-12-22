@@ -26,7 +26,15 @@ pub struct Rendered {
     pub text: String,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread hashed a note, so a test can say none is hashed twice.
+    pub(super) static HASHED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) fn sha(bytes: &[u8]) -> String {
+    #[cfg(test)]
+    HASHED.set(HASHED.get() + 1);
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -89,11 +97,13 @@ fn part_rel(first: &Path, n: usize) -> PathBuf {
     first.with_file_name(format!("{stem}-{n}.md"))
 }
 
-/// The first note of the conversation `rel` would be a later part of, by its name alone.
-pub(super) fn first_of(rel: &Path) -> Option<PathBuf> {
+/// The first note of the conversation `rel` would be a later part of, and which part, by its name
+/// alone. The first note is part 1 and has no number.
+pub(super) fn first_of(rel: &Path) -> Option<(PathBuf, usize)> {
     let (stem, n) = rel.file_stem()?.to_str()?.rsplit_once('-')?;
+    let n = n.parse().ok().filter(|n| *n >= 2)?;
     let first = rel.with_file_name(format!("{stem}.md"));
-    (part_rel(&first, n.parse().ok()?) == rel).then_some(first)
+    (part_rel(&first, n) == rel).then_some((first, n))
 }
 
 /// Cuts `text` into pieces of at most `max` bytes, at a line end when there is one.
@@ -388,5 +398,16 @@ mod tests {
             )
             .unwrap()
         );
+    }
+
+    #[test]
+    fn a_later_part_is_numbered_from_two() {
+        let named = |n: &str| first_of(Path::new(&format!("ai-history/chatgpt/x-{n}.md")));
+        for n in ["0", "1", "02", "two"] {
+            assert!(named(n).is_none(), "{n}");
+        }
+        for n in ["2", "10"] {
+            assert!(named(n).is_some(), "{n}");
+        }
     }
 }

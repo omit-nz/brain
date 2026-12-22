@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::Path;
 
 use super::Home;
-use super::import::snapshot;
+use super::import::{link_dir, snapshot};
 
 /// A made-up ChatGPT export: one conversation, written as the provider writes it.
 pub(crate) fn chatgpt_zip(dir: &Path) -> std::path::PathBuf {
@@ -221,4 +221,64 @@ fn an_import_beside_another_writer_says_to_run_brain_index() {
         !out.contains("brain's daemon"),
         "the writer here is no daemon: {out}"
     );
+}
+
+/// The path of the second note the conversation of the one note in `h` would become.
+fn second_part(h: &Home) -> std::path::PathBuf {
+    let folder = h.vault.path().join("ai-history/chatgpt");
+    let first = snapshot(&folder).into_keys().next().unwrap();
+    folder.join(format!("{}-2.md", first.strip_suffix(".md").unwrap()))
+}
+
+#[test]
+fn a_folder_named_as_a_later_part_does_not_stop_the_import() {
+    for linked in [false, true] {
+        let h = Home::new();
+        h.init();
+        let src = tempfile::tempdir().unwrap();
+        let zip = chatgpt_zip(src.path());
+        h.run(&["import", "chatgpt", zip.to_str().unwrap()]);
+        let part = second_part(&h);
+        if linked {
+            link_dir(src.path(), &part);
+        } else {
+            fs::create_dir(&part).unwrap();
+        }
+        let out = h.run(&["import", "chatgpt", zip.to_str().unwrap()]);
+        assert!(out.contains("0 new, 0 updated, 1 unchanged"), "{out}");
+    }
+}
+
+/// A link may lead out of the vault, so what it leads to says nothing of the conversation.
+#[cfg(unix)]
+#[test]
+fn a_link_named_as_a_later_part_is_not_read() {
+    let h = Home::new();
+    h.init();
+    let src = tempfile::tempdir().unwrap();
+    let zip = chatgpt_zip(src.path());
+    h.run(&["import", "chatgpt", zip.to_str().unwrap()]);
+    let part = second_part(&h);
+    let first = part.with_file_name(
+        part.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .replace("-2.md", ".md"),
+    );
+    let outside = src.path().join("outside.md");
+    fs::copy(&first, &outside).unwrap();
+    fs::remove_file(&first).unwrap();
+    std::os::unix::fs::symlink(&outside, &part).unwrap();
+    // The same conversation with no time of its last change, which a dated note would hold back.
+    let undated = serde_json::json!([{
+        "title": "Garden plan", "create_time": 1_767_225_600, "conversation_id": "c-1",
+        "current_node": "a",
+        "mapping": {"a": {"parent": null, "message": {
+            "author": {"role": "user"}, "recipient": "all",
+            "content": {"content_type": "text", "parts": ["what grows in shade?"]}}}}
+    }]);
+    let zip = zip_of(src.path(), &[("conversations.json", undated.to_string())]);
+    let out = h.run(&["import", "chatgpt", zip.to_str().unwrap()]);
+    assert!(out.contains("1 new"), "{out}");
 }
