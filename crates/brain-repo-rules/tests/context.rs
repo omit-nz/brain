@@ -246,7 +246,9 @@ fn router_faults(root: &Path) -> Vec<String> {
             }
         }
     }
-    for entry in fs::read_dir(root.join("processes")).into_iter().flatten() {
+    let pages = fs::read_dir(root.join("processes"))
+        .map_err(|e| faults.push(format!("processes/ cannot be read: {e}")));
+    for entry in pages.into_iter().flatten() {
         let entry = entry.unwrap();
         let file = entry.file_name().to_string_lossy().into_owned();
         if entry.path().is_dir() {
@@ -745,4 +747,16 @@ fn only_a_contract_imports_and_only_a_page_of_processes() {
         let line = "A package is `@scope/name`, and mail goes to a@b.example.";
         assert_eq!(planted(file, line), Vec::<String>::new(), "{file}");
     }
+}
+
+#[test]
+fn a_processes_folder_that_cannot_be_read_is_a_fault() {
+    holds(router_faults, |root| {
+        fs::remove_dir_all(root.join("processes")).unwrap();
+        edit(
+            root.join("ARCHITECTURE.md"),
+            "`processes/shared.md`, loaded with `brain-a`, `brain-b`.\n",
+            "",
+        );
+    });
 }
