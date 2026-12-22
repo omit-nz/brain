@@ -84,6 +84,8 @@ if [ -z "${CI_YML:-}" ]; then
 &/' \
     's/^      - run: scripts\/crate-notices.sh check$/&\
         continue-on-error: true/' \
+    's/^      - run: scripts\/crate-notices.sh check$/&\
+        if: false/' \
     's/^      - run: scripts\/crate-notices.sh check$/& || true/' \
     's/^      pkg: .*/      pkg: false/' \
     's/changed.sh "$BASE" pkg/changed.sh "$BASE" meet/'; do
