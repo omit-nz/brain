@@ -45,7 +45,8 @@ impl Osascript {
     }
 
     /// The address of the active tab in the front window of browser `bundle_id`; text with no
-    /// scheme, such as `missing value` for a tab with no page, is none.
+    /// colon, such as `missing value` for a tab with no page, is none. The gate judges what
+    /// passes.
     pub(super) fn address(&self, bundle_id: &str) -> Option<String> {
         self.ask(bundle_id, "URL of active tab of front window")
             .filter(|a| a.contains(':'))
