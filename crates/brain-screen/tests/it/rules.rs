@@ -68,7 +68,7 @@ fn sensitive_kinds_are_off_by_default_on_every_os() {
         "rurucartage.example - Files",
     ] {
         let mut p = probe(editor());
-        p.window_title = [Some(title.into())].into();
+        p.window_title = [Some(title.into()), Some(title.into())].into();
         assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Client), "{title}");
     }
 }

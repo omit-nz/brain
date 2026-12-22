@@ -60,7 +60,7 @@ pub fn probe(id: &str) -> FakeProbe {
     FakeProbe {
         frontmost: [Some(app(id)), Some(app(id))].into(),
         window_id: [Some(11), Some(11)].into(),
-        window_title: [Some("Plan - Made Up".into())].into(),
+        window_title: [Some("Plan - Made Up".into()), Some("Plan - Made Up".into())].into(),
         privacy: [Privacy::Normal].into(),
         web_area: [false].into(),
         browser_url: [Some("https://docs.made-up-wiki.example/plan?x=1".into())].into(),

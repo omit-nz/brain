@@ -521,7 +521,11 @@ fn the_store_gives_the_gates_their_lists() {
     let rules = Rules::load(&o.store, &Ok(brain_hours::Directory::default()));
 
     let mut p = crate::probe(crate::editor());
-    p.window_title = [Some("Ruru Cartage - quote.md".into())].into();
+    p.window_title = [
+        Some("Ruru Cartage - quote.md".into()),
+        Some("Ruru Cartage - quote.md".into()),
+    ]
+    .into();
     assert_eq!(read(&mut p, &crate::on(), &rules), Err(Gated::Client));
     let mut p = crate::probe(crate::mail());
     assert!(read(&mut p, &crate::on(), &rules).is_ok());

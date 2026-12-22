@@ -50,8 +50,8 @@ pub enum Gated {
     Client,
     Folder,
     NoAddress,
-    /// The window changed while it was read, none was in front, or it has no id to tell it
-    /// from another window of its app: the sample is dropped.
+    /// The window changed while it was read (its app, its id or its title), none was in front,
+    /// or it has no id to tell it from another window of its app: the sample is dropped.
     Changed,
     /// The window has no title, or one the probe could not read, which could name a never
     /// client or folder. A splash or a palette often has none, so it does not stop capture.
@@ -89,6 +89,8 @@ pub fn read(
     let privacy = probe.privacy(&app);
     let web = probe.web_area(&app);
     let document = probe.document(&app);
+    // An empty title is no title, whichever way the probe gave it.
+    let title = title.filter(|t| !t.trim().is_empty());
     let title = title.ok_or(Gated::NoTitle)?;
     gate(password, Gated::Password)?;
     gate(privacy == Privacy::Private, Gated::Private)?;
@@ -114,9 +116,13 @@ pub fn read(
     let again = probe.frontmost();
     let id_again = probe.window_id(&app);
     let password = probe.password_present(&app);
+    // A tab is not a window: the title read again, after the address and the document, shows
+    // a tab switched while they were read.
+    let title_again = probe.window_title(&app);
     let same = again.is_some_and(|f| f.pid == app.pid && f.bundle_id == app.bundle_id);
     // A window with no id cannot be told from another window of its app.
     let changed = !same || window_id.is_none() || id_again != window_id;
+    let changed = changed || title_again.as_deref() != Some(title.as_str());
     gate(changed, Gated::Changed)?;
     gate(password, Gated::Password)?;
     Ok(Window {
@@ -127,15 +133,9 @@ pub fn read(
     })
 }
 
-/// The host and path of a page's address, written with or without its scheme; `None` when it
-/// names no host a page is on.
+/// The host and path of an http or https address; `None` for any other, or one that names no
+/// host a page is on.
 pub(crate) fn web_page(url: &str) -> Option<(String, String)> {
-    let url = url.trim();
-    let full = if url.contains("://") {
-        url.to_string()
-    } else {
-        format!("https://{url}")
-    };
-    let (host, path) = split_web_url(&full)?;
+    let (host, path) = split_web_url(url)?;
     (host.contains('.') || host == "localhost").then(|| (host, path.to_string()))
 }

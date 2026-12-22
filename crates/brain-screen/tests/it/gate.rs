@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use brain_platform::screen::{FakeProbe, Privacy};
-use brain_screen::{Context, Gated, Kind, Never, Unreadable, Window, read};
+use brain_screen::{Context, Gated, IDLE_SECS, Kind, Never, Unreadable, Window, read};
 
 use crate::{Rows, UNCATALOGUED, app, browser, editor, mail, never, on, probe, rules};
 
@@ -16,7 +16,7 @@ const S3: &[&str] = &[
     "document",
 ];
 const S4: &[&str] = &["browser_url"];
-const S5: &[&str] = &["frontmost", "window_id", "password_present"];
+const S5: &[&str] = &["frontmost", "window_id", "password_present", "window_title"];
 
 /// The calls of every stage up to `last`, in order, skipping the browser's stage when the app
 /// is not one.
@@ -128,11 +128,19 @@ fn cases() -> Vec<Case> {
     out.push(c);
     let mut c = case("client in the title", browser(), Gated::Client, 3);
     c.store.never.push(never(Kind::Client, "tui"));
-    c.probe.window_title = [Some("Quote for Tui Glassworks - Docs".into())].into();
+    c.probe.window_title = [
+        Some("Quote for Tui Glassworks - Docs".into()),
+        Some("Quote for Tui Glassworks - Docs".into()),
+    ]
+    .into();
     out.push(c);
     let mut c = case("private folder in the title", browser(), Gated::Folder, 3);
     c.store.never.push(never(Kind::Folder, "Private Letters"));
-    c.probe.window_title = [Some("Private Letters - Files".into())].into();
+    c.probe.window_title = [
+        Some("Private Letters - Files".into()),
+        Some("Private Letters - Files".into()),
+    ]
+    .into();
     out.push(c);
     let mut c = case("no address", browser(), Gated::NoAddress, 4);
     c.probe.browser_url = [None].into();
@@ -153,6 +161,12 @@ fn cases() -> Vec<Case> {
     let mut c = case("no title", editor(), Gated::NoTitle, 3);
     c.probe.window_title = [None].into();
     out.push(c);
+    // An empty title is no title, whatever the probe gave.
+    for blank in ["", "  "] {
+        let mut c = case("an empty title", editor(), Gated::NoTitle, 3);
+        c.probe.window_title = [Some(blank.into())].into();
+        out.push(c);
+    }
     let mut c = case("changed", editor(), Gated::Changed, 5);
     let mut other = app(editor());
     other.pid = 8;
@@ -245,6 +259,71 @@ fn a_window_changed_mid_read_drops_the_sample() {
     let mut p = probe(editor());
     p.window_id = [None, None].into();
     assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Changed));
+
+    // The same pid now names another app.
+    let mut p = probe(editor());
+    let mut other = app(editor());
+    other.bundle_id = UNCATALOGUED.into();
+    p.frontmost = [Some(app(editor())), Some(other)].into();
+    assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Changed));
+}
+
+#[test]
+fn a_tab_switched_mid_read_drops_the_sample() {
+    let rules = rules(&Rows::default());
+    // Mail's title, then a documentation tab's address: the window and its id are the same.
+    let mut p = probe(browser());
+    p.window_title = [
+        Some("Inbox (3) - Mail".into()),
+        Some("Plan - Made Up".into()),
+    ]
+    .into();
+    assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Changed));
+    assert_eq!(*p.calls.borrow(), through(5, true));
+
+    // An editor's title from one tab, its document from another.
+    let notes = tempfile::tempdir().unwrap();
+    std::fs::write(notes.path().join("b.md"), "Plan.\n").unwrap();
+    let mut p = probe(editor());
+    p.window_title = [Some("a.md - Editor".into()), Some("b.md - Editor".into())].into();
+    p.document = [Some(notes.path().join("b.md"))].into();
+    assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Changed));
+
+    // A title gone by the end is a change too.
+    let mut p = probe(editor());
+    p.window_title = [Some("a.md - Editor".into()), None].into();
+    assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Changed));
+}
+
+#[test]
+fn idle_gates_from_its_limit() {
+    let rules = rules(&Rows::default());
+    let mut p = probe(editor());
+    p.idle_secs.borrow_mut().push_back(IDLE_SECS);
+    assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Idle));
+    let mut p = probe(editor());
+    p.idle_secs.borrow_mut().push_back(IDLE_SECS - 1);
+    assert!(read(&mut p, &on(), &rules).is_ok());
+}
+
+#[test]
+fn an_address_is_a_web_page_or_gated() {
+    let rules = rules(&Rows::default());
+    let address = |url: &str| {
+        let mut p = probe(browser());
+        p.browser_url = [Some(url.into())].into();
+        read(&mut p, &on(), &rules)
+    };
+    // Only an http or https address names a page's host.
+    assert_eq!(
+        address("docs.made-up-wiki.example/plan"),
+        Err(Gated::NoAddress)
+    );
+    assert_eq!(address("data:,a.b"), Err(Gated::NoAddress));
+    assert_eq!(address("file:///tmp/a.b.html"), Err(Gated::NoAddress));
+    assert_eq!(address("https://intranet/"), Err(Gated::NoAddress));
+    assert!(address("http://localhost:8080/plan").is_ok());
+    assert!(address("https://docs.made-up-wiki.example/plan").is_ok());
 }
 
 #[test]
@@ -286,7 +365,7 @@ fn a_client_is_gated_by_domain_name_or_contact_in_the_title() {
     let rules = rules(&store);
     let title = |t: &str| {
         let mut p = probe(editor());
-        p.window_title = [Some(t.into())].into();
+        p.window_title = [Some(t.into()), Some(t.into())].into();
         read(&mut p, &on(), &rules)
     };
     assert_eq!(title("quote.md - tui glassworks"), Err(Gated::Client));
@@ -329,7 +408,7 @@ fn a_private_folder_in_the_title_is_gated() {
         ("Letters - Made Up", false),
     ] {
         let mut p = probe(editor());
-        p.window_title = [Some(title.into())].into();
+        p.window_title = [Some(title.into()), Some(title.into())].into();
         let got = read(&mut p, &on(), &rules);
         assert_eq!(got.err() == Some(Gated::Folder), gated, "{title}");
     }
