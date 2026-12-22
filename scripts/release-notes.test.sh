@@ -130,7 +130,8 @@ brain now does two.
 
 # A reply dropped now and then, as one was among the 246 lookups of 0.9.0, is asked again.
 cp "$work/out" "$work/whole"
-first=$(git rev-list --reverse v0.1.0..v0.1.1 | head -1)
+first=$(git rev-list --reverse v0.1.0..v0.1.1)
+first=${first%%$'\n'*}
 : >"$FIXTURES/drop-$first-1"
 : >"$FIXTURES/drop-$first-2"
 expect 0 "a lookup that fails twice is asked again" write v0.1.0 v0.1.1
