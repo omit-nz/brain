@@ -3,6 +3,7 @@
 //! memory's type and topic route to, or to `MEMORY.md` when the caller says every session needs it.
 
 use std::fs;
+use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
@@ -81,10 +82,18 @@ pub fn add(
     {
         bail!("the topic is one word of letters and digits");
     }
-    if title.is_empty() || title.contains(|c: char| c.is_control() || matches!(c, '[' | ']')) {
-        bail!("the title is one line, not empty, and has no square brackets or control characters");
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    // A backslash at the end would take the bracket that closes the link's text.
+    if title.is_empty()
+        || title.contains(['[', ']'])
+        || title.contains(breaks)
+        || title.ends_with('\\')
+    {
+        bail!(
+            "the title is one line, not empty, has no square brackets or control characters, and does not end in a backslash"
+        );
     }
-    if description.is_empty() || description.contains(char::is_control) {
+    if description.is_empty() || description.contains(breaks) {
         bail!("the description is one line, not empty, and has no control characters");
     }
     // The trim would take every line after it in the index for a part of the comment.
@@ -110,7 +119,7 @@ pub fn add(
         !holds_secret(&line),
         "the index line made of the title and the description reads as if it held a key or password, so nothing is written; reword the title or the description"
     );
-    let dir = memory_folder(dirs, folder)?;
+    memory_folder(dirs, folder)?;
     let body = words()?;
     if body.trim().is_empty() {
         bail!("the memory's words come on standard input, and there were none");
@@ -140,6 +149,8 @@ pub fn add(
     // Held until the trim at the end is done, or an add in between would find the index too long.
     let held = Lock::acquire(&memory_trim::lock(dirs))?;
     wait_at_gate("BRAIN_TEST_ADD_LOCK_GATE");
+    // Again, since the wait for the words and the lock can be long.
+    let dir = memory_folder(dirs, folder)?;
     let indexes = read_indexes(&dir)?;
     let Index {
         name: index_name,
@@ -164,7 +175,13 @@ pub fn add(
         Standing::Clear => false,
     };
     write_pair(&dir, &file, &memory_file, resume, index_name, old, &new)?;
-    let mut said = format!("memory add: wrote {file} and added its line to {index_name}");
+    let mut said = if resume {
+        format!(
+            "memory add: {file} was there from an add cut short; added its line to {index_name}"
+        )
+    } else {
+        format!("memory add: wrote {file} and added its line to {index_name}")
+    };
     if !every_session {
         return Ok(said);
     }
@@ -243,7 +260,7 @@ fn is_memory_path(dir: &Path) -> bool {
 
 /// Writes the memory file, then the index with the new line in it. The index is replaced only if
 /// it is still `old`; if it is not, or the replace fails, the file this call made is removed
-/// again. `resumed` is true when the file is already there from an add that was cut short.
+/// again, unless something changed it since. `resumed` is true when the file is already there from an add that was cut short.
 fn write_pair(
     dir: &Path,
     file: &str,
@@ -261,6 +278,7 @@ fn write_pair(
             Privacy::Normal,
         )?;
     }
+    wait_at_gate("BRAIN_TEST_ADD_PAIR_GATE");
     let added = replace_unchanged(
         dir,
         Path::new(index_name),
@@ -276,9 +294,19 @@ fn write_pair(
     if resumed {
         return Err(e).context(why);
     }
-    match remove(&dir.join(file)) {
-        Ok(()) => Err(e).context(why),
-        Err(u) => Err(e).context(format!("{why}; and {file} could not be removed: {u}")),
+    let path = dir.join(file);
+    let undone = fs::read(&path).and_then(|now| {
+        if now == memory_file.as_bytes() {
+            remove(&path)
+        } else {
+            Err(io::Error::other("it changed since brain wrote it"))
+        }
+    });
+    match undone {
+        Err(u) if u.kind() != ErrorKind::NotFound => {
+            Err(e).context(format!("{why}; and {file} could not be removed: {u}"))
+        }
+        _ => Err(e).context(why),
     }
 }
 

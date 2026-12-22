@@ -14,6 +14,7 @@ use brain_platform::fs::Lock;
 use super::Home;
 
 mod index;
+mod late;
 
 /// A set up home: a refusal in these tests is never "brain is not set up".
 fn home() -> Home {

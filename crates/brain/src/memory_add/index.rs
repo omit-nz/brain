@@ -2,11 +2,12 @@
 //! something there covers the memory.
 
 use std::fs;
+use std::io;
 use std::path::Path;
 
 use anyhow::{Context, bail};
-use brain_note::Split;
 use brain_note::norm::fold;
+use brain_note::{MAX_NOTE_BYTES, Split};
 use brain_platform::fs::is_link;
 
 use super::EVERY_SESSION;
@@ -30,7 +31,7 @@ pub(super) fn read_indexes(dir: &Path) -> anyhow::Result<Vec<Index>> {
         if is_link(&path) {
             bail!("{name}: the index is a link, which brain does not follow; put the file there");
         }
-        let text = fs::read_to_string(&path).with_context(|| {
+        let text = read(&path).with_context(|| {
             format!("{name}: an index that cannot be read; repair or remove it")
         })?;
         out.push(Index { name, text });
@@ -38,13 +39,32 @@ pub(super) fn read_indexes(dir: &Path) -> anyhow::Result<Vec<Index>> {
     Ok(out)
 }
 
-/// The names of the Markdown files in `dir`, in order.
+/// The words of a plain file no larger than the import takes. Reading a pipe would wait for good.
+fn read(path: &Path) -> io::Result<String> {
+    let meta = fs::metadata(path)?;
+    if !meta.is_file() || meta.len() > MAX_NOTE_BYTES {
+        let why = format!("not a plain file of at most {} MiB", MAX_NOTE_BYTES >> 20);
+        return Err(io::Error::other(why));
+    }
+    fs::read_to_string(path)
+}
+
+/// The names of the Markdown files in `dir`, in order. An index of a name that is not UTF-8 stops
+/// the add, as one that cannot be read does; a memory of one never has the new memory's name.
 fn markdown_in(dir: &Path) -> anyhow::Result<Vec<String>> {
     let reading = || format!("reading {}", dir.display());
     let mut out = Vec::new();
     for entry in fs::read_dir(dir).with_context(reading)? {
         let name = entry.with_context(reading)?.file_name();
-        out.extend(name.into_string().ok().filter(|n| stem(n).is_some()));
+        let shown = name.to_string_lossy();
+        if stem(&shown).is_none() {
+            continue;
+        }
+        match name.to_str() {
+            Some(name) => out.push(name.to_string()),
+            None if is_index(&shown) => bail!("{shown}: the index's name is not UTF-8; rename it"),
+            None => {}
+        }
     }
     out.sort();
     Ok(out)
@@ -84,10 +104,10 @@ pub(super) fn route<'a>(
     kind: &str,
     topic: Option<&str>,
 ) -> anyhow::Result<&'a Index> {
-    /// An index of the type, by the rest of its name and its first line, each folded.
+    /// An index of the type, by the rest of its name, folded, and its first line.
     struct Fit<'a> {
         rest: String,
-        first: String,
+        first: &'a str,
         index: &'a Index,
     }
     let routing: Vec<(String, &Index)> = indexes
@@ -100,7 +120,7 @@ pub(super) fn route<'a>(
             let rest = stem.strip_prefix(kind)?;
             (rest.is_empty() || rest.starts_with(['_', '-'])).then(|| Fit {
                 rest: rest.to_string(),
-                first: fold(index.text.lines().next().unwrap_or_default()),
+                first: index.text.lines().next().unwrap_or_default(),
                 index,
             })
         })
@@ -109,7 +129,7 @@ pub(super) fn route<'a>(
         .iter()
         .filter(|fit| {
             topic.is_none_or(|t| {
-                [&fit.rest, &fit.first]
+                [&fit.rest, &fold(fit.first)]
                     .iter()
                     .any(|s| s.split(|c: char| !c.is_alphanumeric()).any(|w| w == t))
             })
@@ -125,7 +145,8 @@ pub(super) fn route<'a>(
     let choices = |list: &[&Fit<'_>]| {
         let mut out = String::new();
         for fit in list {
-            let first = fit.first.trim_start_matches(['\u{feff}', '#']).trim();
+            let mark = |c: char| c.is_whitespace() || matches!(c, '\u{feff}' | '#');
+            let first = fit.first.trim_start_matches(mark).trim_end();
             out.push_str(&format!("\n  {}", fit.index.name));
             if !first.is_empty() {
                 out.push_str(&format!(" ({first})"));
@@ -194,11 +215,12 @@ pub(super) fn covered(
         }
         let path = dir.join(&there);
         // The name is taken whatever has it: a folder, a link, or a file brain cannot read.
-        let text = (!is_link(&path))
-            .then(|| fs::read_to_string(&path).ok())
-            .flatten();
+        let text = (!is_link(&path)).then(|| read(&path).ok()).flatten();
         match text {
-            Some(text) if there == file && unstamped(&text) == unstamped(memory_file) => {
+            Some(text)
+                if there == file
+                    && unstamped(&text).is_some_and(|t| Some(t) == unstamped(memory_file)) =>
+            {
                 resume = true;
             }
             _ if there.eq_ignore_ascii_case(file) => return Ok(Standing::Covers(there)),
@@ -219,8 +241,8 @@ pub(super) fn covered(
 /// it. A name only written in brackets is no link.
 fn links_to(text: &str, file: &str) -> bool {
     text.split("](").skip(1).any(|rest| {
-        let rest = rest.trim_start_matches([' ', '<']);
-        let end = rest.find([')', '>', '#', ' ', '\t', '\n', '\r']);
+        let rest = rest.trim_start_matches([' ', '\t', '<']);
+        let end = rest.find([')', '>', '#', '?', ' ', '\t', '\n', '\r']);
         let target = &rest[..end.unwrap_or(rest.len())];
         let target = target.strip_prefix("./").unwrap_or(target);
         target.eq_ignore_ascii_case(file)
@@ -241,16 +263,13 @@ fn says_the_same(a: &str, b: &str) -> bool {
     words(a) == wanted && (!wanted.is_empty() || a.trim() == b.trim())
 }
 
-/// A memory brain wrote, its front without the `modified` stamp, which is the time of the try,
-/// and its body.
-fn unstamped(text: &str) -> (String, &str) {
-    let (front, body) = text.split_once("\n---\n").unwrap_or((text, ""));
-    let front = front
-        .lines()
-        .filter(|l| !l.starts_with("  modified: "))
-        .collect::<Vec<_>>()
-        .join("\n");
-    (front, body)
+/// A memory brain wrote, without its `modified` stamp, which is the time of the try: its front
+/// before and after that line, and its body. `None` for a file with no such line.
+fn unstamped(text: &str) -> Option<(&str, &str, &str)> {
+    let (front, body) = text.split_once("\n---\n")?;
+    let (before, stamp) = front.split_once("\n  modified: ")?;
+    let after = stamp.split_once('\n').map_or("", |(_, after)| after);
+    Some((before, after, body))
 }
 
 /// A memory's `description`, as the import reads it.
