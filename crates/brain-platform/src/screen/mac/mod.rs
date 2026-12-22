@@ -9,6 +9,7 @@ mod browser;
 mod front;
 mod input;
 
+use std::cell::Cell;
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -41,6 +42,16 @@ impl fmt::Display for Unavailable {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unread;
 
+/// A web engine an app carries in its bundle. Like a Chromium browser, it builds a window's
+/// tree only once something asks for it, and then in the background.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Embedded {
+    /// Electron, which builds its trees once `AXManualAccessibility` is set on the app.
+    Electron,
+    /// The Chromium Embedded Framework.
+    Chromium,
+}
+
 /// The calls the probe makes to macOS, so a test can answer them.
 pub trait Mac: Send {
     /// One element of an app's accessibility tree, equal to another when macOS says they
@@ -56,6 +67,10 @@ pub trait Mac: Send {
     /// Whether the screen is locked or the session is off the console; `None` when unread.
     fn locked(&self) -> Option<bool>;
     fn focused_window(&self, pid: i32) -> Option<Self::Element>;
+    /// The web engine the bundle of app `pid` carries, if any.
+    fn embedded_web(&self, pid: i32) -> Option<Embedded>;
+    /// Asks Electron app `pid` to build its windows' trees.
+    fn ask_for_tree(&self, pid: i32);
     /// An attribute as a string (a URL as its text); `Ok(None)` when the element has none.
     fn attribute(&self, element: &Self::Element, name: &str) -> Result<Option<String>, Unread>;
     fn children(&self, element: &Self::Element) -> Result<Vec<Self::Element>, Unread>;
@@ -68,6 +83,11 @@ pub struct MacProbe<M: Mac> {
     window: Option<(i32, M::Element, u64)>,
     /// The last id given to a window.
     ids: u64,
+    /// Samples begun, counted where every sample begins.
+    samples: Cell<u64>,
+    /// The web host window last asked for a password field, by id, and the sample it was
+    /// first asked in.
+    asked: Option<(u64, u64)>,
 }
 
 impl MacProbe<System> {
@@ -90,6 +110,8 @@ impl<M: Mac> MacProbe<M> {
             script,
             window: None,
             ids: 0,
+            samples: Cell::new(0),
+            asked: None,
         })
     }
 
@@ -131,6 +153,44 @@ fn kind(app: &Frontmost) -> Option<AppKind> {
     app_kind(Os::Mac, &app.bundle_id)
 }
 
+impl<M: Mac> MacProbe<M> {
+    /// Whether `app` builds its windows' trees only once asked: a catalogued Chromium browser,
+    /// or an app that carries a web engine.
+    fn web_host(&self, app: &Frontmost) -> bool {
+        kind(app) == Some(AppKind::Browser(Engine::Chromium))
+            || self.mac.embedded_web(app.pid).is_some()
+    }
+
+    /// Whether a web host's window may hold a password field. Its tree may be partial, so a
+    /// walk that finds none counts only once it saw the web content and the window was first
+    /// asked on an earlier sample. An Electron app is asked to build its tree at the first ask.
+    fn web_password(&mut self, app: &Frontmost) -> bool {
+        let Some(window) = self.window(app) else {
+            return true;
+        };
+        let id = self.window.as_ref().map_or(0, |(_, _, id)| *id);
+        let sample = self.samples.get();
+        let earlier = match self.asked {
+            Some((asked, at)) if asked == id => at < sample,
+            _ => {
+                self.asked = Some((id, sample));
+                if self.mac.embedded_web(app.pid) == Some(Embedded::Electron) {
+                    self.mac.ask_for_tree(app.pid);
+                }
+                false
+            }
+        };
+        let web = Cell::new(false);
+        let found = find(&self.mac, &window, BUDGET, Instant::now() + WALK, |e| {
+            let roles = ax::roles(&self.mac, e)?;
+            let has = |role| roles.iter().any(|r| r.as_deref() == Some(role));
+            web.set(web.get() || has(ax::WEB_AREA));
+            Ok(has(ax::SECURE_TEXT_FIELD))
+        });
+        !(matches!(found, Found::No) && web.get() && earlier)
+    }
+}
+
 impl<M: Mac> Probe for MacProbe<M> {
     /// The app in front, while the Accessibility grant holds: a grant taken back reads none.
     fn frontmost(&mut self) -> Option<Frontmost> {
@@ -148,7 +208,9 @@ impl<M: Mac> Probe for MacProbe<M> {
         self.mac.idle_secs().unwrap_or(u64::MAX)
     }
 
+    /// Stage 1 of every read asks this first, so it also counts the samples.
     fn screen_locked(&self) -> bool {
+        self.samples.set(self.samples.get() + 1);
         self.mac.locked().unwrap_or(true)
     }
 
@@ -162,8 +224,9 @@ impl<M: Mac> Probe for MacProbe<M> {
         }
     }
 
+    /// A web host's window is taken to show web content, whatever its tree holds yet.
     fn web_area(&mut self, app: &Frontmost) -> bool {
-        self.holds(app, ax::WEB_AREA)
+        self.web_host(app) || self.holds(app, ax::WEB_AREA)
     }
 
     fn window_title(&mut self, app: &Frontmost) -> Option<String> {
@@ -185,6 +248,9 @@ impl<M: Mac> Probe for MacProbe<M> {
     }
 
     fn password_present(&mut self, app: &Frontmost) -> bool {
+        if self.web_host(app) {
+            return self.web_password(app);
+        }
         self.holds(app, ax::SECURE_TEXT_FIELD)
     }
 

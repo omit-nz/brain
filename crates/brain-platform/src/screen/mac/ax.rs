@@ -8,7 +8,7 @@ use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
 use objc2_application_services::{AXError, AXIsProcessTrusted, AXUIElement};
-use objc2_core_foundation::{CFArray, CFRetained, CFString, CFType, CFURL};
+use objc2_core_foundation::{CFArray, CFBoolean, CFRetained, CFString, CFType, CFURL};
 
 use super::{Mac, Unread};
 
@@ -68,11 +68,20 @@ pub(super) fn find<M: Mac>(
     Found::No
 }
 
-/// Whether `element`'s role or subrole is `role`. A secure text field is a text field by role
-/// and says what it is in its subrole.
+/// `element`'s role and subrole. A secure text field is a text field by role and says what it
+/// is in its subrole.
+pub(super) fn roles<M: Mac>(mac: &M, element: &M::Element) -> Result<[Option<String>; 2], Unread> {
+    Ok([
+        mac.attribute(element, ROLE)?,
+        mac.attribute(element, SUBROLE)?,
+    ])
+}
+
+/// Whether `element`'s role or subrole is `role`.
 pub(super) fn is<M: Mac>(mac: &M, element: &M::Element, role: &str) -> Result<bool, Unread> {
-    let named = |name| Ok(mac.attribute(element, name)?.as_deref() == Some(role));
-    Ok(named(ROLE)? || named(SUBROLE)?)
+    Ok(roles(mac, element)?
+        .iter()
+        .any(|r| r.as_deref() == Some(role)))
 }
 
 /// The address of the first web area in `window`.
@@ -136,6 +145,17 @@ pub(super) fn focused_pid() -> Option<i32> {
     // SAFETY: `pid` is a valid place for the answer.
     let error = unsafe { app.pid(NonNull::from(&mut pid)) };
     (error == AXError::Success && pid > 0).then_some(pid)
+}
+
+/// Asks app `pid` to build its windows' trees, as Electron does once `AXManualAccessibility`
+/// is set. Never `AXEnhancedUserInterface`, which is reported to disturb window managers.
+pub(super) fn ask_for_tree(pid: i32) {
+    // SAFETY: creating an element for a pid makes no call to the app.
+    let app = unsafe { AXUIElement::new_application(pid) };
+    let name = CFString::from_static_str("AXManualAccessibility");
+    // SAFETY: a valid element, name and value. An app that refuses it answers with an error,
+    // which changes nothing.
+    let _ = unsafe { app.set_attribute_value(&name, CFBoolean::new(true).as_ref()) };
 }
 
 /// The window app `pid` has focused.

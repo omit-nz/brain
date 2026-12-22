@@ -1,11 +1,13 @@
 //! The app in front, and the calls of [`Mac`] on this Mac.
 
+use std::path::PathBuf;
+
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSRunningApplication;
 use objc2_application_services::AXUIElement;
 use objc2_core_foundation::CFRetained;
 
-use super::{Mac, Unread, ax, input};
+use super::{Embedded, Mac, Unread, ax, input};
 use crate::screen::Frontmost;
 
 /// macOS itself.
@@ -53,6 +55,14 @@ impl Mac for System {
         ax::focused_window(pid).map(Element)
     }
 
+    fn embedded_web(&self, pid: i32) -> Option<Embedded> {
+        embedded_web(pid)
+    }
+
+    fn ask_for_tree(&self, pid: i32) {
+        ax::ask_for_tree(pid)
+    }
+
     fn attribute(&self, element: &Self::Element, name: &str) -> Result<Option<String>, Unread> {
         ax::attribute(&element.0, name)
     }
@@ -84,4 +94,20 @@ fn about(app: &NSRunningApplication, pid: i32) -> Option<Frontmost> {
             .unwrap_or_default(),
         pid,
     })
+}
+
+/// The web engine the bundle of app `pid` carries among its frameworks, if any.
+fn embedded_web(pid: i32) -> Option<Embedded> {
+    let bundle = autoreleasepool(|_| {
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+        Some(PathBuf::from(app.bundleURL()?.path()?.to_string()))
+    })?;
+    let has = |name: &str| bundle.join("Contents/Frameworks").join(name).exists();
+    if has("Electron Framework.framework") {
+        Some(Embedded::Electron)
+    } else if has("Chromium Embedded Framework.framework") {
+        Some(Embedded::Chromium)
+    } else {
+        None
+    }
 }
