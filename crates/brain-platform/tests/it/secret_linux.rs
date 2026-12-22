@@ -138,7 +138,7 @@ fn a_secret_service_with_no_default_keyring_is_refused() {
 /// These tests use the default keyring as their own and one locks it, so they run only where the
 /// keyring is made for them. A new session bus does not move the keyring files: they are under the
 /// home folder.
-fn assert_throwaway() {
+pub(crate) fn assert_throwaway() {
     assert_eq!(
         std::env::var("BRAIN_TEST_THROWAWAY_KEYRING").as_deref(),
         Ok("1"),

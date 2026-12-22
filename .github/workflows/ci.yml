@@ -132,6 +132,8 @@ jobs:
           run="cargo nextest run -p brain-platform --locked --run-ignored only --no-tests fail -E"
           throwaway "printf scratch | gnome-keyring-daemon --unlock --components=secrets >/dev/null
             $run 'test(a_secret_service_keeps_secrets_and_a_locked_one_is_refused)'"
+          throwaway "printf scratch | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            $run 'test(a_same_user_program_reads_the_key_on_windows_and_linux)'"
           throwaway "$run 'test(a_secret_service_with_no_default_keyring_is_refused)'"
       # A release build has no file that stands in for the store, asked for or not.
       - if: matrix.os == 'ubuntu-24.04'
