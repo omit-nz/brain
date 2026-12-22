@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Refuses a Windows release folder that needs anything a clean Windows does not have.
 
-brain.exe and lib/onnxruntime.dll must be in it. They have the Visual C++ runtime linked in (.cargo/config.toml,
-build-ort.sh), so no part of it is packed or has to be installed. A program or library that loads
-a DLL not in WINDOWS below cannot start on such a machine, even when the DLL is packed beside it:
+brain.exe and lib/onnxruntime.dll must be in it. They have the Visual C++ runtime linked in
+(.cargo/config.toml, build-ort.sh), so no part of it is packed or has to be installed. A program or
+library that loads a DLL not in WINDOWS below cannot start on such a machine, even when the DLL is packed beside it:
 a folder that ships one is refused too.
 
 Usage: windows-runtime.py <folder holding brain.exe>
@@ -19,16 +19,22 @@ WINDOWS = {
     "advapi32.dll",
     "bcrypt.dll",
     "bcryptprimitives.dll",
+    "combase.dll",
     "crypt32.dll",
     "dbghelp.dll",
     "dxgi.dll",
     "kernel32.dll",
     "ntdll.dll",
     "ole32.dll",
+    "oleaut32.dll",
+    "propsys.dll",
+    "rpcrt4.dll",
     "setupapi.dll",
     "shell32.dll",
+    "user32.dll",
     "userenv.dll",
     "ws2_32.dll",
+    "wtsapi32.dll",
 }
 # Windows' own names for parts of itself, the C runtime of Windows 10 and later among them.
 WINDOWS_SETS = ("api-ms-win-", "ext-ms-win-")

@@ -67,6 +67,10 @@ def refused(label, done, *why):
 
 done = run(["api-ms-win-crt-runtime-l1-1-0.dll", "WS2_32.dll", "ntdll.dll"], ["SETUPAPI.dll", "dxgi.dll"])
 check("a folder that loads only what Windows brings passes", done.returncode == 0)
+# What reading the screen loads: windows, the session, UI Automation and its strings.
+screen = ["combase.dll", "OLEAUT32.dll", "propsys.dll", "RPCRT4.dll", "USER32.dll", "WTSAPI32.dll"]
+check("a brain.exe that reads the screen passes", run(screen).returncode == 0)
+refused("the C runtime of an older Windows is refused", run(["msvcrt.dll"]), "brain.exe loads msvcrt.dll")
 for name in RUNTIME:
     refused(f"brain.exe loading {name} is refused", run([name]), f"brain.exe loads {name}")
     refused(f"a library loading {name} is refused", run((), [name]), f"lib/onnxruntime.dll loads {name}")
