@@ -106,6 +106,13 @@ fn embedded_web(pid: i32) -> Result<Option<Embedded>, Unread> {
     engine(&bundle.ok_or(Unread)?)
 }
 
+/// The frameworks that carry Chromium: the Chromium Embedded Framework, nw.js and Qt WebEngine.
+const CHROMIUM: [&str; 3] = [
+    "Chromium Embedded Framework.framework",
+    "nwjs Framework.framework",
+    "QtWebEngineCore.framework",
+];
+
 /// The web engine the app bundle at `bundle` carries among its frameworks, if any; unread when
 /// the bundle is not there or a framework's presence cannot be told.
 pub(super) fn engine(bundle: &Path) -> Result<Option<Embedded>, Unread> {
@@ -116,7 +123,10 @@ pub(super) fn engine(bundle: &Path) -> Result<Option<Embedded>, Unread> {
     let has = |name: &str| frameworks.join(name).try_exists().map_err(|_| Unread);
     Ok(if has("Electron Framework.framework")? {
         Some(Embedded::Electron)
-    } else if has("Chromium Embedded Framework.framework")? {
+    } else if CHROMIUM
+        .iter()
+        .try_fold(false, |seen, name| Ok(seen || has(name)?))?
+    {
         Some(Embedded::Chromium)
     } else {
         None

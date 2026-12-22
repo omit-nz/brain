@@ -91,6 +91,17 @@ fn a_bundle_says_which_web_engine_it_carries() {
     assert_eq!(engine(&chat), Ok(Some(Embedded::Electron)));
     assert_eq!(engine(&shop), Ok(Some(Embedded::Chromium)));
     assert_eq!(engine(&notes), Ok(None));
+    // nw.js and Qt WebEngine carry Chromium under names of their own.
+    for (name, framework) in [
+        ("Kiosk.app", "nwjs Framework.framework"),
+        ("Viewer.app", "QtWebEngineCore.framework"),
+    ] {
+        assert_eq!(
+            engine(&bundle(name, framework)),
+            Ok(Some(Embedded::Chromium)),
+            "{framework}"
+        );
+    }
 
     // A bundle whose frameworks cannot be looked in may carry any engine: here `Contents` is a
     // file, so whether a framework is under it cannot be told.

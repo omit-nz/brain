@@ -50,7 +50,7 @@ pub struct Unread;
 pub enum Embedded {
     /// Electron, which builds its trees once `AXManualAccessibility` is set on the app.
     Electron,
-    /// The Chromium Embedded Framework.
+    /// Chromium under another name: the Chromium Embedded Framework, nw.js or Qt WebEngine.
     Chromium,
 }
 
