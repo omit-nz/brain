@@ -155,8 +155,8 @@ fn titles_are_scrubbed_as_text() {
 #[test]
 fn multibyte_text_survives() {
     assert_eq!(
-        scrub_title("café 🔑 password=héllo wörld 4111 1111 1111 1111 ñ"),
-        "café 🔑 password=[SECRET] wörld [CARD] ñ"
+        scrub_title("café 𝄞 password=héllo wörld 4111 1111 1111 1111 ñ"),
+        "café 𝄞 password=[SECRET] wörld [CARD] ñ"
     );
     let got = scrub_title("“token”: “héllo wörld ñ” ‘secret’ = ‘é’");
     assert_eq!(got, "“token”: “[SECRET]” ‘secret’ = ‘[SECRET]’");
@@ -492,4 +492,100 @@ fn residual_numeric_password_ending_in_a_slash_reads_as_a_port() {
         scrub_url("postgres://admin:123/@db"),
         "postgres://admin:123/@db"
     );
+}
+
+/// Each word and prefix the scrub lists, alone, so a list entry lost turns this red. A prefix is
+/// followed by a plain body of its least length, which nothing else in the scrub takes for a
+/// secret; a name is one that no other entry holds.
+#[test]
+fn every_listed_word_redacts() {
+    for (prefix, least) in [
+        ("sk-", 16),
+        ("sk_live_", 4),
+        ("sk_test_", 4),
+        ("rk_live_", 4),
+        ("ghp_", 16),
+        ("gho_", 16),
+        ("github_pat_", 16),
+        ("xoxa-", 8),
+        ("xoxb-", 8),
+        ("xoxp-", 8),
+        ("xoxo-", 8),
+        ("xoxs-", 8),
+        ("xoxr-", 8),
+        ("AKIA", 16),
+        ("ASIA", 16),
+        ("glpat-", 16),
+        ("AIza", 30),
+    ] {
+        let body = "x".repeat(least);
+        assert_eq!(scrub_title(&body), body, "{prefix}");
+        assert_eq!(
+            scrub_title(&format!("{prefix}{body}")),
+            "[SECRET]",
+            "{prefix}"
+        );
+        let short = format!("{prefix}{}", &body[1..]);
+        assert_eq!(scrub_title(&short), short, "{prefix}");
+    }
+    for name in [
+        "password",
+        "passwd",
+        "pwd",
+        "passphrase",
+        "secret",
+        "token",
+        "credential",
+        "apikey",
+        "my_key",
+        "my-key",
+    ] {
+        assert_eq!(
+            scrub_title(&format!("{name}=hunter2")),
+            format!("{name}=[SECRET]"),
+            "{name}"
+        );
+    }
+    assert_eq!(scrub_title("name=hunter2"), "name=hunter2");
+    for word in ["code", "otp", "passcode", "pin", "2fa", "mfa", "password"] {
+        assert_eq!(
+            scrub_title(&format!("{word} 7712")),
+            format!("{word} [CODE]"),
+            "{word}"
+        );
+    }
+    assert_eq!(scrub_title("room 7712"), "room 7712");
+    for word in [
+        "reset", "magic", "verify", "invite", "callback", "oauth", "confirm", "token", "login",
+    ] {
+        assert_eq!(
+            scrub_url(&format!("https://a.com/{word}/k3j4")),
+            format!("https://a.com/{word}"),
+            "{word}"
+        );
+    }
+    assert_eq!(
+        scrub_url("https://a.com/about/k3j4"),
+        "https://a.com/about/k3j4"
+    );
+}
+
+#[test]
+fn a_code_word_before_an_address_still_hides_the_code() {
+    assert_eq!(
+        scrub_title("Your code for https://acme.example is 482913"),
+        "Your code for https://acme.example is [CODE]"
+    );
+    assert_eq!(
+        scrub_title("see https://a.com/x?token=y and room 4821"),
+        "see https://a.com/x and room 4821"
+    );
+}
+
+#[test]
+fn a_data_or_script_address_keeps_its_scheme_alone() {
+    assert_eq!(scrub_url("data:text/plain,hello"), "data:");
+    assert_eq!(scrub_url("DATA:text/html;base64,PGI+"), "data:");
+    assert_eq!(scrub_url("javascript:alert(1)"), "javascript:");
+    assert_eq!(scrub_url("about:blank"), "about:blank");
 }
