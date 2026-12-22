@@ -1,6 +1,6 @@
 //! Secrets live in the system's own store, through this one interface: the login keychain on
 //! macOS, the Credential Manager on Windows and the Secret Service on Linux. A release build never
-//! falls back to a file: with no store, `store` and `load` refuse.
+//! falls back to a file: with no store, `store_in`, `load_in` and `forget_in` refuse.
 
 use std::collections::HashMap;
 use std::io;
