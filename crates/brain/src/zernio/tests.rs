@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use jiff::civil::date;
 use jiff::tz::TimeZone;
 
-use super::client::{Api, Client, PER_MINUTE, Pace, Reply, Transport};
+use super::client::{Api, Client, Fault, PER_MINUTE, Pace, Reply, Transport};
 use super::pull::{Ask, Got, Origin, Week, pull};
 use super::{Key, Secrets};
 use crate::import::provider::write;
@@ -69,14 +69,16 @@ impl Fake {
 }
 
 impl Transport for Fake {
-    fn get(&self, url: &str, key: &str) -> Result<Reply, String> {
+    fn get(&self, url: &str, key: &str) -> Result<Reply, Fault> {
         let now = self.clock.get();
         self.calls
             .borrow_mut()
             .push((url.to_string(), key.to_string(), now));
         self.clock.set(now + 50);
         let mut answers = self.answers.borrow_mut();
-        let queue = answers.get_mut(url).ok_or(format!("no answer for {url}"))?;
+        let queue = answers
+            .get_mut(url)
+            .ok_or(Fault::Unreached(format!("no answer for {url}")))?;
         let (status, body) = if queue.len() > 1 {
             queue.remove(0)
         } else {

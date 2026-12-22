@@ -97,7 +97,6 @@ fn a_pull_zernio_kept_busy_never_replaces_a_fuller_note() {
         vec![(429, busy.into()), (429, busy.into())],
     );
     let cut = run(&t, &chosen());
-    assert!(!cut.complete);
     assert!(matches!(
         save(vault.path(), &cut).unwrap(),
         Saved::KeptFuller

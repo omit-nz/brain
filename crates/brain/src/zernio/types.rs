@@ -140,8 +140,9 @@ pub(crate) struct ExternalPosts {
 pub(crate) struct Cursor {
     #[serde(rename = "nextCursor")]
     pub next: Option<String>,
-    #[serde(rename = "hasMore", default)]
-    pub more: bool,
+    /// Unset when Zernio did not say: brain then cannot tell the page is the last.
+    #[serde(rename = "hasMore")]
+    pub more: Option<bool>,
 }
 
 #[derive(Deserialize)]

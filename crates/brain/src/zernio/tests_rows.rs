@@ -11,7 +11,8 @@ use super::client::Client;
 use super::note::Saved;
 use super::pull::{Ask, Got, Pulled, Week, pull};
 use super::tests::{
-    API, Fake, NONE_V2, P1_NUMBERS, POSTS_1, chosen, fake, note_text, run, save, test_key,
+    API, Fake, N1_NUMBERS, NATIVE_IG, NONE_V2, P1_NUMBERS, POSTS_1, chosen, fake, note_text, run,
+    save, test_key,
 };
 
 const PAGE_1: &str = "/posts?limit=100&page=1&includeHidden=true";
@@ -48,7 +49,6 @@ fn an_unpublished_video_never_loses_its_numbers() {
         &fake().on("/analytics?postId=p2", 200, P1_NUMBERS),
         &chosen(),
     );
-    assert!(full.complete);
     assert!(matches!(
         save(vault.path(), &full).unwrap(),
         Saved::Written(_)
@@ -68,10 +68,6 @@ fn an_unpublished_video_never_loses_its_numbers() {
     let after = run(&t, &chosen());
     let yt = after.rows.iter().find(|r| r.platform == "youtube").unwrap();
     assert_eq!(yt.got, Got::NotOut("cancelled"));
-    assert!(
-        !after.complete,
-        "a pull that lost a post's numbers was taken as complete"
-    );
     assert!(matches!(
         save(vault.path(), &after).unwrap(),
         Saved::KeptFuller
@@ -175,4 +171,80 @@ fn a_post_with_no_time_on_some_platforms_says_some() {
     let plain = "1 booked posts have no time in Zernio, so they are in no week's note.";
     assert!(p.lines.iter().any(|l| l == plain), "{:?}", p.lines);
     assert!(!note_text(&p).contains("Some platforms"));
+}
+
+/// A vault holding the note of a pull that read all four numbers, the note's path and its text.
+fn counted_week() -> (tempfile::TempDir, std::path::PathBuf, String) {
+    let vault = tempfile::tempdir().unwrap();
+    let full = run(
+        &fake().on("/analytics?postId=p2", 200, P1_NUMBERS),
+        &chosen(),
+    );
+    assert_eq!(full.read, 4, "{:?}", full.rows);
+    assert!(matches!(
+        save(vault.path(), &full).unwrap(),
+        Saved::Written(_)
+    ));
+    let path = vault.path().join("feeds/zernio/2026-W51.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    (vault, path, text)
+}
+
+#[test]
+fn a_native_post_deleted_in_the_app_never_loses_its_numbers() {
+    let (vault, path, before) = counted_week();
+    // Deleted in the Instagram app: Zernio's list of native posts no longer holds it, and every
+    // row left is read.
+    let without_n1 = NATIVE_IG
+        .replace(r#""id":"n1""#, r#""id":"n_gone""#)
+        .replace(
+            r#""publishedAt":"2026-12-18T07:15:00.000Z""#,
+            r#""publishedAt":"2026-11-18T07:15:00.000Z""#,
+        );
+    let t = fake().on("/analytics?postId=p2", 200, P1_NUMBERS).on_v2(
+        "/accounts/acc_ig/external-posts?limit=100",
+        200,
+        &without_n1,
+    );
+    let p = run(&t, &chosen());
+    assert!(p.rows.iter().all(|r| r.post != "n1"), "{:?}", p.rows);
+    assert_eq!(p.read, 3);
+    assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+#[test]
+fn a_key_for_another_account_never_replaces_a_counted_week() {
+    let (vault, path, before) = counted_week();
+    // Another Zernio account with the same Instagram and YouTube accounts connected, and none of
+    // the posts booked in the first: every row it has is read.
+    let t = fake()
+        .on(PAGE_1, 200, r#"{"posts":[],"pagination":{"pages":1}}"#)
+        .on("/analytics?postId=n_dup", 200, N1_NUMBERS);
+    let p = run(&t, &chosen());
+    assert!(p.read < 4 && p.read > 0, "{:?}", p.rows);
+    assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+#[test]
+fn a_note_holding_no_numbers_is_replaced_by_any_pull() {
+    let vault = tempfile::tempdir().unwrap();
+    let refused = fake().on("/analytics?postId=p1", 402, r#"{"error":"no analytics"}"#);
+    let first = run(&refused, &chosen());
+    assert_eq!(first.read, 0);
+    assert!(matches!(
+        save(vault.path(), &first).unwrap(),
+        Saved::Written(_)
+    ));
+    let path = vault.path().join("feeds/zernio/2026-W51.md");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let quota = r#"{"details":{"quotaExhausted":true,"resetsAt":"2026-12-22T00:00:00Z"}}"#;
+    let second = run(&fake().on("/analytics?postId=p1", 429, quota), &chosen());
+    assert_eq!(second.read, 0);
+    assert!(matches!(
+        save(vault.path(), &second).unwrap(),
+        Saved::Written(_)
+    ));
+    assert_ne!(std::fs::read_to_string(&path).unwrap(), before);
 }

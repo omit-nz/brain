@@ -68,7 +68,6 @@ fn a_pull_still_pending_never_replaces_numbers() {
     let syncing =
         r#"{"postId":"p1","status":"published","syncStatus":"pending","platformAnalytics":[]}"#;
     let p = run(&full().on("/analytics?postId=p1", 202, syncing), &chosen());
-    assert!(!p.complete, "{:?}", p.rows);
     assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
@@ -82,7 +81,6 @@ fn an_unavailable_post_never_replaces_numbers() {
       {"platform":"youtube","status":"published","syncStatus":"unavailable","accountId":"acc_yt",
        "errorMessage":"The post was deleted.","analytics":null}]}"#;
     let p = run(&full().on("/analytics?postId=p1", 200, gone), &chosen());
-    assert!(!p.complete, "{:?}", p.rows);
     assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
@@ -90,7 +88,7 @@ fn an_unavailable_post_never_replaces_numbers() {
 #[test]
 fn an_equal_pull_refreshes_the_note() {
     let (vault, path, before) = vault_with_full_note();
-    // The same four numbers, and one more post Zernio is still counting: not complete, as many
+    // The same four numbers, and one more post Zernio is still counting: as many
     // numbers as the note holds, so it replaces it.
     let more = POSTS_1.replace(
         r#"{"_id":"p3""#,
@@ -102,24 +100,11 @@ fn an_equal_pull_refreshes_the_note() {
         .on("/posts?limit=100&page=1&includeHidden=true", 200, &more)
         .on("/analytics?postId=p9", 202, "{}");
     let p = run(&t, &chosen());
-    assert!(!p.complete);
     assert_eq!(p.read, 4);
     assert!(matches!(save(vault.path(), &p).unwrap(), Saved::Written(_)));
     let after = std::fs::read_to_string(&path).unwrap();
     assert_ne!(after, before);
     assert!(after.contains("One more"), "{after}");
-}
-
-#[test]
-fn unticking_an_account_still_replaces_the_note() {
-    let (vault, path, _) = vault_with_full_note();
-    // Only Instagram now: fewer numbers, but every post that went out was read.
-    let p = run(&full(), &["acc_ig".to_string()]);
-    assert!(p.complete, "{:?}", p.rows);
-    assert!(p.read < 4);
-    assert!(matches!(save(vault.path(), &p).unwrap(), Saved::Written(_)));
-    let after = std::fs::read_to_string(&path).unwrap();
-    assert!(!after.contains("| youtube |"), "{after}");
 }
 
 #[test]
@@ -199,7 +184,6 @@ fn refused_once(status: u16) {
         "{}",
         note_text(&p)
     );
-    assert!(!p.complete);
 }
 
 #[test]

@@ -1,7 +1,8 @@
-//! The week's note as text, and when it may replace the one already there. A pull that did not
-//! read every post that went out (Zernio still counting, no data, its quota, a busy or refused
-//! answer, a failed read, a post taken down, a ticked account gone) never replaces a note that
-//! holds more numbers: the frontmatter says how many rows hold numbers, so the next pull can tell.
+//! The week's note as text, and when it may replace the one already there. A pull never replaces
+//! a note that holds more numbers than it read, whatever the cause (Zernio still counting, no
+//! data, its quota, a busy or refused answer, a failed read, a post taken down or deleted, an
+//! account gone or another account's key): the frontmatter says how many rows hold numbers, so
+//! the next pull can tell.
 
 use std::path::Path;
 
@@ -251,22 +252,18 @@ pub(crate) enum Saved {
     /// Handed to the note writer, which says whether it was new, updated, unchanged, kept as the
     /// person changed it or withheld.
     Written(Outcome),
-    /// The note there holds more numbers than this pull read, and this pull did not read every
-    /// post that went out.
+    /// The note there holds more numbers than this pull read.
     KeptFuller,
 }
 
-/// Whether `new` may replace a note that reads `old`. A complete pull (every row read or never
-/// out) may; any other only when it read at least as many numbers as the note there says it holds.
-/// A file that says nothing of its numbers goes on to the writer, which keeps any file brain did
-/// not write as it is.
+/// Whether `new` may replace a note that reads `old`: only when it read at least as many numbers
+/// as the note says it holds. A row missing from Zernio's answer is not a row brain can count as
+/// unread, so no pull is taken as whole. A file that says nothing of its numbers goes on to the
+/// writer, which keeps any file brain did not write as it is.
 fn replaces(old: Option<&str>, new: &Pulled) -> bool {
     let Some(old) = old else {
         return true;
     };
-    if new.complete {
-        return true;
-    }
     let split = Split::parse(old);
     let read = split
         .fm

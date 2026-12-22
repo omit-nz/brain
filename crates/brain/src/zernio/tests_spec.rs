@@ -117,7 +117,6 @@ fn a_pull_cut_short_never_replaces_a_fuller_note() {
     let vault = tempfile::tempdir().unwrap();
     let counted = fake().on("/analytics?postId=p2", 200, P1_NUMBERS);
     let full = run(&counted, &chosen());
-    assert!(full.complete);
     assert!(matches!(
         save(vault.path(), &full).unwrap(),
         Saved::Written(_)
@@ -127,21 +126,19 @@ fn a_pull_cut_short_never_replaces_a_fuller_note() {
 
     let quota = r#"{"error":"Quota exceeded","details":{"quotaExhausted":true,"resetsAt":"2026-12-22T00:00:00Z"}}"#;
     let cut = run(&fake().on("/analytics?postId=p1", 429, quota), &chosen());
-    assert!(!cut.complete);
     assert!(matches!(
         save(vault.path(), &cut).unwrap(),
         Saved::KeptFuller
     ));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 
-    // Every other post read, p1 failing: the failed read alone makes the pull incomplete.
+    // Every other post read, p1 failing: fewer numbers than the note holds.
     let failing = run(
         &fake()
             .on("/analytics?postId=p1", 500, "{}")
             .on("/analytics?postId=p2", 200, P1_NUMBERS),
         &chosen(),
     );
-    assert!(!failing.complete);
     assert!(matches!(
         save(vault.path(), &failing).unwrap(),
         Saved::KeptFuller
@@ -170,7 +167,6 @@ fn a_ticked_account_zernio_no_longer_shows_is_named() {
 
     let only_yt = ACCOUNTS.replace(r#""_id":"acc_ig""#, r#""_id":"acc_moved""#);
     let p = run(&fake().on("/accounts", 200, &only_yt), &chosen());
-    assert!(!p.complete);
     assert!(
         p.lines
             .iter()

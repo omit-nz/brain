@@ -79,7 +79,7 @@ impl Home {
     }
 }
 
-/// Every post's numbers in, so the pull is complete.
+/// Every post's numbers in: four rows with numbers.
 fn full() -> Fake {
     fake().on("/analytics?postId=p2", 200, P1_NUMBERS)
 }
@@ -124,7 +124,7 @@ fn a_note_kept_as_it_was_says_how_to_take_this_pull() {
     let ran = home.pull(&cut);
     assert!(
         ran.said
-            .contains("; to take this pull instead, delete the note and pull again"),
+            .contains("; to take this pull instead, delete the note and pull again, and lines you added to it go too"),
         "{}",
         ran.said
     );
@@ -218,6 +218,29 @@ fn a_note_that_looks_like_a_secret_is_not_written_or_indexed() {
     );
     assert!(!home.note().exists());
     assert!(ran.indexed.is_empty(), "{}", ran.said);
+}
+
+#[test]
+fn unticking_an_account_keeps_the_counted_note() {
+    // Fewer accounts read fewer numbers: brain cannot tell that from numbers lost, so the
+    // counted note stays, and the way to take the new pull is said.
+    let home = Home::new(true);
+    home.pull(&full()).result.unwrap();
+    let before = std::fs::read_to_string(home.note()).unwrap();
+    Config::edit(&home.dirs, |c| {
+        c.feed.zernio.accounts = vec!["acc_ig".into()]
+    })
+    .unwrap();
+    let ran = home.pull(&full());
+    assert!(
+        ran.said.contains(
+            "2026-W51.md: kept as it was; it holds more numbers than this pull read; to take \
+             this pull instead, delete the note and pull again"
+        ),
+        "{}",
+        ran.said
+    );
+    assert_eq!(std::fs::read_to_string(home.note()).unwrap(), before);
 }
 
 #[test]

@@ -146,3 +146,71 @@ fn an_answer_too_large_is_not_read() {
     let fits = super::client::body_of(std::io::repeat(b'a').take(1000)).unwrap();
     assert_eq!(fits.len(), 1000);
 }
+
+#[test]
+fn a_refused_key_says_to_connect_again() {
+    let refused = r#"{"error":"Invalid API key"}"#;
+    for t in [
+        fake().on("/accounts", 401, refused),
+        fake().on("/posts?limit=100&page=1&includeHidden=true", 403, refused),
+        fake().on_v2("/accounts/acc_ig/external-posts?limit=100", 401, refused),
+    ] {
+        let key = Key::parse(&test_key()).unwrap();
+        let e = super::pull::pull(&super::pull::Ask {
+            client: Client::new(&t, API, &key, &t),
+            chosen: &chosen(),
+            week: super::pull::Week::of(jiff::civil::date(2026, 12, 16)),
+            now: "2026-12-21T08:00:00Z".parse().unwrap(),
+            tz: &jiff::tz::TimeZone::UTC,
+            me: "me",
+        })
+        .unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("run brain feed zernio connect again"),
+            "{e}"
+        );
+    }
+}
+
+/// A transport whose answer came back and could not be read.
+struct Unreadable;
+
+impl super::client::Transport for Unreadable {
+    fn get(&self, _: &str, _: &str) -> Result<super::client::Reply, super::client::Fault> {
+        Err(super::client::Fault::Unread(
+            "Zernio's answer was too large to read (over 16 MB)".into(),
+        ))
+    }
+}
+
+#[test]
+fn an_answer_that_cannot_be_read_is_not_called_unreachable() {
+    let not_text = super::client::body_of(&[0xff, 0xfe, 0x00][..]).unwrap_err();
+    assert!(not_text.contains("not text"), "{not_text}");
+    let key = Key::parse(&test_key()).unwrap();
+    let pace = Fake::default();
+    let e = Client::new(&Unreadable, API, &key, &pace)
+        .accounts()
+        .unwrap_err();
+    let said = e.to_string();
+    assert!(said.contains("could not be read"), "{said}");
+    assert!(!said.contains("could not be reached"), "{said}");
+}
+
+#[test]
+fn native_pages_brain_cannot_follow_are_refused() {
+    for pagination in [
+        r#"{"nextCursor":null,"hasMore":true}"#,
+        r#"{"nextCursor":"c2"}"#,
+        r#""next""#,
+    ] {
+        let t = Fake::default().on_v2(
+            "/accounts/acc_ig/external-posts?limit=100",
+            200,
+            &format!(r#"{{"data":[],"pagination":{pagination}}}"#),
+        );
+        let got = client_says(&t, |c| count(c.external_posts("acc_ig")));
+        assert!(matches!(got, Err(Error::Shape(_))), "{pagination}: {got:?}");
+    }
+}

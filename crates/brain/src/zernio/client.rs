@@ -77,10 +77,18 @@ pub(crate) struct Reply {
     pub retry_after: Option<u64>,
 }
 
-/// A GET with the key as a bearer token, and nothing else: there is no other method. `Err` is a
-/// call that got no answer.
+/// Why a call gave brain no answer to read.
+#[derive(Debug)]
+pub(crate) enum Fault {
+    /// No answer came back.
+    Unreached(String),
+    /// One came back and could not be read: too large, or not text.
+    Unread(String),
+}
+
+/// A GET with the key as a bearer token, and nothing else: there is no other method.
 pub(crate) trait Transport {
-    fn get(&self, url: &str, key: &str) -> Result<Reply, String>;
+    fn get(&self, url: &str, key: &str) -> Result<Reply, Fault>;
 }
 
 /// The network, through the HTTP client brain already ships. Redirects are not followed, so the
@@ -99,19 +107,19 @@ impl Http {
 }
 
 impl Transport for Http {
-    fn get(&self, url: &str, key: &str) -> Result<Reply, String> {
+    fn get(&self, url: &str, key: &str) -> Result<Reply, Fault> {
         let reply = self
             .0
             .get(url)
             .bearer_auth(key)
             .send()
-            .map_err(|e| e.without_url().to_string())?;
+            .map_err(|e| Fault::Unreached(e.without_url().to_string()))?;
         let status = reply.status().as_u16();
         let retry_after = reply
             .headers()
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|v| v.to_str().ok()?.trim().parse().ok());
-        let body = body_of(reply)?;
+        let body = body_of(reply).map_err(Fault::Unread)?;
         Ok(Reply {
             status,
             body,
@@ -140,6 +148,14 @@ pub(super) fn body_of(from: impl std::io::Read) -> Result<String, String> {
 fn no_end(what: &str) -> Error {
     Error::Shape(format!(
         "Zernio's list of {what} did not end, so it was not read as whole"
+    ))
+}
+
+/// Pages Zernio described in a way brain cannot follow.
+fn unread_pages(what: &str) -> Error {
+    Error::Shape(format!(
+        "Zernio's pages of {what} could not be followed: it said there were more and gave no way \
+         to them, or the reverse"
     ))
 }
 
@@ -305,7 +321,10 @@ impl<'a> Client<'a> {
             let reply = self
                 .transport
                 .get(&url, self.key.expose())
-                .map_err(|why| Error::Network(redact(&why, self.key)))?;
+                .map_err(|f| match f {
+                    Fault::Unreached(why) => Error::Network(redact(&why, self.key)),
+                    Fault::Unread(why) => self.shape(&why),
+                })?;
             let json: Option<Value> = serde_json::from_str(&reply.body).ok();
             let details = json.as_ref().and_then(details);
             let quota = details.and_then(|d| {
@@ -416,16 +435,27 @@ impl<'a> Client<'a> {
             match got.pagination {
                 Some(Cursor {
                     next: Some(next),
-                    more: true,
+                    more: Some(true),
                 }) => {
                     if !followed.insert(next.clone()) {
                         return Err(no_end("native posts"));
                     }
                     cursor = Some(next);
                 }
-                Some(_) => return Ok(Answer::Ready(all)),
-                None if full => return Err(unsaid("native posts")),
-                None => return Ok(Answer::Ready(all)),
+                Some(Cursor {
+                    more: Some(false), ..
+                }) => return Ok(Answer::Ready(all)),
+                // More with no cursor to them, or a cursor with no word of more: brain cannot
+                // tell where the list ends.
+                Some(Cursor {
+                    more: Some(true), ..
+                })
+                | Some(Cursor {
+                    next: Some(_),
+                    more: None,
+                }) => return Err(unread_pages("native posts")),
+                Some(Cursor { .. }) | None if full => return Err(unsaid("native posts")),
+                Some(Cursor { .. }) | None => return Ok(Answer::Ready(all)),
             }
         }
         Err(no_end("native posts"))

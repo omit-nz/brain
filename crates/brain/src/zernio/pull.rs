@@ -18,7 +18,7 @@ use jiff::{Timestamp, ToSpan};
 
 use super::client::{Account, Answer, Client, Error, Numbers, redact};
 use super::note::{self, Shown, cell, excerpt, quota_says};
-use super::target::{Out, entry_for, got_from, out_of, parse, time_of, unread};
+use super::target::{Out, entry_for, got_from, out_of, parse, time_of};
 use crate::import::provider::Rendered;
 
 /// The platforms brain reads, as Zernio names them and as the person does; every other target of
@@ -126,9 +126,6 @@ pub(crate) struct Pulled {
     pub note: Option<Rendered>,
     pub lines: Vec<String>,
     pub rows: Vec<Row>,
-    /// Every ticked account was there and every row was read or never went out. A pull that is not
-    /// complete replaces a note only when it read at least as many numbers.
-    pub complete: bool,
     /// How many rows hold numbers.
     pub read: usize,
 }
@@ -167,7 +164,6 @@ fn stop(line: String) -> anyhow::Result<Pulled> {
         note: None,
         lines: vec![line],
         rows: Vec::new(),
-        complete: false,
         read: 0,
     })
 }
@@ -211,7 +207,16 @@ pub(crate) fn posts_in<'r>(rows: impl IntoIterator<Item = &'r Row>) -> usize {
 pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     let key = ask.client.key;
     let hide = |s: &str| redact(s, key);
-    let fail = |e: super::client::Error| anyhow::anyhow!(hide(&e.to_string()));
+    // A key Zernio refuses is one to replace: said with the way to do it.
+    let fail = |e: super::client::Error| match e {
+        Error::Status {
+            status: 401 | 403, ..
+        } => anyhow::anyhow!(
+            "{}; Zernio did not accept the key, so run brain feed zernio connect again",
+            hide(&e.to_string())
+        ),
+        e => anyhow::anyhow!(hide(&e.to_string())),
+    };
     let seen_accounts = ready!(ask.client.accounts().map_err(fail)?, hide);
     // A ticked account Zernio no longer shows is named, never dropped without a word.
     let missing: Vec<String> = ask
@@ -420,10 +425,6 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     if undated > 0 {
         lines.push(note::undated_line(undated));
     }
-    // One rule: complete only when every ticked account was there and every row was read or
-    // never went out. Pending, no data, not read, a failed read and cancelled each make it
-    // incomplete.
-    let complete = missing.is_empty() && !rows.iter().any(|r| unread(&r.got));
     let shown: Vec<Shown> = accounts
         .iter()
         .map(|a| Shown {
@@ -453,7 +454,6 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         }),
         lines: lines.iter().map(|l| hide(l)).collect(),
         rows,
-        complete,
         read,
     })
 }

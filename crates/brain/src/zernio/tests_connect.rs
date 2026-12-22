@@ -227,7 +227,7 @@ impl io::Write for LoggedOut<'_> {
 struct LoggedZernio<'a>(&'a Log, super::tests::Fake);
 
 impl super::client::Transport for LoggedZernio<'_> {
-    fn get(&self, url: &str, key: &str) -> Result<super::client::Reply, String> {
+    fn get(&self, url: &str, key: &str) -> Result<super::client::Reply, super::client::Fault> {
         self.0.borrow_mut().push("get".into());
         self.1.get(url, key)
     }
