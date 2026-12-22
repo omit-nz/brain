@@ -1542,12 +1542,9 @@ mod tests {
     #[test]
     fn the_names_in_a_folder_are_in_order() {
         let dir = tempfile::tempdir().unwrap();
-        let made: Vec<String> = (0..40)
-            .rev()
-            .map(|n| format!("store.db.before-rebuild-{n:02}"))
-            .collect();
+        let made: Vec<String> = (0..40).rev().map(|n| format!("copy-{n:02}")).collect();
         for name in &made {
-            fs::write(dir.path().join(name), "").unwrap();
+            create_new(dir.path(), Path::new(name), b"", Privacy::Private).unwrap();
         }
         let mut sorted = made.clone();
         sorted.sort();
