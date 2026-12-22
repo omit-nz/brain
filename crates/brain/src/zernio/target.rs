@@ -48,8 +48,9 @@ pub(super) fn parse(s: &Option<String>) -> Option<Timestamp> {
 /// When a booked post is on one platform: when it went out there, else that platform's own slot.
 /// With no time of its own, a platform that went out takes when the post went out, else the
 /// post's slot; one that did not takes the post's slot, else when it went out. One time serves
-/// the week, the date shown and whether its numbers can be in yet. A platform with no time of its
-/// own takes the post's, so it and its native copy can fall in different weeks.
+/// the week, the date shown and whether its numbers can be in yet. A platform with no
+/// `publishedAt` of its own is placed by its own slot if it has one, else by the post's times; if
+/// that time and its native copy straddle a Sunday midnight, the post shows once in each week.
 pub(super) fn time_of(post: &Post, t: &Target, out: Out) -> Option<Timestamp> {
     let (first, then) = match out {
         Out::Yes => (&post.published_at, &post.scheduled_for),

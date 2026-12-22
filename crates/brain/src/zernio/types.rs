@@ -126,7 +126,8 @@ pub(crate) struct PlatformNumbers {
 }
 
 // A list answer must hold its list: one without it is not an empty week, and must not replace a
-// note that holds one. Only `platformAnalytics` may be missing, as Zernio documents.
+// note that holds one. Only `platformAnalytics` may be missing, as Zernio documents, or null; and
+// a post's own `platforms`.
 #[derive(Deserialize)]
 pub(crate) struct Accounts {
     pub accounts: Vec<Account>,

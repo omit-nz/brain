@@ -36,6 +36,7 @@ mod tests_spec;
 #[cfg(test)]
 mod tests_time;
 mod types;
+mod week;
 
 use std::fmt;
 use std::io::{self, BufRead, Write};

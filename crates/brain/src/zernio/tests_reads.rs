@@ -240,7 +240,16 @@ fn rows_at_one_moment_go_by_platform_and_account() {
                          {"platform":"instagram","status":"published","accountId":"acc_other"},
                          {"platform":"instagram","status":"published","accountId":"acc_ig"}]}"#,
     )
-    .on("/analytics?postId=q1", 200, P1_NUMBERS);
+    .on("/analytics?postId=q1", 200, P1_NUMBERS)
+    // A YouTube name that sorts before both Instagram ones: the platform comes first.
+    .on(
+        "/accounts",
+        200,
+        &ACCOUNTS.replace(
+            r#""displayName":"Garden Notes Video""#,
+            r#""username":"@a.video","displayName":"Garden Notes Video""#,
+        ),
+    );
     let p = run(&t, &["acc_ig".into(), "acc_yt".into(), "acc_other".into()]);
     let order: Vec<(&str, &str)> = p
         .rows
@@ -253,7 +262,7 @@ fn rows_at_one_moment_go_by_platform_and_account() {
         [
             ("instagram", "@garden.notes"),
             ("instagram", "@side.project"),
-            ("youtube", "Garden Notes Video")
+            ("youtube", "@a.video")
         ]
     );
 }
@@ -312,4 +321,44 @@ fn a_line_break_in_a_name_or_platform_adds_no_line_to_the_list() {
         })
         .collect();
     assert_eq!(numbered.len(), 2, "{said}");
+}
+
+#[test]
+fn a_booked_posts_id_hides_only_its_own_accounts_native_post() {
+    // Booked q1 has no platform id; acc_ig's native list holds a post whose id is q1.
+    let native = r#"{"data":[{"id":"q1","platform":"instagram","content":"Out in the app",
+        "publishedAt":"2026-12-16T12:00:00.000Z"}],"pagination":{"nextCursor":null,"hasMore":false}}"#;
+    let on = |account: &str| {
+        booked(&format!(
+            r#"{{"_id":"q1","content":"Booked","status":"published","scheduledFor":"2026-12-16T09:00:00.000Z",
+                "platforms":[{{"platform":"instagram","status":"published","accountId":"{account}"}}]}}"#
+        ))
+        .on_v2("/accounts/acc_ig/external-posts?limit=100", 200, native)
+    };
+    assert_eq!(native_rows(&on("acc_ig")), Vec::<String>::new());
+    assert_eq!(native_rows(&on("acc_other")), ["q1"]);
+}
+
+#[test]
+fn a_post_that_did_not_go_out_is_placed_by_its_slot() {
+    // Failed, booked for Wednesday of week 51, with a publishedAt in week 52 and no times on its
+    // platform: one row, in the slot's week.
+    let t = booked(
+        r#"{"_id":"q1","content":"Did not go","status":"failed",
+            "scheduledFor":"2026-12-16T09:00:00.000Z","publishedAt":"2026-12-22T09:00:00.000Z",
+            "platforms":[{"platform":"instagram","status":"failed","accountId":"acc_ig"}]}"#,
+    );
+    let p = run(&t, &chosen());
+    let rows: Vec<_> = p
+        .rows
+        .iter()
+        .filter(|r| r.post == "q1")
+        .map(|r| (r.at.to_string(), &r.got))
+        .collect();
+    assert_eq!(
+        rows,
+        [("2026-12-16T09:00:00Z".to_string(), &Got::PostFailed)],
+        "{:?}",
+        p.rows
+    );
 }

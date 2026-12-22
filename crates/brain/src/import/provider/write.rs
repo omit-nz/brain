@@ -5,7 +5,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use brain_note::{Split, holds_secret, rel_key, text_of};
-use brain_platform::fs::{Privacy, read_in, replace_unchanged};
+use brain_platform::fs::{Privacy, is_link, read_in, replace_unchanged};
 
 use super::render::{MADE, Rendered, sha};
 
@@ -45,7 +45,11 @@ pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
 
 /// `write`, where `keep` is asked of the text already at a note's path, as read here, and a note
 /// it keeps is left as it is. The bytes `keep` was asked of are the bytes the replace is pinned
-/// to, so a note that lands after the read is never replaced: the write stops instead.
+/// to, so a note that lands after the read and before the last check is never replaced: the write
+/// stops instead (`replace_unchanged` has a small window of its own between that check and the
+/// rename). A note whose own path is a link is left as the person's, without a read, and the
+/// rest go on; a linked folder on the way stops the write, as a new or grown note there always
+/// did.
 pub fn write_keeping(
     root: &Path,
     notes: &[Rendered],
@@ -56,6 +60,11 @@ pub fn write_keeping(
         let shown = rel_key(&n.rel);
         if holds_secret(&n.text) {
             out.withheld.push(shown);
+            continue;
+        }
+        // A link at the note's own path: what it leads to is not read, and the note is theirs.
+        if is_link(&root.join(&n.rel)) {
+            out.kept.push(shown);
             continue;
         }
         let existing = read_in(root, &n.rel).with_context(|| format!("reading {shown}"))?;

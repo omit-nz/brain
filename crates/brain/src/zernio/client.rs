@@ -395,7 +395,8 @@ impl<'a> Client<'a> {
     }
 
     /// Every post booked through Zernio, hidden ones too, page by page until Zernio says there
-    /// are no more. A list that does not end, or a full page that says nothing of more, is refused.
+    /// are no more. A list that does not end, a pagination that gives no pages, or a full page
+    /// that says nothing of more, is refused.
     pub(crate) fn posts(&self) -> Result<Answer<Vec<Post>>, Error> {
         let mut all = Vec::new();
         for page in 1..=MOST_PAGES {

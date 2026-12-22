@@ -132,6 +132,17 @@ fn an_answer_without_its_list_is_refused() {
             200,
             r#"{"pagination":{"nextCursor":null,"hasMore":false}}"#,
         ),
+        fake().on("/accounts", 200, r#"{"accounts":null}"#),
+        fake().on(
+            "/posts?limit=100&page=1&includeHidden=true",
+            200,
+            r#"{"posts":null,"pagination":{"pages":1}}"#,
+        ),
+        fake().on_v2(
+            "/accounts/acc_ig/external-posts?limit=100",
+            200,
+            r#"{"data":null,"pagination":{"nextCursor":null,"hasMore":false}}"#,
+        ),
     ] {
         let e = pulled(&t).expect_err("an answer without its list was read as an empty week");
         assert!(e.to_string().contains("could not be read"), "{e}");
