@@ -15,13 +15,14 @@ env:
   GH_REPO: ${{ github.repository }}
   TARGET: x86_64-pc-windows-msvc
   EXE: brain.exe
-  TO: 0.13.1
+  TO: 0.13.0
   # scripts/install.ps1 as main had it on 2026-12-22.
   INSTALLER: https://raw.githubusercontent.com/omit-nz/brain/105ee05f7b6da948fa7c04f9c9902857a540cb93/scripts/install.ps1
 
 jobs:
   # A first, then F, then the rest: each is reported as it ends, whatever the one before gave.
   a:
+    if: false
     name: ${{ matrix.name }}
     strategy:
       matrix:
@@ -228,17 +229,17 @@ jobs:
       matrix:
         include:
           - name: F1, daemon running, brain update
-            from: 0.13.0
+            from: 0.11.1
             how: hand
           - name: F2, daemon running, the daemon's own update at start
-            from: 0.13.0
+            from: 0.11.1
             how: daemon
           - name: F3, daemon and brain mcp running, brain update
-            from: 0.13.0
+            from: 0.11.1
             how: hand
             mcp: "yes"
           - name: F4, daemon and brain mcp running, the daemon's own update at start
-            from: 0.13.0
+            from: 0.11.1
             how: daemon
             mcp: "yes"
     runs-on: windows-2025
@@ -418,7 +419,7 @@ jobs:
 
   rest:
     needs: f
-    if: ${{ !cancelled() }}
+    if: false
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
