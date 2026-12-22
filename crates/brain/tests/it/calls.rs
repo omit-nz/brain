@@ -529,6 +529,15 @@ fn a_name_that_is_none_is_kept_as_its_length() {
     }
 }
 
+#[test]
+fn a_list_of_notes_is_kept_with_the_limit_it_was_asked_for() {
+    let h = one_note();
+    let mut m = Mcp::start(&h);
+    let (said, err) = m.text("list_notes", json!({"limit": 1000}));
+    assert!(!err, "{said}");
+    assert_eq!(written(&h, 1)[0]["args"]["limit"], 1000);
+}
+
 /// With no index brain cannot say what is archived, and reading makes none.
 #[test]
 fn without_an_index_the_calls_wait_for_brains_record() {

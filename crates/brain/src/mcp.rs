@@ -1447,12 +1447,9 @@ impl Server {
             open_world_hint = false
         )
     )]
-    async fn list_notes(
-        &self,
-        Parameters(mut a): Parameters<notes::Ask>,
-    ) -> Result<String, String> {
-        a.limit = a.limit.map(|limit| limit.clamp(1, NOTES_MOST));
-        self.blocking("list_notes", a, |s, a| {
+    async fn list_notes(&self, Parameters(a): Parameters<notes::Ask>) -> Result<String, String> {
+        self.blocking("list_notes", a, |s, mut a| {
+            a.limit = a.limit.map(|limit| limit.clamp(1, NOTES_MOST));
             let (vault, _) = s.current()?;
             let index = s.index_of(&vault)?;
             let page = notes::list(&index, &vault, s.clock.today(), &a)?;
