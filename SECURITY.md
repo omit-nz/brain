@@ -18,6 +18,10 @@ The answers below follow what NIST SP 800-218 v1.1 (the Secure Software Developm
 
 omit looks at usage, never at notes. brain sends one report a day of counts of its own use, signed with a key made for each install, and never note text, titles, questions or paths. `docs/usage.md` lists every field; `brain usage off` stops it.
 
+## What brain listens on
+
+The daemon listens on one port, on `127.0.0.1` alone, at a port the system picks: never on another address, so no other computer can reach it and no firewall rule opens it. Today it serves one page, a status page with no script that says brain is running, and refuses every API route, since no session can be made yet. A repository rule refuses any listener bound to anything but loopback. Its private channel, the control endpoint, is a socket only this user can open (a pipe on Windows) and says only whether views are on.
+
 ## Not done yet
 
 - Reproducible builds and a published SBOM (later).

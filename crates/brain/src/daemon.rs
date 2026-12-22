@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -98,8 +98,13 @@ pub fn summary(r: &Reindexed) -> String {
 
 /// How often a daemon waiting for setup looks for a config.
 const CONFIG_EVERY: Duration = Duration::from_secs(2);
-/// Every read and write on the control endpoint, the client's and the daemon's.
+/// Every read and write on the control endpoint, the client's and the daemon's; for the daemon,
+/// one client's whole message and answer.
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
+/// The largest control message the daemon reads. A longer one is refused from its length.
+const CONTROL_MAX: usize = 4 * 1024;
+/// How long dropping the control endpoint tries to end its thread before it lets it go.
+const CONTROL_DROP: Duration = Duration::from_secs(10);
 
 /// What the daemon says of its views over the control endpoint: `None` with no daemon, or one
 /// older than the endpoint.
@@ -556,6 +561,7 @@ fn hand_over<T>(
 ) -> T {
     drop(host);
     drop(control);
+    // Last: a daemon waiting for it binds the endpoint next, which must find this one's gone.
     drop(daemon);
     start()
 }
@@ -643,14 +649,13 @@ impl Control {
                     if stopping.load(Ordering::SeqCst) {
                         break;
                     }
-                    // One client at a time, each held to the deadline, so none keeps the
-                    // endpoint.
-                    let _ = stream
-                        .set_io_timeout(CONTROL_TIMEOUT)
-                        .and_then(|()| ipc::read_frame(&mut stream))
-                        .and_then(|asked| {
-                            ipc::write_frame(&mut stream, &web::answer_control(&asked, &views))
-                        });
+                    // One client at a time, each held to one deadline for its message and answer,
+                    // so none keeps the endpoint.
+                    let deadline = Instant::now() + CONTROL_TIMEOUT;
+                    let _ = read_control(&mut stream, deadline).and_then(|asked| {
+                        stream.set_io_timeout(left(deadline)?)?;
+                        ipc::write_frame(&mut stream, &web::answer_control(&asked, &views))
+                    });
                 }
                 // The server is dropped here, which takes its socket away.
             })?;
@@ -662,12 +667,54 @@ impl Control {
     }
 }
 
+/// What is left of `deadline`, or an error once it has passed.
+fn left(deadline: Instant) -> io::Result<Duration> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    Ok(left)
+}
+
+/// One control message by `deadline`, refused from its length past `CONTROL_MAX`.
+fn read_control(stream: &mut ipc::Stream, deadline: Instant) -> io::Result<Vec<u8>> {
+    let mut len = [0u8; 4];
+    read_by(stream, &mut len, deadline)?;
+    let len = u32::from_le_bytes(len) as usize;
+    if len > CONTROL_MAX {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut message = vec![0u8; len];
+    read_by(stream, &mut message, deadline)?;
+    Ok(message)
+}
+
+fn read_by(stream: &mut ipc::Stream, buf: &mut [u8], deadline: Instant) -> io::Result<()> {
+    let mut got = 0;
+    while got < buf.len() {
+        stream.set_io_timeout(left(deadline)?)?;
+        match stream.read(&mut buf[got..]) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => got += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 impl Drop for Control {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(accepting) = self.accepting.take() {
-            // The loop waits for a client: be one until it has seen the stop.
+            // The loop waits for a client: be one until it has seen the stop. One that cannot be
+            // reached, its socket taken away, is let go: it holds nothing the next release needs.
+            let tried = Instant::now();
             while !accepting.is_finished() {
+                if tried.elapsed() >= CONTROL_DROP {
+                    eprintln!("the control endpoint did not end; going on without it");
+                    return;
+                }
                 let wait = Duration::from_millis(100);
                 let _ = ipc::connect(&self.data, ipc::CONTROL, wait, wait);
                 std::thread::sleep(Duration::from_millis(10));
@@ -1965,7 +2012,7 @@ mod tests {
         let free = hand_over(host, control, lock, || {
             (
                 !Lock::is_held(&lock_path),
-                std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).is_err(),
+                !brains_page_at(port),
                 matches!(
                     ipc::connect(&dirs.data, ipc::CONTROL, CONTROL_TIMEOUT, CONTROL_TIMEOUT),
                     Err(ipc::ConnectError::NotFound)
@@ -1977,5 +2024,130 @@ mod tests {
             (true, true, true),
             "lock free, port refused, endpoint gone"
         );
+    }
+
+    /// Whether brain's page is served at `port`. Another process may be given a port once it is
+    /// let go, so only brain's own page counts.
+    fn brains_page_at(port: u16) -> bool {
+        use std::io::Write as _;
+        let Ok(mut stream) = std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+        else {
+            return false;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let asked = format!("GET /status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let mut page = Vec::new();
+        let _ = stream
+            .write_all(asked.as_bytes())
+            .and_then(|()| stream.read_to_end(&mut page));
+        String::from_utf8_lossy(&page).contains("brain is running on this computer")
+    }
+
+    /// A data folder whose views and control endpoint are started.
+    fn started() -> (tempfile::TempDir, Dirs, Option<web::Host>, Option<Control>) {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(dir.path());
+        brain_platform::fs::create_dir_private(&dirs.data).unwrap();
+        let (host, control) = start_views(&dirs);
+        assert!(host.is_some() && control.is_some());
+        (dir, dirs, host, control)
+    }
+
+    /// The views, asked again until answered or `within` has gone.
+    fn answered_within(dirs: &Dirs, within: Duration) -> Option<Views> {
+        let started = Instant::now();
+        while started.elapsed() < within {
+            if let Some(views) = views(dirs) {
+                return Some(views);
+            }
+        }
+        None
+    }
+
+    /// Whether `hand_over` calls its starter within `within`, run on a thread of its own.
+    fn hands_over_within(
+        dirs: &Dirs,
+        host: Option<web::Host>,
+        control: Option<Control>,
+        within: Duration,
+    ) -> bool {
+        let lock = Lock::acquire(&dirs.data.join(brain_index::files::DAEMON_LOCK)).unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || hand_over(host, control, lock, move || tx.send(()).unwrap()));
+        rx.recv_timeout(within).is_ok()
+    }
+
+    #[test]
+    fn a_silent_control_client_holds_up_neither_the_next_nor_an_update() {
+        let (_dir, dirs, host, control) = started();
+        let wait = Duration::from_secs(5);
+        let _silent = ipc::connect(&dirs.data, ipc::CONTROL, wait, wait).unwrap();
+        let port = host.as_ref().unwrap().port();
+        assert_eq!(
+            answered_within(&dirs, Duration::from_secs(15)),
+            Some(Views::On(port))
+        );
+        let _another = ipc::connect(&dirs.data, ipc::CONTROL, wait, wait).unwrap();
+        assert!(hands_over_within(
+            &dirs,
+            host,
+            control,
+            Duration::from_secs(15)
+        ));
+    }
+
+    #[test]
+    fn a_dripping_control_client_is_cut_off() {
+        use std::io::Write as _;
+        let (_dir, dirs, _host, _control) = started();
+        let wait = Duration::from_secs(5);
+        let mut drip = ipc::connect(&dirs.data, ipc::CONTROL, wait, wait).unwrap();
+        drip.write_all(&(CONTROL_MAX as u32).to_le_bytes()).unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..20 {
+                if drip.write_all(b" ").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+        assert!(answered_within(&dirs, Duration::from_secs(10)).is_some());
+    }
+
+    #[test]
+    fn a_control_message_past_its_cap_is_refused_from_its_length() {
+        use std::io::Write as _;
+        let (_dir, dirs, _host, _control) = started();
+        let wait = Duration::from_secs(2);
+        let mut asker = ipc::connect(&dirs.data, ipc::CONTROL, wait, wait).unwrap();
+        asker
+            .write_all(&(CONTROL_MAX as u32 + 1).to_le_bytes())
+            .unwrap();
+        let mut byte = [0u8; 1];
+        let read = asker.read(&mut byte);
+        assert!(
+            matches!(&read, Ok(0))
+                || read
+                    .as_ref()
+                    .is_err_and(|e| e.kind() == io::ErrorKind::ConnectionReset),
+            "{read:?}"
+        );
+    }
+
+    #[test]
+    fn an_update_goes_on_when_the_endpoint_is_gone() {
+        let (_dir, dirs, host, control) = started();
+        let socket = dirs.data.join("control.sock");
+        // A pipe has no file to take away; where the endpoint is a socket, its file goes.
+        if !socket.exists() {
+            return;
+        }
+        brain_platform::fs::remove(&socket).unwrap();
+        assert!(hands_over_within(
+            &dirs,
+            host,
+            control,
+            Duration::from_secs(15)
+        ));
     }
 }

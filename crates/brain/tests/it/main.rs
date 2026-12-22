@@ -125,6 +125,14 @@ struct Home {
     floors: bool,
 }
 
+/// Writes `text` to `path` whole, under another name first, so a daemon that looks at the config
+/// meanwhile never reads it cut short.
+fn write_whole(path: &std::path::Path, text: &str) {
+    let part = path.with_extension("toml.part");
+    fs::write(&part, text).unwrap();
+    fs::rename(&part, path).unwrap();
+}
+
 impl Home {
     fn new() -> Home {
         Home {
@@ -229,11 +237,10 @@ impl Home {
         // Before `[usage]`, which `usage` replaces with all that follows it.
         let at = config.find("[usage]").unwrap();
         let (kept, usage) = config.split_at(at);
-        fs::write(
+        write_whole(
             &path,
-            format!("{kept}[setup]\nran = \"2026-01-01\"\n\n{usage}"),
-        )
-        .unwrap();
+            &format!("{kept}[setup]\nran = \"2026-01-01\"\n\n{usage}"),
+        );
     }
 
     /// Configured by `brain init`, with setup never run.
@@ -254,7 +261,7 @@ impl Home {
         let path = self.home.path().join("config/config.toml");
         let config = fs::read_to_string(&path).unwrap();
         let rest = config.split("[usage]").next().unwrap().trim_end();
-        fs::write(&path, format!("{rest}\n\n[usage]\n{table}\n")).unwrap();
+        write_whole(&path, &format!("{rest}\n\n[usage]\n{table}\n"));
     }
 
     /// The index brain answers from, in the home's data folder.

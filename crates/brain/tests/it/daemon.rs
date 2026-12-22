@@ -2593,6 +2593,7 @@ fn the_host_outlives_a_change_of_notes_folder() {
     assert!(fetch(port, "/status").starts_with("HTTP/1.1 200"));
 }
 
+/// Private before the daemon waits for `daemon.lock`, so before anything is written in it.
 #[cfg(unix)]
 #[test]
 fn the_daemon_makes_the_data_folder_private_before_setup() {
@@ -2601,23 +2602,59 @@ fn the_daemon_makes_the_data_folder_private_before_setup() {
     let data = h.home.path().join("data");
     fs::create_dir_all(&data).unwrap();
     fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+    let held =
+        brain_platform::fs::Lock::acquire(&data.join(brain_index::files::DAEMON_LOCK)).unwrap();
     let d = Daemon::start(&h);
-    views_of(&h, &d);
+    until(
+        "the wait line",
+        || d.stderr().contains("waiting for another brain writer"),
+        || d.stderr(),
+    );
     let mode = fs::metadata(&data).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700, "{}", d.stderr());
+    drop(held);
+    views_of(&h, &d);
 }
 
-/// `brain setup` and `brain init` beside a daemon that waits for a config, run as a person runs
-/// them: from the install, so on macOS a start would reach the `launchctl` stub.
+/// `brain setup` or `brain init` as a person runs it in a terminal, from this build.
+fn set_up_by_hand(h: &Home, init: bool) -> String {
+    let vault = h.vault.path().to_str().unwrap();
+    let args: &[&str] = if init {
+        &["init", "--me", "riley", "--vault", vault]
+    } else {
+        &[
+            "setup", "--auto", "--usage", "off", "--me", "riley", "--vault", vault,
+        ]
+    };
+    h.run(args)
+}
+
+/// Where setup cannot start the daemon, it says one runs, which goes on and takes the config.
 #[test]
-fn a_terminal_setup_leaves_a_waiting_daemon_running() {
+fn setup_beside_a_running_daemon_says_so() {
+    for init in [false, true] {
+        let h = Home::new();
+        let mut d = Daemon::start(&h);
+        waits_for_setup(&d);
+        let said = set_up_by_hand(&h, init);
+        assert!(said.contains("A brain is already running"), "{said}");
+        assert!(!said.contains("run `brain daemon`"), "{said}");
+        assert!(d.child.try_wait().unwrap().is_none(), "{}", d.stderr());
+        d.wait_for_passes(1);
+    }
+}
+
+/// From the install, setup starts the agent always: a daemon in a terminal leaves no login item.
+#[cfg(target_os = "macos")]
+#[test]
+fn setup_beside_a_terminal_daemon_still_makes_the_login_item() {
     for init in [false, true] {
         let h = Home::new();
         let current = h.home.path().join("data/bin/brain-current");
         fs::create_dir_all(current.join("lib")).unwrap();
         let exe = current.join(brain::update::exe_name());
         fs::copy(crate::built(), &exe).unwrap();
-        let mut d = Daemon::start(&h);
+        let d = Daemon::start(&h);
         waits_for_setup(&d);
         let vault = h.vault.path().to_str().unwrap();
         let args: &[&str] = if init {
@@ -2627,25 +2664,92 @@ fn a_terminal_setup_leaves_a_waiting_daemon_running() {
                 "setup", "--auto", "--usage", "off", "--me", "riley", "--vault", vault,
             ]
         };
-        let mut cmd = crate::confined(&exe, h.user.path());
-        cmd.args(args)
-            .env("BRAIN_HOME", h.home.path())
-            .env_remove("ORT_DYLIB_PATH")
-            .env_remove("LL_MODELS_DIR");
-        #[cfg(unix)]
         let stub = super::service::Stub::new();
-        #[cfg(unix)]
-        cmd.env("BRAIN_LAUNCHCTL", stub.path());
-        let out = cmd.output().unwrap();
-        let said = String::from_utf8_lossy(&out.stdout);
-        assert!(out.status.success(), "{args:?}: {said}");
-        assert!(!said.contains("was not restarted"), "{said}");
-        assert!(!said.contains("run `brain daemon`"), "{said}");
-        #[cfg(unix)]
-        assert_eq!(stub.calls(), Vec::<String>::new());
-        assert!(d.child.try_wait().unwrap().is_none(), "{}", d.stderr());
-        d.wait_for_passes(1);
+        let out = crate::confined(&exe, h.user.path())
+            .args(args)
+            .env("BRAIN_HOME", h.home.path())
+            .env("BRAIN_LAUNCHCTL", stub.path())
+            .env_remove("ORT_DYLIB_PATH")
+            .env_remove("LL_MODELS_DIR")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let calls = stub.calls();
+        assert!(
+            calls.iter().any(|c| c.starts_with("bootstrap ")),
+            "{args:?}: {calls:?}"
+        );
     }
+}
+
+/// A second daemon waits for `daemon.lock` before it binds anything, so the endpoint stays the
+/// first one's until that one ends.
+#[test]
+fn a_second_daemon_leaves_the_firsts_views_alone() {
+    let h = Home::new();
+    let mut first = Daemon::start(&h);
+    let port = port_of(&h, &first);
+    let second = Daemon::start(&h);
+    until(
+        "the wait line",
+        || second.stderr().contains("waiting for another brain writer"),
+        || second.stderr(),
+    );
+    assert_eq!(port_of(&h, &first), port);
+    first.kill();
+    let started = Instant::now();
+    while ask_views(&h) == Some(brain::web::Views::On(port)) || ask_views(&h).is_none() {
+        assert!(started.elapsed() < LIMIT, "{}", second.stderr());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_ne!(port_of(&h, &second), port);
+}
+
+/// A control endpoint that cannot bind is logged, and the daemon goes on to its notes.
+#[cfg(unix)]
+#[test]
+fn the_daemon_runs_on_when_the_control_endpoint_cannot_bind() {
+    let h = Home::new();
+    h.init();
+    let taken = h.home.path().join("data/control.sock");
+    fs::create_dir_all(&taken).unwrap();
+    fs::write(taken.join("kept"), "").unwrap();
+    let d = Daemon::start(&h);
+    d.wait_for_passes(1);
+    assert!(
+        d.stderr().contains("the control endpoint did not start"),
+        "{}",
+        d.stderr()
+    );
+}
+
+/// An unreadable config is no missing one: the daemon says why and ends, as it did before setup
+/// could be waited for.
+#[test]
+fn a_daemon_over_a_config_it_cannot_read_says_so_and_ends() {
+    let h = Home::new();
+    h.init();
+    fs::write(h.home.path().join("config/config.toml"), "not [toml").unwrap();
+    let mut d = Daemon::start(&h);
+    let started = Instant::now();
+    let ended = loop {
+        if let Some(status) = d.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(started.elapsed() < LIMIT, "still running: {}", d.stderr());
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(!ended.success());
+    until(
+        "the reason",
+        || d.stderr().contains("config.toml"),
+        || d.stderr(),
+    );
+    assert!(!d.stderr().contains("waiting for setup"), "{}", d.stderr());
 }
 
 #[test]
@@ -2669,6 +2773,14 @@ fn brain_status_says_why_views_are_off() {
     let h = Home::new();
     h.init();
     assert!(!h.run(&["status"]).contains("views:"));
+    // A daemon whose views are on says nothing of them until `brain open` can open them.
+    let healthy = Daemon::start(&h);
+    healthy.wait_for_passes(1);
+    views_of(&h, &healthy);
+    let said = h.run(&["status"]);
+    assert!(said.contains("daemon: running"), "{said}");
+    assert!(!said.contains("views:"), "{said}");
+    drop(healthy);
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_NO_LISTEN", "1")]);
     d.wait_for_passes(1);
     views_of(&h, &d);

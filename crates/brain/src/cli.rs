@@ -1010,6 +1010,9 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         },
         Command::Start => {
             println!("{}", terminal(&started(&start(dirs)?)));
+            if matches!(Config::find(dirs), Ok(None)) {
+                println!("It waits for `brain setup` to choose your notes folder.");
+            }
             Ok(())
         }
         Command::Stop => {
@@ -1131,16 +1134,26 @@ pub(crate) fn start_daemon(dirs: &Dirs) {
                 terminal(&format!("brain's daemon did not start: {e:#}"))
             ),
         }
+    } else if daemon::running(dirs) {
+        // One run by hand, waiting for a config or not: nothing here can restart it.
+        println!("{ALREADY_RUNNING}");
     } else {
-        println!("To keep the index up to date as notes change, run `brain daemon` in a terminal.");
+        say_run_daemon();
     }
+}
+
+/// Said where setup cannot start or restart the daemon and one is running.
+const ALREADY_RUNNING: &str = "A brain is already running; it goes on as the release it started as until it is stopped and started again.";
+
+fn say_run_daemon() {
+    println!("To keep the index up to date as notes change, run `brain daemon` in a terminal.");
 }
 
 /// After a change to a brain that already had a config: restarts a daemon that is loaded and
 /// starts none, so one the person stopped stays stopped. Says whether it restarted one.
 pub(crate) fn restart_daemon(dirs: &Dirs) -> bool {
     if !(service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin))) {
-        start_daemon(dirs);
+        say_run_daemon();
         return false;
     }
     let restarted = launchctl().and_then(|agent| Ok(agent.restart_if_loaded()?));
@@ -1166,8 +1179,6 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
         None => std::env::current_dir()?,
     };
     let configured = Config::find(dirs)?.map(|config| config.vault);
-    // Asked before the config is written: a daemon running now with no config waits for this one.
-    let waiting = configured.is_none() && daemon::running(dirs);
     let recorded = setup::take_folder(dirs, &root, named, configured.as_deref())?;
     let vault = setup::make_vault(&root)?;
     let kept = setup::keep_record(dirs, &vault.root, &recorded)?;
@@ -1193,11 +1204,10 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
             vault.root.display()
         ))
     );
-    // A brain that already had a config may have a daemon the person stopped. A waiting daemon
-    // is left to go on: starting one would boot it out.
-    if first && !waiting {
+    // A brain that already had a config may have a daemon the person stopped.
+    if first {
         start_daemon(dirs);
-    } else if !first {
+    } else {
         restart_daemon(dirs);
     }
     Ok(())
@@ -2482,10 +2492,9 @@ fn status(
         },
     ];
     // Asked only of a running daemon; an older one has no control endpoint and says nothing.
-    match daemon.then(|| daemon::views(dirs)).flatten() {
-        Some(brain::web::Views::On(_)) => lines.push("views: on".into()),
-        Some(brain::web::Views::Off(why)) => lines.push(format!("views: off, {why}")),
-        None => {}
+    // Only what is off is said until `brain open` can open what is on.
+    if let Some(brain::web::Views::Off(why)) = daemon.then(|| daemon::views(dirs)).flatten() {
+        lines.push(format!("views: off, {why}"));
     }
     lines.push(shared_line(&config.vault, folder.as_deref()));
     lines.extend(notices.iter().map(|n| n.to_string()));

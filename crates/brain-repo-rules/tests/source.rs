@@ -1987,24 +1987,35 @@ fn the_debug_scan_catches_a_bare_read() {
     assert_eq!(bare_debug_reads(&unguarded).0.len(), 1);
 }
 
-/// A view's pages, scripts and styles: every file in `crates/brain/web/`.
+/// A view's pages, scripts and styles: every file under `crates/brain/web/`, walked as the dash
+/// scan in `rules.rs` walks it.
 fn view_files() -> Vec<Source> {
-    let dir = root().join("crates/brain/web");
-    let mut out: Vec<Source> = fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.is_file())
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    let root = root();
+    let mut paths = Vec::new();
+    walk(&root.join("crates/brain/web"), &mut paths);
+    paths.sort();
+    paths
+        .iter()
         .map(|p| {
-            let name = p.file_name().unwrap().to_string_lossy().into_owned();
-            src(
-                "brain",
-                &format!("crates/brain/web/{name}"),
-                &fs::read_to_string(&p).unwrap(),
-            )
+            let rel: Vec<_> = p
+                .strip_prefix(&root)
+                .unwrap()
+                .iter()
+                .map(|c| c.to_string_lossy())
+                .collect();
+            src("brain", &rel.join("/"), &fs::read_to_string(p).unwrap())
         })
-        .collect();
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    out
+        .collect()
 }
 
 /// Each way a page turns text into markup. A view sets `textContent` alone.
@@ -2016,6 +2027,8 @@ const MARKUP_WRITES: &[&str] = &[
     "createContextualFragment",
     "DOMParser",
     "srcdoc",
+    "setHTML",
+    "parseHTMLUnsafe",
 ];
 
 fn markup_writes(views: &[Source]) -> Vec<String> {
@@ -2032,7 +2045,7 @@ fn markup_writes(views: &[Source]) -> Vec<String> {
 
 /// Each way a page names something off the computer: a scheme, or `//` with none.
 const OFF_COMPUTER: &[&str] = &[
-    "http:", "https:", "ws:", "wss:", "ftp:", "\"//", "'//", "(//",
+    "http:", "https:", "ws:", "wss:", "ftp:", "\"//", "'//", "(//", "=//", "`//",
 ];
 
 fn off_computer_loads(views: &[Source]) -> Vec<String> {
@@ -2069,6 +2082,9 @@ fn the_markup_scan_catches_a_write_of_html() {
         "range.createContextualFragment(text);",
         "new DOMParser().parseFromString(text, \"text/html\");",
         "frame.srcdoc = text;",
+        "row.setHTML(text);",
+        "row.setHTMLUnsafe(text);",
+        "Document.parseHTMLUnsafe(text);",
     ] {
         assert_eq!(
             markup_writes(&[src("brain", path, planted)]).len(),
@@ -2102,6 +2118,10 @@ fn the_load_scan_catches_a_page_off_the_computer() {
         "body { background: url(//example.com/a.png); }",
         "fetch('//example.com/a');",
         "new WebSocket(\"wss://example.com\");",
+        "new WebSocket(\"ws://example.com\");",
+        "<a href=\"ftp://example.com/a\">a</a>",
+        "<script src=//example.com/a.js></script>",
+        "fetch(`//example.com/a`);",
     ] {
         assert_eq!(
             off_computer_loads(&[src("brain", path, planted)]).len(),
