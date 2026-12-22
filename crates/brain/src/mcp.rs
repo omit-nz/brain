@@ -2276,9 +2276,15 @@ mod tests {
         Config::update(&dirs, |_| Ok(Config::new(vault.clone(), "riley".into()))).unwrap();
         let now: jiff::Timestamp = "2026-12-12T15:00:00Z".parse().unwrap();
         brain_index::upgrade::ready(&dirs.data, &Vault::open(&vault).unwrap(), now).unwrap();
+        // The tool reads the day in the system's zone: the mark and the clock are put within it.
+        let start = brain_platform::clock::day_start(now, &jiff::tz::TimeZone::system());
+        let now = jiff::Timestamp::from_second(start.as_second() + 3_600).unwrap();
         let screen = brain_screen::Store::open(&dirs, &TestKey).unwrap();
         let mark = "INSERT INTO screen_marks (at, tag) VALUES (?1, NULL)";
-        screen.conn().execute(mark, [now.as_second() - 60]).unwrap();
+        screen
+            .conn()
+            .execute(mark, [start.as_second() + 60])
+            .unwrap();
         let state = State {
             ledger: Mutex::new(None),
             infer: InferClient::new(&dirs.data),

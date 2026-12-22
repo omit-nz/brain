@@ -343,6 +343,11 @@ fn a_failed_write_leaves_the_capturer_as_the_store_is() {
     f.tick(&mut window("Plan"), 120, true);
     let open = f.segments().iter().filter(|s| s.1.is_none()).count();
     assert_eq!(open, 1, "{:?}", f.segments());
+    // The stretch the failed write gave Mail was never written: no window is given it again.
+    f.tick(&mut window("Notes"), 130, true);
+    f.tick(&mut window("Mail"), 140, true);
+    let ids: Vec<i64> = f.stretch_ids().into_iter().flatten().collect();
+    assert_ne!(ids[ids.len() - 2], ids[ids.len() - 1], "{ids:?}");
 }
 
 /// Reads a sample's window, then lets `between` change the store before the write.
