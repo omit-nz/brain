@@ -368,8 +368,8 @@ impl EmbeddingProvider for SwappableEmbedder {
 }
 
 /// Makes the embedder on DirectML and swaps it in, with marks of its own beside the reranker's for
-/// `root`: a GPU that took the process down is left alone whichever model was on it. Any failure, a panic
-/// included, leaves `slot` as it was and says why.
+/// `root`: a GPU that took the process down while loading either model is left alone for both. Any
+/// failure, a panic included, leaves `slot` as it was and says why.
 pub fn run_embedder(slot: &SwappableEmbedder, root: &Path) -> anyhow::Result<()> {
     let (builder, (model, tokenizer)) = reach_then_fetch(
         root,
