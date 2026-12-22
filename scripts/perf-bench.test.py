@@ -67,8 +67,9 @@ if cmd == "init":
 if cmd == "index":
     data.mkdir(parents=True, exist_ok=True)
     held = data / "models"
-    if held.is_dir() and ((held / "coreml").exists() or any(p.is_symlink() for p in held.rglob("*"))):
-        sys.exit("models must be copies, without Core ML's")
+    gpu_own = held / "coreml", held / "directml"
+    if held.is_dir() and (any(p.exists() for p in gpu_own) or any(p.is_symlink() for p in held.rglob("*"))):
+        sys.exit("models must be copies, without the GPU's own")
     db_path = data / "cache.db"
     conn = sqlite3.connect(db_path)
     conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(title, body)")
@@ -711,6 +712,7 @@ class PerfBenchTests(unittest.TestCase):
             (models / "embed").mkdir(parents=True)
             (models / "embed" / "model.onnx").write_bytes(b"weights")
             (models / "coreml").mkdir()
+            (models / "directml").mkdir()
             rc = self.small_run(root, ["--models", str(models)], {"ORT_DYLIB_PATH": str(root / "ort")})
             self.assertEqual(rc, 0)
             rep = json.loads((root / "small.json").read_text(encoding="utf-8"))

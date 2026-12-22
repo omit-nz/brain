@@ -1695,6 +1695,26 @@ fn a_release_archive_without_its_notices_is_found() {
     }
 }
 
+/// The release's Visual C++ check reads every DLL in its lib/, so CI's run of it on a pull request
+/// is given every DLL the Windows lib/ holds: ONNX Runtime and DirectML.dll beside it.
+#[test]
+fn ci_checks_the_runtime_of_every_dll_the_windows_release_ships() {
+    let ci = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    let docs = YamlLoader::load_from_str(&ci).unwrap();
+    let run = docs[0]["jobs"]["test"]["steps"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["run"].as_str())
+        .find(|run| run.contains("scripts/windows-runtime.py"))
+        .expect("the test job runs the release's runtime check");
+    assert!(
+        run.lines().any(|l| l.trim()
+            == r#"cp "$ORT_DYLIB_PATH" "$(dirname "$ORT_DYLIB_PATH")/DirectML.dll" "$dir/lib/""#),
+        "{run}"
+    );
+}
+
 const FETCH_ORT_TEST: &str = "bash scripts/fetch-ort.test.sh";
 
 /// What lib/ stages, and that NOTICE names it, is judged by running fetch-ort.sh, in

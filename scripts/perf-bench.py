@@ -1222,9 +1222,10 @@ def bench_small_scale(brain_bin: str, notes: int, seed: int, models: Path) -> di
         held = bhome / "data" / "models"
         held.mkdir(parents=True, exist_ok=True)
         for model in models.iterdir():
-            # Core ML compiles its own copy beside the models; this run's brain makes its own.
-            # Copied, not linked: brain downloads over a file it finds missing or wrong.
-            if model.name == "coreml":
+            # A GPU's folder is its own: what it compiles or downloads there, this run's brain
+            # makes itself. Copied, not linked: brain downloads over a file it finds missing or
+            # wrong.
+            if model.name in ("coreml", "directml"):
                 continue
             copy = shutil.copytree if model.is_dir() else shutil.copy2
             copy(model, held / model.name)
