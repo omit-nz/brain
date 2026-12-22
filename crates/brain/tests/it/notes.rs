@@ -168,11 +168,17 @@ fn a_folder_with_no_indexed_note_is_refused() {
         "kiln.md",
         "/",
         "/studio",
+        "",
         "\\",
+        "\\\\",
+        "\\\\?\\",
+        "\\\\?\\studio",
         "\\studio",
     ] {
         let why = refused(&h, &["--folder", folder]);
         assert!(why.contains("no folder"), "{folder}: {why}");
+        let (said, err) = tool(&h, json!({"folder": folder}));
+        assert!(err && said.contains("no folder"), "{folder}: {said}");
     }
 }
 
