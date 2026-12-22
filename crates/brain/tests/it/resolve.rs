@@ -80,12 +80,29 @@ fn a_title_names_a_note_whatever_its_case() {
     names_the_note("heron bins");
 }
 
+/// `target` names the note at `rel` to all three verbs.
+fn names_the_note_at(rel: &str, text: &str, target: &str) {
+    let h = home(&[(rel, text)]);
+    assert_eq!(h.run(&["show", target]), text, "show {target}");
+    let said = h.run(&["--now", TODAY, "confirm", target]);
+    assert!(said.starts_with(&format!("Confirmed: {rel}.")), "{said}");
+    let written = read(&h, h.run(&["correct", target, "Tuesday now"]).trim());
+    assert!(written.contains(&format!("corrects: {ID}")), "{written}");
+}
+
 #[test]
-fn either_sigma_names_a_note() {
+fn a_plain_sigma_names_a_note_written_with_a_final_one() {
     let text = TEXT.replace("Heron Bins", "ΛΟΓΟΣ");
-    let h = home(&[("3-permanent/ΟΔΟΣ.md", &text)]);
     for target in ["3-permanent/οδοσ", "λογοσ"] {
-        assert_eq!(h.run(&["show", target]), text, "show {target}");
+        names_the_note_at("3-permanent/ΟΔΟΣ.md", &text, target);
+    }
+}
+
+#[test]
+fn a_final_sigma_names_a_note_written_with_a_plain_one() {
+    let text = TEXT.replace("Heron Bins", "λογοσ");
+    for target in ["3-permanent/οδος", "ΛΟΓΟΣ", "λογος"] {
+        names_the_note_at("3-permanent/οδοσ.md", &text, target);
     }
 }
 
