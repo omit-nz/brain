@@ -1580,6 +1580,37 @@ fn a_daemon_that_cannot_start_takes_away_a_dead_daemons_socket() {
     assert!(matches!(dial(), Err(ConnectError::NotFound)));
 }
 
+/// A dead daemon's socket goes as soon as the daemon's own lock is taken, not once another
+/// writer lets go: a session asking it meanwhile answers on its own models, not as busy.
+#[cfg(unix)]
+#[test]
+fn a_daemon_waiting_for_a_writer_takes_away_a_dead_daemons_socket() {
+    let h = Home::new();
+    h.init();
+    let data = stage_a::data(&h);
+    let dial = || ipc::connect(&data, Duration::from_secs(1), Duration::from_secs(1));
+    let first = Daemon::start(&h);
+    until("a served socket", || dial().is_ok(), || first.stderr());
+    drop(first);
+    assert!(
+        matches!(dial(), Err(ConnectError::Refused)),
+        "no socket left"
+    );
+    let _writer = brain_platform::fs::Lock::acquire(&data.join(files::WRITER_LOCK)).unwrap();
+
+    let d = Daemon::start(&h);
+    until(
+        "the wait for the writer",
+        || {
+            d.stderr()
+                .contains("waiting for another brain writer to finish")
+        },
+        || d.stderr(),
+    );
+
+    assert!(matches!(dial(), Err(ConnectError::NotFound)));
+}
+
 /// Saves a note and waits for the pass it wakes, `pass N:` in the daemon's stderr.
 fn wake_pass(h: &Home, n: u32) {
     h.put(&format!("wake-{n}.md"), "a save that wakes a pass\n");

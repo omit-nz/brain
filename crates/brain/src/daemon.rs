@@ -552,10 +552,10 @@ fn serve(
     };
     // The daemon's own first: it runs while it waits for the writer's.
     let _daemon = wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
-    let _lock = wait_for(&writer_lock(dirs))?;
     // A dead daemon's socket, beside a held lock, reads as a daemon busy for as long as this one
-    // serves nothing.
+    // serves nothing, the wait for another writer too. Only the daemon lock's holder serves one.
     let _ = ipc::clear(&dirs.data);
+    let _lock = wait_for(&writer_lock(dirs))?;
     // A vault on a disk not yet mounted at login is waited for, not exited on, so launchd never
     // restarts the daemon into the same failure every few seconds.
     let root = Config::load(dirs)?.vault;
