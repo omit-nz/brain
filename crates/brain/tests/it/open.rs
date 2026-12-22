@@ -602,6 +602,25 @@ fn brain_open_says_why_views_are_off() {
     assert!(!words.contains("could not open your browser"), "{words}");
 }
 
+/// A launch file that cannot be written is one open that failed, not views that are off.
+#[test]
+fn brain_open_says_why_a_launch_file_could_not_be_written() {
+    let h = Home::new();
+    let d = Daemon::start(&h);
+    crate::daemon::port_of(&h, &d);
+    let web = h.home.path().join("data/web");
+    fs::write(&web, "a file where the folder goes").unwrap();
+    let out = open(&h, &["status"], 300, &[]);
+    let words = said(&out);
+    assert!(!out.status.success(), "{words}");
+    assert!(
+        words.contains("brain could not open its status page: its launch file"),
+        "{words}"
+    );
+    assert!(words.contains(web.to_str().unwrap()), "{words}");
+    assert!(!words.contains("views are off"), "{words}");
+}
+
 /// A daemon waiting for setup looks for an update once, not at every look for a config.
 #[cfg(unix)]
 #[test]

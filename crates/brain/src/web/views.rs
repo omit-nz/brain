@@ -108,7 +108,7 @@ fn launch(launcher: &Launcher, view: &str, file: bool) -> Value {
     }
     // The answer names the file, which a path that is not UTF-8 cannot be in JSON.
     if file && launcher.data.to_str().is_none() {
-        return json!({ "off": "the data folder's path is not UTF-8" });
+        return json!({ "failed": "the data folder's path is not UTF-8" });
     }
     let (code, id) = launcher.store.code();
     if !file {
@@ -120,7 +120,13 @@ fn launch(launcher: &Launcher, view: &str, file: bool) -> Value {
             launcher.store.keep_file(&id, path.clone());
             json!({ "port": port, "file": path, "id": id })
         }
-        Err(e) => json!({ "off": format!("the launch file could not be written: {e}") }),
+        // The views are on: this one open failed, and says where.
+        Err(e) => json!({
+            "failed": format!(
+                "its launch file could not be written in {}: {e}",
+                launcher.data.join(LAUNCH_DIR).display()
+            )
+        }),
     }
 }
 

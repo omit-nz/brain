@@ -95,6 +95,9 @@ fn asked(
     if let Some(why) = answer["off"].as_str() {
         bail!("brain's views are off: {why}");
     }
+    if let Some(why) = answer["failed"].as_str() {
+        bail!("brain could not open its {view} page: {why}");
+    }
     if answer.get("unknown").is_some() {
         bail!("brain has no page named {view}");
     }

@@ -23,6 +23,8 @@ const SESSION_IDLE: SignedDuration = SignedDuration::from_hours(8);
 /// The most live sessions; the oldest ends to make room.
 const SESSIONS: usize = 8;
 /// The real time after which a code is ended, whatever the clock says.
+/// The most codes held at once, spent ones counted; past it the oldest goes with its file.
+const CODES: usize = 16;
 const CODE_WAIT: Duration = Duration::from_secs(61);
 
 /// `bytes` from the system's generator, as lowercase hex.
@@ -139,12 +141,20 @@ impl Store {
         let code = random_hex(32);
         let id = random_hex(16);
         let made = self.clock.now();
-        self.held().codes.push(Code {
+        let mut held = self.held();
+        // A dropped code gives no session; its timer then finds nothing to end.
+        if held.codes.len() >= CODES
+            && let Some(file) = held.codes.remove(0).file
+        {
+            held.remove(file);
+        }
+        held.codes.push(Code {
             secret: Some(code.clone()),
             id: id.clone(),
             made,
             file: None,
         });
+        drop(held);
         self.made.fetch_add(1, Ordering::SeqCst);
         let (store, ending) = (Arc::clone(self), id.clone());
         let _ = std::thread::Builder::new()

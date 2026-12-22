@@ -1016,6 +1016,26 @@ fn a_ninth_session_ends_the_oldest() {
     }
 }
 
+/// Past 16 codes held, spent ones counted, the oldest goes with its launch file.
+#[test]
+fn a_seventeenth_code_ends_the_oldest() {
+    let v = viewed();
+    let codes: Vec<(String, std::path::PathBuf)> = (0..17).map(|_| opened(&v)).collect();
+    let (first, first_file) = &codes[0];
+    assert!(
+        !first_file.exists(),
+        "the oldest code's launch file is still there"
+    );
+    assert_eq!(spend(&v, first), Err(401));
+    assert!(codes[16].1.exists());
+    assert!(spend(&v, &codes[16].0).is_ok());
+    // A spent code counts: one more drops the second, and the last still works.
+    let (_, file) = opened(&v);
+    assert!(!codes[1].1.exists());
+    assert_eq!(spend(&v, &codes[1].0), Err(401));
+    assert!(file.exists());
+}
+
 #[test]
 fn alive_answers_the_proof_only_to_a_live_session() {
     let v = viewed();
@@ -1194,7 +1214,8 @@ fn a_launch_file_that_cannot_be_written_says_why_and_no_code() {
     let v = viewed();
     std::fs::write(v.data.path().join("web"), "a file where the folder goes").unwrap();
     let answer = control(&v, r#"{"open":"status"}"#);
-    assert!(answer["off"].is_string(), "{answer}");
+    assert!(answer["failed"].is_string(), "{answer}");
+    assert!(answer.get("off").is_none(), "the views are on: {answer}");
     let said = answer.to_string();
     assert!(!said.contains("#c="), "{said}");
     let hex_run = said
@@ -1218,7 +1239,7 @@ fn open_in_a_folder_that_is_not_utf8_says_why() {
     let ask = |message: &str| -> serde_json::Value {
         serde_json::from_slice(&brain::web::answer_control(message.as_bytes(), &launcher)).unwrap()
     };
-    assert!(ask(r#"{"open":"status"}"#)["off"].is_string());
+    assert!(ask(r#"{"open":"status"}"#)["failed"].is_string());
     assert_eq!(v.launcher.store.codes_made(), 0);
     assert!(ask(r#"{"views":null}"#)["port"].is_u64());
 }
