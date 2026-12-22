@@ -1062,7 +1062,10 @@ fn rebuild(data: &Path, path: &Path) -> anyhow::Result<bool> {
     }
     let kept = (1..)
         .map(|n| archive.join(format!("{name}{}{n}", files::BEFORE_REBUILD)))
-        .find(|kept| !kept.exists())
+        // A link holds its name too, whether or not it leads anywhere.
+        .find(|kept| {
+            fs::symlink_metadata(kept).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        })
         .context("a free number")?;
     db::copy_pages(path, &kept)?;
     if let Err(e) = reindex() {

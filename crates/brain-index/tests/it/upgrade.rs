@@ -3270,6 +3270,33 @@ fn out_of_step_store(f: &Fixture) -> PathBuf {
     path
 }
 
+/// A name in the archive is taken whatever it is, a link to nothing too: the copy from before
+/// a rebuild goes to the next number, and the link stays as it was.
+#[cfg(unix)]
+#[test]
+fn a_copy_from_before_a_rebuild_takes_no_name_a_link_holds() {
+    let f = Fixture::new();
+    out_of_step_store(&f);
+    let archive = data_file(&f, files::LEGACY_ARCHIVE);
+    fs::create_dir_all(&archive).unwrap();
+    let link = archive.join(format!("{}.before-rebuild-1", files::STORE));
+    std::os::unix::fs::symlink(f.data.path().join("nowhere"), &link).unwrap();
+
+    start(&f);
+
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(
+        archive
+            .join(format!("{}.before-rebuild-2", files::STORE))
+            .is_file()
+    );
+}
+
 /// Nothing was mended, so there is no rebuild to tell of and no copy from before one.
 #[test]
 fn a_rebuild_that_does_not_mend_keeps_no_copy_and_says_nothing() {
