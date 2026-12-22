@@ -6,19 +6,6 @@ use brain_tray::{Controller, FLASH, LIMIT, Tray};
 
 use super::{Stub, lines, stub, words};
 
-/// Ticks for `time` and returns what the icon and menu were told to do.
-fn watch(tray: &mut Tray, time: Duration) -> Vec<Step> {
-    let end = Instant::now() + time;
-    let mut steps = Vec::new();
-    while Instant::now() < end {
-        match tray.tick() {
-            Step::Stay => std::thread::sleep(Duration::from_millis(10)),
-            step => steps.push(step),
-        }
-    }
-    steps
-}
-
 #[test]
 fn a_taken_shortcut_is_said_once_and_the_menu_item_still_marks() {
     let brain: &'static Stub = Box::leak(Box::new(stub("on\n")));
@@ -32,14 +19,15 @@ fn a_taken_shortcut_is_said_once_and_the_menu_item_still_marks() {
     tray.shortcut(Shortcut::Taken);
     tray.shortcut(Shortcut::Taken);
     assert_eq!(said(&tray), 1, "before the first answer");
-    watch(&mut tray, Duration::from_millis(300));
+    until(&mut tray, |step| matches!(step, Step::Show(_)));
     assert_eq!(said(&tray), 1, "after the menu was read");
     let (_, mark) = lines(tray.menu(), "")
         .into_iter()
         .find(|(w, _)| w == "Mark this moment")
         .unwrap();
     tray.clicked(&mark);
-    watch(&mut tray, Duration::from_millis(300));
+    until(&mut tray, |_| !brain.ran.lock().unwrap().is_empty());
+    until(&mut tray, |step| matches!(step, Step::Show(_)));
     assert_eq!(*brain.ran.lock().unwrap(), ["screen mark"]);
     assert_eq!(said(&tray), 1, "after the next read");
 }
@@ -65,8 +53,8 @@ fn a_mark_flashes_a_tick_and_a_gated_mark_a_cross() {
         let brain: &'static Stub = Box::leak(Box::new(brain));
         let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, flash);
         tray.pressed();
-        assert_eq!(face(&mut tray), want);
         let flashed = Instant::now();
+        assert_eq!(face(&mut tray), want);
         assert_eq!(face(&mut tray), Face::Ring);
         assert!(flashed.elapsed() >= flash);
     }
@@ -81,7 +69,7 @@ fn a_session_with_no_shortcut_says_so_once() {
     ] {
         let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
         tray.shortcut(got);
-        watch(&mut tray, Duration::from_millis(300));
+        until(&mut tray, |step| matches!(step, Step::Show(_)));
         let said = tray.menu().iter();
         assert_eq!(said.filter(|e| **e == Entry::Text(note.into())).count(), 1);
     }
