@@ -215,6 +215,15 @@ fn a_task_is_asked_after_on_a_thread_com_already_has() {
     assert!(!asked.join().unwrap().unwrap());
 }
 
+/// A task that cannot be asked after is not taken for one that stopped. No task may have `<` in
+/// its name.
+#[cfg(windows)]
+#[test]
+fn a_name_task_scheduler_refuses_is_said() {
+    let said = brain_platform::service::task_runs("brain<test").unwrap_err();
+    assert!(said.to_string().contains("brain<test"), "{said}");
+}
+
 /// A task of its own on the real Task Scheduler, through a start `IgnoreNew` refuses and its end.
 /// Run it by hand, signed in to a desktop.
 #[cfg(windows)]
