@@ -1323,7 +1323,12 @@ fn past_sessions_hold_back_the_tag_and_the_company_search_private_notes() {
         ],
     );
     h.share_all();
-    let mut s = Serving::start(&h, &["--url", PUBLIC], &[("ORT_DYLIB_PATH", &ort)], READY);
+    // Run from inside a session, which is no app's own and so is searched for each.
+    let env = [
+        ("ORT_DYLIB_PATH", ort.as_str()),
+        ("CLAUDE_CODE_SESSION_ID", "s2"),
+    ];
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &env, READY);
     let token = s.sign_in();
     let asked = json!({"query": "where is the celadon glaze kept"});
     let found = s.call(&token, "search_my_brain", asked.clone());
@@ -1396,9 +1401,10 @@ fn saving_is_served_only_once_turned_on() {
     assert!(saved.starts_with("Saved to the inbox:"), "{saved}");
 }
 
-/// Claude asks `server/discover` first and keeps no session, as the 2026-07-28 protocol has it.
+/// Claude asks `server/discover` first, or `initialize` where it knows no newer protocol: one
+/// address answers both, in plain JSON and with no stream to open.
 #[test]
-fn the_newest_protocol_is_answered_without_a_session() {
+fn both_protocols_are_answered_in_json_and_no_stream_is_opened() {
     let h = gardened();
     let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
     let token = s.sign_in();
@@ -1407,21 +1413,238 @@ fn the_newest_protocol_is_answered_without_a_session() {
         "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
         "io.modelcontextprotocol/clientCapabilities": {},
     });
-    let (_, found) = s.rpc_as(
-        &token,
-        "2026-07-28",
-        "server/discover",
-        json!({"_meta": meta}),
-    );
+    let hello = json!({
+        "protocolVersion": "2025-11-25",
+        "capabilities": {},
+        "clientInfo": {"name": "test", "version": "1"},
+    });
+    let ask = |version: &str, method: &str, params: Value| -> Value {
+        let r = (s.http.post(format!("{}/mcp", s.local)))
+            .bearer_auth(&token)
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", version)
+            .header("mcp-method", method)
+            .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
+            .send()
+            .unwrap();
+        assert_eq!(r.status(), 200, "{method}");
+        assert_eq!(r.headers()["content-type"], "application/json", "{method}");
+        r.json().unwrap()
+    };
+    let found = ask("2026-07-28", "server/discover", json!({"_meta": meta}));
     let versions = found["result"]["supportedVersions"].as_array();
     assert!(
         versions.is_some_and(|v| v.contains(&json!("2026-07-28"))),
         "{found}"
     );
-    let (_, listed) = s.rpc_as(&token, "2026-07-28", "tools/list", json!({"_meta": meta}));
+    let listed = ask("2026-07-28", "tools/list", json!({"_meta": meta}));
     assert_eq!(
         listed["result"]["tools"].as_array().map(Vec::len),
         Some(3),
         "{listed}"
     );
+    let opened = ask("2025-11-25", "initialize", hello);
+    assert_eq!(opened["result"]["protocolVersion"], "2025-11-25");
+    let r = (s.http.get(format!("{}/mcp", s.local)))
+        .bearer_auth(&token)
+        .header("accept", "text/event-stream")
+        .send()
+        .unwrap();
+    assert_eq!(r.status(), 405);
+}
+
+/// An address is copied and logged, so a token in one opens nothing.
+#[test]
+fn a_token_in_the_query_string_is_refused() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let token = s.sign_in();
+    for name in ["access_token", "token"] {
+        let r = (s.http.post(format!("{}/mcp?{name}={token}", s.local)))
+            .header("accept", "application/json, text/event-stream")
+            .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}))
+            .send()
+            .unwrap();
+        assert_eq!(r.status(), 401, "{name}");
+        let asks = r.headers()["www-authenticate"].to_str().unwrap();
+        assert!(asks.contains("resource_metadata="), "{asks}");
+    }
+}
+
+/// The tag is read from the note as it is now, not as the last index pass saw it.
+#[test]
+fn a_note_tagged_since_the_last_index_pass_is_held_back() {
+    let h = gardened();
+    let due =
+        "---\nowner: riley\nreview: 2020-01-01\n---\n# Kelp mix\n\nThe tomato beds are fed kelp.\n";
+    h.put("kelp.md", due);
+    h.run(&["index"]);
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let token = s.sign_in();
+    let asked = || s.call(&token, "search_my_brain", json!({"query": "tomato kelp"}));
+    assert!(s.call(&token, "due", json!({})).contains("kelp.md"));
+    assert!(asked().contains("kelp.md"));
+    h.put(
+        "kelp.md",
+        &due.replace("---\nowner", "---\ntags: [no-ai]\nowner"),
+    );
+    let said = s.call(&token, "due", json!({}));
+    assert!(!said.to_lowercase().contains("kelp"), "{said}");
+    let said = asked();
+    assert!(!said.to_lowercase().contains("kelp"), "{said}");
+}
+
+/// A note that is gone has no text left to read for the tag, so an app is told of none.
+#[test]
+fn a_lost_note_is_not_named_to_a_signed_in_app() {
+    let h = gardened();
+    h.put(
+        "gate.md",
+        "---\nowner: riley\nconfirmed: 2026-11-01\nreview: 2027-01-01\n---\nthe gate code is behind the mailbox\n",
+    );
+    h.run(&["index"]);
+    std::fs::remove_file(h.vault.path().join("gate.md")).unwrap();
+    h.run(&["index"]);
+    h.run(&["index"]);
+    assert!(h.run(&["due"]).contains("brain lost track of gate.md"));
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let token = s.sign_in();
+    let said = s.call(&token, "due", json!({}));
+    assert!(!said.contains("gate") && !said.contains("lost"), "{said}");
+}
+
+/// Whatever state brain is in, a reply names no tool the app was not given, and never says to
+/// reload MCP servers, which no app elsewhere can do for this computer.
+#[test]
+fn no_reply_names_a_tool_the_app_does_not_have() {
+    let tools = [
+        "search_my_brain",
+        "search_company",
+        "due",
+        "capture",
+        "correct",
+    ];
+    for writes in [false, true] {
+        let h = gardened();
+        let mut all = super::mcp::Mcp::start(&h).request("tools/list", json!({}));
+        let all: Vec<String> = (all["result"]["tools"].take().as_array().unwrap().iter())
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        assert!(all.len() > 15 && tools.iter().all(|t| all.iter().any(|a| a == t)));
+        let given = &tools[..if writes { 5 } else { 3 }];
+        let args: &[&str] = if writes {
+            &["--url", PUBLIC, "--writes"]
+        } else {
+            &["--url", PUBLIC]
+        };
+        let mut s = Serving::start(&h, args, &[], READY);
+        let token = s.sign_in();
+        // Every reply of every tool: what it finds, what it does not, and what it refuses.
+        let replies = |state: &str| -> String {
+            let long = "x".repeat(2_001);
+            let mut said = Vec::new();
+            for (tool, args) in [
+                ("search_my_brain", json!({"query": "watering tomato beds"})),
+                (
+                    "search_my_brain",
+                    json!({"query": "wifi", "include_rooms": true}),
+                ),
+                ("search_my_brain", json!({"query": long})),
+                ("search_company", json!({"query": "watering tomato beds"})),
+                ("due", json!({})),
+                ("due", json!({"within_days": 365})),
+                (
+                    "capture",
+                    json!({"text": "Water the beans on Fridays.", "title": "Beans"}),
+                ),
+                (
+                    "correct",
+                    json!({"target": "watering.md", "correction": "On Mondays."}),
+                ),
+                (
+                    "correct",
+                    json!({"target": "nothing.md", "correction": "x"}),
+                ),
+            ] {
+                if given.contains(&tool) {
+                    let said_now = s.call(&token, tool, args);
+                    said.push(format!("{state}, {tool}: {said_now}"));
+                }
+            }
+            said.join("\n")
+        };
+        let hello = json!({
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"},
+        });
+        let mut said = vec![
+            s.rpc(&token, "initialize", hello).to_string(),
+            s.rpc(&token, "tools/list", json!({})).to_string(),
+        ];
+        let stopped = replies("daemon stopped");
+        let only = "brain's background updating is not running, so notes added or changed since the last index may be missing or out of date here. Say so in plain words if it could affect your answer.\n";
+        assert!(
+            stopped.contains(&format!("daemon stopped, search_my_brain: {only}")),
+            "{stopped}"
+        );
+        said.push(stopped);
+
+        let config = h.home.path().join("config/config.toml");
+        let kept = std::fs::read_to_string(&config).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let vault = h.vault.path().to_str().unwrap();
+        assert!(kept.contains(vault), "{kept}");
+        let moved = kept.replace(vault, other.path().to_str().unwrap());
+        std::fs::write(&config, moved).unwrap();
+        let rebuilding = replies("another vault");
+        assert!(rebuilding.contains("has to be rebuilt"), "{rebuilding}");
+        said.push(rebuilding);
+        std::fs::write(&config, &kept).unwrap();
+
+        let record = h.home.path().join("data").join(brain_index::files::BRAIN);
+        let change = |sql: &str| {
+            let record = rusqlite::Connection::open(&record).unwrap();
+            assert_eq!(record.execute(sql, []).unwrap(), 1);
+        };
+        change(
+            "INSERT INTO schema_migrations (namespace, id, applied_at) VALUES ('store', '9999_future', '2026-12-11T00:00:00Z')",
+        );
+        let newer = replies("a newer brain");
+        assert!(
+            newer.contains("so brain remote on needs restarting there"),
+            "{newer}"
+        );
+        said.push(newer);
+        change("DELETE FROM schema_migrations WHERE id = '9999_future'");
+        change(
+            "DELETE FROM schema_migrations WHERE rowid = (SELECT max(rowid) FROM schema_migrations WHERE namespace = 'store')",
+        );
+        let behind = replies("record behind");
+        assert!(
+            behind.contains("needs to update its record of your notes"),
+            "{behind}"
+        );
+        said.push(behind);
+
+        std::fs::remove_file(&config).unwrap();
+        let gone = replies("no config");
+        assert!(gone.contains("no longer set up"), "{gone}");
+        said.push(gone);
+
+        for said in said {
+            assert!(!said.to_lowercase().contains("reload"), "{said}");
+            for name in all.iter().filter(|n| !given.contains(&n.as_str())) {
+                // A name that is a plain word is a tool's only where it is said as one.
+                let named = if name.contains('_') {
+                    said.contains(name.as_str())
+                } else {
+                    ["call ", "use ", "offer ", "`", "/brain:"]
+                        .iter()
+                        .any(|before| said.contains(&format!("{before}{name}")))
+                };
+                assert!(!named, "{name}: {said}");
+            }
+        }
+    }
 }
