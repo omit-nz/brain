@@ -1083,9 +1083,12 @@ impl App {
             Ok(body) => body,
             Err((status, said)) => return closing(status, said),
         };
-        self.mcp
+        let mut r = (self.mcp)
             .handle(Request::from_parts(parts, Full::new(body)), app)
-            .await
+            .await;
+        r.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        r
     }
 
     fn register(&self, body: &[u8]) -> Response<Body> {
