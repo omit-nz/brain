@@ -1,0 +1,82 @@
+//! A request, checked and answered, against the storage of one log.
+
+pub mod access;
+pub mod cut;
+pub mod entries;
+pub mod removed;
+
+use brain_wire::{Id, Request, Response};
+use sha2::{Digest, Sha256};
+
+use crate::route::Route;
+use crate::sql::{Result, Sql};
+
+/// A blob to put in R2 under `key()`. The hash is made from the bytes when the blob is built, so
+/// the key and the bytes cannot disagree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blob {
+    org: Id,
+    sha256: [u8; 32],
+    bytes: Vec<u8>,
+}
+
+impl Blob {
+    pub fn new(org: Id, bytes: Vec<u8>) -> Self {
+        Blob {
+            org,
+            sha256: Sha256::digest(&bytes).into(),
+            bytes,
+        }
+    }
+
+    pub fn org(&self) -> Id {
+        self.org
+    }
+
+    pub fn sha256(&self) -> [u8; 32] {
+        self.sha256
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// `o/{org}/b/{sha256}`, both in lowercase hex, so one organisation's blobs can be counted and
+    /// deleted by their prefix.
+    pub fn key(&self) -> String {
+        let hash: String = self.sha256.iter().map(|b| format!("{b:02x}")).collect();
+        format!("o/{}/b/{hash}", self.org.hex())
+    }
+}
+
+/// What the shell does next with a request the library has judged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Then {
+    Reply(Response),
+    /// Put these in R2, then `record_blobs` and reply.
+    PutBlobs(Vec<Blob>),
+    /// Read these R2 keys and reply with what is there.
+    GetBlobs(Vec<String>),
+    /// Accept the WebSocket.
+    Socket,
+}
+
+/// `creator_is_team_admin` is what the shell asked the team object (through `is_admin`) before a
+/// log's first commit. For the team log itself it is true, and only "the signer is Admin in the
+/// commit's own list" applies.
+pub fn handle(
+    db: &dyn Sql,
+    now_ms: u64,
+    route: &Route,
+    req: &Request,
+    creator_is_team_admin: bool,
+) -> Result<Then> {
+    let _ = (db, now_ms, route, req, creator_is_team_admin);
+    todo!("Task 5")
+}
+
+/// Records that the log holds these blobs, once R2 has them.
+pub fn record_blobs(db: &dyn Sql, hashes: &[[u8; 32]]) -> Result<()> {
+    let _ = (db, hashes);
+    todo!("Task 5")
+}

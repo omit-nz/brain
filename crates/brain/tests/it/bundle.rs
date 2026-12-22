@@ -38,6 +38,7 @@ fn program_is_the_root_binary_without_one() {
 
 /// A program refuses a `Brain.app` that is a link, so a planted link cannot point brain's own
 /// path at another folder's binary.
+// Unix only: a Windows release holds no Brain.app, and making a link there needs a privilege.
 #[cfg(unix)]
 #[test]
 fn program_refuses_a_bundle_that_is_a_link() {

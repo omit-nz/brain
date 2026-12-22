@@ -43,7 +43,7 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
-use crate::{gaps, hours_bridge, hours_cmd, plugin, slips, usage};
+use crate::{gaps, hours_bridge, hours_cmd, plugin, scheduled, slips, usage};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -58,6 +58,10 @@ const RETRY: Duration = Duration::from_secs(6);
 /// rename) is one pass. It counts from the first event and never waits for quiet: a longer one
 /// only delays every save. What a pass catches halfway, the event of the next step puts right.
 const DEBOUNCE: Duration = Duration::from_millis(50);
+/// How long the watcher has to report a save a pass found first, before it is judged deaf. It
+/// holds a save for `DEBOUNCE`, so a shorter wait would judge one that hears.
+const JUDGED_AFTER: Duration = Duration::from_millis(200);
+const _: () = assert!(JUDGED_AFTER.as_millis() > DEBOUNCE.as_millis());
 /// After a pass first misses a note, or fails, the next one, which would call it gone and purge
 /// it, waits this long: a sync or an editor putting it back must not lose to another file's save.
 const MISSED_HOLD: Duration = Duration::from_secs(1);
@@ -71,6 +75,8 @@ const REQUESTS_EVERY: Duration = Duration::from_secs(1);
 const BATCH_APART: Duration = Duration::from_secs(1);
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 const BRIDGE_EVERY: Duration = Duration::from_secs(3600);
+/// How often held room posts are looked at.
+const SCHEDULED_EVERY: Duration = Duration::from_secs(30);
 
 pub fn writer_lock(dirs: &Dirs) -> PathBuf {
     dirs.data.join(brain_index::files::WRITER_LOCK)
@@ -641,6 +647,11 @@ fn serve(
     let mut mark_said = None;
     let mut next_sessions = Instant::now();
     let mut sessions_said = HashSet::new();
+    // Wall clock decides what is due; this is only how often to look, so a sleep makes a post
+    // late by at most one look once the machine wakes.
+    let scheduled_every = test_ms("BRAIN_TEST_SCHEDULED_EVERY_MS").unwrap_or(SCHEDULED_EVERY);
+    let mut next_scheduled = Instant::now();
+    let mut scheduled_said = None;
     let mut next = Instant::now();
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
@@ -750,17 +761,14 @@ fn serve(
                     // what was saved while it opened.
                     if found && !led_by_event && was_open {
                         // A save made while the pass ran is found by it before its event is read,
-                        // so what is queued says whether the watcher is deaf. The watcher holds
-                        // a save for `DEBOUNCE` first, and an error of its own says nothing.
+                        // so what comes next says whether the watcher is deaf.
                         if cfg!(debug_assertions)
                             && std::env::var_os("BRAIN_TEST_WATCH_ERROR").is_some()
                         {
                             let error = notify::Error::generic("a watcher error");
                             let _ = tx.send(Err(vec![error]));
                         }
-                        std::thread::sleep(4 * DEBOUNCE);
-                        take_queued(&rx, &mut events);
-                        if !events.iter().any(|e| e.is_ok() && matters(&vault.root, e)) {
+                        if !reports_within(JUDGED_AFTER, &vault.root, &rx, &mut events) {
                             eprintln!(
                                 "{}",
                                 terminal(
@@ -937,6 +945,15 @@ fn serve(
                 &dirs.data, provider, scorer, waiting, clock, scores,
             ));
         }
+        // While the vault is away too: a post due then is held with why.
+        if Instant::now() >= next_scheduled {
+            let said = post_scheduled(dirs, &vault.root, &**clock);
+            if said.is_some() && said != scheduled_said {
+                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
+            }
+            scheduled_said = said;
+            next_scheduled = Instant::now() + scheduled_every;
+        }
         if last_slips.is_none_or(|t: Instant| t.elapsed() >= slips_every)
             && slipping.as_ref().is_none_or(JoinHandle::is_finished)
         {
@@ -956,6 +973,7 @@ fn serve(
                 .min(followed.unwrap_or_default())
                 .min(asked.unwrap_or_default())
                 .min(next_sessions.saturating_duration_since(Instant::now()))
+                .min(next_scheduled.saturating_duration_since(Instant::now()))
                 .min(slipped.unwrap_or(Duration::MAX))
         };
         // `tx` is held above, so the channel only ever times out.
@@ -969,6 +987,7 @@ fn serve(
                 usage::count(&dirs.data, clock.today(), Event::ErrorWatch, None);
             }
             if matters(&vault.root, event) {
+                say(&woken_lines(event));
                 due = true;
                 heard = true;
                 routine = false;
@@ -982,6 +1001,28 @@ fn take_queued(rx: &Receiver<DebounceEventResult>, events: &mut Vec<DebounceEven
     events.extend(rx.try_iter());
     if deaf_watch() {
         events.retain(Result::is_err);
+    }
+}
+
+/// Whether the watcher reports a save under `root` within `wait`. Returns as soon as it does. What
+/// it sends goes onto `events`, and an error of its own is no report.
+fn reports_within(
+    wait: Duration,
+    root: &Path,
+    rx: &Receiver<DebounceEventResult>,
+    events: &mut Vec<DebounceEventResult>,
+) -> bool {
+    let deadline = Instant::now() + wait;
+    loop {
+        take_queued(rx, events);
+        if events.iter().any(|e| e.is_ok() && matters(root, e)) {
+            return true;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Ok(event) = rx.recv_timeout(left) else {
+            return false;
+        };
+        events.push(event);
     }
 }
 
@@ -1138,11 +1179,73 @@ fn open_watch(
                 .with_event_kinds(EventKindMask::CORE)
                 .with_follow_symlinks(false),
         );
+    let heard = move |result: DebounceEventResult| {
+        let lines = heard_lines(&result);
+        // Sent first, so a test that reads the line knows the loop has the report.
+        let _ = tx.send(result);
+        say(&lines);
+    };
     let mut watcher = notify_debouncer_full::new_debouncer_opt::<_, notify::RecommendedWatcher, _>(
-        config, tx, NoCache,
+        config, heard, NoCache,
     )?;
     watcher.watch(root, RecursiveMode::Recursive)?;
     Ok(watcher)
+}
+
+// What a test asks a debug build to say of its watcher. A release build says nothing, and holds
+// none of the words.
+
+/// One line for each path of each event in `result`, whether or not it matters, with how long the
+/// debouncer held it.
+#[cfg(debug_assertions)]
+fn heard_lines(result: &DebounceEventResult) -> Vec<String> {
+    if std::env::var_os("BRAIN_TEST_SAY_REPORTS").is_none() {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    for event in result.iter().flatten() {
+        let held = event.time.elapsed().as_millis();
+        for path in &event.paths {
+            lines.push(format!("reported after {held} ms: {}", path.display()));
+        }
+    }
+    lines
+}
+
+/// One line for a report the loop woke for: how long after the debouncer first had it, and every
+/// path in it, whether or not that path matters.
+#[cfg(debug_assertions)]
+fn woken_lines(result: &DebounceEventResult) -> Vec<String> {
+    if std::env::var_os("BRAIN_TEST_SAY_REPORTS").is_none() {
+        return Vec::new();
+    }
+    let events: Vec<_> = result.iter().flatten().collect();
+    let waited = events.iter().map(|e| e.time.elapsed().as_millis()).max();
+    let paths: Vec<String> = events
+        .iter()
+        .flat_map(|e| &e.paths)
+        .map(|p| p.display().to_string())
+        .collect();
+    waited
+        .map(|ms| format!("woken after {ms} ms by {}", paths.join(" | ")))
+        .into_iter()
+        .collect()
+}
+
+#[cfg(not(debug_assertions))]
+fn heard_lines(_: &DebounceEventResult) -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(not(debug_assertions))]
+fn woken_lines(_: &DebounceEventResult) -> Vec<String> {
+    Vec::new()
+}
+
+fn say(lines: &[String]) {
+    for line in lines {
+        eprintln!("{}", terminal(line));
+    }
 }
 
 /// One pass of hours' bridge beside the daemon's loop, on its own read of the notes folder: over
@@ -1200,6 +1303,28 @@ fn recheck(
             Err(e) => eprintln!("{}", terminal(&format!("recheck failed: {e:#}"))),
         }
     })
+}
+
+/// One look for held room posts that are due. What failed as a whole is returned, to be said
+/// once; a post that fails is said by `scheduled::fire` itself.
+fn post_scheduled(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> Option<String> {
+    let fired = Config::load(dirs).and_then(|config| {
+        scheduled::fire(
+            &dirs.data,
+            root,
+            &config,
+            clock.now(),
+            &jiff::tz::TimeZone::system(),
+        )
+    });
+    match fired {
+        Ok(0) => None,
+        Ok(n) => {
+            eprintln!("scheduled posts: {n} posted");
+            None
+        }
+        Err(e) => Some(format!("scheduled posts: {e:#}")),
+    }
 }
 
 /// Raises the asks nobody was shown beside the daemon's loop: a tick reads a week of rooms and
@@ -1391,6 +1516,36 @@ mod tests {
             event,
             std::time::Instant::now(),
         )])
+    }
+
+    /// The wait is a minute, so only a report that is never read can miss it.
+    #[test]
+    fn a_report_still_on_its_way_is_waited_for() {
+        let (tx, rx) = mpsc::channel();
+        let sending = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            tx.send(Err(vec![notify::Error::generic("a watcher error")]))
+                .unwrap();
+            tx.send(saved("a.md")).unwrap();
+            tx
+        });
+        let mut events = Vec::new();
+        let minute = Duration::from_secs(60);
+        assert!(reports_within(minute, Path::new("/v"), &rx, &mut events));
+        assert_eq!(events.len(), 2, "what was read is kept for the loop");
+        drop(sending.join().unwrap());
+    }
+
+    #[test]
+    fn a_silent_watcher_or_one_with_only_an_error_reports_nothing() {
+        let (tx, rx) = mpsc::channel();
+        let mut events = Vec::new();
+        let wait = Duration::from_millis(1);
+        assert!(!reports_within(wait, Path::new("/v"), &rx, &mut events));
+        tx.send(Err(vec![notify::Error::generic("a watcher error")]))
+            .unwrap();
+        assert!(!reports_within(wait, Path::new("/v"), &rx, &mut events));
+        assert_eq!(events.len(), 1);
     }
 
     #[test]
