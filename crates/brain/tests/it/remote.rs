@@ -808,6 +808,8 @@ fn a_sign_in_goes_back_only_to_an_allowed_app_and_only_with_the_code_on_screen()
     denied.push(("answer", "deny".into()));
     let back = location_query(&s.post_form("/authorize", &denied));
     assert_eq!(back["error"], "access_denied");
+    assert_eq!(back["state"], "the-apps-state");
+    assert_eq!(back["iss"], PUBLIC);
     assert!(!back.contains_key("code"));
 
     // The code typed is used up, and the next is printed.
