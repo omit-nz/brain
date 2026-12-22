@@ -1,5 +1,5 @@
 //! The owner pass: each folder log this owner computer administers is brought in step with the
-//! team log, one change a commit.
+//! team log, one change a commit, and every removal in one.
 
 use std::cell::Cell;
 
@@ -12,11 +12,10 @@ use crate::log::{self, Relay, Roster, SyncError};
 /// How many times one log's pass pulls again after the relay says it moved on.
 const MOST_CONFLICTS: u32 = 5;
 
-/// One change the owner pass makes to a folder.
+/// One commit the owner pass makes to a folder.
 struct Plan {
-    op: FolderOp,
-    /// Who is new to the folder's key.
-    to: Vec<WrapPublic>,
+    /// Each operation with who is new to the folder's key by it.
+    ops: Vec<(Op, Vec<WrapPublic>)>,
     /// A removal, which rotates the folder's key in the same commit.
     rotate: bool,
 }
@@ -27,36 +26,43 @@ fn is_listed(m: &Member) -> bool {
 
 fn grant(device: &Device, right: Held, held: Option<&Member>) -> Plan {
     let new = !held.is_some_and(is_listed);
+    let op = FolderOp::Grant {
+        member: member(device, right),
+    };
+    let to = if new {
+        vec![device.wrap.clone()]
+    } else {
+        Vec::new()
+    };
     Plan {
-        op: FolderOp::Grant {
-            member: member(device, right),
-        },
-        to: if new {
-            vec![device.wrap.clone()]
-        } else {
-            Vec::new()
-        },
+        ops: vec![(Op::Folder(op), to)],
         rotate: false,
     }
 }
 
-/// The next change `folder` needs to match `team`, or none. Removed computers go first, then the
-/// team's kit, then each owner computer as an admin, then each member's computer: one never listed
-/// is granted where another of that person's is listed, and an admin right is lowered to writing.
-/// A computer revoked from the folder alone stays out.
+/// The next commit `folder` needs to match `team`, or none. Removed computers go first, all in one
+/// so that none of them is given the key that shuts out another, then the team's kit, then each
+/// owner computer as an admin, then each member's computer: one never listed is granted where
+/// another of that person's is listed, and an admin right is lowered to writing. A computer revoked
+/// from the folder alone stays out.
 fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
     let members = folder.members();
     let held = |id| members.iter().find(|m| m.device == id);
     let removed = team.removed();
-    let revoke = |device| Plan {
-        op: FolderOp::Revoke { device },
-        to: Vec::new(),
-        rotate: true,
+    let revoke = |gone: &dyn Fn(&Member) -> bool| {
+        let gone = members.iter().filter(|m| is_listed(m) && gone(m));
+        let ops: Vec<_> = gone
+            .map(|m| {
+                (
+                    Op::Folder(FolderOp::Revoke { device: m.device }),
+                    Vec::new(),
+                )
+            })
+            .collect();
+        (!ops.is_empty()).then_some(Plan { ops, rotate: true })
     };
-    for m in members.iter().filter(|m| is_listed(m)) {
-        if removed.iter().any(|r| r.device == m.device) {
-            return Some(revoke(m.device));
-        }
+    if let Some(plan) = revoke(&|m| removed.iter().any(|r| r.device == m.device)) {
+        return Some(plan);
     }
     // A computer listed as removed is never granted again: the team read here may be older than
     // the removal, and a relay chooses how old.
@@ -66,10 +72,11 @@ fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
         return Some(grant(kit, Held::Recover, listed));
     }
     // Only a kit the team replaced goes: one it has not heard of yet may be newer than its view.
-    for m in members.iter().filter(|m| is_listed(m)) {
-        if m.right == Held::Recover && team.retired().iter().any(|old| old.id == m.device) {
-            return Some(revoke(m.device));
-        }
+    let retired = team.retired();
+    let old_kit =
+        |m: &Member| m.right == Held::Recover && retired.iter().any(|old| old.id == m.device);
+    if let Some(plan) = revoke(&old_kit) {
+        return Some(plan);
     }
     let people = team.people();
     let role = |person| people.iter().find(|p| p.id == person).map(|p| p.role);
@@ -104,7 +111,7 @@ fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
     None
 }
 
-/// Commits each change `log` needs, one a commit, at most five times over a log that moved on.
+/// Makes each commit `log` needs, at most five times over a log that moved on.
 /// The folder's control entries are pulled before the team log, so that the team a plan is made
 /// from is no older than what the folder says.
 pub(crate) fn folder_pass(p: &Party<'_>, log: Id) -> Result<(), SyncError> {
@@ -136,7 +143,7 @@ pub(crate) fn folder_pass(p: &Party<'_>, log: Id) -> Result<(), SyncError> {
                 return Err(SyncError::Conflict);
             };
             match plan(&team, folder) {
-                Some(plan) if plan.rotate == wanted.rotate => Ok((Op::Folder(plan.op), plan.to)),
+                Some(plan) if plan.rotate == wanted.rotate => Ok(plan.ops),
                 _ => Err(SyncError::Conflict),
             }
         };
@@ -157,8 +164,8 @@ pub(crate) fn folder_pass(p: &Party<'_>, log: Id) -> Result<(), SyncError> {
     }
 }
 
-/// A removal that raised the relay's epoch and was cut before the log said so: every push is
-/// refused until an admin writes the new key.
+/// An epoch the relay was raised to and the log does not say, as an access list written alone
+/// leaves it: every push is refused until an admin writes the new key.
 fn finish_rotation(p: &Party<'_>, log: Id, epoch: u32) -> Result<(), SyncError> {
     let relay = Relay {
         transport: p.transport,
@@ -179,7 +186,7 @@ fn finish_rotation(p: &Party<'_>, log: Id, epoch: u32) -> Result<(), SyncError> 
     let done = log::commit_control(p.state, p.transport, p.access, log, p.keys, false, &nothing);
     match done {
         Err(SyncError::Conflict) if written.get() => Ok(()),
-        done => done.map(drop),
+        done => done,
     }
 }
 

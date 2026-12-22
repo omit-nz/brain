@@ -964,11 +964,11 @@ fn a_computer_removed_while_saves_went_on_still_learns_it() {
     assert_eq!(pulled.unwrap_err(), SyncError::Removed);
 }
 
-/// Raises the relay's epoch of the folder to `last` with writes of the access list alone, one
+/// Raises the relay's epoch of `log` to `last` with writes of the access list alone, one
 /// number a write, which is the most it takes.
-fn raise_alone(w: &World, last: u32) {
+pub(crate) fn raise_alone(w: &World, log: Id, last: u32) {
     let write = |raised: u32| {
-        let now: AccessState = get(&w.relay, &w.first, FOLDER, "access");
+        let now: AccessState = get(&w.relay, &w.first, log, "access");
         let write = Commit {
             entries: Vec::new(),
             access: Some(AccessWrite {
@@ -978,7 +978,7 @@ fn raise_alone(w: &World, last: u32) {
             }),
         };
         let body = write.to_bytes();
-        let reply = send(&w.relay, &w.first, FOLDER, "entries", Method::Post, body);
+        let reply = send(&w.relay, &w.first, log, "entries", Method::Post, body);
         (now.epoch + raised, reply.status)
     };
     assert_eq!(write(2).1, 400);
@@ -998,7 +998,7 @@ fn an_epoch_the_relay_raised_alone_is_caught_up_by_an_owner() {
         let w = World::new();
         w.first.sync(&w.relay).unwrap();
         w.second.sync(&w.relay).unwrap();
-        raise_alone(&w, last);
+        raise_alone(&w, FOLDER, last);
 
         w.first.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
 
@@ -1401,7 +1401,7 @@ fn a_log_at_the_epoch_bound_still_follows_the_next_raise() {
         .execute("UPDATE log SET epoch = ?1", [bound])
         .unwrap();
     w.first.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
-    raise_alone(&w, bound + 1);
+    raise_alone(&w, FOLDER, bound + 1);
 
     w.first.push(&w.relay, &[put(2, "b.md", "two")]).unwrap();
 

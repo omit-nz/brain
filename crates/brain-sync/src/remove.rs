@@ -36,11 +36,11 @@ pub enum Finding {
 
 /// Removes `device` from the whole team: the team log first, then every folder it was in.
 ///
-/// (1) The team log gets `RemoveDevice`, with an access list that has the device's key `Removed`
-/// and the relay's epoch raised in the same commit, then the `NewEpoch`. The intent is then in the
-/// team log, and this call made again by any owner finishes from it. (2) The owner pass's own step
-/// brings each folder log held here in step: a `Revoke` and a `NewEpoch` the same way. A log that
-/// did not answer is `waiting`; the removal is done only when none is.
+/// (1) One commit to the team log: `RemoveDevice`, a `NewEpoch`, and the access list with the
+/// device's key `Removed`. The intent is then in the team log, and this call made again by any
+/// owner finishes from it. (2) The owner pass's own step brings each folder log held here in step,
+/// each in one commit: a `Revoke`, a `NewEpoch` and the list. A log that did not answer is
+/// `waiting`; the removal is done only when none is.
 ///
 /// Removing an owner's confirmed computer takes two authorities (the plan's section Two
 /// authorities), which is not built: it is refused here, and nothing is sent.
@@ -83,11 +83,11 @@ pub fn remove_device(
     // Asked again of a removal already in the log, this finishes a rotation cut short.
     let team_log = commit(&p, keys.org, &|roster| match roster {
         Roster::Team(team) if team.computers().iter().any(|c| c.device.id == device.0) => {
-            Some(Op::Team(TeamOp::Change(Proposable::RemoveDevice {
+            vec![Op::Team(TeamOp::Change(Proposable::RemoveDevice {
                 device: device.0,
-            })))
+            }))]
         }
-        _ => None,
+        _ => Vec::new(),
     });
     if !team_log {
         removal.waiting.push(keys.org);
@@ -98,7 +98,7 @@ pub fn remove_device(
     for folder in state.logs()?.into_iter().filter(|log| *log != keys.org) {
         let passed = folder_pass(&p, folder).is_ok();
         let gone = folder_of(state, keys, team.as_ref(), folder)
-            .is_some_and(|roster| listed(&roster, &[device.0]).is_none());
+            .is_some_and(|roster| listed(&roster, &[device.0]).is_empty());
         match passed && gone {
             true => removal.done.push(folder),
             false => removal.waiting.push(folder),
@@ -107,8 +107,9 @@ pub fn remove_device(
     Ok(removal)
 }
 
-/// Removes every computer of `person` from `folder`, a commit each, which rotates its key. Refused
-/// for an owner, who holds every folder; a demotion is a change of role first.
+/// Removes every computer of `person` from `folder`, in one commit that rotates its key once, so
+/// one cut short removes all of them or none. Refused for an owner, who holds every folder; a
+/// demotion is a change of role first.
 pub fn remove_from_folder(
     state: &State,
     transport: &dyn Transport,
@@ -146,10 +147,11 @@ pub fn remove_from_folder(
         )
         .collect();
     let answered = commit(&p, folder, &|roster| match roster {
-        Roster::Folder(folder) => {
-            listed(folder, &theirs).map(|device| Op::Folder(FolderOp::Revoke { device }))
-        }
-        Roster::Team(_) => None,
+        Roster::Folder(folder) => listed(folder, &theirs)
+            .into_iter()
+            .map(|device| Op::Folder(FolderOp::Revoke { device }))
+            .collect(),
+        Roster::Team(_) => Vec::new(),
     });
     let (done, waiting) = match answered {
         true => (vec![folder], Vec::new()),
@@ -204,37 +206,39 @@ fn role(team: &Team, person: brain_seal::Id) -> Option<Role> {
         .map(|p| p.role)
 }
 
-/// The first of `devices` that `folder` still lists.
-fn listed(folder: &Folder, devices: &[brain_seal::Id]) -> Option<brain_seal::Id> {
+/// Those of `devices` that `folder` still lists.
+fn listed(folder: &Folder, devices: &[brain_seal::Id]) -> Vec<brain_seal::Id> {
     let listed = |m: &brain_seal::Member| !matches!(m.right, Held::Removed { .. });
-    let mut members = folder.members().into_iter();
+    let members = folder.members().into_iter();
     members
-        .find(|m| devices.contains(&m.device) && listed(m))
+        .filter(|m| devices.contains(&m.device) && listed(m))
         .map(|m| m.device)
+        .collect()
 }
 
-/// Commits each operation `next` names of the log as it stands, a rotation with each, until it
-/// names none. True when the log answered: committed, or nothing left to commit.
-fn commit(p: &Party<'_>, log: Id, next: &dyn Fn(&Roster) -> Option<Op>) -> bool {
-    let mut conflicts = 0;
-    loop {
+/// Commits the operations `wanted` names of the log as it stands, all at once and with one
+/// rotation, and asks again while the log moves on under it. True when the log answered:
+/// committed, or nothing left to commit.
+fn commit(p: &Party<'_>, log: Id, wanted: &dyn Fn(&Roster) -> Vec<Op>) -> bool {
+    for _ in 0..=TRIES {
         if log::pull_control(p.state, p.transport, p.access, log, p.keys).is_err() {
             return false;
         }
         let none_left = Cell::new(false);
-        let make = |roster: &Roster| match next(roster) {
-            Some(op) => Ok((op, Vec::new())),
-            None => {
-                none_left.set(true);
-                Err(SyncError::Conflict)
+        let make = |roster: &Roster| {
+            let ops = wanted(roster);
+            none_left.set(ops.is_empty());
+            match ops.is_empty() {
+                true => Err(SyncError::Conflict),
+                false => Ok(ops.into_iter().map(|op| (op, Vec::new())).collect()),
             }
         };
-        let sent = log::commit_control(p.state, p.transport, p.access, log, p.keys, true, &make);
-        match sent {
-            Ok(_) => {}
+        match log::commit_control(p.state, p.transport, p.access, log, p.keys, true, &make) {
+            Ok(()) => return true,
             Err(SyncError::Conflict) if none_left.get() => return true,
-            Err(SyncError::Conflict) if conflicts < TRIES => conflicts += 1,
+            Err(SyncError::Conflict) => {}
             Err(_) => return false,
         }
     }
+    false
 }

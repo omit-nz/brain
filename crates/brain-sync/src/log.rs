@@ -175,15 +175,16 @@ pub fn push(
     counted(state, log, || push::push(state, &relay, keys, changes))
 }
 
-/// Says what a control operation is, and who is new to the log's key, given the state it is made on.
-pub(crate) type Make<'a> = dyn Fn(&Roster) -> Result<(Op, Vec<WrapPublic>), SyncError> + 'a;
+/// Says what the control operations of a commit are, each with who is new to the log's key by it,
+/// given the state the first is made on.
+pub(crate) type Make<'a> = dyn Fn(&Roster) -> Result<Vec<(Op, Vec<WrapPublic>)>, SyncError> + 'a;
 
 /// The team log as held, once read.
 pub(crate) fn team(state: &State, keys: &Keys) -> Result<Option<Team>, SyncError> {
     pull::team(state, keys)
 }
 
-/// One control operation on `log`, with the access list it leaves; see `push::control`. The log
+/// Control operations on `log`, with the access list they leave, in one commit; see `push::control`. The log
 /// is pulled first by the caller.
 pub(crate) fn commit_control(
     state: &State,
@@ -193,7 +194,7 @@ pub(crate) fn commit_control(
     keys: &Keys,
     rotate: bool,
     make: &Make<'_>,
-) -> Result<u64, SyncError> {
+) -> Result<(), SyncError> {
     let relay = Relay {
         transport,
         access,

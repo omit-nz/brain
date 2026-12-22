@@ -223,6 +223,41 @@ fn a_removal_entry_under_the_outgoing_epoch_is_taken_and_a_descending_epoch_is_r
 }
 
 #[test]
+fn a_removal_of_several_computers_is_one_commit_that_raises_the_epoch_by_one() {
+    let log = Log::new(FOLDER);
+    log.make(1, &[listed(2, Right::Write), listed(3, Right::Write)]);
+    let before = log.rows();
+    let mut head = log.head.get();
+    let mut entries = log.entries(1, 1, 2);
+    entries.iter().for_each(|entry| head.extend(entry).unwrap());
+    let keys = [
+        listed(1, Right::Admin),
+        listed(2, log.removed(2)),
+        listed(3, log.removed(3)),
+    ];
+
+    // One epoch for each computer is not taken, and leaves no part of the removal behind.
+    let mut each = entries.clone();
+    each.push(log.entry(1, 3, head, b"rotate"));
+    assert_eq!(log.commit(1, each.clone(), Some(write(1, 3, &keys))), 400);
+    assert_eq!(log.commit(1, each, Some(write(1, 2, &keys))), 409);
+    assert_eq!((log.count("entries"), log.count("access")), (1, 3));
+
+    entries.push(log.entry(1, 2, head, b"rotate"));
+    assert_eq!(
+        log.commit(1, entries.clone(), Some(write(1, 2, &keys))),
+        200
+    );
+    assert_eq!(log.count("entries"), 4);
+    assert!(log.rows() > before);
+    // Both are cut at once, and a resend after a lost reply is the same commit.
+    assert_eq!(log.commit(2, log.entries(2, 2, 1), None), 403);
+    assert_eq!(log.commit(3, log.entries(3, 2, 1), None), 403);
+    assert_eq!(log.commit(1, entries, Some(write(1, 2, &keys))), 200);
+    assert_eq!(log.commit(1, log.entries(1, 2, 1), None), 200);
+}
+
+#[test]
 fn an_entry_naming_a_blob_the_log_does_not_hold_is_refused() {
     let log = Log::new(FOLDER);
     log.make(1, &[]);
