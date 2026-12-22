@@ -52,6 +52,16 @@ for job in test pkg wasm semver scripts repo gitleaks; do
 done
 grep -q 'os: \[macos-15, ubuntu-24.04, windows-2025\]' "$ci" || { echo "the test matrix is not the three required systems" >&2; exit 1; }
 
+# Stale crate notices must not merge, so a required job asks for them, in steps that cannot be passed over.
+asks=$(awk '$0 == "  scripts:" {on=1;next} /^  [a-z-]+:$/{on=0} on' "$ci")
+for step in 'python3 -I scripts/check-notices.py crates' 'scripts/crate-notices.sh check'; do
+  grep -qxF "      - run: $step" <<<"$asks" || { echo "the scripts job, a required check, does not run $step" >&2; exit 1; }
+done
+if grep -E '^ +(- )?(if|continue-on-error):' <<<"$asks"; then
+  echo "a step of the scripts job can be passed over" >&2
+  exit 1
+fi
+
 # The title check needs a pull request's title, so it is that event's alone.
 grep -q "if: github.event_name == 'pull_request'" "$ci" || { echo "the title check is not held to pull_request" >&2; exit 1; }
 
@@ -70,6 +80,11 @@ if [ -z "${CI_YML:-}" ]; then
     needs: meet/' \
     's/^      - run: cargo build --locked -p brain$/      - if: github.event_name == '"'"'pull_request'"'"'\
         run: cargo build --locked -p brain/' \
+    's/^      - run: python3 -I scripts\/check-notices.py crates$/  notices:\
+&/' \
+    's/^      - run: scripts\/crate-notices.sh check$/&\
+        continue-on-error: true/' \
+    's/^      - run: scripts\/crate-notices.sh check$/& || true/' \
     's/^      pkg: .*/      pkg: false/' \
     's/changed.sh "$BASE" pkg/changed.sh "$BASE" meet/'; do
     sed "$skips" "$ci" >"$planted"
