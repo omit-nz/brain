@@ -13,7 +13,7 @@ use std::time::Duration;
 use brain_platform::fs::Lock;
 use brain_platform::gui::{App, Entry, Step};
 
-pub use installed::{Installed, LIMIT};
+pub use installed::{Installed, LIMIT, trailing};
 pub use menu::Controller;
 
 /// How often the menu is read again when nobody clicked.
