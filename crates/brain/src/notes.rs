@@ -94,7 +94,7 @@ fn days(ask: &Ask) -> anyhow::Result<(Option<Date>, Option<Date>)> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Seen {
     Named,
-    /// Tagged `no-ai`, a link, or gone since the index.
+    /// Tagged `no-ai`, a link, or gone or changed since the index.
     Held,
     /// Its file is not on this computer or could not be read, so whether it is tagged is not known.
     Unchecked,
@@ -102,17 +102,19 @@ enum Seen {
 
 /// Whether a note may be named to an AI. A file that is not on disk is not opened, since opening
 /// it would fetch it. One that is there and cannot be read cannot be judged, so it is left out and
-/// said to be; `gone` tells it from one that is not there any more.
+/// said to be; `gone` tells it from one that is not there any more. Text that is not the `indexed`
+/// one says nothing of the row, whose title may be a tagged note's, so that is held too.
 fn seen(
     on_disk: impl FnOnce() -> bool,
     read: impl FnOnce() -> Result<String, Skip>,
     gone: impl FnOnce() -> bool,
+    indexed: impl FnOnce(&str) -> bool,
 ) -> Seen {
     if !on_disk() {
         return Seen::Unchecked;
     }
     match read() {
-        Ok(text) if kept_from_ai(&Split::parse(&text)) => Seen::Held,
+        Ok(text) if !indexed(&text) || kept_from_ai(&Split::parse(&text)) => Seen::Held,
         Ok(_) => Seen::Named,
         Err(Skip::Link) => Seen::Held,
         Err(_) if gone() => Seen::Held,
@@ -155,6 +157,7 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
             || here(&vault.root.join(path)),
             || vault.read(path),
             || gone(vault, path),
+            |text| n.is_of(text),
         )
     };
     if let Some(asked) = &ask.folder {
@@ -196,17 +199,19 @@ mod tests {
 
     #[test]
     fn a_file_that_is_not_on_disk_is_never_read() {
-        let seen = seen(|| false, || panic!("an evicted file was opened"), || false);
+        let read = || panic!("an evicted file was opened");
+        let seen = seen(|| false, read, || false, |_| true);
         assert_eq!(seen, Seen::Unchecked);
     }
 
     #[test]
     fn a_file_that_is_there_and_cannot_be_read_is_unchecked() {
         let locked = || Err(Skip::Unreadable("locked".into()));
-        assert_eq!(seen(|| true, locked, || false), Seen::Unchecked);
-        assert_eq!(seen(|| true, locked, || true), Seen::Held);
+        let judged = |gone| seen(|| true, locked, || gone, |_| true);
+        assert_eq!(judged(false), Seen::Unchecked);
+        assert_eq!(judged(true), Seen::Held);
         assert_eq!(
-            seen(|| true, || Err(Skip::Link), || false),
+            seen(|| true, || Err(Skip::Link), || false, |_| true),
             Seen::Held,
             "a link"
         );

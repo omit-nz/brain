@@ -201,6 +201,25 @@ fn a_note_tagged_since_the_index_is_not_listed() {
     assert!(!listed(&h, &[]).contains(&"kiln.md".to_string()));
 }
 
+/// The index still holds the tagged note's title, day and id for the path the new file took.
+#[test]
+fn a_new_file_at_a_tagged_notes_path_does_not_name_the_tagged_note() {
+    let h = indexed(&[
+        ("a.md", "---\ntags: [no-ai]\n---\n# Quince ledger\n"),
+        ("open.md", &note("2026-12-01", "# Open")),
+    ]);
+    h.put("a.md", "# Shopping\n");
+    let (said, err) = tool(&h, json!({}));
+    assert!(!err, "{said}");
+    assert!(!said.contains("Quince"), "{said}");
+    assert_eq!(said.lines().count(), 1, "{said}");
+    assert_eq!(listed(&h, &[]), ["open.md"]);
+    h.run(&["index"]);
+    let said = h.run(&["notes"]);
+    assert!(said.contains("a.md  Shopping"), "{said}");
+    assert!(!said.contains("Quince"), "{said}");
+}
+
 #[test]
 fn the_list_is_of_the_index_and_holds_no_room_post() {
     let h = indexed(&[

@@ -2313,6 +2313,7 @@ mod tests {
                     title: "t".into(),
                     said: Some(jiff::civil::date(2026, 12, 1)),
                     first_seen: String::new(),
+                    hash: [0; 32],
                 })
                 .collect();
             let said = notes_reply(&notes::Page {

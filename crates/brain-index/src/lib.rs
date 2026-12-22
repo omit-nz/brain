@@ -414,7 +414,7 @@ impl Index {
     /// they too newest first by the day brain first saw them.
     pub fn listed(&self, today: jiff::civil::Date) -> anyhow::Result<Vec<Listed>> {
         let mut st = self.conn.prepare_cached(
-            "SELECT note, path, title, told_said, first_seen FROM known
+            "SELECT note, path, title, told_said, first_seen, hash FROM known
              WHERE path NOT LIKE 'rooms/%'",
         )?;
         let rows = st.query_map([], |r| {
@@ -424,6 +424,7 @@ impl Index {
                 title: r.get(2)?,
                 said: recent::said(r.get::<_, Option<String>>(3)?.as_deref(), today),
                 first_seen: r.get(4)?,
+                hash: r.get(5)?,
             })
         })?;
         let mut out = rows.collect::<Result<Vec<_>, _>>()?;
@@ -568,6 +569,15 @@ pub struct Listed {
     pub said: Option<jiff::civil::Date>,
     /// The day brain first saw the note, which is not the day it was written.
     pub first_seen: String,
+    /// The SHA-256 of the file's text as the index read it.
+    pub hash: [u8; 32],
+}
+
+impl Listed {
+    /// Whether `text` is what the index read this row from, so the row's title and days are its.
+    pub fn is_of(&self, text: &str) -> bool {
+        self.hash == reindex::sha256(text)
+    }
 }
 
 /// A kept note whose review has come.
