@@ -376,6 +376,7 @@ Added 23 Dec (read of T13): the job calls `Store::place_again` hourly, or the ho
 | `the_tray_starts_with_brain` | `brain start` and an update register and start `Item::Tray` beside `Item::Daemon` once `READY` is true; `brain tray off` removes it and quits the tray; `brain tray on` and opening the app bring it back (R9) |
 | `no_way_to_ask_keeps_it_off` | |
 | `off_leaves_the_tray_and_off_delete_empties_the_store` | |
+| `off_delete_works_with_the_key_gone` | the store is never opened: a lost key still has a way out (R9; second read of #418, 23 Dec) |
 | `resume_after_pause_and_on_after_off_capture_again` | R9 |
 | `again_undoes_never_for_each_kind` | R9 |
 | `each_tray_menu_line_is_a_command_here` | the spec's menu, line by line |
