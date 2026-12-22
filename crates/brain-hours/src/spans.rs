@@ -231,7 +231,7 @@ fn minutes(ms: i64) -> u32 {
 }
 
 impl Hours {
-    fn week_of(&self, ms: i64) -> i64 {
+    pub(crate) fn week_of(&self, ms: i64) -> i64 {
         let t = Timestamp::from_millisecond(ms).unwrap_or(Timestamp::UNIX_EPOCH);
         week_start(t, &self.tz).as_millisecond()
     }

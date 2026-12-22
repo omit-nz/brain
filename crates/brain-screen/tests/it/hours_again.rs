@@ -261,7 +261,7 @@ fn a_delete_waits_for_another_writer_of_the_hours() {
     );
     let other = Connection::open(w.dirs.data.join(files::BRAIN)).unwrap();
     other
-        .execute_batch("BEGIN IMMEDIATE; UPDATE settings SET value = value WHERE key = 'switch'")
+        .execute_batch("BEGIN IMMEDIATE; UPDATE settings SET value = value WHERE key = 'hours'")
         .unwrap();
     let letting_go = thread::spawn(move || {
         thread::sleep(Duration::from_millis(300));

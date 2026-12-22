@@ -65,6 +65,10 @@ fn a_delete_before_the_first_reading_keeps_both_sides() {
     assert_eq!(parts(&d), [(0, 1), (2, 5)]);
 }
 
+/// The piece is read again here as the bridge reads a row whose source is still there. Whether a
+/// reviewed week opened again is read again at all is a question the plan leaves open; this pins
+/// only the naming of the parts when it is, and a screen segment deleted with its range is not
+/// read again.
 #[test]
 fn a_reopened_week_is_read_around_its_delete() {
     let (d, h) = hours();
@@ -77,4 +81,16 @@ fn a_reopened_week_is_read_around_its_delete() {
     h.reopen_answer(week, true).unwrap();
     read(&h);
     assert_eq!(parts(&d), [(0, 1), (2, 5)]);
+}
+
+/// The person's move across the edge of a reviewed week: what is deleted in the open week goes,
+/// and what lies in the reviewed one stays.
+#[test]
+fn a_delete_in_the_open_week_cuts_a_span_across_the_edge() {
+    let (d, h) = hours();
+    h.put_span(&span("move", -120, 120, Some("a"), Source::Person))
+        .unwrap();
+    h.lock_week(monday() - 7 * DAY, monday()).unwrap();
+    h.forget(monday() + 60 * MIN, monday() + 120 * MIN).unwrap();
+    assert_eq!(parts(&d), [(-120, 60)]);
 }

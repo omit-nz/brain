@@ -9,8 +9,11 @@ use crate::store::Hours;
 impl Hours {
     /// Takes `start..end` out of every span of weeks still open, whoever placed it: a span inside
     /// goes, one across an edge is cut back to it, and one around the range keeps both sides, the
-    /// later under its key with `:after`. The range is kept in the same change. Then each daily
-    /// copy is cut the same way, by its own reviewed weeks, so one brought back holds none of it.
+    /// later under the first free name of its family. The range is kept in the same change. Then
+    /// each daily copy is cut the same way and keeps the range, by its own reviewed weeks: a copy
+    /// made while a week was reviewed keeps that week's spans, so one brought back after the week
+    /// was opened again and its time deleted still holds that time. A record from before the
+    /// range was kept is cut and keeps no range.
     pub fn forget(&self, start: i64, end: i64) -> anyhow::Result<()> {
         self.transaction(|| {
             self.cut(&self.conn, start, end)?;
@@ -79,6 +82,23 @@ impl Hours {
         Ok(self.conn.query_row(held, [key], |r| r.get(0))?)
     }
 
+    /// `a..b` without the reviewed weeks at either end of it; none when nothing open is left, or
+    /// a reviewed week lies inside what is.
+    fn open_part(
+        &self,
+        conn: &Connection,
+        mut a: i64,
+        mut b: i64,
+    ) -> rusqlite::Result<Option<(i64, i64)>> {
+        while a < b && self.locked_in(conn, a, a + 1)? {
+            a = self.week_of(self.week_of(a) + 8 * 86_400_000);
+        }
+        while a < b && self.locked_in(conn, b - 1, b)? {
+            b = self.week_of(b - 1);
+        }
+        Ok((a < b && !self.locked_in(conn, a, b)?).then_some((a, b)))
+    }
+
     /// Cuts `start..end` out of the spans of open weeks in the record or copy at `conn`.
     fn cut(&self, conn: &Connection, start: i64, end: i64) -> rusqlite::Result<usize> {
         let rows: Vec<(String, i64, i64)> = conn
@@ -89,9 +109,11 @@ impl Hours {
             .collect::<Result<_, _>>()?;
         let mut changed = 0;
         for (key, s, e) in rows {
-            if self.locked_in(conn, s, e)? {
+            // Only the part of the range in weeks still open, so a span across the edge of a
+            // reviewed week loses what lies in the open one.
+            let Some((start, end)) = self.open_part(conn, start.max(s), end.min(e))? else {
                 continue;
-            }
+            };
             if s < start && e > end {
                 // The later part takes the first name of its family no row holds.
                 let held = family(conn, &key)?;

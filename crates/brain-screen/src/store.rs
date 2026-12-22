@@ -14,6 +14,7 @@ use crate::hours::{self, Closed, Older, ToHours};
 use crate::keys::Keys;
 use crate::scrub::{scrub_title, scrub_url};
 use crate::types::{Kind, Never, NewSegment};
+use brain_hours::countable;
 
 pub const MIGRATIONS: &Migrations = &Migrations {
     namespace: "screen",
@@ -237,27 +238,54 @@ impl Store {
     /// Deletes every segment that holds time in `start..end`, one still open included, and takes
     /// that time out of every span of weeks still open, in the hours record and its daily copies,
     /// the person's own moves and imports too; a reviewed week keeps what the person said was
-    /// right. The time is kept as taken back, so no reading places in it again. A segment still
-    /// open from before the range is first closed at its start, so its time before it is placed
-    /// and kept; one closed across an edge goes whole, while its spans outside the range stay.
-    /// The store is held first, so a close placing hours meanwhile is waited for and its spans
-    /// are found, and a failure in the hours leaves the segments. How many segments went.
+    /// right. The time is kept as taken back, so no reading places in it again. The range ends at
+    /// now at the latest: what has not happened yet is not taken back. A segment from before the
+    /// range that reaches into it is ended at its start and placed, so its time before it stays
+    /// counted, whether or not the rules had decided it; one still open is ended earlier, at the
+    /// next segment's start, when a crash left it open, and goes when `countable` refuses it.
+    /// A segment from inside the range goes whole, so a closed one's time after the range is lost
+    /// with it, as is a still open one's up to its next close. The store is held first, so a close
+    /// placing hours meanwhile is waited for and its spans are found, and a failure in the hours
+    /// leaves the segments. How many segments went.
     pub fn forget(&self, start: i64, end: i64, to: &ToHours, now_ms: i64) -> anyhow::Result<usize> {
+        let now = now_ms.div_euclid(1000);
+        let end = end.min(now);
+        if start >= end {
+            return Ok(0);
+        }
         let tx = self.write()?;
-        let open: Vec<i64> = self
+        let across: Vec<(i64, i64, Option<i64>, Option<i64>)> = self
             .conn
-            .prepare("SELECT id FROM screen_segments WHERE ended_at IS NULL AND started_at < ?1")?
-            .query_map([start], |r| r.get(0))?
+            .prepare(
+                "SELECT id, started_at, ended_at, (SELECT min(n.started_at) FROM screen_segments n
+                     WHERE n.started_at > s.started_at)
+                 FROM screen_segments s
+                 WHERE started_at < ?1 AND (ended_at IS NULL OR ended_at > ?1)",
+            )?
+            .query_map([start], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
             .collect::<Result<_, _>>()?;
-        for id in open {
-            self.end(id, start, to, now_ms)?;
+        for (id, began, ended, next) in across {
+            let at = match ended {
+                Some(_) => start,
+                None => next.map_or(start, |next| next.min(start)),
+            };
+            if ended.is_some() || countable(began, at, now) {
+                tx.execute(
+                    "UPDATE screen_segments SET ended_at = ?2 WHERE id = ?1",
+                    [id, at],
+                )?;
+                let seg = self.closed(id)?.context("the segment just ended")?;
+                hours::placed(to, id, &seg, now_ms)?;
+            }
         }
         let gone = tx.execute(
             "DELETE FROM screen_segments
              WHERE started_at < ?2 AND (ended_at IS NULL OR ended_at > ?1 OR started_at >= ?1)",
             [start, end],
         )?;
-        to.hours.forget(start * 1000, end * 1000)?;
+        to.hours.forget(start.saturating_mul(1000), end * 1000)?;
         tx.commit()?;
         Ok(gone)
     }
