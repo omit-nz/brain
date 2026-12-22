@@ -26,6 +26,10 @@ pub struct Made {
     pub unread: usize,
     /// What the export held that brain does not know, with how many times.
     pub unknown: BTreeMap<String, usize>,
+    /// The conversations and kinds above that come of conversations tagged `no-ai`, which only the
+    /// person is told of.
+    tagged: usize,
+    tagged_unknown: BTreeMap<String, usize>,
 }
 
 /// Every note an export and a pasted memory file make, with how many conversations the export
@@ -40,6 +44,8 @@ pub fn notes(
     let mut count = 0;
     let mut unread = 0;
     let mut unknown: BTreeMap<String, usize> = BTreeMap::new();
+    let mut tagged = 0;
+    let mut tagged_unknown: BTreeMap<String, usize> = BTreeMap::new();
     if let Some(file) = file {
         let mut by_id: BTreeMap<String, Conversation> = BTreeMap::new();
         let export = parse_export(provider, file)?;
@@ -60,11 +66,17 @@ pub fn notes(
         }
         unread = export.unread;
         count = by_id.len();
-        for k in by_id.values().flat_map(|c| &c.unknown) {
-            *unknown.entry(k.clone()).or_default() += 1;
-        }
         for c in by_id.values() {
-            out.extend(conversation(provider, c, me)?);
+            let notes = conversation(provider, c, me)?;
+            let kept = notes.iter().any(says_no_ai);
+            tagged += usize::from(kept);
+            for k in &c.unknown {
+                *unknown.entry(k.clone()).or_default() += 1;
+                if kept {
+                    *tagged_unknown.entry(k.clone()).or_default() += 1;
+                }
+            }
+            out.extend(notes);
         }
     }
     if let Some(pasted) = pasted {
@@ -87,7 +99,13 @@ pub fn notes(
         conversations: count,
         unread,
         unknown,
+        tagged,
+        tagged_unknown,
     })
+}
+
+fn says_no_ai(note: &Rendered) -> bool {
+    kept_from_ai(&Split::parse(&note.text))
 }
 
 pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
@@ -133,11 +151,19 @@ pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
     lines.join("\n")
 }
 
-/// `o` as anyone but the person is told it: with no note tagged `no-ai` named or counted, whether
-/// its file says so now or the note as written did, nor one that cannot be read.
-fn untagged(root: &Path, made: &Made, mut o: Outcome) -> Outcome {
+/// `made` and `o` as anyone but the person is told them: with no note tagged `no-ai` named or
+/// counted, whether its file says so now or the note as written did, nor one that cannot be read,
+/// and nothing of a tagged conversation.
+fn untagged(root: &Path, made: &mut Made, mut o: Outcome) -> Outcome {
+    made.conversations -= made.tagged;
+    for (kind, n) in &made.tagged_unknown {
+        if let Some(all) = made.unknown.get_mut(kind) {
+            *all -= n;
+        }
+    }
+    made.unknown.retain(|_, n| *n > 0);
     let written_tagged: HashSet<String> = (made.notes.iter())
-        .filter(|n| kept_from_ai(&Split::parse(&n.text)))
+        .filter(|n| says_no_ai(n))
         .map(|n| rel_key(&n.rel))
         .collect();
     let open = |k: &String| !written_tagged.contains(k) && !brain_index::file_tagged(&root.join(k));
@@ -166,7 +192,7 @@ pub fn run(
 ) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
-    let made = notes(provider, file, pasted, &config.me)?;
+    let mut made = notes(provider, file, pasted, &config.me)?;
     let lock = Lock::try_acquire(&writer_lock(dirs))?;
     // The floor is in place before the first note, so no note of the history is ever open.
     let folder = format!("ai-history/{}", provider.slug());
@@ -187,7 +213,7 @@ pub fn run(
     };
     let mut outcome = write(&vault.root, &made.notes)?;
     if !person {
-        outcome = untagged(&vault.root, &made, outcome);
+        outcome = untagged(&vault.root, &mut made, outcome);
     }
     println!("{}\n", terminal(&summary(provider, &made, &outcome)));
     let now = SystemClock.now();

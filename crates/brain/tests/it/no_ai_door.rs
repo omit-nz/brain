@@ -2497,6 +2497,68 @@ fn a_key_written_twice_in_a_no_ai_note_is_not_named_to_a_model() {
     }
 }
 
+/// A model importing an export is told of the conversations it may read: a tagged one is in no
+/// count and no kind brain does not know, so no difference says one was there.
+#[test]
+fn a_provider_import_counts_no_tagged_conversation_to_a_model() {
+    let chat = |id: &str, text: &str, block: &str| {
+        json!({
+            "uuid": id, "name": "Plans", "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:10:00Z",
+            "chat_messages": [{"uuid": id, "sender": "human", "content": [
+                {"type": "text", "text": text}, {"type": block}]}]
+        })
+    };
+    let src = tempfile::tempdir().unwrap();
+    let export = src.path().join("conversations.json");
+    let both = json!([
+        chat("u-1", &format!("the {SECRET} #no-ai"), "quokkakind"),
+        chat("u-2", &format!("the {PLAIN}"), "peonykind"),
+    ]);
+    fs::write(&export, both.to_string()).unwrap();
+    let args = ["import", "claude", export.to_str().unwrap()];
+    let h = released();
+    let told = said(&piped(&h, None, &args));
+    assert!(
+        told.contains("1 conversation read; 1 new, 0 updated, 0 unchanged"),
+        "{told}"
+    );
+    assert!(
+        told.contains("peonykind") && !told.contains("quokkakind"),
+        "{told}"
+    );
+    let theirs = person(&h, &args);
+    assert!(
+        theirs.contains("2 conversations read; 0 new, 0 updated, 2 unchanged"),
+        "{theirs}"
+    );
+    assert!(theirs.contains("quokkakind"), "{theirs}");
+}
+
+/// The older notes of a tagged conversation that cannot be looked for are an error, never a run
+/// that says it went through with one of them still untagged.
+#[test]
+fn an_import_that_cannot_list_the_older_notes_of_a_tagged_conversation_fails() {
+    let src = tempfile::tempdir().unwrap();
+    let key = format!("the {SECRET} #no-ai DB_PASSWORD={}", "q7".repeat(6));
+    let export = super::provider_import::export_about(src.path(), "claude", &key);
+    let args = ["import", "claude", export.to_str().unwrap()];
+    let h = released();
+    // A conversation held back whole, with no folder of older notes yet, is no error.
+    person(&h, &args);
+    // A file where the folder is: it cannot be listed, whoever asks.
+    fs::create_dir_all(h.vault.path().join("ai-history")).unwrap();
+    fs::write(h.vault.path().join("ai-history/claude"), "in the way\n").unwrap();
+    let mut c = h.command();
+    c.args(args);
+    let out = typed(c, "");
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("ai-history/claude"), "{}", said(&out));
+    let out = piped(&h, None, &args);
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(!said(&out).contains("ai-history"), "{}", said(&out));
+}
+
 /// A correction tagged since the last pass, at the same size and time, is held back once its file
 /// is read: the name then answers with the note a model may read, as if the correction were gone.
 #[test]

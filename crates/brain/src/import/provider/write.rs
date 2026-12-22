@@ -126,12 +126,14 @@ fn tag_left_parts(root: &Path, notes: &[Rendered], out: &mut Outcome) -> anyhow:
         }
     }
     for ((dir, stem), written) in tagged {
-        let Ok(entries) = std::fs::read_dir(root.join(&dir)) else {
-            continue;
-        };
+        let listed = match std::fs::read_dir(root.join(&dir)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            entries => entries.and_then(|d| d.collect::<Result<Vec<_>, _>>()),
+        }
+        .with_context(|| AtFile(format!("reading {}", rel_key(&dir))))?;
         left.extend(
-            entries
-                .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            (listed.into_iter())
+                .filter_map(|e| e.file_name().into_string().ok())
                 .filter(|name| is_part_of(name, stem))
                 .map(|name| dir.join(name))
                 .filter(|rel| !written.contains(rel.as_path())),
