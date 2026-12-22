@@ -1378,6 +1378,10 @@ fn a_check_that_answered_waits_the_day_while_the_start_fails() {
     let err = said(&h);
     assert!(alive, "{err}");
     assert!(!err.contains("Downloading"), "{err}");
+    // The check answered, and was a check of the install: none failed, and none was skipped.
+    assert!(err.contains(NOT_STARTED), "{err}");
+    assert!(!err.contains("update failed"), "{err}");
+    assert!(!err.contains("never updates itself"), "{err}");
 }
 
 /// A start may copy every record file, so one that fails is not tried again at once.
