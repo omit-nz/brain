@@ -203,6 +203,8 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         .unwrap_or_else(|e| sessions::unreadable(&e));
     let found = memory_folder.clone();
     let mut sent = true;
+    // Asked before the config is written: a daemon running now with no config waits for this one.
+    let waiting = before.is_none() && crate::daemon::running(dirs);
     let config = Config::update(dirs, |before| {
         let mut config = before.unwrap_or_else(|| Config::new(vault.root.clone(), me.clone()));
         sent = config.usage.send;
@@ -269,13 +271,16 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     // Asked first: a daemon started below takes the lock itself.
     let writing = Lock::is_held(&writer_lock(dirs));
     // A brain that already had a config may have a daemon the person stopped.
+    // A waiting daemon is left to go on: starting one would boot it out, and it runs this release.
     let restarted = if before.is_none() {
-        cli::start_daemon(dirs);
+        if !waiting {
+            cli::start_daemon(dirs);
+        }
         false
     } else {
         cli::restart_daemon(dirs)
     };
-    if writing && !restarted {
+    if writing && !restarted && !waiting {
         println!(
             "A brain that is already running was not restarted. Stop it and start it again, or it \
              goes on working as the release it started as."

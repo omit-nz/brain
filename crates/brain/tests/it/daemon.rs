@@ -2486,3 +2486,195 @@ fn a_tick_held_up_costs_the_daemon_no_cpu() {
     let used = cpu_seconds(d.child.id()) - before;
     assert!(used < 1.0, "{used} CPU seconds in 3: {}", d.stderr());
 }
+
+// Views before setup: the host and the control endpoint start once, before the daemon's notes.
+
+/// What the daemon's control endpoint says of its views, or nothing while it does not answer.
+fn ask_views(h: &Home) -> Option<brain::web::Views> {
+    use brain_platform::ipc;
+    let wait = Duration::from_secs(5);
+    let data = h.home.path().join("data");
+    let mut stream = ipc::connect(&data, ipc::CONTROL, wait, wait).ok()?;
+    ipc::write_frame(&mut stream, br#"{"views":null}"#).ok()?;
+    brain::web::read_answer(&ipc::read_frame(&mut stream).ok()?)
+}
+
+/// Once the endpoint answers.
+fn views_of(h: &Home, d: &Daemon) -> brain::web::Views {
+    let started = Instant::now();
+    loop {
+        if let Some(views) = ask_views(h) {
+            return views;
+        }
+        assert!(started.elapsed() < LIMIT, "no answer: {}", d.stderr());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn port_of(h: &Home, d: &Daemon) -> u16 {
+    match views_of(h, d) {
+        brain::web::Views::On(port) => port,
+        off => panic!("{off:?}: {}", d.stderr()),
+    }
+}
+
+/// The whole answer to a `GET` of `path`.
+fn fetch(port: u16, path: &str) -> String {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    answer
+}
+
+fn waits_for_setup(d: &Daemon) {
+    until(
+        "the wait line",
+        || d.stderr().contains("waiting for setup"),
+        || d.stderr(),
+    );
+}
+
+#[test]
+fn the_daemon_serves_views_before_setup() {
+    let h = Home::new();
+    let d = Daemon::start(&h);
+    let page = fetch(port_of(&h, &d), "/status");
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    assert!(page.contains("brain is running on this computer"), "{page}");
+    assert!(!h.home.path().join("config/config.toml").exists());
+    waits_for_setup(&d);
+}
+
+#[test]
+fn the_daemon_opens_the_notes_once_setup_writes_the_config() {
+    let h = Home::new();
+    let d = Daemon::start(&h);
+    waits_for_setup(&d);
+    let writer = h
+        .home
+        .path()
+        .join("data")
+        .join(brain_index::files::WRITER_LOCK);
+    assert!(
+        !brain_platform::fs::Lock::is_held(&writer),
+        "a waiting daemon holds the writer's lock"
+    );
+    h.put("a.md", &note_with_id(1, "indexed by init"));
+    h.init();
+    h.put("b.md", &note_with_id(2, "indexed by the daemon"));
+    wait_for_notes(&h, &d, 2);
+}
+
+#[test]
+fn the_host_outlives_a_change_of_notes_folder() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::start(&h);
+    d.wait_for_passes(1);
+    let port = port_of(&h, &d);
+    let other = tempfile::tempdir().unwrap();
+    h.init_at(other.path());
+    until(
+        "the start over",
+        || d.stderr().contains("the vault has changed"),
+        || d.stderr(),
+    );
+    d.wait_for_passes(2);
+    assert_eq!(port_of(&h, &d), port);
+    assert!(fetch(port, "/status").starts_with("HTTP/1.1 200"));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_daemon_makes_the_data_folder_private_before_setup() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    let data = h.home.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+    let d = Daemon::start(&h);
+    views_of(&h, &d);
+    let mode = fs::metadata(&data).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700, "{}", d.stderr());
+}
+
+/// `brain setup` and `brain init` beside a daemon that waits for a config, run as a person runs
+/// them: from the install, so on macOS a start would reach the `launchctl` stub.
+#[test]
+fn a_terminal_setup_leaves_a_waiting_daemon_running() {
+    for init in [false, true] {
+        let h = Home::new();
+        let current = h.home.path().join("data/bin/brain-current");
+        fs::create_dir_all(current.join("lib")).unwrap();
+        let exe = current.join(brain::update::exe_name());
+        fs::copy(crate::built(), &exe).unwrap();
+        let mut d = Daemon::start(&h);
+        waits_for_setup(&d);
+        let vault = h.vault.path().to_str().unwrap();
+        let args: &[&str] = if init {
+            &["init", "--me", "riley", "--vault", vault]
+        } else {
+            &[
+                "setup", "--auto", "--usage", "off", "--me", "riley", "--vault", vault,
+            ]
+        };
+        let mut cmd = crate::confined(&exe, h.user.path());
+        cmd.args(args)
+            .env("BRAIN_HOME", h.home.path())
+            .env_remove("ORT_DYLIB_PATH")
+            .env_remove("LL_MODELS_DIR");
+        #[cfg(unix)]
+        let stub = super::service::Stub::new();
+        #[cfg(unix)]
+        cmd.env("BRAIN_LAUNCHCTL", stub.path());
+        let out = cmd.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{args:?}: {said}");
+        assert!(!said.contains("was not restarted"), "{said}");
+        assert!(!said.contains("run `brain daemon`"), "{said}");
+        #[cfg(unix)]
+        assert_eq!(stub.calls(), Vec::<String>::new());
+        assert!(d.child.try_wait().unwrap().is_none(), "{}", d.stderr());
+        d.wait_for_passes(1);
+    }
+}
+
+#[test]
+fn the_daemon_runs_on_when_the_web_host_cannot_bind() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_NO_LISTEN", "1")]);
+    d.wait_for_passes(1);
+    h.put("a.md", &note_with_id(1, "indexed with views off"));
+    wait_for_notes(&h, &d, 1);
+    assert!(
+        d.stderr()
+            .contains("views are off: the web host could not listen"),
+        "{}",
+        d.stderr()
+    );
+}
+
+#[test]
+fn brain_status_says_why_views_are_off() {
+    let h = Home::new();
+    h.init();
+    assert!(!h.run(&["status"]).contains("views:"));
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_NO_LISTEN", "1")]);
+    d.wait_for_passes(1);
+    views_of(&h, &d);
+    let said = h.run(&["status"]);
+    assert!(
+        said.contains("views: off, the web host could not listen: a test asked for no listener"),
+        "{said}"
+    );
+}

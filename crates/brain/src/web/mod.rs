@@ -4,6 +4,9 @@
 //! and Origin exactly, the route, its cap and its session.
 
 mod request;
+mod views;
+
+pub use views::{Views, answer as answer_control, read_answer, table};
 
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};

@@ -1986,3 +1986,132 @@ fn the_debug_scan_catches_a_bare_read() {
     )];
     assert_eq!(bare_debug_reads(&unguarded).0.len(), 1);
 }
+
+/// A view's pages, scripts and styles: every file in `crates/brain/web/`.
+fn view_files() -> Vec<Source> {
+    let dir = root().join("crates/brain/web");
+    let mut out: Vec<Source> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_file())
+        .map(|p| {
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            src(
+                "brain",
+                &format!("crates/brain/web/{name}"),
+                &fs::read_to_string(&p).unwrap(),
+            )
+        })
+        .collect();
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// Each way a page turns text into markup. A view sets `textContent` alone.
+const MARKUP_WRITES: &[&str] = &[
+    "innerHTML",
+    "outerHTML",
+    "insertAdjacentHTML",
+    "document.write",
+    "createContextualFragment",
+    "DOMParser",
+    "srcdoc",
+];
+
+fn markup_writes(views: &[Source]) -> Vec<String> {
+    let mut found = Vec::new();
+    for s in views {
+        for write in MARKUP_WRITES {
+            if s.text.contains(write) {
+                found.push(format!("{}: {write}", s.path));
+            }
+        }
+    }
+    found
+}
+
+/// Each way a page names something off the computer: a scheme, or `//` with none.
+const OFF_COMPUTER: &[&str] = &[
+    "http:", "https:", "ws:", "wss:", "ftp:", "\"//", "'//", "(//",
+];
+
+fn off_computer_loads(views: &[Source]) -> Vec<String> {
+    let mut found = Vec::new();
+    for s in views {
+        let text = s.text.to_ascii_lowercase();
+        for name in OFF_COMPUTER {
+            if text.contains(name) {
+                found.push(format!("{}: {name}", s.path));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn views_write_no_html_from_data() {
+    let views = view_files();
+    assert!(
+        !views.is_empty(),
+        "no view files, so the scan reads the wrong folder"
+    );
+    assert_eq!(markup_writes(&views), Vec::<String>::new());
+}
+
+#[test]
+fn the_markup_scan_catches_a_write_of_html() {
+    let path = "crates/brain/web/a.js";
+    for planted in [
+        "row.innerHTML = note.title;",
+        "row.outerHTML = `<b>${name}</b>`;",
+        "list.insertAdjacentHTML(\"beforeend\", text);",
+        "document.write(text);",
+        "range.createContextualFragment(text);",
+        "new DOMParser().parseFromString(text, \"text/html\");",
+        "frame.srcdoc = text;",
+    ] {
+        assert_eq!(
+            markup_writes(&[src("brain", path, planted)]).len(),
+            1,
+            "{planted}"
+        );
+    }
+    assert_eq!(
+        markup_writes(&[src("brain", path, "row.textContent = note.title;")]),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn views_load_nothing_from_off_the_computer() {
+    let views = view_files();
+    assert!(
+        !views.is_empty(),
+        "no view files, so the scan reads the wrong folder"
+    );
+    assert_eq!(off_computer_loads(&views), Vec::<String>::new());
+}
+
+#[test]
+fn the_load_scan_catches_a_page_off_the_computer() {
+    let path = "crates/brain/web/a.html";
+    for planted in [
+        "<script src=\"https://cdn.example.com/a.js\"></script>",
+        "<link rel=\"stylesheet\" href=\"HTTP://example.com/a.css\">",
+        "<img src=\"//example.com/a.png\">",
+        "body { background: url(//example.com/a.png); }",
+        "fetch('//example.com/a');",
+        "new WebSocket(\"wss://example.com\");",
+    ] {
+        assert_eq!(
+            off_computer_loads(&[src("brain", path, planted)]).len(),
+            1,
+            "{planted}"
+        );
+    }
+    let fine = "<script src=\"/session.js\"></script><a href=\"/status\">status</a>";
+    assert_eq!(
+        off_computer_loads(&[src("brain", path, fine)]),
+        Vec::<String>::new()
+    );
+}

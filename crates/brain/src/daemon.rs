@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
 use brain::update;
+use brain::web::{self, Views};
 use brain_index::activity::Activity;
 use brain_index::coreml;
 use brain_index::infer::{InferHost, Limits};
@@ -93,6 +94,20 @@ pub fn summary(r: &Reindexed) -> String {
         r.removed,
         r.skipped.len()
     )
+}
+
+/// How often a daemon waiting for setup looks for a config.
+const CONFIG_EVERY: Duration = Duration::from_secs(2);
+/// Every read and write on the control endpoint, the client's and the daemon's.
+const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// What the daemon says of its views over the control endpoint: `None` with no daemon, or one
+/// older than the endpoint.
+pub fn views(dirs: &Dirs) -> Option<Views> {
+    let mut stream =
+        ipc::connect(&dirs.data, ipc::CONTROL, CONTROL_TIMEOUT, CONTROL_TIMEOUT).ok()?;
+    ipc::write_frame(&mut stream, br#"{"views":null}"#).ok()?;
+    web::read_answer(&ipc::read_frame(&mut stream).ok()?)
 }
 
 /// The milliseconds a test set `var` to, in a debug build only; release builds never read it.
@@ -502,6 +517,8 @@ fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Optio
 /// Runs the daemon until it installs a newer release, then runs that release in its place with
 /// the same arguments: the same process under launchd, and the same terminal elsewhere.
 pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyhow::Result<()> {
+    // Private before anything is written in it: the lock, the endpoint, the store.
+    brain_platform::fs::create_dir_private(&dirs.data)?;
     // An update restarts the daemon, which is when an installed plugin learns the new release.
     if let Err(e) = plugin::refresh(dirs) {
         eprintln!(
@@ -509,8 +526,14 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
             terminal(&format!("an editor plugin was not updated: {e:#}"))
         );
     }
+    // The daemon's own lock first: it is held while the daemon waits for setup, and for the
+    // writer's.
+    let daemon = wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
+    // Started once, so they outlive a change of notes folder and a missing drive.
+    let (host, control) = start_views(dirs);
     // A `brain init` over another folder ends one service and starts the next on that vault.
     let v = loop {
+        wait_for_config(dirs);
         if let Some(v) = serve(dirs, &clock, from_dir)? {
             break v;
         }
@@ -518,8 +541,140 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
     eprintln!("installed brain {v}; starting it");
     let exe = update::install_dir(&dirs.bin).join(update::exe_name());
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    Err(anyhow::Error::new(process::replace(&exe, &args))
-        .context(format!("starting {}", exe.display())))
+    let started = hand_over(host, control, daemon, || process::replace(&exe, &args));
+    Err(anyhow::Error::new(started).context(format!("starting {}", exe.display())))
+}
+
+/// Lets go of the host, the control endpoint and `daemon.lock`, in that order, then calls
+/// `start`: on Windows the next release runs as a child of this process, and anything still held
+/// would block it.
+fn hand_over<T>(
+    host: Option<web::Host>,
+    control: Option<Control>,
+    daemon: Lock,
+    start: impl FnOnce() -> T,
+) -> T {
+    drop(host);
+    drop(control);
+    drop(daemon);
+    start()
+}
+
+/// The lock at `path`, said to be waited for when another process holds it.
+fn wait_for(path: &Path) -> anyhow::Result<Lock> {
+    if let Some(lock) = Lock::try_acquire(path)? {
+        return Ok(lock);
+    }
+    eprintln!("waiting for another brain writer to finish");
+    Ok(Lock::acquire(path)?)
+}
+
+/// Returns once there is a config, or one that cannot be read, which `serve` says. No
+/// `writer.lock` is held meanwhile, so a `brain setup` in a terminal builds the index itself.
+fn wait_for_config(dirs: &Dirs) {
+    let mut said = false;
+    while matches!(Config::find(dirs), Ok(None)) {
+        if !said {
+            eprintln!("waiting for setup: `brain setup` chooses your notes folder");
+            said = true;
+        }
+        std::thread::sleep(CONFIG_EVERY);
+    }
+}
+
+/// The web host and the control endpoint. Neither stops the daemon: views are off, and why is
+/// logged and answered over the endpoint, or the endpoint is missing and that is logged.
+fn start_views(dirs: &Dirs) -> (Option<web::Host>, Option<Control>) {
+    let host = listen().and_then(|listener| {
+        web::serve(
+            listener,
+            web::table(),
+            // No session is made before task 3b, so every API route answers 401.
+            Box::new(|_| false),
+            web::Limits::default(),
+        )
+    });
+    let views = match &host {
+        Ok(host) => Views::On(host.port()),
+        Err(e) => {
+            let why = format!("the web host could not listen: {e}");
+            eprintln!("{}", terminal(&format!("views are off: {why}")));
+            Views::Off(why)
+        }
+    };
+    let control = Control::start(&dirs.data, views)
+        .inspect_err(|e| {
+            eprintln!(
+                "{}",
+                terminal(&format!("the control endpoint did not start: {e}"))
+            )
+        })
+        .ok();
+    (host.ok(), control)
+}
+
+fn listen() -> io::Result<std::net::TcpListener> {
+    if brain_platform::debug::var("BRAIN_TEST_NO_LISTEN").is_some() {
+        return Err(io::Error::other("a test asked for no listener"));
+    }
+    brain_platform::web::listen()
+}
+
+/// The control endpoint: the daemon binds it, and `brain::web` answers each message.
+struct Control {
+    data: PathBuf,
+    stop: Arc<AtomicBool>,
+    accepting: Option<JoinHandle<()>>,
+}
+
+impl Control {
+    fn start(data: &Path, views: Views) -> io::Result<Control> {
+        let server = ipc::Server::bind(data, ipc::CONTROL)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = Arc::clone(&stop);
+        let accepting = std::thread::Builder::new()
+            .name("control".into())
+            .spawn(move || {
+                while !stopping.load(Ordering::SeqCst) {
+                    let Ok(mut stream) = server.accept() else {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    };
+                    if stopping.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    // One client at a time, each held to the deadline, so none keeps the
+                    // endpoint.
+                    let _ = stream
+                        .set_io_timeout(CONTROL_TIMEOUT)
+                        .and_then(|()| ipc::read_frame(&mut stream))
+                        .and_then(|asked| {
+                            ipc::write_frame(&mut stream, &web::answer_control(&asked, &views))
+                        });
+                }
+                // The server is dropped here, which takes its socket away.
+            })?;
+        Ok(Control {
+            data: data.to_path_buf(),
+            stop,
+            accepting: Some(accepting),
+        })
+    }
+}
+
+impl Drop for Control {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(accepting) = self.accepting.take() {
+            // The loop waits for a client: be one until it has seen the stop.
+            while !accepting.is_finished() {
+                let wait = Duration::from_millis(100);
+                let _ = ipc::connect(&self.data, ipc::CONTROL, wait, wait);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = accepting.join();
+        }
+    }
 }
 
 /// The daemon's work, holding the writer lock and the vault watcher, which it lets go of when it
@@ -529,15 +684,6 @@ fn serve(
     clock: &Arc<dyn Clock>,
     from_dir: Option<&Path>,
 ) -> anyhow::Result<Option<String>> {
-    let wait_for = |path: &Path| -> anyhow::Result<Lock> {
-        if let Some(lock) = Lock::try_acquire(path)? {
-            return Ok(lock);
-        }
-        eprintln!("waiting for another brain writer to finish");
-        Ok(Lock::acquire(path)?)
-    };
-    // The daemon's own first: it runs while it waits for the writer's.
-    let _daemon = wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
     let _lock = wait_for(&writer_lock(dirs))?;
     // A vault on a disk not yet mounted at login is waited for, not exited on, so launchd never
     // restarts the daemon into the same failure every few seconds.
@@ -1804,5 +1950,32 @@ mod tests {
         ] {
             assert_eq!(backstop(took, before), wait, "{took:?} after {before:?}");
         }
+    }
+
+    #[test]
+    fn an_update_lets_go_of_the_lock_and_the_port_before_the_new_release_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(dir.path());
+        brain_platform::fs::create_dir_private(&dirs.data).unwrap();
+        let lock_path = dirs.data.join(brain_index::files::DAEMON_LOCK);
+        let lock = Lock::acquire(&lock_path).unwrap();
+        let (host, control) = start_views(&dirs);
+        let port = host.as_ref().unwrap().port();
+        assert_eq!(views(&dirs), Some(Views::On(port)));
+        let free = hand_over(host, control, lock, || {
+            (
+                !Lock::is_held(&lock_path),
+                std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).is_err(),
+                matches!(
+                    ipc::connect(&dirs.data, ipc::CONTROL, CONTROL_TIMEOUT, CONTROL_TIMEOUT),
+                    Err(ipc::ConnectError::NotFound)
+                ),
+            )
+        });
+        assert_eq!(
+            free,
+            (true, true, true),
+            "lock free, port refused, endpoint gone"
+        );
     }
 }

@@ -1167,6 +1167,15 @@ fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
         (path, text)
     }));
     files.extend(deep_pages(&root()));
+    // A view's pages, scripts and styles, whatever their ending.
+    let views = root().join("crates/brain/web");
+    let before = files.len();
+    for entry in fs::read_dir(&views).unwrap() {
+        let path = entry.unwrap().path();
+        let text = fs::read_to_string(&path).unwrap();
+        files.push((path, text));
+    }
+    assert!(files.len() > before, "no view files in {}", views.display());
     assert_eq!(holding(&files, bad), Vec::<String>::new());
     let strays = [
         (PathBuf::from("a"), "a \u{2014} b".to_string()),

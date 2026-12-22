@@ -1166,6 +1166,8 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
         None => std::env::current_dir()?,
     };
     let configured = Config::find(dirs)?.map(|config| config.vault);
+    // Asked before the config is written: a daemon running now with no config waits for this one.
+    let waiting = configured.is_none() && daemon::running(dirs);
     let recorded = setup::take_folder(dirs, &root, named, configured.as_deref())?;
     let vault = setup::make_vault(&root)?;
     let kept = setup::keep_record(dirs, &vault.root, &recorded)?;
@@ -1191,10 +1193,11 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
             vault.root.display()
         ))
     );
-    // A brain that already had a config may have a daemon the person stopped.
-    if first {
+    // A brain that already had a config may have a daemon the person stopped. A waiting daemon
+    // is left to go on: starting one would boot it out.
+    if first && !waiting {
         start_daemon(dirs);
-    } else {
+    } else if !first {
         restart_daemon(dirs);
     }
     Ok(())
@@ -2158,10 +2161,11 @@ pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
         exe.display(),
         service::HOW_TO_INSTALL
     );
-    let config = Config::load(dirs)?;
     // The daemon's first step, taken here so a failure is said now; a writer already running
-    // has taken it.
-    if let Some(_lock) = Lock::try_acquire(&writer_lock(dirs))? {
+    // has taken it. With no config the daemon waits for setup, which builds the index.
+    if let Some(config) = Config::find(dirs)?
+        && let Some(_lock) = Lock::try_acquire(&writer_lock(dirs))?
+    {
         daemon::writer_index(dirs, &Vault::open(&config.vault)?, SystemClock.now())?;
     }
     let agent = launchctl()?;
@@ -2477,6 +2481,12 @@ fn status(
             None => "Shared models: off".into(),
         },
     ];
+    // Asked only of a running daemon; an older one has no control endpoint and says nothing.
+    match daemon.then(|| daemon::views(dirs)).flatten() {
+        Some(brain::web::Views::On(_)) => lines.push("views: on".into()),
+        Some(brain::web::Views::Off(why)) => lines.push(format!("views: off, {why}")),
+        None => {}
+    }
     lines.push(shared_line(&config.vault, folder.as_deref()));
     lines.extend(notices.iter().map(|n| n.to_string()));
     lines.extend(aside_store_lines);
