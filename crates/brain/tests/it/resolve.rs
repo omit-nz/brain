@@ -46,18 +46,21 @@ fn refused(h: &Home, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
-/// `target` names the note to all three verbs.
-fn names_the_note(target: &str) {
-    let h = home(&[(NOTE, TEXT)]);
-    assert_eq!(h.run(&["show", target]), TEXT, "show {target}");
+/// `target` names the note at `rel` to all three verbs.
+fn names_the_note_at(rel: &str, text: &str, target: &str) {
+    let h = home(&[(rel, text)]);
+    assert_eq!(h.run(&["show", target]), text, "show {target}");
     let said = h.run(&["--now", TODAY, "confirm", target]);
     assert_eq!(
         said,
-        format!("Confirmed: {NOTE}. brain asks again on 2027-02-27.\n")
+        format!("Confirmed: {rel}. brain asks again on 2027-02-27.\n")
     );
-    let rel = h.run(&["correct", target, "Tuesday now"]);
-    let written = read(&h, rel.trim());
+    let written = read(&h, h.run(&["correct", target, "Tuesday now"]).trim());
     assert!(written.contains(&format!("corrects: {ID}")), "{written}");
+}
+
+fn names_the_note(target: &str) {
+    names_the_note_at(NOTE, TEXT, target);
 }
 
 #[test]
@@ -78,16 +81,6 @@ fn a_path_without_md_names_a_note() {
 #[test]
 fn a_title_names_a_note_whatever_its_case() {
     names_the_note("heron bins");
-}
-
-/// `target` names the note at `rel` to all three verbs.
-fn names_the_note_at(rel: &str, text: &str, target: &str) {
-    let h = home(&[(rel, text)]);
-    assert_eq!(h.run(&["show", target]), text, "show {target}");
-    let said = h.run(&["--now", TODAY, "confirm", target]);
-    assert!(said.starts_with(&format!("Confirmed: {rel}.")), "{said}");
-    let written = read(&h, h.run(&["correct", target, "Tuesday now"]).trim());
-    assert!(written.contains(&format!("corrects: {ID}")), "{written}");
 }
 
 #[test]
