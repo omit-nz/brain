@@ -6,7 +6,9 @@ The brain crates it builds on, as its `Cargo.toml` names them: `brain-index`, `b
 
 ## Process
 
-Its rules are its line in ARCHITECTURE.md; nothing more is written yet.
+Its own rules are its line in ARCHITECTURE.md; nothing more of its own is written yet. The process below is shared with other crates.
+
+@../../processes/databases.md
 
 ## Outputs
 

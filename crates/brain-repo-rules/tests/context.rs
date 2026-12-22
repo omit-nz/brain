@@ -22,8 +22,8 @@ const KEPT: [&str; 2] = [
 /// `memory_trim` in both; `take_file`, `sessions/mod.rs` and `classify.rs`; `db::open` in
 /// `daemon.rs`, `brain-hours`' store and `brain-sync`'s state, 20 Dec; `brain-reflex`'s store and the hours
 /// bridge in `brain`, 22 Dec; `scrub::in_every_target` in `brain-index`, `brain-hours`
-/// and `brain-reflex`, 22 Dec). A session in any of
-/// those crates must load the process.
+/// and `brain-reflex`, 22 Dec; `upgrade::ready` and `Index::open` in `brain-serve`, 22 Dec). A
+/// session in any of those crates must load the process.
 const SPANNING: [(&str, &[&str]); 7] = [
     (
         "The record, in `brain.db`, holds an id per note",
@@ -33,6 +33,7 @@ const SPANNING: [(&str, &[&str]); 7] = [
             "brain-hours",
             "brain-sync",
             "brain-reflex",
+            "brain-serve",
         ],
     ),
     (
@@ -146,14 +147,14 @@ fn input_faults(root: &Path) -> Vec<String> {
         let (mut named, mut named_dev) = (Vec::new(), Vec::new());
         let inputs = section(&text, "## Inputs").join("\n").replace(".\n", ". ");
         for sentence in inputs.split(". ") {
-            let into = if sentence.contains("dev-dependenc") {
+            let into = if sentence.to_ascii_lowercase().contains("dev-dependenc") {
                 &mut named_dev
             } else {
                 &mut named
             };
             into.extend(
                 sentence
-                    .split(|c: char| !(c.is_ascii_lowercase() || c == '-'))
+                    .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
                     .filter(|w| w.starts_with("brain-"))
                     .map(str::to_string),
             );
@@ -180,8 +181,9 @@ fn input_faults(root: &Path) -> Vec<String> {
     faults
 }
 
-/// Each crate's router line points at its own contract. Each process is imported by some
-/// contract, and its router line names exactly the crates whose contracts import it.
+/// Each crate's router line points at its own contract. Each process is a page in `processes/`
+/// itself, imported by some contract, and its one router line names exactly the crates whose
+/// contracts import it. A router line reads the same with a bullet or without.
 fn router_faults(root: &Path) -> Vec<String> {
     let router = read(&root.join("ARCHITECTURE.md")).unwrap_or_default();
     let mut faults = Vec::new();
@@ -197,7 +199,11 @@ fn router_faults(root: &Path) -> Vec<String> {
         }
         contracts.push((name, read(&dir.join("CONTEXT.md")).unwrap_or_default()));
     }
-    for line in router.lines() {
+    let bare: Vec<&str> = router
+        .lines()
+        .map(|l| l.strip_prefix("- ").unwrap_or(l))
+        .collect();
+    for line in &bare {
         let process = line.strip_prefix("`processes/").map(|l| ("processes/", l));
         let contract = line.split_once("Contract: `").map(|(_, l)| ("", l));
         for (folder, rest) in process.into_iter().chain(contract) {
@@ -208,7 +214,12 @@ fn router_faults(root: &Path) -> Vec<String> {
         }
     }
     for entry in fs::read_dir(root.join("processes")).into_iter().flatten() {
-        let file = entry.unwrap().file_name().to_string_lossy().into_owned();
+        let entry = entry.unwrap();
+        let file = entry.file_name().to_string_lossy().into_owned();
+        if entry.path().is_dir() {
+            faults.push(format!("processes/{file} is a folder: no page goes in one"));
+            continue;
+        }
         if !file.ends_with(".md") {
             continue;
         }
@@ -222,15 +233,19 @@ fn router_faults(root: &Path) -> Vec<String> {
             faults.push(format!("processes/{file}: no contract imports it"));
         }
         let opening = format!("`processes/{file}`, loaded with ");
-        let mut listed: Vec<&str> = router
-            .lines()
+        let lines: Vec<&str> = bare
+            .iter()
             .filter_map(|l| l.strip_prefix(&opening))
+            .collect();
+        let mut listed: Vec<&str> = lines
+            .iter()
             .flat_map(|l| l.split('`').skip(1).step_by(2))
             .collect();
         listed.sort();
-        if listed != importers {
+        if lines.len() != 1 || listed != importers {
             faults.push(format!(
-                "processes/{file}: router says {listed:?}, imported by {importers:?}"
+                "processes/{file}: {} router lines say {listed:?}, imported by {importers:?}",
+                lines.len()
             ));
         }
     }
@@ -452,6 +467,7 @@ fn a_router_line_that_names_no_file_is_a_fault() {
     for line in [
         "`processes/gone.md`, loaded with `brain-a`.",
         "- `brain-gone`: gone. Contract: `crates/brain-gone/CONTEXT.md`.",
+        "- `processes/gone.md`, loaded with `brain-a`.",
     ] {
         holds(router_faults, |root| {
             let p = root.join("ARCHITECTURE.md");
@@ -485,7 +501,7 @@ fn each_crate_loads_the_processes_it_enforces() {
     let shared: [(&str, &[&str]); 1] = [("Shared rule", &["brain-a", "brain-b"])];
     for plant in [
         |p: &str| p.replace("@../../processes/shared.md\n", ""),
-        |p: &str| p.replace("processes/shared.md", "processes/gone.md"),
+        |p: &str| format!("{p}\n@../../processes/gone.md\n"),
     ] {
         let dir = fixture();
         assert_eq!(loaded_faults(dir.path(), &shared), Vec::<String>::new());
@@ -539,6 +555,18 @@ fn a_second_router_line_for_a_process_is_checked_too() {
         let text = read(&p).unwrap() + "\n`processes/shared.md`, loaded with `brain-a`.\n";
         fs::write(p, text).unwrap()
     });
+    holds(router_faults, |root| {
+        edit(
+            root.join("ARCHITECTURE.md"),
+            "loaded with `brain-a`, `brain-b`.",
+            "loaded with `brain-a`.\n\n`processes/shared.md`, loaded with `brain-b`.",
+        )
+    });
+    holds(router_faults, |root| {
+        let p = root.join("ARCHITECTURE.md");
+        let text = read(&p).unwrap() + "\n- `processes/shared.md`, loaded with `brain-a`.\n";
+        fs::write(p, text).unwrap()
+    });
 }
 
 #[test]
@@ -546,6 +574,14 @@ fn a_file_that_is_no_page_in_processes_is_left_alone() {
     let dir = fixture();
     fs::write(dir.path().join("processes/.DS_Store"), "x").unwrap();
     assert_eq!(router_faults(dir.path()), Vec::<String>::new());
+}
+
+#[test]
+fn a_folder_in_processes_is_a_fault() {
+    holds(router_faults, |root| {
+        fs::create_dir(root.join("processes/sub")).unwrap();
+        fs::write(root.join("processes/sub/other.md"), "Other rule.\n").unwrap();
+    });
 }
 
 #[test]
@@ -579,6 +615,14 @@ fn inputs_are_read_from_every_manifest_table_and_paragraph() {
         (
             "[dependencies]\nbrain = { path = \"../brain\" }\n".to_string(),
             "It builds on `brain`.",
+        ),
+        (
+            format!("[dependencies]\nbrain-d2 = {dep}\n"),
+            "It builds on brain-d2.",
+        ),
+        (
+            format!("[dev-dependencies]\nbrain-c = {dep}\n"),
+            "No brain crate. Dev-dependencies: brain-c.",
         ),
         (
             "[dependencies]\nbrainfuck = \"1\"\n".to_string(),

@@ -10,11 +10,11 @@ Each crate depends only on the crates below it.
 - `brain-platform`: everything that touches the operating system. Platform-specific code lives there and nowhere else. Contract: `crates/brain-platform/CONTEXT.md`.
 - `brain-note`: one note. Frontmatter that round-trips byte for byte, the one function that decides what a note may disclose, who the person's choice lets read it (`Sharing`), the vault's own id file `.brain` (`Mark`), ids, wikilinks, the vault walk and the promote gate. Contract: `crates/brain-note/CONTEXT.md`.
 - `brain-index`: brain's own record of the notes, the SQLite index beside it, embeddings and hybrid search. Contract: `crates/brain-index/CONTEXT.md`.
-- `brain-release`: a release of approved notes for a knowledge service (designed, `docs/omit/specs/2026-12-06-knowledge-service-design.md`): the signed manifest, and the one set of rules for taking a release. No files, network or clock. Nothing in brain calls it yet. Contract: `crates/brain-release/CONTEXT.md`.
+- `brain-release`: a release of approved notes for a knowledge service (designed, `docs/omit/specs/2026-12-06-knowledge-service-design.md`): the signed manifest, and the one set of rules for taking a release. No files, network or clock. Only `brain-serve` calls it, and nothing calls that yet. Contract: `crates/brain-release/CONTEXT.md`.
 - `brain-hours`: hours per client, in `brain.db` beside the index, above `brain-index`. Contract: `crates/brain-hours/CONTEXT.md`.
 - `brain-serve`: a knowledge service's core, above `brain-release` and `brain-index`. A verified release is cut into one Markdown file a passage and indexed in a folder of its own (`Built`), and a question is answered by `brain_index`'s search over that folder with the cross-encoder judging; `brain-serve` holds no ranking. The passage a hit names is read from the release's own cut, never from the index, so an answer is word for word from one release. A question over 120 tokens or a limit outside 1 to 10 is refused here, so every door refuses alike. Nothing calls it yet. Contract: `crates/brain-serve/CONTEXT.md`.
 - `brain-reflex`: the reflex engine. It runs the reflexes at a hook point, writes each verdict to `cache.db`, and records every run in `traces.db` with the published `omit-agent-trace` crate. A reflex reads the outside only through its `Cx`, so a recorded run replays with nothing read again. Every reflex ships in shadow. Beside the reflexes, a hook point can have standing context, which judges nothing and is traced the same way: a session starts with the notes due for review and the memory indexes the person named. See `docs/traces.md`. Contract: `crates/brain-reflex/CONTEXT.md`.
-- `brain-sync`: the client of team sync, above `brain-index`, `brain-note`, `brain-seal` and `brain-wire`. Contract: `crates/brain-sync/CONTEXT.md`.
+- `brain-sync`: the client of team sync, above `brain-index`, `brain-note`, `brain-platform`, `brain-seal` and `brain-wire`. Contract: `crates/brain-sync/CONTEXT.md`.
 - `brain-relay`: the relay of team sync: it checks a signed request against a log's access list and stores what it is given, which is only ciphertext it cannot read. Contract: `crates/brain-relay/CONTEXT.md`.
 - `brain`: the binary. The CLI, the learning-loop import, the inbox, updates, the daemon, the MCP server and `brain hook`, which answers Claude Code's hooks inside 250 ms and always exits 0. `brain hook post-write` (`post_write`) checks the note a `Write` or `Edit` saved with `brain_note::guard`; it is not a reflex and records nothing, because its payload holds whole files, most of them not notes. Contract: `crates/brain/CONTEXT.md`.
 - `brain-usage`: omit's usage endpoint, a Cloudflare Worker. Its library turns a report `brain_report::accept` took into upserts of counts, tested natively on SQLite; its `shell` module, compiled only for `target_arch = "wasm32"`, is the Worker around them over D1. `target_arch` names a build target, not an operating system, so this cfg is not platform code and the rule that keeps platform cfg in `brain-platform` does not bar it. CI's `wasm` job is the only lint and build that sees the shell. Contract: `crates/brain-usage/CONTEXT.md`.
@@ -23,7 +23,7 @@ Each crate depends only on the crates below it.
 
 ## Processes
 
-`processes/databases.md`, loaded with `brain-index`, `brain`, `brain-hours`, `brain-sync`, `brain-reflex`.
+`processes/databases.md`, loaded with `brain-index`, `brain`, `brain-hours`, `brain-sync`, `brain-reflex`, `brain-serve`.
 
 `processes/hours.md`, loaded with `brain`, `brain-hours`.
 

@@ -6,7 +6,7 @@ No other brain crate.
 
 ## Process
 
-`brain-wire`: what a computer and the team sync relay both check and neither decrypts: the entries of a signed log, signed requests, tickets, request and reply bodies and the one byte encoding of each. No cipher, clock or randomness, so the relay builds it for wasm. Nothing calls it yet; team sync is planned.
+`brain-wire`: what a computer and the team sync relay both check and neither decrypts: the entries of a signed log, signed requests, tickets, request and reply bodies and the one byte encoding of each. No cipher, clock or randomness, so the relay builds it for wasm. `brain-sync` and `brain-relay` build on it, as does `brain` with `--features team-sync`; no release of brain builds that feature, and team sync is planned.
 
 ## Outputs
 
