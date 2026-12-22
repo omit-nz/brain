@@ -264,3 +264,34 @@ fn a_linked_note_does_not_stop_the_import() {
     let second = fs::read_to_string(notes.join(&names[1])).unwrap();
     assert!(second.contains("and how far apart?"), "{second}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_linked_provider_folder_stops_the_import_and_reads_nothing_through_it() {
+    let h = Home::new();
+    h.init();
+    let src = tempfile::tempdir().unwrap();
+    let export = two_conversations(src.path(), None);
+    let out = h.run(&["import", "chatgpt", export.to_str().unwrap()]);
+    assert!(out.contains("2 new"), "{out}");
+    // The provider's folder, moved out of the notes folder and linked back.
+    let folder = h.vault.path().join("ai-history/chatgpt");
+    let outside = tempfile::tempdir().unwrap();
+    let away = outside.path().join("chatgpt");
+    fs::rename(&folder, &away).unwrap();
+    std::os::unix::fs::symlink(&away, &folder).unwrap();
+    let before = snapshot(&away);
+    assert_eq!(before.len(), 2, "{:?}", before.keys());
+    let out = h
+        .brain()
+        .args(["import", "chatgpt", export.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "the import went through the link: {err}"
+    );
+    assert!(err.contains("ai-history/chatgpt is a link"), "{err}");
+    assert_eq!(snapshot(&away), before);
+}

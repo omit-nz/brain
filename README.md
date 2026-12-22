@@ -51,6 +51,7 @@ Your notes, the search and the index.
 - Your notes are plain files in a folder you own. The search runs on your computer.
 - brain hands Claude what its tools and hooks return: notes a search or the due list finds, past sessions, room posts, the memory indexes you name, and your clients and hours. An AI that can read files can also open your notes folder itself.
 - omit looks at usage, never at notes. brain sends one report a day of counts of its own use, and never note text, titles, questions or paths. [docs/usage.md](docs/usage.md) lists every field and how to stop it. Sending is on by default.
+- `brain feed zernio connect` and `brain feed zernio pull` send your Zernio key and read requests to Zernio, only when you run them. Nothing else in brain starts a pull.
 - brain downloads the model that runs its search from Hugging Face on first use, and checks GitHub for updates.
 
 ## What works today
