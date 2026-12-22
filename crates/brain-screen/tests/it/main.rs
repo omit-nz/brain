@@ -1,4 +1,5 @@
 mod gate;
+mod gated;
 mod names;
 mod rules;
 mod scrub;
@@ -105,6 +106,8 @@ pub struct Rows {
     pub on: Vec<(Kind, String)>,
     pub never_fails: bool,
     pub on_fails: bool,
+    /// Never rows written past the store's checks, as `(kind, key)`.
+    pub raw: Vec<(&'static str, &'static str)>,
 }
 
 /// A key store that keeps its one key in memory.
@@ -136,6 +139,10 @@ impl Rows {
         for (kind, key) in &self.on {
             let kind = if *kind == Kind::App { "app" } else { "site" };
             let add = "INSERT INTO sensitive_on (kind, key) VALUES (?1, ?2)";
+            raw.execute(add, [kind, key]).unwrap();
+        }
+        for (kind, key) in &self.raw {
+            let add = "INSERT INTO never (kind, key) VALUES (?1, ?2)";
             raw.execute(add, [kind, key]).unwrap();
         }
         if self.never_fails {
