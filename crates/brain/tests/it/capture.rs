@@ -41,7 +41,9 @@ fn two_captures_with_one_title_both_land() {
 }
 
 /// A capture whose name is held open by another program, with deleting not shared as Windows
-/// lets one hold it, still lands under the next name with its words.
+/// lets one hold it, still lands under the next name with its words. Coverage of the outcome:
+/// Windows answers this rename with "exists" at once, so it passes without the denial retries,
+/// which `brain-platform`'s fs unit tests prove.
 #[test]
 fn a_name_held_open_moves_capture_to_the_next_name() {
     let h = Home::new();
