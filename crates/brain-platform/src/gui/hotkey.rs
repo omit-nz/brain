@@ -37,12 +37,22 @@ pub fn x11_session(var: impl Fn(&str) -> Option<OsString>) -> bool {
     kind_from(var) == Session::X11
 }
 
-/// Asks `register` for the key, unless a press could never be `heard`.
-pub fn claim(heard: bool, register: impl FnOnce(HotKey) -> Shortcut) -> Shortcut {
-    if heard {
-        register(key())
-    } else {
-        Shortcut::Skipped
+/// Makes what holds the key and asks it for the key, unless a press could never be `heard`. What
+/// was made is kept only when the key was given.
+pub fn claim<M>(
+    heard: bool,
+    make: impl FnOnce() -> Result<M, Error>,
+    register: impl FnOnce(&M, HotKey) -> Result<(), Error>,
+) -> (Shortcut, Option<M>) {
+    if !heard {
+        return (Shortcut::Skipped, None);
+    }
+    match make().and_then(|made| register(&made, key()).map(|()| made)) {
+        Ok(made) => (Shortcut::Held, Some(made)),
+        Err(e) => {
+            eprintln!("the shortcut: {e}");
+            (refusal(&e), None)
+        }
     }
 }
 
@@ -58,15 +68,9 @@ pub fn refusal(error: &Error) -> Shortcut {
 /// that runs the event loop.
 pub(super) fn grab() -> (Shortcut, Option<GlobalHotKeyManager>) {
     let heard = !cfg!(target_os = "linux") || x11_session(|name| std::env::var_os(name));
-    let mut manager = None;
-    let shortcut = claim(heard, |key| match GlobalHotKeyManager::new() {
-        Ok(made) => match manager.insert(made).register(key) {
-            Ok(()) => Shortcut::Held,
-            Err(e) => refusal(&e),
-        },
-        Err(_) => Shortcut::Failed,
-    });
-    (shortcut, manager)
+    claim(heard, GlobalHotKeyManager::new, |made, key| {
+        made.register(key)
+    })
 }
 
 /// A release arrives too, and is no press.

@@ -29,11 +29,15 @@ fn each_face_has_its_own_shape() {
 #[test]
 fn the_shortcut_registers() {
     let mut asked = None;
-    let got = claim(true, |key| {
-        asked = Some(key.into_string());
-        Shortcut::Held
-    });
-    assert_eq!(got, Shortcut::Held);
+    let got = claim(
+        true,
+        || Ok("manager"),
+        |_, key| {
+            asked = Some(key.into_string());
+            Ok(())
+        },
+    );
+    assert_eq!(got, (Shortcut::Held, Some("manager")));
     let want = if cfg!(target_os = "macos") {
         "control+alt+meta+KeyK"
     } else {
@@ -55,6 +59,16 @@ fn the_shortcut_is_skipped_on_wayland() {
     ]));
     assert!(!session(&[("DISPLAY", ":0"), ("XDG_SESSION_TYPE", "tty")]));
     assert!(!session(&[]), "no display: a grab would never fire");
-    let got = claim(false, |_| panic!("registered where it cannot fire"));
-    assert_eq!(got, Shortcut::Skipped);
+    let got = claim(
+        false,
+        || -> Result<(), Error> { panic!("asked for where it cannot fire") },
+        |_, _| Ok(()),
+    );
+    assert_eq!(got, (Shortcut::Skipped, None));
+}
+
+#[test]
+fn a_refused_key_keeps_no_manager() {
+    let taken = |_: &(), key| Err(Error::AlreadyRegistered(key));
+    assert_eq!(claim(true, || Ok(()), taken), (Shortcut::Taken, None));
 }
