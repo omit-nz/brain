@@ -85,7 +85,7 @@ impl Osascript {
 }
 
 /// What `child` wrote, once it exits with success by `until`. Its output is read as it is
-/// written, up to [`CAP`], so an answer past the pipe's buffer does not hold it. The child is
+/// written, up to a byte past [`CAP`], so an answer past the pipe's buffer does not hold it. The child is
 /// waited for without being reaped, so its group is killed while the group is still its own,
 /// and nothing it started outlives it or holds its output open.
 fn finish(mut child: Child, until: Instant) -> Option<String> {
@@ -93,7 +93,7 @@ fn finish(mut child: Child, until: Instant) -> Option<String> {
     let stdout = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
         let mut out = String::new();
-        stdout.take(CAP).read_to_string(&mut out).map(|_| out)
+        stdout.take(CAP + 1).read_to_string(&mut out).map(|_| out)
     });
     let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
     let exited = loop {
@@ -107,5 +107,5 @@ fn finish(mut child: Child, until: Instant) -> Option<String> {
     let _ = kill_process_group(pid, Signal::KILL);
     let status = child.wait().ok()?;
     let out = reader.join().ok()?.ok()?;
-    (exited && status.success()).then_some(out)
+    (exited && status.success() && out.len() as u64 <= CAP).then_some(out)
 }

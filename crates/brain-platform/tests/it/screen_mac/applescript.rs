@@ -176,3 +176,24 @@ fn an_answer_past_the_cap_is_no_address() {
     let address = p.browser_url(&chrome).map(|a| a.len());
     assert_eq!(address, None, "an address this many bytes long");
 }
+
+#[test]
+fn an_answer_one_byte_past_the_cap_is_no_address() {
+    let dir = tempfile::tempdir().unwrap();
+    // One byte past the 4 MB brain reads of an answer, from a script that then exits well.
+    let cap = 4 << 20;
+    let rest = cap + 1 - "https://example.com/".len();
+    let long = stub(
+        dir.path(),
+        "osascript",
+        &format!("printf 'https://example.com/'\nhead -c {rest} /dev/zero | tr '\\0' a\nexit 0"),
+    );
+    let chrome = app("com.google.Chrome");
+    let mac = FakeMac {
+        front: Some(chrome.clone()),
+        ..FakeMac::default()
+    };
+    let mut p = MacProbe::with(mac, Osascript::at(long)).unwrap();
+    let address = p.browser_url(&chrome).map(|a| a.len());
+    assert_eq!(address, None, "an address this many bytes long");
+}
