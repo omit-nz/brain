@@ -222,3 +222,15 @@ Files the model reads, tool output, images, attachments and files named with `@`
 - A harmless corpus passes unchanged, and the false alarm table is redone with the shipped rules.
 - `brain status` says, per connected app, whether pasted secrets are guarded.
 - All fixtures are made up and built at run time, so CI's gitleaks job stays clean.
+
+## Rulings
+
+Robin, 22 December, relayed by ea at 16:31:
+
+- `password: something` is kept out of storage only, not stopped at send.
+- `send anyway:` at the start of a prompt lets a false alarm through.
+- The first slice stops the prompt and puts the clean text on the clipboard. The one Enter refill is its own plan.
+
+Not put to Robin, taken on the lean: traces, the gap log, `capture` and room posts can still store a secret until a second plan lands. ea tells Robin.
+
+Still open, for the refill plan: hold and show the clean text, or send it with no keypress.

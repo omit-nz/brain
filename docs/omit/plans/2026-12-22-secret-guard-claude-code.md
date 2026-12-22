@@ -10,7 +10,7 @@
 
 **Spec:** `docs/omit/specs/2026-12-22-secret-guard-design.md`
 
-**Written on the spec's lean, not yet ruled:** `password: something` is kept out of storage only. If the ruling is "stop too", Task 1's `redact` also runs the name and value pattern. The other open call (hold or send cleaned) belongs to the mod's plan and does not touch this one.
+**Ruled** (spec, "Rulings"): `password: something` is kept out of storage only, `send anyway:` lets a false alarm through, and this slice is the command hook alone.
 
 ## Container check
 
@@ -55,7 +55,7 @@ none
 
 - The mod and its one-Enter refill: its own plan, after measuring the box, a long collapsed paste and the prompt's origin in the terminal, the Desktop Code tab and VS Code (spec, "Order").
 - Codex, Gemini CLI and Antigravity guards: the first slice is Claude Code (spec, "Order").
-- Section 3's traces, gap log, refusals in `capture`, `correct` and room posts, and masking in notes: a second plan, which needs the owner's yes to the wait. Until it lands brain can still store a secret there.
+- Section 3's traces, gap log, refusals in `capture`, `correct` and room posts, and masking in notes: a second plan, proposed for Wednesday 30 December (spec, "Rulings"). Until it lands brain can still store a secret there.
 - The leak notice: its own slot. Task 3 keeps what it will read.
 - The markers in what brain writes: the sync plan. This plan only reads them.
 - Name and value split over lines: not stopped, because name and value matches are storage only.
