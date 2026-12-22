@@ -793,73 +793,60 @@ mod tests {
             .any(|w| matches!(w, "update" | "insert" | "replace"))
     }
 
-    /// A namespace of `brain.db`: its steps, how many of them what a fold brings in already went
-    /// through, and what a fold runs on it of the steps after those.
-    struct Folded {
-        steps: Vec<(String, String)>,
-        carried: usize,
-        fills: &'static [&'static str],
+    type Steps = Vec<(String, String)>;
+
+    /// The `later` steps that write rows, or say so in a comment, and are not among `fills`.
+    fn unfilled<'a>(later: &'a Steps, fills: &[&str]) -> Vec<&'a str> {
+        let beside = later.iter().filter(|(_, sql)| writes_beside(sql, fills));
+        beside.map(|(name, _)| name.as_str()).collect()
     }
 
-    impl Folded {
-        fn of(m: &db::Migrations, carried: usize, fills: &'static [&'static str]) -> Folded {
-            let steps = m
-                .steps
-                .iter()
-                .map(|(n, sql)| (n.to_string(), sql.to_string()));
-            Folded {
-                steps: steps.collect(),
-                carried,
-                fills,
-            }
-        }
-
-        /// The later steps that write rows, or say so in a comment, and that no fold runs again.
-        fn unfilled(&self) -> Vec<&str> {
-            let later = self.steps[self.carried..].iter();
+    /// Every namespace of `brain.db`: its steps after those that what a fold brings in already
+    /// went through, and what a fold runs of them. The hours' steps are read from their files:
+    /// their crate is built on this one.
+    fn namespaces() -> [(Steps, &'static [&'static str]); 4] {
+        let after = |m: &db::Migrations, carried: usize| -> Steps {
+            let later = m.steps[carried..].iter();
             later
-                .filter(|(_, sql)| writes_beside(sql, self.fills))
-                .map(|(name, _)| name.as_str())
+                .map(|(n, sql)| (n.to_string(), sql.to_string()))
                 .collect()
-        }
-    }
-
-    /// Every namespace of `brain.db`. The hours' steps are read from their files: their crate is
-    /// built on this one.
-    fn namespaces() -> [Folded; 4] {
-        let hours = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../brain-hours/migrations/brain_hours"
-        );
-        let mut steps: Vec<(String, String)> = std::fs::read_dir(hours)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .map(|path| {
-                let sql = std::fs::read_to_string(&path).unwrap();
-                (path.display().to_string(), sql)
+        };
+        let hours = std::fs::read_dir("../brain-hours/migrations/brain_hours").unwrap();
+        let mut hours: Steps = hours
+            .map(|step| step.unwrap().path())
+            .map(|p| {
+                (
+                    p.display().to_string(),
+                    std::fs::read_to_string(&p).unwrap(),
+                )
             })
             .collect();
-        steps.sort();
+        hours.sort();
+        hours.remove(0);
         let of_the_store = crate::store::LEGACY_STORE_MIGRATIONS.steps.len();
         [
-            Folded::of(crate::store::MIGRATIONS, of_the_store, &[]),
-            Folded::of(crate::sessions::BRAIN_SESSIONS_MIGRATIONS, 1, &[]),
-            Folded::of(BRAIN_ACTIVITY_MIGRATIONS, 1, FILLS),
-            Folded {
-                steps,
-                carried: 1,
-                fills: &[],
-            },
+            (after(crate::store::MIGRATIONS, of_the_store), &[]),
+            (after(crate::sessions::BRAIN_SESSIONS_MIGRATIONS, 1), &[]),
+            (after(BRAIN_ACTIVITY_MIGRATIONS, 1), FILLS),
+            (hours, &[]),
         ]
     }
 
     #[test]
     fn every_backfill_of_a_later_step_is_run_on_a_fold() {
-        for mut namespace in namespaces() {
-            assert_eq!(namespace.unfilled(), Vec::<&str>::new());
+        // Each namespace has a folder of steps, so a new one cannot be left out of the list.
+        let folders = std::fs::read_dir("..").unwrap();
+        let folders = folders
+            .flat_map(|krate| std::fs::read_dir(krate.unwrap().path().join("migrations")))
+            .flatten()
+            .map(|folder| folder.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name == "store" || name.starts_with("brain_"));
+        assert_eq!(folders.count(), namespaces().len());
+        for (mut later, fills) in namespaces() {
+            assert_eq!(unfilled(&later, fills), Vec::<&str>::new());
             let planted = "ALTER TABLE t ADD COLUMN x TEXT;\nUPDATE t SET x = 'a';";
-            namespace.steps.push(("planted".into(), planted.into()));
-            assert_eq!(namespace.unfilled(), ["planted"]);
+            later.push(("planted".into(), planted.into()));
+            assert_eq!(unfilled(&later, fills), ["planted"]);
         }
         let later = &BRAIN_ACTIVITY_MIGRATIONS.steps[1..];
         let all: String = later.iter().map(|(_, sql)| *sql).collect();
