@@ -129,9 +129,9 @@ CREATE TABLE work_nodes(
   created_at    INTEGER NOT NULL,
   -- the invariants, as the database's own, not a code path:
   CHECK (state NOT IN ('locked','active','blocked')
-         OR (trim(owner) <> '' AND trim(target) <> '' AND target_date IS NOT NULL)),
-  CHECK (state IN ('queued','dropped') OR trim(done_check) <> ''),
-  CHECK (state <> 'blocked' OR (blocker_class IS NOT NULL AND follow_up_at IS NOT NULL AND trim(blocker_ref) <> '')),
+         OR (trim(owner, ' ' || char(9) || char(10) || char(13)) <> '' AND trim(target, ' ' || char(9) || char(10) || char(13)) <> '' AND target_date IS NOT NULL)),
+  CHECK (state IN ('queued','dropped') OR trim(done_check, ' ' || char(9) || char(10) || char(13)) <> ''),
+  CHECK (state <> 'blocked' OR (blocker_class IS NOT NULL AND follow_up_at IS NOT NULL AND trim(blocker_ref, ' ' || char(9) || char(10) || char(13)) <> '')),
   CHECK (state = 'blocked' OR (blocker_class IS NULL AND blocker_ref = '' AND follow_up_at IS NULL AND follow_up_post = ''))
 );
 
