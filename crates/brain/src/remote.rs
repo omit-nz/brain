@@ -838,11 +838,8 @@ impl App {
                 "brain sends a sign-in back only to an app the person allowed with brain remote on",
             );
         }
-        if asked["token_endpoint_auth_method"]
-            .as_str()
-            .unwrap_or("none")
-            != "none"
-        {
+        let method = &asked["token_endpoint_auth_method"];
+        if !method.is_null() && method != "none" {
             return oauth_error(
                 StatusCode::BAD_REQUEST,
                 "invalid_client_metadata",
