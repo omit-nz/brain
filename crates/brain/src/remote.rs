@@ -12,6 +12,7 @@
 //! holds a connection no longer; one past `CONNECTIONS` is closed unanswered.
 
 use std::convert::Infallible;
+use std::ffi::OsStr;
 use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -152,8 +153,12 @@ pub fn status(dirs: &Dirs) -> String {
     }
 }
 
+/// The Mac app's own `tailscale`.
+const TAILSCALE_APP: &str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
+
 /// The `tailscale` command: the one `BRAIN_TAILSCALE` names (so no test runs the real one), else
-/// the first on the PATH, else the Mac app's.
+/// the Mac app's, else the first on the PATH, which on a Mac may be a shell script around the
+/// app's: ending that would leave its client running.
 struct Tailscale(PathBuf);
 
 impl Tailscale {
@@ -162,14 +167,17 @@ impl Tailscale {
             return Ok(Tailscale(PathBuf::from(named)));
         }
         let path = std::env::var_os("PATH").unwrap_or_default();
-        std::env::split_paths(&path)
-            .flat_map(|dir| [dir.join("tailscale"), dir.join("tailscale.exe")])
-            .chain([PathBuf::from(
-                "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
-            )])
+        Self::installed(Path::new(TAILSCALE_APP), &path)
+            .context("Tailscale is not on this computer; install it, or name your own tunnel's address with --url")
+    }
+
+    fn installed(app: &Path, path: &OsStr) -> Option<Tailscale> {
+        let on_path = std::env::split_paths(path)
+            .flat_map(|dir| [dir.join("tailscale"), dir.join("tailscale.exe")]);
+        std::iter::once(app.to_path_buf())
+            .chain(on_path)
             .find(|p| p.is_file())
             .map(Tailscale)
-            .context("Tailscale is not on this computer; install it, or name your own tunnel's address with --url")
     }
 
     fn run(&self, args: &[&str]) -> anyhow::Result<String> {
@@ -541,6 +549,21 @@ mod tests {
         ] {
             assert!(origin_host(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_mac_apps_own_tailscale_comes_before_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let put = |name: &str| {
+            write_atomic(dir.path(), Path::new(name), b"", Privacy::Private).unwrap();
+            dir.path().join(name)
+        };
+        let on_path = put("tailscale");
+        let app = dir.path().join("Tailscale-app");
+        let found = || Tailscale::installed(&app, dir.path().as_os_str()).map(|t| t.0);
+        assert_eq!(found(), Some(on_path));
+        put("Tailscale-app");
+        assert_eq!(found(), Some(app.clone()));
     }
 
     #[test]
