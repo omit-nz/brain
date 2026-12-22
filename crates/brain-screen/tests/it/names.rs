@@ -52,6 +52,11 @@ fn a_client_is_gated_by_domain_name_or_contact_in_the_title() {
             never(Kind::Client, "kea"),
             client("mix", &["Ruru建設"]),
             client("space", &["Kea 工房"]),
+            client("tm", &["Moa Signs™"]),
+            client("osaka", &["大阪 建設"]),
+            client("nagoya", &["名古屋建設"]),
+            client("ko", &["키위건설"]),
+            client("marks", &["!!!", "≠≠", "tuiglass.example"]),
         ],
         ..Rows::default()
     };
@@ -69,6 +74,16 @@ fn a_client_is_gated_by_domain_name_or_contact_in_the_title() {
         "Ruru建設の見積",
         // A name's own space beside such a script is not doubled, so it is found without one.
         "Kea工房 - Editor",
+        // A trademark sign is not a letter of the name, on either side (gated at 31e13c04).
+        "Tui Glassworks™ - Brand guide",
+        "Moa Signs - quote.md",
+        // Two names in an unspaced script, with a space or without; a Korean particle.
+        "大阪建設の見積",
+        "名古屋 建設の見積",
+        "키위건설의 견적",
+        // A name with no word, beside a domain, in either Unicode form (gated at 31e13c04).
+        "!!! - quote.md",
+        "=\u{338}=\u{338} - quote.md",
     ] {
         let mut p = probe(editor());
         p.window_title = [Some(t.into()), Some(t.into())].into();
@@ -83,6 +98,8 @@ fn a_client_is_gated_by_domain_name_or_contact_in_the_title() {
         ".tuiglass.example",
         "www.tuiglass.example",
         "tuiglass.example/portal",
+        "https://me@tuiglass.example",
+        "@tuiglass.example",
     ] {
         let rules = crate::rules(&Rows {
             never: vec![client("typed", &[form])],
@@ -97,12 +114,50 @@ fn a_client_is_gated_by_domain_name_or_contact_in_the_title() {
         assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Client), "{form}");
     }
 
-    // A client row whose names fold to no word names nothing to gate by.
+    // A domain typed with an accent is the ASCII form a browser gives, for a client and a site.
+    let rules = crate::rules(&Rows {
+        never: vec![
+            client("accent", &["kāinga.example"]),
+            never(Kind::Site, "rūrū.example"),
+        ],
+        ..Rows::default()
+    });
+    let url = |u: &str| {
+        let mut p = probe(browser());
+        p.browser_url = [Some(u.into())].into();
+        read(&mut p, &on(), &rules)
+    };
+    assert_eq!(url("https://xn--kinga-fwa.example/"), Err(Gated::Client));
+    assert_eq!(
+        url("https://xn--rr-guab.example/"),
+        Err(Gated::Never(Kind::Site))
+    );
+
+    // A client's name is not its domain: one word with no dot covers no host. A blank name
+    // names nothing, so it gates no window.
+    let rules = crate::rules(&Rows {
+        never: vec![client("one", &["Example"]), client("blank", &[" ", "Moa"])],
+        ..Rows::default()
+    });
+    assert!(read(&mut probe(browser()), &on(), &rules).is_ok());
+
+    // A client row whose names fold to no word is found by them as written.
     let rules = crate::rules(&Rows {
         never: vec![client("marks", &["🔒", "!!!"])],
         ..Rows::default()
     });
-    assert_eq!(rules.err(), Some(Unreadable { what: "directory" }));
+    let mut p = probe(editor());
+    p.window_title = [Some("🔒 quote.md".into()), Some("🔒 quote.md".into())].into();
+    assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Client));
+    // A row that names nothing at all still gates every window.
+    let gone = Rows {
+        never: vec![client("gone", &[])],
+        ..Rows::default()
+    };
+    assert_eq!(
+        crate::rules(&gone).err(),
+        Some(Unreadable { what: "directory" })
+    );
 }
 
 /// A never client row that keeps `names`, whose id the directory does not hold.
@@ -175,6 +230,9 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
         "jobs/kowhai_rata.example",
         "jobs/kowhai rata joinery",
         "Kea Joinery",
+        "Tui Glassworks™ assets",
+        "!!!",
+        "store",
     ] {
         std::fs::create_dir_all(root.join(dir)).unwrap();
     }
@@ -190,8 +248,16 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
     std::fs::create_dir_all(root.join("🔒")).unwrap();
     let big = "a".repeat(usize::try_from(brain_note::MAX_NOTE_BYTES).unwrap() + 1);
     std::fs::write(root.join("open/big.md"), big).unwrap();
+    std::fs::write(
+        root.join("store/3f9a"),
+        "---\ntags: [no-ai]\n---\nA made-up day.\n",
+    )
+    .unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(root.join("clients/tui"), root.join("link")).unwrap();
+    // A note kept under a hash, reached by its name (gated at 31e13c04).
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("store/3f9a"), root.join("open/diary.md")).unwrap();
 
     let archive = root.join("Archive").to_string_lossy().into_owned();
     let store = Rows {
@@ -201,6 +267,7 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
             never(Kind::Folder, &archive),
             never(Kind::Folder, "🔒"),
             never(Kind::Client, "tui"),
+            client("marks", &["!!!", "tuiglass.example"]),
             Never {
                 kind: Kind::Client,
                 key: "kr".into(),
@@ -226,6 +293,7 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
     // Reached through a link, a document is under the floor of where it is.
     if cfg!(unix) {
         docs.push(("link/quote.md", true));
+        docs.push(("open/diary.md", true));
     }
     for (doc, gated) in docs.into_iter().chain([
         ("clients/tui/quote.md", true),
@@ -237,6 +305,8 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
         ("Private Letters/a.txt", true),
         // Named for a never client, with only the file's name in the title.
         ("Tui Glassworks/quote.txt", true),
+        ("Tui Glassworks™ assets/quote.txt", true),
+        ("!!!/quote.txt", true),
         ("work/tui glassworks 2026/plan.txt", true),
         ("work/tui-glassworks/quote.txt", true),
         ("work/Tui_Glassworks/quote.txt", true),
@@ -259,9 +329,51 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
         let got = read(&mut p, &on(), &rules);
         assert_eq!(got.is_err(), gated, "{doc}: {got:?}");
         if let Err(why) = got {
-            let client = doc.to_lowercase().contains("glassworks") || doc.contains("owhai");
+            let client = doc.to_lowercase().contains("glassworks")
+                || doc.contains("owhai")
+                || doc.starts_with("!!!");
             let want = if client { Gated::Client } else { Gated::Folder };
             assert_eq!(why, want, "{doc}");
         }
+    }
+}
+
+#[test]
+fn a_private_folder_given_as_a_path_is_gated_by_its_name() {
+    let notes = tempfile::tempdir().unwrap();
+    let root = notes.path();
+    std::fs::create_dir_all(root.join("clients/private")).unwrap();
+    std::fs::write(root.join("clients/private/x.md"), "Plan.\n").unwrap();
+    std::fs::write(root.join("x.txt"), "Plan.\n").unwrap();
+    let archive = root.join("Archive").to_string_lossy().into_owned();
+    let rules = rules(&Rows {
+        never: vec![
+            never(Kind::Folder, &archive),
+            never(Kind::Folder, "clients/private"),
+        ],
+        ..Rows::default()
+    });
+    // Where no probe gives the document, the title names the folder by its name alone.
+    let mut p = probe(editor());
+    let title = "x.txt - Archive - Editor";
+    p.window_title = [Some(title.into()), Some(title.into())].into();
+    assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Folder));
+    let mut p = probe(editor());
+    p.window_title = [Some("x.md".into()), Some("x.md".into())].into();
+    p.document = [Some(root.join("clients/private/x.md"))].into();
+    assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Folder));
+    let mut p = probe(editor());
+    p.document = [Some(root.join("x.txt"))].into();
+    assert!(read(&mut p, &on(), &rules).is_ok());
+
+    // The root folder holds every document.
+    if cfg!(unix) {
+        let rules = crate::rules(&Rows {
+            never: vec![never(Kind::Folder, "/")],
+            ..Rows::default()
+        });
+        let mut p = probe(editor());
+        p.document = [Some(root.join("x.txt"))].into();
+        assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Folder));
     }
 }
