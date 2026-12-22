@@ -13,9 +13,9 @@ grep -qx '  merge_group:' "$ci" || { echo "ci.yml does not run on merge_group" >
 grep -qF 'group: ci-${{ github.event_name }}-${{ github.ref }}' "$ci" || { echo "the ci concurrency group does not name the event" >&2; exit 1; }
 
 # section <top> <key>: the lines under that key of that top-level mapping. A key at two spaces or fewer
-# ends them, however its line goes on.
+# ends them, however its line goes on. Comments are dropped.
 section() {
-  awk -v top="$1:" -v key="  $2:" '/^[^ #]/{at=$0} /^ ? ?[^ #]/{on = at == top && $0 == key; next} on' "$ci"
+  awk -v top="$1:" -v key="  $2:" '{sub(/(^| +)#.*/, "")} /^[^ #]/{at=$0} /^ ? ?[^ #]/{on = at == top && $0 == key; next} on' "$ci"
 }
 
 # A draft runs Linux alone, and marking it ready is the event that runs the rest.
@@ -67,7 +67,7 @@ waits=$(awk -v exclude="$draft_exclude" -v on_matrix='    runs-on: ${{ matrix.os
   $0 == on_matrix {matrixed=1}
   $0 == exclude {excludes=1; next}
   {
-    line = $0
+    line = tolower($0)
     while (match(line, /(macos|windows)-([0-9]+|latest)[a-z0-9-]*/)) {
       label = substr(line, RSTART, RLENGTH)
       wants = 1
@@ -79,9 +79,9 @@ waits=$(awk -v exclude="$draft_exclude" -v on_matrix='    runs-on: ${{ matrix.os
   END {close_job()}' "$ci" | tr -d '\n')
 [ -z "$waits" ] || { echo "a draft would wait for a macOS or Windows runner: $waits" >&2; exit 1; }
 # A job that needs another is skipped with it, so of the three that carry a condition only pkg and meet may.
-needing=$(awk '/^ ? ?[^ #]/{job=$1} /^    needs:/{print job}' "$ci" | tr -d '\n')
+needing=$(awk '/^ ? ?[^ #]/{job=$1} /^    ["\047]?needs["\047]? *:/{print job}' "$ci" | tr -d '\n')
 [ "$needing" = "pkg:meet:" ] || { echo "a job other than pkg and meet needs another: $needing" >&2; exit 1; }
-if section jobs pkg | grep -E '^ {6,}(- )?if:'; then
+if section jobs pkg | grep -vxF "$pkg_if" | grep -E "^ {4,}(- )?[\"']?if[\"']? *:"; then
   echo "a pkg step has a condition: pkg would pass the queue without building" >&2
   exit 1
 fi
@@ -94,7 +94,7 @@ for job in meet pkg; do
     exit 1
   fi
 done
-if [ "$(grep -c '^    if:' "$ci")" != 3 ]; then
+if [ "$(grep -cE "^    [\"']?if[\"']? *:" "$ci")" != 3 ]; then
   echo "a ci job has a job-level condition: skipped on merge_group, its check never reports" >&2
   exit 1
 fi
@@ -156,6 +156,17 @@ if [ -z "${CI_YML:-}" ]; then
     needs: changes\
   wasm:/' \
     's/^    runs-on: ${{ matrix.os }}$/    runs-on: macos-15/' \
+    's/^      - run: cargo build --locked -p brain$/    - if: false\
+      run: cargo build --locked -p brain/' \
+    's/^      - run: cargo build --locked -p brain$/      - "if": false\
+        run: cargo build --locked -p brain/' \
+    's/^  wasm:$/  extra:\
+    runs-on: macOS-latest\
+  wasm:/' \
+    's/^  wasm:$/  wasm:\
+    "if": false/' \
+    's/^  wasm:$/  wasm:\
+    "needs": meet/' \
     's/^    branches: \[main\]$/    branches: ["**"]/; s/^  wasm:$/  push:\
     branches: [main]\
   wasm:/'; do
@@ -185,7 +196,8 @@ defaults:\
   run:\
     working-directory: macos-15/' \
     's/^  push:$/&\
-    # main alone/'; do
+    # main alone/' \
+    's/^jobs:$/jobs: # all/'; do
     sed "$keeps" "$ci" >"$planted"
     ! cmp -s "$ci" "$planted" || { echo "nothing to plant on: $keeps" >&2; exit 1; }
     CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null || { echo "a harmless edit fails: $keeps" >&2; exit 1; }
