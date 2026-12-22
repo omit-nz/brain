@@ -2,8 +2,6 @@ name: ci
 
 on:
   push:
-    # Temporary: windows-static.yml runs for this branch while macOS runners are short.
-    branches-ignore: [release-0-13-2-windows]
   pull_request:
 
 permissions:
