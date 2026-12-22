@@ -1429,6 +1429,7 @@ fn both_protocols_are_answered_in_json_and_no_stream_is_opened() {
             .unwrap();
         assert_eq!(r.status(), 200, "{method}");
         assert_eq!(r.headers()["content-type"], "application/json", "{method}");
+        assert_eq!(r.headers()["cache-control"], "no-store", "{method}");
         r.json().unwrap()
     };
     let found = ask("2026-07-28", "server/discover", json!({"_meta": meta}));
