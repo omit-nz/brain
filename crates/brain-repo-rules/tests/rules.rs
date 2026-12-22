@@ -1075,8 +1075,8 @@ fn confined_isolates_external_binaries() {
 }
 
 /// The pages under `root` beyond the crates' sources: every Markdown file under `docs` at any
-/// depth (specs and plans are read on review), each shared file under `processes`, each crate's `CLAUDE.md` and `CONTEXT.md`, and
-/// every file under a crate's test fixtures.
+/// depth (specs and plans are read on review), each shared file under `processes`, each crate's
+/// `CLAUDE.md` and `CONTEXT.md`, and every file under a crate's test fixtures.
 fn deep_pages(root: &Path) -> Vec<(PathBuf, String)> {
     fn walk(dir: &Path, md_only: bool, out: &mut Vec<(PathBuf, String)>) {
         let Ok(entries) = fs::read_dir(dir) else {
