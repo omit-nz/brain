@@ -3,8 +3,8 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use brain_platform::screen::mac::{
@@ -47,6 +47,8 @@ struct FakeMac {
     asks: Arc<AtomicUsize>,
     /// How long reading the window's own children takes, to run a walk past its deadline.
     slow: Duration,
+    /// The elements whose children were read, in order.
+    read: Arc<Mutex<Vec<usize>>>,
 }
 
 impl Default for FakeMac {
@@ -62,6 +64,7 @@ impl Default for FakeMac {
             web: Ok(None),
             asks: Arc::new(AtomicUsize::new(0)),
             slow: Duration::ZERO,
+            read: Arc::default(),
         }
     }
 }
@@ -107,6 +110,7 @@ impl Mac for FakeMac {
         if *e == 0 {
             std::thread::sleep(self.slow);
         }
+        self.read.lock().unwrap().push(*e);
         let n = &self.nodes[*e];
         if n.unreadable || n.children_unreadable {
             return Err(Unread);

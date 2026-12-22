@@ -192,3 +192,29 @@ fn an_electron_app_with_no_web_area_on_a_later_sample_is_asked_again() {
         assert_eq!(asks.load(Ordering::SeqCst), sample);
     }
 }
+
+#[test]
+fn a_later_walk_stops_at_an_empty_web_area() {
+    // Once an empty web area is seen on a later sample the window gates whatever follows, so
+    // nothing after it is read.
+    let chrome = app("com.google.Chrome");
+    let mac = FakeMac {
+        front: Some(chrome.clone()),
+        nodes: vec![
+            node(&[("AXRole", "AXWindow")], &[1, 2]),
+            node(&[("AXRole", "AXWebArea")], &[]),
+            node(&[("AXRole", "AXGroup")], &[3]),
+            node(&[("AXRole", "AXStaticText")], &[]),
+        ],
+        ..FakeMac::default()
+    };
+    let read = mac.read.clone();
+    let mut p = probe(mac);
+    p.screen_locked();
+    assert!(p.password_present(&chrome));
+    p.screen_locked();
+    read.lock().unwrap().clear();
+    assert!(p.password_present(&chrome));
+    let read = read.lock().unwrap().clone();
+    assert!(!read.contains(&2), "read past the empty web area: {read:?}");
+}

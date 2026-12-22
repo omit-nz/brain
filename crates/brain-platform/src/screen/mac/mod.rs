@@ -195,7 +195,8 @@ impl<M: Mac> MacProbe<M> {
                 empty.set(true);
             }
             web.set(web.get() || has(ax::WEB_AREA));
-            Ok(has(ax::SECURE_TEXT_FIELD))
+            // On a later sample an empty web area gates whatever follows, so the walk stops.
+            Ok(has(ax::SECURE_TEXT_FIELD) || (earlier && empty.get()))
         });
         // An ask the app did not act on is made again, not latched for the window. Its answer
         // is not read: an older Electron answers an error from a set that works.
