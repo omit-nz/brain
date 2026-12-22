@@ -25,7 +25,7 @@ The same mechanics run any workload: a hard date, things that must happen before
 
 - Principle 3 (no commands for the person). The person reads promises and answers decisions in a browser view; an agent does the rest through tools.
 - Principle 5 (local first). The graph lives in `brain.db` on the person's computer. Nothing leaves it.
-- Principle 6 (consent). A dropped node stays in history, and every write is a batch that can be undone. Undoing the batch that created a row removes the row; the batch log keeps what it held, so the log is the archive and nothing is lost.
+- Principle 6 (consent). A dropped node stays in history, and every write is a batch that can be undone. Undoing the batch that created a row removes the row; the batch log keeps what it held, so the log is the archive.
 - Principle 9 (model agnostic). Health, tier and every threshold are rules in code. A model may fill a node in; it never decides a state, a health or a tier.
 
 Bends principle 3 until the view ships, and touches principle 7 (below): in Phase 1a and 1b the person has only the `brain work` commands and the agent's read tool, and the browser view arrives in 1c (as a static page before the host exists) and the editable one in Phase 2. It bends nothing else. Principle 1 is not touched because the graph adds no second list of anything a person already keeps: rules stay their notes and roadmap items stay the map's files. Principle 2 because health is computed on read, and the background work is a held room post and one check on the 30 second tick the daemon already runs for held posts, which reads no room while no node waits on an answer and runs beside the daemon's loop, so no hook, save or session waits on it. Principle 4 because Phase 1 ships the whole path (write, health, view) before any tuning. Principle 7 is touched, so it gets a test and not a claim: `room post --replaces` writes one frontmatter key on a room post and `room read` reads it, so the search regression gate runs on that task and the results of a query with no `supersedes` anywhere must not change. Principle 8 because the spec is design only and no public line changes until a release carries it.
@@ -69,7 +69,7 @@ Named before any new code.
 
 | Need | Reuse | New code |
 |---|---|---|
-| Batches, changes, undo, version check, guarded requests | PR 369's Q6 and Q7, as written; its tables take `record_kind = 'work'` | none of its design; see "Shared write door" below |
+| Batches, changes, undo, version check, guarded requests | PR 369's Q6 and Q7, with one added column, `batches.seq`; its tables take `record_kind = 'work'` | only that column; see "Shared write door" below |
 | Typed truth tables with CHECK enums, migration namespace, upgrade fixture | the `brain-hours` crate shape | `crates/brain-work/` migration `brain_work/0001` |
 | Timers for follow-ups and external waits | the held room post (`brain room post --at`), merged | none: a blocked node with a `follow_up_at` schedules one post at the moment it blocks |
 | Browser view, session, caps, views table | PR 395's host | one `views.rs` entry and its static files |
