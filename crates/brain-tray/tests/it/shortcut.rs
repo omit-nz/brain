@@ -35,7 +35,7 @@ fn a_taken_shortcut_is_said_once_and_the_menu_item_still_marks() {
 
 /// Asks `next` again and again, a short sleep apart, until it has an answer.
 #[track_caller]
-fn wait<T>(tray: &mut Tray, mut next: impl FnMut(&mut Tray) -> Option<T>) -> T {
+pub(super) fn wait<T>(tray: &mut Tray, mut next: impl FnMut(&mut Tray) -> Option<T>) -> T {
     let end = Instant::now() + Duration::from_secs(10);
     while Instant::now() < end {
         if let Some(got) = next(tray) {
@@ -93,7 +93,7 @@ fn a_session_with_no_shortcut_says_so_once() {
 
 /// Ticks until `done`, and returns the last step.
 #[track_caller]
-fn until(tray: &mut Tray, done: impl Fn(&Step) -> bool) -> Step {
+pub(super) fn until(tray: &mut Tray, done: impl Fn(&Step) -> bool) -> Step {
     wait(tray, |tray| Some(tray.tick()).filter(&done))
 }
 
@@ -174,6 +174,19 @@ fn a_press_leaves_the_menu_as_it_is() {
     until(&mut tray, |step| matches!(step, Step::Show(_)));
     tray.pressed();
     assert!(!tray.menu().is_empty());
+}
+
+/// A press leaves the menu as it was, and the line is still free to run again.
+#[test]
+fn a_mark_pressed_after_its_menu_is_taken_runs_again() {
+    let brain: &'static Stub = Box::leak(Box::new(stub("on\n")));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
+    until(&mut tray, |step| matches!(step, Step::Show(_)));
+    wait(&mut tray, |tray| {
+        tray.tick();
+        tray.pressed();
+        (brain.ran.lock().unwrap().len() >= 2).then_some(())
+    });
 }
 
 /// A person can only press, or free, a shortcut they are told.

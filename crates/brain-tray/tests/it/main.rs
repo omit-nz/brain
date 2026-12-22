@@ -1,5 +1,6 @@
 mod binary;
 mod installed;
+mod repeats;
 mod shortcut;
 
 use std::path::PathBuf;
@@ -461,30 +462,4 @@ fn a_line_clicked_again_while_the_menu_is_read_runs_once() {
         brain.reads.load(Ordering::Relaxed) == 2
     });
     assert_eq!(ran, ["screen off", "tray off"]);
-}
-
-/// The menu a person still has open is the old one, however long ago the command returned.
-#[test]
-fn a_line_clicked_again_on_the_old_menu_runs_once() {
-    let ran = clicked_twice("", |brain| {
-        let read = brain.reads.load(Ordering::Relaxed) == 2;
-        if read {
-            // Time for the tray to be sent the new menu, which it has not taken.
-            std::thread::sleep(Duration::from_millis(1500));
-        }
-        read
-    });
-    assert_eq!(ran, ["screen off", "tray off"]);
-}
-
-#[test]
-fn a_line_clicked_on_the_new_menu_runs_again() {
-    let brain: &'static Stub = Box::leak(Box::new(stub("on\n")));
-    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
-    next_shown(&mut tray);
-    for times in 1..=2 {
-        tray.clicked(&words("screen off"));
-        next_shown(&mut tray);
-        assert_eq!(brain.ran.lock().unwrap().len(), times);
-    }
 }

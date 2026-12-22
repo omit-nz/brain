@@ -1,0 +1,60 @@
+//! A line clicked again: one wish on the old menu, a second one on the new menu.
+
+use brain_platform::gui::{App, Step};
+use brain_tray::{Controller, FLASH, LIMIT, Tray};
+
+use super::shortcut::{until, wait};
+use super::{Stub, stub, words};
+
+/// A tray whose first menu has been taken, over `brain`.
+fn shown(brain: Stub) -> (&'static Stub, Tray) {
+    let brain: &'static Stub = Box::leak(Box::new(brain));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
+    until(&mut tray, |step| matches!(step, Step::Show(_)));
+    (brain, tray)
+}
+
+/// The menu a person still has open is the old one, however long ago the command returned.
+#[test]
+fn a_line_clicked_again_on_the_old_menu_runs_once() {
+    let (brain, mut tray) = shown(stub("on\n"));
+    tray.clicked(&words("screen off"));
+    tray.clicked(&words("stop"));
+    // Once "stop" runs, the menu after "screen off" was sent. Nothing ticks, so it is not taken.
+    let stopped = || brain.ran.lock().unwrap().contains(&"stop".into());
+    wait(&mut tray, |_| stopped().then_some(()));
+    tray.clicked(&words("screen off"));
+    tray.clicked(&words("tray off"));
+    until(&mut tray, |step| matches!(step, Step::Quit));
+    assert_eq!(
+        *brain.ran.lock().unwrap(),
+        ["screen off", "stop", "tray off"]
+    );
+}
+
+#[test]
+fn a_line_clicked_on_the_new_menu_runs_again() {
+    let (brain, mut tray) = shown(stub("on\n"));
+    for times in 1..=2 {
+        tray.clicked(&words("screen off"));
+        until(&mut tray, |step| matches!(step, Step::Show(_)));
+        assert_eq!(brain.ran.lock().unwrap().len(), times);
+    }
+}
+
+/// The system flips the check mark on the repeat too, and the command then fails.
+#[test]
+fn a_repeat_on_a_redrawn_menu_still_shows_it_again() {
+    let mut brain = stub("on\n");
+    brain.holds = "stop";
+    brain.fails = "stop";
+    let (brain, mut tray) = shown(brain);
+    let held = brain.held.lock().unwrap();
+    tray.clicked(&words("screen pause --for 1h"));
+    tray.clicked(&words("stop"));
+    // The menu read after the pause.
+    until(&mut tray, |step| matches!(step, Step::Show(_)));
+    tray.clicked(&words("stop"));
+    drop(held);
+    until(&mut tray, |step| matches!(step, Step::Show(_)));
+}
