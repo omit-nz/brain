@@ -1967,6 +1967,8 @@ fn removes_told(sql: &str) -> bool {
                 !matches!(words.get(1..3), Some(["or", w]) if *w != "ignore")
                     && !words.iter().any(|w| TOLD.contains(w))
             }
+            // An index holds nothing a table does not.
+            Some(&"drop") => words.get(1) == Some(&"index"),
             Some(_) => false,
         };
         !adds
@@ -2118,6 +2120,7 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "UPDATE OR IGNORE notes SET size = 0;",
         "INSERT INTO meta(key, value) VALUES ('a', 'b') ON CONFLICT DO NOTHING;",
         "-- drop nothing\nCREATE INDEX a ON notes(path);",
+        "DROP INDEX a;\nCREATE UNIQUE INDEX a ON gaps(query, by_tier);",
     ] {
         assert!(!removes_told(fine), "{fine}");
     }

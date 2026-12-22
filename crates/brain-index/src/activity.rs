@@ -56,6 +56,10 @@ pub const BRAIN_ACTIVITY_MIGRATIONS: &db::Migrations = &db::Migrations {
             "0002_row_callers",
             include_str!("../migrations/brain_activity/0002_row_callers.sql"),
         ),
+        (
+            "0003_a_gap_for_each_asker",
+            include_str!("../migrations/brain_activity/0003_a_gap_for_each_asker.sql"),
+        ),
     ],
 };
 
@@ -359,8 +363,8 @@ impl Activity {
         Ok(day.map(|d| d.parse()).transpose()?)
     }
 
-    /// Logs a gap and gives its id and whether it is new. A question whose gap is already open
-    /// (`gaps_one_open`) is that gap asked again: it keeps its id and is last asked `at`, so a
+    /// Logs a gap and gives its id and whether it is new. A question `by` has a gap open for
+    /// already (`gaps_one_open`) is that gap asked again: it keeps its id and is last asked `at`, so a
     /// question still being asked stays among the newest a recheck reads.
     pub fn log_gap(
         &self,
@@ -391,8 +395,10 @@ impl Activity {
         } else {
             tx.query_row(
                 "UPDATE gaps SET at = max(at, ?1) WHERE filled_at IS NULL
-                 AND lower(trim(query)) = lower(trim(?2)) RETURNING id",
-                params![at.to_string(), query],
+                 AND lower(trim(query)) = lower(trim(?2)) AND ifnull(by_tier, 'owner') = ?3
+                 AND ifnull(by_provider, '') = ifnull(?4, '')
+                 AND ifnull(by_person, '') = ifnull(?5, '') RETURNING id",
+                params![at.to_string(), query, tier, provider, person],
                 |r| r.get(0),
             )?
         };

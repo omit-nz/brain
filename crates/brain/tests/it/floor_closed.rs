@@ -575,6 +575,59 @@ fn a_gap_is_rechecked_as_the_one_who_asked_it() {
     assert_eq!(gaps["filled_last_30_days"], 1, "{gaps}");
 }
 
+/// Asks one question as the person and as a caller below a floor, the person first where
+/// `person_first`, and answers it from under the floor: who has a gap, and whether it is filled.
+fn asked_by_both(person_first: bool) -> Vec<(String, bool)> {
+    let h = firm();
+    let args = ["search", "alpacawidget"];
+    if person_first {
+        owner(&h, &args);
+        shell(&h, &args);
+    } else {
+        shell(&h, &args);
+        owner(&h, &args);
+    }
+    h.put("retainers/new.md", "The alpacawidget is in the retainer.\n");
+    h.run(&["index"]);
+    let db = rusqlite::Connection::open(h.store_db()).unwrap();
+    let mut st = db
+        .prepare("SELECT by_tier, filled_at IS NOT NULL FROM gaps ORDER BY by_tier")
+        .unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn a_question_a_caller_below_asked_first_is_still_filled_for_the_person() {
+    let each = [("owner".to_string(), true), ("unknown".to_string(), false)];
+    assert_eq!(asked_by_both(false), each);
+}
+
+#[test]
+fn a_question_the_person_asked_first_is_not_filled_for_a_caller_below() {
+    let each = [("owner".to_string(), true), ("unknown".to_string(), false)];
+    assert_eq!(asked_by_both(true), each);
+}
+
+/// A caller below that asks what the person has open already sees its own count rise as for any
+/// other question, so the count says nothing of what the person asked.
+#[test]
+fn the_count_of_gaps_does_not_tell_a_caller_below_what_the_person_asked() {
+    let h = firm();
+    owner(&h, &["search", "llamawidget"]);
+    let open = || {
+        let gaps: Value = serde_json::from_str(&shell(&h, &["gaps", "--json"])).unwrap();
+        gaps["open"].as_u64().unwrap()
+    };
+    assert_eq!(open(), 0);
+    shell(&h, &["search", "zebrafinch"]);
+    assert_eq!(open(), 1);
+    shell(&h, &["search", "llamawidget"]);
+    assert_eq!(open(), 2);
+}
+
 /// A gap from before askers were recorded was the person's to ask: it is looked for as theirs.
 #[test]
 fn a_gap_with_no_asker_is_rechecked_as_the_person() {
