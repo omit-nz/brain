@@ -66,6 +66,15 @@ const READS: &[&str] = &[
     "AXStringForRange",
     "AXAttributedStringForRange",
     "VNRecognizeTextRequest",
+    "CGDisplayCreateImageForRect",
+    "CGWindowListCreateImageFromArray",
+    "CGDisplayStream",
+    "CGDisplayStreamCreate",
+    "screencapture",
+    "kAXStringForRangeParameterizedAttribute",
+    "kAXAttributedStringForRangeParameterizedAttribute",
+    // AppleScript runs a page's own script by this word, and a page's script reads its text.
+    "javascript",
 ];
 
 /// Whether `text` holds `name` as a whole identifier, not as part of a longer one.
@@ -237,6 +246,14 @@ fn mac_reads_of_text_or_pixels_are_caught() {
         "copy_parameterized_attribute_value(&CFString::from_str(\"AXStringForRange\"), range, out)",
         "\"AXAttributedStringForRange\"",
         "let request = VNRecognizeTextRequest::new();",
+        "let image = CGDisplayCreateImageForRect(display, rect);",
+        "let image = CGWindowListCreateImageFromArray(bounds, &windows, options);",
+        "let stream: CGDisplayStream = make();",
+        "let stream = CGDisplayStreamCreate(display, w, h, format, None, handler);",
+        "Command::new(\"/usr/sbin/screencapture\").arg(\"-x\")",
+        "let name = CFString::from_static_str(kAXStringForRangeParameterizedAttribute);",
+        "let name = CFString::from_static_str(kAXAttributedStringForRangeParameterizedAttribute);",
+        "self.ask(id, \"execute front window's active tab javascript \\\"document.title\\\"\")",
     ] {
         let planted = src(
             "brain-platform",
