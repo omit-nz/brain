@@ -2,10 +2,10 @@
 //! connectors (claude.ai first), while the notes stay on this computer.
 //!
 //! `brain remote on` serves HTTP on `127.0.0.1` only, for as long as it runs. A tunnel the person
-//! owns carries it to a public HTTPS address: Tailscale Funnel, which `--tailscale` turns on and
-//! off, or any other they name with `--url`. It answers the protected
-//! resource metadata (RFC 9728) and the authorization server metadata (RFC 8414), which say where
-//! a connector signs in.
+//! owns carries it to a public HTTPS address: Tailscale Funnel, which `--tailscale` runs as a
+//! child for as long, or any other they name with `--url`. It answers the protected resource
+//! metadata (RFC 9728) and the authorization server metadata (RFC 8414), which say where a
+//! connector signs in.
 //!
 //! A request names the public host or loopback, and its Origin, if any, is allowed. Its headers,
 //! then its whole body (at most `BODY`), each arrive within `read_time`, so a stalled client
@@ -15,7 +15,7 @@ use std::convert::Infallible;
 use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -38,8 +38,6 @@ pub const PORT: u16 = 8787;
 const LOCK: &str = "remote.lock";
 /// Left by `brain remote off` for the serving process to find.
 const STOP: &str = "remote.stop";
-/// Written while Funnel serves for brain, so `off` turns it off even after a crash.
-const FUNNEL: &str = "remote.funnel";
 
 /// The largest request body taken.
 const BODY: usize = 16 * 1024;
@@ -47,6 +45,8 @@ const BODY: usize = 16 * 1024;
 const CONNECTIONS: usize = 32;
 /// How long after a failed accept the next is tried, so an error that stays does not spin.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
+/// How long Tailscale has to let a Funnel go once its client has ended, before it is said.
+const FUNNEL_GONE: Duration = Duration::from_secs(2);
 
 /// How long a request's headers, and then its whole body, may take to arrive. A test shortens it.
 fn read_time() -> Duration {
@@ -76,8 +76,8 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
         anyhow::bail!("brain is already reachable remotely; brain remote off stops it");
     };
     brain_platform::fs::remove(&dirs.data.join(STOP))?;
-    let funnel = on.tailscale.then(Tailscale::find).transpose()?;
-    let host = match (&on.url, &funnel) {
+    let tailscale = on.tailscale.then(Tailscale::find).transpose()?;
+    let host = match (&on.url, &tailscale) {
         (Some(url), _) => origin_host(url)?,
         (None, Some(ts)) => ts.host()?,
         (None, None) => unreachable!("one of the two is checked above"),
@@ -98,35 +98,32 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
             on.port,
         ))))
         .with_context(|| format!("listening on 127.0.0.1:{}", on.port))?;
-    if let Some(ts) = &funnel {
-        // Written first, so a Funnel left on by a crash after it starts is still turned off.
-        write_atomic(&dirs.data, Path::new(FUNNEL), b"on\n", Privacy::Private)?;
-        if let Err(e) = ts.start(listener.local_addr()?.port()) {
-            brain_platform::fs::remove(&dirs.data.join(FUNNEL))?;
-            return Err(e);
-        }
-    }
+    // Listened for before there is a child, so no signal ends brain and leaves it.
     let stop = {
         let _in_runtime = runtime.enter();
         brain_platform::stop::asked()?
     };
+    let port = listener.local_addr()?.port();
+    let mut funnel = tailscale.map(|ts| ts.start(port)).transpose()?;
     println!("brain is reachable at {}", app.resource);
     println!("Stop with Ctrl-C or brain remote off.");
     let _ = std::io::stdout().flush();
-    let served = runtime.block_on(serve(listener, app, &dirs.data, stop));
-    if let Some(ts) = &funnel {
-        ts.stop()?;
-        brain_platform::fs::remove(&dirs.data.join(FUNNEL))?;
-    }
+    let served = runtime.block_on(serve(listener, app, &dirs.data, stop, funnel.as_mut()));
+    // Before a word is printed: the terminal may be what closed.
+    let left = funnel.and_then(Funnel::end);
     brain_platform::fs::remove(&dirs.data.join(STOP))?;
-    println!("brain is no longer reachable remotely.");
+    let mut out = std::io::stdout();
+    let _ = writeln!(out, "brain is no longer reachable remotely.");
+    if let Some(left) = left {
+        let _ = writeln!(out, "{left}");
+    }
     served
 }
 
-/// Asks the serving process to stop and waits for it; turns off a Funnel one left on.
+/// Asks the serving process to stop and waits for it.
 pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
     let lock = dirs.data.join(LOCK);
-    let mut said = if Lock::is_held(&lock) {
+    let said = if Lock::is_held(&lock) {
         write_atomic(&dirs.data, Path::new(STOP), b"stop\n", Privacy::Private)?;
         let until = Instant::now() + Duration::from_secs(10);
         while Lock::is_held(&lock) {
@@ -136,18 +133,12 @@ pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
-        "brain is no longer reachable remotely.".to_string()
+        "brain is no longer reachable remotely."
     } else {
-        "brain was not reachable remotely.".to_string()
+        "brain was not reachable remotely."
     };
-    // A process that ended without turning its Funnel off left this behind.
-    if dirs.data.join(FUNNEL).is_file() {
-        Tailscale::find()?.stop()?;
-        brain_platform::fs::remove(&dirs.data.join(FUNNEL))?;
-        said.push_str(" Tailscale Funnel is off.");
-    }
     brain_platform::fs::remove(&dirs.data.join(STOP))?;
-    Ok(said)
+    Ok(said.to_string())
 }
 
 pub fn status(dirs: &Dirs) -> String {
@@ -211,26 +202,96 @@ impl Tailscale {
         Ok(name)
     }
 
-    /// Funnel on 443, to brain's port. A Funnel already serving something is left alone.
-    fn start(&self, port: u16) -> anyhow::Result<()> {
-        let serving: Value =
-            serde_json::from_str(&self.run(&["funnel", "status", "--json"])?).unwrap_or_default();
-        let busy = ["TCP", "Web"].iter().any(|k| {
-            serving
-                .get(k)
-                .and_then(Value::as_object)
-                .is_some_and(|o| !o.is_empty())
+    /// What Serve and Funnel hold on this computer, foreground sessions included.
+    fn serving(&self) -> anyhow::Result<Value> {
+        serde_json::from_str(&self.run(&["funnel", "status", "--json"])?)
+            .context("tailscale funnel status --json did not answer in JSON")
+    }
+
+    /// Funnel on 443, to brain's `port`, in the foreground: a child in brain's own process group,
+    /// so Ctrl-C and a closed terminal reach it too, and no reboot brings it back. Its standard
+    /// input is closed, so no prompt holds it; what it says is the person's to read. A Serve or
+    /// Funnel already there is left alone.
+    fn start(self, port: u16) -> anyhow::Result<Funnel> {
+        let held = self.serving()?;
+        let busy = held.as_object().is_some_and(|o| {
+            o.values().any(|v| {
+                v.as_object().is_some_and(|o| !o.is_empty())
+                    || v.as_array().is_some_and(|a| !a.is_empty())
+            })
         });
         anyhow::ensure!(
             !busy,
-            "Tailscale already serves something on this computer, which brain leaves alone; name a tunnel of your own with --url"
+            "Tailscale already serves something on this computer, which brain leaves alone. If it is not yours, a tailscale funnel <port> process an earlier brain remote on left may hold it: end that process. Or name a tunnel of your own with --url"
         );
-        self.run(&["funnel", "--bg", &port.to_string()])?;
-        Ok(())
+        let child = Command::new(&self.0)
+            .args(["funnel", &port.to_string()])
+            .stdin(Stdio::null())
+            .spawn()
+            .with_context(|| format!("running {}", self.0.display()))?;
+        Ok(Funnel {
+            child,
+            port,
+            tailscale: self,
+        })
+    }
+}
+
+/// The `tailscale funnel <port>` that runs while brain serves, ended with it however it stops.
+struct Funnel {
+    child: Child,
+    port: u16,
+    tailscale: Tailscale,
+}
+
+impl Drop for Funnel {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Funnel {
+    fn ended(&mut self) -> Option<ExitStatus> {
+        self.child.try_wait().ok().flatten()
     }
 
-    fn stop(&self) -> anyhow::Result<()> {
-        self.run(&["funnel", "--https=443", "off"]).map(drop)
+    /// Ends the child, then says what is left for the person to end: a `tailscale` that is a
+    /// wrapper script can leave the client it started running.
+    fn end(self) -> Option<String> {
+        let (port, tailscale) = (self.port, Tailscale(self.tailscale.0.clone()));
+        drop(self);
+        let until = Instant::now() + FUNNEL_GONE;
+        loop {
+            match tailscale.serving() {
+                Ok(held) if !names_port(&held, port) => return None,
+                Ok(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
+                Ok(_) => {
+                    return Some(format!(
+                        "Tailscale Funnel still serves port {port}. End the tailscale funnel {port} process to close it."
+                    ));
+                }
+                Err(e) => {
+                    return Some(format!(
+                        "Whether Tailscale Funnel still serves port {port} could not be read ({e:#}). If a tailscale funnel {port} process is running, end it."
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// Whether an address anywhere in what Tailscale serves is on `port`.
+fn names_port(served: &Value, port: u16) -> bool {
+    let named = format!(":{port}");
+    match served {
+        Value::String(to) => to.match_indices(&named).any(|(at, _)| {
+            let after = to[at + named.len()..].bytes().next();
+            !after.is_some_and(|b| b.is_ascii_digit())
+        }),
+        Value::Array(all) => all.iter().any(|v| names_port(v, port)),
+        Value::Object(all) => all.values().any(|v| names_port(v, port)),
+        _ => false,
     }
 }
 
@@ -388,12 +449,13 @@ impl App {
     }
 }
 
-/// Answers connections until a stop is asked for.
+/// Answers connections until a stop is asked for, or the Funnel that carries them ends.
 async fn serve(
     listener: tokio::net::TcpListener,
     app: Arc<App>,
     data: &Path,
     asked: impl Future<Output = ()>,
+    mut funnel: Option<&mut Funnel>,
 ) -> anyhow::Result<()> {
     let open = Arc::new(tokio::sync::Semaphore::new(CONNECTIONS));
     let mut look = tokio::time::interval(Duration::from_millis(250));
@@ -441,6 +503,14 @@ async fn serve(
             _ = look.tick() => {
                 if stop.is_file() {
                     return Ok(());
+                }
+                if let Some(how) = funnel.as_mut().and_then(|f| f.ended()) {
+                    // Ctrl-C reaches the child too, and it may be the first to end.
+                    let pause = Duration::from_millis(250);
+                    if tokio::time::timeout(pause, &mut asked).await.is_ok() {
+                        return Ok(());
+                    }
+                    anyhow::bail!("tailscale funnel ended ({how}), so brain remote on stopped");
                 }
             }
         }
