@@ -679,3 +679,18 @@ fn a_purge_waits_for_a_writer() {
     held.join().unwrap();
     assert_eq!(home.verdicts().rows().unwrap(), []);
 }
+
+/// A purge that waits on brain bringing its caches up to date says so in a way its callers can
+/// tell, as the store it could not open said it.
+#[test]
+fn a_purge_before_the_caches_are_made_says_brain_is_updating() {
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(data.path().join(files::BRAIN_MADE), "").unwrap();
+
+    let err = brain_reflex::purge(data.path(), &["note:n1".to_string()]).unwrap_err();
+
+    assert!(
+        err.chain().any(|c| c.is::<brain_index::store::Updating>()),
+        "{err:#}"
+    );
+}
