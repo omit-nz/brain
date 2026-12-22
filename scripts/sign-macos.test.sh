@@ -243,6 +243,9 @@ signing_is_inside_out_and_stapled() {
   elif ! grep -q "<string>$team.nz.omit.brain</string>" "$box/entitlements-Brain.app" \
     || ! grep -q keychain-access-groups "$box/entitlements-Brain.app"; then
     fail "${FUNCNAME[0]}" "the bundle's entitlements do not name the keychain group"
+  elif ! grep -A1 com.apple.security.automation.apple-events "$box/entitlements-Brain.app" | grep -q "<true/>" \
+    || ! tar -xzOf "$archive" "$inside/Info.plist" | grep -q "<key>NSAppleEventsUsageDescription</key>"; then
+    fail "${FUNCNAME[0]}" "the bundle cannot ask to automate a browser"
   elif grep -q keychain-access-groups "$box/entitlements-brain-tray"; then
     fail "${FUNCNAME[0]}" "the tray was given the keychain group"
   elif ! grep -q "codesign --verify --strict --deep -R=identifier \"nz.omit.brain\" and .* $app$" "$box/log"; then

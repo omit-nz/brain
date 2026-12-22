@@ -21,5 +21,7 @@
   <string>14.0</string>
   <key>LSUIElement</key>
   <true/>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>brain asks your browser for the page in front and whether its window is private, so it can leave out private windows and the sites you exclude.</string>
 </dict>
 </plist>
