@@ -439,6 +439,7 @@ dependencies = [
  "brain-reflex",
  "brain-relay",
  "brain-report",
+ "brain-screen",
  "brain-seal",
  "brain-sync",
  "brain-wire",
@@ -470,6 +471,7 @@ dependencies = [
  "tungstenite",
  "unicode-normalization",
  "uuid",
+ "zeroize",
  "zip",
  "zipsign-api",
 ]
@@ -623,9 +625,11 @@ name = "brain-screen"
 version = "0.9.0"
 dependencies = [
  "anyhow",
+ "brain-hours",
  "brain-index",
  "brain-platform",
  "getrandom 0.3.4",
+ "jiff",
  "rusqlite",
  "serde_json",
  "tempfile",

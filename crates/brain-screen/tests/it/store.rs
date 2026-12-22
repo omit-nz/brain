@@ -310,7 +310,14 @@ fn a_segment_is_kept_scrubbed_and_closes() {
             100,
         ))
         .unwrap();
-    o.store.close_segment(id, 160).unwrap();
+    let hours = crate::hours::hours_store(&o.dirs);
+    let none = |_| Ok(brain_hours::Signals::default());
+    let to = brain_screen::ToHours {
+        hours: &hours,
+        terminals: &[],
+        signals: &none,
+    };
+    o.store.close_segment(id, 160, &to, 0).unwrap();
     let row: (String, String, i64, Option<i64>, Option<i64>, i64) = raw(&o)
         .query_row(
             "SELECT title, url, started_at, ended_at, stretch_id, marked FROM screen_segments",

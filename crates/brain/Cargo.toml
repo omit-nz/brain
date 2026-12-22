@@ -34,6 +34,7 @@ brain-note = { path = "../brain-note" }
 brain-platform = { path = "../brain-platform", features = ["secret"] }
 brain-reflex = { path = "../brain-reflex" }
 brain-report = { path = "../brain-report" }
+brain-screen = { path = "../brain-screen" }
 brain-seal = { path = "../brain-seal", optional = true }
 brain-sync = { path = "../brain-sync", optional = true }
 brain-wire = { path = "../brain-wire", optional = true }
@@ -75,6 +76,7 @@ tar.workspace = true
 tempfile.workspace = true
 uuid.workspace = true
 zipsign-api.workspace = true
+zeroize = "1"
 
 [[test]]
 name = "it"

@@ -2,6 +2,7 @@
 //! without its text, link, client and change tables, keyed from the system's secret store.
 
 use anyhow::{Context, bail};
+use brain_hours::Hours;
 use brain_index::db::{self, Migrations};
 use brain_index::files;
 use brain_platform::dirs::Dirs;
@@ -10,6 +11,7 @@ use brain_platform::screen::normalise_host;
 use rusqlite::{Connection, OptionalExtension, params};
 use zeroize::Zeroizing;
 
+use crate::hours::{self, Closed, ToHours};
 use crate::keys::Keys;
 use crate::scrub::{scrub_title, scrub_url};
 use crate::types::{Kind, Never, NewSegment};
@@ -125,12 +127,109 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    pub fn close_segment(&self, id: i64, ended_at: i64) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "UPDATE screen_segments SET ended_at = ?2 WHERE id = ?1",
+    /// Closes segment `id` at `ended_at` and places its time by the rules; brain's own capture
+    /// counts hours from its first closed segment on. The end is kept only once the hours are
+    /// placed, so a placement that fails leaves the segment open for the next close to try again.
+    /// A segment already closed, or gone, is left. How many spans were placed on a client.
+    pub fn close_segment(
+        &self,
+        id: i64,
+        ended_at: i64,
+        to: &ToHours,
+        now_ms: i64,
+    ) -> anyhow::Result<u32> {
+        let tx = self.conn.unchecked_transaction()?;
+        let changed = tx.execute(
+            "UPDATE screen_segments SET ended_at = max(?2, started_at)
+             WHERE id = ?1 AND ended_at IS NULL",
             [id, ended_at],
         )?;
-        Ok(())
+        if changed == 0 {
+            return Ok(0);
+        }
+        let seg = self.closed(id)?;
+        // The hours store is another file: its change commits first, and a failure before this
+        // one commits leaves the segment open. Closing it again writes the same keys, so a span
+        // is never placed twice.
+        hours::took_over_at(to.hours, seg.started_at)?;
+        let placed = hours::closed(to, &format!("seg:screen:{id}"), &seg, now_ms)?;
+        tx.commit()?;
+        Ok(placed)
+    }
+
+    /// Moves in one closed row of the older capture's file: `source_id` is its id there, kept in
+    /// `history_moved`, and `uid` the id the bridge keyed its hours by. Its time is placed under
+    /// the bridge's key, so a row the bridge counted is counted once; a row that ends after
+    /// brain's own capture took over is moved and not counted, since that time is brain's own. A
+    /// row moved before is not moved again, though its segment was deleted since. Whether it was
+    /// moved now.
+    pub fn move_in(
+        &self,
+        source_id: i64,
+        uid: &str,
+        s: &NewSegment,
+        ended_at: i64,
+        to: &ToHours,
+        now_ms: i64,
+    ) -> anyhow::Result<bool> {
+        let tx = self.conn.unchecked_transaction()?;
+        let new = tx.execute(
+            "INSERT OR IGNORE INTO history_moved (source_id) VALUES (?1)",
+            [source_id],
+        )?;
+        if new == 0 {
+            return Ok(false);
+        }
+        let id = self.open_segment(s)?;
+        tx.execute(
+            "UPDATE screen_segments SET ended_at = max(?2, started_at) WHERE id = ?1",
+            [id, ended_at],
+        )?;
+        let seg = self.closed(id)?;
+        // Two files, written in this order: the hours commit first, then the row and its
+        // `history_moved` mark. A failure in the hours leaves nothing moved; a failure after
+        // them leaves the row unmarked, and moving it again writes the same keys, so its time is
+        // counted once either way.
+        if hours::took_over(to.hours)?.is_none_or(|since| seg.ended_at * 1000 <= since) {
+            hours::closed(to, &format!("seg:old:{uid}"), &seg, now_ms)?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Deletes every segment in `start..end` and, first, the hours of that time in weeks still
+    /// open, so no span outlives its segment; a reviewed week keeps what the person said was
+    /// right. How many segments went.
+    pub fn forget(&self, start: i64, end: i64, hours: &Hours) -> anyhow::Result<usize> {
+        hours::forget(hours, start, end)?;
+        Ok(self.conn.execute(
+            "DELETE FROM screen_segments
+             WHERE started_at < ?2 AND coalesce(ended_at, started_at) >= ?1",
+            [start, end],
+        )?)
+    }
+
+    /// A closed segment, read for placing its hours only.
+    fn closed(&self, id: i64) -> anyhow::Result<Closed> {
+        let seg = self
+            .conn
+            .query_row(
+                "SELECT bundle_id, title, url, started_at, ended_at, private
+                 FROM screen_segments WHERE id = ?1 AND ended_at IS NOT NULL",
+                [id],
+                |r| {
+                    Ok(Closed {
+                        bundle_id: r.get(0)?,
+                        title: r.get(1)?,
+                        url: r.get(2)?,
+                        started_at: r.get(3)?,
+                        ended_at: r.get(4)?,
+                        private: r.get(5)?,
+                    })
+                },
+            )
+            .optional()?;
+        seg.ok_or_else(|| anyhow::anyhow!("segment {id} is not closed"))
     }
 
     /// Adds `row` to the never list, or writes its names again. A site is kept as its domain.
