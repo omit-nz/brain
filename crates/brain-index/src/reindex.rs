@@ -106,6 +106,16 @@ pub(crate) fn sha256(text: &str) -> [u8; 32] {
     Sha256::digest(text.as_bytes()).into()
 }
 
+/// What the note says it discloses: one tagged `no-ai` is shared with no one, whatever else it
+/// says, as `shared_notes` has it.
+fn own_disclosure(note: &Note) -> Disclosure {
+    if note.no_ai {
+        Disclosure::Private
+    } else {
+        note.disclosure
+    }
+}
+
 /// The person's words: the title the note gives itself and its body. A title taken from the file
 /// name is not counted, so a rename never reads as changed words.
 fn words_hash(n: &Note) -> [u8; 32] {
@@ -179,7 +189,9 @@ impl Index {
             [&vault_id],
         )?;
         let indexed_before: HashMap<String, Disclosure> = self
-            .pairs("SELECT note, disclosure FROM main.notes")?
+            .pairs(
+                "SELECT note, CASE WHEN no_ai THEN 'private' ELSE disclosure END FROM main.notes",
+            )?
             .into_iter()
             .map(|(note, own)| (note, Disclosure::parse(&own)))
             .collect();
@@ -431,7 +443,7 @@ impl Index {
             let r = &records[record_of[&c.id]];
             let path = &seen[c.seen].path;
             let own = match &found[c.seen] {
-                Found::Read { note, .. } => note.disclosure,
+                Found::Read { note, .. } => own_disclosure(note),
                 Found::Unread => indexed_before
                     .get(&c.id.to_string())
                     .copied()
@@ -530,7 +542,7 @@ impl Index {
                             today,
                             &at,
                         )?;
-                        let now = shown_as(&seen[c.seen].path, note.disclosure);
+                        let now = shown_as(&seen[c.seen].path, own_disclosure(note));
                         show(&tx, &c.id, now.as_deref())?;
                         out.added += 1;
                     }

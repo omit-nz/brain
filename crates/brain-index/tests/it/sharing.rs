@@ -560,3 +560,34 @@ fn a_purge_done_is_not_owed_again() {
     f.pass(&mut idx);
     assert_eq!(owed(&f), Vec::<String>::new());
 }
+
+/// A note tagged `no-ai` is shared with no one, so it leaves sharing as one made private does: no
+/// record says it was shown shared, and what was traced of it while it was is owed a purge.
+#[test]
+fn a_note_tagged_no_ai_leaves_sharing_and_owes_the_purge() {
+    let f = Fixture::new();
+    f.put("suppliers/held.md", "quokka #no-ai\n");
+    f.put("suppliers/later.md", "quokka later\n");
+    f.put("suppliers/open.md", "quokka open\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share(Some("suppliers"));
+    f.pass(&mut idx);
+    let shown = |f: &Fixture| -> Vec<String> {
+        let store = f.store();
+        let mut st = store
+            .prepare("SELECT path FROM notes WHERE shown_under IS NOT NULL ORDER BY path")
+            .unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(shown(&f), ["suppliers/later.md", "suppliers/open.md"]);
+    assert_eq!(owed(&f), Vec::<String>::new());
+    f.put("suppliers/later.md", "quokka later #no-ai\n");
+    f.put("suppliers/new.md", "quokka new #no-ai\n");
+    f.pass(&mut idx);
+    assert_eq!(shown(&f), ["suppliers/open.md"]);
+    assert_eq!(owed(&f), ["suppliers/later.md"]);
+}
