@@ -600,8 +600,8 @@ fn serve(
             Ok(idx) => break (vault, idx),
             Err(e) => e,
         };
-        // Moved, or another folder named: the next look finds it.
-        if !root.is_dir() || another_vault(dirs, &root) {
+        // Moved, a link left where it was too, or another folder named: the next look finds it.
+        if !is_folder(&root) || another_vault(dirs, &root) {
             return Ok(None);
         }
         let said = format!("brain did not start, and tries again: {e:#}");
@@ -622,6 +622,10 @@ fn serve(
             next_check = Instant::now() + wait;
         }
         std::thread::sleep(start_retry);
+        // And while it waited: the old folder is not started again.
+        if !is_folder(&root) || another_vault(dirs, &root) {
+            return Ok(None);
+        }
     };
     let (provider, reranker) = load_models();
     // Every session on this computer asks these two models, so none loads its own. Served until

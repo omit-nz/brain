@@ -1432,6 +1432,52 @@ fn a_daemon_retrying_a_failed_start_starts_over_on_another_vault() {
     );
 }
 
+/// A vault named while a failed start waits is looked for before the old one is started again.
+#[test]
+fn a_daemon_waiting_to_start_again_starts_over_on_a_vault_named_meanwhile() {
+    let h = Home::new();
+    h.init();
+    block_the_fold(&h);
+    let gate = start_gate(&h);
+    // Long enough that the vault is named while the failed start waits, not during one.
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_START_RETRY_MS", "3000"),
+            ("BRAIN_TEST_START_GATE", gate.to_str().unwrap()),
+        ],
+    );
+    until(
+        "the failed start",
+        || d.stderr().contains(NOT_STARTED),
+        || d.stderr(),
+    );
+    let other = tempfile::tempdir().unwrap();
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let changed: String = config
+        .lines()
+        .map(|l| match l.starts_with("vault = ") {
+            true => format!("vault = {:?}\n", other.path().to_str().unwrap()),
+            false => format!("{l}\n"),
+        })
+        .collect();
+    assert_ne!(changed, config, "{config}");
+    fs::write(&path, changed).unwrap();
+    fs::write(&gate, "").unwrap();
+
+    until(
+        "the next start",
+        || gate.with_extension("waiting").exists(),
+        || d.stderr(),
+    );
+    assert!(
+        d.stderr().contains("the vault has changed"),
+        "{}",
+        d.stderr()
+    );
+}
+
 #[test]
 fn a_daemon_retrying_a_failed_start_waits_for_a_folder_that_goes_away() {
     let h = Home::new();
@@ -2588,6 +2634,43 @@ fn a_daemon_started_over_the_link_its_folder_left_follows_it() {
     let d = Daemon::start(&h);
     wait_followed(&h, &d, &root.join("cloud/notes"));
     assert_eq!(ids(&h), before);
+}
+
+/// A folder moved while a start fails, a link left where it was, is followed as one moved before
+/// the daemon started is: the failed start does not end the daemon.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_moved_while_a_start_fails_is_followed() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    let obstacle = block_the_fold(&h);
+    let gate = start_gate(&h);
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_START_RETRY_MS", "100"),
+            ("BRAIN_TEST_START_GATE", gate.to_str().unwrap()),
+        ],
+    );
+    until("the held start", || waiting.exists(), || d.stderr());
+    fs::create_dir(root.join("cloud")).unwrap();
+    fs::rename(root.join("old"), root.join("cloud/notes")).unwrap();
+    std::os::unix::fs::symlink(root.join("cloud/notes"), root.join("old")).unwrap();
+    fs::remove_file(&waiting).unwrap();
+
+    until(
+        "the folder followed, or the daemon gone",
+        || {
+            let said = d.stderr();
+            said.contains("brain followed it") || said.contains("is a link")
+        },
+        || d.stderr(),
+    );
+    assert!(!d.stderr().contains("is a link"), "{}", d.stderr());
+    fs::remove_file(obstacle).unwrap();
+    wait_followed(&h, &d, &root.join("cloud/notes"));
 }
 
 #[test]
