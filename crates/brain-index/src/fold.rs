@@ -1015,11 +1015,12 @@ pub(crate) fn unless_faulted(done: anyhow::Result<bool>) -> anyhow::Result<bool>
 }
 
 /// Whether `e` is SQLite's word on what a file holds. The rest say another holds it, or this
-/// process cannot reach it or finish with it, which the next start may find changed.
+/// process cannot reach it or finish with it, which the next start may find changed; an error
+/// SQLite did not give says nothing of the file either.
 pub(crate) fn of_the_file(e: &rusqlite::Error) -> bool {
-    !matches!(
-        e.sqlite_error_code(),
-        Some(
+    e.sqlite_error_code().is_some_and(|code| {
+        !matches!(
+            code,
             ErrorCode::DatabaseBusy
                 | ErrorCode::DatabaseLocked
                 | ErrorCode::FileLockingProtocolFailed
@@ -1031,7 +1032,7 @@ pub(crate) fn of_the_file(e: &rusqlite::Error) -> bool {
                 | ErrorCode::OutOfMemory
                 | ErrorCode::OperationInterrupted
         )
-    )
+    })
 }
 
 /// Rebuilds every index of the database at `path`, and says whether SQLite then faults none of
@@ -1061,7 +1062,10 @@ fn rebuild(data: &Path, path: &Path) -> anyhow::Result<bool> {
     }
     let kept = (1..)
         .map(|n| archive.join(format!("{name}{}{n}", files::BEFORE_REBUILD)))
-        .find(|kept| !kept.exists())
+        // A link holds its name too, whether or not it leads anywhere.
+        .find(|kept| {
+            fs::symlink_metadata(kept).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        })
         .context("a free number")?;
     db::copy_pages(path, &kept)?;
     if let Err(e) = reindex() {
@@ -1101,10 +1105,17 @@ pub(crate) fn tell_rebuilt(data: &Path, conn: &Connection) -> anyhow::Result<()>
     Ok(())
 }
 
-/// Whether the file at `path` holds an earlier release's record, not yet folded into a stub.
-pub(crate) fn holds_records(path: &Path) -> bool {
-    db::open_read_only(path)
-        .is_ok_and(|c| c.is_some_and(|c| matches!(found(&c), Ok(Found::Records))))
+/// Whether the file at `path` holds an earlier release's record, not yet folded into a stub. One
+/// another holds, or this process cannot reach, is an error: it may hold one.
+pub(crate) fn holds_records(path: &Path) -> anyhow::Result<bool> {
+    let Some(conn) = db::open_read_only(path)? else {
+        return Ok(false);
+    };
+    match found(&conn) {
+        Ok(found) => Ok(matches!(found, Found::Records)),
+        Err(e) if of_the_file(&e) => Ok(false),
+        Err(e) => Err(anyhow::Error::from(e).context(format!("reading {}", path.display()))),
+    }
 }
 
 /// Whether nothing was ever kept at `path`: no file, or one that is no release's.
@@ -1143,16 +1154,18 @@ fn folded(brain_db: &Path) -> anyhow::Result<Option<Vec<String>>> {
     Ok(Some(rows.collect::<Result<_, _>>()?))
 }
 
-/// The names in the folder `dir`; none when there is no such folder.
+/// The names in the folder `dir`, in order; none when there is no such folder.
 fn names(dir: &Path) -> anyhow::Result<Vec<String>> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
     };
-    Ok(entries
+    let mut names: Vec<String> = entries
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .collect())
+        .collect();
+    names.sort();
+    Ok(names)
 }
 
 /// The numbered copies of `file` in the archive, each with its number.
@@ -1525,6 +1538,26 @@ mod tests {
 
     /// By SQLite's result codes: what another holds, and what this process cannot reach or
     /// finish, say nothing of the file, and every other failure does.
+    /// The archive's names come in one order on every system, so what is told of it is too.
+    #[test]
+    fn the_names_in_a_folder_are_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let made: Vec<String> = (0..40).rev().map(|n| format!("copy-{n:02}")).collect();
+        for name in &made {
+            create_new(dir.path(), Path::new(name), b"", Privacy::Private).unwrap();
+        }
+        let mut sorted = made.clone();
+        sorted.sort();
+
+        assert_eq!(names(dir.path()).unwrap(), sorted);
+    }
+
+    #[test]
+    fn an_error_sqlite_did_not_say_judges_no_file() {
+        assert!(!of_the_file(&rusqlite::Error::QueryReturnedNoRows));
+        assert!(!of_the_file(&rusqlite::Error::InvalidQuery));
+    }
+
     #[test]
     fn only_what_sqlite_says_of_a_file_judges_it() {
         use rusqlite::ffi::*;

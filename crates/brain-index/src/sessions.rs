@@ -887,24 +887,25 @@ pub(crate) fn take_out(
     Ok(Refusals::load(truth, Timestamp::MIN)?.take_out(conn, truth, prefix)?)
 }
 
-/// Adds to `records` those of every exchange a kept store saw under `session`.
+/// Adds to `records` those of every exchange a kept store saw under `session`. It only reads,
+/// past every index.
 fn kept_records(data: &Path, session: &str, records: &mut BTreeSet<String>) -> anyhow::Result<()> {
-    scrub::in_every_target(data, |conn| {
+    scrub::read_every_target(data, |conn| {
         for prefix in PREFIXES {
             if !db::has_table(conn, &format!("{prefix}seen"))? {
                 continue;
             }
             let mut st = conn.prepare(&format!(
-                "SELECT r.record FROM {prefix}records r
-                 JOIN {prefix}seen s ON s.exchange = r.exchange WHERE s.session = ?1"
+                "SELECT r.record FROM {prefix}records AS r NOT INDEXED
+                 JOIN {prefix}seen AS s NOT INDEXED ON s.exchange = r.exchange
+                 WHERE s.session = ?1"
             ))?;
             for record in st.query_map([session], |r| r.get(0))? {
                 records.insert(record?);
             }
         }
-        Ok(0)
-    })?;
-    Ok(())
+        Ok(())
+    })
 }
 
 /// The word tables of `cache.db`, each before those that refer to it.

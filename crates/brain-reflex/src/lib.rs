@@ -188,7 +188,10 @@ pub fn purge(data: &Path, sources: &[String]) -> anyhow::Result<ScrubOutcome> {
             Err(e) => note(Err(e.into())),
         }
     }
+    // Wrapped only to carry what the person is told: one that is already, or has nothing to
+    // carry, stays as it was, so a caller can still tell what it is.
     match failed {
+        Some(error) if warnings.is_empty() || error.is::<ScrubError>() => Err(error),
         Some(error) => Err(ScrubError { error, warnings }.into()),
         None => Ok(kept),
     }

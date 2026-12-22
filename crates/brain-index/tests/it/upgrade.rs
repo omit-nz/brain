@@ -856,6 +856,63 @@ fn a_store_from_a_newer_brain_is_not_moved_aside() {
     assert_eq!(newer, 1);
 }
 
+/// A daily copy and a log beside a record are brain's own too: one this user may not write would
+/// otherwise fail every start that rebuilds or opens it.
+#[cfg(unix)]
+#[test]
+fn a_daily_copy_and_a_log_that_may_not_be_written_are_made_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    let day = daily_copy(&f, files::HOURS, files::HOURS_COPIES, 10);
+    let copy = data_file(&f, files::HOURS_COPIES).join(format!("1.{day}.db"));
+    out_of_step_meta(&copy);
+    lose(&f, files::HOURS);
+    fs::write(data_file(&f, files::HOURS), "").unwrap();
+    let log = data_file(&f, &format!("{}-wal", files::ACTIVITY));
+    fs::write(&log, "").unwrap();
+    for path in [&copy, &log] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o400)).unwrap();
+    }
+    let modes = |f: &Fixture| -> Vec<(String, u32)> {
+        let mut all = Vec::new();
+        let mut dirs = vec![f.data.path().to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let meta = fs::symlink_metadata(entry.path()).unwrap();
+                if meta.is_dir() {
+                    dirs.push(entry.path());
+                } else {
+                    let name = entry
+                        .path()
+                        .strip_prefix(f.data.path())
+                        .unwrap()
+                        .display()
+                        .to_string();
+                    all.push((name, meta.permissions().mode() & 0o777));
+                }
+            }
+        }
+        all
+    };
+
+    start(&f);
+
+    let shut: Vec<_> = modes(&f)
+        .into_iter()
+        .filter(|(_, mode)| mode & 0o200 == 0)
+        .collect();
+    assert!(shut.is_empty(), "{shut:?}");
+    assert_eq!(
+        kept_before_rebuild(&f),
+        [format!(
+            "{}.1.{day}.db.before-rebuild-1",
+            files::HOURS_COPIES
+        )]
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_store_that_may_not_be_opened_is_not_moved_aside() {
@@ -2309,6 +2366,46 @@ fn a_lost_hours_record_is_restored_with_hours_still_off() {
     assert!(notice(&f, store::FENCE_LOSS));
 }
 
+/// A store another holds cannot be read, which is not a store that holds nothing: the start
+/// fails and makes no `brain.db` from the vault over it. With no marker and no copies, nothing
+/// reads the store before the start asks whether it holds a record.
+#[test]
+fn a_held_store_is_not_taken_for_none() {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    fs::remove_file(data_file(&f, files::MADE)).unwrap();
+    let held = Connection::open(data_file(&f, files::STORE)).unwrap();
+    held.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT")
+        .unwrap();
+
+    let done = start_at(f.data.path(), &f.vault());
+    drop(held);
+
+    assert!(done.is_err());
+    assert!(!data_file(&f, files::BRAIN).exists());
+}
+
+/// A daily copy cut to nothing, by a power loss as it was written, reads as whole to SQLite. It is
+/// passed over for the older copy that holds the record, never restored as an empty one.
+#[test]
+fn an_empty_daily_copy_is_passed_over_for_an_older_whole_one() {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    daily_copy(&f, files::HOURS, files::HOURS_COPIES, 3);
+    let day = crate::today() - jiff::Span::new().days(1);
+    fs::write(
+        data_file(&f, files::HOURS_COPIES).join(format!("2.{day}.db")),
+        b"",
+    )
+    .unwrap();
+    fs::write(data_file(&f, files::HOURS_MADE), "").unwrap();
+    lose(&f, files::HOURS);
+
+    start(&f);
+
+    assert_eq!(brain_column(&f, "SELECT name FROM clients"), ["Client One"]);
+}
+
 /// The copy is in place and nothing has read it: the next start still knows it was one.
 #[test]
 fn a_restore_cut_before_the_fold_still_fails_closed() {
@@ -2895,6 +2992,32 @@ fn a_forget_reaches_a_row_a_set_aside_files_index_hides() {
     assert_eq!((done.changed, done.skipped_unreadable), (1, 0));
 }
 
+/// Every file brain keeps is rebuilt before a delete looks its rows up, whatever its name: an
+/// earlier release's daily copy, archived as it was and never checked, and a set aside transcripts
+/// file.
+#[test]
+fn a_forget_reaches_a_row_any_kept_files_index_hides() {
+    for kept in [
+        format!(
+            "{}/{}/1.2026-01-01.db",
+            files::LEGACY_ARCHIVE,
+            files::COPIES
+        ),
+        "transcripts-set-aside-1.db".to_string(),
+    ] {
+        let f = Fixture::new();
+        let path = data_file(&f, &kept);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        word_under_an_index(&path);
+        out_of_step(&path, "confirmed_words", "confirmed_words_by_note");
+
+        let done = forget_one(&f).unwrap();
+
+        assert_eq!(words_left(&path), 0, "{kept}");
+        assert_eq!((done.changed, done.skipped_unreadable), (1, 0), "{kept}");
+    }
+}
+
 #[test]
 fn a_forget_says_a_set_aside_file_whose_hidden_row_it_cannot_take() {
     let f = Fixture::new();
@@ -3005,6 +3128,31 @@ fn a_forget_fails_on_a_file_another_is_writing() {
         );
         assert!(done.is_err(), "{done:?}");
     }
+}
+
+/// A file brain could not change is named once in its notice, however many removals fail on it,
+/// so the one line says it may hold what is asked later too.
+#[test]
+fn a_file_brain_could_not_change_is_said_once_for_every_removal_after() {
+    let f = Fixture::new();
+    let path = set_aside_word(&f);
+    let writer = Connection::open(&path).unwrap();
+    writer
+        .execute_batch("DROP TABLE confirmed_words; BEGIN IMMEDIATE")
+        .unwrap();
+    let record = Connection::open_in_memory().unwrap();
+    record
+        .execute_batch("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)")
+        .unwrap();
+
+    for _ in 0..2 {
+        assert!(brain_index::scrub::tell(forget_one(&f), &record, "main").is_err());
+    }
+
+    let notice: String = one(&record, "SELECT value FROM meta", []);
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(notice.matches(&name).count(), 1, "{notice}");
+    assert!(notice.contains("now or later"), "{notice}");
 }
 
 /// A reader of an earlier state keeps a removal in the log, and the page it took out in the file.
@@ -3120,6 +3268,33 @@ fn out_of_step_store(f: &Fixture) -> PathBuf {
     declines(&path);
     out_of_step(&path, "people", "sqlite_autoindex_people_1");
     path
+}
+
+/// A name in the archive is taken whatever it is, a link to nothing too: the copy from before
+/// a rebuild goes to the next number, and the link stays as it was.
+#[cfg(unix)]
+#[test]
+fn a_copy_from_before_a_rebuild_takes_no_name_a_link_holds() {
+    let f = Fixture::new();
+    out_of_step_store(&f);
+    let archive = data_file(&f, files::LEGACY_ARCHIVE);
+    fs::create_dir_all(&archive).unwrap();
+    let link = archive.join(format!("{}.before-rebuild-1", files::STORE));
+    std::os::unix::fs::symlink(f.data.path().join("nowhere"), &link).unwrap();
+
+    start(&f);
+
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(
+        archive
+            .join(format!("{}.before-rebuild-2", files::STORE))
+            .is_file()
+    );
 }
 
 /// Nothing was mended, so there is no rebuild to tell of and no copy from before one.
@@ -3346,6 +3521,18 @@ fn an_old_index_that_cannot_be_read_never_blocks_the_upgrade() {
 
     finished(&f, "0.6.0");
     assert_eq!(record_ids(&f).len(), 2);
+}
+
+/// A start cut once the store was made says, when it runs again, the vectors it kept.
+#[test]
+fn an_upgrade_from_0_6_cut_after_its_store_says_how_many_vectors_it_kept() {
+    let f = Fixture::new();
+    released(&f, "0.6.0");
+    cut_in(&f, "upgrade::start_child", "store-renamed");
+
+    let up = start(&f).expect("the vectors kept are said");
+
+    assert_eq!(up.vectors_kept, 2);
 }
 
 #[test]

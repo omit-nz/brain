@@ -160,6 +160,27 @@ fn files_in(dir: &Path) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
+/// Runs `work` on every target in `data` that SQLite can read, opened only to read: nothing is
+/// changed, held or said. A target SQLite cannot read is passed over, as a scrub says it. One
+/// that fails otherwise does not stop the rest, and the first such failure is returned once they
+/// are done. An index of a kept target may be out of step with its rows, so `work` reads none.
+pub fn read_every_target(
+    data: &Path,
+    mut work: impl FnMut(&Connection) -> rusqlite::Result<()>,
+) -> anyhow::Result<()> {
+    let mut failed = None;
+    for (path, _) in walk_sqlite_targets(data) {
+        let read = db::open_read_only(&path).and_then(|conn| match conn {
+            Some(conn) => Ok(readable(work(&conn))?),
+            None => Ok(None),
+        });
+        if let Err(e) = read {
+            failed.get_or_insert(e.context(format!("reading {}", path.display())));
+        }
+    }
+    failed.map_or(Ok(()), Err)
+}
+
 /// Runs `work` on every target in `data`, which says how many rows it changed and begins no
 /// transaction of its own, since it may be inside one. A target SQLite cannot read is deleted
 /// where brain makes copies; where brain keeps it, it is said, as is a damaged one no rebuild
@@ -172,7 +193,7 @@ pub fn in_every_target(
     let mut outcome = ScrubOutcome::default();
     let mut failed = None;
     for (path, deletable) in walk_sqlite_targets(data) {
-        let reached = scrub(&path, &mut work).and_then(|(changed, whole)| {
+        let reached = scrub(&path, deletable, &mut work).and_then(|(changed, whole)| {
             outcome.changed += changed;
             if !whole && deletable {
                 db::clear(&path)?;
@@ -189,7 +210,7 @@ pub fn in_every_target(
             Err(e) => {
                 failed.get_or_insert(e.context(format!("scrubbing {}", path.display())));
                 "which brain could not change. It may still hold what you have asked to have \
-                 removed."
+                 removed, now or later; it is named once."
             }
         };
         let shown = path.strip_prefix(data).unwrap_or(&path);
@@ -215,9 +236,12 @@ pub fn in_every_target(
 const LOG_KEPT: &str = "another connection keeps its log, so what was taken out may still be in it";
 
 /// The rows `work` changed in the target at `path`, and whether it reached every row there may
-/// be: not where SQLite cannot read the file, or still faults it with its indexes rebuilt.
+/// be: not where SQLite cannot read the file, or still faults it with its indexes rebuilt. A file
+/// brain makes again, `deletable`, is its own copy of a whole file; every other was kept as it
+/// was found.
 fn scrub(
     path: &Path,
+    deletable: bool,
     work: &mut impl FnMut(&Connection) -> rusqlite::Result<usize>,
 ) -> anyhow::Result<(usize, bool)> {
     let conn = match db::open_plain_for_scrub(path)? {
@@ -227,9 +251,10 @@ fn scrub(
     };
     let name = path.file_name().context("a target has a name")?;
     let name = name.to_string_lossy();
-    // Set aside as unreadable, or kept as it was before a rebuild: an index of it may hide rows,
-    // and a delete looks them up through it.
-    if !name.contains(files::UNREADABLE) && !name.contains(files::BEFORE_REBUILD) {
+    // Kept as it was found, an earlier release's daily copy, a file set aside as unreadable or
+    // one kept from before a rebuild: an index of it may hide rows, and a delete looks them up
+    // through it. Nothing checked it when it was kept.
+    if deletable && !name.contains(files::UNREADABLE) && !name.contains(files::BEFORE_REBUILD) {
         let changed = change(&conn, work)?;
         return Ok((changed.unwrap_or(0), changed.is_some()));
     }

@@ -1915,3 +1915,47 @@ fn the_session_folder_match_follows_the_gate() {
         brain_note::floor::floors_enabled()
     );
 }
+
+/// A store kept from before a rebuild is only read to find the records a session's exchanges
+/// held, so one another is writing still gives them up, and an index of it out of step with
+/// its rows hides none.
+#[test]
+fn a_kept_store_being_written_still_gives_up_its_records() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let archive = t.path().join(files::LEGACY_ARCHIVE);
+    fs::create_dir(&archive).unwrap();
+    let kept = archive.join(format!("{}.before-rebuild-1", files::TRANSCRIPTS));
+    let c = Connection::open(&kept).unwrap();
+    c.execute_batch(
+        "CREATE TABLE seen(exchange INTEGER, session TEXT);
+         CREATE TABLE records(exchange INTEGER, record TEXT);
+         INSERT INTO seen VALUES (7, 's1');
+         INSERT INTO records VALUES (7, 'r-kept');
+         CREATE INDEX seen_by_session ON seen(session);
+         CREATE TABLE bare(x); INSERT INTO bare VALUES ('other');
+         CREATE INDEX bare_x ON bare(x);
+         PRAGMA writable_schema = ON;
+         UPDATE sqlite_master SET rootpage =
+             (SELECT sum(rootpage) FROM sqlite_master WHERE name IN ('seen_by_session', 'bare_x'))
+             - rootpage
+         WHERE name IN ('seen_by_session', 'bare_x');",
+    )
+    .unwrap();
+    drop(c);
+    let writer = Connection::open(&kept).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+        .unwrap();
+
+    drop(writer);
+    assert_eq!(
+        count(
+            &t.path(),
+            files::BRAIN,
+            "SELECT count(*) FROM session_tombstones WHERE kind = 'record' AND value = 'r-kept'"
+        ),
+        1
+    );
+}

@@ -20,6 +20,7 @@ use brain_index::infer::{InferHost, Limits};
 use brain_index::rerank::{self, LocalReranker, Reranker, Swappable, WordOverlap};
 use brain_index::scrub;
 use brain_index::store::{DOUBT, MOVED, Store, Updating};
+use brain_index::upgrade::{Carry, ExtraFold};
 use brain_index::vaults::Doubted;
 use brain_index::{Index, Reindexed, Scores, embed};
 use brain_note::{Vault, mark};
@@ -65,6 +66,10 @@ const CHECK_RETRY: Duration = Duration::from_secs(3600);
 /// rename) is one pass. It counts from the first event and never waits for quiet: a longer one
 /// only delays every save. What a pass catches halfway, the event of the next step puts right.
 const DEBOUNCE: Duration = Duration::from_millis(50);
+/// How long the watcher has to report a save a pass found first, before it is judged deaf. It
+/// holds a save for `DEBOUNCE`, so a shorter wait would judge one that hears.
+const JUDGED_AFTER: Duration = Duration::from_millis(200);
+const _: () = assert!(JUDGED_AFTER.as_millis() > DEBOUNCE.as_millis());
 /// After a pass first misses a note, or fails, the next one, which would call it gone and purge
 /// it, waits this long: a sync or an editor putting it back must not lose to another file's save.
 const MISSED_HOLD: Duration = Duration::from_secs(1);
@@ -349,26 +354,21 @@ fn deaf_watch() -> bool {
 /// The index, for the holder of `writer.lock`: the store and the index are made, or upgraded from
 /// an older release's, before it opens.
 pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow::Result<Index> {
-    let namespace = |migrations, carry_on_rebuild, legacy| brain_index::upgrade::ExtraFold {
-        migrations,
-        carry_on_rebuild,
-        legacy: Some(legacy),
-    };
-    let verdicts: &brain_index::upgrade::Carry = &brain_reflex::carry;
+    let verdicts: &Carry = &brain_reflex::carry;
     if let Some(u) = brain_index::upgrade::ready_with(
         &dirs.data,
         vault,
         now,
-        &[namespace(
-            brain_hours::BRAIN_HOURS_MIGRATIONS,
-            None,
-            brain_hours::LEGACY,
-        )],
-        &[namespace(
-            brain_reflex::CACHE_VERDICTS_MIGRATIONS,
-            Some(verdicts),
-            brain_reflex::LEGACY,
-        )],
+        &[ExtraFold {
+            migrations: brain_hours::BRAIN_HOURS_MIGRATIONS,
+            carry_on_rebuild: None,
+            legacy: Some(brain_hours::LEGACY),
+        }],
+        &[ExtraFold {
+            migrations: brain_reflex::CACHE_VERDICTS_MIGRATIONS,
+            carry_on_rebuild: Some(verdicts),
+            legacy: Some(brain_reflex::LEGACY),
+        }],
     )? {
         eprintln!(
             "brain upgraded its record of your notes: {} notes, {} ids kept, {} vectors kept",
@@ -809,17 +809,14 @@ fn serve(
                     // what was saved while it opened.
                     if found && !led_by_event && was_open {
                         // A save made while the pass ran is found by it before its event is read,
-                        // so what is queued says whether the watcher is deaf. The watcher holds
-                        // a save for `DEBOUNCE` first, and an error of its own says nothing.
+                        // so what comes next says whether the watcher is deaf.
                         if cfg!(debug_assertions)
                             && std::env::var_os("BRAIN_TEST_WATCH_ERROR").is_some()
                         {
                             let error = notify::Error::generic("a watcher error");
                             let _ = tx.send(Err(vec![error]));
                         }
-                        std::thread::sleep(4 * DEBOUNCE);
-                        take_queued(&rx, &mut events);
-                        if !events.iter().any(|e| e.is_ok() && matters(&vault.root, e)) {
+                        if !reports_within(JUDGED_AFTER, &vault.root, &rx, &mut events) {
                             eprintln!(
                                 "{}",
                                 terminal(
@@ -1065,6 +1062,28 @@ fn take_queued(rx: &Receiver<DebounceEventResult>, events: &mut Vec<DebounceEven
     }
 }
 
+/// Whether the watcher reports a save under `root` within `wait`. Returns as soon as it does. What
+/// it sends goes onto `events`, and an error of its own is no report.
+fn reports_within(
+    wait: Duration,
+    root: &Path,
+    rx: &Receiver<DebounceEventResult>,
+    events: &mut Vec<DebounceEventResult>,
+) -> bool {
+    let deadline = Instant::now() + wait;
+    loop {
+        take_queued(rx, events);
+        if events.iter().any(|e| e.is_ok() && matters(root, e)) {
+            return true;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Ok(event) = rx.recv_timeout(left) else {
+            return false;
+        };
+        events.push(event);
+    }
+}
+
 /// Raised when the daemon's loop ends, so the thread that loads Core ML starts nothing more.
 #[derive(Default)]
 struct StopOnDrop(Arc<AtomicBool>);
@@ -1210,18 +1229,9 @@ fn open_watch(
         );
     let heard = move |result: DebounceEventResult| {
         let lines = heard_lines(&result);
-        match late_report() {
-            // Said first, so a test can act while the report is still on its way to the loop.
-            Some(late) => {
-                say(&lines);
-                std::thread::sleep(late);
-                let _ = tx.send(result);
-            }
-            None => {
-                let _ = tx.send(result);
-                say(&lines);
-            }
-        }
+        // Sent first, so a test that reads the line knows the loop has the report.
+        let _ = tx.send(result);
+        say(&lines);
     };
     let mut watcher = notify_debouncer_full::new_debouncer_opt::<_, notify::RecommendedWatcher, _>(
         config, heard, NoCache,
@@ -1230,8 +1240,8 @@ fn open_watch(
     Ok(watcher)
 }
 
-// What a test asks a debug build to say of its watcher, and to delay. A release build says and
-// delays nothing, and holds none of the words.
+// What a test asks a debug build to say of its watcher. A release build says nothing, and holds
+// none of the words.
 
 /// One line for each path of each event in `result`, whether or not it matters, with how long the
 /// debouncer held it.
@@ -1270,13 +1280,6 @@ fn woken_lines(result: &DebounceEventResult) -> Vec<String> {
         .collect()
 }
 
-/// How long a test holds each report back from the loop.
-#[cfg(debug_assertions)]
-fn late_report() -> Option<Duration> {
-    let ms = std::env::var("BRAIN_TEST_LATE_REPORT_MS").ok()?;
-    ms.parse().ok().map(Duration::from_millis)
-}
-
 #[cfg(not(debug_assertions))]
 fn heard_lines(_: &DebounceEventResult) -> Vec<String> {
     Vec::new()
@@ -1285,11 +1288,6 @@ fn heard_lines(_: &DebounceEventResult) -> Vec<String> {
 #[cfg(not(debug_assertions))]
 fn woken_lines(_: &DebounceEventResult) -> Vec<String> {
     Vec::new()
-}
-
-#[cfg(not(debug_assertions))]
-fn late_report() -> Option<Duration> {
-    None
 }
 
 fn say(lines: &[String]) {
@@ -1566,6 +1564,36 @@ mod tests {
             event,
             std::time::Instant::now(),
         )])
+    }
+
+    /// The wait is a minute, so only a report that is never read can miss it.
+    #[test]
+    fn a_report_still_on_its_way_is_waited_for() {
+        let (tx, rx) = mpsc::channel();
+        let sending = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            tx.send(Err(vec![notify::Error::generic("a watcher error")]))
+                .unwrap();
+            tx.send(saved("a.md")).unwrap();
+            tx
+        });
+        let mut events = Vec::new();
+        let minute = Duration::from_secs(60);
+        assert!(reports_within(minute, Path::new("/v"), &rx, &mut events));
+        assert_eq!(events.len(), 2, "what was read is kept for the loop");
+        drop(sending.join().unwrap());
+    }
+
+    #[test]
+    fn a_silent_watcher_or_one_with_only_an_error_reports_nothing() {
+        let (tx, rx) = mpsc::channel();
+        let mut events = Vec::new();
+        let wait = Duration::from_millis(1);
+        assert!(!reports_within(wait, Path::new("/v"), &rx, &mut events));
+        tx.send(Err(vec![notify::Error::generic("a watcher error")]))
+            .unwrap();
+        assert!(!reports_within(wait, Path::new("/v"), &rx, &mut events));
+        assert_eq!(events.len(), 1);
     }
 
     #[test]
