@@ -53,6 +53,8 @@ mod sync_join;
 #[cfg(feature = "team-sync")]
 mod sync_log;
 #[cfg(feature = "team-sync")]
+mod sync_owners;
+#[cfg(feature = "team-sync")]
 mod sync_pass;
 #[cfg(feature = "team-sync")]
 mod sync_team;

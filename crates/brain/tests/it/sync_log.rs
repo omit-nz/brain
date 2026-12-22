@@ -272,7 +272,7 @@ pub(crate) fn put(file: u8, path: &str, body: &str) -> Local {
 }
 
 /// The bodies a pull brought, in log order.
-fn bodies(pulled: &Pulled) -> Vec<String> {
+pub(crate) fn bodies(pulled: &Pulled) -> Vec<String> {
     pulled
         .applied
         .iter()
@@ -420,7 +420,7 @@ impl World {
         }
     }
 
-    fn entries(&self, log: Id) -> Vec<Entry> {
+    pub(crate) fn entries(&self, log: Id) -> Vec<Entry> {
         let page: Page = get(&self.relay, &self.first, log, "entries?after=0");
         page.entries
     }
@@ -435,7 +435,7 @@ impl World {
 
     /// Commits, as `by`, one entry of file changes made by hand: `spoil` may change the entry
     /// before it is signed.
-    fn write(
+    pub(crate) fn write(
         &self,
         by: &Computer,
         changes: Vec<Change>,
@@ -475,6 +475,19 @@ impl World {
         author: &Computer,
         wraps: &[Device],
     ) -> Entry {
+        self.approved(before, op, signer, None, author, wraps)
+    }
+
+    /// The same, approved by `kit` where one is given.
+    pub(crate) fn approved(
+        &self,
+        before: &Entry,
+        op: Op,
+        signer: &Computer,
+        kit: Option<&Computer>,
+        author: &Computer,
+        wraps: &[Device],
+    ) -> Entry {
         let position = Position {
             org: ORG.0,
             log: before.log.0,
@@ -494,7 +507,10 @@ impl World {
             Clear::new(ORG.0, before.log.0, 1, key, None, &wraps).unwrap()
         };
         let identity = signer.keys.seed.identity(ORG.0);
-        let op = SignedOp::new(op, signer.id, &identity, &position, &clear);
+        let mut op = SignedOp::new(op, signer.id, &identity, &position, &clear);
+        if let Some(kit) = kit {
+            op.approve(kit.id, &kit.keys.seed.identity(ORG.0), &position, &clear);
+        }
         entry(author, position, Vec::new(), key, clear, |_| Sealed::Op(op))
     }
 
@@ -571,7 +587,7 @@ impl World {
 }
 
 /// An entry of `position`'s log signed by `by`, its sealed part under `key`.
-fn entry(
+pub(crate) fn entry(
     by: &Computer,
     position: Position,
     blobs: Vec<[u8; 32]>,
@@ -995,9 +1011,10 @@ fn raise_alone(w: &World, last: u32) {
 }
 
 #[test]
-fn an_epoch_the_relay_raised_alone_is_caught_up_by_an_owner() {
-    // One stolen computer can make any number of such writes before it is removed.
-    for last in [6, 100] {
+fn a_thousand_epoch_bumps_stop_no_writer() {
+    // One stolen computer can make any number of such writes before it is removed, and one entry
+    // of an owner's catches up with them all.
+    for last in [6, 1001] {
         let w = World::new();
         w.first.sync(&w.relay).unwrap();
         w.second.sync(&w.relay).unwrap();

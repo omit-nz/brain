@@ -70,7 +70,8 @@ fn a_genesis_that_is_not_the_start_of_a_team_is_refused() {
 fn an_entry_that_is_not_signed_for_its_place_by_a_listed_computer_is_refused() {
     let mut log = TeamLog::new();
     assert_eq!(log.send(&pc(3), rotate(2), 2), refused("unlisted"));
-    assert_eq!(log.send(&pc(99), rotate(2), 2), refused("recovery key"));
+    let removal = change(remove(&pc(1)));
+    assert_eq!(log.send(&pc(99), removal, 0), refused("recovery key"));
 
     let elsewhere = log.entry(&pc(1), rotate(2), clear(2, Some(1)));
     log.seq += 1;

@@ -77,6 +77,13 @@ pub struct Entry {
     pub hash: [u8; 32],
 }
 
+impl Entry {
+    pub fn approve(&mut self, by: &Pc) {
+        self.op
+            .approve(by.device.id, &by.key, &self.position, &self.clear);
+    }
+}
+
 pub fn entry(log: Id, seq: u64, epoch: u32, by: &Pc, op: Op, clear: Clear) -> Entry {
     let position = Position {
         org: ORG,
@@ -136,6 +143,25 @@ impl TeamLog {
         let back = matches!(op, TeamOp::NewEpoch { .. }).then(|| self.team.epoch());
         let e = self.entry(by, op, clear(wraps, back));
         self.apply(&e)
+    }
+
+    /// The same, with the approval of the kit `kit`.
+    pub fn send_with(
+        &mut self,
+        by: &Pc,
+        kit: &Pc,
+        op: TeamOp,
+        wraps: usize,
+    ) -> Result<[u8; 32], Refused> {
+        let back = matches!(op, TeamOp::NewEpoch { .. }).then(|| self.team.epoch());
+        let mut e = self.entry(by, op, clear(wraps, back));
+        e.approve(kit);
+        self.apply(&e)
+    }
+
+    pub fn ok_with(&mut self, by: &Pc, kit: &Pc, op: TeamOp, wraps: usize) -> [u8; 32] {
+        self.send_with(by, kit, op, wraps)
+            .expect("an approved operation")
     }
 
     pub fn ok(&mut self, by: &Pc, op: TeamOp, wraps: usize) -> [u8; 32] {

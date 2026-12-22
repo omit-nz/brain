@@ -1,8 +1,7 @@
 //! What every control entry is held to, in a team log and in a folder log alike: its place in the
 //! log, its epoch, and the shape of its clear part.
 
-use crate::roster::{FolderOp, Op, TeamOp};
-use crate::{Clear, Id, Position, Refused, SignedOp};
+use crate::{Clear, Id, IdentityPublic, Position, Refused, SignedOp, WrapPublic};
 
 pub(super) fn rule<T>(name: &'static str) -> Result<T, Refused> {
     Err(Refused::Rule(name))
@@ -45,13 +44,9 @@ pub(super) fn epoch(
     if !right {
         return rule("epoch");
     }
-    // The link's layout: suite byte 1, then the epoch of the key it holds.
-    let from = clear.back.as_ref().map(|back| back.get(..5));
-    let expected = [&[1][..], &current.to_be_bytes()].concat();
-    let linked = match (starts, from) {
-        (Some(_), Some(from)) => from == Some(&expected[..]),
-        (None, None) => true,
-        _ => false,
+    let linked = match starts {
+        Some(_) => clear.links() == Some(current),
+        None => clear.back.is_none(),
     };
     if !linked {
         return rule("back link");
@@ -59,21 +54,71 @@ pub(super) fn epoch(
     Ok(())
 }
 
-/// The shape of an approval and of a voiding `NewEpoch` is here before the rules that judge them, so
-/// an entry with either is refused.
-pub(super) fn unapproved(op: &SignedOp) -> Result<(), Refused> {
-    if !op.approvals.is_empty() {
-        return rule("approver");
-    }
-    match &op.op {
-        Op::Team(TeamOp::NewEpoch { void_from, .. })
-        | Op::Folder(FolderOp::NewEpoch { void_from, .. })
-            if void_from.is_some() =>
-        {
-            rule("void")
+/// Holds only if `op` has the kit's word where it `needs` it: the kit's own signature, or its one
+/// approval and no other. An operation that needs none carries none.
+pub(super) fn approved(
+    op: &SignedOp,
+    needs: bool,
+    (kit, identity): (Id, &IdentityPublic),
+    position: &Position,
+    clear: &Clear,
+) -> Result<(), Refused> {
+    match &op.approvals[..] {
+        [] if !needs || op.by == kit => Ok(()),
+        [] => rule("kit approval"),
+        [one] if needs && op.by != kit && one.by == kit => {
+            Ok(op.verify_approval(one, identity, position, clear)?)
         }
-        _ => Ok(()),
+        _ => rule("approver"),
     }
+}
+
+/// Holds only if a kit the log has listed signed or approved a voiding `NewEpoch`, which is asked
+/// before the state it leads to is worked out, or anyone could have a reader do that work.
+pub(super) fn void_by_kit<'a>(
+    op: &SignedOp,
+    kits: impl IntoIterator<Item = (Id, &'a IdentityPublic)>,
+    position: &Position,
+    clear: &Clear,
+) -> Result<(), Refused> {
+    for (kit, identity) in kits {
+        if op.by == kit {
+            return Ok(op.verify(identity, position, clear)?);
+        }
+        if let Some(approval) = op.approvals.iter().find(|a| a.by == kit) {
+            return Ok(op.verify_approval(approval, identity, position, clear)?);
+        }
+    }
+    rule("kit approval")
+}
+
+/// Refuses a key that `wrap` would refuse: a computer listed with one would stop every rotation.
+pub(super) fn wrap_key(key: &WrapPublic) -> Result<(), Refused> {
+    match crate::seal::wrap_key(key) {
+        Ok(_) => Ok(()),
+        Err(_) => rule("wrap key"),
+    }
+}
+
+/// An operation a state took, kept so the state before a later one can be worked out again.
+#[derive(Debug, Clone)]
+pub(super) struct Taken<O> {
+    pub op: O,
+    pub by: Id,
+    pub at: Last,
+}
+
+/// What of `log` a void at `position` leaves, which is what came before entry `from`.
+pub(super) fn before<'a, O>(
+    log: &'a [Taken<O>],
+    from: u64,
+    position: &Position,
+) -> Result<&'a [Taken<O>], Refused> {
+    if from < 2 || from > position.seq {
+        return rule("void");
+    }
+    let end = log.partition_point(|taken| taken.at.seq < from);
+    Ok(&log[..end])
 }
 
 /// One wrap for each new recipient.

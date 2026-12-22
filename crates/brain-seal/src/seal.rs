@@ -311,17 +311,22 @@ const SMALL_ORDER: [[u8; 32]; 7] = [
     point(0xee, 0xff, 0x7f),
 ];
 
-/// `secret` sealed to one computer: the suite byte, X-Wing's encapsulated key and the ciphertext.
-/// Nothing in it says who it is for. A key whose X25519 half is of small order is refused: nobody
-/// holds a secret that opens a wrap to it.
-pub fn wrap(to: &WrapPublic, ctx: &WrapCtx, secret: &[u8]) -> Result<Vec<u8>> {
+/// The key a wrap is sealed to. One whose X25519 half is of small order is refused: nobody holds a
+/// secret that opens a wrap to it.
+pub(crate) fn wrap_key(to: &WrapPublic) -> Result<<XWing as Kem>::PublicKey> {
     let mut x25519 = [0u8; 32];
     x25519.copy_from_slice(&to.0[1184..]);
     x25519[31] &= 0x7f;
     if SMALL_ORDER.contains(&x25519) {
         return Err(Error::Malformed);
     }
-    let to = <XWing as Kem>::PublicKey::from_bytes(&to.0[..]).map_err(|_| Error::Malformed)?;
+    <XWing as Kem>::PublicKey::from_bytes(&to.0[..]).map_err(|_| Error::Malformed)
+}
+
+/// `secret` sealed to one computer: the suite byte, X-Wing's encapsulated key and the ciphertext.
+/// Nothing in it says who it is for.
+pub fn wrap(to: &WrapPublic, ctx: &WrapCtx, secret: &[u8]) -> Result<Vec<u8>> {
+    let to = wrap_key(to)?;
     let (enc, sealed) = single_shot_seal::<ChaCha20Poly1305, HkdfSha256, XWing>(
         &OpModeS::Base,
         &to,

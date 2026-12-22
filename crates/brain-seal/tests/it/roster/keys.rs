@@ -52,7 +52,10 @@ impl Served {
     /// Signs `op` by computer `by` and seals it under the current key.
     fn put(&mut self, by: u8, op: Op, clear: Clear) {
         let seq = self.entries.len() as u64 + 1;
-        let e = entry(self.log, seq, self.epoch(), &pc(by), op, clear);
+        let mut e = entry(self.log, seq, self.epoch(), &pc(by), op, clear);
+        if matches!(e.op.op, Op::Team(TeamOp::NewEpoch { void_from, .. }) if void_from.is_some()) {
+            e.approve(&pc(99));
+        }
         let body = Sealed::Op(e.op).to_bytes();
         let sealed = seal_payload(self.key(), &header(seq), &body);
         let payload = Payload {
@@ -400,4 +403,64 @@ fn a_new_epoch_whose_link_is_junk_is_skipped_in_a_folder() {
         clear,
     );
     assert_eq!(served.read(1, &folder_pin()).unwrap(), served.made(1));
+}
+
+/// Bo's computer 2 turns on the team: a rotation the other owner and the kit cannot open, an entry
+/// under it, and then the owner's void of both at `epoch`.
+fn forked(epoch: u32) -> Served {
+    let mut served = team();
+    for (person, n) in [(BO, 2), (CY, 3)] {
+        let clear = served.wraps(&[n]);
+        served.put(1, Op::Team(change(add(person, &pc(n)))), clear);
+        let device = pc(n).device.id;
+        served.put(1, Op::Team(TeamOp::Confirm { device }), Clear::default());
+    }
+    let owner = Op::Team(change(role(BO, brain_seal::Role::Owner)));
+    served.put(1, owner, Clear::default());
+
+    let from = served.entries.len() as u64 + 1;
+    let (next, mut clear) = served.rotate(&[1, 99, 2, 3]);
+    clear.wraps[0][40] ^= 1;
+    clear.wraps[1][40] ^= 1;
+    let op = TeamOp::NewEpoch {
+        epoch: next,
+        void_from: None,
+    };
+    served.put(2, Op::Team(op), clear);
+    let clear = served.wraps(&[6]);
+    served.put(2, Op::Team(change(add(BO, &pc(6)))), clear);
+
+    let key = EpochKey::random();
+    let to: Vec<_> = [1, 99, 2, 3].map(|n| pc(n).device.wrap).into();
+    let back = Some((1, &served.keys[0].1));
+    let clear = Clear::new(ORG, ORG, epoch, &key, back, &to).unwrap();
+    served.keys.push((epoch, key));
+    let op = TeamOp::NewEpoch {
+        epoch,
+        void_from: Some(from),
+    };
+    served.put(1, Op::Team(op), clear);
+    served
+}
+
+#[test]
+fn a_void_brings_both_sides_of_a_fork_together() {
+    let mut served = forked(3);
+    rotate_team(&mut served, &[1, 99, 2, 3]);
+    let all = served.made(4);
+    let without: Vec<_> = all.iter().filter(|(n, _)| *n != 2).copied().collect();
+    // The member followed the rotation and the owner and the kit could not: all go on alike.
+    assert_eq!(served.read(3, &pinned()).unwrap(), all);
+    assert_eq!(served.read(1, &pinned()).unwrap(), without);
+    assert_eq!(served.read(99, &pinned()).unwrap(), without);
+    assert_eq!(served.read(6, &pinned()).unwrap(), served.made(2));
+}
+
+/// Two keys for one number would leave each side of a fork reading its own.
+#[test]
+fn a_void_never_reuses_an_epoch_number() {
+    let served = forked(2);
+    let made = served.made(2);
+    assert_eq!(served.read(1, &pinned()).unwrap(), made[..1]);
+    assert_eq!(served.read(3, &pinned()).unwrap(), made);
 }

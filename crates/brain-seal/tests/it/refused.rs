@@ -53,23 +53,25 @@ fn batch(n: usize) -> SignedChanges {
     SignedChanges::new(changes, &key, &position(), &Clear::default())
 }
 
-/// The smallest folder: one computer, which made it.
-fn a_folder() -> Folder {
-    let seed = DeviceSeed::from_bytes(&[0x11; 32]);
-    let org = position().org;
-    let key = seed.identity(org);
-    let member = Member {
-        device: [0x51; 16],
+fn member(n: u8, right: Held) -> Member {
+    let (seed, org) = (DeviceSeed::from_bytes(&[n; 32]), position().org);
+    Member {
+        device: [n; 16],
         computer: "desk".into(),
-        identity: key.public(),
+        identity: seed.identity(org).public(),
         wrap: seed.wrap_key(org).1,
-        access: [0x65; 32],
-        right: Held::Admin,
+        access: [n; 32],
+        right,
         not_after: None,
-    };
+    }
+}
+
+/// The smallest folder: the computer that made it, and the kit.
+fn a_folder() -> Folder {
+    let key = DeviceSeed::from_bytes(&[0x51; 32]).identity(position().org);
     let op = Op::Folder(FolderOp::Create {
         name: "notes".into(),
-        members: vec![member],
+        members: vec![member(0x51, Held::Admin), member(0x99, Held::Recover)],
     });
     let at = Position {
         epoch: 1,
@@ -78,7 +80,7 @@ fn a_folder() -> Folder {
         ..position()
     };
     let clear = Clear {
-        wraps: vec![vec![0]],
+        wraps: vec![vec![0]; 2],
         back: None,
     };
     let signed = SignedOp::new(op, [0x51; 16], &key, &at, &clear);

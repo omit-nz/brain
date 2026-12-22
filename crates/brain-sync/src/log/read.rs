@@ -1,14 +1,11 @@
 //! The entries of a log as the relay serves them, held against what was seen before. Each page is
-//! judged as it arrives, so a relay cannot make this computer gather what does not chain.
+//! judged as it arrives and let go when the caller is done with it, so a log of any length is read
+//! in the room of a page.
 
 use brain_wire::{Entry, Head, Id, Page};
 
 use super::SyncError;
 use super::relay::Relay;
-
-/// The most one pull gathers. The relay is not trusted to say a log has ended.
-const MOST_ENTRIES: usize = 100_000;
-const MOST_BYTES: usize = 256 * 1024 * 1024;
 
 /// The run of entries taken so far.
 struct Chain {
@@ -19,9 +16,6 @@ struct Chain {
     next: u64,
     /// The head of what was taken; unknown until the first entry when the run starts past one.
     head: Option<Head>,
-    entries: Vec<Entry>,
-    bytes: usize,
-    most: (usize, usize),
 }
 
 impl Chain {
@@ -32,9 +26,6 @@ impl Chain {
             high,
             next: after + 1,
             head: (after == 0).then(Head::default),
-            entries: Vec::new(),
-            bytes: 0,
-            most: (MOST_ENTRIES, MOST_BYTES),
         }
     }
 
@@ -49,7 +40,7 @@ impl Chain {
 
     /// Takes the next entry. The first one's back hash is not checked when the run starts past
     /// one: the entry at the high water is read again, and its hash commits to every entry before.
-    fn take(&mut self, entry: Entry) -> Result<(), SyncError> {
+    fn take(&mut self, entry: &Entry) -> Result<(), SyncError> {
         let seq = self.next;
         if entry.org != self.org || entry.log != self.log || entry.seq != seq {
             return Err(self.broken(seq));
@@ -60,26 +51,20 @@ impl Chain {
         };
         let follows = self
             .head
-            .is_none_or(|mut before| before.extend(&entry).is_ok());
+            .is_none_or(|mut before| before.extend(entry).is_ok());
         let changed = self
             .high
             .is_some_and(|high| high.seq == seq && high.hash != head.hash);
         if !follows || changed {
             return Err(self.broken(seq));
         }
-        self.bytes += entry.payload.len() + 32 * entry.blobs.len();
-        if self.entries.len() >= self.most.0 || self.bytes > self.most.1 {
-            return Err(SyncError::Refused(413));
-        }
         self.head = Some(head);
         self.next = seq + 1;
-        self.entries.push(entry);
         Ok(())
     }
 
-    /// The entries and the head they end at, none for an empty log, which must reach the high
-    /// water.
-    fn end(self) -> Result<(Vec<Entry>, Option<Head>), SyncError> {
+    /// The head the run ends at, none for an empty log, which must reach the high water.
+    fn end(&self) -> Result<Option<Head>, SyncError> {
         let head = self.head.filter(|head| head.seq > 0);
         if self
             .high
@@ -87,66 +72,63 @@ impl Chain {
         {
             return Err(SyncError::Forked);
         }
-        Ok((self.entries, head))
+        Ok(head)
     }
 }
 
 /// Every entry after `after`, page by page, as one unbroken run of this log that reaches the
-/// highest head seen with the same hash there, and the head it ends at.
-pub(super) fn entries(
-    relay: &Relay<'_>,
-    after: u64,
-    high: Option<Head>,
-) -> Result<(Vec<Entry>, Option<Head>), SyncError> {
-    let mut chain = Chain::new(relay.org, relay.log, after, high);
-    loop {
-        let last = chain.next - 1;
-        let page: Page = relay.get(&format!("entries?after={last}"))?;
-        let more = page.more;
-        // A page that claims more and brings nothing would be asked for without end.
-        if more && page.entries.is_empty() {
-            return Err(chain.broken(chain.next));
-        }
-        for entry in page.entries {
-            chain.take(entry)?;
-        }
-        if !more {
-            return chain.end();
-        }
-    }
+/// highest head seen with the same hash there.
+pub(super) struct Pages<'a> {
+    relay: &'a Relay<'a>,
+    chain: Chain,
+    /// The last sequence to read, or none to read on to the log's end.
+    until: Option<u64>,
+    done: bool,
 }
 
-#[cfg(test)]
-mod tests {
-    use brain_wire::SUITE;
-
-    use super::*;
-
-    fn entry(seq: u64, prev: [u8; 32]) -> Entry {
-        Entry {
-            suite: SUITE,
-            org: Id([1; 16]),
-            log: Id([2; 16]),
-            seq,
-            prev,
-            epoch: 1,
-            author: [0; 32],
-            blobs: Vec::new(),
-            payload: vec![0; 10],
-            signature: [0; 64],
+impl<'a> Pages<'a> {
+    pub fn new(relay: &'a Relay<'a>, after: u64, high: Option<Head>) -> Pages<'a> {
+        Pages {
+            relay,
+            chain: Chain::new(relay.org, relay.log, after, high),
+            until: None,
+            done: false,
         }
     }
 
-    #[test]
-    fn a_pull_gathers_no_more_than_its_bounds() {
-        for most in [(1, 1000), (10, 15)] {
-            let mut chain = Chain::new(Id([1; 16]), Id([2; 16]), 0, None);
-            chain.most = most;
-            let first = entry(1, [0; 32]);
-            let second = entry(2, first.hash());
-            chain.take(first).unwrap();
-
-            assert_eq!(chain.take(second), Err(SyncError::Refused(413)), "{most:?}");
+    /// The same run again, up to the `head` it was seen to end at and with nothing past it.
+    pub fn again(relay: &'a Relay<'a>, after: u64, head: Head) -> Pages<'a> {
+        Pages {
+            until: Some(head.seq),
+            ..Pages::new(relay, after, Some(head))
         }
+    }
+
+    pub fn next(&mut self) -> Result<Option<Vec<Entry>>, SyncError> {
+        if self.done {
+            return Ok(None);
+        }
+        let last = self.chain.next - 1;
+        let mut page: Page = self.relay.get(&format!("entries?after={last}"))?;
+        // A page that claims more and brings nothing would be asked for without end.
+        if page.more && page.entries.is_empty() {
+            return Err(self.chain.broken(self.chain.next));
+        }
+        if let Some(until) = self.until {
+            page.entries.retain(|entry| entry.seq <= until);
+        }
+        for entry in &page.entries {
+            self.chain.take(entry)?;
+        }
+        self.done = !page.more || self.until.is_some_and(|until| self.chain.next > until);
+        if self.done {
+            self.chain.end()?;
+        }
+        Ok(Some(page.entries))
+    }
+
+    /// The head the run ended at, once `next` has given its last page. None for an empty log.
+    pub fn head(&self) -> Option<Head> {
+        self.chain.head.filter(|head| head.seq > 0)
     }
 }

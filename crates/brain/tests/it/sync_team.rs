@@ -92,13 +92,15 @@ fn team(world: &World) -> Team {
     team.unwrap()
 }
 
-/// Writes one team operation as the first computer, with the access list it leaves.
+/// Writes one team operation as the first computer, with the kit's approval where it takes one, and
+/// the access list it leaves.
 fn by_hand(world: &World, op: TeamOp, wraps: &[Device]) {
     let by = &world.first;
     let page: Page = get(&world.relay, by, ORG, "entries?after=0");
     let before = page.entries.last().unwrap();
     let mut after = team(world);
-    let made = world.control(before, Op::Team(op), by, by, wraps);
+    let kit = after.needs_kit(&op).then_some(&world.kit);
+    let made = world.approved(before, Op::Team(op), by, kit, by, wraps);
     let (signed, clear) = opened(&world.team_key, &made);
     after
         .apply(&signed, &position(&made), &clear, made.hash())
@@ -559,8 +561,9 @@ fn the_owner_pass_makes_each_right_match_the_role() {
     assert_eq!(right_of(w, log, &t.cy), Some(Right::Write));
 }
 
+/// A new kit and a lowered admin wait for the one who types the kit; what needs none is done.
 #[test]
-fn an_approved_kit_reaches_every_folder() {
+fn the_owner_pass_leaves_what_takes_the_kit_and_does_the_rest() {
     let t = team3();
     let w = &t.world;
     let (log, _dir) = share(&t, &["Bea"]);
@@ -572,19 +575,19 @@ fn an_approved_kit_reaches_every_folder() {
         }),
         &[kit.device()],
     );
+    grant_admin(w, log, &t.bea);
+    let remove = Proposable::RemoveDevice { device: t.bea2.id };
+    by_hand(w, TeamOp::Change(remove), &[]);
+
     team::owner_pass(&party(w, &w.first)).unwrap();
-    assert_eq!(
-        access(w, log).epoch,
-        2,
-        "the old kit's key opens nothing new"
-    );
-    for log in [crate::sync_log::FOLDER, log] {
-        assert_eq!(right_of(w, log, &kit), Some(Right::Recover));
-        assert!(matches!(
-            right_of(w, log, &w.kit),
-            Some(Right::Removed { .. })
-        ));
-    }
+
+    assert!(matches!(
+        right_of(w, log, &t.bea2),
+        Some(Right::Removed { .. })
+    ));
+    assert_eq!(right_of(w, log, &t.bea), Some(Right::Admin));
+    assert_eq!(right_of(w, log, &w.kit), Some(Right::Recover));
+    assert_eq!(right_of(w, log, &kit), None);
 }
 
 #[test]
@@ -694,14 +697,10 @@ fn an_owner_computer_revoked_from_a_folder_alone_is_not_granted_again() {
     ));
 }
 
-#[test]
-fn a_demoted_owner_is_left_a_writer() {
-    let t = team3();
-    let w = &t.world;
-    let (log, _dir) = share(&t, &["Bea"]);
-    // As a demotion leaves a folder: a member's computer still listed as an admin of it.
-    let device = t.bea.device();
-    let key = t.bea.access.key.verifying_key().to_bytes();
+/// Lists `computer`, a member's, as an admin of `log`, as a demotion leaves one.
+fn grant_admin(w: &World, log: Id, computer: &Computer) {
+    let device = computer.device();
+    let key = computer.access.key.verifying_key().to_bytes();
     let grant = FolderOp::Grant {
         member: Member {
             device: device.id,
@@ -718,9 +717,7 @@ fn a_demoted_owner_is_left_a_writer() {
             listed.right = Right::Admin;
         }
     });
-    assert_eq!(right_of(w, log, &t.bea), Some(Right::Admin));
-    team::owner_pass(&party(w, &w.first)).unwrap();
-    assert_eq!(right_of(w, log, &t.bea), Some(Right::Write));
+    assert_eq!(right_of(w, log, computer), Some(Right::Admin));
 }
 
 #[test]

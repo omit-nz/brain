@@ -189,7 +189,8 @@ fn a_pull_reads_the_high_water_entry_again() {
     let pulled = pull(&state, &transport, &access(), LOG, &keys());
 
     assert_eq!(pulled.unwrap_err(), SyncError::Offline);
-    assert_eq!(paths(&transport), [entries_path(2)]);
+    // And the one before it, whose epoch a void is held to.
+    assert_eq!(paths(&transport), [entries_path(1)]);
 }
 
 #[test]

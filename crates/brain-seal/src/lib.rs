@@ -23,8 +23,8 @@ pub use pad::{pad, padded_len, unpad};
 pub use payload::{APPROVE, Approval, Clear, OP, Payload, Position, Sealed, SignedOp};
 pub use receipt::{RECEIPT, Receipt};
 pub use roster::{
-    ActorKind, Anchor, Computer, Device, Folder, FolderOp, Held, Listing, Logged, MOST_DEVICES,
-    Member, Op, Person, Proposable, Removed, Role, Team, TeamOp, log_keys,
+    ActorKind, Anchor, Computer, Device, Folder, FolderOp, Held, Listing, LogKeys, Logged,
+    MOST_DEVICES, Member, Op, Opened, Person, Proposable, Removed, Role, Team, TeamOp, log_keys,
 };
 pub use seal::{
     BackCtx, FileCtx, WrapCtx, WrapKind, open_back_link, open_file, open_payload, seal_back_link,
@@ -62,6 +62,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Refused {
     #[error("held until the log it depends on is read")]
     NotYet,
+    /// The team has moved to rules this version does not know: nothing after them can be judged.
+    #[error("the team follows rules this version does not know")]
+    Newer,
     #[error("refused by the rule: {0}")]
     Rule(&'static str),
 }

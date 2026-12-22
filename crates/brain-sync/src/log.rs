@@ -94,6 +94,9 @@ pub enum SyncError {
     /// The relay changed a history already seen.
     #[error("the relay changed a history already seen")]
     Forked,
+    /// The team moved to rules this version does not know, so nothing of it is judged any more.
+    #[error("the team follows newer rules: update brain")]
+    Outdated,
     /// The state the entries leave has no grant for this computer.
     #[error("this computer was removed")]
     Removed,

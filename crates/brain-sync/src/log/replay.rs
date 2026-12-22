@@ -2,13 +2,13 @@
 //! state the entries before it left lets its author do it.
 
 use brain_seal::{
-    Anchor, BackCtx, Canonical, Clear, DeviceSeed, EpochKey, Folder, FolderOp, Held,
-    IdentityPublic, Logged, Op, Payload, Position, Refused, Role, Sealed, SignedChanges, SignedOp,
-    Team, TeamOp, WrapPublic, log_keys, open_back_link, open_payload,
+    Anchor, Canonical, Clear, EpochKey, Folder, FolderOp, Held, IdentityPublic, LogKeys, Logged,
+    Op, Payload, Position, Refused, Role, Sealed, SignedChanges, SignedOp, Team, TeamOp,
+    WrapPublic,
 };
-use brain_wire::{Entry, Id};
+use brain_wire::Entry;
 
-use super::{SkipReason, SyncError};
+use super::SkipReason;
 use crate::keys::Keys;
 
 /// The state of one log, of either kind.
@@ -28,6 +28,16 @@ struct Listed {
 pub(super) enum Step {
     /// A control entry the log's state took.
     Control,
+    /// One that took back every control entry from `from` on, and with them every epoch above
+    /// `epoch`.
+    Void {
+        from: u64,
+        epoch: u32,
+    },
+    /// A rotation this computer cannot follow, which a key a later one gives may open.
+    Lost(SkipReason),
+    /// Rules of a version not known here: nothing after them can be judged.
+    Newer,
     Changes(SignedChanges),
     Skip(SkipReason),
     /// A folder's first entry by a signer the team log read so far does not list.
@@ -37,8 +47,10 @@ pub(super) enum Step {
 /// The keys a log gives this computer and the state read so far.
 pub(super) struct Replay<'a> {
     anchor: Anchor<'a>,
-    keys: Vec<(u32, EpochKey)>,
+    keys: LogKeys,
     pub roster: Option<Roster>,
+    /// The first entry opened and was refused, so this is not a log anyone goes on from.
+    pub bad_start: bool,
 }
 
 pub(super) fn position(entry: &Entry) -> Position {
@@ -57,72 +69,92 @@ fn payload(entry: &Entry) -> Option<Payload> {
     Payload::from_bytes(&entry.payload).ok()
 }
 
+/// Takes what gives keys from a run of a log's entries: the first of the two passes over it.
+pub(super) fn gather<'e>(keys: &mut LogKeys, run: impl IntoIterator<Item = &'e Entry>) {
+    let read: Vec<(&Entry, Vec<u8>, Payload)> = run
+        .into_iter()
+        .filter_map(|entry| Some((entry, entry.header_bytes(), payload(entry)?)))
+        .collect();
+    let logged: Vec<Logged> = read
+        .iter()
+        .map(|(entry, header, payload)| logged(entry, header, payload))
+        .collect();
+    keys.gather(&logged);
+}
+
+fn logged<'e>(entry: &Entry, header: &'e [u8], payload: &'e Payload) -> Logged<'e> {
+    Logged {
+        position: position(entry),
+        hash: entry.hash(),
+        header,
+        payload,
+    }
+}
+
 impl<'a> Replay<'a> {
-    /// Gathers the keys of `entries`, a whole log in order as far as it holds any key. None means
-    /// the log is held.
-    pub fn new(
-        entries: &[&Entry],
-        seed: &DeviceSeed,
-        org: Id,
-        anchor: Anchor<'a>,
-    ) -> Result<Option<Replay<'a>>, SyncError> {
-        let read: Vec<(&Entry, Vec<u8>, Payload)> = entries
-            .iter()
-            .filter_map(|entry| Some((*entry, entry.header_bytes(), payload(entry)?)))
-            .collect();
-        let logged: Vec<Logged> = read
-            .iter()
-            .map(|(entry, header, payload)| Logged {
-                position: position(entry),
-                hash: entry.hash(),
-                header,
-                payload,
-            })
-            .collect();
-        match log_keys(&logged, seed, org.0, &anchor) {
-            Ok(keys) => Ok(Some(Replay {
-                anchor,
-                keys,
-                roster: None,
-            })),
-            Err(Refused::NotYet) => Ok(None),
-            Err(Refused::Rule(_)) => Err(SyncError::Forked),
+    /// The second pass over a log, with the keys the first found in all of it.
+    pub fn new(keys: LogKeys, anchor: Anchor<'a>) -> Replay<'a> {
+        Replay {
+            anchor,
+            keys,
+            roster: None,
+            bad_start: false,
         }
     }
 
-    /// Whether this computer was ever given a key of the log.
-    pub fn holds_a_key(&self) -> bool {
-        !self.keys.is_empty()
+    pub fn key(&self, epoch: u32) -> Option<&EpochKey> {
+        self.keys.key(epoch)
     }
 
-    pub fn key(&self, epoch: u32) -> Option<&EpochKey> {
-        self.keys
-            .iter()
-            .find_map(|(of, key)| (*of == epoch).then_some(key))
+    /// The epochs this computer has a key of.
+    pub fn epochs(&self) -> impl Iterator<Item = u32> {
+        self.keys.epochs()
+    }
+
+    /// Notes an entry judged in an earlier pull, which the next one is held to.
+    pub fn pass(&mut self, entry: &Entry) {
+        self.keys.pass(&position(entry));
     }
 
     /// Judges the next entry and, where it is a control entry the state takes, applies it.
     pub fn step(&mut self, entry: &Entry) -> Step {
+        self.pass(entry);
         if entry.verify().is_err() {
             return Step::Skip(SkipReason::BadSignature);
         }
         let Ok(payload) = Payload::from_bytes(&entry.payload) else {
             return Step::Skip(SkipReason::DoesNotOpen);
         };
-        let sealed = self
-            .key(entry.epoch)
-            .and_then(|key| open_payload(key, &entry.header_bytes(), &payload.sealed).ok())
-            .and_then(|plain| Sealed::from_bytes(&plain).ok());
-        match sealed {
-            Some(Sealed::Op(op)) => self.op(entry, &op, &payload.clear),
-            Some(Sealed::Changes(changes)) => self.changes(entry, changes, &payload.clear),
-            None => Step::Skip(SkipReason::DoesNotOpen),
+        let header = entry.header_bytes();
+        let logged = logged(entry, &header, &payload);
+        let Some(opened) = self.keys.open(&logged) else {
+            // Only a rotation has a back link.
+            return match payload.clear.back {
+                Some(_) => Step::Lost(SkipReason::DoesNotOpen),
+                None => Step::Skip(SkipReason::DoesNotOpen),
+            };
+        };
+        if !self.keys.follows(&logged, &opened) {
+            return Step::Lost(SkipReason::AuthorRefused);
+        }
+        match &opened.sealed {
+            Sealed::Op(op) => {
+                let step = self.op(entry, op, &payload.clear);
+                if matches!(step, Step::Control | Step::Void { .. }) {
+                    self.keys.keep(&logged, opened);
+                }
+                step
+            }
+            Sealed::Changes(changes) => self.changes(entry, changes, &payload.clear),
         }
     }
 
     fn op(&mut self, entry: &Entry, op: &SignedOp, clear: &Clear) -> Step {
-        if !self.authored(op, entry.author) || !self.links(entry, op, clear) {
-            return Step::Skip(SkipReason::AuthorRefused);
+        let starts = self.roster.is_none();
+        let refused = Step::Skip(SkipReason::AuthorRefused);
+        if !self.authored(op, entry.author) {
+            self.bad_start |= starts;
+            return refused;
         }
         let (position, hash) = (position(entry), entry.hash());
         let applied = match &mut self.roster {
@@ -130,34 +162,29 @@ impl<'a> Replay<'a> {
             Some(Roster::Folder(folder)) => folder.apply(op, &position, clear, hash),
             None => self.first(op, &position, clear, hash),
         };
-        match applied {
-            Ok(()) => Step::Control,
-            Err(Refused::NotYet) => Step::Held,
-            Err(Refused::Rule(_)) => Step::Skip(SkipReason::AuthorRefused),
+        match (applied, &op.op) {
+            (
+                Ok(()),
+                Op::Team(TeamOp::NewEpoch {
+                    void_from: Some(from),
+                    ..
+                })
+                | Op::Folder(FolderOp::NewEpoch {
+                    void_from: Some(from),
+                    ..
+                }),
+            ) => Step::Void {
+                from: *from,
+                epoch: clear.links().unwrap_or_default(),
+            },
+            (Ok(()), _) => Step::Control,
+            (Err(Refused::NotYet), _) => Step::Held,
+            (Err(Refused::Newer), _) => Step::Newer,
+            (Err(Refused::Rule(_)), _) => {
+                self.bad_start |= starts;
+                refused
+            }
         }
-    }
-
-    /// Whether a `NewEpoch`'s back link opens to the key held for the epoch before it. The state
-    /// takes no view of keys, so this is judged here, as `log_keys` judges it.
-    fn links(&self, entry: &Entry, op: &SignedOp, clear: &Clear) -> bool {
-        let rotates = matches!(
-            op.op,
-            Op::Team(TeamOp::NewEpoch { .. }) | Op::Folder(FolderOp::NewEpoch { .. })
-        );
-        let held = self.epoch().and_then(|from| Some((from, self.key(from)?)));
-        let (true, Some((from, old))) = (rotates, held) else {
-            return true;
-        };
-        let ctx = BackCtx {
-            org: entry.org.0,
-            log: entry.log.0,
-            epoch: entry.epoch,
-        };
-        let opened = self
-            .key(entry.epoch)
-            .zip(clear.back.as_deref())
-            .and_then(|(new, link)| open_back_link(new, &ctx, link).ok());
-        opened.is_some_and(|(of, key)| of == from && key.to_bytes() == old.to_bytes())
     }
 
     fn first(
@@ -183,7 +210,8 @@ impl<'a> Replay<'a> {
     }
 
     /// Whether the access key that signed the entry is the one of the computer that signed the
-    /// operation.
+    /// operation. The kit holds no key that may write on the relay, so any computer brings what it
+    /// signs.
     fn authored(&self, op: &SignedOp, author: [u8; 32]) -> bool {
         match &self.roster {
             None => match &op.op {
@@ -193,7 +221,17 @@ impl<'a> Replay<'a> {
                     .any(|m| m.device == op.by && m.access == author),
                 _ => false,
             },
-            Some(_) => self.listed(op.by).is_some_and(|l| l.access == author),
+            Some(_) => self.is_kit(op.by) || self.listed(op.by).is_some_and(|l| l.access == author),
+        }
+    }
+
+    /// Whether `device` is a kit this log has listed. Which one may sign is the state's to judge: a
+    /// void goes back to one that was replaced since.
+    fn is_kit(&self, device: brain_seal::Id) -> bool {
+        match &self.roster {
+            None => false,
+            Some(Roster::Team(team)) => team.kits().iter().any(|kit| kit.id == device),
+            Some(Roster::Folder(folder)) => folder.kits().any(|(kit, _)| kit == device),
         }
     }
 
@@ -227,7 +265,7 @@ impl<'a> Replay<'a> {
         }
     }
 
-    fn changes(&mut self, entry: &Entry, signed: SignedChanges, clear: &Clear) -> Step {
+    fn changes(&self, entry: &Entry, signed: &SignedChanges, clear: &Clear) -> Step {
         // The team log holds no file.
         let Some(Roster::Folder(folder)) = &self.roster else {
             return Step::Skip(SkipReason::AuthorRefused);
@@ -242,10 +280,10 @@ impl<'a> Replay<'a> {
         if signed.verify(&signer.identity, &position, clear).is_err() {
             return Step::Skip(SkipReason::BadSignature);
         }
-        if folder.verify_changes(&signed, &position, clear).is_err() {
+        if folder.verify_changes(signed, &position, clear).is_err() {
             return Step::Skip(SkipReason::AuthorRefused);
         }
-        Step::Changes(signed)
+        Step::Changes(signed.clone())
     }
 
     /// Whether the state read lists this computer and has not removed it.
@@ -320,8 +358,8 @@ impl<'a> Replay<'a> {
         }
     }
 
-    /// Keeps the key of an epoch this computer just began.
+    /// Keeps the key of an epoch this computer is about to begin.
     pub fn began(&mut self, epoch: u32, key: EpochKey) {
-        self.keys.push((epoch, key));
+        self.keys.made(epoch, key);
     }
 }

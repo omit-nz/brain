@@ -381,34 +381,53 @@ Who may write:
 - `not an owner`: a member writes nothing.
 - An owner, for every rule here, is a person with the role and a confirmed computer. The relay
   list gives Admin to a confirmed owner computer and Read to one not yet confirmed.
-- `recovery key`: the kit only adds a computer to a person who is an owner and replaces itself. It
-  is never removed, only replaced.
-- `kit approval`: with two or more owners (as above), a new kit, taking the role from an owner and
-  the removal of another owner's computer are not written by an owner's computer alone. An adder
-  takes back its unconfirmed computer alone.
-- `approver`, `void`, `rules`: an entry with an approval, a `NewEpoch` with a `void_from` and a
-  `Rules` are refused. Their shapes are fixed here before the rules that judge them.
+- `recovery key`: the kit signs two things: adding a computer to a person who is an owner, and a
+  `NewEpoch`. It is never removed, only replaced.
+- `kit approval`: what could shut an owner out also takes the kit: the removal of an owner's
+  confirmed computer, taking the role from an owner, a new kit, a `Rules` and a voiding `NewEpoch`.
+  A team of one owner is no different. The kit approves by the one entry in `approvals`, unless it
+  signed the entry itself.
+- `approver`: an approval by anyone else, a second one, or one on an operation that takes none.
+  `Rules` is the one exception: approvals beside the kit's are passed over there.
+- `void`: `void_from` is above 1 and no later than its own entry.
+- `Rules` of version 1 changes nothing. One of another version with the kit's approval stops the
+  reader (`Refused::Newer`): it cannot judge what follows. Without the approval it is refused like
+  any entry and stops nobody.
 - `unconfirmed`: a computer nobody has confirmed writes nothing, so whoever was added cannot
   remove its adder or replace the kit before it is vouched for.
 - `confirm`: a confirmed owner computer confirms another. The first computer and those the kit adds
   are born confirmed.
 - `listed`: no id or key is listed twice, or again after it was removed.
-- `full`, `unknown computer`, `unknown person`, `last owner`: 200 computers at most, a removal or a
-  role names one the team has, and the last owner is neither demoted nor left
-  without a computer.
+- `wrap key`: a listed computer's or kit's wrap key is one `wrap` takes, or no rotation could follow.
+- `full`, `unknown computer`, `unknown person`, `last owner`: 200 computers at most, but for one the
+  kit adds, a removal or a role names one the team has, and the last owner is neither demoted nor
+  left without a computer.
+
+A voiding `NewEpoch` takes back every control entry from `void_from` on, whether or not a reader can
+open them. It is judged by the state before `void_from`: its signer is listed there, the kit is the
+one of that state, its back link is to that state's epoch, its wraps are for that state's
+recipients, and the state that follows is that one at the new epoch. What a void took does not come
+back with a later one. Its number is above the header epoch of the entry before it, so no epoch has
+two keys. `apply` sees no entry it was not given, so this is held where the keys are read, as the
+back link is.
 
 A folder log follows the rules above for `position`, `signature`, `epoch` and `back link`, and takes
 no view of the team log after its first entry.
 
-- `Create` is entry 1 with a zero `prev`, at epoch 1, and lists at most 100 computers (`full`), each once, one wrap each. Its
-  signer is listed in it as an admin, with the keys the team log has for it (`creator`), and was once
+- `Create` is entry 1 with a zero `prev`, at epoch 1, and lists at most 100 computers (`full`), each once, one wrap each,
+  among them exactly one recovery key with no end date (`recovery key`). A reader of the team log
+  holds the log until that key is a kit it has seen the team hold. Its signer is listed in it as an admin, with the keys the team log has for it (`creator`), and was once
   a confirmed owner's computer there. A signer the reader does not yet see as one holds the log. A partner instead pins the entry's hash
   (`pinned`).
 - `not an admin`: only an admin writes control entries, and the recovery key only a `Grant` or a
-  `NewEpoch` (`recovery key`). A folder that lists a recovery key keeps one, and every folder
-  keeps an admin or a recovery key (`last admin`). A new kit is granted before the old is revoked.
-- A folder lists at most 400 computers that are not revoked (`full`), so a `NewEpoch` fits one
-  entry.
+  `NewEpoch` (`recovery key`). A folder always lists one recovery key: a `Grant` of a new one revokes
+  the one before in the same step, and nothing else takes it away.
+- `kit approval` and `approver`, as in the team log: revoking an admin, a `Grant` that takes `Admin`
+  from a listed computer or gives it an end date, a `Grant` of `Recover` and a voiding `NewEpoch`. The
+  approval is by the folder's own recovery key, so a partner, which holds no team log, judges it like
+  everyone else. `void` and `wrap key` hold here too.
+- A folder lists at most 400 computers that are not revoked (`full`), but for one the recovery key
+  grants, so a `NewEpoch` fits one entry.
 - A `Grant` to a listed computer replaces its right and has no wrap. To a new or revoked one it has
   one. A computer's keys never change under its id (`listed`).
 - A `NewEpoch` wraps to every computer not revoked.
@@ -417,9 +436,10 @@ no view of the team log after its first entry.
 
 A computer rebuilds a log's keys from its seed and the log's control entries, in order from entry 1
 (`position`). File entries may be left out; neighbouring entries are held to the hash chain, and the
-caller checks the whole chain as entries arrive. A key from a clear wrap that opens with its wrap key, or from a back link,
-is a candidate only if the entry it came with is an operation sealed under it, so a writer's junk
-adds at most one an entry. The log is then verified forward: a candidate counts only once it opens
+caller checks the whole chain as entries arrive. It goes over them twice, so it need hold no more
+than a part at a time. The first time it gathers candidates: a key from a clear wrap that opens with
+its wrap key and is what the entry it came with is sealed under, and one from a back link, so a
+writer's junk adds at most two an entry. The second time the log is judged forward: a candidate counts only once it opens
 an entry's `SignedOp` and that operation is taken, and from then no other key is tried for its
 epoch. A `NewEpoch` whose back link does not open to the key of the epoch before is skipped. `apply`
 holds no key and does not check this. A log whose first entry opens under no candidate was never

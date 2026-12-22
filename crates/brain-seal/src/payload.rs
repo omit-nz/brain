@@ -53,6 +53,14 @@ pub struct Clear {
 }
 
 impl Clear {
+    /// The epoch whose key the back link says it holds, read from its layout: suite byte 1, then
+    /// the epoch.
+    pub fn links(&self) -> Option<u32> {
+        let (&suite, rest) = self.back.as_ref()?.split_first()?;
+        let epoch = rest.first_chunk().filter(|_| suite == 1)?;
+        Some(u32::from_be_bytes(*epoch))
+    }
+
     /// Wraps `key` to each of `to`, and, given the previous epoch and its key, seals that under
     /// `key`. No key's bytes leave this crate.
     pub fn new(

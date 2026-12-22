@@ -11,9 +11,10 @@ use brain_wire::{
 };
 use sha2::{Digest, Sha256};
 
+use super::read::Pages;
 use super::relay::{PARALLEL, Relay, now_ms};
 use super::replay::{Replay, Roster, Step, position};
-use super::{Local, Make, Pushed, SyncError, read, store};
+use super::{Local, Make, Pushed, SyncError, store};
 use crate::keys::Keys;
 use crate::state::{Intent, Origin, State};
 
@@ -64,7 +65,6 @@ fn on_log<T>(
     let head = state.high_water(log).map_err(store)?;
     let head = head.ok_or(SyncError::Conflict)?;
     let held = state.control(log).map_err(store)?;
-    let held: Vec<&Entry> = held.iter().collect();
     let team = if log == keys.org {
         None
     } else {
@@ -79,11 +79,8 @@ fn on_log<T>(
         Some(team) => brain_seal::Anchor::Team(team),
         None => brain_seal::Anchor::Pinned(keys.genesis),
     };
-    let mut replay =
-        Replay::new(&held, &keys.seed, keys.org, anchor)?.ok_or(SyncError::Conflict)?;
-    for entry in &held {
-        replay.step(entry);
-    }
+    let replayed = super::pull::replay(&held, keys, anchor)?;
+    let mut replay = replayed.ok_or(SyncError::Conflict)?;
     let device = match &replay.roster {
         Some(Roster::Team(team)) => keys.device_in_team(team),
         Some(Roster::Folder(folder)) => keys.device_in_folder(folder),
@@ -228,10 +225,12 @@ fn nothing_unread(state: &State, relay: &Relay<'_>, head: Head) -> Result<(), Sy
     if cursor >= head.seq {
         return Ok(());
     }
-    let (unread, _) = read::entries(relay, cursor, Some(head))?;
     let own = relay.access.key.verifying_key().to_bytes();
-    if unread.iter().any(|entry| entry.author != own) {
-        return Err(SyncError::Conflict);
+    let mut unread = Pages::new(relay, cursor, Some(head));
+    while let Some(page) = unread.next()? {
+        if page.iter().any(|entry| entry.author != own) {
+            return Err(SyncError::Conflict);
+        }
     }
     Ok(())
 }

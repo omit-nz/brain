@@ -1,8 +1,10 @@
 //! The state of a team log: who is in the team, which computers they have, who may do what, and
 //! what only the recovery kit gives. One `apply` per entry, in log order.
 
-use crate::roster::check::{self, Last, rule};
-use crate::roster::{Device, Held, Op, Proposable, Role, TeamOp};
+use std::sync::Arc;
+
+use crate::roster::check::{self, Last, Taken, rule};
+use crate::roster::{Device, Held, Member, Op, Proposable, Role, TeamOp};
 use crate::{Clear, Id, IdentityPublic, Position, Refused, SignedOp};
 
 /// The most computers a team holds, removed ones not counted. `AddDevice` refuses the next one.
@@ -28,7 +30,7 @@ pub struct Person {
 }
 
 /// A computer in the team now. It is unconfirmed until a confirmed owner computer other than itself
-/// confirms it, and an unconfirmed computer approves nothing.
+/// confirms it, and an unconfirmed computer writes nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Computer {
     pub person: Id,
@@ -48,11 +50,7 @@ pub struct Removed {
 /// Who signed an entry.
 #[derive(Debug, Clone, Copy)]
 enum Signer {
-    Owner {
-        device: Id,
-        person: Id,
-        confirmed: bool,
-    },
+    Owner { confirmed: bool },
     Member,
     Kit,
 }
@@ -65,14 +63,15 @@ pub struct Team {
     last: Last,
     people: Vec<Person>,
     computers: Vec<Computer>,
-    /// Each unconfirmed computer and the computer that added it.
-    adders: Vec<(Id, Id)>,
-    kit: Device,
+    /// Every kit the team has held, the one it holds now last.
+    kits: Vec<Device>,
     removed: Vec<Removed>,
     /// Removed computers and replaced kits, whose ids and keys are never listed again.
     retired: Vec<Device>,
     /// Every computer that was ever an owner's, which may have made a folder.
     ever_owners: Vec<Device>,
+    /// Every operation this state is made of, from the `Genesis`.
+    log: Arc<Vec<Taken<TeamOp>>>,
 }
 
 /// Whether two records share an id or a key.
@@ -88,12 +87,11 @@ impl Team {
         clear: &Clear,
         hash: [u8; 32],
     ) -> Result<Team, Refused> {
-        let Op::Team(TeamOp::Genesis {
-            person,
-            name,
-            recovery,
-            first,
-        }) = &op.op
+        let Op::Team(
+            genesis @ TeamOp::Genesis {
+                recovery, first, ..
+            },
+        ) = &op.op
         else {
             return rule("kind");
         };
@@ -110,13 +108,36 @@ impl Team {
         if shares(recovery, first) {
             return rule("listed");
         }
-        Ok(Team {
-            org: position.org,
-            epoch: 1,
-            last: Last {
+        check::wrap_key(&recovery.wrap)?;
+        check::wrap_key(&first.wrap)?;
+        let taken = Taken {
+            op: genesis.clone(),
+            by: op.by,
+            at: Last {
                 seq: position.seq,
                 hash,
             },
+        };
+        let mut team = Team::begin(position.org, &taken)?;
+        team.log = Arc::new(vec![taken]);
+        Ok(team)
+    }
+
+    /// The state a `Genesis` that was judged makes.
+    fn begin(org: Id, genesis: &Taken<TeamOp>) -> Result<Team, Refused> {
+        let TeamOp::Genesis {
+            person,
+            name,
+            recovery,
+            first,
+        } = &genesis.op
+        else {
+            return rule("kind");
+        };
+        Ok(Team {
+            org,
+            epoch: 1,
+            last: genesis.at,
             people: vec![Person {
                 id: *person,
                 name: name.clone(),
@@ -127,16 +148,17 @@ impl Team {
                 device: first.clone(),
                 confirmed: true,
             }],
-            adders: Vec::new(),
-            kit: recovery.clone(),
+            kits: vec![recovery.clone()],
             removed: Vec::new(),
             retired: Vec::new(),
             ever_owners: vec![first.clone()],
+            log: Arc::default(),
         })
     }
 
     /// Takes the next entry in log order, or says why not and changes nothing. The caller checks
-    /// the hash chain and leaves no control entry out: a gap is all this can see of one.
+    /// the hash chain and leaves no control entry out: a gap is all this can see of one. A voiding
+    /// `NewEpoch` is judged by the state before the entry it names, and is the next one after that.
     pub fn apply(
         &mut self,
         op: &SignedOp,
@@ -147,41 +169,78 @@ impl Team {
         let Op::Team(team_op) = &op.op else {
             return rule("kind");
         };
-        check::unapproved(op)?;
         self.last.precedes(position, self.org, self.org)?;
-        let (signer, identity) = self.signer(op.by)?;
+        let mut next = match team_op {
+            TeamOp::NewEpoch {
+                void_from: Some(from),
+                ..
+            } => {
+                let kept = check::before(&self.log, *from, position)?;
+                let kits = self.kits.iter().rev().map(|k| (k.id, &k.identity));
+                check::void_by_kit(op, kits, position, clear)?;
+                self.again(kept)?
+            }
+            _ => self.clone(),
+        };
+        let (signer, identity) = next.signer(op.by)?;
         op.verify(identity, position, clear)?;
-        self.authorise(signer, team_op)?;
+        next.authorise(signer, team_op)?;
+        let kit = (next.kit().id, &next.kit().identity);
+        if matches!(team_op, TeamOp::Rules { .. }) {
+            // A later version may ask for more than the kit, which is no reason not to stop.
+            if !op.approvals.iter().any(|approval| {
+                approval.by == kit.0 && op.verify_approval(approval, kit.1, position, clear).is_ok()
+            }) {
+                return rule("kit approval");
+            }
+        } else {
+            check::approved(op, next.needs_kit(team_op), kit, position, clear)?;
+        }
         let starts = match team_op {
             TeamOp::NewEpoch { epoch, .. } => Some(*epoch),
             _ => None,
         };
-        check::epoch(self.epoch, starts, position, clear)?;
+        check::epoch(next.epoch, starts, position, clear)?;
 
         // Checked whole on a copy, so a refused entry changes nothing.
-        let mut next = self.clone();
-        let recipients = next.take(signer, team_op, position.seq)?;
-        check::wraps(clear, recipients)?;
-        next.last = Last {
-            seq: position.seq,
-            hash,
+        let taken = Taken {
+            op: team_op.clone(),
+            by: op.by,
+            at: Last {
+                seq: position.seq,
+                hash,
+            },
         };
-        next.note_owners();
+        let recipients = next.take(signer, &taken)?;
+        check::wraps(clear, recipients)?;
         *self = next;
+        Arc::make_mut(&mut self.log).push(taken);
         Ok(())
     }
 
+    /// The state `log`, the first of what this one took, leads to.
+    fn again(&self, log: &[Taken<TeamOp>]) -> Result<Team, Refused> {
+        let Some((genesis, rest)) = log.split_first() else {
+            return rule("void");
+        };
+        let mut team = Team::begin(self.org, genesis)?;
+        for taken in rest {
+            let (signer, _) = team.signer(taken.by)?;
+            team.take(signer, taken)?;
+        }
+        team.log = Arc::new(log.to_vec());
+        Ok(team)
+    }
+
     fn signer(&self, by: Id) -> Result<(Signer, &IdentityPublic), Refused> {
-        if by == self.kit.id {
-            return Ok((Signer::Kit, &self.kit.identity));
+        if by == self.kit().id {
+            return Ok((Signer::Kit, &self.kit().identity));
         }
         let Some(computer) = self.computer(by) else {
             return rule("unlisted");
         };
         let signer = match self.role(computer.person) {
             Some(Role::Owner) => Signer::Owner {
-                device: by,
-                person: computer.person,
                 confirmed: computer.confirmed,
             },
             _ => Signer::Member,
@@ -190,12 +249,12 @@ impl Team {
     }
 
     /// Who may write what: owners everything, members nothing, and the recovery kit only what
-    /// gets a team back. With two or more owners, what could shut one out is not written alone.
+    /// gets a team back.
     fn authorise(&self, signer: Signer, op: &TeamOp) -> Result<(), Refused> {
         match (signer, op) {
             (_, TeamOp::Genesis { .. }) => rule("genesis"),
             (Signer::Member, _) => rule("not an owner"),
-            (Signer::Kit, TeamOp::Change(Proposable::ReplaceRecovery { .. })) => Ok(()),
+            (Signer::Kit, TeamOp::NewEpoch { .. }) => Ok(()),
             (Signer::Kit, TeamOp::Change(Proposable::AddDevice { person, .. }))
                 if self.role(*person) == Some(Role::Owner) =>
             {
@@ -203,53 +262,43 @@ impl Team {
             }
             (Signer::Kit, _) => rule("recovery key"),
             // Until another owner computer vouches for it, it could be anyone's.
-            (
-                Signer::Owner {
-                    confirmed: false, ..
-                },
-                _,
-            ) => rule("unconfirmed"),
-            (Signer::Owner { device, person, .. }, TeamOp::Change(change))
-                if self.owners() >= 2 && self.needs_kit(change, device, person) =>
-            {
-                rule("kit approval")
-            }
+            (Signer::Owner { confirmed: false }, _) => rule("unconfirmed"),
             (Signer::Owner { .. }, _) => Ok(()),
         }
     }
 
-    fn needs_kit(&self, change: &Proposable, by: Id, by_person: Id) -> bool {
-        match change {
-            Proposable::AddDevice { .. } => false,
-            Proposable::ReplaceRecovery { .. } => true,
-            Proposable::SetRole { person, role } => {
+    /// Whether `op` could shut an owner out, which takes the kit too.
+    pub fn needs_kit(&self, op: &TeamOp) -> bool {
+        match op {
+            TeamOp::Change(Proposable::ReplaceRecovery { .. }) | TeamOp::Rules { .. } => true,
+            TeamOp::NewEpoch { void_from, .. } => void_from.is_some(),
+            TeamOp::Change(Proposable::SetRole { person, role }) => {
                 *role != Role::Owner && self.role(*person) == Some(Role::Owner)
             }
-            Proposable::RemoveDevice { device } => self.computer(*device).is_some_and(|target| {
-                self.role(target.person) == Some(Role::Owner)
-                    && target.person != by_person
-                    // Its adder takes back a computer nobody has confirmed.
-                    && !self.adders.contains(&(*device, by))
-            }),
+            TeamOp::Change(Proposable::RemoveDevice { device }) => {
+                self.computer(*device).is_some_and(|target| {
+                    target.confirmed && self.role(target.person) == Some(Role::Owner)
+                })
+            }
+            TeamOp::Change(Proposable::AddDevice { .. })
+            | TeamOp::Confirm { .. }
+            | TeamOp::Genesis { .. } => false,
         }
     }
 
     /// Writes an authorised operation into the state and says how many new recipients it has.
-    fn take(&mut self, signer: Signer, op: &TeamOp, seq: u64) -> Result<usize, Refused> {
-        match op {
+    fn take(&mut self, signer: Signer, taken: &Taken<TeamOp>) -> Result<usize, Refused> {
+        let recipients = match &taken.op {
             TeamOp::Change(change) => {
-                let adder = match signer {
-                    Signer::Owner { device, .. } => Some(device),
-                    Signer::Member | Signer::Kit => None,
-                };
-                self.change(change, adder, seq)
+                let by_kit = matches!(signer, Signer::Kit);
+                self.change(change, by_kit, taken.at.seq)?
             }
             TeamOp::NewEpoch { epoch, .. } => {
                 self.epoch = *epoch;
-                Ok(self.computers.len() + 1)
+                self.computers.len() + 1
             }
             TeamOp::Confirm { device } => {
-                if !matches!(signer, Signer::Owner { device: by, .. } if by != *device) {
+                if taken.by == *device {
                     return rule("confirm");
                 }
                 let unconfirmed = self
@@ -260,29 +309,26 @@ impl Team {
                     return rule("confirm");
                 };
                 computer.confirmed = true;
-                self.adders.retain(|(added, _)| added != device);
-                Ok(0)
+                0
             }
-            TeamOp::Rules { .. } => rule("rules"),
-            TeamOp::Genesis { .. } => rule("genesis"),
-        }
+            TeamOp::Rules { version: 1 } => 0,
+            TeamOp::Rules { .. } => return Err(Refused::Newer),
+            TeamOp::Genesis { .. } => return rule("genesis"),
+        };
+        self.last = taken.at;
+        self.note_owners();
+        Ok(recipients)
     }
 
-    /// One change. `adder` is the computer that asked for it, none for
-    /// the recovery kit, whose additions are born confirmed.
-    fn change(
-        &mut self,
-        change: &Proposable,
-        adder: Option<Id>,
-        seq: u64,
-    ) -> Result<usize, Refused> {
+    /// One change. A computer the recovery kit adds is born confirmed and is never one too many.
+    fn change(&mut self, change: &Proposable, by_kit: bool, seq: u64) -> Result<usize, Refused> {
         match change {
             Proposable::AddDevice {
                 person,
                 name,
                 device,
             } => {
-                if self.computers.len() >= MOST_DEVICES {
+                if !by_kit && self.computers.len() >= MOST_DEVICES {
                     return rule("full");
                 }
                 self.unlisted(device)?;
@@ -296,13 +342,12 @@ impl Team {
                 self.computers.push(Computer {
                     person: *person,
                     device: device.clone(),
-                    confirmed: adder.is_none(),
+                    confirmed: by_kit,
                 });
-                self.adders.extend(adder.map(|by| (device.id, by)));
                 Ok(1)
             }
             Proposable::RemoveDevice { device } => {
-                if *device == self.kit.id {
+                if *device == self.kit().id {
                     return rule("recovery key");
                 }
                 let Some(at) = self.computers.iter().position(|c| c.device.id == *device) else {
@@ -312,7 +357,6 @@ impl Team {
                 if self.owners() == 0 {
                     return rule("last owner");
                 }
-                self.adders.retain(|(added, _)| added != device);
                 self.removed.push(Removed {
                     person: gone.person,
                     device: gone.device.id,
@@ -334,19 +378,21 @@ impl Team {
             }
             Proposable::ReplaceRecovery { device } => {
                 self.unlisted(device)?;
-                self.retired
-                    .push(std::mem::replace(&mut self.kit, device.clone()));
+                self.retired.push(self.kit().clone());
+                self.kits.push(device.clone());
                 Ok(1)
             }
         }
     }
 
-    /// Refuses a record sharing an id or a key with one the team lists or ever listed.
+    /// Refuses a record sharing an id or a key with one the team lists or ever listed, or with a
+    /// key nobody can wrap to.
     fn unlisted(&self, new: &Device) -> Result<(), Refused> {
+        check::wrap_key(&new.wrap)?;
         let listed = self.computers.iter().map(|c| &c.device);
         if listed
             .chain(&self.retired)
-            .chain([&self.kit])
+            .chain([self.kit()])
             .any(|old| shares(old, new))
         {
             return rule("listed");
@@ -357,6 +403,14 @@ impl Team {
     /// A computer that was ever an owner's, which may have made a folder.
     pub(super) fn owner_device(&self, device: Id) -> Option<&Device> {
         self.ever_owners.iter().find(|d| d.id == device)
+    }
+
+    /// Whether the team has ever held this kit, which may be a folder's `Recover` member.
+    pub(super) fn held_kit(&self, kit: &Member) -> bool {
+        self.kits.iter().any(|k| {
+            (k.id, &k.identity, &k.wrap, k.access)
+                == (kit.device, &kit.identity, &kit.wrap, kit.access)
+        })
     }
 
     fn computer(&self, device: Id) -> Option<&Computer> {
@@ -411,7 +465,7 @@ impl Team {
             listing(r.access, Held::Removed { until_seq })
         });
         computers
-            .chain([listing(self.kit.access, Held::Recover)])
+            .chain([listing(self.kit().access, Held::Recover)])
             .chain(removed)
             .collect()
     }
@@ -444,8 +498,13 @@ impl Team {
         &self.retired
     }
 
+    /// Every kit the team has held, the one it holds now last.
+    pub fn kits(&self) -> &[Device] {
+        &self.kits
+    }
+
     /// The recovery kit's computer.
     pub fn kit(&self) -> &Device {
-        &self.kit
+        self.kits.last().expect("a team is made with a kit")
     }
 }

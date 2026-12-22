@@ -7,6 +7,6 @@ mod ops;
 mod team;
 
 pub use folder::{Anchor, Folder};
-pub use keys::{Logged, log_keys};
+pub use keys::{LogKeys, Logged, Opened, log_keys};
 pub use ops::{ActorKind, Device, FolderOp, Held, Member, Op, Proposable, Role, TeamOp};
 pub use team::{Computer, Listing, MOST_DEVICES, Person, Removed, Team};

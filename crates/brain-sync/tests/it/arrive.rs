@@ -66,6 +66,29 @@ fn an_edit_outlives_a_teammates_delete() {
     assert_ne!(found[0].file, FILE);
 }
 
+/// A void took the second change back, so `pull` forgot the file's row and gives it as it was.
+#[test]
+fn a_text_a_void_took_back_is_kept_beside_the_one_given_back() {
+    let p = pass();
+    p.arrive(vec![put(1, FILE, "a.md", "before\n")]);
+    p.arrive(vec![put(2, FILE, "a.md", "in the window\n")]);
+    p.state.forget_file(LOG, FILE).unwrap();
+    let got = p.arrive(vec![
+        put(1, FILE, "a.md", "before\n"),
+        put(3, FILE_2, "b.md", "b\n"),
+    ]);
+    assert_eq!(got.conflicts.len(), 1);
+    assert_eq!(p.read("a.md"), "before\n");
+    let kept = p
+        .files()
+        .into_iter()
+        .find(|f| p.read(f) == "in the window\n");
+    // And it goes out again as a file of its own.
+    let sent = p.changes();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(Some(&sent[0].path), kept.as_ref());
+}
+
 #[test]
 fn an_adopted_file_is_local() {
     let p = pass();

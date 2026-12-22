@@ -40,10 +40,11 @@ fn grant(device: &Device, right: Held, held: Option<&Member>) -> Plan {
     }
 }
 
-/// The next change `folder` needs to match `team`, or none. Removed computers go first, then the
-/// team's kit, then each owner computer as an admin, then each member's computer: one never listed
-/// is granted where another of that person's is listed, and an admin right is lowered to writing.
-/// A computer revoked from the folder alone stays out.
+/// The next change `folder` needs to match `team`, or none. Removed computers go first, then each
+/// owner computer as an admin, then each member's computer: one never listed is granted where
+/// another of that person's is listed. A computer revoked from the folder alone stays out. What
+/// takes the kit's approval, the team's new kit and an admin's right among it, is left to the one
+/// who types it.
 fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
     let members = folder.members();
     let held = |id| members.iter().find(|m| m.device == id);
@@ -54,21 +55,10 @@ fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
         rotate: true,
     };
     for m in members.iter().filter(|m| is_listed(m)) {
-        if removed.iter().any(|r| r.device == m.device) {
-            return Some(revoke(m.device));
-        }
-    }
-    // A computer listed as removed is never granted again: the team read here may be older than
-    // the removal, and a relay chooses how old.
-    let kit = team.kit();
-    let listed = held(kit.id);
-    if listed.is_none_or(|m| is_listed(m) && m.right != Held::Recover) {
-        return Some(grant(kit, Held::Recover, listed));
-    }
-    // Only a kit the team replaced goes: one it has not heard of yet may be newer than its view.
-    for m in members.iter().filter(|m| is_listed(m)) {
-        if m.right == Held::Recover && team.retired().iter().any(|old| old.id == m.device) {
-            return Some(revoke(m.device));
+        let gone = removed.iter().any(|r| r.device == m.device);
+        let revoke = revoke(m.device);
+        if gone && !folder.needs_kit(&revoke.op) {
+            return Some(revoke);
         }
     }
     let people = team.people();
@@ -81,6 +71,8 @@ fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
     for c in &computers {
         let at = held(c.device.id);
         match role(c.person) {
+            // One listed as removed is never granted again: the team read here may be older than
+            // the removal, and a relay chooses how old.
             Some(Role::Owner) if at.is_none_or(|m| is_listed(m) && m.right != Held::Admin) => {
                 return Some(grant(&c.device, Held::Admin, at));
             }
@@ -90,12 +82,8 @@ fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
                         && o.device.id != c.device.id
                         && held(o.device.id).is_some_and(is_listed)
                 });
-                match at {
-                    None if theirs_listed => return Some(grant(&c.device, Held::Write, None)),
-                    Some(m) if m.right == Held::Admin => {
-                        return Some(grant(&c.device, Held::Write, Some(m)));
-                    }
-                    _ => {}
+                if at.is_none() && theirs_listed {
+                    return Some(grant(&c.device, Held::Write, None));
                 }
             }
             _ => {}
@@ -185,7 +173,7 @@ fn finish_rotation(p: &Party<'_>, log: Id, epoch: u32) -> Result<(), SyncError> 
 
 /// Brings every folder log this owner computer can write in step with the team log: revokes a
 /// computer the team removed, rotating that folder, grants a computer that is missing, makes each
-/// right match the person's role, and lists the team's kit. A member's computer does nothing. One
+/// owner's an admin, all but what takes the kit's approval. A member's computer does nothing. One
 /// folder that fails does not stop the others: the first error is returned once all are done.
 pub fn owner_pass(p: &Party<'_>) -> Result<(), SyncError> {
     let team = read_team(p)?;

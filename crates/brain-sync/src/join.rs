@@ -782,6 +782,7 @@ fn refused(error: SyncError) -> JoinError {
         SyncError::TicketExpired => JoinError::Refused("the ticket has expired"),
         SyncError::Conflict => JoinError::Refused("the log moved on: try again"),
         SyncError::Forked => JoinError::Refused("the relay changed a history already seen"),
+        SyncError::Outdated => JoinError::Refused("the team follows newer rules: update brain"),
         SyncError::Removed => JoinError::Refused("this computer was removed"),
         SyncError::Store(_) => STORE,
         SyncError::Refused(_) => JoinError::Refused("the relay refused"),
