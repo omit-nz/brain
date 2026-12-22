@@ -6,13 +6,13 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use brain_hours::{Hours, Line, SignKind, Signals, Switch, Typed};
+use brain_hours::{AppType, Hours, Line, SignKind, Signals, Switch, Typed};
 use brain_index::db::{self, Durability};
 use brain_index::files;
 use brain_platform::clock::day_start;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, write_atomic};
-use brain_screen::{Keys, MIGRATIONS, NewSegment, Store, ToHours, took_over};
+use brain_screen::{Keys, MIGRATIONS, NewSegment, Older, Store, ToHours, took_over};
 use jiff::tz::TimeZone;
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -63,6 +63,28 @@ pub(crate) fn hours_store(dirs: &Dirs) -> Hours {
     hours
 }
 
+pub(crate) fn no_signals(_: i64) -> anyhow::Result<Signals> {
+    Ok(Signals::default())
+}
+
+/// What a delete places with: no terminals, nothing recorded.
+pub(crate) fn forget_to(hours: &Hours) -> ToHours<'_> {
+    ToHours {
+        hours,
+        terminals: &[],
+        signals: &no_signals,
+    }
+}
+
+/// A row of the older capture, its app of kind other.
+pub(crate) fn older(source_id: i64, uid: &str) -> Older<'_> {
+    Older {
+        source_id,
+        uid,
+        kind: AppType::Other,
+    }
+}
+
 /// A data folder with hours on and the screen store.
 pub(crate) struct World {
     _home: TempDir,
@@ -70,7 +92,7 @@ pub(crate) struct World {
     pub(crate) hours: Hours,
     pub(crate) store: Store,
     /// A folder the repository sign names, real on every OS.
-    repo: PathBuf,
+    pub(crate) repo: PathBuf,
 }
 
 impl World {
@@ -194,7 +216,7 @@ pub(crate) fn seg(app: &str, title: &str, url: &str, at: i64) -> NewSegment {
     }
 }
 
-fn typed(cwd: Option<&Path>, branch: Option<&str>) -> Signals {
+pub(crate) fn typed(cwd: Option<&Path>, branch: Option<&str>) -> Signals {
     Signals {
         typed: Some(Typed {
             cwd: cwd.map(|p| p.to_string_lossy().into_owned()),
@@ -307,7 +329,7 @@ fn a_screen_delete_removes_unlocked_hour_spans_in_its_span() {
 
     let gone = w
         .store
-        .forget(last_week, monday() + 10 * MIN, &w.hours)
+        .forget(last_week, monday() + 10 * MIN, &forget_to(&w.hours), now())
         .unwrap();
 
     assert_eq!(gone, 2);
@@ -326,7 +348,13 @@ fn no_title_reaches_the_hours_store() {
     let none = |_| Ok(Signals::default());
     let to = w.to(&none);
     w.store
-        .move_in(7, "row-7", &moved, moved.started_at + 60, &to, now())
+        .move_in(
+            &older(7, "row-7"),
+            &moved,
+            moved.started_at + 60,
+            &to,
+            now(),
+        )
         .unwrap();
     w.closed(
         seg("test.browser", &title, &url, monday()),

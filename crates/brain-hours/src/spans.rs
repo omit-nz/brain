@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use brain_platform::clock::{day_after, week_start};
 use jiff::Timestamp;
 use jiff::civil::Date;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::store::Hours;
 
@@ -245,12 +245,22 @@ impl Hours {
 
     /// Whether any of `start..end` lies in a locked week. Mondays compare as their dates do.
     pub(crate) fn locked(&self, start: i64, end: i64) -> anyhow::Result<bool> {
-        Ok(self.conn.query_row(
+        Ok(self.locked_in(&self.conn, start, end)?)
+    }
+
+    /// `locked`, as the record or a copy of it at `conn` keeps the weeks.
+    pub(crate) fn locked_in(
+        &self,
+        conn: &Connection,
+        start: i64,
+        end: i64,
+    ) -> rusqlite::Result<bool> {
+        conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM weeks
                  WHERE monday BETWEEN ?1 AND ?2 AND locked_at_ms IS NOT NULL)",
             [self.week_key(start), self.week_key(end - 1)],
             |r| r.get(0),
-        )?)
+        )
     }
 
     fn works_for(&self, client: &str) -> anyhow::Result<bool> {
@@ -568,49 +578,6 @@ impl Hours {
         if self.setting(REOPEN)?.as_deref() == Some(&week) {
             self.set_setting(REOPEN, None)?;
         }
-        Ok(())
-    }
-
-    /// Takes `start..end` out of every span in an unlocked week: a span inside goes, one across an
-    /// edge is cut back to it, and one around the range keeps both sides, the later under its key
-    /// with `:after`.
-    pub fn drop_unlocked(&self, start: i64, end: i64) -> anyhow::Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
-        let rows: Vec<(String, i64, i64)> = tx
-            .prepare(
-                "SELECT key, start_ms, end_ms FROM hour_spans WHERE end_ms > ?1 AND start_ms < ?2",
-            )?
-            .query_map([start, end], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<Result<_, _>>()?;
-        for (key, s, e) in rows {
-            if self.locked(s, e)? {
-                continue;
-            }
-            if s < start && e > end {
-                tx.execute(
-                    "INSERT OR REPLACE INTO hour_spans(key, start_ms, end_ms, client_id, project_id,
-                         out, app_type, source, rule, first_client, written_at_ms)
-                     SELECT key || ':after', ?2, end_ms, client_id, project_id, out, app_type,
-                         source, rule, first_client, written_at_ms
-                     FROM hour_spans WHERE key = ?1",
-                    params![key, end],
-                )?;
-            }
-            if s >= start && e <= end {
-                tx.execute("DELETE FROM hour_spans WHERE key = ?1", [&key])?;
-            } else if s < start {
-                tx.execute(
-                    "UPDATE hour_spans SET end_ms = ?2 WHERE key = ?1",
-                    params![key, start],
-                )?;
-            } else {
-                tx.execute(
-                    "UPDATE hour_spans SET start_ms = ?2 WHERE key = ?1",
-                    params![key, end],
-                )?;
-            }
-        }
-        tx.commit()?;
         Ok(())
     }
 }

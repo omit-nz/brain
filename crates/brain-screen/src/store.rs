@@ -2,7 +2,6 @@
 //! without its text, link, client and change tables, keyed from the system's secret store.
 
 use anyhow::{Context, bail};
-use brain_hours::Hours;
 use brain_index::db::{self, Migrations};
 use brain_index::files;
 use brain_platform::dirs::Dirs;
@@ -11,17 +10,23 @@ use brain_platform::screen::normalise_host;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use zeroize::Zeroizing;
 
-use crate::hours::{self, Closed, ToHours};
+use crate::hours::{self, Closed, Older, ToHours};
 use crate::keys::Keys;
 use crate::scrub::{scrub_title, scrub_url};
 use crate::types::{Kind, Never, NewSegment};
 
 pub const MIGRATIONS: &Migrations = &Migrations {
     namespace: "screen",
-    steps: &[(
-        "0001_screen",
-        include_str!("../migrations/screen/0001_screen.sql"),
-    )],
+    steps: &[
+        (
+            "0001_screen",
+            include_str!("../migrations/screen/0001_screen.sql"),
+        ),
+        (
+            "0002_moved_kind",
+            include_str!("../migrations/screen/0002_moved_kind.sql"),
+        ),
+    ],
 };
 
 /// What brain keeps of what was on screen. Nothing here returns a title, an address or an app name
@@ -140,7 +145,14 @@ impl Store {
         now_ms: i64,
     ) -> anyhow::Result<u32> {
         let tx = self.write()?;
-        let changed = tx.execute(
+        let placed = self.end(id, ended_at, to, now_ms)?;
+        tx.commit()?;
+        Ok(placed)
+    }
+
+    /// `close_segment` inside a change already holding the store.
+    fn end(&self, id: i64, ended_at: i64, to: &ToHours, now_ms: i64) -> anyhow::Result<u32> {
+        let changed = self.conn.execute(
             "UPDATE screen_segments SET ended_at = max(?2, started_at)
              WHERE id = ?1 AND ended_at IS NULL",
             [id, ended_at],
@@ -152,21 +164,18 @@ impl Store {
         // The hours store is another file: its change commits first, and a failure before this
         // one commits leaves the segment open. Closing it again writes the same keys, so a span
         // is never placed twice.
-        let placed = hours::screen(to, id, &seg, now_ms)?;
-        tx.commit()?;
-        Ok(placed)
+        hours::placed(to, id, &seg, now_ms)
     }
 
-    /// Moves in one closed row of the older capture's file: `source_id` is its id there, kept in
-    /// `history_moved`, and `uid` the id the bridge keyed its hours by. Its time is placed under
-    /// the bridge's key, so a row the bridge counted is counted once; its time after brain's own
-    /// capture took over is not counted, since that time is brain's own, and a row the bridge
-    /// would not count is moved and counts nothing. A row moved before is not moved again,
-    /// though its segment was deleted since. Whether it was moved now.
+    /// Moves in one closed row of the older capture's file, kept in `history_moved` by its id
+    /// there. It keeps the id the bridge keyed its hours by and the kind that file gave its app,
+    /// and its time is placed as the bridge placed it, so a row the bridge counted is counted
+    /// once; its time after brain's own capture took over is not counted, since that time is
+    /// brain's own, and a row the bridge would not count is moved and counts nothing. A row moved
+    /// before is not moved again, though its segment was deleted since. Whether it was moved now.
     pub fn move_in(
         &self,
-        source_id: i64,
-        uid: &str,
+        older: &Older,
         s: &NewSegment,
         ended_at: i64,
         to: &ToHours,
@@ -175,40 +184,81 @@ impl Store {
         let tx = self.write()?;
         let new = tx.execute(
             "INSERT OR IGNORE INTO history_moved (source_id) VALUES (?1)",
-            [source_id],
+            [older.source_id],
         )?;
         if new == 0 {
             return Ok(false);
         }
         let id = self.open_segment(s)?;
         tx.execute(
-            "UPDATE screen_segments SET ended_at = max(?2, started_at) WHERE id = ?1",
-            [id, ended_at],
+            "UPDATE screen_segments SET ended_at = max(?2, started_at), moved_uid = ?3,
+                 moved_kind = ?4
+             WHERE id = ?1",
+            params![id, ended_at, older.uid, older.kind.as_str()],
         )?;
         let seg = self.closed(id)?;
         // Two files, written in this order: the hours commit first, then the row and its
         // `history_moved` mark. A failure in the hours leaves nothing moved; a failure after
         // them leaves the row unmarked, and moving it again writes the same keys, so its time is
         // counted once either way.
-        hours::moved(to, uid, &seg, now_ms)?;
+        hours::placed(to, id, &seg, now_ms)?;
         tx.commit()?;
         Ok(true)
     }
 
-    /// Deletes every segment that reaches into `start..end`, one still open included, and takes
-    /// that time out of every span of weeks still open, the person's own moves and imports too; a
-    /// reviewed week keeps what the person said was right. A segment partly in the range goes
-    /// whole, while its spans outside the range stay. The store is held first, so a close
-    /// placing hours meanwhile is waited for and its spans are found, and a failure in the hours
-    /// leaves the segments. How many segments went.
-    pub fn forget(&self, start: i64, end: i64, hours: &Hours) -> anyhow::Result<usize> {
+    /// Places again the closed segments that ended in the last day, under the keys they were
+    /// placed by: a turn the sessions read after a close still decides its piece. Every closed
+    /// segment is placed again when the directory or the terminals changed since, so a client
+    /// added later claims its time, and after hours were off, so nothing closed or moved in
+    /// meanwhile is lost. Nothing while hours are off. Run as often as the bridge is. How many
+    /// spans were placed on a client.
+    pub fn place_again(&self, to: &ToHours, now_ms: i64) -> anyhow::Result<u32> {
+        let Some(from) = hours::again_from(to, now_ms)? else {
+            return Ok(0);
+        };
+        // Brain's own first, so the takeover is the earliest before a moved row is cut at it.
+        let ids: Vec<i64> = self
+            .conn
+            .prepare(
+                "SELECT id FROM screen_segments WHERE ended_at IS NOT NULL AND ended_at >= ?1
+                 ORDER BY moved_uid IS NOT NULL, started_at",
+            )?
+            .query_map([from], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut placed = 0;
+        for id in ids {
+            placed += hours::placed(to, id, &self.closed(id)?, now_ms)?;
+        }
+        if from == i64::MIN {
+            hours::placed_all(to)?;
+        }
+        Ok(placed)
+    }
+
+    /// Deletes every segment that holds time in `start..end`, one still open included, and takes
+    /// that time out of every span of weeks still open, in the hours record and its daily copies,
+    /// the person's own moves and imports too; a reviewed week keeps what the person said was
+    /// right. The time is kept as taken back, so no reading places in it again. A segment still
+    /// open from before the range is first closed at its start, so its time before it is placed
+    /// and kept; one closed across an edge goes whole, while its spans outside the range stay.
+    /// The store is held first, so a close placing hours meanwhile is waited for and its spans
+    /// are found, and a failure in the hours leaves the segments. How many segments went.
+    pub fn forget(&self, start: i64, end: i64, to: &ToHours, now_ms: i64) -> anyhow::Result<usize> {
         let tx = self.write()?;
+        let open: Vec<i64> = self
+            .conn
+            .prepare("SELECT id FROM screen_segments WHERE ended_at IS NULL AND started_at < ?1")?
+            .query_map([start], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for id in open {
+            self.end(id, start, to, now_ms)?;
+        }
         let gone = tx.execute(
             "DELETE FROM screen_segments
-             WHERE started_at < ?2 AND (ended_at IS NULL OR ended_at >= ?1)",
+             WHERE started_at < ?2 AND (ended_at IS NULL OR ended_at > ?1 OR started_at >= ?1)",
             [start, end],
         )?;
-        hours::forget(hours, start, end)?;
+        to.hours.forget(start * 1000, end * 1000)?;
         tx.commit()?;
         Ok(gone)
     }
@@ -223,7 +273,7 @@ impl Store {
         let seg = self
             .conn
             .query_row(
-                "SELECT bundle_id, title, url, started_at, ended_at, private
+                "SELECT bundle_id, title, url, started_at, ended_at, private, moved_uid, moved_kind
                  FROM screen_segments WHERE id = ?1 AND ended_at IS NOT NULL",
                 [id],
                 |r| {
@@ -234,6 +284,8 @@ impl Store {
                         started_at: r.get(3)?,
                         ended_at: r.get(4)?,
                         private: r.get(5)?,
+                        moved_uid: r.get(6)?,
+                        moved_kind: r.get(7)?,
                     })
                 },
             )

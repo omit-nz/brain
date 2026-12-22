@@ -280,6 +280,9 @@ pub fn record_decided(
     pieces(seg, key_prefix, dir, hours, now_ms, signals, false)
 }
 
+/// `record`'s one body. `undecided` writes a piece the rules leave undecided as unassigned; without
+/// it such a piece is written only over a span its key already holds, so that span is read again
+/// as `put_span` reads any. Time the person took back is cut out first.
 fn pieces(
     seg: &Segment,
     key_prefix: &str,
@@ -290,46 +293,49 @@ fn pieces(
     undecided: bool,
 ) -> anyhow::Result<Recorded> {
     let mut out = Recorded::default();
-    let mut start = seg.started_at_ms;
-    while !seg.private && start < seg.ended_at_ms {
-        let end = seg
-            .ended_at_ms
-            .min((start.div_euclid(BLOCK_MS) + 1) * BLOCK_MS);
-        let piece = Segment {
-            started_at_ms: start,
-            ended_at_ms: end,
-            ..seg.clone()
-        };
-        let decision = classify(&piece, dir, &signals(end)?);
-        let placed = decision.client_id.is_some();
-        if !placed && !undecided {
+    if seg.private || seg.started_at_ms >= seg.ended_at_ms {
+        return Ok(out);
+    }
+    for (from, to) in hours.not_forgotten(seg.started_at_ms, seg.ended_at_ms)? {
+        let mut start = from;
+        while start < to {
+            let end = to.min((start.div_euclid(BLOCK_MS) + 1) * BLOCK_MS);
+            let piece = Segment {
+                started_at_ms: start,
+                ended_at_ms: end,
+                ..seg.clone()
+            };
+            let decision = classify(&piece, dir, &signals(end)?);
+            let placed = decision.client_id.is_some();
+            let key = format!("{key_prefix}:{}:{start}", seg.uid);
             start = end;
-            continue;
-        }
-        let put = hours.put_span(&Span {
-            key: format!("{key_prefix}:{}:{start}", seg.uid),
-            start_ms: start,
-            end_ms: end,
-            client_id: decision.client_id,
-            project_id: decision.project_id,
-            out: false,
-            app_type: seg.app_type,
-            source: Source::Rules,
-            rule: decision.rule,
-            written_at_ms: now_ms,
-        })?;
-        match put {
-            Put::Written | Put::Replaced => {
-                out.pieces += 1;
-                out.placed += u32::from(placed);
+            if !placed && !undecided && !hours.has_span(&key)? {
+                continue;
             }
-            Put::Kept => {
-                out.pieces += 1;
-                out.placed += 1;
+            let put = hours.put_span(&Span {
+                key,
+                start_ms: piece.started_at_ms,
+                end_ms: end,
+                client_id: decision.client_id,
+                project_id: decision.project_id,
+                out: false,
+                app_type: seg.app_type,
+                source: Source::Rules,
+                rule: decision.rule,
+                written_at_ms: now_ms,
+            })?;
+            match put {
+                Put::Written | Put::Replaced => {
+                    out.pieces += 1;
+                    out.placed += u32::from(placed);
+                }
+                Put::Kept => {
+                    out.pieces += 1;
+                    out.placed += 1;
+                }
+                Put::Locked | Put::Off => {}
             }
-            Put::Locked | Put::Off => {}
         }
-        start = end;
     }
     Ok(out)
 }

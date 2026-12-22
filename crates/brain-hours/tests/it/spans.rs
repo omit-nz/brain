@@ -530,17 +530,17 @@ fn hours_error_is_not_zero() {
 }
 
 #[test]
-fn drop_unlocked_leaves_locked() {
+fn forget_leaves_locked() {
     let (_d, h) = hours();
     h.put_span(&span("k1", 0, 30, Some("a"), Source::Rules))
         .unwrap();
     h.lock_week(monday(), 1).unwrap();
-    h.drop_unlocked(monday(), monday() + 30 * MIN).unwrap();
+    h.forget(monday(), monday() + 30 * MIN).unwrap();
     assert_eq!(minutes(&h, "a"), 30);
 }
 
 #[test]
-fn drop_unlocked_trims_partial() {
+fn forget_trims_partial() {
     let (_d, h) = hours();
     h.put_span(&span("k1", 0, 60, Some("a"), Source::Rules))
         .unwrap();
@@ -548,14 +548,13 @@ fn drop_unlocked_trims_partial() {
         .unwrap();
     h.put_span(&span("k3", 200, 300, Some("b"), Source::Rules))
         .unwrap();
-    h.drop_unlocked(monday() + 50 * MIN, monday() + 250 * MIN)
-        .unwrap();
+    h.forget(monday() + 50 * MIN, monday() + 250 * MIN).unwrap();
     // k1 keeps 50, k2 goes, k3 keeps 50.
     assert_eq!((minutes(&h, "a"), minutes(&h, "b")), (50, 50));
     // A span around the range keeps both sides.
     h.put_span(&span("k4", 400, 500, Some("a"), Source::Rules))
         .unwrap();
-    h.drop_unlocked(monday() + 420 * MIN, monday() + 430 * MIN)
+    h.forget(monday() + 420 * MIN, monday() + 430 * MIN)
         .unwrap();
     assert_eq!(minutes(&h, "a"), 140);
 }

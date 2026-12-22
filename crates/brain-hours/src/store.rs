@@ -20,10 +20,16 @@ pub const LEGACY_HOURS_MIGRATIONS: &db::Migrations = &db::Migrations {
 /// The hours namespace of `files::BRAIN`.
 pub const BRAIN_HOURS_MIGRATIONS: &db::Migrations = &db::Migrations {
     namespace: "hours",
-    steps: &[(
-        "0001_hours_truth",
-        include_str!("../migrations/brain_hours/0001_hours_truth.sql"),
-    )],
+    steps: &[
+        (
+            "0001_hours_truth",
+            include_str!("../migrations/brain_hours/0001_hours_truth.sql"),
+        ),
+        (
+            "0002_forgotten",
+            include_str!("../migrations/brain_hours/0002_forgotten.sql"),
+        ),
+    ],
 };
 
 /// How long a change waits for another, as a writer's open does.
@@ -195,7 +201,7 @@ impl Hours {
     /// Runs `work` in every copy and archived record holding `table`, once the change has
     /// committed, so one brought back never undoes it. What `work` does to one is kept together.
     /// The rows it says it changed, in all of them.
-    fn in_every_copy(
+    pub(crate) fn in_every_copy(
         &self,
         table: &str,
         work: impl Fn(&Connection) -> rusqlite::Result<usize>,
@@ -442,6 +448,8 @@ mod tests {
                 "client_contacts",
                 "client_domains",
                 "clients",
+                "forgotten",
+                "forgotten_end",
                 "hour_spans",
                 "hour_spans_start",
                 "hours_meta",
@@ -458,7 +466,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(steps, "0001_hours_truth");
+        assert_eq!(steps, "0001_hours_truth,0002_forgotten");
 
         // The count starts at nothing, and no trigger moves it: a client added here is not counted.
         conn.execute("INSERT INTO clients(id, name) VALUES ('c', 'C')", [])

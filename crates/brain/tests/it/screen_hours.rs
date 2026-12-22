@@ -4,9 +4,9 @@
 
 use std::io;
 
-use brain_hours::{Hours, Signals};
+use brain_hours::{AppType, Client, Hours, Signals};
 use brain_platform::dirs::Dirs;
-use brain_screen::{Keys, NewSegment, Store, ToHours};
+use brain_screen::{Keys, NewSegment, Older, Store, ToHours};
 use zeroize::Zeroizing;
 
 use crate::hours_bridge::{Bridge, NOW, Seg, T, add, pass_held, seg};
@@ -26,6 +26,14 @@ fn new(start: i64) -> NewSegment {
         started_at: start,
         private: false,
         stretch_id: None,
+    }
+}
+
+fn older(source_id: i64, uid: &str) -> Older<'_> {
+    Older {
+        source_id,
+        uid,
+        kind: AppType::Other,
     }
 }
 
@@ -139,7 +147,7 @@ fn the_bridge_stops_once_brain_capture_is_on() {
         let rows = [(1, "a", T), (2, "before", NOW + 600), (3, "after", switch)];
         for (source_id, uid, start) in rows {
             store
-                .move_in(source_id, uid, &new(start), start + 120, &to, later)
+                .move_in(&older(source_id, uid), &new(start), start + 120, &to, later)
                 .unwrap();
         }
     }
@@ -147,4 +155,33 @@ fn the_bridge_stops_once_brain_capture_is_on() {
         keys(&b),
         [first("a", T), first("before", NOW + 600), screen]
     );
+}
+
+#[test]
+fn a_delete_before_the_first_close_is_not_counted_again() {
+    let b = Bridge::with(&[on_site("a", T)]);
+    assert!(b.pass(NOW).contains("segments 1"));
+    assert_eq!(keys(&b).len(), 1);
+
+    let dirs = Dirs::from_home(b.h.home.path());
+    let hours = Hours::open(&dirs.data).unwrap();
+    let store = Store::open(&dirs, &TestKey).unwrap();
+    let signals = |_| Ok(Signals::default());
+    let to = ToHours {
+        hours: &hours,
+        terminals: &[],
+        signals: &signals,
+    };
+    store.forget(T, T + 120, &to, NOW * 1000).unwrap();
+    assert_eq!(keys(&b), Vec::<String>::new());
+
+    // A client added: the bridge reads from the oldest row again.
+    let client = Client {
+        id: "c9".into(),
+        name: "Fernbrook Bakery".into(),
+        active: true,
+    };
+    hours.client_add(&client).unwrap();
+    assert!(b.pass(NOW + 600).contains("segments 1"));
+    assert_eq!(keys(&b), Vec::<String>::new());
 }

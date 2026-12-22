@@ -5,6 +5,7 @@
 mod classify;
 mod directory;
 mod fold;
+mod forget;
 mod lines;
 mod repo;
 mod spans;

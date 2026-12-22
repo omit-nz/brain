@@ -10,7 +10,7 @@ use std::time::Duration;
 use brain_hours::{AppType, Hours, Signals, Source, Span};
 use brain_screen::{Store, took_over};
 
-use crate::hours::{MIN, TestKey, World, monday, now, seg, tz};
+use crate::hours::{MIN, TestKey, World, forget_to, monday, now, older, seg, tz};
 
 fn moonbeam(at: i64) -> brain_screen::NewSegment {
     seg("test.notes", "Moonbeam", "", at)
@@ -41,7 +41,9 @@ fn a_delete_during_a_close_leaves_no_span() {
             let started = started.clone();
             *forgetting.borrow_mut() = Some(thread::spawn(move || {
                 started.send(()).unwrap();
-                store.forget(monday(), monday() + 10 * MIN, &hours).unwrap()
+                store
+                    .forget(monday(), monday() + 10 * MIN, &forget_to(&hours), now())
+                    .unwrap()
             }));
             start.recv().unwrap();
             thread::sleep(Duration::from_millis(300));
@@ -61,10 +63,18 @@ fn a_delete_during_a_close_leaves_no_span() {
 #[test]
 fn a_delete_reaches_the_segment_still_open() {
     let w = World::new();
-    let id = w.store.open_segment(&moonbeam(monday())).unwrap();
+    let id = w
+        .store
+        .open_segment(&moonbeam(monday() + 12 * MIN))
+        .unwrap();
     let gone = w
         .store
-        .forget(monday() + 10 * MIN, monday() + 20 * MIN, &w.hours)
+        .forget(
+            monday() + 10 * MIN,
+            monday() + 20 * MIN,
+            &forget_to(&w.hours),
+            now(),
+        )
         .unwrap();
     assert_eq!(gone, 1);
     let to = w.to(&none);
@@ -72,6 +82,50 @@ fn a_delete_reaches_the_segment_still_open() {
     assert_eq!(placed.unwrap(), 0);
     assert_eq!(w.ends(), Vec::new());
     assert_eq!(w.spans(), Vec::new());
+}
+
+/// A window in front for fourteen minutes, its last ten deleted: the four before stay counted.
+#[test]
+fn a_delete_keeps_the_time_of_an_open_segment_before_its_range() {
+    let w = World::new();
+    let id = w.store.open_segment(&moonbeam(monday())).unwrap();
+    let gone = w
+        .store
+        .forget(
+            monday() + 4 * MIN,
+            monday() + 14 * MIN,
+            &forget_to(&w.hours),
+            now(),
+        )
+        .unwrap();
+    assert_eq!(gone, 0);
+    assert_eq!(w.ends(), [Some(monday() + 4 * MIN)]);
+    let kept: Vec<_> = w.keyed().into_iter().map(|(_, s, e)| (s, e)).collect();
+    assert_eq!(kept, [(monday() * 1000, (monday() + 4 * MIN) * 1000)]);
+    let to = w.to(&none);
+    assert_eq!(
+        w.store
+            .close_segment(id, monday() + 20 * MIN, &to, now())
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn a_segment_that_ends_where_the_range_starts_stays() {
+    let w = World::new();
+    w.closed(moonbeam(monday()), 5, Signals::default());
+    let gone = w
+        .store
+        .forget(
+            monday() + 5 * MIN,
+            monday() + 10 * MIN,
+            &forget_to(&w.hours),
+            now(),
+        )
+        .unwrap();
+    assert_eq!(gone, 0);
+    assert_eq!(w.ends().len(), 1);
 }
 
 /// The person asked for that time to be gone, so their own moves and imports in it go too.
@@ -98,7 +152,7 @@ fn a_screen_delete_removes_the_persons_own_moves_and_imports_in_its_span() {
         w.hours.put_span(&span).unwrap();
     }
     w.store
-        .forget(monday(), monday() + 10 * MIN, &w.hours)
+        .forget(monday(), monday() + 10 * MIN, &forget_to(&w.hours), now())
         .unwrap();
     assert_eq!(keys(&w, ""), ["person:2"]);
 }
@@ -110,7 +164,13 @@ fn a_moved_row_longer_than_a_day_places_nothing() {
     let to = w.to(&none);
     let moved = w
         .store
-        .move_in(1, "long", &moonbeam(at), at + 30 * 3_600, &to, now())
+        .move_in(
+            &older(1, "long"),
+            &moonbeam(at),
+            at + 30 * 3_600,
+            &to,
+            now(),
+        )
         .unwrap();
     assert!(moved);
     assert_eq!(w.ends().len(), 1);
@@ -127,7 +187,7 @@ fn the_takeover_time_stays_at_the_first_close() {
     let at = monday() + 10 * MIN;
     let to = w.to(&none);
     w.store
-        .move_in(1, "late", &moonbeam(at), at + 2 * MIN, &to, now())
+        .move_in(&older(1, "late"), &moonbeam(at), at + 2 * MIN, &to, now())
         .unwrap();
     assert_eq!(keys(&w, "seg:old"), Vec::<String>::new());
 }
@@ -152,7 +212,7 @@ fn a_row_moved_twice_is_one_segment() {
     for _ in 0..2 {
         let row = w
             .store
-            .move_in(1, "twice", &moonbeam(at), at + 60, &to, now());
+            .move_in(&older(1, "twice"), &moonbeam(at), at + 60, &to, now());
         moved.push(row.unwrap());
     }
     assert_eq!(moved, [true, false]);
@@ -166,7 +226,13 @@ fn a_moved_row_across_the_takeover_counts_up_to_it() {
     let at = monday() - 10 * MIN;
     let to = w.to(&none);
     w.store
-        .move_in(1, "across", &moonbeam(at), monday() + MIN, &to, now())
+        .move_in(
+            &older(1, "across"),
+            &moonbeam(at),
+            monday() + MIN,
+            &to,
+            now(),
+        )
         .unwrap();
     let old: Vec<(i64, i64)> = w
         .keyed()

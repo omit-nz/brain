@@ -8,7 +8,7 @@ mod scrub;
 mod store;
 mod types;
 
-pub use hours::{ToHours, took_over};
+pub use hours::{Older, ToHours, took_over};
 pub use keys::{Keys, SystemKeys};
 pub use scrub::{scrub_title, scrub_url};
 pub use store::{MIGRATIONS, Store};
