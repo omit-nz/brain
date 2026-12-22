@@ -301,10 +301,12 @@ fn pieces(
         let end = seg
             .ended_at_ms
             .min((start.div_euclid(BLOCK_MS) + 1) * BLOCK_MS);
-        // Time taken back is cut out of the block's piece; what is left keeps the names a delete
-        // gives a span it cuts: the piece's key, then `:after` for each later part.
-        let mut key = format!("{key_prefix}:{}:{start}", seg.uid);
-        for (from, to) in hours.not_forgotten(start, end)? {
+        // Time taken back is cut out of the block's piece; each part left is written under the
+        // name a delete left on the row that covers it, so no older row of the piece stays.
+        let key = format!("{key_prefix}:{}:{start}", seg.uid);
+        let parts = hours.not_forgotten(start, end)?;
+        let names = hours.part_names(&key, &parts)?;
+        for ((from, to), this) in parts.into_iter().zip(names) {
             let piece = Segment {
                 started_at_ms: from,
                 ended_at_ms: to,
@@ -312,8 +314,6 @@ fn pieces(
             };
             let decision = classify(&piece, dir, &signals(to)?);
             let placed = decision.client_id.is_some();
-            let this = key.clone();
-            key.push_str(":after");
             if !placed && !undecided && !hours.has_span(&this)? {
                 continue;
             }

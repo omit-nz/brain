@@ -165,7 +165,6 @@ impl World {
         rows.map(Result::unwrap).collect()
     }
 
-    /// Each segment's end, in the order they were opened, read under the test's key.
     /// Deletes segment `id` through a connection of its own, as another process would.
     pub(crate) fn drop_segment(&self, id: i64) {
         let path = self.dirs.data.join(files::SCREEN_DIR).join("screen.db");
@@ -174,6 +173,25 @@ impl World {
             .unwrap();
     }
 
+    /// Writes `n` closed segments a minute long, two minutes apart from Monday, straight into
+    /// the store, as a capture of weeks would leave them, none placed yet.
+    pub(crate) fn many(&self, n: i64) {
+        let path = self.dirs.data.join(files::SCREEN_DIR).join("screen.db");
+        let mut conn = db::open_keyed(&path, MIGRATIONS, &KEY).unwrap();
+        let tx = conn.transaction().unwrap();
+        for i in 0..n {
+            let at = monday() + i * 2 * MIN;
+            tx.execute(
+                "INSERT INTO screen_segments (bundle_id, title, url, started_at, ended_at, private)
+                 VALUES ('test.notes', 'Moonbeam', '', ?1, ?2, 0)",
+                [at, at + MIN],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+
+    /// Each segment's end, in the order they were opened, read under the test's key.
     pub(crate) fn ends(&self) -> Vec<Option<i64>> {
         let path = self.dirs.data.join(files::SCREEN_DIR).join("screen.db");
         let conn = db::open_keyed(&path, MIGRATIONS, &KEY).unwrap();

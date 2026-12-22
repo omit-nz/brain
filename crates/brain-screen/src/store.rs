@@ -206,16 +206,17 @@ impl Store {
         Ok(true)
     }
 
-    /// Places again the closed segments that ended in the last day, under the keys they were
-    /// placed by: a turn the sessions read after a close still decides its piece. Every closed
-    /// segment is placed again when the directory or the terminals changed since, so a client
-    /// added later claims its time, and after hours were off, so nothing closed or moved in
-    /// meanwhile is lost. Nothing while hours are off. Run as often as the bridge is. How many
-    /// spans were placed on a client.
+    /// Places again the closed segments that ended in the day before the last placing, under the
+    /// keys they were placed by: a turn the sessions read after a close still decides its piece.
+    /// Every closed segment is placed again when the directory or the terminals changed since, so
+    /// a client added later claims its time, and after hours were off, so nothing closed or moved
+    /// in meanwhile is lost. It runs in bounded batches, so no writer of the hours store waits
+    /// for more than one. Nothing while hours are off. The capture job is to call it hourly, as
+    /// the daemon runs the bridge. How many spans were placed on a client.
     pub fn place_again(&self, to: &ToHours, now_ms: i64) -> anyhow::Result<u32> {
-        hours::again(to, now_ms, |from| {
+        let list = |from: i64| -> anyhow::Result<Vec<i64>> {
             // Brain's own first, so the takeover is the earliest before a moved row is cut at it.
-            let ids: Vec<i64> = self
+            let ids = self
                 .conn
                 .prepare(
                     "SELECT id FROM screen_segments WHERE ended_at IS NOT NULL AND ended_at >= ?1
@@ -223,15 +224,14 @@ impl Store {
                 )?
                 .query_map([from], |r| r.get(0))?
                 .collect::<Result<_, _>>()?;
-            let mut placed = 0;
-            for id in ids {
-                // One deleted since the list was read is gone, and its time is kept out.
-                if let Some(seg) = self.closed(id)? {
-                    placed += hours::placed(to, id, &seg, now_ms)?;
-                }
-            }
-            Ok(placed)
-        })
+            Ok(ids)
+        };
+        // One deleted since the list was read is gone, and its time is kept out.
+        let one = |id: i64| match self.closed(id)? {
+            Some(seg) => hours::placed(to, id, &seg, now_ms),
+            None => Ok(0),
+        };
+        hours::again(to, now_ms, list, one)
     }
 
     /// Deletes every segment that holds time in `start..end`, one still open included, and takes

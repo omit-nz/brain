@@ -200,37 +200,41 @@ fn forget(b: &Bridge, from: i64, to: i64) {
     store.forget(from, to, &to_hours, NOW * 1000).unwrap();
 }
 
-/// A row its app sign placed, cut by a delete at its start and then in its middle; the app is
-/// then named a terminal. Read again, each part left is written under the name the delete gave
-/// it, so no older row keeps the time on the client.
+/// A row its app sign placed, two five minute pieces, cut by one, two or three deletes in either
+/// order; the app is then named a terminal. Read again, each part left is written over the row
+/// a delete left on it, so no older row keeps the time on the client and no time is lost.
 #[test]
 fn a_span_cut_by_a_delete_is_still_read_again() {
-    // Two five minute pieces, each under its own key.
-    let key = format!("seg:old:chat:{}", T * 1000);
-    let next = format!("seg:old:chat:{}", (T + 300) * 1000);
-    let after = format!("{key}:after");
-    let ms = |s: i64| s * 1000;
-    let second = (next, ms(T + 300), ms(T + 600));
-    let cases = [
+    let first = format!("seg:old:chat:{}", T * 1000);
+    let at = |s: i64| T + s;
+    // The deletes, in the order made, and the parts of the first piece left after them.
+    type Ranges = Vec<(i64, i64)>;
+    let cases: [(Ranges, Ranges); 7] = [
+        (vec![(0, 120)], vec![(120, 300)]),
+        (vec![(120, 240)], vec![(0, 120), (240, 300)]),
+        (vec![(120, 240), (0, 120)], vec![(240, 300)]),
+        (vec![(0, 120), (120, 240)], vec![(240, 300)]),
         (
-            (T, T + 120),
-            vec![(key.clone(), ms(T + 120), ms(T + 300)), second.clone()],
+            vec![(120, 180), (30, 60)],
+            vec![(0, 30), (60, 120), (180, 300)],
         ),
         (
-            (T + 120, T + 240),
-            vec![
-                (key.clone(), ms(T), ms(T + 120)),
-                (after, ms(T + 240), ms(T + 300)),
-                second,
-            ],
+            vec![(30, 60), (120, 180), (200, 220)],
+            vec![(0, 30), (60, 120), (180, 200), (220, 300)],
+        ),
+        (
+            vec![(200, 220), (120, 180), (30, 60)],
+            vec![(0, 30), (60, 120), (180, 200), (220, 300)],
         ),
     ];
-    for ((from, to), parts) in cases {
+    for (deletes, left) in cases {
         let b = Bridge::with(&[seg("chat", "test.chat", "inbox", T, 600)]);
         b.h.run(&["clients", "project", "p2", "c2", "Borealis chat"]);
         b.h.run(&["clients", "sign", "p2", "app", "test.chat"]);
         b.pass(NOW);
-        forget(&b, from, to);
+        for &(from, to) in &deletes {
+            forget(&b, at(from), at(to));
+        }
         let path = b.h.home.path().join("config/config.toml");
         let config = std::fs::read_to_string(&path).unwrap();
         let named = config.replace(
@@ -249,7 +253,15 @@ fn a_span_cut_by_a_delete_is_still_read_again() {
             .unwrap()
             .map(Result::unwrap)
             .collect();
-        let want: Vec<_> = parts.into_iter().map(|(k, s, e)| (k, s, e, None)).collect();
-        assert_eq!(rows, want, "deleted {from}..{to}");
+        let mut want: Vec<(i64, i64)> = left.iter().map(|&(s, e)| (at(s), at(e))).collect();
+        want.push((at(300), at(600)));
+        let got: Vec<(i64, i64)> = rows.iter().map(|r| (r.1 / 1000, r.2 / 1000)).collect();
+        assert_eq!(got, want, "deleted {deletes:?}");
+        assert!(
+            rows.iter().all(|r| r.3.is_none()),
+            "deleted {deletes:?}: {rows:?}"
+        );
+        let of_first = rows.iter().filter(|r| r.0.starts_with(&first)).count();
+        assert_eq!(of_first, left.len(), "deleted {deletes:?}");
     }
 }

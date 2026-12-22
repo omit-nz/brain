@@ -4,6 +4,9 @@
 //! its key held one. A span holds a client, a rule, the kind of app and times: never a title, an
 //! address or an app's id.
 
+use std::thread;
+use std::time::Duration;
+
 use brain_hours::{AppType, Hours, Segment, Signals, countable, record_decided};
 use brain_platform::screen::{AppKind, Os, app_kind};
 
@@ -18,6 +21,15 @@ const PLACED_BY: &str = "screen_placed_by";
 
 /// When placing again last ran, in milliseconds.
 const PLACED_AT: &str = "screen_placed_at";
+
+/// The placing again under way, by when it began in milliseconds: cleared when it finds hours off.
+const PLACING: &str = "screen_placing";
+
+/// How many closed segments one change of placing again places, and how long it lets go of the
+/// hours store between two: longer than SQLite waits between its tries for a busy store, so a
+/// writer waiting gets in.
+const BATCH: usize = 100;
+const PAUSE: Duration = Duration::from_millis(150);
 
 /// Placing again reads what ended this long before the last placing, as the bridge does: a
 /// session is read once it is quiet, and a decision is quoted after its minute.
@@ -65,13 +77,14 @@ fn took_over_at(hours: &Hours, at_ms: i64) -> anyhow::Result<()> {
     hours.set_setting(SINCE, Some(&at_ms.to_string()))
 }
 
-/// Whether hours are on. While they are off nothing is placed and the takeover is not kept, and
-/// placing again owes every closed segment.
+/// Whether hours are on. While they are off nothing is placed and the takeover is not kept,
+/// placing again owes every closed segment, and a placing under way keeps no mark.
 fn on(hours: &Hours) -> anyhow::Result<bool> {
     if hours.is_on()? {
         return Ok(true);
     }
     hours.set_setting(PLACED_BY, None)?;
+    hours.set_setting(PLACING, None)?;
     Ok(false)
 }
 
@@ -81,35 +94,64 @@ fn placed_by(to: &ToHours) -> anyhow::Result<String> {
     Ok(format!("{version}:{}", to.terminals.join("\n")))
 }
 
-/// Places again, in one change of the hours store, so neither the directory nor the switch moves
-/// under it: `work` places the closed segments that ended from the second it is given, the day
-/// before the last placing, or every one when a full placing is owed. What it places by is read
-/// first and kept after, with when it ran. Nothing while hours are off.
+/// Places again in batches of at most `BATCH` closed segments, each its own change of the hours
+/// store, with `PAUSE` between them, so a close, a delete or the switch waits for one batch at
+/// most. `list` gives the closed segments that ended from the second it is given: the day before
+/// the last placing, or every one when a full placing is owed; `one` places a segment. What it
+/// places by is read before the first batch and kept by the last with when it ran, only if hours
+/// stayed on throughout: a placing that finds them off clears the run's mark. Nothing while off.
 pub(crate) fn again(
     to: &ToHours,
     now_ms: i64,
-    work: impl FnOnce(i64) -> anyhow::Result<u32>,
+    list: impl FnOnce(i64) -> anyhow::Result<Vec<i64>>,
+    one: impl Fn(i64) -> anyhow::Result<u32>,
 ) -> anyhow::Result<u32> {
-    to.hours.transaction(|| {
+    let run = now_ms.to_string();
+    let start = to.hours.transaction(|| {
         if !on(to.hours)? {
-            return Ok(0);
+            return Ok(None);
         }
         let by = placed_by(to)?;
-        let last = to
-            .hours
-            .setting(PLACED_AT)?
-            .and_then(|ms| ms.parse::<i64>().ok());
-        let from = match last {
+        let last = to.hours.setting(PLACED_AT)?;
+        let from = match last.and_then(|ms| ms.parse::<i64>().ok()) {
             Some(last) if to.hours.setting(PLACED_BY)? == Some(by.clone()) => {
                 (last - AGAIN_MS).div_euclid(1000)
             }
             _ => i64::MIN,
         };
-        let placed = work(from)?;
-        to.hours.set_setting(PLACED_BY, Some(&by))?;
-        to.hours.set_setting(PLACED_AT, Some(&now_ms.to_string()))?;
-        Ok(placed)
-    })
+        to.hours.set_setting(PLACING, Some(&run))?;
+        Ok(Some((by, from)))
+    })?;
+    let Some((by, from)) = start else {
+        return Ok(0);
+    };
+    let ids = list(from)?;
+    let batches: Vec<&[i64]> = match ids.is_empty() {
+        true => vec![&[]],
+        false => ids.chunks(BATCH).collect(),
+    };
+    let mut placed = 0;
+    for (n, batch) in batches.iter().enumerate() {
+        if n > 0 {
+            thread::sleep(PAUSE);
+        }
+        placed += to.hours.transaction(|| {
+            let mut placed = 0;
+            for &id in *batch {
+                placed += one(id)?;
+            }
+            if n + 1 == batches.len() {
+                let stayed_on = on(to.hours)? && to.hours.setting(PLACING)? == Some(run.clone());
+                if stayed_on {
+                    to.hours.set_setting(PLACED_BY, Some(&by))?;
+                    to.hours.set_setting(PLACED_AT, Some(&run))?;
+                }
+                to.hours.set_setting(PLACING, None)?;
+            }
+            Ok(placed)
+        })?;
+    }
+    Ok(placed)
 }
 
 /// The kind of app `bundle_id` is: a terminal the person named, else the older file's kind for a

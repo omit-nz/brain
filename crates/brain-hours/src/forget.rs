@@ -48,6 +48,31 @@ impl Hours {
         Ok(parts)
     }
 
+    /// The names a reading writes `parts` of the piece keyed `key` under: each the row of the
+    /// piece's family that covers it, as a delete left it, so the reading rewrites that row; a
+    /// part no row covers takes the first name no row holds, `key` itself when free.
+    pub(crate) fn part_names(
+        &self,
+        key: &str,
+        parts: &[(i64, i64)],
+    ) -> anyhow::Result<Vec<String>> {
+        let held = family(&self.conn, key)?;
+        let mut names: Vec<String> = Vec::new();
+        for &(from, to) in parts {
+            let covers = held
+                .iter()
+                .find(|(name, start, end)| *start < to && *end > from && !names.contains(name));
+            let name = match covers {
+                Some((name, ..)) => name.clone(),
+                None => free(key, |name| {
+                    names.iter().any(|n| n == name) || held.iter().any(|(k, ..)| k == name)
+                }),
+            };
+            names.push(name);
+        }
+        Ok(names)
+    }
+
     /// Whether a span is kept under `key`.
     pub(crate) fn has_span(&self, key: &str) -> anyhow::Result<bool> {
         let held = "SELECT EXISTS(SELECT 1 FROM hour_spans WHERE key = ?1)";
@@ -68,13 +93,16 @@ impl Hours {
                 continue;
             }
             if s < start && e > end {
+                // The later part takes the first name of its family no row holds.
+                let held = family(conn, &key)?;
+                let later = free(&key, |name| held.iter().any(|(k, ..)| k == name));
                 conn.execute(
-                    "INSERT OR REPLACE INTO hour_spans(key, start_ms, end_ms, client_id, project_id,
+                    "INSERT INTO hour_spans(key, start_ms, end_ms, client_id, project_id,
                          out, app_type, source, rule, first_client, written_at_ms)
-                     SELECT key || ':after', ?2, end_ms, client_id, project_id, out, app_type,
+                     SELECT ?3, ?2, end_ms, client_id, project_id, out, app_type,
                          source, rule, first_client, written_at_ms
                      FROM hour_spans WHERE key = ?1",
-                    params![key, end],
+                    params![key, end, later],
                 )?;
             }
             changed += if s >= start && e <= end {
@@ -93,6 +121,32 @@ impl Hours {
         }
         Ok(changed)
     }
+}
+
+/// The rows of the family of the piece keyed `key`, as `cut` names its parts: `key`, then
+/// `key:after`, `key:after:after` and on. Each with its start and end.
+fn family(conn: &Connection, key: &str) -> rusqlite::Result<Vec<(String, i64, i64)>> {
+    let rows: Vec<(String, i64, i64)> = conn
+        .prepare(
+            "SELECT key, start_ms, end_ms FROM hour_spans
+             WHERE substr(key, 1, length(?1)) = ?1 ORDER BY start_ms",
+        )?
+        .query_map([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    let of = |name: &str| {
+        let rest = &name[key.len()..];
+        rest.len().is_multiple_of(6) && rest.as_bytes().chunks(6).all(|c| c == b":after")
+    };
+    Ok(rows.into_iter().filter(|(name, ..)| of(name)).collect())
+}
+
+/// The first name of the family of `key` that `taken` does not hold.
+fn free(key: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut name = key.to_string();
+    while taken(&name) {
+        name.push_str(":after");
+    }
+    name
 }
 
 /// Keeps `start..end` as time taken back.
