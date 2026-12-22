@@ -378,13 +378,18 @@ fn legacy_names_every_table_of_the_file() {
     assert_eq!(named, tables_of(&run_steps(legacy.steps)));
 }
 
+/// Each table goes to its own table of the new namespace, and every one of those is filled: two
+/// mapped to one target would leave the other empty.
 #[test]
-fn legacy_targets_exist_in_the_new_namespace() {
-    let there = tables_of(&run_steps(brain_hours::BRAIN_HOURS_MIGRATIONS));
-    for (new, old) in brain_hours::LEGACY.tables {
-        assert!(
-            there.iter().any(|t| t == new),
-            "{old} goes to no table {new}"
-        );
-    }
+fn legacy_targets_are_the_new_namespace_one_to_one() {
+    let mut targets: Vec<String> = brain_hours::LEGACY
+        .tables
+        .iter()
+        .map(|(new, _)| new.to_string())
+        .collect();
+    targets.sort();
+    assert_eq!(
+        targets,
+        tables_of(&run_steps(brain_hours::BRAIN_HOURS_MIGRATIONS))
+    );
 }
