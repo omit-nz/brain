@@ -174,13 +174,9 @@ impl Daemon {
                     .then(|| ms.parse().unwrap())
             })
         };
-        // Polled closer than `until` does: a test releases the daemon on this line while the report
-        // is still on its way to the loop.
-        until_stalled(
-            Duration::from_millis(5),
+        until(
             &format!("report of {name}"),
             || held().is_some(),
-            || "not watched",
             || self.stderr(),
         );
         held().unwrap()
@@ -627,6 +623,38 @@ fn a_second_daemon_waits_for_the_first() {
     wait_for_notes(&h, &second, 1);
 }
 
+/// `a_second_daemon_waits_for_the_first`, with the first's shared memory still mapped when the
+/// second takes over, as Windows can leave it for a moment after a kill.
+#[test]
+fn a_second_daemon_takes_over_while_the_firsts_shared_memory_is_mapped() {
+    let h = Home::new();
+    h.init();
+    let mut first = Daemon::start(&h);
+    first.wait_for_passes(1);
+    let second = Daemon::start(&h);
+    until(
+        "the wait line",
+        || second.stderr().contains("waiting for another brain writer"),
+        || second.stderr(),
+    );
+    let mapped = [h.store_db(), h.index_db()].map(|db| {
+        let mut name = db.into_os_string();
+        name.push("-shm");
+        let file = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&name)
+            .unwrap();
+        // SAFETY: the bytes are never read or written through the mapping.
+        unsafe { memmap2::MmapMut::map_mut(&file) }.unwrap()
+    });
+    first.kill();
+    second.wait_for_passes(1);
+    h.put("a.md", &note_with_id(1, "after the hand-over"));
+    wait_for_notes(&h, &second, 1);
+    drop(mapped);
+}
+
 #[test]
 fn a_killed_daemon_leaves_no_lock_behind() {
     let h = Home::new();
@@ -764,9 +792,6 @@ fn a_save_during_a_routine_pass_is_no_deaf_watch() {
             ("BRAIN_TEST_ROUTINE_GATE", gate.to_str().unwrap()),
             ("BRAIN_TEST_BACKSTOP_MS", "500"),
             ("BRAIN_TEST_SAY_REPORTS", "1"),
-            // The report is said, then reaches the loop 100 ms later: inside the wait it gives a
-            // queued report before judging the watch, and after a pass released when it was said.
-            ("BRAIN_TEST_LATE_REPORT_MS", "100"),
         ],
     );
     d.wait_for_passes(1);
@@ -774,7 +799,7 @@ fn a_save_during_a_routine_pass_is_no_deaf_watch() {
     let waiting = gate.with_extension("waiting");
     until("the held routine pass", || waiting.exists(), || d.stderr());
     h.put("a.md", &note_with_id(1, "a note about pelicans"));
-    // Released once the report is in, so the pass that finds the note has it to judge by,
+    // Released once the report is queued, so the pass that finds the note has it to judge by,
     // however long the system took to deliver it.
     d.wait_for_report("a.md");
     fs::remove_file(&waiting).unwrap();
@@ -1258,6 +1283,10 @@ fn a_fold_that_fails_still_updates() {
     let (dir, hex) = releases(7);
     let d = updating_daemon(&h, &exe, dir.path(), &hex);
     assert_runs_9_9_9(&h, d, dir.path());
+    // It updated from the failed start, before any pass ran.
+    let err = said(&h);
+    assert!(err.contains(NOT_STARTED), "{err}");
+    assert!(!err.contains("pass 1:"), "{err}");
 }
 
 #[test]
@@ -1292,7 +1321,11 @@ fn next_start(h: &Home) {
     let waiting = gate.with_extension("waiting");
     fs::remove_file(&waiting).ok();
     fs::write(&gate, "").unwrap();
-    until("the held start", || waiting.exists(), String::new);
+    until(
+        "the held start",
+        || waiting.exists(),
+        || fs::read_to_string(h.home.path().join("daemon.err")).unwrap_or_default(),
+    );
 }
 
 fn said(h: &Home) -> String {
@@ -1374,6 +1407,10 @@ fn a_check_that_answered_waits_the_day_while_the_start_fails() {
     let err = said(&h);
     assert!(alive, "{err}");
     assert!(!err.contains("Downloading"), "{err}");
+    // The check answered, and was a check of the install: none failed, and none was skipped.
+    assert!(err.contains(NOT_STARTED), "{err}");
+    assert!(!err.contains("update failed"), "{err}");
+    assert!(!err.contains("never updates itself"), "{err}");
 }
 
 /// A start may copy every record file, so one that fails is not tried again at once.
@@ -1429,6 +1466,52 @@ fn a_daemon_retrying_a_failed_start_starts_over_on_another_vault() {
         "the new vault",
         || d.stderr().contains("the vault has changed"),
         || d.stderr(),
+    );
+}
+
+/// A vault named while a failed start waits is looked for before the old one is started again.
+#[test]
+fn a_daemon_waiting_to_start_again_starts_over_on_a_vault_named_meanwhile() {
+    let h = Home::new();
+    h.init();
+    block_the_fold(&h);
+    let gate = start_gate(&h);
+    // Long enough that the vault is named while the failed start waits, not during one.
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_START_RETRY_MS", "3000"),
+            ("BRAIN_TEST_START_GATE", gate.to_str().unwrap()),
+        ],
+    );
+    until(
+        "the failed start",
+        || d.stderr().contains(NOT_STARTED),
+        || d.stderr(),
+    );
+    let other = tempfile::tempdir().unwrap();
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let changed: String = config
+        .lines()
+        .map(|l| match l.starts_with("vault = ") {
+            true => format!("vault = {:?}\n", other.path().to_str().unwrap()),
+            false => format!("{l}\n"),
+        })
+        .collect();
+    assert_ne!(changed, config, "{config}");
+    fs::write(&path, changed).unwrap();
+    fs::write(&gate, "").unwrap();
+
+    until(
+        "the next start",
+        || gate.with_extension("waiting").exists(),
+        || d.stderr(),
+    );
+    assert!(
+        d.stderr().contains("the vault has changed"),
+        "{}",
+        d.stderr()
     );
 }
 
@@ -1528,6 +1611,37 @@ fn a_daemon_that_cannot_start_takes_away_a_dead_daemons_socket() {
     until(
         "the failed start",
         || d.stderr().contains(NOT_STARTED),
+        || d.stderr(),
+    );
+
+    assert!(matches!(dial(), Err(ConnectError::NotFound)));
+}
+
+/// A dead daemon's socket goes as soon as the daemon's own lock is taken, not once another
+/// writer lets go: a session asking it meanwhile answers on its own models, not as busy.
+#[cfg(unix)]
+#[test]
+fn a_daemon_waiting_for_a_writer_takes_away_a_dead_daemons_socket() {
+    let h = Home::new();
+    h.init();
+    let data = stage_a::data(&h);
+    let dial = || ipc::connect(&data, Duration::from_secs(1), Duration::from_secs(1));
+    let first = Daemon::start(&h);
+    until("a served socket", || dial().is_ok(), || first.stderr());
+    drop(first);
+    assert!(
+        matches!(dial(), Err(ConnectError::Refused)),
+        "no socket left"
+    );
+    let _writer = brain_platform::fs::Lock::acquire(&data.join(files::WRITER_LOCK)).unwrap();
+
+    let d = Daemon::start(&h);
+    until(
+        "the wait for the writer",
+        || {
+            d.stderr()
+                .contains("waiting for another brain writer to finish")
+        },
         || d.stderr(),
     );
 
@@ -2588,6 +2702,43 @@ fn a_daemon_started_over_the_link_its_folder_left_follows_it() {
     let d = Daemon::start(&h);
     wait_followed(&h, &d, &root.join("cloud/notes"));
     assert_eq!(ids(&h), before);
+}
+
+/// A folder moved while a start fails, a link left where it was, is followed as one moved before
+/// the daemon started is: the failed start does not end the daemon.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_moved_while_a_start_fails_is_followed() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    let obstacle = block_the_fold(&h);
+    let gate = start_gate(&h);
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_START_RETRY_MS", "100"),
+            ("BRAIN_TEST_START_GATE", gate.to_str().unwrap()),
+        ],
+    );
+    until("the held start", || waiting.exists(), || d.stderr());
+    fs::create_dir(root.join("cloud")).unwrap();
+    fs::rename(root.join("old"), root.join("cloud/notes")).unwrap();
+    std::os::unix::fs::symlink(root.join("cloud/notes"), root.join("old")).unwrap();
+    fs::remove_file(&waiting).unwrap();
+
+    until(
+        "the folder followed, or the daemon gone",
+        || {
+            let said = d.stderr();
+            said.contains("brain followed it") || said.contains("is a link")
+        },
+        || d.stderr(),
+    );
+    assert!(!d.stderr().contains("is a link"), "{}", d.stderr());
+    fs::remove_file(obstacle).unwrap();
+    wait_followed(&h, &d, &root.join("cloud/notes"));
 }
 
 #[test]

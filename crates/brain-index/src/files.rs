@@ -52,6 +52,12 @@ pub const DAEMON_LOCK: &str = "daemon.lock";
 pub fn lost(file: &str) -> String {
     format!("{file}.lost")
 }
+/// The folder of what brain records of the screen.
+pub const SCREEN_DIR: &str = "screen";
+/// The screen record, keyed: segments and stretches.
+pub const SCREEN: &str = "screen/screen.db";
+/// Held by `brain-tray` while it shows that capture is on.
+pub const TRAY_LOCK: &str = "tray.lock";
 
 /// The name `file` is built under before it is put in place whole.
 pub fn building(file: &str) -> String {

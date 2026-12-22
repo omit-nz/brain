@@ -81,8 +81,11 @@ pub fn ready_with(
     // read would otherwise refuse every start. SQLite makes a log in its file's mode, so a look
     // at a read-only file would leave one no later start could write.
     for name in [files::BRAIN, files::CACHE].into_iter().chain(fold::NAMES) {
-        tighten_private_file(&at(name))
-            .with_context(|| format!("making {} owner-only", at(name).display()))?;
+        for end in ["", "-wal", "-shm"] {
+            let path = at(&format!("{name}{end}"));
+            tighten_private_file(&path)
+                .with_context(|| format!("making {} owner-only", path.display()))?;
+        }
     }
     // U0. A store cut to nothing holds nothing, so it is lost and U1 restores it.
     if fs::metadata(at(files::BRAIN)).is_ok_and(|m| m.len() == 0) {
@@ -119,7 +122,7 @@ pub fn ready_with(
     }
     // U2. With no store of an earlier release to fold, one is made from the vault, and from an
     // older index when there is one.
-    if !at(files::BRAIN).is_file() && !fold::holds_records(&at(files::STORE)) {
+    if !at(files::BRAIN).is_file() && !fold::holds_records(&at(files::STORE))? {
         let (records, ids_kept) = build_store(data, vault, old, had, now, &brain)?;
         let u = up.get_or_insert_with(Upgraded::default);
         (u.records, u.ids_kept) = (records, ids_kept);
@@ -145,14 +148,20 @@ pub fn ready_with(
     drop(store);
     // Stage B: what the old caches held goes into `cache.db`, once.
     let kept = fold::cache(data, vault, now, extra_cache)?;
-    up.iter_mut().for_each(|up| up.vectors_kept = kept);
+    // A start cut after the store was made has no other word of its upgrade, but keeps these.
+    if kept > 0 {
+        up.get_or_insert_with(Upgraded::default).vectors_kept = kept;
+    }
     // U3. The index is a cache: one SQLite cannot read is cleared, never carried from, and one no
     // pass finished is built again.
     if copies::unreadable(&at(files::CACHE)) {
         db::clear(&at(files::CACHE))?;
     }
     let ready = match db::open_read_only(&at(files::CACHE))? {
-        Some(conn) => crate::index_ready(&conn)?,
+        Some(conn) => {
+            let ready = crate::index_ready(&conn);
+            db::named(&conn, &at(files::CACHE), "reading the tables of", ready)?
+        }
         None => false,
     };
     let cache: Vec<&db::Migrations> = [db::INDEX_MIGRATIONS, sessions::CACHE_SESSIONS_MIGRATIONS]
@@ -240,8 +249,14 @@ fn restore_legacy(data: &Path, record: &fold::Legacy<'_>, now: Timestamp) -> any
                 label: record.file,
             };
             // A release's daily copy carries its indexes as they were. Those the restore gets
-            // to are rebuilt.
+            // to are rebuilt; an empty one it passes over.
             for copy in copies::list(&data.join(dir))? {
+                if copies::empty(&copy.path) {
+                    continue;
+                }
+                // Owner-only before it is rebuilt, as its record is.
+                tighten_private_file(&copy.path)
+                    .with_context(|| format!("making {} owner-only", copy.path.display()))?;
                 if !fold::damaged(data, &copy.path)? {
                     break;
                 }
@@ -276,14 +291,16 @@ fn lacks_store(path: &Path) -> anyhow::Result<bool> {
     let Some(conn) = db::open_read_only(path)? else {
         return Ok(false);
     };
-    if !db::has_table(&conn, "schema_migrations")? {
+    let named = db::has_table(&conn, "schema_migrations");
+    if !db::named(&conn, path, "reading the tables of", named)? {
         return Ok(false);
     }
-    Ok(conn.query_row(
+    let lacks = conn.query_row(
         "SELECT count(*) = 0 FROM schema_migrations WHERE namespace = ?1",
         [store::MIGRATIONS.namespace],
         |r| r.get(0),
-    )?)
+    );
+    db::named(&conn, path, "reading the steps run in", lacks)
 }
 
 /// Writes `.brain` from the store's row for the vault at `vault` when it has none. Best effort:
