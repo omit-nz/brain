@@ -478,8 +478,10 @@ fn installed_gives_up_on_a_stuck_brain() {
 #[test]
 fn installed_does_not_wait_for_what_the_command_left_running() {
     let script = "echo made-up; sleep 5 2>/dev/null &";
+    let asked = Instant::now();
     let out = installed("/bin/sh").run(&["-c".into(), script.into()]);
     assert_eq!(out.unwrap().trim(), "made-up");
+    assert!(asked.elapsed() < Duration::from_secs(4), "it waited");
 }
 
 /// It opens a window, and a person may take longer than a command does.
