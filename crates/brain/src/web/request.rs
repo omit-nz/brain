@@ -1,0 +1,188 @@
+//! Reading one request's line and headers, and nothing a request does not need: `GET` and `POST`
+//! on a fixed path, a body only by `Content-Length`, one request a connection.
+
+use std::io::Read;
+use std::net::TcpStream;
+use std::time::Instant;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+    Options,
+    Other,
+}
+
+/// What the request line and headers say. Every header the checks need is counted, so a second
+/// one can be refused rather than read either way.
+#[derive(Debug)]
+pub struct Head {
+    pub method: Method,
+    /// The path, without any query.
+    pub path: String,
+    pub hosts: Vec<String>,
+    pub origins: Vec<String>,
+    /// Each `Content-Length`, or `None` for one that is not a number.
+    pub lengths: Vec<Option<u64>>,
+    pub transfer_encoding: bool,
+    pub bearer: Option<String>,
+}
+
+/// Why no head was read: the connection is dropped with no answer, or answered with a status.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Drop,
+    Status(u16),
+}
+
+/// Reads up to the blank line that ends the headers, all of it before `deadline` and in at most
+/// `cap` bytes. Gives the head and whatever bytes of the body came with it.
+pub fn read_head(
+    stream: &mut TcpStream,
+    deadline: Instant,
+    cap: usize,
+) -> Result<(Head, Vec<u8>), Refusal> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let end = loop {
+        if let Some(at) = find(&buffer, b"\r\n\r\n") {
+            break at;
+        }
+        if buffer.len() > cap {
+            return Err(Refusal::Status(431));
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            return Err(Refusal::Drop);
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => return Err(Refusal::Drop),
+            Ok(n) => buffer.extend_from_slice(&chunk[..n]),
+        }
+    };
+    if end > cap {
+        return Err(Refusal::Status(431));
+    }
+    let rest = buffer.split_off(end + 4);
+    let text = std::str::from_utf8(&buffer[..end]).map_err(|_| Refusal::Status(400))?;
+    parse(text)
+        .map(|head| (head, rest))
+        .ok_or(Refusal::Status(400))
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// The head in `text`, the request line and header lines without the blank line, or `None` if it
+/// is not one this server reads.
+fn parse(text: &str) -> Option<Head> {
+    let mut lines = text.split("\r\n");
+    let mut line = lines.next()?.split(' ');
+    let (method, target, version) = (line.next()?, line.next()?, line.next()?);
+    if line.next().is_some() || !matches!(version, "HTTP/1.1" | "HTTP/1.0") {
+        return None;
+    }
+    if !target.starts_with('/') {
+        return None;
+    }
+    let mut head = Head {
+        method: match method {
+            "GET" => Method::Get,
+            "POST" => Method::Post,
+            "OPTIONS" => Method::Options,
+            _ => Method::Other,
+        },
+        path: target.split('?').next().unwrap_or_default().to_string(),
+        hosts: Vec::new(),
+        origins: Vec::new(),
+        lengths: Vec::new(),
+        transfer_encoding: false,
+        bearer: None,
+    };
+    for line in lines {
+        let (name, value) = line.split_once(':')?;
+        // A name with space in or before it, or a folded line, is read by no two servers alike.
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_graphic()) {
+            return None;
+        }
+        let value = value.trim_matches([' ', '\t']).to_string();
+        match name.to_ascii_lowercase().as_str() {
+            "host" => head.hosts.push(value),
+            "origin" => head.origins.push(value),
+            "content-length" => head.lengths.push(
+                (!value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| value.parse().ok())
+                    .flatten(),
+            ),
+            "transfer-encoding" => head.transfer_encoding = true,
+            "authorization" => head.bearer = value.strip_prefix("Bearer ").map(str::to_string),
+            _ => {}
+        }
+    }
+    Some(head)
+}
+
+/// Reads the rest of a body of `length` bytes after `already`, each read within `idle` and, when
+/// `until` is given, all of it before then. `None` when the client stalls or leaves.
+pub fn read_body(
+    stream: &mut TcpStream,
+    mut already: Vec<u8>,
+    length: u64,
+    until: Option<Instant>,
+    idle: std::time::Duration,
+) -> Option<Vec<u8>> {
+    let length = usize::try_from(length).ok()?;
+    already.truncate(length);
+    let mut chunk = [0u8; 16 * 1024];
+    while already.len() < length {
+        let wait = match until {
+            Some(until) => idle.min(until.saturating_duration_since(Instant::now())),
+            None => idle,
+        };
+        if wait.is_zero() || stream.set_read_timeout(Some(wait)).is_err() {
+            return None;
+        }
+        let want = chunk.len().min(length - already.len());
+        match stream.read(&mut chunk[..want]) {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => already.extend_from_slice(&chunk[..n]),
+        }
+    }
+    Some(already)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Method, parse};
+
+    #[test]
+    fn a_head_is_read_as_this_server_needs() {
+        let head = parse(
+            "POST /a?b=c HTTP/1.1\r\nHost: 127.0.0.1:9\r\ncontent-length: 12\r\n\
+             Authorization: Bearer t\r\nOrigin: http://127.0.0.1:9",
+        )
+        .unwrap();
+        assert_eq!(head.method, Method::Post);
+        assert_eq!(head.path, "/a");
+        assert_eq!(head.hosts, ["127.0.0.1:9"]);
+        assert_eq!(head.lengths, [Some(12)]);
+        assert_eq!(head.bearer.as_deref(), Some("t"));
+        assert_eq!(
+            parse("GET / HTTP/1.1\r\nContent-Length: +1")
+                .unwrap()
+                .lengths,
+            [None]
+        );
+        for bad in [
+            "GET / HTTP/2",
+            "GET  / HTTP/1.1",
+            "GET http://x/ HTTP/1.1",
+            "GET / HTTP/1.1\r\nHost : x",
+            "GET / HTTP/1.1\r\n folded",
+            "GET / HTTP/1.1\r\nno colon",
+        ] {
+            assert!(parse(bad).is_none(), "{bad}");
+        }
+    }
+}

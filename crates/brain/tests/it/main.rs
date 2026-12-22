@@ -46,6 +46,7 @@ mod tutorial;
 mod update;
 mod usage;
 mod vault;
+mod web;
 
 use std::fs;
 use std::path::{Path, PathBuf};
