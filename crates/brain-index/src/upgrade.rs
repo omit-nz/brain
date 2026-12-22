@@ -458,9 +458,11 @@ pub(crate) fn build_index(
     }
     idx.reindex(vault, now)?;
     let mut model = None;
-    if let Some(from) = db::open_read_only(&data.join(files::CACHE))? {
+    let cache = data.join(files::CACHE);
+    if let Some(from) = db::open_read_only(&cache)? {
         // A file only other namespaces wrote holds no index tables.
-        if db::has_table(&from, "vectors")? {
+        let vectors = db::has_table(&from, "vectors");
+        if db::named(&from, &cache, "reading the tables of", vectors)? {
             model = from
                 .query_row("SELECT value FROM meta WHERE key = 'model'", [], |r| {
                     r.get::<_, String>(0)
