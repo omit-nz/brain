@@ -2880,7 +2880,7 @@ mod tests {
     }
 
     /// Every `` `brain ...` `` in `text`, without the backticks, and without the folder the Mac
-    /// and Linux install link brain into, where a page gives the full path.
+    /// and Linux installs link brain into, where a page gives the full path.
     fn spans(text: &str) -> impl Iterator<Item = &str> {
         text.split('`')
             .skip(1)

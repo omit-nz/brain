@@ -7,10 +7,10 @@ Get brain onto your computer, then connect your AI.
 On a Mac with Apple silicon and macOS 13 or later, install Claude Desktop from [claude.com/download](https://claude.com/download), then open Terminal on the Mac (Applications, Utilities), paste this one line and press Return:
 
 ```bash
-curl --proto '=https' -fsSL https://raw.githubusercontent.com/omit-nz/brain/main/scripts/setup-mac.sh | bash -s -- 0.13.0
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/omit-nz/brain/main/scripts/setup-mac.sh | bash -s -- 0.13.2
 ```
 
-It says each of its six steps before it starts, and how long a wait is. It downloads `brain.pkg` and checks it against `SHA256SUMS` and its signature, installs it for you alone with no admin password, asks your name once and makes a new notes folder at `~/brain` with usage counts, past sessions and auto-memory off, then opens the brain extension in Claude Desktop. Click Install in the window Claude Desktop shows: that one click is yours, no script can make it. Last it checks itself and prints PASS or FAIL for each part. It changes nothing if `~/brain` is a folder brain did not make. Then ask Claude Desktop: what is in my brain?
+It says each of its six steps before it starts, and how long a wait is. It downloads `brain.pkg` and checks it against `SHA256SUMS` and its signature, installs it for you alone with no admin password, asks your name once and makes a new notes folder at `~/brain` with usage counts, past sessions and auto-memory off, then opens the brain extension in Claude Desktop. Click Install in the window Claude Desktop shows: that one click is yours, no script can make it. Last it checks itself and prints PASS or FAIL for each part; when every part passes, it opens [brain.omit.nz/setup#ready](https://brain.omit.nz/setup#ready) in your browser, the same address for everyone, and the part after `#` stays in the browser. Pasted again, it goes on from where it stopped and does not ask your name twice. It changes nothing if `~/brain` is a folder brain did not make. Then ask Claude Desktop: what is in my brain?
 
 Or, on a Mac, by hand: download `brain.pkg` from the [releases page](https://github.com/omit-nz/brain/releases) and open it. It installs for you alone, with no admin password, and macOS checks its Developer ID signature and notarisation before it runs ([Apple says how](https://support.apple.com/en-us/102445), and `pkgutil --check-signature brain.pkg` shows both). macOS names the signer as Robin Lange (team 5BCNYRT23U), the Apple developer account omit releases under.
 
@@ -37,11 +37,13 @@ On Windows (x86_64), in PowerShell:
 
 Name the version, as in the line above. It checks the archive against `SHA256SUMS` and the brain inside it checks the release signature, then the install folder goes on your user PATH. Open a new PowerShell window afterwards. It needs Windows 10 version 1803 or later on an x64 computer; close brain and any window open in its install folder before updating. Releases after 0.11.0 carry the Microsoft Visual C++ runtime brain needs; for 0.11.0 and earlier, install [the runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) first.
 
+On a Mac or Linux, if the terminal says `command not found`, type `~/.local/bin/brain` in place of `brain`.
+
 Then `brain update` moves you to each new release once its signature checks. [docs/release.md](release.md) says what is trusted and when, and [SECURITY.md](../SECURITY.md) answers the questions a security review asks.
 
 ## Connect your AI
 
-Install and set up brain first (above), then pick your app. On a Mac or Linux, if the terminal says `command not found`, type `~/.local/bin/brain` in place of `brain`.
+Install and set up brain first (above), then pick your app.
 
 ### Claude Desktop
 
