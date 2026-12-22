@@ -67,7 +67,7 @@ const GRANTS: usize = 64;
 const WRONG_CODES: u8 = 5;
 /// The most apps registered at once, so registering cannot fill memory.
 const CLIENTS: usize = 32;
-/// Calls a minute for each sign-in step, in all.
+/// Calls a minute for each sign-in step, in all, and for the refreshes of each sign-in.
 const SIGN_IN_PER_MINUTE: u32 = 20;
 const MINUTE: Duration = Duration::from_secs(60);
 /// How long after a failed accept the next is tried, so an error that stays does not spin.
@@ -637,6 +637,12 @@ impl Auth {
         Some(self.tokens(r.client, &new_token(), now))
     }
 
+    /// The sign-in a refresh token not yet used came from.
+    fn family(&self, refresh: &str) -> Option<String> {
+        let grant = self.refresh.get(&digest(refresh))?;
+        Some(grant.family.clone())
+    }
+
     /// New tokens for `refresh`, which is used up: only for its own app. A token traded before
     /// ends its whole family, every refresh and access token of that sign-in.
     fn rotate(&mut self, refresh: &str, client: &str, now: Instant) -> Option<Value> {
@@ -1158,10 +1164,16 @@ impl App {
     }
 
     fn token(&self, f: &HashMap<String, String>) -> Response<Body> {
-        if let Some(r) = self.refused("token") {
+        let get = |k: &str| f.get(k).map(String::as_str).unwrap_or_default();
+        // A live refresh token is counted by its sign-in alone, so nothing sent by those who hold
+        // none can use up a signed-in app's.
+        let family = (get("grant_type") == "refresh_token")
+            .then(|| self.auth().family(get("refresh_token")))
+            .flatten();
+        let step = family.map_or("token".to_string(), |f| format!("token {f}"));
+        if let Some(r) = self.refused(&step) {
             return r;
         }
-        let get = |k: &str| f.get(k).map(String::as_str).unwrap_or_default();
         let resource = get("resource");
         if !resource.is_empty() && canonical(resource) != canonical(&self.resource) {
             return oauth_error(

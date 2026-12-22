@@ -1026,3 +1026,62 @@ fn an_app_trades_its_code_for_tokens_and_refreshes_them() {
         "unsupported_grant_type"
     );
 }
+
+/// Junk at /token cannot use up a signed-in app's refresh, which has twenty a minute of its own.
+#[test]
+fn a_live_refresh_token_is_served_past_the_token_limit_and_has_its_own() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let sign_in = |s: &mut Serving| {
+        let client = s.client(CALLBACK);
+        let code = s.code();
+        let code = s.allow(&client, &code);
+        let r = s.post_form(
+            "/token",
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("redirect_uri", CALLBACK),
+                ("client_id", &client),
+                ("code_verifier", VERIFIER),
+                ("resource", &format!("{PUBLIC}/mcp")),
+            ],
+        );
+        let tokens: Value = r.json().unwrap();
+        (
+            client,
+            tokens["refresh_token"].as_str().unwrap().to_string(),
+        )
+    };
+    let (one, mut token) = sign_in(&mut s);
+    let (other, others) = sign_in(&mut s);
+    let refresh = |client: &str, token: &str| {
+        let asked = [
+            ("grant_type", "refresh_token"),
+            ("refresh_token", token),
+            ("client_id", client),
+        ];
+        s.post_form("/token", &asked)
+    };
+    // The two trades were two of the twenty.
+    for _ in 2..20 {
+        assert_eq!(refresh(&one, "junk").status(), 400);
+    }
+    assert_eq!(refresh(&one, "junk").status(), 429);
+    // Nor does a live token beside another grant get past it.
+    let beside = [
+        ("grant_type", "authorization_code"),
+        ("refresh_token", token.as_str()),
+    ];
+    assert_eq!(s.post_form("/token", &beside).status(), 429);
+    for n in 0..20 {
+        let r = refresh(&one, &token);
+        assert_eq!(r.status(), 200, "refresh {n}");
+        let tokens: Value = r.json().unwrap();
+        token = tokens["refresh_token"].as_str().unwrap().to_string();
+    }
+    let r = refresh(&one, &token);
+    assert_eq!(r.status(), 429);
+    assert!(r.headers().contains_key("retry-after"));
+    assert_eq!(refresh(&other, &others).status(), 200, "each has its own");
+}
