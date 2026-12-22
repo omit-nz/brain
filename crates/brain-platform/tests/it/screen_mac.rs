@@ -639,3 +639,24 @@ fn a_web_host_is_read_once_its_tree_shows_web_content_on_a_later_sample() {
     p.screen_locked();
     assert!(!p.password_present(&app("com.example.Writer")));
 }
+
+#[test]
+fn a_long_answer_from_applescript_is_read_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    // More than a pipe holds before its reader takes any.
+    let long = stub(
+        dir.path(),
+        "osascript",
+        "printf 'https://example.com/'\nhead -c 200000 /dev/zero | tr '\\0' a\necho",
+    );
+    let chrome = app("com.google.Chrome");
+    let mac = FakeMac {
+        front: Some(chrome.clone()),
+        ..FakeMac::default()
+    };
+    let mut p = MacProbe::with(mac, Osascript::at(long)).unwrap();
+    let started = Instant::now();
+    let address = p.browser_url(&chrome).expect("the whole address");
+    assert_eq!(address.len(), "https://example.com/".len() + 200_000);
+    assert!(started.elapsed() < Duration::from_secs(2));
+}

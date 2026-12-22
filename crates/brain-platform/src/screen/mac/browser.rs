@@ -11,13 +11,15 @@ use std::time::{Duration, Instant};
 
 use std::os::unix::process::CommandExt;
 
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 
 use crate::screen::Privacy;
 
 /// How long one ask may take before it is killed and counts as unanswered.
 const TIMEOUT: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(20);
+/// The most of an answer read; one longer is no address.
+const CAP: u64 = 4 << 20;
 const SYSTEM: &str = "/usr/bin/osascript";
 
 /// The `osascript` a probe runs.
@@ -82,27 +84,28 @@ impl Osascript {
     }
 }
 
-/// What `child` wrote, once it exits with success by `until`. Its process group is killed
-/// whatever happens, so nothing it started outlives it or holds its output open.
+/// What `child` wrote, once it exits with success by `until`. Its output is read as it is
+/// written, up to [`CAP`], so an answer past the pipe's buffer does not hold it. The child is
+/// waited for without being reaped, so its group is killed while the group is still its own,
+/// and nothing it started outlives it or holds its output open.
 fn finish(mut child: Child, until: Instant) -> Option<String> {
-    let group = Pid::from_raw(i32::try_from(child.id()).ok()?);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
+    let pid = Pid::from_raw(i32::try_from(child.id()).ok()?)?;
+    let stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut out = String::new();
+        stdout.take(CAP).read_to_string(&mut out).map(|_| out)
+    });
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    let exited = loop {
+        match waitid(WaitId::Pid(pid), options) {
+            Ok(Some(_)) => break true,
             Ok(None) if Instant::now() < until => std::thread::sleep(POLL),
-            Ok(None) | Err(_) => break None,
+            Ok(None) | Err(_) => break false,
         }
     };
-    if let Some(group) = group {
-        // The group may be gone already, which is what this wants.
-        let _ = kill_process_group(group, Signal::KILL);
-    }
-    if !status.is_some_and(|s| s.success()) {
-        let _ = child.kill();
-        let _ = child.wait();
-        return None;
-    }
-    let mut out = String::new();
-    child.stdout.take()?.read_to_string(&mut out).ok()?;
-    Some(out)
+    // The group may be gone already, which is what this wants.
+    let _ = kill_process_group(pid, Signal::KILL);
+    let status = child.wait().ok()?;
+    let out = reader.join().ok()?.ok()?;
+    (exited && status.success()).then_some(out)
 }
