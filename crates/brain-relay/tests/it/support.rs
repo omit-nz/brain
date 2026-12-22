@@ -68,7 +68,7 @@ pub struct Log {
     pub team_admin: bool,
     /// How many writes succeed before the storage fails.
     pub writes_left: Cell<u32>,
-    nonce: Cell<u64>,
+    pub nonce: Cell<u64>,
     pub head: Cell<Head>,
 }
 

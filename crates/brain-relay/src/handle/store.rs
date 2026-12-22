@@ -1,7 +1,7 @@
 //! The tables of one log object, and how their values are read and written. Every id is its 32
 //! hex TEXT; keys, hashes and encoded records are BLOBs.
 
-use brain_wire::{Head, Id, Listed, Right, Wire};
+use brain_wire::{Entry, Head, Id, Listed, Right, Wire};
 
 use sha2::{Digest, Sha256};
 
@@ -10,38 +10,49 @@ use crate::sql::{Result, Row, Sql, StoreError, Value};
 /// The largest integer a Durable Object binds without loss.
 pub(crate) const MOST_INTEGER: u64 = (1 << 53) - 1;
 
+/// What an object is made of, each text as SQLite keeps it. `made` brings a change here to objects
+/// already made. A new table, index or constraint needs no more; a new column, or any change to a
+/// table with a counter, which a table made again starts over, needs its own step in `migrate`.
 const TABLES: [&str; 13] = [
-    "CREATE TABLE IF NOT EXISTS log(one INTEGER PRIMARY KEY CHECK(one = 1), org TEXT NOT NULL, id TEXT NOT NULL, \
+    "CREATE TABLE log(one INTEGER PRIMARY KEY CHECK(one = 1), org TEXT NOT NULL, id TEXT NOT NULL, \
      epoch INTEGER NOT NULL, access_version INTEGER NOT NULL, head_seq INTEGER NOT NULL, \
      head_hash BLOB NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS entries(seq INTEGER PRIMARY KEY, bytes BLOB NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS access(key BLOB PRIMARY KEY, rights BLOB NOT NULL, \
+    "CREATE TABLE entries(seq INTEGER PRIMARY KEY, bytes BLOB NOT NULL)",
+    "CREATE TABLE access(key BLOB PRIMARY KEY, rights BLOB NOT NULL, \
      not_after INTEGER)",
-    "CREATE TABLE IF NOT EXISTS blobs(id BLOB PRIMARY KEY)",
-    "CREATE TABLE IF NOT EXISTS nonces(nonce BLOB PRIMARY KEY, at INTEGER NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS removed(key BLOB NOT NULL, until_seq INTEGER NOT NULL, at INTEGER NOT NULL, \
+    "CREATE TABLE blobs(id BLOB PRIMARY KEY)",
+    "CREATE TABLE nonces(nonce BLOB PRIMARY KEY, at INTEGER NOT NULL)",
+    "CREATE TABLE removed(key BLOB NOT NULL, until_seq INTEGER NOT NULL, at INTEGER NOT NULL, \
      PRIMARY KEY(key, until_seq))",
-    "CREATE TABLE IF NOT EXISTS refused(key BLOB NOT NULL, until_seq INTEGER NOT NULL, at INTEGER NOT NULL, \
+    "CREATE TABLE refused(key BLOB NOT NULL, until_seq INTEGER NOT NULL, at INTEGER NOT NULL, \
      PRIMARY KEY(key, until_seq))",
-    "CREATE TABLE IF NOT EXISTS cut(key BLOB PRIMARY KEY, head_seq INTEGER NOT NULL, \
+    "CREATE TABLE cut(key BLOB PRIMARY KEY, head_seq INTEGER NOT NULL, \
      version INTEGER NOT NULL, restored INTEGER NOT NULL, at INTEGER NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, \
+    "CREATE TABLE outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, \
      dest TEXT NOT NULL, body BLOB NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS seen(log TEXT NOT NULL PRIMARY KEY, head_seq INTEGER NOT NULL, \
+    "CREATE TABLE seen(log TEXT NOT NULL PRIMARY KEY, head_seq INTEGER NOT NULL, \
      head_hash BLOB NOT NULL, access_version INTEGER NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS readers(log TEXT NOT NULL, key BLOB NOT NULL, rights BLOB NOT NULL, \
+    "CREATE TABLE readers(log TEXT NOT NULL, key BLOB NOT NULL, rights BLOB NOT NULL, \
      not_after INTEGER, PRIMARY KEY(log, key))",
-    "CREATE INDEX IF NOT EXISTS readers_key ON readers(key)",
-    "CREATE TABLE IF NOT EXISTS joins(n INTEGER PRIMARY KEY AUTOINCREMENT, key BLOB NOT NULL, \
+    "CREATE INDEX readers_key ON readers(key)",
+    "CREATE TABLE joins(n INTEGER PRIMARY KEY AUTOINCREMENT, key BLOB NOT NULL, \
      request BLOB NOT NULL, opened_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL, \
      refused INTEGER NOT NULL, challenged BLOB, reveal BLOB, welcome BLOB, done BLOB)",
 ];
 
-/// Whether this object has its tables. Only a write that was allowed makes them, so a refused
-/// request leaves nothing behind.
+/// Whether this object has its tables, which an older relay's object is first given as they are
+/// now. Everything that reads or writes one asks this first. Only a write that was allowed makes
+/// the tables, so a refused request leaves nothing behind.
 pub(crate) fn made(db: &dyn Sql) -> Result<bool> {
-    let sql = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'log'";
-    Ok(first(db, sql, &[])?.is_some())
+    let held = db.exec("SELECT name, sql FROM sqlite_master", &[])?;
+    if !held.iter().any(|row| row[0] == Value::Text("log".into())) {
+        return Ok(false);
+    }
+    let holds = |sql: &str| held.iter().any(|row| row[1] == Value::Text(sql.into()));
+    if !TABLES.iter().all(|sql| holds(sql)) {
+        migrate(db)?;
+    }
+    Ok(true)
 }
 
 /// Makes the tables, before a write.
@@ -53,6 +64,46 @@ pub(crate) fn ensure(db: &dyn Sql) -> Result<()> {
         db.exec(table, &[])?;
     }
     Ok(())
+}
+
+/// Brings an object an older relay made to `TABLES`, in the caller's transaction. The object says
+/// itself what it lacks, since no relay wrote down which one made it. A table whose text differs
+/// is made again with its rows, which is how SQLite changes a constraint.
+fn migrate(db: &dyn Sql) -> Result<()> {
+    for sql in TABLES {
+        let name = sql.split([' ', '(']).nth(2).unwrap_or_default();
+        let held = "SELECT sql FROM sqlite_master WHERE name = ?";
+        match first(db, held, &[Value::Text(name.into())])? {
+            None => {
+                db.exec(sql, &[])?;
+            }
+            Some(row) if row[0] == Value::Text(sql.into()) => {}
+            Some(_) => {
+                db.exec(&format!("ALTER TABLE {name} RENAME TO older"), &[])?;
+                db.exec(sql, &[])?;
+                if name == "log" {
+                    // The one column added since the first relay.
+                    let copy = "INSERT INTO log SELECT one, ?, id, epoch, access_version, \
+                                head_seq, head_hash FROM older";
+                    db.exec(copy, &[first_org(db)?])?;
+                } else {
+                    db.exec(&format!("INSERT INTO {name} SELECT * FROM older"), &[])?;
+                }
+                db.exec("DROP TABLE older", &[])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The organisation the first entry names. A log with a row and no entry gives null, which `log`
+/// refuses: no Worker was ever built from a relay that kept no organisation, so none is stored.
+fn first_org(db: &dyn Sql) -> Result<Value> {
+    let sql = "SELECT bytes FROM entries ORDER BY seq LIMIT 1";
+    let Some(row) = first(db, sql, &[])? else {
+        return Ok(Value::Null);
+    };
+    Ok(text(read::<Entry>(&row[0])?.org))
 }
 
 /// A bound no stored number passes: what a client sends to be stored is refused above
