@@ -225,7 +225,7 @@ fn a_name_task_scheduler_refuses_is_said() {
 }
 
 /// A task of its own on the real Task Scheduler, through a start `IgnoreNew` refuses and its end.
-/// Run it by hand, signed in to a desktop.
+/// CI's Windows job runs it by name; by hand, run it signed in to a desktop.
 #[cfg(windows)]
 #[test]
 #[ignore = "registers and runs a task on this computer"]

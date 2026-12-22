@@ -75,6 +75,10 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo nextest run --workspace --locked
+      # Registers a task of its own on the runner, so no ordinary run of the tests has it.
+      - name: A real task on Task Scheduler
+        if: matrix.os == 'windows-2025'
+        run: cargo nextest run --workspace --locked --run-ignored only -E 'test(a_real_task_runs_until_it_is_ended)'
       # The screen probe's Linux desktops, reusing the build above: a session bus with the
       # accessibility bus switched on and an unlocked keyring, under Xvfb, then under a headless
       # GNOME Wayland session.
