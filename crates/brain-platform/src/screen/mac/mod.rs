@@ -87,8 +87,8 @@ pub struct MacProbe<M: Mac> {
     ids: u64,
     /// Samples begun, counted where every sample begins.
     samples: Cell<u64>,
-    /// The web host window last asked for a password field, by id, and the sample it was
-    /// first asked in.
+    /// The web host window last asked for a password field, by id, and the sample of its
+    /// latest ask.
     asked: Option<(u64, u64)>,
 }
 
@@ -165,8 +165,8 @@ impl<M: Mac> MacProbe<M> {
     }
 
     /// Whether a web host's window may hold a password field. Its tree may be partial, so a
-    /// walk that finds none counts only once it saw the web content and the window was first
-    /// asked on an earlier sample. An Electron app is asked to build its tree at the first ask,
+    /// walk that finds none counts only once it saw the web content and the window's latest
+    /// ask was on an earlier sample. An Electron app is asked to build its tree at the first ask,
     /// and again on each later sample that sees no web area.
     /// An app whose bundle could not be read may carry any engine, so it always gates.
     fn web_password(&mut self, app: &Frontmost) -> bool {
