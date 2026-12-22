@@ -14,7 +14,7 @@ mod shell;
 
 use std::path::Path;
 
-use brain_note::Layout;
+use brain_note::{Layout, floor, mark};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -135,9 +135,13 @@ fn below<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
 }
 
 /// Whether the walk of the vault skips a path in it. A name that is no note's (`_ops`) is taken for
-/// a folder: the walk reads no other file either.
+/// a folder: the walk reads no other file either. brain's own mark and floor files are kept where
+/// the folder they are in is.
 fn skipped(rel: &str) -> bool {
     let rel = Path::new(rel);
+    if rel == Path::new(mark::MARK) || rel.file_name().is_some_and(|n| n == floor::FILE) {
+        return Layout::default().leaves_out(rel.parent().unwrap_or(rel), true);
+    }
     let folder = rel.extension().is_none_or(|e| e != "md");
     Layout::default().leaves_out(rel, folder)
 }

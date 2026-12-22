@@ -649,3 +649,21 @@ fn a_skipped_folder_of_the_vault_is_judged_where_it_leads() {
     let index = json!({ "file_path": format!("{MEM}/_index_feedback.md") });
     assert_eq!(run(&guard, "Edit", index, SHOP, true), deny(Kind::Memory));
 }
+
+#[test]
+fn a_dot_file_brain_keeps_in_the_vault_is_refused() {
+    for path in [".brain", ".brain-floor.toml", "x/.brain-floor.toml"] {
+        let path = format!("{VAULT}/{path}");
+        assert_eq!(
+            file("Write", &path, false),
+            Decision::Deny(Kind::Vault),
+            "{path}"
+        );
+    }
+    // brain reads neither here.
+    shell(
+        SHOP,
+        &["rm @V/.brain", "rm @V/.brain-floor.toml"],
+        &["rm @V/x/.brain", "rm @V/_ops/.brain-floor.toml"],
+    );
+}
