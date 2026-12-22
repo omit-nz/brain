@@ -4,18 +4,18 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use tempfile::TempDir;
 
-const MIN: i64 = 60_000;
+pub(crate) const MIN: i64 = 60_000;
 
 fn tz() -> TimeZone {
     TimeZone::get("Pacific/Auckland").unwrap()
 }
 
 /// 04:00 on Monday 7 December 2026 in Auckland, a day start.
-fn monday() -> i64 {
+pub(crate) fn monday() -> i64 {
     day_start("2026-12-07T10:00:00+13:00".parse().unwrap(), &tz()).as_millisecond()
 }
 
-fn hours() -> (TempDir, Hours) {
+pub(crate) fn hours() -> (TempDir, Hours) {
     let dir = crate::data();
     let h = Hours::open_in(dir.path(), tz()).unwrap();
     h.set_switch(Switch::On).unwrap();
@@ -30,7 +30,13 @@ fn hours() -> (TempDir, Hours) {
     (dir, h)
 }
 
-fn span(key: &str, from_min: i64, to_min: i64, client: Option<&str>, source: Source) -> Span {
+pub(crate) fn span(
+    key: &str,
+    from_min: i64,
+    to_min: i64,
+    client: Option<&str>,
+    source: Source,
+) -> Span {
     Span {
         key: key.into(),
         start_ms: monday() + from_min * MIN,
@@ -45,7 +51,7 @@ fn span(key: &str, from_min: i64, to_min: i64, client: Option<&str>, source: Sou
     }
 }
 
-fn minutes(h: &Hours, client: &str) -> u32 {
+pub(crate) fn minutes(h: &Hours, client: &str) -> u32 {
     let day = h.day_totals(monday()).unwrap();
     day.clients
         .iter()
@@ -657,33 +663,4 @@ fn unassigned_stretches_join_across_pieces_of_one_kind() {
     );
     assert_eq!(AppType::parse("editor"), AppType::Editor);
     assert_eq!(AppType::parse("chat"), AppType::Other);
-}
-
-/// Each span of the record in `d`: its key, start and end in minutes from Monday.
-fn kept(d: &TempDir) -> Vec<(String, i64, i64)> {
-    let conn = rusqlite::Connection::open(d.path().join("brain.db")).unwrap();
-    let mut stmt = conn
-        .prepare("SELECT key, start_ms, end_ms FROM hour_spans ORDER BY start_ms")
-        .unwrap();
-    let rows = stmt
-        .query_map([], |r| {
-            let (s, e): (i64, i64) = (r.get(1)?, r.get(2)?);
-            Ok((r.get(0)?, (s - monday()) / MIN, (e - monday()) / MIN))
-        })
-        .unwrap();
-    rows.map(Result::unwrap).collect()
-}
-
-/// A delete inside the earlier part of a span another delete split keeps the later part.
-#[test]
-fn a_second_delete_keeps_the_later_part() {
-    let (d, h) = hours();
-    h.put_span(&span("k", 0, 300, Some("a"), Source::Rules))
-        .unwrap();
-    h.forget(monday() + 120 * MIN, monday() + 180 * MIN)
-        .unwrap();
-    h.forget(monday() + 30 * MIN, monday() + 60 * MIN).unwrap();
-    let parts: Vec<(i64, i64)> = kept(&d).into_iter().map(|(_, s, e)| (s, e)).collect();
-    assert_eq!(parts, [(0, 30), (60, 120), (180, 300)]);
-    assert_eq!(minutes(&h, "a"), 210);
 }
