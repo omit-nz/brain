@@ -10,7 +10,7 @@ use std::io::{BufRead, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
-use brain::brief::in_vault;
+use brain::brief::floored_in_vault;
 use brain_index::floors::Drift;
 use brain_index::store::Store;
 use brain_index::{Index, outside_floor_file};
@@ -77,7 +77,7 @@ fn relative(vault: &Vault, folder: &str) -> anyhow::Result<String> {
 }
 
 /// A folder a floor is set on: one of the vault, by the name the vault gives it, or a memory
-/// index folder outside it, whose text brain shows a model.
+/// index folder the vault's floors do not reach, whose text brain shows a model.
 enum Place {
     Vault(String),
     Memory(PathBuf),
@@ -85,13 +85,16 @@ enum Place {
 
 impl Place {
     /// `folder` as the person typed it: one of the memory index folders they named, given whole,
-    /// else a folder of the vault. A memory index inside the vault is the vault's folder.
+    /// else a folder of the vault. A memory index the vault's floors reach is the vault's folder.
     fn of(vault: &Vault, indexes: &[PathBuf], folder: &str) -> anyhow::Result<Place> {
-        let listed = indexes
-            .iter()
-            .find(|i| i.as_path() == Path::new(folder) && is_folder(i));
+        let named = normalise(&vault.root.join(folder));
+        let there = || indexes.iter().filter(|i| is_folder(i));
+        let listed = there()
+            .find(|i| i.as_path() == Path::new(folder))
+            // However it is spelled, as its record is kept.
+            .or_else(|| there().find(|i| named.is_some() && normalise(i) == named));
         let inside = match listed {
-            Some(index) => match in_vault(&vault.root, index) {
+            Some(index) => match floored_in_vault(&vault.root, index) {
                 Some(rel) => vault.root.join(rel),
                 None => return Ok(Place::Memory(index.clone())),
             },
@@ -488,7 +491,7 @@ fn drifted(
     }
     let store = Store::open(data)?;
     // One that is not there, or is a link, is not shown to a model, so it closes nothing.
-    let outside = |f: &&PathBuf| is_folder(f) && in_vault(vault, f).is_none();
+    let outside = |f: &&PathBuf| is_folder(f) && floored_in_vault(vault, f).is_none();
     for folder in indexes.iter().filter(outside) {
         let Some(how) = store.outside_floor(folder)?.1 else {
             continue;

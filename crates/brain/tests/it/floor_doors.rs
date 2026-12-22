@@ -682,3 +682,74 @@ fn a_write_into_a_vault_the_index_does_not_hold_is_not_quoted() {
     });
     assert_eq!(hooked(&h, Some(&low), &["post-write"], &payload), "");
 }
+
+/// The vault walk passes over dot and underscore folders, so no pass sees a floor file in one: a
+/// memory index there has a floor of its own, as one outside the vault has.
+#[test]
+fn a_memory_index_in_a_folder_the_vault_walk_passes_over_has_a_floor_of_its_own() {
+    for rel in [".claude/memory", "_memory", "suppliers/_desk/memory"] {
+        let h = firm();
+        h.put(
+            &format!("{rel}/MEMORY.md"),
+            "- [wombat](wombat.md): the merger\n",
+        );
+        let memory = h.vault.path().canonicalize().unwrap().join(rel);
+        let path = memory.to_str().unwrap();
+        configure(&h, &format!("[session]\nindexes = {}", json!([memory])));
+        let (low, high) = seats(&h);
+        let floors = || person(&h, &["status"]);
+        assert!(started(&h, &low).contains("wombat"), "{rel}");
+        // A file no one accepted closes it to every caller, and status names it.
+        let file = memory.join(".brain-floor.toml");
+        let text = "id = \"f9\"\nmin_tier = \"commercial\"\n";
+        fs::write(&file, text).unwrap();
+        for seat in [&low, &high] {
+            assert!(!started(&h, seat).contains("wombat"), "{rel}: unaccepted");
+        }
+        assert!(floors().contains("is not one you accepted"), "{rel}");
+        let out = floored(&h, &["accept", path], path);
+        assert!(out.status.success(), "{rel}: {}", said(&out));
+        assert!(!floors().contains("floor of"), "{rel}: {}", floors());
+        assert!(!started(&h, &low).contains("wombat"), "{rel}: accepted");
+        assert!(started(&h, &high).contains("wombat"), "{rel}: accepted");
+        // A later edit opens nothing.
+        fs::write(&file, text.replace("commercial", "consumer")).unwrap();
+        assert!(!started(&h, &low).contains("wombat"), "{rel}: loosened");
+        assert!(floors().contains("differs from the one"), "{rel}");
+        // Set by the name it has in the vault, it is the same folder.
+        let out = floored(&h, &["set", rel, "--min-tier", "consumer"], path);
+        assert!(out.status.success(), "{rel}: {}", said(&out));
+        assert!(started(&h, &low).contains("wombat"), "{rel}: set");
+        assert!(!floors().contains("floor of"), "{rel}: {}", floors());
+    }
+}
+
+#[test]
+fn a_memory_index_the_walk_passes_over_is_still_held_to_the_vaults_own_floor() {
+    let h = firm();
+    h.put("_memory/MEMORY.md", "- [wombat](wombat.md): the merger\n");
+    let memory = h.vault.path().canonicalize().unwrap().join("_memory");
+    configure(&h, &format!("[session]\nindexes = {}", json!([memory])));
+    let (low, high) = seats(&h);
+    let out = floored(&h, &["set", ".", "--min-tier", "commercial"], ".");
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(!started(&h, &low).contains("wombat"));
+    assert!(started(&h, &high).contains("wombat"));
+}
+
+#[test]
+fn a_memory_index_is_named_through_a_link_or_in_another_case() {
+    let claude = Claude::new();
+    let listed = claude.memory("-Matters", "- [wombat](wombat.md): the merger\n");
+    let h = indexing(&[&listed]);
+    let path = listed.to_str().unwrap();
+    let alias = tempfile::tempdir().unwrap();
+    let link = alias.path().join("matters");
+    std::os::unix::fs::symlink(&listed, &link).unwrap();
+    let cased = path.replace("-Matters", "-MATTERS");
+    for typed in [link.to_str().unwrap(), &cased] {
+        let out = floored(&h, &["set", typed, "--min-tier", "commercial"], path);
+        assert!(out.status.success(), "{}", said(&out));
+        fs::remove_file(listed.join(".brain-floor.toml")).unwrap();
+    }
+}

@@ -1,7 +1,8 @@
 //! The floors of folders outside the vault that brain shows a model the text of: a memory index
 //! the person named. A floor file there is only a request, as in the vault: the person accepts it
 //! at a terminal and the record holds. A file deleted since leaves the record in force, and one
-//! that asks for anything but the record reads as owner only.
+//! that asks for anything but the record reads as owner only, within the lists of the record. A
+//! folder in the vault that its walk passes over is one of these, since no pass sees its file.
 
 use std::path::Path;
 

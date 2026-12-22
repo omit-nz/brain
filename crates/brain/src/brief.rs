@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use brain_index::Index;
+use brain_index::floors::passed_over;
 use brain_index::sessions::project_name;
 use brain_index::store::{Door, Store, Updating};
 use brain_note::floor::{Caller, Floor, caller_satisfies, floors_enabled};
@@ -50,9 +51,11 @@ enum Opened {
 }
 
 impl Opened {
-    fn get(&mut self, data: &Path) -> anyhow::Result<Option<&Index>> {
+    /// The index, answering as `caller` from the moment it is open.
+    fn get(&mut self, data: &Path, caller: Option<&Caller>) -> anyhow::Result<Option<&Index>> {
         if matches!(self, Opened::No) {
-            *self = match open_index(data) {
+            let applied = |index: Index| index.as_caller(caller).map(|()| index);
+            *self = match open_index(data).and_then(applied) {
                 Ok(index) => Opened::Ready(index),
                 Err(e) if e.is::<Updating>() => Opened::Updating,
                 Err(e) => return Err(e),
@@ -123,7 +126,9 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
     }
     // Read last, so nothing after it can fail the brief once it is marked as said.
     let notice: Option<String> = cx.read("notice", &Value::Null, |env| {
-        Ok((unsaid_notice(&mut opened, &env.data)?, Vec::new()))
+        let caller = env.caller.as_ref();
+        let said = unsaid_notice(&mut opened, &env.data, caller)?;
+        Ok((said, Vec::new()))
     })?;
     Ok(compose(notice, &due, &indexes))
 }
@@ -148,7 +153,11 @@ pub fn first_call(
             Some((folder.join("MEMORY.md").display().to_string(), text))
         })
         .collect();
-    Ok(compose(unsaid_notice(&mut opened, data)?, &due, &indexes))
+    Ok(compose(
+        unsaid_notice(&mut opened, data, caller)?,
+        &due,
+        &indexes,
+    ))
 }
 
 fn due_notes(
@@ -160,7 +169,7 @@ fn due_notes(
     caller: Option<&Caller>,
 ) -> anyhow::Result<Due> {
     // Until a writer has made brain's record there is nothing due, and a hook makes none.
-    let Some(index) = opened.get(data)? else {
+    let Some(index) = opened.get(data, caller)? else {
         return Ok(Due::default());
     };
     // Another vault's due notes are nothing to show; the indexes still are.
@@ -168,7 +177,6 @@ fn due_notes(
         eprintln!("{}", crate::out::terminal(&format!("brain: {e}")));
         return Ok(Due::default());
     }
-    index.as_caller(caller)?;
     let due = index.due(me, by)?;
     let all = due.len();
     // Only what is shown is read into the trace: thousands can be due at once.
@@ -185,8 +193,12 @@ fn due_notes(
 }
 
 /// What brain has to tell a session that it has not told one, marked as told.
-fn unsaid_notice(opened: &mut Opened, data: &Path) -> anyhow::Result<Option<String>> {
-    let Some(index) = opened.get(data)? else {
+fn unsaid_notice(
+    opened: &mut Opened,
+    data: &Path,
+    caller: Option<&Caller>,
+) -> anyhow::Result<Option<String>> {
+    let Some(index) = opened.get(data, caller)? else {
         return Ok(None);
     };
     let unsaid = index.notices(Door::Session)?;
@@ -217,8 +229,18 @@ pub fn in_vault(vault: &Path, folder: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-/// Whether `caller` meets the floor of the memory index folder `folder`: the vault's where the
-/// folder is in it, else the one recorded for it. What cannot be told is not met.
+/// `in_vault` for a folder whose floor file the vault's floors read: none for one in a folder their
+/// walk passes over, which has a floor of its own, as one outside the vault has.
+pub fn floored_in_vault(vault: &Path, folder: &Path) -> Option<PathBuf> {
+    in_vault(vault, folder).filter(|rel| {
+        !rel.components()
+            .any(|part| passed_over(&part.as_os_str().to_string_lossy()))
+    })
+}
+
+/// Whether `caller` meets the floors of the memory index folder `folder`: the vault's where the
+/// folder is in it, and the one recorded for it where the vault's walk does not reach it. What
+/// cannot be told is not met.
 fn meets(
     opened: &mut Opened,
     data: &Path,
@@ -229,13 +251,19 @@ fn meets(
     if !floors_enabled() {
         return true;
     }
-    match in_vault(vault, folder) {
-        // The index the due notes were read from, already applied to `caller`.
-        Some(rel) => opened.get(data).ok().flatten().is_some_and(|index| {
-            index.check(vault).is_ok() && index.sees(&rel_key(&rel.join("MEMORY.md")))
-        }),
-        None => caller_satisfies(&memory_floor(data, folder), caller),
-    }
+    let vaults = in_vault(vault, folder).is_none_or(|rel| {
+        // The index the due notes were read from.
+        opened
+            .get(data, caller)
+            .ok()
+            .flatten()
+            .is_some_and(|index| {
+                index.check(vault).is_ok() && index.sees(&rel_key(&rel.join("MEMORY.md")))
+            })
+    });
+    vaults
+        && (floored_in_vault(vault, folder).is_some()
+            || caller_satisfies(&memory_floor(data, folder), caller))
 }
 
 /// The floor of a memory index folder outside the vault. With no record to read, what was

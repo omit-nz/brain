@@ -168,8 +168,13 @@ thread_local! {
     pub(crate) static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The floor files under `root`. The walk skips what the vault walk skips: dot folders and
-/// underscore folders.
+/// Whether the walk for floor files passes over a folder named `name`, as the vault walk does: a
+/// dot folder or an underscore folder.
+pub fn passed_over(name: &str) -> bool {
+    name.starts_with('.') || name.starts_with('_')
+}
+
+/// The floor files under `root`, but in the folders `passed_over`.
 fn find_floors(root: &Path) -> Found {
     fn walk(dir: &Path, rel: &str, out: &mut Found) {
         match fs::symlink_metadata(dir.join(FILE)) {
@@ -201,7 +206,7 @@ fn find_floors(root: &Path) -> Found {
             }
         };
         for (name, is_dir, path) in entries {
-            if !is_dir || name.starts_with('.') || name.starts_with('_') {
+            if !is_dir || passed_over(&name) {
                 continue;
             }
             let rel = if rel.is_empty() {
