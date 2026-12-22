@@ -13,9 +13,11 @@ use serde_json::Value;
 use crate::Home;
 #[cfg(unix)]
 use crate::connect::script;
-use crate::daemon::{Daemon, fetch, port_of, post_to};
+use crate::daemon::Daemon;
 #[cfg(unix)]
-use crate::daemon::{assert_runs_9_9_9, releases, stderr_with, updating_daemon};
+use crate::daemon::{
+    assert_runs_9_9_9, fetch, port_of, post_to, releases, stderr_with, updating_daemon,
+};
 
 const NOT_RUNNING: &str = "brain is not running; run `brain daemon`, then ask again";
 const OLDER: &str = "brain is running an older release: restart brain";
@@ -107,6 +109,7 @@ fn said(out: &Output) -> String {
 }
 
 /// The launch file the browser was handed, and the code in it.
+#[cfg(unix)]
 fn handed(h: &Home) -> (PathBuf, String) {
     let file = PathBuf::from(calls(h, "calls").trim());
     let page = fs::read_to_string(&file).unwrap();
@@ -163,6 +166,7 @@ impl Fake {
 }
 
 /// A stand in launch file for a fake's `open` answer.
+#[cfg(unix)]
 fn launch_file(h: &Home) -> PathBuf {
     let file = h.user.path().join("open-fake.html");
     fs::write(&file, "a page").unwrap();
@@ -170,6 +174,7 @@ fn launch_file(h: &Home) -> PathBuf {
 }
 
 /// Whether `text` holds a run of 64 hex digits, as a code is.
+#[cfg(unix)]
 fn holds_a_code(text: &str) -> bool {
     text.split(|c: char| !c.is_ascii_hexdigit())
         .any(|run| run.len() >= 64)
