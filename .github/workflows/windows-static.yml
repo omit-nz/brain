@@ -154,6 +154,7 @@ jobs:
       - name: On a Windows without the Visual C++ runtime
         shell: pwsh
         run: |
+          Start-Service docker
           docker run --rm -v "${PWD}\proof:C:\proof" -v "C:\Program Files\Git:C:\git:ro" `
             mcr.microsoft.com/windows/servercore:ltsc2025 C:\git\bin\bash.exe -l C:/proof/inside.sh
           exit $LASTEXITCODE
