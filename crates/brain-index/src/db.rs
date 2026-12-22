@@ -99,15 +99,23 @@ fn connect(path: &Path) -> anyhow::Result<Connection> {
     opened(open_file(path, OpenFlags::default()), path)
 }
 
-/// SQLite's own open of the file at `path`, once it makes the system calls brain answers for it.
-fn open_file(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
+/// Has SQLite make brain's system calls (`brain_platform::shared_memory`), once a process. They
+/// hold for every connection, one another crate opens too, as `traces.db` is.
+///
+/// SQLite writes its table of calls with no lock, so no other thread should be inside SQLite
+/// meanwhile. `brain`'s `main` calls this before it starts a thread or opens a database. A test has
+/// no such `main` and gets it at its first open through `db`: a thread that opened a database some
+/// other way could then read the old call or the new one.
+pub fn install_system_calls() {
     static SYSTEM_CALLS: LazyLock<()> = LazyLock::new(|| {
         for (name, call) in system_calls() {
-            // SAFETY: the default VFS lives as long as the process, `name` is SQLite's own name
-            // for a call of that shape, and no file is open yet to be making it.
+            // SAFETY: a VFS SQLite returns lives as long as the process, and `name` is SQLite's
+            // own name for a call of that shape. In `brain` no other thread is inside SQLite yet.
             let set = unsafe {
                 let vfs = ffi::sqlite3_vfs_find(std::ptr::null());
-                (*vfs)
+                // No VFS: SQLite could not start, and the open that follows meets that itself.
+                let Some(methods) = vfs.as_ref() else { return };
+                methods
                     .xSetSystemCall
                     .map(|set| set(vfs, name.as_ptr(), Some(call)))
             };
@@ -115,14 +123,20 @@ fn open_file(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
         }
     });
     LazyLock::force(&SYSTEM_CALLS);
+}
+
+/// SQLite's own open of the file at `path`, once it makes the system calls brain answers for it.
+fn open_file(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
+    install_system_calls();
     Connection::open_with_flags(path, flags)
 }
 
-/// `result`, an open of `path`, its error naming the file and the system's own error.
+/// `result`, an open of `path`, its error naming the file and the system's last error.
 fn opened(result: rusqlite::Result<Connection>, path: &Path) -> anyhow::Result<Connection> {
-    // A failed open leaves no connection to ask, so this reads what SQLite itself would have.
+    // A failed open leaves no connection to ask, so this is the thread's last error. Closing the
+    // failed handle, or a look by `gone`, may have made a later one: a hint, not SQLite's word.
     let system = std::io::Error::last_os_error().raw_os_error();
-    result.map_err(|e| failed(e, "opening", path, system))
+    result.map_err(|e| failed(e.into(), "opening", path, system))
 }
 
 /// `result`, what `call` gave on `conn`, its error naming the call, the database at `path` and
@@ -133,22 +147,39 @@ pub(crate) fn named<T>(
     call: &str,
     result: rusqlite::Result<T>,
 ) -> anyhow::Result<T> {
-    result.map_err(|e| {
-        // SAFETY: the handle is `conn`'s own, open for as long as `conn` is borrowed.
-        let system = unsafe { ffi::sqlite3_system_errno(conn.handle()) };
-        failed(e, call, path, Some(system))
-    })
+    result.map_err(|e| failed_on(conn, path, call, e.into()))
 }
 
-fn failed(e: rusqlite::Error, call: &str, path: &Path, system: Option<i32>) -> anyhow::Error {
+/// `named`, for an error that may already say more than SQLite's own.
+fn failed_on(conn: &Connection, path: &Path, call: &str, e: anyhow::Error) -> anyhow::Error {
+    // SAFETY: the handle is `conn`'s own, open for as long as `conn` is borrowed.
+    let system = unsafe { ffi::sqlite3_system_errno(conn.handle()) };
+    failed(e, call, path, Some(system))
+}
+
+fn failed(e: anyhow::Error, call: &str, path: &Path, system: Option<i32>) -> anyhow::Error {
     let mut said = format!("{call} {}", path.display());
+    let code = e
+        .downcast_ref::<rusqlite::Error>()
+        .and_then(rusqlite::Error::sqlite_error_code);
     // SQLite keeps the system's error for these two alone; at any other it is an older one.
-    if let (Some(ErrorCode::SystemIoFailure | ErrorCode::CannotOpen), Some(system)) =
-        (e.sqlite_error_code(), system)
+    if let (Some(ErrorCode::SystemIoFailure | ErrorCode::CannotOpen), Some(system)) = (code, system)
     {
         said.push_str(&format!(" (system error {system})"));
     }
-    anyhow::Error::new(e).context(said)
+    e.context(said)
+}
+
+/// The pragmas `open` and `open_current` set.
+fn set_pragmas(conn: &Connection, path: &Path, durability: Durability) -> anyhow::Result<()> {
+    let set = |name: &str, value: &str| {
+        let done = conn.pragma_update(None, name, value);
+        named(conn, path, &format!("PRAGMA {name} on"), done)
+    };
+    set("synchronous", sync_mode(durability))?;
+    set("foreign_keys", "ON")?;
+    // Deleted rows are zeroed, not left in free pages; a database attached later takes this too.
+    set("secure_delete", "ON")
 }
 
 /// What `open` does with a database it has open: pragmas, then the schema brought up to date.
@@ -160,14 +191,7 @@ fn settle(
 ) -> anyhow::Result<Connection> {
     conn.pragma_update(None, "busy_timeout", BUSY_MS as i64)?;
     use_wal(&conn, path)?;
-    let set = |name: &str, value: &str| {
-        let done = conn.pragma_update(None, name, value);
-        named(&conn, path, &format!("PRAGMA {name} on"), done)
-    };
-    set("synchronous", sync_mode(durability))?;
-    set("foreign_keys", "ON")?;
-    // Deleted rows are zeroed, not left in free pages; a database attached later takes this too.
-    set("secure_delete", "ON")?;
+    set_pragmas(&conn, path, durability)?;
     conn.create_scalar_function(
         "brain_stem",
         1,
@@ -176,10 +200,7 @@ fn settle(
     )?;
     let copy = (durability == Durability::Full).then_some(path);
     if let Err(e) = migrate(&mut conn, migrations, copy) {
-        return Err(match e.downcast::<rusqlite::Error>() {
-            Ok(e) => named::<()>(&conn, path, "migrating", Err(e)).unwrap_err(),
-            Err(e) => e.context(format!("migrating {}", path.display())),
-        });
+        return Err(failed_on(&conn, path, "migrating", e));
     }
     if let Some(path) = copy {
         drop_earlier_copies(path)?;
@@ -272,13 +293,7 @@ pub fn open_current(
         result => opened(result, path)?,
     };
     conn.busy_timeout(busy)?;
-    let set = |name: &str, value: &str| {
-        let done = conn.pragma_update(None, name, value);
-        named(&conn, path, &format!("PRAGMA {name} on"), done)
-    };
-    set("synchronous", sync_mode(durability))?;
-    set("foreign_keys", "ON")?;
-    set("secure_delete", "ON")?;
+    set_pragmas(&conn, path, durability)?;
     if Applied::read_at(&conn, path, "main", migrations)?.behind() {
         return Err(crate::store::Updating.into());
     }
@@ -629,9 +644,12 @@ impl Applied {
         schema: &str,
         migrations: &Migrations,
     ) -> anyhow::Result<Applied> {
-        Applied::read(conn, schema, migrations).map_err(|e| match e.downcast::<rusqlite::Error>() {
-            Ok(e) => named::<()>(conn, path, "reading the schema of", Err(e)).unwrap_err(),
-            Err(e) => e,
+        Applied::read(conn, schema, migrations).map_err(|e| {
+            if e.is::<rusqlite::Error>() {
+                failed_on(conn, path, "reading the schema of", e)
+            } else {
+                e
+            }
         })
     }
 

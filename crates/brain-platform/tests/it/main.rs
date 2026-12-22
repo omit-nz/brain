@@ -1133,10 +1133,11 @@ fn a_thread_gate_guard_cannot_cross_threads() {
     assert!(!guard);
 }
 
-/// What cutting a mapped file called `name` to nothing answers, through the call brain gives
+/// What cutting a mapped file called `name` at `at` bytes answers, through the call brain gives
 /// SQLite for it, and what it leaves of the file's 16 bytes.
 #[cfg(windows)]
-fn cut_while_mapped(name: &str) -> (i32, Option<i32>, Vec<u8>) {
+fn cut_while_mapped(name: &str, at: u64) -> (i32, Option<i32>, Vec<u8>) {
+    use std::io::Seek;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::HANDLE;
 
@@ -1147,13 +1148,14 @@ fn cut_while_mapped(name: &str) -> (i32, Option<i32>, Vec<u8>) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(name);
     fs::write(&path, [7u8; 16]).unwrap();
-    let file = fs::File::options()
+    let mut file = fs::File::options()
         .read(true)
         .write(true)
         .open(&path)
         .unwrap();
     // SAFETY: the bytes are never read or written through the mapping.
     let mapped = unsafe { memmap2::MmapMut::map_mut(&file) }.unwrap();
+    file.seek(std::io::SeekFrom::Start(at)).unwrap();
     // SAFETY: `file` is open.
     let answer = unsafe { call(file.as_raw_handle()) };
     let error = std::io::Error::last_os_error().raw_os_error();
@@ -1164,7 +1166,7 @@ fn cut_while_mapped(name: &str) -> (i32, Option<i32>, Vec<u8>) {
 #[cfg(windows)]
 #[test]
 fn a_mapped_shared_memory_file_has_its_header_zeroed() {
-    let (answer, _, left) = cut_while_mapped("brain.db-shm");
+    let (answer, _, left) = cut_while_mapped("brain.db-shm", 0);
     assert_eq!(answer, 1);
     assert_eq!(left, [[0u8; 8], [7u8; 8]].concat());
 }
@@ -1175,7 +1177,18 @@ fn a_mapped_shared_memory_file_has_its_header_zeroed() {
 fn any_other_mapped_file_is_refused_as_windows_does() {
     use windows_sys::Win32::Foundation::ERROR_USER_MAPPED_FILE;
 
-    let (answer, error, left) = cut_while_mapped("brain.db");
+    let (answer, error, left) = cut_while_mapped("brain.db", 0);
+    assert_eq!((answer, error), (0, Some(ERROR_USER_MAPPED_FILE as i32)));
+    assert_eq!(left, [7u8; 16]);
+}
+
+/// A cut further on keeps what is before it, so it is not the start of a new shared memory.
+#[cfg(windows)]
+#[test]
+fn a_mapped_shared_memory_file_cut_past_its_start_is_refused() {
+    use windows_sys::Win32::Foundation::ERROR_USER_MAPPED_FILE;
+
+    let (answer, error, left) = cut_while_mapped("brain.db-shm", 8);
     assert_eq!((answer, error), (0, Some(ERROR_USER_MAPPED_FILE as i32)));
     assert_eq!(left, [7u8; 16]);
 }

@@ -74,3 +74,37 @@ fn an_open_that_fails_names_the_call_the_file_and_the_systems_error() {
     assert!(said.contains(&path.display().to_string()), "{said}");
     assert!(said.contains("(system error "), "{said}");
 }
+
+/// A migration that fails before its first step, at the copy it keeps, says which of the two it was.
+#[test]
+fn a_migration_copy_that_fails_is_still_named() {
+    const NEXT: &Migrations = &Migrations {
+        namespace: "opening_test",
+        steps: &[
+            ("0001", "CREATE TABLE heron_sightings (place TEXT)"),
+            ("0002", "CREATE TABLE otter_sightings (place TEXT)"),
+        ],
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("torn.db");
+    let conn = db::open(&path, STEPS, Durability::Full).unwrap();
+    conn.execute("INSERT INTO heron_sightings VALUES ('the mill pond')", [])
+        .unwrap();
+    let number = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, u32>(0)).unwrap() as usize;
+    let size = number("PRAGMA page_size");
+    let page = number("SELECT rootpage FROM sqlite_master WHERE name = 'heron_sightings'");
+    drop(conn);
+    // The table's one page is overwritten: the steps run still read, and the copy, which reads
+    // every page, does not.
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[(page - 1) * size..page * size].fill(0xff);
+    std::fs::write(&path, bytes).unwrap();
+
+    let said = format!("{:#}", db::open(&path, NEXT, Durability::Full).unwrap_err());
+    let at = path.display();
+    assert!(said.starts_with(&format!("migrating {at}: ")), "{said}");
+    assert!(
+        said.contains(&format!("copying {at} before changing it")),
+        "{said}"
+    );
+}
