@@ -1,0 +1,192 @@
+name: windows-update-proof
+
+# Temporary, and never merged: a Windows machine on a published release updates to v0.13.1, brain
+# starts there and the same search finds the same note. It reads releases and changes none.
+
+on:
+  push:
+    branches: [test/windows-update-proof]
+
+permissions:
+  contents: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  TARGET: x86_64-pc-windows-msvc
+  EXE: brain.exe
+  TO: 0.13.1
+
+jobs:
+  update:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: A, 0.13.0 then brain update
+            from: 0.13.0
+            hops: 0.13.1
+          - name: B, 0.11.1 then brain update
+            from: 0.11.1
+            hops: 0.13.1
+          # The same minor comes first, so this one takes two updates.
+          - name: C, 0.11.0 then brain update twice
+            from: 0.11.0
+            hops: 0.11.1 0.13.1
+          # From folders, not GitHub: 0.11.1 with no Windows file, then no 0.11.1 at all.
+          - name: C second run, 0.11.0 with no Windows file for 0.11.1
+            from: 0.11.0
+            hops: ""
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      FROM: ${{ matrix.from }}
+      HOPS: ${{ matrix.hops }}
+    steps:
+      - name: What the runner has of the Visual C++ runtime
+        shell: pwsh
+        run: |
+          Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64' -ErrorAction SilentlyContinue |
+            Format-List Installed, Version
+          foreach ($n in 'msvcp140', 'msvcp140_1', 'vcruntime140', 'vcruntime140_1') {
+            $f = "$env:SystemRoot\System32\$n.dll"
+            if (Test-Path $f) { "$f $((Get-Item $f).VersionInfo.FileVersion)" } else { "$f is not there" }
+          }
+
+      - name: Shared steps
+        run: |
+          cat >"$RUNNER_TEMP/lib.sh" <<'LIB'
+          work=$(cygpath -m "$RUNNER_TEMP")/proof
+          export BRAIN_HOME="$work/home"
+          current="$work/home/data/bin/brain-current"
+          brain="$current/$EXE"
+          fail() { echo "FAIL: $*" >&2; exit 1; }
+          # fetch <version> <target>: the published archive, checked against its release's sums.
+          fetch() {
+            mkdir -p "$work/dl/$1"
+            (
+              cd "$work/dl/$1"
+              gh release download "v$1" --clobber -p "brain-$1-$2.tar.gz" -p SHA256SUMS
+              grep -F "brain-$1-$2.tar.gz" SHA256SUMS | sha256sum -c -
+            )
+          }
+          is_version() {
+            local v
+            v=$("$brain" --version) || fail "brain does not start"
+            echo "$v"
+            [[ $v == "brain $1 "* ]] || fail "expected $1"
+          }
+          # finds <path> <words>: a search for the words returns the note; prints its id.
+          finds() {
+            local note=$1 found
+            shift
+            found=$("$brain" search "$@" --json) || fail "search failed"
+            jq -er --arg p "$note" '.hits[] | select(.path == $p) | .id' <<<"$found" | tr -d '\r' ||
+              fail "a search for '$*' did not return $note: $found"
+          }
+          LIB
+
+      - name: v0.13.1 is published with a Windows file
+        run: |
+          gh api "repos/$GH_REPO/releases/tags/v$TO" --jq '.tag_name, .published_at, .assets[].name' |
+            tee "$RUNNER_TEMP/release.txt"
+          grep -qx "brain-$TO-$TARGET.tar.gz" "$RUNNER_TEMP/release.txt"
+
+      - name: Install the published archive where brain install-dir says
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          mkdir -p "$work/home/config" "$work/vault" "$work/unpacked"
+          fetch "$FROM" "$TARGET"
+          cd "$work/unpacked"
+          tar -xzf "../dl/$FROM/brain-$FROM-$TARGET.tar.gz"
+          ls -R "brain-$FROM"
+          dest=$(cygpath -m "$("./brain-$FROM/$EXE" install-dir)")
+          echo "install-dir: $dest"
+          [ "$dest" = "$current" ] || fail "expected $current"
+          mkdir -p "$(dirname "$dest")"
+          mv "brain-$FROM" "$dest"
+          is_version "$FROM"
+
+      - name: Before, index a made up vault and search it
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          printf "vault = '%s'\nme = 'ci'\n" "$work/vault" >"$work/home/config/config.toml"
+          printf -- '---\ndate: 2026-01-01\n---\nThe spare key is under the blue pot.\n' >"$work/vault/spare-key.md"
+          # A test's counts are nobody's use of brain.
+          "$brain" usage off
+          "$brain" index | tee "$work/index.txt"
+          grep -q '^1 embedded, 0 failed, 0 pending' "$work/index.txt" || fail "the note was not embedded"
+          finds spare-key.md spare key | tee "$work/id.txt"
+
+      - name: brain update, from the published releases
+        if: matrix.hops != ''
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          echo "GitHub API calls left to this address: $(curl -fsS https://api.github.com/rate_limit | jq -c .resources.core || true)"
+          for to in $HOPS; do
+            echo "== expecting $to"
+            "$brain" update --check
+            "$brain" update || fail "brain update exited $?"
+            ls -la "$current" "$current/.."
+            is_version "$to"
+            [ "$(finds spare-key.md spare key)" = "$(cat "$work/id.txt")" ] || fail "the note's id changed"
+            echo "$to finds the note under the same id"
+          done
+
+      - name: brain update, with 0.11.1 listed but its Windows file missing
+        if: matrix.hops == ''
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          fetch 0.11.1 x86_64-unknown-linux-gnu
+          fetch 0.11.1 aarch64-apple-darwin
+          fetch "$TO" "$TARGET"
+          mkdir -p "$work/listed" "$work/unlisted"
+          cp "$work"/dl/0.11.1/*.tar.gz "$work/dl/$TO"/*.tar.gz "$work/listed/"
+          cp "$work/dl/$TO"/*.tar.gz "$work/unlisted/"
+          ls "$work/listed"
+          "$brain" update --check --from-dir "$work/listed" || echo "check exited $?"
+          # Recorded, not judged: this step says what happens.
+          code=0
+          "$brain" update --from-dir "$work/listed" || code=$?
+          echo "RESULT: brain update exited $code and left $("$brain" --version)"
+          finds spare-key.md spare key
+
+      - name: brain update, with no 0.11.1 release at all
+        if: matrix.hops == ''
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          ls "$work/unlisted"
+          "$brain" update --check --from-dir "$work/unlisted"
+          "$brain" update --from-dir "$work/unlisted" || fail "brain update exited $?"
+          ls -la "$current" "$current/.."
+
+      - name: After, 0.13.1 indexes, searches and runs its daemon
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          is_version "$TO"
+          [ "$(finds spare-key.md spare key)" = "$(cat "$work/id.txt")" ] || fail "the note's id changed"
+          printf 'The boiler manual is in the hall drawer.\n' >"$work/vault/boiler.md"
+          "$brain" index | tee "$work/index.txt"
+          grep -q '^[1-9][0-9]* embedded, 0 failed, 0 pending' "$work/index.txt" || fail "0.13.1 did not embed"
+          finds boiler.md boiler manual
+          "$brain" status
+
+          "$brain" daemon >"$work/daemon.log" 2>&1 &
+          daemon=$!
+          trap 'kill $daemon 2>/dev/null || true; echo "== daemon log"; cat "$work/daemon.log"' EXIT
+          printf 'The ladder is behind the garden shed.\n' >"$work/vault/ladder.md"
+          for _ in $(seq 60); do
+            kill -0 "$daemon" 2>/dev/null || fail "the daemon stopped"
+            if (finds ladder.md garden ladder) 2>/dev/null; then seen=1; break; fi
+            sleep 2
+          done
+          [ -n "${seen:-}" ] || fail "the daemon did not index a new note within two minutes"
+          if command -v pwsh >/dev/null; then
+            pwsh -NoProfile -Command "Get-Process brain | ForEach-Object { \$_.Modules } | Where-Object { \$_.ModuleName -match 'msvcp140|vcruntime140|onnxruntime' } | ForEach-Object { \$_.FileName } | Sort-Object -Unique" || true
+          fi
+          [ "$(finds spare-key.md spare key)" = "$(cat "$work/id.txt")" ] || fail "the note's id changed"
+          echo "PASS: $("$brain" --version) starts, indexes, and finds the note first indexed by $FROM"

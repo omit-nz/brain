@@ -2,6 +2,8 @@ name: ci
 
 on:
   push:
+    # This branch runs windows-update-proof.yml alone.
+    branches-ignore: [test/windows-update-proof]
   pull_request:
 
 permissions:
