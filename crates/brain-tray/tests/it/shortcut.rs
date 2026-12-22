@@ -33,16 +33,26 @@ fn a_taken_shortcut_is_said_once_and_the_menu_item_still_marks() {
     assert_eq!(said(&tray), 1, "after the next read");
 }
 
-/// The next face the icon is told to show.
-fn face(tray: &mut Tray) -> Face {
+/// Asks `next` again and again, a short sleep apart, until it has an answer.
+#[track_caller]
+fn wait<T>(tray: &mut Tray, mut next: impl FnMut(&mut Tray) -> Option<T>) -> T {
     let end = Instant::now() + Duration::from_secs(10);
     while Instant::now() < end {
-        match tray.tick() {
-            Step::Face(face) => return face,
-            _ => std::thread::sleep(Duration::from_millis(5)),
+        if let Some(got) = next(tray) {
+            return got;
         }
+        std::thread::sleep(Duration::from_millis(5));
     }
-    panic!("the icon never changed");
+    panic!("it never came");
+}
+
+/// The next face the icon is told to show.
+#[track_caller]
+fn face(tray: &mut Tray) -> Face {
+    wait(tray, |tray| match tray.tick() {
+        Step::Face(face) => Some(face),
+        _ => None,
+    })
 }
 
 #[test]
@@ -82,16 +92,9 @@ fn a_session_with_no_shortcut_says_so_once() {
 }
 
 /// Ticks until `done`, and returns the last step.
+#[track_caller]
 fn until(tray: &mut Tray, done: impl Fn(&Step) -> bool) -> Step {
-    let end = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < end {
-        let step = tray.tick();
-        if done(&step) {
-            return step;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    panic!("it never came");
+    wait(tray, |tray| Some(tray.tick()).filter(&done))
 }
 
 /// A double tap is one mark.
@@ -230,20 +233,19 @@ fn the_shortcut_is_wanted_only_while_screen_context_is_on() {
 }
 
 /// Turns of the event loop with a stand-in for the system's key, until one shows a menu.
+#[track_caller]
 fn next_menu(tray: &mut Tray, key: &mut Key<()>, asked: &mut usize) -> String {
-    let end = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < end {
+    wait(tray, |tray| {
         let step = tray.tick();
         let step = follow(key, tray, step, || {
             *asked += 1;
             (Shortcut::Taken, None)
         });
-        if let Step::Show(menu) = step {
-            return format!("{menu:?}");
+        match step {
+            Step::Show(menu) => Some(format!("{menu:?}")),
+            _ => None,
         }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    panic!("no menu was shown");
+    })
 }
 
 #[test]
