@@ -97,6 +97,21 @@ impl Default for Layout {
 }
 
 impl Layout {
+    /// Whether the walk leaves out `rel`, for itself or for a folder it is in, going by its path
+    /// alone. `is_dir` says whether `rel` is a folder.
+    pub fn leaves_out(&self, rel: &Path, is_dir: bool) -> bool {
+        let mut at = PathBuf::new();
+        let mut parts = rel.components().peekable();
+        while let Some(part) = parts.next() {
+            at.push(part);
+            let name = part.as_os_str().to_string_lossy();
+            if hidden(self, &at, &name, is_dir || parts.peek().is_some()) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Where `rel` sits. Folder names match in any case: macOS and Windows disks ignore case, so
     /// `Private/` is the private folder there, and folding everywhere errs towards private.
     pub fn place(&self, rel: &Path) -> Place {
@@ -193,16 +208,7 @@ impl Vault {
 
     /// Whether the walk would yield the file at `rel`, going by its path alone.
     pub fn walks(&self, rel: &Path) -> bool {
-        let mut at = PathBuf::new();
-        let mut parts = rel.components().peekable();
-        while let Some(part) = parts.next() {
-            at.push(part);
-            let name = part.as_os_str().to_string_lossy();
-            if hidden(&self.layout, &at, &name, parts.peek().is_some()) {
-                return false;
-            }
-        }
-        rel.extension().is_some_and(|e| e == "md")
+        !self.layout.leaves_out(rel, false) && rel.extension().is_some_and(|e| e == "md")
     }
 
     /// The note's text, refusing a path that leaves the vault or passes through a link, a file

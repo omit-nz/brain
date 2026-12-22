@@ -578,3 +578,74 @@ fn a_long_sed_script_option_leaves_every_operand_a_file() {
         &["sed -i --expression s/a/b/ --expression s/c/d/ /tmp/a"],
     );
 }
+
+#[test]
+fn a_folder_the_walk_of_the_vault_skips_is_open() {
+    for path in ["_ops/a.md", "x/_drafts/a.md", ".cache/a.md", "x/.a.md"] {
+        let path = format!("{VAULT}/{path}");
+        assert_eq!(file("Write", &path, false), Decision::Pass, "{path}");
+    }
+    for path in ["x/a.md", "_a.md", "x/_a.md"] {
+        let path = format!("{VAULT}/{path}");
+        assert_eq!(
+            file("Write", &path, false),
+            Decision::Deny(Kind::Vault),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        file("Edit", &format!("{MEM}/_index_feedback.md"), true),
+        Decision::Deny(Kind::Memory)
+    );
+}
+
+#[test]
+fn a_shell_write_under_a_folder_the_walk_skips_passes() {
+    shell(
+        SHOP,
+        &["echo x > @V/x/a.md", "echo x > @M/_index_feedback.md"],
+        &[
+            "echo x > @V/_ops/a.md",
+            "echo x > @V/x/_drafts/a.md",
+            "mkdir @V/_ops",
+            "cp /tmp/a.md @V/_ops/",
+            "rm -r @V/x/_drafts",
+        ],
+    );
+}
+
+#[test]
+fn a_skipped_folder_of_the_vault_is_judged_where_it_leads() {
+    let guard = Guard::new(
+        Path::new(HOME),
+        Some(Path::new(VAULT)),
+        None,
+        &[Path::new("notes/_kept")],
+        &[] as &[&Path],
+    );
+    let through = |p: &str| {
+        p.replace("/_ops/link", "/x")
+            .replace("/y/link", "/_ops")
+            .replace("/z/link", "/_kept")
+    };
+    let write = |path: &str| {
+        let payload = json!({"tool_name": "Write", "tool_input": {"file_path": path}});
+        decide(&guard, &payload.to_string(), |_| false, through)
+    };
+    let deny = Decision::Deny;
+    assert_eq!(write("/home/pat/notes/_ops/link/a.md"), deny(Kind::Vault));
+    assert_eq!(write("/home/pat/notes/y/link/a.md"), Decision::Pass);
+    // A folder the config names is kept whatever its name.
+    assert_eq!(write("/home/pat/notes/_kept/a.md"), deny(Kind::Folder));
+    assert_eq!(write("/home/pat/notes/z/link/a.md"), deny(Kind::Folder));
+    // So is a memory folder, in a vault that is the home folder.
+    let guard = Guard::new(
+        Path::new(HOME),
+        Some(Path::new(HOME)),
+        None,
+        &[] as &[&Path],
+        &[] as &[&Path],
+    );
+    let index = json!({ "file_path": format!("{MEM}/_index_feedback.md") });
+    assert_eq!(run(&guard, "Edit", index, SHOP, true), deny(Kind::Memory));
+}

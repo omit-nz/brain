@@ -2,7 +2,8 @@
 //! happens. A memory folder is `<root>/<project>/memory`, where the root is `projects` in a Claude
 //! Code config folder directly in home (`~/.claude`, `~/.claude-<name>`) or the projects folder
 //! brain follows. The vault and any more folders come from the config. There is no way to switch
-//! it off: the config only names more folders and the paths inside them that stay open.
+//! it off: the config only names more folders and the paths inside them that stay open. What the
+//! walk of the vault skips (dot files, dot and underscore folders) is not kept, and is open.
 //!
 //! A new file is refused, and so is an edit of a memory index (`MEMORY.md`, or a name that starts
 //! with `_`). Any other `Edit`, and a `Write` over a file that exists, pass: a correction is never
@@ -13,6 +14,7 @@ mod shell;
 
 use std::path::Path;
 
+use brain_note::Layout;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -90,12 +92,19 @@ impl Guard {
         if names().any(|p| self.except.iter().any(|f| below(p, f).is_some())) {
             return None;
         }
-        names().find_map(|p| self.kind_of(p))
+        // The file system's name for it, when that is in the vault, says whether brain keeps it.
+        let in_vault = |p| self.vault.iter().find_map(|f| below(p, f));
+        let open = names()
+            .filter_map(in_vault)
+            .next_back()
+            .is_some_and(skipped);
+        names().find_map(|p| self.kind_of(p, open))
     }
 
-    fn kind_of(&self, path: &str) -> Option<Kind> {
+    /// `open` says the path is one the walk of the vault skips, so the vault does not keep it.
+    fn kind_of(&self, path: &str, open: bool) -> Option<Kind> {
         let under = |folders: &[String]| folders.iter().any(|f| below(path, f).is_some());
-        if under(&self.vault) {
+        if !open && under(&self.vault) {
             return Some(Kind::Vault);
         }
         // What is below a projects root: `<project>/memory`, and anything inside it.
@@ -123,6 +132,14 @@ fn below<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
         "" => Some(""),
         rest => rest.strip_prefix('/'),
     }
+}
+
+/// Whether the walk of the vault skips a path in it. A name that is no note's (`_ops`) is taken for
+/// a folder: the walk reads no other file either.
+fn skipped(rel: &str) -> bool {
+    let rel = Path::new(rel);
+    let folder = rel.extension().is_none_or(|e| e != "md");
+    Layout::default().leaves_out(rel, folder)
 }
 
 /// Whether a path in a memory folder is one of its indexes: `MEMORY.md`, or a file brain moved
