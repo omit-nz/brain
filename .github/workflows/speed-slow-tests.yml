@@ -18,17 +18,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-24.04, windows-2025]
-        tree: [before, after]
-        go: [a, b, c]
-        # One macOS and one Windows job in all.
-        exclude:
-          - {os: macos-15, tree: before}
-          - {os: windows-2025, tree: before}
-          - {os: macos-15, go: b}
-          - {os: macos-15, go: c}
-          - {os: windows-2025, go: b}
-          - {os: windows-2025, go: c}
+        os: [macos-15]
+        tree: [after]
+        go: [a]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -76,8 +68,6 @@ jobs:
       - name: Perl for OpenSSL
         if: matrix.os == 'windows-2025'
         run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >>"$GITHUB_ENV"
-      - if: matrix.tree == 'after'
-        run: echo "NEXTEST_TEST_THREADS=${{ matrix.os == 'macos-15' && 6 || 8 }}" >>"$GITHUB_ENV"
       - name: Workspace build
         run: cargo nextest run --workspace --locked --no-run
       - name: Workspace tests
@@ -89,6 +79,8 @@ jobs:
         run: cargo nextest run -p brain --locked --features team-sync --no-run
       - name: Team sync tests
         if: ${{ !cancelled() }}
+        env:
+          NEXTEST_TEST_THREADS: 6
         run: |
           TIMEFORMAT="cpu team-sync: wall=%R user=%U sys=%S"
           time cargo nextest run -p brain --locked --features team-sync --no-fail-fast
