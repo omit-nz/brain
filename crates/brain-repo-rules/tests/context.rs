@@ -223,12 +223,11 @@ fn input_faults(root: &Path) -> Vec<String> {
 }
 
 /// The crates a process's router line lists after its page, sorted; none where the line is not
-/// `, loaded with ` and whole names in backticks.
+/// `, loaded with `, whole names in backticks and a full stop.
 fn crate_list(line: &str) -> Option<Vec<&str>> {
     let list = line.strip_prefix(", loaded with ")?;
     let mut names: Vec<&str> = list
-        .strip_suffix('.')
-        .unwrap_or(list)
+        .strip_suffix('.')?
         .split(", ")
         .map(|name| name.strip_prefix('`')?.strip_suffix('`'))
         .collect::<Option<_>>()?;
@@ -729,7 +728,7 @@ fn a_fenced_example_is_no_heading_and_no_import() {
             dir.path().join("crates/brain-b/CONTEXT.md"),
             "## Outputs\n\nx\n",
             &format!(
-                "## Outputs\n\n{fence}md\n{inside}\n## Not a heading\n@gone.md\n{fence}\n\nx\n"
+                "## Outputs\n\n---\n\n{fence} @gone.md\n{inside}\n## Not a heading\n@gone.md\n{fence}\n\nx\n"
             ),
         );
         let shared: [(&str, &[&str]); 1] = [("Shared rule", &["brain-a", "brain-b"])];
@@ -740,6 +739,13 @@ fn a_fenced_example_is_no_heading_and_no_import() {
             "{fence}"
         );
     }
+    holds(router_faults, |root| {
+        edit(
+            root.join("crates/brain-b/CONTEXT.md"),
+            "@../../processes/shared.md",
+            "```\n@../../processes/shared.md\n```",
+        )
+    });
 }
 
 #[test]
@@ -749,6 +755,8 @@ fn only_a_contract_imports_and_only_a_page_of_processes() {
         let dir = fixture();
         fs::write(dir.path().join("README.md"), "x\n").unwrap();
         fs::write(dir.path().join("processes/more.txt"), "x\n").unwrap();
+        fs::write(dir.path().join("processes/more.md"), "x\n").unwrap();
+        fs::write(dir.path().join("crates/brain-b/more.md"), "x\n").unwrap();
         let p = dir.path().join(file);
         fs::write(&p, format!("{}\n{line}\n", read(&p).unwrap())).unwrap();
         loaded_faults(dir.path(), &shared)
@@ -758,6 +766,11 @@ fn only_a_contract_imports_and_only_a_page_of_processes() {
         ("processes/shared.md", "See @../README.md for more."),
         ("ARCHITECTURE.md", "@README.md"),
         ("crates/brain-b/CONTEXT.md", "@../../README.md"),
+        ("crates/brain-b/CONTEXT.md", "@more.md"),
+        (
+            "crates/brain-b/CONTEXT.md",
+            "See @../../processes/more.md for more.",
+        ),
         ("crates/brain-b/CONTEXT.md", "@../../processes/../README.md"),
         ("crates/brain-b/CONTEXT.md", "@../../processes/more.txt"),
         (
@@ -768,7 +781,7 @@ fn only_a_contract_imports_and_only_a_page_of_processes() {
         assert_ne!(planted(file, line), Vec::<String>::new(), "{file}: {line}");
     }
     for file in ["processes/shared.md", "crates/brain-b/CONTEXT.md"] {
-        let line = "A package is `@scope/name`, and mail goes to a@b.example.";
+        let line = "Run `npm i @scope/name`, and mail goes to a@b.example.";
         assert_eq!(planted(file, line), Vec::<String>::new(), "{file}");
     }
 }
@@ -835,12 +848,17 @@ fn a_second_process_line_that_is_malformed_is_a_fault() {
 
 #[test]
 fn a_process_line_lists_whole_crate_names_only() {
-    for list in ["`brain-a`, `brain-b.", "`brain-a` `brain-b`."] {
+    for list in [
+        "loaded with `brain-a`, `brain-b.",
+        "loaded with `brain-a` `brain-b`.",
+        "loaded with `brain-a`, `brain-b`",
+        "read by `brain-a`, `brain-b`.",
+    ] {
         holds(router_faults, |root| {
             edit(
                 root.join("ARCHITECTURE.md"),
                 "loaded with `brain-a`, `brain-b`.",
-                &format!("loaded with {list}"),
+                list,
             )
         });
     }
