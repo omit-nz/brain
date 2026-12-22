@@ -552,6 +552,15 @@ fn an_evicted_note_is_left_out_and_said_to_be_unchecked() {
 }
 
 #[test]
+fn an_empty_evicted_name_evicts_nothing() {
+    let h = kept();
+    let mut m = Mcp::start_with(&h, &[("BRAIN_TEST_EVICTED", "")]);
+    let (said, _) = m.text("list_notes", json!({}));
+    assert_eq!(said.lines().count(), 4, "{said}");
+    assert!(!said.contains("not checked"), "{said}");
+}
+
+#[test]
 fn a_folder_of_evicted_notes_is_not_refused() {
     let h = kept();
     let mut m = Mcp::start_with(&h, &[("BRAIN_TEST_EVICTED", "wheel.md")]);

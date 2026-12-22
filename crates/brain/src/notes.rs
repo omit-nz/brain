@@ -151,7 +151,8 @@ fn here(vault: &Vault, path: &Path) -> bool {
         return true;
     };
     let faked = cfg!(debug_assertions)
-        && std::env::var_os("BRAIN_TEST_EVICTED").is_some_and(|name| path.ends_with(name));
+        && std::env::var_os("BRAIN_TEST_EVICTED")
+            .is_some_and(|name| !name.is_empty() && path.ends_with(name));
     !faked && on_disk(&path)
 }
 
