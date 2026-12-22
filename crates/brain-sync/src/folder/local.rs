@@ -35,33 +35,13 @@ pub fn local_changes(
             left_out: Vec::new(),
         });
     }
-    let rows: BTreeMap<String, FileRow> = files
-        .into_iter()
-        .map(|row| (row.path.clone(), row))
-        .collect();
-    let pending: HashSet<[u8; 32]> = rows
-        .values()
-        .filter(|r| !r.written && r.version > 0 && is_gone(&shared, &r.path))
-        .flat_map(|r| [Some(r.body_hash), r.replaces_hash])
-        .flatten()
-        .collect();
-
     let mut changes = Vec::new();
     let mut left_out = Vec::new();
     let mut seen = HashSet::new();
     let mut new = Vec::new();
     let walk: Vec<Entry> = Vault::open(&shared.at)?.walk().collect();
-    let on_disk: HashSet<String> = walk
-        .iter()
-        .map(|entry| match entry {
-            Entry::Note { rel, .. } | Entry::Skipped { rel, .. } => key(rel),
-        })
-        .collect();
-    let mut spelled: HashMap<String, Vec<&FileRow>> = HashMap::new();
-    for row in rows.values() {
-        spelled.entry(composed(&row.path)).or_default().push(row);
-    }
-    for entry in walk {
+    for (entry, row) in rows_of(&files, walk) {
+        seen.extend(row.map(|row| row.file));
         let rel = match entry {
             Entry::Note { rel, .. } => rel,
             Entry::Skipped { rel, why } => {
@@ -70,16 +50,12 @@ pub fn local_changes(
                     Skip::TooLarge(_) => Why::Excluded(Excluded::TooLarge),
                     _ => Why::Unreadable,
                 };
-                let held = row_of(&rows, &spelled, &on_disk, &seen, &key(&rel));
-                seen.extend(held.map(|row| row.file));
                 left_out.push(LeftOut { path: rel, why });
                 continue;
             }
         };
         let path = key(&rel);
         let in_vault = in_vault(&shared, &path);
-        let row = row_of(&rows, &spelled, &on_disk, &seen, &path);
-        seen.extend(row.map(|row| row.file));
         let Ok(body) = fs::read(shared.at.join(&rel)) else {
             left_out.push(LeftOut {
                 path: rel,
@@ -122,37 +98,29 @@ pub fn local_changes(
                 actor,
             }),
             Some(_) => {}
-            // A file a pass renamed, or found renamed, and died before recording: the next apply
-            // settles it.
-            None if pending.contains(&sha(&body)) => {}
             None => new.push((path, body, actor)),
         }
     }
 
-    let folded: HashSet<String> = new.iter().map(|(path, ..)| fold(path)).collect();
-    let gone: Vec<&FileRow> = rows
-        .values()
-        .filter(|row| row.written && row.version > 0 && !seen.contains(&row.file))
-        .filter(|row| folded.contains(&fold(&row.path)) || is_gone(&shared, &row.path))
+    let unseen = files.iter().filter(|row| !seen.contains(&row.file));
+    let texts: Vec<_> = new
+        .iter()
+        .map(|(path, body, _)| (path.clone(), sha(body)))
         .collect();
+    let (missing, renamed) = renames(&shared, unseen, &texts);
+    let (gone, unwritten): (Vec<_>, Vec<_>) = missing.into_iter().partition(|row| row.written);
+    // A file a pass renamed, or found renamed, and died before recording: the next apply settles it.
+    let pending: HashSet<_> = unwritten.into_iter().flat_map(texts_here).collect();
+    new.retain(|(_, body, _)| !pending.contains(&sha(body)));
 
     if gone.len() > 1 && fs::read_dir(&shared.at)?.next().is_none() {
         return Err(FolderError::Away);
     }
 
-    // A move only where one file of a body went and one of it appeared.
-    let mut went: HashMap<[u8; 32], u32> = HashMap::new();
-    for row in &gone {
-        *went.entry(row.body_hash).or_default() += 1;
-    }
-    let mut came: HashMap<[u8; 32], u32> = HashMap::new();
-    for (_, body, _) in &new {
-        *came.entry(sha(body)).or_default() += 1;
-    }
-    let mut moved: HashMap<[u8; 32], &FileRow> = HashMap::new();
+    let mut moved: HashMap<&str, &FileRow> = HashMap::new();
     for row in gone {
-        if went[&row.body_hash] == 1 && came.get(&row.body_hash) == Some(&1) {
-            moved.insert(row.body_hash, row);
+        if let Some(to) = renamed.get(&row.file) {
+            moved.insert(to, row);
         } else {
             // A removed or archived note leaves no copy of its text behind.
             state.clear_merge_base(log, row.file)?;
@@ -167,7 +135,7 @@ pub fn local_changes(
         }
     }
     for (path, body, actor) in new {
-        let from = moved.get(&sha(&body));
+        let from = moved.get(path.as_str());
         changes.push(Local {
             file: match from {
                 Some(row) => row.file,
@@ -185,17 +153,85 @@ pub fn local_changes(
     Ok(Changed { changes, left_out })
 }
 
+/// Each entry of a walk of the whole folder with the row its file has, none for a new file.
+pub(super) fn rows_of<'a>(
+    rows: impl IntoIterator<Item = &'a FileRow>,
+    walk: Vec<Entry>,
+) -> Vec<(Entry, Option<&'a FileRow>)> {
+    let rows: BTreeMap<String, &FileRow> = rows
+        .into_iter()
+        .map(|row| (row.path.clone(), row))
+        .collect();
+    let mut spelled: HashMap<String, Vec<&FileRow>> = HashMap::new();
+    for row in rows.values() {
+        spelled.entry(composed(&row.path)).or_default().push(row);
+    }
+    let path = |entry: &Entry| match entry {
+        Entry::Note { rel, .. } | Entry::Skipped { rel, .. } => key(rel),
+    };
+    let on_disk: HashSet<String> = walk.iter().map(path).collect();
+    let mut taken = HashSet::new();
+    walk.into_iter()
+        .map(|entry| {
+            let row = row_of(&rows, &spelled, &on_disk, &taken, &path(&entry));
+            taken.extend(row.map(|row| row.file));
+            (entry, row)
+        })
+        .collect()
+}
+
+/// The texts a file of `row` may hold here with no edit. A new file whose write a death or a
+/// refusal stopped was never on this disk, so no file here is known to be it.
+fn texts_here(row: &FileRow) -> HashSet<[u8; 32]> {
+    let replaced = row.replaces_hash.filter(|_| !row.written);
+    let held = (row.written || replaced.is_some()).then_some(row.body_hash);
+    held.into_iter().chain(replaced).collect()
+}
+
+/// What the person renamed, the one rule for a pull and a send. `unseen` are the rows no file of
+/// the disk has, and `new` the files no row has, each with its text. Returns the rows whose file is
+/// missing, and where each of them that was renamed is now: a move only where one file of a text
+/// went and one of it appeared. An empty text tells no file from another.
+pub(super) fn renames<'a>(
+    shared: &Shared,
+    unseen: impl Iterator<Item = &'a FileRow>,
+    new: &[(String, [u8; 32])],
+) -> (Vec<&'a FileRow>, HashMap<Id, String>) {
+    let folded: HashSet<String> = new.iter().map(|(path, _)| fold(path)).collect();
+    let missing: Vec<&FileRow> = unseen
+        .filter(|row| row.version > 0)
+        .filter(|row| folded.contains(&fold(&row.path)) || is_gone(shared, &row.path))
+        .collect();
+    let mut went: HashMap<[u8; 32], u32> = HashMap::new();
+    for text in missing.iter().flat_map(|row| texts_here(row)) {
+        *went.entry(text).or_default() += 1;
+    }
+    let mut renamed = HashMap::new();
+    for row in &missing {
+        let texts = texts_here(row);
+        let mut found = new
+            .iter()
+            .filter(|(_, text)| texts.contains(text) && *text != sha(b""));
+        if let (Some((path, text)), None) = (found.next(), found.next())
+            && went[text] == 1
+        {
+            renamed.insert(row.file, path.clone());
+        }
+    }
+    (missing, renamed)
+}
+
 /// The row of the file spelled `path`. A disk may hand a name back in another Unicode form, so a
 /// row of that form answers when the disk holds no file of its own spelling. A disk that keeps both
 /// forms holds two files, and the second is a new one.
 fn row_of<'a>(
-    rows: &'a BTreeMap<String, FileRow>,
+    rows: &BTreeMap<String, &'a FileRow>,
     spelled: &HashMap<String, Vec<&'a FileRow>>,
     on_disk: &HashSet<String>,
     taken: &HashSet<Id>,
     path: &str,
 ) -> Option<&'a FileRow> {
-    rows.get(path).or_else(|| {
+    rows.get(path).copied().or_else(|| {
         spelled
             .get(&composed(path))?
             .iter()
@@ -216,7 +252,7 @@ fn log_of(state: &State, shared: &Shared) -> Result<Id, FolderError> {
 
 /// Only a file that is certainly not there is a delete: one that cannot be looked at, or that
 /// sits behind a link, is still the person's.
-pub(super) fn is_gone(shared: &Shared, path: &str) -> bool {
+fn is_gone(shared: &Shared, path: &str) -> bool {
     let mut at = shared.at.clone();
     for part in path.split('/') {
         at.push(part);
@@ -256,8 +292,8 @@ mod tests {
             origin: Origin::Received,
             written: true,
         };
-        let rows = BTreeMap::from([(held.to_string(), row)]);
-        let spelled = HashMap::from([(composed(held), vec![&rows[held]])]);
+        let rows = BTreeMap::from([(held.to_string(), &row)]);
+        let spelled = HashMap::from([(composed(held), vec![rows[held]])]);
         let none = HashSet::new();
         let both = HashSet::from([held.to_string(), other.to_string()]);
         let only = HashSet::from([other.to_string()]);

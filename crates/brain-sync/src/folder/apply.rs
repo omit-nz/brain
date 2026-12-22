@@ -14,7 +14,7 @@ use brain_seal::Act;
 use brain_wire::Id;
 
 use super::Conflict;
-use super::local::{is_gone, new_id};
+use super::local::{new_id, renames, rows_of};
 use super::names::{Shared, conflict_name, fold, in_vault, key, numbered, sha, shared, spells};
 use super::{Arrived, Excluded, FolderError, Here, LeftOut, Why, excluded, safe_path};
 use crate::log::{Applied, Pulled};
@@ -224,54 +224,32 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Finds the files of `changed` that the person renamed since the last pass, by the text sync
-    /// left in them, as `local_changes` tells a move: the old name is gone, one file no row names
-    /// holds that text, and no other missing file had it. Anything less certain is no rename.
+    /// Finds the files the person renamed since the last pass, by the rule `local_changes` sends a
+    /// move by, when `changed` holds a file this computer has.
     fn find_renamed(&mut self, changed: &[(Id, Last)]) -> Result<(), FolderError> {
-        let texts = |row: &FileRow| -> HashSet<[u8; 32]> {
-            let before = row.replaces_hash.filter(|_| !row.written);
-            HashSet::from_iter([Some(row.body_hash), before].into_iter().flatten())
-        };
-        let gone: HashMap<Id, HashSet<[u8; 32]>> = self
-            .rows
-            .values()
-            .filter(|row| row.version > 0 && is_gone(&self.shared, &row.path))
-            .map(|row| (row.file, texts(row)))
-            .collect();
-        if !changed.iter().any(|(file, _)| gone.contains_key(file)) {
+        if !changed.iter().any(|(file, _)| self.rows.contains_key(file)) {
             return Ok(());
         }
-        let mut went: HashMap<[u8; 32], u32> = HashMap::new();
-        for text in gone.values().flatten() {
-            *went.entry(*text).or_default() += 1;
-        }
-        let mut came: Vec<(String, [u8; 32])> = Vec::new();
-        for entry in Vault::open(&self.shared.at)?.walk() {
-            let Entry::Note { rel, .. } = entry else {
+        let mut seen = HashSet::new();
+        let mut new = Vec::new();
+        let walk = Vault::open(&self.shared.at)?.walk().collect();
+        for (entry, row) in rows_of(self.rows.values(), walk) {
+            seen.extend(row.map(|row| row.file));
+            let (None, Entry::Note { rel, .. }) = (row, entry) else {
                 continue;
             };
-            let path = key(&rel);
             let Ok(body) = fs::read(self.shared.at.join(&rel)) else {
                 continue;
             };
+            let path = key(&rel);
             let rel = in_vault(&self.shared, &path);
             // `local_changes` sends none of an excluded file, so it is no rename to it either.
-            if went.contains_key(&sha(&body))
-                && excluded(self.vault, &self.here.save, &rel, &body).is_none()
-            {
-                came.push((path, sha(&body)));
+            if excluded(self.vault, &self.here.save, &rel, &body).is_none() {
+                new.push((path, sha(&body)));
             }
         }
-        for (file, texts) in gone {
-            let mut found = came
-                .iter()
-                .filter(|(path, text)| texts.contains(text) && !self.taken(file, path));
-            if let (Some((path, text)), None) = (found.next(), found.next())
-                && went[text] == 1
-            {
-                self.renamed.insert(file, path.clone());
-            }
-        }
+        let unseen = self.rows.values().filter(|row| !seen.contains(&row.file));
+        self.renamed = renames(&self.shared, unseen, &new).1;
         // No other file of this pull is given a name the person gave one.
         for (file, path) in &self.renamed {
             self.names.insert(fold(path), *file);
