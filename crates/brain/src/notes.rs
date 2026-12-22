@@ -145,11 +145,14 @@ fn seen(
 }
 
 /// `on_disk`, or in a debug build no for the file a test names as evicted, which no test can
-/// make one on macOS.
-fn here(path: &Path) -> bool {
+/// make one on macOS. A path through a link is not followed to see: the read refuses it unopened.
+fn here(vault: &Vault, path: &Path) -> bool {
+    let Ok(path) = vault.unlinked(path) else {
+        return true;
+    };
     let faked = cfg!(debug_assertions)
         && std::env::var_os("BRAIN_TEST_EVICTED").is_some_and(|name| path.ends_with(name));
-    !faked && on_disk(path)
+    !faked && on_disk(&path)
 }
 
 /// The first `limit` of `rows` that may be named, whether one more may, and how many on the way
@@ -193,7 +196,7 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
     let judge = |n: &Listed| {
         let path = Path::new(&n.path);
         seen(
-            || here(&vault.root.join(path)),
+            || here(vault, path),
             || vault.read(path),
             || gone(vault, path),
             |text| n.is_of(text),

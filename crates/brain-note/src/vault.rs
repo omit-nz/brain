@@ -205,9 +205,9 @@ impl Vault {
         rel.extension().is_some_and(|e| e == "md")
     }
 
-    /// The note's text, refusing a path that leaves the vault or passes through a link, a file
-    /// over `MAX_NOTE_BYTES`, and bytes that are not UTF-8.
-    pub fn read(&self, rel: &Path) -> Result<String, Skip> {
+    /// Where the note at `rel` is on disk, refusing a path that leaves the vault or passes through
+    /// a link.
+    pub fn unlinked(&self, rel: &Path) -> Result<PathBuf, Skip> {
         let mut at = self.root.clone();
         for c in rel.components() {
             let Component::Normal(part) = c else {
@@ -221,6 +221,13 @@ impl Vault {
                 return Err(Skip::Link);
             }
         }
+        Ok(at)
+    }
+
+    /// The note's text, refusing what `unlinked` does, a file over `MAX_NOTE_BYTES`, and bytes
+    /// that are not UTF-8.
+    pub fn read(&self, rel: &Path) -> Result<String, Skip> {
+        let at = self.unlinked(rel)?;
         let unreadable = |e: std::io::Error| Skip::Unreadable(e.to_string());
         let len = fs::metadata(&at).map_err(unreadable)?.len();
         if len > MAX_NOTE_BYTES {

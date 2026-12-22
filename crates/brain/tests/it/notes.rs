@@ -584,3 +584,19 @@ fn a_note_without_permission_to_read_is_said_to_be_unchecked() {
     let said = h.run(&["notes", "--folder", "studio-old"]);
     assert_eq!(said.trim_end(), UNCHECKED);
 }
+
+/// A folder swapped for a link since the index leads out of the vault, so what it leads to is
+/// neither named nor counted, wherever its bytes are.
+#[cfg(unix)]
+#[test]
+fn a_note_behind_a_link_is_held_and_not_said_to_be_unchecked() {
+    let h = kept();
+    let away = h.home.path().join("away");
+    fs::rename(h.vault.path().join("studio"), &away).unwrap();
+    std::os::unix::fs::symlink(&away, h.vault.path().join("studio")).unwrap();
+    let mut m = Mcp::start_with(&h, &[("BRAIN_TEST_EVICTED", "clay.md")]);
+    let (said, err) = m.text("list_notes", json!({}));
+    assert!(!err, "{said}");
+    assert_eq!(said.lines().count(), 2, "{said}");
+    assert!(!said.contains("not checked"), "{said}");
+}
