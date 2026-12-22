@@ -86,8 +86,18 @@ impl Guard {
 
     /// The kind of folder a written path is in, by its words and as the file system names it.
     /// A path that is open by either name is open.
-    fn at(&self, path: &str, resolve: &dyn Fn(&str) -> String) -> Option<Kind> {
-        let real = absolute(path).then(|| normalise(&slashed(&resolve(path))));
+    /// `..` after a link leaves the folder the link leads to, so a path with one is judged both by
+    /// its words and as it stands.
+    fn at(&self, given: &str, resolve: &dyn Fn(&str) -> String) -> Option<Kind> {
+        let path = normalise(given);
+        let as_it_stands = || self.led(&path, given, resolve);
+        let kind = self.led(&path, &path, resolve);
+        kind.or_else(|| given.contains("..").then(as_it_stands).flatten())
+    }
+
+    /// The kind for `path` and for where `to` leads.
+    fn led(&self, path: &str, to: &str, resolve: &dyn Fn(&str) -> String) -> Option<Kind> {
+        let real = absolute(to).then(|| normalise(&slashed(&resolve(to))));
         let names = || std::iter::once(path).chain(real.as_deref());
         if names().any(|p| self.except.iter().any(|f| below(p, f).is_some())) {
             return None;
@@ -206,7 +216,7 @@ pub fn decide(
     let given = p.tool_input.get("file_path").and_then(Value::as_str);
     let judged = given.map(|g| {
         let path = normalise(&slashed(g));
-        let kind = guard.at(&path, &resolve);
+        let kind = guard.at(&slashed(g), &resolve);
         (kind, kind == Some(Kind::Memory) && index(&path))
     });
     match (p.tool_name.as_str(), given, judged) {
@@ -250,14 +260,21 @@ pub fn deny_json(kind: Kind) -> String {
 const LONGEST: usize = 4096;
 
 /// `path` as the file system names it: the nearest folder that exists, with what is below it as
-/// it was, so a folder reached through a link is the folder it is.
+/// it was, so a folder reached through a link is the folder it is. A link to a file that is not
+/// there yet is that file: a write through it makes it.
 pub fn resolved(path: &str) -> String {
     if path.len() > LONGEST {
         return path.to_string();
     }
-    setup::resolved(Path::new(path))
-        .to_string_lossy()
-        .into_owned()
+    let mut at = setup::resolved(Path::new(path));
+    // As many as Linux follows, so a link to itself ends.
+    for _ in 0..40 {
+        let (Ok(to), Some(folder)) = (at.read_link(), at.parent()) else {
+            break;
+        };
+        at = setup::resolved(&folder.join(to));
+    }
+    at.to_string_lossy().into_owned()
 }
 
 #[cfg(test)]

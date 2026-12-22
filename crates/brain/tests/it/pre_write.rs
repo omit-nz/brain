@@ -116,6 +116,36 @@ fn a_write_over_a_file_behind_a_link_passes() {
     passed(&write(&h, &folder.join("l/../x.md")));
 }
 
+/// A folder the walk skips is open, but a link in it can lead to a note: one to a file that is not
+/// there yet, or to a folder that `..` then leaves.
+#[cfg(unix)]
+#[test]
+fn a_link_in_a_skipped_folder_is_judged_where_it_leads() {
+    let h = Home::new();
+    h.init();
+    let vault = h.vault.path();
+    fs::create_dir_all(vault.join("x/y")).unwrap();
+    fs::create_dir(vault.join("_ops")).unwrap();
+    let link = |target: &str, name: &str| {
+        std::os::unix::fs::symlink(target, vault.join("_ops").join(name)).unwrap();
+    };
+    link("../x/new.md", "note.md");
+    link("note.md", "twice.md");
+    link("other.md", "open.md");
+    link("../x/y", "folder");
+    link("loop.md", "loop.md");
+    for path in ["note.md", "twice.md", "folder/../a.md"] {
+        let path = vault.join("_ops").join(path);
+        refused(&write(&h, &path));
+        refused(&bash(&h, &format!("echo x > {}", path.display())));
+    }
+    for path in ["a.md", "open.md", "loop.md", "../_ops/a.md"] {
+        let path = vault.join("_ops").join(path);
+        passed(&write(&h, &path));
+        passed(&bash(&h, &format!("echo x > {}", path.display())));
+    }
+}
+
 /// The projects folder brain follows holds memory folders too, wherever it is; a code folder
 /// with the same words in its path is never kept.
 #[test]

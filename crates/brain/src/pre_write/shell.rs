@@ -46,7 +46,7 @@ pub fn judge(
             false if cwd.is_empty() => return None,
             false => format!("{cwd}/{word}"),
         };
-        guard.at(&normalise(&path), resolve)
+        guard.at(&path, resolve)
     };
     commands(line)?.iter().find_map(|tokens| {
         let (mut words, mut targets) = (Vec::new(), Vec::new());
