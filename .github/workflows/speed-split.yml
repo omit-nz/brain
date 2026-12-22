@@ -1,0 +1,130 @@
+# Temporary: measures splitting the tests over runners. Deleted before this branch lands.
+name: speed-split
+
+on:
+  push:
+    branches: [speed/split]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache
+  LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models
+
+jobs:
+  # The two test runs as ci.yml has them, in one job.
+  before:
+    runs-on: ubuntu-24.04
+    steps: &whole
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      # The key main's test job saves under, so every lane compiles from the same cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+          shared-key: test
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+        with:
+          tool: cargo-nextest
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .model-cache
+          key: ll-core-models-0.2.3-bge-small
+      - name: ONNX Runtime
+        run: |
+          lib=$(scripts/fetch-ort.sh x86_64-unknown-linux-gnu "$RUNNER_TEMP/ort")
+          echo "ORT_DYLIB_PATH=$lib" >>"$GITHUB_ENV"
+      - name: Default tests
+        run: cargo nextest run --workspace --locked --partition "slice:$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}"
+      - name: Team sync tests
+        run: cargo nextest run -p brain --locked --features team-sync --partition "slice:$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}"
+
+  # Every shard compiles for itself from the cache.
+  each:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    steps: *whole
+
+  # One job compiles, and the shards run what it built.
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+          shared-key: test
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+        with:
+          tool: cargo-nextest
+      - name: Default archive
+        run: mkdir -p "$RUNNER_TEMP/tests" && cargo nextest archive --workspace --locked --archive-file "$RUNNER_TEMP/tests/default.tar.zst"
+      - name: Team sync archive
+        run: cargo nextest archive -p brain --locked --features team-sync --archive-file "$RUNNER_TEMP/tests/team-sync.tar.zst"
+      - run: ls -l "$RUNNER_TEMP/tests"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: tests
+          path: ${{ runner.temp }}/tests
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  shard:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+        with:
+          tool: cargo-nextest
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .model-cache
+          key: ll-core-models-0.2.3-bge-small
+      - name: ONNX Runtime
+        run: |
+          lib=$(scripts/fetch-ort.sh x86_64-unknown-linux-gnu "$RUNNER_TEMP/ort")
+          echo "ORT_DYLIB_PATH=$lib" >>"$GITHUB_ENV"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: tests
+          path: ${{ runner.temp }}/tests
+      # A test finds the brain binary and its scratch folder by the path it was built at.
+      - name: Default tests
+        run: |
+          mkdir -p target/tmp
+          cargo nextest run --archive-file "$RUNNER_TEMP/tests/default.tar.zst" --extract-to . --extract-overwrite \
+            --partition "slice:$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}"
+      - name: Team sync tests
+        run: |
+          cargo nextest run --archive-file "$RUNNER_TEMP/tests/team-sync.tar.zst" --extract-to . --extract-overwrite \
+            --partition "slice:$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}"
+
+  verdict:
+    name: verdict
+    if: always()
+    needs: [build, shard]
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.build.result }} ${{ needs.shard.result }}" = "success success"
+
+  # What GitHub reports for a job its condition leaves out, under a name of its own.
+  left-out:
+    if: ${{ github.event_name != 'push' }}
+    name: ${{ github.event_name == 'push' && 'left out under another name' || 'the required name' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: exit 1
