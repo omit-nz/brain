@@ -1,6 +1,8 @@
-//! Every window a review named as gated, with the never rows it was gated by: what the head
-//! at 31e13c04 gated and what each round since found. A window gated once stays gated, so a
-//! change that lets one through turns its row red. A new guard adds its rows here.
+//! Every title, address and document a review named as gated, with the never rows it was gated
+//! by: what the head at 31e13c04 gated and what each round since found. A window gated once
+//! stays gated, so a change that lets one through turns its row red. A new guard adds its rows
+//! here. The stops that need a second read of the window (one changed or a tab switched while
+//! it was read) are held in gate.rs, which drives the probe call by call.
 
 use std::path::Path;
 
@@ -32,6 +34,15 @@ const KR: N = (
 const LETTERS: N = ("folder", "Private Letters", &[]);
 const ARCHIVE: N = ("folder", "<root>/Archive", &[]);
 const MARKS: N = ("client", "marks", &["!!!", "tuiglass.example"]);
+const GONE: N = (
+    "client",
+    "gone",
+    &[
+        "Ruru Cartage",
+        "rurucartage.example",
+        "desk@rurucartage.example",
+    ],
+);
 const G: Gated = Gated::Client;
 const F: Gated = Gated::Folder;
 
@@ -62,6 +73,24 @@ const ROWS: &[(&str, W, &[N], Gated)] = &[
     ("31e1", Doc("jobs/kowhai_rata.example/quote.txt"), &[KR], G),
     ("31e1", Doc("jobs/kowhai rata joinery/quote.txt"), &[KR], G),
     ("31e1", Doc("open/missing.md"), &[], F),
+    // 31e13c04: sensitive sites, off by default, and a never site.
+    ("31e1", Url("https://vault.bitwarden.com/#/login"), &[], Gated::Sensitive),
+    ("31e1", Url("https://www.paypal.com/myaccount/summary"), &[], Gated::Sensitive),
+    ("31e1", Url("https://www.nhs.uk/nhs-app/"), &[], Gated::Sensitive),
+    ("31e1", Url("https://outlook.live.com/mail/0/"), &[], Gated::Sensitive),
+    ("31e1", Url("https://web.whatsapp.com/"), &[], Gated::Sensitive),
+    ("31e1", Url("https://mail.google.com/mail/u/0"), &[], Gated::Sensitive),
+    ("31e1", Url("https://docs.made-up-wiki.example/plan"), &[("site", "made-up-wiki.example", &[])], Gated::Never(Kind::Site)),
+    // 31e13c04: a client renamed, then dropped from the directory, by the names its row kept.
+    ("31e1", Title("Ruru Cartage - invoice.md"), &[GONE], G),
+    ("31e1", Title("ssh desk@rurucartage.example"), &[GONE], G),
+    ("31e1", Title("rurucartage.example - Files"), &[GONE], G),
+    // 31e13c04 and round 6 I1: no title, an empty one or a blank one.
+    ("31e1", Title(""), &[], Gated::NoTitle),
+    ("r6 I1", Title("  "), &[], Gated::NoTitle),
+    // Round 5 M2: a slug of a spaced name.
+    ("r5 M2", Title("kowhai-rata-joinery - Editor"), &[KR], G),
+    ("r5 M2", Title("kowhai_rata_joinery - Editor"), &[KR], G),
     // Round 6.
     ("r6 I2", Title("Ka\u{304}inga Glassworks - Editor"), &[("client", "ka", &["Kāinga Glassworks"])], G),
     ("r6 I2", Title("Tui\u{a0}Glassworks - Editor"), &[TUI], G),
@@ -124,6 +153,7 @@ const ROWS: &[(&str, W, &[N], Gated)] = &[
     ("r10 I3", Title("x - private - Editor"), &[("folder", "clients\\private\\", &[])], F),
     ("r10 M1", Title("Plan - Made Up"), &[("raw", " ", &[])], Gated::Unreadable),
     ("r10 M2", Title("Ruru Glassworks™ - Brand guide"), &[("client", "g", &["Ruru GlassworksTM"])], G),
+    ("r10 M4", Url("https://Ä\u{fffd}.rūrū.example/"), &[("site", "rūrū.example", &[])], Gated::Never(Kind::Site)),
 ];
 
 #[test]
@@ -140,10 +170,11 @@ fn every_window_named_as_gated_stays_gated() {
                 "client" => Kind::Client,
                 "folder" => Kind::Folder,
                 "site" => Kind::Site,
-                _ => {
+                "raw" => {
                     store.raw.push(("folder", " "));
                     continue;
                 }
+                other => panic!("{round}: no never row of kind {other}"),
             };
             let names = names.iter().map(|n| n.to_string()).collect();
             store.never.push(Never { kind, key, names });
