@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use brain_platform::fs::Lock;
 use brain_platform::gui::{App, Entry, Face, Shortcut, Step};
 
-use menu::{MARK, asks, words};
+use menu::{MARK, asks, marks, words};
 
 pub use installed::{Installed, LIMIT};
 pub use menu::{Clicked, Controller};
@@ -232,7 +232,7 @@ impl App for Tray {
     fn clicked(&mut self, args: &[String]) {
         if asks(args) {
             self.asking.fetch_add(1, Ordering::Relaxed);
-        } else if args.starts_with(&words(MARK)) && self.asking.load(Ordering::Relaxed) > 0 {
+        } else if marks(args) && self.asking.load(Ordering::Relaxed) > 0 {
             // Kept until the person has answered, it would be recorded with the wrong time.
             let _ = self.own.send(Update::Marked(false));
             return;

@@ -19,6 +19,11 @@ pub(crate) fn asks(args: &[String]) -> bool {
     ["screen on", "screen off", "uninstall"].contains(&args.join(" ").as_str())
 }
 
+/// Whether a command records a mark, with a tag or without.
+pub(crate) fn marks(args: &[String]) -> bool {
+    args.starts_with(&words(MARK))
+}
+
 /// What came of a clicked line.
 pub enum Clicked {
     Quit,
@@ -65,7 +70,7 @@ impl<B: Brain> Controller<B> {
     /// Runs a clicked line.
     pub fn click(&mut self, args: &[String]) -> Clicked {
         let ran = self.brain.run(args).is_some();
-        if args.starts_with(&words(MARK)) {
+        if marks(args) {
             return Clicked::Marked(ran);
         }
         if !ran {
