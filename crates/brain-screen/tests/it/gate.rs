@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use brain_platform::screen::{FakeProbe, Privacy};
-use brain_screen::{Context, Gated, Kind, Rules, Unreadable, Window, read};
+use brain_screen::{Context, Gated, Kind, Never, Rules, Unreadable, Window, read};
 
 use crate::{Fake, UNCATALOGUED, app, browser, editor, mail, never, on, probe, rules};
 
@@ -361,6 +361,11 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
         "work/tui glassworks 2026",
         "work/tui-glassworks",
         "work/Tui_Glassworks",
+        "jobs/Kowhai-Rata Joinery",
+        "jobs/Kowhai_Rata Joinery",
+        "jobs/kowhai-rata.example",
+        "jobs/kowhai_rata.example",
+        "jobs/kowhai rata joinery",
         "Kea Joinery",
     ] {
         std::fs::create_dir_all(root.join(dir)).unwrap();
@@ -375,6 +380,11 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
         never: vec![
             never(Kind::Folder, "Private Letters"),
             never(Kind::Client, "tui"),
+            Never {
+                kind: Kind::Client,
+                key: "kr".into(),
+                names: vec!["Kowhai-Rata Joinery".into(), "kowhai-rata.example".into()],
+            },
         ],
         ..Fake::default()
     };
@@ -392,6 +402,12 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
         ("work/tui glassworks 2026/plan.txt", true),
         ("work/tui-glassworks/quote.txt", true),
         ("work/Tui_Glassworks/quote.txt", true),
+        // A hyphenated client name and domain, as written and with - read as _ or a space.
+        ("jobs/Kowhai-Rata Joinery/quote.txt", true),
+        ("jobs/Kowhai_Rata Joinery/quote.txt", true),
+        ("jobs/kowhai-rata.example/quote.txt", true),
+        ("jobs/kowhai_rata.example/quote.txt", true),
+        ("jobs/kowhai rata joinery/quote.txt", true),
         ("Kea Joinery/quote.txt", false),
         ("open/plain.md", false),
         ("open/missing.md", true),
@@ -401,7 +417,7 @@ fn a_document_under_a_floored_folder_or_tagged_no_ai_is_gated() {
         let got = read(&mut p, &on(), &rules);
         assert_eq!(got.is_err(), gated, "{doc}: {got:?}");
         if let Err(why) = got {
-            let client = doc.to_lowercase().contains("glassworks");
+            let client = doc.to_lowercase().contains("glassworks") || doc.contains("owhai");
             let want = if client { Gated::Client } else { Gated::Folder };
             assert_eq!(why, want, "{doc}");
         }

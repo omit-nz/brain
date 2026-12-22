@@ -127,9 +127,12 @@ impl Rules {
         let folders = doc.parent().into_iter().flat_map(Path::components);
         let client = folders.into_iter().any(|c| match c {
             Component::Normal(name) => {
-                // A slug folder writes a name's spaces as - or _.
-                let name = name.to_string_lossy().replace(['-', '_'], " ");
-                self.clients.iter().any(|client| names(&name, client))
+                // A slug folder writes a name's spaces as - or _, so both sides are read with
+                // them as spaces, beside the names as written.
+                let name = name.to_string_lossy();
+                let slug = spaced(&name);
+                (self.clients.iter())
+                    .any(|client| names(&name, client) || names(&slug, &spaced(client)))
             }
             _ => false,
         });
@@ -177,6 +180,11 @@ fn no_ai(doc: &Path) -> bool {
         Ok(text) if small => kept_from_ai(&Split::parse(&text)),
         _ => true,
     }
+}
+
+/// `text` with - and _ read as spaces.
+fn spaced(text: &str) -> String {
+    text.replace(['-', '_'], " ")
 }
 
 /// Whether `text` holds `name` whole, in any case: not as part of a longer word.
