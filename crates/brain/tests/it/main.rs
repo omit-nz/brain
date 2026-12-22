@@ -10,6 +10,8 @@ mod confirm;
 mod connect;
 mod daemon;
 mod due;
+#[cfg(unix)]
+mod open;
 // Extensions in the tests are shell scripts.
 #[cfg(unix)]
 mod extension;

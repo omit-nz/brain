@@ -277,6 +277,8 @@ enum Command {
         /// A folder in your notes (`.` for all of them), or `off`.
         folder: String,
     },
+    /// Open one of brain's pages in your browser: its status, or the page named.
+    Open { view: Option<String> },
     /// What the index holds.
     Status {
         #[arg(long)]
@@ -1003,6 +1005,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         }
         Command::Show { target } => show(dirs, &*clock, &target, asking),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
+        Command::Open { view } => crate::launch::run(dirs, view.as_deref()),
         Command::Status { json } => status(dirs, clock.now(), json, asking),
         Command::Update { check, from_dir } => match from_dir {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),

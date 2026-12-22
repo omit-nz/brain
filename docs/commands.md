@@ -5,6 +5,7 @@ For power users and scripts. Nobody needs one to use brain day to day.
 - `brain setup`: set brain up, taking the defaults, or `--guided` to be asked. On a brain already set up it restarts a running daemon and starts none.
 - `brain init`, `brain status`, `brain update`: set up over an empty folder or one of brain's own notes, see what the index holds, install the newest signed release.
 - `brain start`, `brain stop`, `brain daemon`: keep the index up to date at every login or in a terminal.
+- `brain open`, `brain open <page>`: open brain's status page, or the page named, in your browser. At a terminal, if the page does not load within a minute, it prints an address to open instead, good once.
 - `brain share <folder>`, `brain share off`: ask to share one folder of your notes, which a system window asks you to confirm (macOS only at first), or share nothing again, at once.
 - `brain index`, `brain search`, `brain show`, `brain gaps`, `brain due`: index now, search, print a note, list unanswered questions, the oldest 20 notes due for review (`--all` for every one) and recent notes with something left open.
 - `brain misses`, `brain misses report`, `brain misses cases`: list what sessions reported a search missed or showed wrong, report one, and print them as search test cases (`--into <file>` adds those a file does not have yet).

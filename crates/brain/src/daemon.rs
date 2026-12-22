@@ -540,7 +540,9 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
     let (host, control) = start_views(dirs, &clock);
     // A `brain init` over another folder ends one service and starts the next on that vault.
     let v = loop {
-        wait_for_config(dirs);
+        if let Some(v) = wait_for_config(dirs, &*clock, from_dir) {
+            break v;
+        }
         if let Some(v) = serve(dirs, &clock, from_dir)? {
             break v;
         }
@@ -577,17 +579,27 @@ fn wait_for(path: &Path) -> anyhow::Result<Lock> {
     Ok(Lock::acquire(path)?)
 }
 
-/// Returns once there is a config, or one that cannot be read, which `serve` says. No
-/// `writer.lock` is held meanwhile, so a `brain setup` in a terminal builds the index itself.
-fn wait_for_config(dirs: &Dirs) {
+/// Returns once there is a config, or one that cannot be read, which `serve` says; or with the
+/// version of an update it installed meanwhile, looked for once a day as `serve` does. No
+/// `writer.lock` is held meanwhile, so a `brain setup` in a terminal builds the index itself, and a
+/// config it writes during an update is found by the release that update starts.
+fn wait_for_config(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Option<String> {
     let mut said = false;
+    let mut last_update: Option<Instant> = None;
     while matches!(Config::find(dirs), Ok(None)) {
         if !said {
             eprintln!("waiting for setup: `brain setup` chooses your notes folder");
             said = true;
         }
+        if last_update.is_none_or(|t| t.elapsed() >= UPDATE_EVERY) {
+            last_update = Some(Instant::now());
+            if let Some(v) = update_self(dirs, clock, from_dir) {
+                return Some(v);
+            }
+        }
         std::thread::sleep(CONFIG_EVERY);
     }
+    None
 }
 
 /// The web host and the control endpoint. Neither stops the daemon: views are off, and why is

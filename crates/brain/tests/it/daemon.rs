@@ -22,7 +22,7 @@ use super::mcp::Mcp;
 const LIMIT: Duration = Duration::from_secs(20);
 
 /// A child that ends with whoever holds it, so a test that fails leaves no daemon watching.
-struct Reaped(Child);
+pub(crate) struct Reaped(Child);
 
 impl std::ops::Deref for Reaped {
     type Target = Child;
@@ -58,7 +58,7 @@ pub(crate) fn ort_dir(h: &Home) -> PathBuf {
 }
 
 impl Daemon {
-    fn start(h: &Home) -> Daemon {
+    pub(crate) fn start(h: &Home) -> Daemon {
         Daemon::start_with(h, &[])
     }
 
@@ -1108,7 +1108,7 @@ fn installed_home() -> (Home, std::path::PathBuf) {
 
 /// A release folder with 9.9.9 signed by `signer`, and the hex of the key the daemon trusts. The
 /// release's brain writes the arguments it was started with to `started` in the brain home.
-fn releases(signer: u8) -> (tempfile::TempDir, String) {
+pub(crate) fn releases(signer: u8) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
     super::update::archive_holding(
         dir.path(),
@@ -1121,7 +1121,7 @@ fn releases(signer: u8) -> (tempfile::TempDir, String) {
 }
 
 /// `exe daemon --from-dir releases`, its stderr in the home's `daemon.err`.
-fn updating_daemon(
+pub(crate) fn updating_daemon(
     h: &Home,
     exe: &std::path::Path,
     releases: &std::path::Path,
@@ -1160,7 +1160,7 @@ fn a_dropped_updating_daemon_is_ended() {
 }
 
 /// Waits up to 60 s for `line` in the daemon's stderr, and returns all of it.
-fn stderr_with(h: &Home, line: &str) -> String {
+pub(crate) fn stderr_with(h: &Home, line: &str) -> String {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let err = std::fs::read_to_string(h.home.path().join("daemon.err")).unwrap_or_default();
@@ -1186,7 +1186,7 @@ fn the_daemon_installs_a_newer_release_and_runs_it_in_its_place() {
 /// Waits for the daemon `d` to install 9.9.9 from `releases` and become it, in the same process
 /// and with the same arguments.
 #[cfg(unix)]
-fn assert_runs_9_9_9(h: &Home, mut d: Reaped, releases: &std::path::Path) {
+pub(crate) fn assert_runs_9_9_9(h: &Home, mut d: Reaped, releases: &std::path::Path) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let status = loop {
         if let Some(s) = d.try_wait().unwrap() {
@@ -2528,7 +2528,7 @@ fn views_of(h: &Home, d: &Daemon) -> brain::web::Views {
     }
 }
 
-fn port_of(h: &Home, d: &Daemon) -> u16 {
+pub(crate) fn port_of(h: &Home, d: &Daemon) -> u16 {
     match views_of(h, d) {
         brain::web::Views::On(port) => port,
         off => panic!("{off:?}: {}", d.stderr()),
@@ -2536,7 +2536,7 @@ fn port_of(h: &Home, d: &Daemon) -> u16 {
 }
 
 /// The whole answer to a `GET` of `path`.
-fn fetch(port: u16, path: &str) -> String {
+pub(crate) fn fetch(port: u16, path: &str) -> String {
     use std::io::{Read, Write};
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
@@ -2827,7 +2827,7 @@ fn control(h: &Home, message: &str) -> Value {
 }
 
 /// The whole answer to a `POST` of `body` to `path`.
-fn post_to(port: u16, path: &str, extra: &str, body: &str) -> String {
+pub(crate) fn post_to(port: u16, path: &str, extra: &str, body: &str) -> String {
     use std::io::{Read, Write};
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
