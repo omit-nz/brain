@@ -2472,14 +2472,14 @@ fn a_held_file_no_list_shows_a_model_is_cancelled_by_no_model() {
     let held = h.home.path().join("data/room-scheduled");
     fs::copy(held.join(format!("{id}.json")), held.join("copy.json")).unwrap();
     fs::write(held.join("junk.json"), "not json").unwrap();
-    let mut names = vec!["copy", "junk"];
     #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(held.join("nowhere"), held.join("link.json")).unwrap();
-        names.push("link");
-    }
+    std::os::unix::fs::symlink(held.join("nowhere"), held.join("link.json")).unwrap();
     let none = cancelled(&h, &uuid::Uuid::new_v4().to_string());
-    for name in names {
+    for name in ["copy", "junk", "link"] {
+        // Links are made on unix alone.
+        if cfg!(not(unix)) && name == "link" {
+            continue;
+        }
         let file = held.join(format!("{name}.json"));
         assert_eq!(cancelled(&h, name), none, "{name}");
         assert_eq!(
