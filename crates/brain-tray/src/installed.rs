@@ -62,6 +62,7 @@ impl Brain for Installed {
                 }
             }
         };
+        status.success().then_some(())?;
         let end = Instant::now() + TRAILING;
         let mut out = Vec::new();
         while let Some(left) = end.checked_duration_since(Instant::now())
@@ -69,8 +70,7 @@ impl Brain for Installed {
         {
             out.extend(chunk);
         }
-        status
-            .success()
-            .then(|| String::from_utf8_lossy(&out).into())
+        out.extend(said.try_iter().take(16).flatten()); // capped: a writer may never pause
+        Some(String::from_utf8_lossy(&out).into())
     }
 }

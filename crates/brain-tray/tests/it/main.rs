@@ -1,4 +1,5 @@
 mod binary;
+mod installed;
 mod shortcut;
 
 use std::path::PathBuf;
@@ -8,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use brain_platform::fs::Lock;
 use brain_platform::gui::{App, Entry, Step};
-use brain_tray::{Brain, Controller, Ended, FLASH, Installed, LIMIT, Tray, start};
+use brain_tray::{Brain, Controller, Ended, FLASH, LIMIT, Tray, start};
 
 /// A `brain` that answers from made-up lines and records what it was asked to run.
 #[derive(Default)]
@@ -22,6 +23,9 @@ struct Stub {
     fails: &'static str,
     /// How long each answer takes.
     slow: Duration,
+    /// The one command that does not return while a test holds `held`.
+    holds: &'static str,
+    held: Mutex<()>,
     ran: Mutex<Vec<String>>,
     /// How many times the menu has begun to be read.
     reads: AtomicUsize,
@@ -45,6 +49,9 @@ impl Brain for &Stub {
                 ""
             }
         };
+        if line == self.holds {
+            drop(self.held.lock().unwrap());
+        }
         std::thread::sleep(self.slow);
         (line != self.fails).then(|| out.to_string())
     }
@@ -415,12 +422,15 @@ fn a_failed_stop_shows_the_menu_again() {
     assert_eq!(next_shown(&mut tray), before);
 }
 
-/// Clicks "screen off", then again with "tray off" once `again` holds, and gives what ran.
-fn clicked_twice(again: fn(&Stub) -> bool) -> Vec<String> {
+/// Clicks "screen off", then again with "tray off" once `again` is true, and gives what ran.
+/// `holds` does not return until both are clicked.
+fn clicked_twice(holds: &'static str, again: fn(&Stub) -> bool) -> Vec<String> {
     let mut brain = stub("on\n");
-    brain.slow = Duration::from_millis(200);
+    brain.holds = holds;
     let brain: &'static Stub = Box::leak(Box::new(brain));
     let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
+    next_shown(&mut tray);
+    let held = brain.held.lock().unwrap();
     tray.clicked(&words("screen off"));
     let end = Instant::now() + Duration::from_secs(10);
     while !again(brain) {
@@ -430,6 +440,7 @@ fn clicked_twice(again: fn(&Stub) -> bool) -> Vec<String> {
     // Quitting is the different line: it still runs, after what queued before it.
     tray.clicked(&words("screen off"));
     tray.clicked(&words("tray off"));
+    drop(held);
     while !matches!(tray.tick(), Step::Quit) {
         assert!(Instant::now() < end, "the tray never quit");
         std::thread::sleep(Duration::from_millis(5));
@@ -439,82 +450,15 @@ fn clicked_twice(again: fn(&Stub) -> bool) -> Vec<String> {
 
 #[test]
 fn a_line_clicked_again_while_it_runs_runs_once() {
-    let ran = clicked_twice(|brain| !brain.ran.lock().unwrap().is_empty());
+    let ran = clicked_twice("screen off", |brain| !brain.ran.lock().unwrap().is_empty());
     assert_eq!(ran, ["screen off", "tray off"]);
 }
 
 /// The old menu still shows while the new one is read, which starts once the command returned.
 #[test]
 fn a_line_clicked_again_while_the_menu_is_read_runs_once() {
-    let ran = clicked_twice(|brain| brain.reads.load(Ordering::Relaxed) == 2);
+    let ran = clicked_twice("screen state", |brain| {
+        brain.reads.load(Ordering::Relaxed) == 2
+    });
     assert_eq!(ran, ["screen off", "tray off"]);
-}
-
-fn installed(program: &str) -> Installed {
-    Installed {
-        program: program.into(),
-        limit: LIMIT,
-    }
-}
-
-#[test]
-fn installed_gives_what_was_printed_and_nothing_on_a_failure() {
-    let (shell, flag) = if cfg!(windows) {
-        ("cmd", "/c")
-    } else {
-        ("/bin/sh", "-c")
-    };
-    let run = |script: &str| installed(shell).run(&[flag.into(), script.into()]);
-    assert_eq!(run("echo made-up").unwrap().trim(), "made-up");
-    assert_eq!(run("exit 3"), None);
-    assert_eq!(installed("no-such-brain").run(&words("screen state")), None);
-}
-
-#[test]
-fn installed_gives_up_on_a_stuck_brain() {
-    let (program, args) = if cfg!(windows) {
-        ("ping", "-n 30 127.0.0.1")
-    } else {
-        ("sleep", "30")
-    };
-    let mut stuck = installed(program);
-    stuck.limit = Duration::from_millis(200);
-    let asked = Instant::now();
-    assert_eq!(stuck.run(&words(args)), None);
-    assert!(asked.elapsed() < Duration::from_secs(10));
-}
-
-/// `brain start` leaves the daemon behind, which may still hold the output it was given.
-#[cfg(unix)]
-#[test]
-fn installed_does_not_wait_for_what_the_command_left_running() {
-    let script = "echo made-up; sleep 5 2>/dev/null &";
-    let asked = Instant::now();
-    let out = installed("/bin/sh").run(&["-c".into(), script.into()]);
-    assert_eq!(out.unwrap().trim(), "made-up");
-    assert!(asked.elapsed() < Duration::from_secs(4), "it waited");
-}
-
-/// It opens a window, and a person may take longer than a command does.
-#[cfg(unix)]
-#[test]
-fn turning_off_waits_for_the_persons_answer() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let program = dir.path().join("brain");
-    std::fs::write(&program, "#!/bin/sh\nsleep 1 2>/dev/null\necho made-up\n").unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut slow = installed(program.to_str().unwrap());
-    slow.limit = Duration::from_millis(100);
-    assert_eq!(slow.run(&words("screen off")).unwrap().trim(), "made-up");
-    assert_eq!(slow.run(&words("screen state")), None);
-}
-
-/// A console window would flash for each command of every refresh.
-#[test]
-fn the_trays_brain_opens_no_console() {
-    let installed = include_str!("../../src/installed.rs");
-    assert!(installed.contains("process::no_window(&mut Command::new(&self.program))"));
-    let process = include_str!("../../../brain-platform/src/process.rs");
-    assert!(process.contains("creation_flags(command, 0x0800_0000)"));
 }
