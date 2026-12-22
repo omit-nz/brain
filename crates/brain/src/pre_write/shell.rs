@@ -36,7 +36,7 @@ pub fn judge(
     let mut cwd = cwd.to_string();
     // Inside `[[ ]]`, where `>` compares; `&&` in it splits the line, so it outlives a command.
     let mut test = false;
-    // A link that is replaced, not written through, is itself, in the folder it is in.
+    // A link that is removed or replaced, not written through, is itself, in the folder it is in.
     let itself = |path: &str| {
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
         format!("{}/{name}", resolve(folder))
@@ -64,10 +64,12 @@ pub fn judge(
             }
         }
         let (name, rest) = named(&words);
-        let (writes, replaces) = written(name, rest);
-        let mut writes = targets.into_iter().chain(writes);
-        let kind = writes.find_map(|w| at(w, &cwd, resolve));
-        let kind = kind.or_else(|| replaces.iter().find_map(|w| at(w, &cwd, &itself)));
+        let [writes, removes, replaces] = written(name, rest);
+        let (leads, named) = (|w| at(w, &cwd, resolve), |w| at(w, &cwd, &itself));
+        let kind = targets.into_iter().chain(writes).find_map(leads);
+        // brain keeps no link, so one goes unless a file it keeps goes with it.
+        let kind = kind.or_else(|| removes.into_iter().find_map(|w| named(w).and(leads(w))));
+        let kind = kind.or_else(|| replaces.into_iter().find_map(named));
         if matches!(name, "cd" | "pushd" | "popd") {
             cwd.clear();
         }
@@ -92,8 +94,9 @@ fn named<'a, 'b>(words: &'b [&'a str]) -> (&'a str, &'b [&'a str]) {
     (first.rsplit(['/', '\\']).next().unwrap_or(first), rest)
 }
 
-/// The operands a simple command writes, by its name, and those it puts another file in place of.
-fn written<'a>(name: &str, rest: &[&'a str]) -> (Vec<&'a str>, Vec<&'a str>) {
+/// The operands a simple command writes, by its name, those it removes, and those it puts another
+/// file in place of.
+fn written<'a>(name: &str, rest: &[&'a str]) -> [Vec<&'a str>; 3] {
     let (mut operands, mut target, mut in_place, mut scripted) = (Vec::new(), None, false, false);
     let mut follows = false;
     let mut rest = rest.iter().copied().peekable();
@@ -101,48 +104,42 @@ fn written<'a>(name: &str, rest: &[&'a str]) -> (Vec<&'a str>, Vec<&'a str>) {
         if word == "--" {
             operands.extend(rest.by_ref());
         } else if word.len() > 1 && word.starts_with('-') {
-            // The last letter of `-rt` or `-pm` is the one that takes the next word.
-            let last = word.chars().last().filter(|_| !word.starts_with("--"));
-            let joined = ["--target-directory=", "-t"]
-                .iter()
-                .find_map(|o| word.strip_prefix(o));
-            match (name, last) {
-                ("cp" | "mv", _) if joined.is_some_and(|d| !d.is_empty()) => target = joined,
-                ("cp" | "mv", _) if last == Some('t') || word == "--target-directory" => {
-                    target = rest.next();
+            // An option and what is joined to it: `-ne`, `-es/a/b/`, `-rt`, `-i.bak`, `--file=x`.
+            let takes = match name {
+                "cp" | "mv" => "tS",
+                "touch" => "rtd",
+                "mkdir" => "m",
+                "sed" => "efi",
+                _ => continue,
+            };
+            let (option, joined) = match word.strip_prefix("--") {
+                Some(long) => long.split_once('=').unwrap_or((long, "")),
+                None => match word.find(|c| takes.contains(c)) {
+                    Some(at) => (&word[at..=at], &word[at + 1..]),
+                    None => continue,
+                },
+            };
+            let mut value = || match joined {
+                "" => rest.next(),
+                joined => Some(joined),
+            };
+            match (name, option) {
+                ("cp" | "mv", "t" | "target-directory") => target = value(),
+                ("cp" | "mv", "S" | "suffix")
+                | ("touch", "r" | "t" | "d" | "reference" | "date")
+                | ("mkdir", "m" | "mode") => _ = value(),
+                ("sed", "e" | "f" | "expression" | "file") => {
+                    scripted = true;
+                    value();
                 }
-                ("touch", Some('r' | 't' | 'd'))
-                | ("mkdir", Some('m'))
-                | ("cp" | "mv", Some('S')) => {
-                    rest.next();
-                }
-                ("sed", _) => {
-                    // An option and what is joined to it: `-ne`, `-es/a/b/`, `-i.bak`, `--file=x`.
-                    let (option, joined) = match word.strip_prefix("--") {
-                        Some(long) => long.split_once('=').unwrap_or((long, "")),
-                        None => match word.find(['e', 'f', 'i']) {
-                            Some(at) => (&word[at..=at], &word[at + 1..]),
-                            None => continue,
-                        },
-                    };
-                    match option {
-                        "e" | "f" | "expression" | "file" => {
-                            scripted = true;
-                            if joined.is_empty() {
-                                rest.next();
-                            }
-                        }
-                        "follow-symlinks" => follows = true,
-                        "i" | "in-place" => {
-                            in_place = true;
-                            // `-i ''` and `-i .bak` on a Mac: a suffix, where no script starts so.
-                            let alone = option == "i" && joined.is_empty();
-                            rest.next_if(|w| {
-                                alone && (w.is_empty() || w.starts_with('.') && !w.contains('/'))
-                            });
-                        }
-                        _ => {}
-                    }
+                ("sed", "follow-symlinks") => follows = true,
+                ("sed", "i" | "in-place") => {
+                    in_place = true;
+                    // `-i ''` and `-i .bak` on a Mac: a suffix, where no script starts so.
+                    let alone = option == "i" && joined.is_empty() && !scripted;
+                    rest.next_if(|w| {
+                        alone && (w.is_empty() || w.starts_with('.') && !w.contains('/'))
+                    });
                 }
                 _ => {}
             }
@@ -150,29 +147,28 @@ fn written<'a>(name: &str, rest: &[&'a str]) -> (Vec<&'a str>, Vec<&'a str>) {
             operands.push(word);
         }
     }
-    let mut replaces = Vec::new();
-    let writes = match name {
-        "rm" | "touch" | "mkdir" | "tee" => operands,
-        // What it moves leaves its folder. A target that is surely a folder is not replaced.
+    let [mut writes, mut removes, mut replaces] = <[Vec<&str>; 3]>::default();
+    match name {
+        "rm" => removes = operands,
+        "touch" | "mkdir" | "tee" => writes = operands,
         "mv" => {
-            if let (None, [_, to]) = (target, &operands[..])
-                && !matches!(to.rsplit('/').next(), Some("" | "."))
-            {
-                replaces.push(*to);
-            }
-            operands.into_iter().chain(target).collect()
+            let to = target.or_else(|| operands.pop());
+            writes.extend(to);
+            // One thing moved onto a name takes its place, but for one that is surely a folder.
+            replaces.extend(to.filter(|to| {
+                let last = to.rsplit(['/', '\\']).next();
+                target.is_none() && operands.len() == 1 && !matches!(last, Some("" | "."))
+            }));
+            removes = operands;
         }
-        "cp" => target.or(operands.last().copied()).into_iter().collect(),
+        "cp" => writes.extend(target.or(operands.pop())),
         "sed" if in_place => {
-            replaces = operands.split_off(usize::from(!scripted).min(operands.len()));
-            match follows {
-                true => std::mem::take(&mut replaces),
-                false => Vec::new(),
-            }
+            let files = operands.split_off(usize::from(!scripted).min(operands.len()));
+            *(if follows { &mut writes } else { &mut replaces }) = files;
         }
-        _ => Vec::new(),
-    };
-    (writes, replaces)
+        _ => {}
+    }
+    [writes, removes, replaces]
 }
 
 /// `~` or `$HOME` as the first part of a path, put in.
@@ -188,7 +184,7 @@ fn expand(word: &str, home: &str) -> String {
 
 /// The simple commands of a line, by their tokens; none when a quote is left open. A command
 /// substitution stays inside its word, which then names nothing. A here-document's body, and
-/// everything after the line that starts one, is not read; nor is anything after one that a quoted
+/// everything after the line that starts one, is not read; nor is anything after one that a
 /// substitution holds.
 fn commands(line: &str) -> Option<Vec<Vec<Token>>> {
     let mut out: Vec<Vec<Token>> = vec![Vec::new()];
@@ -267,6 +263,10 @@ fn commands(line: &str) -> Option<Vec<Vec<Token>>> {
                 w.push_str("$(");
                 match (!open).then(|| group(&chars, '$')) {
                     Some((End::Closed, rest)) => chars = rest,
+                    Some((End::Here, _)) => {
+                        flush(&mut out, &mut word);
+                        return Some(out);
+                    }
                     // Its parentheses alone, whatever quotes a body in it leaves open.
                     found => {
                         open |= matches!(found, Some((End::Open, _)));

@@ -500,7 +500,6 @@ fn a_parenthesis_quoted_inside_a_substitution_hides_nothing() {
             "x=$(echo \\'); rm @V/a.md; echo \\')",
             // It never closes for this reader, so it is read as plain text.
             "echo \"$(echo $'it\\'s')\"; rm @V/a.md",
-            "x=$(cat <<EOF\nit's\nEOF\n); rm @V/a.md",
         ],
         &[
             "echo \"$(echo \"(\" \"a > @V/a.md\")\"",
@@ -807,6 +806,7 @@ fn a_sed_word_is_read_up_to_the_option_that_takes_a_value() {
             "sed -e s/a/b/ -i ./a.md",
             "sed -e s/a/b/ -i.bak .brain",
             "sed -e s/a/b/ --in-place .brain",
+            "sed -e s/a/b/ -i .brain",
         ],
         &[
             "sed -es/hi/ho/ a.md b.md",
@@ -921,6 +921,10 @@ fn a_command_that_replaces_a_link_is_judged_by_its_name() {
         "mv -t /tmp /tmp/b @P",
         "mv /tmp/a.md @P/.",
         "mv /tmp/a.md .",
+        "mv /tmp/a.md '@P\\'",
+        "mv /tmp/a.md '@P\\.'",
+        "rm @P",
+        "mv @P /tmp/b",
         "sed -i --follow-symlinks s/a/b/ @P",
     ];
     let refused = refused_on("/home/pat/notes/x/out", &through);
@@ -934,4 +938,86 @@ fn a_link_out_of_a_folder_the_config_names_leads_out_of_it() {
     let commands = ["echo x > @P/a.md", "rm @P/a.md", "rm @P"];
     assert!(refused_on("/home/pat/extra/out", &commands).is_empty());
     assert_eq!(refused_on("/home/pat/extra/in", &commands), commands);
+}
+
+#[test]
+fn a_link_to_a_note_can_be_removed_and_moved() {
+    let links = [("/home/pat/shop/todo.md", "/home/pat/notes/a.md")];
+    let said = |command: &str| {
+        let through = |p: &str| p.replace(links[0].0, links[0].1);
+        let input = json!({ "command": command });
+        let payload = json!({"tool_name": "Bash", "tool_input": input, "cwd": SHOP});
+        decide(&guard(), &payload.to_string(), |_| false, through)
+    };
+    for command in ["rm todo.md", "mv todo.md /tmp/old.md"] {
+        assert_eq!(said(command), Decision::Pass, "{command}");
+    }
+    for command in ["echo x > todo.md", "touch todo.md"] {
+        assert_eq!(said(command), Decision::Deny(Kind::Vault), "{command}");
+    }
+}
+
+#[test]
+fn an_option_takes_the_rest_of_its_word_or_the_next_one() {
+    shell(
+        "@V",
+        &[
+            "touch -r/tmp/ref.md a.md",
+            "touch -r/tmp/ref.txt a.md",
+            "cp -rt@V /tmp/a.md",
+            "cp -S.ext /tmp/a.md b.md",
+        ],
+        &[
+            "cp -rt/tmp a.md",
+            "touch --date yesterday /tmp/x",
+            "touch --reference ref /tmp/x",
+            "mkdir --mode 755 /tmp/d",
+            "cp a.md /tmp/b --suffix bak",
+        ],
+    );
+}
+
+#[test]
+fn a_colon_makes_a_drive_only_before_a_slash() {
+    shell("@V", &["rm 1:1.md", "echo x > a:b.md"], &["rm C:/tmp/a.md"]);
+    let input = json!({ "file_path": "1:1.md" });
+    assert_eq!(
+        run(&guard(), "Write", input, VAULT, false),
+        Decision::Deny(Kind::Vault)
+    );
+}
+
+#[test]
+fn a_memory_index_is_one_in_any_case() {
+    // Where the folder is a link, only the path as written says it is a memory folder.
+    let out = [(MEM, "/srv/elsewhere")];
+    let path = format!("{MEM}/memory.md");
+    assert_eq!(
+        led(&guard(), &out, "Edit", &path),
+        Decision::Deny(Kind::Memory)
+    );
+}
+
+#[test]
+fn a_write_with_no_path_passes_where_the_root_is_kept() {
+    let none = &[] as &[&Path];
+    let guard = Guard::new(Path::new(HOME), None, none, &[Path::new("/")], none);
+    let write = |input: Value| run(&guard, "Write", input, SHOP, false);
+    assert_eq!(write(json!({})), Decision::Pass);
+    assert_eq!(
+        write(json!({ "file_path": "/a.md" })),
+        Decision::Deny(Kind::Folder)
+    );
+}
+
+#[test]
+fn the_body_of_a_here_document_in_a_substitution_is_not_read() {
+    shell(
+        SHOP,
+        &["rm @V/a.md; x=$(cat <<EOF\n1) a\nEOF\n)"],
+        &[
+            "x=$(cat <<'EOF'\n1) rm\nrm @V/a.md\nEOF\n)",
+            "cp @V/a.md $(cat <<EOF\nx\nEOF\n)",
+        ],
+    );
 }

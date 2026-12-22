@@ -6,7 +6,7 @@
 //! stay open. What the walk of the vault skips (dot files, dot and underscore folders) is open, but
 //! for the `.brain` and `.brain-floor.toml` brain itself reads there. A path is judged where it
 //! leads. A link that `sed -i` replaces is judged by its own name instead, and the target of a `mv`
-//! and a memory folder by both.
+//! and a memory folder by both. One that is removed or moved is refused only when both are kept.
 //!
 //! A new file is refused, and so is an edit of a memory index (`MEMORY.md`, or a name that starts
 //! with `_`). Any other `Edit`, and a `Write` over a file that exists, pass, so a correction made
@@ -166,7 +166,7 @@ fn skipped(rel: &str) -> bool {
 /// lines into (`_index_*`, `_brain_*`).
 fn index(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
-    name == INDEX || name.starts_with('_')
+    fold(name) == fold(INDEX) || name.starts_with('_')
 }
 
 fn slashed(text: &str) -> String {
@@ -175,7 +175,7 @@ fn slashed(text: &str) -> String {
 
 /// Whether a slashed path starts at a root or a drive.
 fn absolute(path: &str) -> bool {
-    path.starts_with('/') || path.as_bytes().get(1) == Some(&b':')
+    path.starts_with('/') || path.get(1..3) == Some(":/")
 }
 
 /// A path as text, slashed, from `cwd` when it has no root. None when it names nothing.
@@ -228,10 +228,11 @@ pub fn decide(
         return Decision::Pass;
     };
     let given = p.tool_input.get("file_path").and_then(Value::as_str);
-    let given = given.and_then(|g| from(&p.cwd, g)).unwrap_or_default();
-    match (p.tool_name.as_str(), guard.at(&given, &resolve)) {
-        ("Write", Some((kind, index))) if index || !exists(&given) => Decision::Deny(kind),
-        ("Edit" | "MultiEdit", Some((kind, true))) => Decision::Deny(kind),
+    let given = given.and_then(|g| from(&p.cwd, g));
+    let judged = given.and_then(|g| Some((guard.at(&g, &resolve)?, g)));
+    match (p.tool_name.as_str(), judged) {
+        ("Write", Some(((kind, index), given))) if index || !exists(&given) => Decision::Deny(kind),
+        ("Edit" | "MultiEdit", Some(((kind, true), _))) => Decision::Deny(kind),
         ("Bash", _) => match p.tool_input.get("command").and_then(Value::as_str) {
             Some(command) => shell::judge(guard, command, &p.cwd, &resolve)
                 .map_or(Decision::Pass, Decision::Deny),
