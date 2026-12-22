@@ -44,7 +44,7 @@ impl Stub {
             "@cd /d \"%~dp0\"\r\n@echo %*>>calls\r\n\
              @if \"%1\"==\"/run\" echo x>\"up %~3\"\r\n\
              @if \"%1\"==\"/end\" del \"up %~3\" 2>nul\r\n\
-             @if \"%1\"==\"/query\" if exist \"up %~3\" echo \"Running\"\r\n\
+             @if \"%1\"==\"/state\" if exist \"up %~3\" echo 4\r\n\
              @exit /b 0\r\n",
         )
         .unwrap();

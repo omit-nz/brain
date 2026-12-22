@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use super::{Item, Service, xml};
+use super::{Item, Service, task_runs, xml};
 use crate::fs::remove;
 
 /// What precedes `BRAIN_HOME` in a task's arguments: a task carries no environment, so the
@@ -23,10 +23,6 @@ pub(super) fn home(path: &str) -> String {
 /// What `/query /hresult` exits with when there is no such task (`ERROR_FILE_NOT_FOUND`), whatever
 /// language its message is in.
 const NOT_FOUND: i32 = 0x8007_0002_u32 as i32;
-
-/// What `/query /v` shows of a task that runs: its status, which is in the person's language, or
-/// its last result, which is this number in any (`SCHED_S_TASK_RUNNING`).
-const RUNNING: [&str; 2] = ["\"Running\"", "\"267009\""];
 
 /// How long an ended task may take to stop.
 const STOPS_WITHIN: Duration = Duration::from_secs(10);
@@ -133,29 +129,16 @@ pub(super) fn decode(bytes: &[u8]) -> String {
     }
 }
 
-/// What `/query` says of the item's task, or `None` when there is no such task.
-fn query(service: &Service, item: Item) -> io::Result<Option<String>> {
-    let args = [
-        "/query",
-        "/tn",
-        name(item),
-        "/v",
-        "/fo",
-        "csv",
-        "/nh",
-        "/hresult",
-    ];
-    let out = service.output(&args)?;
-    if out.status.code() == Some(NOT_FOUND) {
-        return Ok(None);
-    }
-    let out = service.checked(&args, out)?;
-    Ok(Some(String::from_utf8_lossy(&out.stdout).into_owned()))
-}
-
+/// Whether the item's task runs. A debug build whose `schtasks` is a stub asks the stub, which
+/// answers `/state` with the number Task Scheduler has for the task's state.
 fn running(service: &Service, item: Item) -> io::Result<bool> {
-    let said = query(service, item)?.unwrap_or_default();
-    Ok(RUNNING.iter().any(|running| said.contains(running)))
+    #[cfg(debug_assertions)]
+    if !service.program.ends_with("schtasks.exe") {
+        let args = ["/state", "/tn", name(item)];
+        let out = service.checked(&args, service.output(&args)?)?;
+        return Ok(out.stdout.trim_ascii() == b"4");
+    }
+    task_runs(name(item))
 }
 
 pub(super) fn load(service: &Service, item: Item) -> io::Result<()> {
@@ -169,9 +152,12 @@ pub(super) fn unload(service: &Service, item: Item) -> io::Result<()> {
     // A task that is not running has nothing to end.
     let _ = service.run(&["/end", "/tn", name(item)]);
     let deleted = service.run(&["/delete", "/tn", name(item), "/f"]);
-    // One deleted by hand leaves only its file to clear; any other failure leaves the task.
-    if deleted.is_err() && !matches!(query(service, item), Ok(None)) {
-        return deleted;
+    if deleted.is_err() {
+        // One deleted by hand leaves only its file to clear; any other failure leaves the task.
+        let found = service.output(&["/query", "/tn", name(item), "/hresult"])?;
+        if found.status.code() != Some(NOT_FOUND) {
+            return deleted;
+        }
     }
     remove(&service.file(item))
 }

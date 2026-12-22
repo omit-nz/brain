@@ -105,10 +105,10 @@ fn task(stops: bool) -> String {
     format!(
         "if \"%1\"==\"/run\" echo x>up\r\n\
          if \"%1\"==\"/end\" if exist up echo x>left2\r\n\
-         if not \"%1\"==\"/query\" exit /b 0\r\n\
+         if not \"%1\"==\"/state\" exit /b 0\r\n\
          if exist left1 {stop}\r\n\
          if exist left2 ren left2 left1\r\n\
-         if exist up echo \"\\brain\",\"N/A\",\"Running\"\r\n\
+         if exist up echo 4\r\n\
          exit /b 0"
     )
 }
@@ -132,7 +132,7 @@ fn a_task_is_run_again_only_once_it_has_stopped() {
         let calls = stub.calls();
         let at = |verb: &str| calls.iter().position(|c| c.starts_with(verb)).unwrap();
         let asked = calls[at("/end")..at("/run")].iter();
-        let asked = asked.filter(|c| c.starts_with("/query")).count();
+        let asked = asked.filter(|c| c.starts_with("/state")).count();
         assert_eq!(asked, 2, "{again}: {calls:?}");
         assert!(up.exists(), "{again}");
     }
@@ -167,14 +167,15 @@ fn a_tray_the_person_quit_is_neither_ended_nor_started() {
     assert!(!stub.items().end_for_update(Item::Tray).unwrap());
     assert!(!stub.items().restart_if_loaded(Item::Tray, false).unwrap());
     let calls = stub.calls();
-    assert!(calls.iter().all(|c| c.starts_with("/query")), "{calls:?}");
+    assert!(calls.iter().all(|c| c.starts_with("/state")), "{calls:?}");
 
     // One that brain ended is started again.
     assert!(stub.items().restart_if_loaded(Item::Tray, true).unwrap());
     assert!(stub.dir.path().join("up").exists());
 }
 
-/// Its status is in the person's language; its last result is a number in any.
+/// What `schtasks` prints of a daemon that has run for five minutes says neither thing: its status
+/// is in the person's language, and its last result is of the repeat that `IgnoreNew` refused.
 #[cfg(windows)]
 #[test]
 fn a_task_is_seen_to_run_in_any_language() {
@@ -182,10 +183,69 @@ fn a_task_is_seen_to_run_in_any_language() {
     stub.start(Item::Daemon).unwrap();
     stub.answers(
         "if \"%1\"==\"/end\" echo x>ended\r\n\
-         if not exist ended echo \"PC\",\"\\brain\",\"N/A\",\"L\u{e4}uft\",\"X\",\"X\",\"267009\"\r\n\
+         if exist ended exit /b 0\r\n\
+         if \"%1\"==\"/query\" echo \"PC\",\"\\brain\",\"N/A\",\"L\u{e4}uft\",\"X\",\"X\",\"-2147020576\"\r\n\
+         if \"%1\"==\"/state\" echo 4\r\n\
          exit /b 0",
     );
     assert!(stub.items().end_for_update(Item::Daemon).unwrap());
+    assert!(stub.calls().contains(&"/end /tn brain".to_string()));
+}
+
+/// Asked of the real Task Scheduler, of a name no task has.
+#[cfg(windows)]
+#[test]
+fn a_task_that_is_not_there_does_not_run() {
+    let name = format!("brain test {}", std::process::id());
+    assert!(!brain_platform::service::task_runs(&name).unwrap());
+}
+
+/// A task of its own on the real Task Scheduler, through a start `IgnoreNew` refuses and its end.
+/// Run it by hand, signed in to a desktop.
+#[cfg(windows)]
+#[test]
+#[ignore = "registers and runs a task on this computer"]
+fn a_real_task_runs_until_it_is_ended() {
+    use brain_platform::service::task_runs;
+    use std::time::{Duration, Instant};
+
+    struct Task(String);
+    impl Task {
+        fn schtasks(&self, verb: &str, rest: &[&str]) -> bool {
+            let mut call = std::process::Command::new("schtasks");
+            call.args([verb, "/tn", &self.0]).args(rest);
+            call.status().unwrap().success()
+        }
+        fn becomes(&self, runs: bool) -> bool {
+            let by = Instant::now() + Duration::from_secs(10);
+            while task_runs(&self.0).unwrap() != runs {
+                if Instant::now() > by {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            true
+        }
+    }
+    impl Drop for Task {
+        fn drop(&mut self) {
+            self.schtasks("/end", &[]);
+            self.schtasks("/delete", &["/f"]);
+        }
+    }
+
+    let task = Task(format!("brain test {}", std::process::id()));
+    let sleeps = "ping -n 60 127.0.0.1";
+    assert!(task.schtasks("/create", &["/tr", sleeps, "/sc", "once", "/st", "23:59"]));
+    assert!(!task_runs(&task.0).unwrap());
+    assert!(task.schtasks("/run", &[]));
+    assert!(task.becomes(true));
+    // Dropped, as an instance runs, and it runs on.
+    task.schtasks("/run", &[]);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(task_runs(&task.0).unwrap());
+    assert!(task.schtasks("/end", &[]));
+    assert!(task.becomes(false));
 }
 
 #[cfg(windows)]
@@ -243,7 +303,7 @@ fn a_unit_that_cannot_be_asked_after_is_said() {
 fn what_is_said_of_the_tray_names_no_command() {
     let fails = if cfg!(windows) {
         "if \"%1\"==\"/end\" echo x>ended\r\n\
-         if not exist ended echo \"Running\"\r\n\
+         if not exist ended echo 4\r\n\
          if \"%1\"==\"/run\" exit /b 5\r\n\
          exit /b 0"
     } else {

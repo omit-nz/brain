@@ -8,10 +8,12 @@ use std::process::{Command, Output};
 use crate::fs::{Privacy, create_dir_private, write_atomic};
 
 mod launchd;
+mod scheduler;
 mod schtasks;
 mod systemd;
 
 pub use launchd::{LABEL, plist};
+pub use scheduler::task_runs;
 pub use schtasks::task_xml;
 pub use systemd::unit;
 
