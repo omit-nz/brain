@@ -5,33 +5,119 @@ cut from `main` and is never merged; it is updated after each branch is pushed.
 
 ## Status
 
-Done. All eight branches are pushed (the six asked for, and `5b` and `7b`, which hold tests that
-would have taken 5 and 7 over 800 lines), and each head passes the full workspace suite as a
-non-root user with ONNX Runtime (see "Full suite on each branch").
+Done. Nine branches are pushed: the six asked for, and `3b`, `5b` and `7b`, which hold tests that
+would have taken 3, 5 and 7 over 800 lines. Each head passes the full workspace suite as a non-root
+user with ONNX Runtime (see "Full suite on each branch").
 
 On 21 December a second brief changed the work: review fixes on PR #406 (branch 2), and the spec
-on `docs/remote-connector-spec` as the authority. Where the spec and the first brief differ, the
-spec is followed, and each place is named under its branch below.
+on `docs/remote-connector-spec` as the authority. On 22 December a third carried review fixes and
+a later text of the spec into branches 3 to 7b; what it changed is under "Fixes of 22 December",
+and where an older finding below says otherwise, that section is what the code does. Each branch
+has the one below merged in; none was rebased or force-pushed. The spec file is on none of them.
 
 ## Branches
 
-| Branch | Head | Added + removed | Build, clippy, tests |
+| Branch | Head | Added + removed | Full suite, passed |
 | --- | --- | --- | --- |
-| remote/2-mcp-state | 4b21def | 122 (98 + 24) | fmt, clippy (workspace, all targets) clean; full suite 3426 passed |
-| remote/3-serve | ef1ad4d | 799 (795 + 4) | fmt, clippy clean; full suite 3433 passed |
-| remote/4-tailscale | 02c0778 | 269 (255 + 14) | fmt, clippy clean; full suite 3437 passed |
-| remote/5-authorize | 892bd6d | 797 (789 + 8) | fmt, clippy clean; full suite 3442 passed |
-| remote/5b-authorize-tests | 458134f | 127 (127 + 0) | fmt, clippy clean; full suite 3450 passed |
-| remote/6-token | e90132c | 370 (358 + 12) | fmt, clippy clean; full suite 3455 passed |
-| remote/7-mcp-route | cb22fe3 | 776 (745 + 31) | fmt, clippy clean; full suite 3462 passed |
-| remote/7b-mcp-tests | 32a8d1d | 30 (30 + 0) | fmt, clippy clean; full suite 3463 passed |
+| remote/2-mcp-state | 4b21def | 122 (98 + 24) | 3426 (21 December) |
+| remote/3-serve | 07ff199 | 788 (775 + 13) | 3431 |
+| remote/3b-serve-tests | 5a31709 | 113 (111 + 2) | 3434 |
+| remote/4-tailscale | 24aa040 | 641 (613 + 28) | 3444 |
+| remote/5-authorize | 32483b3 | 789 (779 + 10) | 3447 |
+| remote/5b-authorize-tests | 361dbcf | 235 (235 + 0) | 3460 |
+| remote/6-token | 55c9d41 | 518 (488 + 30) | 3466 |
+| remote/7-mcp-route | 8b83e0e | 794 (727 + 67) | 3470 |
+| remote/7b-mcp-tests | 67ae394 | 417 (416 + 1) | 3480 |
 
-Line counts are `git diff --shortstat` against the branch below (main for 2). Branches 3 and 4
-hold merge commits that bring in the later commits of 2 and 3; each was merged, none rebased or
-force-pushed. Each later branch is cut from the one before: 3 from 2, 4 from 3, 5 from 4, 5b from
-5, 6 from 5b, 7 from 6, 7b from 7. The spec file is on none of them.
+Line counts are `git diff --shortstat` against the branch below (main for 2). fmt and clippy
+(workspace, all targets, warnings as errors) are clean on each. Order: 2, 3, 3b, 4, 5, 5b, 6, 7, 7b.
 
-## Findings and their fixes
+## Fixes of 22 December
+
+Every new test was seen to fail: run on the code before the fix, or with the fault put back where
+the old code could not compile it. Which of the two is named where it is not the first.
+
+### 3 and 3b
+
+- **hyper-util is an HTTP client too.** Only `brain` may list `hyper` or `hyper-util`, with
+  default features off and no client feature: `client`, anything holding that word, or `full`. The
+  feature is found on its own line, in the workspace's table, beside `workspace = true` and through
+  one of brain's own features (`hyper/client`). `only_brain_lists_an_http_client`; each of those
+  ways in was also taken out of the rule in turn, and the test failed each time.
+- **No source reaches a hyper client.** `no_source_reaches_a_hyper_client` refuses `hyper::client`
+  and `hyper_util::client`, in a group too, and a glob or another name for either crate. A line
+  planted in a real source of brain failed it.
+- 3b holds the stalled connection, body cap and failed accept tests, unchanged.
+
+### 4
+
+- **Funnel is a child.** `tailscale funnel <port>`, never `--bg`, in brain's process group, with no
+  standard input. The marker file and its code are gone. Every new Unix test was run on the old
+  code, and all failed.
+- **Every stop ends it.** `brain_platform::stop::asked` listens for Ctrl-C, SIGTERM and SIGHUP, and
+  on Windows for Ctrl-C, Ctrl-Break, console close, sign-out and shutdown, on tokio's `signal`
+  feature in that crate. It listens before the child starts. `every_stop_ends_the_funnel_client`
+  signals brain alone, then the group as Ctrl-C does, and for SIGHUP with its output closed.
+- The child is ended before anything is printed, and a guard ends it if brain panics (that part is
+  not tested). `funnel status --json`
+  is then read for up to two seconds, and a port still served is said with the process to end.
+- A child that ends by itself ends `brain remote on`, with an error.
+- Without `--port`, `--tailscale` takes a port the system picks. The Mac app's binary comes before
+  the PATH (a unit test, checked by swapping the order).
+- Any Serve or Funnel config, a foreground session included, is left alone and named.
+
+### 5 and 5b
+
+- **No one could sign in from a browser.** The page's `Referrer-Policy: no-referrer` had a browser
+  post the form with `Origin: null`, which was 403. It is `same-origin` now.
+  `the_sign_in_form_is_taken_as_a_browser_posts_it` works out the Origin from the page's policy.
+  It was also run in Chromium through a local TLS proxy, with both names pointed at this machine:
+  the old head posted `Origin: null` and got 403; the new one posted its own origin, got 303 and
+  landed on the callback with `code`, `state` and `iss`.
+- `POST /authorize` takes brain's own Origin alone: an allowed app's and `null` are 403.
+- `--allow-redirect` also refuses a query, a single quote and anything but printable ASCII, and two
+  the brief did not name: a host that is only a port, and a `*` in the host, which would widen the
+  page's policy.
+- Deny sends `access_denied`, `state` and `iss`: the code did, and lines now hold it (checked by
+  leaving `iss` out).
+- `/register` refused only a text `token_endpoint_auth_method` other than `none`; one of another
+  type passed. It is refused now.
+- That markup in a `client_name` is shown as text is tested in 5b, where the page is, not in 7b
+  (checked by taking the escaping out).
+
+### 6
+
+- **A 33rd app** takes the place of the oldest that never got a token, whose one-time code goes with
+  it, and is refused only when all 32 have one (checked with the old refusal put back).
+- **/token limits.** A refresh with a live token is counted by its sign-in alone, 20 a minute, and
+  is served when the shared 20 are used up. A live token sent beside another grant type does not
+  count as one. A token already used is not live, so past the shared limit a second use is 429, and
+  ends its family only once it is read.
+
+### 7 and 7b
+
+- **Session and gaps.** A session `brain remote on` is run from is searched like any other. No gap
+  is held without `--writes`, and the newest 256 with it.
+- **Replies.** With the daemon stopped a remote app is told that and no more; after an update, that
+  `brain remote on` needs restarting; with the config taken away while it serves, that brain is no
+  longer set up, where it was offered the setup.
+  `no_reply_names_a_tool_the_app_does_not_have` asks every tool served, with and without
+  `--writes`, in five states: daemon stopped, another vault's index, a newer database, a record
+  behind and no config. It also reads the instructions and the tool list. Each of the three
+  wordings was put back and failed it.
+- `due` and search read `no-ai` from the disk, tested with a tag added after the last index pass;
+  `due` names no lost note. Both were red with their guard taken out.
+- `server/discover` and `initialize` answer in `application/json`, `GET /mcp` is 405, and a token in
+  the query string is 401. JSON and the query were red with the fault put in; 405 is rmcp's own
+  answer and was only seen green.
+- Every reply of `/mcp` says `Cache-Control: no-store`, which the spec asks of every reply and rmcp
+  does not send.
+- `docs/visibility.md` says a private note can be sent to an app signed in through `brain remote`.
+- **A test that failed 3 times in 80 under load**, `a_token_has_120_requests_a_minute...`, sent
+  300 KiB with a bad token and could be cut off before it read the 401. It now sends the headers
+  alone: 160 runs under the same load, none failed.
+
+## Findings and their fixes, 21 December
 
 Every test named here was checked by putting the fault back (or removing the guard) and seeing
 the test fail. Branch tests were run as root with ONNX Runtime; the full suite as a non-root user
@@ -85,9 +171,8 @@ is run on the top branch at the end.
 
 ### Branch 4, remote/4-tailscale
 
-- `remote::tailscale_funnel_is_turned_on_and_off_with_it`, `a_funnel_left_on_by_a_crash_is_turned_off_by_off`
-  (kills the server, then `off` turns Funnel off once and removes the marker; fails if `off`
-  ignores the marker), `a_funnel_already_serving_is_left_alone`, and `an_address_or_tailscale_is_named`.
+- Replaced on 22 December: Funnel no longer runs with `--bg`, and there is no marker file.
+  `an_address_or_tailscale_is_named` stays.
 
 ### Branch 5, remote/5-authorize, and 5b
 
@@ -111,8 +196,7 @@ is run on the top branch at the end.
   comma): unit test `a_redirect_to_allow_is_an_https_address_with_nothing_that_ends_a_header`;
   registering, Origin and form-action for an allowed app in 5b.
 - **Spec lines**: `/register` refuses an empty list and a redirect not allowed; a 33rd app is
-  refused (`a_33rd_app_is_refused`; the prototype refused too, my first cut dropped the oldest and
-  was taken back); `/authorize` refuses a missing or `plain` PKCE method, a `redirect_uri` that
+  refused (changed on 22 December, in 6); `/authorize` refuses a missing or `plain` PKCE method, a `redirect_uri` that
   differs by a trailing slash, and a resource that is not brain's own, each on the page with no
   redirect; `state` comes back unchanged; `iss` is the `--url` address.
 - **Over 800.** Branch 5 came to 923 lines. Tests of its smaller rules (canonical resource, origin
@@ -212,7 +296,7 @@ server). What brain names, and why:
 | `http-body-util` | `Limited` (body caps), `Full` and `BoxBody` (replies), `collect` |
 | `form_urlencoded` | the sign-in's query strings and form bodies, and the redirect's query |
 | `base64` (already a workspace dependency) | tokens, codes and the PKCE challenge, base64url |
-| tokio `net`, `signal`, `sync`, `time` | the listener, Ctrl-C, the connection semaphore, the read time limits |
+| tokio `net`, `sync`, `time` in brain; `signal` in brain-platform | the listener, the connection semaphore, the read time limits; the stop signals |
 | rmcp `transport-streamable-http-server` | `/mcp` as rmcp's stateless Streamable HTTP service |
 
 Nothing here is platform-specific; the code builds the same on macOS, Windows and Linux. Only
@@ -221,12 +305,13 @@ Linux was built and run here; CI runs the other two. The accept-error test runs 
 
 ## Full suite on each branch
 
-`cargo nextest run --workspace --locked` from a test archive, as `ubuntu` with ONNX Runtime, on
-each head in the table: no failures, 12 skipped on each. A first round found one failure on
-branches 3 to 6, `cli::tests::the_docs_name_the_commands_the_cli_has`, because `docs/commands.md`
-listed `brain remote` only from branch 7; the line moved to branch 3 (`ef1ad4d`, a comment was
-dropped to stay under 800) and was merged up through every branch, and the second round is the
-one in the table. Branch 2's figure is from its head `4b21def`, unchanged since.
+`cargo nextest run --workspace --locked` from a test archive, as `ubuntu` with ONNX Runtime 1.24.2,
+on 22 December on each head in the table but 2, which is unchanged: no failures,
+12 skipped on each. The archive was built with optimisation level 1 and no debug info, for speed;
+debug assertions and overflow checks stay on. A first run of 7 and 7b failed five `brain-platform`
+file id tests, because the build's temporary folder belonged to root and the test user could not
+write there; with that put right both were run again in full, and those are the runs in the table.
+`clippy --features team-sync` is clean on 7b; the team-sync tests were not run.
 
 ## Test failures on main and on the prototype
 
@@ -246,17 +331,22 @@ proxy's CA bundle, which the environment names in `SSL_CERT_FILE` and `CURL_CA_B
 `/root` where that user could not read it, so the embedding model could not be fetched and no
 HTTPS client loaded a certificate. With the bundle readable, all passed.
 
-## Not done, and why
+## Not shown, and what to know
 
-- The comment on PR #406 ends with a "Generated by Claude Code" footer that the GitHub tool in
-  this session appends; I removed it from the body and patched the comment, and the tool put it
-  back. It needs taking out by hand, against the brief's rule.
-- The filter commit's message says "the tests stay"; reverting the commit removes them with it,
-  so whoever reverts it should keep its three tests.
-- Two items of the first brief are not done because the spec, as the second brief's authority,
-  rules otherwise: wrong guesses still replace the pairing code after five tries, and the sign-in
-  limits are per step in all, not per app (the spec accepts both as a delay that lets no one in).
-  A 33rd app is refused, as the spec says, not made room for.
+- Nothing was tried against claude.ai, a real Tailscale Funnel, Cloudflare, macOS or Windows.
+  `brain-platform` type-checks for `x86_64-pc-windows-msvc` and `aarch64-apple-darwin`; no stop
+  signal was run on either, and `brain` itself was built only for Linux.
+- That the Mac app's own binary acts as the command line when brain starts it is not checked.
+- brain says it is reachable once the Funnel client has started, not once Funnel answers. Where
+  Funnel is not yet allowed on the tailnet, the client's own words on the screen say so.
+- The closed terminal is stood in for by a SIGHUP with brain's output closed, not a real terminal.
+- An app that sends a large body with a dead token can see its connection closed before it reads
+  the 401. brain does not read a body it has not let in.
+- With another vault's index, the reply names the notes folder by its full path, to a remote app as
+  to any other. The spec does not speak of it and it was left.
 - That the 100 ms pause after an accept error stops a spin is not tested; the test holds that the
   error is said once and the server answers after.
-- Nothing was tried against claude.ai, a real Tailscale Funnel, Cloudflare, macOS or Windows.
+- Reverting `44d27c9`, the door's own no-ai filter, when #379 lands now conflicts in
+  `tests/it/remote.rs` alone. Keep the tests there.
+- Wrong guesses still replace the pairing code after five tries, and the register and authorize
+  limits are in all, not per app: the spec accepts both as a delay that lets no one in.
