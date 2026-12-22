@@ -17,14 +17,6 @@ impl Store {
             .query_row("SELECT n FROM screen_version", [], |r| r.get(0))
     }
 
-    pub(crate) fn has_segment(&self, id: i64) -> rusqlite::Result<bool> {
-        self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM screen_segments WHERE id = ?1)",
-            [id],
-            |r| r.get(0),
-        )
-    }
-
     /// An id no stretch in the store has.
     pub(crate) fn next_stretch(&self) -> i64 {
         self.conn

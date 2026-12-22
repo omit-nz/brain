@@ -8,8 +8,7 @@ use brain_screen::{Keys, Store};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-/// The setting that holds since when the job has waited on a probe that does not answer; empty
-/// when it does not.
+/// Since when the job has waited on a probe that does not answer; empty while it does not.
 pub(crate) const WAITING: &str = "probe_waiting";
 
 /// The lines, none until the person has ever turned screen context on.

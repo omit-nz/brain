@@ -45,6 +45,8 @@ pub struct Capturer {
     store: Store,
     open: Option<Open>,
     stretches: Stretches,
+    /// The store's count at the last write that held; `None` after one that failed.
+    wrote: Option<Seen>,
 }
 
 impl Capturer {
@@ -53,6 +55,7 @@ impl Capturer {
             store,
             open: None,
             stretches: Stretches::default(),
+            wrote: None,
         }
     }
 
@@ -99,8 +102,8 @@ impl Capturer {
         let wrote = self.write_in(seen, read, now);
         if wrote.is_err() {
             self.open = kept;
-            self.stretches = Stretches::default();
         }
+        self.wrote = wrote.is_ok().then_some(seen);
         wrote
     }
 
@@ -114,13 +117,12 @@ impl Capturer {
             store,
             open,
             stretches,
+            wrote,
         } = self;
         let tx = store.begin()?;
-        // A delete since the last sample may have taken the open row: then capture starts afresh.
-        if let Some(o) = open
-            && !store.has_segment(o.id)?
-        {
-            *open = None;
+        // A change since the last write may have deleted what this holds: so it starts afresh.
+        if *wrote != Some(seen) {
+            close(store, open, now)?;
             *stretches = Stretches::default();
         }
         if Seen(store.changes()?) != seen {

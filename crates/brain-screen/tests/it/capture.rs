@@ -68,7 +68,7 @@ impl Fixture {
             .unwrap()
     }
 
-    fn stretch_ids(&self) -> Vec<i64> {
+    fn stretch_ids(&self) -> Vec<Option<i64>> {
         let conn = self.sql();
         let mut st = conn
             .prepare("SELECT stretch_id FROM screen_segments ORDER BY id")
@@ -284,7 +284,7 @@ fn a_stretch_past_its_longest_is_a_segment_of_its_own() {
         at += 10;
     }
     f.tick(&mut window("Mail"), at, true);
-    let ids = f.stretch_ids();
+    let ids: Vec<i64> = f.stretch_ids().into_iter().flatten().collect();
     assert_eq!(ids.len(), 3, "{:?}", f.segments());
     assert!(
         ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2],
@@ -343,4 +343,56 @@ fn a_failed_write_leaves_the_capturer_as_the_store_is() {
     f.tick(&mut window("Plan"), 120, true);
     let open = f.segments().iter().filter(|s| s.1.is_none()).count();
     assert_eq!(open, 1, "{:?}", f.segments());
+}
+
+/// Reads a sample's window, then lets `between` change the store before the write.
+fn held_over(f: &mut Fixture, probe: &mut FakeProbe, between: impl FnOnce(&Fixture)) {
+    let before = f.capturer.before(100, true, &directory()).unwrap();
+    let read = read(probe, &before.ctx, &before.rules);
+    assert!(read.is_ok());
+    between(f);
+    f.capturer.write(before.seen, read, 100).unwrap();
+}
+
+#[test]
+fn a_changed_never_row_holds_over_the_sample() {
+    let mut f = Fixture::on();
+    let client = |names: &[&str]| Never {
+        kind: Kind::Client,
+        key: "c-9".into(),
+        names: names.iter().map(|n| n.to_string()).collect(),
+    };
+    f.command().set_never(&client(&["Kowhai Freight"])).unwrap();
+    held_over(&mut f, &mut window("Plan"), |f| {
+        let more = client(&["Kowhai Freight", "Plan"]);
+        f.command().set_never(&more).unwrap();
+    });
+    assert!(f.segments().is_empty());
+}
+
+#[test]
+fn a_sensitive_entry_turned_off_holds_over_the_sample() {
+    let mut f = Fixture::on();
+    let on = "INSERT INTO sensitive_on (kind, key) VALUES ('app', ?1)";
+    f.sql().execute(on, [crate::mail()]).unwrap();
+    held_over(&mut f, &mut crate::probe(crate::mail()), |f| {
+        let off = "DELETE FROM sensitive_on WHERE key = ?1";
+        f.sql().execute(off, [crate::mail()]).unwrap();
+    });
+    assert!(f.segments().is_empty());
+}
+
+#[test]
+fn a_delete_of_an_earlier_stretch_gives_its_id_to_no_other_window() {
+    let mut f = Fixture::on();
+    f.tick(&mut window("Plan"), 100, true);
+    f.tick(&mut window("Mail"), 110, true);
+    // A gated window holds no stretch, so the newest stretch is the one the delete takes.
+    f.tick(&mut password(), 120, true);
+    f.command().delete_range(110, 119).unwrap();
+    f.tick(&mut window("Notes"), 130, true);
+    f.tick(&mut window("Mail"), 140, true);
+    let ids: Vec<i64> = f.stretch_ids().into_iter().flatten().collect();
+    assert_eq!(ids.len(), 3, "{:?} {ids:?}", f.segments());
+    assert_ne!(ids[1], ids[2], "Notes and Mail share a stretch: {ids:?}");
 }

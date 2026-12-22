@@ -36,7 +36,7 @@ use brain_platform::dirs::Dirs;
 use brain_platform::fs::{FileStamp, Privacy, create_dir_private, file_stamp, write_atomic};
 use brain_platform::{process, service};
 use brain_report::{Door, Event};
-use brain_screen::SystemKeys;
+use brain_screen::{Keys, SystemKeys};
 use jiff::ToSpan;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -438,6 +438,8 @@ struct State {
     clock: Box<dyn Clock>,
     records: calls::Records,
     gaps: Mutex<Vec<usage::Logged>>,
+    /// The key of the screen record: the system's, but in a test.
+    screen_keys: fn(&Dirs) -> Box<dyn Keys + '_>,
 }
 
 impl State {
@@ -492,7 +494,7 @@ impl State {
                 &config.me,
                 &*self.clock,
                 &config.session.indexes,
-                &SystemKeys(&self.dirs),
+                &*(self.screen_keys)(&self.dirs),
             )
         });
         made.unwrap_or_else(|e| {
@@ -1391,9 +1393,9 @@ impl Server {
             let open = open::notes(&index, &vault, &me, today)?;
             let lost = index.lost_told(s.clock.now())?;
             let reply = due_reply(&due, today, within, &open, &lost);
-            let (tz, keys) = (jiff::tz::TimeZone::system(), SystemKeys(&s.dirs));
-            let marks = screen::marks_line(&s.dirs, s.clock.now(), &tz, &keys);
-            Ok(screen::with_marks(Some(reply), marks).unwrap_or_default())
+            let (tz, keys) = (jiff::tz::TimeZone::system(), (s.screen_keys)(&s.dirs));
+            let marks = screen::marks_line(&s.dirs, s.clock.now(), &tz, &*keys);
+            Ok(reply + &marks.map(|m| format!("\n\n{m}")).unwrap_or_default())
         })
         .await
     }
@@ -2219,6 +2221,7 @@ pub fn run(
         clock,
         records: calls::Records::start()?,
         gaps: Mutex::default(),
+        screen_keys: |dirs| Box::new(SystemKeys(dirs)),
     };
     let server = Server {
         state: Arc::new(state),
@@ -2253,6 +2256,65 @@ mod tests {
     use brain_index::Written;
 
     use super::*;
+
+    /// The due tool as a server runs it, reading the screen record with a key of the test's own.
+    #[test]
+    fn the_due_tool_carries_the_untagged_marks() {
+        struct TestKey;
+        impl Keys for TestKey {
+            fn load(&self) -> std::io::Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
+                Ok(Some(zeroize::Zeroizing::new(vec![9; 32])))
+            }
+            fn store(&self, _: &[u8]) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(home.path());
+        let vault = home.path().join("vault");
+        brain_platform::fs::create_dir_private(&vault).unwrap();
+        Config::update(&dirs, |_| Ok(Config::new(vault.clone(), "riley".into()))).unwrap();
+        let now: jiff::Timestamp = "2026-12-12T15:00:00Z".parse().unwrap();
+        brain_index::upgrade::ready(&dirs.data, &Vault::open(&vault).unwrap(), now).unwrap();
+        let screen = brain_screen::Store::open(&dirs, &TestKey).unwrap();
+        let mark = "INSERT INTO screen_marks (at, tag) VALUES (?1, NULL)";
+        screen.conn().execute(mark, [now.as_second() - 60]).unwrap();
+        let state = State {
+            ledger: Mutex::new(None),
+            infer: InferClient::new(&dirs.data),
+            fell_back_for: Mutex::new(None),
+            dirs: dirs.clone(),
+            name: None,
+            caller: None,
+            data: dirs.data.clone(),
+            activity: dirs.data.clone(),
+            door: Door::Other,
+            door_name: "test".into(),
+            brief_sent: AtomicBool::new(true),
+            installed_exe: None,
+            upgrade_failures: Mutex::new(None),
+            upgraded: Mutex::new(None),
+            clock: Box::new(brain_platform::clock::FixedClock(now)),
+            records: calls::Records::start().unwrap(),
+            gaps: Mutex::default(),
+            screen_keys: |_| Box::new(TestKey),
+        };
+        let server = Server {
+            state: Arc::new(state),
+            tool_router: Server::tool_router(),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let asked = Parameters(DueArgs { within_days: None });
+        let said = runtime.block_on(server.due(asked)).unwrap();
+        let line = screen::marks_line(&dirs, now, &jiff::tz::TimeZone::system(), &TestKey);
+        assert_eq!(
+            said,
+            format!("Nothing of theirs is due.\n\n{}", line.unwrap())
+        );
+    }
 
     /// Linux can only be made to say this by replacing a running binary, so the name is built here.
     #[test]

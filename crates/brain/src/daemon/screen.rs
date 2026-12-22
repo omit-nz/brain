@@ -137,18 +137,17 @@ impl Job<'_> {
             self.pending = false;
             capturer.store().set_setting(WAITING, "").map_err(text)?;
         }
-        if self.reader.is_none() {
-            match (self.open_probe)() {
-                Ok(probe) => self.reader = Some(reader(probe)),
+        let reader = match self.reader.take() {
+            Some(reader) => self.reader.insert(reader),
+            None => match (self.open_probe)() {
+                Ok(probe) => self.reader.insert(reader(probe)),
                 Err(why) => {
-                    let closed = capturer.write(seen, Err(Gated::Unreadable), now);
-                    closed.map_err(text)?;
+                    capturer
+                        .write(seen, Err(Gated::Unreadable), now)
+                        .map_err(text)?;
                     return Err(why);
                 }
-            }
-        }
-        let Some(reader) = self.reader.as_ref() else {
-            return Ok(());
+            },
         };
         let answer = match reader.ask.send(before) {
             Ok(()) => reader.answer.recv_timeout(self.timeout),

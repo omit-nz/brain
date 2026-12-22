@@ -48,3 +48,49 @@ fn the_due_reply_carries_the_untagged_marks_only() {
         "2 notes are due\n\n1 mark today has no tag (09:30): ask what it was for"
     );
 }
+
+#[test]
+fn a_session_start_brief_carries_the_untagged_marks() {
+    use brain_platform::clock::FixedClock;
+    use brain_reflex::{Env, Point, Standing, TRACE_WAIT, fire_said};
+
+    let home = tempfile::tempdir().unwrap();
+    let dirs = Dirs::from_home(home.path());
+    let now: Timestamp = "2026-12-12T15:00:00Z".parse().unwrap();
+    mark(
+        &Store::open(&dirs, &TestKey).unwrap(),
+        now.as_second() - 60,
+        None,
+    );
+    // The brief as a session start runs it, reading the record with a key of the test's own.
+    let brief = Standing {
+        name: "brief",
+        point: Point::SessionStart,
+        say: |cx| {
+            crate::brief::say(cx, |data, now| {
+                let dirs = Dirs::from_home(data.parent().unwrap());
+                marks_line(&dirs, now, &TimeZone::UTC, &TestKey)
+            })
+        },
+    };
+    let env = Env {
+        data: dirs.data.clone(),
+        vault: home.path().join("vault"),
+        me: "riley".into(),
+        indexes: Vec::new(),
+        clock: std::sync::Arc::new(FixedClock(now)),
+        trace_wait: TRACE_WAIT,
+    };
+    let said = fire_said(
+        Point::SessionStart,
+        serde_json::json!({}),
+        &[brief],
+        &[],
+        &env,
+    );
+    let said = said.unwrap().concat();
+    assert!(
+        said.contains("1 mark today has no tag (14:59): ask what it was for"),
+        "{said}"
+    );
+}
