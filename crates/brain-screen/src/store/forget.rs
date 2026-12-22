@@ -7,12 +7,12 @@ use std::time::Duration;
 
 use brain_index::db;
 use brain_platform::clock::{Clock, SystemClock};
-use rusqlite::{Transaction, TransactionBehavior};
+use rusqlite::{ErrorCode, Transaction, TransactionBehavior};
 
 use super::{Store, seconds};
 
-/// How often, and how far apart, a checkpoint a reader blocks is tried before it is left for the
-/// next delete or expiry.
+/// How often, and how far apart, a vacuum a writer blocks or a checkpoint a reader blocks is tried
+/// before it is left for the next delete or expiry.
 const CHECKPOINT_RETRIES: u32 = 10;
 const CHECKPOINT_PAUSE: Duration = Duration::from_millis(100);
 
@@ -47,7 +47,7 @@ impl Store {
             // A stretch keeps its mark while a mark still falls on one of its segments.
             tx.execute(
                 "UPDATE screen_segments SET marked = 0
-                 WHERE marked = 1 AND stretch_id IS NOT NULL AND NOT EXISTS (
+                 WHERE marked = 1 AND NOT EXISTS (
                      SELECT 1 FROM screen_marks m JOIN screen_segments t
                      ON t.stretch_id = screen_segments.stretch_id AND NOT t.private
                      WHERE t.started_at <= m.at AND m.at <= COALESCE(t.ended_at, m.at))",
@@ -84,8 +84,9 @@ impl Store {
         self.conn.execute(
             "UPDATE screen_segments AS s SET ended_at = max(s.started_at, min(
                  s.started_at + ?1,
-                 COALESCE((SELECT min(n.started_at) FROM screen_segments n
-                           WHERE n.started_at > s.started_at), ?2)))
+                 (SELECT min(t) FROM (SELECT n.started_at AS t FROM screen_segments n
+                                      WHERE n.started_at > s.started_at
+                                      UNION ALL SELECT ?2))))
              WHERE ended_at IS NULL",
             [LONGEST_STRETCH, SystemClock.now().as_second()],
         )
@@ -153,18 +154,97 @@ impl Store {
         done
     }
 
-    /// A reader does not block the vacuum, only a writer does, and then the purge stays pending
-    /// for the next delete or expiry. A reader blocks the checkpoint, which is tried again.
+    /// A writer holding the lock makes the vacuum busy and a reader makes the checkpoint busy;
+    /// either is tried again. A vacuum that fails otherwise is an error, and the purge stays.
     fn vacuum_and_empty(&self) -> anyhow::Result<bool> {
-        self.conn.execute_batch("VACUUM")?;
+        let mut vacuumed = false;
         for attempt in 0..=CHECKPOINT_RETRIES {
             if attempt > 0 {
                 std::thread::sleep(CHECKPOINT_PAUSE);
+            }
+            if !vacuumed {
+                match self.conn.execute_batch("VACUUM") {
+                    Ok(()) => vacuumed = true,
+                    Err(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => continue,
+                    Err(e) => return Err(e.into()),
+                }
             }
             if db::wal_emptied(&self.conn, "main")? {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::sync::Mutex;
+
+    use brain_platform::dirs::Dirs;
+    use zeroize::Zeroizing;
+
+    use super::*;
+    use crate::keys::Keys;
+
+    #[derive(Default)]
+    struct TestKeys(Mutex<Option<Vec<u8>>>);
+
+    impl Keys for TestKeys {
+        fn load(&self) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+            Ok(self.0.lock().unwrap().clone().map(Zeroizing::new))
+        }
+        fn store(&self, key: &[u8]) -> io::Result<()> {
+            *self.0.lock().unwrap() = Some(key.to_vec());
+            Ok(())
+        }
+    }
+
+    fn pending(home: &std::path::Path, keys: &TestKeys) -> Store {
+        let store = Store::open(&Dirs::from_home(home), keys).unwrap();
+        store
+            .conn
+            .execute("INSERT INTO screen_purges (requested_at) VALUES (1)", [])
+            .unwrap();
+        store
+    }
+
+    /// A vacuum that fails for a reason other than a lock leaves the purge row, though the
+    /// checkpoint would finish: the titles may still be in the file. A vacuum attaches a database
+    /// of its own, so a limit of none fails it and nothing else.
+    #[test]
+    fn a_vacuum_that_fails_leaves_the_purge_row() {
+        let home = tempfile::tempdir().unwrap();
+        let store = pending(home.path(), &TestKeys::default());
+        store
+            .conn
+            .set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0)
+            .unwrap();
+        assert!(store.retry_pending_purge().is_err());
+        assert!(store.purge_pending().unwrap());
+    }
+
+    /// A writer holding the lock a moment makes the vacuum busy, and it is tried again.
+    #[test]
+    fn a_vacuum_a_writer_blocks_is_tried_again() {
+        let home = tempfile::tempdir().unwrap();
+        let keys = TestKeys::default();
+        let store = pending(home.path(), &keys);
+        let path = std::path::PathBuf::from(store.conn.path().unwrap());
+        let writer = db::open_keyed(
+            &path,
+            super::super::MIGRATIONS,
+            &keys.load().unwrap().unwrap(),
+        )
+        .unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            writer.execute_batch("COMMIT").unwrap();
+        });
+        store.retry_pending_purge().unwrap();
+        holder.join().unwrap();
+        assert!(!store.purge_pending().unwrap());
     }
 }

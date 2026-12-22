@@ -294,8 +294,14 @@ fn a_segment_left_open_closes_at_the_latest_it_ran() {
         .store
         .open_segment(&segment("recent", "", now - 60))
         .unwrap();
+    // Left open an hour ahead, under a clock set back since: it ends where it began, never
+    // before, and the hour ahead does not carry the minute ago past now.
+    let ahead = o
+        .store
+        .open_segment(&segment("ahead", "", now + 3_600))
+        .unwrap();
 
-    assert_eq!(o.store.close_left_open().unwrap(), 3);
+    assert_eq!(o.store.close_left_open().unwrap(), 4);
     assert_eq!(o.store.close_left_open().unwrap(), 0);
 
     let ends: Vec<(i64, Option<i64>)> = raw(&o)
@@ -311,7 +317,8 @@ fn a_segment_left_open_closes_at_the_latest_it_ran() {
             (left, Some(200)),
             (done, Some(260)),
             (last, Some(5_000 + 900)),
-            (recent, ends[3].1)
+            (recent, ends[3].1),
+            (ahead, Some(now + 3_600))
         ]
     );
     let end = ends[3].1.unwrap();
@@ -420,6 +427,9 @@ fn a_delete_takes_its_span_in_seconds() {
     o.store.close_segment(id, now_s - 300).unwrap();
     let ms = now_s * 1_000;
     assert!(o.store.delete_range(ms - 900_000, ms).is_err());
+    // Each end is checked alone, and a time before 1970 is no time either.
+    assert!(o.store.delete_range(now_s - 900, ms).is_err());
+    assert!(o.store.delete_range(-1, now_s).is_err());
     assert!(o.store.expire(ms).is_err());
     assert_eq!(o.store.delete_range(now_s - 900, now_s).unwrap(), 1);
 }
@@ -546,4 +556,26 @@ fn a_purge_row_that_cannot_be_cleared_does_not_fail_the_delete() {
     raw(&o).execute_batch("DROP TRIGGER keep_purges").unwrap();
     assert_eq!(o.store.expire(0).unwrap(), 0);
     assert!(!o.store.purge_pending().unwrap());
+}
+
+/// A mark on the segment now on screen, still open, keeps its stretch marked through a delete
+/// elsewhere.
+#[test]
+fn a_mark_on_an_open_segment_outlives_a_delete() {
+    let o = open();
+    let mut s = segment("s", "", 1_000);
+    s.stretch_id = Some(8);
+    o.store.open_segment(&s).unwrap();
+    mark(&o, 1_010);
+    raw(&o)
+        .execute("UPDATE screen_segments SET marked = 1", [])
+        .unwrap();
+    o.store.delete_range(100, 200).unwrap();
+    assert_eq!(
+        count(
+            &raw(&o),
+            "SELECT count(*) FROM screen_segments WHERE marked = 1"
+        ),
+        1
+    );
 }

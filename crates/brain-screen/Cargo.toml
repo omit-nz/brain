@@ -21,6 +21,8 @@ zeroize = "1"
 # writes them: AES-256-CBC under the raw key.
 aes = "0.9"
 cbc = "0.2"
+# A limit of no attached database makes a vacuum fail while a checkpoint still runs.
+rusqlite = { workspace = true, features = ["limits"] }
 tempfile.workspace = true
 
 [[test]]
