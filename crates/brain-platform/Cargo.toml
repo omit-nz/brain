@@ -30,6 +30,8 @@ zeroize = "1"
 keyring-core = { version = "1.1", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The parent id of another process, for a helper whose app started it through a shell.
+libc = "0.2"
 apple-native-keyring-store = { version = "1.0.3", features = ["protected"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]

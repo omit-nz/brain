@@ -543,6 +543,7 @@ dependencies = [
  "directories",
  "jiff",
  "keyring-core",
+ "libc",
  "memmap2",
  "rustix",
  "serde",

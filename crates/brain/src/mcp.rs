@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Context;
@@ -436,6 +436,57 @@ struct State {
     clock: Box<dyn Clock>,
     records: calls::Records,
     gaps: Mutex<Vec<usage::Logged>>,
+    running: Running,
+}
+
+/// How long a server whose client has gone waits for the calls still running before it exits.
+const LAST_CALLS_WAIT: Duration = Duration::from_secs(30);
+
+/// The tool calls running now, so a server whose client has gone finishes them before it exits: a
+/// save writes its note and then takes back the gaps it answers, and an exit between the two would
+/// leave a gap the note answers open.
+#[derive(Default)]
+struct Running {
+    /// How many run, and whether the server is closing.
+    now: Mutex<(usize, bool)>,
+    changed: Condvar,
+}
+
+/// A call counted as running until it drops.
+struct Runs<'a>(&'a Running);
+
+impl Running {
+    fn now(&self) -> MutexGuard<'_, (usize, bool)> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Counts a call in. Once the server is closing no call starts: it waits here until the
+    /// process exits, so nothing is begun that the exit could cut.
+    fn enter(&self) -> Runs<'_> {
+        let mut now = self.now();
+        while now.1 {
+            now = self
+                .changed
+                .wait(now)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        now.0 += 1;
+        Runs(self)
+    }
+
+    /// Lets no new call start, and waits at most `bound` for the running ones to end.
+    fn close(&self, bound: Duration) {
+        let mut now = self.now();
+        now.1 = true;
+        let _ = self.changed.wait_timeout_while(now, bound, |now| now.0 > 0);
+    }
+}
+
+impl Drop for Runs<'_> {
+    fn drop(&mut self) {
+        self.0.now().0 -= 1;
+        self.0.changed.notify_all();
+    }
 }
 
 impl State {
@@ -1119,6 +1170,7 @@ impl Server {
     ) -> Result<String, String> {
         let state = self.state.clone();
         tokio::task::spawn_blocking(move || {
+            let _runs = state.running.enter();
             let args = json!(&asked);
             let opened = open(&state);
             let set_up = !matches!(opened, Ok(None));
@@ -2213,6 +2265,7 @@ pub fn run(
         clock,
         records: calls::Records::start()?,
         gaps: Mutex::default(),
+        running: Running::default(),
     };
     let server = Server {
         state: Arc::new(state),
@@ -2222,9 +2275,11 @@ pub fn run(
     // A client that is killed can leave this server's input open (a pipe another of its children
     // still holds), so the end of input never comes; the client's own going ends the server too.
     // Held weakly, so a server that ends the usual way still drops its state, and a child with it.
+    // The calls still running finish first, then their records are written.
     let ending = Arc::downgrade(&state);
     brain_platform::process::end_with_parent(brain_platform::process::PARENT_EVERY, move || {
         if let Some(state) = ending.upgrade() {
+            state.running.close(LAST_CALLS_WAIT);
             state.records.flush();
         }
     })?;

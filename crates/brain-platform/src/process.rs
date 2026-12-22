@@ -60,12 +60,19 @@ pub struct Parent(sys::Parent);
 impl Parent {
     /// The process that started this one, to ask later whether it has gone.
     pub fn now() -> Parent {
-        Parent(sys::Parent::now())
+        Parent(sys::Parent::now(false))
     }
 
-    /// Whether the process `now` found has gone. Unix hands a process its parent's children when
-    /// it dies, so the parent id changes; Windows keeps the id, so the parent itself is held open
-    /// and asked whether it has ended.
+    /// The process that started this one and the one that started it, gone when either is. An app
+    /// that starts a helper through a shell (`sh -c`) is the helper's grandparent, and the shell,
+    /// waiting on the helper, outlives the app.
+    pub fn with_grandparent() -> Parent {
+        Parent(sys::Parent::now(true))
+    }
+
+    /// Whether a process `now` found has gone. Unix hands a process its parent's children when it
+    /// dies, so the parent id changes, and the grandparent's going changes the parent's own parent
+    /// id; Windows keeps the ids, so each is held open and asked whether it has ended.
     pub fn gone(&self) -> bool {
         self.0.gone()
     }
@@ -80,7 +87,23 @@ pub const PARENT_EVERY: Duration = Duration::from_secs(2);
 /// always close what its helpers read, so a helper that waits only for its input to end can wait
 /// for ever.
 pub fn end_with_parent(every: Duration, last: impl FnOnce() + Send + 'static) -> io::Result<()> {
-    let parent = Parent::now();
+    end_when_gone(Parent::now(), every, last)
+}
+
+/// `end_with_parent`, ending also when the parent's own parent has gone: for a helper an app
+/// starts through a shell.
+pub fn end_with_grandparent(
+    every: Duration,
+    last: impl FnOnce() + Send + 'static,
+) -> io::Result<()> {
+    end_when_gone(Parent::with_grandparent(), every, last)
+}
+
+fn end_when_gone(
+    parent: Parent,
+    every: Duration,
+    last: impl FnOnce() + Send + 'static,
+) -> io::Result<()> {
     std::thread::Builder::new()
         .name("parent".into())
         .spawn(move || {
@@ -95,20 +118,56 @@ pub fn end_with_parent(every: Duration, last: impl FnOnce() + Send + 'static) ->
 
 #[cfg(unix)]
 mod sys {
-    pub struct Parent(i32);
+    pub struct Parent {
+        parent: i32,
+        /// The parent's parent when it was asked for.
+        grand: Option<i32>,
+    }
 
     impl Parent {
-        pub fn now() -> Parent {
-            Parent(id())
+        pub fn now(grand: bool) -> Parent {
+            let parent = id();
+            let grand = if grand { parent_of(parent) } else { None };
+            Parent { parent, grand }
         }
 
         pub fn gone(&self) -> bool {
-            id() != self.0
+            id() != self.parent
+                || self
+                    .grand
+                    .is_some_and(|g| parent_of(self.parent).is_some_and(|now| now != g))
         }
     }
 
     fn id() -> i32 {
         rustix::process::getppid().map_or(0, |p| p.as_raw_nonzero().get())
+    }
+
+    /// The parent id of another process, or None when it cannot be read.
+    #[cfg(target_os = "linux")]
+    fn parent_of(pid: i32) -> Option<i32> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // `pid (name) state ppid ...`, where the name may hold spaces and brackets.
+        let (_, rest) = stat.rsplit_once(')')?;
+        rest.split_whitespace().nth(1)?.parse().ok()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn parent_of(pid: i32) -> Option<i32> {
+        // SAFETY: an all-zero proc_bsdinfo is a valid value of plain integers and bytes.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        // SAFETY: `info` is a valid buffer of `size` bytes for this flavour.
+        let got = unsafe {
+            libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size)
+        };
+        (got == size).then_some(info.pbi_ppid as i32)
+    }
+
+    /// Elsewhere the grandparent is never said gone, so only the parent ends a helper.
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn parent_of(_: i32) -> Option<i32> {
+        None
     }
 }
 
@@ -129,8 +188,13 @@ mod sys {
         PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
     };
 
-    /// The parent held open, so its id cannot pass to another process while it is asked about.
-    pub enum Parent {
+    pub struct Parent {
+        parent: Process,
+        grand: Option<Process>,
+    }
+
+    /// A process held open, so its id cannot pass to another process while it is asked about.
+    enum Process {
         Held(OwnedHandle),
         /// Gone before it could be held.
         Gone,
@@ -139,44 +203,63 @@ mod sys {
     }
 
     impl Parent {
-        pub fn now() -> Parent {
-            let Some(id) = parent_id() else {
-                return Parent::Unknown;
-            };
-            // SAFETY: plain call; a null handle is a failure, checked below.
-            let raw = unsafe {
-                OpenProcess(
-                    PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
-                    0,
-                    id,
-                )
-            };
-            if raw.is_null() {
-                // SAFETY: plain call, right after the one that failed.
-                return match unsafe { GetLastError() } {
-                    ERROR_INVALID_PARAMETER => Parent::Gone,
-                    _ => Parent::Unknown,
-                };
-            }
-            // SAFETY: `raw` is a process handle just opened and owned by nothing else.
-            let held = unsafe { OwnedHandle::from_raw_handle(raw) };
-            // An id taken by a process started after this one is not the parent: it has gone.
+        pub fn now(grand: bool) -> Parent {
+            // SAFETY: plain call.
+            let me = unsafe { GetCurrentProcessId() };
+            let parent_id = parent_of(me);
             // SAFETY: the pseudo handle of this process needs no closing.
-            match (started(raw), started(unsafe { GetCurrentProcess() })) {
-                (Some(theirs), Some(ours)) if theirs > ours => Parent::Gone,
-                _ => Parent::Held(held),
-            }
+            let parent = hold(parent_id, unsafe { GetCurrentProcess() });
+            let grand = grand.then(|| match (&parent, parent_id) {
+                (Process::Held(h), Some(id)) => hold(parent_of(id), h.as_raw_handle()),
+                _ => Process::Unknown,
+            });
+            Parent { parent, grand }
         }
 
         pub fn gone(&self) -> bool {
+            self.parent.gone() || self.grand.as_ref().is_some_and(Process::gone)
+        }
+    }
+
+    impl Process {
+        fn gone(&self) -> bool {
             match self {
                 // SAFETY: the handle is open for as long as `self` holds it.
-                Parent::Held(h) => unsafe {
+                Process::Held(h) => unsafe {
                     WaitForSingleObject(h.as_raw_handle(), 0) == WAIT_OBJECT_0
                 },
-                Parent::Gone => true,
-                Parent::Unknown => false,
+                Process::Gone => true,
+                Process::Unknown => false,
             }
+        }
+    }
+
+    /// Holds the process `id`, the parent of the process behind `child`.
+    fn hold(id: Option<u32>, child: HANDLE) -> Process {
+        let Some(id) = id else {
+            return Process::Unknown;
+        };
+        // SAFETY: plain call; a null handle is a failure, checked below.
+        let raw = unsafe {
+            OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                id,
+            )
+        };
+        if raw.is_null() {
+            // SAFETY: plain call, right after the one that failed.
+            return match unsafe { GetLastError() } {
+                ERROR_INVALID_PARAMETER => Process::Gone,
+                _ => Process::Unknown,
+            };
+        }
+        // SAFETY: `raw` is a process handle just opened and owned by nothing else.
+        let held = unsafe { OwnedHandle::from_raw_handle(raw) };
+        // An id taken by a process started after the child is not its parent: that has gone.
+        match (started(raw), started(child)) {
+            (Some(theirs), Some(child)) if theirs > child => Process::Gone,
+            _ => Process::Held(held),
         }
     }
 
@@ -192,8 +275,9 @@ mod sys {
         (ok != 0).then(|| (u64::from(made.dwHighDateTime) << 32) | u64::from(made.dwLowDateTime))
     }
 
-    /// This process's parent id, from a list of every process.
-    fn parent_id() -> Option<u32> {
+    /// The parent id of the process `id`, from a list of every process. Windows keeps the id
+    /// after the parent ends, so `hold` checks it.
+    fn parent_of(id: u32) -> Option<u32> {
         // SAFETY: plain call; failure is INVALID_HANDLE_VALUE, checked below.
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if snapshot == INVALID_HANDLE_VALUE {
@@ -201,15 +285,13 @@ mod sys {
         }
         // SAFETY: `snapshot` was just opened and is owned by nothing else.
         let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
-        // SAFETY: plain call.
-        let me = unsafe { GetCurrentProcessId() };
         // SAFETY: an all-zero PROCESSENTRY32W is a valid value of plain integers.
         let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
         // SAFETY: `snapshot` is open and `entry` is sized as the call asks.
         let mut more = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) } != 0;
         while more {
-            if entry.th32ProcessID == me {
+            if entry.th32ProcessID == id {
                 return Some(entry.th32ParentProcessID);
             }
             // SAFETY: as above.
