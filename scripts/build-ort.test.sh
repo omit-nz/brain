@@ -37,7 +37,7 @@ echo BUILT >"${2%/*}/src/build/RelWithDebInfo/onnxruntime.dll"
 STUB
 printf '#!/bin/sh\necho "$2"\n' >"$box/bin/cygpath"
 printf '#!/bin/sh\necho "curl $*" >>"$BOX/calls"\nexit 1\n' >"$box/bin/curl"
-printf '#!/bin/sh\necho "C:\\\\VS"\n' >"$installer/vswhere.exe"
+printf '#!/bin/sh\nprintf "C:\\\\\\\\VS\\r\\n"\n' >"$installer/vswhere.exe"
 chmod +x "$box/bin/"* "$installer/vswhere.exe"
 
 fail() {
@@ -62,6 +62,7 @@ commit=$(sed -n 's/^commit=//p' "$here/build-ort.sh")
 grep -qE '^[0-9a-f]{40}$' <<<"$commit" || fail "'$commit' is not a whole commit id"
 grep -q "fetch .* https://github.com/microsoft/onnxruntime $commit$" "$box/calls" || fail "it does not fetch the pinned commit"
 grep -q -- '--enable_msvc_static_runtime' "$box/calls" || fail "the runtime is not linked in"
+grep -qF 'call "C:\VS\VC\Auxiliary\Build\vcvarsall.bat" x64' "$box/calls" || fail "it does not call the Visual Studio vswhere names: $(grep -a vcvarsall "$box/calls" | cat -v)"
 grep -qF "https://github.com/microsoft/onnxruntime/tree/$commit" "$here/../NOTICE" || fail "NOTICE does not name $commit"
 echo "ok: the source is the pinned commit, and NOTICE names it"
 
@@ -69,6 +70,16 @@ fetch "$box/b" >/dev/null || fail "a kept build is not staged"
 [ -s "$box/calls" ] && fail "a kept build is built again"
 [ "$(cat "$box/b/onnxruntime.dll")" = BUILT ] || fail "a kept build is not the library staged"
 echo "ok: a kept build is used again"
+
+# A stock Mac has shasum and no sha256sum: every bash that fetch() starts reads this first.
+cat >"$box/mac" <<'MAC'
+command() { [ "$*" != "-v sha256sum" ] && builtin command "$@"; }
+sha256sum() { echo "sha256sum: command not found" >&2; return 127; }
+MAC
+BASH_ENV="$box/mac" fetch "$box/m" >/dev/null ||
+  fail "it needs sha256sum: $(cat "$box/said")"
+[ ! -s "$box/calls" ] || fail "shasum and sha256sum name a kept build apart"
+echo "ok: with shasum in place of sha256sum it finds the same build"
 
 echo "$(cat "$box/version") another-script" >"$box/built/made-by"
 fetch "$box/c" >/dev/null || fail "a stale build is not replaced: $(cat "$box/said")"

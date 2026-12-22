@@ -37,7 +37,7 @@ if [ "$got" != "$sha256" ]; then
 fi
 
 out="$dir/$(basename "$member")"
-# Python reads the zip, since Git Bash on the 20261207 Windows runner image has no unzip.
+# Python reads the zip, so no unzip is needed.
 for part in "$member" LICENSE ThirdPartyNotices.txt; do
   to="$dir/$(basename "$part")"
   python3 -c 'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' "$pkg" "$part" >"$to"

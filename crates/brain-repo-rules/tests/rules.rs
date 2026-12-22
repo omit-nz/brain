@@ -1595,6 +1595,53 @@ fn a_release_that_takes_its_runtime_from_a_cache_is_found() {
     }
 }
 
+/// CI keeps the ONNX Runtime that build-ort.sh builds for Windows. The version it builds is in
+/// fetch-ort.sh, and a cache is saved under a name once, so a name that leaves either script out
+/// brings back a build that is not used and builds it again on every run.
+fn keeps_the_runtime_by_both_scripts(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let keys: Vec<&str> = docs[0]["jobs"]["test"]["steps"]
+        .as_vec()
+        .into_iter()
+        .flatten()
+        .filter(|s| s["with"]["path"].as_str() == Some(".ort-built"))
+        .filter_map(|s| s["with"]["key"].as_str())
+        .collect();
+    let [restored, saved] = keys[..] else {
+        return Err(format!("{} steps keep the runtime, not two", keys.len()));
+    };
+    if restored != saved {
+        return Err(format!(
+            "it is saved as {saved} and looked for as {restored}"
+        ));
+    }
+    for script in ["'scripts/build-ort.sh'", "'scripts/fetch-ort.sh'"] {
+        if !restored.contains(script) {
+            return Err(format!("{restored} leaves out {script}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ci_keeps_the_runtime_by_both_scripts() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(keeps_the_runtime_by_both_scripts(&workflow), Ok(()));
+}
+
+#[test]
+fn a_kept_runtime_named_by_one_script_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    let both = "'scripts/build-ort.sh', 'scripts/fetch-ort.sh'";
+    assert!(workflow.contains(both), "nothing to plant on");
+    for one in ["'scripts/build-ort.sh'", "'scripts/fetch-ort.sh'"] {
+        let planted = workflow.replace(both, one);
+        assert!(keeps_the_runtime_by_both_scripts(&planted).is_err());
+        let planted = workflow.replacen(both, one, 1);
+        assert!(keeps_the_runtime_by_both_scripts(&planted).is_err());
+    }
+}
+
 #[test]
 fn a_release_is_drafted_with_notes() {
     let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();

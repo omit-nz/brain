@@ -56,7 +56,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .ort-built
-          key: ort-windows-${{ hashFiles('scripts/build-ort.sh') }}
+          key: ort-windows-${{ hashFiles('scripts/build-ort.sh', 'scripts/fetch-ort.sh') }}
       - name: ONNX Runtime
         run: |
           case "${{ matrix.os }}" in
@@ -71,7 +71,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .ort-built
-          key: ort-windows-${{ hashFiles('scripts/build-ort.sh') }}
+          key: ort-windows-${{ hashFiles('scripts/build-ort.sh', 'scripts/fetch-ort.sh') }}
       # The tests make their homes in the temporary folder, and a flushed save costs far more on
       # the runner's C: than on its D:.
       - name: Temporary files on D
@@ -308,6 +308,8 @@ jobs:
       - run: sh scripts/postinstall.test.sh
       - run: bash scripts/fetch-ort.test.sh
       - run: bash scripts/build-ort.test.sh
+      - run: bash scripts/pack-release.test.sh
+      - run: bash scripts/crate-notices.test.sh
       - run: python3 -I scripts/windows-runtime.test.py
       - run: python3 -I scripts/check-notices.test.py
       - run: bash scripts/ci-queue.test.sh

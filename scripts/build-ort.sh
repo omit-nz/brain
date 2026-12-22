@@ -20,7 +20,9 @@ commit=058787ceead760166e3c50a0a4cba8a833a6f53f
 dir=${1:?usage: build-ort.sh <dir>}
 here=$(cd "$(dirname "$0")" && pwd)
 version=$(sed -n 's/^version=//p' "$here/fetch-ort.sh")
-made_by="$version $(sha256sum "$here/build-ort.sh" | cut -d' ' -f1)"
+# macOS, where the tests run too, has shasum and no sha256sum.
+if command -v sha256sum >/dev/null; then sum=$(sha256sum "$here/build-ort.sh"); else sum=$(shasum -a 256 "$here/build-ort.sh"); fi
+made_by="$version ${sum%% *}"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -37,8 +39,9 @@ if [ "$(cat "$built/made-by" 2>/dev/null)" != "$made_by" ]; then
     echo "build-ort.sh: $commit is not ONNX Runtime $version, the version fetch-ort.sh names" >&2
     exit 1
   fi
+  # vswhere.exe ends its line as Windows does.
   studio=$("$(cygpath -u "$PROGRAMFILES (x86)")/Microsoft Visual Studio/Installer/vswhere.exe" \
-    -latest -products '*' -property installationPath)
+    -latest -products '*' -property installationPath | tr -d '\r')
   # The toolset is chosen by the environment vcvarsall.bat sets, which only cmd can load.
   sed 's/$/\r/' >"$work/build.cmd" <<CMD
 @echo off
