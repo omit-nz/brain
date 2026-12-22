@@ -12,6 +12,7 @@ use super::update::archive_of;
 use super::update::{archive, key, public};
 
 mod items;
+mod swap;
 use items::{loaded_call, restart_call};
 
 /// The variable that names this system's stub.
@@ -24,7 +25,8 @@ pub(crate) const TOOL: &str = if cfg!(target_os = "macos") {
 };
 
 /// A stub in its own folder: appends each call's arguments as one line to `calls`. The unix one
-/// answers `print` as loaded until a `bootout` with no `bootstrap` after it.
+/// answers `print` as loaded until a `bootout` with no `bootstrap` after it, the Windows one says a
+/// task runs from its `/run` to its `/end`.
 pub(crate) struct Stub {
     dir: tempfile::TempDir,
 }
@@ -36,10 +38,11 @@ impl Stub {
         #[cfg(windows)]
         fs::write(
             &script,
-            format!(
-                "@echo %*>>\"{}\"\r\n@exit /b 0\r\n",
-                dir.path().join("calls").display()
-            ),
+            "@cd /d \"%~dp0\"\r\n@echo %*>>calls\r\n\
+             @if \"%1\"==\"/run\" echo x>\"up %~3\"\r\n\
+             @if \"%1\"==\"/end\" del \"up %~3\" 2>nul\r\n\
+             @if \"%1\"==\"/query\" if exist \"up %~3\" echo \"Running\"\r\n\
+             @exit /b 0\r\n",
         )
         .unwrap();
         #[cfg(unix)]

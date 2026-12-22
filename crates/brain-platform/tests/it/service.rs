@@ -96,3 +96,59 @@ fn a_task_that_cannot_be_deleted_keeps_its_file() {
     assert!(stub.calls().contains(&"/delete /tn brain /f".to_string()));
     assert!(!file.exists());
 }
+
+/// A task, in batch: `up` is there while it runs. Once ended it still runs for a question more, or
+/// for good when it does not stop.
+#[cfg(windows)]
+fn task(stops: bool) -> String {
+    let stop = if stops { "del left1 up" } else { "rem" };
+    format!(
+        "if \"%1\"==\"/run\" echo x>up\r\n\
+         if \"%1\"==\"/end\" if exist up echo x>left2\r\n\
+         if not \"%1\"==\"/query\" exit /b 0\r\n\
+         if exist left1 {stop}\r\n\
+         if exist left2 ren left2 left1\r\n\
+         if exist up echo \"\\brain\",\"N/A\",\"Running\"\r\n\
+         exit /b 0"
+    )
+}
+
+/// `IgnoreNew` drops a run of a task that still runs, and says nothing.
+#[cfg(windows)]
+#[test]
+fn a_task_is_run_again_only_once_it_has_stopped() {
+    let stub = Stub::new(&task(true));
+    let up = stub.dir.path().join("up");
+    stub.start(Item::Daemon).unwrap();
+    assert!(up.exists());
+
+    // Started again and restarted, it is asked after until it has stopped.
+    for again in ["start", "restart"] {
+        stub.calls();
+        match again {
+            "start" => stub.start(Item::Daemon).unwrap(),
+            _ => assert!(stub.items().restart_if_loaded(Item::Daemon).unwrap()),
+        }
+        let calls = stub.calls();
+        let at = |verb: &str| calls.iter().position(|c| c.starts_with(verb)).unwrap();
+        let asked = calls[at("/end")..at("/run")].iter();
+        let asked = asked.filter(|c| c.starts_with("/query")).count();
+        assert_eq!(asked, 2, "{again}: {calls:?}");
+        assert!(up.exists(), "{again}");
+    }
+
+    assert!(stub.items().end_for_update(Item::Daemon).unwrap());
+    assert!(!up.exists(), "it still ran when the swap was let go ahead");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_task_that_does_not_stop_is_said_and_not_run() {
+    let stub = Stub::new(&task(false));
+    stub.start(Item::Daemon).unwrap();
+    stub.calls();
+    let failed = stub.items().restart_if_loaded(Item::Daemon).unwrap_err();
+    assert!(failed.to_string().contains("did not stop"), "{failed}");
+    let calls = stub.calls();
+    assert!(!calls.iter().any(|c| c.starts_with("/run")), "{calls:?}");
+}

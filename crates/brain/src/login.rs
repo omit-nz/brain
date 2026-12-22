@@ -1,6 +1,7 @@
 //! brain's login items as the commands use them.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
 
 use anyhow::Context;
 use brain_note::Vault;
@@ -103,21 +104,30 @@ fn say_not_restarted(what: &str, e: &anyhow::Error) {
     );
 }
 
-/// Ends what runs from the install, where an update cannot move it otherwise, and returns what it
-/// ended. A failure is only said: the update then says what stopped it.
-pub(crate) fn end_for_update(which: &[Item]) -> Vec<Item> {
-    let ended = |item| {
-        items()
-            .and_then(|items| Ok(items.end_for_update(item)?))
-            .inspect_err(|e| eprintln!("{}", terminal(&format!("{e:#}"))))
-            .unwrap_or(false)
+/// What an update runs just before its swap, to end each of `which` where a program that runs
+/// from the install keeps it from being moved, and the items it ended. A failure is only said: the
+/// update then says what stopped it, and the item counts as ended, for it may stop yet.
+pub(crate) fn end_for_update(
+    which: &'static [Item],
+) -> (impl Fn() + Send + Sync + 'static, Receiver<Item>) {
+    let (tell, ended) = channel();
+    let before = move || {
+        for &item in which {
+            let end = items().and_then(|items| Ok(items.end_for_update(item)?));
+            if let Err(e) = &end {
+                eprintln!("{}", terminal(&format!("{e:#}")));
+            }
+            if end.unwrap_or(true) {
+                let _ = tell.send(item);
+            }
+        }
     };
-    which.iter().copied().filter(|&item| ended(item)).collect()
+    (before, ended)
 }
 
 /// Restarts each of `which` that is loaded, after an update.
-pub(crate) fn restart_after_update(which: &[Item]) {
-    for &item in which {
+pub(crate) fn restart_after_update(which: impl IntoIterator<Item = Item>) {
+    for item in which {
         let what = match item {
             Item::Daemon => "daemon",
             Item::Tray => "tray",

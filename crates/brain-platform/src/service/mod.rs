@@ -152,10 +152,9 @@ impl Service {
     }
 
     /// Ends the item before an update on Windows, which will not move a folder a program runs
-    /// from, and says whether it did.
+    /// from. Returns once it has stopped, with whether it was ended.
     pub fn end_for_update(&self, item: Item) -> io::Result<bool> {
-        let ends = matches!(OS, Os::Schtasks) && self.has(item)?;
-        Ok(ends && schtasks::end(self, item))
+        Ok(matches!(OS, Os::Schtasks) && self.has(item)? && schtasks::end(self, item)?)
     }
 
     /// Whether this home has the item, refusing one that is another brain's.
@@ -223,9 +222,13 @@ impl Service {
     }
 
     fn run(&self, args: &[&str]) -> io::Result<()> {
-        let out = self.output(args)?;
+        self.checked(args, self.output(args)?).map(drop)
+    }
+
+    /// `out`, what the call of `args` came back with, or what it said as it failed.
+    fn checked(&self, args: &[&str], out: Output) -> io::Result<Output> {
         if out.status.success() {
-            Ok(())
+            Ok(out)
         } else {
             let name = self.program.file_stem().unwrap_or_default();
             Err(io::Error::other(format!(

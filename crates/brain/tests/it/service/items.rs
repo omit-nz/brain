@@ -41,7 +41,7 @@ pub(super) fn restart_call(item: Item) -> String {
 }
 
 /// Where this system keeps `item` under the home folder `user`.
-fn item_file(user: &Path, item: Item) -> PathBuf {
+pub(super) fn item_file(user: &Path, item: Item) -> PathBuf {
     let tray = item == Item::Tray;
     let rel = if cfg!(target_os = "macos") {
         let tray = if tray { ".tray" } else { "" };
@@ -73,7 +73,7 @@ fn item_text(user: &Path, item: Item) -> String {
 }
 
 /// The login items of the brain run under `brain_home`, or of the person's own with none.
-fn items(s: &Setup, brain_home: Option<&Path>) -> Service {
+pub(super) fn items(s: &Setup, brain_home: Option<&Path>) -> Service {
     Service {
         program: s.stub.path(),
         home: s.user.path().to_path_buf(),
@@ -81,7 +81,7 @@ fn items(s: &Setup, brain_home: Option<&Path>) -> Service {
     }
 }
 
-fn register(s: &Setup, brain_home: Option<&Path>, item: Item) {
+pub(super) fn register(s: &Setup, brain_home: Option<&Path>, item: Item) {
     let exe = s.h.home.path().join("data/bin/brain-current/item");
     items(s, brain_home)
         .start(item, &exe, &s.user.path().join("daemon.log"))
@@ -382,34 +382,6 @@ fn a_second_start_rewrites_the_item_for_a_moved_binary() {
     let item = item_text(s.user.path(), Item::Daemon);
     assert!(item.contains("moved-brain"), "{item}");
     assert!(!item.contains("first-brain"), "{item}");
-}
-
-/// Windows cannot move a folder a program runs from, so both are ended before the swap; one that
-/// then fails must not leave them ended.
-#[test]
-fn a_failed_swap_starts_again_what_it_ended() {
-    let s = Setup::new(true);
-    register(&s, Some(s.h.home.path()), Item::Daemon);
-    register(&s, Some(s.h.home.path()), Item::Tray);
-    let before = s.stub.calls().len();
-    let releases = tempfile::tempdir().unwrap();
-    let hex = newer_release(releases.path());
-    let name = format!(
-        "brain-9.9.9-{}.tar.gz",
-        brain::update::host_target().unwrap()
-    );
-    let unsigned = releases.path().join(format!("unsigned-{name}"));
-    fs::rename(&unsigned, releases.path().join(&name)).unwrap();
-    let out = update_from(&s, releases.path(), &hex);
-    assert_eq!(out.status.code(), Some(1));
-    let calls = s.stub.calls().split_off(before);
-    for item in [Item::Daemon, Item::Tray] {
-        assert_eq!(
-            calls.contains(&restart_call(item)),
-            cfg!(windows),
-            "{calls:?}"
-        );
-    }
 }
 
 #[test]

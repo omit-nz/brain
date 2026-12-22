@@ -11,6 +11,8 @@ use self_update::http_client::{HttpClient, HttpResponse};
 use self_update::{Release, ReleaseAsset, ReleaseSource};
 use zipsign_api::SigningKey;
 
+mod swap;
+
 const NEW: &str = "9.9.9";
 
 pub(crate) fn key(seed: u8) -> SigningKey {
@@ -207,6 +209,7 @@ fn install_and_update_with(
         trust,
         &current,
         "0.1.0",
+        || (),
     );
     (root, r)
 }
@@ -370,7 +373,14 @@ fn of_two_releases_of_one_version_the_first_listed_is_taken() {
     fs::create_dir_all(current.join("lib")).unwrap();
     fs::write(current.join(update::exe_name()), "binary old").unwrap();
     let source = Recording(Twice, asked.clone());
-    update::run(source, &trusting(&[public(&key(1))]), &current, "0.1.0").unwrap_err();
+    update::run(
+        source,
+        &trusting(&[public(&key(1))]),
+        &current,
+        "0.1.0",
+        || (),
+    )
+    .unwrap_err();
     assert_eq!(*asked.lock().unwrap(), ["x:first"]);
 }
 
@@ -563,6 +573,7 @@ fn update_picks_the_host_archive_among_every_asset() {
         &trusting(&[public(&k)]),
         &current,
         "0.1.0",
+        || (),
     );
     assert_eq!(r.unwrap(), NEW);
     assert_eq!(
@@ -675,6 +686,7 @@ fn a_silent_release_host_times_out() {
             &trusting(&[public(&key(1))]),
             &current,
             "0.1.0",
+            || (),
         );
         let _ = tx.send(r.is_err());
     });
@@ -705,6 +717,7 @@ fn an_update_waits_for_one_already_running() {
             &trusting(&[public(&key(1))]),
             &target,
             "0.1.0",
+            || (),
         );
         let _ = tx.send(r.map_err(|e| e.to_string()));
     });
@@ -1009,6 +1022,13 @@ fn a_lock_that_cannot_be_opened_is_named() {
     fs::create_dir(dir.path().join("update.lock")).unwrap();
     let source = update::LocalDir(dir.path().to_path_buf());
     let current = dir.path().join("brain-current");
-    let err = update::run(source, &trusting(&[public(&key(1))]), &current, "0.1.0").unwrap_err();
+    let err = update::run(
+        source,
+        &trusting(&[public(&key(1))]),
+        &current,
+        "0.1.0",
+        || (),
+    )
+    .unwrap_err();
     assert!(format!("{err:#}").contains("update.lock"), "{err:#}");
 }
