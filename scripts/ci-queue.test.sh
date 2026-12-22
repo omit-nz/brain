@@ -87,6 +87,50 @@ if [ "$(grep -c '^    if:' "$ci")" != 3 ]; then
   exit 1
 fi
 
+# A push to main carries the commit the queue tested, so the test job may ask the queue's run and leave
+# the tests out. It asks on a push alone: on a pull request and in the queue there is no answer, and no
+# answer runs every test. A step of the job carries a condition below or names a system.
+test_job=$(awk '/^  test:$/{on=1;next} /^  [a-z-]+:$/{on=0} on' "$ci")
+asks=$(cat <<'STEP'
+      - id: queue
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          proved=$(sh scripts/queue-proved.sh "$GITHUB_SHA" "test (${{ matrix.os }})")
+          [ "${{ steps.models.outputs.cache-hit }}" = true ] || proved=false
+          echo "proved=$proved" >>"$GITHUB_OUTPUT"
+STEP
+)
+[[ "$test_job" == *"$asks"* ]] || { echo "the test job does not ask the queue the one way it may" >&2; exit 1; }
+[ "$(grep -c 'proved=.*GITHUB_OUTPUT' "$ci")" = 1 ] && [ "$(grep -c 'id: queue$' "$ci")" = 1 ] \
+  || { echo "something else answers for the queue" >&2; exit 1; }
+others=$(grep -E '^ {6,}(- )?if:' <<<"$test_job" | sed -E 's/^ *(- )?if: //' | grep -vxF \
+  -e "github.event_name == 'push'" \
+  -e "steps.queue.outputs.proved != 'true'" \
+  -e "steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true'" \
+  -e "matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true'" \
+  -e "matrix.os != 'windows-2025' && steps.queue.outputs.proved != 'true'" \
+  -e "matrix.os == 'windows-2025' && steps.queue.outputs.proved != 'true'" \
+  -e "matrix.os == 'ubuntu-24.04'" \
+  -e "matrix.os == 'windows-2025'" || true)
+[ -z "$others" ] || { echo "a test step has a condition of its own: $others" >&2; exit 1; }
+[ "$(grep -c "if: github.event_name == 'push'" <<<"$test_job")" = 1 ] \
+  || { echo "a test step runs on a push alone" >&2; exit 1; }
+# Reused, the run still builds what the cache lacks, or no push to main would ever save it.
+builds=$(cat <<'STEP'
+        if: steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true'
+        run: |
+          cargo nextest run --workspace --locked --no-run
+          cargo nextest run -p brain --locked --features team-sync --no-run
+STEP
+)
+[[ "$test_job" == *"$builds"* ]] || { echo "a reused run does not build what the cache lacks" >&2; exit 1; }
+# A reused run may build no brain, so a step that reads one is left out with the tests.
+unbuilt=$(awk '/^      - /{skips=0} /proved != .true./{skips=1} /target\/debug/ && !skips' <<<"$test_job")
+[ -z "$unbuilt" ] || { echo "a reused run has no brain to read: $unbuilt" >&2; exit 1; }
+[ "$(grep -c "proved == 'true'" <<<"$test_job")" = 1 ] || { echo "a step runs only when the queue passed" >&2; exit 1; }
+
 for job in test pkg wasm semver scripts repo gitleaks; do
   grep -qx "  $job:" "$ci" || { echo "ci.yml has no job $job" >&2; exit 1; }
 done
@@ -137,7 +181,19 @@ if [ -z "${CI_YML:-}" ]; then
     runs-on: macos-15\
   wasm:/' \
     's/^  wasm:$/  extra: {runs-on: macos-15, steps: []}\
-  wasm:/'; do
+  wasm:/' \
+    "/id: queue$/,/env:/s/github.event_name == 'push'/github.event_name != 'pull_request'/" \
+    '/id: queue$/{n;d;}' \
+    's/queue-proved.sh "$GITHUB_SHA"/queue-proved.sh "${{ github.event.before }}"/' \
+    's/"test (${{ matrix.os }})"/"test (ubuntu-24.04)"/' \
+    '/|| proved=false$/d' \
+    's/echo "proved=$proved"/echo "proved=true"/' \
+    "s/- if: steps.queue.outputs.proved != 'true'/- if: github.event_name != 'merge_group'/" \
+    "s/- if: steps.queue.outputs.proved != 'true'/- if: github.event_name == 'push'/" \
+    "s/- if: steps.queue.outputs.proved != 'true'/- if: steps.queue.outputs.proved == 'true'/" \
+    '/--features team-sync --no-run$/d' \
+    "s/if: matrix.os == 'windows-2025' \&\& steps.queue.outputs.proved != 'true'/if: matrix.os == 'windows-2025'/" \
+    "s/proved == 'true' \&\& steps.rust.outputs.cache-hit != 'true'/proved == 'true' \&\& false/"; do
     sed "$skips" "$ci" >"$planted"
     ! cmp -s "$ci" "$planted" || { echo "nothing to plant on: $skips" >&2; exit 1; }
     if CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null 2>&1; then
