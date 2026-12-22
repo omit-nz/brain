@@ -945,3 +945,53 @@ fn a_restored_copy_never_turns_the_assistant_on() {
     let mut m = Mcp::start(&h);
     assert_eq!(money_tool(&mut m), None);
 }
+
+/// With money off, an import says so before it looks at the flags or reads the file: a bank
+/// file is never read into memory while money is off.
+#[test]
+fn an_import_says_money_is_off_before_it_reads_the_file() {
+    let h = Home::new();
+    h.init();
+    let out = h
+        .brain()
+        .args(["money", "import"])
+        .arg(h.home.path().join("not there.csv"))
+        .args(["--account", "everyday", "--date", "Date"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("money is off"), "{said}");
+    assert!(!said.contains("not there"), "{said}");
+}
+
+/// In a synced folder, neither yes is asked for: the window would ask for what is then refused.
+#[cfg(unix)]
+#[test]
+fn no_window_is_asked_for_in_a_synced_folder() {
+    use crate::clients::window::{shown, stub};
+    let h = kept_only();
+    let synced = h.user.path().join("Dropbox");
+    fs::create_dir(&synced).unwrap();
+    std::os::unix::fs::symlink(h.home.path(), synced.join("brain")).unwrap();
+    let yes = stub(&h, 0, 0);
+    let run = |args: &[&str]| {
+        h.brain()
+            .env("BRAIN_HOME", synced.join("brain"))
+            .env("BRAIN_TEST_DIALOG", &yes)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = run(&["money", "assistant", "on"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && said.contains("Dropbox"), "{said}");
+    sql(
+        &h,
+        "UPDATE money_settings SET value = 'off' WHERE key = 'money'",
+    );
+    let out = run(&["money", "on"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && said.contains("Dropbox"), "{said}");
+    assert_eq!(shown(&h), Vec::<String>::new());
+}

@@ -1975,7 +1975,13 @@ impl ServerHandler for Server {
         // Money is named to an assistant only once the person has turned it on and said yes to
         // the assistant reading its totals.
         let mut tools = self.tool_router.list_all();
-        if !money_on(&self.state.dirs) {
+        // Opening the store can wait on its lock, so it runs on the blocking pool, as every
+        // store read here does.
+        let dirs = self.state.dirs.clone();
+        let money = tokio::task::spawn_blocking(move || money_on(&dirs))
+            .await
+            .unwrap_or(false);
+        if !money {
             tools.retain(|t| t.name != "money");
         }
         Ok(ListToolsResult {

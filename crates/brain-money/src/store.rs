@@ -130,8 +130,9 @@ impl Money {
     }
 
     /// Refuses when brain's data folder is inside a folder that is synced off this computer,
-    /// by its path or by where a link in it leads.
-    fn must_not_sync(&self) -> anyhow::Result<()> {
+    /// by its path or by where a link in it leads. Asked before a window too, so nobody says yes
+    /// to what is then refused; the write asks again.
+    pub fn must_not_sync(&self) -> anyhow::Result<()> {
         let real = std::fs::canonicalize(&self.data).unwrap_or_else(|_| self.data.clone());
         for part in self.data.components().chain(real.components()) {
             let name = part.as_os_str().to_string_lossy().to_lowercase();

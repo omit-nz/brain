@@ -2112,7 +2112,7 @@ fn a_migration_that_loses_what_was_told_is_caught() {
     ] {
         assert!(removes_told(planted), "{planted}");
     }
-    // What hours, sessions and activity were told, now in `brain.db` beside the store.
+    // What hours, sessions, activity and money were told, now in `brain.db` beside the store.
     for table in [
         "clients",
         "client_domains",
@@ -2134,6 +2134,10 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "misses",
         "slips",
         "room_shown",
+        "money_settings",
+        "money_transactions",
+        "money_layouts",
+        "money_rules",
     ] {
         let planted = format!("UPDATE {table} SET x = 0;");
         assert!(removes_told(&planted), "{planted}");

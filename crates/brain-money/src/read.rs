@@ -141,14 +141,15 @@ pub struct Imported {
 /// a currency of two decimals. Anything else is `None`; no float is used.
 pub fn minor_units(cell: &str, decimals: u32) -> Option<i64> {
     let mut s = cell.trim();
-    let mut negative = false;
+    let (mut negative, mut signed) = (false, false);
     if let Some(rest) = s.strip_prefix('-') {
-        (negative, s) = (true, rest);
+        (negative, signed, s) = (true, true, rest);
     } else if let Some(rest) = s.strip_prefix('+') {
-        s = rest;
+        (signed, s) = (true, rest);
     }
     s = s.strip_prefix('$').unwrap_or(s);
-    if !negative && let Some(rest) = s.strip_prefix('-') {
+    // One sign only, before the `$` or after it.
+    if !signed && let Some(rest) = s.strip_prefix('-') {
         (negative, s) = (true, rest);
     }
     let (whole, fraction) = match s.split_once('.') {
@@ -180,8 +181,16 @@ pub fn minor_units(cell: &str, decimals: u32) -> Option<i64> {
         .ok()?
         .checked_mul(10_i64.checked_pow(decimals)?)?
         .checked_add(fraction)?;
+    if value > MOST_MINOR_UNITS {
+        return None;
+    }
     Some(if negative { -value } else { value })
 }
+
+/// The largest figure read, in minor units: 15 digits. A longer one is no amount (a reference
+/// number mapped as the amount, say), and below it no sum of rows can come near the end of an
+/// `i64`, which over 9,000 rows each at this bound would need, so totals add without a check.
+pub const MOST_MINOR_UNITS: i64 = 999_999_999_999_999;
 
 /// The description as duplicates are matched by: lower case, one space between words, and a
 /// masked card number (four or more of digits, `*`, `x` and `-`, with a `*` or an `x`) left out,
@@ -324,11 +333,14 @@ impl Columns {
             return Ok(Read::Pending);
         }
         let date = cell(self.date).unwrap_or("");
+        // A date cell with no digit in it, empty or words such as Total, is a summary line:
+        // that row is refused and the file goes on. One with a digit that does not read
+        // refuses the file.
         let Some(day) = day(&m.date_format, date) else {
-            return if date.is_empty() {
-                Ok(Read::Refused)
-            } else {
+            return if date.bytes().any(|b| b.is_ascii_digit()) {
                 Err(Unreadable { line }.into())
+            } else {
+                Ok(Read::Refused)
             };
         };
         if let Some(at) = self.currency
@@ -470,7 +482,43 @@ fn records(bytes: &[u8]) -> anyhow::Result<Vec<(u64, Vec<String>)>> {
 }
 
 /// `m` with its currency in capitals, or why it cannot be used.
+/// A column name trimmed as the header's cells are. An empty one is refused: it would name an
+/// empty header cell, past the last cell a row has.
+fn column(what: &str, name: &mut String) -> anyhow::Result<()> {
+    *name = name.trim().to_string();
+    if name.is_empty() {
+        bail!("the {what} column's name is empty: name it as the file's header does");
+    }
+    Ok(())
+}
+
+/// The one place a mapping is made fit to use: every name trimmed and none empty, a description
+/// named, two columns for debit and credit, a date format brain reads and a currency it knows.
 fn checked(mut m: Mapping) -> anyhow::Result<Mapping> {
+    column("date", &mut m.date)?;
+    match &mut m.amount {
+        Amount::Signed(c) | Amount::SpendPositive(c) => column("amount", c)?,
+        Amount::Split { debit, credit } => {
+            column("debit", debit)?;
+            column("credit", credit)?;
+            // Every row would read as 0.
+            if debit == credit {
+                bail!(
+                    "{debit} is named as both the debit and the credit column: name two columns, \
+                     or that one with --amount"
+                );
+            }
+        }
+    }
+    if m.description.is_empty() {
+        bail!("name the description's column with --description");
+    }
+    for name in &mut m.description {
+        column("description", name)?;
+    }
+    if let Some(id) = &mut m.id {
+        column("id", id)?;
+    }
     if !DATE_FORMATS.contains(&m.date_format.as_str()) {
         bail!(
             "{} is not a date format: {}",
@@ -479,6 +527,7 @@ fn checked(mut m: Mapping) -> anyhow::Result<Mapping> {
         );
     }
     if let Some(p) = &mut m.pending {
+        column("pending", &mut p.column)?;
         p.word = fold(&p.word);
         if p.word.is_empty() {
             bail!("name the word that marks a row pending, as Status=Pending");
@@ -585,6 +634,18 @@ impl Money {
         {
             bail!(
                 "the header names the column {twice} twice, so brain cannot tell which to read; \
+                 nothing was kept"
+            );
+        }
+        // A Currency column is read whether the mapping names it or not, so two are refused too.
+        if header_cells
+            .iter()
+            .filter(|c| fold(c) == "currency")
+            .count()
+            > 1
+        {
+            bail!(
+                "the header names the column Currency twice, so brain cannot tell which to read; \
                  nothing was kept"
             );
         }

@@ -1130,3 +1130,163 @@ fn a_file_of_bad_amounts_does_not_blame_its_footer() {
     );
     assert!(!said.contains("number of cells"), "{said}");
 }
+
+/// An empty column name would name the empty cell a header's trailing comma leaves, past the
+/// last cell a row has: refused, as is a mapping with no description.
+#[test]
+fn an_empty_column_name_is_refused() {
+    let (data, money) = made();
+    let file = b"Date,Description,Amount,\n02/11/2026,A,-1.00\n03/11/2026,B,-2.00\n";
+    let empty_date = Mapping {
+        date: String::new(),
+        ..everyday()
+    };
+    let said = format!(
+        "{}",
+        money
+            .import(file, Some(empty_date), "everyday", NOW)
+            .unwrap_err()
+    );
+    assert!(said.contains("the date column's name is empty"), "{said}");
+    let spaces = Mapping {
+        amount: Amount::Signed("  ".into()),
+        ..everyday()
+    };
+    let said = format!(
+        "{}",
+        money
+            .import(file, Some(spaces), "everyday", NOW)
+            .unwrap_err()
+    );
+    assert!(said.contains("the amount column's name is empty"), "{said}");
+    let none = Mapping {
+        description: Vec::new(),
+        ..everyday()
+    };
+    let said = format!(
+        "{}",
+        money.import(file, Some(none), "everyday", NOW).unwrap_err()
+    );
+    assert!(said.contains("name the description's column"), "{said}");
+    assert_eq!(amounts(data.path()), Vec::<i64>::new());
+    assert_eq!(count(data.path(), "SELECT count(*) FROM money_layouts"), 0);
+}
+
+/// A column name is trimmed as the header's cells are, so `Payee, Reference` names two columns.
+#[test]
+fn a_column_name_is_trimmed() {
+    let (data, money) = made();
+    let file = b"Date,Payee,Reference,Amount,Status\n02/11/2026,SHOP,INV 1,-1.00,Posted\n03/11/2026,CAFE,INV 2,-2.00,Pending\n";
+    let spaced = Mapping {
+        date: " Date ".into(),
+        amount: Amount::Signed("Amount ".into()),
+        description: vec!["Payee".into(), " Reference".into()],
+        pending: Some(Pending {
+            column: " Status".into(),
+            word: "pending".into(),
+        }),
+        ..everyday()
+    };
+    let done = money.import(file, Some(spaced), "everyday", NOW).unwrap();
+    assert_eq!((done.added, done.pending), (1, 1));
+    assert_eq!(amounts(data.path()), [-100]);
+}
+
+/// Debit and credit naming one column would read every row as 0.
+#[test]
+fn one_column_cannot_be_both_debit_and_credit() {
+    let (data, money) = made();
+    let file = b"Date,Description,Amount\n02/11/2026,A,5.00\n";
+    let both = Mapping {
+        amount: Amount::Split {
+            debit: "Amount".into(),
+            credit: " Amount".into(),
+        },
+        ..everyday()
+    };
+    let said = format!(
+        "{}",
+        money.import(file, Some(both), "everyday", NOW).unwrap_err()
+    );
+    assert!(
+        said.contains("Amount is named as both the debit and the credit column"),
+        "{said}"
+    );
+    assert_eq!(amounts(data.path()), Vec::<i64>::new());
+}
+
+/// A figure of more than 15 digits in minor units is no amount: a reference number mapped as
+/// the amount is refused by its row, and no sum comes near the end of an i64.
+#[test]
+fn a_figure_too_long_to_be_money_is_refused() {
+    for (cell, decimals, want) in [
+        ("9999999999999.99", 2, Some(999_999_999_999_999)),
+        ("-9999999999999.99", 2, Some(-999_999_999_999_999)),
+        ("10000000000000.00", 2, None),
+        ("-10000000000000.00", 2, None),
+        ("999999999999999", 0, Some(999_999_999_999_999)),
+        ("1000000000000000", 0, None),
+        ("-1000000000000000", 0, None),
+    ] {
+        assert_eq!(minor_units(cell, decimals), want, "{cell:?} in {decimals}");
+    }
+    let (data, money) = made();
+    let file = b"Date,Description,Amount\n02/11/2026,A,-1.00\n03/11/2026,REF,10000000000000.00\n04/11/2026,REF,-10000000000000.00\n05/11/2026,B,9999999999999.99\n";
+    let done = money
+        .import(file, Some(everyday()), "everyday", NOW)
+        .unwrap();
+    assert_eq!((done.added, done.refused.clone()), (2, vec![3, 4]));
+    assert_eq!(amounts(data.path()), [-100, 999_999_999_999_999]);
+}
+
+/// One sign only, before the `$` or after it.
+#[test]
+fn two_signs_are_no_figure() {
+    for (cell, want) in [
+        ("+-5.00", None),
+        ("+$-5.00", None),
+        ("-$-5.00", None),
+        ("--5.00", None),
+        ("-+5.00", None),
+        ("+5.00", Some(500)),
+        ("+$5.00", Some(500)),
+        ("$-5.00", Some(-500)),
+        ("-$5.00", Some(-500)),
+    ] {
+        assert_eq!(minor_units(cell, 2), want, "{cell:?}");
+    }
+}
+
+/// A date cell with words and no digit, as a bank's closing line, is a summary line: refused by
+/// its line, and the file goes on. A date with a digit that does not read still refuses it.
+#[test]
+fn a_summary_line_with_words_for_a_date_is_left_out() {
+    let (data, money) = made();
+    let file = b"Date,Description,Amount\n02/11/2026,COFFEE CART,-5.50\n03/11/2026,FUEL,-9.00\nClosing balance,,100.00\n";
+    let done = money
+        .import(file, Some(everyday()), "everyday", NOW)
+        .unwrap();
+    assert_eq!((done.added, done.refused.clone()), (2, vec![4]));
+    assert_eq!(amounts(data.path()), [-550, -900]);
+    let file = b"Date,Description,Amount\n02/11/2026,A,-1.00\n13/14/2026,B,-2.00\n";
+    let refused = money
+        .import(file, Some(everyday()), "other", NOW)
+        .unwrap_err();
+    assert!(refused.is::<Unreadable>(), "{refused:#}");
+}
+
+/// A Currency column is read whatever the mapping names, so two of them, case and spacing
+/// aside, are refused as any column named twice is.
+#[test]
+fn two_currency_columns_are_refused() {
+    let (data, money) = made();
+    let file = b"Date,Description,Amount,Currency, CURRENCY\n02/11/2026,A,-1.00,NZD,USD\n";
+    let said = format!(
+        "{}",
+        money
+            .import(file, Some(everyday()), "everyday", NOW)
+            .unwrap_err()
+    );
+    assert!(said.contains("names the column Currency twice"), "{said}");
+    assert_eq!(amounts(data.path()), Vec::<i64>::new());
+}

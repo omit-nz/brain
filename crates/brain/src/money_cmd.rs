@@ -32,6 +32,7 @@ pub fn on(dirs: &Dirs) -> anyhow::Result<String> {
     if money.switch()? == Switch::On {
         return on(&money);
     }
+    money.must_not_sync()?;
     anyhow::ensure!(
         dialog::can_ask(),
         "money turns on only with your yes in a window, and this computer cannot open one"
@@ -63,6 +64,7 @@ pub fn assistant_on(dirs: &Dirs) -> anyhow::Result<String> {
     if money.assistant()? {
         return Ok("money: your assistant can read totals".into());
     }
+    money.must_not_sync()?;
     anyhow::ensure!(
         dialog::can_ask(),
         "your assistant reads money totals only with your yes in a window, and this computer cannot open one"
@@ -175,6 +177,11 @@ pub fn import(
     columns: Columns,
 ) -> anyhow::Result<String> {
     let money = Money::open(&dirs.data)?;
+    // Money off is said before the flags are looked at or the file is read; the import looks
+    // again in its own change.
+    if money.switch()? != Switch::On {
+        return Err(brain_money::Off.into());
+    }
     let mapping = columns.mapping()?;
     let bytes = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
     let done = money.import(&bytes, mapping, account, now_ms)?;

@@ -1294,6 +1294,7 @@ const RELEASED: &[(&str, &[&str])] = &[
     ("sessions", &[]),
     ("activity", &[]),
     ("hours", &[]),
+    ("money", &[]),
     ("sessions_cache", &[]),
     ("verdicts", &[]),
 ];

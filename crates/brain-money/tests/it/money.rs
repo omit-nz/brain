@@ -1141,3 +1141,25 @@ fn the_assistant_reads_nothing_while_money_is_off() {
         .unwrap();
     assert!(!money.assistant().unwrap());
 }
+
+/// The twelve months end with today's, not the Monday's: on Sunday 6 December 2026 the week began
+/// on 30 November, and December is still among them.
+#[test]
+fn the_twelve_months_end_with_todays_month() {
+    let (_data, money) = made();
+    let file = b"Date,Description,Amount\n15/12/2025,A,-1.00\n15/01/2026,B,-2.00\n30/11/2026,C,-4.00\n06/12/2026,D,-8.00\n";
+    money
+        .import(file, Some(everyday()), "everyday", NOW)
+        .unwrap();
+    let n = money.numbers(date(2026, 12, 6)).unwrap();
+    assert_eq!(n.monday, "2026-11-30");
+    let months: Vec<(&str, i64)> = n
+        .months
+        .iter()
+        .map(|m| (m.period.as_str(), m.flow.money_out))
+        .collect();
+    assert_eq!(
+        months,
+        [("2026-01", 200), ("2026-11", 400), ("2026-12", 800)]
+    );
+}

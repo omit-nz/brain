@@ -164,7 +164,7 @@ impl Totals {
 }
 
 /// The week holding a day, by ISO 8601 and the calendar alone: its totals by currency and
-/// category, and the totals of each of the twelve months up to the week's own.
+/// category, and the totals of each of the twelve months up to the day's own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Numbers {
     pub week: String,
@@ -266,12 +266,11 @@ impl Money {
         let monday = today.checked_sub(back.days())?;
         let sunday = monday.checked_add(6.days())?;
         let totals = self.totals(&monday.to_string(), &sunday.to_string(), iso_week)?;
-        let first = monday.first_of_month().checked_sub(11.months())?;
+        // The months end with today's, not the Monday's: a week that began in the month before
+        // would leave this one out.
+        let first = today.first_of_month().checked_sub(11.months())?;
         let months = self
-            .months(
-                Some(&first.to_string()[..7]),
-                Some(&monday.to_string()[..7]),
-            )?
+            .months(Some(&first.to_string()[..7]), Some(&today.to_string()[..7]))?
             .into_iter()
             .map(|m| Totals {
                 categories: Vec::new(),
