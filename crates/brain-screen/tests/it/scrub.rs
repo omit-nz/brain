@@ -589,3 +589,22 @@ fn a_data_or_script_address_keeps_its_scheme_alone() {
     assert_eq!(scrub_url("javascript:alert(1)"), "javascript:");
     assert_eq!(scrub_url("about:blank"), "about:blank");
 }
+
+/// A secret that runs into an address is kept out whole, and the address with it; only what lies
+/// wholly inside an address is left to the address's own cut.
+#[test]
+fn a_secret_running_into_an_address_is_still_hidden() {
+    assert_eq!(
+        scrub_title("password=\"hunter2 https://a.com\" saved"),
+        "password=\"[SECRET]\" saved"
+    );
+    let begin = armour("BEGIN", "");
+    let title = format!("{begin}\nMIIEvQIBADANBgkq\nhttps://a.com/x tail");
+    let kept = scrub_title(&title);
+    assert!(!kept.contains("MIIEvQ"), "{kept}");
+    assert!(!kept.contains("PRIVATE"), "{kept}");
+    assert_eq!(
+        scrub_title("see https://a.com/token=sk_live_abcd here"),
+        "see https://a.com here"
+    );
+}
