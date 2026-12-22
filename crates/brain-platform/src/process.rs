@@ -3,7 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// Runs `program` with `args` in place of this process, so whoever started this one (an AI app
 /// speaking MCP over stdin and stdout) talks to `program` directly. On Unix the process image is
@@ -30,6 +30,36 @@ pub fn replace_with(program: &Path, args: &[OsString], envs: &[(&str, OsString)]
             Ok(status) => std::process::exit(status.code().unwrap_or(1)),
             Err(e) => e,
         }
+    }
+}
+
+/// Sets `command` apart from this process: it lives on when this process's group or console is
+/// ended, and holds none of its pipes.
+pub fn apart(command: &mut Command) {
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        // A child is given every inheritable handle, `Stdio::null` or not, so this process's own
+        // pipes stop being inheritable. A child that inherits one by name gets a copy of it.
+        let own = [
+            io::stdin().as_raw_handle(),
+            io::stdout().as_raw_handle(),
+            io::stderr().as_raw_handle(),
+        ];
+        for handle in own {
+            // SAFETY: the handle is this process's own; a missing one only makes the call fail.
+            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+        }
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     }
 }
 

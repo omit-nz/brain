@@ -264,7 +264,7 @@ mod frozen {
 /// a line of the recovery kit.
 mod words {
     use brain_platform::dialog::{
-        Ask, Window, osascript_clear, osascript_window, powershell_clear, powershell_window,
+        Ask, Window, built, osascript_clear, osascript_window, powershell_clear, powershell_window,
         zenity_window,
     };
 
@@ -401,7 +401,13 @@ mod words {
         use std::process::{Command, Stdio};
 
         const GENERAL: &str = "$.NSPasteboard.generalPasteboard";
-        for (held, left) in [("brain1-abc-def", ""), ("something else", "something else")] {
+        const AGAIN: &str = "board.clearContents; \
+             board.setStringForType(w[3], $.NSPasteboardTypeString)";
+        for (held, meanwhile, left) in [
+            ("brain1-abc-def", "delay(0)", ""),
+            ("something else", "delay(0)", "something else"),
+            ("brain1-abc-def", AGAIN, "brain1-abc-def"),
+        ] {
             let clear = osascript_clear(&CARRIED).unwrap();
             let name = format!("brain-test-{}-clear-{}", std::process::id(), left.len());
             let board = format!("$.NSPasteboard.pasteboardWithName('{name}')");
@@ -411,7 +417,7 @@ mod words {
             assert!(script.contains("delay(90)"), "{script}");
             let script = script
                 .replace(GENERAL, &board)
-                .replace("delay(90)", "delay(0)");
+                .replace("delay(90)", meanwhile);
             let run = |script: String| {
                 let out = Command::new(&clear.program)
                     .args(["-l", "JavaScript", "-e", &script])
@@ -449,11 +455,132 @@ mod words {
         let script = decoded(clear.args.last().unwrap());
         for part in [
             "Start-Sleep -Seconds 90",
-            "if ([Windows.Forms.Clipboard]::GetText() -ceq $w[3]) { [Windows.Forms.Clipboard]::Clear() }",
+            "-eq $copies -and [Windows.Forms.Clipboard]::GetText() -ceq $w[3]",
+            "[Windows.Forms.Clipboard]::Clear()",
         ] {
             assert!(script.contains(part), "{part}: {script}");
         }
         assert!(!script.contains("brain1-abc-def"), "{script}");
+    }
+
+    /// Runs the clearer itself, on a CI runner only: it takes the clipboard.
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_clearer_empties_only_the_copied_value() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        if std::env::var_os("CI").is_none() {
+            return;
+        }
+        let clear = powershell_clear(&CARRIED).unwrap();
+        let script = decoded(clear.args.last().unwrap())
+            .replace("Start-Sleep -Seconds 90", "Start-Sleep -Seconds 0");
+        let run = |script: &str, stdin: &[u8]| {
+            let mut child = Command::new(&clear.program)
+                .args(["-NoProfile", "-NonInteractive", "-Sta", "-EncodedCommand"])
+                .arg(encoded(script))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(stdin).unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+        };
+        for (held, left) in [("brain1-abc-def", ""), ("something else", "something else")] {
+            run(&format!("Set-Clipboard -Value '{held}'"), b"");
+            run(&script, &clear.stdin);
+            assert_eq!(run("Get-Clipboard -Raw", b""), left, "{held}");
+        }
+    }
+
+    #[test]
+    fn only_a_window_with_a_copy_button_says_the_clipboard_is_cleared() {
+        const SAID: &str = "cleared after 90 seconds";
+        let mac = |ask| osascript_window(ask).args[3].clone();
+        let windows = |ask| decoded(powershell_window(ask).args.last().unwrap());
+        assert!(mac(&CARRIED).contains(SAID));
+        assert!(windows(&CARRIED).contains(SAID));
+        let [confirm, show, ..] = asks(TITLE, TEXT);
+        for ask in [&confirm, &show] {
+            assert!(!mac(ask).contains(SAID));
+            assert!(!windows(ask).contains(SAID));
+        }
+    }
+
+    /// What `typed` opens on this system: the clearer is wired to a `Copy` where there is a button.
+    #[test]
+    fn a_screen_copy_is_followed_by_its_clearer() {
+        let (_, after) = built(&CARRIED).unwrap();
+        assert_eq!(after.is_some(), cfg!(any(target_os = "macos", windows)));
+    }
+
+    /// The clearer is in a process group of its own, so ending brain's group leaves it.
+    #[cfg(unix)]
+    #[test]
+    fn what_follows_a_window_is_in_its_own_process_group() {
+        use brain_platform::dialog::open;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("groups");
+        let sh = |script: String| Window {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            stdin: Vec::new(),
+        };
+        let then = sh(format!(
+            "echo $(ps -o pgid= -p $$) $(ps -o pgid= -p $PPID) > '{0}.new'; mv '{0}.new' '{0}'",
+            file.display()
+        ));
+        open(sh("exit 0".into()), Some(then), &CARRIED, false).unwrap();
+
+        let began = std::time::Instant::now();
+        while !file.exists() {
+            assert!(began.elapsed().as_secs() < 30, "never ran");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let said = std::fs::read_to_string(file).unwrap();
+        let (own, caller) = said.trim().split_once(' ').unwrap();
+        assert_ne!(own, caller);
+    }
+
+    /// A caller that reads brain's output to its end is not held by what follows a window. The
+    /// test runs itself as that brain.
+    #[test]
+    fn what_follows_a_window_holds_no_pipe_of_brains() {
+        use brain_platform::dialog::open;
+
+        const AS_BRAIN: &str = "BRAIN_TEST_FOLLOWED";
+        let sh = |unix: &str, windows: &str| {
+            let (program, flag, script) = if cfg!(windows) {
+                ("cmd", "/C", windows)
+            } else {
+                ("/bin/sh", "-c", unix)
+            };
+            Window {
+                program: program.into(),
+                args: vec![flag.into(), script.into()],
+                stdin: Vec::new(),
+            }
+        };
+        if std::env::var_os(AS_BRAIN).is_some() {
+            let then = sh("exec sleep 60", "ping -n 60 127.0.0.1 >NUL");
+            open(sh("exit 0", "exit 0"), Some(then), &CARRIED, false).unwrap();
+            return;
+        }
+        let began = std::time::Instant::now();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "what_follows_a_window_holds_no_pipe_of_brains",
+                "--nocapture",
+            ])
+            .env(AS_BRAIN, "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(began.elapsed().as_secs() < 30, "held by what follows");
     }
 
     #[test]
@@ -554,7 +681,7 @@ foreach ($n in 'ExcludeClipboardContentFromMonitorProcessing', 'CanIncludeInClip
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{said}");
 
-        let out = std::process::Command::new(powershell_window(&CARRIED).program)
+        let out = std::process::Command::new(&powershell_window(&CARRIED).program)
             .args(["-NoProfile", "-NonInteractive", "-Sta", "-EncodedCommand"])
             .arg(encoded(READ))
             .output()

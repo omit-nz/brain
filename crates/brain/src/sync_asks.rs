@@ -445,8 +445,7 @@ fn invite(net: &Net) -> Result<String> {
     let shown = dialog::typed(&Ask::Copy {
         title: "Your invite",
         text: "Copy this invite and send it to the person joining. Then ask brain to approve \
-               their computer. What the Copy button copies leaves the clipboard after 90 \
-               seconds, so paste it soon.",
+               their computer.",
         value: &text,
         done: "Done",
     })?;

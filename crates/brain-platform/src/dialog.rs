@@ -7,6 +7,8 @@ use std::process::{Child, Command, Stdio};
 
 use zeroize::Zeroizing;
 
+use crate::process::apart;
+
 const OSASCRIPT: &str = "/usr/bin/osascript";
 
 /// Separates the words of a window in the file `osascript` reads them from.
@@ -191,7 +193,7 @@ const SHOW_FOR: u32 = 900;
 /// build with `BRAIN_TEST_DIALOG=<program>` runs that program with the question's kind as its one
 /// argument and the words on standard input; it answers on standard output, and exit 1 is a no.
 pub fn typed(ask: &Ask<'_>) -> io::Result<Option<Zeroizing<String>>> {
-    let (window, after, stub) = match (stand_in(), screen()) {
+    let (window, after, stub) = match (stand_in(), screen().then(|| built(ask)).flatten()) {
         (Some(program), _) => {
             let window = Window {
                 program,
@@ -200,32 +202,33 @@ pub fn typed(ask: &Ask<'_>) -> io::Result<Option<Zeroizing<String>>> {
             };
             (window, None, true)
         }
-        (None, Some((build, clear))) => (build(ask), clear(ask), false),
+        (None, Some((window, after))) => (window, after, false),
         (None, None) => return terminal_prompt(ask),
     };
     open(window, after, ask, stub)
 }
 
-/// How one system builds a window, and what follows it.
-type Screen = (fn(&Ask<'_>) -> Window, fn(&Ask<'_>) -> Option<Window>);
-
-/// The window builders for this computer's screen, or `None` where there is none to open on.
-fn screen() -> Option<Screen> {
+/// This system's window of `ask` and what follows it, or `None` where the system has no window.
+pub fn built(ask: &Ask<'_>) -> Option<(Window, Option<Window>)> {
     #[cfg(target_os = "macos")]
-    return Some((osascript_window, osascript_clear));
+    return Some((osascript_window(ask), osascript_clear(ask)));
     #[cfg(windows)]
-    {
-        let screen: Screen = (powershell_window, powershell_clear);
-        return windows_desktop().then_some(screen);
-    }
+    return Some((powershell_window(ask), powershell_clear(ask)));
     // A `zenity` window has no Copy button, so brain puts nothing on the clipboard there.
     #[cfg(target_os = "linux")]
-    {
-        let screen: Screen = (zenity_window, |_| None);
-        return linux_desktop().then_some(screen);
-    }
+    return Some((zenity_window(ask), None));
     #[allow(unreachable_code)]
     None
+}
+
+/// Whether a screen is here to open a window on.
+fn screen() -> bool {
+    #[cfg(windows)]
+    return windows_desktop();
+    #[cfg(target_os = "linux")]
+    return linux_desktop();
+    #[allow(unreachable_code)]
+    supported()
 }
 
 /// The question's kind, the one argument a stand-in is given.
@@ -274,19 +277,16 @@ fn parts<'a>(ask: &'a Ask<'_>) -> (&'a str, &'a str, &'static str) {
     }
 }
 
-/// Starts `window` and hands it its words, which are then wiped from here.
-fn start(mut window: Window, out: fn() -> Stdio) -> io::Result<Child> {
-    let mut child = Command::new(&window.program)
-        .args(&window.args)
-        .stdin(Stdio::piped())
-        .stdout(out())
-        .stderr(out())
-        .spawn()?;
+/// Starts `window`, set up by `set`, and hands it its words.
+fn start(window: Window, set: fn(&mut Command)) -> io::Result<Child> {
+    let mut command = Command::new(&window.program);
+    command.args(&window.args).stdin(Stdio::piped());
+    set(&mut command);
+    let mut child = command.spawn()?;
     let sent = child
         .stdin
         .take()
         .map_or(Ok(()), |mut stdin| stdin.write_all(&window.stdin));
-    zeroize::Zeroize::zeroize(&mut window.stdin);
     match sent {
         Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(e),
         _ => Ok(child),
@@ -295,7 +295,7 @@ fn start(mut window: Window, out: fn() -> Stdio) -> io::Result<Child> {
 
 /// Runs a built window: the words go in on standard input, then it is closed. Exit 0 is the
 /// answer, `NO` (or 1 from a stand-in) is none, and anything else is an error. `after` starts
-/// once the answer is a yes, and is not waited for: it outlives a `brain` that has ended.
+/// once the answer is a yes, set apart and not waited for: it outlives a `brain` that has ended.
 pub fn open(
     window: Window,
     after: Option<Window>,
@@ -303,12 +303,15 @@ pub fn open(
     stub: bool,
 ) -> io::Result<Option<Zeroizing<String>>> {
     let program = window.program.clone();
-    let out = start(window, Stdio::piped)?.wait_with_output()?;
+    let piped = |c: &mut Command| {
+        c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    };
+    let out = start(window, piped)?.wait_with_output()?;
     let said = Zeroizing::new(out.stdout);
     match out.status.code() {
         Some(0) => {
             if let Some(after) = after {
-                let mut child = start(after, Stdio::null)?;
+                let mut child = start(after, apart)?;
                 std::thread::spawn(move || child.wait());
             }
             Ok(answer(ask, &said))
@@ -429,6 +432,13 @@ pub struct Window {
     pub stdin: Vec<u8>,
 }
 
+/// The words may hold a code or an invite, so they are wiped however a window ends.
+impl Drop for Window {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.stdin);
+    }
+}
+
 /// JavaScript for Automation that reads the title, text and label, and a `Copy`'s value, on standard input. What follows
 /// it differs by the question's kind only.
 const JXA_READ: &str = "ObjC.import('Foundation');
@@ -476,10 +486,11 @@ defaultButton: 'Not now', cancelButton: 'Not now', givingUpAfter: {GIVE_UP}}});{
 defaultButton: w[2], givingUpAfter: {SHOW_FOR}}});{JXA_END}    return '';"
         ),
         Ask::Copy { .. } => format!(
-            "r = app.displayDialog(w[1], {{withTitle: w[0], defaultAnswer: w[3], \
+            "r = app.displayDialog(w[1] + '\\n\\n{clears}', {{withTitle: w[0], defaultAnswer: w[3], \
 buttons: [w[2], 'Copy'], defaultButton: 'Copy', givingUpAfter: {SHOW_FOR}}});{JXA_END}    \
 if (r.buttonReturned === 'Copy') {{{JXA_COPY}    }}
-    return '';"
+    return '';",
+            clears = clears()
         ),
         Ask::Type { .. } => format!(
             "r = app.displayDialog(w[1], {{withTitle: w[0], buttons: ['Not now', w[2]], \
@@ -502,8 +513,15 @@ defaultButton: w[2], cancelButton: 'Not now', defaultAnswer: '', givingUpAfter: 
 /// Seconds a copied value stays on the clipboard.
 const CLEAR_AFTER: u32 = 90;
 
-/// The macOS process that empties the clipboard after `CLEAR_AFTER` seconds, if it still holds
-/// the value of a `Copy`. Nothing follows any other window.
+/// What a window with a Copy button says of what it copies.
+fn clears() -> String {
+    format!(
+        "What Copy puts on the clipboard is cleared after {CLEAR_AFTER} seconds, so paste it soon."
+    )
+}
+
+/// The macOS process that empties the clipboard after `CLEAR_AFTER` seconds, if nothing was
+/// copied in that time and it holds the value of a `Copy`. Nothing follows any other window.
 pub fn osascript_clear(ask: &Ask<'_>) -> Option<Window> {
     matches!(ask, Ask::Copy { .. }).then(|| Window {
         program: PathBuf::from(OSASCRIPT),
@@ -513,10 +531,11 @@ pub fn osascript_clear(ask: &Ask<'_>) -> Option<Window> {
             "-e",
             &format!(
                 "{JXA_READ}    ObjC.import('AppKit');
-    delay({CLEAR_AFTER});
     const board = $.NSPasteboard.generalPasteboard;
+    const copies = board.changeCount;
+    delay({CLEAR_AFTER});
     const held = board.stringForType($.NSPasteboardTypeString);
-    if (!held.isNil() && held.js === w[3]) board.clearContents;
+    if (board.changeCount === copies && !held.isNil() && held.js === w[3]) board.clearContents;
 }}"
             ),
         ]
@@ -650,8 +669,15 @@ pub fn powershell_window(ask: &Ask<'_>) -> Window {
         Ask::Copy { .. } => (SHOW_FOR, PS_VALUE, PS_COPY, "", ""),
         Ask::Type { .. } => (GIVE_UP, PS_ENTRY, PS_NOT_NOW, "", PS_ANSWER),
     };
+    let note = match ask {
+        Ask::Copy { .. } => format!(
+            "$l.Text += [Environment]::NewLine + [Environment]::NewLine + '{}'\n",
+            clears()
+        ),
+        _ => String::new(),
+    };
     let script = format!(
-        "$giveUp = {give_up}\n{PS_READ}{PS_HEAD}{entry}{PS_BUTTONS}{not_now}{default}{PS_SHOW}{answer}exit 0\n"
+        "$giveUp = {give_up}\n{PS_READ}{PS_HEAD}{note}{entry}{PS_BUTTONS}{not_now}{default}{PS_SHOW}{answer}exit 0\n"
     );
     powershell(&script, ask)
 }
@@ -675,12 +701,20 @@ fn powershell(script: &str, ask: &Ask<'_>) -> Window {
     }
 }
 
-/// The Windows process of `osascript_clear`.
+/// The Windows process of `osascript_clear`. Another program may hold the clipboard, so it tries
+/// more than once.
 pub fn powershell_clear(ask: &Ask<'_>) -> Option<Window> {
     let script = format!(
-        "{PS_READ}Start-Sleep -Seconds {CLEAR_AFTER}
-if ([Windows.Forms.Clipboard]::GetText() -ceq $w[3]) {{ [Windows.Forms.Clipboard]::Clear() }}
-"
+        r#"{PS_READ}Add-Type -Namespace brain -Name Clipboard -MemberDefinition '[DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();'
+$copies = [brain.Clipboard]::GetClipboardSequenceNumber()
+Start-Sleep -Seconds {CLEAR_AFTER}
+foreach ($try in 1..5) {{
+    try {{
+        if ([brain.Clipboard]::GetClipboardSequenceNumber() -eq $copies -and [Windows.Forms.Clipboard]::GetText() -ceq $w[3]) {{ [Windows.Forms.Clipboard]::Clear() }}
+        break
+    }} catch {{ Start-Sleep -Seconds 1 }}
+}}
+"#
     );
     matches!(ask, Ask::Copy { .. }).then(|| powershell(&script, ask))
 }
