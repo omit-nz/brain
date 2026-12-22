@@ -517,9 +517,17 @@ fn round_five_shapes_read_as_expected() {
             "Authorization header: Basic [SECRET]",
         ),
         (
-            "Authorization headers Basic dXNlcjpwYXNz",
-            "Authorization headers Basic dXNlcjpwYXNz",
+            "Authorization headers Basic abcdefghijkl",
+            "Authorization headers Basic abcdefghijkl",
         ),
+        (
+            "\u{201c}Bearer abc123def456\u{201d}",
+            "\u{201c}Bearer [SECRET]\u{201d}",
+        ),
+        ("Basic dXNlcjpwYXNz", "Basic [SECRET]"),
+        ("Basic Concepts", "Basic Concepts"),
+        ("Basic a+bcdefghij", "Basic [SECRET]"),
+        ("Basic a/bcdefghij", "Basic [SECRET]"),
     ] {
         assert_eq!(scrub_title(title), want, "{title:?}");
     }
@@ -1137,4 +1145,35 @@ fn a_number_before_a_grouped_code_leaves_none_of_it() {
     ] {
         assert_eq!(scrub_title(title), want, "{title:?}");
     }
+}
+
+/// A zone after `%` in a bracketed host is a name of letters, digits and `.-_` that reads as no
+/// secret; anything else takes the address.
+#[test]
+fn an_ipv6_zone_is_a_plain_name() {
+    assert_eq!(
+        scrub_url("http://[fe80::1%eth0]/x"),
+        "http://[fe80::1%eth0]/x"
+    );
+    assert_eq!(
+        scrub_url("http://[fe80::1%en-0.a_b]/x"),
+        "http://[fe80::1%en-0.a_b]/x"
+    );
+    for url in [
+        "http://[fe80::1%]/x",
+        "http://[fe80::1%a b]/x",
+        "http://[fe80::1%Qwertyuiopasdfgh48291]/x",
+    ] {
+        assert_eq!(scrub_url(url), "[SECRET]", "{url}");
+    }
+}
+
+/// A run is a name when at most half its parts mix letters and digits.
+#[test]
+fn a_run_of_mixed_parts_is_a_token() {
+    assert_eq!(
+        scrub_title("Mz71-Kq58-river-stone"),
+        "Mz71-Kq58-river-stone"
+    );
+    assert_eq!(scrub_title("Xk92-Qp47-Lm83-Zv15-Bn64"), "[SECRET]");
 }

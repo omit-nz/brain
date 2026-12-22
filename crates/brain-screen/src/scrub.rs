@@ -75,8 +75,10 @@ pub fn scrub_title(s: &str) -> String {
     // A key's armour holds a space, so no address holds it: the key scan reads the title as it
     // is, and an address blanked before it cannot hide where a key starts.
     let mut found = Vec::new();
+    // A token glued to an address is split by the blanking, so the title is scanned as it is too.
     private_keys(s, &mut found);
     scan_text(&blanked, &mut found);
+    scan_text(s, &mut found);
     let mut spans: Vec<(Range<usize>, String)> = found
         .into_iter()
         .map(|(r, label)| (r, label.to_string()))
@@ -289,7 +291,11 @@ fn entropy(b: &[u8]) -> f64 {
 /// first letter, a number, or a word then a number. A random token is not.
 fn is_named(core: &[u8]) -> bool {
     let sep = |c: &u8| matches!(c, b'-' | b'_' | b'/');
+    // `Xk92-Qp47-Lm83` is a token in groups: most of its parts mix letters and digits.
+    let mixed =
+        |p: &&[u8]| p.iter().any(u8::is_ascii_digit) && p.iter().any(u8::is_ascii_alphabetic);
     core.iter().any(sep)
+        && core.split(sep).filter(mixed).count() * 2 <= core.split(sep).count()
         && core.split(sep).all(|part| {
             let letters = part.iter().take_while(|c| c.is_ascii_alphabetic()).count();
             let (word, number) = part.split_at(letters);
@@ -427,13 +433,14 @@ fn bearers(s: &str, spans: &mut Vec<Span>) {
             let start = s.len() - token.len();
             // A token holds no quote, so one ends it as a space does.
             let end = token
-                .find(|c: char| c.is_whitespace() || "\"'".contains(c))
+                .find(|c: char| c.is_whitespace() || is_quote(c))
                 .map_or(s.len(), |k| start + k);
-            // "Basic settings" is a title: `basic` needs its header or a token's shape.
+            // "Basic settings" is a title: `basic` needs its header or a token's shape, a digit,
+            // `=`, `+`, `/` or a capital after the first letter.
             let shaped = scheme != "basic"
-                || s[start..end]
-                    .bytes()
-                    .any(|c| c.is_ascii_digit() || c == b'=')
+                || s[start..end].bytes().enumerate().any(|(k, c)| {
+                    c.is_ascii_digit() || b"=+/".contains(&c) || (k > 0 && c.is_ascii_uppercase())
+                })
                 || header(&lower[..i]);
             if shaped && starts_word(b, i) && end - start >= 8 {
                 spans.push((start..end, SECRET));

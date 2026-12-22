@@ -293,6 +293,33 @@ fn rows() -> Vec<(As, String, String)> {
             "1111",
         ),
         (Title, "Your code is 482\u{3000}913", "482"),
+        // Round ten.
+        (Title, "4111 1111 1111 1111.https://a.com", "1111 1111"),
+        (Title, "https://a.com,password: hunter2", "hunter2"),
+        (
+            Title,
+            "\u{201c}https://a.com\u{201d}\u{2014}password: hunter2",
+            "hunter2",
+        ),
+        (
+            Title,
+            r#"{"password": "https://a.com\"hunter2"}"#,
+            "hunter2",
+        ),
+        (Url, "http://[::1%password=hunter2]/x", "hunter2"),
+        (Url, "postgres://[::1%user:hunter2]/@db/app", "hunter2"),
+        (Title, "Your code for the brand new flat 204 482 913", "913"),
+        (Title, "Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
+        (Url, "admin hunter2://a.com/x", "hunter2"),
+        (Title, "admin:hunter2@db://x", "hunter2"),
+        (Title, "admin:hunter2@https://a.com/x", "hunter2"),
+        (
+            Title,
+            "Xk92-Qp47-Lm83-Zv15-Bn64",
+            "Xk92-Qp47-Lm83-Zv15-Bn64",
+        ),
+        (Title, "data: text/plain,secret", "secret"),
+        (Title, "://a,db://bob:hunter2@h", "hunter2"),
         // Round nine.
         (Title, "Room 204 482 913 is your code", "482"),
         (Title, "Room 204 482 913 is your code", "913"),
@@ -342,6 +369,8 @@ fn rows() -> Vec<(As, String, String)> {
             "MIIEvQ".into(),
         ),
     ]);
+    let live = ["sk", "_live_51HxYz"].concat();
+    rows.push((Title, format!("{live}.https://a.com"), live.clone()));
     for page in [
         "data:a,b",
         "data:text/plain,a",

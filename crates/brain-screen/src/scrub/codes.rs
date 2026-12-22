@@ -33,19 +33,25 @@ pub(super) fn codes(s: &str, spans: &mut Vec<Span>) {
     let b = s.as_bytes();
     let not_word = |c: char| !c.is_alphanumeric();
     let runs = digit_runs(b);
+    // `482 913` and `482-913` are one code in two groups. So `Code review: 120-150 lines`
+    // loses its range: an accepted cost, as a narrower reading would print a code.
+    let joined = |a: &Range<usize>, n: &Range<usize>| {
+        let mut gap = s[a.end..n.start].chars();
+        a.len() == 3
+            && n.len() == 3
+            && gap.next().is_some_and(|c| c == '-' || inline_space(c))
+            && gap.next().is_none()
+    };
+    // A chain of groups is read for a code word from its first group.
+    let mut chain = 0;
     let mut k = 0;
     while k < runs.len() {
         let mut run = runs[k].clone();
+        if k == 0 || !joined(&runs[k - 1], &run) {
+            chain = run.start;
+        }
         k += 1;
-        // `482 913` and `482-913` are one code in two groups. So `Code review: 120-150 lines`
-        // loses its range: an accepted cost, as a narrower reading would print a code.
-        let grouped = runs.get(k).filter(|n| {
-            let mut gap = s[run.end..n.start].chars();
-            run.len() == 3
-                && n.len() == 3
-                && gap.next().is_some_and(|c| c == '-' || inline_space(c))
-                && gap.next().is_none()
-        });
+        let grouped = runs.get(k).filter(|n| joined(&run, n));
         // Every start is tried, so a number before a code cannot take its first group and leave
         // the rest: the spans overlap and the merge hides them all.
         if let Some(next) = grouped {
@@ -58,7 +64,7 @@ pub(super) fn codes(s: &str, spans: &mut Vec<Span>) {
         let line_end = s[run.end..].find('\n').map_or(s.len(), |i| run.end + i);
         let after =
             s[run.end..line_end].trim_start_matches(|c: char| inline_space(c) || c == BLANK);
-        let announced = mentions_code(s[line_start..run.start].rsplit(not_word));
+        let announced = mentions_code(s[line_start..chain].rsplit(not_word));
         let followed = after.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("is"))
             && after[2..].chars().next().is_some_and(inline_space)
             && mentions_code(after.split(not_word));

@@ -38,6 +38,12 @@ pub fn scrub_url(url: &str) -> String {
     let (scheme, rest) = match url.find("://") {
         Some(i) if !scan(&url[..i]).is_empty() => return SECRET.to_string(),
         Some(i) if !url[..i].contains(['/', '?', '#']) => {
+            if !url[..i]
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"+-._:@".contains(&c))
+            {
+                return SECRET.to_string();
+            }
             let from = url[..i].rfind('@').map_or(0, |at| at + 1);
             (&url[from..i + 3], &url[i + 3..])
         }
@@ -107,8 +113,15 @@ fn clean_host(host: &str) -> bool {
     // Brackets hold an IPv6 address, with a zone, and a port after them if any.
     if let Some(bracketed) = host.strip_prefix('[') {
         return bracketed.split_once(']').is_some_and(|(ip, port)| {
-            let ip = ip.split('%').next().unwrap_or("");
+            // A zone is a name of letters, digits and `.-_`, and reads as no secret.
+            let (ip, zone) = ip.split_once('%').unwrap_or((ip, "a"));
+            let zone_ok = zone
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c));
             ip.parse::<std::net::Ipv6Addr>().is_ok()
+                && !zone.is_empty()
+                && zone_ok
+                && scan(zone).is_empty()
                 && (port.is_empty()
                     || port
                         .strip_prefix(':')
@@ -146,9 +159,15 @@ pub(super) fn find_urls(s: &str) -> Vec<Range<usize>> {
     let mut at = 0;
     while let Some(i) = s[at..].find("://") {
         let sep = at + i;
-        let start = s[..sep]
+        let mut start = s[..sep]
             .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || "+-.".contains(c))
             .len();
+        // Userinfo before the scheme goes with the address, as `scrub_url` drops it.
+        if s[..start].ends_with('@') {
+            start = s[..start]
+                .trim_end_matches(|c: char| !c.is_whitespace())
+                .len();
+        }
         let host = sep + 3 + userinfo_at(&s[sep + 3..]).map_or(0, |k| k + 1);
         let stop = url_stop(s, host);
         at = stop;
@@ -163,8 +182,11 @@ pub(super) fn find_urls(s: &str) -> Vec<Range<usize>> {
             url = &url[..url.len() - c.len_utf8()];
         }
         let end = start + url.len();
+        // A `://` that is no address is read past, not the token it is in.
         if start < sep && end > sep + 3 {
             urls.push(start..end);
+        } else {
+            at = sep + 3;
         }
     }
     // A page written into its address has spaces in it, so it runs to the end of its line.
@@ -179,7 +201,7 @@ pub(super) fn find_urls(s: &str) -> Vec<Range<usize>> {
             // goes by its `(`, an accepted cost; script after a space or a quote, as in
             // `javascript: var k=1` or `javascript:'k' x`, is kept, a cost accepted too.
             let page = if scheme == "data:" {
-                data_shaped(rest)
+                data_shaped(rest.trim_start())
             } else {
                 !word.is_empty() && (rest.contains(['(', ';', '=']) || word.contains('.'))
             };
