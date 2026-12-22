@@ -5,7 +5,6 @@
 use std::path::{Component, Path};
 
 use brain_hours::{Directory, fold};
-use brain_index::profiles::written_unspaced;
 use brain_note::norm::normalise;
 use brain_note::{MAX_NOTE_BYTES, Split, floor, kept_from_ai};
 use brain_platform::screen::{
@@ -223,4 +222,23 @@ fn host(name: &str) -> Option<String> {
     let host = host.trim_start_matches("*.").trim_start_matches('.');
     let host = host.strip_prefix("www.").unwrap_or(host);
     host.contains('.').then(|| host.to_string())
+}
+
+/// A script written without spaces between words: Thai, Lao, Myanmar, Khmer, kana and Han. The
+/// same ranges as brain-index's profile module, which no other module may reach.
+fn written_unspaced(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0E00..=0x0EFF
+            | 0x1000..=0x109F
+            | 0x1780..=0x17FF
+            | 0x3005..=0x3007
+            | 0x3040..=0x30FF
+            | 0x31F0..=0x31FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFF66..=0xFF9F
+            | 0x20000..=0x2FA1F
+    )
 }
