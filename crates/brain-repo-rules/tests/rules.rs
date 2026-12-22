@@ -2021,14 +2021,44 @@ fn an_open_tunnel_command_is_caught() {
     }
 }
 
-/// The `major.minor` of every `N.N.N` in `text` that pins ONNX Runtime: each on a line that names
-/// the runtime, and in fetch-ort.sh, which is about nothing else, on every line. Comments pin
-/// nothing, and DirectML's own package has versions of its own.
+/// `word` as a version's first two numbers, where it has at least those.
+fn version(word: &str) -> Option<(u64, u64)> {
+    let parts: Vec<u64> = word
+        .trim_matches('.')
+        .split('.')
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    match parts[..] {
+        [major, minor, ..] => Some((major, minor)),
+        _ => None,
+    }
+}
+
+/// The lines of `text` that can pin or install anything, lowercased: comments cannot, and a line a
+/// `\` continues is one with the next.
+fn commands(text: &str) -> Vec<String> {
+    text.replace("\\\r\n", " ")
+        .replace("\\\n", " ")
+        .lines()
+        .map(|line| {
+            line.split(" #")
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase()
+        })
+        .filter(|line| !line.starts_with('#'))
+        .collect()
+}
+
+/// Every version that pins ONNX Runtime in `text`: each on a line that names the runtime, and in
+/// fetch-ort.sh, which is about nothing else, on every line. DirectML's own version, the first
+/// after its package's name, is not the runtime's.
 fn runtime_pins(path: &str, text: &str) -> Vec<(u64, u64)> {
     let fetch = path.ends_with("fetch-ort.sh");
-    text.lines()
-        .map(|line| line.trim().to_lowercase())
-        .filter(|line| !line.starts_with('#') && !line.contains("microsoft.ai.directml"))
+    commands(text)
+        .iter()
         .filter(|line| {
             fetch
                 || ["onnxruntime", "onnx runtime", "ort_version", "ort-version"]
@@ -2036,51 +2066,129 @@ fn runtime_pins(path: &str, text: &str) -> Vec<(u64, u64)> {
                     .any(|name| line.contains(name))
         })
         .flat_map(|line| {
-            line.split(|c: char| !c.is_ascii_digit() && c != '.')
-                .filter_map(|word| {
-                    let parts: Vec<u64> = word
-                        .trim_matches('.')
-                        .split('.')
-                        .map(str::parse)
-                        .collect::<Result<_, _>>()
-                        .ok()?;
-                    match parts[..] {
-                        [major, minor, _] => Some((major, minor)),
-                        _ => None,
-                    }
+            line.split("microsoft.ai.directml")
+                .enumerate()
+                .flat_map(|(after, part)| {
+                    part.split(|c: char| !c.is_ascii_digit() && c != '.')
+                        .filter_map(version)
+                        .skip(usize::from(after > 0))
                 })
                 .collect::<Vec<_>>()
         })
         .collect()
 }
 
-/// Each ONNX Runtime pinned above 1.28, which brain may not ship as it stands.
+/// The ways a script or a workflow asks a package manager for something.
+const INSTALLS: [&str; 13] = [
+    "pip install ",
+    "pip3 install ",
+    "uv add ",
+    "brew install ",
+    "apt-get install ",
+    "apt install ",
+    "conda install ",
+    "vcpkg install ",
+    "choco install ",
+    "winget install ",
+    "npm install ",
+    "nuget install ",
+    "dotnet add ",
+];
+
+/// Whether `line` installs ONNX Runtime and names no exact version: none after `==` or `@` on the
+/// package, and none after a `-version` flag.
+fn installs_any_runtime(line: &str) -> bool {
+    let Some((_, asked)) = INSTALLS.iter().find_map(|with| line.split_once(with)) else {
+        return false;
+    };
+    let quotes = ['"', '\''];
+    let flagged = asked
+        .split_once("-version ")
+        .and_then(|(_, after)| after.split_whitespace().next())
+        .is_some_and(|word| version(word.trim_matches(quotes)).is_some());
+    !flagged
+        && asked
+            .split_whitespace()
+            .map(|word| word.trim_matches(quotes))
+            .filter(|word| {
+                ["onnxruntime", "libonnxruntime", "microsoft.ml.onnxruntime"]
+                    .iter()
+                    .any(|package| word.starts_with(package))
+            })
+            .any(|package| {
+                package
+                    .split_once("==")
+                    .or_else(|| package.split_once('@'))
+                    .and_then(|(_, pinned)| version(pinned))
+                    .is_none()
+            })
+}
+
+/// Each ONNX Runtime pinned above 1.28, or installed at no exact version, which brain may not ship
+/// as it stands.
 fn runtime_too_new(path: &str, text: &str) -> Vec<String> {
-    runtime_pins(path, text)
+    let pinned = runtime_pins(path, text)
         .into_iter()
         .filter(|pin| *pin > (1, 28))
-        .map(|(major, minor)| {
+        .map(|(major, minor)| format!("pins ONNX Runtime {major}.{minor}"));
+    let unpinned = commands(text)
+        .into_iter()
+        .filter(|line| installs_any_runtime(line))
+        .map(|line| format!("installs ONNX Runtime at no exact version (`{line}`)"));
+    pinned
+        .chain(unpinned)
+        .map(|found| {
             format!(
-                "{path} pins ONNX Runtime {major}.{minor}: 1.29 and later send telemetry over \
-                 HTTPS themselves through a newer SDK; handle ORT_DISABLE_TELEMETRY or build it \
-                 ourselves first"
+                "{path} {found}: from 1.29 it sends telemetry over HTTPS itself on macOS and \
+                 Linux, through a newer SDK; handle ORT_DISABLE_TELEMETRY or build it ourselves \
+                 first"
             )
         })
         .collect()
 }
 
-#[test]
-fn no_onnx_runtime_that_sends_telemetry_itself_is_pinned() {
-    let mut pinning = Vec::new();
-    for dir in ["scripts", ".github/workflows"] {
-        for entry in fs::read_dir(root().join(dir)).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_file() {
-                let name = path.file_name().unwrap().to_string_lossy();
-                pinning.push((format!("{dir}/{name}"), fs::read_to_string(&path).unwrap()));
+/// Every file where ONNX Runtime can be pinned, with its path from `root`.
+fn pin_files(root: &Path) -> Vec<(String, String)> {
+    let mut pending: Vec<PathBuf> = [".github", "pkg", "scripts"]
+        .map(|dir| root.join(dir))
+        .into();
+    let mut out = Vec::new();
+    while let Some(path) = pending.pop() {
+        if path.is_dir() {
+            if !path.ends_with("__pycache__") {
+                pending.extend(fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
             }
+        } else {
+            let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+            let from_root = path.strip_prefix(root).unwrap().display().to_string();
+            out.push((from_root.replace('\\', "/"), text));
         }
     }
+    out
+}
+
+#[test]
+fn an_onnx_runtime_pin_is_read_wherever_it_can_sit() {
+    let dir = tempfile::tempdir().unwrap();
+    let held = [
+        ".github/actions/ort/action.yml",
+        ".github/workflows/ci.yml",
+        "pkg/scripts/postinstall",
+        "scripts/fetch-ort.sh",
+    ];
+    for path in held.iter().chain(&["scripts/__pycache__/a.pyc"]) {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "x").unwrap();
+    }
+    let mut read: Vec<String> = pin_files(dir.path()).into_iter().map(|f| f.0).collect();
+    read.sort();
+    assert_eq!(read, held);
+}
+
+#[test]
+fn no_onnx_runtime_that_sends_telemetry_itself_is_pinned() {
+    let pinning = pin_files(&root());
     let fetch = pinning
         .iter()
         .find(|(path, _)| path == "scripts/fetch-ort.sh")
@@ -2100,6 +2208,52 @@ fn no_onnx_runtime_that_sends_telemetry_itself_is_pinned() {
 fn an_onnx_runtime_that_sends_telemetry_itself_is_found() {
     for (path, planted) in [
         ("scripts/fetch-ort.sh", "version=1.29.0"),
+        ("scripts/fetch-ort.sh", "version=1.29"),
+        ("scripts/fetch-ort.sh", "version=1.29.0.1"),
+        // DirectML's own version is left out, and nothing else on its line.
+        (
+            "scripts/fetch-ort.sh",
+            "files=(\"microsoft.ai.directml 1.15.4 ab microsoft.ml.onnxruntime 1.29.0 cd\")",
+        ),
+        (".github/workflows/ci.yml", "      ORT_VERSION: '1.29'"),
+        ("scripts/install.sh", "pip install onnxruntime==1.29"),
+        // Installs that name no exact version, which may be any.
+        ("scripts/install.sh", "pip install onnxruntime"),
+        ("scripts/install.sh", "pip3 install 'onnxruntime>=1.24'"),
+        ("scripts/install.sh", "uv add onnxruntime-directml"),
+        ("scripts/install.sh", "brew install onnxruntime"),
+        (
+            "scripts/install.sh",
+            "apt-get install -y libonnxruntime-dev",
+        ),
+        ("scripts/install.sh", "apt install libonnxruntime"),
+        ("scripts/install.sh", "conda install onnxruntime"),
+        ("scripts/install.sh", "vcpkg install onnxruntime"),
+        ("scripts/install.ps1", "choco install onnxruntime"),
+        (
+            "scripts/install.ps1",
+            "winget install Microsoft.ML.OnnxRuntime",
+        ),
+        (
+            "scripts/install.ps1",
+            "nuget install Microsoft.ML.OnnxRuntime -OutputDirectory x",
+        ),
+        (
+            "scripts/install.ps1",
+            "dotnet add package Microsoft.ML.OnnxRuntime",
+        ),
+        (
+            ".github/workflows/ci.yml",
+            "      - run: npm install onnxruntime-node",
+        ),
+        (
+            "scripts/install.sh",
+            "pip install --upgrade \\\n  onnxruntime",
+        ),
+        (
+            "scripts/install.sh",
+            "pip install --upgrade \\\r\n  onnxruntime",
+        ),
         // A second pin, in the table a DirectML build adds.
         (
             "scripts/fetch-ort.sh",
@@ -2130,6 +2284,21 @@ fn an_onnx_runtime_that_sends_telemetry_itself_is_found() {
     }
     for (path, fine) in [
         ("scripts/fetch-ort.sh", "version=1.28.9"),
+        ("scripts/install.sh", "pip install \"onnxruntime==1.28.0\""),
+        ("scripts/install.sh", "npm install onnxruntime-node@1.24.2"),
+        (
+            "scripts/install.ps1",
+            "nuget install Microsoft.ML.OnnxRuntime -Version 1.24.2",
+        ),
+        (
+            "scripts/install.ps1",
+            "dotnet add package Microsoft.ML.OnnxRuntime --version '1.24.2'",
+        ),
+        ("scripts/install.sh", "pip install numpy  # not onnxruntime"),
+        (
+            "scripts/eval-search.py",
+            "sys.exit(\"no ONNX Runtime: install brain or set ORT_DYLIB_PATH\")",
+        ),
         ("scripts/fetch-ort.sh", "# 1.29.0 reports over HTTPS"),
         (
             "scripts/fetch-ort.sh",

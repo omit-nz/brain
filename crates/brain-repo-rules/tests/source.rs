@@ -792,6 +792,64 @@ fn no_source_reaches_ll_cores_reranker() {
     assert_eq!(ll_reranks(&planted(fine)), Vec::<String>::new());
 }
 
+/// A test that loads one of ll-core's own models asks brain for the runtime first, as the product
+/// does: the first session makes ONNX Runtime's environment, and ort's own leaves telemetry on.
+fn unasked_models(files: &[(String, String)]) -> Vec<String> {
+    let unasked = |test: &str| {
+        let first = |calls: [&str; 2]| calls.iter().filter_map(|c| test.find(c)).min();
+        let model = first(["ll_core::rerank::rerank(", "BgeSmallProvider::from_files("]);
+        let asked = first(["embed::runtime(", "rerank::local("]);
+        model.is_some_and(|model| asked.is_none_or(|asked| asked > model))
+    };
+    files
+        .iter()
+        .filter(|(_, text)| text.split("#[test]").any(unasked))
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
+#[test]
+fn a_test_asks_for_the_runtime_before_ll_cores_models() {
+    let root = root();
+    let mut files = Vec::new();
+    for (_, dir) in crate_dirs() {
+        rs_files(&dir.join("tests"), &mut files);
+    }
+    let tests: Vec<(String, String)> = files
+        .iter()
+        // This file plants the calls it looks for.
+        .filter(|f| !f.starts_with(root.join("crates/brain-repo-rules")))
+        .map(|f| {
+            let path = f.strip_prefix(&root).unwrap().display().to_string();
+            (path, fs::read_to_string(f).unwrap())
+        })
+        .collect();
+    assert!(!tests.is_empty(), "no test sources found");
+    assert_eq!(unasked_models(&tests), Vec::<String>::new());
+    let planted = |text: &str| [("t.rs".to_string(), text.to_string())];
+    let rerank = "ll_core::rerank::rerank(q, &docs, 1);";
+    let from_files = "BgeSmallProvider::from_files(m, t);";
+    for unasked in [
+        format!("#[test]\nfn a() {{ {rerank} }}"),
+        format!("#[test]\nfn a() {{ {from_files} }}"),
+        format!("#[test]\nfn a() {{ {rerank} embed::runtime().unwrap(); }}"),
+        // Another test's ask is in another process.
+        format!("#[test]\nfn a() {{ rerank::local(); }}\n#[test]\nfn b() {{ {rerank} }}"),
+    ] {
+        assert_eq!(unasked_models(&planted(&unasked)).len(), 1, "{unasked}");
+    }
+    for asked in [
+        format!("#[test]\nfn a() {{ embed::runtime().unwrap(); {rerank} }}"),
+        format!("#[test]\nfn a() {{ rerank::local().unwrap(); {from_files} }}"),
+    ] {
+        assert_eq!(
+            unasked_models(&planted(&asked)),
+            Vec::<String>::new(),
+            "{asked}"
+        );
+    }
+}
+
 const EMBED_RS: &str = "crates/brain-index/src/embed.rs";
 const RERANK_RS: &str = "crates/brain-index/src/rerank.rs";
 const DAEMON_RS: &str = "crates/brain/src/daemon.rs";

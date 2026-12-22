@@ -148,6 +148,8 @@ fn ask_order_and_notes_match_the_index_search() {
 /// answer in the passage's last words still moves the score, so nothing is cut at the window.
 #[test]
 fn the_cross_encoder_reads_a_full_passage_beside_a_full_question() {
+    // Before ll-core makes its session: left to itself, ONNX Runtime's telemetry is on.
+    brain_index::embed::runtime().expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
     // The tokenizer ll-core pins for bge-small (sha256 d241a60d...), kept here so the test needs no
     // download. Its 22 dash and symbol characters are written as \u escapes, which parse to the same
     // tokenizer, so the dash scan passes; the digest below is of this file.
