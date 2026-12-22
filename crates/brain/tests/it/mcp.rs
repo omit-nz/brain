@@ -339,6 +339,15 @@ fn the_server_lists_the_twenty_two_tools() {
             "setup"
         ]
     );
+    let architecture = include_str!("../../../../ARCHITECTURE.md");
+    let hint = architecture
+        .split_once("carries the read only hint only when")
+        .and_then(|(_, rest)| rest.split_once("brain's counts of its own use"))
+        .unwrap()
+        .0;
+    for name in read_only(tools) {
+        assert!(hint.contains(&format!("`{name}`")), "{name}: {hint}");
+    }
     for t in tools {
         if read_only(tools).contains(&t["name"].as_str().unwrap()) {
             assert_eq!(t["annotations"]["destructiveHint"], false, "{t}");
