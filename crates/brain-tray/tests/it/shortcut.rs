@@ -2,7 +2,7 @@ use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use brain_platform::gui::{App, Entry, Face, Shortcut, Step};
+use brain_platform::gui::{App, Entry, Face, Key, Shortcut, Step, follow};
 use brain_tray::{Brain, Controller, FLASH, LIMIT, Tray};
 
 use super::{Stub, lines, stub, words};
@@ -227,4 +227,41 @@ fn the_shortcut_is_wanted_only_while_screen_context_is_on() {
     tray.shortcut(Shortcut::Held);
     let marks = lines(tray.menu(), "").remove(0).0;
     assert!(marks.starts_with("Mark this moment (") && marks.contains("+K"));
+}
+
+/// Turns of the event loop with a stand-in for the system's key, until one shows a menu.
+fn next_menu(tray: &mut Tray, key: &mut Key<()>, asked: &mut usize) -> String {
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end {
+        let step = tray.tick();
+        let step = follow(key, tray, step, || {
+            *asked += 1;
+            (Shortcut::Taken, None)
+        });
+        if let Step::Show(menu) = step {
+            return format!("{menu:?}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("no menu was shown");
+}
+
+#[test]
+fn the_key_follows_the_menu() {
+    let brain: &'static Switch = Box::leak(Box::new(Switch(Mutex::new("off"))));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
+    let (mut key, mut asked) = (Key::new(), 0);
+    let menu = next_menu(&mut tray, &mut key, &mut asked);
+    assert!(menu.contains("Turn on screen context"), "{menu}");
+    assert_eq!(asked, 0, "asked for before it was wanted");
+
+    tray.clicked(&words("screen on"));
+    let menu = next_menu(&mut tray, &mut key, &mut asked);
+    assert_eq!(asked, 1);
+    assert!(menu.contains("+K"), "the menu shown does not say: {menu}");
+
+    tray.clicked(&words("screen off"));
+    let menu = next_menu(&mut tray, &mut key, &mut asked);
+    assert!(!menu.contains("+K"), "{menu}");
+    assert_eq!(asked, 1);
 }

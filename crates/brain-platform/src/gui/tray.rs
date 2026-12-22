@@ -10,13 +10,14 @@ use tray_icon::menu::{
 };
 use tray_icon::{TrayIcon, TrayIconBuilder};
 
-use super::{App, Entry, Face, Key, Step, hotkey, icons};
+use super::{App, Entry, Face, Key, Shortcut, Step, hotkey, icons};
 
 const TICK: Duration = Duration::from_millis(100);
 #[cfg(target_os = "linux")]
 const PROBE: Duration = Duration::from_secs(3);
 
-/// Shows the icon until `app` says to quit, and holds the shortcut while it is wanted. Call it on the main thread.
+/// Shows the icon until `app` says to quit, and holds the shortcut while it is wanted. Call it on
+/// the main thread.
 pub fn run(app: &mut dyn App) -> io::Result<()> {
     // The loop comes first: macOS wants it running before the icon is made.
     let mut events = Events::start()?;
@@ -53,20 +54,30 @@ fn turn(
     if hotkey::pressed() {
         app.pressed();
     }
-    let mut step = app.tick();
-    if let Some(shortcut) = key.follow(app.wants_shortcut(), hotkey::grab) {
-        // The menu this tick shows says how it went.
-        app.shortcut(shortcut);
-        step = Step::Show(app.menu().to_vec());
-    }
+    let step = app.tick();
     act(
-        step,
+        follow(key, app, step, hotkey::grab),
         |menu| {
             icon.set_menu(Some(Box::new(build(&menu)?)));
             Ok(())
         },
         |face| show(icon, face),
     )
+}
+
+/// Has `key` follow what `app` wants after `step`, taking it by `grab`. When the key was asked for,
+/// the step becomes the menu that says how that went.
+pub fn follow<M>(
+    key: &mut Key<M>,
+    app: &mut dyn App,
+    step: Step,
+    grab: impl FnOnce() -> (Shortcut, Option<M>),
+) -> Step {
+    let Some(shortcut) = key.follow(app.wants_shortcut(), grab) else {
+        return step;
+    };
+    app.shortcut(shortcut);
+    Step::Show(app.menu().to_vec())
 }
 
 /// Does what `app` said, by the two setters. False when it said to quit.
