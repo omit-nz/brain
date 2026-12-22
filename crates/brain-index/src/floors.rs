@@ -162,6 +162,12 @@ struct Found {
     unread: BTreeSet<String>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The walks this thread made of a vault for its floors.
+    pub(crate) static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The floor files under `root`. The walk skips what the vault walk skips: dot folders and
 /// underscore folders.
 fn find_floors(root: &Path) -> Found {
@@ -206,6 +212,8 @@ fn find_floors(root: &Path) -> Found {
             walk(&path, &rel, out);
         }
     }
+    #[cfg(test)]
+    WALKS.with(|n| n.set(n.get() + 1));
     let mut out = Found::default();
     walk(root, "", &mut out);
     out

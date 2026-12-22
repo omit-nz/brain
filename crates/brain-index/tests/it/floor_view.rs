@@ -732,3 +732,75 @@ fn with_the_gate_off_accepting_an_outside_floor_records_nothing() {
         .unwrap();
     assert_eq!(kept, None);
 }
+
+#[test]
+fn a_reader_whose_floors_are_switched_off_hides_nothing_more() {
+    let (f, on) = firm();
+    drop(on);
+    let idx = Index::open(f.data.path())
+        .unwrap()
+        .with_floors(true)
+        .unwrap();
+    assert!(!idx.sees("retainers/case.md"));
+    let idx = idx.with_floors(false).unwrap();
+    assert!(idx.sees("retainers/case.md"));
+}
+
+#[test]
+fn a_stamped_note_is_not_seen_by_another_spelling_of_its_path() {
+    let (f, mut idx) = firm();
+    f.put("notes/Caf\u{e9}.md", "quokka derived\n");
+    f.pass(&mut idx);
+    let record = f.record_of("notes/Caf\u{e9}.md").unwrap();
+    f.store()
+        .execute(
+            "INSERT INTO stamps(key, kind, tier) VALUES (?1, 'note', 'commercial')",
+            [&record],
+        )
+        .unwrap();
+    idx.as_caller(Some(&caller(Tier::Consumer, "google")))
+        .unwrap();
+    for spelled in [
+        "notes/Caf\u{e9}.md",
+        "notes/caf\u{e9}.md",
+        "notes/Cafe\u{301}.md",
+        "NOTES/CAF\u{c9}.MD",
+    ] {
+        assert!(!idx.sees(spelled), "{spelled}");
+    }
+    // Its folder and the notes beside it are not the note.
+    for open in ["notes/open.md", "notes", ""] {
+        assert!(idx.sees(open), "{open}");
+    }
+    idx.as_caller(Some(&caller(Tier::Commercial, "anthropic")))
+        .unwrap();
+    assert!(idx.sees("notes/caf\u{e9}.md"));
+}
+
+#[test]
+fn a_file_passed_over_under_a_floor_is_not_counted_or_named_to_a_caller_below_it() {
+    // A copy of an AI tool's memory that holds a password is passed over and named.
+    let (f, mut idx) = firm();
+    let key = format!("PASSWORD={}\n", "q7".repeat(6));
+    let (open, floored) = ("working-memory/desk/a.md", "working-memory/retainers/a.md");
+    f.put(open, &key);
+    f.put(floored, &key);
+    f.put(
+        "working-memory/retainers/.brain-floor.toml",
+        "id = \"f2\"\nmin_tier = \"commercial\"\n",
+    );
+    f.pass(&mut idx);
+    accept(&idx, &f.vault(), "working-memory/retainers").unwrap();
+    let told = |idx: &Index| {
+        let s = idx.stats().unwrap();
+        (s.skipped.values().sum::<usize>(), s.withheld)
+    };
+    let both = vec![open.to_string(), floored.to_string()];
+    assert_eq!(told(&idx), (2, both.clone()));
+    idx.as_caller(Some(&caller(Tier::Consumer, "google")))
+        .unwrap();
+    assert_eq!(told(&idx), (1, vec![open.to_string()]));
+    idx.as_caller(Some(&caller(Tier::Commercial, "anthropic")))
+        .unwrap();
+    assert_eq!(told(&idx), (2, both));
+}
