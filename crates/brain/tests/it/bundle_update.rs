@@ -202,3 +202,24 @@ fn an_old_layout_release_still_verifies() {
     fs::remove_dir_all(old.path().join("Brain.app")).unwrap();
     assert_eq!(update_to(old.path()), "");
 }
+
+#[test]
+fn a_tray_at_the_release_root_is_checked_too() {
+    let tray = |identifier: &str| {
+        let dir = release("nz.test.brain", |_| {});
+        let file = dir.path().join("brain-tray");
+        fs::copy("/bin/ls", &file).unwrap();
+        sign(&file, identifier);
+        dir
+    };
+    assert_eq!(update_to(tray("nz.test.tray").path()), "");
+    let said = update_to(tray("nz.test.elsewhere").path());
+    assert!(
+        said.contains("does not carry brain's Developer ID"),
+        "{said}"
+    );
+    let linked = release("nz.test.brain", |_| {});
+    std::os::unix::fs::symlink("/bin/ls", linked.path().join("brain-tray")).unwrap();
+    let said = update_to(linked.path());
+    assert!(said.contains("brain-tray is not a plain file"), "{said}");
+}
