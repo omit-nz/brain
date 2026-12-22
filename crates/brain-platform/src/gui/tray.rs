@@ -113,7 +113,7 @@ pub fn host_present() -> bool {
     {
         // A bus that does not answer is no host: nobody may be seeing the icon.
         let (say, said) = std::sync::mpsc::channel();
-        std::thread::spawn(move || say.send(watcher_owned().unwrap_or(false)));
+        std::thread::spawn(move || say.send(host_registered().unwrap_or(false)));
         said.recv_timeout(PROBE).unwrap_or(false)
     }
     #[cfg(not(target_os = "linux"))]
@@ -123,10 +123,21 @@ pub fn host_present() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn watcher_owned() -> zbus::Result<bool> {
+fn host_registered() -> zbus::Result<bool> {
+    const WATCHER: &str = "org.kde.StatusNotifierWatcher";
     let session = zbus::blocking::Connection::session()?;
     let bus = zbus::blocking::fdo::DBusProxy::new(&session)?;
-    Ok(bus.name_has_owner("org.kde.StatusNotifierWatcher".try_into()?)?)
+    // Asked first, since a call to a name nobody owns may start a program.
+    if !bus.name_has_owner(WATCHER.try_into()?)? {
+        return Ok(false);
+    }
+    zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(&session)
+        .destination(WATCHER)?
+        .path("/StatusNotifierWatcher")?
+        .interface(WATCHER)?
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()?
+        .get_property("IsStatusNotifierHostRegistered")
 }
 
 #[cfg(target_os = "macos")]

@@ -59,7 +59,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 windows = { version = "0.62", default-features = false, features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Accessibility"] }
 
 [dev-dependencies]
-brain-platform = { path = ".", features = ["secret"] }
+brain-platform = { path = ".", features = ["gui", "secret"] }
 memmap2.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]

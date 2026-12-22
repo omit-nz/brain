@@ -1,5 +1,5 @@
 mod fs_frozen;
-#[cfg(all(target_os = "linux", feature = "gui"))]
+#[cfg(target_os = "linux")]
 mod gui;
 mod ipc;
 #[cfg(target_os = "linux")]
