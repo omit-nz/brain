@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::{SECRET, scan};
+use super::{SECRET, scan, starts_word};
 
 const URL_KEYWORDS: &[&str] = &[
     "reset", "magic", "verify", "invite", "callback", "oauth", "confirm", "token", "login",
@@ -12,16 +12,29 @@ const URL_KEYWORDS: &[&str] = &[
 /// before a segment that reads as a token, or after one that names a reset, login or invite. A
 /// `data:` or `javascript:` address is page content, not a place, so it keeps its scheme alone.
 pub fn scrub_url(url: &str) -> String {
+    let lower = url.trim_start().to_ascii_lowercase();
+    let bare = lower.trim_start_matches("view-source:");
     for scheme in ["data:", "javascript:"] {
-        if url
-            .get(..scheme.len())
-            .is_some_and(|s| s.eq_ignore_ascii_case(scheme))
-        {
+        if bare.starts_with(scheme) {
             return scheme.to_string();
         }
     }
-    let (scheme, rest) = url.find("://").map_or(("", url), |i| url.split_at(i + 3));
+    // Only a scheme is kept as one; text before `://` that reads as a secret takes the address.
+    let (scheme, rest) = match url.find("://") {
+        Some(i) if !scan(&url[..i]).is_empty() => return SECRET.to_string(),
+        Some(i) if is_scheme(&url[..i]) => url.split_at(i + 3),
+        _ => ("", url),
+    };
     let userinfo = userinfo_at(rest);
+    // Two `@`s with a `/`, `?` or `#` between them: a password or a path, and no telling which.
+    let unsure = |at: usize| {
+        rest[..at]
+            .split_once('@')
+            .is_some_and(|(_, between)| between.contains(['/', '?', '#']))
+    };
+    if userinfo.is_some_and(unsure) {
+        return SECRET.to_string();
+    }
     let after = userinfo.map_or(rest, |at| &rest[at + 1..]);
     let (authority, tail) = after.split_at(after.find(['/', '?', '#']).unwrap_or(after.len()));
     let host = authority.rsplit('@').next().unwrap_or("");
@@ -49,24 +62,44 @@ pub fn scrub_url(url: &str) -> String {
     format!("{scheme}{host}{}", segments[..keep].join("/"))
 }
 
-/// The `@` ending userinfo: the first `@` before any whitespace, when the run before it holds a
-/// `:`. An `@` opening a path segment after a clean host (`localhost:5173/@vite/client`) is not one.
+/// The `@` ending userinfo: the last `@` before any whitespace, when the run before the first
+/// holds a `:`, since a password may hold an `@`. An `@` opening a path segment after a clean
+/// host (`localhost:5173/@vite/client`) is not one.
 fn userinfo_at(rest: &str) -> Option<usize> {
     let run = &rest[..rest.find(char::is_whitespace).unwrap_or(rest.len())];
-    run.find('@').filter(|&at| {
-        let before = &run[..at];
-        let first_slash = before.find('/').unwrap_or(before.len());
-        let path_at = before.ends_with('/')
-            && clean_host(&before[..first_slash])
-            && !before[first_slash..].contains(['"', '\'', '<', '>']);
-        before.contains(':') && !path_at
+    run.find('@')
+        .filter(|&at| {
+            let before = &run[..at];
+            let first_slash = before.find('/').unwrap_or(before.len());
+            let path_at = before.ends_with('/')
+                && clean_host(&before[..first_slash])
+                && !before[first_slash..].contains(['"', '\'', '<', '>']);
+            before.contains(':') && !path_at
+        })
+        .and_then(|_| run.rfind('@'))
+}
+
+/// A URI scheme (RFC 3986), or a chain of them as `jdbc:postgresql`.
+fn is_scheme(s: &str) -> bool {
+    s.split(':').all(|p| {
+        p.starts_with(|c: char| c.is_ascii_alphabetic())
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
     })
 }
 
 fn clean_host(host: &str) -> bool {
     let digits = |p: &str| p.chars().all(|c| c.is_ascii_digit());
-    if host.starts_with('[') {
-        return host.ends_with(']') || host.rsplit_once("]:").is_some_and(|(_, p)| digits(p));
+    // Brackets hold an IPv6 address, with a zone, and a port after them if any.
+    if let Some(bracketed) = host.strip_prefix('[') {
+        return bracketed.split_once(']').is_some_and(|(ip, port)| {
+            let ip = ip.split('%').next().unwrap_or("");
+            ip.parse::<std::net::Ipv6Addr>().is_ok()
+                && (port.is_empty()
+                    || port
+                        .strip_prefix(':')
+                        .is_some_and(|p| !p.is_empty() && digits(p)))
+        });
     }
     let (name, port) = host.rsplit_once(':').unwrap_or((host, "0"));
     !name.is_empty()
@@ -82,11 +115,10 @@ fn cut_keeping(segment: &str) -> Option<usize> {
     let keyword = segment
         .split(['-', '_'])
         .any(|w| URL_KEYWORDS.iter().any(|k| w.eq_ignore_ascii_case(k)));
-    if keyword {
-        Some(1)
-    } else {
-        (!scan(segment).is_empty()).then_some(0)
+    if !scan(segment).is_empty() {
+        return Some(0);
     }
+    keyword.then_some(1)
 }
 
 fn url_stop(s: &str, from: usize) -> usize {
@@ -106,12 +138,33 @@ pub(super) fn find_urls(s: &str) -> Vec<Range<usize>> {
         let host = sep + 3 + userinfo_at(&s[sep + 3..]).map_or(0, |k| k + 1);
         let stop = url_stop(s, host);
         at = stop;
-        let end = start
-            + s[start..stop]
-                .trim_end_matches(|c| ".,;:!?)]}".contains(c))
-                .len();
+        // Trailing punctuation is the sentence's, and a `]` is the address's only when it closes
+        // a `[` in it, as a bracketed IPv6 host does.
+        let mut url = &s[start..stop];
+        while let Some(c) = url.chars().next_back() {
+            let stray = c == ']' && url.matches(']').count() > url.matches('[').count();
+            if !(stray || ".,;:!?)}”’".contains(c)) {
+                break;
+            }
+            url = &url[..url.len() - c.len_utf8()];
+        }
+        let end = start + url.len();
         if start < sep && end > sep + 3 {
             urls.push(start..end);
+        }
+    }
+    // A page written into its address has spaces in it, so it runs to the end of its line.
+    let lower = s.to_ascii_lowercase();
+    for scheme in ["data:", "javascript:"] {
+        for (i, m) in lower.match_indices(scheme) {
+            let word = s[i + m.len()..]
+                .split(char::is_whitespace)
+                .next()
+                .unwrap_or("");
+            let page = !word.is_empty() && (scheme != "data:" || word.contains(','));
+            if page && starts_word(s.as_bytes(), i) {
+                urls.push(i..s[i..].find('\n').map_or(s.len(), |k| i + k));
+            }
         }
     }
     urls

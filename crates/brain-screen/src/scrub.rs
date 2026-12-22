@@ -15,6 +15,11 @@ const CODE: &str = "[CODE]";
 
 type Span = (Range<usize>, &'static str);
 
+/// What an address in a title is blanked with before the scan: neither a space nor a word, so a
+/// value that was an address ends where it did, and the scan reads across it where it reads
+/// across a space.
+const BLANK: char = '\u{1}';
+
 const PREFIXES: &[(&str, usize)] = &[
     ("sk-", 16),
     ("sk_live_", 4),
@@ -62,13 +67,16 @@ pub fn scrub_title(s: &str) -> String {
     let urls = find_urls(s);
     let mut blanked = s.to_string();
     for url in &urls {
-        blanked.replace_range(url.clone(), &" ".repeat(url.len()));
+        // Blanked with a byte that is neither a space nor a word, so a value that was an address
+        // still ends where the address did.
+        blanked.replace_range(url.clone(), &BLANK.to_string().repeat(url.len()));
     }
     let mut spans: Vec<(Range<usize>, String)> = scan(&blanked)
         .into_iter()
         .map(|(r, label)| (r, label.to_string()))
         .collect();
     spans.extend(urls.into_iter().map(|u| (u.clone(), scrub_url(&s[u]))));
+    // The sort is stable: of two equal spans the scan's label, pushed first, stands over the address.
     spans.sort_by_key(|(r, _)| (r.start, Reverse(r.end)));
     let mut out = String::with_capacity(s.len());
     let mut at = 0;
@@ -264,6 +272,22 @@ fn entropy(b: &[u8]) -> f64 {
         .sum()
 }
 
+/// A path, a branch or a dated file name: separated parts, each a word of one case after its
+/// first letter, a number, or a word then a number. A random token is not.
+fn is_named(core: &[u8]) -> bool {
+    let sep = |c: &u8| matches!(c, b'-' | b'_' | b'/');
+    core.iter().any(sep)
+        && core.split(sep).all(|part| {
+            let letters = part.iter().take_while(|c| c.is_ascii_alphabetic()).count();
+            let (word, number) = part.split_at(letters);
+            number.iter().all(u8::is_ascii_digit)
+                && word.get(1..).is_none_or(|tail| {
+                    tail.iter().all(u8::is_ascii_lowercase)
+                        || word.iter().all(u8::is_ascii_uppercase)
+                })
+        })
+}
+
 fn dense_runs(s: &str, spans: &mut Vec<Span>) {
     let b = s.as_bytes();
     let mut i = 0;
@@ -292,7 +316,8 @@ fn dense_runs(s: &str, spans: &mut Vec<Span>) {
             && core.iter().any(u8::is_ascii_digit)
             && core.iter().any(u8::is_ascii_lowercase)
             && core.iter().any(u8::is_ascii_uppercase)
-            && entropy(core) >= floor;
+            && entropy(core) >= floor
+            && !is_named(core);
         if dense {
             let padding = if end == i {
                 (run_end(b, i, |c| c == b'=') - i).min(2)
@@ -308,7 +333,7 @@ fn assignments(s: &str, spans: &mut Vec<Span>) {
     let is_quote = |c: char| QUOTES.iter().any(|&(o, e)| c == o || c == e);
     for (i, _) in s.match_indices(['=', ':']) {
         let name_end = s[..i]
-            .trim_end_matches(|c: char| matches!(c, ' ' | '\t') || is_quote(c))
+            .trim_end_matches(|c: char| matches!(c, ' ' | '\t' | BLANK) || is_quote(c))
             .len();
         let name_start = s[..name_end]
             .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
@@ -317,19 +342,23 @@ fn assignments(s: &str, spans: &mut Vec<Span>) {
         if !ASSIGNED_NAMES.iter().any(|k| name.contains(k)) {
             continue;
         }
-        let value = i + 1 + s[i + 1..].len() - s[i + 1..].trim_start_matches([' ', '\t']).len();
+        // `==`, `:=` and `=>` are one operator: the value starts after all of it.
+        let after = s[i + 1..].trim_start_matches(['=', '>']);
+        let value = s.len() - after.trim_start_matches([' ', '\t']).len();
         let Some(first) = s[value..].chars().next() else {
             continue;
         };
         let (start, end) = match QUOTES.iter().find(|&&(o, _)| o == first) {
             Some(&(_, close)) => {
                 let inner = value + first.len_utf8();
-                (
-                    inner,
-                    s[inner..]
-                        .find([close, '\n'])
-                        .map_or(s.len(), |k| inner + k),
-                )
+                // A quote after a backslash is part of the value.
+                let mut escaped = false;
+                let end = s[inner..].char_indices().find(|&(_, c)| {
+                    let ends = c == '\n' || (c == close && !escaped);
+                    escaped = c == '\\' && !escaped;
+                    ends
+                });
+                (inner, end.map_or(s.len(), |(k, _)| inner + k))
             }
             None => (
                 value,
@@ -347,13 +376,24 @@ fn assignments(s: &str, spans: &mut Vec<Span>) {
 fn bearers(s: &str, spans: &mut Vec<Span>) {
     let b = s.as_bytes();
     let lower = s.to_ascii_lowercase();
-    for scheme in ["bearer ", "basic "] {
+    for scheme in ["bearer", "basic"] {
         for (i, m) in lower.match_indices(scheme) {
-            let start = i + m.len();
-            let end = s[start..]
+            let after = &s[i + m.len()..];
+            let token = after.trim_start_matches([' ', '\t']);
+            if token.len() == after.len() {
+                continue;
+            }
+            let start = s.len() - token.len();
+            let end = token
                 .find(char::is_whitespace)
                 .map_or(s.len(), |k| start + k);
-            if starts_word(b, i) && end - start >= 8 {
+            // "Basic settings" is a title: `basic` needs its header or a token's shape.
+            let shaped = scheme != "basic"
+                || s[start..end]
+                    .bytes()
+                    .any(|c| c.is_ascii_digit() || c == b'=')
+                || lower[..i].trim_end().ends_with("authorization:");
+            if shaped && starts_word(b, i) && end - start >= 8 {
                 spans.push((start..end, SECRET));
             }
         }
@@ -392,7 +432,8 @@ fn codes(s: &str, spans: &mut Vec<Span>) {
         }
         let line_start = s[..run.start].rfind('\n').map_or(0, |i| i + 1);
         let line_end = s[run.end..].find('\n').map_or(s.len(), |i| run.end + i);
-        let after = s[run.end..line_end].trim_start();
+        let after =
+            s[run.end..line_end].trim_start_matches(|c: char| c.is_whitespace() || c == BLANK);
         let announced = mentions_code(s[line_start..run.start].rsplit(not_word));
         let followed = after
             .get(..3)

@@ -590,8 +590,8 @@ fn a_data_or_script_address_keeps_its_scheme_alone() {
     assert_eq!(scrub_url("about:blank"), "about:blank");
 }
 
-/// A secret that runs into an address is kept out whole, and the address with it; only what lies
-/// wholly inside an address is left to the address's own cut.
+/// A secret that runs into an address is kept out whole, and the address with it. A secret the
+/// title scan never sees, one inside an address, is left to the address's own cut.
 #[test]
 fn a_secret_running_into_an_address_is_still_hidden() {
     assert_eq!(
@@ -600,6 +600,14 @@ fn a_secret_running_into_an_address_is_still_hidden() {
     );
     assert_eq!(
         scrub_title("password=\"abc://hunter2\""),
+        "password=\"[SECRET]\""
+    );
+    assert_eq!(
+        scrub_title("password=\"abc://hunter2\" saved"),
+        "password=\"[SECRET]\" saved"
+    );
+    assert_eq!(
+        scrub_title("password=\"https://a.com hunter2\""),
         "password=\"[SECRET]\""
     );
     let begin = armour("BEGIN", "");
@@ -611,4 +619,217 @@ fn a_secret_running_into_an_address_is_still_hidden() {
         scrub_title("see https://a.com/token=sk_live_abcd here"),
         "see https://a.com here"
     );
+}
+
+/// Token-shaped fixtures, built from parts so no line of this file reads as a real token.
+fn github_token() -> String {
+    ["ghp", "_aB3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3"].concat()
+}
+
+fn jwt() -> String {
+    ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxIn0", "c2lnbmF0dXJl"].join(".")
+}
+
+fn api_key() -> String {
+    ["sk-ant", "-api03-abcDEF123456789xyz"].concat()
+}
+
+#[test]
+fn an_at_inside_a_password_never_ends_the_userinfo() {
+    for (pw, want) in [
+        ("p@ss/w0rd", "[SECRET]"),
+        ("p@ss?x", "[SECRET]"),
+        ("p@ss#x", "[SECRET]"),
+        ("p@ss\"w0rd", "postgres://db.example.com/app"),
+    ] {
+        let got = scrub_title(&format!("x postgres://admin:{pw}@db.example.com/app y"));
+        assert_eq!(got, format!("x {want} y"), "{pw}");
+    }
+    // A later `@` in a query must not turn what follows it into the host.
+    assert!(!scrub_url("https://u:p@a.com/x?k=y@hunter2").contains("hunter2"));
+}
+
+#[test]
+fn a_keyword_segment_holding_a_secret_is_cut() {
+    for seg in [
+        format!("token-{}", github_token()),
+        format!("reset-{}", jwt()),
+        "verify_4111111111111111".into(),
+        "token_secret=hunter2".into(),
+    ] {
+        assert_eq!(
+            scrub_url(&format!("https://a.com/{seg}")),
+            "https://a.com",
+            "{seg}"
+        );
+    }
+}
+
+#[test]
+fn only_a_scheme_is_kept_as_one() {
+    assert_eq!(scrub_url("a.com/p?k=hunter2&next=https://b.com"), "a.com/p");
+    for t in [
+        "4111-1111-1111-1111.https://a.com".to_string(),
+        format!("{}.https://a.com", api_key()),
+        format!("{}://a.com", api_key()),
+        format!("{}.https://a.com", jwt()),
+    ] {
+        assert_eq!(scrub_title(&t), "[SECRET]", "{t}");
+    }
+    assert_eq!(
+        scrub_url("jdbc:postgresql://u:hunter2@db/app"),
+        "jdbc:postgresql://db/app"
+    );
+}
+
+#[test]
+fn brackets_hold_an_ipv6_address_or_the_url_goes() {
+    for (url, want) in [
+        ("postgres://[admin:hunter2]/app", "[SECRET]"),
+        ("postgres://[admin:pa ss]/x", "[SECRET]"),
+        ("postgres://[user:hunter2]/@db/app", "postgres://db/app"),
+        ("http://[::1]:/x", "[SECRET]"),
+    ] {
+        assert_eq!(scrub_url(url), want, "{url}");
+    }
+    assert_eq!(
+        scrub_url("http://[fe80::1%25en0]:80/x"),
+        "http://[fe80::1%25en0]:80/x"
+    );
+}
+
+#[test]
+fn a_blanked_address_is_still_a_value() {
+    assert_eq!(scrub_title("password=abc://hunter2"), "password=[SECRET]");
+    assert_eq!(
+        scrub_title("password=abc://hunter2 next"),
+        "password=[SECRET] next"
+    );
+    assert_eq!(
+        scrub_title("token: https://a.com/docs Dashboard"),
+        "token: [SECRET] Dashboard"
+    );
+}
+
+#[test]
+fn a_page_in_the_address_keeps_its_scheme_alone_wherever_it_is() {
+    assert_eq!(
+        scrub_title("data:text/plain,secret notes - Chrome"),
+        "data:"
+    );
+    assert_eq!(scrub_title("javascript:alert(1) - Chrome"), "javascript:");
+    assert_eq!(scrub_url("view-source:data:text/html,secret"), "data:");
+    assert_eq!(scrub_url(" data:text/html,secret"), "data:");
+    assert_eq!(
+        scrub_title("Raw data: Q3 - Sheets"),
+        "Raw data: Q3 - Sheets"
+    );
+    assert_eq!(scrub_title("metadata:a,b"), "metadata:a,b");
+    // A `data:` page holds a comma; a word glued to `data:` with none is a title's.
+    assert_eq!(scrub_title("Raw data:Q3 - Sheets"), "Raw data:Q3 - Sheets");
+}
+
+#[test]
+fn escaped_quotes_and_two_character_operators_hide_the_value() {
+    assert_eq!(
+        scrub_title(r#"{"password": "foo\"bar_secret"}"#),
+        r#"{"password": "[SECRET]"}"#
+    );
+    for op in ["==", ":=", "=>"] {
+        assert_eq!(
+            scrub_title(&format!("password {op} hunter2")),
+            format!("password {op} [SECRET]"),
+            "{op}"
+        );
+    }
+}
+
+#[test]
+fn bearer_gaps_are_crossed_and_basic_titles_are_kept() {
+    for gap in ["  ", "\t"] {
+        assert_eq!(
+            scrub_title(&format!("Authorization: Bearer{gap}abc123def456")),
+            format!("Authorization: Bearer{gap}[SECRET]"),
+        );
+    }
+    for t in [
+        "Basic settings - Chrome",
+        "Basic authentication - MDN",
+        "Visual Basic Programming",
+        "Bearerstown2026 - Maps",
+    ] {
+        assert_eq!(scrub_title(t), t);
+    }
+    // Under its header a Basic token of letters alone is still one.
+    assert_eq!(
+        scrub_title("Authorization: Basic abcdefghij"),
+        "Authorization: Basic [SECRET]"
+    );
+}
+
+#[test]
+fn paths_and_branches_are_not_tokens() {
+    for t in [
+        "/Users/sam/dev/brain/docs/specs/2026-12-04-checked-notes.md",
+        "/Users/sam/projects/client-2026/README.md",
+        "feature/PROJ-1234-fix-login-bug",
+        "IMG_2026-12-04_Holiday_Photos",
+    ] {
+        assert_eq!(scrub_title(t), t);
+    }
+}
+
+#[test]
+fn a_bracketed_host_keeps_its_bracket() {
+    for t in [
+        "see http://[::1] now",
+        "see (http://[::1]) now",
+        "see http://[2001:db8::1].",
+        "[https://a.com]",
+    ] {
+        assert_eq!(scrub_title(t), t);
+    }
+}
+
+#[test]
+fn an_address_shaped_secret_is_hidden_and_words_still_reach_across_an_address() {
+    for (title, want) in [
+        ("password=abc://hunter2", "password=[SECRET]"),
+        ("password: abc://hunter2", "password: [SECRET]"),
+        ("password=abc://hunter2 saved", "password=[SECRET] saved"),
+        (
+            "Authorization: Bearer abc://hunter2",
+            "Authorization: Bearer [SECRET]",
+        ),
+        (
+            "secret https://a.com: hunter2",
+            "secret https://a.com: [SECRET]",
+        ),
+        (
+            "482913 https://a.com is your code",
+            "[CODE] https://a.com is your code",
+        ),
+    ] {
+        assert_eq!(scrub_title(title), want, "{title}");
+    }
+}
+
+#[test]
+fn a_closing_smart_quote_is_not_part_of_an_address() {
+    for (title, want) in [
+        (
+            "password=\u{201c}abc://hunter2\u{201d} saved",
+            "password=\u{201c}[SECRET]\u{201d} saved",
+        ),
+        (
+            "password=\u{2018}abc://hunter2\u{2019} saved",
+            "password=\u{2018}[SECRET]\u{2019} saved",
+        ),
+        (
+            "see \u{201c}https://a.com\u{201d} now",
+            "see \u{201c}https://a.com\u{201d} now",
+        ),
+    ] {
+        assert_eq!(scrub_title(title), want, "{title}");
+    }
 }
