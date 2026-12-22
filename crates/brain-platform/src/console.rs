@@ -164,7 +164,7 @@ mod tests {
 
     /// The old guard turned echo off and left Ctrl-C to the terminal, whose signal ends the process
     /// before any drop runs. Here Ctrl-C is a byte the read stops at, and the drop that follows
-    /// puts every mode back, on a real terminal's modes.
+    /// puts every mode back, on a real terminal's modes. Runs on the Linux and macOS runners.
     #[cfg(unix)]
     #[test]
     fn ctrl_c_at_the_hidden_prompt_puts_echo_back() {
@@ -198,9 +198,12 @@ mod tests {
         assert_eq!(read.unwrap_err().kind(), io::ErrorKind::Interrupted);
         drop(quiet);
 
+        // PENDIN is a status the kernel keeps, not a mode brain sets: macOS raises it when line
+        // editing comes back on, so it is left out of the comparison.
         let after = tcgetattr(&side).unwrap();
         assert_eq!(
-            after.local_modes, before.local_modes,
+            after.local_modes - LocalModes::PENDIN,
+            before.local_modes - LocalModes::PENDIN,
             "the terminal was not put back"
         );
     }
