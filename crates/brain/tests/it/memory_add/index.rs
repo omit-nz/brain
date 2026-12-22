@@ -581,7 +581,10 @@ fn an_add_that_waits_for_the_trim_routes_by_the_indexes_it_leaves() {
     let held = [("BRAIN_TEST_ADD_LOCK_GATE", &*gate)];
     let mut child = started(&h, &folder.dir(), "x", &[], &held);
     child.stdin.take().unwrap().write_all(b"x").unwrap();
-    until("the add at the lock", &mut child, |_| waiting.exists());
+    // It has the lock and has read no index yet, as when the trim has just let the lock go.
+    until("the add with the lock", &mut child, |_| waiting.exists());
+    let lock = h.home.path().join("data/memory-trim.lock");
+    let free = Lock::try_acquire(&lock).unwrap().is_some();
     fs::rename(
         folder.dir().join("_index_reference.md"),
         folder.dir().join("_index_reference_tools.md"),
@@ -589,6 +592,7 @@ fn an_add_that_waits_for_the_trim_routes_by_the_indexes_it_leaves() {
     .unwrap();
     fs::remove_file(&waiting).unwrap();
     let out = child.wait_with_output().unwrap();
+    assert!(!free, "the lock was free while the add was to route");
     assert!(out.status.success(), "{out:?}");
     assert!(
         folder

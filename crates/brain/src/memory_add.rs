@@ -134,9 +134,9 @@ pub fn add(
     );
     no_key(&[&memory_file])?;
 
-    wait_at_gate("BRAIN_TEST_ADD_LOCK_GATE");
     // Held until the trim at the end is done, or an add in between would find the index too long.
     let held = Lock::acquire(&memory_trim::lock(dirs))?;
+    wait_at_gate("BRAIN_TEST_ADD_LOCK_GATE");
     let indexes = read_indexes(&dir)?;
     let Index {
         name: index_name,
