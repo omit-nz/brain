@@ -2969,3 +2969,123 @@ fn every_daemon_test_that_waits_on_a_report_runs_alone() {
         "the daemon group in .config/nextest.toml holds exactly the tests that wait on a report"
     );
 }
+
+/// The `major.minor` of every `N.N.N` in `text` that pins ONNX Runtime: each on a line that names
+/// the runtime, and in fetch-ort.sh, which is about nothing else, on every line. Comments pin
+/// nothing, and DirectML's own package has versions of its own.
+fn runtime_pins(path: &str, text: &str) -> Vec<(u64, u64)> {
+    let fetch = path.ends_with("fetch-ort.sh");
+    text.lines()
+        .map(|line| line.trim().to_lowercase())
+        .filter(|line| !line.starts_with('#') && !line.contains("microsoft.ai.directml"))
+        .filter(|line| {
+            fetch
+                || ["onnxruntime", "onnx runtime", "ort_version", "ort-version"]
+                    .iter()
+                    .any(|name| line.contains(name))
+        })
+        .flat_map(|line| {
+            line.split(|c: char| !c.is_ascii_digit() && c != '.')
+                .filter_map(|word| {
+                    let parts: Vec<u64> = word
+                        .trim_matches('.')
+                        .split('.')
+                        .map(str::parse)
+                        .collect::<Result<_, _>>()
+                        .ok()?;
+                    match parts[..] {
+                        [major, minor, _] => Some((major, minor)),
+                        _ => None,
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Each ONNX Runtime pinned above 1.28, which brain may not ship as it stands.
+fn runtime_too_new(path: &str, text: &str) -> Vec<String> {
+    runtime_pins(path, text)
+        .into_iter()
+        .filter(|pin| *pin > (1, 28))
+        .map(|(major, minor)| {
+            format!(
+                "{path} pins ONNX Runtime {major}.{minor}: 1.29 and later send telemetry over \
+                 HTTPS themselves through a newer SDK; handle ORT_DISABLE_TELEMETRY or build it \
+                 ourselves first"
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn no_onnx_runtime_that_sends_telemetry_itself_is_pinned() {
+    let mut pinning = Vec::new();
+    for dir in ["scripts", ".github/workflows"] {
+        for entry in fs::read_dir(root().join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() {
+                let name = path.file_name().unwrap().to_string_lossy();
+                pinning.push((format!("{dir}/{name}"), fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    let fetch = pinning
+        .iter()
+        .find(|(path, _)| path == "scripts/fetch-ort.sh")
+        .expect("scripts/fetch-ort.sh");
+    assert!(
+        !runtime_pins(&fetch.0, &fetch.1).is_empty(),
+        "no ONNX Runtime pin read in fetch-ort.sh, so this rule holds nothing"
+    );
+    let too_new: Vec<String> = pinning
+        .iter()
+        .flat_map(|(path, text)| runtime_too_new(path, text))
+        .collect();
+    assert_eq!(too_new, Vec::<String>::new());
+}
+
+#[test]
+fn an_onnx_runtime_that_sends_telemetry_itself_is_found() {
+    for (path, planted) in [
+        ("scripts/fetch-ort.sh", "version=1.29.0"),
+        // A second pin, in the table a DirectML build adds.
+        (
+            "scripts/fetch-ort.sh",
+            "cpu=\"microsoft.ml.onnxruntime 1.24.2 ab\"\n\
+             directml_ort=\"microsoft.ml.onnxruntime.directml 1.29.0 cd\"",
+        ),
+        (
+            ".github/workflows/release.yml",
+            "  curl -O https://api.nuget.org/v3-flatcontainer/Microsoft.ML.OnnxRuntime/1.30.1/x",
+        ),
+        (".github/workflows/ci.yml", "      ORT_VERSION: 2.0.0"),
+        ("scripts/install.ps1", "pip install onnxruntime==1.29.0"),
+        (
+            ".github/workflows/ci.yml",
+            "      - name: ONNX Runtime 1.29.0",
+        ),
+        (
+            ".github/workflows/ci.yml",
+            "          ort-version: '1.29.0'",
+        ),
+    ] {
+        let found = runtime_too_new(path, planted);
+        assert_eq!(found.len(), 1, "{planted}: {found:?}");
+        assert!(
+            found[0].contains("handle ORT_DISABLE_TELEMETRY or build it ourselves first"),
+            "{found:?}"
+        );
+    }
+    for (path, fine) in [
+        ("scripts/fetch-ort.sh", "version=1.28.9"),
+        ("scripts/fetch-ort.sh", "# 1.29.0 reports over HTTPS"),
+        (
+            "scripts/fetch-ort.sh",
+            "directml=\"microsoft.ai.directml 1.99.0 ab\"",
+        ),
+        (".github/workflows/ci.yml", "      TOOL_VERSION: 2.9.3"),
+    ] {
+        assert_eq!(runtime_too_new(path, fine), Vec::<String>::new(), "{fine}");
+    }
+}
