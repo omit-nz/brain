@@ -45,15 +45,20 @@ pub(super) fn parse(s: &Option<String>) -> Option<Timestamp> {
     s.as_deref().and_then(|s| s.parse::<Timestamp>().ok())
 }
 
-/// When a booked post is on one platform: when it went out there, else that platform's own slot,
-/// else the post's slot, else when the post went out. One time serves the week, the date shown
-/// and whether its numbers can be in yet. A platform with no time of its own takes the post's, so
-/// it and its native copy can fall in different weeks.
-pub(super) fn time_of(post: &Post, t: &Target) -> Option<Timestamp> {
+/// When a booked post is on one platform: when it went out there, else that platform's own slot.
+/// With no time of its own, a platform that went out takes when the post went out, else the
+/// post's slot; one that did not takes the post's slot, else when it went out. One time serves
+/// the week, the date shown and whether its numbers can be in yet. A platform with no time of its
+/// own takes the post's, so it and its native copy can fall in different weeks.
+pub(super) fn time_of(post: &Post, t: &Target, out: Out) -> Option<Timestamp> {
+    let (first, then) = match out {
+        Out::Yes => (&post.published_at, &post.scheduled_for),
+        _ => (&post.scheduled_for, &post.published_at),
+    };
     parse(&t.published_at)
         .or_else(|| parse(&t.scheduled_for))
-        .or_else(|| parse(&post.scheduled_for))
-        .or_else(|| parse(&post.published_at))
+        .or_else(|| parse(first))
+        .or_else(|| parse(then))
 }
 
 /// The entry of `platforms` for this platform and account. One that names no account is taken

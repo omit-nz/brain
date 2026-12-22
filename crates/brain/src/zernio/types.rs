@@ -1,7 +1,7 @@
 //! What Zernio's answers hold, as brain reads them, and the numbers it keeps of a post. Metric
 //! names are not fixed by Zernio: each is read from the names it may come under.
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
 #[derive(Clone, Debug, Deserialize)]
@@ -23,10 +23,17 @@ impl Account {
         (!name.is_empty()).then(|| format!("@{name}"))
     }
 
+    /// The display name, unless it is blank.
+    pub(crate) fn display(&self) -> Option<&str> {
+        self.display_name
+            .as_deref()
+            .filter(|d| !d.trim().is_empty())
+    }
+
     /// The handle, else the display name, else the id.
     pub(crate) fn name(&self) -> String {
         self.handle()
-            .or_else(|| self.display_name.clone())
+            .or_else(|| self.display().map(str::to_string))
             .unwrap_or_else(|| self.id.clone())
     }
 }
@@ -80,8 +87,14 @@ pub(crate) struct Post {
     pub published_at: Option<String>,
     /// draft, pending_approval, scheduled, publishing, published, partial, failed, cancelled.
     pub status: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_is_empty")]
     pub platforms: Vec<Target>,
+}
+
+/// A list inside one post that is `null` is read as empty, as a missing one is: one such post must
+/// not stop the whole pull. The lists at the top of an answer stay strict.
+fn null_is_empty<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T>, D::Error> {
+    Ok(Option::<Vec<T>>::deserialize(d)?.unwrap_or_default())
 }
 
 /// A post one account published outside Zernio, as Zernio's sync stored it (API v2).
@@ -147,7 +160,11 @@ pub(crate) struct Cursor {
 
 #[derive(Deserialize)]
 pub(crate) struct Analytics {
-    #[serde(rename = "platformAnalytics", default)]
+    #[serde(
+        rename = "platformAnalytics",
+        default,
+        deserialize_with = "null_is_empty"
+    )]
     pub platforms: Vec<PlatformNumbers>,
 }
 

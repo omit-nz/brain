@@ -266,3 +266,13 @@ fn a_pull_zernio_stops_writes_nothing() {
     assert!(ran.indexed.is_empty());
     assert!(!home.dir.path().join("vault/feeds").exists());
 }
+
+#[test]
+fn a_pull_with_no_accounts_ticked_never_opens_the_store() {
+    let home = Home::new(true);
+    Config::edit(&home.dirs, |c| c.feed.zernio.accounts = Vec::new()).unwrap();
+    let ran = home.pull(&fake());
+    let e = ran.result.unwrap_err().to_string();
+    assert!(e.contains("Zernio is not connected yet"), "{e}");
+    assert_eq!(home.secrets.loads.get(), 0);
+}

@@ -1,8 +1,8 @@
 //! A week of the person's posts and their numbers, as one note, `feeds/zernio/<year>-W<week>.md`.
 //! Posts booked through Zernio and posts published natively (in the platform's own app) are both
 //! read, merged by post id, and each row says which it is. Each platform of a booked post is
-//! placed by `target::time_of`: when it went out there, else its own slot, else the post's slot,
-//! else when the post went out. Only the accounts the person ticked are read. A number Zernio did
+//! placed by `target::time_of`: when it went out there, else its own slot, else, for one that
+//! went out, when the post went out before the post's slot. Only the accounts the person ticked are read. A number Zernio did
 //! not give is written as no data and one it is still collecting as pending, never as zero. A
 //! post that did not go out (a draft, one awaiting approval or not out yet, a failure) is a row
 //! that says so, never one that looks published; so is one cancelled, which went out and was
@@ -188,12 +188,19 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     };
     // On native posts a 401 is one social account to reconnect inside Zernio, and a 403 the
     // platform refusing: Zernio's own words stand.
-    let native_fail = |e: super::client::Error| match e {
-        Error::Status { status: 401, .. } => anyhow::anyhow!(
-            "{}; that account may need reconnecting in Zernio",
-            hide(&e.to_string())
-        ),
-        e => anyhow::anyhow!(hide(&e.to_string())),
+    // The account is named, redacted as in the note.
+    let native_fail = |e: super::client::Error, a: &Account| {
+        let which = cell(&hide(&format!("{} {}", a.platform, a.name())));
+        match e {
+            Error::Status { status: 401, .. } => anyhow::anyhow!(
+                "{}; that account may need reconnecting in Zernio ({which})",
+                hide(&e.to_string())
+            ),
+            e => anyhow::anyhow!(
+                "{}, reading the native posts of {which}",
+                hide(&e.to_string())
+            ),
+        }
     };
     let seen_accounts = ready!(ask.client.accounts().map_err(fail)?, hide);
     // A ticked account Zernio no longer shows is named, never dropped without a word.
@@ -215,9 +222,11 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     let posts = ready!(ask.client.posts().map_err(fail)?, hide);
     let mut items: Vec<Item> = Vec::new();
     let mut no_slot = note::NoSlot::default();
-    // The booked targets that got a row and their posts, so the native copy of one is not a
-    // second row. A booked target with no row in this week does not hide its native copy.
-    let mut booked: BTreeSet<String> = BTreeSet::new();
+    // The booked targets that got a row and their posts, each with its account, so the native
+    // copy of one is not a second row, and one account's booked post never hides another's
+    // native one. A booked target with no row in this week does not hide its native copy, and an
+    // empty platform id is no id.
+    let mut booked: BTreeSet<(String, String)> = BTreeSet::new();
     let mut seen = BTreeSet::new();
     for post in &posts {
         let mut timeless = false;
@@ -233,11 +242,13 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
                 continue;
             }
             let out = out_of(post, t);
-            let at = time_of(post, t);
+            let at = time_of(post, t, out);
             timed |= at.is_some();
             match at {
                 Some(at) if ask.week.holds(at, ask.tz) => {
-                    booked.extend(t.platform_post_id.clone());
+                    if let Some(p) = t.platform_post_id.as_ref().filter(|p| !p.is_empty()) {
+                        booked.insert((id.to_string(), p.clone()));
+                    }
                     targets.push(Slot {
                         platform: t.platform.to_lowercase(),
                         account: id.to_string(),
@@ -258,7 +269,9 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         if targets.is_empty() {
             continue;
         }
-        booked.insert(post.id.clone());
+        for t in &targets {
+            booked.insert((t.account.clone(), post.id.clone()));
+        }
         items.push(Item {
             id: post.id.clone(),
             content: post.content.clone(),
@@ -276,14 +289,15 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         for post in ready!(
             ask.client
                 .external_posts(&account.id)
-                .map_err(native_fail)?,
+                .map_err(|e| native_fail(e, account))?,
             hide
         ) {
-            let is_booked = booked.contains(&post.id)
+            let mine = |id: &String| booked.contains(&(account.id.clone(), id.clone()));
+            let is_booked = mine(&post.id)
                 || post
                     .platform_post_id
                     .as_ref()
-                    .is_some_and(|p| booked.contains(p));
+                    .is_some_and(|p| !p.is_empty() && mine(p));
             if is_booked
                 || !read_platform(&post.platform)
                 || !seen.insert((post.id.clone(), String::new(), account.id.clone()))
@@ -379,8 +393,17 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
             });
         }
     }
-    // By time; at the same moment a booked post before a native one, then by id.
-    rows.sort_by(|a, b| (a.at, a.origin.word(), &a.post).cmp(&(b.at, b.origin.word(), &b.post)));
+    // By time; at the same moment a booked post before a native one, then by id, platform and
+    // account.
+    rows.sort_by(|a, b| {
+        (a.at, a.origin.word(), &a.post, &a.platform, &a.account).cmp(&(
+            b.at,
+            b.origin.word(),
+            &b.post,
+            &b.platform,
+            &b.account,
+        ))
+    });
     let numbered = rows
         .iter()
         .filter(|r| matches!(r.got, Got::Numbers(_)))
@@ -422,7 +445,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     let shown: Vec<Shown> = accounts
         .iter()
         .map(|a| Shown {
-            platform: a.platform.clone(),
+            platform: hide(&a.platform),
             name: names[a.id.as_str()].clone(),
             followers: a.followers,
         })

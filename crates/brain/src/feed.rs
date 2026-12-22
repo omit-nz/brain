@@ -195,12 +195,12 @@ impl Items for System<'_> {
 /// What field `key` of the note at `rel` under `root` says, if the note is there and says it. A
 /// note that cannot be read says nothing: the import writer keeps what it cannot read.
 pub(crate) fn held(root: &Path, rel: &Path, key: &str) -> Option<String> {
-    let text = std::fs::read_to_string(root.join(rel)).ok()?;
-    brain_note::Split::parse(&text)
-        .fm
-        .ok()
-        .flatten()?
-        .words(key)
+    field(&std::fs::read_to_string(root.join(rel)).ok()?, key)
+}
+
+/// What field `key` of the frontmatter of `text` says, if it says it.
+pub(crate) fn field(text: &str, key: &str) -> Option<String> {
+    brain_note::Split::parse(text).fm.ok().flatten()?.words(key)
 }
 
 /// What the person types at `connect`: the secret, read hidden on a terminal, then answers.

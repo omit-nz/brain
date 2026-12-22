@@ -18,7 +18,7 @@ pub use render::{Rendered, conversation, memory};
 pub(crate) use render::{id_of, note};
 pub use run::run;
 pub use write::Outcome;
-pub(crate) use write::write;
+pub(crate) use write::{write, write_keeping};
 
 /// Who provided the export.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
