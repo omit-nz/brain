@@ -522,7 +522,7 @@ fn a_note_saved_in_two_steps_ends_up_whole() {
     h.put("a.md", &note_with_id(1, "restored afterwards"));
     until(
         "the note written back",
-        || found(&h, "restored afterwards") == vec!["a.md"],
+        || holds(&h, "a.md", "restored afterwards"),
         || d.stderr(),
     );
     assert_eq!(notes(&h), 1);
