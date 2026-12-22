@@ -27,7 +27,7 @@ Codebase care applies to every task. Values below are the spec's, by line.
 **Codebase care**
 - Layering doc: `docs/rooms.md` for room posts; the CRM design spec of 7 December is not on main, read it with `git show pr369:<its path>` (Q6, Q7).
 - Pattern: typed truth crate beside the notes, `crates/brain-hours/migrations/brain_hours/0001_hours_truth.sql`; writes in `BEGIN IMMEDIATE` as `crates/brain-index/src/store.rs:323`; one-shot held post in `crates/brain/src/scheduled.rs`.
-- Invariant: only `crates/brain-work/src/applier.rs`, called from the door's transaction, writes `work_*` tables. Rule: a repo test in the shape of `only_the_daemon_grants_a_share` (`rules.rs:984`) holds every `INSERT`, `UPDATE`, `DELETE` on them to that one file, and plants a string in a fixture inside the test to prove it fires. Prevents a second write path that skips the version check. Binds: T2, T3, T4, T5, T6.
+- Invariant: only `crates/brain-work/src/applier.rs`, called from the door's transaction, writes `work_*` tables. Rule: a repo test in the shape of `only_the_daemon_grants_a_share` (`rules.rs:984`) holds every `INSERT`, `UPDATE`, `DELETE` on them and on `ruling_links` to that one file, and plants a string in a fixture inside the test to prove it fires. Prevents a second write path that skips the version check. Binds: T2, T3, T4, T5, T6.
 - Registry classes: none of `CODING_STANDARDS.md` is bound beyond its general test rules; the implementer reads it.
 - Docs that move: `docs/rooms.md` (the `--replaces` flag), a `docs/work.md` page (new, T4), `docs/commands.md`.
 
