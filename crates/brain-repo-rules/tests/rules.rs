@@ -2026,8 +2026,8 @@ fn without_comments(sql: &str) -> String {
     code
 }
 
-/// Whether `statement`, its comments left out, is `update t set c = ..` with `c` a column in `added` and no other column
-/// set: nobody can have told what it writes over.
+/// Whether `statement`, its comments left out, is `update t set c = ..` with `c` a column in
+/// `added` and no other column set: nobody can have told what it writes over.
 fn fills_added(statement: &str, added: &[(String, String)]) -> bool {
     let words: Vec<&str> = statement.split_whitespace().collect();
     let ["update", table, "set", column, "=", value @ ..] = &words[..] else {
@@ -2158,11 +2158,18 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "UPDATE activity_counts SET n = 0;",
         "UPDATE misses SET truth = '';",
         "CREATE TRIGGER t AFTER INSERT ON clients BEGIN SELECT 1; END;",
+        // A comment marker in a quoted name starts no comment, and a comment still parts two words.
+        "CREATE TABLE \"a--b\" (x TEXT); DROP TABLE notes;",
+        "CREATE TABLE `a--b` (x TEXT); DROP TABLE notes;",
+        "CREATE TABLE [a--b] (x TEXT); DROP TABLE notes;",
+        "UPDATE notes SET/**/owner = NULL;",
         // Only a column added just before may be filled, in its own table, and nothing beside it.
         "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET posted = NULL;",
         "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = 1, posted = NULL;",
         "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = '(', posted = NULL;",
         "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = \"(\", posted = NULL;",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = `(`, posted = NULL;",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = [(], posted = NULL;",
         "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = 1 /* ( */, posted = NULL;",
         "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = 1 -- (\n, posted = NULL;",
         "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = '--', posted = NULL;",
