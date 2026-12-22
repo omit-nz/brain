@@ -24,11 +24,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
+  # brain as it ships and brain with team sync, each on a runner of its own, so neither waits for the
+  # other. The verdict job below reports their checks.
   test:
+    name: ${{ matrix.build }} build (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15, ubuntu-24.04, windows-2025]
+        build: [default, team-sync]
         # Left out, not skipped: GitHub counts a skipped required check as passed, and one that
         # never reports keeps the pull request from merging.
         exclude: ${{ fromJSON(github.event.pull_request.draft && '[{"os":"macos-15"},{"os":"windows-2025"}]' || '[]') }}
@@ -44,9 +48,10 @@ jobs:
       - name: Toolchain
         run: rustup show active-toolchain || rustup toolchain install
       # Only main saves: a branch's copy would evict the one every pull request and the queue read.
+      # Both builds restore one cache, which the default build saves.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.build == 'default' }}
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
         with:
           tool: cargo-nextest
@@ -77,20 +82,23 @@ jobs:
       - name: Perl for OpenSSL
         if: matrix.os == 'windows-2025'
         run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >>"$GITHUB_ENV"
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo nextest run --workspace --locked
+      - if: matrix.build == 'default'
+        run: cargo fmt --all --check
+      - if: matrix.build == 'default'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - if: matrix.build == 'default'
+        run: cargo nextest run --workspace --locked
       # The screen probe's Linux desktops, reusing the build above: a session bus with the
       # accessibility bus switched on and an unlocked keyring, under Xvfb, then under a headless
       # GNOME Wayland session.
       - name: Desktop packages
-        if: matrix.os == 'ubuntu-24.04'
+        if: matrix.os == 'ubuntu-24.04' && matrix.build == 'default'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             at-spi2-core dbus-x11 gnome-keyring libsecret-1-0 xvfb gnome-shell gjs
       - name: Screen tests under X11
-        if: matrix.os == 'ubuntu-24.04'
+        if: matrix.os == 'ubuntu-24.04' && matrix.build == 'default'
         run: |
           dbus-run-session -- sh -eu -c '
             Xvfb :99 -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
@@ -104,7 +112,7 @@ jobs:
             cargo nextest run --workspace --locked -E "package(brain-platform) & test(/^screen_/)"
           '
       - name: Screen tests under headless GNOME
-        if: matrix.os == 'ubuntu-24.04'
+        if: matrix.os == 'ubuntu-24.04' && matrix.build == 'default'
         run: |
           dbus-run-session -- sh -eu -c '
             export XDG_RUNTIME_DIR="$(mktemp -d)"
@@ -119,31 +127,56 @@ jobs:
             export WAYLAND_DISPLAY=wayland-0 XDG_SESSION_TYPE=wayland BRAIN_SCREEN_DESKTOP=wayland
             cargo nextest run --workspace --locked -E "package(brain-platform) & test(/^screen_/)"
           '
-      # Team sync is off by default until its review is recorded, so the feature is its own lint and
-      # test, and the default build above is the one that ships.
-      - run: cargo clippy --workspace --all-targets --locked --features team-sync -- -D warnings
-      - run: cargo nextest run -p brain --locked --features team-sync
+      # Team sync is off by default until its review is recorded, so the feature is its own build,
+      # lint and test, and the default build above is the one that ships.
+      - if: matrix.build == 'team-sync'
+        run: cargo clippy --workspace --all-targets --locked --features team-sync -- -D warnings
+      - if: matrix.build == 'team-sync'
+        run: cargo nextest run -p brain --locked --features team-sync
+      # What the team sync build compiles and the default does not, so the cache main saves holds both.
+      - name: Team sync's share of the cache
+        if: github.ref == 'refs/heads/main' && matrix.build == 'default'
+        run: |
+          cargo clippy --workspace --all-targets --locked --features team-sync -- -D warnings
+          cargo nextest run -p brain --locked --features team-sync --no-run
       # The dropped-asks proof needs the brain nextest just built, so it runs here, not in scripts.
       - if: matrix.os != 'windows-2025'
         run: python3 -I scripts/slips-replay.test.py target/debug/brain
       # Dev dependencies can turn a feature on for the tests alone, so ask what the shipped build has.
       - name: The shipped TLS prefers the post-quantum hybrid
+        if: matrix.build == 'default'
         run: |
           cargo tree --locked --color never -p brain -e normal,features -i rustls |
             grep -F 'rustls feature "prefer-post-quantum"' >/dev/null
-      - run: cargo test --doc --workspace --locked
+      - if: matrix.build == 'default'
+        run: cargo test --doc --workspace --locked
       # The fuzz targets build outside the workspace, so only a step of their own sees a change to
       # the library that breaks one.
-      - if: matrix.os == 'ubuntu-24.04'
+      - if: matrix.os == 'ubuntu-24.04' && matrix.build == 'default'
         run: cargo check --locked --manifest-path crates/brain-seal/fuzz/Cargo.toml
       # The release's own step, against this runner's Visual Studio.
-      - if: matrix.os == 'windows-2025'
+      - if: matrix.os == 'windows-2025' && matrix.build == 'default'
         run: |
           dir="$RUNNER_TEMP/runtime-check"
           mkdir -p "$dir/lib"
           cp target/debug/brain.exe "$dir/"
           cp "$ORT_DYLIB_PATH" "$dir/lib/"
           python3 -I scripts/windows-runtime.py "$dir"
+
+  # The test job's three required checks. Each passes only when every build on every system did, and
+  # runs always(): a skipped required check reads as passed. A draft leaves out what test leaves out.
+  verdict:
+    name: test (${{ matrix.os }})
+    needs: test
+    if: ${{ always() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, windows-2025]
+        exclude: ${{ fromJSON(github.event.pull_request.draft && '[{"os":"macos-15"},{"os":"windows-2025"}]' || '[]') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.test.result }}" = success
 
   # brain.pkg, unsigned, built from pkg/ and installed the way a person installs it: into the
   # runner's own home, with no admin password.

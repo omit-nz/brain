@@ -421,6 +421,10 @@ fn self_hosted_labels_are_refused() {
 }
 
 const SAVE_FROM_MAIN: &str = "${{ github.ref == 'refs/heads/main' }}";
+/// A job's two builds share one cache key, a key is written once, and the team sync build holds
+/// less of the workspace: the default build alone saves.
+const SAVE_FROM_DEFAULT: &str =
+    "${{ github.ref == 'refs/heads/main' && matrix.build == 'default' }}";
 
 /// The one job condition a compiling job may carry: it holds on every push.
 const PKG_IF: &str = "${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}";
@@ -462,7 +466,12 @@ fn compiles_from_the_cache(workflow: &str) -> Result<(), String> {
                     return Err(format!("{name} takes the cache action at a moving ref"));
                 }
                 let with = step["with"].as_hash().filter(|with| with.len() == 1);
-                if with.is_none() || step["with"]["save-if"].as_str() != Some(SAVE_FROM_MAIN) {
+                let saves = if job["strategy"]["matrix"]["build"].is_badvalue() {
+                    SAVE_FROM_MAIN
+                } else {
+                    SAVE_FROM_DEFAULT
+                };
+                if with.is_none() || step["with"]["save-if"].as_str() != Some(saves) {
                     return Err(format!("{name} may set save-if to main and nothing else"));
                 }
                 if !step["if"].is_badvalue() || !matches!(job["if"].as_str(), None | Some(PKG_IF)) {
@@ -520,6 +529,7 @@ fn ci_compiles_from_a_cache_only_main_writes() {
     let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
     assert_eq!(compiles_from_the_cache(&workflow), Ok(()));
     let save = "save-if: ${{ github.ref == 'refs/heads/main' }}\n";
+    let by_default = " && matrix.build == 'default'";
     let cache = "- uses: Swatinem/rust-cache@";
     let toolchain = "run: rustup show active-toolchain || rustup toolchain install\n";
     let missed: Vec<&str> = [
@@ -534,6 +544,8 @@ fn ci_compiles_from_a_cache_only_main_writes() {
         ("compiles first", toolchain, "run: rustup toolchain install && cargo build\n"),
         ("a moving tag", "rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0", "rust-cache@v2"),
         ("main runs cancelled", "cancel-in-progress: ${{ github.event_name != 'push' }}", "cancel-in-progress: true"),
+        ("both builds save", by_default, ""),
+        ("team sync saves", by_default, " && matrix.build == 'team-sync'"),
     ]
     .into_iter()
     .filter(|(_, from, to)| compiles_from_the_cache(&planted(&workflow, from, to)).is_ok())
@@ -1437,6 +1449,88 @@ fn a_test_job_that_refetches_the_model_is_found() {
     assert!(caches_the_models_folder(&unset).is_err());
     let elsewhere = workflow.replace(dir, "LL_MODELS_DIR: ${{ github.workspace }}/.elsewhere");
     assert!(caches_the_models_folder(&elsewhere).is_err());
+}
+
+/// The test job builds brain as it ships and with team sync, each on a runner of its own, and
+/// each build runs its tests. `scripts/ci-queue.test.sh` holds the checks that wait for both.
+fn tests_both_builds(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let job = &docs[0]["jobs"]["test"];
+    let builds: Option<Vec<&str>> = job["strategy"]["matrix"]["build"]
+        .as_vec()
+        .map(|b| b.iter().filter_map(Yaml::as_str).collect());
+    if builds != Some(vec!["default", "team-sync"]) {
+        return Err("the test job does not build both ways".into());
+    }
+    let steps = job["steps"].as_vec().ok_or("test: no steps")?;
+    for (run, build) in [
+        (
+            "cargo clippy --workspace --all-targets --locked -- -D warnings",
+            "default",
+        ),
+        ("cargo nextest run --workspace --locked", "default"),
+        (
+            "cargo clippy --workspace --all-targets --locked --features team-sync -- -D warnings",
+            "team-sync",
+        ),
+        (
+            "cargo nextest run -p brain --locked --features team-sync",
+            "team-sync",
+        ),
+    ] {
+        let only = format!("matrix.build == '{build}'");
+        if !steps.iter().any(|s| {
+            s["run"].as_str().map(str::trim) == Some(run) && s["if"].as_str() == Some(only.as_str())
+        }) {
+            return Err(format!("the {build} build does not run `{run}`"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ci_tests_the_shipped_build_and_the_team_sync_build() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(tests_both_builds(&workflow), Ok(()));
+    let shipped = "- if: matrix.build == 'default'\n        run: cargo nextest run --workspace";
+    let sync = "- if: matrix.build == 'team-sync'\n        run: cargo nextest run -p brain";
+    let missed: Vec<&str> = [
+        (
+            "one build",
+            "build: [default, team-sync]",
+            "build: [default]",
+        ),
+        (
+            "the shipped tests gone",
+            shipped,
+            "- if: matrix.build == 'default'\n        run: echo",
+        ),
+        (
+            "the shipped tests on the other build",
+            shipped,
+            "- if: matrix.build == 'team-sync'\n        run: cargo nextest run --workspace",
+        ),
+        (
+            "the team sync tests gone",
+            sync,
+            "- if: matrix.build == 'team-sync'\n        run: echo",
+        ),
+        (
+            "the team sync tests on no build",
+            sync,
+            "- if: false\n        run: cargo nextest run -p brain",
+        ),
+        (
+            "the team sync tests narrowed",
+            "-p brain --locked --features team-sync\n",
+            "-p brain --locked --features team-sync --bins\n",
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, from, to)| tests_both_builds(&planted(&workflow, from, to)).is_ok())
+    .map(|(name, ..)| name)
+    .collect();
+    assert_eq!(missed, Vec::<&str>::new());
 }
 
 const SHIPPED_CHECK: &str = "cargo test --locked -p brain-repo-rules --test source -- --ignored --exact every_shipped_step_is_released";

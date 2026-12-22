@@ -23,8 +23,31 @@ grep -qxF '    types: [opened, synchronize, reopened, ready_for_review]' \
 # shellcheck disable=SC2016
 draft_exclude='        exclude: ${{ fromJSON(github.event.pull_request.draft && '"'"'[{"os":"macos-15"},{"os":"windows-2025"}]'"'"' || '"'"'[]'"'"') }}'
 
+# The test job runs its two builds on runners of their own, under other names, so the three checks the
+# ruleset requires of it come from the verdict job: it waits for every build and fails unless all
+# passed. It runs always(), for a skipped check reads as passed. The whole job is held, line for line.
+# shellcheck disable=SC2016
+verdict='  verdict:
+    name: test (${{ matrix.os }})
+    needs: test
+    if: ${{ always() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, windows-2025]
+'"$draft_exclude"'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.test.result }}" = success'
+[ "$(awk '/^  verdict:$/{on=1;print;next} /^  [a-z-]+:$/{on=0} on && !/^ *(#|$)/' "$ci")" = "$verdict" ] \
+  || { echo "the verdict job does not fail closed on the test job" >&2; exit 1; }
+# shellcheck disable=SC2016
+[ "$(grep -c '^    name: test (' "$ci")" = 1 ] || { echo "a job other than verdict takes a required test name" >&2; exit 1; }
+# A failure let through reads as success to the verdict job.
+! grep -q 'continue-on-error' "$ci" || { echo "a ci job or step lets a failure through" >&2; exit 1; }
+
 # Job-level conditions sit at four spaces; step-level ones (the title check) are deeper. Three jobs may
-# have one, and each skips on a draft. meet is no required check and otherwise skips on a plain "false".
+# have one besides verdict, and each skips on a draft. meet is no required check and otherwise skips on a plain "false".
 # pkg is one, so besides a draft it can skip on a pull request alone and always runs for the queue. Both
 # run when the changes job fails or gives no answer.
 # shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
@@ -66,9 +89,9 @@ waits=$(awk -v exclude="$draft_exclude" '
   /^ *(- )?include:/ {other=1}
   END {close_job()}' "$ci" | tr -d '\n')
 [ -z "$waits" ] || { echo "a draft would wait for a macOS or Windows runner: $waits" >&2; exit 1; }
-# A job that needs another is skipped with it, so of the three that carry a condition only pkg and meet may.
+# A job that needs another is skipped with it, so only verdict, which never skips, and pkg and meet may.
 needing=$(awk '/^  [a-z-]+:$/{job=$1} /^    needs:/{print job}' "$ci" | tr -d '\n')
-[ "$needing" = "pkg:meet:" ] || { echo "a job other than pkg and meet needs another: $needing" >&2; exit 1; }
+[ "$needing" = "verdict:pkg:meet:" ] || { echo "a job other than verdict, pkg and meet needs another: $needing" >&2; exit 1; }
 if awk '/^  pkg:$/{on=1;next} /^  [a-z-]+:$/{on=0} on' "$ci" | grep -E '^ {6,}(- )?if:'; then
   echo "a pkg step has a condition: pkg would pass the queue without building" >&2
   exit 1
@@ -82,7 +105,7 @@ for job in meet pkg; do
     exit 1
   fi
 done
-if [ "$(grep -c '^    if:' "$ci")" != 3 ]; then
+if [ "$(grep -c '^    if:' "$ci")" != 4 ]; then
   echo "a ci job has a job-level condition: skipped on merge_group, its check never reports" >&2
   exit 1
 fi
@@ -137,7 +160,18 @@ if [ -z "${CI_YML:-}" ]; then
     runs-on: macos-15\
   wasm:/' \
     's/^  wasm:$/  extra: {runs-on: macos-15, steps: []}\
-  wasm:/'; do
+  wasm:/' \
+    's/^    needs: test$/    needs: wasm/' \
+    's/^    if: ${{ always() }}$/    if: ${{ !cancelled() }}/' \
+    '/^    if: ${{ always() }}$/d' \
+    's/needs.test.result }}" = success/needs.test.result }}" != failure/' \
+    's/^    name: test (${{ matrix.os }})$/    name: verdict (${{ matrix.os }})/' \
+    's/^  wasm:$/  extra:\
+    name: test (ubuntu-24.04)\
+    runs-on: ubuntu-24.04\
+  wasm:/' \
+    's/^  test:$/  test:\
+    continue-on-error: true/'; do
     sed "$skips" "$ci" >"$planted"
     ! cmp -s "$ci" "$planted" || { echo "nothing to plant on: $skips" >&2; exit 1; }
     if CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null 2>&1; then

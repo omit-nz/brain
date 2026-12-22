@@ -54,14 +54,19 @@ printf '[{"message":"Due to capacity constraints, expect longer queues."},{"mess
 echo '[{"message":"Process completed with exit code 101."}]' >"$work/said.3"
 echo '[]' >"$work/said.4"
 printf '[{"message":"%s"}]' "$lost" >"$work/said.5"
+echo '[{"message":"Process completed with exit code 1."}]' >"$work/said.6"
+printf '[{"message":"%s"}]' "$lost" >"$work/said.7"
 
 # 1 and 2 lost their runner, 3 failed, 4 was cancelled unexplained, 5 ran and quotes the lost words.
+# 6 is a verdict job, which ran and failed for the test job it waits on; 7 is one that lost its runner.
 job() {
   case $1 in
     1 | 2) echo "{\"id\":$1,\"conclusion\":\"cancelled\",\"runner_name\":\"\"}" ;;
     3) echo '{"id":3,"conclusion":"failure","runner_name":"r"}' ;;
     4) echo '{"id":4,"conclusion":"cancelled","runner_name":""}' ;;
     5) echo '{"id":5,"conclusion":"failure","runner_name":"r"}' ;;
+    6) echo '{"id":6,"name":"test (macos-15)","conclusion":"failure","runner_name":"r"}' ;;
+    7) echo '{"id":7,"name":"test (windows-2025)","conclusion":"cancelled","runner_name":""}' ;;
   esac
 }
 echo '{"event":"pull_request","head_branch":"b","head_repository":{"full_name":"o/r"}}' >"$work/run.json"
@@ -101,6 +106,10 @@ check "a real failure first" 1 leave 3 1
 check "a job cancelled with nothing said" 1 leave 1 4
 check "a job that ran and quotes the lost words" 1 leave 5
 check "a green run" 1 leave
+check "a verdict that failed for a lost job" 1 rerun 1 6
+check "a verdict beside a real failure" 1 leave 1 3 6
+check "a verdict with no lost job" 1 leave 6
+check "a verdict that lost its own runner" 1 rerun 7
 newest 90 o/r 77 o/r
 check "a newer run of the branch, which a rerun would cancel" 1 leave 1
 newest 90 fork/r 77 o/r

@@ -9,9 +9,10 @@ run=$1 attempt=$2
 
 repo=repos/$GITHUB_REPOSITORY
 
-# A job that had a runner ran its steps, whatever it says.
+# A job that had a runner ran its steps, whatever it says. A `test (<system>)` job is ci's verdict on
+# the jobs it waits for: it ran and failed because one of them did, so that one speaks for it.
 jobs=$(gh api "$repo/actions/runs/$run/jobs?per_page=100" \
-  -q '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | if .runner_name == "" then .id else "ran" end')
+  -q '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | select(.runner_name == "" or (.name // "" | startswith("test (") | not)) | if .runner_name == "" then .id else "ran" end')
 [ -n "$jobs" ] || exit 0
 
 for job in $jobs; do
