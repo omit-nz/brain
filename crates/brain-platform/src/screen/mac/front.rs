@@ -12,7 +12,7 @@ use super::{Mac, Unread, ax, input};
 use crate::screen::Frontmost;
 
 /// macOS itself.
-pub struct System;
+pub(super) struct System;
 
 impl Mac for System {
     type Element = CFRetained<AXUIElement>;

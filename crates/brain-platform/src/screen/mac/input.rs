@@ -15,12 +15,12 @@ unsafe extern "C" {
     safe fn IsSecureEventInputEnabled() -> bool;
 }
 
-pub fn secure_input() -> bool {
+pub(super) fn secure_input() -> bool {
     IsSecureEventInputEnabled()
 }
 
 /// Seconds since the last input of any kind in this session.
-pub fn idle_secs() -> Option<u64> {
+pub(super) fn idle_secs() -> Option<u64> {
     // The framework's "any input" type, which the crate does not name.
     let any = CGEventType(!0);
     let secs = CGEventSource::seconds_since_last_event_type(
@@ -33,7 +33,7 @@ pub fn idle_secs() -> Option<u64> {
 
 /// Whether the screen is locked or this session is not the one on the console, as when
 /// another user has switched in.
-pub fn locked() -> Option<bool> {
+pub(super) fn locked() -> Option<bool> {
     let session = CGSessionCopyCurrentDictionary()?;
     let flag = |name: &str| flag_of(&session, name);
     Some(flag(SCREEN_LOCKED) == Some(true) || flag(ON_CONSOLE) != Some(true))

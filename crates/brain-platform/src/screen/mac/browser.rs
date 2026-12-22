@@ -5,7 +5,7 @@
 
 use std::ffi::OsString;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,7 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use crate::screen::Privacy;
 
 /// How long one ask may take before it is killed and counts as unanswered.
-pub const TIMEOUT: Duration = Duration::from_secs(2);
+const TIMEOUT: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(20);
 const SYSTEM: &str = "/usr/bin/osascript";
 
@@ -42,18 +42,14 @@ impl Osascript {
         Osascript::at(SYSTEM.into())
     }
 
-    pub fn program(&self) -> &Path {
-        &self.program
-    }
-
     /// The address of the active tab in the front window of browser `bundle_id`.
-    pub fn address(&self, bundle_id: &str) -> Option<String> {
+    pub(super) fn address(&self, bundle_id: &str) -> Option<String> {
         self.ask(bundle_id, "URL of active tab of front window")
             .filter(|a| !a.is_empty())
     }
 
     /// Whether the front window of browser `bundle_id` is incognito.
-    pub fn mode(&self, bundle_id: &str) -> Privacy {
+    pub(super) fn mode(&self, bundle_id: &str) -> Privacy {
         match self.ask(bundle_id, "mode of front window").as_deref() {
             Some("normal") => Privacy::Normal,
             Some("incognito") => Privacy::Private,

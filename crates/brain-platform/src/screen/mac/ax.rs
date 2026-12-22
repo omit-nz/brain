@@ -13,25 +13,25 @@ use objc2_core_foundation::{CFArray, CFRetained, CFString, CFType, CFURL};
 use super::{Mac, Unread};
 
 /// The most elements one walk reads; a bigger window is not known to be free of what is sought.
-pub const BUDGET: usize = 2000;
+pub(super) const BUDGET: usize = 2000;
 /// The longest a sample may spend walking one window. Checked between reads, so a walk can run
 /// past it by one read's timeout.
-pub const WALK: Duration = Duration::from_millis(1500);
+pub(super) const WALK: Duration = Duration::from_millis(1500);
 /// How long one read of an app may take before it counts as unread.
 const READ: c_float = 0.5;
 
 // Apple's names, which the crate does not export: they are C macros.
-pub const ROLE: &str = "AXRole";
-pub const SUBROLE: &str = "AXSubrole";
-pub const TITLE: &str = "AXTitle";
-pub const DOCUMENT: &str = "AXDocument";
+pub(super) const ROLE: &str = "AXRole";
+pub(super) const SUBROLE: &str = "AXSubrole";
+pub(super) const TITLE: &str = "AXTitle";
+pub(super) const DOCUMENT: &str = "AXDocument";
 const URL: &str = "AXURL";
 const CHILDREN: &str = "AXChildren";
 const FOCUSED_WINDOW: &str = "AXFocusedWindow";
-pub const WEB_AREA: &str = "AXWebArea";
-pub const SECURE_TEXT_FIELD: &str = "AXSecureTextField";
+pub(super) const WEB_AREA: &str = "AXWebArea";
+pub(super) const SECURE_TEXT_FIELD: &str = "AXSecureTextField";
 
-pub enum Found<E> {
+pub(super) enum Found<E> {
     Yes(E),
     No,
     /// An element could not be read, or the walk ran past its budget or its deadline.
@@ -40,7 +40,7 @@ pub enum Found<E> {
 
 /// The first element under `root`, itself included and nearest first, that `want` is true of,
 /// reading at most `budget` elements and starting none after `until`.
-pub fn find<M: Mac>(
+pub(super) fn find<M: Mac>(
     mac: &M,
     root: &M::Element,
     budget: usize,
@@ -69,13 +69,13 @@ pub fn find<M: Mac>(
 
 /// Whether `element`'s role or subrole is `role`. A secure text field is a text field by role
 /// and says what it is in its subrole.
-pub fn is<M: Mac>(mac: &M, element: &M::Element, role: &str) -> Result<bool, Unread> {
+pub(super) fn is<M: Mac>(mac: &M, element: &M::Element, role: &str) -> Result<bool, Unread> {
     let named = |name| Ok(mac.attribute(element, name)?.as_deref() == Some(role));
     Ok(named(ROLE)? || named(SUBROLE)?)
 }
 
 /// The address of the first web area in `window`.
-pub fn address<M: Mac>(mac: &M, window: &M::Element, until: Instant) -> Option<String> {
+pub(super) fn address<M: Mac>(mac: &M, window: &M::Element, until: Instant) -> Option<String> {
     match find(mac, window, BUDGET, until, |e| is(mac, e, WEB_AREA)) {
         Found::Yes(area) => mac.attribute(&area, URL).ok()?,
         Found::No | Found::Unknown => None,
@@ -110,13 +110,13 @@ pub fn document_path(url: &str) -> Option<PathBuf> {
 }
 
 /// Whether this process holds the Accessibility grant.
-pub fn trusted() -> bool {
+pub(super) fn trusted() -> bool {
     // SAFETY: takes no argument and only reads the process's own grant.
     unsafe { AXIsProcessTrusted() }
 }
 
 /// The window app `pid` has focused, with every read of the app bounded by [`READ`].
-pub fn focused_window(pid: i32) -> Option<CFRetained<AXUIElement>> {
+pub(super) fn focused_window(pid: i32) -> Option<CFRetained<AXUIElement>> {
     // SAFETY: creating an element for a pid makes no call to the app; one that has gone
     // answers every read with an error.
     let app = unsafe { AXUIElement::new_application(pid) };
@@ -145,7 +145,7 @@ fn value(element: &AXUIElement, name: &str) -> Result<Option<CFRetained<CFType>>
 }
 
 /// An attribute as text: a string as it is, a URL as its address, anything else as none.
-pub fn attribute(element: &AXUIElement, name: &str) -> Result<Option<String>, Unread> {
+pub(super) fn attribute(element: &AXUIElement, name: &str) -> Result<Option<String>, Unread> {
     let Some(v) = value(element, name)? else {
         return Ok(None);
     };
@@ -155,7 +155,7 @@ pub fn attribute(element: &AXUIElement, name: &str) -> Result<Option<String>, Un
     Ok(v.downcast_ref::<CFURL>().map(|u| u.string().to_string()))
 }
 
-pub fn children(element: &AXUIElement) -> Result<Vec<CFRetained<AXUIElement>>, Unread> {
+pub(super) fn children(element: &AXUIElement) -> Result<Vec<CFRetained<AXUIElement>>, Unread> {
     let Some(v) = value(element, CHILDREN)? else {
         return Ok(Vec::new());
     };
