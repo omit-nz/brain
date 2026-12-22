@@ -107,11 +107,9 @@ fn id_in(reply: &str) -> String {
     reply[at..at + 36].to_string()
 }
 
-/// `reply` with the id it was asked about and the number brain counts a miss by made alike.
+/// `reply` with the id it was asked about made alike.
 fn alike(reply: &str, id: &str) -> String {
-    let miss = regex::Regex::new(r"miss \d+").unwrap();
-    miss.replace_all(&reply.replace(id, "ID"), "miss N")
-        .into_owned()
+    reply.replace(id, "ID")
 }
 
 #[test]

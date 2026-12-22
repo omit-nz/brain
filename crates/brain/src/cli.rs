@@ -1398,7 +1398,8 @@ fn misses_cmd(
                 source: &source,
                 shown: shown.as_deref(),
             };
-            println!("miss {}", a.report_miss(clock.now(), Door::Cli, &r, &by)?);
+            let n = a.report_miss(clock.now(), Door::Cli, &r, &by)?;
+            println!("{}", callers::recorded(&by, format!("miss {n}")));
         }
         Some(MissesAction::Cases { into }) => {
             let vault = Vault::open(&config.vault)?;
@@ -1514,7 +1515,7 @@ fn slips_cmd(
                 by: asker,
             };
             let n = slips::report(&vault, &a, clock.now(), source, &r, &sight)?;
-            println!("unread ask {n}");
+            println!("{}", callers::recorded(asker, format!("unread ask {n}")));
         }
         Some(SlipsAction::Cases { into }) => {
             if !asker.is_person() {

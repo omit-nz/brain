@@ -1364,9 +1364,12 @@ impl Server {
                 source: &a.source,
                 shown: a.shown.as_deref(),
             };
-            let n =
-                Activity::open(&s.activity)?.report_miss(s.clock.now(), s.door, &r, &s.asker())?;
-            let mut said = format!("Recorded as miss {n}; it joins brain's search test set.");
+            let by = s.asker();
+            let n = Activity::open(&s.activity)?.report_miss(s.clock.now(), s.door, &r, &by)?;
+            let mut said = callers::recorded(
+                &by,
+                format!("Recorded as miss {n}; it joins brain's search test set."),
+            );
             // The report is kept whatever this finds; a failure here only leaves out the advice.
             let advice = || -> anyhow::Result<(bool, bool)> {
                 let (vault, _) = s.current()?;
@@ -1509,7 +1512,10 @@ impl Server {
                 &r,
                 &sight,
             )?;
-            Ok(format!("Recorded as unread ask {n}."))
+            Ok(callers::recorded(
+                &by,
+                format!("Recorded as unread ask {n}."),
+            ))
         })
         .await
     }

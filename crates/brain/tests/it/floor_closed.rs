@@ -1029,6 +1029,58 @@ fn a_caller_below_counts_the_unread_asks_it_may_read_and_reads_no_word_of_them()
     assert_eq!(owner(&h, &["unread-asks", "cases"]).lines().count(), 3);
 }
 
+/// brain numbers misses and unread asks over everyone's, so the number tells how many the person
+/// has: only the person is told it.
+#[test]
+fn a_caller_below_is_told_no_number_of_a_miss_or_an_unread_ask() {
+    let h = firm();
+    let miss = |query: &'static str| {
+        [
+            "misses",
+            "report",
+            "--kind",
+            "missing",
+            "--query",
+            query,
+            "--expected",
+            "x",
+            "--truth",
+            "y",
+            "--source",
+            "none.md",
+        ]
+    };
+    for n in 1..=6 {
+        assert_eq!(owner(&h, &miss("mine")), format!("miss {n}\n"));
+    }
+    let mut m = unplaced(&h);
+    let (told, err) = m.text(
+        "report_miss",
+        json!({"kind": "missing", "query": "theirs", "expected": "x", "truth": "y",
+               "source": "none.md"}),
+    );
+    assert!(!err, "{told}");
+    assert_eq!(
+        told,
+        "Recorded. If the truth belongs in their notes, offer capture."
+    );
+    assert_eq!(shell(&h, &miss("theirs")), "Recorded.\n");
+    assert_eq!(owner(&h, &miss("mine")), "miss 9\n");
+
+    let ask = "For ana: the spring catalogue.";
+    h.run(&["room", "post", "--room", "lane-cy", "--as", "bo", ask]);
+    let (id, _) = post(&h, "lane-cy", "spring");
+    assert_eq!(owner(&h, &report("lane-cy", &id, "ana")), "unread ask 1\n");
+    let (told, err) = m.text(
+        "report_slip",
+        json!({"room": "lane-cy", "post": id, "owes": "dee"}),
+    );
+    assert!(!err, "{told}");
+    assert_eq!(told, "Recorded.");
+    assert_eq!(shell(&h, &report("lane-cy", &id, "eli")), "Recorded.\n");
+    assert_eq!(owner(&h, &report("lane-cy", &id, "fay")), "unread ask 4\n");
+}
+
 /// A slip names a post's room and title, so it is written only where no one reads who could not
 /// read the post.
 #[test]

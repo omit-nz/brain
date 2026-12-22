@@ -167,6 +167,16 @@ pub fn need_floors() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `numbered` to the person. Anyone else is told only that what they reported is kept: brain
+/// numbers it over everyone's, so the number says how many the person has.
+pub fn recorded(asker: &Asker, numbered: String) -> String {
+    if asker.is_person() {
+        numbered
+    } else {
+        "Recorded.".into()
+    }
+}
+
 /// Who `id` is, for a process that carries it. No id at a terminal is the person; with no id and
 /// no terminal, or an id the store does not hold live, or one presented from another seat's config
 /// folder, it is no one in particular. While floors are off nothing is held back from anyone, so
