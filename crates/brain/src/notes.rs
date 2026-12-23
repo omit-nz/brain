@@ -16,8 +16,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::open::gone;
 
-/// Said when more notes match than were named and a higher limit would name them.
-pub const MORE: &str =
+/// Said at the command line when more notes match than were named.
+pub const MORE: &str = "More not listed: narrow the dates or folder, or raise the limit.";
+/// Said by the tool when a higher limit would name them.
+pub const MORE_BY_THE_TOOL: &str =
     "More not listed: narrow the dates or folder, or raise the limit (the tool names at most 100).";
 /// Said in its place when the tool can name no more, whatever the limit.
 pub const MORE_THAN_THE_TOOL_NAMES: &str = "More not listed: narrow the dates or folder. The tool \
@@ -48,10 +50,11 @@ pub struct Ask {
     #[arg(long)]
     pub month: Option<String>,
     /// Only notes under this folder of their notes.
-    #[arg(long)]
+    #[arg(long, help = "Only notes under this folder of your notes")]
     pub folder: Option<String>,
     /// How many to name: 20 unless given; the tool names at most 100.
-    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..),
+          help = "How many to name: 20 unless given")]
     pub limit: Option<u32>,
 }
 
@@ -61,6 +64,9 @@ pub struct NoFolder(String);
 
 impl fmt::Display for NoFolder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.trim().is_empty() {
+            return f.write_str("no folder with an empty name holds a note brain can list");
+        }
         write!(f, "no folder {} holds a note brain can list", self.0)
     }
 }

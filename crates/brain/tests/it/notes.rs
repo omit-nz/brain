@@ -7,7 +7,10 @@ use serde_json::{Value, json};
 use crate::Home;
 use crate::mcp::{Mcp, indexed};
 
-const MORE: &str =
+const MORE: &str = "More not listed: narrow the dates or folder, or raise the limit.";
+
+/// The tool's own, with the limit that only it has.
+const MORE_BY_THE_TOOL: &str =
     "More not listed: narrow the dates or folder, or raise the limit (the tool names at most 100).";
 
 /// What the tool says in its place when a higher limit would list no more.
@@ -194,6 +197,26 @@ fn a_folder_with_no_indexed_note_is_refused() {
         let (said, err) = tool(&h, json!({"folder": folder}));
         assert!(err && said.contains("no folder"), "{folder}: {said}");
     }
+}
+
+#[test]
+fn a_folder_with_an_empty_name_is_refused_in_plain_words() {
+    let h = kept();
+    let plain = "no folder with an empty name holds a note brain can list";
+    for folder in ["", "  "] {
+        let why = refused(&h, &["--folder", folder]);
+        assert!(why.contains(plain), "{folder:?}: {why}");
+        let (said, _) = tool(&h, json!({"folder": folder}));
+        assert_eq!(said, plain, "{folder:?}");
+    }
+}
+
+#[test]
+fn the_commands_help_speaks_to_the_person_and_names_no_limit_of_the_tool() {
+    let help = Home::new().run(&["notes", "--help"]);
+    assert!(help.contains("under this folder of your notes"), "{help}");
+    assert!(!help.contains("their notes"), "{help}");
+    assert!(!help.contains("the tool"), "{help}");
 }
 
 #[test]
@@ -446,7 +469,7 @@ fn the_tool_takes_the_same_filters_and_gives_the_same_notes() {
         lines[0].ends_with("path=\"studio/clay.md\" title=\"Clay order\" said=\"2026-12-15\" />"),
         "{said}"
     );
-    assert_eq!(lines[1], MORE);
+    assert_eq!(lines[1], MORE_BY_THE_TOOL);
     let (said, _) = tool(&h, json!({"from": "2026-12-02", "to": "2026-12-09"}));
     assert!(said.contains("studio/glaze.md"), "{said}");
     assert!(said.contains("studio-old/wheel.md"), "{said}");

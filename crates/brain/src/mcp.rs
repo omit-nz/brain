@@ -837,7 +837,7 @@ fn notes_reply(page: &notes::Page, limit: Option<u32>, notice: Option<String>) -
     let more = if cut || limit == Some(NOTES_MOST) {
         notes::MORE_THAN_THE_TOOL_NAMES
     } else {
-        notes::MORE
+        notes::MORE_BY_THE_TOOL
     };
     out.extend(page.after((cut || page.more).then_some(more)));
     out.join("\n")
