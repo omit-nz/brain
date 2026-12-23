@@ -1642,7 +1642,7 @@ fn replaced_plan_is_shown_overtaken_in_room_read() {
         room(&h, T1, &["read"]),
         format!(
             "2026-11-26T08:00:00Z  ana [unstamped]  plan one\n  overtaken by {b}\n    plan one\n\
-             2026-11-26T08:01:00Z  ana [unstamped]  plan two\n    plan two\n"
+             2026-11-26T08:01:00Z  ana [unstamped]  [id {b}]  plan two\n    plan two\n"
         )
     );
     let mut m = super::mcp::Mcp::start(&h);
@@ -1861,6 +1861,29 @@ fn a_post_and_its_replacement_new_together_are_marked_as_read_marks_them() {
         later.contains("plan two") && !later.contains("overtaken"),
         "{later}"
     );
+}
+
+#[test]
+fn the_post_a_mark_names_shows_that_id() {
+    let h = home();
+    let a = post_id(&h, T, &["plan one", "--as", "ana"]);
+    let ask = ["plan two", "--as", "ana", "--kind", "ask", "--replaces", &a];
+    let b = post_id(&h, T1, &ask);
+    room(&h, T2, &["post", "lunch", "--as", "ana"]);
+    for args in [&["read"][..], &["new", "--as", "bo"]] {
+        let shown = room(&h, T2, args);
+        assert!(
+            shown.contains(&format!("\n  overtaken by {b}\n")),
+            "{shown}"
+        );
+        let own = format!("  ana [unstamped]  [id {b}]  [ask]  plan two\n");
+        assert!(shown.contains(&own), "{args:?}: {shown}");
+        // No mark names the other two, so neither shows an id.
+        assert_eq!(shown.matches("[id ").count(), 1, "{args:?}: {shown}");
+    }
+    // Without the post it replaces beside it, no mark names it.
+    let last = room(&h, T2, &["read", "--last", "2"]);
+    assert!(last.contains("plan two") && !last.contains(&b), "{last}");
 }
 
 #[test]

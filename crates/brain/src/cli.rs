@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -1630,8 +1630,14 @@ fn search(
     Ok(())
 }
 
-/// A page's posts as lines: time, author and title, what overtook it, then the body indented.
+/// A page's posts as lines: time, author and title, what overtook it, then the body indented. A
+/// post that overtook another on the page shows its id before its title.
 fn post_lines(page: &room::Page) -> Vec<String> {
+    let named: HashSet<&str> = page
+        .posts
+        .iter()
+        .filter_map(|p| p.read.as_ref().ok()?.overtaken_by.as_deref())
+        .collect();
     let mut lines = Vec::new();
     for p in &page.posts {
         match &p.read {
@@ -1639,8 +1645,13 @@ fn post_lines(page: &room::Page) -> Vec<String> {
                 let kind = m
                     .kind
                     .map_or(String::new(), |k| format!("[{}]  ", k.name()));
+                let id = if named.contains(m.id.as_str()) {
+                    format!("[id {}]  ", m.id)
+                } else {
+                    String::new()
+                };
                 lines.push(format!(
-                    "{}  {} [{}]  {kind}{}",
+                    "{}  {} [{}]  {id}{kind}{}",
                     m.posted,
                     m.author,
                     m.session_mark(),
