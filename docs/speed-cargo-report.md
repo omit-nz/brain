@@ -75,7 +75,7 @@ A 15 core MacBook with sccache, one heavy slot for each step, other sessions run
 | `target/`, GB | 4.4 | 4.3 | 6.7 |
 
 - **The gain after an edit needs incremental builds.** Without them there is no gain to claim: the columns ran under different load.
-- **`-p` still compiled OpenSSL again.** The feature fix was not enough on macOS: `libc` was built once more for build scripts under `--workspace`, with other debug info. `[profile.dev.build-override] debug = false` fixes it, checked on the build graph for all 15 crates and by a test that counts a build script's runs. The times in the table are from before that line.
+- **`-p` still compiled OpenSSL again.** The feature fix was not enough on macOS: `libc` was built once more for build scripts under `--workspace`, with other debug info. `[profile.dev.build-override] debug = false` fixes it, checked on the build graph for all 15 crates and by a test that counts a build script's runs. The times in the table are from before that line. With it, `-p brain-index` after a workspace build took 14 s and ran no C build script; cargo still rebuilt the two `-sys` bindings, which is seconds.
 - **Cold builds are not compared.** sccache was warmer for each column than the one before.
 
 ## Checks run
