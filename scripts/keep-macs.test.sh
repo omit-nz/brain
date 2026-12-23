@@ -407,7 +407,8 @@ check "another branch or fork at the same commit does not hide a run" 0 "" "1" "
 yml=$here/../.github/workflows/keep-macs.yml
 # shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
 for line in '      runs: ${{ steps.keep.outputs.runs }}' '        run: ${{ fromJSON(needs.keep.outputs.runs) }}' \
-  '          name: keep-macs-${{ matrix.run }}'; do
+  '          name: keep-macs-${{ matrix.run }}' '    needs: keep' "    if: always() && needs.keep.outputs.runs != ''" \
+  '      fail-fast: false'; do
   grep -qxF -e "$line" "$yml" || { echo "FAIL the workflow lacks: $line"; failed=1; }
 done
 
