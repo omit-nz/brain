@@ -92,11 +92,13 @@ done
 # The package is built and installed by the macOS test entry, on every run of it: each of these steps,
 # and nothing else about them, is conditioned on that system alone.
 # shellcheck disable=SC2016
-built=$(section jobs test | awk '/^      - /{on=0} $0 == "      - if: matrix.os == \047macos-15\047"{on=1} on')
+built=$(section jobs test | awk '/^    (  )?- /{on=0} $0 == "      - if: matrix.os == \047macos-15\047"{on=1} on')
 # shellcheck disable=SC2016
 for line in '        run: cargo build --locked -p brain' \
   '          scripts/build-pkg.sh "$release" 0.0.1 "$RUNNER_TEMP/brain.pkg"' \
+  '          if lsbom "$RUNNER_TEMP/expanded/brain-component.pkg/Bom" | grep -q '"'"'/\._'"'"'; then' \
   '          installer -pkg "$RUNNER_TEMP/brain.pkg" -target CurrentUserHomeDirectory' \
+  '          grep -q '"'"'added by brain.pkg'"'"' "$HOME/.zprofile"' \
   '          "$HOME/.local/bin/brain" --version' \
   '          test "$("$HOME/.local/bin/brain" install-dir)" = "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"' \
   '        run: bash scripts/sign-macos.test.sh'; do
@@ -107,7 +109,7 @@ if ! awk '/run: cargo build --locked -p brain$/{b=1} /scripts\/build-pkg.sh "\$r
   echo "brain.pkg is packaged before brain is built again" >&2
   exit 1
 fi
-if ! awk '/--features team-sync$/{t=1} /run: cargo build --locked -p brain$/{exit !t}' <<<"$(section jobs test)"; then
+if ! awk '/--features team-sync$/{t=1; late=late||b} /run: cargo build --locked -p brain$/{b=1} END{exit !(t && b && !late)}' <<<"$(section jobs test)"; then
   echo "brain is built for the package before team sync's tests replace it" >&2
   exit 1
 fi
@@ -164,6 +166,14 @@ if [ -z "${CI_YML:-}" ]; then
     "s/^      - if: matrix.os == 'macos-15'\$/      - if: matrix.os == 'macos-15' \&\& github.event_name == 'pull_request'/" \
     's/^  wasm:$/  wasm:\
     needs: meet/' \
+    's/^        run: bash scripts\/sign-macos.test.sh$/    - if: false\
+&/' \
+    '/^        run: cargo build --locked -p brain$/d; s/^        run: bash scripts\/sign-macos.test.sh$/&\
+        run: cargo build --locked -p brain/' \
+    's/^        run: bash scripts\/sign-macos.test.sh$/&\
+      - run: cargo nextest run -p brain --locked --features team-sync/' \
+    '/^          if lsbom /d' \
+    '/^          grep -q .added by brain.pkg. /d' \
     's/^      meet: .*/      meet: false/' \
     's/changed.sh "$BASE" meet/changed.sh "$BASE" pkg/' \
     's/, ready_for_review\]/]/' \

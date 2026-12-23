@@ -63,8 +63,9 @@ job() {
     3) echo '{"id":3,"conclusion":"failure","runner_name":"r"}' ;;
     4) echo '{"id":4,"conclusion":"cancelled","runner_name":""}' ;;
     5) echo '{"id":5,"conclusion":"failure","runner_name":"r"}' ;;
-    6) echo '{"id":6,"name":"pkg","conclusion":"failure","runner_name":"r"}' ;;
+    6) echo '{"id":6,"name":"pkg","conclusion":"failure","runner_name":"r","labels":["ubuntu-24.04"]}' ;;
     7) echo '{"id":7,"name":"pkg","conclusion":"cancelled","runner_name":""}' ;;
+    10) echo '{"id":10,"name":"pkg","conclusion":"failure","runner_name":"r","labels":["macos-15"]}' ;;
   esac
 }
 echo '{"event":"pull_request","head_branch":"b","head_repository":{"full_name":"o/r"}}' >"$work/run.json"
@@ -108,6 +109,8 @@ check "a green run" 1 leave
 check "a lost job and the pkg report it turned red" 1 rerun 1 6
 check "a real failure and its pkg report" 1 leave 3 6
 check "the pkg report alone" 1 leave 6
+# A branch from before the report still builds the package in pkg, so there its failure is its own.
+check "a package build that failed beside a lost job" 1 leave 1 10
 check "a pkg report that never got a runner itself" 1 rerun 7
 newest 90 o/r 77 o/r
 check "a newer run of the branch, which a rerun would cancel" 1 leave 1
