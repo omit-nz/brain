@@ -56,8 +56,8 @@ pub fn scrub_url(url: &str) -> String {
     };
     let userinfo = userinfo_at(rest);
     // Two `@`s with a `/`, `?` or `#` between them, a `?` or `#` after a `/` before the `@`, or
-    // what reads as a host before the first of them, a name then digits or nothing after its last
-    // `:`, whether a port or not: a password, or a path and query, and no telling which.
+    // what reads as a host before the first of them, a bracket or a name then digits or nothing
+    // after its last `:`, whether a port or not: a password, or a path and query, and no telling.
     let unsure = |at: usize| {
         let before = &rest[..at];
         before
@@ -68,7 +68,8 @@ pub fn scrub_url(url: &str) -> String {
                 .is_some_and(|q| before[..q].contains('/'))
             || before.find(['/', '?', '#']).is_some_and(|k| {
                 let (name, port) = before[..k].rsplit_once(':').unwrap_or((&before[..k], ""));
-                name.chars().all(name_char) && port.bytes().all(|c| c.is_ascii_digit())
+                before.starts_with('[')
+                    || (name.chars().all(name_char) && port.bytes().all(|c| c.is_ascii_digit()))
             })
     };
     if userinfo.is_some_and(unsure) {
@@ -103,24 +104,25 @@ pub fn scrub_url(url: &str) -> String {
         .filter_map(|(i, seg)| cut_keeping(seg).map(|o| i + o))
         .min()
         .unwrap_or(segments.len());
-    // What is kept is read whole and decoded too, as a code under its word, a key split over
-    // segments or a card written `4111%201111` reads as one there: the cut moves to the segment
-    // the first one starts in. A long named path can read as a token and go whole, and
-    // `/acme/code/pull/2957` loses its number: accepted costs.
-    let kept = segments[..keep]
+    // What is kept is read whole, as it is and decoded, as a code under its word, a key split over
+    // segments, `+` and all, or a card written `4111%201111` reads as one there: the cut moves to
+    // the segment the first one starts in. A long named path can read as a token and go whole,
+    // and `/acme/code/pull/2957` loses its number: accepted costs.
+    let raw = segments[..keep].join("/");
+    let plain: Vec<String> = segments[..keep].iter().map(|s| decoded(s)).collect();
+    let keep = [raw, plain.join("/")]
         .iter()
-        .map(|s| decoded(s))
-        .collect::<Vec<_>>()
-        .join("/");
-    let keep = scan(&kept)
-        .iter()
-        .map(|(r, _)| kept[..r.start].matches('/').count())
+        .flat_map(|kept| {
+            scan(kept)
+                .into_iter()
+                .map(|(r, _)| kept[..r.start].matches('/').count())
+        })
         .fold(keep, usize::min);
     format!("{scheme}{host}{}", segments[..keep].join("/"))
 }
 
 /// A path segment as it reads: `+` a space and each `%XX` its byte, but a `/`, so the segments
-/// stay where they were. A byte that is no character is left encoded.
+/// stay where they were. Bytes that make no character read as a replacement character.
 fn decoded(segment: &str) -> String {
     let mut out = Vec::with_capacity(segment.len());
     let mut b = segment.bytes();
@@ -128,10 +130,13 @@ fn decoded(segment: &str) -> String {
         let hex = b.clone().take(2).collect::<Vec<_>>();
         let byte = std::str::from_utf8(&hex)
             .ok()
+            // A sign is no hex digit, though `from_str_radix` takes one. One digit is left only at
+            // the end, where reading it as a byte moves no cut.
+            .filter(|h| h.bytes().all(|c| c.is_ascii_hexdigit()))
             .and_then(|h| u8::from_str_radix(h, 16).ok());
         match (c, byte) {
             (b'+', _) => out.push(b' '),
-            (b'%', Some(x)) if hex.len() == 2 && x.is_ascii() && x != b'/' => {
+            (b'%', Some(x)) if x != b'/' => {
                 out.push(x);
                 b.nth(1);
             }
@@ -215,10 +220,27 @@ fn url_stop(s: &str, from: usize) -> usize {
         .map_or(s.len(), |k| from + k)
 }
 
+fn scheme_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "+-.".contains(c)
+}
+
+/// Where an address in a title is blanked from: a `://` address from its last scheme word, so a
+/// name glued before it, `password:` in `x/password:https://`, is still read by the scan, whose
+/// span then crosses the address and hides it. A page is blanked whole.
+pub(super) fn blank_from(s: &str, url: &Range<usize>) -> usize {
+    let lower = s[url.clone()].to_ascii_lowercase();
+    match lower.find("://") {
+        Some(i) if !lower.starts_with("data:") && !lower.starts_with("javascript:") => {
+            let sep = url.start + i;
+            s[..sep].trim_end_matches(scheme_char).len().max(url.start)
+        }
+        _ => url.start,
+    }
+}
+
 pub(super) fn find_urls(s: &str) -> Vec<Range<usize>> {
     let mut urls = Vec::new();
     let mut at = 0;
-    let scheme_char = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
     while let Some(i) = s[at..].find("://") {
         let sep = at + i;
         // A compound scheme, `jdbc:postgresql` or `my_app`, is walked back through whole only when

@@ -93,6 +93,22 @@ fn an_encoded_code_or_card_in_a_path_is_cut() {
     // An encoded `/` is no new segment, so the cut lands where the code is.
     let u = "https://a.example/docs%2Fguide/code/482913";
     hides("482913", &[u], &[u]);
+    // A no break space, encoded, joins a code or a card as a space does.
+    let u = "https://a.example/code/482%C2%A0913";
+    hides("913", &[u], &[u]);
+    let u = "https://a.example/card/4111%C2%A01111%C2%A01111%C2%A01111";
+    hides("4111", &[u], &[u]);
+    // A sign is no hex digit, so `%+4` is no byte and keeps its digit.
+    let u = "https://a.example/code/%+4829";
+    hides("4829", &[u], &[u]);
+    let u = "https://a.example/card/%+4111%201111%201111%201111";
+    hides("1111", &[u], &[u]);
+}
+
+#[test]
+fn a_key_with_a_plus_across_segments_is_cut() {
+    let u = "https://a.example/Ab3dEf+Gh7Jk/Lm9Np+Qr2St";
+    hides("Lm9Np", &[u], &[u]);
 }
 
 #[test]
@@ -135,9 +151,42 @@ fn a_word_glued_to_an_address_by_a_colon_still_names_its_value() {
             "abcdefghij",
             "Authorization:https://a.example Basic abcdefghij",
         ),
+        ("zebra77", "API/token:https://a.example zebra77"),
+        (
+            "hunter2",
+            "Settings/password:https://a.example/login hunter2",
+        ),
+        ("hunter2", "u:p@password:https://a.example hunter2"),
+        (
+            "abcdefghij",
+            "x/Authorization:https://a.example Basic abcdefghij",
+        ),
     ] {
         hides(secret, &[], &[t]);
     }
+    // Userinfo glued by a `/` before a compound scheme still goes with the address.
+    hides("hunter2", &[], &["admin:hunter2/jdbc:postgresql://db/app"]);
+}
+
+#[test]
+fn a_bracketed_host_is_never_the_userinfo() {
+    for u in [
+        "http://[::1]:3000?k=y@hunter2",
+        "http://[2001:db8::1]#k=y@hunter2",
+        "http://[::1]:99999?k=y@hunter2",
+    ] {
+        hides("hunter2", &[u], &[u]);
+    }
+    let u = "http://[::1]:3000/reset/u@a.example/magic123";
+    hides("magic123", &[u], &[u]);
+}
+
+#[test]
+fn a_name_no_host_could_have_is_userinfo() {
+    assert_eq!(
+        scrub_url("postgres://u!x:12/ss@db/app"),
+        "postgres://db/app"
+    );
 }
 
 #[test]
