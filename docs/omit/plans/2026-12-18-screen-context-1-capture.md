@@ -364,7 +364,7 @@ Added 23 Dec (read of T13): the job calls `Store::place_again` hourly, or the ho
 
 Added 24 Dec (read of the scrub): capture does not land before the scrub follow up. The T6b PR is based on `screen-t5c-scrub-followup`, so it cannot merge before the fixes, and its body says so. Each fixed finding has a test on that branch that fails on the code before it.
 
-Added 24 Dec (scrub follow up): a title with text glued in front of an address (anything but a space, an opening bracket or a quote) is hidden whole. The job keeps a count of titles hidden this way, the number only, so it can be measured once recording runs. Test: `a_withheld_title_is_counted`.
+Added 24 Dec (scrub follow up): a title with text glued in front of an address (anything but a space, an opening bracket or a quote) is hidden whole. The job keeps a count of titles hidden this way (`brain_screen::glued_address` says which), the number only, so it can be measured once recording runs. Test: `a_withheld_title_is_counted`.
 
 - [ ] Step 1 to 3 as T1a.
 
