@@ -162,6 +162,9 @@ fn a_second_cut_takes_only_what_is_in_from_and_to() {
     }
     h.put_span(&span("j:1", 60, 90, Some("a"), Source::Rules))
         .unwrap();
+    // A key the filter's `k` begins, but not as `k` and then `:`.
+    h.put_span(&span("k0:1", 95, 100, Some("a"), Source::Rules))
+        .unwrap();
     let keys = ["k".to_string()];
     h.forget_keys(&keys, monday() + 50 * MIN, monday() + 120 * MIN)
         .unwrap();
@@ -170,6 +173,7 @@ fn a_second_cut_takes_only_what_is_in_from_and_to() {
         ("k:1", 0, 30),
         ("k:4", 40, 50),
         ("j:1", 60, 90),
+        ("k0:1", 95, 100),
         ("k:3", 120, 150),
     ];
     assert_eq!(left, want.map(|(k, s, e)| (k.to_string(), s, e)));

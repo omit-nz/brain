@@ -450,3 +450,68 @@ fn a_failed_placement_leaves_the_segment_open() {
     assert_eq!(w.spans().len(), 1);
     assert_eq!(took_over(&w.hours).unwrap(), Some(monday() * 1000));
 }
+
+/// A store opened by a brain that knew only the first two steps, a row in it with every column
+/// set, then opened by this one: the rebuild that keeps ids from being given again keeps the
+/// row as it was, and the next row takes a higher id.
+#[test]
+fn a_store_from_before_ids_were_kept_keeps_its_segments() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("screen.db");
+    let row = "SELECT id, bundle_id, title, url, started_at, ended_at, private, stretch_id, marked,
+         moved_uid, moved_kind FROM screen_segments";
+    type Row = (
+        i64,
+        String,
+        String,
+        String,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        String,
+        String,
+    );
+    let read = |conn: &Connection| -> Vec<Row> {
+        let mut stmt = conn.prepare(row).unwrap();
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+            ))
+        });
+        rows.unwrap().map(Result::unwrap).collect()
+    };
+    let before = {
+        let conn = db::open_keyed(&path, &MIGRATIONS.first(2), &KEY).unwrap();
+        conn.execute(
+            "INSERT INTO screen_segments(id, bundle_id, title, url, started_at, ended_at, private,
+                 stretch_id, marked, moved_uid, moved_kind)
+             VALUES (7, 'test.notes', 'Moonbeam', 'https://example.test/', 100, 160, 1, 3, 1,
+                 'row-7', 'editor')",
+            [],
+        )
+        .unwrap();
+        read(&conn)
+    };
+    let conn = db::open_keyed(&path, MIGRATIONS, &KEY).unwrap();
+    assert_eq!(read(&conn), before);
+    conn.execute("DELETE FROM screen_segments", []).unwrap();
+    conn.execute(
+        "INSERT INTO screen_segments(bundle_id, title, url, started_at, private)
+         VALUES ('test.notes', '', '', 200, 0)",
+        [],
+    )
+    .unwrap();
+    assert!(conn.last_insert_rowid() > 7);
+}
