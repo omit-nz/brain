@@ -77,9 +77,16 @@ pub fn scrub_title(s: &str) -> String {
     let mut found = scan(s);
     scan_text(&blanked, &mut found);
     let mut spans: Vec<(Range<usize>, String)> = found
-        .into_iter()
-        .map(|(r, label)| (r, label.to_string()))
+        .iter()
+        .map(|(r, label)| (r.clone(), label.to_string()))
         .collect();
+    // A finding that starts in an address and runs past it takes the whole address, or what the
+    // address keeps of it would print.
+    let crossed = |u: &Range<usize>| {
+        found
+            .iter()
+            .any(|(r, _)| u.contains(&r.start) && r.end > u.end)
+    };
     spans.extend(urls.into_iter().map(|u| {
         // What `@` or `/` glues to a scheme goes with it, a secret if it changes the read.
         let glued = &s[..u.start];
@@ -87,7 +94,7 @@ pub fn scrub_title(s: &str) -> String {
             head.trim_end_matches(|c: char| !c.is_whitespace()).len()
         });
         match scrub_url(&s[from..u.end]) {
-            r if r == scrub_url(&s[u.clone()]) => (from..u.end, r),
+            r if r == scrub_url(&s[u.clone()]) && !crossed(&u) => (from..u.end, r),
             _ => (from..u.end, SECRET.into()),
         }
     }));
@@ -289,14 +296,23 @@ fn entropy(b: &[u8]) -> f64 {
 }
 
 /// A path, a branch or a dated file name: separated parts, each a word of one case after its
-/// first letter, a number, or a word then a number. A random token is not.
+/// first letter or in capitalised words (`QuietHarbor`), a number, or a word then a number. A
+/// random token is not, though one made only of capitalised words now reads as a name.
 fn is_named(core: &[u8]) -> bool {
     let sep = |c: &u8| matches!(c, b'-' | b'_' | b'/');
-    // `Xk92-Qp47-Lm83` is a token in groups: most of its parts mix letters and digits.
+    // `Xk92-Qp47-Lm83` is a token in groups: most of its parts mix letters and digits. Empty
+    // parts, from doubled separators, are no parts.
     let mixed =
         |p: &&[u8]| p.iter().any(u8::is_ascii_digit) && p.iter().any(u8::is_ascii_alphabetic);
+    let parts = core.split(sep).filter(|p| !p.is_empty()).count();
+    // Each capital opens at least two lower case letters.
+    let camel = |word: &[u8]| {
+        word.split(u8::is_ascii_uppercase)
+            .enumerate()
+            .all(|(i, low)| low.len() >= 2 || (i == 0 && low.is_empty()))
+    };
     core.iter().any(sep)
-        && core.split(sep).filter(mixed).count() * 2 <= core.split(sep).count()
+        && core.split(sep).filter(mixed).count() * 2 <= parts
         && core.split(sep).all(|part| {
             let letters = part.iter().take_while(|c| c.is_ascii_alphabetic()).count();
             let (word, number) = part.split_at(letters);
@@ -304,6 +320,7 @@ fn is_named(core: &[u8]) -> bool {
                 && word.get(1..).is_none_or(|tail| {
                     tail.iter().all(u8::is_ascii_lowercase)
                         || word.iter().all(u8::is_ascii_uppercase)
+                        || camel(word)
                 })
         })
 }
@@ -347,8 +364,9 @@ fn dense_runs(s: &str, spans: &mut Vec<Span>) {
 
 fn assignments(s: &str, spans: &mut Vec<Span>) {
     for (i, _) in s.match_indices(['=', ':']) {
+        // Quotes escaped in JSON written into a string, `{\"password\": \"x\"}`, are quotes too.
         let name_end = s[..i]
-            .trim_end_matches(|c: char| inline_space(c) || c == BLANK || is_quote(c))
+            .trim_end_matches(|c: char| inline_space(c) || c == BLANK || c == '\\' || is_quote(c))
             .len();
         let name_start = s[..name_end]
             .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
@@ -359,7 +377,10 @@ fn assignments(s: &str, spans: &mut Vec<Span>) {
         }
         // `==`, `:=` and `=>` are one operator: the value starts after all of it.
         let after = s[i + 1..].trim_start_matches(['=', '>']);
-        let value = s.len() - after.trim_start_matches(inline_space).len();
+        let value = s.len()
+            - after
+                .trim_start_matches(|c| inline_space(c) || c == '\\')
+                .len();
         let Some(first) = s[value..].chars().next() else {
             continue;
         };
