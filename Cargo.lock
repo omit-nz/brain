@@ -635,6 +635,7 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "tempfile",
+ "unicode-general-category",
  "zeroize",
 ]
 

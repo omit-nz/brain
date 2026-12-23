@@ -181,6 +181,16 @@ const ROWS: &[(&str, W, &[N], Gated)] = &[
     ("r12 M1", UnixDoc("vault/x.txt"), &[("folder", "<root>/alias/**", &[])], F),
     ("r12 M1", UnixDoc("x.txt"), &[("folder", "/*", &[])], F),
     ("r12 M1", UnixDoc("x.txt"), &[("folder", "<root>/Gone/..", &[])], Gated::Unreadable),
+    // Characters that show as nothing: inside a word, between two, in a name, and the selectors
+    // of a symbol on either side.
+    ("r12 M2", Title("Tui Glass\u{ad}works - Editor"), &[TUI], G),
+    ("r12 M2", Title("Tui Glass\u{200b}works™ - Editor"), &[TUI], G),
+    ("r12 M2", Title("Tui\u{200b}Glassworks™ - Editor"), &[TUI], G),
+    ("r12 M2", Title("Moa Si\u{ad}gns™ - Editor"), &[("client", "tm", &["Moa SignsTM"])], G),
+    ("r12 M2", Title("Moa\u{200b}Signs™ - Editor"), &[("client", "tm", &["Moa SignsTM"])], G),
+    ("r12 M2", Title("Tui Glassworks - Editor"), &[("client", "tg", &["Tui Glass\u{ad}works"])], G),
+    ("r12 M2", Title("\u{2764} - Editor"), &[("folder", "\u{2764}\u{fe0f}", &[])], F),
+    ("r12 M2", Title("\u{2764}\u{fe0f}\u{2764}\u{fe0f}"), &[("folder", "\u{2764}\u{2764}", &[])], F),
 ];
 
 #[test]

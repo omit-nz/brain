@@ -13,6 +13,7 @@ use brain_platform::screen::{
     AppKind, Os, app_kind, domain_rule_matches, host_in_letters, normalise_host, site_kind,
     split_web_url,
 };
+use unicode_general_category::{GeneralCategory, get_general_category};
 
 use crate::gate::Gated;
 use crate::store::Store;
@@ -30,14 +31,14 @@ pub struct Rules {
     sites: Vec<String>,
     /// Private folders' names, as [`words`] gives them.
     folders: Vec<String>,
-    /// Private folders whose names fold to no word (symbols alone), as [`norm::fold`] gives them.
+    /// Private folders whose names fold to no word (symbols alone), as [`as_written`] gives them.
     marks: Vec<String>,
     /// Private folders given as a full path, as [`normalise`] gives them.
     folder_paths: Vec<String>,
     /// Every never client's names, domains and contacts, from its row and the directory, as
     /// [`words`] gives them.
     clients: Vec<String>,
-    /// The never clients' names that fold to no word, as [`norm::fold`] gives them.
+    /// The never clients' names that fold to no word, as [`as_written`] gives them.
     client_marks: Vec<String>,
     /// The never clients' domains, each as the host it covers.
     domains: Vec<String>,
@@ -143,7 +144,7 @@ impl Rules {
     /// A never client, else a private folder, named in `text`.
     pub(crate) fn title(&self, text: &str) -> Option<Gated> {
         let folded = readings(text);
-        let written = norm::fold(text);
+        let written = as_written(text);
         let any = |words: &[String], marks: &[String]| {
             words
                 .iter()
@@ -241,10 +242,21 @@ fn unstarred(mut key: &str) -> &str {
     }
 }
 
-/// Every way `text` folds: a sign that decomposes to letters is a space, and a name may also
-/// hold it as the letters.
+/// Every way `text` folds: a sign that decomposes to letters as a space or as those letters, and
+/// a character that shows as nothing (a soft hyphen, a zero width space) as a space or not there.
 fn readings(text: &str) -> BTreeSet<String> {
-    BTreeSet::from([fold(text), fold_letters(text)].map(|f| scripts_apart(&f)))
+    let shown = text.replace(|c| get_general_category(c) == GeneralCategory::Format, "");
+    [text, &shown]
+        .iter()
+        .flat_map(|t| [fold(t), fold_letters(t)])
+        .map(|f| scripts_apart(&f))
+        .collect()
+}
+
+/// `text` as a name with no word is compared: as written, in either Unicode form, without the
+/// selectors that only choose how a symbol is drawn.
+fn as_written(text: &str) -> String {
+    norm::fold(text).replace(|c| matches!(c, '\u{fe00}'..='\u{fe0f}'), "")
 }
 
 /// A name as it is found in folded text: a reading of it, with a space on each side that a word
@@ -309,11 +321,12 @@ fn scripts_apart(folded: &str) -> String {
     out
 }
 
-/// A name's words, or when it has none and is not blank, its symbols as written.
+/// A name's words, or when it has none, its symbols as written.
 fn found_by(name: &str, words_of: &mut Vec<String>, marks: &mut Vec<String>) {
     let found: Vec<String> = readings(name).iter().filter_map(|f| words(f)).collect();
-    if found.is_empty() && !name.trim().is_empty() {
-        marks.push(norm::fold(name.trim()));
+    let written = as_written(name.trim());
+    if found.is_empty() && !written.is_empty() {
+        marks.push(written);
     }
     words_of.extend(found);
 }
