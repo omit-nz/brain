@@ -190,6 +190,8 @@ def main():
             html = read_back["body_html"]
             if not html.strip() and read_back.get("body") != "":
                 raise ValueError("body_html is empty and the body is not")
+            # The login as it is now: the event still names the old one after a rename.
+            login = read_back["user"]["login"]
             outside = links(html, comment["html_url"], repo)
         except Exception as error:
             sys.exit(f"could not read {comment.get('html_url')}: {error!r}")

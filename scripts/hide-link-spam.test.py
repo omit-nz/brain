@@ -92,7 +92,7 @@ class Run:
                 event(whole)
             (state / "event.json").write_text(json.dumps(whole))
             if response is None:
-                response = json.dumps({"body": body, "body_html": html})
+                response = json.dumps({"user": {"login": "bo"}, "body": body, "body_html": html})
             (state / "response").write_text(response)
             if command == "workflow":
                 text = WORKFLOW.read_text()
@@ -163,6 +163,8 @@ check("an unread permission fails the run and hides nothing",
       run.code != 0 and not run.hidden, run.said)
 run = Run(p("thanks ana"), permission="")
 check("a comment with no link needs no permission", run.judged("keep") and len(run.calls) == 1, run.said)
+run = Run(link, event=lambda e: e["comment"]["user"].update(login="was-bo"))
+check("an author renamed since the event is looked up by the name read back", run.judged("hide"), run.said)
 
 # 1: GitHub's own rendering, read with the comment, and the text sent nowhere.
 for url, kind in ((ISSUE, "issues"), (REVIEW, "pulls")):
@@ -210,8 +212,8 @@ expect("an original from another host with no proxy", "hide",
 # 4: a comment that cannot be read stays visible, whoever wrote it, and the run fails.
 unreadable = (
     ("a failed read", {"FETCH_FAILS": 9}),
-    ("no body_html", {"response": json.dumps({"body": "x"})}),
-    ("a null body_html", {"response": json.dumps({"body": "x", "body_html": None})}),
+    ("no body_html", {"response": json.dumps({"user": {"login": "bo"}, "body": "x"})}),
+    ("a null body_html", {"response": json.dumps({"user": {"login": "bo"}, "body": "x", "body_html": None})}),
     ("a reply that is no JSON", {"response": "<html>"}),
     ("an empty body_html for a body with text", {"html": "", "body": "hi"}),
     ("an empty reply", {"response": "{}"}),
