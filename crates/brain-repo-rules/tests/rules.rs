@@ -423,7 +423,7 @@ fn self_hosted_labels_are_refused() {
 const SAVE_FROM_MAIN: &str = "${{ github.ref == 'refs/heads/main' }}";
 
 /// The one job condition a compiling job may carry: it holds on every push.
-const PKG_IF: &str = "${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}";
+const PKG_IF: &str = "${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}";
 
 /// The action a step runs, lower-cased as GitHub resolves it, and the ref it is taken at.
 fn action(step: &Yaml) -> Option<(String, &str)> {
@@ -1766,6 +1766,30 @@ fn the_release_checks_what_an_update_checks() {
             text.contains(r#"-R=identifier \"nz.omit.brain\" and $developer_id"#),
             "{file} does not ask for brain's identifier"
         );
+    }
+}
+
+/// SQLCipher's licence asks a binary release to carry its notice, so what a release packs brain
+/// into takes it: the archive, which the package is built from, and the `.mcpb`.
+fn packs_the_notice(workflow: &str) -> Result<(), String> {
+    for copy in [
+        r#"cp NOTICE LICENSE "$dir/""#,
+        r#"cp NOTICE LICENSE "$ext/""#,
+    ] {
+        if !workflow.lines().any(|l| l.trim() == copy) {
+            return Err(format!("no line reads {copy}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_release_carries_the_notice() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert_eq!(packs_the_notice(&workflow), Ok(()));
+    for into in ["$dir/", "$ext/"] {
+        let planted = workflow.replace(&format!("cp NOTICE LICENSE \"{into}\""), "true");
+        assert!(packs_the_notice(&planted).is_err(), "{into} passed");
     }
 }
 
