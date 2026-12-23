@@ -1777,7 +1777,7 @@ fn the_help_command_text_names_at_most_one_command() {
 /// The key rule as of `RULES`: what `rule_pin` read when the two were last looked at together.
 const RULE_PIN: (u32, &str) = (
     17,
-    "11d4081089196b8b46466ea03a83ced8e1f7e23b4b70a59f4fcdbbf45326fa9e",
+    "fdc096126ac77ca4a9602ae2dfe0d65b44d117a056721a34143343eb59458d8c",
 );
 
 /// `RULES` as `disclosure.rs` declares it, and the SHA-256 of the key rule, comments included,

@@ -177,7 +177,7 @@ fn holds_key_text(shape: &str) -> bool {
 
 /// How far back into a key the next one of its shape is looked for. A greedy shape runs on into
 /// the key typed against it, up to the first character it cannot take: a few letters of a key's
-/// start, or the whole header of a token in three parts. An address's password stops at the next
+/// start, or the header of a token in three parts. An address's password stops at the next
 /// `//` and a private key at its END line, and reading either again would cost its length.
 const OVERLAP: usize = 256;
 
@@ -334,6 +334,8 @@ fn marked_kit(text: &str, at: usize) -> usize {
 fn dashed_kit(text: &str, at: usize) -> usize {
     let group = |at: usize| span_of(text, at, |b| b.is_ascii_alphanumeric());
     let mut end = at + group(at);
+    // The letters and digits taken so far.
+    let mut taken = end - at;
     let mut dashed = false;
     while end > at {
         let Some((start, broken)) = next_group(text, end) else {
@@ -345,11 +347,12 @@ fn dashed_kit(text: &str, at: usize) -> usize {
         let word = dashed && len > 4 && text[end..start].contains('\n');
         // Where the marker's line left too little to be a secret, a long run under it is the
         // rest, whatever follows.
-        let rest = len >= PAYLOAD && end - at < PAYLOAD;
+        let rest = len >= PAYLOAD && taken < PAYLOAD;
         if len == 0 || word || (broken && !rest && !carries_on(text, start + len)) {
             break;
         }
         end = start + len;
+        taken += len;
     }
     end
 }
@@ -491,14 +494,19 @@ fn token_run(text: &str, at: usize) -> usize {
     end
 }
 
-static INVITE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)brain1-").expect("invite pattern"));
+/// Where a hard wrap breaks an invite, past the marks of a quotation on the line it goes on to.
+const WRAP: &str = r"[ \t]*\r?\n[\s>]{0,64}";
+
+/// What an invite starts with, wrapped anywhere as the rest of it may be.
+static INVITE: LazyLock<Regex> = LazyLock::new(|| {
+    let prefix = ["b", "r", "a", "i", "n", "1", "-"].join(&format!("(?:{WRAP})?"));
+    Regex::new(&format!("(?i){prefix}")).expect("invite pattern")
+});
 
 /// An invite's relay, organisation, inviter and genesis hash in hex, wrapped anywhere, then the
 /// first character of its ticket.
 static INVITE_PARTS: LazyLock<Regex> = LazyLock::new(|| {
-    let wrap = r"[ \t]*\r?\n[\s>]{0,64}";
-    let part = format!(r"(?:[0-9a-fA-F]|{wrap})+-(?:{wrap})?");
+    let part = format!(r"(?:[0-9a-fA-F]|{WRAP})+-(?:{WRAP})?");
     Regex::new(&format!(r"^(?:{part}){{4}}[A-Za-z0-9_-]")).expect("invite parts")
 });
 

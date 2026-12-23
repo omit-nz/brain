@@ -27,7 +27,9 @@ pub(crate) static SECRETS: LazyLock<Vec<(Option<SecretKind>, Regex)>> = LazyLock
         (Some(Token), r"cfpat-[A-Za-z0-9_-]{20,}"),
         (Some(Token), r"Bearer\s+[A-Za-z0-9._~\-/+=]{20,}"),
         (Some(Token), r"xox[abprs]-[A-Za-z0-9-]{10,}"),
-        (Some(Token), r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
+        // Any further parts too: an encrypted token has five, and one typed against this one is
+        // taken with it.
+        (Some(Token), r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]{10,})*"),
         // A webhook address that carries its key: whoever holds it can post. A host named alone,
         // or with a slot where the key goes, is none.
         (Some(Token), r"(?i)hooks\.slack\.com/(?:services|workflows|triggers)/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]{16,}"),

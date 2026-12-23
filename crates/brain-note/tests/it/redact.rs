@@ -1573,3 +1573,68 @@ fn a_long_slot_after_a_marker_is_taken_for_the_secret() {
         assert!(!found(text).may_send, "{text}");
     }
 }
+
+/// A double paste of a token in three parts: the last part of the first runs into the header of
+/// the second, and a match that starts inside the first could end before the second's signature.
+#[test]
+fn a_doubled_token_is_taken_whole_whatever_its_parts_hold() {
+    // A nested object in a payload starts with `eyJ` too, and a header may be long.
+    let nested = cat(&[&run("b", 200), "eyJ", &run("b", 100)]);
+    for (header, payload) in [(33, nested), (300, run("b", 40))] {
+        let jwt = cat(&[
+            "eyJ",
+            &run("a", header),
+            ".eyJ",
+            &payload,
+            ".",
+            &run("c", 43),
+        ]);
+        let got = found(&format!("use {jwt}{jwt} now"));
+        assert_eq!(got.clean, format!("use {GONE} now"), "{header}");
+    }
+}
+
+/// What is too short to be a secret is counted in letters and digits: the line breaks and the
+/// quotation marks between them are none.
+#[test]
+fn a_marked_kit_wrapped_into_short_lines_is_stopped() {
+    let dashless = groups(14).concat();
+    for (first, second, wrap) in [(8, 7, "\n"), (6, 6, "\r\n> ")] {
+        let (head, rest) = dashless.split_at(first);
+        let (middle, last) = rest.split_at(second);
+        let text = cat(&["here brain-kit1:", head, wrap, middle, wrap, last, " ok"]);
+        let got = found(&text);
+        assert!(!got.may_send, "{text:?}");
+        assert_eq!(got.clean, format!("here {GONE} ok"), "{text:?}");
+    }
+    // Lines that already hold enough between them keep a last one with words on it.
+    let (head, last) = dashless.split_at(30);
+    let (first, middle) = head.split_at(8);
+    let got = found(&cat(&[
+        "brain-kit1:",
+        first,
+        "\n",
+        middle,
+        "\n",
+        last,
+        " ok",
+    ]));
+    assert_eq!(got.clean, format!("{GONE}\n{last} ok"));
+}
+
+/// A hard wrap can fall inside the prefix of an invite with no marker.
+#[test]
+fn an_invite_wrapped_inside_its_prefix_is_found() {
+    let invite = invite();
+    for at in 1.."brain1-".len() {
+        for wrap in ["\n", " \r\n> "] {
+            let (head, rest) = invite.split_at(at);
+            let got = found(&cat(&["join ", head, wrap, rest, " now"]));
+            assert_eq!(got.clean, format!("join {GONE} now"), "{at} {wrap:?}");
+            assert_eq!(got.kinds, [SecretKind::Invite], "{at} {wrap:?}");
+        }
+    }
+    // A numbered line under one that ends in the word is no invite.
+    let list = "kept in brain\n1-550e8400-e29b-41d4-a716-446655440000";
+    assert_eq!(redact(list), None);
+}
