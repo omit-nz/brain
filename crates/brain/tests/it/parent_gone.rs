@@ -586,6 +586,8 @@ fn a_server_whose_replies_are_never_read_ends_when_its_parent_goes() {
     for _ in 0..UNREAD_LISTS {
         m.send_list();
     }
+    // Time for the replies to fill the pipe before the server can see its parent gone.
+    std::thread::sleep(SETTLED);
     orphan.lose_parent();
     assert!(
         orphan.ends_within(BOUND),
