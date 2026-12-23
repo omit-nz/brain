@@ -607,3 +607,36 @@ fn an_index_with_no_note_for_the_caller_is_not_called_empty() {
     let all = said(&person(&new, &["status"], ""));
     assert!(all.contains("the index is empty"), "{all}");
 }
+
+/// The vault's floors hold over a memory index in a folder its walk passes over, so a looser floor
+/// there is said to be held tighter, as for any folder.
+#[test]
+fn a_floor_on_a_memory_index_says_when_the_vault_holds_it_tighter() {
+    let h = firm();
+    for rel in ["retainers/.x/memory", "suppliers/.x/memory"] {
+        h.put(
+            &format!("{rel}/MEMORY.md"),
+            "- [wombat](wombat.md): the merger\n",
+        );
+    }
+    let root = h.vault.path().canonicalize().unwrap();
+    let held = root.join("retainers/.x/memory");
+    let free = root.join("suppliers/.x/memory");
+    configure(&h, &format!("[session]\nindexes = {}", json!([held, free])));
+    let (held, free) = (held.to_str().unwrap(), free.to_str().unwrap());
+    let loosened = |path: &str| said(&floored(&h, &["set", path, "--min-tier", "consumer"], path));
+    let told = loosened(held);
+    assert!(
+        told.contains("but commercial and above is in force"),
+        "{told}"
+    );
+    assert!(!told.contains("is now"), "{told}");
+    let told = said(&floored(&h, &["accept", held], held));
+    assert!(
+        told.contains("but commercial and above is in force"),
+        "{told}"
+    );
+    let told = loosened(free);
+    assert!(told.contains("is now consumer and above"), "{told}");
+    assert!(!told.contains("in force"), "{told}");
+}

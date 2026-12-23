@@ -10,7 +10,7 @@ use std::io::{BufRead, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
-use brain::brief::floored_in_vault;
+use brain::brief::{floored_in_vault, in_vault};
 use brain_index::floors::Drift;
 use brain_index::store::Store;
 use brain_index::{Index, outside_floor_file};
@@ -239,22 +239,36 @@ fn kept(dirs: &Dirs) -> anyhow::Result<(Vault, Index, Vec<PathBuf>)> {
     Ok((vault, index, config.session.indexes))
 }
 
-/// Says where a folder above, or a later change to the file, holds `rel` tighter than `asked`.
-/// Returns whether it does.
-fn tighter(index: &Index, rel: &str, asked: &Floor, out: &mut impl Write) -> anyhow::Result<bool> {
-    let here = normalise(Path::new(rel)).unwrap_or_default();
+/// Says where a folder above, or a later change to the file, holds `place` tighter than `asked`,
+/// the floor just accepted for it. Returns whether it does.
+fn tighter(
+    index: &Index,
+    vault: &Vault,
+    place: &Place,
+    asked: &Floor,
+    out: &mut impl Write,
+) -> anyhow::Result<bool> {
+    let rel = match place {
+        Place::Vault(rel) => PathBuf::from(rel),
+        // The vault's floors hold over an index in it, whichever record is its own.
+        Place::Memory(folder) => match in_vault(&vault.root, folder) {
+            Some(rel) => rel,
+            None => return Ok(false),
+        },
+    };
+    let here = normalise(&rel).unwrap_or_default();
     let force = index
         .floors_in_force()?
         .iter()
         .filter(|f| within(&here, &normalise(Path::new(&f.folder)).unwrap_or_default()))
-        .fold(Floor::open(), |all, f| floor::strictest(&all, &f.floor));
+        .fold(asked.clone(), |all, f| floor::strictest(&all, &f.floor));
     if summary(&force) == summary(asked) {
         return Ok(false);
     }
     writeln!(
         out,
         "{} asks for {}, but {} is in force: a floor above it is stricter, or its file changed since.",
-        label(rel),
+        label(&place.name()),
         summary(asked),
         summary(&force)
     )?;
@@ -323,17 +337,11 @@ pub fn set(
     };
     write_atomic(root, &file, text.as_bytes(), Privacy::Normal)
         .with_context(|| format!("writing {}", root.join(&file).display()))?;
-    let above = match &place {
-        Place::Vault(rel) => {
-            index.accept_floor(&vault, rel, &wanted)?;
-            tighter(&index, rel, &wanted, out)?
-        }
-        Place::Memory(folder) => {
-            index.accept_outside_floor(folder, &wanted)?;
-            false
-        }
-    };
-    if !above {
+    match &place {
+        Place::Vault(rel) => index.accept_floor(&vault, rel, &wanted)?,
+        Place::Memory(folder) => index.accept_outside_floor(folder, &wanted)?,
+    }
+    if !tighter(&index, &vault, &place, &wanted, out)? {
         writeln!(out, "{} is now {}.", label(&rel), summary(&wanted))?;
     }
     if !copies.is_empty() {
@@ -399,9 +407,7 @@ pub fn accept(
         Place::Memory(folder) => index.accept_outside_floor(folder, &shown)?,
     }
     writeln!(out, "the floor of {} is accepted.", label(&rel))?;
-    if let Place::Vault(rel) = &place {
-        tighter(&index, rel, &shown, out)?;
-    }
+    tighter(&index, &vault, &place, &shown, out)?;
     Ok(())
 }
 
