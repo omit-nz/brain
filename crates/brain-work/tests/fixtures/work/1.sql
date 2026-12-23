@@ -62,7 +62,9 @@ CREATE TABLE work_nodes(
     blocker_ref    TEXT NOT NULL DEFAULT '' CHECK (blocker_ref <> id),
     follow_up_at   INTEGER,
     -- The held room post that nudges at `follow_up_at`.
-    follow_up_post TEXT NOT NULL DEFAULT '',
+    follow_up_post TEXT NOT NULL DEFAULT ''
+                   CHECK (follow_up_post = ''
+                          OR trim(follow_up_post, ' ' || char(9) || char(10) || char(13)) <> ''),
     adapter_kind   TEXT NOT NULL DEFAULT '',
     adapter_ref    TEXT NOT NULL DEFAULT '',
     -- An adapter's own data, an object never read by this crate.

@@ -171,6 +171,17 @@ fn whitespace_owner_target_or_blocker_ref_is_refused() {
 }
 
 #[test]
+fn a_follow_up_post_of_spaces_is_refused() {
+    let mut g = graph();
+    g.plant("n", "blocked");
+    for blank in BLANK {
+        g.refused("n", &format!("follow_up_post = {blank}"));
+    }
+    g.set("n", "follow_up_post = 'p'").unwrap();
+    g.set("n", "follow_up_post = ''").unwrap();
+}
+
+#[test]
 fn blocked_without_class_or_follow_up_or_ref_is_refused() {
     let mut g = graph();
     g.plant("n", "blocked");
