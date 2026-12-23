@@ -41,12 +41,16 @@ if [ "$method" = DELETE ]; then
 fi
 has() { case $asked in *" $1 "*) ;; *) return 1 ;; esac; }
 case $path in
-  graphql) reply=$here/queue.json ;;
+  graphql) [ ! -f "$here/flaky.queue" ] || exit 1
+    reply=$here/queue.json ;;
   */actions/artifacts*)
+    [ ! -f "$here/flaky.artifacts" ] || exit 1
     reply=$here/artifacts.json
     has paginate || reply=$here/page.json ;;
   */workflows/ci.yml/runs)
     has event=pull_request || exit 1
+    if has status=in_progress && [ -f "$here/flaky.in_progress" ]; then exit 1; fi
+    if has status=queued && [ -f "$here/flaky.queued" ]; then exit 1; fi
     if has status=queued; then reply=$here/queued.json
     elif has status=in_progress; then reply=$here/in_progress.json
     elif has head_sha=s1; then
@@ -62,6 +66,7 @@ case $path in
   */actions/runs/*)
     echo "${path##*/}" >>"$here/looked"
     [ ! -f "$here/gone.${path##*/}" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    [ ! -f "$here/noisy" ] || echo "a warning from gh" >&2
     reply=$here/run.${path##*/} ;;
   *) exit 1 ;;
 esac
@@ -76,14 +81,14 @@ for f in "$here"/later.*; do
   [ ! -f "$f" ] || mv "$f" "$here/run.${f##*.}"
 done
 [ ! -f "$here/later_queue" ] || mv "$here/later_queue" "$here/queue.json"
-[ ! -f "$here/relents" ] || rm -f "$here"/refuse.* "$here/undeletable"
+[ ! -f "$here/relents" ] || rm -f "$here"/refuse.* "$here"/flaky.* "$here/undeletable"
 STUB
 chmod +x "$work/gh" "$work/sleep"
 
 reset() {
   rm -f "$work"/cancel "$work"/rerun "$work"/deleted "$work"/out "$work"/jobs.* "$work"/run.* "$work"/later.* \
     "$work"/refuse.* "$work"/noted_first "$work"/slept "$work"/undeletable "$work"/later_queue "$work"/looked \
-    "$work"/gone.* "$work"/relents
+    "$work"/gone.* "$work"/relents "$work"/flaky.* "$work"/noisy
   echo '{"workflow_runs":[]}' >"$work/queued.json"
   echo '{"workflow_runs":[]}' >"$work/in_progress.json"
   echo '{"artifacts":[]}' >"$work/page.json"
@@ -107,7 +112,7 @@ runs() {
   file=$work/$1.json
   shift
   list=''
-  for r in "$@"; do list="$list${list:+,}{\"id\":$r}"; done
+  for r in "$@"; do list="$list${list:+,}{\"id\":$r,\"run_attempt\":1}"; done
   echo "{\"workflow_runs\":[$list]}" >"$file"
 }
 # noted <name>[@maker]...: the artifacts, numbered from 100.
@@ -123,9 +128,9 @@ noted() {
   done
   echo "{\"artifacts\":[$list]}" >"$work/artifacts.json"
 }
-# run <id> <status> <conclusion> [event] [path], its attempt started before any note.
+# run <id> <status> <conclusion> [event] [path], at its first attempt.
 run() {
-  echo "{\"id\":$1,\"status\":\"$2\",\"conclusion\":\"$3\",\"event\":\"${4:-pull_request}\",\"path\":\"${5:-.github/workflows/ci.yml}\",\"head_sha\":\"s1\",\"run_started_at\":\"2026-01-01T00:00:00Z\",\"head_branch\":\"b\",\"head_repository\":{\"full_name\":\"fork/r\"}}" >"$work/run.$1"
+  echo "{\"id\":$1,\"status\":\"$2\",\"conclusion\":\"$3\",\"event\":\"${4:-pull_request}\",\"path\":\"${5:-.github/workflows/ci.yml}\",\"head_sha\":\"s1\",\"run_attempt\":1,\"run_started_at\":\"2026-01-01T00:00:00Z\",\"head_branch\":\"b\",\"head_repository\":{\"full_name\":\"fork/r\"}}" >"$work/run.$1"
 }
 # listed <id> [branch] [repository]: one entry of a commit's runs.
 listed() { echo "{\"id\":$1,\"head_branch\":\"${2:-b}\",\"head_repository\":{\"full_name\":\"${3:-fork/r}\"}}"; }
@@ -134,12 +139,15 @@ newest() { echo "{\"workflow_runs\":[$(listed "$1")]}" >"$work/newest.json"; }
 # said <file>: its lines on one, or nothing.
 said() { [ ! -f "$work/$1" ] || xargs <"$work/$1"; }
 
+# A noted first attempt is shown as its run's id alone.
+first() { sed 's/"\([0-9]*\)-1"/\1/g'; }
+
 # check <name> <status> <cancelled> <rerun> <deleted> <noted runs>
 check() {
   status=0
   : >"$work/out"
   PATH="$work:$PATH" GITHUB_REPOSITORY=o/r GITHUB_OUTPUT="$work/out" sh "$here/keep-macs.sh" >"$work/log" 2>&1 || status=$?
-  got="$status|$(said cancel)|$(said rerun)|$(said deleted)|$(sed -n 's/^runs=//p' "$work/out" | tail -1)"
+  got="$status|$(said cancel)|$(said rerun)|$(said deleted)|$(sed -n 's/^runs=//p' "$work/out" | tail -1 | first)"
   want="$2|$3|$4|$5|$6"
   if [ "$got" = "$want" ]; then
     echo "ok   $1"
@@ -159,7 +167,7 @@ jobs 2 "$(job macos-15 in_progress)" "$(job macos-26 queued)"
 jobs 3 "$(job macos-15 completed success)" "$(job macos-26 queued)"
 jobs 4 "$(job ubuntu-24.04 queued)"
 check "only a run waiting for a Mac and holding none is cancelled" 0 "1 3" "" "" "[1,3]"
-[ "$(xargs <"$work/noted_first")" = "1:[1] 3:[1,3]" ] || { echo "FAIL a run is noted before it is cancelled: $(xargs <"$work/noted_first")"; failed=1; }
+[ "$(first <"$work/noted_first" | xargs)" = "1:[1] 3:[1,3]" ] || { echo "FAIL a run is noted before it is cancelled: $(xargs <"$work/noted_first")"; failed=1; }
 
 reset
 queue 1
@@ -208,21 +216,21 @@ check "a runner label is a Mac's in any case" 0 "1" "" "" "[1]"
 
 reset
 echo '{"data":{"repository":{"mergeQueue":null}}}' >"$work/queue.json"
-noted keep-macs-1
+noted keep-macs-1-1
 run 1 completed cancelled
 newest 1
 check "a queue that cannot be read is not an empty one" 1 "" "" "" ""
 
 reset
 queue 1
-noted keep-macs-1
+noted keep-macs-1-1
 run 1 completed cancelled
 newest 1
 check "nothing is rerun while the queue has an entry" 0 "" "" "" ""
 
 reset
 queue 0
-noted keep-macs-1 keep-macs-3 something-else "keep-macs-9 planted" old:keep-macs-9 keep-macs-9-9
+noted keep-macs-1-1 keep-macs-3-1 something-else "keep-macs-9-1 planted" old:keep-macs-9-1 keep-macs-9
 run 1 completed cancelled
 run 3 completed cancelled
 run 9 completed cancelled
@@ -231,7 +239,7 @@ check "an empty queue reruns what is still its commit's newest, and drops each n
 
 reset
 queue 0
-noted keep-macs-1
+noted keep-macs-1-1
 run 1 completed cancelled
 newest 1
 echo '[{"state":"open","head":{"sha":"s2"}}]' >"$work/pulls.json"
@@ -239,7 +247,7 @@ check "a commit no open pull request is at is not rerun" 0 "" "" "100" ""
 
 reset
 queue 0
-noted keep-macs-1
+noted keep-macs-1-1
 run 1 in_progress ""
 newest 1
 mv "$work/run.1" "$work/held"
@@ -247,10 +255,11 @@ run 1 completed cancelled
 mv "$work/run.1" "$work/later.1"
 mv "$work/held" "$work/run.1"
 check "a run still being cancelled is waited for" 0 "" "1" "100" ""
+[ "$(wc -l <"$work/slept" | tr -d ' ')" = 1 ] || { echo "FAIL the wait ends once the run has"; failed=1; }
 
 reset
 queue 0
-noted keep-macs-1
+noted keep-macs-1-1
 run 1 in_progress ""
 echo '{"data":{"repository":{"mergeQueue":{"entries":{"totalCount":1}}}}}' >"$work/later_queue"
 runs queued 2
@@ -259,7 +268,7 @@ check "a queue that fills during the wait is served at once" 0 "2" "" "" "[2]"
 
 reset
 queue 0
-noted keep-macs-1 keep-macs-3
+noted keep-macs-1-1 keep-macs-3-1
 run 1 in_progress ""
 run 3 in_progress ""
 check "two runs that do not end share one wait" 0 "" "" "" ""
@@ -267,30 +276,30 @@ check "two runs that do not end share one wait" 0 "" "" "" ""
 
 reset
 queue 0
-noted keep-macs-1
+noted keep-macs-1-1
 run 1 in_progress ""
-sed -i.bak 's/2026-01-01/2026-01-03/' "$work/run.1"
+sed -i.bak 's/"run_attempt":1/"run_attempt":2/' "$work/run.1"
 check "a run going again since its note keeps it, with no wait: one job may be all a person reran" 0 "" "" "" ""
 [ ! -f "$work/slept" ] || { echo "FAIL no nap for a rerun in progress"; failed=1; }
 
 reset
 queue 0
-noted keep-macs-1
+noted keep-macs-1-1
 run 1 completed cancelled
 newest 1
-sed -i.bak 's/2026-01-01/2026-01-03/' "$work/run.1"
+sed -i.bak 's/"run_attempt":1/"run_attempt":2/' "$work/run.1"
 check "a later attempt that ended cancelled is rerun like any other" 0 "" "1" "100" ""
 
 reset
 queue 0
-noted keep-macs-1
+noted keep-macs-1-1
 run 1 in_progress ""
 check "a run that does not end keeps its note" 0 "" "" "" ""
 [ "$(wc -l <"$work/slept" | tr -d ' ')" = 10 ] || { echo "FAIL the wait is bounded at ten naps"; failed=1; }
 
 reset
 queue 0
-noted keep-macs-1 keep-macs-3
+noted keep-macs-1-1 keep-macs-3-1
 run 1 completed cancelled
 run 3 completed success
 newest 1
@@ -300,33 +309,33 @@ check "a rerun refused to the end keeps its note and fails" 1 "" "" "101" ""
 
 reset
 queue 0
-noted keep-macs-1
+noted keep-macs-1-1
 check "a run that cannot be read keeps its note and fails" 1 "" "" "" ""
 
 reset
 queue 0
-noted keep-macs-3
+noted keep-macs-3-1
 run 3 completed success
 : >"$work/undeletable"
 check "a note that cannot be dropped fails" 1 "" "" "" ""
 
 reset
 queue 0
-noted keep-macs-7
+noted keep-macs-7-1
 run 7 completed cancelled push
 newest 7
 check "a note cannot rerun anything but a pull request's run" 0 "" "" "100" ""
 
 reset
 queue 0
-noted keep-macs-7
+noted keep-macs-7-1
 run 7 completed cancelled pull_request .github/workflows/release.yml
 newest 7
 check "a note cannot rerun another workflow" 0 "" "" "100" ""
 
 reset
 queue 0
-noted keep-macs-1@600 keep-macs-1@700
+noted keep-macs-1-1@600 keep-macs-1-1@700
 run 600 completed success workflow_run .github/workflows/ci.yml
 run 700 completed success pull_request .github/workflows/keep-macs.yml
 run 1 completed cancelled
@@ -335,14 +344,14 @@ check "a note another run uploaded is not believed" 0 "" "" "" ""
 
 reset
 queue 0
-noted keep-macs-1@600 keep-macs-2@600 keep-macs-3@600
+noted keep-macs-1-1@600 keep-macs-2-1@600 keep-macs-3-1@600
 run 600 completed success pull_request
 check "a forger is asked about once" 0 "" "" "" ""
 [ "$(grep -c '^600$' "$work/looked")" = 1 ] || { echo "FAIL one lookup for each forger"; failed=1; }
 
 reset
 queue 0
-noted keep-macs-1
+noted keep-macs-1-1
 run 1 completed cancelled
 newest 1
 : >"$work/refuse.1"
@@ -351,7 +360,7 @@ check "a refused rerun is tried again, and a later success passes" 0 "" "1" "100
 
 reset
 queue 0
-noted keep-macs-1 keep-macs-3
+noted keep-macs-1-1 keep-macs-3-1
 run 1 completed cancelled
 run 3 completed success
 mv "$work/run.3" "$work/later.3"
@@ -363,14 +372,14 @@ check "a failure that a later pass makes good does not fail the call" 0 "" "1" "
 
 reset
 queue 0
-noted keep-macs-1 keep-macs-1
+noted keep-macs-1-1 keep-macs-1-1
 run 1 completed cancelled
 newest 1
 check "two notes of one run rerun it once" 0 "" "1" "100 101" ""
 
 reset
 queue 0
-noted keep-macs-1
+noted keep-macs-1-1
 run 1 completed cancelled
 newest 1
 : >"$work/undeletable"
@@ -379,18 +388,18 @@ check "a note dropped at the second try does not rerun its run again" 0 "" "1" "
 
 reset
 queue 0
-noted keep-macs-1
+noted keep-macs-1-1
 : >"$work/gone.1"
 check "a deleted run's note is dropped" 0 "" "" "100" ""
 
 reset
 queue 0
-echo '{"artifacts":[{"id":100,"name":"keep-macs-1","expired":false,"created_at":"2026-01-02T00:00:00Z","workflow_run":null}]}' >"$work/artifacts.json"
+echo '{"artifacts":[{"id":100,"name":"keep-macs-1-1","expired":false,"created_at":"2026-01-02T00:00:00Z","workflow_run":null}]}' >"$work/artifacts.json"
 check "a note with no maker is left to expire" 0 "" "" "" ""
 
 reset
 queue 0
-noted keep-macs-1
+noted keep-macs-1-1
 run 1 completed cancelled
 newest 1
 echo '[{"state":"open","draft":true,"head":{"sha":"s1"}}]' >"$work/pulls.json"
@@ -398,10 +407,100 @@ check "a pull request made a draft since is not given a Mac" 0 "" "" "100" ""
 
 reset
 queue 0
-noted keep-macs-1
+noted keep-macs-1-1
 run 1 completed cancelled
 echo "{\"workflow_runs\":[$(listed 2 c),$(listed 3 b other/r),$(listed 1)]}" >"$work/newest.json"
 check "another branch or fork at the same commit does not hide a run" 0 "" "1" "100" ""
+
+reset
+queue 0
+noted keep-macs-1-1
+run 1 completed cancelled
+newest 1
+: >"$work/flaky.queue"
+: >"$work/relents"
+check "a queue read that fails is tried again" 0 "" "1" "100" ""
+
+reset
+queue 0
+noted keep-macs-1-1
+: >"$work/flaky.queue"
+check "a queue never read fails after the bounded wait, with nothing done" 1 "" "" "" ""
+[ "$(wc -l <"$work/slept" | tr -d ' ')" = 10 ] || { echo "FAIL the queue reads are bounded at ten naps"; failed=1; }
+
+reset
+queue 0
+noted keep-macs-1-1
+run 1 completed cancelled
+newest 1
+: >"$work/flaky.artifacts"
+: >"$work/relents"
+check "a list of notes that cannot be read is asked for again" 0 "" "1" "100" ""
+
+reset
+queue 1
+runs queued 1
+jobs 1 "$(job macos-15 queued)"
+: >"$work/flaky.in_progress"
+check "a failed list of runs does not lose the other" 1 "1" "" "" "[1]"
+
+reset
+queue 1
+runs queued 1
+runs in_progress 2
+jobs 1 "$(job macos-15 queued)"
+jobs 2 "$(job macos-15 queued)"
+: >"$work/flaky.in_progress"
+: >"$work/relents"
+check "a failed list is read again, and each run is cancelled and noted once" 0 "1 2" "" "" "[1,2]"
+
+reset
+queue 1
+runs queued 1
+runs in_progress 2
+jobs 1 "$(job macos-15 queued)"
+jobs 2 "$(job macos-15 queued)"
+: >"$work/flaky.queued"
+check "a failed first list does not lose the second" 1 "2" "" "" "[2]"
+
+reset
+queue 1
+runs queued 1 3
+jobs 1 "$(job macos-15 queued)"
+jobs 3 "$(job macos-15 queued)"
+: >"$work/refuse.1"
+: >"$work/relents"
+check "a refused cancel is tried again and noted once" 0 "3 1" "" "" "[1,3]"
+
+reset
+queue 1
+echo '{"workflow_runs":[{"id":1,"run_attempt":2}]}' >"$work/queued.json"
+jobs 1 "$(job macos-15 queued)"
+check "a note names the attempt it cancelled" 0 "1" "" "" '["1-2"]'
+
+reset
+queue 0
+noted keep-macs-1-1
+run 1 in_progress ""
+sed -i.bak -e 's/"run_attempt":1/"run_attempt":2/' -e 's/2026-01-01/2025-12-31/' "$work/run.1"
+check "a rerun begun before its note was uploaded is not waited for" 0 "" "" "" ""
+[ ! -f "$work/slept" ] || { echo "FAIL no nap for a later attempt"; failed=1; }
+
+reset
+queue 0
+noted keep-macs-1-1
+run 1 completed cancelled
+newest 1
+: >"$work/noisy"
+check "a warning from gh is not read as the run" 0 "" "1" "100" ""
+
+reset
+queue 0
+noted keep-macs-1-1 keep-macs-3-1
+run 1 completed success
+run 3 completed success
+check "two notes of one maker are both dropped" 0 "" "" "100 101" ""
+[ "$(grep -c '^500$' "$work/looked")" = 1 ] || { echo "FAIL one lookup for each maker"; failed=1; }
 
 # The workflow uploads one note for each run the script names.
 yml=$here/../.github/workflows/keep-macs.yml

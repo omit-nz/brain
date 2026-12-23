@@ -6,13 +6,15 @@
 # compares the queue with the runs as they are, so it does not matter which event asked. A Mac handed
 # to a run between the look and the cancel is lost: GitHub has no cancel that checks.
 #
-# Each cancelled run is noted in the name of its own artifact, keep-macs-<run>, which the workflow
+# Each cancelled run is noted in the name of its own artifact, keep-macs-<run>-<attempt>, which the workflow
 # uploads from the "runs" output. A note is written before its cancel so that none is lost; the price
 # is that a run whose cancel failed, and that a person later cancels, is rerun once.
 set -eu
 
 repo=${GITHUB_REPOSITORY:-omit-nz/brain}
 ci=repos/$repo/actions/workflows/ci.yml/runs
+err=$(mktemp)
+trap 'rm -f "$err"' EXIT
 
 # Whether the run waits for a Mac and holds none.
 waits='[.jobs[] | select(any(.labels[]; ascii_downcase | startswith("macos")))]
@@ -21,21 +23,25 @@ waits='[.jobs[] | select(any(.labels[]; ascii_downcase | startswith("macos")))]
 keep() {
   runs=''
   for status in queued in_progress; do
-    some=$(gh api -X GET "$ci" -f event=pull_request -f status="$status" -f per_page=100 -q '.workflow_runs[].id')
+    some=$(gh api -X GET "$ci" -f event=pull_request -f status="$status" -f per_page=100 \
+      -q '.workflow_runs[] | "\(.id)-\(.run_attempt)"') || { failed=1; continue; }
     runs="$runs $some"
   done
-  noted=''
   # A run that starts between the two lists is in both.
   # shellcheck disable=SC2086
-  for run in $(printf '%s\n' $runs | sort -un); do
+  for one in $(printf '%s\n' $runs | sort -un); do
+    run=${one%-*}
+    case $cancelled in *" $one "*) continue ;; esac
     if ! waiting=$(gh api "repos/$repo/actions/runs/$run/jobs?per_page=100" -q "$waits"); then
       failed=1
       continue
     fi
     [ "$waiting" = true ] || continue
-    noted="$noted${noted:+,}$run"
+    # Once each: a cancel that was refused is asked for again.
+    case $noted in *"\"$one\""*) ;; *) noted="$noted${noted:+,}\"$one\"" ;; esac
     echo "runs=[$noted]" >>"$GITHUB_OUTPUT"
     if gh run cancel "$run" -R "$repo"; then
+      cancelled="$cancelled$one "
       echo "cancelled run $run: it was waiting for a Mac"
     else
       failed=1
@@ -43,15 +49,15 @@ keep() {
   done
 }
 
-# again <run> <when its note was written>: non-zero while the note is still needed. A real failure in a
+# again <run> <the attempt that was noted>: non-zero while the note is still needed. A real failure in a
 # noted run is rerun with the rest; the first attempt keeps its record.
 again() {
   of=$(gh api "repos/$repo/actions/runs/$1" \
     -q 'select(.event == "pull_request" and .path == ".github/workflows/ci.yml")
-      | "\(if .status != "completed" and .run_started_at > "'"$2"'" then "again" else .status end) \(.head_sha) \(.head_repository.full_name) \(.head_branch) \(.conclusion)"' 2>&1) || {
+      | "\(if .status != "completed" and .run_attempt > '"$2"' then "again" else .status end) \(.head_sha) \(.head_repository.full_name) \(.head_branch) \(.conclusion)"' 2>"$err") || {
     # A deleted run has nothing left to redo.
-    case $of in *'(HTTP 404)'*) return 0 ;; esac
-    echo "$of" >&2
+    ! grep -qF '(HTTP 404)' "$err" || return 0
+    cat "$err" >&2
     failed=1
     return 1
   }
@@ -59,7 +65,7 @@ again() {
   read -r status sha from branch conclusion <<OF
 $of
 OF
-  # Started since the note and still going: nothing to wait for. Once it ends, it is judged like any
+  # A later attempt that is still going: nothing to wait for. Once it ends, it is judged like any
   # other, since the rerun may have been of one job only.
   [ "$status" != again ] || return 1
   [ "$status" = completed ] || { echo "run $1 has not ended"; unended=1; return 1; }
@@ -78,24 +84,28 @@ OF
 }
 
 give_back() {
-  unended=0
   notes=$(gh api --paginate "repos/$repo/actions/artifacts?per_page=100" \
-    -q '.artifacts[] | select((.expired | not) and .workflow_run != null and (.name | test("^keep-macs-[0-9]+$")))
-      | "\(.id) \(.name | ltrimstr("keep-macs-")) \(.workflow_run.id) \(.created_at)"')
-  while read -r id run maker written; do
+    -q '.artifacts[] | select((.expired | not) and .workflow_run != null and (.name | test("^keep-macs-[0-9]+-[0-9]+$")))
+      | "\(.id) \(.name | ltrimstr("keep-macs-") | sub("-"; " ")) \(.workflow_run.id)"') || { failed=1; return; }
+  while read -r id run attempt maker; do
     [ -n "$id" ] || continue
     # Anyone's pull request can upload an artifact of any name from its own ci run. Only main's copy of
-    # this workflow is believed, and a maker that is not is asked about once.
+    # this workflow is believed, and each maker is asked about once.
     case $forgers in *" $maker "*) continue ;; esac
-    ours=$(gh api "repos/$repo/actions/runs/$maker" \
-      -q 'select(.path == ".github/workflows/keep-macs.yml" and (.event == "workflow_run" or .event == "pull_request_target")) | .id' \
-      </dev/null) || { failed=1; continue; }
-    [ -n "$ours" ] || { forgers="$forgers$maker "; continue; }
+    case $trusted in
+      *" $maker "*) ;;
+      *)
+        ours=$(gh api "repos/$repo/actions/runs/$maker" \
+          -q 'select(.path == ".github/workflows/keep-macs.yml" and (.event == "workflow_run" or .event == "pull_request_target")) | .id' \
+          </dev/null) || { failed=1; continue; }
+        [ -n "$ours" ] || { forgers="$forgers$maker "; continue; }
+        trusted="$trusted$maker " ;;
+    esac
     # A run can have two notes. Once one is done with, so are the others: no second rerun.
     case $settled in
       *" $run "*) ;;
       *)
-        again "$run" "$written" </dev/null || continue
+        again "$run" "$attempt" </dev/null || continue
         settled="$settled$run " ;;
     esac
     gh api -X DELETE "repos/$repo/actions/artifacts/$id" </dev/null || failed=1
@@ -104,21 +114,24 @@ $notes
 NOTES
 }
 
-forgers=' ' settled=' ' naps=10
+forgers=' ' trusted=' ' settled=' ' noted='' cancelled=' ' naps=10
 while :; do
   # The exit status is the last pass's: each one looks at everything that is left.
-  failed=0
+  failed=0 unended=0
   # shellcheck disable=SC2016  # GraphQL's variables, not the shell's
-  queued=$(gh api graphql -f 'query=query($owner:String!,$name:String!){repository(owner:$owner,name:$name){mergeQueue(branch:"main"){entries{totalCount}}}}' \
-    -f owner="${repo%/*}" -f name="${repo#*/}" -q '.data.repository.mergeQueue.entries.totalCount')
-  case $queued in
-    '' | *[!0-9]*) echo "the merge queue could not be read"; exit 1 ;;
-  esac
-  if [ "$queued" -gt 0 ]; then
-    keep
-    break
+  if queued=$(gh api graphql -f 'query=query($owner:String!,$name:String!){repository(owner:$owner,name:$name){mergeQueue(branch:"main"){entries{totalCount}}}}' \
+    -f owner="${repo%/*}" -f name="${repo#*/}" -q '.data.repository.mergeQueue.entries.totalCount'); then
+    case $queued in
+      '' | *[!0-9]*) echo "the merge queue could not be read"; exit 1 ;;
+    esac
+    if [ "$queued" -gt 0 ]; then
+      keep
+    else
+      give_back
+    fi
+  else
+    failed=1
   fi
-  give_back
   # A cancel takes a while to land, a call to GitHub can fail for minutes, and no later event is sure
   # to come: one bounded wait a call, with the queue read again after each nap.
   { [ "$unended$failed" != 00 ] && [ "$naps" -gt 0 ]; } || break
