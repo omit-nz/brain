@@ -212,6 +212,13 @@ fn only(found: &[usize]) -> Option<usize> {
 /// Every declaration in `notes`, as the declaring note's place and the place of the one it names,
 /// and whether it is a correction.
 fn declarations(notes: &[Named]) -> HashMap<(usize, usize), bool> {
+    // The names are looked up for declarations alone, so with none there is nothing to build.
+    if notes
+        .iter()
+        .all(|n| n.corrects.is_none() && n.supersedes.is_none())
+    {
+        return HashMap::new();
+    }
     let mut exact: HashMap<String, Vec<usize>> = HashMap::new();
     let mut files: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, n) in notes.iter().enumerate() {

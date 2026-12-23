@@ -576,8 +576,10 @@ pub struct Noted {
 /// folder the person already has, under its spelling. Only those are left out: any other name in
 /// that folder, at any depth, is the person's own note.
 fn is_post_in_any_case(path: &str) -> bool {
-    let parts: Vec<&str> = path.split('/').collect();
-    let [rooms, _, file] = parts[..] else {
+    let mut parts = path.split('/');
+    let (Some(rooms), Some(_), Some(file), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
         return false;
     };
     rooms.eq_ignore_ascii_case("rooms")
