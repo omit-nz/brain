@@ -8,19 +8,20 @@
 //! connector signs in (`signin`, with what it gives out in `auth`).
 //!
 //! A request names the public host or loopback, and its Origin, if any, is allowed. Its headers,
-//! then its whole body (at most `BODY`), each arrive within `read_time`, so a stalled client
-//! holds a connection no longer; one past `CONNECTIONS` is closed unanswered.
+//! then its whole body (at most `BODY`), each arrive within `read_time`, and a connection lasts
+//! `connection_life`, so neither a stalled client nor one that reads no reply keeps its place;
+//! one past `CONNECTIONS` is closed unanswered.
 
 mod auth;
 mod signin;
 
 use std::convert::Infallible;
 use std::ffi::OsStr;
-use std::io::Write as _;
+use std::io::{Read, Write as _};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -33,6 +34,7 @@ use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use self::auth::{Auth, Time, show_code};
 use crate::config::Config;
@@ -66,6 +68,27 @@ fn read_time() -> Duration {
     crate::daemon::test_ms("BRAIN_TEST_REMOTE_READ_MS").unwrap_or(Duration::from_secs(10))
 }
 
+/// How long one connection lasts, however busy. A test shortens it.
+fn connection_life() -> Duration {
+    crate::daemon::test_ms("BRAIN_TEST_REMOTE_LIFE_MS").unwrap_or(Duration::from_secs(5 * 60))
+}
+
+/// How long one `tailscale` call may take. A test shortens it.
+fn tailscale_time() -> Duration {
+    crate::daemon::test_ms("BRAIN_TEST_TAILSCALE_MS").unwrap_or(Duration::from_secs(5))
+}
+
+/// What `pipe` gives, read on a thread of its own, so a long answer never waits on a full one.
+fn aside(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
+    let (to, from) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut said = Vec::new();
+        let _ = pipe.read_to_end(&mut said);
+        let _ = to.send(said);
+    });
+    from
+}
+
 /// What `brain remote on` was asked for.
 pub struct On {
     /// The public HTTPS address the person's own tunnel serves, origin only.
@@ -92,7 +115,7 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     for r in &on.redirects {
         anyhow::ensure!(
             redirect_allowed(r),
-            "{r} is not an https address an app can be sent back to: it needs a host, and plain ASCII with no user name, query, #, white space, ;, comma or single quote"
+            "{r} is not an https address an app can be sent back to: it needs a host name, and plain ASCII with no user name, query, #, white space, ;, comma or single quote"
         );
         redirects.push(r.clone());
     }
@@ -138,7 +161,8 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     let port = listener.local_addr()?.port();
     let mut funnel = tailscale.map(|ts| ts.start(port)).transpose()?;
     let code = app.auth().pairing.code.clone();
-    println!("brain is reachable at {}", app.resource);
+    // No claim that it answers there: whether the tunnel carries it is not known here.
+    println!("brain's address is {}", app.resource);
     println!(
         "It listens on http://{}, where your tunnel forwards.",
         listener.local_addr()?
@@ -147,9 +171,11 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     println!("Pairing code to type when it asks: {}", show_code(&code));
     println!("Stop with Ctrl-C or brain remote off.");
     let _ = std::io::stdout().flush();
-    let served = runtime.block_on(serve(listener, app, &dirs.data, stop, funnel.as_mut()));
+    let served = runtime.block_on(serve(&listener, app, &dirs.data, stop, funnel.as_mut()));
     // Before a word is printed: the terminal may be what closed.
     let left = funnel.and_then(Funnel::end);
+    // Held until the Funnel is down, so no other program takes the port and is served by it.
+    drop(listener);
     brain_platform::fs::remove(&dirs.data.join(STOP))?;
     let mut out = std::io::stdout();
     let _ = writeln!(out, "brain is no longer reachable remotely.");
@@ -163,13 +189,14 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
 pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
     let lock = dirs.data.join(LOCK);
     let said = if Lock::is_held(&lock) {
-        write_atomic(&dirs.data, Path::new(STOP), b"stop\n", Privacy::Private)?;
         let until = Instant::now() + Duration::from_secs(10);
         while Lock::is_held(&lock) {
             anyhow::ensure!(
                 Instant::now() < until,
                 "brain remote did not stop within 10 seconds; stop it where it runs"
             );
+            // Each time round: an `on` that has just taken the lock removes what it finds.
+            write_atomic(&dirs.data, Path::new(STOP), b"stop\n", Privacy::Private)?;
             std::thread::sleep(Duration::from_millis(50));
         }
         "brain is no longer reachable remotely."
@@ -216,23 +243,58 @@ impl Tailscale {
     }
 
     fn run(&self, args: &[&str]) -> anyhow::Result<String> {
-        let out = Command::new(&self.0)
+        let limit = tailscale_time();
+        let until = Instant::now() + limit;
+        let late = || {
+            anyhow::anyhow!(
+                "tailscale {} did not answer within {limit:?}",
+                args.join(" ")
+            )
+        };
+        let mut child = Command::new(&self.0)
             .args(args)
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .with_context(|| format!("running {}", self.0.display()))?;
+        let out = aside(child.stdout.take().expect("piped"));
+        let err = aside(child.stderr.take().expect("piped"));
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if Instant::now() >= until {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(late());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        // Something it started may hold its output after it has ended.
+        let said = |from: mpsc::Receiver<Vec<u8>>| {
+            from.recv_timeout(until.saturating_duration_since(Instant::now()))
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .map_err(|_| late())
+        };
+        let (out, err) = (said(out)?, said(err)?);
         anyhow::ensure!(
-            out.status.success(),
+            status.success(),
             "tailscale {} failed: {}",
             args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
+            err.trim()
         );
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(out)
     }
 
     /// This computer's name on the tailnet, which Funnel serves.
     fn host(&self) -> anyhow::Result<String> {
         let status: Value = serde_json::from_str(&self.run(&["status", "--json"])?)
             .context("tailscale status --json did not answer in JSON")?;
+        anyhow::ensure!(
+            status["BackendState"] == "Running",
+            "Tailscale is not running on this computer; start it and sign in"
+        );
         let name = status["Self"]["DNSName"]
             .as_str()
             .unwrap_or_default()
@@ -358,24 +420,33 @@ fn origin_host(url: &str) -> anyhow::Result<String> {
     Ok(host)
 }
 
-/// `https://host` of an https address with a host and no user in it.
+/// `https://host` of an https address with a host and no user in it, as a browser's Origin names
+/// it: with no default port.
 fn origin_of(url: &str) -> Option<String> {
     let host = url
         .strip_prefix("https://")?
         .split(['/', '?', '#'])
         .next()?;
+    let host = host.strip_suffix(":443").unwrap_or(host);
     (!host.is_empty() && !host.contains('@'))
         .then(|| format!("https://{}", host.to_ascii_lowercase()))
 }
 
 /// Whether `--allow-redirect` may name `url`. It goes into the sign-in page's
 /// Content-Security-Policy, where a query voids a source, a `*` widens it and the rest of what is
-/// refused here ends it, and into a header, which takes printable ASCII alone.
+/// refused here ends it, and into a header, which takes printable ASCII alone. Its host and port
+/// are as that policy spells a source (CSP3, 2.3.1): a browser drops any other, an IPv6 address
+/// among them, and the sign-in could not come back.
 fn redirect_allowed(url: &str) -> bool {
-    let host = |b: u8| b.is_ascii_alphanumeric() || b".-:[]".contains(&b);
+    let host = |b: u8| b.is_ascii_alphanumeric() || b".-".contains(&b);
+    let port = |p: &str| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok();
     origin_of(url).is_some_and(|o| {
         let named = &o["https://".len()..];
-        !named.starts_with(':') && named.bytes().all(host)
+        let (name, at) = match named.split_once(':') {
+            Some((name, at)) => (name, Some(at)),
+            None => (named, None),
+        };
+        !name.is_empty() && name.bytes().all(host) && at.is_none_or(port)
     }) && url
         .bytes()
         .all(|b| b.is_ascii_graphic() && !b"?#;,'".contains(&b))
@@ -555,9 +626,35 @@ impl App {
     }
 }
 
+/// Answers one connection until it closes, `life` at most however busy it is. What is then being
+/// answered has `read` to arrive and be taken, and the connection is dropped, whatever it holds.
+async fn converse<F: Future<Output = Response<Body>>>(
+    stream: impl AsyncRead + AsyncWrite + Unpin,
+    route: impl Fn(Request<Incoming>) -> F,
+    read: Duration,
+    life: Duration,
+) {
+    let service = hyper::service::service_fn(|req| {
+        let answer = route(req);
+        async move { Ok::<_, Infallible>(answer.await) }
+    });
+    let connection = hyper::server::conn::http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(read)
+        .serve_connection(TokioIo::new(stream), service);
+    tokio::pin!(connection);
+    if tokio::time::timeout(life, connection.as_mut())
+        .await
+        .is_err()
+    {
+        connection.as_mut().graceful_shutdown();
+        let _ = tokio::time::timeout(read, connection).await;
+    }
+}
+
 /// Answers connections until a stop is asked for, or the Funnel that carries them ends.
 async fn serve(
-    listener: tokio::net::TcpListener,
+    listener: &tokio::net::TcpListener,
     app: Arc<App>,
     data: &Path,
     asked: impl Future<Output = ()>,
@@ -593,15 +690,11 @@ async fn serve(
                 };
                 let app = app.clone();
                 tokio::spawn(async move {
-                    let service = hyper::service::service_fn(move |req| {
+                    let route = move |req| {
                         let app = app.clone();
-                        async move { Ok::<_, Infallible>(app.route(req).await) }
-                    });
-                    let _ = hyper::server::conn::http1::Builder::new()
-                        .timer(TokioTimer::new())
-                        .header_read_timeout(read_time())
-                        .serve_connection(TokioIo::new(stream), service)
-                        .await;
+                        async move { app.route(req).await }
+                    };
+                    converse(stream, route, read_time(), connection_life()).await;
                     drop(permit);
                 });
             }
@@ -627,6 +720,28 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A client that takes nothing is dropped, and its place goes to another.
+    #[test]
+    fn a_connection_whose_replies_are_never_read_is_dropped() {
+        use tokio::io::AsyncWriteExt as _;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            // A pipe that holds less than one reply. Two requests: the second is waiting on the
+            // first reply's way out when the connection's life ends.
+            let (mut client, served) = tokio::io::duplex(128);
+            let get = b"GET / HTTP/1.1\r\nhost: a\r\n\r\n";
+            client.write_all(&get.repeat(2)).await.unwrap();
+            let route = |_| async { reply(StatusCode::OK, "text/plain", vec![b'a'; 1024]) };
+            let short = Duration::from_millis(100);
+            let ended = converse(served, route, short, short);
+            let held = tokio::time::timeout(Duration::from_secs(5), ended).await;
+            assert!(held.is_ok(), "still held");
+        });
+    }
 
     #[test]
     fn only_an_https_origin_on_port_443_is_an_address() {
@@ -688,11 +803,19 @@ mod tests {
     #[test]
     fn a_redirect_to_allow_is_an_https_address_with_nothing_that_ends_a_header() {
         assert!(redirect_allowed("https://app.example:8443/oauth/callback"));
+        assert!(redirect_allowed("https://app.example:65535/cb"));
         let refused = [
             "http://app.example/cb",
             "https:///cb",
             "https://:443/cb",
             "https://*.example/cb",
+            "https://[::1]:8443/cb",
+            "https://[foo]/cb",
+            "https://:8443/cb",
+            "https://app.example:/cb",
+            "https://app.example:bar/cb",
+            "https://app.example:+80/cb",
+            "https://app.example:65536/cb",
             "https://u@app.example/cb",
             "https://u:p@app.example/cb",
             "https://app.example/cb?x=1",

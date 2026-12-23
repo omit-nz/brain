@@ -235,6 +235,7 @@ mod tests {
         });
         let asked = Asked {
             client: client.into(),
+            name: "Claude".into(),
             redirect: CLAUDE_CALLBACK.into(),
             state: None,
             challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into(),
