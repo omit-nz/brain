@@ -249,7 +249,21 @@ fn a_folder_named_as_a_later_part_does_not_stop_the_import() {
     }
 }
 
-/// What a link leads to is not read: a copy of the very note there is neither "unchanged" nor newer.
+/// The conversation of `chatgpt_zip` with no time of its last change, which a dated note holds back.
+#[cfg(unix)]
+fn undated_zip(dir: &Path) -> std::path::PathBuf {
+    let undated = serde_json::json!([{
+        "title": "Garden plan", "create_time": 1_767_225_600, "conversation_id": "c-1",
+        "current_node": "a",
+        "mapping": {"a": {"parent": null, "message": {
+            "author": {"role": "user"}, "recipient": "all",
+            "content": {"content_type": "text", "parts": ["what grows in shade?"]}}}}
+    }]);
+    zip_of(dir, &[("conversations.json", undated.to_string())])
+}
+
+/// What a link leads to is not read: a copy of the very note there is not "unchanged", and does not
+/// hold an undated export back as a dated note would.
 #[cfg(unix)]
 #[test]
 fn a_link_where_a_note_goes_is_kept_unread() {
@@ -260,6 +274,8 @@ fn a_link_where_a_note_goes_is_kept_unread() {
     h.run(&["import", "chatgpt", zip.to_str().unwrap()]);
     let folder = h.vault.path().join("ai-history/chatgpt");
     let note = folder.join(snapshot(&folder).into_keys().next().unwrap());
+    let other = tempfile::tempdir().unwrap();
+    let undated = undated_zip(other.path());
     let outside = src.path().join("outside.md");
     fs::copy(&note, &outside).unwrap();
     for there in [true, false] {
@@ -268,9 +284,12 @@ fn a_link_where_a_note_goes_is_kept_unread() {
             fs::remove_file(&outside).unwrap();
         }
         std::os::unix::fs::symlink(&outside, &note).unwrap();
-        let out = h.run(&["import", "chatgpt", zip.to_str().unwrap()]);
-        assert!(out.contains("0 new, 0 updated, 0 unchanged"), "{out}");
-        assert!(out.contains("left as you changed them:"), "{out}");
+        for zip in [&zip, &undated] {
+            let out = h.run(&["import", "chatgpt", zip.to_str().unwrap()]);
+            assert!(out.contains("0 new, 0 updated, 0 unchanged"), "{out}");
+            assert!(out.contains("left as you changed them:"), "{out}");
+            assert!(!out.contains("left as a dated export"), "{out}");
+        }
         assert!(fs::symlink_metadata(&note).unwrap().is_symlink());
         assert_eq!(outside.exists(), there);
     }
@@ -302,6 +321,26 @@ fn a_linked_folder_on_the_way_is_refused_before_it_is_read() {
     }
 }
 
+/// An import can run for minutes, and another app may put a link on the way to the notes meanwhile.
+#[test]
+fn a_folder_swapped_for_a_link_during_an_import_is_not_read_through() {
+    let h = Home::new();
+    h.init();
+    let src = tempfile::tempdir().unwrap();
+    let zip = chatgpt_zip(src.path());
+    h.run(&["import", "chatgpt", zip.to_str().unwrap()]);
+    let folder = h.vault.path().join("ai-history");
+    let outside = src.path().join("outside");
+    let (child, waiting) = h.held(&["import", "chatgpt", zip.to_str().unwrap()]);
+    fs::rename(&folder, &outside).unwrap();
+    link_dir(&outside, &folder);
+    fs::remove_file(&waiting).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("is a link"), "{said}");
+}
+
 /// A link may lead out of the vault, so what it leads to says nothing of the conversation.
 #[cfg(unix)]
 #[test]
@@ -323,15 +362,7 @@ fn a_link_named_as_a_later_part_is_not_read() {
     fs::copy(&first, &outside).unwrap();
     fs::remove_file(&first).unwrap();
     std::os::unix::fs::symlink(&outside, &part).unwrap();
-    // The same conversation with no time of its last change, which a dated note would hold back.
-    let undated = serde_json::json!([{
-        "title": "Garden plan", "create_time": 1_767_225_600, "conversation_id": "c-1",
-        "current_node": "a",
-        "mapping": {"a": {"parent": null, "message": {
-            "author": {"role": "user"}, "recipient": "all",
-            "content": {"content_type": "text", "parts": ["what grows in shade?"]}}}}
-    }]);
-    let zip = zip_of(src.path(), &[("conversations.json", undated.to_string())]);
+    let zip = undated_zip(src.path());
     let out = h.run(&["import", "chatgpt", zip.to_str().unwrap()]);
     assert!(out.contains("1 new"), "{out}");
 }

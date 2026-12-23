@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_note::{Split, holds_secret, rel_key, text_of};
-use brain_platform::fs::{Privacy, checked, is_link, replace_unchanged};
+use brain_platform::fs::{Privacy, checked, is_link, replace_unchanged, wait_at_gate};
 
 use super::render::{MADE, Rendered, first_of, sha};
 
@@ -38,20 +38,26 @@ fn modified(text: &str) -> Option<String> {
 
 /// A file where a note goes, hashed once however often it is asked about.
 struct There {
-    bytes: Vec<u8>,
+    /// `None` for a link: it is not brain's and may lead out of the vault, so it is not read.
+    bytes: Option<Vec<u8>>,
     /// Whether it is a note as brain wrote it: nobody has written in it since.
     ours: bool,
     modified: Option<String>,
 }
 
 impl There {
-    /// The file at `rel`, in a folder `parts_there` has checked. A link there is not brain's, and
-    /// may lead out of the vault, so it is not read.
+    /// The file at `rel`. The way to it is checked on every read: an import can run for minutes,
+    /// and another app may put a link there meanwhile.
     fn read(root: &Path, rel: &Path) -> anyhow::Result<Option<There>> {
-        let path = root.join(rel);
+        let (Some(folder), Some(name)) = (rel.parent(), rel.file_name()) else {
+            anyhow::bail!("{} names no file", rel.display());
+        };
+        let path = checked(root, folder)
+            .with_context(|| format!("reading {}", rel_key(rel)))?
+            .join(name);
         if is_link(&path) {
             return Ok(Some(There {
-                bytes: Vec::new(),
+                bytes: None,
                 ours: false,
                 modified: None,
             }));
@@ -65,7 +71,7 @@ impl There {
         Ok(Some(There {
             ours: made.is_some(),
             modified: made.flatten(),
-            bytes,
+            bytes: Some(bytes),
         }))
     }
 
@@ -140,6 +146,7 @@ fn parts_there(root: &Path, notes: &[Rendered]) -> anyhow::Result<HashMap<PathBu
 pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
     let mut out = Outcome::default();
     let parts = parts_there(root, notes)?;
+    wait_at_gate("BRAIN_TEST_PROVIDER_GATE");
     for group in notes.chunk_by(|a, b| a.first == b.first) {
         let new = modified(&group[0].text);
         let existing = group
@@ -163,24 +170,9 @@ pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
         let mut left = Vec::new();
         for (n, existing) in group.iter().zip(existing) {
             let shown = rel_key(&n.rel);
-            // Before the key: what the person needs to know is that their note is the newer.
-            if leave {
-                match &existing {
-                    None => continue,
-                    Some(t) if t.ours && t.bytes != n.text.as_bytes() => {
-                        left.push(shown);
-                        continue;
-                    }
-                    Some(_) => {}
-                }
-            }
-            if holds_secret(&n.text) {
-                out.withheld.push(shown);
-                continue;
-            }
+            // Before the key: only a note brain would write now can be withheld.
             match &existing {
-                None => out.new.push(shown.clone()),
-                Some(t) if t.bytes == n.text.as_bytes() => {
+                Some(t) if t.bytes.as_deref() == Some(n.text.as_bytes()) => {
                     out.unchanged += 1;
                     continue;
                 }
@@ -188,12 +180,25 @@ pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
                     out.kept.push(shown);
                     continue;
                 }
+                Some(_) if leave => {
+                    left.push(shown);
+                    continue;
+                }
+                None if leave => continue,
+                _ => {}
+            }
+            if holds_secret(&n.text) {
+                out.withheld.push(shown);
+                continue;
+            }
+            match &existing {
+                None => out.new.push(shown.clone()),
                 Some(_) => out.updated.push(shown.clone()),
             }
             replace_unchanged(
                 root,
                 &n.rel,
-                |now| now == existing.as_ref().map(|t| t.bytes.as_slice()),
+                |now| now == existing.as_ref().and_then(|t| t.bytes.as_deref()),
                 n.text.as_bytes(),
                 Privacy::Normal,
             )
@@ -607,5 +612,42 @@ mod tests {
         assert!(!is_plain(Err(ErrorKind::NotFound.into()), rel).unwrap());
         let said = is_plain(Err(ErrorKind::PermissionDenied.into()), rel).unwrap_err();
         assert!(said.to_string().contains("a-2.md"), "{said}");
+    }
+
+    #[test]
+    fn a_read_does_not_leave_the_vault() {
+        let above = tempfile::tempdir().unwrap();
+        write_atomic(above.path(), Path::new("beside.md"), b"x", Privacy::Normal).unwrap();
+        let said = |rel: &str| match There::read(&above.path().join("vault"), Path::new(rel)) {
+            Ok(there) => panic!("read {rel}: {}", there.is_some()),
+            Err(e) => format!("{e:#}"),
+        };
+        assert!(said("../beside.md").contains("leaves its root"));
+        assert!(said("ai-history/..").contains("names no file"));
+    }
+
+    #[test]
+    fn a_note_already_there_is_kept_or_unchanged_whatever_the_copy_holds() {
+        let secret = format!("sk-{}", "a1B2c3D4e5".repeat(5));
+        // An older copy with a key, where the first note is the person's and a later part is newer.
+        let dir = tempfile::tempdir().unwrap();
+        let newer = in_parts("later", 3, JAN_3);
+        let day = "modified: 2026-01-03\n";
+        edited_since(dir.path(), &newer, (day, day));
+        let older = in_parts(&secret, 1, JAN_2);
+        let out = write(dir.path(), &older).unwrap();
+        assert_eq!(out.kept, [rel_key(&newer[0].rel)], "{out:?}");
+        assert!(!out.newer.is_empty() && out.withheld.is_empty(), "{out:?}");
+
+        // With nothing newer there: a note the person wrote in, then the very same words.
+        let dir = tempfile::tempdir().unwrap();
+        let day = "modified: 2026-01-02\n";
+        edited_since(dir.path(), &in_parts("first", 1, JAN_2), (day, day));
+        let out = write(dir.path(), &older).unwrap();
+        assert_eq!((out.kept.len(), out.withheld.len()), (1, 0), "{out:?}");
+        let (rel, text) = (&older[0].rel, older[0].text.as_bytes());
+        write_atomic(dir.path(), rel, text, Privacy::Normal).unwrap();
+        let out = write(dir.path(), &older).unwrap();
+        assert_eq!((out.unchanged, out.withheld.len()), (1, 0), "{out:?}");
     }
 }
