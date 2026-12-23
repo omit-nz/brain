@@ -1179,7 +1179,9 @@ impl Server {
                 e.downcast_ref::<Unresolved>()
                     .map_or_else(|| cut(&said, ERROR_BYTES), fenced)
             };
+            let is_updating = Cell::new(false);
             let updating = || {
+                is_updating.set(true);
                 Ok(crate::out::updating(&state.dirs, || {
                     left_stopped(&state.dirs, NO_RECORD)
                 }))
@@ -1215,9 +1217,10 @@ impl Server {
             if !set_up {
                 return out;
             }
-            let (reply, failed) = match &out {
-                Ok(text) => (text, false),
-                Err(text) => (text, true),
+            let (reply, came) = match &out {
+                Ok(text) if is_updating.get() => (text, calls::Came::Updating),
+                Ok(text) => (text, calls::Came::Answered),
+                Err(text) => (text, calls::Came::Failed),
             };
             state.records.record(
                 &state.dirs.data,
@@ -1225,7 +1228,7 @@ impl Server {
                 tool,
                 args,
                 reply,
-                failed,
+                came,
             );
             // After the record, which counts what the tool itself said.
             match state.brief() {

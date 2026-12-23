@@ -571,6 +571,37 @@ fn the_folder_and_days_of_a_refused_list_are_kept_as_their_length() {
     }
 }
 
+/// brain answers that it is updating before it looks at a folder or a day, so either may be
+/// anything, and that answer is no failure.
+#[test]
+fn the_folder_and_days_of_a_list_asked_while_brain_updates_are_kept_as_their_length() {
+    let h = one_note();
+    let made = h
+        .home
+        .path()
+        .join("data")
+        .join(brain_index::files::BRAIN_MADE);
+    let aside = made.with_extension("aside");
+    fs::rename(&made, &aside).unwrap();
+    let mut m = Mcp::start(&h);
+    let args = json!({"folder": "the ferret owes", "from": "gibbon words", "to": "marmot words",
+                      "month": "stoat words"});
+    let (said, err) = m.text("list_notes", args);
+    assert!(!err && said.contains("updat"), "{said}");
+    drop(m);
+    fs::rename(&aside, &made).unwrap();
+    let held = written(&h, 1);
+    let asked = &held[0]["args"];
+    assert_eq!(asked["folder"], "15 characters");
+    assert_eq!(asked["from"], "12 characters");
+    assert_eq!(asked["to"], "12 characters");
+    assert_eq!(asked["month"], "11 characters");
+    let kept = kept(&h);
+    for words in ["ferret", "gibbon", "marmot", "stoat"] {
+        assert!(!kept.contains(words), "{words} was kept");
+    }
+}
+
 /// With no index brain cannot say what is archived, and reading makes none.
 #[test]
 fn without_an_index_the_calls_wait_for_brains_record() {
