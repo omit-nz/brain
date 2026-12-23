@@ -2452,7 +2452,7 @@ fn learn(h: &Home, from: &Path, claude: &Claude) -> String {
 fn an_import_judges_only_the_memories_by_the_floors_of_their_projects() {
     let claude = Claude::new();
     // Its index alone: there is no memory in it to copy.
-    let bare = claude.memory("-bare-work", "- [fees](fees.md): fees\n");
+    let bare = claude.memory("-bare-work", "- fees\n");
     let held = memory_fact(&claude, "-retainers-work", "quokkamemory");
     let h = indexing(&[&bare, &held]);
     set(&h, bare.to_str().unwrap());

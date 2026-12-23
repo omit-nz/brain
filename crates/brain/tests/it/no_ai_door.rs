@@ -2811,39 +2811,6 @@ fn show_judges_a_copy_or_a_slip_by_its_post() {
     }
 }
 
-/// A memory index names its memories by title and summary: the entry of one that is tagged, or
-/// that cannot be read, is in no brief, however it is linked and wherever its lines run on.
-#[test]
-fn an_index_line_about_a_tagged_memory_is_in_no_brief() {
-    let claude = super::brief::Claude::new();
-    let index = format!(
-        "# Memory\n\n\
-         - [First {SECRET}](held.md): one {SECRET}\n  runs on {SECRET}\nand on {SECRET}\n\
-         - [plain](plain.md): the {PLAIN}\n\
-         - ahead {SECRET}\n  of its link [here](<a held.md>)\n    - under it {SECRET}\n\n  and after it {SECRET}\n\
-         - [escaped {SECRET}](./a%20held.md#part \"title\")\n\
-         - wiki {SECRET} [[held|its name]]\n\
-         - bare {SECRET}, in `held.md`.\n\
-         - [broken {SECRET}](broken.md)\n\
-         - [nowhere](nowhere.md): the peonylast\n\n\
-         A closing peonyword.\n"
-    );
-    let folder = claude.memory("-work", &index);
-    let put = |name: &str, text: &str| fs::write(folder.join(name), text).unwrap();
-    put("held.md", "---\ntags: [no-ai]\n---\nwords\n");
-    put("a held.md", "words #no-ai\n");
-    put("broken.md", "---\nname: broken\n");
-    put("plain.md", "words\n");
-    let h = super::brief::brain(&[&folder]);
-    let mut m = Mcp::through(&h, "antigravity", &[], &[]);
-    for brief in [session_start(&h, None), search(&mut m, PLAIN)] {
-        assert!(!brief.contains(SECRET), "{brief}");
-        for word in [PLAIN, "peonylast", "peonyword"] {
-            assert!(brief.contains(word), "{word}: {brief}");
-        }
-    }
-}
-
 /// An index left out because it says `no-ai`, or may, is said to be where every other is.
 #[test]
 fn an_index_left_out_for_its_tag_is_said_to_be() {
@@ -2919,242 +2886,204 @@ fn a_tagged_conversation_under_a_new_first_day_tags_the_note_of_the_old_one() {
     assert!(person(&h, &["search", SECRET]).contains("ai-history"));
 }
 
-/// The brief of a session shown one memory folder that holds `index` and each of `files`.
-fn briefed(index: &str, files: &[(&str, &str)]) -> (super::brief::Claude, Home, String) {
-    let claude = super::brief::Claude::new();
-    let folder = claude.memory("-work", index);
-    for (name, text) in files {
+/// The two briefs a tool may be given of `folder`'s index: a session's, and a first call's.
+fn briefs(folder: &Path) -> [String; 2] {
+    let h = super::brief::brain(&[folder]);
+    let mut m = Mcp::through(&h, "antigravity", &[], &[]);
+    [session_start(&h, None), search(&mut m, PLAIN)]
+}
+
+/// Asserts that each brief of `folder` says its index is left out, in the one line every such
+/// index has, and nothing of what the index or the folder holds.
+fn assert_left_out(folder: &Path, case: &str) {
+    let index = folder.join("MEMORY.md");
+    let line = format!(
+        "Memory index ({0}):\n{0} is left out: a memory beside it or one it points to says no-ai, or may.\n",
+        index.display()
+    );
+    for brief in briefs(folder) {
+        // JSON writes a line's end as two characters, and a backslash of a path as two.
+        let brief = brief.replace("\\n", "\n").replace("\\\\", "\\");
+        assert!(brief.contains(&line), "{case}: {brief}");
+        let rest = brief.replace(&line, "");
+        for word in [SECRET, "peonyentry", "quokka", "MEMORY.md"] {
+            assert!(!rest.contains(word), "{case}: {word}: {brief}");
+        }
+    }
+}
+
+/// One memory under an index's folder that says `no-ai`, or that cannot be read to tell, and the
+/// whole index is out of the brief, which says so in one line that is the same for each: it names
+/// no memory, and gives no title, place or count. Where none does, the index is given whole.
+#[test]
+fn an_index_is_in_no_brief_while_a_memory_under_its_folder_says_no_ai() {
+    let index = format!("- [{SECRET}](quokkaheld.md): why\n- [b](ok.md): the peonyentry\n");
+    let large = "words\n".repeat(400_000);
+    for (name, text) in [
+        ("quokkaheld.md", "---\ntags: [no-ai]\n---\nwords\n"),
+        ("quokkaheld.MD", "words #no-ai\n"),
+        ("quokkasub/deep/held.md", "words #no-ai\n"),
+        (".quokkahidden/held.md", "words #no-ai\n"),
+        ("quokkabroken.md", "---\nname: quokka\n"),
+        ("quokkalarge.md", &large),
+    ] {
+        let claude = super::brief::Claude::new();
+        let folder = claude.memory("-work", &index);
+        fs::write(folder.join("ok.md"), "words\n").unwrap();
+        for brief in briefs(&folder) {
+            assert!(brief.contains("peonyentry"), "{name}: {brief}");
+            assert!(brief.contains(SECRET), "{name}: {brief}");
+        }
         let at = folder.join(name);
         fs::create_dir_all(at.parent().unwrap()).unwrap();
         fs::write(at, text).unwrap();
-    }
-    let h = super::brief::brain(&[&folder]);
-    let brief = session_start(&h, None);
-    (claude, h, brief)
-}
-
-/// However an entry names a tagged memory, by its file's name in any place or dress, or by the
-/// name the memory gives itself, it is in no brief. An untagged one of a like name is.
-#[test]
-fn an_index_entry_is_left_out_however_it_names_a_tagged_memory() {
-    let held = "words #no-ai\n";
-    let files = [
-        ("held.md", held),
-        ("notes.mdc-rules.md", held),
-        ("feedback_claude.md_edits.md", held),
-        ("a_long_name.md", held),
-        ("sub/deep.md", held),
-        (
-            "feedback_x.md",
-            "---\nname: some-slug\ntags: [no-ai]\n---\nwords\n",
-        ),
-        ("feedback_y.md", "---\nname: \"other slug\"\nnever closed\n"),
-        ("feedback_held.md", "words\n"),
-        ("notes.md", "words\n"),
-        ("plain-slug.md", "words\n"),
-    ];
-    for entry in [
-        "[T](notes.mdc-rules.md)",
-        "[T](feedback_claude.md_edits.md)",
-        "see feedback_claude.md_edits.md",
-        "see **held.md**",
-        "see _held.md_",
-        "see ~~***held.md***~~",
-        "see HELD.MD.",
-        "[T](a\\_long\\_name.md)",
-        "[[some-slug]]",
-        "[[Some Slug|T]]",
-        "[[sub/deep]]",
-        "[T](some-slug)",
-        "[[other-slug]]",
-        "see /home/riley/.claude/projects/p/memory/held.md",
-        "see memory/held.md",
-        "see memory\\\\held.md",
-        "see deep.md",
-    ] {
-        let index = format!("- the {PLAIN}\n- {entry}: the {SECRET}\n");
-        let (_claude, _h, brief) = briefed(&index, &files);
-        assert!(
-            brief.contains(PLAIN) && !brief.contains(SECRET),
-            "{entry}: {brief}"
-        );
-    }
-    for entry in [
-        "[T](feedback_held.md)",
-        "see **notes.md**",
-        "[[plain-slug]]",
-        "all *.md files",
-        "[T](https://example.com/some.md)",
-    ] {
-        let (_claude, _h, brief) = briefed(&format!("- {entry}: the {PLAIN}\n"), &files);
-        assert!(brief.contains(PLAIN), "{entry}: {brief}");
+        assert_left_out(&folder, name);
     }
 }
 
-/// A line indented by a tab is under the entry above it as Markdown has it, and a definition
-/// that names a tagged memory leaves the index out wherever it stands.
-#[test]
-fn what_belongs_to_a_left_out_entry_goes_with_it() {
-    let files = [("held.md", "words #no-ai\n")];
-    let index = format!(
-        "- the {PLAIN}\n- {SECRET}\n  - [x](held.md)\n\t- detail {SECRET}\n- the peonylast\n"
-    );
-    let (_claude, _h, brief) = briefed(&index, &files);
-    assert!(
-        brief.contains(PLAIN) && brief.contains("peonylast"),
-        "{brief}"
-    );
-    assert!(!brief.contains(SECRET), "{brief}");
-    for definition in [
-        "  [s]: held.md",
-        "> [s]: <held.md> 'T'",
-        "- > [s]:\n  held.md",
-    ] {
-        let index = format!("- [The {SECRET}][s]: summary\n- plain\n\n{definition}\n");
-        let (_claude, _h, brief) = briefed(&index, &files);
-        assert!(!brief.contains(SECRET), "{definition}: {brief}");
-    }
-}
-
-/// An index cut to fit that also lost an entry does not send its reader to the file, which still
-/// holds it: it says how many are not shown. One that lost none names the file as ever.
-#[test]
-fn a_cut_index_that_lost_an_entry_does_not_point_at_its_file() {
-    let long = "- one line of many, long enough to add up\n".repeat(400);
-    for (tag, lost) in [("words #no-ai\n", true), ("words\n", false)] {
-        let index = format!("- [x](held.md): the {SECRET}\n{long}");
-        let (_claude, _h, brief) = briefed(&index, &[("held.md", tag)]);
-        assert_eq!(brief.contains(SECRET), !lost, "{brief}");
-        assert_eq!(brief.contains("more entries: read "), !lost, "{brief}");
-        assert_eq!(brief.contains("more entries not shown"), lost, "{brief}");
-    }
-}
-
-/// An entry is left out by a tagged memory's name with no link, by a link with a title or an
-/// extension, in a script with no spaces, and by the name in a memory too large to read whole.
-#[test]
-fn a_tagged_memory_is_known_by_each_name_it_has() {
-    let large = format!("---\nname: large-slug\n---\n{}", "words\n".repeat(400_000));
-    let files = [
-        (
-            "feedback_x.md",
-            "---\nname: some-slug\ntitle: Exit terms # ours\ntags: [no-ai]\n---\nwords\n",
-        ),
-        ("fees.md", "words #no-ai\n"),
-        ("held.md", "words #no-ai\n"),
-        ("feedback_y.md", large.as_str()),
-    ];
-    for entry in [
-        "[T](some-slug \"tooltip\")",
-        "[T](<some-slug> 'tooltip')",
-        "[[some-slug.md]]",
-        "see feedback_x",
-        "see _feedback_x_",
-        "see feedback x",
-        "Exit terms",
-        "\u{8a73}\u{7d30}\u{306f}held.md\u{3092}\u{53c2}\u{7167}",
-        "[[large-slug]]",
-        "see large-slug",
-        "Fees",
-        "see `fees`",
-    ] {
-        let index = format!("- the {PLAIN}\n- {entry}: the {SECRET}\n");
-        let (_claude, _h, brief) = briefed(&index, &files);
-        assert!(
-            brief.contains(PLAIN) && !brief.contains(SECRET),
-            "{entry}: {brief}"
-        );
-    }
-}
-
-/// An entry that names no tagged memory stays, whatever words of a tagged one's name it uses and
-/// however far its own words run on to another file's.
-#[test]
-fn an_entry_that_names_no_tagged_memory_stays() {
-    let files = [
-        ("feedback_x.md", "words #no-ai\n"),
-        ("fees.md", "words #no-ai\n"),
-        ("held.md", "words #no-ai\n"),
-        ("ok.md", "words\n"),
-    ];
-    let long = "plain words ".repeat(30);
-    for entry in [
-        format!("[a](ok.md): {long} CLAUDE.md"),
-        format!("[a](ok.md): a \"quote\" | and {long}\t'more' CLAUDE.md"),
-        "[a](ok.md) the firm held its fees down".to_string(),
-        "[[ok]]: fees are paid monthly".to_string(),
-        "my_feedback_x_log and feedback_xy".to_string(),
-    ] {
-        let (_claude, _h, brief) = briefed(&format!("- {entry} the {PLAIN}\n"), &files);
-        assert!(brief.contains(PLAIN), "{entry}: {brief}");
-    }
-}
-
-/// A tagged memory in a hidden folder, or in one a link leads to, is known as any other, and a
-/// link back to a folder above is walked once.
+/// A link under the folder is followed, to a folder or a file, and one that leads nowhere or back
+/// to itself cannot be told. A link to a folder above is walked once.
 #[cfg(unix)]
 #[test]
-fn a_tagged_memory_in_a_hidden_or_linked_folder_is_known() {
+fn an_index_is_in_no_brief_while_a_link_under_its_folder_may_lead_to_no_ai() {
     use std::os::unix::fs::symlink;
     let away = tempfile::tempdir().unwrap();
-    fs::write(away.path().join("away.md"), "words #no-ai\n").unwrap();
-    for entry in ["[[held]]", "see held.md", "[[away]]", "see away.md"] {
-        let claude = super::brief::Claude::new();
-        let folder = claude.memory("-work", &format!("- the {PLAIN}\n- {entry} {SECRET}\n"));
-        fs::create_dir(folder.join(".archive")).unwrap();
-        fs::write(folder.join(".archive/held.md"), "words #no-ai\n").unwrap();
-        symlink(away.path(), folder.join("shared")).unwrap();
-        symlink(&folder, folder.join("again")).unwrap();
-        let brief = session_start(&super::brief::brain(&[&folder]), None);
-        assert!(
-            brief.contains(PLAIN) && !brief.contains(SECRET),
-            "{entry}: {brief}"
-        );
-    }
-}
-
-/// The words an entry puts apart from the memory's name go with it: a title on the line before, in
-/// the entry above or in a heading, and one a definition further on completes. Entries that lead
-/// to other notes stay, though the one they stand under goes.
-#[test]
-fn a_title_apart_from_its_memorys_name_goes_with_it() {
-    let files = [("held.md", "words #no-ai\n"), ("ok.md", "words\n")];
-    for index in [
-        "- [SECRET][s]: summary\n- plain\n\n1. [s]: held.md\n",
-        "- [SECRET][a long\nlabel]: x\n- plain\n\n[a long\nlabel]: held.md\n",
-        "- SECRET agreed in\n2024. Detail in held.md\n",
-        "- SECRET agreed in\n*held.md* says more\n",
-        "- SECRET: summary\n  - source: held.md\n",
-        "- SECRET: summary\n  - source: held.md\n  - they leave SECRET\n",
-        "## SECRET\nsource: held.md\n\nmore SECRET\n",
-        "## SECRET\n\n- source: held.md\n- more SECRET\n",
-        "SECRET\n------\n\nsource: held.md\n",
-        "- SECRET\n  - source: held.md\n  - [b](ok.md): the PLAIN\n",
-        "# SECRET\n- [x](held.md)\n- plain words\n- [b](ok.md): the PLAIN\n",
-        "1. [b](ok.md): the PLAIN\n   - sub\n2. SECRET held.md\n3. [b](ok.md): the PLAIN\n",
-        "- [b](ok.md): the PLAIN\n - SECRET held.md\n",
+    fs::create_dir(away.path().join("held")).unwrap();
+    fs::write(away.path().join("held/quokkaheld.md"), "words #no-ai\n").unwrap();
+    fs::create_dir(away.path().join("open")).unwrap();
+    fs::write(away.path().join("open/ok.md"), "words\n").unwrap();
+    for (name, to, held) in [
+        ("shared", "held", true),
+        ("quokkalink.md", "held/quokkaheld.md", true),
+        ("quokkagone.md", "nowhere.md", true),
+        ("quokkaloop", "LOOP", true),
+        ("shared", "open", false),
+        ("again", "UP", false),
     ] {
-        let stays = index.contains("PLAIN");
-        let index = index.replace("SECRET", SECRET).replace("PLAIN", PLAIN);
-        let (_claude, _h, brief) = briefed(&index, &files);
-        assert!(!brief.contains(SECRET), "{index}: {brief}");
-        assert_eq!(brief.contains(PLAIN), stays, "{index}: {brief}");
+        let claude = super::brief::Claude::new();
+        let folder = claude.memory("-work", "- [b](ok.md): the peonyentry\n");
+        let to = match to {
+            "LOOP" => folder.join(name),
+            "UP" => folder.clone(),
+            to => away.path().join(to),
+        };
+        symlink(to, folder.join(name)).unwrap();
+        if held {
+            assert_left_out(&folder, name);
+        } else {
+            for brief in briefs(&folder) {
+                assert!(brief.contains("peonyentry"), "{name}: {brief}");
+            }
+        }
     }
 }
 
-/// An index whose folders cannot all be looked at is left out, and that is said.
+/// A folder that cannot be listed may hold a memory that says `no-ai`.
 #[cfg(unix)]
 #[test]
-fn an_index_whose_folders_cannot_all_be_looked_at_is_left_out_and_said_to_be() {
+fn an_index_is_in_no_brief_while_a_folder_under_its_own_cannot_be_listed() {
     let claude = super::brief::Claude::new();
-    let folder = claude.memory("-work", &format!("- the {SECRET}\n"));
-    let at = folder.join("loop");
-    std::os::unix::fs::symlink(&at, &at).unwrap();
-    let h = super::brief::brain(&[&folder]);
-    let mut c = h.brain();
-    let out = c.args(["hook", "session-start"]);
-    let out = out.write_stdin(r#"{"source":"startup"}"#).output().unwrap();
-    assert!(out.stdout.is_empty(), "{out:?}");
-    let told = String::from_utf8_lossy(&out.stderr);
-    assert!(told.contains("cannot all be looked at"), "{told}");
+    let folder = claude.memory("-work", "- [b](ok.md): the peonyentry\n");
+    let sub = folder.join("quokkasub");
+    fs::create_dir(&sub).unwrap();
+    // Root lists any folder, so it says nothing there.
+    let Some(_shut) = Shut::new(&sub, 0o000) else {
+        return;
+    };
+    assert_left_out(&folder, "shut");
+}
+
+/// Nor is a folder of more files than a brief waits for walked to its end.
+#[test]
+fn an_index_is_in_no_brief_while_its_folder_is_too_large_to_walk() {
+    let claude = super::brief::Claude::new();
+    let folder = claude.memory("-work", "- [b](ok.md): the peonyentry\n");
+    let sub = folder.join("quokkasub");
+    fs::create_dir(&sub).unwrap();
+    for n in 0..20_000 {
+        fs::File::create(sub.join(format!("{n}"))).unwrap();
+    }
+    assert_left_out(&folder, "large");
+}
+
+/// A folder beside an index's own holding `held.md`, tagged, and `open.md`, and an index whose
+/// one entry says `entry`, with `AWAY` for that folder.
+fn pointing(entry: &str) -> (tempfile::TempDir, super::brief::Claude, std::path::PathBuf) {
+    let away = tempfile::tempdir().unwrap();
+    fs::write(away.path().join("held.md"), "words #no-ai\n").unwrap();
+    fs::write(away.path().join("open.md"), "words\n").unwrap();
+    let claude = super::brief::Claude::new();
+    let folder = claude.memory("-work", "");
+    fs::create_dir(folder.join("sub")).unwrap();
+    fs::write(
+        folder.join("sub/ok_1.md"),
+        "---\nname: ok-slug\n---\nwords\n",
+    )
+    .unwrap();
+    let entry = entry.replace("AWAY", away.path().to_str().unwrap());
+    let index = format!("- the peonyentry\n- {entry}\n");
+    fs::write(folder.join("MEMORY.md"), index).unwrap();
+    (away, claude, folder)
+}
+
+#[test]
+fn an_index_that_links_to_a_tagged_file_outside_its_folder_is_in_no_brief() {
+    let (_away, _claude, folder) = pointing("[x](AWAY/held.md)");
+    assert_left_out(&folder, "tagged");
+}
+
+#[test]
+fn an_index_that_links_to_an_untagged_file_outside_its_folder_is_in_no_brief() {
+    let (_away, _claude, folder) = pointing("[x](AWAY/open.md)");
+    assert_left_out(&folder, "untagged");
+}
+
+#[test]
+fn an_index_with_a_link_that_leads_nowhere_is_in_no_brief() {
+    let (_away, _claude, folder) = pointing("[x](nowhere.md)");
+    assert_left_out(&folder, "nowhere");
+}
+
+/// Each way an index points outside its folder, or may: a link of any form, a web address, and a
+/// path to a note in plain words.
+#[test]
+fn an_index_that_points_outside_its_folder_in_any_way_is_in_no_brief() {
+    for entry in [
+        "[x][s]\n\n[s]: AWAY/open.md",
+        "[[quokkagone]]",
+        "[x](<AWAY/open.md> 'title')",
+        "https://example.com/a",
+        "see www.example.com",
+        "<a href='x'>x</a>",
+        "see AWAY/open.md",
+        "see **../quokka/open.md**, then",
+        "see ~/open.md",
+        "see ~/my notes/open.md",
+        "see ~/my open.md",
+        "see ..%2Fopen.md",
+    ] {
+        let (_away, _claude, folder) = pointing(entry);
+        assert_left_out(&folder, entry);
+    }
+}
+
+/// What stays under the folder is no pointing outside, nor are words that only look like a path.
+#[test]
+fn an_index_that_points_only_under_its_folder_is_given_whole() {
+    for entry in [
+        "[x](sub/ok_1.md): words",
+        "[x](./sub/ok_1.md#part \"title\")",
+        "[x](sub/ok\\_1.md)",
+        "[x](#part) and [y](sub)",
+        "[[ok_1]]: words",
+        "[[ok-slug|words]] and [[sub/ok_1]]",
+        "see sub/ok_1.md.",
+        "see `CLAUDE.md` and/or 24/7, ~20 or /review",
+        "[ ] a task",
+    ] {
+        let (_away, _claude, folder) = pointing(entry);
+        for brief in briefs(&folder) {
+            assert!(brief.contains("peonyentry"), "{entry}: {brief}");
+        }
+    }
 }

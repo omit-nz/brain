@@ -492,11 +492,7 @@ fn a_memory_index_inside_the_vault_is_held_to_the_floor_of_its_folder() {
     let h = firm();
     let memory = h.vault.path().join("retainers/memory");
     fs::create_dir_all(&memory).unwrap();
-    fs::write(
-        memory.join("MEMORY.md"),
-        "- [wombat](wombat.md): the merger\n",
-    )
-    .unwrap();
+    fs::write(memory.join("MEMORY.md"), "- wombat: the merger\n").unwrap();
     let list = json!([memory]).to_string();
     configure(&h, &format!("[session]\nindexes = {list}"));
     let (low, high) = seats(&h);
@@ -522,11 +518,7 @@ fn a_memory_index_listed_through_a_link_into_the_vault_is_held_to_the_floor_of_i
     let h = firm();
     let memory = h.vault.path().join("suppliers/memory");
     fs::create_dir_all(&memory).unwrap();
-    fs::write(
-        memory.join("MEMORY.md"),
-        "- [wombat](wombat.md): the merger\n",
-    )
-    .unwrap();
+    fs::write(memory.join("MEMORY.md"), "- wombat: the merger\n").unwrap();
     let alias = tempfile::tempdir().unwrap();
     let notes = alias.path().join("notes");
     std::os::unix::fs::symlink(h.vault.path(), &notes).unwrap();
@@ -663,11 +655,7 @@ fn a_write_into_a_vault_the_index_does_not_hold_is_not_quoted() {
     fs::write(&path, config).unwrap();
     let memory = other.join("memory");
     fs::create_dir_all(&memory).unwrap();
-    fs::write(
-        memory.join("MEMORY.md"),
-        "- [wombat](wombat.md): the merger\n",
-    )
-    .unwrap();
+    fs::write(memory.join("MEMORY.md"), "- wombat: the merger\n").unwrap();
     let list = json!([memory]).to_string();
     configure(&h, &format!("[session]\nindexes = {list}"));
     let start = started(&h, &low);
@@ -788,10 +776,7 @@ fn a_seat_that_meets_every_floor_imports_and_one_below_does_not() {
 fn a_memory_index_in_a_folder_the_vault_walk_passes_over_has_a_floor_of_its_own() {
     for rel in [".claude/memory", "_memory", "suppliers/_desk/memory"] {
         let h = firm();
-        h.put(
-            &format!("{rel}/MEMORY.md"),
-            "- [wombat](wombat.md): the merger\n",
-        );
+        h.put(&format!("{rel}/MEMORY.md"), "- wombat: the merger\n");
         let memory = h.vault.path().canonicalize().unwrap().join(rel);
         let path = memory.to_str().unwrap();
         configure(&h, &format!("[session]\nindexes = {}", json!([memory])));
@@ -826,7 +811,7 @@ fn a_memory_index_in_a_folder_the_vault_walk_passes_over_has_a_floor_of_its_own(
 #[test]
 fn a_memory_index_the_walk_passes_over_is_still_held_to_the_vaults_own_floor() {
     let h = firm();
-    h.put("_memory/MEMORY.md", "- [wombat](wombat.md): the merger\n");
+    h.put("_memory/MEMORY.md", "- wombat: the merger\n");
     let memory = h.vault.path().canonicalize().unwrap().join("_memory");
     configure(&h, &format!("[session]\nindexes = {}", json!([memory])));
     let (low, high) = seats(&h);
