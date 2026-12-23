@@ -317,7 +317,11 @@ impl Turn {
         store
             .set_meta(OPEN, &format!("{OPENED}{about}"))
             .context(busy)?;
-        drop_request(dirs)?;
+        if let Err(e) = drop_request(dirs) {
+            // No window opens at this look, so none is on record as open.
+            store.set_meta(OPEN, "")?;
+            return Err(e);
+        }
         let (tx, answer) = mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(dialog::ask(&Ask::Confirm {

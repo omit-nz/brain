@@ -992,3 +992,44 @@ fn a_result_kept_while_another_is_shown_is_said_next() {
     let status = typed_status(&h);
     assert!(status.contains(NOT_OPENED), "{status}");
 }
+
+/// A request that cannot be removed opens no window, and none is said to have been open.
+#[cfg(unix)]
+#[test]
+fn a_request_that_cannot_be_removed_marks_no_window_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = lost();
+    let stub = window(&h, "exit 1");
+    let d = asking(&h, &stub);
+    assert!(piped(&h, &[("BRAIN_TEST_DIALOG", &stub)]).status.success());
+    until(
+        "the no to be kept",
+        || left_said(&h).is_some(),
+        || d.stderr(),
+    );
+    drop(d);
+    let shut = request(&h).join("shut");
+    fs::create_dir_all(&shut).unwrap();
+    fs::write(shut.join("file"), "").unwrap();
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+    // One look only, so what it left is read with no other under way.
+    let once = [("BRAIN_TEST_REQUEST_EVERY_MS", "600000")];
+    let d = asking_with(&h, &stub, &once);
+    until(
+        "the look to fail",
+        || d.stderr().contains("ermission denied"),
+        || d.stderr(),
+    );
+    let open = brain_index::store::Store::open(&h.home.path().join("data"))
+        .unwrap()
+        .meta("fence_loss.open")
+        .unwrap();
+    drop(d);
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_dir_all(request(&h)).unwrap();
+    assert_eq!(open.unwrap_or_default(), "", "marked open with no window");
+    assert_eq!(shown(&h).len(), 1, "a window opened");
+    let _d = asking(&h, &stub);
+    let status = typed_status(&h);
+    assert!(status.contains(SAID_NO), "{status}");
+}
