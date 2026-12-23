@@ -2,7 +2,7 @@
 
 For power users and scripts. Nobody needs one to use brain day to day.
 
-- `brain setup`: set brain up, taking the defaults, or `--guided` to be asked. On a brain already set up it restarts a running daemon and starts none. From the next release, `--guided` and a bare `brain setup` run in a terminal end in `brain import guided`, and `--auto` (or a run from a script) prints the line that runs it later; it also says whether Codex is on the PATH and prints the whole command that connects it, and when it asks (`--guided`, or a bare `brain setup` in a terminal) it offers to run it.
+- `brain setup`: set brain up, taking the defaults, or `--guided` to be asked. On a brain already set up it restarts a running daemon and starts none. From the next release, `--guided` and a bare `brain setup` run in a terminal end in `brain import guided`, and `--auto` (or a run from a script) prints the line that runs it later; it also says whether Codex is on the PATH and prints the whole command that connects it, and when it asks (`--guided`, or a bare `brain setup` in a terminal) it offers to run it: Enter is a yes, or a no where Codex already has a `brain` entry the command would replace, which the question says. A Codex already connected as the command would leave it is not asked about.
 - `brain init`, `brain status`, `brain update`: set up over an empty folder or one of brain's own notes, see what the index holds, install the newest signed release.
 - `brain start`, `brain stop`, `brain daemon`: keep the index up to date at every login or in a terminal.
 - `brain share <folder>`, `brain share off`: ask to share one folder of your notes, which a system window asks you to confirm (macOS only at first), or share nothing again, at once.

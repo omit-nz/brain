@@ -293,15 +293,8 @@ pub fn codex(
     let caller = pin(dirs, tool, seat, "brain connect codex")?;
     let registered = register("codex", &[], caller.id(), |add| {
         add.arg("brain");
-        for place in places() {
+        for place in codex_places(caller.id()) {
             add.args(["--env", &place]);
-        }
-        // Codex starts a server with few of its variables, and an id is good only on the folder
-        // the server is told it runs on.
-        if let Some(home) = caller.id().and(std::env::var("CODEX_HOME").ok())
-            && !home.is_empty()
-        {
-            add.args(["--env", &format!("CODEX_HOME={home}")]);
         }
         add.arg("--").arg(&exe);
         serve(add, "other", name, caller.id());
@@ -328,20 +321,117 @@ pub fn codex(
     Ok(())
 }
 
+/// The variables a Codex entry carries. Codex starts a server with few of its variables, and an id
+/// is good only on the folder the server is told it runs on.
+fn codex_places(caller: Option<&str>) -> Vec<String> {
+    let home = caller.and(std::env::var("CODEX_HOME").ok());
+    let home = home.filter(|h| !h.is_empty());
+    let home = home.map(|h| format!("CODEX_HOME={h}"));
+    places().into_iter().chain(home).collect()
+}
+
+/// What Codex's own config holds under brain's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodexEntry {
+    Missing,
+    /// Made by hand, or by a connect that set it another way: a plain connect would change it.
+    Other,
+    /// As a plain `brain connect codex` would leave it, its instructions and hooks too.
+    Connected,
+}
+
+pub fn codex_entry(dirs: &Dirs) -> CodexEntry {
+    let Ok(home) = crate::codex_agents::home() else {
+        return CodexEntry::Missing;
+    };
+    let config = std::fs::read_to_string(home.join("config.toml")).ok();
+    let config = config.and_then(|t| t.trim_start_matches('\u{feff}').parse::<toml::Table>().ok());
+    let entry = config
+        .as_ref()
+        .and_then(|c| c.get("mcp_servers")?.get("brain"));
+    match entry {
+        None => CodexEntry::Missing,
+        Some(entry) if codex_as_set(dirs, &home, entry) == Some(true) => CodexEntry::Connected,
+        Some(_) => CodexEntry::Other,
+    }
+}
+
+/// Whether a plain connect would leave `entry`, brain's instructions and its hooks as they are,
+/// but for the id a pinned one is given anew. `None` where brain cannot tell.
+fn codex_as_set(dirs: &Dirs, home: &Path, entry: &toml::Value) -> Option<bool> {
+    let exe = installed(dirs).ok()?;
+    let args: Vec<&str> = match entry.get("args") {
+        Some(args) => args
+            .as_array()?
+            .iter()
+            .map(|a| a.as_str())
+            .collect::<Option<_>>()?,
+        None => Vec::new(),
+    };
+    let caller = args
+        .iter()
+        .position(|a| *a == "--caller")
+        .and_then(|at| args.get(at + 1).copied());
+    let seated = match caller {
+        Some(id) if floors_enabled() => {
+            let row = Store::open(&dirs.data).ok()?.caller(id).ok()??;
+            !row.revoked && row.sits_on(home)
+        }
+        caller => caller.is_none() && !floors_enabled(),
+    };
+    let mut ours = Command::new(&exe);
+    serve(&mut ours, "other", None, caller);
+    let env: BTreeSet<String> = match entry.get("env") {
+        Some(env) => env
+            .as_table()?
+            .iter()
+            .map(|(name, value)| Some(format!("{name}={}", value.as_str()?)))
+            .collect::<Option<_>>()?,
+        None => BTreeSet::new(),
+    };
+    Some(
+        seated
+            && entry.get("command")?.as_str()? == exe.to_str()?
+            && ours.get_args().eq(args.iter().map(std::ffi::OsStr::new))
+            && env == codex_places(caller).into_iter().collect()
+            && entry.get("enabled").and_then(toml::Value::as_bool) != Some(false)
+            && crate::codex_agents::connected()
+            && codex_hooks_as_set(&exe, home, caller)?,
+    )
+}
+
+/// Whether a connect would leave Codex's `hooks.json` as it is: it holds brain's two hooks
+/// already, or it is a file brain leaves alone.
+fn codex_hooks_as_set(exe: &Path, home: &Path, caller: Option<&str>) -> Option<bool> {
+    let file = home.join("hooks.json");
+    if is_link(home) || is_link(&file) {
+        return Some(true);
+    }
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) => return Some(e.kind() != std::io::ErrorKind::NotFound),
+    };
+    let (start, prompt) = codex_hook_commands(exe, caller).ok()?;
+    let Some(merged) = merge_codex_hooks(Some(&text), &start, &prompt, floors_enabled()) else {
+        return Some(true);
+    };
+    let read = |t: &str| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok();
+    Some(read(&merged) == read(&text))
+}
+
+/// The commands Codex runs at session start and at each prompt.
+fn codex_hook_commands(exe: &Path, caller: Option<&str>) -> anyhow::Result<(String, String)> {
+    let path = plugin::quotable(exe)?;
+    let windows = std::env::consts::FAMILY == "windows";
+    let command = |point| hook_command(path, point, windows, caller);
+    Ok((command("session-start"), command("prompt")))
+}
+
 /// Brain's hooks in `$CODEX_HOME/hooks.json`, the rest of the file as it was. Codex has no command
 /// to add one, and skips a hook until the person trusts it in `/hooks`. A file brain cannot read
 /// as Codex's hooks is left alone, and said.
 fn codex_hooks(exe: &Path, caller: Option<&str>) -> anyhow::Result<()> {
-    let command = |point: &str| -> anyhow::Result<String> {
-        let path = plugin::quotable(exe)?;
-        Ok(hook_command(
-            path,
-            point,
-            std::env::consts::FAMILY == "windows",
-            caller,
-        ))
-    };
-    let (start, prompt) = (command("session-start")?, command("prompt")?);
+    let (start, prompt) = codex_hook_commands(exe, caller)?;
     knows_hooks(exe)?;
     let home = crate::codex_agents::home()?;
     let file = home.join("hooks.json");

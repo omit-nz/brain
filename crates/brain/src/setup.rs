@@ -15,7 +15,7 @@ use brain_platform::fs::{Lock, create_dir_private, is_link};
 
 use crate::cli::{self, Switch};
 use crate::config::{Config, REVIEW_RANGE, review_range};
-use crate::connect;
+use crate::connect::{self, CodexEntry};
 use crate::daemon::writer_lock;
 use crate::import::{self, guided};
 use crate::offer;
@@ -183,21 +183,26 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     let at_terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let interactive = guided || (!args.auto && at_terminal);
     // Connecting writes into Codex's own folder, so it is only ever done by an answer to this
-    // question. Enter takes the default, which is on, shown as [on] in the question, like the
-    // Antigravity prompt; no more input connects nothing.
-    let codex = brain_platform::process::found("codex").is_some();
-    let connect_codex = match codex && interactive {
-        true => {
+    // question, as the Antigravity one is: Enter takes the default shown, which is on, or off over
+    // a `brain` entry connecting would replace. One already as a connect would leave it is not
+    // asked about, and no more input connects nothing.
+    let codex = brain_platform::process::found("codex").map(|_| connect::codex_entry(dirs));
+    let connect_codex = match codex {
+        Some(entry) if interactive && entry != CodexEntry::Connected => {
+            let held = entry == CodexEntry::Other;
             let asked = format!(
-                "Connect Codex to brain? It runs {}",
+                "Connect Codex to brain{}? It runs {}",
+                if held {
+                    " (replaces your existing brain entry)"
+                } else {
+                    ""
+                },
                 guided::this_brain("connect codex")
             );
-            matches!(
-                ask_switch(&asked, true, Some(Switch::On))?,
-                Some(Switch::On)
-            )
+            let on_enter = if held { Switch::Off } else { Switch::On };
+            matches!(ask_switch(&asked, !held, Some(on_enter))?, Some(Switch::On))
         }
-        false => false,
+        _ => false,
     };
 
     create_dir_private(&dirs.data)?;
@@ -327,20 +332,21 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         }
     }
     let hint = guided::this_brain("connect codex");
-    if !codex {
-        println!(
-            "{}",
-            terminal(&format!(
+    if !connect_codex {
+        let line = match codex {
+            None => format!(
                 "Codex is not on this computer's PATH; once it is, run {hint} to connect it."
-            ))
-        );
-    } else if !connect_codex {
-        println!(
-            "{}",
-            terminal(&format!(
-                "To connect Codex, run {hint}, then start a new session."
-            ))
-        );
+            ),
+            Some(CodexEntry::Missing) => {
+                format!("To connect Codex, run {hint}, then start a new session.")
+            }
+            Some(CodexEntry::Other) => format!(
+                "Codex has a brain entry of its own. To replace it, run {hint}, then start a new \
+                 session."
+            ),
+            Some(CodexEntry::Connected) => "Codex is already connected to brain.".into(),
+        };
+        println!("{}", terminal(&line));
     } else if let Err(e) = connect::codex(dirs, None, &[], &connect::Seat::default()) {
         eprintln!("{}", terminal(&format!("Codex was not connected: {e:#}")));
         println!("{}", terminal(&format!("To connect Codex, run {hint}.")));

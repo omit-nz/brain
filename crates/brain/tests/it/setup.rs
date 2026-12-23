@@ -1655,11 +1655,20 @@ fn auto_setup_with_codex_on_path_prints_the_command_and_runs_nothing() {
 /// `typed` typed into it: what the terminal showed, and the calls `codex` got.
 #[cfg(unix)]
 fn bare_setup_at_a_terminal(h: &Home, typed: &str) -> (String, Vec<String>) {
+    super::connect::install(h);
+    bare_setup_with_codex(h, &super::connect::stub("codex"), typed)
+}
+
+/// `bare_setup_at_a_terminal`, with a `codex` and an install made before.
+#[cfg(unix)]
+fn bare_setup_with_codex(
+    h: &Home,
+    codex: &tempfile::TempDir,
+    typed: &str,
+) -> (String, Vec<String>) {
     use rustix::fs::{Mode, OFlags};
     use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 
-    super::connect::install(h);
-    let codex = super::connect::stub("codex");
     let old = std::env::var_os("PATH").unwrap();
     let path = std::iter::once(codex.path().to_path_buf()).chain(std::env::split_paths(&old));
 
@@ -1734,4 +1743,119 @@ fn enter_at_the_codex_question_takes_the_default_and_connects_it() {
     assert!(said.contains(&asked), "{said}");
     let adds = calls.iter().filter(|c| c.starts_with("mcp add")).count();
     assert_eq!(adds, 1, "{calls:?}\n{said}");
+}
+
+/// Codex's `config.toml` with `entry` as its brain server, and the file.
+#[cfg(unix)]
+fn codex_holds(h: &Home, entry: toml::Table) -> PathBuf {
+    let file = h.user.path().join(".codex/config.toml");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let servers = toml::Table::from_iter([("brain".to_string(), entry.into())]);
+    let config = toml::Table::from_iter([("mcp_servers".to_string(), servers.into())]);
+    fs::write(&file, config.to_string()).unwrap();
+    file
+}
+
+/// `brain connect codex` with `more`, and Codex's config as the `mcp add` it ran leaves it.
+#[cfg(unix)]
+fn codex_connected(h: &Home, more: &[&str]) -> tempfile::TempDir {
+    super::connect::install(h);
+    let codex = super::connect::stub("codex");
+    let out = h
+        .command()
+        .env("PATH", codex.path())
+        .args(["connect", "codex"])
+        .args(more)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let calls = super::connect::calls(codex.path());
+    let add = calls.iter().find(|c| c.starts_with("mcp add")).unwrap();
+    let (flags, run) = add.split_once(" -- ").unwrap();
+    let env = flags.split(" --env ").skip(1).map(|e| {
+        let (name, value) = e.split_once('=').unwrap();
+        (name.to_string(), value.into())
+    });
+    let mut run = run.split(' ').map(toml::Value::from);
+    let entry = toml::Table::from_iter([
+        ("command".to_string(), run.next().unwrap()),
+        ("args".to_string(), run.collect::<Vec<_>>().into()),
+        ("env".to_string(), env.collect::<toml::Table>().into()),
+    ]);
+    codex_holds(h, entry);
+    fs::remove_file(codex.path().join("calls")).unwrap();
+    codex
+}
+
+/// How a Codex came to hold a `brain` entry, and what sets a home up so.
+#[cfg(unix)]
+type Case<'a> = (&'a str, &'a dyn Fn(&Home) -> tempfile::TempDir);
+
+/// Over a `brain` entry connecting would change, the question says so and Enter leaves it: one
+/// made by hand, one connected under a name, one turned off, and one whose hooks are gone.
+#[cfg(unix)]
+#[test]
+fn enter_leaves_a_codex_entry_connecting_would_replace() {
+    let by_hand = |h: &Home| {
+        super::connect::install(h);
+        codex_holds(h, toml::toml! { command = "mine" });
+        super::connect::stub("codex")
+    };
+    let named = |h: &Home| codex_connected(h, &["--as", "work"]);
+    let off = |h: &Home| {
+        let codex = codex_connected(h, &[]);
+        let file = h.user.path().join(".codex/config.toml");
+        let mut held: toml::Table = fs::read_to_string(&file).unwrap().parse().unwrap();
+        let entry = held["mcp_servers"]["brain"].as_table_mut().unwrap();
+        entry.insert("enabled".into(), false.into());
+        fs::write(&file, held.to_string()).unwrap();
+        codex
+    };
+    let no_hooks = |h: &Home| {
+        let codex = codex_connected(h, &[]);
+        fs::remove_file(h.user.path().join(".codex/hooks.json")).unwrap();
+        codex
+    };
+    let cases: [Case; 4] = [
+        ("by hand", &by_hand),
+        ("named", &named),
+        ("off", &off),
+        ("no hooks", &no_hooks),
+    ];
+    let asked = format!(
+        "Connect Codex to brain (replaces your existing brain entry)? It runs {} (on/off) [off]: ",
+        this_brain("connect codex")
+    );
+    for (case, held) in cases {
+        let h = Home::new();
+        let codex = held(&h);
+        let (said, calls) = bare_setup_with_codex(&h, &codex, &format!("\n{ENTERS}"));
+        assert!(said.contains(&asked), "{case}: {said}");
+        assert!(said.contains("To replace it, run "), "{case}: {said}");
+        assert_eq!(calls, Vec::<String>::new(), "{case}: {said}");
+        // Asked for in so many words, it is replaced.
+        let (said, calls) = bare_setup_with_codex(&h, &codex, &format!("on\n{ENTERS}"));
+        let adds = calls.iter().filter(|c| c.starts_with("mcp add")).count();
+        assert_eq!(adds, 1, "{case}: {said}");
+    }
+}
+
+/// A Codex connected as `connect codex` leaves it is not asked about again, pinned to a caller
+/// or not, and is left as it is.
+#[cfg(unix)]
+#[test]
+fn a_codex_already_connected_is_not_asked_about() {
+    for h in [Home::new(), Home::with_floors()] {
+        h.init();
+        let codex = codex_connected(&h, &[]);
+        let (said, calls) = bare_setup_with_codex(&h, &codex, ENTERS);
+        assert!(!said.contains("Connect Codex to brain"), "{said}");
+        assert!(
+            said.contains("Codex is already connected to brain."),
+            "{said}"
+        );
+        assert!(!said.contains("To connect Codex"), "{said}");
+        assert_eq!(calls, Vec::<String>::new(), "{said}");
+    }
 }
