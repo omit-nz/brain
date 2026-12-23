@@ -248,11 +248,9 @@ mod sys {
     }
 
     /// Holds the process `id`, the parent of the process behind `child`, or None when it has gone
-    /// already or is not ours to open. Id 0 is the idle process, which no process starts.
+    /// already, ended or with its id taken since, or is not ours to open, as the idle process,
+    /// id 0, is not.
     fn hold(id: u32, child: HANDLE) -> Option<OwnedHandle> {
-        if id == 0 {
-            return None;
-        }
         // SAFETY: plain call; a null handle is a failure, checked below.
         let raw = unsafe {
             OpenProcess(
@@ -266,6 +264,12 @@ mod sys {
         }
         // SAFETY: `raw` is a process handle just opened and owned by nothing else.
         let held = unsafe { OwnedHandle::from_raw_handle(raw) };
+        // An ended process can still be opened while anything holds a handle to it, such as the
+        // process that started it.
+        // SAFETY: `raw` is open, held by `held`.
+        if unsafe { WaitForSingleObject(raw, 0) } == WAIT_OBJECT_0 {
+            return None;
+        }
         // An id taken by a process started after the child is not its parent, which has gone.
         // The times are the wall clock's, so one set back between the two starts can make a
         // parent look later: that parent is not watched, which never ends a helper early.
@@ -310,6 +314,26 @@ mod sys {
             more = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } != 0;
         }
         None
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A process started after the one asking cannot be its parent: its id was taken since.
+        #[test]
+        fn a_parent_that_looks_newer_than_its_child_is_not_watched() {
+            let mut newer = std::process::Command::new("cmd")
+                .args(["/d", "/c", "ping", "-n", "30", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            // SAFETY: the pseudo handle of this process needs no closing.
+            let held = hold(newer.id(), unsafe { GetCurrentProcess() });
+            let _ = newer.kill();
+            let _ = newer.wait();
+            assert!(held.is_none());
+        }
     }
 }
 

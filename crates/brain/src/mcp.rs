@@ -485,14 +485,10 @@ impl Running {
     /// server from ending.
     fn close(&self, bound: Duration) {
         self.now().1 = true;
-        let _ = std::thread::Builder::new()
-            .name("closing".into())
-            .spawn(|| {
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "brain: the app that started this server has gone; no new call starts"
-                );
-            });
+        calls::say_unheld(
+            "brain: the app that started this server has gone; no new call starts".into(),
+            Duration::ZERO,
+        );
         let now = self.now();
         let _ = self.changed.wait_timeout_while(now, bound, |now| now.0 > 0);
     }
@@ -654,10 +650,6 @@ impl State {
         *failures = Some((stamp, n));
     }
 
-    /// Sends `method` to the newer brain an update installed, starting it unless it is the one
-    /// running, with the client's `hello`; `None` while calls are this server's to answer. Waits
-    /// on the child, so it runs on the blocking pool, and reads the install under the lock, so a
-    /// call queued behind another sees what that one left.
     /// Ends the newer brain calls are handed to, if there is one: an exit alone leaves one that
     /// ignores its input closing. One a call that never ended still holds is left to end with its
     /// own parent, this server.
@@ -670,6 +662,10 @@ impl State {
         drop(held.take());
     }
 
+    /// Sends `method` to the newer brain an update installed, starting it unless it is the one
+    /// running, with the client's `hello`; `None` while calls are this server's to answer. Waits
+    /// on the child, so it runs on the blocking pool, and reads the install under the lock, so a
+    /// call queued behind another sees what that one left.
     fn send_on(&self, hello: Value, method: &str, params: Value) -> Option<Sent> {
         let mut held = self.upgraded.lock().unwrap_or_else(PoisonError::into_inner);
         let (exe, stamp) = self.upgrade_target()?;
@@ -2316,7 +2312,7 @@ pub fn run(
         move || {
             if let Some(state) = ending.upgrade() {
                 state.running.close(LAST_CALLS_WAIT);
-                state.records.flush();
+                state.records.flush_unheld();
                 state.let_go_upgraded();
             }
         },

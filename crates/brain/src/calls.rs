@@ -138,12 +138,44 @@ impl Records {
     /// Waits for the records still queued, for one bounded time in all, and says how many calls
     /// were left unwritten.
     pub fn flush(&self) {
+        if let Some(line) = self.wait() {
+            // A client that has quit may have closed stderr, which is no reason to panic.
+            let _ = writeln!(std::io::stderr(), "{line}");
+        }
+    }
+
+    /// `flush`, for a process that nothing must keep from exiting: what it says is waited on for
+    /// at most `SAID_WAIT`.
+    pub fn flush_unheld(&self) {
+        if let Some(line) = self.wait() {
+            say_unheld(line, SAID_WAIT);
+        }
+    }
+
+    /// Waits for the records still queued, and what to say of those left unwritten.
+    fn wait(&self) -> Option<String> {
         let _ = self.queue(|| {}).recv_timeout(LAST_WAIT);
         let left = self.unwritten.load(Ordering::SeqCst);
-        if left > 0 {
-            // A client that has quit may have closed stderr, which is no reason to panic.
-            let _ = writeln!(std::io::stderr(), "brain: call records not written: {left}");
-        }
+        (left > 0).then(|| format!("brain: call records not written: {left}"))
+    }
+}
+
+/// How long a process on its way out waits for a line it says to be written.
+const SAID_WAIT: Duration = Duration::from_secs(1);
+
+/// Writes `line` to stderr on a thread of its own, waiting at most `wait` for it. Stderr can be a
+/// pipe that another process holds and nothing drains, and a write that never returns must not
+/// keep a process from ending.
+pub fn say_unheld(line: String, wait: Duration) {
+    let (said, written) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("saying".into())
+        .spawn(move || {
+            let _ = writeln!(std::io::stderr(), "{line}");
+            let _ = said.send(());
+        });
+    if spawned.is_ok() {
+        let _ = written.recv_timeout(wait);
     }
 }
 
