@@ -1,9 +1,15 @@
-//! A person's delete of time, through `Hours::forget`: what it leaves of a span it cuts.
+//! A person's delete of time, through `Hours::forget_here` and `forget_in_copies`: what it leaves of a span it cuts.
 
 use brain_hours::{AppType, Hours, Segment, Signals, Source, record};
 use tempfile::TempDir;
 
 use crate::spans::{MIN, hours, minutes, monday, span};
+
+/// A delete in the record, then in its copies, as the screen store's does it.
+pub(crate) fn forget(h: &Hours, start: i64, end: i64) -> anyhow::Result<()> {
+    h.forget_here(start, end)?;
+    h.forget_in_copies(start, end)
+}
 
 /// Each span of the record in `d`: its key, start and end in minutes from Monday.
 fn kept(d: &TempDir) -> Vec<(String, i64, i64)> {
@@ -26,9 +32,8 @@ fn a_second_delete_keeps_the_later_part() {
     let (d, h) = hours();
     h.put_span(&span("k", 0, 300, Some("a"), Source::Rules))
         .unwrap();
-    h.forget(monday() + 120 * MIN, monday() + 180 * MIN)
-        .unwrap();
-    h.forget(monday() + 30 * MIN, monday() + 60 * MIN).unwrap();
+    forget(&h, monday() + 120 * MIN, monday() + 180 * MIN).unwrap();
+    forget(&h, monday() + 30 * MIN, monday() + 60 * MIN).unwrap();
     let parts: Vec<(i64, i64)> = kept(&d).into_iter().map(|(_, s, e)| (s, e)).collect();
     assert_eq!(parts, [(0, 30), (60, 120), (180, 300)]);
     assert_eq!(minutes(&h, "a"), 210);
@@ -60,7 +65,7 @@ fn parts(d: &TempDir) -> Vec<(i64, i64)> {
 #[test]
 fn a_delete_before_the_first_reading_keeps_both_sides() {
     let (d, h) = hours();
-    h.forget(monday() + MIN, monday() + 2 * MIN).unwrap();
+    forget(&h, monday() + MIN, monday() + 2 * MIN).unwrap();
     read(&h);
     assert_eq!(parts(&d), [(0, 1), (2, 5)]);
 }
@@ -74,7 +79,7 @@ fn a_reopened_week_is_read_around_its_delete() {
     let (d, h) = hours();
     read(&h);
     h.lock_week(monday(), monday() + DAY).unwrap();
-    h.forget(monday() + MIN, monday() + 2 * MIN).unwrap();
+    forget(&h, monday() + MIN, monday() + 2 * MIN).unwrap();
     assert_eq!(parts(&d), [(0, 5)]);
     assert!(h.reopen_ask(monday()).unwrap());
     let week = h.reopen_waiting().unwrap().unwrap();
@@ -91,6 +96,6 @@ fn a_delete_in_the_open_week_cuts_a_span_across_the_edge() {
     h.put_span(&span("move", -120, 120, Some("a"), Source::Person))
         .unwrap();
     h.lock_week(monday() - 7 * DAY, monday()).unwrap();
-    h.forget(monday() + 60 * MIN, monday() + 120 * MIN).unwrap();
+    forget(&h, monday() + 60 * MIN, monday() + 120 * MIN).unwrap();
     assert_eq!(parts(&d), [(-120, 60)]);
 }

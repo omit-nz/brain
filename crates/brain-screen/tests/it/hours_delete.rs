@@ -339,3 +339,35 @@ fn a_delete_keeps_an_own_row_that_ends_after_now() {
     assert_eq!(w.store.forget(at - 300, at - 240, &to, now()).unwrap(), 0);
     assert_eq!(w.ends(), [Some(at - 300)]);
 }
+
+/// Today's copy held by another writer: the delete still takes the segment and its spans from
+/// the record, and says the copy failed.
+#[test]
+fn a_delete_with_a_copy_it_cannot_write_still_deletes() {
+    let w = World::new();
+    w.closed(
+        seg("test.notes", "Moonbeam", "", monday()),
+        4,
+        Signals::default(),
+    );
+    let today = "2027-01-06".parse().unwrap();
+    assert!(brain_index::store::copy_today(&w.dirs.data, today).unwrap());
+    let copies = w.dirs.data.join(files::BRAIN_COPIES);
+    let copy = std::fs::read_dir(copies)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let holder = Connection::open(&copy).unwrap();
+    holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+    let to = forget_to(&w.hours);
+    assert!(
+        w.store
+            .forget(monday(), monday() + 5 * MIN, &to, now())
+            .is_err()
+    );
+    assert_eq!(w.ends(), []);
+    assert_eq!(minutes(&w.dirs.data.join(files::BRAIN)), []);
+}

@@ -7,20 +7,12 @@ use rusqlite::{Connection, params};
 use crate::store::Hours;
 
 impl Hours {
-    /// Takes `start..end` out of every span of weeks still open, whoever placed it: a span inside
-    /// goes, one across an edge is cut back to it, and one around the range keeps both sides, the
-    /// later under the first free name of its family; one whose deleted part holds a whole reviewed
-    /// week keeps all of it, the open weeks beside included. The range is kept in the same change. Then
-    /// each daily copy is cut the same way and keeps the range, by its own reviewed weeks: a copy
-    /// made while a week was reviewed keeps that week's spans, so one brought back after the week
-    /// was opened again and its time deleted still holds that time. A record from before the
-    /// range was kept is cut and keeps no range.
-    pub fn forget(&self, start: i64, end: i64) -> anyhow::Result<()> {
-        self.forget_here(start, end)?;
-        self.forget_in_copies(start, end)
-    }
-
-    /// `forget` in the record alone, one change, nested in a caller's own when it has one.
+    /// Takes `start..end` out of every span of weeks still open in the record, whoever placed it:
+    /// a span inside goes, one across an edge is cut back to it, and one around the range keeps
+    /// both sides, the later under the first free name of its family; one whose deleted part holds
+    /// a whole reviewed week keeps all of it, the open weeks beside included. The range is kept in
+    /// the same change, which nests in a caller's own when it has one. `forget_in_copies` follows
+    /// once that change has committed.
     pub fn forget_here(&self, start: i64, end: i64) -> anyhow::Result<()> {
         self.transaction(|| {
             self.cut(&self.conn, start, end)?;
@@ -29,7 +21,11 @@ impl Hours {
         })
     }
 
-    /// `forget` in the copies and archived records, once the record's change has committed.
+    /// `forget_here` in each daily copy and archived record, by its own reviewed weeks, keeping
+    /// the range in it too; run only once the record's change has committed, so a copy that
+    /// cannot be written undoes nothing. A copy made while a week was reviewed keeps that week's
+    /// spans, so one brought back after the week was opened again and its time deleted still
+    /// holds that time. A record from before the range was kept is cut and keeps no range.
     pub fn forget_in_copies(&self, start: i64, end: i64) -> anyhow::Result<()> {
         self.in_every_copy("hour_spans", |copy| {
             let kept = match brain_index::db::has_table(copy, "forgotten")? {
