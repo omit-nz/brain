@@ -20,9 +20,11 @@ If a new window still does not find `brain` on a Mac, type its whole path: `~/.l
 
 ## 2. Set up
 
-Run `brain setup`. It makes your notes folder and starts brain.
+Run `brain setup`. It makes your notes folder.
 
-From the next release, run in a terminal it goes on into step 4 by itself.
+On a Mac it starts brain too. On Windows and Linux, run `brain daemon` in a terminal and leave it open: it keeps brain up to date as your notes change.
+
+From the next release, `brain setup` run in a terminal goes on into step 4 by itself.
 
 ## 3. Ask for your exports
 
@@ -48,7 +50,7 @@ Press Enter for one that has not come yet. It ends with the one command to run w
 
 Run it again whenever you like: what is already in brain is said to be, and Enter keeps it.
 
-Type `none` for the memories if there are none, and `skip` for Claude or Gemini if you do not use it.
+Type `none` for the memories if there are none, and `skip` for any of the three you do not use.
 
 ## Then
 
