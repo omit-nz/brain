@@ -191,7 +191,7 @@ pub fn already_in(root: &Path, provider: Provider) -> (bool, bool) {
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .any(|p| p != memory && p.extension().is_some_and(|x| x == "md"));
+        .any(|p| p != memory && p.extension().is_some_and(|x| x == "md") && p.is_file());
     (memory.is_file(), conversations)
 }
 

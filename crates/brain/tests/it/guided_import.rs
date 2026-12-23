@@ -43,11 +43,37 @@ fn said(out: &Output) -> String {
 
 /// The brain under test running `args`, as the person's shell takes it.
 pub(super) fn this_brain(args: &str) -> String {
-    let exe = built().display().to_string();
-    if cfg!(windows) {
-        format!("& '{exe}' {args}")
-    } else {
+    as_typed(&built().display().to_string(), cfg!(windows), args)
+}
+
+/// `exe` running `args` as brain should print it, worked out apart from brain's own code: a
+/// checkout may sit in a folder whose name a shell needs quoted.
+fn as_typed(exe: &str, windows: bool, args: &str) -> String {
+    if windows {
+        let mut quoted = exe.to_string();
+        for quote in ["'", "\u{2018}", "\u{2019}", "\u{201A}", "\u{201B}"] {
+            quoted = quoted.replace(quote, &quote.repeat(2));
+        }
+        return format!("& '{quoted}' {args}");
+    }
+    let bare = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+');
+    if exe.chars().all(bare) {
         format!("{exe} {args}")
+    } else {
+        format!("'{}' {args}", exe.replace('\'', "'\\''"))
+    }
+}
+
+#[test]
+fn a_checkout_in_any_folder_is_named_as_brain_names_it() {
+    for (exe, windows, line) in [
+        ("/src/brain", false, "/src/brain x"),
+        ("/my src/brain", false, "'/my src/brain' x"),
+        ("/Ann's/brain", false, r"'/Ann'\''s/brain' x"),
+        (r"C:\my src\brain.exe", true, r"& 'C:\my src\brain.exe' x"),
+        (r"C:\Ann's\brain.exe", true, r"& 'C:\Ann''s\brain.exe' x"),
+    ] {
+        assert_eq!(as_typed(exe, windows, "x"), line);
     }
 }
 
@@ -370,4 +396,69 @@ fn a_dropped_path_with_an_apostrophe_is_found() {
         said.contains("ChatGPT: 0 conversations read; 1 new"),
         "{said}"
     );
+}
+
+/// Claude's export holds its memories too, so one that held nothing else is in all the same.
+#[test]
+fn a_claude_export_of_memories_alone_is_already_in_the_next_time() {
+    let h = Home::new();
+    h.init();
+    let export = h.user.path().join("claude-export");
+    std::fs::create_dir_all(&export).unwrap();
+    std::fs::copy(
+        exports().join("claude/memories.json"),
+        export.join("memories.json"),
+    )
+    .unwrap();
+    // A folder is no conversation, whatever its name.
+    std::fs::create_dir_all(h.vault.path().join("ai-history/gemini/old.md")).unwrap();
+    let first = said(&guided(&h, &format!("skip\n{}\nskip\n", export.display())));
+    assert!(
+        first.contains("Claude: 0 conversations read; 1 new"),
+        "{first}"
+    );
+    let second = said(&guided(&h, "skip\n\n\n\n"));
+    assert!(second.contains("Claude: already in."), "{second}");
+    assert!(second.contains("Gemini: not yet."), "{second}");
+    assert_eq!(second.matches("Already in brain:").count(), 1, "{second}");
+}
+
+/// One file that cannot be brought in is said, and neither hides what became of the other nor
+/// keeps it out.
+#[test]
+fn a_bad_file_does_not_hide_or_keep_out_the_other() {
+    let h = Home::new();
+    h.init();
+    let dir = h.user.path().join("Downloads");
+    std::fs::create_dir_all(dir.join("Takeout")).unwrap();
+    let empty = dir.join("empty.txt");
+    std::fs::write(&empty, "").unwrap();
+    std::fs::write(dir.join("Takeout/MyActivity.html"), "<html></html>").unwrap();
+    let gone = dir.join("gone.zip");
+    let typed = [
+        empty.clone(),
+        gone.clone(),
+        PathBuf::from("skip"),
+        exports().join("gemini-saved-info.txt"),
+        dir.join("Takeout"),
+    ]
+    .iter()
+    .map(|p| format!("{}\n", p.display()))
+    .collect::<String>();
+    let said = said(&guided(&h, &typed));
+    for line in [
+        format!("ChatGPT: not brought in: {} is empty", empty.display()),
+        format!(
+            "ChatGPT: the export not yet; nothing is at {}.",
+            gone.display()
+        ),
+        "Gemini: 0 conversations read; 1 new".to_string(),
+        "holds Gemini activity as HTML only".to_string(),
+        run_again(),
+    ] {
+        assert!(said.contains(&line), "{line}: {said}");
+    }
+    assert_eq!(said.matches("not brought in").count(), 2, "{said}");
+    let memory = h.vault.path().join("ai-history/gemini/gemini-memory.md");
+    assert!(memory.is_file());
 }

@@ -115,10 +115,6 @@ enum Answer {
 
 /// The guided import, on stdin and stdout.
 pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
-    if let Some(said) = unshipped(brain::update::host_target()) {
-        println!("{said}");
-        return Ok(());
-    }
     // The notes folder comes first: without it there is nowhere to import into.
     let vault = Config::load(dirs)?.vault;
     let home = std::env::home_dir();
@@ -130,6 +126,8 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
     );
     for step in STEPS {
         let (memory_in, export_in) = provider::already_in(&vault, step.provider);
+        // An export that holds the memories too is in once either is: it may hold nothing else.
+        let export_in = export_in || (step.memory.is_none() && memory_in);
         let pasted = match &step.memory {
             Some(screen) => match ask(&mut input, screen, memory_in, home.as_deref())? {
                 Answer::Skip => {
@@ -154,25 +152,12 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
         };
         let (pasted_file, export_file) = (file(pasted.as_ref()), file(Some(&export)));
         if pasted_file.is_some() || export_file.is_some() {
-            let imported = provider::run(
+            waiting |= !bring_in(
                 dirs,
                 step.provider,
                 export_file.as_deref(),
                 pasted_file.as_deref(),
             );
-            if let Err(e) = imported {
-                // Notes that are written are in, whatever the index made of them.
-                let written = e.is::<NotIndexed>();
-                let line = match written {
-                    true => format!("{}: {e:#}", step.provider),
-                    false => format!("{}: not brought in: {e:#}", step.provider),
-                };
-                println!("{}", terminal(&line));
-                if !written {
-                    waiting = true;
-                    continue;
-                }
-            }
         }
         let parts = [
             (pasted.as_ref(), memory_in, "the memories"),
@@ -233,14 +218,24 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What to say on a computer brain publishes no release for, given what the host's target came
-/// to; `None` where brain ships.
-fn unshipped(target: anyhow::Result<&str>) -> Option<String> {
-    let e = target.err()?;
-    Some(format!(
-        "{e}. brain runs on macOS on Apple silicon, Windows x86_64 and Linux x86_64, so the \
-         guided import stops here."
-    ))
+/// Imports what the person named, saying what comes of it; whether all of it is in. One file that
+/// cannot be brought in does not keep the other out.
+fn bring_in(dirs: &Dirs, provider: Provider, export: Option<&Path>, pasted: Option<&Path>) -> bool {
+    let Err(e) = provider::run(dirs, provider, export, pasted) else {
+        return true;
+    };
+    // Notes that are written are in, whatever the index made of them.
+    if e.is::<NotIndexed>() {
+        println!("{}", terminal(&format!("{provider}: {e:#}")));
+        return true;
+    }
+    if export.is_some() && pasted.is_some() {
+        let memories = bring_in(dirs, provider, None, pasted);
+        return bring_in(dirs, provider, export, None) && memories;
+    }
+    let line = format!("{provider}: not brought in: {e:#}");
+    println!("{}", terminal(&line));
+    false
 }
 
 /// Shows `screen` and reads one answer; no more input is not yet. A line that is not UTF-8 (a
@@ -291,6 +286,7 @@ fn answer(line: &str, home: Option<&Path>, windows: bool) -> Answer {
 /// The spellings a pasted path may stand for, most likely first. Windows' Copy as path and a
 /// file dropped into PowerShell come in quotes; a file dropped into a Unix terminal comes with
 /// each space behind a backslash, which on Windows separates folders, or as its shell quotes it.
+/// PowerShell doubles a single quote inside single quotes.
 fn typed_paths(typed: &str, windows: bool) -> Vec<String> {
     let unquoted = ['"', '\'']
         .iter()
@@ -303,23 +299,28 @@ fn typed_paths(typed: &str, windows: bool) -> Vec<String> {
         .unwrap_or(typed)
         .to_string();
     let mut paths = vec![unquoted.clone()];
-    if !windows
-        && let Some(word) = shell_word(typed)
-        && !paths.contains(&word)
-    {
-        paths.push(word);
-    } else if !windows && unquoted.contains('\\') {
-        let mut plain = String::new();
-        let mut chars = unquoted.chars();
-        while let Some(c) = chars.next() {
-            match c {
-                '\\' => plain.extend(chars.next()),
-                c => plain.push(c),
-            }
-        }
-        paths.push(plain);
-    }
+    let other = if windows {
+        typed.starts_with('\'').then(|| undoubled(&unquoted))
+    } else {
+        // Left open by an apostrophe typed as it is, it is no shell's word, and only its
+        // backslashes are read.
+        shell_word(typed).or_else(|| Some(unescaped(&unquoted)))
+    };
+    paths.extend(other.filter(|p| *p != unquoted));
     paths
+}
+
+/// `typed` with each character behind a backslash as it is.
+fn unescaped(typed: &str) -> String {
+    let mut plain = String::new();
+    let mut chars = typed.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => plain.extend(chars.next()),
+            c => plain.push(c),
+        }
+    }
+    plain
 }
 
 /// `typed` as a Unix shell reads one word: nothing is special in single quotes, a backslash in
@@ -356,12 +357,42 @@ pub(crate) fn this_brain(args: &str) -> String {
     command_line(&exe, windows(), args)
 }
 
+/// `path` inside PowerShell's single quotes, which a typographic single quote ends as the plain
+/// one does: each is doubled.
+fn doubled(path: &str) -> String {
+    let mut out = String::new();
+    for c in path.chars() {
+        out.push(c);
+        if is_powershell_quote(c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// What `doubled` made of a path, read back.
+fn undoubled(quoted: &str) -> String {
+    let mut out = String::new();
+    let mut chars = quoted.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if is_powershell_quote(c) {
+            chars.next_if(|n| is_powershell_quote(*n));
+        }
+    }
+    out
+}
+
+fn is_powershell_quote(c: char) -> bool {
+    c == '\'' || ('\u{2018}'..='\u{201B}').contains(&c)
+}
+
 /// `exe` running `args`, as the person's own shell takes it: PowerShell runs a quoted path only
 /// behind `&`, and doubles a single quote inside one.
 fn command_line(exe: &Path, windows: bool, args: &str) -> String {
     let path = exe.display().to_string();
     if windows {
-        return format!("& '{}' {args}", path.replace('\'', "''"));
+        return format!("& '{}' {args}", doubled(&path));
     }
     let plain = path
         .chars()
@@ -388,6 +419,30 @@ mod tests {
                 [r"C:\Users\Ann Example\Downloads\export.zip"]
             );
         }
+    }
+
+    #[test]
+    fn a_path_powershell_quoted_has_its_apostrophe_back() {
+        assert_eq!(
+            typed_paths(r"'C:\Users\Ann O''Neil\export.zip'", true),
+            [
+                r"C:\Users\Ann O''Neil\export.zip",
+                r"C:\Users\Ann O'Neil\export.zip"
+            ]
+        );
+        assert_eq!(
+            typed_paths("'C:\\Ann O\u{2019}\u{2019}Neil\\x.zip'", true)[1],
+            "C:\\Ann O\u{2019}Neil\\x.zip"
+        );
+        // Nothing is doubled in double quotes, or in none.
+        for typed in [r#""C:\Ann''s\x.zip""#, r"C:\Ann''s\x.zip"] {
+            assert_eq!(typed_paths(typed, true), [r"C:\Ann''s\x.zip"]);
+        }
+    }
+
+    #[test]
+    fn a_backslash_a_unix_shell_would_keep_is_kept() {
+        assert_eq!(typed_paths(r"'/tmp/a\ b'", false), [r"/tmp/a\ b"]);
     }
 
     #[test]
@@ -432,20 +487,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unshipped_computer_is_told_where_brain_runs_and_a_shipped_one_nothing() {
-        assert_eq!(unshipped(Ok("x86_64-unknown-linux-gnu")), None);
-        let said = unshipped(Err(anyhow::anyhow!(
-            "brain publishes no release for riscv64 linux"
-        )))
-        .unwrap();
-        assert_eq!(
-            said,
-            "brain publishes no release for riscv64 linux. brain runs on macOS on Apple silicon, \
-             Windows x86_64 and Linux x86_64, so the guided import stops here."
-        );
-    }
-
-    #[test]
     fn the_command_to_run_again_names_the_whole_path() {
         assert_eq!(
             command_line(
@@ -467,5 +508,15 @@ mod tests {
             ),
             r"& 'C:\Users\Ann O''Neil\brain\brain.exe' import guided"
         );
+        for quote in '\u{2018}'..='\u{201B}' {
+            assert_eq!(
+                command_line(
+                    Path::new(&format!("C:\\O{quote}Neil\\brain.exe")),
+                    true,
+                    "x"
+                ),
+                format!("& 'C:\\O{quote}{quote}Neil\\brain.exe' x")
+            );
+        }
     }
 }
