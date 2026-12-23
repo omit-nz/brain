@@ -125,6 +125,56 @@ fn two_folders_in_files() {
     two_folders();
 }
 
+/// Set for the copy of this test program that reads the other's item.
+#[cfg(any(target_os = "linux", windows))]
+const READER_OF: &str = "BRAIN_TEST_SECRET_READER_OF";
+
+/// Run by the test below, in another program of the same user.
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn reads_for_another_program() {
+    let Some(home) = std::env::var_os(READER_OF) else {
+        return;
+    };
+    let dirs = Dirs::from_home(home.as_ref());
+    let read = secret::load(&dirs, "seed").unwrap().unwrap();
+    println!("read {}", String::from_utf8_lossy(&read));
+}
+
+/// The real store, on Windows and Linux: what keeps an item from other people does not keep it
+/// from another program of the same person, as `docs/limits.md` says.
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "uses the default keyring: CI's Linux job runs it in a throwaway one"
+)]
+fn a_same_user_program_reads_the_key_on_windows_and_linux() {
+    #[cfg(target_os = "linux")]
+    crate::secret_linux::assert_throwaway();
+    let at = Scratch::new();
+    let other = at
+        .dirs
+        .data
+        .with_file_name(format!("other{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(std::env::current_exe().unwrap(), &other).unwrap();
+    secret::store(&at.dirs, "seed", b"made-up key").unwrap();
+
+    let read = Command::new(&other)
+        .args([
+            "--exact",
+            "secret::reads_for_another_program",
+            "--nocapture",
+        ])
+        .env_remove("BRAIN_TEST_SECRETS")
+        .env(READER_OF, at.dirs.data.parent().unwrap())
+        .output()
+        .unwrap();
+
+    let said = String::from_utf8_lossy(&read.stdout);
+    assert!(said.contains("read made-up key"), "{said}");
+}
+
 /// A release build does with the variable set what a debug build does without it: only `1` asks a
 /// debug build for files.
 #[test]
