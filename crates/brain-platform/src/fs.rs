@@ -25,66 +25,6 @@ pub fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
-/// Up to `limit` bytes of the regular file at `path`, or `None` when no regular file is there. A
-/// link is never followed and a pipe, socket or device is never read, so the call never waits on a
-/// writer: the path is looked at first, then opened without following a link and without waiting,
-/// and the open handle is looked at again, so something swapped in between is not read either.
-pub fn read_regular(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
-    use std::io::Read;
-    match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-        Ok(m) if !m.is_file() => return Ok(None),
-        Ok(_) => {}
-    }
-    let file = match open_unfollowed(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::NotFound || is_loop(&e) => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    if !file.metadata()?.is_file() {
-        return Ok(None);
-    }
-    let mut bytes = Vec::new();
-    file.take(limit).read_to_end(&mut bytes)?;
-    Ok(Some(bytes))
-}
-
-/// `path` opened to read, refusing a link there and never waiting for a pipe's writer.
-#[cfg(unix)]
-fn open_unfollowed(path: &Path) -> io::Result<fs::File> {
-    use rustix::fs::OFlags;
-    use std::os::unix::fs::OpenOptionsExt;
-    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(flags.bits() as i32)
-        .open(path)
-}
-
-/// `path` opened to read; a link is opened as itself, which `read_regular` then refuses.
-#[cfg(windows)]
-fn open_unfollowed(path: &Path) -> io::Result<fs::File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-}
-
-/// Whether `e` is the refusal to open a link that `open_unfollowed` asks for.
-#[cfg(unix)]
-fn is_loop(e: &io::Error) -> bool {
-    e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error())
-}
-
-/// Windows refuses no link: `open_unfollowed` opens the link itself there.
-#[cfg(windows)]
-fn is_loop(_: &io::Error) -> bool {
-    false
-}
-
 /// A folder at `path` itself: a link there is not the folder, which may have moved and left it
 /// behind, and may lead anywhere.
 pub fn is_folder(path: &Path) -> bool {
@@ -1004,38 +944,6 @@ mod tests {
         assert_eq!(found, ["dangling", "folder", "to-file"]);
         #[cfg(windows)]
         assert_eq!(found, ["folder"]);
-    }
-
-    /// `read_regular` looks at the path before it opens it, so only this shows what the open does
-    /// with a link: refuses it on Unix, opens the link and not its target on Windows.
-    #[test]
-    fn a_link_is_not_opened_as_its_target() {
-        let dir = tempfile::tempdir().unwrap();
-        let (file, link) = (dir.path().join("file"), dir.path().join("link"));
-        fs::write(&file, "x").unwrap();
-        assert!(
-            open_unfollowed(&file)
-                .unwrap()
-                .metadata()
-                .unwrap()
-                .is_file()
-        );
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(&file, &link).unwrap();
-            assert!(is_loop(&open_unfollowed(&link).unwrap_err()));
-        }
-        #[cfg(windows)]
-        {
-            use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
-            if let Err(e) = std::os::windows::fs::symlink_file(&file, &link) {
-                assert_eq!(e.raw_os_error(), Some(ERROR_PRIVILEGE_NOT_HELD as i32));
-                println!("skipped: this runner may not make a symbolic link: {e}");
-                return;
-            }
-            let opened = open_unfollowed(&link).unwrap().metadata().unwrap();
-            assert!(opened.is_symlink() && !opened.is_file());
-        }
     }
 
     thread_local! {
