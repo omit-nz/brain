@@ -65,6 +65,178 @@ fn asked(m: &mut Mcp, args: Value) -> (String, bool) {
     (said, err)
 }
 
+/// What `brain notes <args>` prints to the person at their terminal.
+fn seen(h: &Home, args: &[&str]) -> String {
+    let mut brain = h.brain();
+    brain
+        .env("BRAIN_TEST_TERMINAL", "1")
+        .arg("notes")
+        .args(args);
+    let out = brain.output().unwrap();
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// The line that counts the held notes.
+fn held(count: usize) -> String {
+    format!("{count} held from AI among the notes looked at, and left out.")
+}
+
+const PROSE: &str = "The no-ai tag is one to read up on.\n";
+
+/// Checks that a note of `text` is only counted to a program, and marked for the person.
+fn is_held(text: &str) {
+    let h = indexed(&[("note.md", text), ("open.md", "words\n")]);
+    let (said, err) = tool(&h, json!({}));
+    assert!(!err, "{said}");
+    let (first, rest) = said.split_once('\n').expect(&said);
+    assert!(first.contains("path=\"open.md\""), "{said}");
+    assert_eq!(rest, held(1), "the tool");
+    let said = h.run(&["notes"]);
+    let (first, rest) = said.split_once('\n').unwrap();
+    assert!(first.contains("  open.md  "), "{said}");
+    assert_eq!(rest.trim_end(), held(1), "the command");
+    let said = seen(&h, &[]);
+    assert_eq!(said.lines().count(), 3, "{said}");
+    let at = said.lines().position(|l| l.contains("  note.md  "));
+    let under = said.lines().nth(at.expect(&said) + 1);
+    assert_eq!(under, Some("    held from AI"), "{said}");
+}
+
+#[test]
+fn a_note_with_the_word_in_a_frontmatter_comment_is_held() {
+    is_held("---\ntitle: t\n# no-ai: client call\n---\nwords\n");
+}
+
+#[test]
+fn a_note_with_the_word_after_a_dash_is_held() {
+    is_held("-#no-ai\n");
+}
+
+#[test]
+fn a_note_with_the_word_as_its_only_frontmatter_is_held() {
+    is_held("---\ntags:no-ai\n---\nwords\n");
+}
+
+#[test]
+fn a_note_that_only_mentions_the_word_is_held() {
+    is_held(PROSE);
+}
+
+#[test]
+fn a_note_with_the_word_in_upper_case_is_held() {
+    is_held("Said to be NO-AI by its writer.\n");
+}
+
+/// The tag is read from the whole frontmatter, so doubt over that holds a note without the word.
+#[test]
+fn a_note_whose_tags_cannot_be_read_is_held() {
+    is_held("---\ntags: [#a, #b]\n---\nwords\n");
+}
+
+#[test]
+fn a_caller_with_an_id_is_no_person_even_at_a_terminal() {
+    let h = indexed(&[("prose.md", PROSE), ("open.md", "words\n")]);
+    let ask = |more: &dyn Fn(&mut assert_cmd::Command)| {
+        let mut brain = h.brain();
+        brain.env("BRAIN_TEST_TERMINAL", "1").arg("notes");
+        more(&mut brain);
+        String::from_utf8(brain.output().unwrap().stdout).unwrap()
+    };
+    assert!(ask(&|_| ()).contains("prose.md"));
+    for said in [
+        ask(&|brain| {
+            brain.args(["--caller", "someone"]);
+        }),
+        ask(&|brain| {
+            brain.env("BRAIN_CALLER", "someone");
+        }),
+    ] {
+        assert!(!said.contains("prose"), "{said}");
+        assert_eq!(said.lines().last(), Some(&*held(1)), "{said}");
+    }
+}
+
+#[test]
+fn the_person_sees_a_held_note_in_its_place() {
+    let h = indexed(&[
+        ("new.md", &note("2026-12-03", "# New")),
+        ("held.md", &note("2026-12-02", "# Held\n\n#no-ai")),
+        ("old.md", &note("2026-12-01", "# Old")),
+    ]);
+    let said = seen(&h, &["--limit", "2"]);
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(lines.len(), 4, "{said}");
+    assert!(lines[0].contains("  new.md  "), "{said}");
+    assert!(lines[1].ends_with("  held.md  Held"), "{said}");
+    assert_eq!(lines[2..], ["    held from AI", MORE], "{said}");
+}
+
+#[test]
+fn the_count_is_of_the_notes_looked_at() {
+    let h = indexed(&[
+        ("a.md", &note("2026-12-05", "no-ai")),
+        ("b.md", &note("2026-12-04", "words")),
+        ("c.md", &note("2026-12-03", "no-ai")),
+        ("d.md", &note("2026-12-02", "words")),
+        ("e.md", &note("2026-12-01", "no-ai")),
+    ]);
+    let after = |said: &str| said.split_once('\n').unwrap().1.trim_end().to_owned();
+    let (said, _) = tool(&h, json!({"limit": 1}));
+    assert_eq!(after(&said), format!("{MORE_BY_THE_TOOL}\n{}", held(2)));
+    let said = h.run(&["notes", "--limit", "1"]);
+    assert_eq!(after(&said), format!("{MORE}\n{}", held(2)));
+    let (said, _) = tool(&h, json!({}));
+    assert_eq!(said.lines().last(), Some(&*held(3)), "{said}");
+}
+
+#[test]
+fn a_held_note_that_changed_since_the_index_waits_for_it() {
+    let h = indexed(&[("a.md", "# Quince\n"), ("open.md", "words\n")]);
+    h.put("a.md", "# Quince\n\nno-ai\n");
+    let said = seen(&h, &[]);
+    assert_eq!(said.lines().count(), 1, "{said}");
+    assert!(!said.contains("a.md"), "{said}");
+    h.run(&["index"]);
+    assert!(seen(&h, &[]).contains("  a.md  Quince\n    held from AI\n"));
+}
+
+#[test]
+fn a_mark_names_a_held_note_only_to_the_person() {
+    let h = indexed(&[
+        ("old.md", "# Old\n"),
+        ("later.md", "---\nsupersedes: old\n---\non the no-ai tag\n"),
+    ]);
+    let (said, _) = tool(&h, json!({}));
+    assert!(line_of(&said, "old.md").ends_with(" />"), "{said}");
+    assert!(
+        !said.contains("overtaken") && !said.contains("later"),
+        "{said}"
+    );
+    let said = h.run(&["notes"]);
+    assert!(
+        !said.contains("overtaken") && !said.contains("later"),
+        "{said}"
+    );
+    let said = seen(&h, &[]);
+    assert!(
+        said.contains("  Old\n    overtaken by later.md\n"),
+        "{said}"
+    );
+}
+
+/// The index holds the first as tagged, which is nothing to keep from the person.
+#[test]
+fn a_note_that_cannot_be_read_is_counted_as_not_checked_for_the_person() {
+    let h = indexed(&[("a.md", TAGGED), ("open.md", "words\n")]);
+    fs::write(h.vault.path().join("a.md"), [0xff, 0xfe, 0x00]).unwrap();
+    let said = seen(&h, &[]);
+    assert_eq!(said.lines().last(), Some(UNCHECKED), "{said}");
+    assert!(!said.contains("a.md"), "{said}");
+    let (said, _) = tool(&h, json!({}));
+    assert_eq!(said.lines().count(), 1, "{said}");
+}
+
 fn refused(h: &Home, args: &[&str]) -> String {
     let out = h.brain().arg("notes").args(args).output().unwrap();
     assert!(!out.status.success(), "{args:?} was not refused");
@@ -759,29 +931,33 @@ fn the_tool_refuses_what_the_command_refuses_and_says_when_none_match() {
 const TAGGED: &str = "---\ndate: 2026-11-05\ntags: [no-ai]\n---\n# Tagged\n";
 
 #[test]
-fn a_tagged_note_is_not_counted_as_more() {
+fn a_tagged_note_is_counted_as_held_and_not_as_more() {
     let h = indexed(&[
         ("open.md", &note("2026-12-10", "# Open")),
         ("old.md", TAGGED),
     ]);
-    assert_eq!(h.run(&["notes", "--limit", "1"]).lines().count(), 1);
-    let (said, _) = tool(&h, json!({"limit": 1}));
-    assert_eq!(said.lines().count(), 1, "{said}");
+    let (tool, _) = tool(&h, json!({"limit": 1}));
+    for said in [h.run(&["notes", "--limit", "1"]), tool] {
+        assert_eq!(said.lines().count(), 2, "{said}");
+        assert_eq!(said.lines().last(), Some(&*held(1)), "{said}");
+    }
 }
 
 #[test]
-fn a_folder_of_tagged_notes_is_refused_like_one_that_is_not_there() {
+fn a_folder_of_held_notes_answers_with_their_count() {
     let h = indexed(&[
         ("open.md", &note("2026-12-10", "# Open")),
         ("vaulted/x.md", TAGGED),
     ]);
-    for args in [
-        vec!["--folder", "vaulted"],
-        vec!["--folder", "vaulted", "--month", "2025-01"],
-    ] {
-        let why = refused(&h, &args);
-        assert!(why.contains("no folder vaulted"), "{why}");
-    }
+    let (said, err) = tool(&h, json!({"folder": "vaulted"}));
+    assert!(!err, "{said}");
+    assert_eq!(said, held(1));
+    let said = h.run(&["notes", "--folder", "vaulted"]);
+    assert_eq!(said.trim_end(), held(1));
+    // The one it holds is of another month, so it is no match to count.
+    let (said, err) = tool(&h, json!({"folder": "vaulted", "month": "2025-01"}));
+    assert!(!err, "{said}");
+    assert_eq!(said, format!("No note brain indexes matches.\n{BY_DAY}"));
 }
 
 #[cfg(unix)]
@@ -890,10 +1066,11 @@ fn a_note_is_judged_by_its_tags_whatever_ends_its_lines() {
     assert_eq!(listed(&h, &[]), ["crlf.md"]);
     let mut m = Mcp::start_with(&h, &[("BRAIN_TEST_EVICTED", "cr-tagged.md")]);
     let (said, _) = asked(&mut m, json!({}));
-    assert_eq!(said.lines().count(), 1, "{said}");
+    assert_eq!(said.lines().count(), 2, "{said}");
+    assert_eq!(said.lines().last(), Some(&*held(1)), "{said}");
 }
 
-/// A tagged note is left out as one is whose file can be read: not counted, nor named.
+/// Nothing is said of it: not that it is held, nor that it was not checked.
 #[test]
 fn a_tagged_note_whose_file_cannot_be_read_is_left_out_unsaid() {
     let h = indexed(&[

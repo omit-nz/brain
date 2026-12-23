@@ -2081,9 +2081,11 @@ fn list_notes(
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
     let index = reader(dirs, &config, asking)?;
-    let page = notes::list(&index, &vault, clock.today(), ask)?;
+    let reader = notes::Reader::at_the_command(asking);
+    let page = notes::list(&index, &vault, clock.today(), ask, reader)?;
     for notes::Line {
         note: n,
+        held,
         overtaken_by,
     } in &page.notes
     {
@@ -2091,9 +2093,14 @@ fn list_notes(
             Some(said) => said.to_string(),
             None => format!("first seen {}", n.first_seen),
         };
+        let held = if *held {
+            format!("\n    {}", notes::HELD)
+        } else {
+            String::new()
+        };
         // Each line alone: an escape a title leaves open must not eat the mark under it.
         println!(
-            "{}{}",
+            "{}{held}{}",
             terminal(&format!("{day}  {}  {}  {}", n.note, n.path, n.title)),
             terminal(&overtaken_line(overtaken_by.as_deref()))
         );

@@ -15,6 +15,7 @@ use jiff::civil::Date;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::callers;
 use crate::open::gone;
 
 /// Said at the command line when more notes match than were named.
@@ -31,7 +32,13 @@ const NONE: &str = "No note brain indexes matches.";
 const BY_DAY: &str =
     "Notes that state no day, or only a day still to come, are not in a list by date.";
 
-/// What stands in a mark for the name of a note that may be tagged `no-ai`.
+/// What marks a held note for the person at their terminal.
+pub const HELD: &str = "held from AI";
+
+/// The word that holds a note from the list, in any case and anywhere in its file.
+const HOLDS: &str = "no-ai";
+
+/// What stands in a mark for the name of a note that may be held.
 const UNTOLD: &str = "a note that could not be checked";
 
 const DEFAULT_LIMIT: u32 = 20;
@@ -59,6 +66,31 @@ pub struct Ask {
     pub limit: Option<u32>,
 }
 
+/// Who a list is for, which decides what it says of a held note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reader {
+    /// The person at their terminal, who sees it marked.
+    Person,
+    /// Any model or program, which is told only how many there are.
+    Program,
+}
+
+impl Reader {
+    /// Who runs the command: the person only at a terminal and with no id given. Not
+    /// `callers::resolve`, which answers for floors and takes everyone for the person without them.
+    pub fn at_the_command(asking: Option<&str>) -> Self {
+        Self::of(asking, callers::at_terminal())
+    }
+
+    fn of(asking: Option<&str>, at_terminal: bool) -> Self {
+        if asking.is_none() && at_terminal {
+            Reader::Person
+        } else {
+            Reader::Program
+        }
+    }
+}
+
 /// A folder asked for that holds nothing to list, whatever the reason.
 #[derive(Debug)]
 pub struct NoFolder(String);
@@ -77,6 +109,8 @@ impl std::error::Error for NoFolder {}
 /// A note as the list names it.
 pub struct Line {
     pub note: Listed,
+    /// Whether it is held from any model or program, so the person sees it marked.
+    pub held: bool,
     /// What stands for the note that corrects or supersedes this one: its path, or `UNTOLD`.
     pub overtaken_by: Option<String>,
 }
@@ -87,16 +121,19 @@ pub struct Page {
     pub more: bool,
     /// Matches looked at whose files are not on this computer or could not be read.
     pub unchecked: usize,
+    /// Matches looked at that are held from the reader.
+    pub held: usize,
     /// Whether days were asked for, which leaves out every note that has none.
     pub by_day: bool,
 }
 
 impl Page {
     /// The lines after the notes, with `more` when some are left out. It has no number: counting
-    /// what is left would mean reading it, and counting it unread would count the notes tagged
-    /// `no-ai`. The line on days is the same whatever was left out, for the same reason.
+    /// what is left would mean reading it. The held are counted among the notes looked at, which
+    /// is what their line says, since there may be others among those left out.
     pub fn after(&self, more: Option<&str>) -> Vec<String> {
-        let none = (self.notes.is_empty() && self.unchecked == 0).then(|| NONE.to_owned());
+        let none = (self.notes.is_empty() && self.unchecked == 0 && self.held == 0)
+            .then(|| NONE.to_owned());
         let more = more.map(str::to_owned);
         let unchecked = match self.unchecked {
             0 => None,
@@ -110,8 +147,14 @@ impl Page {
                  they are left out."
             )),
         };
+        let held = (self.held > 0).then(|| {
+            format!(
+                "{} {HELD} among the notes looked at, and left out.",
+                self.held
+            )
+        });
         let by_day = self.by_day.then(|| BY_DAY.to_owned());
-        [none, more, unchecked, by_day]
+        [none, more, unchecked, held, by_day]
             .into_iter()
             .flatten()
             .collect()
@@ -151,8 +194,11 @@ fn days(ask: &Ask) -> anyhow::Result<(Option<Date>, Option<Date>)> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Seen {
     Named,
-    /// Tagged `no-ai`: its file reads as such, or it changed or could not be read and the index
-    /// holds it as such.
+    /// Held from any model or program, and named to the person with a mark.
+    Marked,
+    /// Its file holds it from the model or program that asks.
+    Held,
+    /// Changed or not readable, and the index holds it as tagged `no-ai`.
     Tagged,
     /// Not there any more, or a link is.
     Gone,
@@ -165,16 +211,24 @@ enum Seen {
 
 impl Seen {
     /// Whether the list leaves the note out and says nothing of it.
-    fn held(self) -> bool {
+    fn unsaid(self) -> bool {
         matches!(self, Seen::Tagged | Seen::Gone | Seen::Edited)
     }
 }
 
-/// Whether a note may be named to an AI. `read` gives no text for a file that is not on disk, which
-/// is not opened, since opening it would fetch it. One that is there and cannot be read cannot be judged, so it is left out and
-/// said to be; `gone` tells it from one that is not there any more. Text that is not the `indexed`
-/// one says nothing of the row, whose title may be a tagged note's, so that is held too.
+/// Whether a note's text holds it from the list: it is tagged `no-ai`, or has the word anywhere.
+/// That holds a note that only mentions the tag too, on purpose.
+fn holds(text: &str) -> bool {
+    text.to_ascii_lowercase().contains(HOLDS) || kept_from_ai(&Split::parse(text))
+}
+
+/// Whether a note may be named to `reader`. `read` gives no text for a file that is not on disk,
+/// which is not opened, since opening it would fetch it. One that is there and cannot be read
+/// cannot be judged, so it is left out and said to be; `gone` tells it from one that is not there
+/// any more. Text that is not the `indexed` one says nothing of the row, whose title may be a tagged note's,
+/// so that is left out too, for the person as well.
 fn seen(
+    reader: Reader,
     read: impl FnOnce() -> Result<Option<String>, Skip>,
     gone: impl FnOnce() -> bool,
     indexed: impl FnOnce(&str) -> bool,
@@ -182,15 +236,16 @@ fn seen(
 ) -> anyhow::Result<Seen> {
     let seen = match read() {
         Ok(None) => Seen::Unchecked,
-        Ok(Some(text)) if kept_from_ai(&Split::parse(&text)) => Seen::Tagged,
+        Ok(Some(text)) if reader == Reader::Program && holds(&text) => Seen::Held,
         Ok(Some(text)) if !indexed(&text) => Seen::Edited,
+        Ok(Some(text)) if holds(&text) => Seen::Marked,
         Ok(Some(_)) => Seen::Named,
         Err(Skip::Link) => Seen::Gone,
         Err(_) if gone() => Seen::Gone,
         Err(_) => Seen::Unchecked,
     };
     let in_doubt = matches!(seen, Seen::Edited | Seen::Unchecked);
-    Ok(if in_doubt && was_tagged()? {
+    Ok(if reader == Reader::Program && in_doubt && was_tagged()? {
         Seen::Tagged
     } else {
         seen
@@ -206,74 +261,101 @@ fn here(path: &Path) -> bool {
     !faked && on_disk(path)
 }
 
-/// The first `limit` of `rows` that may be named, whether one more may, and how many on the way
-/// could not be checked. Nothing past that one more is judged.
+/// What `pick` gives.
+#[derive(Debug)]
+struct Picked<T> {
+    named: Vec<T>,
+    /// Whether one more may be named.
+    more: bool,
+    /// How many on the way could not be checked.
+    unchecked: usize,
+    /// How many on the way are held.
+    held: usize,
+}
+
+/// The first `limit` of `rows` that may be named, and what was passed over on the way. Nothing past
+/// the one that shows there are more is judged.
 fn pick<T>(
     rows: Vec<T>,
     limit: usize,
     mut judge: impl FnMut(&T) -> anyhow::Result<Seen>,
-) -> anyhow::Result<(Vec<T>, bool, usize)> {
-    let mut named = Vec::new();
-    let mut unchecked = 0;
+) -> anyhow::Result<Picked<T>> {
+    let mut picked = Picked {
+        named: Vec::new(),
+        more: false,
+        unchecked: 0,
+        held: 0,
+    };
     for row in rows {
         match judge(&row)? {
-            Seen::Named if named.len() == limit => return Ok((named, true, unchecked)),
-            Seen::Named => named.push(row),
-            Seen::Unchecked => unchecked += 1,
+            Seen::Named | Seen::Marked if picked.named.len() == limit => {
+                picked.more = true;
+                break;
+            }
+            Seen::Named | Seen::Marked => picked.named.push(row),
+            Seen::Unchecked => picked.unchecked += 1,
+            Seen::Held => picked.held += 1,
             Seen::Tagged | Seen::Gone | Seen::Edited => {}
         }
     }
-    Ok((named, false, unchecked))
+    Ok(picked)
 }
 
-/// What `pick` gives of the `rows` that are of the days asked for, or `None` when no row at all may
-/// be named or checked. The rows of other days are judged only when those asked for do not tell,
+/// What `pick` gives of the `rows` that are of the days asked for, or `None` when nothing is
+/// said of any row at all. The rows of other days are judged only when those asked for do not tell,
 /// and no row twice.
 fn pick_asked<T>(
     rows: Vec<T>,
     asked: impl Fn(&T) -> bool,
     limit: usize,
     mut judge: impl FnMut(&T) -> anyhow::Result<Seen>,
-) -> anyhow::Result<Option<(Vec<T>, bool, usize)>> {
+) -> anyhow::Result<Option<Picked<T>>> {
     let (rows, others): (Vec<T>, Vec<T>) = rows.into_iter().partition(asked);
     let picked = pick(rows, limit, &mut judge)?;
-    let mut tells = !picked.0.is_empty() || picked.2 > 0;
+    let mut tells = !picked.named.is_empty() || picked.unchecked > 0 || picked.held > 0;
     for row in &others {
         if tells {
             break;
         }
-        tells = !judge(row)?.held();
+        tells = !judge(row)?.unsaid();
     }
     Ok(tells.then_some(picked))
 }
 
 /// What marks a note that the notes of `by`, newest first, correct or supersede: the newest, or
-/// `UNTOLD` when that one may yet be tagged `no-ai`, since an older one named in its place would
-/// read as current. One that is there no more overtakes nothing, and one that is tagged is not
-/// spoken of, so both are passed over.
+/// `UNTOLD` when that one may yet be held, since an older one named in its place would read as
+/// current. One that is there no more overtakes nothing, and one that is held from the reader is
+/// not spoken of, so both are passed over.
 fn mark<'a>(
     by: impl Iterator<Item = &'a Listed>,
     judge: impl Fn(&'a Listed) -> anyhow::Result<Seen>,
 ) -> anyhow::Result<Option<String>> {
     for by in by {
         match judge(by)? {
-            Seen::Named => return Ok(Some(by.path.clone())),
-            Seen::Tagged | Seen::Gone => {}
+            Seen::Named | Seen::Marked => return Ok(Some(by.path.clone())),
+            Seen::Held | Seen::Tagged | Seen::Gone => {}
             Seen::Edited | Seen::Unchecked => return Ok(Some(UNTOLD.to_owned())),
         }
     }
     Ok(None)
 }
 
-/// The indexed notes `ask` matches, newest first. Only the files of the notes named are read,
-/// with those passed over on the way, the one that shows there are more and those that overtake
-/// one named.
-pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Result<Page> {
+/// The indexed notes `ask` matches, newest first, as `reader` may see them. Only the
+/// files of the notes named are read, with those passed over on the way, the one that shows there
+/// are more and those that overtake one named.
+pub fn list(
+    index: &Index,
+    vault: &Vault,
+    today: Date,
+    ask: &Ask,
+    reader: Reader,
+) -> anyhow::Result<Page> {
     let (from, to) = days(ask)?;
     let every = index.listed(today)?;
     let judge = |n: &Listed| {
         let path = Path::new(&n.path);
         seen(
+            reader,
             || vault.read_if(path, here),
             || gone(vault, path),
             |text| n.is_of(text),
@@ -323,7 +405,7 @@ fn page_of<'a>(
             })
     };
     let limit = ask.limit.unwrap_or(DEFAULT_LIMIT) as usize;
-    let (named, more, unchecked) = match &ask.folder {
+    let picked = match &ask.folder {
         Some(folder) => pick_asked(all, |n| asked(n), limit, |n| judge(n))?
             .ok_or_else(|| NoFolder(folder.clone()))?,
         None => {
@@ -332,18 +414,20 @@ fn page_of<'a>(
         }
     };
     let at: HashMap<&str, &Listed> = every.iter().map(|n| (n.path.as_str(), n)).collect();
-    let mut notes = Vec::with_capacity(named.len());
-    for note in named {
+    let mut notes = Vec::with_capacity(picked.named.len());
+    for note in picked.named {
         let by = note.overtakers.iter().filter_map(|by| at.get(by.as_str()));
         notes.push(Line {
+            held: judge(note)? == Seen::Marked,
             overtaken_by: mark(by.copied(), judge)?,
             note: note.clone(),
         });
     }
     Ok(Page {
         notes,
-        more,
-        unchecked,
+        more: picked.more,
+        unchecked: picked.unchecked,
+        held: picked.held,
         by_day,
     })
 }
@@ -355,14 +439,22 @@ mod tests {
     #[test]
     fn a_file_that_is_there_and_cannot_be_read_is_unchecked() {
         let locked = || Err(Skip::Unreadable("locked".into()));
-        let judged = |gone| seen(locked, || gone, |_| true, || Ok(false)).unwrap();
-        assert_eq!(judged(false), Seen::Unchecked);
-        assert_eq!(judged(true), Seen::Gone);
-        assert_eq!(
-            seen(|| Err(Skip::Link), || false, |_| true, || Ok(false)).unwrap(),
-            Seen::Gone,
-            "a link"
-        );
+        for reader in [Reader::Person, Reader::Program] {
+            let judged = |gone| seen(reader, locked, || gone, |_| true, || Ok(false)).unwrap();
+            assert_eq!(judged(false), Seen::Unchecked);
+            assert_eq!(judged(true), Seen::Gone);
+            let link = || Err(Skip::Link);
+            let link = seen(reader, link, || false, |_| true, || Ok(false)).unwrap();
+            assert_eq!(link, Seen::Gone, "a link");
+        }
+    }
+
+    #[test]
+    fn the_command_is_a_persons_only_at_a_terminal_and_with_no_id() {
+        assert_eq!(Reader::of(None, true), Reader::Person);
+        assert_eq!(Reader::of(None, false), Reader::Program);
+        assert_eq!(Reader::of(Some("id"), true), Reader::Program);
+        assert_eq!(Reader::of(Some("id"), false), Reader::Program);
     }
 
     /// `b.md` changes as the list is made: it may be named at the first look and not at a second.
@@ -417,17 +509,37 @@ mod tests {
         use Seen::{Named, Tagged, Unchecked};
         let rows = [Tagged, Named, Unchecked, Named, Tagged, Named, Named];
         let mut judged = 0;
-        let (named, more, unchecked) = pick(rows.to_vec(), 2, |row| {
+        let picked = pick(rows.to_vec(), 2, |row| {
             judged += 1;
             Ok(*row)
         })
         .unwrap();
-        assert_eq!((named.len(), more, unchecked, judged), (2, true, 1, 6));
+        assert_eq!(
+            (picked.named.len(), picked.more, picked.unchecked, judged),
+            (2, true, 1, 6)
+        );
+    }
+
+    /// The held past the one that shows there are more are not looked at, so not counted.
+    #[test]
+    fn the_held_are_counted_among_the_rows_judged() {
+        use Seen::{Held, Marked, Named};
+        let rows = [Held, Named, Held, Marked, Held, Named, Held];
+        let mut judged = 0;
+        let picked = pick(rows.to_vec(), 2, |row| {
+            judged += 1;
+            Ok(*row)
+        })
+        .unwrap();
+        assert_eq!(
+            (picked.named, picked.more, picked.held, judged),
+            (vec![Named, Marked], true, 3, 6)
+        );
     }
 
     #[test]
     fn a_folder_is_judged_past_the_days_asked_only_when_they_do_not_tell() {
-        use Seen::{Named, Tagged, Unchecked};
+        use Seen::{Held, Named, Tagged, Unchecked};
         // Each row's day is asked for or not, then how it is judged.
         let judged = |rows: &[(bool, Seen)]| {
             let mut judged = 0;
@@ -441,7 +553,7 @@ mod tests {
                 },
             )
             .unwrap();
-            (picked.map(|(named, ..)| named.len()), judged)
+            (picked.map(|picked| picked.named.len()), judged)
         };
         let told = [
             (false, Named),
@@ -459,14 +571,18 @@ mod tests {
         ];
         assert_eq!(judged(&past), (Some(0), 3));
         assert_eq!(judged(&[(true, Tagged), (false, Tagged)]), (None, 2));
+        assert_eq!(judged(&[(true, Held), (false, Named)]), (Some(0), 1));
+        assert_eq!(judged(&[(true, Tagged), (false, Held)]), (Some(0), 2));
         assert_eq!(judged(&[]), (None, 0));
     }
 
     #[test]
     fn rows_left_that_cannot_be_named_are_not_more() {
         use Seen::{Named, Tagged, Unchecked};
-        let (named, more, unchecked) =
-            pick(vec![Named, Tagged, Unchecked], 1, |row| Ok(*row)).unwrap();
-        assert_eq!((named.len(), more, unchecked), (1, false, 1));
+        let picked = pick(vec![Named, Tagged, Unchecked], 1, |row| Ok(*row)).unwrap();
+        assert_eq!(
+            (picked.named.len(), picked.more, picked.unchecked),
+            (1, false, 1)
+        );
     }
 }

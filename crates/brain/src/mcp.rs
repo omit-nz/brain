@@ -818,6 +818,8 @@ fn notes_reply(page: &notes::Page, limit: Option<u32>, notice: Option<String>) -
     for notes::Line {
         note: n,
         overtaken_by,
+        // Only the person is given one, and a tool never answers them.
+        held: _,
     } in &page.notes
     {
         let day = match n.said {
@@ -1449,7 +1451,7 @@ impl Server {
     }
 
     #[tool(
-        description = "List this person's notes by date or folder, newest first, to see what was written in a day, a month or a folder. A list by date leaves out notes that state no day, or only a day still to come.",
+        description = "List this person's notes by date or folder, newest first, to see what was written in a day, a month or a folder. A list by date leaves out notes that state no day, or only a day still to come. A note whose text contains no-ai, in any case, is held from AI: it is left out, and the reply says how many of the notes looked at were held, never which.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1462,7 +1464,7 @@ impl Server {
             let (vault, _) = s.current()?;
             let index = s.index_of(&vault)?;
             let stopped = (!daemon::running(&s.dirs)).then(|| left_stopped(&s.dirs, NO_DAEMON));
-            match notes::list(&index, &vault, s.clock.today(), &a) {
+            match notes::list(&index, &vault, s.clock.today(), &a, notes::Reader::Program) {
                 Ok(page) => Ok(notes_reply(&page, a.limit, stopped)),
                 // The folder may hold notes that wait for an index pass.
                 Err(e) if e.is::<notes::NoFolder>() => match stopped {
@@ -2344,6 +2346,7 @@ mod tests {
                 overtakers: Vec::new(),
             },
             overtaken_by: None,
+            held: false,
         }
     }
 
@@ -2355,6 +2358,7 @@ mod tests {
                 notes,
                 more: true,
                 unchecked: 3,
+                held: 100_000,
                 by_day: true,
             };
             let notice = Some("n".repeat(600));
@@ -2369,6 +2373,7 @@ mod tests {
             notes: vec![listed("&".repeat(REPLY_BYTES)), listed("next.md".into())],
             more: false,
             unchecked: 0,
+            held: 0,
             by_day: false,
         };
         let said = notes_reply(&page, None, None);
