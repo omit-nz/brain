@@ -1080,3 +1080,33 @@ fn a_scheduled_post_answers_no_ask() {
     );
     assert_eq!(ana_owes(&h), 0);
 }
+
+// Replacing a post.
+
+#[test]
+fn held_post_keeps_replaces_and_old_held_file_still_parses() {
+    let h = home();
+    let out = ok(&h, &["room", "post", "plan one", "--as", "ana"]);
+    let old = out.lines().next().unwrap();
+    let id = hold(&h, "plan two", T1, &["--replaces", old]);
+    let name = format!("{id}.json");
+    assert_eq!(held_json(&h, &name)["replaces"], old);
+    // As a brain from before `replaces` wrote it.
+    let before = hold(&h, "the kiln is hot", T1, &[]);
+    let file = data(&h)
+        .join("room-scheduled")
+        .join(format!("{before}.json"));
+    let mut json = held_json(&h, &format!("{before}.json"));
+    json.as_object_mut().unwrap().remove("replaces").unwrap();
+    fs::write(&file, json.to_string()).unwrap();
+    let d = daemon_at(&h, DUE, &[]);
+    wait_for_post(&h, &d, "squads", "plan two");
+    wait_for_post(&h, &d, "squads", "kiln");
+    let two = &posts_with(&h, "squads", "plan two")[0];
+    let line = format!("supersedes: {old}");
+    assert!(two.lines().any(|l| l == line), "{two}");
+    let kiln = &posts_with(&h, "squads", "kiln")[0];
+    assert!(!kiln.contains("supersedes"), "{kiln}");
+    let shown = ok(&h, &["room", "read"]);
+    assert!(shown.contains(&format!("overtaken by {id}")), "{shown}");
+}

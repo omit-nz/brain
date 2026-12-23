@@ -97,7 +97,7 @@ pub(crate) fn newest_first(hits: &mut [Hit]) {
 }
 
 /// One note as far as a declaration can name it.
-pub(crate) struct Named {
+pub struct Named {
     pub path: String,
     pub id: Option<String>,
     pub said: Option<Date>,
@@ -255,7 +255,7 @@ fn rank(n: &Named) -> (Option<Date>, (i64, Option<uuid::Uuid>), &str) {
 /// Which note each overtaken note is overtaken by, by path: the newest of those that declare it.
 /// Names are resolved over every note, so they mean the same in each view, and a mark stands only
 /// when the view holds both its notes.
-pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
+pub fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
     let declared = declarations(notes);
     let mut marks: HashMap<usize, usize> = HashMap::new();
     for &(over, target) in declared.keys() {

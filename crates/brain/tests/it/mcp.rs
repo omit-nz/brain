@@ -1745,6 +1745,27 @@ fn room_post_with_at_holds_and_without_it_posts_now() {
 }
 
 #[test]
+fn replaces_given_to_the_tool_with_at_is_held() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    m.text("room_post", json!({"text": "plan one"}));
+    let post = fs::read_to_string(&posts_in(&h, "squads")[0]).unwrap();
+    let a = post.lines().find_map(|l| l.strip_prefix("id: ")).unwrap();
+    let (text, err) = m.text(
+        "room_post",
+        json!({"text": "plan two", "replaces": a, "at": "2099-01-01T09:00:00Z"}),
+    );
+    assert!(!err, "{text}");
+    let held = fs::read_dir(h.home.path().join("data/room-scheduled"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let held: Value = serde_json::from_str(&fs::read_to_string(held.path()).unwrap()).unwrap();
+    assert_eq!(held["replaces"], a);
+}
+
+#[test]
 fn room_post_with_at_refuses_a_text_that_would_not_fit_when_late() {
     let h = indexed(&[]);
     let mut m = Mcp::start_with(&h, &[("TZ", "UTC")]);
@@ -3022,7 +3043,7 @@ fn report_slip_records_and_lists() {
         "bo",
         "For ana: the export is in.",
     ]);
-    let rel = posted.lines().next().unwrap().to_string();
+    let rel = h.post_path(&posted);
     let before = snapshot(h.vault.path());
     let mut m = Mcp::start(&h);
     let args = json!({"room": "lane-bo", "post": rel, "owes": "ana", "what": "never answered"});
@@ -3084,7 +3105,7 @@ fn report_slip_on_a_copy_keeps_the_ask_and_refuses_a_post_with_no_id() {
         "For ana: the export is in.",
     ]);
     assert!(posted.contains("copied to lane-ana"), "{posted}");
-    let ask = posted.lines().next().unwrap().to_string();
+    let ask = h.post_path(&posted);
     let copy_id = fs::read_dir(h.vault.path().join("rooms/lane-ana"))
         .unwrap()
         .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())

@@ -427,6 +427,10 @@ enum RoomAction {
         /// kind counts as an ask.
         #[arg(long, value_enum)]
         kind: Option<room::Kind>,
+        /// The id of an earlier post in the room that this one replaces, as `room post` printed
+        /// it: `room read` then marks that post overtaken.
+        #[arg(long, value_name = "ID")]
+        replaces: Option<String>,
         /// Hold it and post it at this time instead: "YYYY-MM-DD HH:MM" in this computer's time
         /// zone, or RFC 3339 with an offset. brain's daemon posts it then. To remind yourself,
         /// open the text with "For <your name>": a `--named` watch hears only posts that name
@@ -1626,7 +1630,7 @@ fn search(
     Ok(())
 }
 
-/// A page's posts as lines: time, author and title, then the body indented.
+/// A page's posts as lines: time, author and title, what overtook it, then the body indented.
 fn post_lines(page: &room::Page) -> Vec<String> {
     let mut lines = Vec::new();
     for p in &page.posts {
@@ -1642,6 +1646,10 @@ fn post_lines(page: &room::Page) -> Vec<String> {
                     m.session_mark(),
                     m.title
                 ));
+                // Indented less than a body, which so cannot pass for it.
+                if let Some(by) = &m.overtaken_by {
+                    lines.push(format!("  overtaken by {by}"));
+                }
                 lines.extend(m.body.trim_end().lines().map(|l| format!("    {l}")));
             }
             Err(why) => lines.push(format!("{}  (cannot be read: {why})", p.file)),
@@ -1718,6 +1726,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             title,
             author,
             kind,
+            replaces,
             at: Some(at),
         } => {
             let author = author.unwrap_or_else(|| config.me.clone());
@@ -1736,6 +1745,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                     text: &text,
                     title: title.as_deref(),
                     kind,
+                    replaces: replaces.as_deref(),
                     at: &at,
                 },
             )?;
@@ -1751,6 +1761,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             title,
             author,
             kind,
+            replaces,
             at: None,
         } => {
             let author = author.unwrap_or_else(|| config.me.clone());
@@ -1766,8 +1777,9 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 &text,
                 title.as_deref(),
                 kind,
+                replaces.as_deref(),
             )?;
-            println!("{}", terminal(&p.rel));
+            println!("{}", p.id);
             for to in &p.copies {
                 println!("{}", terminal(&format!("copied to {to}")));
             }

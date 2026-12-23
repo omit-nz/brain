@@ -80,7 +80,10 @@ fn a_post_lands_in_its_room_named_by_time_and_title() {
             "manager",
         ],
     );
-    assert_eq!(out.trim(), "rooms/squads/20261126T080000Z-release-go.md");
+    assert_eq!(
+        h.post_path(&out),
+        "rooms/squads/20261126T080000Z-release-go.md"
+    );
     assert!(
         h.vault
             .path()
@@ -92,7 +95,7 @@ fn a_post_lands_in_its_room_named_by_time_and_title() {
 #[test]
 fn a_post_has_the_frontmatter_of_a_message() {
     let h = home();
-    let rel = room(
+    let rel = h.post_path(&room(
         &h,
         T,
         &[
@@ -103,8 +106,8 @@ fn a_post_has_the_frontmatter_of_a_message() {
             "--as",
             "manager",
         ],
-    );
-    let text = read(&h, rel.trim());
+    ));
+    let text = read(&h, &rel);
     let (fm, body) = text
         .strip_prefix("---\n")
         .and_then(|t| t.split_once("---\n"))
@@ -125,12 +128,13 @@ fn a_post_has_the_frontmatter_of_a_message() {
     assert_eq!(body, "Ship it\n");
 
     // No title: the text's first line; no --as: the config's me.
-    let rel = room(&h, T, &["post", "\n  First line here  \nsecond line"]);
-    assert_eq!(
-        rel.trim(),
-        "rooms/squads/20261126T080000Z-first-line-here.md"
-    );
-    let text = read(&h, rel.trim());
+    let rel = h.post_path(&room(
+        &h,
+        T,
+        &["post", "\n  First line here  \nsecond line"],
+    ));
+    assert_eq!(rel, "rooms/squads/20261126T080000Z-first-line-here.md");
+    let text = read(&h, &rel);
     assert!(text.contains("\nauthor: riley\n"), "{text}");
     assert!(text.contains("\ntitle: First line here\n"), "{text}");
     assert!(
@@ -143,8 +147,8 @@ fn a_post_has_the_frontmatter_of_a_message() {
 fn a_long_first_line_is_cut_at_80_characters_for_the_title() {
     let h = home();
     let long = "é".repeat(100);
-    let rel = room(&h, T, &["post", &long]);
-    let text = read(&h, rel.trim());
+    let rel = h.post_path(&room(&h, T, &["post", &long]));
+    let text = read(&h, &rel);
     assert!(
         text.contains(&format!("\ntitle: {}\n", "é".repeat(80))),
         "{text}"
@@ -154,12 +158,12 @@ fn a_long_first_line_is_cut_at_80_characters_for_the_title() {
 #[test]
 fn two_posts_in_one_second_with_one_title_keep_both() {
     let h = home();
-    let a = room(&h, T, &["post", "first", "--title", "Release go"]);
-    let b = room(&h, T, &["post", "second", "--title", "Release go"]);
-    assert_eq!(a.trim(), "rooms/squads/20261126T080000Z-release-go.md");
-    assert_eq!(b.trim(), "rooms/squads/20261126T080000Z-release-go-1.md");
-    assert!(read(&h, a.trim()).ends_with("first\n"));
-    assert!(read(&h, b.trim()).ends_with("second\n"));
+    let a = h.post_path(&room(&h, T, &["post", "first", "--title", "Release go"]));
+    let b = h.post_path(&room(&h, T, &["post", "second", "--title", "Release go"]));
+    assert_eq!(a, "rooms/squads/20261126T080000Z-release-go.md");
+    assert_eq!(b, "rooms/squads/20261126T080000Z-release-go-1.md");
+    assert!(read(&h, &a).ends_with("first\n"));
+    assert!(read(&h, &b).ends_with("second\n"));
 }
 
 #[test]
@@ -192,11 +196,10 @@ fn a_room_name_outside_the_pattern_is_refused_and_nothing_is_written() {
 fn a_title_with_path_characters_stays_in_the_room() {
     let h = home();
     for title in ["../../../etc/passwd", "a/b\\c", ".."] {
-        let rel = room(&h, T, &["post", "x", "--title", title]);
-        let rel = rel.trim();
+        let rel = h.post_path(&room(&h, T, &["post", "x", "--title", title]));
         let name = rel.strip_prefix("rooms/squads/").unwrap();
         assert!(!name.contains('/') && !name.contains('\\'), "{rel}");
-        assert!(h.vault.path().join(rel).is_file());
+        assert!(h.vault.path().join(&rel).is_file());
     }
     let err = refused(&h, &["post", "x", "--title", "two\nlines"]);
     assert!(err.contains("line break"), "{err}");
@@ -534,11 +537,11 @@ fn list_shows_each_room_with_its_count_and_newest() {
 #[test]
 fn a_post_is_found_by_search_but_never_shared() {
     let h = home();
-    let rel = room(
+    let rel = h.post_path(&room(
         &h,
         T,
         &["post", "the zanzibar deploy is green", "--title", "Deploy"],
-    );
+    ));
     h.run(&["index"]);
     h.share_all();
     let unasked = h.json(&["search", "--json", "zanzibar"]);
@@ -550,7 +553,7 @@ fn a_post_is_found_by_search_but_never_shared() {
         .iter()
         .map(|x| x["path"].as_str().unwrap())
         .collect();
-    assert_eq!(paths, [rel.trim()]);
+    assert_eq!(paths, [rel]);
     let shared = h.json(&["search", "--json", "--rooms", "--shared-only", "zanzibar"]);
     assert_eq!(shared["hits"].as_array().unwrap().len(), 0, "{shared}");
 }
@@ -585,11 +588,11 @@ fn a_title_with_control_characters_or_over_200_characters_is_refused() {
     assert!(err.contains("title"), "{err}");
     room(&h, T, &["post", "x", "--title", &"t".repeat(200)]);
     // A title taken from the text drops control characters.
-    let rel = room(&h, T, &["post", "be\u{7}ll \u{1b}[31mred"]);
+    let rel = h.post_path(&room(&h, T, &["post", "be\u{7}ll \u{1b}[31mred"]));
     assert!(
-        read(&h, rel.trim()).contains("\ntitle: bell [31mred\n"),
+        read(&h, &rel).contains("\ntitle: bell [31mred\n"),
         "{}",
-        read(&h, rel.trim())
+        read(&h, &rel)
     );
 }
 
@@ -666,10 +669,10 @@ fn seen_names(h: &Home) -> Vec<String> {
 #[test]
 fn the_seen_set_forgets_posts_no_longer_in_the_room() {
     let h = home();
-    let a = room(&h, T, &["post", "a", "--title", "a"]);
+    let a = h.post_path(&room(&h, T, &["post", "a", "--title", "a"]));
     room(&h, T, &["post", "b", "--title", "b"]);
     room(&h, T, &["new"]);
-    fs::remove_file(h.vault.path().join(a.trim())).unwrap();
+    fs::remove_file(h.vault.path().join(a)).unwrap();
     room(&h, "2026-11-26T08:00:01Z", &["post", "c", "--title", "c"]);
     assert_eq!(titles(&room(&h, T, &["new"])), ["c"]);
     assert_eq!(
@@ -993,19 +996,19 @@ fn a_post_is_said_on_the_local_day() {
 #[test]
 fn a_post_with_a_kind_keeps_it_in_its_frontmatter_and_read_shows_it() {
     let h = home();
-    let rel = room(&h, T, &["post", "all quiet", "--kind", "status"]);
+    let rel = h.post_path(&room(&h, T, &["post", "all quiet", "--kind", "status"]));
     assert!(
-        read(&h, rel.trim()).contains("\npost_kind: status\n"),
+        read(&h, &rel).contains("\npost_kind: status\n"),
         "{}",
-        read(&h, rel.trim())
+        read(&h, &rel)
     );
     // `kind` is a note's own key; a post's lives under another so no note reads it.
-    assert!(!read(&h, rel.trim()).contains("\nkind:"));
-    let plain = room(&h, T, &["post", "no kind given"]);
+    assert!(!read(&h, &rel).contains("\nkind:"));
+    let plain = h.post_path(&room(&h, T, &["post", "no kind given"]));
     assert!(
-        !read(&h, plain.trim()).contains("post_kind:"),
+        !read(&h, &plain).contains("post_kind:"),
         "{}",
-        read(&h, plain.trim())
+        read(&h, &plain)
     );
     let shown = room(&h, T, &["read"]);
     assert!(shown.contains("  [status]  all quiet"), "{shown}");
@@ -1335,8 +1338,8 @@ fn a_post_made_in_a_session_carries_its_session() {
     let h = home();
     let out = room_in(&h, SESSION, T, &["post", "hi", "--as", "manager"]);
     assert!(out.status.success(), "{out:?}");
-    let rel = String::from_utf8(out.stdout).unwrap();
-    let text = read(&h, rel.trim());
+    let rel = h.post_path(&String::from_utf8(out.stdout).unwrap());
+    let text = read(&h, &rel);
     assert!(text.contains(&format!("\nsession: {SESSION}\n")), "{text}");
 }
 
@@ -1380,8 +1383,8 @@ fn a_session_cannot_post_as_the_owner() {
     // Another name goes through, and the owner outside a session posts as before.
     let ok = room_in(&h, SESSION, T, &["post", "hi", "--as", "manager"]);
     assert!(ok.status.success(), "{ok:?}");
-    let rel = room(&h, T, &["post", "mine"]);
-    assert!(read(&h, rel.trim()).contains("\nauthor: riley\n"));
+    let rel = h.post_path(&room(&h, T, &["post", "mine"]));
+    assert!(read(&h, &rel).contains("\nauthor: riley\n"));
 }
 
 #[test]
@@ -1512,8 +1515,8 @@ fn room_post_stdin_not_utf8_posts_nothing() {
 #[test]
 fn room_post_text_dash_is_posted_as_given() {
     let h = home();
-    let rel = room(&h, T, &["post", "-", "--as", "bo"]);
-    let note = read(&h, rel.trim());
+    let rel = h.post_path(&room(&h, T, &["post", "-", "--as", "bo"]));
+    let note = read(&h, &rel);
     assert!(note.ends_with("---\n-\n"), "{note}");
 }
 
@@ -1601,4 +1604,303 @@ fn room_post_stdin_stops_reading_at_the_cap() {
     drop(stdin);
     assert_eq!(status.code(), Some(1));
     assert!(files(&h.vault.path().join("rooms")).is_empty());
+}
+
+// Replacing a post.
+
+const T1: &str = "2026-11-26T08:01:00Z";
+const T2: &str = "2026-11-26T08:02:00Z";
+
+/// `brain room post <args>` at `at`: the id it printed, on its first line.
+fn post_id(h: &Home, at: &str, args: &[&str]) -> String {
+    let out = room(h, at, &[&["post"][..], args].concat());
+    let id = out.lines().next().unwrap().to_string();
+    assert!(uuid::Uuid::parse_str(&id).is_ok(), "no id: {out}");
+    id
+}
+
+/// The one file under `rooms/<room>` whose post holds `line`, as text.
+fn holding(h: &Home, room_name: &str, line: &str) -> String {
+    let mut found = in_room(h, room_name)
+        .into_iter()
+        .map(|f| read(h, &format!("rooms/{room_name}/{f}")))
+        .filter(|t| t.lines().any(|l| l == line));
+    let one = found
+        .next()
+        .unwrap_or_else(|| panic!("no post with {line}"));
+    assert!(found.next().is_none(), "two posts with {line}");
+    one
+}
+
+#[test]
+fn replaced_plan_is_shown_overtaken_in_room_read() {
+    let h = home();
+    let a = post_id(&h, T, &["plan one", "--as", "ana"]);
+    let b = post_id(&h, T1, &["plan two", "--as", "ana", "--replaces", &a]);
+    assert!(holding(&h, "squads", &format!("id: {b}")).contains(&format!("\nsupersedes: {a}\n")));
+    assert_eq!(
+        room(&h, T1, &["read"]),
+        format!(
+            "2026-11-26T08:00:00Z  ana [unstamped]  plan one\n  overtaken by {b}\n    plan one\n\
+             2026-11-26T08:01:00Z  ana [unstamped]  plan two\n    plan two\n"
+        )
+    );
+    let mut m = super::mcp::Mcp::start(&h);
+    let (text, err) = m.text("room_read", serde_json::json!({}));
+    assert!(!err, "{text}");
+    let mark = format!(" title=\"plan one\" overtaken_by=\"{b}\">plan one</post>");
+    assert!(text.contains(&mark), "{text}");
+    assert_eq!(text.matches("overtaken_by").count(), 1, "{text}");
+    // A mark stands only beside the post that made it.
+    let last = room(&h, T1, &["read", "--last", "1"]);
+    assert!(!last.contains("overtaken"), "{last}");
+}
+
+#[test]
+fn replaces_given_to_the_tool_marks_the_older_post() {
+    let h = home();
+    let a = post_id(&h, T, &["plan one", "--as", "ana"]);
+    let mut m = super::mcp::Mcp::start(&h);
+    let (text, err) = m.text(
+        "room_post",
+        serde_json::json!({"text": "plan two", "as": "ana", "replaces": a}),
+    );
+    assert!(!err, "{text}");
+    let b = holding(&h, "squads", &format!("supersedes: {a}"));
+    let b = b.lines().find_map(|l| l.strip_prefix("id: ")).unwrap();
+    assert!(text.contains(&format!("id=\"{b}\"")), "{text}");
+    let shown = room(&h, T1, &["read"]);
+    assert!(shown.contains(&format!("overtaken by {b}")), "{shown}");
+    let (text, err) = m.text(
+        "room_post",
+        serde_json::json!({"text": "plan three", "replaces": "plan two"}),
+    );
+    assert!(err && text.contains("is not a post's id"), "{text}");
+    assert_eq!(in_room(&h, "squads").len(), 2);
+}
+
+#[test]
+fn replaced_twice_marks_both_older() {
+    let h = home();
+    let a = post_id(&h, T, &["plan one"]);
+    let b = post_id(&h, T1, &["plan two", "--replaces", &a]);
+    let c = post_id(&h, T2, &["plan three", "--replaces", &b]);
+    let shown = room(&h, T2, &["read"]);
+    for (title, by) in [("plan one", &b), ("plan two", &c)] {
+        let mark = format!("  {title}\n  overtaken by {by}\n    {title}\n");
+        assert!(shown.contains(&mark), "{shown}");
+    }
+    assert_eq!(shown.matches("overtaken by").count(), 2, "{shown}");
+    assert!(shown.contains("plan three"), "{shown}");
+}
+
+#[test]
+fn addressee_copies_carry_supersedes() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    let bo = ["--room", "lane-bo", "--as", "bo"];
+    let a = post_id(&h, ASKED, &[&bo[..], &["the first layout"]].concat());
+    let b = post_id(&h, ASKED, &[&bo[..], &[ASK, "--replaces", &a]].concat());
+    let copy = holding(&h, "lane-ana", &format!("copy_of: {b}"));
+    assert!(copy.contains(&format!("\nsupersedes: {a}\n")), "{copy}");
+}
+
+/// The copy keeps its own id, so the replacement names the original alone.
+#[test]
+fn replacing_a_post_that_has_a_copy_still_marks_the_original() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    let bo = ["--room", "lane-bo", "--as", "bo"];
+    let a = post_id(&h, ASKED, &[&bo[..], &[ASK]].concat());
+    holding(&h, "lane-ana", &format!("copy_of: {a}"));
+    let b = post_id(
+        &h,
+        "2026-12-06T05:15:59Z",
+        &[&bo[..], &["For ana: the autumn one", "--replaces", &a]].concat(),
+    );
+    let shown = room(&h, ASKED, &["read", "--room", "lane-bo"]);
+    assert_eq!(
+        shown.matches(&format!("\n  overtaken by {b}\n")).count(),
+        1,
+        "{shown}"
+    );
+    // The copy of the old post is not marked, as docs/rooms.md says.
+    let shown = room(&h, ASKED, &["read", "--room", "lane-ana"]);
+    assert!(!shown.contains("overtaken"), "{shown}");
+}
+
+#[test]
+fn replaces_that_is_not_a_uuid_is_refused() {
+    let h = home();
+    room(&h, T, &["post", "plan one"]);
+    for at in [&[][..], &["--at", "2026-11-26T09:00:00Z"]] {
+        let args = [
+            "post",
+            "plan two",
+            "--room",
+            "new",
+            "--replaces",
+            "plan-one",
+        ];
+        let said = refused(&h, &[&args[..], at].concat());
+        assert!(said.contains("\"plan-one\" is not a post's id"), "{said}");
+    }
+    assert_eq!(in_room(&h, "new"), Vec::<String>::new());
+    assert!(!h.home.path().join("data/room-scheduled").exists());
+}
+
+#[test]
+fn replaces_naming_no_post_in_the_room_is_refused() {
+    let h = home();
+    let elsewhere = post_id(&h, T, &["plan one", "--room", "ops"]);
+    room(&h, T, &["post", "hello"]);
+    for at in [&[][..], &["--at", "2026-11-26T09:00:00Z"]] {
+        let args = ["post", "plan two", "--replaces", &elsewhere];
+        let said = refused(&h, &[&args[..], at].concat());
+        assert!(said.contains("no post in squads has the id"), "{said}");
+    }
+    assert_eq!(in_room(&h, "squads").len(), 1);
+    assert!(!h.home.path().join("data/room-scheduled").exists());
+}
+
+/// A post written by hand on 26 November 2026 at `minute` past noon, or the day `day` says, with
+/// `keys` in its frontmatter.
+fn put_plan(h: &Home, day: u32, minute: u32, title: &str, keys: &str) {
+    h.put(
+        &format!("rooms/squads/202611{day}T12{minute:02}00Z-{title}.md"),
+        &format!("---\nauthor: ana\nposted: 2026-11-{day}T12:{minute:02}:00Z\ntitle: {title}\n{keys}---\nwords\n"),
+    );
+}
+
+const ONE: &str = "0195f2e0-0000-7000-8000-000000000001";
+const TWO: &str = "0195f2e0-0000-7000-8000-000000000002";
+const THREE: &str = "0195f2e0-0000-7000-8000-000000000003";
+
+#[test]
+fn a_listed_supersedes_marks_each() {
+    let h = home();
+    put_plan(&h, 26, 0, "one", &format!("id: {ONE}\n"));
+    put_plan(&h, 26, 1, "two", &format!("id: {TWO}\n"));
+    let both = format!("id: {THREE}\nsupersedes:\n  - {ONE}\n  - {TWO}\n");
+    put_plan(&h, 26, 2, "three", &both);
+    let shown = room(&h, T, &["read"]);
+    for title in ["one", "two"] {
+        let mark = format!("  {title}\n  overtaken by {THREE}\n");
+        assert!(shown.contains(&mark), "{shown}");
+    }
+    assert_eq!(shown.matches("overtaken by").count(), 2, "{shown}");
+}
+
+#[test]
+fn a_post_of_an_earlier_day_overtakes_nothing() {
+    let h = home();
+    put_plan(
+        &h,
+        25,
+        0,
+        "early",
+        &format!("id: {TWO}\nsupersedes: {ONE}\n"),
+    );
+    put_plan(&h, 26, 0, "late", &format!("id: {ONE}\n"));
+    let shown = room(&h, T, &["read"]);
+    assert!(
+        shown.contains("  early\n") && shown.contains("  late\n"),
+        "{shown}"
+    );
+    assert!(!shown.contains("overtaken"), "{shown}");
+}
+
+#[test]
+fn a_post_with_no_id_is_named_by_its_path() {
+    let h = home();
+    put_plan(&h, 26, 0, "one", &format!("id: {ONE}\n"));
+    put_plan(&h, 26, 1, "two", &format!("supersedes: {ONE}\n"));
+    let shown = room(&h, T, &["read"]);
+    let mark = "  one\n  overtaken by rooms/squads/20261126T120100Z-two.md\n";
+    assert!(shown.contains(mark), "{shown}");
+}
+
+/// Ordinary posts, one written by hand, as `room read` and `room_read` have always given them.
+#[test]
+fn room_read_without_supersedes_is_unchanged() {
+    let h = home();
+    h.put(
+        "rooms/squads/20261126T080000Z-one.md",
+        "---\nid: 0195f2e0-0000-7000-8000-000000000001\nroom: squads\nauthor: ana\nposted: 2026-11-26T08:00:00Z\ntitle: Plan one\nvisibility: private\npost_kind: status\n---\nfirst\n\nsecond\n",
+    );
+    h.put("rooms/squads/20261126T080100Z-two.md", "by hand\n");
+    h.put(
+        "rooms/squads/20261126T080200Z-three.md",
+        "---\nid: 0195f2e0-0000-7000-8000-000000000003\nroom: squads\nauthor: bo\nposted: 2026-11-26T08:02:00Z\ntitle: Plan three\nvisibility: private\nsession: 0a1b2c3d-1\n---\nwords\n",
+    );
+    assert_eq!(
+        room(&h, T2, &["read"]),
+        "2026-11-26T08:00:00Z  ana [unstamped]  [status]  Plan one\n    first\n    \n    second\n\
+         2026-11-26T08:01:00Z   [unstamped]  by hand\n    by hand\n\
+         2026-11-26T08:02:00Z  bo [0a1b2c3d]  Plan three\n    words\n"
+    );
+    let (text, _) = super::mcp::Mcp::start(&h).text("room_read", serde_json::json!({}));
+    assert_eq!(
+        text,
+        "Last in squads, newest last:\n\
+         <post id=\"0195f2e0-0000-7000-8000-000000000001\" room=\"squads\" author=\"ana\" session=\"unstamped\" posted=\"2026-11-26T08:00:00Z\" title=\"Plan one\">first\n\nsecond</post>\n\
+         <post id=\"\" room=\"squads\" author=\"\" session=\"unstamped\" posted=\"2026-11-26T08:01:00Z\" title=\"by hand\">by hand</post>\n\
+         <post id=\"0195f2e0-0000-7000-8000-000000000003\" room=\"squads\" author=\"bo\" session=\"0a1b2c3d\" posted=\"2026-11-26T08:02:00Z\" title=\"Plan three\">words</post>"
+    );
+}
+
+/// A vault of two notes and two posts about one subject, the second post with `extra` in its
+/// frontmatter, searched with rooms: each hit's path, snippet and marks, in order.
+fn searched(extra: &str) -> Vec<String> {
+    let h = home();
+    let post = |n: u32, extra: &str, text: &str| {
+        h.put(
+            &format!("rooms/squads/20261126T080{n}00Z-plan.md"),
+            &format!("---\nid: 0195f2e0-0000-7000-8000-00000000000{n}\nauthor: ana\nposted: 2026-11-26T08:0{n}:00Z\ntitle: Plan {n}\n{extra}---\n{text}\n"),
+        );
+    };
+    h.put(
+        "orchard.md",
+        "---\ndate: 2026-11-20\n---\nthe quince orchard is pruned\n",
+    );
+    h.put("kiln.md", "---\ndate: 2026-11-21\n---\nthe kiln is hot\n");
+    post(1, "", "prune the quince on Monday");
+    post(2, extra, "prune the quince on Friday");
+    h.run(&["--now", T2, "index"]);
+    let found = h.json(&["--now", T2, "search", "--json", "--rooms", "quince"]);
+    ["hits", "near"]
+        .iter()
+        .flat_map(|k| found[k].as_array().unwrap())
+        .map(|x| {
+            format!(
+                "{} {} {} {}",
+                x["path"], x["snippet"], x["overtaken_by"], x["older_than"]
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn search_with_rooms_shows_overtaken_post() {
+    let hits = searched("supersedes: 0195f2e0-0000-7000-8000-000000000001\n");
+    let old = hits
+        .iter()
+        .find(|x| x.contains("080100Z-plan.md\" \"prune"))
+        .unwrap_or_else(|| panic!("{hits:?}"));
+    assert!(
+        old.contains(" \"rooms/squads/20261126T080200Z-plan.md\" "),
+        "{hits:?}"
+    );
+}
+
+#[test]
+fn search_without_supersedes_unchanged() {
+    assert_eq!(
+        searched(""),
+        [
+            r#""orchard.md" "the quince orchard is pruned" null null"#,
+            r#""rooms/squads/20261126T080100Z-plan.md" "prune the quince on Monday" null null"#,
+            r#""rooms/squads/20261126T080200Z-plan.md" "prune the quince on Friday" null null"#,
+        ]
+    );
 }
