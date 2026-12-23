@@ -1,0 +1,89 @@
+#!/bin/sh
+# requeue-unacquired.sh <pr>...: puts a pull request back in the merge queue when a macOS runner that
+# never came is all that threw it out, then cancels the runs of groups the queue no longer holds. Run by
+# hand, under the login that queued it: the queue starts no checks for what a workflow's token queues.
+#
+# Back only if every job of the dropped group that did not pass never got a runner, the head is the one
+# that was queued, the same login queued it, and this is the head's first such drop.
+set -eu
+
+[ $# -gt 0 ] || { echo "usage: requeue-unacquired.sh <pr>..." >&2; exit 2; }
+repo=${GITHUB_REPOSITORY:-omit-nz/brain}
+me=$(gh api user -q .login)
+
+# shellcheck disable=SC2016  # GraphQL's variables, not the shell's
+history='query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){
+  id state headRefOid timelineItems(last:50,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{__typename
+  ... on AddedToMergeQueueEvent{enqueuer{login}}
+  ... on RemovedFromMergeQueueEvent{reason beforeCommit{oid parents(first:3){nodes{oid}}}}}}}}}'
+# The last queue event must be a drop of the head as it is now.
+# shellcheck disable=SC2016
+dropped='.data.repository.pullRequest | .headRefOid as $head | .timelineItems.nodes as $events
+  | def of_head: .reason == "failed_checks" and any(.beforeCommit.parents.nodes[]?; .oid == $head);
+  if .state == "OPEN" and ($events | length > 0) and ($events | last | of_head) then
+    "\(.id) \($head) \($events | last | .beforeCommit.oid) \([$events[] | select(of_head)] | length) \([$events[] | .enqueuer.login // empty] | last)"
+  else empty end'
+# One line for each job that did not pass. A pkg that ran on Linux only reports how the test matrix ended.
+# A job still waiting for a runner has not failed.
+unpassed='.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
+  | select((.name == "pkg" and (.runner_name // "") != "" and any(.labels[]; startswith("ubuntu"))) | not)
+  | if (.runner_name // "") != "" then (if .status == "completed" then "ran" else "running" end)
+    elif .status == "completed" then .id else empty end'
+
+# Groups with a job still running: not yet judged, so their runs are left to finish.
+undecided=' '
+
+judge() {
+  pr=$1
+  found=$(gh api graphql -f "$history" -f owner="${repo%/*}" -f name="${repo#*/}" -F number="$pr" -q "$dropped")
+  [ -n "$found" ] || { echo "#$pr: not dropped for failed checks at its present head: left alone"; return; }
+  read -r id head group drops by <<FOUND
+$found
+FOUND
+  [ "$by" = "$me" ] || { echo "#$pr: queued by $by, not $me: left alone"; return; }
+  [ "$drops" = 1 ] || { echo "#$pr: dropped twice or more at $head: stop, and tell a person"; return; }
+
+  runs=$(gh api "repos/$repo/actions/runs?head_sha=$group&event=merge_group&per_page=100" -q '.workflow_runs[].id')
+  lost=''
+  for run in $runs; do
+    jobs=$(gh api "repos/$repo/actions/runs/$run/jobs?per_page=100" -q "$unpassed")
+    lost="$lost $jobs"
+  done
+  # shellcheck disable=SC2086,SC2116  # one line, one space between words
+  lost=$(echo $lost)
+  case " $lost " in
+    *" ran "*) echo "#$pr: a job ran and did not pass: left alone"; return ;;
+    *" running "*) undecided="$undecided$group "; echo "#$pr: a job is still running: run this again when it ends"; return ;;
+  esac
+  [ -n "$lost" ] || { echo "#$pr: no job lost a runner: left alone"; return; }
+  for job in $lost; do
+    said=$(gh api "repos/$repo/check-runs/$job/annotations" -q '.[].message')
+    case $said in
+      *"was not acquired by Runner"*) ;;
+      *) echo "#$pr: job $job did not merely miss a runner: left alone"; return ;;
+    esac
+  done
+
+  # shellcheck disable=SC2016
+  gh api graphql -f 'query=mutation($id:ID!,$oid:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$oid}){mergeQueueEntry{position}}}' \
+    -f id="$id" -f oid="$head" >/dev/null
+  echo "#$pr: put back at $head; every unpassed job of group $group never got a runner"
+}
+
+for pr in "$@"; do judge "$pr"; done
+
+# Runs first, then the queue: a group made between the two has no run in the first list.
+running=$(gh api "repos/$repo/actions/runs?event=merge_group&per_page=100" \
+  -q '.workflow_runs[] | select(.status != "completed") | "\(.id) \(.head_sha)"')
+# shellcheck disable=SC2016
+live=$(gh api graphql -f 'query=query($owner:String!,$name:String!){repository(owner:$owner,name:$name){mergeQueue(branch:"main"){entries(first:100){nodes{headCommit{oid}}}}}}' \
+  -f owner="${repo%/*}" -f name="${repo#*/}" -q '.data.repository.mergeQueue.entries.nodes[].headCommit.oid // empty')
+# shellcheck disable=SC2086,SC2116
+held=" $(echo $live) $undecided"
+echo "$running" | while read -r run sha; do
+  [ -n "$run" ] || continue
+  case $held in *" $sha "*) continue ;; esac
+  if gh run cancel "$run" -R "$repo" >/dev/null; then
+    echo "cancelled run $run: the queue no longer holds $sha"
+  fi
+done
