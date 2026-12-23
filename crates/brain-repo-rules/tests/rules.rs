@@ -1708,16 +1708,25 @@ fn keeps_the_runtime_by_both_scripts(workflow: &str) -> Result<(), String> {
             return Err(format!("{restored} leaves out {part}"));
         }
     }
-    let steps = docs[0]["jobs"]["test"]["steps"].as_vec();
+    // An output no step wrote is empty, so the step is asked for whole, and before the key is used.
     let names_it = |s: &Yaml| {
         s["id"].as_str() == Some("toolset")
+            && s["if"].as_str() == Some("runner.os == 'Windows'")
             && s["continue-on-error"].is_badvalue()
-            && s["run"]
-                .as_str()
-                .is_some_and(|run| run.starts_with("version=$(scripts/build-ort.sh toolset)\n"))
+            && s["run"].as_str().map(str::trim_end)
+                == Some(
+                    "version=$(scripts/build-ort.sh toolset)\n\
+                     echo \"version=$version\" >>\"$GITHUB_OUTPUT\"",
+                )
     };
-    if !steps.into_iter().flatten().any(names_it) {
-        return Err("no step names the toolset, or it can fail unseen".into());
+    let named = docs[0]["jobs"]["test"]["steps"]
+        .as_vec()
+        .into_iter()
+        .flatten()
+        .take_while(|s| s["with"]["path"].as_str() != Some(".ort-built"))
+        .any(names_it);
+    if !named {
+        return Err("no step names the toolset before its use, or it can fail unseen".into());
     }
     Ok(())
 }
@@ -1747,6 +1756,18 @@ fn a_kept_runtime_named_by_one_script_is_found() {
             "        id: toolset\n",
             "        id: toolset\n        continue-on-error: true\n",
         ),
+        (
+            "      - if: runner.os == 'Windows'\n        id: toolset\n",
+            "      - if: false\n        id: toolset\n",
+        ),
+        (
+            "          echo \"version=$version\" >>\"$GITHUB_OUTPUT\"\n",
+            "",
+        ),
+        (
+            "echo \"version=$version\" >>\"$GITHUB_OUTPUT\"",
+            "echo \"version=\" >>\"$GITHUB_OUTPUT\"",
+        ),
     ] {
         assert!(workflow.contains(from), "nothing to plant on: {from}");
         let planted = workflow.replace(from, to);
@@ -1755,6 +1776,18 @@ fn a_kept_runtime_named_by_one_script_is_found() {
             "{to:?} passed"
         );
     }
+    let step = "      - if: runner.os == 'Windows'\n        id: toolset\n        run: |\n          \
+                version=$(scripts/build-ort.sh toolset)\n          \
+                echo \"version=$version\" >>\"$GITHUB_OUTPUT\"\n";
+    let after = "      - name: Temporary files on D\n";
+    assert!(workflow.contains(step) && workflow.contains(after));
+    let planted = workflow
+        .replace(step, "")
+        .replace(after, &format!("{step}{after}"));
+    assert!(
+        keeps_the_runtime_by_both_scripts(&planted).is_err(),
+        "a toolset named after its use passed"
+    );
 }
 
 #[test]

@@ -398,7 +398,10 @@ passes("two crates under one licence are both listed", crates(ONE + TWO, OURS | 
 refused("a checkout with no NOTICE is refused", crates(ONE, without(OURS, "NOTICE"), model=model), "NOTICE does not say 'who/model'")
 refused("a model another crate fetches is refused", crates(ONE, sources={"build.rs": model}), "one builds in who/model")
 passes("a file that by its name is no licence need not be held", crates(ONE, sources={"README.md": "How to use it"}))
-passes("a file named for two licences is read for both", crates(half, listed("MIT", "ISC", text=said + carried), cut, clarified=clarify.replace('license = "ISC"', 'license = "Zlib AND ISC"')))
+# Both licences are asked of the one file, so a reader that takes either alone fails on the other.
+ZLIB = "provided 'as-is', without any express or implied\n"
+both = nested.replace('license = "ISC"', 'license = "Zlib AND ISC"')
+passes("a file named for two licences is read for both", crates("one v1.0.0|Zlib AND ISC\n", listed("Zlib", "ISC", text=ISC + ZLIB), {"vendor/foo/LICENSE": ISC + ZLIB}, whole=True, clarified=both))
 passes("a folder named licenses passes", crates(ONE, sources={"licenses/x.txt": ""}))
 passes("the licence not taken may be left out inside the crate too", crates("one v1.0.0|MIT OR Apache-2.0\n", sources={"LICENSE-APACHE": APACHE, "src/LICENSE-APACHE": APACHE}))
 gone = clarify.replace("src/queue.rs", "src/gone.rs")
