@@ -57,7 +57,7 @@ memmap2.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 # A test window registers its own class, whose struct needs `Win32_Graphics_Gdi`.
-windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi"] }
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_System_Console"] }
 
 # The screen tests answer as logind and the accessibility launcher do, over a socket pair.
 [target.'cfg(target_os = "linux")'.dev-dependencies]

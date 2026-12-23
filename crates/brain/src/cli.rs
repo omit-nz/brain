@@ -2143,7 +2143,7 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
     );
     looking();
     let trust = update::release_trust();
-    let (before, ended) = login::end_for_update(&[Item::Tray, Item::Daemon]);
+    let (before, ended) = login::end_for_update(&[Item::Daemon, Item::Tray]);
     let newer = update::newer(|| source.clone(), &trust, &current, version, before);
     let ended: Vec<Item> = ended.try_iter().collect();
     // A swap that did not happen leaves what was ended to be started again.

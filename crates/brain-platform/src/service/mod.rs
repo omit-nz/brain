@@ -5,6 +5,9 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
 use crate::fs::{Privacy, create_dir_private, write_atomic};
 
 mod launchd;
@@ -253,7 +256,11 @@ impl Service {
     }
 
     fn output(&self, args: &[&str]) -> io::Result<Output> {
-        Command::new(&self.program).args(args).output()
+        let mut call = Command::new(&self.program);
+        // A caller with no window of its own, as the tray is, would else flash a console.
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut call, CREATE_NO_WINDOW);
+        call.args(args).output()
     }
 
     fn run(&self, args: &[&str]) -> io::Result<()> {

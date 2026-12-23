@@ -108,47 +108,62 @@ pub(crate) fn end_with(
 ) -> io::Result<()> {
     // Held before `end`, while the host is still there to show which are its own.
     #[cfg(windows)]
-    let found = processes_of(program, host)?;
+    let found = processes_of(program, host);
     end()?;
     #[cfg(windows)]
-    for process in &found {
-        let process = process.as_raw_handle();
-        // SAFETY: the handle is open. One that has exited already refuses, and the wait answers.
-        unsafe { TerminateProcess(process, 1) };
-        // SAFETY: as above.
-        if unsafe { WaitForSingleObject(process, within.as_millis() as u32) } != WAIT_OBJECT_0 {
-            let program = program.display();
-            return Err(io::Error::other(format!("{program} did not exit")));
+    {
+        // Said only now: the task is asked to end even when what it leaves cannot be found.
+        let found = found?;
+        // All are ended before any is waited for, so that one that stays keeps no other running.
+        for process in found.iter().flatten() {
+            // SAFETY: the handle is open. One that has exited already refuses, the wait answers.
+            unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+        }
+        for process in found {
+            let process = process?;
+            let within = within.as_millis() as u32;
+            // SAFETY: the handle is open.
+            if unsafe { WaitForSingleObject(process.as_raw_handle(), within) } != WAIT_OBJECT_0 {
+                let program = program.display();
+                return Err(io::Error::other(format!("{program} did not exit")));
+            }
         }
     }
     Ok(())
 }
 
-/// Handles on the processes `end_with` ends. While one is held, its id names no other process.
+/// A handle on each process `end_with` is to end, or why there is none. While one is held, its id
+/// names no other process.
 #[cfg(windows)]
-fn processes_of(program: &Path, host: Option<&str>) -> io::Result<Vec<OwnedHandle>> {
+fn processes_of(program: &Path, host: Option<&str>) -> io::Result<Vec<io::Result<OwnedHandle>>> {
     // The folder of `brain-current`, where an update also sets aside the brain it runs.
     let root = program.parent().and_then(Path::parent);
     let root = root.and_then(|root| root.canonicalize().ok());
     let (Some(root), Some(name)) = (root, program.file_name()) else {
         return Ok(Vec::new());
     };
+    let ours = |pid| {
+        let from = exe(pid).and_then(|from| from.canonicalize().ok());
+        from.is_some_and(|from| from.starts_with(&root))
+    };
     let table = table()?;
     let table: Vec<_> = table.iter().map(|(p, up, n)| (*p, *up, &**n)).collect();
-    let found = started_by(&table, &name.to_string_lossy(), host);
+    let name = name.to_string_lossy();
+    let found = started_by(&table, &name, host, std::process::id(), ours);
     Ok(found
         .into_iter()
         .filter_map(|pid| {
             // SAFETY: no pointers; a null handle is checked before use.
             let handle = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
-            // Gone already, or another person's.
             if handle.is_null() {
-                return None;
+                let refused = io::Error::last_os_error();
+                // One that has gone since has no program left to ask after.
+                return ours(pid).then_some(Err(refused));
             }
             // SAFETY: the handle is open, and nothing else closes it.
             let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
-            let from = exe(pid)?.canonicalize().ok()?;
-            from.starts_with(&root).then_some(handle)
+            // Asked now that the handle keeps the id this process's.
+            ours(pid).then_some(Ok(handle))
         })
         .collect())
 }
@@ -184,16 +199,26 @@ fn table() -> io::Result<Vec<(u32, u32, String)>> {
 }
 
 /// The ids in `table` (each a process, its parent and its program's name) of the processes named
-/// `name` and, with a `host`, that it started: straight, or through more of the same name, as a
-/// brain that updated itself runs the new one under the old.
+/// `name` and, with a `host`, that it started: straight, or through more of them, as a brain that
+/// updated itself runs the new one under the old. With a `host`, one `ours` answers for counts
+/// whatever its name. Never `me`, the process asking.
 #[cfg(any(windows, test))]
-fn started_by(table: &[(u32, u32, &str)], name: &str, host: Option<&str>) -> Vec<u32> {
+fn started_by(
+    table: &[(u32, u32, &str)],
+    name: &str,
+    host: Option<&str>,
+    me: u32,
+    ours: impl Fn(u32) -> bool,
+) -> Vec<u32> {
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    // By name, and under a host also by where its program is: an update renames the file it runs,
+    // and nothing says which name the snapshot gives it then.
+    let brain = |pid: u32, of: &str| same(of, name) || (host.is_some() && ours(pid));
     let hosted = |mut parent: u32, host: &str| {
         // Bounded: a parent's id may since have gone to another process, and so close a ring.
         for _ in table {
             match table.iter().find(|(pid, ..)| *pid == parent) {
-                Some(&(_, up, of)) if same(of, name) => parent = up,
+                Some(&(pid, up, of)) if brain(pid, of) => parent = up,
                 found => return found.is_some_and(|&(.., of)| same(of, host)),
             }
         }
@@ -201,7 +226,9 @@ fn started_by(table: &[(u32, u32, &str)], name: &str, host: Option<&str>) -> Vec
     };
     table
         .iter()
-        .filter(|(_, up, of)| same(of, name) && host.is_none_or(|host| hosted(*up, host)))
+        .filter(|&&(pid, up, of)| {
+            pid != me && brain(pid, of) && host.is_none_or(|host| hosted(up, host))
+        })
         .map(|&(pid, ..)| pid)
         .collect()
 }
@@ -326,17 +353,32 @@ mod end_tests {
         // Two ids since given out again, each now the other's parent.
         (50, 51, "brain.exe"),
         (51, 50, "brain.exe"),
+        // An update renamed this one's file, and the snapshot may say so.
+        (60, 10, "exe-aside"),
+        (61, 60, "brain.exe"),
     ];
+
+    /// The process whose program is in the install under another name.
+    fn renamed(pid: u32) -> bool {
+        pid == 60
+    }
 
     #[test]
     fn a_hosts_processes_are_those_it_started_and_theirs_of_one_name() {
-        let found = started_by(TABLE, "brain.exe", Some("CONHOST.EXE"));
-        assert_eq!(found, [11, 12]);
+        let found = started_by(TABLE, "brain.exe", Some("CONHOST.EXE"), 0, renamed);
+        assert_eq!(found, [11, 12, 60, 61]);
     }
 
     #[test]
     fn with_no_host_every_process_of_the_name_is_found() {
-        let found = started_by(TABLE, "brain.exe", None);
-        assert_eq!(found, [11, 12, 21, 31, 40, 50, 51]);
+        // With no host the name alone counts: that is the tray, which no update renames.
+        let found = started_by(TABLE, "brain.exe", None, 0, renamed);
+        assert_eq!(found, [11, 12, 21, 31, 40, 50, 51, 61]);
+    }
+
+    #[test]
+    fn the_process_that_asks_is_never_one_to_end() {
+        let found = started_by(TABLE, "brain.exe", Some("conhost.exe"), 12, renamed);
+        assert!(found.contains(&11) && !found.contains(&12), "{found:?}");
     }
 }

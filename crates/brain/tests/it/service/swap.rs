@@ -72,6 +72,12 @@ fn a_failed_swap_starts_again_what_it_ended() {
             "{calls:?}"
         );
     }
+    // In the order a swap that worked starts them.
+    #[cfg(windows)]
+    {
+        let at = |item| calls.iter().position(|c| *c == restart_call(item));
+        assert!(at(Item::Daemon) < at(Item::Tray), "{calls:?}");
+    }
 }
 
 #[test]

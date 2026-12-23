@@ -337,11 +337,11 @@ const LEAVES_ITS_PROCESSES: &str = "if \"%1\"==\"/end\" echo x>ended\r\n\
      exit /b 0";
 
 /// The daemon's task runs `conhost.exe`, and brain under it; one that updated itself runs the new
-/// brain under the old. Neither a brain that another program started, as an AI app starts
-/// `brain mcp`, nor another install's daemon is the task's.
+/// brain under the old, whose file it set aside. Neither a brain that another program started, as
+/// an AI app starts `brain mcp`, nor another install's daemon is the task's.
 #[cfg(windows)]
 #[test]
-fn an_ended_daemon_leaves_no_process_of_its_own() {
+fn an_ended_daemon_that_updated_itself_leaves_no_process() {
     let name = "brain-ended-daemon.exe";
     let stub = Stub::new("exit /b 0");
     let exe = install(stub.dir.path(), name);
@@ -349,16 +349,26 @@ fn an_ended_daemon_leaves_no_process_of_its_own() {
     stub.items()
         .start(Item::Daemon, &exe, Path::new("log"))
         .unwrap();
+    // The new brain, another file of the same install.
+    let next = stub.dir.path().join("bin").join("next");
+    fs::create_dir(&next).unwrap();
+    let newer = next.join(name);
+    fs::copy(&exe, &newer).unwrap();
     let other = tempfile::tempdir().unwrap();
     let elsewhere = install(other.path(), name);
     let _leftovers = Leftovers(name);
 
     let headless = std::ffi::OsStr::new("--headless");
     let under = |args: &[&std::ffi::OsStr]| Running::new("conhost.exe", args);
-    let _task = under(&[headless, exe.as_os_str(), "/c".as_ref(), exe.as_os_str()]);
+    let _task = under(&[headless, exe.as_os_str(), "/c".as_ref(), newer.as_os_str()]);
     let _theirs = under(&[headless, elsewhere.as_os_str()]);
-    let mut mcp = Running::new(&exe, &[]);
+    // From the file that is not renamed, so `tasklist` goes on calling it by `name`.
+    let mut mcp = Running::new(&newer, &[]);
     becomes(name, 4);
+    // As an updater does with the brain it runs.
+    let aside = stub.dir.path().join("bin").join(".tmpX");
+    fs::create_dir(&aside).unwrap();
+    fs::rename(&exe, aside.join("exe-aside")).unwrap();
 
     stub.answers(LEAVES_ITS_PROCESSES);
     assert!(stub.items().end_for_update(Item::Daemon).unwrap());
@@ -399,6 +409,43 @@ fn a_stop_of_a_task_that_does_not_stop_keeps_it() {
     let calls = stub.calls();
     assert!(!calls.iter().any(|c| c.starts_with("/delete")), "{calls:?}");
     assert!(stub.items().home.join(".brain/tasks/brain.xml").is_file());
+}
+
+/// A task still running after its file was deleted by hand can be stopped.
+#[cfg(windows)]
+#[test]
+fn a_stop_of_a_running_task_with_no_file_deletes_it() {
+    let stub = Stub::new(&task(true));
+    stub.start(Item::Daemon).unwrap();
+    fs::remove_file(stub.items().home.join(".brain/tasks/brain.xml")).unwrap();
+    stub.calls();
+    stub.items().stop(Item::Daemon).unwrap();
+    assert!(stub.calls().contains(&"/delete /tn brain /f".to_string()));
+}
+
+/// The tool shares no console with its caller, so it can put no window in front of the person.
+#[cfg(windows)]
+#[test]
+fn the_service_tool_is_run_with_no_console_window() {
+    // So that there is a console to share. It fails where there is one already.
+    // SAFETY: no pointers.
+    unsafe { windows_sys::Win32::System::Console::AllocConsole() };
+    // Writes the ids of the processes on the console it runs on.
+    let stub = Stub::new("powershell -NoProfile -ExecutionPolicy Bypass -File console.ps1");
+    fs::write(
+        stub.dir.path().join("console.ps1"),
+        "$k = Add-Type -PassThru -Namespace W -Name K -MemberDefinition '\
+         [DllImport(\"kernel32.dll\")] public static extern uint GetConsoleProcessList(uint[] i, uint n);'\r\n\
+         $ids = New-Object uint32[] 64\r\n\
+         $n = $k::GetConsoleProcessList($ids, 64)\r\n\
+         $ids[0..($n - 1)] | Set-Content -Encoding ascii console.txt\r\n",
+    )
+    .unwrap();
+    stub.start(Item::Daemon).unwrap();
+    let ids = fs::read_to_string(stub.dir.path().join("console.txt")).unwrap();
+    let me = std::process::id().to_string();
+    assert!(!ids.trim().is_empty());
+    assert!(!ids.lines().any(|id| id.trim() == me), "{ids}");
 }
 
 /// Registered is not running: a tray the person quit is still registered.

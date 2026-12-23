@@ -62,12 +62,11 @@ pub(super) fn item_file(user: &Path, item: Item) -> PathBuf {
 fn item_text(user: &Path, item: Item) -> String {
     let bytes = fs::read(item_file(user, item)).unwrap();
     match bytes.strip_prefix(&[0xff, 0xfe]) {
-        Some(wide) => String::from_utf16_lossy(
-            &wide
-                .chunks(2)
-                .map(|b| u16::from_le_bytes([b[0], b[1]]))
-                .collect::<Vec<_>>(),
-        ),
+        Some(wide) => {
+            let (units, _) = wide.as_chunks();
+            let units: Vec<_> = units.iter().map(|&unit| u16::from_le_bytes(unit)).collect();
+            String::from_utf16_lossy(&units)
+        }
         None => String::from_utf8(bytes).unwrap(),
     }
 }
