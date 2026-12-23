@@ -7,13 +7,15 @@
 # Six steps, each said on one line before it starts: check this Mac; download brain.pkg for the
 # named release and check it against SHA256SUMS, its Developer ID signature, Apple's notarisation
 # and Gatekeeper's own assessment, as curl sets no quarantine flag and installer asks Gatekeeper
-# nothing; install it for this person alone, with no admin password; run `brain setup` over a new
-# notes folder at ~/brain with past sessions and auto-memory off, and usage counts as brain sets
-# them, which it says first, or `brain start` for a brain set up there before, whose daemon passes
-# only when that start did; download the Claude Desktop extension, check it is the release's own,
-# keep it in brain's data folder and open it in Claude Desktop, so Claude Desktop asks for the one
-# click no script can make; and read `brain status` back as PASS or FAIL lines, exiting non-zero on
-# any FAIL. A daemon that is not running shows what brain said as it set up or started.
+# nothing; install it for this person alone, with no admin password, and go on only if the brain
+# it put in place says it is the version named; run `brain setup` over a new notes folder at
+# ~/brain with past sessions and auto-memory off, and usage counts as brain sets them, which it
+# says first, or `brain start` for a brain set up there before, whose daemon passes only when that
+# start did; download the Claude Desktop extension, check it is the release's own, keep it in
+# brain's data folder and open it in Claude Desktop, so Claude Desktop asks for the one click no
+# script can make; and read `brain status` back as PASS or FAIL lines, then the notices brain gave
+# as it was read, exiting non-zero on any FAIL. A daemon that is not running shows what brain said
+# as it set up or started.
 # When every line is PASS, and only then, it says so and opens https://brain.omit.nz/setup#ready
 # in the browser, so the page knows: the part after # stays in the browser, and the address is
 # the same for everyone, with no version, name or path in it. A page that does not open changes
@@ -57,10 +59,11 @@ stop() {
   printf '%s\n' "$*" >&2
   exit 1
 }
-# A transfer slower than 1 kB a second for a minute, as when the Wi-Fi drops, is given up.
+# A transfer slower than 1 kB a second for a minute, as when the Wi-Fi drops, is given up, and
+# not tried again: a retry starts only in the first 30 seconds.
 fetch() {
-  curl --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 --speed-limit 1000 \
-    --speed-time 60 -fsSL "$@" </dev/null
+  curl --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 --retry-max-time 30 \
+    --speed-limit 1000 --speed-time 60 -fsSL "$@" </dev/null
 }
 sha256() {
   if command -v shasum >/dev/null; then shasum -a 256 "$1"; else sha256sum "$1"; fi | cut -d' ' -f1
@@ -137,10 +140,11 @@ same_manifest() {
   [ "$(osascript -l JavaScript -e "$js" -- "$(cat "$1")" "$(cat "$2")" "$3" 2>/dev/null </dev/null)" = same ]
 }
 
-# The files a release packs in its extension: these, or these with the two licence lists the 0.13
-# releases carried.
+# The files a release packs in its extension: these, as main packs them, or these with the two
+# licence lists that scripts/verify-mcpb.sh on the release line packs, which the release this
+# line names is cut from.
 packed=" LICENSE NOTICE icon.png manifest.json server/brain "
-packed_013=" COPYRIGHT-library.html LICENSE NOTICE THIRD-PARTY-CRATES.txt icon.png manifest.json server/brain "
+packed_release_line=" COPYRIGHT-library.html LICENSE NOTICE THIRD-PARTY-CRATES.txt icon.png manifest.json server/brain "
 
 # Stops unless the extension at $1 is the release's own: its program the brain just installed,
 # the files a release packs and no other, and the tag's manifest with only its version set.
@@ -150,7 +154,7 @@ check_extension() {
   files=" $(printf '%s\n' "$list" | grep -v '/$' | LC_ALL=C sort | tr '\n' ' ' || true)"
   if [ -z "$list" ]; then
     why="it cannot be read as one"
-  elif [ "$files" != "$packed" ] && [ "$files" != "$packed_013" ]; then
+  elif [ "$files" != "$packed" ] && [ "$files" != "$packed_release_line" ]; then
     why="it holds other files than a release packs"
   elif ! unzip -p "$1" server/brain 2>/dev/null </dev/null | cmp -s - "$HOME/.local/bin/brain"; then
     why="its program is not the brain just installed"
@@ -167,6 +171,19 @@ check_extension() {
 # The value of a top-level key in `brain status --json`, which prints one key a line.
 field() {
   printf '%s\n' "$status_json" | sed -n "s/^  \"$1\": //p" | sed 's/,$//; s/^"//; s/"$//'
+}
+
+# The notices in `brain status --json`, one a line, each said once by brain, so a poll that takes
+# them is the only one to see them. Read as JSON, with every control character made a space.
+notices_of() {
+  case "$1" in *'"notices": []'*) return 0 ;; *'"notices": ['*) ;; *) return 0 ;; esac
+  local js='function run(argv) {
+    var notices = JSON.parse(argv[0]).notices || [];
+    return notices.map(function (n) {
+      return String(n).replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
+    }).filter(function (n) { return n !== ""; }).join("\n");
+  }'
+  osascript -l JavaScript -e "$js" -- "$1" 2>/dev/null </dev/null || true
 }
 
 main() {
@@ -191,9 +208,11 @@ main() {
   # A brain already here: one newer than this version is not replaced by it.
   local data="$HOME/Library/Application Support/nz.omit.brain"
   local config="$data/config.toml"
-  if [ -x "$HOME/.local/bin/brain" ]; then
+  # The program brain.pkg puts in place, read where it is and not through the link to it.
+  local current="$data/bin/brain-current/brain"
+  if [ -x "$current" ]; then
     local had
-    had=$("$HOME/.local/bin/brain" --version 2>/dev/null </dev/null | awk '{ print $2 }' || true)
+    had=$("$current" --version 2>/dev/null </dev/null | awk '{ print $2 }' || true)
     if plain "${had%%[-+]*}" && newer "${had%%[-+]*}" "$version"; then
       stop "brain $had is already on this Mac, newer than $version, so setup stopped without changing it; $again with $had or a later version."
     fi
@@ -258,6 +277,10 @@ main() {
   # The PATH line brain.pkg adds reaches a new Terminal window only, so this one is told here.
   export PATH="$HOME/.local/bin:$PATH"
   [ -x "$HOME/.local/bin/brain" ] || stop "brain.pkg installed, but brain is not in $HOME/.local/bin; $again."
+  # A package of another version under this release's name would run an older brain over a newer
+  # store: nothing is set up or started with it.
+  [ "$(brain --version 2>/dev/null </dev/null | awk '{ print $2 }' || true)" = "$version" ] ||
+    stop "brain.pkg installed a brain that does not say it is $version, so setup stopped before setting brain up or starting it."
 
   # What brain said as it set up or started, shown if its daemon is not running at the end.
   # A start that failed leaves the old daemon up, so the daemon line passes only with it.
@@ -304,13 +327,17 @@ main() {
   open -b "$claude" "$data/$mcpb" </dev/null >/dev/null 2>&1 || opened=FAIL
   if [ "$opened" = PASS ]; then
     say "Claude Desktop now shows a window for brain. Click Install in that window. This one click is yours: no script can make it."
+    say "If no window appears, open Claude Desktop, sign in, and paste the same line again."
   fi
 
   say "step 6 of 6: checking brain, up to 30 seconds"
   status_json=
-  local tries=0
+  local tries=0 notices='' new
   while :; do
     status_json=$(brain status --json 2>/dev/null </dev/null || true)
+    new=$(notices_of "$status_json")
+    [ -z "$new" ] || notices="$notices$new
+"
     [ "$(field daemon)" = true ] && [ "$(field search_indexes_built)" = true ] && break
     tries=$((tries + 1))
     [ "$tries" -lt 15 ] || break
@@ -326,6 +353,7 @@ main() {
     say "$line"
     case "$line" in FAIL*) failed=1 ;; esac
   done
+  [ -z "$notices" ] || printf '%s' "$notices"
   if [ "$(field daemon)" != true ] || [ "$started" != 1 ]; then
     say "What brain said as it $did:"
     sed 's/^/  /' "$said"

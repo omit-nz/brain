@@ -43,11 +43,17 @@ while [ $# -gt 1 ]; do
   shift
 done
 # A stalled transfer: curl gives up only where it is told how long a stall may last.
+# A retry starts the transfer again, so --retry with no --retry-max-time waits a minute each time.
 if [ "$STALL" = 1 ]; then
   case "$all" in
-    *" --speed-time "*) exit 28 ;;
+    *" --speed-time "*) ;;
     *) echo "ran curl that would wait for ever" >>"$LOG"; exit 99 ;;
   esac
+  case "$all" in
+    *" --retry "*" --retry-max-time "* | *" --retry-max-time "*" --retry "*) ;;
+    *" --retry "*) echo "ran curl that would retry a stall for minutes" >>"$LOG"; exit 98 ;;
+  esac
+  exit 28
 fi
 src="$RELEASE/${1##*/}"
 [ -f "$src" ] || exit 22
@@ -112,9 +118,15 @@ EOF
 echo "ran installer \$*" >>"\$LOG"
 if [ -p /dev/stdin ]; then cat >/dev/null; echo "ran installer reading the script" >>"\$LOG"; exit 1; fi
 [ "\$4" = CurrentUserHomeDirectory ] || exit 1
+case "\$INSTALLER" in
+  fails) echo "installer: an invented refusal of the package"; exit 1 ;;
+  empty) exit 0 ;;
+esac
 data="\$HOME/Library/Application Support/nz.omit.brain"
 mkdir -p "\$data/bin/brain-current" "\$HOME/.local/bin"
-cp "$box/brain" "\$data/bin/brain-current/brain"
+# INSTALLS: the version of the brain it puts in place, when that is not the release's.
+sed "s/$version/\${INSTALLS:-$version}/g" "$box/brain" >"\$data/bin/brain-current/brain"
+chmod +x "\$data/bin/brain-current/brain"
 ln -sfn "\$data/bin/brain-current/brain" "\$HOME/.local/bin/brain"
 EOF
   cat >"$box/brain" <<'EOF'
@@ -141,6 +153,7 @@ case "$1" in
       echo "brain setup needs your name: run brain setup --me <name>"
       exit 1
     fi
+    [ "$SETUP" = works ] || { echo "brain setup: an invented reason it stopped"; exit 1; }
     mkdir -p "$vault" "${config%/*}"
     printf 'id = "00000000-0000-0000-0000-000000000000"\nmade = true\n' >"$vault/.brain"
     printf 'vault = "%s"\n' "$vault" >"$config"
@@ -154,10 +167,19 @@ case "$1" in
     [ ! -f "$HOME/.daemon-started" ] || daemon=true
     # The folder as the config spells it, as brain says it.
     vault=$(sed -n 's/^vault = "\(.*\)"$/\1/p' "$config")
+    # NOTICE, as JSON spells it, is in the first answer only: brain says a notice once.
+    notices='[]'
+    if [ -n "$NOTICE" ] && [ ! -f "$HOME/.notice-said" ]; then
+      touch "$HOME/.notice-said"
+      notices="[
+    \"$NOTICE\"
+  ]"
+    fi
     cat <<JSON
 {
   "daemon": $daemon,
   "notes": 0,
+  "notices": $notices,
   "search_indexes_built": $STATUS_INDEX,
   "vault": "$vault",
   "version": "$version_said"
@@ -220,13 +242,13 @@ EOF
   chmod +x "$box/bin/"* "$box/brain"
   ARCH=arm64 ARM=1 MACOS=26.0 SIGNATURE=good STATUS_DAEMON=true STATUS_INDEX=true
   OPEN_PAGE=works OPEN_MCPB=works STALL=0 NAME="Test Person" START=works OTHER_HOME=
-  SPCTL=accepts REAL_OSASCRIPT=
+  SPCTL=accepts REAL_OSASCRIPT='' INSTALLER=works INSTALLS='' SETUP=works NOTICE=''
   : >"$box/tty"
 }
 
 # The release's extension, as the release job packs it: the stub brain as its server, and the
-# tag's manifest with its version set, written as jq writes it. `pack <server> <manifest> <extra>`
-# packs another server, manifest or one more file instead, and the sums follow.
+# tag's manifest with its version set, written as jq writes it. `pack <server> <manifest> <more>`
+# packs another server, manifest or more files, named apart by spaces, and the sums follow.
 pack() {
   local ext="$box/ext"
   rm -rf "$ext" "$box/release/$mcpb"
@@ -235,7 +257,8 @@ pack() {
   echo "licence" >"$ext/LICENSE"
   echo "notice" >"$ext/NOTICE"
   echo "icon" >"$ext/icon.png"
-  [ -z "${3:-}" ] || echo "more" >"$ext/$3"
+  local more
+  for more in ${3:-}; do echo "more" >"$ext/$more"; done
   if [ -n "${2:-}" ]; then
     cp "$2" "$ext/manifest.json"
   else
@@ -250,12 +273,15 @@ pack() {
   (cd "$box/release" && { sha brain.pkg; sha "$mcpb"; } >SHA256SUMS)
 }
 
-# A brain installed before this run: version $1, set up over notes at $2 if one is given.
+# A brain installed before this run: version $1, set up over notes at $2 if one is given, its
+# program where brain.pkg puts it and linked from ~/.local/bin unless $3 is nolink.
 installed() {
-  local config="$box/home/Library/Application Support/nz.omit.brain/config.toml"
-  mkdir -p "$box/home/.local/bin" "${config%/*}"
-  sed "s/version_said=.*//; s/\$version_said/$1/; s/$version/$1/g" "$box/brain" >"$box/home/.local/bin/brain"
-  chmod +x "$box/home/.local/bin/brain"
+  local data="$box/home/Library/Application Support/nz.omit.brain"
+  local config="$data/config.toml" program="$data/bin/brain-current/brain"
+  mkdir -p "$box/home/.local/bin" "${program%/*}"
+  sed "s/version_said=.*//; s/\$version_said/$1/; s/$version/$1/g" "$box/brain" >"$program"
+  chmod +x "$program"
+  [ "${3:-}" = nolink ] || ln -sfn "$program" "$box/home/.local/bin/brain"
   [ -z "${2:-}" ] || printf 'vault = "%s"\n' "$2" >"$config"
 }
 
@@ -266,6 +292,7 @@ run_setup() {
     SIGNATURE="$SIGNATURE" STATUS_DAEMON="$STATUS_DAEMON" STATUS_INDEX="$STATUS_INDEX"
     BRAIN_NAME="$NAME" BRAIN_SETUP_TTY="$box/tty" OPEN_PAGE="$OPEN_PAGE" OPEN_MCPB="$OPEN_MCPB"
     STALL="$STALL" START="$START" SPCTL="$SPCTL" REAL_OSASCRIPT="$REAL_OSASCRIPT"
+    INSTALLER="$INSTALLER" INSTALLS="$INSTALLS" SETUP="$SETUP" NOTICE="$NOTICE"
     ${OTHER_HOME:+BRAIN_HOME="$OTHER_HOME"})
   if [ "${PIPED:-}" = 1 ]; then
     # As the docs line runs it: the script is bash's standard input, through a pipe, as curl
@@ -644,7 +671,7 @@ a_stalled_download_gives_up_and_says_so() {
   STALL=1
   run_setup "$version"
   check "$t" '[ "$status" != 0 ]'
-  check "$t" "! grep -q 'would wait for ever' '$box/all'"
+  check "$t" "! grep -q 'would wait for ever\\|would retry a stall' '$box/all'"
   check "$t" "grep -q 'could not be downloaded; check this Mac is online' '$box/all'"
   nothing_installed "$t"
 }
@@ -654,6 +681,8 @@ the_example_is_named_once() {
   setup
   check "$t" "[ \"\$(grep -c '0\\.[0-9]*\\.[0-9]' '$here/setup-mac.sh')\" = 1 ]"
   check "$t" "grep -qx 'example=$version' '$here/setup-mac.sh'"
+  # docs/install.md names the same version on every line it gives to paste.
+  check "$t" "[ \"\$(grep -o 'setup-mac.sh | bash -s -- [^ ]*' '$here/../docs/install.md' | sort -u)\" = 'setup-mac.sh | bash -s -- $version' ]"
 }
 
 usage_line='brain sends omit one report a day of counts of its own use, never note text, titles, questions or paths. To turn that off: ~/.local/bin/brain usage off'
@@ -711,7 +740,7 @@ a_missing_program_with_other_notes_is_left_as_it_is() {
   local t=${FUNCNAME[0]}
   setup
   installed "$version" /elsewhere/notes
-  rm "$box/home/.local/bin/brain"
+  rm "$box/home/.local/bin/brain" "$box/home/Library/Application Support/nz.omit.brain/bin/brain-current/brain"
   run_setup "$version"
   check "$t" '[ "$status" != 0 ]'
   check "$t" "grep -q 'already set up on this Mac with its notes at /elsewhere/notes' '$box/all'"
@@ -1150,6 +1179,131 @@ status_lines_are_read_from_their_start() {
   nothing_installed "$t"
 }
 
+# A signed package of an older brain under this release's name is installed, but that brain is
+# never set up or started over a store a newer one may have written.
+a_package_of_another_version_is_not_run() {
+  local t=${FUNCNAME[0]}
+  setup
+  INSTALLS=0.13.0
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -qx 'brain.pkg installed a brain that does not say it is $version, so setup stopped before setting brain up or starting it.' '$box/all'"
+  check "$t" "! grep -q '^ran brain setup\\|^ran brain start\\|^ran open' '$box/all'"
+}
+
+# The program brain.pkg overwrites is the one read, link or no link.
+a_newer_program_without_its_link_is_left_as_it_is() {
+  local t=${FUNCNAME[0]}
+  setup
+  installed 0.15.0 "$box/home/brain" nolink
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -q 'brain 0.15.0 is already on this Mac, newer than $version' '$box/all'"
+  check "$t" "! grep -q '^ran curl\\|^ran installer' '$box/all'"
+}
+
+every_download_holds_to_https() {
+  local t=${FUNCNAME[0]}
+  setup
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "[ \"\$(grep -c '^ran curl ' '$box/all')\" -ge 3 ]"
+  check "$t" "! grep '^ran curl ' '$box/all' | grep -v -- ' --proto =https --proto-redir =https --tlsv1.2 '"
+}
+
+# brain says a notice once, to the status that asks first, so one a poll takes is shown after the
+# PASS and FAIL lines, with its control characters made spaces.
+a_notice_is_shown_once_and_plainly() {
+  local t=${FUNCNAME[0]} index
+  for index in true false; do
+    setup
+    NOTICE='an invented notice\u001b[2J that brain gives once'
+    STATUS_INDEX=$index
+    run_setup "$version"
+    check "$t" "[ \"\$(grep -c 'an invented notice' '$box/all')\" = 1 ]"
+    check "$t" "grep -qx 'an invented notice \\[2J that brain gives once' '$box/all'"
+    check "$t" "! grep -q \$'\\x1b' '$box/all'"
+    check "$t" "[ \"\$(line_of 'an invented notice')\" -gt \"\$(line_of 'Claude Desktop opened the extension')\" ]"
+    [ "$index" = true ] || rm -rf "$box"
+  done
+}
+
+no_window_says_what_to_do() {
+  local t=${FUNCNAME[0]}
+  setup
+  run_setup "$version"
+  check "$t" "[ \"\$(line_of 'If no window appears, open Claude Desktop, sign in, and paste the same line again.')\" = \"\$((\$(line_of 'Claude Desktop now shows a window for brain.') + 1))\" ]"
+}
+
+# The release line packs the two licence lists too, from 0.13.2 on, and 0.14.0 is cut from it.
+an_extension_with_the_release_lines_lists_is_taken() {
+  local t=${FUNCNAME[0]}
+  setup
+  pack "" "" "COPYRIGHT-library.html THIRD-PARTY-CRATES.txt"
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "grep -q '^ran open -b' '$box/all'"
+}
+
+an_extension_with_one_list_is_refused() {
+  local t=${FUNCNAME[0]} one
+  for one in COPYRIGHT-library.html THIRD-PARTY-CRATES.txt; do
+    setup
+    pack "" "" "$one"
+    run_setup "$version"
+    check "$t" '[ "$status" != 0 ]'
+    check "$t" "grep -q 'as it holds other files than a release packs' '$box/all'"
+    check "$t" "! grep -q '^ran open -b' '$box/all'"
+    [ "$one" = THIRD-PARTY-CRATES.txt ] || rm -rf "$box"
+  done
+}
+
+an_installer_that_fails_says_what_macos_said() {
+  local t=${FUNCNAME[0]}
+  setup
+  INSTALLER=fails
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -qx '  installer: an invented refusal of the package' '$box/all'"
+  check "$t" "grep -qx 'macOS did not install brain.pkg; what it said is above.' '$box/all'"
+}
+
+a_setup_that_fails_says_what_brain_said() {
+  local t=${FUNCNAME[0]}
+  setup
+  SETUP=fails
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -qx '  brain setup: an invented reason it stopped' '$box/all'"
+  check "$t" "grep -qx 'brain setup did not finish; what it said is above.' '$box/all'"
+  check "$t" "! grep -q '^ran open' '$box/all'"
+}
+
+no_brain_after_the_install_is_said() {
+  local t=${FUNCNAME[0]}
+  setup
+  INSTALLER=empty
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -q 'brain.pkg installed, but brain is not in $box/home/.local/bin' '$box/all'"
+  check "$t" "! grep -q '^ran brain' '$box/all'"
+}
+
+# A config that is a link to nothing is still a config: brain was set up here, and it is left.
+a_config_that_links_nowhere_is_left_as_it_is() {
+  local t=${FUNCNAME[0]} config
+  setup
+  config="$box/home/Library/Application Support/nz.omit.brain/config.toml"
+  mkdir -p "${config%/*}"
+  ln -s "$box/nowhere.toml" "$config"
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -q 'brain is already set up on this Mac, but its config at .* could not be read' '$box/all'"
+  check "$t" "[ -L '$config' ] && [ ! -e '$config' ]"
+  check "$t" "! grep -q '^ran curl\\|^ran installer' '$box/all'"
+  check "$t" "[ ! -e '$box/home/brain' ]"
+}
+
 for t in sets_up_a_new_mac refuses_without_a_version refuses_intel_mac refuses_a_bad_checksum \
   refuses_a_bad_signature never_uses_sudo stops_on_a_notes_folder_brain_did_not_make \
   says_each_step_before_it_starts exits_nonzero_when_status_fails opens_the_mcpb_last \
@@ -1172,7 +1326,12 @@ for t in sets_up_a_new_mac refuses_without_a_version refuses_intel_mac refuses_a
   another_brain_home_is_not_touched the_lists_match_the_release \
   a_manifest_that_reads_as_an_option_is_only_text refuses_a_package_gatekeeper_refuses \
   a_start_that_fails_over_a_running_daemon_is_no_pass a_name_of_spaces_is_no_name \
-  status_lines_are_read_from_their_start; do
+  status_lines_are_read_from_their_start a_package_of_another_version_is_not_run \
+  a_newer_program_without_its_link_is_left_as_it_is every_download_holds_to_https \
+  a_notice_is_shown_once_and_plainly no_window_says_what_to_do \
+  an_extension_with_the_release_lines_lists_is_taken an_extension_with_one_list_is_refused \
+  an_installer_that_fails_says_what_macos_said a_setup_that_fails_says_what_brain_said \
+  no_brain_after_the_install_is_said a_config_that_links_nowhere_is_left_as_it_is; do
   this_failed=0
   "$t"
   [ "$this_failed" = 0 ] && echo "ok $t"
