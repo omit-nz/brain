@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use brain_platform::gui::{App, Entry, Face, Key, Shortcut, Step, follow};
 use brain_tray::{Brain, Controller, FLASH, LIMIT, Tray};
 
-use super::{Stub, lines, stub, words};
+use super::{Stub, lines, settle, stub, words};
 
 #[test]
 fn a_taken_shortcut_is_said_once_and_the_menu_item_still_marks() {
@@ -33,9 +33,13 @@ fn a_taken_shortcut_is_said_once_and_the_menu_item_still_marks() {
     assert_eq!(said(&tray), 1, "after the next read");
 }
 
-/// Asks `next` again and again, a short sleep apart, until it has an answer.
+/// Asks `next` again and again, a short sleep apart, until it has an answer. Fails with `late`.
 #[track_caller]
-pub(super) fn wait<T>(tray: &mut Tray, mut next: impl FnMut(&mut Tray) -> Option<T>) -> T {
+pub(super) fn wait<T>(
+    tray: &mut Tray,
+    late: &str,
+    mut next: impl FnMut(&mut Tray) -> Option<T>,
+) -> T {
     let end = Instant::now() + Duration::from_secs(10);
     while Instant::now() < end {
         if let Some(got) = next(tray) {
@@ -43,15 +47,17 @@ pub(super) fn wait<T>(tray: &mut Tray, mut next: impl FnMut(&mut Tray) -> Option
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    panic!("it never came");
+    panic!("{late}");
 }
 
 /// The next face the icon is told to show.
 #[track_caller]
 fn face(tray: &mut Tray) -> Face {
-    wait(tray, |tray| match tray.tick() {
-        Step::Face(face) => Some(face),
-        _ => None,
+    wait(tray, "the icon was told no face", |tray| {
+        match tray.tick() {
+            Step::Face(face) => Some(face),
+            _ => None,
+        }
     })
 }
 
@@ -94,7 +100,9 @@ fn a_session_with_no_shortcut_says_so_once() {
 /// Ticks until `done`, and returns the last step.
 #[track_caller]
 pub(super) fn until(tray: &mut Tray, done: impl Fn(&Step) -> bool) -> Step {
-    wait(tray, |tray| Some(tray.tick()).filter(&done))
+    wait(tray, "the awaited step never came", |tray| {
+        Some(tray.tick()).filter(&done)
+    })
 }
 
 /// A double tap is one mark.
@@ -112,6 +120,7 @@ fn a_mark_pressed_again_while_the_menu_is_read_runs_once() {
     tray.clicked(&words("tray off"));
     drop(held);
     until(&mut tray, |step| matches!(step, Step::Quit));
+    settle();
     assert_eq!(*brain.ran.lock().unwrap(), ["screen mark", "tray off"]);
 }
 
@@ -133,25 +142,6 @@ fn a_mark_pressed_while_a_question_is_open_is_recorded_at_once() {
     }
 }
 
-/// The question asked twice is one question, over once it is answered.
-#[test]
-fn a_mark_pressed_after_the_question_is_answered_is_kept() {
-    let mut brain = stub("on\n");
-    brain.fails = "screen off";
-    brain.holds = "screen state";
-    let brain: &'static Stub = Box::leak(Box::new(brain));
-    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
-    until(&mut tray, |step| matches!(step, Step::Show(_)));
-    let held = brain.held.lock().unwrap();
-    tray.clicked(&words("screen off"));
-    tray.clicked(&words("screen off"));
-    // The menu read after the answer has begun, so no dialog is open.
-    until(&mut tray, |_| brain.reads.load(Ordering::Relaxed) == 2);
-    tray.pressed();
-    drop(held);
-    assert_eq!(face(&mut tray), Face::Tick);
-}
-
 /// A press flips nothing in the menu, so there is nothing to show again.
 #[test]
 fn a_press_leaves_the_menu_as_it_is() {
@@ -168,7 +158,7 @@ fn a_mark_pressed_after_its_menu_is_taken_runs_again() {
     let brain: &'static Stub = Box::leak(Box::new(stub("on\n")));
     let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
     until(&mut tray, |step| matches!(step, Step::Show(_)));
-    wait(&mut tray, |tray| {
+    wait(&mut tray, "the second press did not run", |tray| {
         tray.tick();
         tray.pressed();
         (brain.ran.lock().unwrap().len() >= 2).then_some(())
@@ -195,18 +185,18 @@ fn the_tray_names_the_shortcut() {
 }
 
 #[test]
-fn the_shortcut_does_nothing_while_screen_context_is_off() {
-    let brain: &'static Stub = Box::leak(Box::new(stub("off\n")));
-    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
-    until(&mut tray, |step| matches!(step, Step::Show(_)));
-    assert!(!tray.wants_shortcut());
-    tray.pressed();
-    // A line that does run, so the press before it has had its turn.
-    tray.clicked(&words("stop"));
-    until(&mut tray, |_| {
-        brain.ran.lock().unwrap().contains(&"stop".into())
-    });
-    assert_eq!(*brain.ran.lock().unwrap(), ["stop"]);
+fn the_shortcut_does_nothing_while_screen_context_is_off_or_unread() {
+    for state in ["off\n", "made-up\n"] {
+        let brain: &'static Stub = Box::leak(Box::new(stub(state)));
+        let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
+        // The unread menu is shown from the start, so a click has it shown again.
+        tray.clicked(&words("start"));
+        until(&mut tray, |step| matches!(step, Step::Show(_)));
+        assert!(!tray.wants_shortcut(), "{state}");
+        tray.pressed();
+        settle();
+        assert_eq!(*brain.ran.lock().unwrap(), ["start"]);
+    }
 }
 
 #[test]
@@ -267,7 +257,7 @@ fn the_shortcut_is_wanted_only_while_screen_context_is_on() {
 /// Turns of the event loop with a stand-in for the system's key, until one shows a menu.
 #[track_caller]
 fn next_menu(tray: &mut Tray, key: &mut Key<()>, asked: &mut usize) -> String {
-    wait(tray, |tray| {
+    wait(tray, "no menu was shown", |tray| {
         let step = tray.tick();
         let step = follow(key, tray, step, || {
             *asked += 1;

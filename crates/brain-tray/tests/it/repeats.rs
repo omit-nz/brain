@@ -6,7 +6,7 @@ use brain_platform::gui::{App, Step};
 use brain_tray::{Controller, FLASH, LIMIT, Tray};
 
 use super::shortcut::{until, wait};
-use super::{Stub, stub, words};
+use super::{Stub, settle, stub, words};
 
 /// A tray whose first menu has been taken, over `brain`.
 fn shown(brain: Stub) -> (&'static Stub, Tray) {
@@ -25,11 +25,14 @@ fn a_line_clicked_again_on_the_old_menu_runs_once() {
     for (line, reads) in [("screen off", 2), ("stop", 3)] {
         tray.clicked(&words(line));
         let read = || brain.reads.load(Ordering::Relaxed) == reads;
-        wait(&mut tray, |_| read().then_some(()));
+        wait(&mut tray, "the menu was not read again", |_| {
+            read().then_some(())
+        });
     }
     tray.clicked(&words("screen off"));
     tray.clicked(&words("tray off"));
     until(&mut tray, |step| matches!(step, Step::Quit));
+    settle();
     assert_eq!(
         *brain.ran.lock().unwrap(),
         ["screen off", "stop", "tray off"]
@@ -63,6 +66,7 @@ fn a_repeat_on_a_redrawn_menu_still_shows_it_again() {
     until(&mut tray, |step| matches!(step, Step::Show(_)));
     tray.clicked(&words("tray off"));
     until(&mut tray, |step| matches!(step, Step::Quit));
+    settle();
     let ran = brain.ran.lock().unwrap();
     let stops = ran.iter().filter(|line| *line == "stop").count();
     assert_eq!(stops, 1, "{ran:?}");

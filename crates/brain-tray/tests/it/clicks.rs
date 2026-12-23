@@ -20,12 +20,15 @@ fn clicked_twice(holds: &'static str, again: fn(&Stub) -> bool) -> Vec<String> {
     next_shown(&mut tray);
     let held = brain.held.lock().unwrap();
     tray.clicked(&words("screen off"));
-    wait(&mut tray, |_| again(brain).then_some(()));
-    // Quitting is the different line: it still runs, after what queued before it.
+    wait(&mut tray, "the second click never came due", |_| {
+        again(brain).then_some(())
+    });
+    // Quitting is the different line, so it still runs.
     tray.clicked(&words("screen off"));
     tray.clicked(&words("tray off"));
     drop(held);
     until(&mut tray, |step| matches!(step, Step::Quit));
+    settle();
     brain.ran.lock().unwrap().clone()
 }
 
@@ -62,7 +65,8 @@ fn no_click_waits_behind_an_open_question() {
         "tray off",
     ] {
         tray.clicked(&words(line));
-        wait(&mut tray, |_| ran(line).then_some(()));
+        let late = format!("{line} waits for the answer");
+        wait(&mut tray, &late, |_| ran(line).then_some(()));
     }
     until(&mut tray, |step| matches!(step, Step::Quit));
 }
@@ -92,7 +96,7 @@ fn a_delete_clicked_again_runs_again() {
     let _slow = brain.held.lock().unwrap();
     for times in 1..=2 {
         tray.clicked(&words("screen forget --last 15m"));
-        wait(&mut tray, |_| {
+        wait(&mut tray, "the delete did not run", |_| {
             (brain.ran.lock().unwrap().len() >= times).then_some(())
         });
     }
@@ -124,7 +128,9 @@ fn a_line_offered_anew_runs_while_its_old_question_is_open() {
         assert!(lines(&menu, "").iter().any(|(_, a)| *a == words(offered)));
     }
     tray.clicked(&words("screen off"));
-    wait(&mut tray, |_| (offs() == 2).then_some(()));
+    wait(&mut tray, "the click was dropped", |_| {
+        (offs() == 2).then_some(())
+    });
 }
 
 /// Another command's menu still offers the line, so it is the old wish.
