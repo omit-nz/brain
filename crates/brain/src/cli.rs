@@ -2416,11 +2416,14 @@ fn status(
         );
     }
     if s.behind_rules {
-        lines.push(
-            "the index was built by another version of brain; run `brain index`, or `brain start` \
-             to restart the daemon"
-                .into(),
-        );
+        let restart = if brain_platform::service::SUPPORTED {
+            ", or `brain start` to restart the daemon"
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "the index was built by another version of brain; run `brain index`{restart}"
+        ));
     }
     if !s.search_indexes_built {
         lines.push(NOT_BUILT.into());

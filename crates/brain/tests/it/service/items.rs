@@ -78,7 +78,10 @@ fn ok(out: &std::process::Output) {
 fn start_on_linux_writes_the_user_unit() {
     let s = Setup::new(true);
     s.h.init();
-    ok(&s.brain(&["start"]));
+    let out = s.brain(&["start"]);
+    ok(&out);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("journalctl --user -u brain"), "{said}");
     assert_eq!(
         s.stub.calls(),
         [
@@ -105,6 +108,37 @@ fn start_on_linux_writes_the_user_unit() {
         )),
         "{unit}"
     );
+}
+
+/// `Dirs::resolve` reads these, and the user manager has none of what only a shell profile sets.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_unit_carries_the_xdg_folders_brain_start_was_given() {
+    let s = Setup::new(true);
+    s.h.init();
+    let start = |folders: &[(&str, &str)]| {
+        let mut brain = s.h.brain();
+        brain
+            .env("HOME", s.user.path())
+            .env(TOOL, s.stub.path())
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_DATA_HOME")
+            .envs(folders.iter().copied());
+        ok(&brain.arg("start").output().unwrap());
+        item_text(s.user.path(), Item::Daemon)
+    };
+    let unit = start(&[
+        ("XDG_CONFIG_HOME", "/my config"),
+        ("XDG_DATA_HOME", "/data%"),
+    ]);
+    for line in [
+        "\nEnvironment=\"XDG_CONFIG_HOME=/my config\"\n",
+        "\nEnvironment=\"XDG_DATA_HOME=/data%%\"\n",
+    ] {
+        assert!(unit.contains(line), "{unit}");
+    }
+    let unit = start(&[]);
+    assert!(!unit.contains("XDG_"), "{unit}");
 }
 
 #[test]
@@ -361,4 +395,22 @@ fn stop_after_the_unit_is_gone_stops_what_still_runs() {
             "--user daemon-reload",
         ]
     );
+}
+
+/// As for a daemon only ever run by hand: there is no unit, so nothing was stopped.
+#[cfg(target_os = "linux")]
+#[test]
+fn stop_with_nothing_registered_says_so() {
+    let s = Setup::new(true);
+    s.stub.refuse("disable");
+    s.stub.refuse("stop");
+    let out = s.brain(&["stop"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("--user stop brain.service: refused"),
+        "{said}"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("daemon is stopped"), "{stdout}");
 }

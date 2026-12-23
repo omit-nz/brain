@@ -217,6 +217,25 @@ mod unix {
         }
     }
 
+    /// Taken for none, a failed load would disable and remove the item that was there.
+    #[test]
+    fn a_start_over_an_item_that_cannot_be_read_leaves_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let stub = Stub::new("exit 0");
+        stub.start(Item::Daemon).unwrap();
+        let file = item_file(&stub, Item::Daemon);
+        let before = fs::read(&file).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        stub.answers(NO_LOAD);
+        let failed = stub.start(Item::Daemon).unwrap_err();
+        assert!(file.exists(), "{failed}");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(failed.kind(), std::io::ErrorKind::PermissionDenied);
+        let said = failed.to_string();
+        assert!(said.contains(&file.display().to_string()), "{said}");
+        assert_eq!(fs::read(&file).unwrap(), before);
+    }
+
     /// What systemd 255 answers: `is-active` exits 3 and prints `activating` for a daemon that
     /// waits to be started again after a crash, and `failed` for one it gave up on. Both are
     /// wanted. One the person stopped is `inactive`, and a tray that is not active stays so.

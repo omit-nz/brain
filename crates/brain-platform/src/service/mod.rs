@@ -128,7 +128,7 @@ impl Service {
         if !root.is_dir() {
             create_dir_private(&root)?;
         }
-        let before = std::fs::read(root.join(&rel)).ok();
+        let before = self.read(item)?;
         write_atomic(&root, &rel, &bytes, Privacy::Normal)?;
         let loaded = match OS {
             Os::Launchd => launchd::load(self, item),
@@ -201,6 +201,17 @@ impl Service {
         root.join(rel)
     }
 
+    /// The item's definition, or `None` where there is none. One that cannot be read is an
+    /// error, never taken for none.
+    fn read(&self, item: Item) -> io::Result<Option<Vec<u8>>> {
+        let path = self.file(item);
+        match std::fs::read(&path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
+        }
+    }
+
     /// Refuses a brain run under `BRAIN_HOME` the login item of another: there is one per person,
     /// so a scratch brain would otherwise become what starts at their next login. Their own brain,
     /// with no `BRAIN_HOME`, may always take it back.
@@ -208,13 +219,10 @@ impl Service {
         let Some(brain_home) = &self.brain_home else {
             return Ok(());
         };
-        let path = self.file(item);
-        let found = match std::fs::read_to_string(&path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-            read => {
-                read.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?
-            }
+        let Some(found) = self.read(item)? else {
+            return Ok(());
         };
+        let found = String::from_utf8_lossy(&found);
         let text = brain_home.to_string_lossy();
         let (before, after, mine) = match OS {
             Os::Launchd => (launchd::HOME_KEY, "</string>", xml(&text)),
@@ -230,7 +238,7 @@ impl Service {
             let instead = item.said("; run `brain daemon` in a terminal for this one", "");
             Err(io::Error::other(format!(
                 "the login item {} belongs to another brain, so it is left as it is{instead}",
-                path.display()
+                self.file(item).display()
             )))
         }
     }

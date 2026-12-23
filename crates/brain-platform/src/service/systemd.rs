@@ -55,10 +55,18 @@ pub fn unit(item: Item, exe: &Path, brain_home: Option<&Path>) -> io::Result<Str
     };
     // `$` stays as it is: systemd expands no variable in the program's path.
     let exe = held(exe)?;
-    let env = match brain_home {
+    let mut env = match brain_home {
         Some(h) => format!("{HOME_LINE}{}\"\n", held(h)?),
         None => String::new(),
     };
+    // Where brain's folders are without `BRAIN_HOME`. The user manager has none of what only a
+    // shell profile sets.
+    for key in ["XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
+        if let Some(value) = std::env::var_os(key) {
+            let value = held(Path::new(&value))?;
+            env.push_str(&format!("Environment=\"{key}={value}\"\n"));
+        }
+    }
     let (about, args, part_of, wanted_by) = match item {
         Item::Daemon => ("brain's daemon", " daemon", "", "default.target"),
         Item::Tray => (
@@ -105,8 +113,9 @@ pub(super) fn unload(service: &Service, item: Item) -> io::Result<()> {
         if service.file(item).try_exists()? {
             return disabled;
         }
-        // Its unit was deleted by hand, and what it started may still be running.
-        let _ = service.run(&["--user", "stop", name(item)]);
+        // No unit, though one deleted by hand may have left its process running. Only a stop
+        // that works shows there was something to stop.
+        service.run(&["--user", "stop", name(item)])?;
     }
     remove(&service.file(item))?;
     service.run(&["--user", "daemon-reload"])

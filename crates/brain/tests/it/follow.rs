@@ -1176,7 +1176,17 @@ fn status_says_when_another_brain_built_the_index() {
         // As one left by a newer brain and read after going back.
         .execute("UPDATE meta SET value = '99' WHERE key = 'rules'", [])
         .unwrap();
-    assert!(h.run(&["status"]).contains(line));
+    let said = h.run(&["status"]);
+    let said = said
+        .lines()
+        .find(|l| l.starts_with(line))
+        .expect("the line");
+    // `brain start` refuses where there is no login item.
+    assert_eq!(
+        said.contains("`brain start`"),
+        brain_platform::service::SUPPORTED,
+        "{said}"
+    );
     assert_eq!(h.json(&["status", "--json"])["index_behind"], true);
     h.run(&["index"]);
     assert!(!h.run(&["status"]).contains(line));
