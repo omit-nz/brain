@@ -271,6 +271,18 @@ fn a_folder_called_rooms_with_a_capital_is_listed() {
     assert_eq!(listed(&h, &["--folder", "Rooms"]), ["Rooms/kitchen.md"]);
 }
 
+/// Where a disk that ignores case puts brain's posts when the person has a `Rooms` folder.
+#[test]
+fn a_post_under_a_folder_called_rooms_with_a_capital_is_not_listed() {
+    let post = "---\nauthor: lane\ntitle: post\nposted: 2026-12-01T08:00:00Z\n---\nbody\n";
+    let h = indexed(&[
+        ("Rooms/kitchen.md", &note("2026-12-01", "# Kitchen")),
+        ("Rooms/squads/20261201T080000Z-p.md", post),
+    ]);
+    assert_eq!(listed(&h, &[]), ["Rooms/kitchen.md"]);
+    assert_eq!(listed(&h, &["--folder", "Rooms"]), ["Rooms/kitchen.md"]);
+}
+
 #[test]
 fn a_note_that_states_no_day_shows_when_brain_first_saw_it() {
     let h = indexed(&[

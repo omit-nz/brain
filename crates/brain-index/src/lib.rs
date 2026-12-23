@@ -422,8 +422,7 @@ impl Index {
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
             let path: String = r.get(1)?;
-            // Not by `LIKE`, which would take a person's own `Rooms` folder for the rooms.
-            if is_post(Path::new(&path)) {
+            if is_post(Path::new(&path)) || in_a_room(&path) {
                 continue;
             }
             out.push(Listed {
@@ -570,6 +569,17 @@ pub struct Noted {
     pub kind: Kind,
     /// The id its file holds, when no other note holds it too.
     pub frontmatter_id: Option<uuid::Uuid>,
+}
+
+/// Whether `path` is where a post sits, `rooms/<room>/<file>`, in any case: on a disk that ignores
+/// case, brain's posts land in a `Rooms` folder the person already has, under its spelling. What
+/// else that folder holds is theirs.
+fn in_a_room(path: &str) -> bool {
+    let mut parts = path.split('/');
+    parts
+        .next()
+        .is_some_and(|p| p.eq_ignore_ascii_case("rooms"))
+        && parts.count() == 2
 }
 
 /// A note as a list of notes names it.
