@@ -226,7 +226,9 @@ const ROWS: &[(&str, W, &[N], Gated)] = &[
     // A Korean name is found before a particle, and with or without its space.
     ("r13", Title("기아의 견적"), &[("client", "k", &["기아"])], G),
     ("r13", Title("키위건설의 견적"), &[("client", "k", &["키위 건설"])], G),
-    ("r13", Title("키위\u{119e}의 견적"), &[("client", "k", &["키위\u{119e}"])], G),
+    // An Old Korean letter is Hangul too: a name that ends in one ends where another script starts.
+    ("r13", Title("키위\u{119e}v2 - Editor"), &[("client", "k", &["키위\u{119e}"])], G),
+    ("r13", Title("키위\u{a965}v2 - Editor"), &[("client", "k", &["키위\u{a965}"])], G),
 ];
 
 #[test]
