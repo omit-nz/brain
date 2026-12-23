@@ -309,6 +309,31 @@ impl Serving {
     }
 }
 
+impl Serving {
+    /// A new app, signed in: its id and its refresh token.
+    fn signed_in(&mut self) -> (String, String) {
+        let client = self.client(CALLBACK);
+        let code = self.code();
+        let code = self.allow(&client, &code);
+        let r = self.post_form(
+            "/token",
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("redirect_uri", CALLBACK),
+                ("client_id", &client),
+                ("code_verifier", VERIFIER),
+                ("resource", &format!("{PUBLIC}/mcp")),
+            ],
+        );
+        let tokens: Value = r.json().unwrap();
+        (
+            client,
+            tokens["refresh_token"].as_str().unwrap().to_string(),
+        )
+    }
+}
+
 impl Drop for Serving {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -1095,10 +1120,10 @@ fn an_app_trades_its_code_for_tokens_and_refreshes_them() {
     };
     let r = trade(&code, VERIFIER);
     assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["pragma"], "no-cache");
     let tokens: Value = r.json().unwrap();
     assert_eq!(tokens["token_type"], "Bearer");
     assert_eq!(tokens["expires_in"], 3600);
-    assert_eq!(trade(&code, VERIFIER).status(), 400, "a code is used once");
 
     let refresh = |token: &str, resource: &str| {
         s.post_form(
@@ -1124,6 +1149,7 @@ fn an_app_trades_its_code_for_tokens_and_refreshes_them() {
     // That second use ended the family, so the token it replaced is dead too.
     let r = refresh(next["refresh_token"].as_str().unwrap(), "");
     assert_eq!(r.status(), 400);
+    assert_eq!(trade(&code, VERIFIER).status(), 400, "a code is used once");
     let r = s.post_form("/token", &[("grant_type", "password")]);
     assert_eq!(
         r.json::<Value>().unwrap()["error"],
@@ -1136,29 +1162,8 @@ fn an_app_trades_its_code_for_tokens_and_refreshes_them() {
 fn a_live_refresh_token_is_served_past_the_token_limit_and_has_its_own() {
     let h = gardened();
     let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
-    let sign_in = |s: &mut Serving| {
-        let client = s.client(CALLBACK);
-        let code = s.code();
-        let code = s.allow(&client, &code);
-        let r = s.post_form(
-            "/token",
-            &[
-                ("grant_type", "authorization_code"),
-                ("code", &code),
-                ("redirect_uri", CALLBACK),
-                ("client_id", &client),
-                ("code_verifier", VERIFIER),
-                ("resource", &format!("{PUBLIC}/mcp")),
-            ],
-        );
-        let tokens: Value = r.json().unwrap();
-        (
-            client,
-            tokens["refresh_token"].as_str().unwrap().to_string(),
-        )
-    };
-    let (one, mut token) = sign_in(&mut s);
-    let (other, others) = sign_in(&mut s);
+    let (one, mut token) = s.signed_in();
+    let (other, others) = s.signed_in();
     let refresh = |client: &str, token: &str| {
         let asked = [
             ("grant_type", "refresh_token"),
@@ -1948,9 +1953,76 @@ fn a_token_request_with_a_parameter_given_twice_is_refused() {
     let r = s.post_form("/token", &asked);
     assert_eq!(r.status(), 400);
     assert_eq!(r.json::<Value>().unwrap()["error"], "invalid_request");
+    let (client, token) = ("an-app", "a-token");
+    let asked_of_two = [
+        ("grant_type", "refresh_token"),
+        ("refresh_token", token),
+        ("client_id", client),
+        ("resource", "https://brain.example/mcp"),
+        ("resource", "https://elsewhere.example/mcp"),
+    ];
+    let r = s.post_form("/token", &asked_of_two);
+    assert_eq!(r.json::<Value>().unwrap()["error"], "invalid_request");
     // Counted as the step's, so a flood of them is limited like any other.
-    for _ in 1..20 {
+    for _ in 2..20 {
         assert_eq!(s.post_form("/token", &asked).status(), 400);
     }
     assert_eq!(s.post_form("/token", &asked).status(), 429);
+}
+
+#[test]
+fn a_token_request_short_of_a_parameter_is_an_invalid_request() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let code = [
+        ("grant_type", "authorization_code"),
+        ("code", "a-code"),
+        ("redirect_uri", CALLBACK),
+        ("client_id", "an-app"),
+        ("code_verifier", VERIFIER),
+    ];
+    let refresh = [
+        ("grant_type", "refresh_token"),
+        ("refresh_token", "a-token"),
+        ("client_id", "an-app"),
+    ];
+    let error = |asked: &[(&str, &str)]| {
+        let r = s.post_form("/token", asked);
+        assert_eq!(r.status(), 400);
+        r.json::<Value>().unwrap()["error"].clone()
+    };
+    for whole in [&code[..], &refresh[..]] {
+        assert_eq!(error(whole), "invalid_grant");
+        for left_out in 0..whole.len() {
+            let mut short = whole.to_vec();
+            let (name, _) = short.remove(left_out);
+            assert_eq!(error(&short), "invalid_request", "without {name}");
+        }
+    }
+}
+
+/// The app's own copy of a token a thief has traded ends the sign-in, however much junk has
+/// used up the limit it would be counted against.
+#[test]
+fn a_traded_token_ends_its_sign_in_past_a_used_up_limit() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let (client, stolen) = s.signed_in();
+    let refresh = |token: &str| {
+        let asked = [
+            ("grant_type", "refresh_token"),
+            ("refresh_token", token),
+            ("client_id", client.as_str()),
+        ];
+        s.post_form("/token", &asked)
+    };
+    let thiefs: Value = refresh(&stolen).json().unwrap();
+    let thiefs = thiefs["refresh_token"].as_str().unwrap();
+    // The trade was one of the twenty.
+    for _ in 1..20 {
+        assert_eq!(refresh("junk").status(), 400);
+    }
+    assert_eq!(refresh(&stolen).status(), 429);
+    // Ended: the thief's token is no sign-in's now, so it is counted with the junk.
+    assert_eq!(refresh(thiefs).status(), 429);
 }

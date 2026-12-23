@@ -1,5 +1,7 @@
 //! The one-time codes, and the tokens a code is traded for: an access token for an hour and a
-//! refresh token that rotates, each kept as its digest.
+//! refresh token that rotates, each kept as its digest. A sign-in is known by the digest of the
+//! code that started it, and its refresh tokens carry that name, so any one already traded is
+//! known for its sign-in however long ago it was.
 
 use std::time::{Duration, Instant};
 
@@ -8,7 +10,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Auth, digest, new_token, same};
+use super::{Auth, Time, digest, new_token, same};
 use crate::mcp::Signed;
 use crate::remote::origin_of;
 use crate::remote::signin::Asked;
@@ -17,7 +19,7 @@ const CODE_LIFE: Duration = Duration::from_secs(60);
 
 const ACCESS_LIFE: Duration = Duration::from_secs(60 * 60);
 
-/// Refresh tokens kept at once, the oldest dropped past it.
+/// Sign-ins that can refresh at once, the one that has gone longest without dropped past it.
 const GRANTS: usize = 64;
 
 /// PKCE S256 (RFC 7636): the challenge is the base64url SHA-256 of the verifier.
@@ -40,7 +42,7 @@ pub(super) struct Code {
     challenge: String,
     /// The resource the sign-in named, canonical; `None` when it named none.
     resource: Option<String>,
-    until: Instant,
+    until: Time,
 }
 
 /// What a token request carries, as the token endpoint reads it.
@@ -54,23 +56,24 @@ pub(in crate::remote) struct Redeem<'a> {
 
 /// An access token's life, its app and the sign-in it came from.
 pub(super) struct Access {
-    until: Instant,
+    until: Time,
     app: Signed,
     family: String,
 }
 
-/// A refresh token's app, the sign-in it came from (its family) and when it was made.
+/// A sign-in that can refresh: its app, the digest of the one refresh token of it that still
+/// works, and when that was made.
 pub(super) struct Grant {
     app: Signed,
-    family: String,
+    current: String,
     made: Instant,
 }
 
 impl Auth {
     /// A one-time code for the sign-in `asked`, kept with what its trade must repeat.
-    pub(in crate::remote) fn issue(&mut self, asked: &Asked, now: Instant) -> String {
+    pub(in crate::remote) fn issue(&mut self, asked: &Asked, now: Time) -> String {
         let code = new_token();
-        self.codes.retain(|_, c| c.until > now);
+        self.codes.retain(|_, c| !now.reached(c.until));
         self.codes.insert(
             digest(&code),
             Code {
@@ -85,10 +88,15 @@ impl Auth {
     }
 
     /// Tokens for a code, which is used up whatever the answer: only for the same app, redirect
-    /// and resource, with the verifier of its challenge, within its life.
-    pub(in crate::remote) fn redeem(&mut self, r: &Redeem<'_>, now: Instant) -> Option<Value> {
-        let code = self.codes.remove(&digest(r.code))?;
-        let good = code.until > now
+    /// and resource, with the verifier of its challenge, within its life. A code shown again
+    /// ends what it was traded for (RFC 6749, 4.1.2).
+    pub(in crate::remote) fn redeem(&mut self, r: &Redeem<'_>, now: Time) -> Option<Value> {
+        let family = digest(r.code);
+        let Some(code) = self.codes.remove(&family) else {
+            self.end(&family);
+            return None;
+        };
+        let good = !now.reached(code.until)
             && code.client == r.client
             && code.redirect == r.redirect
             && code.resource == r.resource
@@ -101,55 +109,52 @@ impl Auth {
             client: code.client,
             origin: origin_of(&code.redirect)?,
         };
-        Some(self.tokens(app, &new_token(), now))
+        Some(self.tokens(app, &family, now))
     }
 
-    /// The sign-in a refresh token not yet used came from.
-    pub(in crate::remote) fn family(&self, refresh: &str) -> Option<String> {
-        let grant = self.refresh.get(&digest(refresh))?;
-        Some(grant.family.clone())
+    /// The sign-in `refresh` is the working token of. One already traded ends its sign-in here,
+    /// every refresh and access token of it. This is asked ahead of any limit, so no flood of
+    /// requests keeps a stolen sign-in alive.
+    pub(in crate::remote) fn family(&mut self, refresh: &str) -> Option<String> {
+        let (family, _) = refresh.split_once('.')?;
+        if self.grants.get(family)?.current != digest(refresh) {
+            self.end(family);
+            return None;
+        }
+        Some(family.to_string())
     }
 
-    /// New tokens for `refresh`, which is used up: only for its own app. A token traded before
-    /// ends its whole family, every refresh and access token of that sign-in.
+    /// New tokens for `refresh`, which is used up: only for its own app.
     pub(in crate::remote) fn rotate(
         &mut self,
         refresh: &str,
         client: &str,
-        now: Instant,
+        now: Time,
     ) -> Option<Value> {
-        let key = digest(refresh);
-        if let Some((family, _)) = self.used.get(&key).cloned() {
-            self.refresh.retain(|_, g| g.family != family);
-            self.access.retain(|_, a| a.family != family);
+        let family = self.family(refresh)?;
+        if self.grants.get(&family)?.app.client != client {
             return None;
         }
-        if self.refresh.get(&key)?.app.client != client {
-            return None;
-        }
-        let grant = self.refresh.remove(&key)?;
-        if self.used.len() >= 4 * GRANTS
-            && let Some(oldest) = (self.used.iter())
-                .min_by_key(|(_, (_, at))| *at)
-                .map(|(k, _)| k.clone())
-        {
-            self.used.remove(&oldest);
-        }
-        self.used.insert(key, (grant.family.clone(), now));
-        Some(self.tokens(grant.app, &grant.family, now))
+        let app = self.grants.get(&family)?.app.clone();
+        Some(self.tokens(app, &family, now))
+    }
+
+    fn end(&mut self, family: &str) {
+        self.grants.remove(family);
+        self.access.retain(|_, a| a.family != family);
     }
 
     /// The app `token` was given to, while it is a live access token.
-    pub(in crate::remote) fn admits(&self, token: &str, now: Instant) -> Option<Signed> {
+    pub(in crate::remote) fn admits(&self, token: &str, now: Time) -> Option<Signed> {
         (self.access.get(&digest(token)))
-            .filter(|a| a.until > now)
+            .filter(|a| !now.reached(a.until))
             .map(|a| a.app.clone())
     }
 
-    fn tokens(&mut self, app: Signed, family: &str, now: Instant) -> Value {
+    fn tokens(&mut self, app: Signed, family: &str, now: Time) -> Value {
         let access = new_token();
-        let refresh = new_token();
-        self.access.retain(|_, a| a.until > now);
+        let refresh = format!("{family}.{}", new_token());
+        self.access.retain(|_, a| !now.reached(a.until));
         self.access.insert(
             digest(&access),
             Access {
@@ -158,19 +163,20 @@ impl Auth {
                 family: family.to_string(),
             },
         );
-        if self.refresh.len() >= GRANTS
-            && let Some(oldest) = (self.refresh.iter())
+        if !self.grants.contains_key(family)
+            && self.grants.len() >= GRANTS
+            && let Some(oldest) = (self.grants.iter())
                 .min_by_key(|(_, g)| g.made)
                 .map(|(k, _)| k.clone())
         {
-            self.refresh.remove(&oldest);
+            self.grants.remove(&oldest);
         }
-        self.refresh.insert(
-            digest(&refresh),
+        self.grants.insert(
+            family.to_string(),
             Grant {
                 app,
-                family: family.to_string(),
-                made: now,
+                current: digest(&refresh),
+                made: now.mono,
             },
         );
         json!({
@@ -184,7 +190,7 @@ impl Auth {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{CLIENTS, Client};
+    use super::super::{CLIENTS, Client, PAIRING_LIFE};
     use super::*;
     use crate::remote::CLAUDE_CALLBACK;
 
@@ -192,11 +198,15 @@ mod tests {
     /// room, and one that signed in does not.
     #[test]
     fn a_33rd_app_takes_the_place_of_the_oldest_that_never_signed_in() {
-        let start = Instant::now();
+        let start = Time::now();
         let mut auth = Auth::new(start);
         let register = |auth: &mut Auth, n: u64| {
             let redirects = vec![CLAUDE_CALLBACK.to_string()];
-            auth.register("app".into(), redirects, start + Duration::from_millis(n))
+            auth.register(
+                "app".into(),
+                redirects,
+                start.mono + Duration::from_millis(n),
+            )
         };
         let ids: Vec<String> = (0..CLIENTS as u64)
             .map(|n| register(&mut auth, n).unwrap())
@@ -239,11 +249,11 @@ mod tests {
         }
     }
 
-    fn signed_in(auth: &mut Auth, client: &str, now: Instant) -> String {
+    fn signed_in(auth: &mut Auth, client: &str, now: Time) -> String {
         auth.clients.entry(client.into()).or_insert(Client {
             name: "app".into(),
             redirects: vec![CLAUDE_CALLBACK.into()],
-            registered: now,
+            registered: now.mono,
             signed_in: false,
         });
         let asked = Asked {
@@ -266,9 +276,42 @@ mod tests {
         }
     }
 
+    /// A computer asleep stops the monotonic clock and not the wall one, and a wall clock set
+    /// back leaves only the monotonic one. Either ends a lifetime.
+    #[test]
+    fn a_lifetime_ends_by_whichever_clock_gets_there_first() {
+        let now = Time::now();
+        let slept = |life| Time {
+            mono: now.mono,
+            ..now + life
+        };
+        let set_back = |life| Time {
+            mono: now.mono + life,
+            ..now
+        };
+        for late in [slept(PAIRING_LIFE), set_back(PAIRING_LIFE)] {
+            let mut auth = Auth::new(now);
+            let code = auth.pairing.code.clone();
+            assert!(!auth.pair(&code, late));
+        }
+        let mut auth = Auth::new(now);
+        for late in [slept(CODE_LIFE), set_back(CODE_LIFE)] {
+            let code = signed_in(&mut auth, "c", now);
+            assert!(auth.redeem(&redeem(&code, "c"), late).is_none());
+        }
+        for late in [slept(ACCESS_LIFE), set_back(ACCESS_LIFE)] {
+            auth.access.clear();
+            let tokens = auth.tokens(app(), "f", now);
+            let access = tokens["access_token"].as_str().unwrap();
+            assert_eq!(auth.admits(access, late), None);
+            auth.tokens(app(), "f", late);
+            assert_eq!(auth.access.len(), 1, "the one past its hour is dropped");
+        }
+    }
+
     #[test]
     fn a_code_is_used_once_by_its_own_sign_in_within_a_minute() {
-        let now = Instant::now();
+        let now = Time::now();
         let mut auth = Auth::new(now);
         let code = signed_in(&mut auth, "c", now);
         assert!(auth.redeem(&redeem(&code, "c"), now).is_some());
@@ -294,7 +337,7 @@ mod tests {
 
     #[test]
     fn a_refresh_token_is_its_apps_once_and_a_second_use_ends_its_family() {
-        let now = Instant::now();
+        let now = Time::now();
         let mut auth = Auth::new(now);
         let code = signed_in(&mut auth, "c", now);
         let first = auth.redeem(&redeem(&code, "c"), now).unwrap();
@@ -320,28 +363,65 @@ mod tests {
         );
     }
 
+    /// However often a thief has traded since, the app's own copy still ends the sign-in.
+    #[test]
+    fn a_token_traded_long_ago_still_ends_its_sign_in() {
+        let now = Time::now();
+        let mut auth = Auth::new(now);
+        let code = signed_in(&mut auth, "c", now);
+        let tokens = auth.redeem(&redeem(&code, "c"), now).unwrap();
+        let stolen = tokens["refresh_token"].as_str().unwrap().to_string();
+        let mut newest = stolen.clone();
+        for n in 1..=4 * GRANTS as u64 + 1 {
+            let at = now + Duration::from_millis(n);
+            let next = auth.rotate(&newest, "c", at).unwrap();
+            newest = next["refresh_token"].as_str().unwrap().to_string();
+        }
+        assert!(auth.rotate(&stolen, "c", now).is_none());
+        assert!(auth.rotate(&newest, "c", now).is_none());
+        assert!(auth.access.is_empty());
+    }
+
+    #[test]
+    fn a_code_shown_again_ends_the_sign_in_it_started() {
+        let now = Time::now();
+        let mut auth = Auth::new(now);
+        let code = signed_in(&mut auth, "c", now);
+        let tokens = auth.redeem(&redeem(&code, "c"), now).unwrap();
+        let second = signed_in(&mut auth, "c", now);
+        let other = auth.redeem(&redeem(&second, "c"), now).unwrap();
+        assert!(auth.redeem(&redeem(&code, "c"), now).is_none());
+        let refresh = tokens["refresh_token"].as_str().unwrap();
+        assert!(auth.rotate(refresh, "c", now).is_none());
+        assert_eq!(auth.access.len(), 1);
+        let refresh = other["refresh_token"].as_str().unwrap();
+        assert!(auth.rotate(refresh, "c", now).is_some());
+    }
+
     #[test]
     fn tokens_are_kept_as_digests_and_the_newest_refresh_tokens_alone() {
-        let start = Instant::now();
+        let start = Time::now();
         let mut auth = Auth::new(start);
         let first = auth.tokens(app(), "f", start);
         let (access, refresh) = (&first["access_token"], &first["refresh_token"]);
         assert!(!auth.access.contains_key(access.as_str().unwrap()));
-        assert!(!auth.refresh.contains_key(refresh.as_str().unwrap()));
-        for n in 1..=GRANTS as u64 {
-            auth.tokens(app(), "f", start + Duration::from_millis(n));
+        assert_eq!(auth.grants["f"].current, digest(refresh.as_str().unwrap()));
+        for n in 1..GRANTS as u64 {
+            auth.tokens(app(), &format!("f{n}"), start + Duration::from_millis(n));
         }
-        assert_eq!(auth.refresh.len(), GRANTS);
-        assert!(
-            !auth
-                .refresh
-                .contains_key(&digest(refresh.as_str().unwrap()))
-        );
+        assert_eq!(auth.grants.len(), GRANTS);
+        // A refresh replaces its own token, so it pushes nobody out.
+        auth.tokens(app(), "f1", start + Duration::from_secs(1));
+        assert_eq!(auth.grants.len(), GRANTS);
+        assert!(auth.grants.contains_key("f"));
+        auth.tokens(app(), "new", start + Duration::from_secs(1));
+        assert_eq!(auth.grants.len(), GRANTS);
+        assert!(!auth.grants.contains_key("f"), "the oldest");
     }
 
     #[test]
     fn an_access_token_lets_its_app_in_for_an_hour() {
-        let now = Instant::now();
+        let now = Time::now();
         let mut auth = Auth::new(now);
         let tokens = auth.tokens(app(), "f", now);
         let access = tokens["access_token"].as_str().unwrap();

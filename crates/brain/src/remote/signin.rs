@@ -12,7 +12,7 @@ use hyper::header::{self, HeaderValue};
 use hyper::{Response, StatusCode};
 use serde_json::{Value, json};
 
-use super::auth::Redeem;
+use super::auth::{Redeem, Time};
 use super::{App, Body, json_reply, oauth_error, origin_of, reply, too_many};
 
 /// Calls a minute for each sign-in step, in all, and for the refreshes of each sign-in.
@@ -99,6 +99,14 @@ fn refused_page(said: &str) -> Response<Body> {
         StatusCode::BAD_REQUEST,
         &format!("<p>{}</p>", escape_html(said)),
         &[],
+    )
+}
+
+fn short_of_a_parameter() -> Response<Body> {
+    oauth_error(
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        "a parameter is missing",
     )
 }
 
@@ -305,7 +313,7 @@ impl App {
             .get("pairing_code")
             .map(String::as_str)
             .unwrap_or_default();
-        let now = Instant::now();
+        let now = Time::now();
         if !self.auth().pair(typed, now) {
             return self.pairing_page(
                 f,
@@ -341,19 +349,28 @@ impl App {
                 "brain serves only its own address",
             );
         }
-        let now = Instant::now();
-        let given = match get("grant_type") {
-            "authorization_code" => self.auth().redeem(
-                &Redeem {
-                    code: get("code"),
-                    client: get("client_id"),
-                    redirect: get("redirect_uri"),
-                    verifier: get("code_verifier"),
-                    resource: (!resource.is_empty()).then(|| canonical(resource)),
-                },
-                now,
+        let now = Time::now();
+        // `needs` is what the grant cannot be without (RFC 6749, 5.2). A request short of one
+        // is still tried, so it uses up the code it names.
+        let (needs, given): (&[&str], _) = match get("grant_type") {
+            "authorization_code" => (
+                &["code", "client_id", "redirect_uri", "code_verifier"],
+                self.auth().redeem(
+                    &Redeem {
+                        code: get("code"),
+                        client: get("client_id"),
+                        redirect: get("redirect_uri"),
+                        verifier: get("code_verifier"),
+                        resource: (!resource.is_empty()).then(|| canonical(resource)),
+                    },
+                    now,
+                ),
             ),
-            "refresh_token" => (self.auth()).rotate(get("refresh_token"), get("client_id"), now),
+            "refresh_token" => (
+                &["refresh_token", "client_id"],
+                (self.auth()).rotate(get("refresh_token"), get("client_id"), now),
+            ),
+            "" => return short_of_a_parameter(),
             _ => {
                 return oauth_error(
                     StatusCode::BAD_REQUEST,
@@ -363,7 +380,12 @@ impl App {
             }
         };
         match given {
-            Some(tokens) => json_reply(StatusCode::OK, &tokens),
+            Some(tokens) => {
+                let mut r = json_reply(StatusCode::OK, &tokens);
+                (r.headers_mut()).insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+                r
+            }
+            None if needs.iter().any(|k| get(k).is_empty()) => short_of_a_parameter(),
             None => oauth_error(
                 StatusCode::BAD_REQUEST,
                 "invalid_grant",

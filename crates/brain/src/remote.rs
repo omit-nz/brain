@@ -36,7 +36,7 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
 
-use self::auth::{Auth, digest, show_code};
+use self::auth::{Auth, Time, digest, show_code};
 use crate::config::Config;
 use crate::mcp;
 
@@ -130,7 +130,7 @@ pub fn on(dirs: &Dirs, clock: Box<dyn Clock>, on: On) -> anyhow::Result<()> {
         base,
         redirects,
         writes: on.writes,
-        auth: Mutex::new(Auth::new(Instant::now())),
+        auth: Mutex::new(Auth::new(Time::now())),
         mcp,
     });
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -623,14 +623,14 @@ impl App {
         let Some(token) = bearer(&mut parts.headers) else {
             return self.unauthorized(false);
         };
-        let now = Instant::now();
+        let now = Time::now();
         let app = {
             let mut auth = self.auth();
             let Some(app) = auth.admits(&token, now) else {
                 return self.unauthorized(true);
             };
             let key = format!("mcp {}", digest(&token));
-            if let Err(wait) = auth.limits.take(&key, MCP_PER_MINUTE, now) {
+            if let Err(wait) = auth.limits.take(&key, MCP_PER_MINUTE, now.mono) {
                 return too_many(wait);
             }
             app
@@ -700,7 +700,7 @@ async fn serve(
             }
             _ = &mut asked => return Ok(()),
             _ = look.tick() => {
-                app.auth().run_out(Instant::now());
+                app.auth().run_out(Time::now());
                 if stop.is_file() {
                     return Ok(());
                 }
