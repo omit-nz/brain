@@ -363,3 +363,13 @@ fn a_cross_is_not_lost_to_a_tick_behind_it() {
     click_and_wait(brain, &mut tray, "screen mark");
     assert!(matches!(tray.tick(), Step::Face(Face::Cross)));
 }
+
+#[test]
+fn a_cross_behind_a_tick_is_still_shown() {
+    let mut brain = stub("on\n");
+    brain.fails = "screen mark --tag=alpha";
+    let (brain, mut tray, _held) = unshown(brain);
+    click_and_wait(brain, &mut tray, "screen mark");
+    click_and_wait(brain, &mut tray, brain.fails);
+    assert!(matches!(tray.tick(), Step::Face(Face::Cross)));
+}
