@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 pub(crate) use brain_note::SLIP_OF;
 use brain_note::{
-    COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, Split, Vault, kept_from_ai, rel_key, text_of,
+    COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, Split, Vault, is_room_copy, kept_from_ai,
+    rel_key, text_of,
 };
 use brain_platform::fs::{
     Lock, Privacy, create_dir_private, create_new, entries_but_files, is_folder, is_link,
@@ -68,6 +69,32 @@ pub(crate) fn open_to_models(vault: &Vault, post: &Post) -> bool {
         Some(of) => original_open(vault, &post.file, m, of),
         None => true,
     }
+}
+
+/// Whether `text`, the file at the vault path `rel`, is one a room read could show a model: a copy
+/// or a slip under the rooms is judged by the post it repeats, and anything else is no concern of
+/// this. The rooms folder and a room are met in any case, as a disk may fold it.
+pub(crate) fn repeats_nothing_kept(vault: &Vault, rel: &Path, text: &str) -> bool {
+    let parts: Vec<_> = (rel.components())
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect();
+    let Some((rooms, below)) = parts.split_first() else {
+        return true;
+    };
+    let rooms = rooms.to_ascii_lowercase();
+    if !is_room_copy(Path::new(&rooms), text) {
+        return true;
+    }
+    let [room, file] = below else {
+        return false;
+    };
+    let room = room.to_ascii_lowercase();
+    let post = Post {
+        read: read_post(vault, &room, file),
+        rel: rel_key(rel),
+        file: file.to_string(),
+    };
+    check_room(&room).is_ok() && open_to_models(vault, &post)
 }
 
 /// Whether the post at the vault path `rel`, an ask a slip names, reads and is not tagged.

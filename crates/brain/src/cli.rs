@@ -2305,13 +2305,15 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
     // The words of the file at `path`, or none where the asker may not have them: for anyone but
     // the person that is also a file brain cannot read out, since saying so names it. The bytes
     // read out are what is judged: a tag written since the index last read the file, at the same
-    // size and time, is met here.
+    // size and time, is met here. A room's copy or slip is judged by the post it repeats too.
     let read_out = |path: &str| -> anyhow::Result<Option<String>> {
         let path = Path::new(path);
         match vault.read(path) {
             Ok(text) => {
-                let may =
-                    person || !kept_from_ai(&Split::parse(&text)) && sight.shows(&vault, path);
+                let may = person
+                    || !kept_from_ai(&Split::parse(&text))
+                        && sight.shows(&vault, path)
+                        && room::repeats_nothing_kept(&vault, path, &text);
                 Ok(may.then_some(text))
             }
             Err(why) if person => anyhow::bail!("cannot show {}: {why:?}", path.display()),

@@ -2765,3 +2765,48 @@ fn a_link_named_as_a_part_of_a_tagged_conversation_is_not_followed() {
     assert!(!told.contains("left as you changed them"), "{told}");
     assert_eq!(fs::read_to_string(&outside).unwrap(), "words\n");
 }
+
+/// `show` of a copy or a slip is judged by the post it repeats, as a room read is: tagged since or
+/// gone, it answers a model as a file that is not there. One whose post is open is shown.
+#[test]
+fn show_judges_a_copy_or_a_slip_by_its_post() {
+    let h = released();
+    two_slips(&h, "");
+    let rel = |path: &Path| {
+        let rel = path.strip_prefix(h.vault.path()).unwrap();
+        rel.to_str().unwrap().replace('\\', "/")
+    };
+    let find = |word: &str| {
+        let [copy] = named_with(&h, "lane-ana", word).try_into().unwrap();
+        let [slip] = named_with(&h, "slips-inbox", "unread-ask")
+            .into_iter()
+            .filter(|p| fs::read_to_string(p).unwrap().contains(word))
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        [rel(&copy), rel(&slip)]
+    };
+    let (held, open) = (find(SECRET), find(PLAIN));
+    let miss = shown(&h, "rooms/lane-ana/nothing.md");
+    for path in held.iter().chain(&open) {
+        assert_ne!(shown(&h, path), miss, "{path}, before the tag");
+    }
+    let [asked] = named_with(&h, "lane-bo", SECRET).try_into().unwrap();
+    let text = fs::read_to_string(&asked).unwrap();
+    fs::write(&asked, format!("{text}\nSince kept back. #no-ai\n")).unwrap();
+    for gone in [false, true] {
+        if gone {
+            fs::remove_file(&asked).unwrap();
+        }
+        for path in &held {
+            assert_eq!(shown(&h, path), miss, "{path}, gone {gone}");
+            // Another spelling, which some disks fold: never the words, whatever the disk does.
+            let folded = shown(&h, &path.replacen("rooms/", "Rooms/", 1));
+            assert!(!folded.contains(SECRET), "{folded}");
+            assert!(shown_to_person(&h, path).contains(SECRET), "{path}");
+        }
+        for path in &open {
+            assert!(shown(&h, path).contains(PLAIN), "{path}");
+        }
+    }
+}
