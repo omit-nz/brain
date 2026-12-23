@@ -51,11 +51,13 @@ pub type Rebuild = Box<dyn Fn() -> anyhow::Result<Arc<dyn Reranker>> + Send + Sy
 
 /// A reranker that is replaced while calls run. A call takes the reranker it finds and scores on
 /// it after the lock is let go, so a swap waits on no search, and a reranker swapped out is
-/// dropped when its last call is done: nothing else holds the first. A swapped-in one that fails a
-/// call, or scores no pair of it, is taken out at once and `rebuild` makes the first again, which
-/// calls that failed together share. Where it cannot be made, the call fails and the swapped-in
-/// one stays. `fingerprint` is the first reranker's for good: the host answers a client by it, and
-/// every backend of one model is the same model to a client.
+/// dropped when its last call is done: nothing else holds the first. When a swapped-in one fails a
+/// call, or scores no pair of it, `rebuild` makes the first again and puts it in the slot, and
+/// calls that failed together share the one made. Where it cannot be made, the call fails and the
+/// swapped-in one stays: every other call that had already taken it and fails tries to make the
+/// first in turn, and no call that takes it afterwards does. `fingerprint` is the first
+/// reranker's for good: the host answers a client by it, and every backend of one model is the
+/// same model to a client.
 pub struct Swappable {
     /// The reranker, and whether a swap put it there, which may fail; the rebuilt first may not.
     slot: RwLock<(Arc<dyn Reranker>, bool)>,
@@ -92,7 +94,8 @@ impl Swappable {
 
     /// What scores in place of `failed`: the first, made again unless a call before this one did.
     /// A first that cannot be made again leaves `failed` where it is, no longer expected to fall
-    /// back, so the next call fails on its own and no later one loads the model again.
+    /// back: a call that takes it from then on fails on its own and loads no model, while one that
+    /// already held it tries again in turn.
     fn put_back(&self, failed: &Arc<dyn Reranker>) -> anyhow::Result<Arc<dyn Reranker>> {
         let _one = self
             .rebuilding
