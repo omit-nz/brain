@@ -47,7 +47,10 @@ const BEST_EFFORT: &str = "A turn that looks like it holds a key is left out, bu
                            best effort: it misses some keys, any written in plain prose among them.";
 
 const STAYS: &str = "What stays: Claude Code's own session files, your notes and memories, and any \
-                     later session that quotes what is deleted.";
+                     later session that quotes what is deleted. A store you set aside earlier with `brain \
+                     transcripts reset` is not touched and still holds those words; delete it by hand \
+                     to remove them (the files named `transcripts-set-aside-*` in brain's data folder). \
+                     A later release removes the words from it by itself.";
 
 const LOG_KEPT: &str = "another program has the store open, so deleted words may stay in its \
                         log until that one closes.";
@@ -92,7 +95,9 @@ pub enum TranscriptsAction {
     /// Set the store aside and start an empty one with reading off.
     Reset,
     /// Take a session, or the days from one to another, out of the store. Only says what it would
-    /// take until `--apply`. A store you set aside earlier with `brain transcripts reset` is not
+    /// take until `--apply`.
+    ///
+    /// A store you set aside earlier with `brain transcripts reset` is not
     /// touched and still holds those words; delete it by hand to remove them (the files named
     /// `transcripts-set-aside-*` in brain's data folder). A later release removes the words from
     /// it by itself.
