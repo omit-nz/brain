@@ -629,3 +629,48 @@ fn a_delete_cuts_the_copies_though_owing_again_fails() {
     );
     assert_eq!(minutes(&copy), [(0, 5)]);
 }
+
+/// As above, the second owe failing on the run token rather than on the mark: it lets go of
+/// neither, so the mark stays as one change of the hours left it.
+#[test]
+fn a_delete_that_cannot_let_go_of_the_run_token_keeps_the_mark_too() {
+    let w = World::new();
+    w.closed(
+        seg("test.notes", "Moonbeam", "", monday()),
+        10,
+        Signals::default(),
+    );
+    w.store
+        .open_segment(&seg("test.other", "inbox", "", monday() + 2 * MIN))
+        .unwrap();
+    let copy = w.copy();
+    Connection::open(w.dirs.data.join(files::BRAIN))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER held BEFORE DELETE ON settings WHEN OLD.key = 'screen_placing'
+             BEGIN SELECT RAISE(ABORT, 'the hours are held'); END;",
+        )
+        .unwrap();
+    let calls = Cell::new(0);
+    let signals = |_| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 {
+            anyhow::bail!("the turns cannot be read");
+        }
+        w.hours
+            .set_setting("screen_placed_by", Some("a run begun meanwhile"))?;
+        w.hours.set_setting("screen_placing", Some("1"))?;
+        Ok(Signals::default())
+    };
+    let to = ToHours {
+        signals: &signals,
+        ..forget_to(&w.hours)
+    };
+    let gone = w
+        .store
+        .forget(monday() + 5 * MIN, monday() + 15 * MIN, &to, now());
+    assert!(gone.is_err());
+    assert_eq!(minutes(&copy), [(0, 5)]);
+    let mark = w.hours.setting("screen_placed_by").unwrap();
+    assert_eq!(mark.as_deref(), Some("a run begun meanwhile"));
+}
