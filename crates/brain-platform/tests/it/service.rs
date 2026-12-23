@@ -253,6 +253,18 @@ mod unix {
         }
     }
 
+    /// No command starts the tray, so a start with no user session names none.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn with_no_user_bus_only_the_daemon_is_given_a_command() {
+        for (item, command) in [(Item::Daemon, true), (Item::Tray, false)] {
+            let stub = Stub::new("exit 1");
+            let said = stub.start(item).unwrap_err().to_string();
+            assert!(said.contains("no systemd user session"), "{said}");
+            assert_eq!(said.contains("`brain daemon`"), command, "{said}");
+        }
+    }
+
     /// No command starts the tray, so what is said of one names none.
     #[test]
     fn what_is_said_of_the_tray_names_no_command() {

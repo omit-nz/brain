@@ -74,10 +74,11 @@ pub fn unit(item: Item, exe: &Path, brain_home: Option<&Path>) -> io::Result<Str
 }
 
 /// Refuses, before anything is written, where there is no user bus to load a unit through.
-pub(super) fn user_bus(service: &Service) -> io::Result<()> {
+pub(super) fn user_bus(service: &Service, item: Item) -> io::Result<()> {
     service.run(&["--user", "show-environment"]).map_err(|e| {
+        let instead = item.said("; run `brain daemon` in a terminal instead", "");
         io::Error::other(format!(
-            "there is no systemd user session to run brain in, so it was not started; run `brain daemon` in a terminal instead: {e}"
+            "there is no systemd user session to run brain in, so it was not started{instead}: {e}"
         ))
     })
 }

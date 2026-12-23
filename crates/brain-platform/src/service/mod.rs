@@ -114,7 +114,7 @@ impl Service {
         unsupported()?;
         self.check_owner(item)?;
         if let Os::Systemd = OS {
-            systemd::user_bus(self)?;
+            systemd::user_bus(self, item)?;
         }
         let brain_home = self.brain_home.as_deref();
         let bytes = match OS {
