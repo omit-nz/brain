@@ -15,6 +15,8 @@ use brain_tray::{Brain, Controller, Ended, LIMIT, Tray, start};
 #[derive(Default)]
 struct Stub {
     state: &'static str,
+    /// The state from when a test turns it.
+    turned: Mutex<Option<&'static str>>,
     tags: &'static str,
     never: &'static str,
     /// The one command that fails.
@@ -35,7 +37,7 @@ impl Brain for &Stub {
         let out = match line.as_str() {
             "screen state" => {
                 self.reads.fetch_add(1, Ordering::Relaxed);
-                self.state
+                self.turned.lock().unwrap().unwrap_or(self.state)
             }
             "screen tags" => self.tags,
             "screen never --list" => self.never,

@@ -64,7 +64,7 @@ enum Update {
 /// menu and the host are asked for on others, so none holds up the icon or another click.
 pub struct Tray {
     run: Box<dyn Fn(Vec<String>)>,
-    /// The lines clicked whose new menu has not been taken.
+    /// The lines clicked whose own menu has not been taken, and which every menu since offers.
     running: Vec<Vec<String>>,
     updates: Receiver<Update>,
     /// Dropped with the tray, which ends the host's thread.
@@ -140,7 +140,8 @@ impl App for Tray {
     fn tick(&mut self) -> Step {
         match self.updates.try_recv() {
             Ok(Update::Menu(menu, ran)) => {
-                self.running.retain(|line| *line != ran);
+                let offered = |line: &[String]| menu::offers(&menu, line);
+                self.running.retain(|line| *line != ran && offered(line));
                 if menu == self.shown {
                     return Step::Stay;
                 }
@@ -158,8 +159,8 @@ impl App for Tray {
     fn clicked(&mut self, args: &[String]) {
         // The system flips a check mark on the click, whether or not the command then works.
         self.shown.clear();
-        // The old menu shows until the new one is taken, so its line again is impatience, not a
-        // second wish. A delete again covers the time since the first.
+        // A line offered ever since it was clicked is impatience when clicked again, not a second
+        // wish. A delete again covers the time since the first.
         if args.iter().any(|a| a == "forget") || !self.running.iter().any(|line| line == args) {
             self.running.push(args.to_vec());
             (self.run)(args.to_vec());
