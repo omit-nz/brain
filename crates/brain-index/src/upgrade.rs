@@ -271,16 +271,21 @@ fn restore_legacy(data: &Path, record: &fold::Legacy<'_>, now: Timestamp) -> any
         }
         None => Restored::Fresh,
     };
-    match restored {
+    // The mark says what came back, so the fold tells it.
+    let said = match restored {
         Restored::FromCopy(day) => {
-            eprintln!("brain restored {} from its copy of {day}", record.file)
+            eprintln!("brain restored {} from its copy of {day}", record.file);
+            format!("{}{day}", fold::RESTORED_FROM)
         }
-        Restored::Fresh => eprintln!(
-            "brain could not bring back {}, which an earlier release wrote",
-            record.file
-        ),
-    }
-    marked(b"restored")?;
+        Restored::Fresh => {
+            eprintln!(
+                "brain could not bring back {}, which an earlier release wrote",
+                record.file
+            );
+            fold::RESTORED_NONE.to_owned()
+        }
+    };
+    marked(said.as_bytes())?;
     abort_at("legacy-restored");
     Ok(())
 }
