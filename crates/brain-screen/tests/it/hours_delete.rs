@@ -476,3 +476,23 @@ fn a_delete_ends_an_open_row_that_began_after_now() {
     );
     assert_eq!(w.ends(), [Some(ahead + 60)]);
 }
+
+/// Brain's first segment, still open, ended by a delete while the turns cannot be read: the
+/// takeover is kept all the same, since it needs nothing they say.
+#[test]
+fn a_delete_whose_turn_cannot_be_read_keeps_the_takeover() {
+    let w = World::new();
+    w.store
+        .open_segment(&seg("test.notes", "Moonbeam", "", monday()))
+        .unwrap();
+    let fail = |_| anyhow::bail!("the turns cannot be read");
+    let failing = ToHours {
+        signals: &fail,
+        ..forget_to(&w.hours)
+    };
+    w.store
+        .forget(monday() + 5 * MIN, monday() + 15 * MIN, &failing, now())
+        .unwrap();
+    let since = w.hours.setting("screen_since").unwrap();
+    assert_eq!(since, Some((monday() * 1000).to_string()));
+}

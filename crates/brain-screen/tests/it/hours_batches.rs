@@ -156,3 +156,31 @@ fn a_last_batch_all_gone_keeps_no_mark_once_off() {
     w.store.place_again(&to, now()).unwrap();
     assert_eq!(marked(&w), None);
 }
+
+/// A delete between batches of a full placing whose own placing cannot read the turns: the
+/// placing it owes is not marked done by the run already under way.
+#[test]
+fn a_delete_that_owes_a_placing_unmarks_one_under_way() {
+    let w = World::new();
+    w.many(101);
+    let fail = |_| anyhow::bail!("the turns cannot be read");
+    let failing = ToHours {
+        signals: &fail,
+        ..forget_to(&w.hours)
+    };
+    let calls = Cell::new(0);
+    let signals = |_| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 100 {
+            let last = monday() + 200 * MIN;
+            w.store.forget(last + 30, last + MIN, &failing, now())?;
+        }
+        Ok(Signals::default())
+    };
+    let to = ToHours {
+        signals: &signals,
+        ..forget_to(&w.hours)
+    };
+    w.store.place_again(&to, now()).unwrap();
+    assert_eq!(marked(&w), None);
+}

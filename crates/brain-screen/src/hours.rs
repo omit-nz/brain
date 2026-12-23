@@ -84,9 +84,14 @@ fn on(hours: &Hours) -> anyhow::Result<bool> {
     if hours.is_on()? {
         return Ok(true);
     }
-    hours.set_setting(PLACED_BY, None)?;
-    hours.set_setting(PLACING, None)?;
+    owe(hours)?;
     Ok(false)
+}
+
+/// Owes a full placing: the mark goes, and a placing under way keeps none of its own.
+fn owe(hours: &Hours) -> anyhow::Result<()> {
+    hours.set_setting(PLACED_BY, None)?;
+    hours.set_setting(PLACING, None)
 }
 
 /// What a full placing is made by now.
@@ -201,13 +206,10 @@ fn place(to: &ToHours, prefix: &str, seg: &Segment, now_ms: i64) -> anyhow::Resu
     Ok(recorded.placed)
 }
 
-/// Places closed segment `id` in one change of the hours store. Brain's own is keyed by `id` and
-/// keeps when brain's capture took over. A row moved in is keyed as the bridge keyed it, so it is
-/// counted once: one `countable` refuses places nothing, and one that runs past the takeover is
-/// cut there, since what follows is brain's own. Nothing while hours are off.
 /// `placed` for a delete, which needs nothing the rules read: a segment whose signals cannot be
 /// read is left unplaced, its spans before the range as the cut left them, and a full placing is
-/// owed, so a later one places it. A failure of the hours store is returned.
+/// owed, so a later one places it; brain's own still keeps when brain's capture took over. A
+/// failure of the hours store is returned.
 pub(crate) fn placed_or_owed(
     to: &ToHours,
     id: i64,
@@ -221,11 +223,20 @@ pub(crate) fn placed_or_owed(
         ..*to
     };
     match placed(&read, id, seg, now_ms) {
-        Err(_) if unread.get() => to.hours.set_setting(PLACED_BY, None),
+        Err(_) if unread.get() => {
+            if seg.moved_uid.is_none() {
+                took_over_at(to.hours, seg.started_at * 1000)?;
+            }
+            owe(to.hours)
+        }
         placed => placed.map(drop),
     }
 }
 
+/// Places closed segment `id` in one change of the hours store. Brain's own is keyed by `id` and
+/// keeps when brain's capture took over. A row moved in is keyed as the bridge keyed it, so it is
+/// counted once: one `countable` refuses places nothing, and one that runs past the takeover is
+/// cut there, since what follows is brain's own. Nothing while hours are off.
 pub(crate) fn placed(to: &ToHours, id: i64, seg: &Closed, now_ms: i64) -> anyhow::Result<u32> {
     if !on(to.hours)? {
         return Ok(0);
