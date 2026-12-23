@@ -10,6 +10,7 @@ The brain crates it builds on, as its `Cargo.toml` names them: `brain-note`, `br
 @../../processes/people.md
 @../../processes/writer-lock.md
 @../../processes/transcripts.md
+@../../processes/rooms.md
 
 ## Outputs
 
