@@ -10,7 +10,7 @@ use std::fs;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
 use brain::brief::project_root;
 use brain::fence::{TITLE_CHARS, escape};
 use brain_index::infer::InferClient;
@@ -642,12 +642,18 @@ fn delete(
     if dirs.data.join(PREVIEW).exists() {
         write_atomic(&dirs.data, Path::new(PREVIEW), b"", Privacy::Private)?;
     }
-    let mut lines = vec![
-        format!("deleted {size}; it is not read again."),
-        STAYS.into(),
-    ];
+    let done = match &all.unscrubbed {
+        None => format!("deleted {size}; it is not read again."),
+        Some(why) => format!(
+            "the delete is not finished: a kept file may still hold the words, and brain tries \
+             again at its next pass ({why}). What was named is not read again."
+        ),
+    };
+    let mut lines = vec![done, STAYS.into()];
     lines.extend(notes);
-    Ok(with_log_kept(lines.join("\n"), all.log_kept))
+    let said = with_log_kept(lines.join("\n"), all.log_kept);
+    ensure!(all.unscrubbed.is_none(), said);
+    Ok(said)
 }
 
 /// What a delete reaches beyond what was named, and what it cannot reach.

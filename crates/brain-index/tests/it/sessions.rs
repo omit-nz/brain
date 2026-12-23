@@ -1636,6 +1636,46 @@ fn a_delete_is_refused_while_a_folder_of_kept_stores_cannot_be_listed() {
     }
 }
 
+/// A kept store in a folder that takes no new file passes every read, and the scrub cannot make
+/// its journal there.
+#[cfg(unix)]
+#[test]
+fn a_delete_is_not_reported_done_while_a_kept_store_cannot_be_scrubbed() {
+    use std::os::unix::fs::PermissionsExt;
+    let chmod = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let mut t = Store::new();
+    t.take("c.jsonl", vec![ex("u2", "s1", 21, "firing log")]);
+    let place = "legacy-pre-brain-db/transcripts.db.1";
+    let kept = t.path().join(place);
+    old_store(&kept);
+    // As `VACUUM INTO` leaves a copy.
+    Connection::open(&kept)
+        .unwrap()
+        .query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(()))
+        .unwrap();
+    let folder = kept.parent().unwrap();
+    chmod(folder, 0o500);
+    if fs::write(folder.join("probe"), "").is_ok() {
+        println!("skipped: run as root, so every folder takes a new file");
+        chmod(folder, 0o700);
+        return;
+    }
+
+    let which = Which::Session("s1".into());
+    let deleted = t.s.delete(&which, &Default::default(), at(28));
+    chmod(folder, 0o700);
+
+    let why = deleted.unwrap().unscrubbed.expect("reported as done");
+    assert!(why.contains(place), "{why}");
+    let held = "SELECT count(*) FROM exchanges";
+    assert_eq!(count(&t.path(), place, held), 1);
+    // The next pass.
+    t.s.reconcile().unwrap();
+    assert_eq!(count(&t.path(), place, held), 0);
+}
+
 #[test]
 fn the_cut_set_aside_child() {
     if let Ok(data) = std::env::var("BRAIN_TEST_ASIDE_CRASH") {

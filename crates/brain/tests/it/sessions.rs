@@ -705,6 +705,72 @@ fn a_delete_names_the_kept_store_it_cannot_read_and_takes_nothing() {
     assert!(!found(&h, "celadon").contains("top shelf"));
 }
 
+/// The rest of the delete is done, and the command still fails: a kept file has the words.
+#[cfg(unix)]
+#[test]
+fn a_delete_that_cannot_scrub_a_kept_file_fails_and_says_which() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = ready();
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    h.run(&["transcripts", "run"]);
+    h.run(&["transcripts", "reset"]);
+    let data = h.home.path().join("data");
+    let aside = fs::read_dir(&data)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with("transcripts-set-aside-") && name.ends_with(".db")
+        })
+        .unwrap();
+    let folder = data.join("legacy-pre-brain-db");
+    fs::create_dir_all(&folder).unwrap();
+    let kept = folder.join("transcripts.db.1");
+    fs::rename(aside, &kept).unwrap();
+    let open = || rusqlite::Connection::open(&kept).unwrap();
+    open()
+        .query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(()))
+        .unwrap();
+    let held = || -> i64 {
+        let sql = "SELECT count(*) FROM session_exchanges";
+        open().query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(held(), 1);
+    let pushed = data.join("push/s1.live");
+    fs::create_dir_all(pushed.parent().unwrap()).unwrap();
+    fs::write(&pushed, "").unwrap();
+    let chmod = |mode| {
+        fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    chmod(0o500);
+    if fs::write(folder.join("probe"), "").is_ok() {
+        println!("skipped: run as root, so every folder takes a new file");
+        chmod(0o700);
+        return;
+    }
+
+    let out = h
+        .brain()
+        .args(["transcripts", "delete", "--session", "s1", "--apply"])
+        .output()
+        .unwrap();
+    chmod(0o700);
+
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("may still hold the words"), "{said}");
+    assert!(
+        said.contains("legacy-pre-brain-db/transcripts.db.1"),
+        "{said}"
+    );
+    assert!(said.contains("tries again at its next pass"), "{said}");
+    assert!(!said.contains("deleted 0 exchanges"), "{said}");
+    assert!(!pushed.exists(), "the session's files were left");
+    assert_eq!(held(), 1);
+    h.run(&["transcripts", "run"]);
+    assert_eq!(held(), 0);
+}
+
 #[test]
 fn a_deleted_session_is_never_read_again() {
     let h = ready();

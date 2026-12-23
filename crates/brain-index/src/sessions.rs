@@ -210,14 +210,18 @@ pub struct Deleted {
     pub by_folder: BTreeMap<String, usize>,
     /// Another connection held the log, so deleted words may stay in it until it is next cleared.
     pub log_kept: bool,
+    /// Why a kept file could not be scrubbed: it may still hold the words until a later pass.
+    pub unscrubbed: Option<String>,
 }
 
 /// What a skip or an unticking dropped.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Removed {
     pub exchanges: usize,
     /// As [`Deleted::log_kept`].
     pub log_kept: bool,
+    /// As [`Deleted::unscrubbed`].
+    pub unscrubbed: Option<String>,
 }
 
 pub struct Sessions {
@@ -426,13 +430,15 @@ impl Sessions {
 
     /// Brings `cache.db` to what `brain.db` says: its copy of the fences and, when that copy is
     /// marked incomplete, nothing they keep out, here or in a store set aside or archived. A kept
-    /// file that cannot be scrubbed is said and leaves the mark off, so it is tried again.
+    /// file that cannot be scrubbed is said, handed back and leaves the mark off, so it is tried
+    /// again.
     pub fn reconcile(&mut self) -> anyhow::Result<Removed> {
         // Held throughout, so what is mirrored is what stands when it is marked.
         let truth = write(&mut self.truth)?;
         let owed = !marked(&self.conn)? || mirror_owed(&self.data);
         let exchanges = mirror(&mut self.conn, &truth, owed)?;
         let mut log_kept = false;
+        let mut unscrubbed = None;
         if owed {
             log_kept = !clear_log(&self.conn)?;
             // A note stays until the kept files are done, so the next pass is owed again.
@@ -441,12 +447,17 @@ impl Sessions {
                     mark(&self.conn)?;
                     mirror_written(&self.data);
                 }
-                Err(e) => eprintln!("brain: {e:#}; it tries again at its next pass"),
+                Err(e) => {
+                    let why = format!("{e:#}");
+                    eprintln!("brain: {why}; it tries again at its next pass");
+                    unscrubbed = Some(why);
+                }
             }
         }
         Ok(Removed {
             exchanges,
             log_kept,
+            unscrubbed,
         })
     }
 
@@ -781,6 +792,7 @@ impl Sessions {
             Ok(())
         })?;
         deleted.log_kept = removed.log_kept;
+        deleted.unscrubbed = removed.unscrubbed;
         Ok(deleted)
     }
 
@@ -878,6 +890,7 @@ impl Sessions {
         Ok(Removed {
             exchanges,
             log_kept,
+            unscrubbed: None,
         })
     }
 }
@@ -955,6 +968,9 @@ fn fixable(error: &anyhow::Error) -> bool {
                             | ErrorCode::PermissionDenied
                             | ErrorCode::DiskFull
                             | ErrorCode::SystemIoFailure
+                            | ErrorCode::FileLockingProtocolFailed
+                            | ErrorCode::OutOfMemory
+                            | ErrorCode::OperationInterrupted
                     )
                 })
     })
@@ -1921,5 +1937,25 @@ mod folder_search_tests {
         let before = crate::search::BUILT.with(|n| n.get());
         sessions.worked_in("who works on folder 7", None).unwrap();
         assert_eq!(crate::search::BUILT.with(|n| n.get()) - before, 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::ffi;
+
+    use super::*;
+
+    /// What clears by itself is not a reason to tell a person to remove a store.
+    #[test]
+    fn a_passing_failure_of_a_kept_store_is_fixable() {
+        for code in [
+            ffi::SQLITE_PROTOCOL,
+            ffi::SQLITE_NOMEM,
+            ffi::SQLITE_INTERRUPT,
+        ] {
+            let failed = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+            assert!(fixable(&failed.into()), "{code}");
+        }
     }
 }
