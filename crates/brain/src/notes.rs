@@ -196,8 +196,10 @@ enum Seen {
     Named,
     /// Held from any model or program, and named to the person with a mark.
     Marked,
-    /// Its file holds it from the model or program that asks.
+    /// Its tags hold it from the model or program that asks.
     Held,
+    /// Only the word in its text does, so it may be one that overtakes.
+    Worded,
     /// Changed or not readable, and the index holds it as tagged `no-ai`.
     Tagged,
     /// Not there any more, or a link is.
@@ -216,10 +218,10 @@ impl Seen {
     }
 }
 
-/// Whether a note's text holds it from the list: it is tagged `no-ai`, or has the word anywhere.
-/// That holds a note that only mentions the tag too, on purpose.
-fn holds(text: &str) -> bool {
-    text.to_ascii_lowercase().contains(HOLDS) || kept_from_ai(&Split::parse(text))
+/// Whether a note's text has the word anywhere. That holds a note that only mentions the tag too,
+/// on purpose.
+fn has_word(text: &str) -> bool {
+    text.to_ascii_lowercase().contains(HOLDS)
 }
 
 /// Whether a note may be named to `reader`. `read` gives no text for a file that is not on disk,
@@ -234,18 +236,21 @@ fn seen(
     indexed: impl FnOnce(&str) -> bool,
     was_tagged: impl FnOnce() -> anyhow::Result<bool>,
 ) -> anyhow::Result<Seen> {
+    let tagged = |text: &str| kept_from_ai(&Split::parse(text));
+    let program = reader == Reader::Program;
     let seen = match read() {
         Ok(None) => Seen::Unchecked,
-        Ok(Some(text)) if reader == Reader::Program && holds(&text) => Seen::Held,
+        Ok(Some(text)) if program && tagged(&text) => Seen::Held,
+        Ok(Some(text)) if program && has_word(&text) => Seen::Worded,
         Ok(Some(text)) if !indexed(&text) => Seen::Edited,
-        Ok(Some(text)) if holds(&text) => Seen::Marked,
+        Ok(Some(text)) if has_word(&text) || tagged(&text) => Seen::Marked,
         Ok(Some(_)) => Seen::Named,
         Err(Skip::Link) => Seen::Gone,
         Err(_) if gone() => Seen::Gone,
         Err(_) => Seen::Unchecked,
     };
     let in_doubt = matches!(seen, Seen::Edited | Seen::Unchecked);
-    Ok(if reader == Reader::Program && in_doubt && was_tagged()? {
+    Ok(if program && in_doubt && was_tagged()? {
         Seen::Tagged
     } else {
         seen
@@ -294,7 +299,7 @@ fn pick<T>(
             }
             Seen::Named | Seen::Marked => picked.named.push(row),
             Seen::Unchecked => picked.unchecked += 1,
-            Seen::Held => picked.held += 1,
+            Seen::Held | Seen::Worded => picked.held += 1,
             Seen::Tagged | Seen::Gone | Seen::Edited => {}
         }
     }
@@ -323,9 +328,9 @@ fn pick_asked<T>(
 }
 
 /// What marks a note that the notes of `by`, newest first, correct or supersede: the newest, or
-/// `UNTOLD` when that one may yet be held, since an older one named in its place would read as
-/// current. One that is there no more overtakes nothing, and one that is held from the reader is
-/// not spoken of, so both are passed over.
+/// `UNTOLD` when that one may yet be held, or is for the word alone, since an older one named in its
+/// place would read as current. One that is there no more overtakes nothing, and one whose tags
+/// hold it from the reader is not spoken of, so both are passed over.
 fn mark<'a>(
     by: impl Iterator<Item = &'a Listed>,
     judge: impl Fn(&'a Listed) -> anyhow::Result<Seen>,
@@ -334,7 +339,7 @@ fn mark<'a>(
         match judge(by)? {
             Seen::Named | Seen::Marked => return Ok(Some(by.path.clone())),
             Seen::Held | Seen::Tagged | Seen::Gone => {}
-            Seen::Edited | Seen::Unchecked => return Ok(Some(UNTOLD.to_owned())),
+            Seen::Worded | Seen::Edited | Seen::Unchecked => return Ok(Some(UNTOLD.to_owned())),
         }
     }
     Ok(None)

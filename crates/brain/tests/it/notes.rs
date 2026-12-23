@@ -128,6 +128,11 @@ fn a_note_with_the_word_in_upper_case_is_held() {
     is_held("Said to be NO-AI by its writer.\n");
 }
 
+#[test]
+fn a_note_with_the_word_inside_a_longer_one_is_held() {
+    is_held("Bound for no-airline country.\n");
+}
+
 /// The tag is read from the whole frontmatter, so doubt over that holds a note without the word.
 #[test]
 fn a_note_whose_tags_cannot_be_read_is_held() {
@@ -208,14 +213,12 @@ fn a_mark_names_a_held_note_only_to_the_person() {
         ("later.md", "---\nsupersedes: old\n---\non the no-ai tag\n"),
     ]);
     let (said, _) = tool(&h, json!({}));
-    assert!(line_of(&said, "old.md").ends_with(" />"), "{said}");
-    assert!(
-        !said.contains("overtaken") && !said.contains("later"),
-        "{said}"
-    );
+    let untold = " overtaken_by=\"a note that could not be checked\" />";
+    assert!(line_of(&said, "old.md").ends_with(untold), "{said}");
+    assert!(!said.contains("later"), "{said}");
     let said = h.run(&["notes"]);
     assert!(
-        !said.contains("overtaken") && !said.contains("later"),
+        said.contains("a note that could not be checked") && !said.contains("later"),
         "{said}"
     );
     let said = seen(&h, &[]);
@@ -223,6 +226,36 @@ fn a_mark_names_a_held_note_only_to_the_person() {
         said.contains("  Old\n    overtaken by later.md\n"),
         "{said}"
     );
+}
+
+/// An older one named in its place would read as current.
+#[test]
+fn a_newer_note_held_for_the_word_alone_lets_no_older_one_make_the_mark() {
+    let marks = |newer: &str| {
+        let by =
+            |day: &str, text: &str| format!("---\ndate: {day}\nsupersedes: old\n---\n{text}\n");
+        let h = indexed(&[
+            ("old.md", &note("2026-11-01", "# Old")),
+            ("first.md", &by("2026-12-01", "first")),
+            ("second.md", &by("2026-12-02", newer)),
+        ]);
+        let (tool, _) = tool(&h, json!({}));
+        let (_, by_tool) = line_of(&tool, "old.md")
+            .split_once(" overtaken_by=\"")
+            .expect(&tool);
+        let by_command = |said: String| {
+            let (_, by) = said.split_once("    overtaken by ").expect(&said);
+            by.lines().next().unwrap().to_owned()
+        };
+        [
+            by_tool.trim_end_matches("\" />").to_owned(),
+            by_command(h.run(&["notes"])),
+            by_command(seen(&h, &[])),
+        ]
+    };
+    let untold = "a note that could not be checked";
+    assert_eq!(marks(PROSE), [untold, untold, "second.md"]);
+    assert_eq!(marks("#no-ai"), ["first.md", "first.md", "second.md"]);
 }
 
 /// The index holds the first as tagged, which is nothing to keep from the person.

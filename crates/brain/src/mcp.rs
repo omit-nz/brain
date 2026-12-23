@@ -1451,7 +1451,7 @@ impl Server {
     }
 
     #[tool(
-        description = "List this person's notes by date or folder, newest first, to see what was written in a day, a month or a folder. A list by date leaves out notes that state no day, or only a day still to come. A note whose text contains no-ai, in any case, is held from AI: it is left out, and the reply says how many of the notes looked at were held, never which.",
+        description = "List this person's notes by date or folder, newest first, to see what was written in a day, a month or a folder. A list by date leaves out notes that state no day, or only a day still to come. A note whose text contains no-ai, in any case, or whose tags brain cannot read, is held from AI: it is left out, and the reply says how many of the notes looked at were held, never which.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
