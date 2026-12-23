@@ -59,6 +59,25 @@ Each cache fix has a test that changes an input and looks for the new result. Ea
 - `the_shared_models_folder_is_fetched_once_and_a_changed_copy_again` damages the shared model, then asks for another version, and expects the right one each time. The real fetch checks the file's SHA-256 on every use.
 - `the_dev_profile_is_set_in_one_place` holds the profile, and fails if CI sets its own.
 
+## On the Mac (24 Dec)
+
+A 15 core MacBook with sccache, one heavy slot for each step, other sessions running (load 7 to 36). Seconds, medians of three for an edit.
+
+`~/.cargo/config.toml` there sets `incremental = false`, and that beats this repo's `Cargo.toml`. So the third column is the branch as it behaves on that Mac, and the fourth adds `CARGO_PROFILE_DEV_INCREMENTAL=true` and the same for the test profile.
+
+| | main | branch | branch, incremental |
+|---|---|---|---|
+| Clippy after an edit, `brain` | 7.3 | 3.9 | 1.4 |
+| Test build after an edit, `brain` | 11.2 | 8.6 | 3.0 |
+| Clippy after an edit, `brain-index` | 6.5 | 7.0 | 1.9 |
+| Test build after an edit, `brain-index` | 12.7 | 16.7 | 5.7 |
+| `-p brain-index` after a workspace build | 65.9 | 84.0 | 34.4 |
+| `target/`, GB | 4.4 | 4.3 | 6.7 |
+
+- **The gain after an edit needs incremental builds.** Without them there is no gain to claim: the columns ran under different load.
+- **`-p` still compiled OpenSSL again.** The feature fix was not enough on macOS: `libc` was built once more for build scripts under `--workspace`, with other debug info. `[profile.dev.build-override] debug = false` fixes it, checked on the build graph for all 15 crates and by a test that counts a build script's runs. The times in the table are from before that line.
+- **Cold builds are not compared.** sccache was warmer for each column than the one before.
+
 ## Checks run
 
 - The whole suite: 3,474 passed. `brain` with `team-sync`: 1,836 passed.

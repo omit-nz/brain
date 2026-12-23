@@ -49,6 +49,10 @@ fn cargo(dir: &Path, args: &[&str]) -> std::process::Output {
             command.env_remove(&name);
         }
     }
+    // A scratch workspace gets no cargo home of the person's: a profile set there beats the manifest.
+    if dir != root() {
+        command.env("CARGO_HOME", dir.join("cargo-home"));
+    }
     let out = command
         .args(args)
         .current_dir(dir)
@@ -303,6 +307,35 @@ fn a_switch_of_selection_compiles_nothing_and_a_change_is_seen() {
     );
 }
 
+/// What a build script links is built one way whichever crate is named, so it is not run again, and
+/// the C it compiles with it, on a switch between one crate and the workspace.
+#[test]
+fn a_build_script_runs_once_for_one_crate_and_the_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    small_workspace(dir);
+    // `top` now links `low` in its build script as well as in its program, and `side` still asks
+    // the workspace's `low` for one feature more.
+    let manifest = dir.join("top/Cargo.toml");
+    let mut text = fs::read_to_string(&manifest).unwrap();
+    text.push_str("[build-dependencies]\nlow = { path = \"../low\" }\n");
+    fs::write(&manifest, text).unwrap();
+    fs::write(
+        dir.join("top/build.rs"),
+        "use std::io::Write;\n\
+         fn main() {\n\
+         println!(\"cargo::rerun-if-changed=build.rs\");\n\
+         let _ = low::said();\n\
+         let mut runs = std::fs::File::options().create(true).append(true).open(\"../runs\").unwrap();\n\
+         runs.write_all(b\"x\").unwrap();\n\
+         }\n",
+    )
+    .unwrap();
+    compiled(dir, &["--workspace"]);
+    compiled(dir, &["-p", "top"]);
+    assert_eq!(fs::read_to_string(dir.join("runs")).unwrap(), "x");
+}
+
 /// The debug info of a build here and in CI is one setting, so neither differs from what the other
 /// measured, and a build typed by hand is not the slower one.
 #[test]
@@ -310,6 +343,8 @@ fn the_dev_profile_is_set_in_one_place() {
     let dev = &toml_at(&root().join("Cargo.toml"))["profile"]["dev"];
     assert_eq!(dev["debug"].as_str(), Some("line-tables-only"));
     assert_eq!(dev["incremental"].as_bool(), Some(true));
+    let scripts = dev.get("build-override").and_then(|b| b.get("debug"));
+    assert_eq!(scripts.and_then(|d| d.as_bool()), Some(false));
     let sha2 = dev.get("package").and_then(|p| p.get("sha2"));
     let fast: toml::Table = "opt-level = 2".parse().unwrap();
     // The level alone: a debug assertion or an overflow check turned off would test less.

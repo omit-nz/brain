@@ -329,9 +329,11 @@ pub(crate) fn seed_models(home: &Path, shared: Option<&Path>) {
 /// Runs `fetch`, which puts the model in `shared` unless the one there is good, one test at a time:
 /// the first fetches and the rest find it.
 fn fill_models(shared: &Path, fetch: impl FnOnce()) {
-    fs::create_dir_all(shared).unwrap();
-    let lock = fs::File::create(shared.join("fetch.lock")).unwrap();
-    lock.lock().unwrap();
+    // A folder mounted read only takes no lock: ll-core uses what is there, and there is nothing
+    // to fetch into it.
+    let _lock = fs::create_dir_all(shared)
+        .and_then(|()| fs::File::create(shared.join("fetch.lock")))
+        .and_then(|lock| lock.lock().map(|()| lock));
     fetch();
 }
 
@@ -414,6 +416,16 @@ fn the_shared_models_folder_is_fetched_once_and_a_changed_copy_again() {
     assert_eq!(seeded("one"), "one");
     assert_eq!(seeded("two"), "two");
     assert_eq!(fetches.load(std::sync::atomic::Ordering::Relaxed), 3);
+}
+
+#[test]
+fn a_models_folder_that_takes_no_lock_is_still_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("not-a-folder");
+    fs::write(&file, "").unwrap();
+    let mut asked = false;
+    fill_models(&file, || asked = true);
+    assert!(asked);
 }
 
 #[test]

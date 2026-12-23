@@ -64,6 +64,12 @@ debug = "line-tables-only"
 # set CARGO_INCREMENTAL=0.
 incremental = true
 
+# What a build script links is compiled one way whichever crate is named. Left to the default, cargo
+# shares a library between a build script and a program only when both ask the same features of it,
+# which differs between `-p` and `--workspace`, and then OpenSSL and SQLCipher compile again.
+[profile.dev.build-override]
+debug = false
+
 # An unoptimised SHA-2 is about a tenth of the whole suite's processor time. Its debug assertions and
 # overflow checks stay on.
 [profile.dev.package.sha2]
