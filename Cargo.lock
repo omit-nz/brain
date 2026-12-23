@@ -701,6 +701,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "brain-work"
+version = "0.9.0"
+dependencies = [
+ "anyhow",
+ "brain-index",
+ "brain-platform",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "bstr"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

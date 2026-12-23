@@ -1010,6 +1010,125 @@ fn only_the_daemon_grants_a_share() {
     assert_eq!(granting(&planted).len(), 4);
 }
 
+/// Words of building software. The work graph is for any kind of work, so its core has none.
+const SOFTWARE_WORDS: &[&str] = &["repo", "branch", "pr", "merge", "deploy", "commit"];
+
+/// Each software word in `files`, comments too, as `path: word`. A name is split at `_` and at
+/// each capital, so `MergeDone` holds one and `prompt` holds none.
+fn software_words(files: &[(PathBuf, String)]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (path, text) in files {
+        let mut split = String::new();
+        let mut lower = false;
+        for c in text.chars() {
+            if lower && c.is_uppercase() {
+                split.push(' ');
+            }
+            lower = c.is_lowercase();
+            split.push(c);
+        }
+        for word in split.to_lowercase().split(|c: char| !c.is_alphanumeric()) {
+            if SOFTWARE_WORDS.contains(&word) {
+                found.push(format!("{}: {word}", path.display()));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn work_core_has_no_software_vocabulary() {
+    let krate = root().join("crates/brain-work");
+    let mut files = Vec::new();
+    rust_files(&krate.join("src"), &mut files);
+    let rust = files.len();
+    sql_files(&krate.join("migrations"), &mut files);
+    assert!(rust > 0 && files.len() > rust);
+    assert_eq!(software_words(&files), Vec::<String>::new());
+    let planted = [
+        ("a.sql", "CHECK (kind IN ('serves', 'branch'))"),
+        ("b.sql", "-- Closed by a merge.\n"),
+        ("c.rs", "enum Evidence { PrClosed, Hand }"),
+        ("d.rs", "struct Node { last_commit: String, repo: String }"),
+        ("e.rs", "// Deploy"),
+        ("fine.rs", "let prompt = \"a report, merged and emergent\";"),
+    ]
+    .map(|(p, t)| (PathBuf::from(p), t.to_string()));
+    assert_eq!(
+        software_words(&planted),
+        [
+            "a.sql: branch",
+            "b.sql: merge",
+            "c.rs: pr",
+            "d.rs: commit",
+            "d.rs: repo",
+            "e.rs: deploy"
+        ]
+    );
+}
+
+/// The files of `brain-work`, and any other that names its nodes, that could read what an adapter
+/// keeps in `extensions`: by the column's name, or by taking every column.
+fn reading_extensions(files: &[(PathBuf, String)]) -> Vec<String> {
+    files
+        .iter()
+        .map(|(path, text)| (path.to_string_lossy().replace('\\', "/"), text))
+        .filter(|(path, text)| {
+            path.contains("crates/brain-work/src/") || text.contains("work_nodes")
+        })
+        .filter(|(_, text)| {
+            let text = text.to_lowercase();
+            let every_column = text.split("select").skip(1).any(|rest| {
+                rest.starts_with(char::is_whitespace)
+                    && rest
+                        .split_whitespace()
+                        .take_while(|w| *w != "from")
+                        .map(|w| w.trim_end_matches(','))
+                        .any(|w| w == "*" || w.ends_with(".*"))
+            });
+            every_column || names(&text, "extensions").next().is_some()
+        })
+        .map(|(path, _)| path)
+        .collect()
+}
+
+#[test]
+fn no_core_code_reads_extensions() {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root().join("crates")).unwrap() {
+        let src = entry.unwrap().path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    assert!(files.iter().any(|(_, text)| text.contains("work_nodes")));
+    assert_eq!(reading_extensions(&files), Vec::<String>::new());
+    let planted = [
+        ("crates/brain-work/src/a.rs", "r.get(\"extensions\")"),
+        ("crates/brain/src/b.rs", "SELECT extensions FROM work_nodes"),
+        ("crates/brain/src/c.rs", "select\n * from work_nodes"),
+        (
+            "crates/brain/src/d.rs",
+            "SELECT e.kind, n.* FROM work_edges e JOIN work_nodes n",
+        ),
+        (
+            "crates/brain-work/src/fine.rs",
+            "SELECT count(*) FROM work_nodes",
+        ),
+        ("crates/brain/src/fine.rs", "let extensions = [\"md\"];"),
+    ]
+    .map(|(p, t)| (PathBuf::from(p), t.to_string()));
+    assert_eq!(
+        reading_extensions(&planted),
+        [
+            "crates/brain-work/src/a.rs",
+            "crates/brain/src/b.rs",
+            "crates/brain/src/c.rs",
+            "crates/brain/src/d.rs"
+        ]
+    );
+}
+
 #[test]
 fn only_the_scoped_view_names_shared() {
     let mut files = Vec::new();
@@ -1962,6 +2081,11 @@ const TOLD: &[&str] = &[
     "misses",
     "slips",
     "room_shown",
+    "work_pools",
+    "work_nodes",
+    "work_edges",
+    "work_moves",
+    "work_clears",
 ];
 
 /// Whether a store migration does anything but add: a statement may only create, add a column,
@@ -2003,6 +2127,7 @@ const BRAIN_DB_MIGRATIONS: &[&str] = &[
     "crates/brain-index/migrations/brain_sessions",
     "crates/brain-index/migrations/brain_activity",
     "crates/brain-hours/migrations/brain_hours",
+    "crates/brain-work/migrations/brain_work",
 ];
 
 #[test]
@@ -2107,7 +2232,7 @@ fn a_migration_that_loses_what_was_told_is_caught() {
     ] {
         assert!(removes_told(planted), "{planted}");
     }
-    // What hours, sessions and activity were told, now in `brain.db` beside the store.
+    // What hours, sessions, activity and work were told, in `brain.db` beside the store.
     for table in [
         "clients",
         "client_domains",
@@ -2129,6 +2254,11 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "misses",
         "slips",
         "room_shown",
+        "work_pools",
+        "work_nodes",
+        "work_edges",
+        "work_moves",
+        "work_clears",
     ] {
         let planted = format!("UPDATE {table} SET x = 0;");
         assert!(removes_told(&planted), "{planted}");
@@ -2343,6 +2473,7 @@ const BRAIN_DIRS: &[&str] = &[
     "crates/brain-index/migrations/brain_sessions",
     "crates/brain-index/migrations/brain_activity",
     "crates/brain-hours/migrations/brain_hours",
+    "crates/brain-work/migrations/brain_work",
 ];
 
 const CACHE_DIRS: &[&str] = &[
