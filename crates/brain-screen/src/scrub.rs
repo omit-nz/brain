@@ -297,7 +297,7 @@ fn entropy(b: &[u8]) -> f64 {
 
 /// A path, a branch or a dated file name: separated parts, each a word of one case after its
 /// first letter or in capitalised words (`QuietHarbor`), a number, or a word then a number. A
-/// random token is not, though one made only of capitalised words now reads as a name.
+/// random token is not, though one made only of capitalised words with vowels reads as a name.
 fn is_named(core: &[u8]) -> bool {
     let sep = |c: &u8| matches!(c, b'-' | b'_' | b'/');
     // `Xk92-Qp47-Lm83` is a token in groups: most of its parts mix letters and digits. Empty
@@ -305,11 +305,15 @@ fn is_named(core: &[u8]) -> bool {
     let mixed =
         |p: &&[u8]| p.iter().any(u8::is_ascii_digit) && p.iter().any(u8::is_ascii_alphabetic);
     let parts = core.split(sep).filter(|p| !p.is_empty()).count();
-    // Each capital opens at least two lower case letters.
+    // Each capital opens at least two lower case letters with a vowel among them, as a word has
+    // and `KqzVbn` has not.
     let camel = |word: &[u8]| {
         word.split(u8::is_ascii_uppercase)
             .enumerate()
-            .all(|(i, low)| low.len() >= 2 || (i == 0 && low.is_empty()))
+            .all(|(i, low)| {
+                (low.len() >= 2 && low.iter().any(|c| b"aeiouy".contains(c)))
+                    || (i == 0 && low.is_empty())
+            })
     };
     core.iter().any(sep)
         && core.split(sep).filter(mixed).count() * 2 <= parts

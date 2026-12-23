@@ -29,6 +29,10 @@ fn a_query_or_fragment_on_a_bare_host_is_never_the_host() {
         "https://a.example#next=http://u:p@hunter2",
         "redis://cache.internal:6379?k=y@hunter2",
         "ws://localhost:3000?k=y@hunter2",
+        "http://a.example:99999?k=y@hunter2",
+        "http://a.example:?k=y@hunter2",
+        "http://a.example:080#k=y@hunter2",
+        "http://?k=y:z@hunter2",
     ] {
         hides("hunter2", &[u], &[u]);
     }
@@ -40,6 +44,7 @@ fn an_email_in_a_path_keeps_the_cut() {
         "http://localhost:3000/reset/u@a.example/magic123",
         "https://a.example:8080/verify/u@b.example/magic123",
         "https://a.example/invite/id:42@b.example/magic123",
+        "http://localhost:99999/reset/u@a.example/magic123",
     ] {
         hides("magic123", &[u], &[u]);
     }
@@ -80,6 +85,17 @@ fn a_code_in_a_path_is_cut() {
 }
 
 #[test]
+fn an_encoded_code_or_card_in_a_path_is_cut() {
+    let u = "https://a.example/code/482+913";
+    hides("913", &[u], &[u]);
+    let u = "https://a.example/card/4111%201111%201111%201111";
+    hides("4111", &[u], &[u]);
+    // An encoded `/` is no new segment, so the cut lands where the code is.
+    let u = "https://a.example/docs%2Fguide/code/482913";
+    hides("482913", &[u], &[u]);
+}
+
+#[test]
 fn a_key_across_path_segments_is_cut() {
     let u = "https://a.example/qZ7rT2vLxKpWm/M3nB8dQ/fH6jYcRtUwsXMPLK";
     hides("fH6jYcRtUwsXMPLK", &[u], &[u]);
@@ -101,6 +117,27 @@ fn userinfo_before_a_compound_scheme_goes() {
             "admin:hunter2@my_app://db/app",
         ],
     );
+}
+
+#[test]
+fn a_word_glued_to_an_address_by_a_colon_still_names_its_value() {
+    for (secret, t) in [
+        ("hunter2", "password:https://a.example/login hunter2"),
+        ("swordfish9", "token:http://a.example swordfish9"),
+        ("hunter2", "pwd:ssh://a.example hunter2"),
+        ("zebra77", "api_key:https://a.example zebra77"),
+        ("hunter2", "password :https://a.example hunter2"),
+        ("correct", "password:myapp://x correct horse"),
+        ("482913", "code:https://a.example/a/b/c/d/e/f/g 482913"),
+        ("482913", "OTP 482913:myapp://open"),
+        ("482913", "Your code is 482913:https://a.example/x"),
+        (
+            "abcdefghij",
+            "Authorization:https://a.example Basic abcdefghij",
+        ),
+    ] {
+        hides(secret, &[], &[t]);
+    }
 }
 
 #[test]
@@ -156,10 +193,21 @@ fn no_port_has_a_leading_zero() {
 }
 
 #[test]
+fn a_signed_number_is_no_port() {
+    hides("4821", &["http://otp:+4821"], &["http://otp:+4821"]);
+}
+
+#[test]
 fn a_page_in_a_query_still_takes_the_rest_of_its_line() {
     // Kept as it is, by ruling: text after an address with a page in its query goes with it.
     let t = "https://a.example/?u=data:text/plain,hunter2 words";
     assert!(!scrub_title(t).contains("words"));
+}
+
+#[test]
+fn a_word_ending_in_data_is_no_page() {
+    let u = "https://a.example/metadata:v2/items";
+    assert_eq!(scrub_url(u), u);
 }
 
 #[test]
@@ -186,6 +234,20 @@ fn a_space_before_an_address_is_trimmed() {
 fn a_capitalised_compound_is_a_name() {
     let t = "/Users/x/QuietHarbor/tidepool/pull/2957";
     assert_eq!(scrub_title(t), t);
+}
+
+#[test]
+fn capitals_close_together_are_not_a_name() {
+    for t in [
+        "/x/QxRtBvNm-KwZpLsDh-4821",
+        "/x/KQXrtvBNMwzab-TRLpk-4821",
+        "/x/KqzVbn-TrwPlm-XcvHjk-4821",
+        // One letter after a capital, and capitals together past the first, even with vowels.
+        "/x/KaRoBeNu-KiZoLaDe-4821",
+        "/x/KQXaebvBNMwozab-TRLpek-4821",
+    ] {
+        assert_eq!(scrub_title(t), "/[SECRET]", "{t}");
+    }
 }
 
 #[test]

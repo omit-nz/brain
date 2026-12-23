@@ -221,10 +221,8 @@ fn userinfo_with_delimiters_never_leaks() {
         "postgres://db"
     );
     assert_eq!(scrub_title("postgres://u:pa?ss@db/app"), "postgres://db");
-    assert_eq!(
-        scrub_url("postgres://admin:/ss@db/app"),
-        "postgres://db/app"
-    );
+    // A name then an empty port reads as a host as much as `a.example:?k=y@x` does.
+    assert_eq!(scrub_url("postgres://admin:/ss@db/app"), "[SECRET]");
     assert_eq!(
         scrub_url("postgres://admin:p/ss@x@y/app"),
         "postgres://y/app"
