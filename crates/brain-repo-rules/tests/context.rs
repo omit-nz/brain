@@ -91,32 +91,58 @@ fn read(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()
 }
 
+/// The columns that the start of a line takes up: a tab goes on to the next multiple of four.
+fn columns(start: &str) -> usize {
+    start
+        .chars()
+        .fold(0, |at, c| if c == '\t' { at / 4 * 4 + 4 } else { at + 1 })
+}
+
+/// The text of a list item that `line` opens: what follows its `-`, `+`, `*`, `1.` or `1)` and
+/// the blanks after it.
+fn list_item(line: &str) -> Option<&str> {
+    let after = match line.trim_start_matches(|c: char| c.is_ascii_digit()) {
+        rest if rest.len() < line.len() => rest.strip_prefix(['.', ')']),
+        rest => rest.strip_prefix(['-', '+', '*']),
+    }?;
+    let text = after.trim_start();
+    (text.len() < after.len()).then_some(text)
+}
+
 /// The lines of `text` outside fenced code blocks, where Markdown reads a heading and Claude Code
-/// reads an import.
+/// reads an import. This is no Markdown parser, and two shapes can still hide a line it would
+/// read: an indented fence holding a deeper run of its own mark, which closes it here and is
+/// content to CommonMark at top level, and a code span across two lines, which `outside_code`
+/// pairs one line at a time.
 fn prose(text: &str) -> impl Iterator<Item = &str> {
-    // The run of an open fence and the columns before it.
-    let mut open: Option<(&str, usize)> = None;
+    // The run of an open fence, its column, and the column of the list item it opened on, or 0.
+    let mut open: Option<(&str, usize, usize)> = None;
     text.lines().filter(move |line| {
         let unindented = line.trim_start();
-        let indent = &line[..line.len() - unindented.len()];
-        let line = unindented;
-        let mark = line.chars().next().unwrap_or_default();
-        let (run, rest) = line.split_at(line.len() - line.trim_start_matches(mark).len());
-        let fence = matches!(mark, '`' | '~') && run.len() >= 3 && !indent.contains('\t');
+        let indent = columns(&line[..line.len() - unindented.len()]);
+        // A fence on the line of a list marker ends with its item, at a line indented less.
+        if open.is_some_and(|(.., item)| indent < item && !unindented.is_empty()) {
+            open = None;
+        }
+        let item = list_item(unindented).filter(|_| open.is_none());
+        let marked = item.unwrap_or(unindented);
+        let at = columns(&line[..line.len() - marked.len()]);
+        let mark = marked.chars().next().unwrap_or_default();
+        let (run, rest) = marked.split_at(marked.len() - marked.trim_start_matches(mark).len());
+        let fence = matches!(mark, '`' | '~') && run.len() >= 3;
         match open {
-            Some((opened, at)) => {
+            Some((opened, from, _)) => {
                 // A closer stands at most three columns past its opener, as in a list item.
-                let near = indent.len() <= at + 3;
-                if fence && near && run.starts_with(opened) && rest.trim().is_empty() {
+                if fence && at <= from + 3 && run.starts_with(opened) && rest.trim().is_empty() {
                     open = None;
                 }
                 false
             }
             None => {
                 // A backtick in what follows backticks makes the line a code span, not a fence.
-                // Four columns of indent, or a tab, make an indented code block and no fence.
-                let opens = fence && indent.len() <= 3 && !(mark == '`' && rest.contains('`'));
-                open = opens.then_some((run, indent.len()));
+                // Four columns of indent make an indented code block and no fence.
+                let opens = fence && indent <= 3 && !(mark == '`' && rest.contains('`'));
+                open = opens.then_some((run, at, item.map_or(0, |_| at)));
                 open.is_none()
             }
         }
@@ -156,7 +182,7 @@ fn line_imports(line: &str) -> impl Iterator<Item = &str> {
                 .find(|&(at, _)| !word[..at].ends_with(char::is_alphanumeric))?;
             Some(&word[at + 1..])
         })
-        .filter(|path| !path.is_empty())
+        .filter(|path| path.starts_with(|c: char| c.is_alphanumeric() || "./~_-".contains(c)))
 }
 
 fn imports(text: &str) -> impl Iterator<Item = &str> {
@@ -876,6 +902,22 @@ fn only_a_contract_imports_and_only_a_page_of_processes() {
             "processes/shared.md",
             "- a\n\n  ```\n  x\n     ```\n@../README.md",
         ),
+        (
+            "processes/shared.md",
+            "- a\n\n  ```\n  x\n\t```\n@../README.md",
+        ),
+        (
+            "processes/shared.md",
+            "- a\n\n  ```\n  x\n  \t ```\n@../README.md",
+        ),
+        ("processes/shared.md", "- ```\n  x\n  ```\n@../README.md"),
+        ("processes/shared.md", "1. ~~~\n   x\n   ~~~\n@../README.md"),
+        ("processes/shared.md", "- ```\n  x\n@../README.md"),
+        ("processes/shared.md", "- ```\n\n  x\n  ```\n@../README.md"),
+        ("processes/shared.md", "* ```\n  x\n  ```\n@../README.md"),
+        ("processes/shared.md", "+ ```\n  x\n  ```\n@../README.md"),
+        ("processes/shared.md", "1) ```\n   x\n   ```\n@../README.md"),
+        ("processes/shared.md", "```\n- ```\n```\n@../README.md"),
         ("ARCHITECTURE.md", "**@README.md**"),
         ("crates/brain-b/CONTEXT.md", "@../../processes/shared.md"),
         (
@@ -896,6 +938,9 @@ fn only_a_contract_imports_and_only_a_page_of_processes() {
             "Or ``a ` @name`` for two.",
             "Or ``a ``` @name`` for three.",
             "Meet @ noon.",
+            "The \"@\" sign (@).",
+            "  ```\n@../README.md\n  ```",
+            "-```\n ```\n@../README.md\n ```",
         ] {
             faults.extend(planted(file, line));
         }
