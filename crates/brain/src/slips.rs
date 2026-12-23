@@ -570,6 +570,7 @@ mod tests {
             text,
             None,
             None,
+            None,
         )
         .unwrap();
     }

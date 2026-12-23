@@ -381,13 +381,17 @@ fn quote(text: &str) -> String {
 pub fn fence_post(p: &Post) -> String {
     match &p.read {
         Ok(m) => format!(
-            "<post id=\"{}\" room=\"{}\" author=\"{}\" session=\"{}\" posted=\"{}\" title=\"{}\">{}</post>",
+            "<post id=\"{}\" room=\"{}\" author=\"{}\" session=\"{}\" posted=\"{}\" title=\"{}\"{}>{}</post>",
             short(&m.id),
             short(&m.room),
             short(&m.author),
             short(&m.session_mark()),
             short(&m.posted),
             short(&m.title),
+            m.overtaken_by
+                .as_ref()
+                .map(|by| format!(" overtaken_by=\"{}\"", short(by)))
+                .unwrap_or_default(),
             // The attributes at their longest leave this much of a reply.
             cut(&m.body, REPLY_BYTES / 2)
         ),
@@ -817,6 +821,10 @@ struct RoomPostArgs {
     /// Open a reminder to yourself with "For <your name>".
     #[serde(skip_serializing_if = "Option::is_none")]
     at: Option<String>,
+    /// The id of an earlier post in this room that this one replaces: room_read then shows that
+    /// post with overtaken_by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replaces: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -1419,6 +1427,7 @@ impl Server {
                         text: &a.text,
                         title: a.title.as_deref(),
                         kind: None,
+                        replaces: a.replaces.as_deref(),
                         at,
                     },
                 )?;
@@ -1443,6 +1452,7 @@ impl Server {
                 &a.text,
                 a.title.as_deref(),
                 None,
+                a.replaces.as_deref(),
             )?;
             let mut reply = format!(
                 "Posted to {name}: {}",

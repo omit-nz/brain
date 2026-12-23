@@ -41,6 +41,7 @@ use brain_note::Kind;
 use rusqlite::{Connection, OptionalExtension};
 
 pub use embed::{Embedded, HashEmbedder, TokenCount};
+pub use recent::{Named, overtakers};
 pub use reindex::Reindexed;
 pub use resolve::{CORRECTION_LABEL, Unresolved};
 pub use search::{Found, Hit, Query, RERANK_FLOOR, Scope, Scores, answers, is_gap};
