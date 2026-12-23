@@ -1,4 +1,5 @@
 mod binary;
+mod clicks;
 mod installed;
 mod repeats;
 mod shortcut;
@@ -90,7 +91,7 @@ fn said(menu: &[(String, Vec<String>)]) -> Vec<String> {
         .collect()
 }
 
-fn click(controller: &mut Controller<&Stub>, words: &str) {
+fn click(controller: &Controller<&Stub>, words: &str) {
     let menu = lines(&controller.menu(), "");
     let (_, args) = menu
         .iter()
@@ -102,7 +103,7 @@ fn click(controller: &mut Controller<&Stub>, words: &str) {
 #[test]
 fn each_menu_item_runs_its_command() {
     let brain = stub("on\n");
-    let mut controller = Controller::new(&brain);
+    let controller = Controller::new(&brain);
     let menu = controller.menu();
     assert_eq!(menu[0], Entry::Text("Screen context is recording".into()));
     assert_eq!(
@@ -175,16 +176,16 @@ fn a_state_nobody_can_read_is_never_called_recording() {
 #[test]
 fn turning_off_runs_the_plain_command() {
     let brain = stub("on\n");
-    click(&mut Controller::new(&brain), "Turn off screen context...");
+    click(&Controller::new(&brain), "Turn off screen context...");
     assert_eq!(*brain.ran.lock().unwrap(), ["screen off"]);
 }
 
 #[test]
 fn the_login_box_follows_what_was_run() {
     let brain = stub("on\n");
-    let mut controller = Controller::new(&brain);
-    click(&mut controller, "Start brain at login");
-    click(&mut controller, "Start brain at login");
+    let controller = Controller::new(&brain);
+    click(&controller, "Start brain at login");
+    click(&controller, "Start brain at login");
     assert_eq!(*brain.ran.lock().unwrap(), ["stop", "start"]);
 }
 
@@ -423,43 +424,14 @@ fn a_failed_stop_shows_the_menu_again() {
     assert_eq!(next_shown(&mut tray), before);
 }
 
-/// Clicks "screen off", then again with "tray off" once `again` is true, and gives what ran.
-/// `holds` does not return until both are clicked.
-fn clicked_twice(holds: &'static str, again: fn(&Stub) -> bool) -> Vec<String> {
+/// A single `&` in a label marks a shortcut letter and is not shown.
+#[test]
+fn a_tag_is_shown_as_it_was_written() {
     let mut brain = stub("on\n");
-    brain.holds = holds;
-    let brain: &'static Stub = Box::leak(Box::new(brain));
-    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
-    next_shown(&mut tray);
-    let held = brain.held.lock().unwrap();
-    tray.clicked(&words("screen off"));
-    let end = Instant::now() + Duration::from_secs(10);
-    while !again(brain) {
-        assert!(Instant::now() < end, "the second click never came due");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    // Quitting is the different line: it still runs, after what queued before it.
-    tray.clicked(&words("screen off"));
-    tray.clicked(&words("tray off"));
-    drop(held);
-    while !matches!(tray.tick(), Step::Quit) {
-        assert!(Instant::now() < end, "the tray never quit");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    brain.ran.lock().unwrap().clone()
-}
-
-#[test]
-fn a_line_clicked_again_while_it_runs_runs_once() {
-    let ran = clicked_twice("screen off", |brain| !brain.ran.lock().unwrap().is_empty());
-    assert_eq!(ran, ["screen off", "tray off"]);
-}
-
-/// The old menu still shows while the new one is read, which starts once the command returned.
-#[test]
-fn a_line_clicked_again_while_the_menu_is_read_runs_once() {
-    let ran = clicked_twice("screen state", |brain| {
-        brain.reads.load(Ordering::Relaxed) == 2
-    });
-    assert_eq!(ran, ["screen off", "tray off"]);
+    brain.tags = "R&D\n";
+    let menu = Controller::new(&brain).menu();
+    assert_eq!(marks(&menu), [["screen", "mark", "--tag=R&D"]]);
+    assert!(
+        said(&lines(&menu, "")).contains(&"Mark with tag > R&&D => screen mark --tag=R&D".into())
+    );
 }

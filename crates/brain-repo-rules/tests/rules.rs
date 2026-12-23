@@ -1603,10 +1603,14 @@ fn the_release_checks_what_an_update_checks() {
             text.contains(&format!("developer_id=\"{developer_id}\"")),
             "{file} does not ask for {developer_id}"
         );
-        assert!(
-            text.contains(r#"-R=identifier \"nz.omit.brain\" and $developer_id"#),
-            "{file} does not ask for brain's identifier"
-        );
+        for identifier in ["nz.omit.brain", "nz.omit.brain.tray"] {
+            assert!(
+                text.contains(&format!(
+                    r#"-R=identifier \"{identifier}\" and $developer_id"#
+                )),
+                "{file} does not ask for {identifier}"
+            );
+        }
     }
 }
 

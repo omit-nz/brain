@@ -115,35 +115,21 @@ fn a_mark_pressed_again_while_the_menu_is_read_runs_once() {
     assert_eq!(*brain.ran.lock().unwrap(), ["screen mark", "tray off"]);
 }
 
-/// A mark kept until the person has answered would be recorded with the wrong time.
+/// A mark is of the moment it was pressed, so it does not wait for the answer.
 #[test]
-fn a_mark_pressed_while_a_question_is_open_is_refused_at_once() {
+fn a_mark_pressed_while_a_question_is_open_is_recorded_at_once() {
     for asks in ["screen off", "uninstall"] {
         let mut brain = stub("on\n");
         brain.holds = asks;
-        // The person says "Not now".
-        brain.fails = asks;
         let brain: &'static Stub = Box::leak(Box::new(brain));
-        let flash = Duration::from_millis(1);
-        let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, flash);
+        let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
         until(&mut tray, |step| matches!(step, Step::Show(_)));
-        let held = brain.held.lock().unwrap();
-        tray.clicked(&words(asks));
+        let _open = brain.held.lock().unwrap();
         tray.clicked(&words(asks));
         until(&mut tray, |_| !brain.ran.lock().unwrap().is_empty());
         tray.pressed();
-        assert_eq!(face(&mut tray), Face::Cross);
-        assert_eq!(face(&mut tray), Face::Ring);
-        tray.clicked(&words("screen mark --tag=alpha"));
-        assert_eq!(face(&mut tray), Face::Cross);
-        let reads = brain.reads.load(Ordering::Relaxed);
-        assert_eq!(reads, 1, "{asks} had already returned");
-        drop(held);
-        until(&mut tray, |step| matches!(step, Step::Show(_)));
-        // Another mark than those refused, so one of them recorded late would show.
-        tray.clicked(&words("screen mark --tag=beta"));
-        until(&mut tray, |step| matches!(step, Step::Face(Face::Tick)));
-        assert_eq!(*brain.ran.lock().unwrap(), [asks, "screen mark --tag=beta"]);
+        assert_eq!(face(&mut tray), Face::Tick);
+        assert_eq!(*brain.ran.lock().unwrap(), [asks, "screen mark"]);
     }
 }
 

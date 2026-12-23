@@ -4,7 +4,6 @@
 use std::process::ExitCode;
 use std::time::Duration;
 
-use anyhow::Context;
 use brain_platform::dirs::Dirs;
 use brain_platform::gui;
 use brain_tray::{Controller, Ended, FLASH, Installed, LIMIT, Tray, start};
@@ -31,15 +30,14 @@ fn run() -> anyhow::Result<Ended> {
 /// The Windows login task carries no environment, so it names brain's folder in an argument.
 /// Anything else is refused: a tray that skipped it would run on a folder nobody named.
 fn take_brain_home() -> anyhow::Result<()> {
-    let mut args = std::env::args_os().skip(1);
-    let mut named = false;
-    while let Some(arg) = args.next() {
-        anyhow::ensure!(arg == "--brain-home", "unknown argument {arg:?}");
-        anyhow::ensure!(!named, "--brain-home is given twice");
-        named = true;
-        let home = args.next().context("--brain-home needs a folder")?;
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    match &args[..] {
+        [] => {}
         // SAFETY: no other thread is running yet.
-        unsafe { std::env::set_var("BRAIN_HOME", home) };
+        [flag, home] if flag == "--brain-home" => unsafe {
+            std::env::set_var("BRAIN_HOME", home);
+        },
+        _ => anyhow::bail!("it takes --brain-home and a folder, or nothing, not {args:?}"),
     }
     Ok(())
 }

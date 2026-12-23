@@ -234,15 +234,16 @@ impl Events {
     }
 }
 
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 struct Events;
 
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 impl Events {
     fn start() -> io::Result<Events> {
         Ok(Events)
     }
 
+    #[cfg(windows)]
     fn wait(&mut self, time: Duration) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
@@ -262,17 +263,8 @@ impl Events {
             }
         }
     }
-}
 
-#[cfg(not(any(target_os = "macos", windows)))]
-struct Events;
-
-#[cfg(not(any(target_os = "macos", windows)))]
-impl Events {
-    fn start() -> io::Result<Events> {
-        Ok(Events)
-    }
-
+    #[cfg(not(windows))]
     fn wait(&mut self, time: Duration) {
         std::thread::sleep(time);
     }

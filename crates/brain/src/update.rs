@@ -4,7 +4,7 @@
 //! with the binary and `lib/` beside it. The folder replaces the install's `brain-current` folder
 //! whole, so the binary and the runtime library it loads always come from one release. Nothing is
 //! replaced until the archive's zipsign signature checks against a key this build was shipped with
-//! and, on macOS, the binary and the library inside it are signed by omit's Apple team.
+//! and, on macOS, the programs and the library inside it are signed by omit's Apple team.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -80,7 +80,7 @@ pub fn runtime_name() -> String {
 }
 
 /// What a release must carry before it is installed: a zipsign signature by one of `keys`, and,
-/// when `code` is set, code signatures on its binary and runtime library meeting those code
+/// when `code` is set, code signatures on its programs and runtime library meeting those code
 /// requirements (`codesign -R`).
 pub struct Trust {
     pub keys: Vec<[u8; 32]>,
@@ -91,6 +91,7 @@ pub struct Trust {
 #[derive(Clone)]
 pub struct Code {
     pub brain: String,
+    pub tray: String,
     pub runtime: String,
 }
 
@@ -120,6 +121,7 @@ pub fn shipped_trust() -> Trust {
             let team = brain_platform::codesign::developer_id(TEAM_ID);
             Code {
                 brain: format!(r#"identifier "{IDENTIFIER}" and {team}"#),
+                tray: format!(r#"identifier "{IDENTIFIER}.tray" and {team}"#),
                 runtime: team,
             }
         }),
@@ -211,7 +213,7 @@ pub fn run(
     Ok(status.version().to_string())
 }
 
-/// Whether the binary and the runtime library in the release folder `release`, unpacked and not
+/// Whether the programs and the runtime library in the release folder `release`, unpacked and not
 /// yet installed, are signed as `requirement` asks. Each must be a plain file along a path of plain
 /// folders: codesign follows a link, but the swap installs the link itself.
 fn meets(release: &Path, code: &Code) -> self_update::errors::Result<()> {
@@ -220,6 +222,7 @@ fn meets(release: &Path, code: &Code) -> self_update::errors::Result<()> {
     };
     for (inside, requirement) in [
         (PathBuf::from(exe_name()), &code.brain),
+        (format!("brain-tray{EXE_SUFFIX}").into(), &code.tray),
         (Path::new("lib").join(runtime_name()), &code.runtime),
     ] {
         let file = release.join(&inside);

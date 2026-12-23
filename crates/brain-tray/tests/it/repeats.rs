@@ -1,5 +1,7 @@
 //! A line clicked again: one wish on the old menu, a second one on the new menu.
 
+use std::sync::atomic::Ordering;
+
 use brain_platform::gui::{App, Step};
 use brain_tray::{Controller, FLASH, LIMIT, Tray};
 
@@ -18,11 +20,13 @@ fn shown(brain: Stub) -> (&'static Stub, Tray) {
 #[test]
 fn a_line_clicked_again_on_the_old_menu_runs_once() {
     let (brain, mut tray) = shown(stub("on\n"));
-    tray.clicked(&words("screen off"));
-    tray.clicked(&words("stop"));
-    // Once "stop" runs, the menu after "screen off" was sent. Nothing ticks, so it is not taken.
-    let stopped = || brain.ran.lock().unwrap().contains(&"stop".into());
-    wait(&mut tray, |_| stopped().then_some(()));
+    // Once the menu after "stop" is being read, the one after "screen off" was sent. Nothing
+    // ticks, so it is not taken.
+    for (line, reads) in [("screen off", 2), ("stop", 3)] {
+        tray.clicked(&words(line));
+        let read = || brain.reads.load(Ordering::Relaxed) == reads;
+        wait(&mut tray, |_| read().then_some(()));
+    }
     tray.clicked(&words("screen off"));
     tray.clicked(&words("tray off"));
     until(&mut tray, |step| matches!(step, Step::Quit));

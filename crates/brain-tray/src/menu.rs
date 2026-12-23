@@ -1,5 +1,7 @@
 //! The menu, built from what `brain screen` says, each line holding the command it runs.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use brain_platform::gui::Entry;
 
 use crate::Brain;
@@ -35,7 +37,7 @@ pub enum Clicked {
 pub struct Controller<B> {
     brain: B,
     /// The tray starts with brain, so the box begins ticked.
-    login: bool,
+    login: AtomicBool,
 }
 
 pub(crate) fn words(command: &str) -> Vec<String> {
@@ -57,18 +59,20 @@ fn valued(value: &str, command: &str) -> Entry {
         *flag = format!("{flag}={value}");
     }
     Entry::Item {
-        label: value.into(),
+        // One `&` would mark a shortcut letter and not show.
+        label: value.replace('&', "&&"),
         args,
     }
 }
 
 impl<B: Brain> Controller<B> {
     pub fn new(brain: B) -> Controller<B> {
-        Controller { brain, login: true }
+        let login = true.into();
+        Controller { brain, login }
     }
 
     /// Runs a clicked line.
-    pub fn click(&mut self, args: &[String]) -> Clicked {
+    pub fn click(&self, args: &[String]) -> Clicked {
         let ran = self.brain.run(args).is_some();
         if marks(args) {
             return Clicked::Marked(ran);
@@ -77,8 +81,8 @@ impl<B: Brain> Controller<B> {
             return Clicked::Done;
         }
         match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-            ["start"] => self.login = true,
-            ["stop"] => self.login = false,
+            ["start"] => self.login.store(true, Ordering::Relaxed),
+            ["stop"] => self.login.store(false, Ordering::Relaxed),
             ["tray", "off"] | ["uninstall"] => return Clicked::Quit,
             _ => {}
         }
@@ -101,12 +105,13 @@ impl<B: Brain> Controller<B> {
 
     /// `menu` with the tray's own controls below it.
     fn under(&self, mut menu: Vec<Entry>) -> Vec<Entry> {
+        let login = self.login.load(Ordering::Relaxed);
         menu.extend([
             Entry::Separator,
             Entry::Check {
                 label: "Start brain at login".into(),
-                checked: self.login,
-                args: words(if self.login { "stop" } else { "start" }),
+                checked: login,
+                args: words(if login { "stop" } else { "start" }),
             },
             item("Hide this icon", "tray off"),
             item("Uninstall brain...", "uninstall"),
