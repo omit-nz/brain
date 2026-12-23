@@ -373,22 +373,40 @@ fn link_target(after: &str) -> (&str, &str) {
     after.split_at(end.unwrap_or(after.len()))
 }
 
-/// Whether the `lower` case text of an index holds an address or an HTML link. A tag that links is
-/// one whatever it says, and so is `<` before a scheme, which two letters or more make.
+/// What follows a link's title, which is on the line of its target and ends the link; `after` as it
+/// is where there is none.
+fn past_title(after: &str) -> &str {
+    let title = after
+        .trim_start_matches('>')
+        .trim_start_matches([' ', '\t']);
+    let Some(quote) = title.chars().next().filter(|c| "\"'".contains(*c)) else {
+        return after;
+    };
+    match title[1..].split_once(quote) {
+        Some((words, rest)) if !words.contains('\n') && rest.trim_start().starts_with(')') => rest,
+        _ => after,
+    }
+}
+
+/// Whether the `lower` case text of an index holds an address or an HTML link: a tag that says
+/// anything of itself may link. An address in angle brackets has a scheme of two letters or more
+/// before its colon, and what follows is no second colon, as in the paths of code, or space.
 fn addressed(lower: &str) -> bool {
-    let file = lower.match_indices("file:").any(|(at, mark)| {
-        !lower[..at].ends_with(char::is_alphanumeric)
-            && !lower[at + mark.len()..].starts_with(char::is_whitespace)
-    });
     let tagged = lower.split('<').skip(1).any(|tag| {
-        let end = tag.find(|c: char| !(c.is_ascii_alphanumeric() || "+.-".contains(c)));
-        let (name, after) = tag.split_at(end.unwrap_or(tag.len()));
-        name.len() > 1 && after.starts_with(':')
-            || ["a", "img", "link", "object"].contains(&name)
-                && after.starts_with(|c: char| c.is_whitespace() || c == '/')
+        let Some((tag, _)) = tag.split_once('>') else {
+            return false;
+        };
+        let scheme = tag.split_once(':').is_some_and(|(scheme, after)| {
+            scheme.len() > 1
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+                && !after.starts_with(|c: char| c == ':' || c.is_whitespace())
+        });
+        tag.starts_with(|c: char| c.is_ascii_alphabetic()) && (scheme || tag.contains('='))
     });
-    let marks = ["://", "www.", "href=", "src="];
-    file || tagged || marks.iter().any(|mark| lower.contains(mark))
+    let marks = ["://", "www.", "file:/", "file:\\"];
+    tagged || marks.iter().any(|mark| lower.contains(mark))
 }
 
 /// Whether the index `text` of `folder` points at anything but what is in the folders `seen`, or
@@ -438,18 +456,21 @@ fn points_outside(
         let name = link.split(['|', '#', ']']).next().unwrap_or_default();
         !named(name) && !inside(&format!("{name}.md")) && !inside(name)
     });
-    // The targets of links are looked at above, so they end no path in the words before them, and
-    // nor does a link's text that is its target again.
+    // A link to a file in the folder ends no path in the words before it, whatever its text and
+    // title say. What a target says past its `#` is words.
     let mut pieces = text.split("](");
     let mut plain = pieces.next().unwrap_or_default().to_string();
     for piece in pieces {
-        let (target, after) = link_target(piece);
-        let label = plain.strip_suffix(target).filter(|w| w.ends_with('['));
-        if let Some(cut) = label.map(str::len) {
-            plain.truncate(cut);
+        let (target, mut after) = link_target(piece);
+        let (file, part) = target.split_at(target.find('#').unwrap_or(target.len()));
+        if !file.is_empty() && folder.join(file.replace("%20", " ")).is_file() {
+            let text = plain
+                .rfind('[')
+                .filter(|at| !plain[*at..].contains([']', '\n']));
+            plain.truncate(text.unwrap_or(plain.len()));
+            after = past_title(after);
         }
-        plain.push(' ');
-        plain.push_str(after);
+        plain.extend([" ", part.trim_start_matches('#'), after]);
     }
     linked
         || wiki
@@ -457,9 +478,12 @@ fn points_outside(
             // A path may have spaces in it, and then a later word is its end: `away` once one that
             // leads out has begun, `rooted` once one has that may stay under the folder.
             let (mut away, mut rooted) = (false, false);
-            line.split(|c: char| c.is_whitespace() || "()[]<>\"'`|,;:*".contains(c))
+            line.split(|c: char| c.is_whitespace() || "()[]<>\"'`|,;:*=".contains(c))
                 .any(|word| {
-                    let whole = word.trim_start_matches('_').trim_start_matches("~~");
+                    // No path begins with any other mark.
+                    let starts = |c: char| c.is_alphanumeric() || "/\\~.$%".contains(c);
+                    let whole = word.trim_start_matches(|c| !starts(c));
+                    let whole = whole.trim_start_matches("~~");
                     let word = whole.trim_end_matches(['.', '_', '~']);
                     let path = word.contains(['/', '\\', '%']);
                     let note = word.to_ascii_lowercase().contains(".md");
@@ -467,9 +491,13 @@ fn points_outside(
                         return true;
                     }
                     let whole = whole.replace('\\', "/");
+                    // A home is `~/` or `~name/`, but `~20/day` is an amount.
+                    let home = |c: char| c == '/' || c.is_alphabetic();
                     let out = whole.contains('/')
                         && (whole.starts_with(['$', '%'])
-                            || whole.starts_with("~/")
+                            || whole
+                                .strip_prefix('~')
+                                .is_some_and(|at| at.starts_with(home))
                             || whole.split('/').any(|p| p == ".."))
                         || whole.starts_with('/') && whole[1..].contains('/');
                     away |= !note && out;

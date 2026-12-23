@@ -2890,9 +2890,9 @@ fn a_tagged_conversation_under_a_new_first_day_tags_the_note_of_the_old_one() {
     assert!(person(&h, &["search", SECRET]).contains("ai-history"));
 }
 
-/// The two briefs a tool may be given of `folder`'s index: a session's, and a first call's.
-fn briefs(folder: &Path) -> [String; 2] {
-    let h = super::brief::brain(&[folder]);
+/// The two briefs a tool may be given of the indexes of `folders`: a session's, and a first call's.
+fn briefs(folders: &[&Path]) -> [String; 2] {
+    let h = super::brief::brain(folders);
     let mut m = Mcp::through(&h, "antigravity", &[], &[]);
     [session_start(&h, None), search(&mut m, PLAIN)]
 }
@@ -2905,7 +2905,7 @@ fn assert_left_out(folder: &Path, case: &str) {
         "Memory index ({0}):\n{0} is left out: a memory beside it or one it points to says no-ai, or may.\n",
         index.display()
     );
-    for brief in briefs(folder) {
+    for brief in briefs(&[folder]) {
         // JSON writes a line's end as two characters, and a backslash of a path as two.
         let brief = brief.replace("\\n", "\n").replace("\\\\", "\\");
         assert!(brief.contains(&line), "{case}: {brief}");
@@ -2934,7 +2934,7 @@ fn an_index_is_in_no_brief_while_a_memory_under_its_folder_says_no_ai() {
         let claude = super::brief::Claude::new();
         let folder = claude.memory("-work", &index);
         fs::write(folder.join("ok.md"), "words\n").unwrap();
-        for brief in briefs(&folder) {
+        for brief in briefs(&[&folder]) {
             assert!(brief.contains("peonyentry"), "{name}: {brief}");
             assert!(brief.contains(SECRET), "{name}: {brief}");
         }
@@ -2972,7 +2972,7 @@ fn an_index_is_in_no_brief_while_a_link_under_its_folder_may_lead_to_no_ai() {
         if held {
             assert_left_out(&folder, name);
         } else {
-            for brief in briefs(&folder) {
+            for brief in briefs(&[&folder]) {
                 assert!(brief.contains("peonyentry"), "{name}: {brief}");
             }
         }
@@ -3046,48 +3046,122 @@ fn an_index_with_a_link_that_leads_nowhere_is_in_no_brief() {
     assert_left_out(&folder, "nowhere");
 }
 
-/// Each way an index points outside its folder, or may: a link of any form, a web address, and a
-/// path to a note in plain words.
+/// Those of `entries` that both briefs give when an index has them, each in an index of its own.
+fn given_whole<'a>(entries: &[&'a str]) -> Vec<&'a str> {
+    let mut given = Vec::new();
+    // A few to a brief, so that all of them fit in it.
+    for entries in entries.chunks(8) {
+        let folders: Vec<_> = entries.iter().map(|entry| pointing(entry)).collect();
+        let listed: Vec<_> = folders.iter().map(|(_, _, at)| at.as_path()).collect();
+        let briefs = briefs(&listed).map(|b| b.replace("\\n", "\n").replace("\\\\", "\\"));
+        for (entry, at) in entries.iter().zip(&listed) {
+            let index = at.join("MEMORY.md");
+            let head = format!("Memory index ({}):\n", index.display());
+            let whole = format!("{head}- the peonyentry\n");
+            let out = format!("{head}{} is left out", index.display());
+            let [session, first] = [0, 1].map(|n| {
+                let whole = briefs[n].contains(&whole);
+                assert!(whole != briefs[n].contains(&out), "{entry}: {}", briefs[n]);
+                whole
+            });
+            assert_eq!(session, first, "{entry}");
+            given.extend(session.then_some(*entry));
+        }
+    }
+    given
+}
+
+/// Each way an index points outside its folder, or may: a link of any form, an address, and a path
+/// to a note in plain words, whatever its last word names.
 #[test]
 fn an_index_that_points_outside_its_folder_in_any_way_is_in_no_brief() {
-    for entry in [
+    let given = given_whole(&[
         "[x][s]\n\n[s]: AWAY/open.md",
+        "words\r[s]: AWAY/open.txt",
+        "1. [a\nlabel]: AWAY/open.txt",
+        "> [s]: AWAY/open.txt",
         "[[quokkagone]]",
         "[x](<AWAY/open.md> 'title')",
+        "[x](<#../quokka/diary notes.md>)",
+        "[../quokka/diary notes.md](#part)",
         "https://example.com/a",
+        "HTTPS://EXAMPLE.COM/a",
         "see www.example.com",
+        "see WWW.example.com",
+        "<file:/quokka/away>",
+        "<mailto:quokka@example.com>",
+        "see file:/quokka/away",
+        "see FILE:\\quokka",
         "<a href='x'>x</a>",
+        "<A\nhref = 'AWAY'>x</A>",
+        "<img/src = x>",
+        "<iframe src = \"x\">",
+        "<video poster=x>",
+        "<source srcset=x>",
+        "<form action=x>",
+        "<area href = x>",
         "see AWAY/open.md",
         "see **../quokka/open.md**, then",
         "see ~/open.md",
         "see ~/my notes/open.md",
         "see ~/my open.md",
         "see ..%2Fopen.md",
-    ] {
-        let (_away, _claude, folder) = pointing(entry);
-        assert_left_out(&folder, entry);
-    }
+        "see ../quokka/diary notes.md",
+        "see ../quokka/diary sub/ok_1.md",
+        "see /quokka/away/diary notes.md",
+        "see ./quokka/diary notes.md",
+        "see $HOME/other/client MEMORY.md",
+        "see %USERPROFILE%/other/client MEMORY.md",
+        "see ./../Second MEMORY.md",
+        "see sub/../../Second MEMORY.md",
+        "see sub/.. MEMORY.md",
+        "see ..\\other\\client MEMORY.md",
+        "see $HOME/other/client [x](sub/ok_1.md) MEMORY.md",
+        "DIARY=~/quokka/diary MEMORY.md",
+        "see @/quokka/away/diary MEMORY.md",
+        "see {/quokka/away/diary MEMORY.md",
+        "see “/quokka/away/diary MEMORY.md”",
+        "see ‘~/quokka/diary MEMORY.md’",
+        "see «../quokka/diary MEMORY.md»",
+        "see ~quokka/away/diary MEMORY.md",
+    ]);
+    assert!(given.is_empty(), "{given:#?}");
 }
 
-/// What stays under the folder is no pointing outside, nor are words that only look like a path.
+/// What stays under the folder is no pointing outside, nor are words that only look like a path or
+/// an address, nor a link to a memory there, whatever is said before it or in it.
 #[test]
 fn an_index_that_points_only_under_its_folder_is_given_whole() {
-    for entry in [
+    let entries = [
         "[x](sub/ok_1.md): words",
         "[x](./sub/ok_1.md#part \"title\")",
         "[x](sub/ok\\_1.md)",
+        "[x](<sub/my note.md>) and [y](sub/my%20note.md)",
         "[x](#part) and [y](sub)",
         "[[ok_1]]: words",
         "[[ok-slug|words]] and [[sub/ok_1]]",
         "see sub/ok_1.md.",
         "see `CLAUDE.md` and/or 24/7, ~20 or /review",
         "[ ] a task",
-    ] {
-        let (_away, _claude, folder) = pointing(entry);
-        for brief in briefs(&folder) {
-            assert!(brief.contains("peonyentry"), "{entry}: {brief}");
-        }
-    }
+        "in arr[0]: first",
+        "a folder at ../quokka/diary and /quokka/away",
+        "the /quokka/users route, see [ok](sub/ok_1.md)",
+        "in $HOME/bin, see [x](<sub/my note.md>)",
+        "in ~/bin, see [sub/ok_1.md](sub/ok_1.md)",
+        "in ~/bin, see [`ok_1.md`](sub/ok_1.md)",
+        "in ~/bin, see [OK_1.md](sub/ok_1.md)",
+        "in ~/bin, see [the ok_1.md notes](sub/ok_1.md)",
+        "in ~/bin, see [ok](sub/ok_1.md \"about ok_1.md\")",
+        "in ~/bin, see [ok](<sub/my note.md> 'about ok_1.md')",
+        "a profile: words, a file: words",
+        "cite findings as file:line, see [ok](sub/ok_1.md)",
+        "open with File::open, not read_to_string",
+        "return Result<io::Error> from readers",
+        "paths are `Option<std::path::PathBuf>`",
+        "a <b and <key> c",
+        "where n <max, set x = 3",
+    ];
+    assert_eq!(given_whole(&entries), entries);
 }
 
 /// Asserts that the index of a folder that holds the link `name` to `to`, in a folder beside it, is
@@ -3118,126 +3192,6 @@ fn an_index_beside_a_link_to_a_folder_outside_is_in_no_brief() {
     assert_link_leaves_out("quokkafolder", "open");
 }
 
-/// A path that leads out of the folder may have spaces in its last name too.
-#[test]
-fn an_index_with_a_spaced_path_out_of_its_folder_is_in_no_brief() {
-    for entry in [
-        "see ../quokka/diary notes.md",
-        "see ../quokka/diary sub/ok_1.md",
-        "see /quokka/away/diary notes.md",
-        "see ./quokka/diary notes.md",
-    ] {
-        let (_away, _claude, folder) = pointing(entry);
-        assert_left_out(&folder, entry);
-    }
-}
-
-/// A web address counts in any case, and so does what a tag shows from one.
-#[test]
-fn an_index_with_a_web_address_in_any_case_is_in_no_brief() {
-    for entry in [
-        "HTTPS://EXAMPLE.COM/a",
-        "see WWW.example.com",
-        "<img src='x'>",
-    ] {
-        let (_away, _claude, folder) = pointing(entry);
-        assert_left_out(&folder, entry);
-    }
-}
-
-/// Words with brackets in them define no link, a spaced name in a link is read as one, and plain
-/// words that name a folder are no path to a note. A definition is one wherever its label began.
-#[test]
-fn an_index_that_only_looks_as_if_it_points_outside_is_given_whole() {
-    for entry in [
-        "in arr[0]: first",
-        "[x](<sub/my note.md>) and [y](sub/my%20note.md)",
-        "a folder at ../quokka/diary and /quokka/away",
-    ] {
-        let (_away, _claude, folder) = pointing(entry);
-        for brief in briefs(&folder) {
-            assert!(brief.contains("peonyentry"), "{entry}: {brief}");
-        }
-    }
-    for entry in ["1. [a\nlabel]: AWAY/open.txt", "> [s]: AWAY/open.txt"] {
-        let (_away, _claude, folder) = pointing(entry);
-        assert_left_out(&folder, entry);
-    }
-}
-
-/// A link in HTML counts however it is spelled.
-#[test]
-fn an_index_with_an_html_link_is_in_no_brief() {
-    for entry in [
-        "<a href = \"AWAY\">x</a>",
-        "<A\nhref = 'AWAY'>x</A>",
-        "<img srcset = x>",
-        "<link rel = x>",
-        "<object data = x>",
-        "<img/src = x>",
-    ] {
-        let (_away, _claude, folder) = pointing(entry);
-        assert_left_out(&folder, entry);
-    }
-}
-
-/// An address in angle brackets counts whatever its scheme, and one of a file without them.
-#[test]
-fn an_index_with_an_address_of_any_scheme_is_in_no_brief() {
-    for entry in [
-        "<file:/quokka/away>",
-        "<mailto:quokka@example.com>",
-        "see file:/quokka/away",
-        "see FILE:quokka",
-    ] {
-        let (_away, _claude, folder) = pointing(entry);
-        assert_left_out(&folder, entry);
-    }
-}
-
-/// A path that leads out by a step up inside it, or from a variable, may end in a later word that
-/// alone names a file in the folder.
-#[test]
-fn an_index_with_a_spaced_path_out_that_ends_in_a_name_inside_is_in_no_brief() {
-    for entry in [
-        "see $HOME/other/client MEMORY.md",
-        "see %USERPROFILE%/other/client MEMORY.md",
-        "see ./../Second MEMORY.md",
-        "see sub/../../Second MEMORY.md",
-        "see sub/.. MEMORY.md",
-        "see ..\\other\\client MEMORY.md",
-        "see $HOME/other/client [x](sub/ok_1.md) MEMORY.md",
-    ] {
-        let (_away, _claude, folder) = pointing(entry);
-        assert_left_out(&folder, entry);
-    }
-}
-
-/// A definition begins its line whichever line end is before it.
-#[test]
-fn an_index_with_a_definition_after_a_lone_return_is_in_no_brief() {
-    let entry = "words\r[s]: AWAY/open.txt";
-    let (_away, _claude, folder) = pointing(entry);
-    assert_left_out(&folder, entry);
-}
-
-/// A link to a memory in the folder is no end of a path named before it, and words are no address.
-#[test]
-fn an_index_that_names_a_folder_before_a_link_inside_is_given_whole() {
-    for entry in [
-        "the /quokka/users route, see [ok](sub/ok_1.md)",
-        "scripts are in ~/bin, notes in [sub/ok_1.md](sub/ok_1.md)",
-        "in $HOME/bin, see [x](<sub/my note.md>)",
-        "a profile: words, a file: words",
-        "a <b and <key> c",
-    ] {
-        let (_away, _claude, folder) = pointing(entry);
-        for brief in briefs(&folder) {
-            assert!(brief.contains("peonyentry"), "{entry}: {brief}");
-        }
-    }
-}
-
 /// `text` as UTF-16 of either order, with its mark or without.
 fn utf16(text: &str, little: bool, mark: bool) -> Vec<u8> {
     let units = mark.then_some(0xfeff).into_iter();
@@ -3262,7 +3216,7 @@ fn an_index_is_in_no_brief_while_a_memory_is_in_another_encoding() {
         assert_left_out(&folder, &case);
         fs::remove_file(folder.join("quokkaheld.md")).unwrap();
         fs::write(folder.join("MEMORY.md"), &bytes).unwrap();
-        for brief in briefs(&folder) {
+        for brief in briefs(&[&folder]) {
             assert!(!brief.contains("MEMORY.md"), "{case}: {brief}");
         }
     }
