@@ -420,8 +420,6 @@ fn claude_memories_alone_are_in_and_the_conversations_are_not_yet() {
     for bring_in in ways {
         let h = Home::new();
         h.init();
-        // A folder is no conversation, whatever its name.
-        std::fs::create_dir_all(h.vault.path().join("ai-history/gemini/old.md")).unwrap();
         let first = said(&bring_in(&h));
         assert!(
             first.contains("Claude: 0 conversations read; 1 new"),
@@ -517,4 +515,15 @@ fn a_bad_file_does_not_hide_or_keep_out_the_other() {
     assert_eq!(said.matches("not brought in").count(), 2, "{said}");
     let memory = h.vault.path().join("ai-history/gemini/gemini-memory.md");
     assert!(memory.is_file());
+}
+
+/// A folder among the notes is no conversation, whatever its name.
+#[test]
+fn a_folder_named_as_a_note_is_no_conversation() {
+    let h = Home::new();
+    h.init();
+    std::fs::create_dir_all(h.vault.path().join("ai-history/gemini/old.md")).unwrap();
+    let said = said(&guided(&h, "skip\nskip\n\n\n"));
+    assert!(said.contains("Gemini: not yet."), "{said}");
+    assert!(!said.contains("Already in brain"), "{said}");
 }

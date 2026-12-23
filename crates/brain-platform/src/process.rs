@@ -190,7 +190,9 @@ mod tool_tests {
     }
 
     #[test]
-    fn a_tool_that_is_not_there_stays_its_own_name() {
+    fn a_tool_that_is_not_there_is_not_found() {
+        let gone = tool("brain-has-no-such-tool").unwrap_err();
+        assert_eq!(gone.kind(), std::io::ErrorKind::NotFound);
         let dir = tempfile::tempdir().unwrap();
         let path = std::env::join_paths([dir.path()]).unwrap();
         assert_eq!(on_path(OsStr::new("codex"), &path, &["exe", "cmd"]), None);
