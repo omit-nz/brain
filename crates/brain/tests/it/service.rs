@@ -342,11 +342,12 @@ fn a_failed_restart_says_what_tries_again() {
 }
 
 /// A scratch brain run from its own install, beside the person's login item.
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 #[test]
 fn a_scratch_init_names_only_what_it_can_do() {
     let s = Setup::new(true);
-    own_agent(&s);
+    items::register(&s, None, Item::Daemon);
+    let before = s.stub.calls().len();
     let exe =
         s.h.home
             .path()
@@ -375,19 +376,23 @@ fn a_scratch_init_names_only_what_it_can_do() {
             "{run}: {said}"
         );
         assert!(!said.contains("`brain start`"), "{run}: {said}");
-        assert!(s.stub.calls().is_empty(), "{run}: {:?}", s.stub.calls());
+        assert_eq!(s.stub.calls().len(), before, "{run}: {:?}", s.stub.calls());
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 #[test]
 fn the_persons_own_brain_may_change_a_scratch_brains_item() {
     let s = Setup::new(true);
     s.h.init();
     assert!(s.brain(&["start"]).status.success());
+    let before = s.stub.calls().len();
     let out =
         s.h.brain()
             .env_remove("BRAIN_HOME")
+            // Their folders are then the ones under `HOME`, never the test runner's.
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_DATA_HOME")
             .env("HOME", s.user.path())
             .env(TOOL, s.stub.path())
             .arg("stop")
@@ -398,6 +403,13 @@ fn the_persons_own_brain_may_change_a_scratch_brains_item() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let calls = s.stub.calls().split_off(before);
+    let stopped = if cfg!(target_os = "macos") {
+        "bootout "
+    } else {
+        "--user disable --now brain.service"
+    };
+    assert!(calls.iter().any(|c| c.starts_with(stopped)), "{calls:?}");
 }
 
 #[cfg(target_os = "macos")]
