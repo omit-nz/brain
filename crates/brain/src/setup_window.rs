@@ -160,8 +160,9 @@ fn outcome_for(path: &Path, config: Option<&Config>) -> Option<String> {
 
 /// The account's name and brain's default folder, each one a window shows plainly, and a folder
 /// the window's setup, with nobody to ask, would take: looked at with `setup::would_take`, which
-/// opens the store as it is and asks, prints and writes nothing, so a window is never answered
-/// for a setup that would then refuse it.
+/// opens the store as it is and asks, prints and writes nothing. A folder known to be refused
+/// opens no window; what the store cannot say, as one behind, locked or unreadable, is left to
+/// setup, which says what is wrong after the yes.
 fn chosen(dirs: &Dirs) -> Result<(String, PathBuf), String> {
     let name = [
         brain_platform::account::name(),

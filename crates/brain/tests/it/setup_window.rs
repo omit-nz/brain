@@ -1280,3 +1280,23 @@ fn a_failed_outcome_goes_with_a_config_after_ten_minutes() {
     set_age(&left, Duration::from_secs(11 * 60));
     assert_eq!(m.text("setup", json!({})).0, crate::mcp::OFFER);
 }
+
+/// A store that opens and then cannot answer, its vaults table gone, refuses nothing: setup
+/// itself says what is wrong with it, after the yes.
+#[test]
+fn a_store_that_cannot_answer_opens_the_window() {
+    let h = Home::new();
+    on_record_without_config(&h, h.vault.path());
+    let store = h.home.path().join("data").join(brain_index::files::BRAIN);
+    rusqlite::Connection::open(&store)
+        .unwrap()
+        .execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE vaults")
+        .unwrap();
+    fs::create_dir_all(h.user.path().join("brain/0-inbox")).unwrap();
+    fs::create_dir_all(h.user.path().join("brain/working-memory")).unwrap();
+    let w = Windows::new(1, 0, "");
+    let mut m = w.server(&h, "1000");
+    assert!(m.text("setup", json!({})).0.starts_with(OPENED));
+    assert!(outcome(&mut m).starts_with(NO));
+    assert_eq!(w.shown().len(), 1);
+}

@@ -665,8 +665,10 @@ pub(crate) fn would_take(dirs: &Dirs, root: &Path) -> anyhow::Result<()> {
     let Ok(resolved) = root.canonicalize() else {
         return check_vault(root, None);
     };
-    let on_record = match Store::open_current(&dirs.data, std::time::Duration::from_millis(500)) {
-        Ok(store) => look(&store, &resolved)?,
+    let looked = Store::open_current(&dirs.data, std::time::Duration::from_millis(500))
+        .and_then(|store| look(&store, &resolved));
+    let on_record = match looked {
+        Ok(on_record) => on_record,
         Err(_) if !dirs.data.join(brain_index::files::BRAIN_MADE).exists() => OnRecord::No,
         Err(_) => return Ok(()),
     };
