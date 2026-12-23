@@ -36,7 +36,7 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
 
-use self::auth::{Auth, Time, digest, show_code};
+use self::auth::{Auth, Time, show_code};
 use crate::config::Config;
 use crate::mcp;
 
@@ -620,7 +620,8 @@ impl App {
         r
     }
 
-    /// An MCP request: a live access token, within its minute's share, before the body is read.
+    /// An MCP request: a live access token, within its sign-in's share of the minute, before the
+    /// body is read.
     async fn mcp(&self, mut parts: hyper::http::request::Parts, body: Incoming) -> Response<Body> {
         let Some(token) = bearer(&mut parts.headers) else {
             return self.unauthorized(false);
@@ -628,10 +629,11 @@ impl App {
         let now = Time::now();
         let app = {
             let mut auth = self.auth();
-            let Some(app) = auth.admits(&token, now) else {
+            let Some((app, family)) = auth.admits(&token, now) else {
                 return self.unauthorized(true);
             };
-            let key = format!("mcp {}", digest(&token));
+            // By sign-in, so a refresh starts no new share.
+            let key = format!("mcp {family}");
             if let Err(wait) = auth.limits.take(&key, MCP_PER_MINUTE, now.mono) {
                 return too_many(wait);
             }

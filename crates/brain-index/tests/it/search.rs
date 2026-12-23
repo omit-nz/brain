@@ -1016,3 +1016,22 @@ fn judge(q: &Query<'_>) -> Option<&'static dyn brain_index::rerank::Reranker> {
             as &dyn brain_index::rerank::Reranker
     })
 }
+
+/// What `leave_out` judged is what every read after it sees, whatever a pass writes meanwhile: a
+/// tagged note saved, or a tag added, while an app's search runs is not sent.
+#[test]
+fn a_pass_during_a_call_changes_nothing_a_left_out_index_reads() {
+    let f = Fixture::new();
+    f.put("feed.md", "the quince is fed on Fridays\n");
+    let mut writer = f.index();
+    f.pass(&mut writer);
+    let reader = f.index();
+    let today = jiff::civil::date(2026, 11, 28);
+    reader.leave_out(today, |_, _| false).unwrap();
+    f.put("feed.md", "the quince is fed on zeppelin days #no-ai\n");
+    f.put("new.md", "the quince code #no-ai\n");
+    f.pass(&mut writer);
+    let hits = reader.search(&query("quince"), None, None).unwrap().hits;
+    assert_eq!(paths(&hits), ["feed.md"]);
+    assert!(hits[0].snippet.contains("Fridays"), "{}", hits[0].snippet);
+}

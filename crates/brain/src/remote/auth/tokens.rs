@@ -148,11 +148,12 @@ impl Auth {
         self.access.retain(|_, a| a.family != family);
     }
 
-    /// The app `token` was given to, while it is a live access token.
-    pub(in crate::remote) fn admits(&self, token: &str, now: Time) -> Option<Signed> {
+    /// The app `token` was given to and the sign-in it came from, while it is a live access
+    /// token.
+    pub(in crate::remote) fn admits(&self, token: &str, now: Time) -> Option<(Signed, String)> {
         (self.access.get(&digest(token)))
             .filter(|a| !now.reached(a.until))
-            .map(|a| a.app.clone())
+            .map(|a| (a.app.clone(), a.family.clone()))
     }
 
     fn tokens(&mut self, app: Signed, family: &str, now: Time) -> Value {
@@ -433,7 +434,7 @@ mod tests {
         let mut auth = Auth::new(now);
         let tokens = auth.tokens(app(), "f", now);
         let access = tokens["access_token"].as_str().unwrap();
-        assert_eq!(auth.admits(access, now), Some(app()));
+        assert_eq!(auth.admits(access, now), Some((app(), "f".into())));
         assert_eq!(auth.admits(access, now + ACCESS_LIFE), None);
         assert_eq!(auth.admits("not-a-token", now), None);
     }

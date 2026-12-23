@@ -887,6 +887,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 title: title.as_deref(),
                 kind: kind.map(Kind::from),
                 corrects: None,
+                apart: false,
             };
             let days = config.review_days();
             let w = capture::write(&vault, &config.me, clock.today(), days, &c)?;
@@ -902,7 +903,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let idx = reader(dirs, &config, asking)?;
             let days = config.review_days();
             let noted = idx.resolve(&target, today)?;
-            let w = capture::correct(&vault, &config.me, today, days, &noted, &text)?;
+            let w = capture::correct(&vault, &config.me, today, days, &noted, &text, false)?;
             println!("{}", terminal(&w.rel));
             usage::count(&dirs.data, today, Event::Correction, Some(Door::Cli));
             Ok(())

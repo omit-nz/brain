@@ -81,19 +81,22 @@ pub(crate) fn view(hides: bool) -> &'static str {
 
 impl Index {
     /// From now on this index answers as though no note `kept` judges by its path and indexed
-    /// body were there, nor any note that corrects or supersedes one (`recent::kept_with`): none
-    /// of them is matched, counted, ranked, named or resolved.
-    pub fn leave_out(&self, today: Date, kept: impl Fn(&str, &str) -> bool) -> anyhow::Result<()> {
+    /// hash were there, nor any note that corrects or supersedes one (`recent::kept_with`): none
+    /// of them is matched, counted, ranked, named or resolved. Every read from here until the
+    /// index is dropped is of the notes judged here, whatever a pass writes meanwhile, so
+    /// nothing is to be written through it.
+    pub fn leave_out(&self, today: Date, kept: impl Fn(&str, &[u8]) -> bool) -> anyhow::Result<()> {
+        // Never committed: the snapshot ends with the connection.
+        self.conn.execute_batch("BEGIN")?;
         let (mut ids, mut marked) = (HashMap::new(), HashSet::new());
         {
-            let mut st = self.conn.prepare(
-                "SELECT n.path, n.note, c.body, n.frontmatter_id
-                 FROM visible_notes n JOIN notes_content c ON c.id = n.id",
-            )?;
+            let mut st = self
+                .conn
+                .prepare("SELECT path, note, hash, frontmatter_id FROM visible_notes")?;
             let mut rows = st.query([])?;
             while let Some(r) = rows.next()? {
                 let path: String = r.get(0)?;
-                if kept(&path, r.get_ref(2)?.as_str()?) {
+                if kept(&path, r.get_ref(2)?.as_blob()?) {
                     marked.insert(path.clone());
                 }
                 let held_as = (r.get::<_, String>(1)?, r.get::<_, Option<String>>(3)?);
@@ -116,6 +119,14 @@ impl Index {
         self.conn
             .execute_batch(&format!("DROP VIEW temp.visible_notes; {}", view(true)))?;
         Ok(())
+    }
+
+    /// Whether a note is indexed from the bytes `hash` is of, left out or not.
+    pub fn has_read(&self, hash: &[u8]) -> anyhow::Result<bool> {
+        let mut st = self
+            .conn
+            .prepare("SELECT 1 FROM main.notes WHERE hash = ?1")?;
+        Ok(st.exists([hash])?)
     }
 
     /// Whether a note left out holds the frontmatter id `id`.

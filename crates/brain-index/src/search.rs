@@ -606,8 +606,12 @@ impl Index {
         ))?;
         // Notes are read as they are now, before the host is asked: it can only know of as much
         // or more, so a note edited meanwhile is still found by the text read here.
-        let read = self.conn.unchecked_transaction()?;
-        read.query_row("SELECT max(rowid) FROM vectors", [], |_| Ok(()))?;
+        // An index `leave_out` was run on holds its snapshot already.
+        let _read = (self.conn.is_autocommit())
+            .then(|| self.conn.unchecked_transaction())
+            .transpose()?;
+        self.conn
+            .query_row("SELECT max(rowid) FROM vectors", [], |_| Ok(()))?;
         let mut k = POOL;
         while k <= HELD_MOST {
             let Some(texts) = crate::infer::nearest(&self.data, model, qv, k) else {
@@ -1426,6 +1430,17 @@ mod tests {
         assert_eq!(idx.held_nearest(items, "m", &ASKED[0]).unwrap(), None);
         let want = scanned(&idx, items, &ASKED[0]);
         assert_eq!(idx.nearest(items, "m", &ASKED[0]).unwrap(), want);
+    }
+
+    /// `leave_out` holds a snapshot of its own, and the held vectors are read in it.
+    #[test]
+    fn the_held_vectors_answer_an_index_that_holds_a_snapshot() {
+        let data = tempfile::tempdir().unwrap();
+        let idx = filled(&data, 300, 1, 0);
+        let _host = hosted(&data);
+        let today = jiff::civil::date(2026, 12, 1);
+        idx.leave_out(today, |_, _| false).unwrap();
+        same_in_every_view(&idx);
     }
 
     /// Two texts can share a vector, so a tie at the cut can be between rows of the matrix.

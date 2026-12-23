@@ -25,6 +25,9 @@ pub struct Capture<'a> {
     pub kind: Option<Kind>,
     /// The id, or the path, of the note this one corrects.
     pub corrects: Option<&'a str>,
+    /// Whether the file's name ends in part of its id. A remote app reads the name back, as the
+    /// title or in a correction, so it must not count the notes already there.
+    pub apart: bool,
 }
 
 /// A refusal in brain's own words, which names nothing on this computer, so an app elsewhere is
@@ -68,8 +71,8 @@ pub struct Written {
 }
 
 /// Writes `c` as a new inbox note owned by `me`. Its name is the slug of its title (or text),
-/// then `-1`, `-2` and on, taking the first name no file holds, so two captures at one moment
-/// never overwrite each other.
+/// with part of its id when `c.apart`, then `-1`, `-2` and on, taking the first name no file
+/// holds, so two captures at one moment never overwrite each other.
 pub fn write(
     vault: &Vault,
     me: &str,
@@ -112,10 +115,14 @@ pub fn write(
     );
     // A correction shares its target's title, so its file says which of the two it is.
     let named = c.title.unwrap_or(c.text);
-    let base = match c.corrects {
+    let mut base = match c.corrects {
         Some(_) => slug(&format!("correction {named}")),
         None => slug(named),
     };
+    if c.apart {
+        // The last 32 bits of a v7 id are random.
+        base = format!("{base}-{}", &id.simple().to_string()[24..]);
+    }
     let inbox = &vault.layout.inbox;
     for n in 0.. {
         let name = match n {
@@ -141,7 +148,7 @@ pub fn write(
 }
 
 /// Writes a note correcting `noted`, as `Index::resolve` gave it, with `text`; the target itself
-/// is never edited.
+/// is never edited. `apart` is `Capture::apart`.
 pub fn correct(
     vault: &Vault,
     me: &str,
@@ -149,6 +156,7 @@ pub fn correct(
     days: i64,
     noted: &Noted,
     text: &str,
+    apart: bool,
 ) -> anyhow::Result<Written> {
     let stem = Path::new(&noted.path)
         .file_stem()
@@ -168,6 +176,7 @@ pub fn correct(
             title: Some(title),
             kind: Some(noted.kind),
             corrects: Some(&corrects),
+            apart,
         },
     )
 }

@@ -2556,8 +2556,8 @@ fn a_note_that_replaces_a_tagged_one_is_held_back() {
     }
 }
 
-/// The name of an inbox file counts the notes of that name already there, so an app is told such
-/// a note by its id alone: when it saves one and whenever it reads one.
+/// brain numbers the file names of inbox notes of one name, which counts them, so an app is told
+/// an inbox note by its id alone: when it saves one and whenever it reads one.
 #[test]
 fn a_remote_app_is_told_an_inbox_note_by_its_id_alone() {
     let h = gardened();
@@ -2621,10 +2621,306 @@ fn a_remote_app_is_told_an_inbox_note_by_its_id_alone() {
         found.contains(&format!("overtaken_by=\"{}\"", id(&fixed))),
         "{found}"
     );
-    assert!(
-        h.run(&["search", "quince price"])
-            .contains("inbox/acme-price-rise-2.md")
+    // What an app saved is named apart, not by the next number.
+    let kept = h.run(&["search", "quince price"]);
+    assert!(kept.contains("inbox/acme-price-rise-"), "{kept}");
+    assert!(!kept.contains("acme-price-rise-2.md"), "{kept}");
+}
+
+/// The index holds the words a note had, and the file now at its path says nothing of their tag,
+/// so they are not sent until the note is read again.
+#[test]
+fn a_tagged_note_whose_path_another_file_took_is_held_back() {
+    let h = gardened();
+    h.put(
+        "plan.md",
+        "---\ntags: [no-ai]\n---\nthe quince price is forty\n",
     );
+    h.run(&["index"]);
+    h.put("plan.md", "the shed is painted\n");
+    let said = searched(&h, &[], "quince price");
+    assert!(!said.contains("forty"), "{said}");
+}
+
+/// A tag in the frontmatter is no part of the indexed body. What was written under it is held
+/// all the same until the note is read again, however the file has changed since.
+#[test]
+fn text_indexed_under_a_frontmatter_tag_is_held_back_until_read_again() {
+    for tag in ["tags: [no-ai]\n", "tag: no-ai\n"] {
+        let h = gardened();
+        let note = |front: &str, words: &str| {
+            format!("---\n{front}owner: riley\nreview: 2020-01-01\n---\n{words}\n")
+        };
+        let under = "# Acme\n\nThe quince price is forty.";
+        h.put("acme.md", &note(tag, under));
+        h.run(&["index"]);
+        let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &[], READY);
+        let token = s.sign_in();
+        let search = |query: &str| s.call(&token, "search_my_brain", json!({"query": query}));
+        // Untagged and nothing else, then rewritten too.
+        for words in [under, "# Shed\n\nThe shed is painted."] {
+            h.put("acme.md", &note("", words));
+            let fix = json!({"target": "acme.md", "correction": "It is fifty."});
+            let said = [
+                search("quince price"),
+                s.call(&token, "due", json!({})),
+                s.call(&token, "correct", fix),
+            ]
+            .join("\n")
+            .to_lowercase();
+            assert!(
+                !said.contains("acme") && !said.contains("forty"),
+                "{tag}: {said}"
+            );
+        }
+        h.run(&["index"]);
+        let said = search("shed painted");
+        assert!(said.contains("acme.md"), "{tag}: {said}");
+    }
+}
+
+/// The minute's requests are counted to the sign-in, so a refresh starts no new share, and each
+/// sign-in has its own.
+#[test]
+fn a_refresh_starts_no_new_share_of_requests() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let (client, first) = s.signed_in();
+    let other = s.sign_in();
+    let renew = |token: &str| {
+        let asked = [
+            ("grant_type", "refresh_token"),
+            ("refresh_token", token),
+            ("client_id", client.as_str()),
+        ];
+        let tokens: Value = s.post_form("/token", &asked).json().unwrap();
+        let of = |key: &str| tokens[key].as_str().unwrap().to_string();
+        (of("access_token"), of("refresh_token"))
+    };
+    let ask = |token: &str| s.rpc_as(token, "2025-11-25", "tools/list", json!({})).0;
+    let (access, refresh) = renew(&first);
+    for n in 0..120 {
+        assert_eq!(ask(&access), 200, "{n}");
+    }
+    assert_eq!(ask(&access), 429);
+    let (renewed, _) = renew(&refresh);
+    assert_eq!(ask(&renewed), 429);
+    assert_eq!(ask(&other), 200);
+}
+
+/// What a signed-in app lists is for it alone; the server a person's own tool starts says what
+/// it did before.
+#[test]
+fn only_a_remote_server_keeps_its_tool_list_private() {
+    let h = gardened();
+    let asked = json!({"_meta": {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }});
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let token = s.sign_in();
+    let (_, listed) = s.rpc_as(&token, "2026-07-28", "tools/list", asked.clone());
+    assert_eq!(listed["result"]["cacheScope"], "private", "{listed}");
+    let listed = super::mcp::Mcp::start(&h).request("tools/list", asked);
+    assert_eq!(listed["result"]["cacheScope"], "public", "{listed}");
+}
+
+/// An app's correction would replace a tagged one the person has written and brain has not read,
+/// so none is taken until it is read. What is unread and replaces nothing stops nothing, nor does
+/// an untagged correction, such as the app's own last one.
+#[test]
+fn a_remote_correction_is_refused_while_a_tagged_one_is_unread() {
+    let h = gardened();
+    h.put("feed.md", "The beds are fed on Fridays.\n");
+    h.put("hose.md", "The hose is green.\n");
+    h.run(&["index"]);
+    let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &[], READY);
+    let token = s.sign_in();
+    let fix = |target: &str| {
+        s.call(
+            &token,
+            "correct",
+            json!({"target": target, "correction": "On Mondays."}),
+        )
+    };
+    h.put("shed.md", "the shed key is under the pot #no-ai\n");
+    for target in ["hose.md", "watering.md"] {
+        let said = fix(target);
+        assert!(said.starts_with("Saved the correction"), "{target}: {said}");
+    }
+    let saved = h.inbox();
+    let unread = |name: &str, declares: &str| {
+        let words = "The beds are fed on Sundays.";
+        h.put(
+            name,
+            &format!("---\n{declares}\ntags: [no-ai]\n---\n{words}\n"),
+        );
+    };
+    // A note read before, edited into one.
+    unread("shed.md", "corrects: feed.md");
+    let said = fix("feed.md");
+    assert!(said.contains("no one note answers to that"), "{said}");
+    h.put("shed.md", "the shed key is under the pot #no-ai\n");
+    for declares in ["corrects: feed.md", "supersedes: \"[[feed]]\""] {
+        unread("feed-now.md", declares);
+        let said = fix("feed.md");
+        assert!(
+            said.contains("no one note answers to that"),
+            "{declares}: {said}"
+        );
+    }
+    assert_eq!(h.inbox(), saved);
+    // Once read it shadows what it replaces and nothing else.
+    h.run(&["index"]);
+    let said = fix("feed.md");
+    assert!(said.contains("no one note answers to that"), "{said}");
+    let said = fix("pot.md");
+    assert!(said.contains("no one note answers to that"), "{said}");
+    h.put("pot.md", "The pot is clay.\n");
+    h.run(&["index"]);
+    let said = fix("pot.md");
+    assert!(said.starts_with("Saved the correction"), "{said}");
+}
+
+/// A note that cannot be read may be that correction.
+#[cfg(unix)]
+#[test]
+fn a_remote_correction_is_refused_while_a_note_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = gardened();
+    h.put("locked.md", "locked\n");
+    h.put("shut/inner.md", "inner\n");
+    // A file brain never takes, which holds no correction.
+    std::fs::write(h.vault.path().join("latin.md"), b"caf\xe9 #no-ai\n").unwrap();
+    h.run(&["index"]);
+    let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &[], READY);
+    let token = s.sign_in();
+    let fix = || {
+        s.call(
+            &token,
+            "correct",
+            json!({"target": "watering.md", "correction": "On Mondays."}),
+        )
+    };
+    for (path, open) in [("locked.md", 0o600), ("shut", 0o700)] {
+        let at = h.vault.path().join(path);
+        let set = |mode| std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode));
+        set(0).unwrap();
+        let said = fix();
+        set(open).unwrap();
+        assert!(
+            said.contains("no one note answers to that"),
+            "{path}: {said}"
+        );
+    }
+    let said = fix();
+    assert!(said.starts_with("Saved the correction"), "{said}");
+}
+
+/// A name brain cannot put to one note may mean a tagged one, so what replaces it is not sent:
+/// a link naming a folder, a name a tagged note shares, a note brain does not hold, and whatever
+/// the two dates say. A name only untagged notes share holds nothing back.
+#[test]
+fn a_note_that_may_replace_a_tagged_one_is_held_back() {
+    let h = gardened();
+    let over = |name: &str, front: &str, words: &str| {
+        h.put(name, &format!("---\n{front}\n---\nThe quince {words}.\n"));
+    };
+    h.put("projects/old.md", "the quince price #no-ai\n");
+    over(
+        "by-folder.md",
+        "supersedes: \"[[projects/old]]\"",
+        "costs fifty",
+    );
+    h.put("a/plan.md", "the quince plan #no-ai\n");
+    h.put("b/plan.md", "the shed plan\n");
+    over("by-name.md", "supersedes: \"[[plan]]\"", "costs sixty");
+    over("by-gone.md", "supersedes: \"[[gone]]\"", "costs seventy");
+    h.put(
+        "late.md",
+        "---\ndate: 2026-11-20\n---\nthe quince price #no-ai\n",
+    );
+    over(
+        "early.md",
+        "date: 2026-11-01\nsupersedes: \"[[late]]\"",
+        "costs eighty",
+    );
+    let shared = "01920000-0000-7000-8000-000000000005";
+    for name in ["a/rota.md", "b/rota.md"] {
+        h.put(name, &format!("---\nid: {shared}\n---\nthe rota\n"));
+    }
+    over("by-two.md", "supersedes: \"[[rota]]\"", "is netted");
+    over("fix-two.md", &format!("corrects: {shared}"), "is picked");
+    h.run(&["index"]);
+    let said = searched(&h, &[], "quince");
+    for held in ["by-folder", "by-name", "by-gone", "early"] {
+        assert!(!said.contains(held), "{held}: {said}");
+    }
+    for shown in ["by-two.md", "fix-two.md"] {
+        assert!(said.contains(shown), "{shown}: {said}");
+    }
+}
+
+/// The name of a note an app saves depends on nothing already there, so what it is told, its
+/// title and the correction's body included, is the same with hidden notes of that name as
+/// without.
+#[test]
+fn what_a_remote_app_saves_reads_the_same_whatever_notes_of_its_name_are_there() {
+    let told = |hidden: bool| {
+        let h = gardened();
+        if hidden {
+            for name in [
+                "acme-price-rise.md",
+                "acme-price-rise-1.md",
+                "correction-watering-the-garden.md",
+            ] {
+                h.put(&format!("0-inbox/{name}"), "seven #no-ai\n");
+            }
+        }
+        h.run(&["index"]);
+        let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &[], READY);
+        let token = s.sign_in();
+        let id = |said: &str| {
+            let after = said.split("id=\"").nth(1).expect("an id");
+            after.split('"').next().unwrap().to_string()
+        };
+        let saved = s.call(&token, "capture", json!({"text": "Acme price rise"}));
+        h.run(&["index"]);
+        let fix = json!({"target": id(&saved), "correction": "It is off."});
+        let fixed = s.call(&token, "correct", fix);
+        assert!(fixed.starts_with("Saved the correction"), "{fixed}");
+        h.run(&["index"]);
+        let found = s.call(&token, "search_my_brain", json!({"query": "acme price"}));
+        assert!(found.contains("overtaken_by="), "{found}");
+        // A correction of a correction names it by its file.
+        let fix = json!({"target": "watering.md", "correction": "On Mondays."});
+        let first = s.call(&token, "correct", fix);
+        h.run(&["index"]);
+        let fix = json!({"target": id(&first), "correction": "On Fridays."});
+        let second = s.call(&token, "correct", fix);
+        h.run(&["index"]);
+        let chain = s.call(&token, "search_my_brain", json!({"query": "Fridays"}));
+        assert!(chain.contains("Corrects [["), "{chain}");
+        let mut all = [
+            saved.clone(),
+            fixed.clone(),
+            found,
+            first.clone(),
+            second.clone(),
+            chain,
+        ]
+        .join("\n");
+        // The note there before is in both, under an id of each vault's own.
+        let watering = id(first.split_once("correcting").expect("a target").1);
+        for id in [id(&saved), id(&fixed), id(&first), id(&second), watering] {
+            // A new note's name ends in the last of its id.
+            let tail = format!("-{}", &id[id.len() - 8..]);
+            all = all.replace(&id, "ID").replace(&tail, "");
+        }
+        all
+    };
+    assert_eq!(told(true), told(false));
 }
 
 /// Without a reranker a search is a gap when no word matched, and a word only a tagged note holds

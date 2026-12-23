@@ -33,7 +33,7 @@ use brain_index::store::{FENCE_LOSS, Lost, Updating};
 use brain_index::{Due, Hit, Index, NOTHING_SHARED, Query, Scope, embed, is_gap, sessions};
 use brain_index::{OtherVault, Unresolved};
 use brain_note::guard::fix_dashes;
-use brain_note::{Kind, Vault};
+use brain_note::{Entry, Kind, Note, Skip, Vault};
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{FileStamp, Privacy, create_dir_private, file_stamp, write_atomic};
@@ -60,6 +60,7 @@ use rmcp::{RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_route
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::callers;
 use crate::calls;
@@ -982,15 +983,47 @@ struct Call<'a> {
     index: Cell<Option<Index>>,
 }
 
-/// Whether the note or post at `path` in `root`, or its indexed `body`, is tagged no-ai. Read
-/// from the file now; one that cannot be read is held back too.
-fn kept_from_models(root: &Path, path: &str, body: &str) -> bool {
-    let tagged = |raw: &str| brain_note::kept_from_ai(&brain_note::Split::parse(raw));
-    tagged(body) || std::fs::read_to_string(root.join(path)).map_or(true, |raw| tagged(&raw))
+/// Whether the note or post at `path` in `root` is kept from an app: its file, read now, is
+/// tagged no-ai, cannot be read, or is no longer what `indexed` is the hash of, so what the index
+/// holds of it cannot be judged.
+fn kept_from_models(root: &Path, path: &str, indexed: &[u8]) -> bool {
+    std::fs::read_to_string(root.join(path)).map_or(true, |raw| {
+        Sha256::digest(&raw)[..] != *indexed
+            || brain_note::kept_from_ai(&brain_note::Split::parse(&raw))
+    })
 }
 
-/// The path of the note at `path` as it is told: none to a remote app for one in the inbox, whose
-/// file name counts the notes of that name already there, ones the app is not shown among them.
+/// Whether a file of the vault that the index has not read as it is may be a tagged correction or
+/// supersession, which a correction from an app would then replace unseen.
+fn correction_may_be_unread(index: &Index, vault: &Vault) -> anyhow::Result<bool> {
+    for entry in vault.walk() {
+        let why = match entry {
+            Entry::Note { rel, place } => match vault.read(&rel) {
+                Ok(raw) => {
+                    if brain_note::kept_from_ai(&brain_note::Split::parse(&raw)) {
+                        let note = Note::parse(&rel, &raw, place);
+                        let declares = note.corrects.is_some() || note.supersedes.is_some();
+                        if declares && !index.has_read(&note.hash)? {
+                            return Ok(true);
+                        }
+                    }
+                    continue;
+                }
+                Err(why) => why,
+            },
+            Entry::Skipped { why, .. } => why,
+        };
+        // A file brain never takes, as one too large, replaces nothing.
+        if matches!(why, Skip::Unreadable(_)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The path of the note at `path` as it is told: none to a remote app for one in the inbox, where
+/// a numbered file name counts the notes of that name already there, ones the app is not shown
+/// among them.
 fn told_path<'a>(remote: bool, vault: &Vault, path: &'a str) -> &'a str {
     if remote && vault.layout.place(Path::new(path)) == brain_note::Place::Inbox {
         ""
@@ -1042,8 +1075,8 @@ impl Call<'_> {
         callers::resolve(&self.data, self.caller.as_deref(), false).apply(&index)?;
         // The remote door's own rule, until every tool caller is judged a model.
         if self.remote {
-            index.leave_out(self.clock.today(), |path, body| {
-                kept_from_models(&vault.root, path, body)
+            index.leave_out(self.clock.today(), |path, indexed| {
+                kept_from_models(&vault.root, path, indexed)
             })?;
         }
         Ok(index)
@@ -1385,6 +1418,7 @@ impl Server {
                 title: a.title.as_deref(),
                 kind,
                 corrects: None,
+                apart: s.state.remote,
             };
             let w = capture::write(&vault, &me, s.clock.today(), config.review_days(), &c)?;
             s.withdraw(&w);
@@ -1417,7 +1451,10 @@ impl Server {
             // A remote app corrects only a note it could be shown and that no note it is not
             // shown replaces, and is not told which.
             let wrong = if remote {
-                let shown = noted.ok().filter(|n| !index.shadows_left_out(&n.path));
+                let unread = correction_may_be_unread(&index, &vault)?;
+                let shown = noted
+                    .ok()
+                    .filter(|n| !unread && !index.shadows_left_out(&n.path));
                 shown.ok_or_else(|| {
                     Said("no one note answers to that; search for it and use its id".into())
                 })?
@@ -1431,6 +1468,7 @@ impl Server {
                 config.review_days(),
                 &wrong,
                 &correction,
+                remote,
             )?;
             s.withdraw(&w);
             usage::count(
@@ -2104,13 +2142,20 @@ impl ServerHandler for Server {
         let hints = context
             .protocol_version()
             .is_some_and(|version| version >= ProtocolVersion::V_2026_07_28);
+        // What a signed-in app lists follows what its person turned on, so it is served to no one
+        // else.
+        let scope = if self.state.remote {
+            CacheScope::Private
+        } else {
+            CacheScope::Public
+        };
         Ok(ListToolsResult {
             result_type: Some(ResultType::COMPLETE),
             tools: self.tool_router.list_all(),
             meta: None,
             next_cursor: None,
             ttl_ms: hints.then_some(0),
-            cache_scope: hints.then_some(CacheScope::Public),
+            cache_scope: hints.then_some(scope),
         })
     }
 
