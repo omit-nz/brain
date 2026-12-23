@@ -8,9 +8,6 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-[lib]
-crate-type = ["cdylib", "rlib"]
-
 [features]
 # A rusqlite `Sql` and an in memory blob map, for the tests of this crate and of `brain` (Task 5).
 testing = ["dep:rusqlite"]
