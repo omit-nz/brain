@@ -7,9 +7,11 @@
 # Six steps, each said on one line before it starts: check this Mac; download brain.pkg for the
 # named release and check it against SHA256SUMS and its Developer ID signature; install it for this
 # person alone, with no admin password; run `brain setup` over a new notes folder at ~/brain with
-# usage counts, past sessions and auto-memory off; download and check the Claude Desktop extension,
-# keep it in brain's data folder and open it, so Claude Desktop asks for the one click no script
-# can make; and read `brain status` back as PASS or FAIL lines, exiting non-zero on any FAIL.
+# past sessions and auto-memory off, and usage counts as brain sets them, which it says first;
+# start brain's daemon if it is not running; download the Claude Desktop extension, check it is
+# the release's own, keep it in brain's data folder and open it in Claude Desktop, so Claude
+# Desktop asks for the one click no script can make; and read `brain status` back as PASS or FAIL
+# lines, exiting non-zero on any FAIL.
 # When every line is PASS, and only then, it says so and opens https://brain.omit.nz/setup#ready
 # in the browser, so the page knows: the part after # stays in the browser, and the address is
 # the same for everyone, with no version, name or path in it. A page that does not open changes
@@ -17,8 +19,9 @@
 #
 # Pasted again, it goes on from where it is: a notes folder brain made, or one an earlier run left
 # holding only brain's own empty folders, is taken again, and a brain already set up keeps its
-# name, so the name is asked only once. A brain already here that is newer than the version
-# named, or set up over notes somewhere else, is left as it is and nothing is downloaded. A name
+# name and the choices made since, so the name is asked only once. A brain already here that is
+# newer than the version named, or whose config names notes somewhere else or cannot be read, is
+# left as it is and nothing is downloaded. A name
 # that reads as the setup line itself, which pasting the line twice leaves waiting, is asked again.
 # A download that stalls for a minute is given up and said.
 #
@@ -37,6 +40,8 @@ team=5BCNYRT23U
 # The version every example names; the line that is pasted names its own.
 example=0.14.0
 one_line="curl --proto '=https' -fsSL https://raw.githubusercontent.com/$repo/main/scripts/setup-mac.sh | bash -s -- $example"
+# Claude Desktop, by its bundle id, so the extension opens there or the open fails.
+claude=com.anthropic.claudefordesktop
 # The page that learns, in the browser alone, that every check passed.
 ready=https://brain.omit.nz/setup#ready
 again="paste the same line again in Terminal on this Mac"
@@ -78,9 +83,68 @@ newer() {
   return 1
 }
 
-# A name, and not the setup line, which a second paste leaves waiting where the name is read.
+# A name, and not the setup line, which a second paste leaves waiting where the name is read. A
+# name of spaces alone arrives empty, as read trims them.
 named() {
-  case "$1" in "" | *"curl "* | *"|"* | *"://"*) return 1 ;; esac
+  [ -n "$1" ] && ! pasted "$1"
+}
+pasted() {
+  case "$1" in *"curl "* | *"|"* | *"://"*) return 0 ;; esac
+  return 1
+}
+
+# Whether $1 is a version of three plain numbers.
+plain() {
+  [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+}
+
+# The top-level vault of brain's config at $1, before any table; empty when it holds none that
+# reads as a plain quoted path.
+configured() {
+  awk '/^[[:space:]]*\[/ { exit }
+    /^vault = "[^"\\]*"$/ { sub(/^vault = "/, ""); sub(/"$/, ""); print; exit }' "$1" </dev/null
+}
+
+# Whether the JSON manifests $1 and $2 are the same once $2's version is set to $3, read by the
+# JavaScript macOS ships in osascript, as no jq or node is on a new Mac.
+same_manifest() {
+  local js='function run(argv) {
+  function sorted(v) {
+    if (Array.isArray(v)) return v.map(sorted);
+    if (v === null || typeof v !== "object") return v;
+    var o = {};
+    Object.keys(v).sort().forEach(function (k) { o[k] = sorted(v[k]); });
+    return o;
+  }
+  var packed = JSON.parse(argv[0]), tagged = JSON.parse(argv[1]);
+  tagged.version = argv[2];
+  return JSON.stringify(sorted(packed)) === JSON.stringify(sorted(tagged)) ? "same" : "other";
+}'
+  [ "$(osascript -l JavaScript -e "$js" "$(cat "$1")" "$(cat "$2")" "$3" 2>/dev/null </dev/null)" = same ]
+}
+
+# The files a release packs in its extension: these, or these with the two licence lists the 0.13
+# releases carried.
+packed=" LICENSE NOTICE icon.png manifest.json server/brain "
+packed_013=" COPYRIGHT-library.html LICENSE NOTICE THIRD-PARTY-CRATES.txt icon.png manifest.json server/brain "
+
+# Stops unless the extension at $1 is the release's own: its program the brain just installed,
+# the files a release packs and no other, and the tag's manifest with only its version set.
+check_extension() {
+  local files why=
+  files=" $(unzip -Z1 "$1" 2>/dev/null </dev/null | grep -v '/$' | LC_ALL=C sort | tr '\n' ' ')"
+  if [ "$files" != "$packed" ] && [ "$files" != "$packed_013" ]; then
+    why="it holds other files than a release packs"
+  elif ! unzip -p "$1" server/brain 2>/dev/null </dev/null | cmp -s - "$HOME/.local/bin/brain"; then
+    why="its program is not the brain just installed"
+  else
+    unzip -p "$1" manifest.json >"$work/packed.json" 2>/dev/null </dev/null || true
+    fetch -o "$work/tagged.json" "https://raw.githubusercontent.com/$repo/v$version/mcpb/manifest.json" ||
+      stop "The manifest of brain $version could not be downloaded to check the extension; check this Mac is online, then $again."
+    same_manifest "$work/packed.json" "$work/tagged.json" "$version" ||
+      why="its manifest is not the one brain $version was tagged with"
+  fi
+  [ -z "$why" ] || stop "${1##*/} is not the extension brain $version releases, as $why, so it was not opened; $again."
 }
 
 # The value of a top-level key in `brain status --json`, which prints one key a line.
@@ -94,17 +158,13 @@ main() {
   [ -n "$version" ] ||
     stop "Put the brain version at the end of the line you paste in Terminal on this Mac, as in: $one_line."
   version=${version#v}
-  case "$version" in
-    *[!0-9A-Za-z.+-]* | "" | [!0-9]*) stop "$1 is not a brain version; $again with one such as $example." ;;
-    [0-9]*.[0-9]*.[0-9]*) ;;
-    *) stop "$1 is not a brain version; $again with one such as $example." ;;
-  esac
+  plain "$version" || stop "$1 is not a brain version; $again with one such as $example."
   local arm macos
   arm=$(sysctl -n hw.optional.arm64 2>/dev/null || true)
   if [ "$(uname -s)" != Darwin ] || [ "$arm" != 1 ]; then
     stop "brain runs only on a Mac with Apple silicon (M1 or later), and this computer has another processor."
   fi
-  macos=$(sw_vers -productVersion)
+  macos=$(sw_vers -productVersion 2>/dev/null </dev/null || true)
   case "${macos%%.*}" in
     *[!0-9]* | "") stop "This Mac did not say which macOS it runs, and brain needs macOS 13 or later." ;;
   esac
@@ -113,32 +173,37 @@ main() {
   vault="$HOME/brain"
   if [ -e "$vault" ] || [ -L "$vault" ]; then
     # brain's own: marked as made by brain, or holding no file at all, as a setup that stopped
-    # before its first index leaves it.
+    # before its first index leaves it. brain's own setup refuses a .brain that is a link, and an
+    # Obsidian vault that is not yet brain's, even an empty one; a folder find cannot read all of
+    # is not known to be empty.
+    local found
     if [ -L "$vault" ] || [ ! -d "$vault" ] || [ ! -r "$vault" ] || [ ! -x "$vault" ] ||
+      [ -L "$vault/.brain" ] ||
       ! { grep -qx 'made = true' "$vault/.brain" 2>/dev/null ||
-        [ -z "$(find "$vault" ! -type d 2>/dev/null | head -n 1)" ]; }; then
+        { [ ! -e "$vault/.obsidian" ] && [ ! -L "$vault/.obsidian" ] &&
+          found=$(find "$vault" ! -type d 2>&1 </dev/null) && [ -z "$found" ]; }; }; then
       stop "There is already a folder at $vault that brain did not make, so setup stopped without touching it; rename or move it, then $again."
     fi
   fi
-  # A brain already here: one newer than this version is not replaced by it, and one set up over
-  # notes elsewhere is not pointed at a new folder. One set up at $vault keeps its name.
-  status_json=
-  set_up=
+  # A brain already here: one newer than this version is not replaced by it. Its config is the one
+  # source of where its notes are: none is a new setup, one at $vault the same person again, who
+  # keeps their name and choices, and anything else, one that cannot be read included, is left.
+  local data="$HOME/Library/Application Support/nz.omit.brain"
+  local config="$data/config.toml"
   if [ -x "$HOME/.local/bin/brain" ]; then
     local had
     had=$("$HOME/.local/bin/brain" --version 2>/dev/null </dev/null | awk '{ print $2 }' || true)
-    case "$had" in
-      [0-9]*.[0-9]*.[0-9]*)
-        if newer "$had" "$version"; then
-          stop "brain $had is already on this Mac, newer than $version, so setup stopped without changing it; $again with $had or a later version."
-        fi
-        ;;
-    esac
-    status_json=$("$HOME/.local/bin/brain" status --json 2>/dev/null </dev/null || true)
-    set_up=$(field vault)
-    if [ -n "$set_up" ] && [ "$set_up" != null ] && [ "$set_up" != "$vault" ]; then
-      stop "brain is already set up on this Mac with its notes at $set_up, so setup stopped without changing it."
+    if plain "${had%%[-+]*}" && newer "${had%%[-+]*}" "$version"; then
+      stop "brain $had is already on this Mac, newer than $version, so setup stopped without changing it; $again with $had or a later version."
     fi
+  fi
+  set_up=
+  if [ -e "$config" ] || [ -L "$config" ]; then
+    set_up=$(configured "$config" 2>/dev/null || true)
+    [ -n "$set_up" ] ||
+      stop "brain is already set up on this Mac, but its config at $config could not be read, so setup stopped without changing it."
+    [ "$set_up" = "$vault" ] ||
+      stop "brain is already set up on this Mac with its notes at $set_up, so setup stopped without changing it."
   fi
 
   base="https://github.com/$repo/releases/download/v$version"
@@ -150,11 +215,14 @@ main() {
     stop "brain $version could not be downloaded; check this Mac is online and the version is right, then $again."
   download brain.pkg "$work/brain.pkg" "$work/SHA256SUMS"
   local signature
+  # The signer's line whole, so a name that only holds the team id in it does not pass.
   if ! signature=$(pkgutil --check-signature "$work/brain.pkg" 2>&1 </dev/null) ||
     ! grep -q 'Status: signed by a developer certificate issued by Apple for distribution' <<<"$signature" ||
-    ! grep -q "Developer ID Installer: .* ($team)" <<<"$signature"; then
+    ! grep -Eq "^[[:space:]]*1\. Developer ID Installer: [^()]+ \($team\)$" <<<"$signature"; then
     stop "brain.pkg does not carry the signature of omit's Apple developer account (team $team), so nothing was installed."
   fi
+  grep -q 'Notarization: trusted by the Apple notary service' <<<"$signature" ||
+    stop "brain.pkg is not notarised by Apple, so nothing was installed."
 
   say "step 3 of 6: installing brain for you alone, with no password, about 30 seconds"
   installer -pkg "$work/brain.pkg" -target CurrentUserHomeDirectory >"$work/installer.log" 2>&1 </dev/null || {
@@ -166,48 +234,59 @@ main() {
   [ -x "$HOME/.local/bin/brain" ] || stop "brain.pkg installed, but brain is not in $HOME/.local/bin; $again."
 
   say "step 4 of 6: setting up your notes folder at $vault, up to a minute"
-  local name=${BRAIN_NAME:-} tty=${BRAIN_SETUP_TTY:-/dev/tty} me=()
-  # A brain set up here before keeps the name it was given, so it is not asked again.
+  local name=${BRAIN_NAME:-} tty=${BRAIN_SETUP_TTY:-/dev/tty} first=()
+  # A brain set up here before keeps the name it was given and the choices made since, so neither
+  # is asked or set again.
   if [ "$set_up" != "$vault" ]; then
     if ! named "$name"; then
       (: <"$tty") 2>/dev/null || stop "setup could not ask for your name; $again."
       exec 3<"$tty"
+      while ! named "$name"; do
+        ! pasted "$name" ||
+          say "That is the setup line, pasted twice, and not a name; it was not run again."
+        printf 'Type your name, as brain writes it on your notes, then press Return: '
+        read -r name <&3 || {
+          echo
+          stop "setup could not ask for your name; $again."
+        }
+      done
+      exec 3<&-
     fi
-    while ! named "$name"; do
-      [ -z "$name" ] ||
-        say "That is the setup line, pasted twice, and not a name; it was not run again."
-      printf 'Type your name, as brain writes it on your notes, then press Return: '
-      read -r name <&3 || stop "setup could not ask for your name; $again."
-    done
-    me=(--me "$name")
+    first=(--me="$name" --sessions off --memory off)
   fi
-  brain setup ${me[@]+"${me[@]}"} --vault "$vault" --usage off --sessions off --memory off \
-    >"$work/setup.log" 2>&1 </dev/null || {
+  say "brain sends omit one report a day of counts of its own use, never note text, titles, questions or paths. To turn that off: ~/.local/bin/brain usage off"
+  brain setup --vault "$vault" ${first[@]+"${first[@]}"} >"$work/setup.log" 2>&1 </dev/null || {
     sed 's/^/  /' "$work/setup.log" >&2
     stop "brain setup did not finish; what it said is above."
   }
 
-  local data="$HOME/Library/Application Support/nz.omit.brain"
   local mcpb="brain-$version.mcpb"
   say "step 5 of 6: connecting Claude Desktop, about 27 MB, shows nothing for up to two minutes"
   download "$mcpb" "$work/$mcpb" "$work/SHA256SUMS"
+  check_extension "$work/$mcpb"
   # Kept where Claude Desktop can still read it once the temp folder is gone.
   mkdir -p "$data"
   mv -f "$work/$mcpb" "$data/$mcpb"
   say "If Claude Desktop is not installed, get it from claude.com/download first, then $again."
   local opened=PASS
-  open "$data/$mcpb" </dev/null || opened=FAIL
+  open -b "$claude" "$data/$mcpb" </dev/null >/dev/null 2>&1 || opened=FAIL
   if [ "$opened" = PASS ]; then
     say "Claude Desktop now shows a window for brain. Click Install in that window. This one click is yours: no script can make it."
   fi
 
   say "step 6 of 6: checking brain, up to 30 seconds"
   status_json=
+  # Setup restarts only a daemon that is loaded, so one that was stopped, or never loaded, is
+  # started here when it is still not running after a few seconds.
   local tries=0
-  while [ "$tries" -lt 15 ]; do
+  while :; do
     status_json=$(brain status --json 2>/dev/null </dev/null || true)
     [ "$(field daemon)" = true ] && [ "$(field search_indexes_built)" = true ] && break
     tries=$((tries + 1))
+    if [ "$tries" = 3 ] && [ "$(field daemon)" != true ]; then
+      brain start >"$work/start.log" 2>&1 </dev/null || true
+    fi
+    [ "$tries" -lt 15 ] || break
     sleep 2
   done
   local failed=0 line
@@ -224,7 +303,7 @@ main() {
     stop "brain is not ready yet: each FAIL line above says what did not work; $again."
   say "Now in Claude Desktop, ask: what is in my brain?"
   say "Opening $ready in your browser, so the setup page shows that brain is ready."
-  open "$ready" </dev/null >/dev/null 2>&1 || true
+  open -g "$ready" </dev/null >/dev/null 2>&1 || true
 }
 
 main "$@"

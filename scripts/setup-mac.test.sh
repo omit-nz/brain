@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests for setup-mac.sh with every macOS command it runs stubbed on PATH: uname, sysctl, sw_vers,
 # curl (serving a fake release from a folder), pkgutil, installer (which drops a stub brain where
-# brain.pkg puts the real one), open and sleep, and a sudo that only records it was called. No
-# network, and it runs on Linux as well as on a Mac. The script runs under the bash running this
+# brain.pkg puts the real one), open, sleep, osascript (running the script's JavaScript with node)
+# and a sudo that only records it was called. The extension is a real zip, read with unzip, and
+# needs zip to make. No network, and it runs on Linux as well as on a Mac. The script runs under the bash running this
 # test, so `/bin/bash setup-mac.test.sh` on a Mac tries the bash 3.2 that `curl | bash` gets there.
 #
 # Usage: setup-mac.test.sh
@@ -26,8 +27,8 @@ setup() {
   box=$(mktemp -d)
   mkdir -p "$box/bin" "$box/home" "$box/tmp" "$box/release"
   echo "a package $version" >"$box/release/brain.pkg"
-  echo "an extension $version" >"$box/release/$mcpb"
-  (cd "$box/release" && { sha brain.pkg; sha "$mcpb"; } >SHA256SUMS)
+  # The manifest the tag holds, which the script fetches to check the extension's against.
+  cp "$here/../mcpb/manifest.json" "$box/release/manifest.json"
 
   cat >"$box/bin/curl" <<'EOF'
 #!/usr/bin/env bash
@@ -60,6 +61,7 @@ echo "$ARM"
 EOF
   cat >"$box/bin/sw_vers" <<'EOF'
 #!/usr/bin/env bash
+[ "$MACOS" = fails ] && exit 1
 echo "$MACOS"
 EOF
   cat >"$box/bin/pkgutil" <<'EOF'
@@ -70,6 +72,16 @@ if [ "$SIGNATURE" = good ]; then
   echo "   Status: signed by a developer certificate issued by Apple for distribution"
   echo "   Notarization: trusted by the Apple notary service"
   echo "   1. Developer ID Installer: Example Signer (5BCNYRT23U)"
+  exit 0
+fi
+if [ "$SIGNATURE" = inname ] || [ "$SIGNATURE" = unnotarised ]; then
+  echo "   Status: signed by a developer certificate issued by Apple for distribution"
+  if [ "$SIGNATURE" = inname ]; then
+    echo "   Notarization: trusted by the Apple notary service"
+    echo "   1. Developer ID Installer: Copy (5BCNYRT23U) Of (ZZZZZZZZZZ)"
+  else
+    echo "   1. Developer ID Installer: Example Signer (5BCNYRT23U)"
+  fi
   exit 0
 fi
 if [ "$SIGNATURE" = other ]; then
@@ -96,10 +108,14 @@ echo "ran brain $*" >>"$LOG"
 config="$HOME/Library/Application Support/nz.omit.brain/config.toml"
 case "$1" in
   --version) echo "brain $version_said (protocol 1)" ;;
+  start)
+    [ "$START" = works ] || exit 1
+    touch "$HOME/.daemon-started"
+    ;;
   setup)
     me=
     while [ $# -gt 0 ]; do
-      case "$1" in --vault) vault=$2; shift ;; --me) me=$2; shift ;; esac
+      case "$1" in --vault) vault=$2; shift ;; --me=*) me=${1#--me=} ;; esac
       shift
     done
     # As brain does: a name given, or the one set up before.
@@ -115,9 +131,11 @@ case "$1" in
     ;;
   status)
     [ -f "$config" ] || exit 1
+    daemon=$STATUS_DAEMON
+    [ ! -f "$HOME/.daemon-started" ] || daemon=true
     cat <<JSON
 {
-  "daemon": $STATUS_DAEMON,
+  "daemon": $daemon,
   "notes": 0,
   "search_indexes_built": $STATUS_INDEX,
   "vault": "$HOME/brain",
@@ -128,28 +146,67 @@ JSON
 esac
 EOF
   sed -i.bak "s/\$version_said/$version/" "$box/brain" && rm "$box/brain.bak"
+  chmod +x "$box/brain"
+  pack
   cat >"$box/bin/open" <<'EOF'
 #!/usr/bin/env bash
 echo "ran open $*" >>"$LOG"
-case "$1" in
-  https://*) [ "$OPEN_PAGE" = works ] ;;
-  *)
-    [ "$OPEN_MCPB" = works ] || exit 1
-    echo "$1" >"$OPENED"
-    cp "$1" "$OPENED.file"
+case "$*" in
+  "-g https://"*) [ "$OPEN_PAGE" = works ] ;;
+  "-b com.anthropic.claudefordesktop "*)
+    [ "$OPEN_MCPB" = works ] || { echo "Unable to find application" >&2; exit 1; }
+    echo "$3" >"$OPENED"
+    cp "$3" "$OPENED.file"
     ;;
+  *) exit 1 ;;
 esac
+EOF
+  # osascript's JavaScript, run by node: the script's own code, in a run(argv) osascript calls.
+  cat >"$box/bin/osascript" <<'EOF'
+#!/usr/bin/env bash
+[ "$1 $2 $3" = "-l JavaScript -e" ] || exit 1
+js=$4
+shift 4
+node -e "$js
+const out = run(process.argv.slice(1));
+if (out !== undefined) console.log(out);" -- "$@"
 EOF
   cat >"$box/bin/sudo" <<'EOF'
 #!/usr/bin/env bash
 echo "ran sudo $*" >>"$LOG"
 exit 1
 EOF
-  printf '#!/bin/sh\n' >"$box/bin/sleep"
+  printf '#!/bin/sh\necho "ran sleep $*" >>"$LOG"\n' >"$box/bin/sleep"
   chmod +x "$box/bin/"* "$box/brain"
   ARCH=arm64 ARM=1 MACOS=26.0 SIGNATURE=good STATUS_DAEMON=true STATUS_INDEX=true
-  OPEN_PAGE=works OPEN_MCPB=works STALL=0 NAME="Test Person"
+  OPEN_PAGE=works OPEN_MCPB=works STALL=0 NAME="Test Person" START=works
   : >"$box/tty"
+}
+
+# The release's extension, as the release job packs it: the stub brain as its server, and the
+# tag's manifest with its version set, written as jq writes it. `pack <server> <manifest> <extra>`
+# packs another server, manifest or one more file instead, and the sums follow.
+pack() {
+  local ext="$box/ext"
+  rm -rf "$ext" "$box/release/$mcpb"
+  mkdir -p "$ext/server"
+  cp "${1:-$box/brain}" "$ext/server/brain"
+  echo "licence" >"$ext/LICENSE"
+  echo "notice" >"$ext/NOTICE"
+  echo "icon" >"$ext/icon.png"
+  [ -z "${3:-}" ] || echo "more" >"$ext/$3"
+  if [ -n "${2:-}" ]; then
+    cp "$2" "$ext/manifest.json"
+  else
+    sed -e "s/\"version\": \"0.0.0\"/\"version\": \"$version\"/" \
+      -e 's/"args": \[\(.*\)\]/"args": [\
+        \1\
+      ]/' -e 's/"platforms": \["darwin"\]/"platforms": [\
+      "darwin"\
+    ]/' "$here/../mcpb/manifest.json" >"$ext/manifest.json"
+  fi
+  (cd "$ext" && zip -qr -X "$box/release/$mcpb" .)
+  (cd "$box/release" && { sha brain.pkg; sha "$mcpb"; } >SHA256SUMS)
 }
 
 # A brain installed before this run: version $1, set up over notes at $2 if one is given.
@@ -167,11 +224,19 @@ installed() {
 
 run_setup() {
   set +e
-  PATH="$box/bin:$PATH" HOME="$box/home" TMPDIR="$box/tmp" LOG="$box/all" RELEASE="$box/release" \
-    OPENED="$box/opened" ARCH="$ARCH" ARM="$ARM" MACOS="$MACOS" SIGNATURE="$SIGNATURE" \
-    STATUS_DAEMON="$STATUS_DAEMON" STATUS_INDEX="$STATUS_INDEX" BRAIN_NAME="$NAME" \
-    BRAIN_SETUP_TTY="$box/tty" OPEN_PAGE="$OPEN_PAGE" OPEN_MCPB="$OPEN_MCPB" STALL="$STALL" \
-    "$BASH" "$here/setup-mac.sh" "$@" >>"$box/all" 2>&1 </dev/null
+  local env=(PATH="$box/bin:$PATH" HOME="$box/home" TMPDIR="$box/tmp" LOG="$box/all"
+    RELEASE="$box/release" OPENED="$box/opened" ARCH="$ARCH" ARM="$ARM" MACOS="$MACOS"
+    SIGNATURE="$SIGNATURE" STATUS_DAEMON="$STATUS_DAEMON" STATUS_INDEX="$STATUS_INDEX"
+    BRAIN_NAME="$NAME" BRAIN_SETUP_TTY="$box/tty" OPEN_PAGE="$OPEN_PAGE" OPEN_MCPB="$OPEN_MCPB"
+    STALL="$STALL" START="$START")
+  if [ "${PIPED:-}" = 1 ]; then
+    # As the docs line runs it: the script is bash's standard input, through a pipe, as curl
+    # gives it, and not a redirect.
+    # shellcheck disable=SC2002
+    cat "$here/setup-mac.sh" | env "${env[@]}" "$BASH" -s -- "$@" >>"$box/all" 2>&1
+  else
+    env "${env[@]}" "$BASH" "$here/setup-mac.sh" "$@" >>"$box/all" 2>&1 </dev/null
+  fi
   status=$?
   set -e
 }
@@ -188,7 +253,7 @@ check() {
 # The first line of the run holding $1, or 0 when none does.
 line_of() {
   local n
-  n=$(grep -nF -- "$1" "$box/all" | head -1 | cut -d: -f1)
+  n=$(grep -nF -- "$1" "$box/all" | head -1 | cut -d: -f1 || true)
   echo "${n:-0}"
 }
 
@@ -212,7 +277,7 @@ sets_up_a_new_mac() {
   setup
   run_setup "$version"
   check "$t" '[ "$status" = 0 ]'
-  check "$t" "grep -qF 'ran brain setup --me Test Person --vault $box/home/brain --usage off --sessions off --memory off' '$box/all'"
+  check "$t" "grep -qx 'ran brain setup --vault $box/home/brain --me=Test Person --sessions off --memory off' '$box/all'"
   check "$t" "grep -qx 'PASS daemon running' '$box/all'"
   check "$t" "grep -qx 'PASS index built' '$box/all'"
   check "$t" "grep -qx 'PASS notes folder $box/home/brain' '$box/all'"
@@ -260,6 +325,13 @@ refuses_intel_mac() {
   check "$t" '[ "$status" != 0 ]'
   nothing_ran "$t"
   says_one_sentence "$t"
+  # A sw_vers that fails reaches the sentence written for it.
+  rm -rf "$box"
+  setup
+  MACOS=fails
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -qx 'This Mac did not say which macOS it runs, and brain needs macOS 13 or later.' '$box/all'"
 }
 
 refuses_a_bad_checksum() {
@@ -349,7 +421,7 @@ says_each_step_before_it_starts() {
     "ran brain setup"
     "step 5 of 6: "
     "ran curl --proto =https"
-    "ran open"
+    "ran open -b"
     "step 6 of 6: "
     "ran brain status"
   )
@@ -366,10 +438,14 @@ says_each_step_before_it_starts() {
 exits_nonzero_when_status_fails() {
   local t=${FUNCNAME[0]}
   setup
-  STATUS_DAEMON=false
+  STATUS_DAEMON=false START=fails
   run_setup "$version"
   check "$t" '[ "$status" != 0 ]'
   check "$t" "grep -qx 'FAIL daemon running' '$box/all'"
+  # Fifteen reads two seconds apart, and no wait after the last.
+  check "$t" "[ \"\$(grep -c '^ran brain status' '$box/all')\" = 15 ]"
+  check "$t" "[ \"\$(grep -c '^ran sleep' '$box/all')\" = 14 ]"
+  check "$t" "[ \"\$(tail -n 1 '$box/all')\" != 'ran sleep 2' ]"
   check "$t" "grep -qx 'PASS index built' '$box/all'"
   check "$t" "! grep -q 'what is in my brain' '$box/all'"
   check "$t" "[ -z \"\$(ls -A '$box/tmp')\" ]"
@@ -380,7 +456,7 @@ opens_the_mcpb_last() {
   setup
   run_setup "$version"
   check "$t" '[ "$status" = 0 ]'
-  check "$t" "[ \"\$(grep -c '^ran open .*\\.mcpb\$' '$box/all')\" = 1 ]"
+  check "$t" "[ \"\$(grep -c '^ran open -b com.anthropic.claudefordesktop .*\\.mcpb\$' '$box/all')\" = 1 ]"
   # After the open, only the check reads; nothing else runs.
   check "$t" "! sed -n \"\$(line_of 'ran open'),\\\$p\" '$box/all' | grep '^ran ' | grep -v '^ran open\\|^ran brain status' | grep -q ."
   check "$t" "[ \"\$(line_of 'ran installer')\" -lt \"\$(line_of 'ran open')\" ]"
@@ -399,8 +475,8 @@ opens_the_ready_page_when_every_check_passes() {
   run_setup "$version"
   check "$t" '[ "$status" = 0 ]'
   # The exact address, once, and the last thing the run does, after every line it prints.
-  check "$t" "[ \"\$(grep -c '^ran open https://' '$box/all')\" = 1 ]"
-  check "$t" "[ \"\$(tail -n 1 '$box/all')\" = 'ran open $ready' ]"
+  check "$t" "[ \"\$(grep -c '^ran open -g https://' '$box/all')\" = 1 ]"
+  check "$t" "[ \"\$(tail -n 1 '$box/all')\" = 'ran open -g $ready' ]"
   check "$t" "[ \"\$(tail -n 2 '$box/all' | head -n 1)\" = 'Opening $ready in your browser, so the setup page shows that brain is ready.' ]"
   check "$t" "[ \"\$(tail -n 3 '$box/all' | head -n 1)\" = 'Now in Claude Desktop, ask: what is in my brain?' ]"
   # Fixed: no version, name or path in it, and none in the script's own address.
@@ -411,11 +487,11 @@ opens_no_page_when_a_check_fails() {
   local t=${FUNCNAME[0]} failing
   for failing in daemon extension; do
     setup
-    case "$failing" in daemon) STATUS_DAEMON=false ;; extension) OPEN_MCPB=fails ;; esac
+    case "$failing" in daemon) STATUS_DAEMON=false START=fails ;; extension) OPEN_MCPB=fails ;; esac
     run_setup "$version"
     check "$t" '[ "$status" != 0 ]'
     check "$t" "grep -q '^FAIL ' '$box/all'"
-    check "$t" "! grep -q '^ran open https://' '$box/all'"
+    check "$t" "! grep -q '^ran open -g' '$box/all'"
     check "$t" "! grep -q 'brain.omit.nz' '$box/all'"
     rm -rf "$box"
   done
@@ -429,7 +505,7 @@ a_page_that_does_not_open_is_no_failure() {
   run_setup "$version"
   check "$t" '[ "$status" = 0 ]'
   check "$t" "grep -qx 'PASS brain $version' '$box/all'"
-  check "$t" "grep -qx 'ran open $ready' '$box/all'"
+  check "$t" "grep -qx 'ran open -g $ready' '$box/all'"
   check "$t" "! grep -q '^FAIL\\|could not\\|did not' '$box/all'"
 }
 
@@ -448,7 +524,7 @@ a_second_run_passes_and_asks_no_name_again() {
   run_setup "$version"
   check "$t" '[ "$status" = 0 ]'
   check "$t" "! grep -q 'Type your name' '$box/all'"
-  check "$t" "grep -qF 'ran brain setup --vault $box/home/brain --usage off' '$box/all'"
+  check "$t" "grep -qx 'ran brain setup --vault $box/home/brain' '$box/all'"
   check "$t" "grep -qx 'PASS Claude Desktop opened the extension' '$box/all'"
 }
 
@@ -462,8 +538,8 @@ a_second_paste_is_not_taken_for_a_name() {
   run_setup "$version"
   check "$t" '[ "$status" = 0 ]'
   check "$t" "grep -q 'That is the setup line, pasted twice, and not a name' '$box/all'"
-  check "$t" "grep -qF 'ran brain setup --me Test Person --vault' '$box/all'"
-  check "$t" "! grep -q 'ran brain setup --me curl' '$box/all'"
+  check "$t" "grep -qF 'ran brain setup --vault $box/home/brain --me=Test Person ' '$box/all'"
+  check "$t" "! grep -q 'ran brain setup.*--me=curl' '$box/all'"
 }
 
 # A run that stopped inside `brain setup` leaves ~/brain holding brain's own empty folders and no
@@ -538,6 +614,227 @@ the_example_is_named_once() {
   check "$t" "grep -qx 'example=$version' '$here/setup-mac.sh'"
 }
 
+usage_line='brain sends omit one report a day of counts of its own use, never note text, titles, questions or paths. To turn that off: ~/.local/bin/brain usage off'
+
+usage_is_never_passed_and_is_said() {
+  local t=${FUNCNAME[0]}
+  setup
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "! grep -q -- '--usage' '$box/all'"
+  check "$t" "! grep -q -- '--usage' '$here/setup-mac.sh'"
+  check "$t" "[ \"\$(line_of \"\$usage_line\")\" -gt 0 ]"
+  check "$t" "[ \"\$(line_of \"\$usage_line\")\" -lt \"\$(line_of 'ran brain setup')\" ]"
+  check "$t" "grep -qF 'never note text, titles, questions or paths' '$here/../docs/install.md'"
+  check "$t" "! grep -q 'with usage counts' '$here/../docs/install.md'"
+}
+
+# A brain set up at ~/brain before, as an upgrade or a second paste finds it: its name and the
+# choices made since are not set again.
+a_second_run_keeps_their_choices() {
+  local t=${FUNCNAME[0]}
+  setup
+  installed 0.12.1 "$box/home/brain"
+  mkdir -p "$box/home/brain"
+  printf 'id = "x"\nmade = true\n' >"$box/home/brain/.brain"
+  NAME=
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "grep -qx 'ran brain setup --vault $box/home/brain' '$box/all'"
+  check "$t" "! grep -q -- '--sessions\\|--memory\\|--me' '$box/all'"
+}
+
+# The config is the one source of where the notes are; one it cannot read is left as it is.
+an_unreadable_setup_is_left_as_it_is() {
+  local t=${FUNCNAME[0]} text
+  for text in 'not toml at all' "[usage]\nvault = \"$box/home/brain\"" "vault = 'literal'" ''; do
+    setup
+    installed "$version"
+    local config="$box/home/Library/Application Support/nz.omit.brain/config.toml"
+    printf '%b\n' "$text" >"$config"
+    cp "$config" "$box/before"
+    run_setup "$version"
+    check "$t" '[ "$status" != 0 ]'
+    check "$t" "grep -q 'already set up on this Mac, but its config at .* could not be read' '$box/all'"
+    check "$t" "! grep -q '^ran curl\\|^ran installer\\|^ran brain setup' '$box/all'"
+    check "$t" "cmp -s '$config' '$box/before'"
+    check "$t" "[ ! -e '$box/home/brain' ]"
+    rm -rf "$box"
+  done
+  setup
+}
+
+# No brain program to ask, as after a removed install or a broken one: the config still says.
+a_missing_program_with_other_notes_is_left_as_it_is() {
+  local t=${FUNCNAME[0]}
+  setup
+  installed "$version" /elsewhere/notes
+  rm "$box/home/.local/bin/brain"
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -q 'already set up on this Mac with its notes at /elsewhere/notes' '$box/all'"
+  check "$t" "! grep -q '^ran ' '$box/all'"
+  check "$t" "[ ! -e '$box/home/brain' ]"
+}
+
+# Setup restarts only a daemon that is loaded; one that was stopped is started.
+a_stopped_daemon_is_started() {
+  local t=${FUNCNAME[0]}
+  setup
+  STATUS_DAEMON=false
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "[ \"\$(grep -c '^ran brain start' '$box/all')\" = 1 ]"
+  check "$t" "grep -qx 'PASS daemon running' '$box/all'"
+  # One that runs is left alone.
+  rm -rf "$box"
+  setup
+  run_setup "$version"
+  check "$t" "! grep -q '^ran brain start' '$box/all'"
+}
+
+refuses_a_signer_that_only_holds_the_team_in_its_name() {
+  local t=${FUNCNAME[0]}
+  setup
+  SIGNATURE=inname
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -q 'does not carry the signature' '$box/all'"
+  nothing_installed "$t"
+}
+
+refuses_a_package_that_is_not_notarised() {
+  local t=${FUNCNAME[0]}
+  setup
+  SIGNATURE=unnotarised
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -qx 'brain.pkg is not notarised by Apple, so nothing was installed.' '$box/all'"
+  nothing_installed "$t"
+}
+
+# Checked before it is opened, against more than SHA256SUMS, which comes from the same place.
+refuses_an_extension_with_another_program() {
+  local t=${FUNCNAME[0]} other
+  setup
+  printf '#!/bin/sh\necho another\n' >"$box/another"
+  pack "$box/another"
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -qx '$mcpb is not the extension brain $version releases, as its program is not the brain just installed, so it was not opened; paste the same line again in Terminal on this Mac.' '$box/all'"
+  check "$t" "! grep -q '^ran open' '$box/all'"
+  # One more file, of any kind, is refused the same way.
+  rm -rf "$box"
+  setup
+  pack "" "" run.sh
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -q 'as it holds other files than a release packs, so it was not opened' '$box/all'"
+  check "$t" "! grep -q '^ran open' '$box/all'"
+}
+
+refuses_an_extension_with_another_manifest() {
+  local t=${FUNCNAME[0]}
+  setup
+  sed -e "s/\"0.0.0\"/\"$version\"/" -e 's/"--hand-over"/"--hand-over", "--as=someone"/' \
+    "$here/../mcpb/manifest.json" >"$box/manifest"
+  pack "" "$box/manifest"
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -q 'as its manifest is not the one brain $version was tagged with, so it was not opened' '$box/all'"
+  check "$t" "! grep -q '^ran open' '$box/all'"
+  # The tag's own, with only its version set, written another way, passes.
+  rm -rf "$box"
+  setup
+  sed "s/\"0.0.0\"/\"$version\"/" "$here/../mcpb/manifest.json" | tr -d '\n' >"$box/manifest"
+  pack "" "$box/manifest"
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+}
+
+# The ready page opens without taking the front, so Claude's Install window is not covered.
+the_ready_page_stays_behind() {
+  local t=${FUNCNAME[0]}
+  setup
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "grep -qx 'ran open -g $ready' '$box/all'"
+  check "$t" "! grep -q '^ran open https://' '$box/all'"
+}
+
+refuses_a_version_that_is_not_three_numbers() {
+  local t=${FUNCNAME[0]} bad
+  for bad in 0.14a.0 0.14.0-rc.1 0.14 1.2.3.4 "0.14.0 " 0.14.0+build; do
+    setup
+    run_setup "$bad"
+    check "$t" '[ "$status" != 0 ]'
+    nothing_ran "$t"
+    check "$t" "grep -q 'is not a brain version' '$box/all'"
+    rm -rf "$box"
+  done
+  setup
+}
+
+refuses_an_empty_obsidian_folder() {
+  local t=${FUNCNAME[0]}
+  setup
+  mkdir -p "$box/home/brain/.obsidian"
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -q 'brain did not make' '$box/all'"
+  check "$t" "! grep -q '^ran ' '$box/all'"
+  # A .brain that is a link, to a mark that says made, is not brain's own either.
+  rm -rf "$box"
+  setup
+  mkdir -p "$box/home/brain"
+  printf 'id = "x"\nmade = true\n' >"$box/mark"
+  ln -s "$box/mark" "$box/home/brain/.brain"
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -q 'brain did not make' '$box/all'"
+  # A folder brain made and the person opened in Obsidian since is still brain's.
+  rm -rf "$box"
+  setup
+  mkdir -p "$box/home/brain/.obsidian"
+  printf 'id = "x"\nmade = true\n' >"$box/home/brain/.brain"
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+}
+
+a_blank_name_is_asked_again() {
+  local t=${FUNCNAME[0]}
+  setup
+  NAME=
+  printf '   \nTest Person\n' >"$box/tty"
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "[ \"\$(grep -o 'Type your name' '$box/all' | grep -c .)\" = 2 ]"
+  check "$t" "! grep -q 'setup line' '$box/all'"
+  check "$t" "grep -qF -- '--me=Test Person ' '$box/all'"
+  # Out of input with no name: the refusal starts on its own line.
+  rm -rf "$box"
+  setup
+  NAME=
+  printf '  \n' >"$box/tty"
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -qx 'setup could not ask for your name; paste the same line again in Terminal on this Mac.' '$box/all'"
+  check "$t" "! grep -q '^ran brain setup' '$box/all'"
+}
+
+runs_through_a_pipe() {
+  local t=${FUNCNAME[0]}
+  setup
+  # The name comes from the terminal: under a pipe, standard input is the script itself.
+  NAME=
+  printf 'Test Person\n' >"$box/tty"
+  PIPED=1 run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "grep -qF -- '--me=Test Person ' '$box/all'"
+  check "$t" "grep -qx 'PASS brain $version' '$box/all'"
+  check "$t" "grep -qx 'PASS Claude Desktop opened the extension' '$box/all'"
+}
+
 for t in sets_up_a_new_mac refuses_without_a_version refuses_intel_mac refuses_a_bad_checksum \
   refuses_a_bad_signature never_uses_sudo stops_on_a_notes_folder_brain_did_not_make \
   says_each_step_before_it_starts exits_nonzero_when_status_fails opens_the_mcpb_last \
@@ -546,7 +843,13 @@ for t in sets_up_a_new_mac refuses_without_a_version refuses_intel_mac refuses_a
   a_second_paste_is_not_taken_for_a_name a_half_made_notes_folder_is_taken_again \
   a_newer_brain_is_left_as_it_is an_older_brain_is_brought_up_to_this_version \
   a_brain_set_up_over_other_notes_is_left_as_it_is a_stalled_download_gives_up_and_says_so \
-  the_example_is_named_once; do
+  the_example_is_named_once usage_is_never_passed_and_is_said a_second_run_keeps_their_choices \
+  an_unreadable_setup_is_left_as_it_is a_missing_program_with_other_notes_is_left_as_it_is \
+  a_stopped_daemon_is_started refuses_a_signer_that_only_holds_the_team_in_its_name \
+  refuses_a_package_that_is_not_notarised refuses_an_extension_with_another_program \
+  refuses_an_extension_with_another_manifest the_ready_page_stays_behind \
+  refuses_a_version_that_is_not_three_numbers refuses_an_empty_obsidian_folder \
+  a_blank_name_is_asked_again runs_through_a_pipe; do
   this_failed=0
   "$t"
   [ "$this_failed" = 0 ] && echo "ok $t"
