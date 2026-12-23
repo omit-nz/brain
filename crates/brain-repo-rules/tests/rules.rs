@@ -1038,7 +1038,10 @@ fn writing_work(files: &[(PathBuf, String)]) -> Vec<String> {
     let writes = |text: &str| {
         // An escape in a string literal is a space in its SQL, and `{}`, `{:}` or `{:?}` stands
         // for a name.
-        let text = text.replace("\\n", " ").replace("\\t", " ");
+        let text = text
+            .replace("\\n", " ")
+            .replace("\\t", " ")
+            .replace("\\r", " ");
         let text = text.replace("{}", "{name}").replace("{:}", "{name}");
         let text = text.replace("{:?}", "{name}").replace('.', " . ");
         let text = text.to_lowercase();
@@ -1104,6 +1107,7 @@ fn only_the_work_applier_writes_work_tables() {
         "conn.execute_batch(\"DELETE FROM notes;UPDATE work_nodes SET state = 'done'\")",
         "conn.execute(\"UPDATE\\nwork_nodes SET state = 'done'\", [])",
         "conn.execute(\"UPDATE\\twork_nodes SET state = 'done'\", [])",
+        "conn.execute(\"UPDATE\\rwork_nodes SET state = 'done'\", [])",
         "conn.execute(\"UPDATE cache.work_nodes SET state = 'done'\", [])",
         "conn.execute(&format!(\"DELETE FROM {schema}.work_nodes\"), [])",
         "conn.execute(&format!(\"DELETE FROM {}.work_nodes\", schema), [])",
@@ -1242,7 +1246,10 @@ fn reading_extensions(files: &[(PathBuf, String)]) -> Vec<String> {
         })
         .filter(|(_, text)| {
             let text = text.to_lowercase();
-            let text = text.replace("\\n", " ").replace("\\t", " ");
+            let text = text
+                .replace("\\n", " ")
+                .replace("\\t", " ")
+                .replace("\\r", " ");
             let text = unquoted_names(&text.replace("\\\"", "\""));
             let every_column = ["select", "returning"].iter().any(|list| {
                 let starts: Vec<usize> = names(&text, list).collect();
@@ -1326,6 +1333,10 @@ fn no_core_code_reads_extensions() {
             "crates/brain/src/q.rs",
             "\"SELECT id,\\t* FROM work_nodes\"",
         ),
+        (
+            "crates/brain/src/cr.rs",
+            "\"SELECT id,\\r* FROM work_nodes\"",
+        ),
         ("crates/brain/src/r.rs", "SELECT * FROM WORK_NODES"),
         (
             "crates/brain/src/s.rs",
@@ -1374,6 +1385,7 @@ fn no_core_code_reads_extensions() {
             "crates/brain/src/o.rs",
             "crates/brain/src/p.rs",
             "crates/brain/src/q.rs",
+            "crates/brain/src/cr.rs",
             "crates/brain/src/r.rs",
             "crates/brain/src/s.rs"
         ]
