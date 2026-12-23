@@ -2250,10 +2250,10 @@ fn share_folder(
         println!("{}", share::OFF);
         return Ok(());
     }
-    if let Some(failed) = share::last_failure(dirs)? {
+    let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    if let Some(failed) = share::last_failure(dirs, &asker)? {
         println!("{}", terminal(&failed));
     }
-    let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
     share::ask(
         dirs,
         &Vault::open(&config.vault)?,
@@ -2485,7 +2485,7 @@ fn status(
     lines.extend(notices.iter().map(|n| n.to_string()));
     lines.extend(aside_store_lines);
     // A store that cannot be read is named further down.
-    lines.extend(share::last_failure(dirs).ok().flatten());
+    lines.extend(share::last_failure(dirs, &asker).ok().flatten());
     lines.extend(mark);
     for (reason, n) in &s.skipped {
         lines.push(format!("skipped, {reason}: {n}"));

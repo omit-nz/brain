@@ -290,13 +290,20 @@ pub fn failed(why: &anyhow::Error) -> String {
     format!("{FAILED}{why:#}")
 }
 
-/// What to say of a last window that did not work.
-pub fn last_failure(dirs: &Dirs) -> anyhow::Result<Option<String>> {
+/// What to say to `asker` of a last window that did not work. Why it did not may name a folder, so
+/// only the person is told.
+pub fn last_failure(dirs: &Dirs, asker: &Asker) -> anyhow::Result<Option<String>> {
     let held = Store::open(&dirs.data)?.meta(RESULT)?;
     Ok(held
         .as_deref()
         .and_then(|r| r.strip_prefix(FAILED))
-        .map(|why| format!("the last window did not work: {why}")))
+        .map(|why| {
+            if asker.is_person() {
+                format!("the last window did not work: {why}")
+            } else {
+                "the last window did not work; `brain status` at your terminal says why".into()
+            }
+        }))
 }
 
 /// Stops sharing of every notes folder at once, with no window and no daemon, and drops a

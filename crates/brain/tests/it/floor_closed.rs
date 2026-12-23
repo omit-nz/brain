@@ -553,3 +553,21 @@ fn status_counts_copies_behind_or_archived_to_the_person_alone() {
     assert!(said(&person(&h, &["status"], "")).contains("behind its source"));
     assert!(!said(&piped(&h, &["status"])).contains("behind its source"));
 }
+
+#[test]
+fn how_the_last_window_failed_is_told_to_the_person_alone() {
+    let h = firm();
+    brain_index::store::Store::open(&h.home.path().join("data"))
+        .unwrap()
+        .set_meta("share.result", "failed: \"retainers\" is gone")
+        .unwrap();
+    for args in [&["share", "suppliers"][..], &["status"]] {
+        let below = said(&piped(&h, args));
+        assert!(
+            below.contains("the last window did not work;") && !below.contains("retainers"),
+            "{args:?}: {below}"
+        );
+        let all = said(&person(&h, args, ""));
+        assert!(all.contains("\"retainers\" is gone"), "{args:?}: {all}");
+    }
+}
