@@ -76,7 +76,8 @@ mod tests {
     /// Only a fixed https address opens: never a file, an app or another scheme.
     #[test]
     fn a_page_that_is_not_https_is_refused() {
-        let program = Path::new("/bin/true");
+        // On macOS as on Linux; macOS has no /bin/true.
+        let program = Path::new("/usr/bin/true");
         for page in [
             "http://brain.omit.nz/setup",
             "file:///etc/passwd",
