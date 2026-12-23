@@ -83,10 +83,10 @@ Searched and found nothing to reuse: there is no kanban, roadmap or critical-pat
 
 ## Shared write door (a reconciliation, not an open question)
 
-PR 369 and this spec both need a write door that makes a batch, checks versions and can undo. Two copies would drift, so there is one: PR 369's Q6 and Q7 as written, with one added column, `batches.seq`, which holds write order. Neither is built. What that means for this spec:
+PR 369 and this spec both need a write door that makes a batch, checks versions and can undo. Two copies would drift, so there is one: PR 369's Q6 and Q7 as written, with one added column, `batches.seq`, which holds write order, and one added rule, that an undo is not itself undone. Neither is built. What that means for this spec:
 
-- `batches`, `changes` (the only one of the two that carries `record_kind`), the writer rule and the guard table are 369's. `work` takes `record_kind = 'work'`; its verbs join 369's guard table (Q7: a verb not named is refused to agents); the repo rule that holds every write to `crm::write` is extended to the `work_*` tables, or an identical rule is added for them. The door's tables migrate where 369's plan puts them (the `store` namespace); this spec's `brain_work/0001` creates only `work_*`.
-- If 369's plan has not landed when this one starts, task 1 builds the Q6 slice to 369's text (batches, changes, the version check, undo, the writer rule) and the CRM plan deletes its copy. The outbox, requests and approver are not part of that slice. Phase 1 needs none of them, because Phase 1 has no guarded verb.
+- `batches`, `changes` (the only one of the two that carries `record_kind`), the writer rule and the guard table are 369's. `work` takes `record_kind = 'work'`; its verbs join 369's guard table (Q7: a verb not named is refused to agents); the door is `records::write` with an applier for each kind, and a repo rule holds every write to the `work_*` tables to brain-work's applier. The door's tables migrate where 369's plan puts them (the `store` namespace); this spec's `brain_work/0001` creates only `work_*`.
+- If 369's plan has not landed when this one starts, task 2 builds the Q6 slice to 369's text (batches, changes, the version check, undo, the writer rule) and the CRM plan deletes its copy. The outbox, requests and approver are not part of that slice. Phase 1 needs none of them, because Phase 1 has no guarded verb.
 - What this spec asks of PR 369: one paragraph saying the door serves more than the CRM and that `record_kind` also takes `work`. If it is not there when the door is built, the door is built to Q6's text as above.
 
 Not reused from 369: its Tasks non-goal stands for people's own to-dos, which stay notes. A work node is an owed outcome with a date or a place in a chain to one; the README says so.
@@ -166,7 +166,7 @@ CREATE TABLE ruling_links(                     -- made by 1b's migration, not by
   rule_note TEXT NOT NULL,                     -- the rule note's stable id, never a file stem
   node      TEXT NOT NULL REFERENCES work_nodes(id),
   PRIMARY KEY (rule_note, node)
-);
+) STRICT;
 ```
 
 - `serves`: this node is part of that one (a task serves a promise, or a larger task). `blocks`: this node must finish before that one starts. An outside wait is a node in an `external` pool, measured like any other (see decisions below).
@@ -256,7 +256,7 @@ An adapter writes through the same verbs and keeps its own data under `extension
 | 1a | `brain_work/0001` migration, the write door (shared), CLI and the read tool, invariant tests, `work open`, room-post clearing, `room post --replaces` and its overtaken mark | About 29 Dec: our build time, CI and the merges set it |
 | 1b | health function, backtest fixture, `work health`, the `ruling_links` table and its links with read-time staleness, the standing-promise refusal by `applies_to`, and the two interrupt posts (At risk flip, stale rule halting work) | Follows 1a, before 4 Jan |
 | 1c | the read-only view on the web host, with the who-owns-what list | 4 Jan as a static page written by `brain work show --html`; the host view follows once PR 395's host has merged and 1b is in |
-| 2 | editable view, tier intake, brief cards, the digest, guarded changes through requests, roadmap and build-pipeline adapters | 11 Jan for the editable view with four one-tap actions (approve a brief, defer 48 hours, mark blocked with a reason, add a standing rule); the rest after. Their model: approve adds `brief` (the card) and `approved_at` to the node in `0002`; defer moves `target_date` by 48 hours (the owner's own date, never `due`, which stays a guarded change); mark blocked is `work block`; add a standing rule writes a rule note and a `ruling_links` row |
+| 2 | editable view, tier intake, brief cards, the digest, guarded changes through requests, roadmap and build-pipeline adapters | 11 Jan for the editable view with four one-tap actions (approve a brief, defer 48 hours, mark blocked with a reason, add a standing rule); the rest after. Their model: approve adds `brief` (the card) and `approved_at` to the node in a later migration; defer moves `target_date` by 48 hours (the owner's own date, never `due`, which stays a guarded change); mark blocked is `work block`; add a standing rule writes a rule note and a `ruling_links` row |
 | 2b | a graph a team shares over brain's team sync | its own spec; no build date until team sync has one |
 | 3 | auto-tuning, passive human capacity, efficiency pass, opportunity nodes and momentum, calendar density | its own spec, after a spike on sparse human data |
 
