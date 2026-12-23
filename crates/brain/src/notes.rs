@@ -1,5 +1,6 @@
 //! Notes listed by date or folder, as `brain notes` and the `list_notes` tool both give them.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
@@ -253,7 +254,6 @@ fn mark<'a>(
 pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Result<Page> {
     let (from, to) = days(ask)?;
     let every = index.listed(today)?;
-    let mut all: Vec<&Listed> = every.iter().collect();
     let judge = |n: &Listed| {
         let path = Path::new(&n.path);
         seen(
@@ -262,6 +262,26 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
             |text| n.is_of(text),
         )
     };
+    page_of(&every, (from, to), ask, judge, |n| index.was_tagged(n.note))
+}
+
+/// The page `ask` asks for of the rows `every`, with each path judged once, so that a file changed
+/// meanwhile is not named in one place and held back in another.
+fn page_of<'a>(
+    every: &'a [Listed],
+    (from, to): (Option<Date>, Option<Date>),
+    ask: &Ask,
+    judge: impl Fn(&Listed) -> Seen,
+    was_tagged: impl Fn(&Listed) -> anyhow::Result<bool>,
+) -> anyhow::Result<Page> {
+    let judged: RefCell<HashMap<&str, Seen>> = RefCell::default();
+    let judge = |n: &'a Listed| {
+        *judged
+            .borrow_mut()
+            .entry(n.path.as_str())
+            .or_insert_with(|| judge(n))
+    };
+    let mut all: Vec<&Listed> = every.iter().collect();
     if let Some(asked) = &ask.folder {
         // No name, or a rooted one, is no folder of the vault, and both would read as all of it.
         // Judged with the separators `normalise` reads, and before it, since it looks a rooted
@@ -297,7 +317,7 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
     for note in named {
         let by = note.overtakers.iter().filter_map(|by| at.get(by.as_str()));
         notes.push(Line {
-            overtaken_by: mark(by.copied(), judge, |n| index.was_tagged(n.note))?,
+            overtaken_by: mark(by.copied(), judge, &was_tagged)?,
             note: note.clone(),
         });
     }
@@ -324,6 +344,53 @@ mod tests {
             Seen::Gone,
             "a link"
         );
+    }
+
+    /// `b.md` changes as the list is made: it may be named at the first look and not at a second.
+    #[test]
+    fn a_note_that_changes_meanwhile_is_judged_once() {
+        let day = jiff::civil::date(2026, 12, 1);
+        let row = |path: &str, overtakers: &[&str]| Listed {
+            note: uuid::Uuid::nil(),
+            path: path.into(),
+            title: "t".into(),
+            said: Some(day),
+            first_seen: day,
+            hash: [0; 32],
+            overtakers: overtakers.iter().map(|by| by.to_string()).collect(),
+        };
+        let every = [
+            row("b.md", &[]),
+            row("a.md", &["b.md"]),
+            row("c.md", &["b.md"]),
+        ];
+        let looks = std::cell::Cell::new(0);
+        let judge = |n: &Listed| {
+            if n.path != "b.md" {
+                return Seen::Named;
+            }
+            looks.set(looks.get() + 1);
+            if looks.get() == 1 {
+                Seen::Named
+            } else {
+                Seen::Tagged
+            }
+        };
+        let ask = Ask {
+            from: None,
+            to: None,
+            month: None,
+            folder: None,
+            limit: None,
+        };
+        let page = page_of(&every, (None, None), &ask, judge, |_| Ok(false)).unwrap();
+        let marks: Vec<_> = page
+            .notes
+            .iter()
+            .map(|n| n.overtaken_by.as_deref())
+            .collect();
+        assert_eq!(marks, [None, Some("b.md"), Some("b.md")]);
+        assert_eq!(looks.get(), 1);
     }
 
     #[test]
