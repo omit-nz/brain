@@ -6,13 +6,6 @@ use brain_platform::gui::Entry;
 
 use crate::Brain;
 
-enum Screen {
-    Off,
-    Recording,
-    Paused(String),
-    Unknown,
-}
-
 /// The command a mark runs, from the menu or the shortcut.
 pub(crate) const MARK: &str = "screen mark";
 
@@ -65,6 +58,15 @@ fn valued(value: &str, command: &str) -> Entry {
     }
 }
 
+/// Whether a line of `menu`, or of a menu in it, runs `args`.
+pub(crate) fn offers(menu: &[Entry], args: &[String]) -> bool {
+    menu.iter().any(|entry| match entry {
+        Entry::Item { args: runs, .. } | Entry::Check { args: runs, .. } => runs == args,
+        Entry::Sub { entries, .. } => offers(entries, args),
+        Entry::Text(_) | Entry::Separator => false,
+    })
+}
+
 impl<B: Brain> Controller<B> {
     pub fn new(brain: B) -> Controller<B> {
         let login = true.into();
@@ -90,11 +92,13 @@ impl<B: Brain> Controller<B> {
     }
 
     pub fn menu(&self) -> Vec<Entry> {
-        match self.screen() {
-            Screen::Off => self.under(vec![item("Turn on screen context...", "screen on")]),
-            Screen::Unknown => self.unread(),
-            Screen::Recording => self.under(self.on(None)),
-            Screen::Paused(until) => self.under(self.on(Some(until))),
+        let said = self.lines("screen state");
+        let state = said.first().map_or("", String::as_str);
+        match (state, state.strip_prefix("paused until ")) {
+            ("off", _) => self.under(vec![item("Turn on screen context...", "screen on")]),
+            ("on", _) => self.under(self.on(None)),
+            (_, Some(until)) => self.under(self.on(Some(until))),
+            _ => self.unread(),
         }
     }
 
@@ -128,20 +132,8 @@ impl<B: Brain> Controller<B> {
             .collect()
     }
 
-    fn screen(&self) -> Screen {
-        match self.lines("screen state").first().map(String::as_str) {
-            Some("on") => Screen::Recording,
-            Some("off") => Screen::Off,
-            Some(line) => match line.strip_prefix("paused until ") {
-                Some(until) => Screen::Paused(until.into()),
-                None => Screen::Unknown,
-            },
-            None => Screen::Unknown,
-        }
-    }
-
-    fn on(&self, paused: Option<String>) -> Vec<Entry> {
-        let mut menu = match &paused {
+    fn on(&self, paused: Option<&str>) -> Vec<Entry> {
+        let mut menu = match paused {
             None => vec![Entry::Text("Screen context is recording".into())],
             Some(until) => vec![
                 Entry::Text(format!("Screen context is paused until {until}")),
