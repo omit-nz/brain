@@ -240,9 +240,10 @@ impl Store {
     /// was right. The time up to now is kept as taken back, so no reading places in it again,
     /// and time still to come is read as it happens. A segment from before the range that reaches
     /// into it is ended at its start, after the cut, and placed, so its time before the range
-    /// stays counted even if undecided; one still open ends earlier at brain's own next segment
-    /// or `OPEN_LONGEST_S` after its start, and is left when it began by now and the range has
-    /// not begun; a moved row `countable` refuses goes.
+    /// stays counted even if undecided, or by a full placing owed when its signals cannot be
+    /// read, since a delete needs nothing they say; one still open ends earlier at brain's own
+    /// next segment or `OPEN_LONGEST_S` after its start, and is left when it began by now and the
+    /// range has not begun; a moved row `countable` refuses goes.
     /// Time after the range of a segment that reaches past it is lost from the store, as is a
     /// still open one's up to its next close. The store is held first, so a close placing
     /// meanwhile is waited for and its spans are found, and a failure in the record leaves the
@@ -294,7 +295,7 @@ impl Store {
             to.hours.forget_here(ms.0, ms.1, now_ms)?;
             for &id in &kept {
                 let seg = self.closed(id)?.context("the segment just ended")?;
-                hours::placed(to, id, &seg, now_ms)?;
+                hours::placed_or_owed(to, id, &seg, now_ms)?;
             }
             Ok(())
         })?;

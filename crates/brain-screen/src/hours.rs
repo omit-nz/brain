@@ -4,6 +4,7 @@
 //! its key held one. A span holds a client, a rule, the kind of app and times: never a title, an
 //! address or an app's id.
 
+use std::cell::Cell;
 use std::thread;
 use std::time::Duration;
 
@@ -204,6 +205,27 @@ fn place(to: &ToHours, prefix: &str, seg: &Segment, now_ms: i64) -> anyhow::Resu
 /// keeps when brain's capture took over. A row moved in is keyed as the bridge keyed it, so it is
 /// counted once: one `countable` refuses places nothing, and one that runs past the takeover is
 /// cut there, since what follows is brain's own. Nothing while hours are off.
+/// `placed` for a delete, which needs nothing the rules read: a segment whose signals cannot be
+/// read is left unplaced, its spans before the range as the cut left them, and a full placing is
+/// owed, so a later one places it. A failure of the hours store is returned.
+pub(crate) fn placed_or_owed(
+    to: &ToHours,
+    id: i64,
+    seg: &Closed,
+    now_ms: i64,
+) -> anyhow::Result<()> {
+    let unread = Cell::new(false);
+    let signals = |ms| (to.signals)(ms).inspect_err(|_| unread.set(true));
+    let read = ToHours {
+        signals: &signals,
+        ..*to
+    };
+    match placed(&read, id, seg, now_ms) {
+        Err(_) if unread.get() => to.hours.set_setting(PLACED_BY, None),
+        placed => placed.map(drop),
+    }
+}
+
 pub(crate) fn placed(to: &ToHours, id: i64, seg: &Closed, now_ms: i64) -> anyhow::Result<u32> {
     if !on(to.hours)? {
         return Ok(0);

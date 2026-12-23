@@ -317,6 +317,48 @@ fn a_delete_whose_placing_fails_changes_nothing() {
     assert_eq!(w.ends(), [Some(monday() + 10 * MIN)]);
 }
 
+/// A terminal closed before its turn was read, the last of it deleted while the turns cannot be
+/// read: the delete goes through, and a later placing reads the time before the range.
+#[test]
+fn a_delete_goes_through_when_the_turn_cannot_be_read() {
+    let w = World::new();
+    let terminals = ["test.term".to_string()];
+    let to = ToHours {
+        terminals: &terminals,
+        ..forget_to(&w.hours)
+    };
+    let id = w
+        .store
+        .open_segment(&seg("test.term", "zsh", "", monday()))
+        .unwrap();
+    w.store
+        .close_segment(id, monday() + 10 * MIN, &to, now())
+        .unwrap();
+    w.store.place_again(&to, now()).unwrap();
+
+    let fail = |_| anyhow::bail!("the turns cannot be read");
+    let failing = ToHours {
+        signals: &fail,
+        ..to
+    };
+    let gone = w
+        .store
+        .forget(monday() + 5 * MIN, monday() + 15 * MIN, &failing, now());
+    assert_eq!(gone.unwrap(), 0);
+    assert_eq!(w.ends(), [Some(monday() + 5 * MIN)]);
+    let record = w.dirs.data.join(files::BRAIN);
+    assert_eq!(minutes(&record), []);
+
+    let turn = typed(Some(&w.repo), None);
+    let read = move |_| Ok(turn.clone());
+    let to = ToHours {
+        signals: &read,
+        ..to
+    };
+    w.store.place_again(&to, now()).unwrap();
+    assert_eq!(minutes(&record), [(0, 5)]);
+}
+
 /// A segment dated after now, as a clock run ahead and set back leaves, goes with a delete
 /// that names its time, spans and all.
 #[test]
