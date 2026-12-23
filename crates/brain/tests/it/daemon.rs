@@ -6,7 +6,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -2373,9 +2373,10 @@ fn a_doubt_status_marks_while_the_daemon_copies_the_store_is_not_said_again() {
     fs::write(&copying, "").unwrap();
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_COPY_GATE", copying.to_str().unwrap())]);
     let copy_held = copying.with_extension("waiting");
+    // The line is said before the copy, but a thread of the harness reads it off the pipe.
     until(
         "the copy after the failed pass",
-        || copy_held.exists(),
+        || copy_held.exists() && d.stderr().contains("looks like your vault moved"),
         || d.stderr(),
     );
     // The copy holds the store's write: another writer is refused at once.
@@ -2390,26 +2391,15 @@ fn a_doubt_status_marks_while_the_daemon_copies_the_store_is_not_said_again() {
         "{refused}"
     );
     drop(other);
-    assert!(
-        d.stderr().contains("looks like your vault moved"),
-        "{}",
-        d.stderr()
-    );
-    let marking = h.user.path().join("mark-gate");
-    fs::write(&marking, "").unwrap();
-    let status = h
-        .command()
-        .arg("status")
-        .env("BRAIN_TEST_STATUS_MARK_GATE", &marking)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mark_held = marking.with_extension("waiting");
+    let (status, mark_held) = status_held_at_mark(&h, &[]);
     until("status about to mark", || mark_held.exists(), || d.stderr());
     // A session start gives up its mark of the same notice once its short wait is over. It runs
     // before status marks, so however long it takes is not part of status's wait.
+    let from = std::time::Instant::now();
     let session = doubt_session_start(&h, &root);
+    // Under the five seconds a wait as long as any writer's would take.
+    let started_in = from.elapsed();
+    assert!(started_in < Duration::from_secs(4), "{started_in:?}");
     assert!(session.contains("looks like your vault moved"), "{session}");
     fs::remove_file(&mark_held).unwrap();
     // Status now marks while the copy still holds the store, for longer than a session start's
@@ -2426,16 +2416,17 @@ fn a_doubt_status_marks_while_the_daemon_copies_the_store_is_not_said_again() {
     );
     drop(probe);
     fs::remove_file(&copy_held).unwrap();
-    let out = status.wait_with_output().unwrap();
-    let told = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{told}");
-    let said = String::from_utf8_lossy(&out.stdout);
+    let (exit, said, told) = ended(status);
+    assert!(exit.success(), "{told}");
     assert!(said.contains("looks like your vault moved"), "{said}");
     let again = h.run(&["status"]);
     assert!(
         !again.contains("looks like your vault moved"),
         "{again}\nthe first status said on stderr: {told}"
     );
+    // The mark the session start gave up was not written, and status's is not the session's.
+    let next = doubt_session_start(&h, &root);
+    assert!(next.contains("looks like your vault moved"), "{next}");
 }
 
 /// A store another writer holds past the wait of the first mark leaves every notice status
@@ -2456,32 +2447,20 @@ fn status_gives_up_its_marks_at_the_first_one_the_store_refuses() {
         )
         .unwrap();
     drop(store);
-    let marking = h.user.path().join("mark-gate");
-    fs::write(&marking, "").unwrap();
-    let status = h
-        .command()
-        .arg("status")
-        .env("BRAIN_TEST_STATUS_MARK_GATE", &marking)
-        .env("BRAIN_TEST_STATUS_WAIT_MS", "300")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mark_held = marking.with_extension("waiting");
+    let (status, mark_held) = status_held_at_mark(&h, &[("BRAIN_TEST_STATUS_WAIT_MS", "300")]);
     until("status about to mark", || mark_held.exists(), String::new);
     let held = rusqlite::Connection::open(h.store_db()).unwrap();
     held.execute_batch("BEGIN IMMEDIATE").unwrap();
     let marking_from = std::time::Instant::now();
     fs::remove_file(&mark_held).unwrap();
-    let out = status.wait_with_output().unwrap();
+    let (exit, said, told) = ended(status);
     let marked_in = marking_from.elapsed();
     held.execute_batch("COMMIT").unwrap();
+    assert!(exit.success(), "{told}");
     // Well under the five seconds it waits for real, and one wait, not one for each notice.
     assert!(marked_in < Duration::from_secs(3), "{marked_in:?}");
-    let said = String::from_utf8_lossy(&out.stdout);
     assert!(said.contains("your vault moved to the copy"), "{said}");
     assert!(said.contains("looks like your vault moved"), "{said}");
-    let told = String::from_utf8_lossy(&out.stderr);
     let refused = told.lines().filter(|l| l.contains("database is locked"));
     assert_eq!(refused.count(), 1, "{told}");
     let again = h.run(&["status"]);
@@ -2519,6 +2498,29 @@ fn a_doubt_said_by_status_while_a_pass_reads_the_folder_is_not_said_again() {
     let again = h.run(&["status"]);
     fs::remove_file(&waiting).unwrap();
     assert!(!again.contains("looks like your vault moved"), "{again}");
+}
+
+/// `brain status`, held before it marks what it printed until the file returned is removed.
+fn status_held_at_mark(h: &Home, env: &[(&str, &str)]) -> (Reaped, PathBuf) {
+    let marking = h.user.path().join("mark-gate");
+    fs::write(&marking, "").unwrap();
+    let status = h
+        .command()
+        .arg("status")
+        .env("BRAIN_TEST_STATUS_MARK_GATE", &marking)
+        .envs(env.iter().copied())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    (Reaped(status), marking.with_extension("waiting"))
+}
+
+/// How `child` ended, with what it printed to stdout and to stderr.
+fn ended(mut child: Reaped) -> (ExitStatus, String, String) {
+    let said = std::io::read_to_string(child.stdout.take().unwrap()).unwrap();
+    let told = std::io::read_to_string(child.stderr.take().unwrap()).unwrap();
+    (child.wait().unwrap(), said, told)
 }
 
 /// What a session is given at its start, with its folder at `cwd`.
