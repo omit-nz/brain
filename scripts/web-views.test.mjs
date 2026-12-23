@@ -291,25 +291,34 @@ test("session_js_an_older_code_answering_last_does_not_end_the_newer_session", a
 // a code pasted that the daemon answers at once with NEWER.
 const NEWER = "n".repeat(64);
 const NEWER_PROOF = "q".repeat(64);
-function heldOld() {
+// With `holdSpend`, the pasted code's /session is held too, until `out.spend()`.
+function heldOld({ holdSpend = false } = {}) {
   const out = {};
   out.page = tab("#c=" + CODE, (path, options) => {
     if (path === "/session") {
-      return options.body === CODE
-        ? json(200, { token: TOKEN, proof: PROOF })
-        : json(200, { token: NEWER, proof: NEWER_PROOF });
+      if (options.body === CODE) return json(200, { token: TOKEN, proof: PROOF });
+      const newer = json(200, { token: NEWER, proof: NEWER_PROOF });
+      if (!holdSpend) return newer;
+      return new Promise((done) => { out.spend = () => done(newer); });
     }
     // Only the first request on the old token is held; any later one is answered at once, so a
     // secret sent on it is seen rather than waited for.
     if (bearer({ options }) === "Bearer " + TOKEN && !out.answer) {
-      return new Promise((done) => { out.answer = (status, body) => done(json(status, body)); });
+      return new Promise((done, failed) => {
+        out.answer = (status, body) => done(json(status, body));
+        out.fail = () => failed(new TypeError("failed to fetch"));
+      });
     }
     if (path === "/alive") return json(200, { proof: NEWER_PROOF });
     return json(200, {});
   });
-  out.paste = async () => {
+  // Pastes a code; `paste` also waits for it to be spent.
+  out.pasteNow = () => {
     out.page.location.hash = "#c=" + "b".repeat(64);
     out.page.heard.hashchange();
+  };
+  out.paste = async () => {
+    out.pasteNow();
     assert.equal(await out.page.brainSession.ready, true);
   };
   out.liveOnNewer = async () => {
@@ -391,4 +400,23 @@ test("session_js_a_code_pasted_into_a_page_that_stopped_brings_it_to_life", asyn
   assert.deepEqual(said(page), []);
   const answer = await page.brainSession.request("/api/status");
   assert.ok(answer && answer.ok);
+});
+
+test("session_js_an_old_request_failing_while_a_pasted_code_is_spent_ends_nothing", async () => {
+  // The old session's request and the pasted code's spend are both out; the request fails first.
+  for (const failing of ["401", "no connection"]) {
+    const t = heldOld({ holdSpend: true });
+    assert.equal(await t.page.brainSession.ready, true);
+    const old = t.page.brainSession.request("/api/status");
+    await settle();
+    t.pasteNow();
+    await settle();
+    if (failing === "401") t.answer(401, {});
+    else t.fail();
+    assert.equal(await old, null, `the old caller at ${failing}`);
+    t.spend();
+    assert.equal(await t.page.brainSession.ready, true, failing);
+    assert.deepEqual(t.page.fields.map((f) => f.value), ["typed", "typed"], failing);
+    await t.liveOnNewer();
+  }
 });

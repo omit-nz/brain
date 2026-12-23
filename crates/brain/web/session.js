@@ -96,6 +96,8 @@ const brainSession = (() => {
       .catch(() => null);
     const session = answer && answer.ok ? await answer.json().catch(() => null) : null;
     // A code pasted while this one was out has its own start, whose outcome is this one's too.
+    // Safe though `stop` moves `latest` as well, only because nothing stops the page while the
+    // latest start is out.
     if (!still(mine)) {
       return ready;
     }
