@@ -92,6 +92,11 @@ base_line="          BASE: \${{ github.event_name == 'pull_request' && 'HEAD^1' 
 grep -qxF "$base_line" <<<"$(section jobs changes)" \
   || { echo "the changes job does not diff a pull request against HEAD^1" >&2; exit 1; }
 
+if grep -qE "(^|[ {,])[\"']?ref[\"']? *:" <<<"$(section jobs changes)"; then
+  echo "the changes job checks out a ref of its own: HEAD^1 would not be the base" >&2
+  exit 1
+fi
+
 # The answers reach the conditions unchanged.
 for job in meet pkg; do
   # shellcheck disable=SC2016
@@ -135,6 +140,8 @@ if [ -z "${CI_YML:-}" ]; then
     's/^      pkg: .*/      pkg: false/' \
     's/changed.sh "$BASE" pkg/changed.sh "$BASE" meet/' \
     "s/github.event_name == 'pull_request' \&\& 'HEAD^1'/github.event.pull_request.base.sha/" \
+    '/^  changes:$/,/fetch-depth: 0/s/^          fetch-depth: 0$/&\
+          ref: ${{ github.event.pull_request.head.sha }}/' \
     's/, ready_for_review\]/]/' \
     '/^        exclude: /d' \
     's/{"os":"macos-15"},//' \
