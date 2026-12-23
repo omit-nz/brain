@@ -20,11 +20,11 @@ brain stops a room post that names a listed client. Anything else a person runs 
 
 ## Vision
 
-Serves 6: a client's name does not pass a door the person closed to it. Serves 5: the check runs on this machine and no name leaves it. Serves 9: plain code, no model decides. Serves 1: it reads the files the person has, where they are. Bends 3 in two places: the person or their agent writes one small file in setup, and where there is no window yet (`dialog::can_ask`), a removed name is answered by deleting a file. On macOS the daemon asks the one later question in a yes/no window. Principle 2 holds: lists are read only when a guard asks.
+Serves 6: a client's name does not pass a door the person closed to it. Serves 5: the check runs on this machine and no name leaves it. Serves 9: plain code, no model decides. Serves 1: it reads the files the person has, where they are. Bends 3 in two places: the person or their agent writes one small file in setup, and where there is no window yet (`dialog::can_ask`), the person answers a removed name by deleting a file the docs name. On macOS the daemon asks the one later question in a yes/no window. Principle 2 holds: lists are read only when a guard asks.
 
 ## Reuse
 
-`room_guard.rs` (list paths, `*`, patterns, fail closed), moved into a library crate so any door brain adds calls the same matcher; `UNSEEN`; `brain_hours::Directory`; `brain_index::people::fold_chars`; `db::open_read_only` with the made marker and migration checks of `open_made`; `fs::write_atomic` and `fs::Lock`; the request file pattern of `share`; `brain-platform/src/dialog.rs`; the exit codes of `brain people`; `regex`, `unicode-normalization`, `sha2` and `hmac`, all in the lockfile.
+`room_guard.rs` (list paths, `*`, patterns, fail closed), moved into a library crate so any door brain adds calls the same matcher; `UNSEEN`; `brain_hours::Directory`; `db::open_read_only` with the made marker and migration checks of `open_made`; `fs::write_atomic` and `fs::Lock`; the request file pattern of `share`; `brain-platform/src/dialog.rs`; the exit codes of `brain people`; `regex`, `unicode-normalization`, `sha2` and `hmac`, all in the lockfile.
 
 ## Where names come from
 
@@ -55,14 +55,14 @@ files = "clients/*/names.txt"
 brain ships no default source and no default name.
 
 - The entries are the union of every source.
-- `records`: for active and past clients: the name, with and without a trailing legal word (a closed list in code; the shorter form counts only with three or more letters or digits); each domain; each mail address whole, and its domain unless free mail (a closed list in code); each contact name; each project name. A contact is stored as one untyped string, so it is a mail address if it holds `@` (with a display name before `<address>`, both the name and the address), a name if it has two or more words of letters and no digit, and otherwise ignored, which covers phone numbers.
+- `records`: for active and past clients: the name, with and without a trailing legal word (a closed list in code; the shorter form counts only with three or more letters or digits); each domain; each mail address whole, and its domain unless free mail (a closed list in code); each contact name; each project name. A contact is stored as one untyped string, so it is a mail address if it holds `@` (with a display name before `<address>`, both the name and the address), a name if it holds a letter and no digit, one word and unspaced scripts included, and otherwise ignored, which covers phone numbers. `except` clears a contact that is an ordinary word.
 - `except` removes entries that came from records only, never a line a person wrote. It matches a whole entry by the folding rule. Records left with no entry after it are an empty source.
 - `files`: paths, absolute in a `files` source and relative to the repo root in a `git` source, at most one `*` part, which is a whole part and not the last. A second `*`, a partial one or a trailing one is a config error. Every folder under the `*` must hold the file, so a new client is covered as soon as their file exists. A symlink or submodule there is an error, not skipped. An unknown key in `names.toml` is an error. Every file matched must give a usable entry.
 - `git`: the same files at a ref, so a stale checkout still knows a client added upstream since its last fetch. `--ref <rev>` adds the files at one more rev for one call, for a check of a branch that adds a client: from every `git` source whose repo has that rev, and exit 3 when none has it. A `ref` or `<rev>` that starts with `-` is refused, and each is resolved to a commit with `git rev-parse --verify --end-of-options <ref>^{commit}` before use. Every git call clears `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_INDEX_FILE` and `GIT_NAMESPACE`, which a hook inherits, and sets `GIT_NO_LAZY_FETCH=1`. It does not fetch.
 
 ## Rooms
 
-`rooms-guard.toml` keeps its `rooms` and `names_lists`, and rooms check `names.toml` beside them. `names_lists` becomes optional once `names.toml` exists, so a name is kept in one place. A process from 0.13.x reads `names_lists` alone: without that key it refuses every guarded post, and with it, it does not see `names.toml` sources.
+`rooms-guard.toml` keeps its `rooms` and `names_lists`, and rooms check `names.toml` beside them. `names_lists` becomes optional once `names.toml` exists, so a name is kept in one place. A process from 0.13.x reads `names_lists` alone and requires it: without that key it refuses every post in every room, and with it, it does not see `names.toml` sources. So the key stays until no 0.13.x process runs.
 
 A `names_lists` line keeps its 0.13.0 path rules and refuses at least what 0.13.0 refused: it is matched as 0.13.0 matched it as well as by the rule below, so its `#` lines and signs are not skipped there. With no `names.toml` and no memory file, rooms need no new file, and a few posts that pass today are refused.
 
@@ -86,7 +86,7 @@ brain names check [opts] < text                 one text
 brain names check --paths [opts] < paths        NUL separated files to read
 brain names check --batch [opts] < records      for blobs not on disk
 brain names status        exit 0 sources and memory usable and nothing waiting, 3 not
-brain names accept        exit 0 accepted or nothing to ask, 1 refused, 3 could not ask
+brain names accept        exit 0 asked or nothing to ask, 3 could not ask
 
 opts: --word  --list <path, `*` allowed>  --allow <file>  --ref <rev>  --only-lists
 ```
@@ -106,7 +106,7 @@ With `--paths` and `--batch`, output is one line `<index> clean` or `<index> nam
 - `--ref` with no `git` source, `--only-lists` with no `--list`, `--allow` with neither `--paths` nor `--batch`, and `--paths` with `--batch` are exit 2.
 - `--only-lists` reads no `names.toml`, no records and no memory, and needs no home folder, for a machine that has only a list. Without it a missing `names.toml` is exit 3, rooms excepted as above.
 
-The room guard calls the same library, loading lists only when a guarded post or `status` asks. Files need no daemon. Records need a store the daemon has made and brought up to date; if not, exit 3 says to start it, or to update brain when the store is newer. They are read read only with a short time limit, so a check does not stall a hook. A store in WAL mode that was closed cleanly cannot be opened from a read only sandbox, so brain's writer keeps the WAL files in place, and a test runs the check with no daemon and a read only data folder.
+The room guard calls the same library, loading lists only when a guarded post or `status` asks. Files need no daemon. Records need a store the daemon has made and brought up to date; if not, exit 3 says to start it, or to update brain when the store is newer. They are read read only with a short time limit, so a check does not stall a hook. A store in WAL mode that was closed cleanly cannot be opened from a read only sandbox, so every writable connection brain opens keeps the WAL files in place, and a test runs the check with no daemon and a read only data folder.
 
 ## When a list is wrong
 
@@ -114,20 +114,20 @@ Exit 3, so the guard stops the text, when:
 
 - `names.toml` is missing or cannot be parsed, or there is no entry at all;
 - a source or list cannot be read or holds no entry (records that hold no client included), a file gives no usable entry, or a `*` matches nothing or a folder under it lacks the file;
-- the memory file cannot be read or parsed, or is there with no `names.toml`;
+- the memory file is there and cannot be read or parsed, or is there with no `names.toml`;
 - any value seen before is gone.
 
 ## The memory holds no names
 
 A list can shrink by mistake, and a deleted record leaves nothing behind to say it went. So brain remembers what it has seen, as keyed fingerprints and never as names, in one owner-only file in its data folder, `names-seen`: 32 random bytes of key and the fingerprints.
 
-- What is fingerprinted is each value as its source holds it, trimmed: a list line, or a client name, domain, contact or project name in the records. Not the entries derived from it, so a change to the folding rule, the legal word or free mail lists, or `except` asks nothing. Rewriting a name in another case counts as one gone and one new.
+- What is fingerprinted is each value that gives an entry before `except`, as its source holds it, trimmed: a list line, or a client name, domain, contact or project name in the records. Comments, skipped lines and ignored contacts are not values. Not the entries derived from it, so a change to the folding rule, the legal word or free mail lists, or `except` asks nothing. Rewriting a name in another case counts as one gone and one new.
 - The fingerprint is HMAC-SHA-256 of the value alone, so moving a name from one source to another, or reordering sources, asks nothing. The number of the source that last held it is kept beside it, for the message only.
 - Someone holding the file can test a guessed name against it; they cannot read names out.
-- `--list`, `--ref` and `names_lists` values are not remembered. New values are added without asking. The file is made and replaced atomically under a lock and read under it, so two writers keep both sets and make one key. A check waits for the lock only briefly, and one that cannot write still answers; a later one remembers.
+- `--list`, `--ref` and `names_lists` values are not remembered. New values are added without asking. Writers make and replace the file atomically under a lock, so two keep both sets and make one key. Readers take no lock, so a check in a read only sandbox still compares. A check that cannot take the lock or write still answers, and a later one remembers. A memory file that is there and cannot be read is exit 3.
 - A missing fingerprint, even with the count unchanged, stops every check that reads `names.toml` until the person says yes.
 
-The question is a window, opened by the daemon as for `share`. A check that finds a value gone leaves a request file in the data folder if it can, and never waits; where it cannot write one, the reason says to run `brain names accept`, which leaves it. The daemon compares again, then asks one window at a time: how many values went and from which source number. It cannot say which names, since it does not hold them. After a no, or a window left unanswered, the same set is not asked again until `accept` is run. brain offers no terminal or tool way to answer it. Yes removes only the fingerprints the window counted, under the lock, so one that went while it was open is asked about next. No window opens while any source is unusable or `names.toml` is missing. Where there is no window, the reason names `names-seen` as the file to delete. A person who stops using `names.toml` deletes it too.
+The question is a window, opened by the daemon as for `share`. A check that finds a value gone leaves a request file in the data folder if it can, and never waits. `brain names accept` leaves the same request and returns without the answer. The daemon compares again, then asks one window at a time: how many values went and from which source number. It cannot say which names, since it does not hold them. A no, or a window left unanswered, is kept in the memory file as a fingerprint of that set, and the same set is not asked again until `accept` is run. A memory file that cannot be parsed is asked about in the same window, where yes starts a new one. brain offers no terminal or tool way to answer it. Yes removes only the fingerprints the window counted, under the lock, so one that went while it was open is asked about next. No window opens while any source is unusable or `names.toml` is missing. A refusal never says how to forget, since it may be read by the very session the guard is stopping. Where there is no window, the docs say which file the person deletes, and a person who stops using `names.toml` deletes it too.
 
 `brain status` shows each source that cannot be used, named as written in the config, and the count of values waiting. A broken `names.toml` or a waiting value refuses guarded rooms only.
 
@@ -159,6 +159,9 @@ Every name in a test or fixture is made up, and checked by hand to be on no real
 6. An allow line clears its own entry alone, a longer name holding it still named.
 7. A missing output line and a wrong `checked` count are each visible to a caller.
 8. A check run with `GIT_DIR` set reads the `git` source's own repo.
+9. With a name removed and a read only data folder, a check still returns 3.
+10. The last release, run over a `rooms-guard.toml` beside a `names.toml`, is recorded: what it refuses with `names_lists` and without.
+11. No refusal names the memory file.
 
 ## Limits
 
@@ -168,8 +171,8 @@ It guards against accident: someone with a shell can delete the memory file, edi
 
 All estimates are guesses of agent work.
 
-1. The matcher, the command, the sources and the room guard moved onto them (about 7 hours).
-2. The memory and the window (about 3). Both are one release: a guard calls the command only once the memory is in it.
+1. Step one, in three pull requests of about 450 to 550 lines each (about 7 hours): the matcher in a library crate with the room guard moved onto it, over `names_lists` alone; then `names.toml`, the `files` and `git` sources and `brain names check` for one text; then records, `--paths`, `--batch` and `--allow`.
+2. The memory and the window, one pull request (about 3). All four are one release: a guard calls the command only once the memory is in it.
 3. The client mark on person and company notes, as one more record source, after the people and CRM work it reads (about 1 hour to read it).
 
 ## Open questions
