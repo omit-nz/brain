@@ -59,6 +59,16 @@ fn doubt_about_tags_keeps_a_note_from_ai() {
 }
 
 #[test]
+fn a_tag_in_underscore_emphasis_is_read() {
+    for word in ["_#no-ai_", "__#no-ai__", "#no-ai_"] {
+        assert!(kept(&format!("some {word} words\n")), "{word}");
+    }
+    for word in ["#no-airline", "_#no-airline_", "#no-ai_r"] {
+        assert!(!kept(&format!("some {word} words\n")), "{word}");
+    }
+}
+
+#[test]
 fn a_fence_ended_by_a_lone_carriage_return_keeps_a_note_from_ai() {
     for raw in [
         "---\rtags: [no-ai]\r---\rwords\r",

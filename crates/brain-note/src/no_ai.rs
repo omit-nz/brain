@@ -41,7 +41,11 @@ fn opens_with_a_lone_return(text: &str) -> bool {
 
 fn body_names_tag(body: &str) -> bool {
     body.split(|c: char| !(c.is_alphanumeric() || matches!(c, '#' | '-' | '_' | '/')))
-        .any(|word| word.strip_prefix('#').is_some_and(names_tag))
+        // Underscores around a word are emphasis.
+        .any(|word| {
+            let word = word.trim_matches('_');
+            word.strip_prefix('#').is_some_and(names_tag)
+        })
 }
 
 /// Whether a comment in the block names the tag. YAML drops `tags: #no-ai`, `[client] # no-ai`
