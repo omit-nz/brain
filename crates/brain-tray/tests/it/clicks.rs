@@ -42,7 +42,7 @@ fn a_line_clicked_again_while_it_runs_runs_once() {
 #[test]
 fn a_line_clicked_again_while_the_menu_is_read_runs_once() {
     let ran = clicked_twice("screen state", |brain| {
-        brain.reads.load(Ordering::Relaxed) == 2
+        brain.reads.load(Ordering::Relaxed) == 2 && !brain.ran.lock().unwrap().is_empty()
     });
     assert_eq!(ran, ["screen off", "tray off"]);
 }
@@ -154,9 +154,14 @@ fn a_line_still_offered_while_it_runs_runs_once() {
         tray.clicked(&words(line));
         tray.clicked(&words("tray off"));
         until(&mut tray, |step| matches!(step, Step::Quit));
+        let runs = || {
+            let ran = brain.ran.lock().unwrap();
+            ran.iter().filter(|r| *r == line).count()
+        };
+        let late = format!("{line} did not run");
+        wait(&mut tray, &late, |_| (runs() > 0).then_some(()));
         settle();
-        let ran = brain.ran.lock().unwrap();
-        assert_eq!(ran.iter().filter(|r| *r == line).count(), 1, "{ran:?}");
+        assert_eq!(runs(), 1, "{line}");
     }
 }
 
@@ -168,7 +173,12 @@ fn a_line_runs_again_once_its_menu_is_read() {
     for times in 1..=2 {
         tray.clicked(&words("screen mark"));
         next_shown(&mut tray);
-        assert_eq!(brain.ran.lock().unwrap().len(), times);
+        let ran = || brain.ran.lock().unwrap().len();
+        wait(&mut tray, "the mark did not run", |_| {
+            (ran() >= times).then_some(())
+        });
+        settle();
+        assert_eq!(ran(), times);
     }
 }
 
@@ -176,6 +186,8 @@ fn a_line_runs_again_once_its_menu_is_read() {
 struct Asks {
     state: Mutex<&'static str>,
     asked: AtomicUsize,
+    /// How many have held `answers`. The one that does gets the next answer.
+    waiting: AtomicUsize,
     answers: Mutex<Receiver<()>>,
 }
 
@@ -185,7 +197,9 @@ impl Brain for &Asks {
             "screen state" => return Some(self.state.lock().unwrap().to_string()),
             "screen off" => {
                 self.asked.fetch_add(1, Ordering::Relaxed);
-                let _ = self.answers.lock().unwrap().recv();
+                let answers = self.answers.lock().unwrap();
+                self.waiting.fetch_add(1, Ordering::Relaxed);
+                let _ = answers.recv();
             }
             _ => {}
         }
@@ -199,6 +213,7 @@ fn asking() -> (&'static Asks, mpsc::Sender<()>, Tray) {
     let brain: &'static Asks = Box::leak(Box::new(Asks {
         state: Mutex::new("on"),
         asked: AtomicUsize::new(0),
+        waiting: AtomicUsize::new(0),
         answers: Mutex::new(answers),
     }));
     let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
@@ -211,6 +226,10 @@ fn asking() -> (&'static Asks, mpsc::Sender<()>, Tray) {
 fn an_answer_to_one_run_leaves_the_other_running() {
     let (brain, answer, mut tray) = asking();
     tray.clicked(&words("screen off"));
+    // The first question holds the answers before there is a second.
+    wait(&mut tray, "the first question did not open", |_| {
+        (brain.waiting.load(Ordering::Relaxed) == 1).then_some(())
+    });
     for (state, click) in [("off", "stop"), ("on", "screen on")] {
         *brain.state.lock().unwrap() = state;
         tray.clicked(&words(click));
@@ -220,8 +239,12 @@ fn an_answer_to_one_run_leaves_the_other_running() {
     answer.send(()).unwrap();
     next_shown(&mut tray);
     tray.clicked(&words("screen off"));
+    let asked = || brain.asked.load(Ordering::Relaxed);
+    wait(&mut tray, "a question did not open", |_| {
+        (asked() >= 2).then_some(())
+    });
     settle();
-    assert_eq!(brain.asked.load(Ordering::Relaxed), 2);
+    assert_eq!(asked(), 2);
 }
 
 /// The state could not be read once, which says nothing of the line.
@@ -235,6 +258,10 @@ fn an_unread_menu_does_not_offer_a_running_line_anew() {
         next_shown(&mut tray);
     }
     tray.clicked(&words("screen off"));
+    let asked = || brain.asked.load(Ordering::Relaxed);
+    wait(&mut tray, "a question did not open", |_| {
+        (asked() >= 1).then_some(())
+    });
     settle();
-    assert_eq!(brain.asked.load(Ordering::Relaxed), 1);
+    assert_eq!(asked(), 1);
 }
