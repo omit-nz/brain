@@ -90,7 +90,8 @@ fn a_hook_is_traced_while_the_trace_files_shared_memory_is_mapped() {
     let mapped = unsafe { memmap2::MmapMut::map_mut(&file) }.unwrap();
 
     said();
-    // This test's own SQLite makes Windows' calls, so it looks once the mapping has gone.
+    // This test's own SQLite makes brain's calls only once a test in the same process has opened a
+    // database through `db`, so it looks once the mapping has gone.
     drop(mapped);
     assert_eq!(traces(&h).runs().unwrap().len(), 2);
 }
