@@ -225,8 +225,8 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     let mut no_slot = note::NoSlot::default();
     // The booked targets that got a row and their posts, each with its account, so the native
     // copy of one is not a second row, and one account's booked post never hides another's
-    // native one. A booked target with no row in this week does not hide its native copy, and an
-    // empty platform id is no id.
+    // native one. A booked target with no row in this week does not hide its native copy. An
+    // empty id, of a post or a platform, matches nothing: the lookup below says so, once.
     let mut booked: BTreeSet<(String, String)> = BTreeSet::new();
     let mut seen = BTreeSet::new();
     for post in &posts {
@@ -247,7 +247,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
             timed |= at.is_some();
             match at {
                 Some(at) if ask.week.holds(at, ask.tz) => {
-                    if let Some(p) = t.platform_post_id.as_ref().filter(|p| !p.is_empty()) {
+                    if let Some(p) = &t.platform_post_id {
                         booked.insert((id.to_string(), p.clone()));
                     }
                     targets.push(Slot {
@@ -293,7 +293,8 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
                 .map_err(|e| native_fail(e, account))?,
             hide
         ) {
-            let mine = |id: &String| booked.contains(&(account.id.clone(), id.clone()));
+            let mine =
+                |id: &String| !id.is_empty() && booked.contains(&(account.id.clone(), id.clone()));
             let is_booked = mine(&post.id) || post.platform_post_id.as_ref().is_some_and(mine);
             if is_booked
                 || !read_platform(&post.platform)
