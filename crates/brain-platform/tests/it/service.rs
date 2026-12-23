@@ -210,6 +210,12 @@ mod unix {
         start("new-brain").unwrap_err();
         let after = fs::read_to_string(item_file(&stub, Item::Daemon)).unwrap();
         assert_eq!(after, before);
+        // launchd is asked nothing of systemd's.
+        #[cfg(target_os = "macos")]
+        {
+            let calls = stub.calls();
+            assert!(!calls.iter().any(|c| c.starts_with("--user")), "{calls:?}");
+        }
         // The manager rereads what was put back, and the item stays enabled.
         #[cfg(target_os = "linux")]
         {
