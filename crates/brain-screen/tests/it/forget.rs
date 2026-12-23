@@ -886,4 +886,10 @@ fn a_forget_reaches_a_gated_segment_a_fast_clock_left_open() {
     o.store.open_segment(&gated).unwrap();
     assert_eq!(o.store.delete_range(now + 86_460, now + 86_520).unwrap(), 1);
     assert_eq!(count(&raw(&o), "SELECT count(*) FROM screen_segments"), 0);
+    // And by any range that ends after its start, however far past now.
+    o.store.open_segment(&gated).unwrap();
+    assert_eq!(
+        o.store.delete_range(now + 172_800, now + 176_400).unwrap(),
+        1
+    );
 }

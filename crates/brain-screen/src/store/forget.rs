@@ -31,7 +31,8 @@ impl Store {
     /// Deletes every segment that overlaps `[from, to)`, whole, and every mark in it, in one
     /// transaction; how many segments went. `from` and `to` are seconds since 1970. A segment with
     /// no length at `from` is in it, and an empty span holds nothing. A stretch's segment still
-    /// open overlaps up to the longest it can have run, a gated one up to now. A stretch whose
+    /// open overlaps up to the longest it can have run, a gated one up to now or, when it starts
+    /// after now (a clock since set back), to any range that ends after its start. A stretch whose
     /// last mark this delete took is no longer marked; a mark elsewhere leaves every stretch as
     /// it was. Once the delete commits it is not reported as failed: a vacuum or
     /// checkpoint that cannot finish leaves a `screen_purges` row for the next delete or expiry.
