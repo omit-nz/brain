@@ -571,6 +571,56 @@ fn a_note_that_supersedes_one_and_cannot_be_checked_is_marked_without_its_name()
     assert!(!marked(&h, ""), "edited and tagged");
 }
 
+/// The note that `old.md` is overtaken by, as the tool marks it, once `change` is made to it.
+fn mark_after(later: &str, change: impl FnOnce(&Home)) -> Option<String> {
+    let h = indexed(&[("old.md", "# Old\n"), ("later.md", later)]);
+    change(&h);
+    let (said, _) = tool(&h, json!({}));
+    let (_, mark) = line_of(&said, "old.md").split_once(" overtaken_by=\"")?;
+    Some(mark.trim_end_matches("\" />").to_owned())
+}
+
+const LATER: &str = "---\nsupersedes: old\n---\nlater\n";
+
+#[test]
+fn a_note_that_is_gone_marks_nothing() {
+    assert_eq!(mark_after(LATER, |_| ()).as_deref(), Some("later.md"));
+    let deleted = |h: &Home| fs::remove_file(h.vault.path().join("later.md")).unwrap();
+    assert_eq!(mark_after(LATER, deleted), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_note_swapped_for_a_link_marks_nothing() {
+    let linked = |h: &Home| {
+        let (at, away) = (
+            h.vault.path().join("later.md"),
+            h.home.path().join("away.md"),
+        );
+        fs::rename(&at, &away).unwrap();
+        std::os::unix::fs::symlink(&away, &at).unwrap();
+    };
+    assert_eq!(mark_after(LATER, linked), None);
+}
+
+/// The tag taken off since the index says nothing of whether the note may be spoken of yet.
+#[test]
+fn an_edited_note_marks_nothing_when_the_index_holds_it_as_tagged() {
+    let edited = |h: &Home| h.put("later.md", &format!("{LATER}edited\n"));
+    for tagged in [
+        "---\nsupersedes: old\ntags: [no-ai]\n---\nlater\n",
+        "---\nsupersedes: old\ntags: ledger, no-ai\n---\nlater\n",
+        "---\nsupersedes: old\n---\nlater #no-ai\n",
+    ] {
+        assert_eq!(mark_after(tagged, edited), None, "{tagged}");
+    }
+    let untold = Some("a note that could not be checked");
+    assert_eq!(mark_after(LATER, edited).as_deref(), untold);
+    // The index does not hold this key, so all that is known is that the note changed.
+    let older = "---\nsupersedes: old\ntag: no-ai\n---\nlater\n";
+    assert_eq!(mark_after(older, edited).as_deref(), untold);
+}
+
 #[test]
 fn a_tagged_note_that_supersedes_one_is_not_named_by_its_mark() {
     let h = indexed(&[

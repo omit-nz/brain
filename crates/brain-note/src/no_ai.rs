@@ -22,11 +22,18 @@ pub fn kept_from_ai(split: &Split<'_>) -> bool {
             commented(&text) || yaml_keeps(&text)
         }
     };
-    tagged
-        || split
-            .body
-            .split(|c: char| !(c.is_alphanumeric() || matches!(c, '#' | '-' | '_' | '/')))
-            .any(|word| word.strip_prefix('#').is_some_and(names_tag))
+    tagged || body_names_tag(split.body)
+}
+
+/// Whether the `tags` and the body an index kept of a note show the tag. They do not hold the
+/// older `tag` key, a comment in the frontmatter or a doubt about it, so a no is not a promise.
+pub fn index_shows_no_ai(tags: &str, body: &str) -> bool {
+    names_tag(tags) || body_names_tag(body)
+}
+
+fn body_names_tag(body: &str) -> bool {
+    body.split(|c: char| !(c.is_alphanumeric() || matches!(c, '#' | '-' | '_' | '/')))
+        .any(|word| word.strip_prefix('#').is_some_and(names_tag))
 }
 
 /// Whether a comment in the block names the tag. YAML drops `tags: #no-ai`, `[client] # no-ai`

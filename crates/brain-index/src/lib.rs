@@ -36,7 +36,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use brain_note::{Kind, is_post, posted_at};
+use brain_note::{Kind, index_shows_no_ai, is_post, posted_at};
 use rusqlite::{Connection, OptionalExtension};
 
 pub use embed::{Embedded, HashEmbedder, TokenCount};
@@ -446,6 +446,21 @@ impl Index {
                 .then_with(|| a.path.cmp(&b.path))
         });
         Ok(out)
+    }
+
+    /// Whether what the index holds of `note` shows that it was tagged `no-ai` when it was read.
+    pub fn was_tagged(&self, note: uuid::Uuid) -> anyhow::Result<bool> {
+        let held = self
+            .conn
+            .prepare_cached(
+                "SELECT c.tags, c.body FROM known n JOIN notes_content c ON c.id = n.id
+                 WHERE n.note = ?1",
+            )?
+            .query_row([note.to_string()], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .optional()?;
+        Ok(held.is_some_and(|(tags, body)| index_shows_no_ai(&tags, &body)))
     }
 
     fn shown(

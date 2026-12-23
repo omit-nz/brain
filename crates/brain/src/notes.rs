@@ -145,8 +145,10 @@ enum Seen {
     Named,
     /// Its file reads and is tagged `no-ai`.
     Tagged,
-    /// A link, or gone or changed since the index, so the row says nothing of the file.
-    Stale,
+    /// Not there any more, or a link is.
+    Gone,
+    /// Changed since the index and not tagged now, so the row says nothing of the file.
+    Edited,
     /// Its file is not on this computer or could not be read, so whether it is tagged is not known.
     Unchecked,
 }
@@ -154,7 +156,7 @@ enum Seen {
 impl Seen {
     /// Whether the list leaves the note out and says nothing of it.
     fn held(self) -> bool {
-        matches!(self, Seen::Tagged | Seen::Stale)
+        matches!(self, Seen::Tagged | Seen::Gone | Seen::Edited)
     }
 }
 
@@ -170,10 +172,10 @@ fn seen(
     match read() {
         Ok(None) => Seen::Unchecked,
         Ok(Some(text)) if kept_from_ai(&Split::parse(&text)) => Seen::Tagged,
-        Ok(Some(text)) if !indexed(&text) => Seen::Stale,
+        Ok(Some(text)) if !indexed(&text) => Seen::Edited,
         Ok(Some(_)) => Seen::Named,
-        Err(Skip::Link) => Seen::Stale,
-        Err(_) if gone() => Seen::Stale,
+        Err(Skip::Link) => Seen::Gone,
+        Err(_) if gone() => Seen::Gone,
         Err(_) => Seen::Unchecked,
     }
 }
@@ -197,7 +199,7 @@ fn pick<T>(rows: Vec<T>, limit: usize, mut judge: impl FnMut(&T) -> Seen) -> (Ve
             Seen::Named if named.len() == limit => return (named, true, unchecked),
             Seen::Named => named.push(row),
             Seen::Unchecked => unchecked += 1,
-            Seen::Tagged | Seen::Stale => {}
+            Seen::Tagged | Seen::Gone | Seen::Edited => {}
         }
     }
     (named, false, unchecked)
@@ -216,6 +218,22 @@ fn pick_asked<T>(
     let picked = pick(rows, limit, &mut judge);
     let tells = !picked.0.is_empty() || picked.2 > 0;
     (tells || others.iter().any(|row| !judge(row).held())).then_some(picked)
+}
+
+/// What marks a note that `by`, judged as `seen`, corrects or supersedes. A note that is there no
+/// more overtakes nothing, and one tagged `no-ai`, now or when it was indexed, is not spoken of.
+/// One that may be tagged is not named.
+fn mark(
+    by: &Listed,
+    seen: Seen,
+    was_tagged: impl FnOnce(&Listed) -> anyhow::Result<bool>,
+) -> anyhow::Result<Option<String>> {
+    Ok(match seen {
+        Seen::Named => Some(by.path.clone()),
+        Seen::Tagged | Seen::Gone => None,
+        Seen::Edited if was_tagged(by)? => None,
+        Seen::Edited | Seen::Unchecked => Some(UNTOLD.to_owned()),
+    })
 }
 
 /// The indexed notes `ask` matches, newest first. Only the files of the notes named are read,
@@ -264,18 +282,13 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
         }
     };
     let mut notes: Vec<Listed> = named.into_iter().cloned().collect();
-    // A mark names the note that overtakes, so one tagged `no-ai` leaves none, and one whose tag
-    // cannot be told is marked without its name.
     let at: HashMap<&str, &Listed> = every.iter().map(|n| (n.path.as_str(), n)).collect();
     for note in &mut notes {
-        note.overtaken_by =
-            note.overtaken_by
-                .take()
-                .and_then(|by| match judge(at.get(by.as_str())?) {
-                    Seen::Named => Some(by),
-                    Seen::Tagged => None,
-                    Seen::Stale | Seen::Unchecked => Some(UNTOLD.to_owned()),
-                });
+        let by = note.overtaken_by.take();
+        note.overtaken_by = match by.as_deref().and_then(|by| at.get(by)) {
+            Some(by) => mark(by, judge(by), |n| index.was_tagged(n.note))?,
+            None => None,
+        };
     }
     Ok(Page {
         notes,
@@ -294,10 +307,10 @@ mod tests {
         let locked = || Err(Skip::Unreadable("locked".into()));
         let judged = |gone| seen(locked, || gone, |_| true);
         assert_eq!(judged(false), Seen::Unchecked);
-        assert_eq!(judged(true), Seen::Stale);
+        assert_eq!(judged(true), Seen::Gone);
         assert_eq!(
             seen(|| Err(Skip::Link), || false, |_| true),
-            Seen::Stale,
+            Seen::Gone,
             "a link"
         );
     }
