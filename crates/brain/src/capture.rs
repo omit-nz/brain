@@ -8,14 +8,14 @@ use std::time::Duration;
 use anyhow::{Context, ensure};
 use brain_index::people::acknowledge_loss;
 use brain_index::store::Store;
-use brain_index::{CORRECTION_LABEL, Index, Noted};
+use brain_index::{CORRECTION_LABEL, Index, Noted, file_tagged};
 use brain_note::{Frontmatter, Kind, MAX_NOTE_BYTES, Note, Place, Split, Vault, owner, rel_key};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, create_new, set_modified};
 use jiff::ToSpan;
 use jiff::civil::Date;
 
-use crate::import;
+use crate::import::{self, NO_AI};
 use crate::room;
 
 pub struct Capture<'a> {
@@ -24,6 +24,8 @@ pub struct Capture<'a> {
     pub kind: Option<Kind>,
     /// The id, or the path, of the note this one corrects.
     pub corrects: Option<&'a str>,
+    /// Whether it says `no-ai`, so it reaches no model.
+    pub no_ai: bool,
 }
 
 /// Lowercase words of `text` joined by `-`, at most 60 characters.
@@ -80,6 +82,9 @@ pub fn write(
     if let Some(target) = c.corrects {
         fields.push(("corrects", target.to_string()));
     }
+    if c.no_ai {
+        fields.push((NO_AI.0, NO_AI.1.to_string()));
+    }
     for (key, value) in fields {
         fm.set(key, &value)
             .map_err(|_| anyhow::anyhow!("{key} cannot hold a line break"))?;
@@ -127,7 +132,8 @@ pub fn write(
 }
 
 /// Writes a note correcting the indexed note `target` names (`Index::resolve`) with `text`;
-/// the target itself is never edited.
+/// the target itself is never edited. It bears the target's title and name, so where the target is
+/// kept from models, as its row and its file are judged now, it says `no-ai` too.
 pub fn correct(
     vault: &Vault,
     index: &Index,
@@ -146,6 +152,8 @@ pub fn correct(
         .frontmatter_id
         .map_or_else(|| noted.path.clone(), |u| u.to_string());
     let title = noted.title.trim_start_matches(CORRECTION_LABEL);
+    let kept = index.note_kept_from_ai(&noted.note.to_string(), None)?;
+    let no_ai = kept.unwrap_or(true) || file_tagged(&vault.root.join(&noted.path));
     let written = write(
         vault,
         me,
@@ -156,6 +164,7 @@ pub fn correct(
             title: Some(title),
             kind: Some(noted.kind),
             corrects: Some(&corrects),
+            no_ai,
         },
     )?;
     Ok((written, noted))
@@ -253,5 +262,5 @@ fn confirmed(raw: &str, me: &str, today: Date, review: Date) -> anyhow::Result<S
     for (key, value) in fields {
         fm.set(key, &value).map_err(|_| refused())?;
     }
-    Ok(split.render())
+    import::still_kept(raw, split.render())
 }

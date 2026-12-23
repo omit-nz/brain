@@ -884,6 +884,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 title: title.as_deref(),
                 kind: kind.map(Kind::from),
                 corrects: None,
+                no_ai: false,
             };
             let days = config.review_days();
             let w = capture::write(&vault, &config.me, clock.today(), days, &c)?;

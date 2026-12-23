@@ -46,6 +46,22 @@ pub const LOCK: &str = "import.lock";
 /// may: a tag the source held in its own block would otherwise not come across.
 pub(crate) const NO_AI: (&str, &str) = ("tags", "no-ai");
 
+/// `made`, which brain wrote from the note `from` by adding to its frontmatter, kept from models if
+/// `from` is. Frontmatter put over a note that has none brain can read makes words of what was
+/// doubt, so it then says `no-ai` itself.
+pub(crate) fn still_kept(from: &str, made: String) -> anyhow::Result<String> {
+    if !kept_from_ai(&Split::parse(from)) || kept_from_ai(&Split::parse(&made)) {
+        return Ok(made);
+    }
+    let mut split = Split::parse(&made);
+    let set = match split.fm.as_mut() {
+        Ok(Some(fm)) => fm.set(NO_AI.0, NO_AI.1).is_ok(),
+        _ => false,
+    };
+    anyhow::ensure!(set, "its frontmatter cannot take the no-ai tag");
+    Ok(split.render())
+}
+
 /// What an import could not do to the file it names. The file may say `no-ai`, so the name is
 /// said to the person alone.
 #[derive(Debug)]

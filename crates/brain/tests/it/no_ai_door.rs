@@ -3070,3 +3070,127 @@ fn a_note_saved_again_in_another_encoding_is_found_by_no_model() {
         }
     }
 }
+
+/// Asserts that a model is given nothing of the note at `rel`, which holds `word`, and that the
+/// person still is.
+fn assert_kept(h: &Home, rel: &str, word: &str, case: &str) {
+    assert!(person(h, &["show", rel]).contains(word), "{case}");
+    for args in [&["show", rel][..], &["search", word, "--json"]] {
+        let told = said(&piped(h, None, args)).replace(rel, "TARGET");
+        assert!(
+            !told.contains(word) && !told.contains("inbox/") && !told.contains("Rose order"),
+            "{case} {args:?}: {told}"
+        );
+    }
+    let mut m = Mcp::through(h, "antigravity", &[], &[]);
+    let told = search(&mut m, word);
+    assert!(
+        !told.contains("inbox/") && !told.contains("Rose order"),
+        "{case}: {told}"
+    );
+}
+
+/// A correction says of its note what that note may say: one of a note that reaches no model, by
+/// its tag or by doubt about it, now and not as a pass last read it, reaches none either. One of
+/// any other note is given as before.
+#[test]
+fn a_correction_of_a_note_kept_from_models_is_kept_too() {
+    let named = "title: Rose order";
+    let plain = format!("---\n{named}\n---\nthe roses\n");
+    let tagged = format!("---\n{named}\n---\nthe roses #no-ai\n");
+    for (case, indexed, now) in [
+        ("tagged", &tagged, Some(tagged.as_str())),
+        (
+            "unclosed",
+            &format!("---\n{named}\n"),
+            Some("---\nnever closed\n"),
+        ),
+        ("tagged since", &plain, Some(tagged.as_str())),
+        ("gone since", &plain, None),
+        ("open", &plain, Some(plain.as_str())),
+    ] {
+        let h = released();
+        h.put(OPEN, indexed);
+        h.run(&["index"]);
+        match now {
+            Some(text) => h.put(OPEN, text),
+            None => fs::remove_file(h.vault.path().join(OPEN)).unwrap(),
+        }
+        let written = person(&h, &["correct", OPEN, "wombatword instead"]);
+        let written = written.trim();
+        for pass in ["before", "after"] {
+            if case == "open" {
+                let told = said(&piped(&h, None, &["show", written]));
+                assert!(told.contains("wombatword"), "{pass}: {told}");
+            } else {
+                assert_kept(&h, written, "wombatword", &format!("{case}, {pass} a pass"));
+            }
+            h.run(&["index"]);
+        }
+        if case == "open" {
+            let found = said(&piped(&h, None, &["search", "wombatword", "--json"]));
+            assert!(found.contains(written), "{found}");
+        }
+    }
+}
+
+/// No model corrects a note it is not given, however it names it: it is answered as for a name no
+/// note has, and nothing is written.
+#[test]
+fn no_model_corrects_a_note_kept_from_it() {
+    let h = released();
+    noted(&h);
+    h.run(&["index"]);
+    let inbox = || person(&h, &["inbox"]);
+    let before = inbox();
+    let mut m = Mcp::through(&h, "antigravity", &[], &[]);
+    // The first call is given the brief as well.
+    search(&mut m, PLAIN);
+    let id = id_of(&h, SECRET, DIARY);
+    for (target, missing) in [
+        (DIARY, "retainers/nothing-here.md"),
+        ("Diary", "Kumquat"),
+        (&id, "0195f2e0-0000-7000-8000-0000000000d9"),
+    ] {
+        let mut by_tool = |name: &str| {
+            let (told, failed) = m.text("correct", json!({"target": name, "correction": "moved"}));
+            (told.replace(name, "TARGET"), failed)
+        };
+        let (hidden, none) = (by_tool(target), by_tool(missing));
+        assert!(hidden.1, "{target}: {hidden:?}");
+        assert_eq!(hidden, none, "{target}");
+        let by_pipe = |name: &str| {
+            let out = piped(&h, None, &["correct", name, "moved"]);
+            (said(&out).replace(name, "TARGET"), out.status.success())
+        };
+        let (hidden, none) = (by_pipe(target), by_pipe(missing));
+        assert!(!hidden.1, "{target}: {hidden:?}");
+        assert_eq!(hidden, none, "{target}");
+    }
+    assert_eq!(inbox(), before);
+}
+
+/// Frontmatter brain puts over a note that has none it can read takes no doubt off it: a note
+/// confirmed, or copied by an import, is kept from models as it was.
+#[test]
+fn frontmatter_brain_adds_leaves_a_note_kept_from_models_so() {
+    let odd = format!("--- # mine\ntitle: Rose order\ntags: [no-ai]\n---\nthe {SECRET}\n");
+    let h = released();
+    h.put(OPEN, &odd);
+    h.run(&["index"]);
+    person(&h, &["confirm", OPEN]);
+    let from = tempfile::tempdir().unwrap();
+    fs::create_dir(from.path().join("suppliers")).unwrap();
+    fs::write(from.path().join("suppliers/rose.md"), &odd).unwrap();
+    let src = from.path().to_str().unwrap();
+    person(
+        &h,
+        &["import", "learning-loop", "--no-ll-config", "--from", src],
+    );
+    h.run(&["index"]);
+    for rel in [OPEN, "suppliers/rose.md"] {
+        let text = fs::read_to_string(h.vault.path().join(rel)).unwrap();
+        assert!(text.ends_with(&odd) && text != odd, "{text}");
+        assert_kept(&h, rel, SECRET, rel);
+    }
+}

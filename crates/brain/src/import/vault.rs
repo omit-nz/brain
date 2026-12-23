@@ -1,13 +1,13 @@
 //! Notes from a learning-loop vault. The copy is the source byte for byte but for the lines the
 //! import adds: `visibility` when none is declared, and `owner` outside the inbox when the note
-//! has none.
+//! has none, and `no-ai` where those lines would hide that the source is kept from models.
 
 use brain_note::{Entry, Frontmatter, Place, Skip, Split, Vault, rel_key};
 
 use std::collections::HashSet;
 use std::path::Path;
 
-use super::{Source, Written, memory::held_unread_or_tagged};
+use super::{Source, Written, memory::held_unread_or_tagged, still_kept};
 
 /// Every note of `src` to copy. A file passed over is in `skipped`, and in `held` too when it says
 /// `no-ai` or may, as `held_unread_or_tagged` judges it where it is in `src`.
@@ -98,5 +98,5 @@ pub fn to_note(s: &Source, w: &Written<'_>, prior_id: Option<&str>) -> anyhow::R
     for (k, v) in adds {
         fm.set(k, &v).map_err(|_| unsafe_value(k))?;
     }
-    Ok(split.render())
+    still_kept(&s.raw, split.render())
 }
