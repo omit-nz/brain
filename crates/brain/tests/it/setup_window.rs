@@ -700,6 +700,30 @@ fn another_door_opens_no_window() {
     }
 }
 
+/// Reminders off or snoozed: the door where the window opens gives no command and does not ask,
+/// and another door keeps its words.
+#[test]
+fn a_quiet_offer_gives_no_command_where_the_window_opens() {
+    let quiet = "brain is not set up yet. If the person asks to set brain up, call the setup tool; do not ask them, as they wanted no reminders.";
+    for state in [
+        r#"{"reminders_off":true}"#,
+        r#"{"snoozed_until":"2999-01-01T00:00:00Z"}"#,
+    ] {
+        for (door, says) in [
+            ("claude-desktop", quiet),
+            ("claude-code", crate::mcp::NOT_SET_UP),
+        ] {
+            let h = Home::new();
+            crate::mcp::write_state(&h, state);
+            let w = Windows::new(0, 0, "");
+            let mut m = w.server_on(&h, door, "1000", &[]);
+            assert_eq!(m.text("due", json!({})).0, says, "{door} {state}");
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(w.shown().is_empty(), "{door} {state}");
+        }
+    }
+}
+
 #[test]
 fn a_config_opens_no_window() {
     let h = Home::new();

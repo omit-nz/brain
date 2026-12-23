@@ -1197,12 +1197,7 @@ impl Server {
                 Err(e) => Err(failed_as(e)),
                 Ok(None) if tool != "setup" => {
                     let due = offer::due(&state.dirs.data, state.clock.now());
-                    Ok(if due {
-                        offer::offer(window_door(&state))
-                    } else {
-                        offer::NOT_SET_UP
-                    }
-                    .to_string())
+                    Ok(offer::offer(window_door(&state), due).to_string())
                 }
                 Ok(index) => answered(f(&call(index), asked)),
             };

@@ -342,15 +342,23 @@ fn settled() -> (bool, bool) {
         let status: serde_json::Value = read
             .and_then(|out| serde_json::from_slice(&out.stdout).ok())
             .unwrap_or_default();
-        let both = (
-            status["daemon"] == true,
-            status["search_indexes_built"] == true,
-        );
+        let both = running_and_built(&status);
         if both == (true, true) || Instant::now() >= until {
             return both;
         }
         std::thread::sleep(Duration::from_millis(500));
     }
+}
+
+/// Whether `brain status --json` says the daemon runs and the index is built. An index brain
+/// cannot use, as one built for another notes folder, is said in an `index` key while
+/// `search_indexes_built` can stay true, so it counts as built only without that key, the rule
+/// scripts/setup-mac.sh has too.
+fn running_and_built(status: &serde_json::Value) -> (bool, bool) {
+    (
+        status["daemon"] == true,
+        status["search_indexes_built"] == true && status.get("index").is_none(),
+    )
 }
 
 /// The extension opened before brain.pkg: a window, in a process of its own so the extension
@@ -400,6 +408,20 @@ fn open_page(page: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An index brain cannot use is the answer that it was not built within 30 seconds, the arm
+    /// that opens no page.
+    #[test]
+    fn an_index_brain_cannot_use_is_not_built() {
+        let status = serde_json::json!({
+            "daemon": true,
+            "index": "the index was built for another notes folder",
+            "search_indexes_built": true,
+        });
+        assert_eq!(running_and_built(&status), (true, false));
+        let status = serde_json::json!({"daemon": true, "search_indexes_built": true});
+        assert_eq!(running_and_built(&status), (true, true));
+    }
 
     #[test]
     fn keep_on_is_the_default_button() {

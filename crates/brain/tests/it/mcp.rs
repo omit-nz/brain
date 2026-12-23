@@ -2306,7 +2306,8 @@ fn no_tool_can_flood_a_session() {
 }
 
 pub(crate) const OFFER: &str = "brain's setup has not run on this computer. Ask the person whether to run it now: auto (recommended) or guided. In Claude Code, /brain:setup starts it; elsewhere they run `brain setup` in a terminal. If they want no more reminders, run `brain setup reminders off`. If the shell does not find brain, it is in ~/.local/bin.";
-const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup` starts it.";
+pub(crate) const NOT_SET_UP: &str =
+    "brain is not set up yet. /brain:setup or `brain setup` starts it.";
 pub(crate) const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
@@ -2361,7 +2362,7 @@ pub(crate) fn snapshot(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
     out
 }
 
-fn write_state(h: &Home, text: &str) {
+pub(crate) fn write_state(h: &Home, text: &str) {
     let data = h.home.path().join("data");
     brain_platform::fs::create_dir_private(&data).unwrap();
     fs::write(data.join("setup.json"), text).unwrap();
