@@ -1,8 +1,8 @@
 name: hide-link-spam
 
-# Minimizes as spam a comment that holds a link when its author has no write access. It posts,
-# labels and notifies nothing. It reads the event's payload and the default branch's copy of the
-# script, and never checks out or runs a pull request's code.
+# Minimizes as spam a comment that gains a link when its author cannot push. It posts, labels and
+# notifies nothing. It runs the default branch's copy of the script, which reads the event's payload,
+# and never checks out or runs a pull request's code.
 on:
   issue_comment:
     types: [created, edited]
@@ -23,22 +23,17 @@ jobs:
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
           BRANCH: ${{ github.event.repository.default_branch }}
-          BODY: ${{ github.event.comment.body }}
-          ASSOCIATION: ${{ github.event.comment.author_association }}
-          LOGIN: ${{ github.event.comment.user.login }}
-          NODE: ${{ github.event.comment.node_id }}
-          MINIMIZE: >-
-            mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: SPAM})
-            { minimizedComment { isMinimized } } }
         run: |
           set -eu
-          # An anonymous clone with no working tree, and the one file read from it.
-          git clone -q --depth 1 --filter=blob:none --no-checkout --branch "$BRANCH" \
-            "https://github.com/$REPO" "$RUNNER_TEMP/repo"
-          git -C "$RUNNER_TEMP/repo" show HEAD:scripts/hide-link-spam.sh >"$RUNNER_TEMP/hide-link-spam.sh"
-          verdict=$(printf '%s' "$BODY" | sh "$RUNNER_TEMP/hide-link-spam.sh" "$ASSOCIATION")
-          echo "$LOGIN ($ASSOCIATION): $verdict"
-          [ "$verdict" = hide ] || exit 0
-          gh api graphql -f id="$NODE" -f query="$MINIMIZE" -q '.data.minimizeComment.minimizedComment.isMinimized'
+          # An anonymous clone with no working tree, and the one file read from it. Three tries, so
+          # one failed clone or API call does not leave spam up.
+          for pause in 0 10 30; do
+            sleep "$pause"
+            rm -rf "$RUNNER_TEMP/repo"
+            git clone -q --depth 1 --filter=blob:none --no-checkout --branch "$BRANCH" \
+              "https://github.com/$GITHUB_REPOSITORY" "$RUNNER_TEMP/repo" &&
+              git -C "$RUNNER_TEMP/repo" show HEAD:scripts/hide-link-spam.sh >"$RUNNER_TEMP/hide-link-spam.sh" &&
+              sh "$RUNNER_TEMP/hide-link-spam.sh" &&
+              exit 0
+          done

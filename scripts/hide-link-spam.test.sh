@@ -1,42 +1,174 @@
 #!/bin/sh
-# Drives hide-link-spam.sh with fixture comments: a link from anyone without write access is hidden,
-# and a link from the owner, a member or a collaborator, or a comment with no link, is kept.
+# Drives hide-link-spam.sh with fixture events and a stub gh, then the workflow's run step with a
+# stub git: a comment that gains a link is minimized when its author cannot push, and a plain
+# question or a bug report with a screenshot, a log or a link to this repository stays.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
+workflow=$here/../.github/workflows/hide-link-spam.yml
+tmp=$(mktemp -d)
+# A shell that stops early must not pass: macOS's sh exits 0 from an unset variable under a trap.
+done=
+trap 'rm -rf "$tmp"; [ -n "$done" ] || exit 1' EXIT
 failed=0
 
-# check <name> <association> <body> <hide|keep>
-check() {
-  got=$(printf '%s' "$3" | sh "$here/hide-link-spam.sh" "$2" 2>&1) || got="exit $?: $got"
-  [ "$got" = "$4" ] || { echo "FAIL: $1: expected $4, got $got"; failed=1; }
+mkdir "$tmp/bin"
+cat >"$tmp/bin/gh" <<'STUB'
+#!/bin/sh
+case $* in
+  "api repos/ana/brain/collaborators/bo/permission "*)
+    # Fails on the workflow's first $LOOKUP_FAILS tries, or whenever there is no permission to give.
+    { [ -n "$PERMISSION" ] && [ "$(wc -l <"$STATE/clones")" -ge "${LOOKUP_FAILS:-0}" ]; } ||
+      { echo '{"message":"Not Found"}'; exit 1; }
+    echo "$PERMISSION" ;;
+  "api graphql -f id=NODE1 -f query="*minimizeComment*"classifier: SPAM"*) echo x >>"$STATE/minimized" ;;
+  *) echo "unexpected: gh $*" >&2; exit 2 ;;
+esac
+STUB
+# git fails its first $GIT_FAILS clones; show reads this checkout's script.
+cat >"$tmp/bin/git" <<'STUB'
+#!/bin/sh
+case $1 in
+  clone)
+    echo x >>"$STATE/clones"
+    [ "$(wc -l <"$STATE/clones")" -gt "${GIT_FAILS:-0}" ] || exit 128
+    for dir in "$@"; do :; done
+    mkdir "$dir" ;;
+  -C) cat "$SCRIPTS/${4#HEAD:scripts/}" ;;
+esac
+STUB
+printf '#!/bin/sh\n' >"$tmp/bin/sleep"
+chmod +x "$tmp/bin/gh" "$tmp/bin/git" "$tmp/bin/sleep"
+export PATH="$tmp/bin:$PATH" STATE="$tmp" SCRIPTS="$here" RUNNER_TEMP="$tmp"
+export GITHUB_EVENT_PATH="$tmp/event.json" GITHUB_REPOSITORY=ana/brain
+
+# event <association> <body> [user type] [body before an edit]
+event() {
+  printf '%s' "$2" | jq -Rs --arg a "$1" --arg t "${3:-User}" --arg before "${4-}" \
+    '{comment: {body: ., node_id: "NODE1", author_association: $a, user: {login: "bo", type: $t}}}
+     + if $before == "" then {} else {changes: {body: {from: $before}}} end' >"$GITHUB_EVENT_PATH"
+  rm -f "$tmp/minimized"
+  : >"$tmp/clones"
 }
 
+# judged <name> <hide|keep> <command...>: the verdict it prints, and a minimize exactly on hide.
+judged() {
+  name=$1 want=$2
+  shift 2
+  got=$("$@" 2>&1) || got="exit $?: $got"
+  did=keep
+  [ ! -f "$tmp/minimized" ] || did=hide
+  if [ "$got" != "bo: $want" ] || [ "$did" != "$want" ]; then
+    echo "FAIL: $name: expected $want, got $did, output: $got"
+    failed=1
+  fi
+}
+
+# check <name> <association> <permission> <body> <hide|keep> [user type] [body before an edit]
+check() {
+  event "$2" "$4" "${6-}" "${7-}"
+  export PERMISSION="$3"
+  judged "$1" "$5" sh "$here/hide-link-spam.sh"
+}
+
+# out <name> <body> <hide|keep>: a comment from someone outside, who has read access only.
+out() { check "$1" NONE read "$2" "$3"; }
+
 link='Cheap hosting at https://example.com/deal'
-for who in NONE FIRST_TIME_CONTRIBUTOR FIRST_TIMER CONTRIBUTOR MANNEQUIN ''; do
-  check "a link from ${who:-no association}" "$who" "$link" hide
-done
-for who in OWNER MEMBER COLLABORATOR; do
-  check "a link from $who" "$who" "$link" keep
-done
+check "a link with no access" NONE none "$link" hide
+check "a link with read access" CONTRIBUTOR read "$link" hide
+check "a link from a collaborator with read access only" COLLABORATOR read "$link" hide
+check "a link from a member with read access only" MEMBER read "$link" hide
+check "a link from a member whose membership is private" CONTRIBUTOR admin "$link" keep
+check "a link from someone with write access" COLLABORATOR write "$link" keep
+check "a link from an installed app" NONE none "$link" keep Bot
 
-check "a plain-text question from outside" NONE 'Does brain index a folder of notes on a second drive?' keep
-check "a question that names a file" NONE 'Is ana.md read before bo.txt? cy said so.' keep
-check "an empty body" NONE '' keep
-check "a markdown link" NONE 'see [the docs](example.com/docs)' hide
-check "a markdown link with a title" CONTRIBUTOR '[ana](https://example.com "bo")' hide
-check "a bare https URL" NONE 'https://example.com' hide
-check "a bare http URL in capitals" NONE 'HTTP://EXAMPLE.COM' hide
-check "a www. host" NONE 'try www.example.com today' hide
-check "a www. host in capitals" FIRST_TIME_CONTRIBUTOR 'WWW.EXAMPLE.COM' hide
-check "an html anchor" NONE 'hi <a href="//example.com">bo</a>' hide
-check "an html anchor in capitals" NONE '<A HREF=example.com>cy</A>' hide
-check "a link on a later line" NONE "$(printf 'thanks ana\n\nmore at https://example.com')" hide
-check "a markdown link from a member" MEMBER '[cy](https://example.com)' keep
-check "an app installed by the owner" OWNER 'build at https://example.com/run/1' keep
-check "an app nobody here added" NONE 'see https://example.com/promo' hide
-check "the word www alone" NONE 'is www needed in the host name?' keep
-check "brackets that are no link" NONE 'a list [1] (see above)' keep
+# A permission that cannot be read hides nothing and fails the run.
+event NONE "$link"
+export PERMISSION=
+if sh "$here/hide-link-spam.sh" >/dev/null 2>&1 || [ -f "$tmp/minimized" ]; then
+  echo "FAIL: an unread permission: expected a failed run and nothing minimized"
+  failed=1
+fi
 
+out "a plain-text question" 'Does brain index a folder of notes on a second drive?' keep
+out "a question that names a file" 'Is ana.md read before bo.txt? cy said so.' keep
+out "an empty body" '' keep
+out "the word www alone" 'is www needed in the host name?' keep
+out "brackets that are no link" 'a list [1] (see above)' keep
+out "code that indexes and calls" 'arr[i](x) fails, and // here: nothing' keep
+out "a comment in code after href =" 'const href = // the target' keep
+out "a relative markdown link" 'see [the docs](docs/traces.md)' keep
+out "a named html anchor" '<a name="x">ana</a>' keep
+
+out "a bare https URL" 'https://example.com' hide
+out "a bare http URL in capitals" 'HTTP://EXAMPLE.COM' hide
+out "a www. host" 'try www.example.com today' hide
+out "a www. host in capitals" 'WWW.EXAMPLE.COM' hide
+out "a link on a later line" "$(printf 'thanks ana\n\nmore at https://example.com')" hide
+out "a markdown link with no scheme" '[ana](//example.com "bo")' hide
+out "a space after the parenthesis" '[x]( //example.com)' hide
+out "brackets inside the link text" '[a [b] c](//example.com)' hide
+out "a reference link" "$(printf '[x][1]\n\n[1]: //example.com')" hide
+out "a newline after the parenthesis" "$(printf '[x](\r\n\t//example.com)')" hide
+out "an angled link target" '[x](<//example.com>)' hide
+out "an html anchor" 'hi <a href="//example.com">bo</a>' hide
+out "an html anchor in capitals" '<A HREF=//example.com>cy</A>' hide
+out "a newline before href" "$(printf '<a\nhref = \047//example.com\047>cy</a>')" hide
+
+assets=https://github.com/user-attachments/assets/1b2c-3d
+out "a pasted screenshot" "it breaks: ![image]($assets)" keep
+out "a resized screenshot" "<img width=\"600\" alt=\"image\" src=\"$assets\" />" keep
+out "an attached log" 'see [log.txt](https://github.com/user-attachments/files/12/log.txt)' keep
+out "a link to an issue here" 'same as https://github.com/ana/brain/issues/12' keep
+out "this repository, capitals and a full stop" 'I cloned https://github.com/Ana/Brain.' keep
+out "a clone URL" 'git clone https://github.com/ana/brain.git fails' keep
+out "a loopback log line" 'listening on http://127.0.0.1:8080, then http://localhost:3000: refused' keep
+# shellcheck disable=SC2016 # The backticks are markdown.
+out "every loopback spelling" '<http://[::1]:80/x> [a](http://localhost) `http://0.0.0.0:1`' keep
+
+out "another repository" 'https://github.com/ana/brain-deals' hide
+out "another repository after a full stop" 'https://github.com/ana/brain.deals' hide
+out "another owner" 'https://github.com/cy/brain/issues/1' hide
+out "a host that starts like this one" 'https://github.com.example.com/ana/brain' hide
+out "a host that starts like loopback" 'http://localhost.example.com' hide
+out "loopback as a user name" 'http://localhost:80@example.com' hide
+out "loopback before a comma and a user name" 'http://localhost,x@example.com' hide
+out "a URL glued to an allowed one" 'https://github.com/ana/brain,https://example.com' hide
+out "a spam link behind one of ours" '[https://github.com/ana/brain/](https://example.com)' hide
+out "a spam link beside a screenshot" "![i]($assets) https://example.com" hide
+
+check "an edit that adds a link" NONE read "$link" hide User 'thanks ana'
+check "an edit of a comment already unhidden" NONE read "- [x] done, $link" keep User "- [ ] done, $link"
+check "an edit that adds a link to a screenshot" NONE read "$link" hide User "![i]($assets)"
+
+# 40000 four-byte characters are past the 131072 bytes Linux takes in one environment variable.
+pad=$(awk 'BEGIN { for (i = 0; i < 40000; i++) printf "\360\237\230\200" }')
+out "a link in a padded comment" "$pad https://example.com" hide
+if grep -q 'github\.event\.comment\.body' "$workflow"; then
+  echo "FAIL: the workflow puts the comment's body in the environment or the shell text"
+  failed=1
+fi
+
+# The workflow's run step: the clone, the script it reads and three tries.
+awk '/^ *run: \|$/ { in_run = 1; next } in_run' "$workflow" >"$tmp/run.sh"
+export BRANCH=main PERMISSION=read
+event NONE "$link"
+export GIT_FAILS=0
+judged "the workflow step" hide sh -e "$tmp/run.sh"
+event NONE "$link"
+export GIT_FAILS=2
+judged "two failed clones" hide sh -e "$tmp/run.sh"
+event NONE "$link"
+export GIT_FAILS=0 LOOKUP_FAILS=2
+judged "a lookup that fails once" hide sh -e "$tmp/run.sh"
+event NONE "$link"
+export LOOKUP_FAILS=0 PERMISSION=
+if sh -e "$tmp/run.sh" >/dev/null 2>&1 || [ "$(wc -l <"$tmp/clones")" -ne 3 ]; then
+  echo "FAIL: a lookup that keeps failing: expected three tries and a failed run"
+  failed=1
+fi
+
+done=1
 [ "$failed" = 0 ] || exit 1
 echo ok
