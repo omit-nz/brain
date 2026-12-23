@@ -11,6 +11,11 @@ on:
 
 permissions: {}
 
+# One run at a time for a comment: the run for its latest edit is the one that judges it.
+concurrency:
+  group: hide-link-spam-${{ github.event.comment.id }}
+  cancel-in-progress: true
+
 jobs:
   hide:
     # A review comment on a fork's pull request gets a read-only token, which cannot minimize it.

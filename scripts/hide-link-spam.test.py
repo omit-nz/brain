@@ -356,6 +356,9 @@ expect("an edit that turns code into a link", "hide", link, body="https://exampl
 
 check("the workflow puts no body in the environment or the shell text",
       "github.event.comment.body" not in WORKFLOW.read_text())
+check("a comment's newer run cancels the older one",
+      "\nconcurrency:\n  group: hide-link-spam-${{ github.event.comment.id }}\n  cancel-in-progress: true\n"
+      in WORKFLOW.read_text())
 
 # The workflow's run step: the clone, the script it reads and three tries.
 run = Run(link, command="workflow")
