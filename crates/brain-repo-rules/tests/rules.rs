@@ -1592,8 +1592,8 @@ fn every_limit_names_a_test_that_exists() {
 }
 
 /// The release job checks the macOS build against what an installed brain asks of an update
-/// (brain_platform::codesign::developer_id, with brain's own identifier for brain), so a build the
-/// release passes is a build every Mac takes. Both scripts write the team as `\"$team\"`.
+/// (brain_platform::codesign::developer_id, and each program with its own identifier), so a build
+/// the release passes is a build every Mac takes. Both scripts write the team as `\"$team\"`.
 #[test]
 fn the_release_checks_what_an_update_checks() {
     let developer_id = brain_platform::codesign::developer_id("$team").replace('"', "\\\"");

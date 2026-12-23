@@ -835,6 +835,7 @@ fn an_update_whose_brain_and_runtime_meet_the_requirement_is_installed() {
         fs::read(current.join(update::exe_name())).unwrap(),
         apple_signed()
     );
+    assert_eq!(fs::read(current.join(TRAY)).unwrap(), apple_signed());
     assert_eq!(
         fs::read(current.join("lib").join(update::runtime_name())).unwrap(),
         apple_signed()
@@ -946,6 +947,18 @@ fn a_brain_with_another_identifier_is_refused() {
         code(r#"identifier "com.apple.ls" and anchor apple"#),
     );
     assert_eq!(err, "");
+    // Each program is asked for its own identifier, not the other's.
+    let (_, err) = update_to(
+        [&apple_signed(), &other, &other],
+        update::Code {
+            tray: r#"identifier "nz.omit.brain.tray" and anchor apple"#.to_string(),
+            ..code(r#"identifier "com.apple.ls" and anchor apple"#)
+        },
+    );
+    assert!(
+        err.contains("brain-tray does not carry brain's Developer ID signature"),
+        "{err:?}"
+    );
 }
 
 /// A download can take minutes on a slow line, and a blank screen reads as a hang.
