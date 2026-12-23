@@ -282,6 +282,62 @@ fn a_card_needs_an_issuer_and_luhn() {
 }
 
 #[test]
+fn a_card_is_found_whatever_touches_the_far_end_of_its_run() {
+    let visa = "4111 1111 1111 1111";
+    let solid = "4111111111111111";
+    let missed: Vec<String> = [
+        ("charge ", visa, " 49.99"),
+        ("charge ", solid, " 49.99"),
+        ("charge ", visa, " 10.00 EUR"),
+        ("charge ", visa, " 3ds fails"),
+        ("charge ", visa, " 1st of the month"),
+        ("charge ", visa, " 2pm"),
+        ("charge ", visa, " 100EUR"),
+        ("charge ", visa, " 12-month plan"),
+        ("charge ", visa, "-exp 12/26"),
+        ("amount 12.50 ", solid, ""),
+        ("Q4 ", visa, ""),
+        ("v2 ", solid, ""),
+        ("step 1.2 ", visa, ""),
+        // A dash that leads on from a number of the same run parts them, as a space does.
+        ("Q4-", solid, ""),
+        ("ref 12-", solid, ""),
+    ]
+    .into_iter()
+    .filter_map(|(before, card, after)| {
+        let text = format!("{before}{card}{after}");
+        let got = redact(&text).map(|found| (found.clean, found.kinds));
+        let gone = (format!("{before}{GONE}{after}"), vec![SecretKind::Card]);
+        (got != Some(gone) || !holds_secret(&text)).then_some(text)
+    })
+    .collect();
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+#[test]
+fn a_number_before_a_card_does_not_take_its_match() {
+    for number in ["400000000000", "400000000018"] {
+        for card in ["4111 1111 1111 1111", "4111-1111-1111-1111"] {
+            let text = format!("ref {number} {card}");
+            assert_eq!(found(&text).clean, format!("ref {GONE}"), "{text}");
+        }
+        // A four digit number before it takes a match too.
+        let text = "ref 4008 4111 1111 1111 1111";
+        assert_eq!(found(text).clean, format!("ref {GONE}"), "{text}");
+        // The card is in a match that is taken, so the list it stands in does not spare half.
+        let text = format!("1234 5678 {number} 4111 1111 1111 1111");
+        assert_eq!(found(&text).clean, format!("1234 5678 {GONE}"), "{text}");
+    }
+}
+
+#[test]
+fn a_shorter_match_inside_a_card_does_not_cut_it_short() {
+    // The thirteen digits are a card by themselves, and so are all nineteen.
+    let text = "ref 4000 4222222222222 06";
+    assert_eq!(found(text).clean, format!("ref {GONE}"));
+}
+
+#[test]
 fn a_name_and_value_is_not_stopped() {
     let text = cat(&["password: ", "hunter22x"]);
     assert_eq!(redact(&text), None);
@@ -345,6 +401,7 @@ fn ordinary_text_passes() {
         &format!("{}.{}", run("abcDEF12-_", 4), run("xyzXYZ34-_", 10)),
         &format!("{}.{}", run("a", 33), run("b", 86)),
         &format!("{}.{}", run("a", 32), run("b", 87)),
+        &format!("{}.{}-", run("a", 32), run("b", 86)),
         &listed,
         &paragraph,
         "the marker is brain-kit1: and then the groups",
@@ -667,6 +724,8 @@ fn a_list_of_numbers_is_not_a_card() {
         "open 3000 3001 4000 4001 5000 5173 6006 8000 8080 9000 please".to_string(),
         "open 3000-3001-4000-4001-5000-5173-6006-8000-8080-9000 please".to_string(),
         "3000 3001 4000 4001 5000 5173".to_string(),
+        // Its first four and its last four both pass, and it is a list all the same.
+        "3000 3001 4000 4001 5000 5175".to_string(),
         "9000 8080 3000 3001 4000 4001".to_string(),
     ];
     for seed in 0..500 {
@@ -738,6 +797,7 @@ fn a_port_or_a_slot_in_an_address_is_no_password() {
         "postgres://user:${DB_PASSWORD}@localhost/db",
         "postgres://user:<password>@localhost/db",
         "postgres://user:{{password}}@localhost/db",
+        r#"{"cors":["http://localhost:3000"],"owner":"me@example.com"}"#,
     ] {
         assert_eq!(redact(text), None, "{text}");
         // Storage still leaves it out, as it did before there was a guard.
@@ -789,6 +849,14 @@ fn a_key_header_with_no_key_after_it_passes() {
         format!("The file starts with a {begin} header, and then the lines."),
         format!("look for {begin}"),
         format!("{begin}\n{}", &body[..31]),
+        format!("grep for `{begin}` in crates/brain/src/sessions/parse/format/handler.rs"),
+        format!("`{begin}` came in at 7ddc9a35d395bf039366de812f2e9fb4257e568c"),
+        format!("`{begin}` is read in /Users/someone/dev/brain/crates/brain/src"),
+        format!("`{begin}` is read in ~/Documents/someone/brain/crates/brain/src"),
+        // One run from the root, however long.
+        format!(
+            "`{begin}` is in /Users/someone/dev/brain/crates/AppleDoubleHandling/SessionParser"
+        ),
     ] {
         assert_eq!(redact(&text), None, "{text}");
         assert!(holds_secret(&text), "{text}");
@@ -801,6 +869,15 @@ fn a_key_header_with_no_key_after_it_passes() {
         format!("{begin}\\n{body}"),
         format!("{begin} {body}"),
         format!("{begin}\nQUJD\n{}", edge("END")),
+        // As first lines of real keys read, with no END line: escaped as in JSON, indented,
+        // quoted, and behind a path.
+        format!("{begin}\\r\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC"),
+        format!("{begin}\\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU\\n"),
+        format!("{begin}\n    MC4CAQAwBQYDK2VwBCIEIPtxQUJDQUJD"),
+        format!("{begin}\n> lQOYBFqujdQUJDQUJDQUJDQUJDQUJDQUJD"),
+        format!("{begin} in src/keys/dev\nMIIEowIBAAKCAQEAujdQUJDQUJDQUJDQUJD"),
+        // JSON may write `/` as `\/`, so that a run of key text starts with one.
+        format!("{begin}\\nMIIEowIBAAKCAQEA\\/ujdQUJDQUJDQUJDQUJDQUJDQUJDQUJD"),
     ] {
         let got = found(&format!("use {key}"));
         assert_eq!(got.clean, format!("use {GONE}"), "{key}");
@@ -815,6 +892,16 @@ fn a_key_header_with_no_key_after_it_passes() {
     ] {
         assert_eq!(found(&text).kinds, [SecretKind::Token], "{text}");
     }
+}
+
+/// Takes minutes when every card of a line is looked for again for every group of it.
+#[test]
+fn a_long_line_of_cards_is_read_in_one_pass() {
+    let line = "4111 1111 1111 1111 ".repeat(50_000);
+    let started = std::time::Instant::now();
+    assert_eq!(found(&line).clean, format!("{GONE} ").repeat(50_000));
+    let took = started.elapsed();
+    assert!(took.as_secs() < 30, "{took:?}");
 }
 
 #[test]

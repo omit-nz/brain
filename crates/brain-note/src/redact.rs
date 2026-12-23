@@ -102,14 +102,26 @@ fn hit(span: Range<usize>, kind: SecretKind) -> Hit {
 /// slot to fill.
 static NO_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
     let slot = r"\$\{[A-Za-z_][\w.-]*\}|<[A-Za-z_][\w.-]*>|\{\{[^{}]*\}\}";
-    let pattern = format!(r#"^(?:[0-9]{{1,5}}["'][,}}]|(?:{slot})$)"#);
+    let pattern = format!(r#"^(?:[0-9]{{1,5}}["'][,}}\]]|(?:{slot})$)"#);
     Regex::new(&pattern).expect("no password pattern")
 });
 
-/// What shows that a private key's header has key text after it.
+/// An END line, or a long run of base64.
 static KEY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"-----END [A-Z ]*PRIVATE KEY|[A-Za-z0-9+/]{32}").expect("key text pattern")
+    Regex::new(r"-----END [A-Z ]*PRIVATE KEY|[A-Za-z0-9+/]{32,}").expect("key text pattern")
 });
+
+/// Whether key text stands in what a private key's header begins: an END line, or a run that holds
+/// a capital and is no path from a root. A commit hash and a path written small hold no capital,
+/// and the first line of a key that is not encrypted holds one and never starts with `/`.
+fn holds_key_text(shape: &str) -> bool {
+    KEY_TEXT.find_iter(shape).any(|found| {
+        let run = found.as_str();
+        // JSON may write `/` as `\/`, which is inside a key and starts no path.
+        let from_root = run.starts_with('/') && !shape[..found.start()].ends_with('\\');
+        !from_root && run.bytes().any(|b| b.is_ascii_uppercase())
+    })
+}
 
 /// The key rule's fixed shapes. A shape with a group named `secret` gives up only that. A look
 /// alike that storage leaves out is not said to a person.
@@ -120,7 +132,7 @@ fn shapes(text: &str, hits: &mut Vec<Hit>) {
             let span = found.name("secret").unwrap_or_else(|| found.get_match());
             let looks_alike = match kind {
                 SecretKind::AddressPassword => NO_PASSWORD.is_match(span.as_str()),
-                SecretKind::PrivateKey => !KEY_TEXT.is_match(span.as_str()),
+                SecretKind::PrivateKey => !holds_key_text(span.as_str()),
                 _ => false,
             };
             if !looks_alike {
@@ -468,15 +480,23 @@ fn walk(bytes: &[u8], at: usize, count: usize, on: bool) -> Option<usize> {
     Some(at)
 }
 
-/// Whether `span` touches no letter, digit, `_` or `-`, and no `.` with one of those beyond it.
-fn stands_alone(text: &str, span: Range<usize>) -> bool {
+/// Whether the text read going away from one side of a span leaves that side clear: no letter,
+/// digit or `_` against it, and no `.` with one of those beyond it.
+fn clear(mut beyond: impl Iterator<Item = char>) -> bool {
     let word = |c: char| c.is_alphanumeric() || c == '_';
-    let free = |mut beyond: &mut dyn Iterator<Item = char>| match (&mut beyond).next() {
+    match beyond.next() {
         Some('.') => !beyond.next().is_some_and(word),
-        Some(c) => !word(c) && c != '-',
-        None => true,
-    };
-    free(&mut text[..span.start].chars().rev()) && free(&mut text[span.end..].chars())
+        next => !next.is_some_and(word),
+    }
+}
+
+/// Whether both sides of `span` are clear, with no `-` against either.
+fn stands_alone(text: &str, span: Range<usize>) -> bool {
+    let (before, after) = (&text[..span.start], &text[span.end..]);
+    !before.ends_with('-')
+        && !after.starts_with('-')
+        && clear(before.chars().rev())
+        && clear(after.chars())
 }
 
 /// The digits of a card number.
@@ -494,25 +514,30 @@ fn cards(text: &str, hits: &mut Vec<Hit>) {
             .find_iter(run.as_str())
             .map(|g| run.start() + g.start()..run.start() + g.end())
             .collect();
-        // Which groups each card of the run would be.
-        let mut found = Vec::new();
-        let mut first = 0;
-        while first < groups.len() {
-            match card_end(text, run.range(), &groups[first..]) {
-                Some(last) => {
-                    found.push(first..first + last + 1);
-                    first += last + 1;
-                }
-                None => first += 1,
+        let fours =
+            |groups: &[Range<usize>]| groups.iter().filter(|group| group.len() == 4).count();
+        // The groups of each card of the run. Any group may start one, so that a number typed
+        // before a card cannot take its match, and those that share a group are one.
+        let mut found: Vec<Range<usize>> = Vec::new();
+        // Two or more four digit numbers that are in no card make the run a list; one alone may
+        // be an order number, a year or a last four. Only cards that do not overlap are counted,
+        // leftmost first: a second reading of the same numbers does not make a list less of one.
+        let mut loose = fours(&groups);
+        let mut counted = 0;
+        for first in 0..groups.len() {
+            let Some(last) = card_end(text, run.start(), &groups[first..]) else {
+                continue;
+            };
+            let end = first + last + 1;
+            if first >= counted {
+                loose -= fours(&groups[first..end]);
+                counted = end;
+            }
+            match found.last_mut() {
+                Some(card) if first < card.end => card.end = card.end.max(end),
+                _ => found.push(first..end),
             }
         }
-        // Two or more four digit numbers that are in no card make the run a list; one alone may
-        // be an order number, a year or a last four.
-        let loose = groups
-            .iter()
-            .enumerate()
-            .filter(|(i, group)| group.len() == 4 && !found.iter().any(|card| card.contains(i)))
-            .count();
         for card in found {
             let card = &groups[card];
             // A list of four digit numbers has no longer group.
@@ -526,7 +551,15 @@ fn cards(text: &str, hits: &mut Vec<Hit>) {
 
 /// The last of the leading `groups` that together are a card: the longest that is one, so that a
 /// code or a date typed after it is left. Every group but the last holds four digits or more.
-fn card_end(text: &str, run: Range<usize>, groups: &[Range<usize>]) -> Option<usize> {
+/// `run` is where their run of digits starts.
+fn card_end(text: &str, run: usize, groups: &[Range<usize>]) -> Option<usize> {
+    // Only what touches the card counts, not what touches the far end of its run. A dash may lead
+    // into it from a number of the run, and lead from it to anything.
+    let start = groups.first()?.start;
+    let before = &text[..start];
+    if (start == run && before.ends_with('-')) || !clear(before.chars().rev()) {
+        return None;
+    }
     let mut digits = String::new();
     let mut ends = Vec::new();
     for (i, group) in groups.iter().enumerate() {
@@ -541,11 +574,10 @@ fn card_end(text: &str, run: Range<usize>, groups: &[Range<usize>]) -> Option<us
     }
     ends.into_iter().rev().find_map(|(last, len)| {
         let number = &digits[..len];
-        // A separator to the run's other groups is not touching: the run's own edges are.
         let is_card = CARD.contains(&len)
             && issued(number)
             && luhn(number)
-            && stands_alone(text, run.clone());
+            && clear(text[groups[last].end..].chars());
         is_card.then_some(last)
     })
 }
