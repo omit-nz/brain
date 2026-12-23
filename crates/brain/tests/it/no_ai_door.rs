@@ -1853,10 +1853,14 @@ fn an_import_names_no_skipped_tagged_file_to_a_model() {
     let out = piped(&h, None, &args);
     let told = said(&out);
     assert!(out.status.success(), "{told}");
-    assert!(told.contains("1 skipped") && told.contains(PLAIN), "{told}");
+    // Nor the untagged one that is not UTF-8, whose tag brain cannot read.
+    assert!(
+        told.contains(" 0 skipped") && !told.contains(PLAIN),
+        "{told}"
+    );
     assert!(!told.contains("quokka"), "{told}");
     let theirs = person(&h, &args);
-    for name in [SECRET, "quokkabig", "quokkamemory"] {
+    for name in [SECRET, PLAIN, "quokkabig", "quokkamemory"] {
         assert!(theirs.contains(name), "{name}: {theirs}");
     }
 }
@@ -3084,6 +3088,57 @@ fn an_index_that_points_only_under_its_folder_is_given_whole() {
         let (_away, _claude, folder) = pointing(entry);
         for brief in briefs(&folder) {
             assert!(brief.contains("peonyentry"), "{entry}: {brief}");
+        }
+    }
+}
+
+/// `text` as UTF-16 of either order, with its mark or without.
+fn utf16(text: &str, little: bool, mark: bool) -> Vec<u8> {
+    let units = mark.then_some(0xfeff).into_iter();
+    let bytes = |unit: u16| match little {
+        true => unit.to_le_bytes(),
+        false => unit.to_be_bytes(),
+    };
+    units.chain(text.encode_utf16()).flat_map(bytes).collect()
+}
+
+const ENCODINGS: [(bool, bool); 4] = [(true, true), (true, false), (false, true), (false, false)];
+
+/// The tag of a memory saved in another encoding cannot be read, so it counts as tagged: beside an
+/// index, and as the index itself.
+#[test]
+fn an_index_is_in_no_brief_while_a_memory_is_in_another_encoding() {
+    for (little, mark) in ENCODINGS {
+        let case = format!("little {little}, mark {mark}");
+        let bytes = utf16(&format!("The {SECRET}. #no-ai\n"), little, mark);
+        let (_away, _claude, folder) = pointing("[x](sub/ok_1.md)");
+        fs::write(folder.join("quokkaheld.md"), &bytes).unwrap();
+        assert_left_out(&folder, &case);
+        fs::remove_file(folder.join("quokkaheld.md")).unwrap();
+        fs::write(folder.join("MEMORY.md"), &bytes).unwrap();
+        for brief in briefs(&folder) {
+            assert!(!brief.contains("MEMORY.md"), "{case}: {brief}");
+        }
+    }
+}
+
+/// A note a pass read, saved again in another encoding, is found by no model, before a pass reads
+/// it as it is now or after.
+#[test]
+fn a_note_saved_again_in_another_encoding_is_found_by_no_model() {
+    for (little, mark) in ENCODINGS {
+        let case = format!("little {little}, mark {mark}");
+        let h = released();
+        h.put(LATE, &format!("# Late\n\nThe {PLAIN}.\n"));
+        h.run(&["index"]);
+        let found = |word: &str| said(&piped(&h, None, &["search", word, "--json"]));
+        assert!(found(PLAIN).contains(LATE), "{case}: {}", found(PLAIN));
+        let bytes = utf16(&format!("The {SECRET}. #no-ai\n"), little, mark);
+        fs::write(h.vault.path().join(LATE), &bytes).unwrap();
+        assert!(!found(PLAIN).contains(LATE), "{case}: {}", found(PLAIN));
+        h.run(&["index"]);
+        for word in [PLAIN, SECRET, "late"] {
+            assert!(!found(word).contains(LATE), "{case}: {}", found(word));
         }
     }
 }

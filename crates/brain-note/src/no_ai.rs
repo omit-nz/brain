@@ -12,17 +12,19 @@ pub const TAG_KEYS: [&str; 2] = ["tags", "tag"];
 const MAX_DEPTH: usize = 32;
 
 /// Whether the note must reach no model: tagged `no-ai` in its frontmatter or as `#no-ai` in its
-/// body, or with tags that cannot be read, since a missed tag lets the note out.
+/// body, or with tags that cannot be read, since a missed tag lets the note out. A NUL is in no
+/// text: one is left by another encoding, whose tag is not spelled as it is here.
 pub fn kept_from_ai(split: &Split<'_>) -> bool {
     let tagged = match &split.fm {
         Err(_) => true,
         Ok(None) => false,
         Ok(Some(fm)) => {
             let text = fm.text();
-            commented(&text) || yaml_keeps(&text)
+            text.contains('\0') || commented(&text) || yaml_keeps(&text)
         }
     };
     tagged
+        || split.body.contains('\0')
         || split
             .body
             .split(|c: char| !(c.is_alphanumeric() || matches!(c, '#' | '-' | '_' | '/')))

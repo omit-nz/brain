@@ -781,7 +781,10 @@ fn status_counts_skips_by_reason() {
     h.put("ok.md", "fine\n");
     fs::write(h.vault.path().join("bin.md"), [0xff, 0xfe]).unwrap();
     h.run(&["index"]);
-    let s = h.json(&["status", "--json"]);
+    // A tool is not told of it: its tag cannot be read.
+    let told = h.json(&["status", "--json"]);
+    assert_eq!(told["skipped"]["not utf-8"], serde_json::Value::Null);
+    let s = h.person_json(&["status", "--json"]);
     assert_eq!(s["notes"], 1);
     assert_eq!(s["pending"], 1);
     assert_eq!(s["skipped"]["not utf-8"], 1);
