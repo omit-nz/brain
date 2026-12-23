@@ -1638,3 +1638,77 @@ fn an_invite_wrapped_inside_its_prefix_is_found() {
     let list = "kept in brain\n1-550e8400-e29b-41d4-a716-446655440000";
     assert_eq!(redact(list), None);
 }
+
+/// A hard wrap can fall inside a marker, at its hyphen or anywhere else.
+#[test]
+fn a_marker_wrapped_inside_itself_still_marks() {
+    let parts = invite()["brain1-".len()..].to_string();
+    for (marker, secret, kind) in [
+        ("brain-kit1:", kit(14), SecretKind::RecoveryKit),
+        ("BRAIN-KIT1:", kit(5), SecretKind::RecoveryKit),
+        ("brain-invite1:", parts, SecretKind::Invite),
+        ("brain-invite1:", run("a1", 20), SecretKind::Invite),
+        ("brain-ticket1:", ticket(), SecretKind::Ticket),
+        ("brain-ticket1:", run("aB3_", 8), SecretKind::Ticket),
+    ] {
+        for at in 1..marker.len() {
+            for wrap in ["\n", " \r\n> "] {
+                let (head, rest) = marker.split_at(at);
+                let text = cat(&["join ", head, wrap, rest, &secret, " now"]);
+                let got = found(&text);
+                assert!(!got.may_send, "{text:?}");
+                assert_eq!(got.clean, format!("join {GONE} now"), "{text:?}");
+                assert!(got.kinds.contains(&kind), "{text:?}: {:?}", got.kinds);
+            }
+        }
+    }
+    assert_eq!(redact("the marker is brain-\nticket1: see the notes"), None);
+}
+
+/// An encrypted token made with a shared key carries no key of its own: `header..iv.text.tag`.
+#[test]
+fn an_encrypted_token_with_an_empty_second_part_is_taken_whole() {
+    // `{"alg":"dir","enc":"A256GCM"}`, and a header longer than a match is looked back for.
+    let short = "eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0".to_string();
+    let long = cat(&["eyJ", &run("a", 300)]);
+    for header in [short, long] {
+        // The text may be shorter than any other part, or empty.
+        for length in [80, 3, 0] {
+            let jwe = cat(&[
+                &header,
+                "..",
+                &run("i", 16),
+                ".",
+                &run("c", length),
+                ".",
+                &run("t", 22),
+            ]);
+            // Pasted twice with next to no text, a long header's second copy is left in part.
+            let doubled = (length == 80).then(|| jwe.repeat(2));
+            for pasted in [Some(jwe.clone()), doubled].into_iter().flatten() {
+                let got = found(&format!("cookie {pasted} here"));
+                assert_eq!(got.clean, format!("cookie {GONE} here"), "{pasted}");
+                assert_eq!(got.kinds, [SecretKind::Token], "{pasted}");
+                assert!(holds_secret(&jwe), "{jwe}");
+                assert!(holds_secret_as_written(&jwe), "{jwe}");
+            }
+        }
+    }
+    // Two dots and no more parts are a range or a path, not such a token.
+    let range = cat(&["from eyJ", &run("a", 12), "..", &run("b", 12), " on"]);
+    assert_eq!(redact(&range), None);
+    // Nor is one whose IV or tag is shorter than any cipher makes it.
+    for (iv, tag) in [(9, 22), (16, 9)] {
+        let text = cat(&[
+            "eyJ",
+            &run("a", 12),
+            "..",
+            &run("i", iv),
+            ".",
+            &run("c", 12),
+            ".",
+            &run("t", tag),
+        ]);
+        assert_eq!(redact(&text), None, "{text}");
+    }
+}

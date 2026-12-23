@@ -213,8 +213,23 @@ fn shapes(text: &str, hits: &mut Vec<Hit>) {
 /// How much of a marked secret has to follow its marker: prose that names a marker passes.
 const PAYLOAD: usize = 16;
 
-static MARKER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)brain-(kit|invite|ticket)1:").expect("marker pattern"));
+/// Where a hard wrap breaks a marker or an invite, past the marks of a quotation on the line it
+/// goes on to.
+const WRAP: &str = r"[ \t]*\r?\n[\s>]{0,64}";
+
+/// The pattern of `word`, hard wrapped anywhere.
+fn wrappable(word: &str) -> String {
+    let letters: Vec<String> = word.chars().map(String::from).collect();
+    letters.join(&format!("(?:{WRAP})?"))
+}
+
+/// One of brain's markers, wrapped anywhere as what follows it may be.
+static MARKER: LazyLock<Regex> = LazyLock::new(|| {
+    let [head, tail] = ["brain-", "1:"].map(wrappable);
+    let kinds = ["kit", "invite", "ticket"].map(wrappable).join("|");
+    let gap = format!("(?:{WRAP})?");
+    Regex::new(&format!("(?i){head}{gap}({kinds}){gap}{tail}")).expect("marker pattern")
+});
 
 /// Where a marker's secret may start in `after`, what follows the marker: at its first letter or
 /// digit, whatever stands before that. A ticket may itself start with `-` or `_`, so each of those
@@ -236,10 +251,11 @@ fn marked_ticket(text: &str, at: usize) -> usize {
 fn marked(text: &str, hits: &mut Vec<Hit>) {
     for found in MARKER.captures_iter(text) {
         let after = found.get_match().end();
+        // The kinds differ in their first letter, which no wrap can come before.
         let (kind, end_from): (_, fn(&str, usize) -> usize) =
-            match found[1].to_ascii_lowercase().as_str() {
-                "kit" => (SecretKind::RecoveryKit, marked_kit),
-                "invite" => (SecretKind::Invite, invite_end),
+            match found[1].as_bytes()[0].to_ascii_lowercase() {
+                b'k' => (SecretKind::RecoveryKit, marked_kit),
+                b'i' => (SecretKind::Invite, invite_end),
                 _ => (SecretKind::Ticket, marked_ticket),
             };
         let end = starts(&text[after..])
@@ -494,14 +510,9 @@ fn token_run(text: &str, at: usize) -> usize {
     end
 }
 
-/// Where a hard wrap breaks an invite, past the marks of a quotation on the line it goes on to.
-const WRAP: &str = r"[ \t]*\r?\n[\s>]{0,64}";
-
 /// What an invite starts with, wrapped anywhere as the rest of it may be.
-static INVITE: LazyLock<Regex> = LazyLock::new(|| {
-    let prefix = ["b", "r", "a", "i", "n", "1", "-"].join(&format!("(?:{WRAP})?"));
-    Regex::new(&format!("(?i){prefix}")).expect("invite pattern")
-});
+static INVITE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("(?i){}", wrappable("brain1-"))).expect("invite pattern"));
 
 /// An invite's relay, organisation, inviter and genesis hash in hex, wrapped anywhere, then the
 /// first character of its ticket.
