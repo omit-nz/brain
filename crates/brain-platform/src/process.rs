@@ -4,6 +4,24 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
+
+#[cfg(windows)]
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+#[cfg(windows)]
+use windows_sys::Win32::{
+    Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0},
+    System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    },
+    System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+    },
+};
+
+#[cfg(windows)]
+use crate::screen::windows::front::exe;
 
 /// Runs `program` with `args` in place of this process, so whoever started this one (an AI app
 /// speaking MCP over stdin and stdout) talks to `program` directly. On Unix the process image is
@@ -75,6 +93,117 @@ pub fn parent() -> i32 {
 #[cfg(not(unix))]
 pub fn orphaned(_: i32) -> bool {
     false
+}
+
+/// Runs `end`, then ends each process of the program `program` that ran before it, of those `host`
+/// started where one is named, and returns once none is left. One of the same name that runs from
+/// outside the folder `program`'s install is in is another brain's, and is left. Only a Windows
+/// task leaves processes behind its end, so elsewhere this is `end` alone.
+#[cfg_attr(not(windows), allow(unused_variables))]
+pub(crate) fn end_with(
+    program: &Path,
+    host: Option<&str>,
+    within: Duration,
+    end: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    // Held before `end`, while the host is still there to show which are its own.
+    #[cfg(windows)]
+    let found = processes_of(program, host)?;
+    end()?;
+    #[cfg(windows)]
+    for process in &found {
+        let process = process.as_raw_handle();
+        // SAFETY: the handle is open. One that has exited already refuses, and the wait answers.
+        unsafe { TerminateProcess(process, 1) };
+        // SAFETY: as above.
+        if unsafe { WaitForSingleObject(process, within.as_millis() as u32) } != WAIT_OBJECT_0 {
+            let program = program.display();
+            return Err(io::Error::other(format!("{program} did not exit")));
+        }
+    }
+    Ok(())
+}
+
+/// Handles on the processes `end_with` ends. While one is held, its id names no other process.
+#[cfg(windows)]
+fn processes_of(program: &Path, host: Option<&str>) -> io::Result<Vec<OwnedHandle>> {
+    // The folder of `brain-current`, where an update also sets aside the brain it runs.
+    let root = program.parent().and_then(Path::parent);
+    let root = root.and_then(|root| root.canonicalize().ok());
+    let (Some(root), Some(name)) = (root, program.file_name()) else {
+        return Ok(Vec::new());
+    };
+    let table = table()?;
+    let table: Vec<_> = table.iter().map(|(p, up, n)| (*p, *up, &**n)).collect();
+    let found = started_by(&table, &name.to_string_lossy(), host);
+    Ok(found
+        .into_iter()
+        .filter_map(|pid| {
+            // SAFETY: no pointers; a null handle is checked before use.
+            let handle = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
+            // Gone already, or another person's.
+            if handle.is_null() {
+                return None;
+            }
+            // SAFETY: the handle is open, and nothing else closes it.
+            let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+            let from = exe(pid)?.canonicalize().ok()?;
+            from.starts_with(&root).then_some(handle)
+        })
+        .collect())
+}
+
+/// Every process there is: its id, its parent's, and its program's file name.
+#[cfg(windows)]
+fn table() -> io::Result<Vec<(u32, u32, String)>> {
+    // SAFETY: no pointers.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the handle is open, and nothing else closes it.
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+    // SAFETY: a struct of integers, for which zeroes are values.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+    let mut table = Vec::new();
+    // SAFETY: `entry` says its own size and outlives each call.
+    let mut more = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
+    while more != 0 {
+        let name = entry
+            .szExeFile
+            .split(|&c| c == 0)
+            .next()
+            .unwrap_or_default();
+        let name = String::from_utf16_lossy(name);
+        table.push((entry.th32ProcessID, entry.th32ParentProcessID, name));
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
+    }
+    Ok(table)
+}
+
+/// The ids in `table` (each a process, its parent and its program's name) of the processes named
+/// `name` and, with a `host`, that it started: straight, or through more of the same name, as a
+/// brain that updated itself runs the new one under the old.
+#[cfg(any(windows, test))]
+fn started_by(table: &[(u32, u32, &str)], name: &str, host: Option<&str>) -> Vec<u32> {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let hosted = |mut parent: u32, host: &str| {
+        // Bounded: a parent's id may since have gone to another process, and so close a ring.
+        for _ in table {
+            match table.iter().find(|(pid, ..)| *pid == parent) {
+                Some(&(_, up, of)) if same(of, name) => parent = up,
+                found => return found.is_some_and(|&(.., of)| same(of, host)),
+            }
+        }
+        false
+    };
+    table
+        .iter()
+        .filter(|(_, up, of)| same(of, name) && host.is_none_or(|host| hosted(*up, host)))
+        .map(|&(pid, ..)| pid)
+        .collect()
 }
 
 /// A command for an AI tool found on PATH. Rust looks for `name.exe` alone on Windows, so a tool
@@ -173,5 +302,41 @@ mod tool_tests {
             .unwrap();
         assert!(status.success());
         assert!(std::fs::read_to_string(said).unwrap().contains("mcp add"));
+    }
+}
+
+#[cfg(test)]
+mod end_tests {
+    use super::started_by;
+
+    /// Each process, its parent, and its program's name.
+    const TABLE: &[(u32, u32, &str)] = &[
+        (1, 0, "svchost.exe"),
+        (10, 1, "conhost.exe"),
+        (11, 10, "Brain.exe"),
+        // A daemon that updated itself runs the new brain under the old.
+        (12, 11, "brain.exe"),
+        // An AI app's `brain mcp`, and a command typed in a shell.
+        (20, 1, "claude.exe"),
+        (21, 20, "brain.exe"),
+        (30, 1, "cmd.exe"),
+        (31, 30, "brain.exe"),
+        // Its parent is gone.
+        (40, 99, "brain.exe"),
+        // Two ids since given out again, each now the other's parent.
+        (50, 51, "brain.exe"),
+        (51, 50, "brain.exe"),
+    ];
+
+    #[test]
+    fn a_hosts_processes_are_those_it_started_and_theirs_of_one_name() {
+        let found = started_by(TABLE, "brain.exe", Some("CONHOST.EXE"));
+        assert_eq!(found, [11, 12]);
+    }
+
+    #[test]
+    fn with_no_host_every_process_of_the_name_is_found() {
+        let found = started_by(TABLE, "brain.exe", None);
+        assert_eq!(found, [11, 12, 21, 31, 40, 50, 51]);
     }
 }

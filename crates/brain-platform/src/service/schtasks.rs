@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::{Item, Service, task_runs, xml};
 use crate::fs::remove;
+use crate::process::end_with;
 
 /// What precedes `BRAIN_HOME` in a task's arguments: a task carries no environment, so the
 /// daemon takes it as an argument.
@@ -162,8 +163,12 @@ fn gone(service: &Service, item: Item) -> bool {
 }
 
 pub(super) fn unload(service: &Service, item: Item) -> io::Result<()> {
-    // A task that is not running has nothing to end.
-    let _ = service.run(&["/end", "/tn", name(item)]);
+    // One deleted by hand has nothing to end, so only a task that is there says why it was not.
+    if let Err(e) = end(service, item)
+        && !gone(service, item)
+    {
+        return Err(e);
+    }
     let deleted = service.run(&["/delete", "/tn", name(item), "/f"]);
     // One deleted by hand leaves only its file to clear; any other failure leaves the task.
     if deleted.is_err() && !gone(service, item) {
@@ -172,13 +177,20 @@ pub(super) fn unload(service: &Service, item: Item) -> io::Result<()> {
     remove(&service.file(item))
 }
 
-/// Ends the task and waits until it has stopped. `Ok(false)` when it does not run. A failure once
-/// it was asked to end is `TimedOut`: it may stop yet.
+/// Ends the task and waits until it and brain's processes under it have gone. `Ok(false)` when it
+/// does not run. A failure once it was asked to end is `TimedOut`: it may stop yet.
 pub(super) fn end(service: &Service, item: Item) -> io::Result<bool> {
     if !running(service, item)? {
         return Ok(false);
     }
-    end_running(service, item).map_err(|e| io::Error::new(io::ErrorKind::TimedOut, e))?;
+    // A task whose file was deleted by hand names no program, so there is none to wait for.
+    let task = decode(&std::fs::read(service.file(item)).unwrap_or_default());
+    // Task Scheduler can call a task stopped while brain still runs under its `conhost.exe`.
+    let host = (item == Item::Daemon).then_some("conhost.exe");
+    end_with(&program(&task), host, STOPS_WITHIN, || {
+        end_running(service, item)
+    })
+    .map_err(|e| io::Error::new(io::ErrorKind::TimedOut, e))?;
     Ok(true)
 }
 
@@ -213,4 +225,27 @@ pub(super) fn restart(service: &Service, item: Item, ended: bool) -> io::Result<
         return Ok(false);
     }
     ran.map(|()| true)
+}
+
+/// The program a task runs, as `task_xml` writes it: the daemon's is the one `conhost.exe` is
+/// given. Empty when the text is no task.
+fn program(task: &str) -> PathBuf {
+    let between = |open, close| task.split_once(open)?.1.split_once(close);
+    between("--headless \"", "\"")
+        .or_else(|| between("<Command>", "<"))
+        .map_or_else(PathBuf::new, |(path, _)| path.replace("&amp;", "&").into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_task_names_the_program_it_runs() {
+        let exe = Path::new("C:\\Ben & Jo\\brain-current\\brain.exe");
+        for item in [Item::Daemon, Item::Tray] {
+            let task = task_xml(item, exe, "sam", Some(Path::new("C:\\home")));
+            assert_eq!(program(&task), exe, "{item:?}");
+        }
+    }
 }

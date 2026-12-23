@@ -191,7 +191,15 @@ fn stop_removes_the_item_on_each_os() {
     #[cfg(target_os = "macos")]
     assert!(calls[0].starts_with("bootout ") && calls[1].starts_with("disable "));
     #[cfg(windows)]
-    assert_eq!(calls, ["/end /tn brain", "/delete /tn brain /f"]);
+    assert_eq!(
+        calls,
+        [
+            "/state /tn brain",
+            "/end /tn brain",
+            "/state /tn brain",
+            "/delete /tn brain /f"
+        ]
+    );
     #[cfg(target_os = "linux")]
     assert_eq!(
         calls,

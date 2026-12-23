@@ -257,6 +257,150 @@ fn a_task_that_does_not_stop_is_said_and_not_run() {
     assert!(!calls.iter().any(|c| c.starts_with("/run")), "{calls:?}");
 }
 
+/// A copy of `cmd.exe` as `name` in the install under `dir`. Given no command and a pipe it waits
+/// on the pipe, so it runs for as long as the test holds it.
+#[cfg(windows)]
+fn install(dir: &Path, name: &str) -> PathBuf {
+    let current = dir.join("bin").join("brain-current");
+    fs::create_dir_all(&current).unwrap();
+    let exe = current.join(name);
+    let cmd = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32\\cmd.exe");
+    fs::copy(cmd, &exe).unwrap();
+    exe
+}
+
+/// A process of the test's own, ended with it.
+#[cfg(windows)]
+struct Running(std::process::Child);
+
+#[cfg(windows)]
+impl Running {
+    fn new(program: impl AsRef<std::ffi::OsStr>, args: &[&std::ffi::OsStr]) -> Running {
+        use std::process::Stdio;
+        let child = std::process::Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        Running(child.unwrap())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Ends what is left of a program only one test runs: a `conhost.exe` that is killed may leave
+/// what it started.
+#[cfg(windows)]
+struct Leftovers(&'static str);
+
+#[cfg(windows)]
+impl Drop for Leftovers {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/f", "/im", self.0])
+            .output();
+    }
+}
+
+/// How many processes of the program `name` run.
+#[cfg(windows)]
+fn count(name: &str) -> usize {
+    let filter = format!("imagename eq {name}");
+    let out = std::process::Command::new("tasklist")
+        .args(["/fi", &filter, "/fo", "csv", "/nh"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).matches(name).count()
+}
+
+#[cfg(windows)]
+fn becomes(name: &str, running: usize) {
+    let by = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while count(name) != running {
+        assert!(std::time::Instant::now() < by, "{} of {name}", count(name));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// A task that says it has stopped once ended, and leaves every process it had: the most Task
+/// Scheduler may leave behind.
+#[cfg(windows)]
+const LEAVES_ITS_PROCESSES: &str = "if \"%1\"==\"/end\" echo x>ended\r\n\
+     if \"%1\"==\"/state\" if not exist ended echo 4\r\n\
+     exit /b 0";
+
+/// The daemon's task runs `conhost.exe`, and brain under it; one that updated itself runs the new
+/// brain under the old. Neither a brain that another program started, as an AI app starts
+/// `brain mcp`, nor another install's daemon is the task's.
+#[cfg(windows)]
+#[test]
+fn an_ended_daemon_leaves_no_process_of_its_own() {
+    let name = "brain-ended-daemon.exe";
+    let stub = Stub::new("exit /b 0");
+    let exe = install(stub.dir.path(), name);
+    fs::create_dir_all(stub.items().home).unwrap();
+    stub.items()
+        .start(Item::Daemon, &exe, Path::new("log"))
+        .unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let elsewhere = install(other.path(), name);
+    let _leftovers = Leftovers(name);
+
+    let headless = std::ffi::OsStr::new("--headless");
+    let under = |args: &[&std::ffi::OsStr]| Running::new("conhost.exe", args);
+    let _task = under(&[headless, exe.as_os_str(), "/c".as_ref(), exe.as_os_str()]);
+    let _theirs = under(&[headless, elsewhere.as_os_str()]);
+    let mut mcp = Running::new(&exe, &[]);
+    becomes(name, 4);
+
+    stub.answers(LEAVES_ITS_PROCESSES);
+    assert!(stub.items().end_for_update(Item::Daemon).unwrap());
+    // At once: the end returns only when they have gone.
+    assert_eq!(count(name), 2);
+    assert!(mcp.0.try_wait().unwrap().is_none());
+}
+
+/// The tray's task runs the tray itself.
+#[cfg(windows)]
+#[test]
+fn an_ended_tray_leaves_no_process() {
+    let name = "brain-ended-tray.exe";
+    let stub = Stub::new("exit /b 0");
+    let exe = install(stub.dir.path(), name);
+    fs::create_dir_all(stub.items().home).unwrap();
+    stub.items()
+        .start(Item::Tray, &exe, Path::new("log"))
+        .unwrap();
+    let _leftovers = Leftovers(name);
+    let _tray = Running::new(&exe, &[]);
+    becomes(name, 1);
+
+    stub.answers(LEAVES_ITS_PROCESSES);
+    assert!(stub.items().end_for_update(Item::Tray).unwrap());
+    assert_eq!(count(name), 0);
+}
+
+/// `brain stop` of a task that would not stop says so, and leaves the task to stop again.
+#[cfg(windows)]
+#[test]
+fn a_stop_of_a_task_that_does_not_stop_keeps_it() {
+    let stub = Stub::new(&task(false));
+    stub.start(Item::Daemon).unwrap();
+    stub.calls();
+    let failed = stub.items().stop(Item::Daemon).unwrap_err();
+    assert!(failed.to_string().contains("did not stop"), "{failed}");
+    let calls = stub.calls();
+    assert!(!calls.iter().any(|c| c.starts_with("/delete")), "{calls:?}");
+    assert!(stub.items().home.join(".brain/tasks/brain.xml").is_file());
+}
+
 /// Registered is not running: a tray the person quit is still registered.
 #[cfg(windows)]
 #[test]
