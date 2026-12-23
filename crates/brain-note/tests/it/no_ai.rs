@@ -59,6 +59,34 @@ fn doubt_about_tags_keeps_a_note_from_ai() {
 }
 
 #[test]
+fn a_fence_ended_by_a_lone_carriage_return_keeps_a_note_from_ai() {
+    for raw in [
+        "---\rtags: [no-ai]\r---\rwords\r",
+        "---\rtitle: t\r---\rwords\r",
+        "--- \rtitle: t\r---\rwords\n",
+        "\u{feff}---\rtags: [no-ai]\r---\rwords\r",
+        "---\r",
+    ] {
+        assert!(kept(raw), "{raw:?}");
+    }
+    for raw in [
+        "---\r\ntitle: t\r\n---\r\nwords\r\n",
+        "---\ntitle: t\n---\nwords\n",
+        "words\r---\rmore\r",
+        "----\rwords\r",
+    ] {
+        assert!(!kept(raw), "{raw:?}");
+    }
+}
+
+#[test]
+fn a_kept_body_that_opens_with_a_rule_is_doubt_only_with_a_lone_carriage_return() {
+    assert!(brain_note::index_shows_no_ai("", "---\rtitle: t\r"));
+    assert!(!brain_note::index_shows_no_ai("", "---\r\nwords\r\n"));
+    assert!(!brain_note::index_shows_no_ai("", "---\nwords\n"));
+}
+
+#[test]
 fn tags_that_yaml_reads_another_way_keep_a_note_from_ai() {
     for raw in [
         "---\nx: &t [no-ai]\ntags: *t\n---\nx\n",

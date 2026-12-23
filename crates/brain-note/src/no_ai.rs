@@ -16,7 +16,7 @@ const MAX_DEPTH: usize = 32;
 pub fn kept_from_ai(split: &Split<'_>) -> bool {
     let tagged = match &split.fm {
         Err(_) => true,
-        Ok(None) => false,
+        Ok(None) => opens_with_a_lone_return(split.body),
         Ok(Some(fm)) => {
             let text = fm.text();
             commented(&text) || yaml_keeps(&text)
@@ -28,7 +28,15 @@ pub fn kept_from_ai(split: &Split<'_>) -> bool {
 /// Whether the `tags` and the body an index kept of a note show the tag. They do not hold the
 /// older `tag` key, a comment in the frontmatter or a doubt about it, so a no is not a promise.
 pub fn index_shows_no_ai(tags: &str, body: &str) -> bool {
-    names_tag(tags) || body_names_tag(body)
+    names_tag(tags) || body_names_tag(body) || opens_with_a_lone_return(body)
+}
+
+/// Whether `text` opens with a frontmatter fence ended by a carriage return and no line feed. The
+/// parser ends a line at a line feed alone, so what follows is not read as frontmatter: doubt.
+fn opens_with_a_lone_return(text: &str) -> bool {
+    text.strip_prefix("---")
+        .and_then(|rest| rest.trim_start_matches([' ', '\t']).strip_prefix('\r'))
+        .is_some_and(|rest| !rest.starts_with('\n'))
 }
 
 fn body_names_tag(body: &str) -> bool {

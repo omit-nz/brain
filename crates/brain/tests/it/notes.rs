@@ -877,6 +877,22 @@ fn a_folder_of_evicted_notes_is_not_refused() {
     assert_eq!(said, UNCHECKED);
 }
 
+#[test]
+fn a_note_is_judged_by_its_tags_whatever_ends_its_lines() {
+    let ends = |end: &str, more: &str| {
+        format!("---\ndate: 2026-12-01\n{more}---\nwords\n").replace('\n', end)
+    };
+    let h = indexed(&[
+        ("crlf.md", &ends("\r\n", "")),
+        ("crlf-tagged.md", &ends("\r\n", "tags: [no-ai]\n")),
+        ("cr-tagged.md", &ends("\r", "tags: [no-ai]\n")),
+    ]);
+    assert_eq!(listed(&h, &[]), ["crlf.md"]);
+    let mut m = Mcp::start_with(&h, &[("BRAIN_TEST_EVICTED", "cr-tagged.md")]);
+    let (said, _) = asked(&mut m, json!({}));
+    assert_eq!(said.lines().count(), 1, "{said}");
+}
+
 /// A tagged note is left out as one is whose file can be read: not counted, nor named.
 #[test]
 fn a_tagged_note_whose_file_cannot_be_read_is_left_out_unsaid() {
