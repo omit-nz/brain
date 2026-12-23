@@ -1793,7 +1793,8 @@ fn codex_connected(h: &Home, more: &[&str]) -> tempfile::TempDir {
 type Case<'a> = (&'a str, &'a dyn Fn(&Home) -> tempfile::TempDir);
 
 /// Over a `brain` entry connecting would change, the question says so and Enter leaves it: one
-/// made by hand, one connected under a name, one turned off, and one whose hooks are gone.
+/// made by hand, one connected under a name, one turned off, and one whose hooks are gone, short
+/// of one, or run at other times than brain's.
 #[cfg(unix)]
 #[test]
 fn enter_leaves_a_codex_entry_connecting_would_replace() {
@@ -1817,11 +1818,34 @@ fn enter_leaves_a_codex_entry_connecting_would_replace() {
         fs::remove_file(h.user.path().join(".codex/hooks.json")).unwrap();
         codex
     };
-    let cases: [Case; 4] = [
+    let hooks_changed = |h: &Home, change: &dyn Fn(&mut serde_json::Value)| {
+        let codex = codex_connected(h, &[]);
+        let file = h.user.path().join(".codex/hooks.json");
+        let mut held = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        change(&mut held);
+        fs::write(&file, held.to_string()).unwrap();
+        codex
+    };
+    let no_prompt_hook = |h: &Home| {
+        hooks_changed(h, &|held| {
+            let events = held["hooks"].as_object_mut().unwrap();
+            events.remove("UserPromptSubmit").unwrap();
+        })
+    };
+    let other_matcher = |h: &Home| {
+        hooks_changed(h, &|held| {
+            let matcher = &mut held["hooks"]["SessionStart"][0]["matcher"];
+            assert!(matcher.is_string(), "{matcher}");
+            *matcher = "clear".into();
+        })
+    };
+    let cases: [Case; 6] = [
         ("by hand", &by_hand),
         ("named", &named),
         ("off", &off),
         ("no hooks", &no_hooks),
+        ("no prompt hook", &no_prompt_hook),
+        ("other matcher", &other_matcher),
     ];
     let asked = format!(
         "Connect Codex to brain (replaces your existing brain entry)? It runs {} (on/off) [off]: ",

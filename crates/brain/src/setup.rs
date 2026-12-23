@@ -184,8 +184,8 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     let interactive = guided || (!args.auto && at_terminal);
     // Connecting writes into Codex's own folder, so it is only ever done by an answer to this
     // question, as the Antigravity one is: Enter takes the default shown, which is on, or off over
-    // a `brain` entry connecting would replace, or may, where Codex's config cannot be read. One already as a connect would leave it is not
-    // asked about, and no more input connects nothing.
+    // a `brain` entry connecting would replace, or may, where Codex's config cannot be read. One
+    // already as a connect would leave it is not asked about, and no more input connects nothing.
     let codex = brain_platform::process::found("codex").map(|_| connect::codex_entry(dirs));
     let connect_codex = match codex {
         Some(entry) if interactive && entry != CodexEntry::Connected => {
