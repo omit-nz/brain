@@ -251,12 +251,12 @@ impl Store {
     /// Time after the range of a segment that reaches past it is lost from the store, as is a
     /// still open one's up to its next close. The store is held first, so a close placing
     /// meanwhile is waited for and its spans are found, and a failure in the record leaves the
-    /// segments and the copies. One after the segments commit is returned once every later step
-    /// has run: the segments are gone and the record is cut up to now, but a copy that failed,
-    /// or a span still to come placed again meanwhile, may still hold some of the range, and
-    /// running the delete again cuts it. A placing it failed to owe a second time stays unowed,
-    /// so a run begun between the two commits may keep a mark that missed an open row, until
-    /// the directory or the terminals change. How many segments went.
+    /// segments and the copies. Those after the segments commit are returned together once every
+    /// later step has run: the segments are gone and the record is cut up to now, but a copy
+    /// that failed, or a span still to come placed again meanwhile, may still hold some of the
+    /// range, and running the delete again cuts it. A placing it failed to owe a second time
+    /// stays unowed, so a run begun between the two commits may keep a mark that missed an open
+    /// row, until the directory or the terminals change. How many segments went.
     pub fn forget(&self, start: i64, end: i64, to: &ToHours, now_ms: i64) -> anyhow::Result<usize> {
         let now = now_ms.div_euclid(1000);
         if start >= end {
@@ -323,19 +323,26 @@ impl Store {
             Ok(owed)
         })?;
         tx.commit()?;
-        // The copies only once both changes have committed, so a failure before leaves them be,
-        // and before the waits below, so a stop in one leaves at most a mark, or a span still to
-        // come placed meanwhile.
-        let copies = to.hours.forget_in_copies(ms.0, ms.1, now_ms);
-        // Again, each in one change: what a run's batch between the two commits placed of the
-        // rows taken, which no kept range covers; and the placing owed, since a run begun then
-        // read an open row not yet closed, and would mark it done though it missed that row.
+        // Again, in one change: what a run's batch between the two commits placed of the rows
+        // taken, which no kept range covers. Before the copies, so a copy made meanwhile has it
+        // cut too; it waits for the hours only when a row taken ended after now.
         let later = to.hours.forget_keys(&taken, ms.0.max(now_ms), ms.1);
+        // The copies only once both changes have committed, so a failure before leaves them be,
+        // and before the wait below, so a stop in it leaves at most a mark.
+        let copies = to.hours.forget_in_copies(ms.0, ms.1, now_ms);
+        // Again, in one change: the placing owed, since a run begun between the commits read an
+        // open row not yet closed, and would mark it done though it missed that row.
         let again = match owed {
             true => to.hours.transaction(|| hours::owe(to.hours)),
             false => Ok(()),
         };
-        copies.and(later).and(again)?;
+        // Every failure is told, since running the delete again mends some and not others.
+        let failed: Vec<String> = [later, copies, again]
+            .into_iter()
+            .filter_map(Result::err)
+            .map(|e| format!("{e:#}"))
+            .collect();
+        anyhow::ensure!(failed.is_empty(), "{}", failed.join("; and "));
         Ok(gone.len())
     }
 

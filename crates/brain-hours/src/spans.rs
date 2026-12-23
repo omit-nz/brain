@@ -59,7 +59,7 @@ impl Source {
         }
     }
 
-    fn parse(s: &str) -> Source {
+    pub(crate) fn parse(s: &str) -> Source {
         Source::ALL
             .into_iter()
             .find(|k| k.as_str() == s)

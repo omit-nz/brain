@@ -955,3 +955,47 @@ fn a_segment_written_after_a_delete_takes_a_new_id() {
     );
     assert!(next > first);
 }
+
+/// Brain's own row from 9 hours before now to 70 minutes after it, as a clock set back leaves,
+/// ended by the delete at its start: what a batch between the two commits placed of its time to
+/// come goes as well.
+#[test]
+fn a_delete_takes_again_what_a_row_it_ended_placed_meanwhile() {
+    let w = World::new();
+    let noon = now() / 1000;
+    let id = w.closed(
+        seg("test.notes", "Moonbeam", "", noon - 9 * HOUR),
+        610,
+        Signals::default(),
+    );
+    let signals = |_| {
+        w.hours.put_span(&ahead(format!("seg:screen:{id}:again")))?;
+        Ok(Signals::default())
+    };
+    let to = ToHours {
+        signals: &signals,
+        ..forget_to(&w.hours)
+    };
+    let gone = w
+        .store
+        .forget(noon - 8 * HOUR, noon + 16 * HOUR, &to, now());
+    assert_eq!(gone.unwrap(), 0);
+    assert_eq!(w.ends(), [Some(noon - 8 * HOUR)]);
+    assert_eq!(still_to_come(&w), []);
+}
+
+/// A copy that cannot be cut and a second owe that fails: the delete tells of both, so its
+/// caller knows running it again leaves the placing unowed.
+#[test]
+fn a_delete_tells_every_failure_after_its_segments_commit() {
+    let w = World::new();
+    let (gone, _holder) = owing(&w, || {
+        held(&w, "screen_placed_by");
+        let holder = Connection::open(w.copy()).unwrap();
+        holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        holder
+    });
+    let told = format!("{:#}", gone.unwrap_err());
+    assert!(told.contains("the hours are held"), "{told}");
+    assert!(told.contains("; and "), "{told}");
+}

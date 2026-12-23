@@ -4,6 +4,7 @@
 
 use rusqlite::{Connection, params};
 
+use crate::spans::Source;
 use crate::store::Hours;
 
 impl Hours {
@@ -148,17 +149,38 @@ impl Hours {
                 continue;
             };
             if s < start && e > end {
-                // The later part takes the first name of its family no row holds.
                 let held = family(conn, &key)?;
-                let later = free(&key, |name| held.iter().any(|(k, ..)| k == name));
-                conn.execute(
-                    "INSERT INTO hour_spans(key, start_ms, end_ms, client_id, project_id,
-                         out, app_type, source, rule, first_client, written_at_ms)
-                     SELECT ?3, ?2, end_ms, client_id, project_id, out, app_type,
-                         source, rule, first_client, written_at_ms
-                     FROM hour_spans WHERE key = ?1",
-                    params![key, end, later],
-                )?;
+                // A row of its family already over the later part alone, as a reading that put a
+                // split piece back whole leaves: one row keeps that time, the one the sweep counts,
+                // so a reading of it again finds the one row.
+                let over = held
+                    .iter()
+                    .find(|(k, a, b)| *k != key && (start..=end).contains(a) && *b == e);
+                match over {
+                    Some((other, ..)) if stands(conn, other, &key)? => {}
+                    Some((other, ..)) => {
+                        conn.execute(
+                            "UPDATE hour_spans SET (client_id, project_id, out, app_type, source,
+                                 rule, first_client, written_at_ms) = (SELECT client_id,
+                                 project_id, out, app_type, source, rule, first_client,
+                                 written_at_ms FROM hour_spans WHERE key = ?1)
+                             WHERE key = ?2",
+                            params![key, other],
+                        )?;
+                    }
+                    // The later part takes the first name of its family no row holds.
+                    None => {
+                        let later = free(&key, |name| held.iter().any(|(k, ..)| k == name));
+                        conn.execute(
+                            "INSERT INTO hour_spans(key, start_ms, end_ms, client_id, project_id,
+                                 out, app_type, source, rule, first_client, written_at_ms)
+                             SELECT ?3, ?2, end_ms, client_id, project_id, out, app_type,
+                                 source, rule, first_client, written_at_ms
+                             FROM hour_spans WHERE key = ?1",
+                            params![key, end, later],
+                        )?;
+                    }
+                }
             }
             changed += if s >= start && e <= end {
                 conn.execute("DELETE FROM hour_spans WHERE key = ?1", [&key])?
@@ -195,6 +217,23 @@ fn family(conn: &Connection, key: &str) -> rusqlite::Result<Vec<(String, i64, i6
         rest.len().is_multiple_of(6) && rest.as_bytes().chunks(6).all(|c| c == b":after")
     };
     Ok(rows.into_iter().filter(|(name, ..)| of(name)).collect())
+}
+
+/// Whether the span keyed `a` wins an instant both cover over the one keyed `b`, as the sweep
+/// picks: one on a client or out over one on nobody, then the higher source, then the newer.
+fn stands(conn: &Connection, a: &str, b: &str) -> rusqlite::Result<bool> {
+    let rank = |key: &str| {
+        conn.query_row(
+            "SELECT out OR client_id IS NOT NULL, source, written_at_ms FROM hour_spans
+             WHERE key = ?1",
+            [key],
+            |r| {
+                let source = Source::parse(&r.get::<_, String>(1)?);
+                Ok((r.get::<_, bool>(0)?, source, r.get::<_, i64>(2)?))
+            },
+        )
+    };
+    Ok(rank(a)? > rank(b)?)
 }
 
 /// The first name of the family of `key` that `taken` does not hold.
