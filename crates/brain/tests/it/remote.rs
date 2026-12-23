@@ -1727,8 +1727,7 @@ fn a_traded_token_ends_its_sign_in_past_a_used_up_limit() {
     };
     let thiefs: Value = refresh(&stolen).json().unwrap();
     let thiefs = thiefs["refresh_token"].as_str().unwrap();
-    // The trade was one of the twenty.
-    for _ in 1..20 {
+    for _ in 0..20 {
         assert_eq!(refresh("junk").status(), 400);
     }
     assert_eq!(refresh(&stolen).status(), 429);
@@ -1755,8 +1754,7 @@ fn a_code_shown_again_ends_its_sign_in_past_a_used_up_limit() {
     ];
     let first: Value = s.post_form("/token", &trade).json().unwrap();
     let refresh = first["refresh_token"].as_str().unwrap();
-    // The trade was one of the twenty.
-    for _ in 1..20 {
+    for _ in 0..20 {
         let junk = s.post_form("/token", &[("grant_type", "x")]);
         assert_eq!(junk.status(), 400);
     }
