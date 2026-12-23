@@ -1192,8 +1192,8 @@ fn stderr_with(h: &Home, line: &str) -> String {
     }
 }
 
-// Replacing the folder a running binary lives in is a Unix move. The daemon starts the release it
-// installed in its own place, so a daemon run in a terminal keeps running as one under launchd does.
+// The stand-in release is a shell script, so this runs on Unix alone. The daemon starts the release
+// it installed in its own place, so a daemon run in a terminal keeps running as one under launchd does.
 #[cfg(unix)]
 #[test]
 fn the_daemon_installs_a_newer_release_and_runs_it_in_its_place() {
