@@ -1688,3 +1688,40 @@ fn a_traded_token_ends_its_sign_in_past_a_used_up_limit() {
     // Ended: the thief's token is no sign-in's now, so it is counted with the junk.
     assert_eq!(refresh(thiefs).status(), 429);
 }
+
+/// A code shown again ends its sign-in ahead of the limit, so no flood keeps a stolen one alive.
+#[test]
+fn a_code_shown_again_ends_its_sign_in_past_a_used_up_limit() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let client = s.client(CALLBACK);
+    let code = s.code();
+    let code = s.allow(&client, &code);
+    let resource = format!("{PUBLIC}/mcp");
+    let trade = [
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("redirect_uri", CALLBACK),
+        ("client_id", client.as_str()),
+        ("code_verifier", VERIFIER),
+        ("resource", resource.as_str()),
+    ];
+    let first: Value = s.post_form("/token", &trade).json().unwrap();
+    let refresh = first["refresh_token"].as_str().unwrap();
+    // The trade was one of the twenty.
+    for _ in 1..20 {
+        let junk = s.post_form("/token", &[("grant_type", "x")]);
+        assert_eq!(junk.status(), 400);
+    }
+    assert_eq!(s.post_form("/token", &trade).status(), 429);
+    let again = s.post_form(
+        "/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh),
+            ("client_id", client.as_str()),
+        ],
+    );
+    // Ended: its token is no sign-in's now, so it is counted with the junk.
+    assert_eq!(again.status(), 429);
+}
