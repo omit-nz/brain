@@ -8,6 +8,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[build-dependencies]
+# As in brain-index: `-p` finds the OpenSSL the whole workspace compiled.
+cc = { version = "1", features = ["parallel"] }
+
 [dev-dependencies]
 brain-platform = { path = "../brain-platform" }
 toml.workspace = true

@@ -22,6 +22,10 @@ thiserror.workspace = true
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 worker = "0.9"
 
+[build-dependencies]
+# As in brain-index: `-p` finds the OpenSSL the whole workspace compiled.
+cc = { version = "1", features = ["parallel"] }
+
 [dev-dependencies]
 brain-relay = { path = ".", features = ["testing"] }
 

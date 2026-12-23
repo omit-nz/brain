@@ -27,13 +27,14 @@ uuid.workspace = true
 zeroize = "1"
 
 [build-dependencies]
+# With the feature the whole workspace gives it, so `-p` finds the OpenSSL that build compiled.
+cc = { version = "1", features = ["parallel"] }
 sha2.workspace = true
 
 [dev-dependencies]
 cpu-time = "1"
 ll-core.workspace = true
 memmap2.workspace = true
-rusqlite = { workspace = true, features = ["limits"] }
 tempfile.workspace = true
 
 [[test]]

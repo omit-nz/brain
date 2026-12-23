@@ -2,9 +2,13 @@
 //! workspace share `target/`, so each finds the other's work there, and a changed file is always
 //! compiled again.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// The crates that compile a C library from source: minutes for OpenSSL, on a busy machine.
+const C_LIBRARIES: &[&str] = &["openssl-sys", "libsqlite3-sys", "aws-lc-sys"];
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -113,6 +117,87 @@ fn a_cdylib_another_crate_links_is_found() {
         );
     }
     assert!(linked_cdylibs(&[made("low", cdylib), made("top", "")]).is_empty());
+}
+
+/// Each C library in the graph `selection` builds, with its features and everything its build script
+/// is made of. cargo compiles the C again only when one of those lines differs.
+fn c_builds(selection: &[&str]) -> BTreeSet<Vec<String>> {
+    let mut args = vec!["tree", "--locked", "--no-dedupe", "--charset", "ascii"];
+    args.extend(["-e", "normal,build,dev", "-f", "{p} [{f}]"]);
+    args.extend(selection);
+    let text = String::from_utf8(cargo(&root(), &args).stdout).unwrap();
+    blocks(&text)
+}
+
+/// Each C library's line in a `cargo tree --charset ascii`, and what is under its own
+/// `[build-dependencies]`, a heading in the library's own column.
+fn blocks(tree: &str) -> BTreeSet<Vec<String>> {
+    let lines: Vec<(usize, &str)> = tree
+        .lines()
+        .map(|l| l.trim_start_matches(['|', '`', '-', ' ']))
+        .zip(tree.lines())
+        .map(|(text, l)| (l.len() - text.len(), text))
+        .collect();
+    let mut out = BTreeSet::new();
+    for (i, (column, line)) in lines.iter().enumerate() {
+        if !C_LIBRARIES.contains(&line.split(' ').next().unwrap()) {
+            continue;
+        }
+        let mut block = vec![line.to_string()];
+        let mut builds = false;
+        for (c, l) in &lines[i + 1..] {
+            if c == column && l.starts_with('[') {
+                builds = *l == "[build-dependencies]";
+            } else if c <= column {
+                break;
+            } else if builds {
+                block.push(format!("{} {l}", c - column));
+            }
+        }
+        out.insert(block);
+    }
+    out
+}
+
+/// `-p brain-index` finds the OpenSSL a whole-workspace build compiled, and the other way round.
+#[test]
+fn testing_one_crate_compiles_no_c_library_again() {
+    let whole = c_builds(&["--workspace"]);
+    assert!(!whole.is_empty(), "the workspace builds C libraries");
+    for (name, _) in crates() {
+        let again: Vec<_> = c_builds(&["-p", &name])
+            .difference(&whole)
+            .cloned()
+            .collect();
+        assert!(
+            again.is_empty(),
+            "cargo test -p {name} compiles these again, with features the workspace build does \
+             not have or without some it has: {again:#?}\nthe workspace's: {whole:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_c_library_built_with_another_feature_is_found() {
+    let tree = "\
+a v1 []
+|-- openssl-sys v1 [vendored]
+|   `-- libc v1 [std]
+|   [build-dependencies]
+|   `-- cc v1 [parallel]
+`-- other v1 []
+";
+    let found = blocks(tree);
+    let want = vec![
+        "openssl-sys v1 [vendored]".to_string(),
+        "4 cc v1 [parallel]".into(),
+    ];
+    assert_eq!(found, BTreeSet::from([want]));
+    for change in ["parallel", "vendored"] {
+        assert_ne!(found, blocks(&tree.replace(change, "")), "{change}");
+    }
+    // What the C library's Rust side links does not compile the C again.
+    assert_eq!(found, blocks(&tree.replace("std", "extra")));
 }
 
 /// A workspace the shape of this one, under its profile: `low` is linked by `top`, whose own build

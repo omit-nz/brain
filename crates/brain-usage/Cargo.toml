@@ -19,6 +19,10 @@ jiff.workspace = true
 worker = { version = "0.9", features = ["d1"] }
 futures-util = { version = "0.3", default-features = false }
 
+[build-dependencies]
+# As in brain-index: `-p` finds the OpenSSL the whole workspace compiled.
+cc = { version = "1", features = ["parallel"] }
+
 [dev-dependencies]
 rusqlite.workspace = true
 ed25519-dalek.workspace = true
