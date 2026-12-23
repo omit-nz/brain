@@ -326,14 +326,27 @@ pub(crate) fn seed_models(home: &Path, shared: Option<&Path>) {
     }
 }
 
-/// `seed_models` from the folder this test run was given.
+/// Runs `fetch`, which puts the model in `shared` unless the one there is good, one test at a time:
+/// the first fetches and the rest find it.
+fn fill_models(shared: &Path, fetch: impl FnOnce()) {
+    fs::create_dir_all(shared).unwrap();
+    let lock = fs::File::create(shared.join("fetch.lock")).unwrap();
+    lock.lock().unwrap();
+    fetch();
+}
+
+/// `seed_models` from the folder this test run was given, `.cargo/config.toml`'s when the shell
+/// names none, with the model in it. A fetch that fails is left to the brain under test, which
+/// tries for itself and says why it could not.
 pub(crate) fn seed_models_from_env(home: &Path) {
-    seed_models(
-        home,
-        std::env::var_os("LL_MODELS_DIR")
-            .map(PathBuf::from)
-            .as_deref(),
-    );
+    let shared = std::env::var_os("LL_MODELS_DIR").map(PathBuf::from);
+    if let Some(shared) = &shared {
+        // ll-core reads the same variable, and checks the hash of a copy already there.
+        fill_models(shared, || {
+            let _ = ll_core::models::bge_small::ensure_model();
+        });
+    }
+    seed_models(home, shared.as_deref());
 }
 
 /// What a search says, on stderr, when it could not load a model and matched words only.
@@ -357,6 +370,50 @@ pub(crate) fn seed_models_for_runtime(home: &Path, env: &[(&str, &str)]) {
     if env.iter().any(|(k, _)| *k == "ORT_DYLIB_PATH") {
         seed_models_from_env(home);
     }
+}
+
+#[test]
+fn a_test_run_is_given_a_shared_models_folder() {
+    let named = std::env::var_os("LL_MODELS_DIR");
+    assert!(named.is_some_and(|d| Path::new(&d).is_absolute()));
+}
+
+/// Many tests ask at once, and one fetches. A copy that is no longer the one wanted is replaced
+/// before a home links it.
+#[test]
+fn the_shared_models_folder_is_fetched_once_and_a_changed_copy_again() {
+    let shared = tempfile::tempdir().unwrap();
+    let model = shared.path().join("bge-small-en-v1.5/model_quantized.onnx");
+    let fetches = std::sync::atomic::AtomicUsize::new(0);
+    // As ll-core's own: a copy that holds the wanted bytes is left, any other is fetched again.
+    let fetch = |wanted: &str| {
+        if fs::read_to_string(&model).is_ok_and(|held| held == wanted) {
+            return;
+        }
+        fetches.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        fs::create_dir_all(model.parent().unwrap()).unwrap();
+        fs::write(&model, wanted).unwrap();
+    };
+    let seeded = |wanted: &str| {
+        let home = tempfile::tempdir().unwrap();
+        fill_models(shared.path(), || fetch(wanted));
+        seed_models(home.path(), Some(shared.path()));
+        let linked = "data/models/bge-small-en-v1.5/model_quantized.onnx";
+        fs::read_to_string(home.path().join(linked)).unwrap()
+    };
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            s.spawn(|| assert_eq!(seeded("one"), "one"));
+        }
+    });
+    assert_eq!(fetches.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+    fs::remove_file(&model).unwrap();
+    fs::write(&model, "damaged").unwrap();
+    assert_eq!(seeded("one"), "one");
+    assert_eq!(seeded("two"), "two");
+    assert_eq!(fetches.load(std::sync::atomic::Ordering::Relaxed), 3);
 }
 
 #[test]

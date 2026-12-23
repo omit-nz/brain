@@ -1,0 +1,4 @@
+# Where the tests keep the 33 MB embedding model, fetched once and linked into each test's home. A
+# shell or a CI job that names a folder of its own is left alone.
+[env]
+LL_MODELS_DIR = { value = "target/models", relative = true }
