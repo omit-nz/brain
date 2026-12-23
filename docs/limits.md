@@ -22,6 +22,8 @@ What brain does not handle yet, each tied by name to the test that pins it.
 - A lost store, brought back from its daily copy or made anew, gets a guest's later no only from the damaged file brain set aside or from the copy the search database keeps. When neither is whole, brain pauses past sessions and records nobody until you say it may, and after that it would record a guest whose no was lost. (`a_restore_takes_the_fences_of_the_copy_beside_the_words`, `a_no_lost_with_the_store_records_nobody_until_the_loss_is_answered`)
 - Only Claude Code has a hook that stops a pasted secret; every other app sends it, and `brain status` says which are not guarded. (`status_names_each_app_and_whether_a_pasted_secret_is_guarded`)
 - A recovery kit copied in part, with no marker, is not taken for a secret. (`a_part_of_a_kit_passes`)
+- A card number in groups of four with another four digit number beside it, such as an order number before it, is taken for a list of numbers and is not stopped. (`a_list_of_numbers_is_not_a_card`)
+- A marked recovery kit typed without dashes and wrapped over lines keeps its last line when anything follows it on that line. (`a_marked_kit_typed_with_spaces_or_no_dashes_is_removed_whole`)
 - A secret written as a name and its value, such as `password: something`, is kept out of what brain stores and is not stopped before it is sent. (`a_name_and_value_is_not_stopped`)
 - Codex is not guarded. (`the_codex_door_is_not_guarded`)
 

@@ -98,13 +98,34 @@ fn hit(span: Range<usize>, kind: SecretKind) -> Hit {
     }
 }
 
-/// The key rule's fixed shapes. A shape with a group named `secret` gives up only that.
+/// An address's password that is none: a port, cut off by the quote that ends its string, or a
+/// slot to fill.
+static NO_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
+    let slot = r"\$\{[A-Za-z_][\w.-]*\}|<[A-Za-z_][\w.-]*>|\{\{[^{}]*\}\}";
+    let pattern = format!(r#"^(?:[0-9]{{1,5}}["'][,}}]|(?:{slot})$)"#);
+    Regex::new(&pattern).expect("no password pattern")
+});
+
+/// What shows that a private key's header has key text after it.
+static KEY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"-----END [A-Z ]*PRIVATE KEY|[A-Za-z0-9+/]{32}").expect("key text pattern")
+});
+
+/// The key rule's fixed shapes. A shape with a group named `secret` gives up only that. A look
+/// alike that storage leaves out is not said to a person.
 fn shapes(text: &str, hits: &mut Vec<Hit>) {
     for (kind, re) in SECRETS.iter() {
         let Some(kind) = *kind else { continue };
         for found in re.captures_iter(text) {
             let span = found.name("secret").unwrap_or_else(|| found.get_match());
-            hits.push(hit(span.range(), kind));
+            let looks_alike = match kind {
+                SecretKind::AddressPassword => NO_PASSWORD.is_match(span.as_str()),
+                SecretKind::PrivateKey => !KEY_TEXT.is_match(span.as_str()),
+                _ => false,
+            };
+            if !looks_alike {
+                hits.push(hit(span.range(), kind));
+            }
         }
     }
 }
@@ -113,8 +134,10 @@ fn shapes(text: &str, hits: &mut Vec<Hit>) {
 const PAYLOAD: usize = 16;
 
 static MARKER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)brain-(kit|invite|ticket)1:[ \t]*(?:\r?\n[\s>]{0,64})?")
-        .expect("marker pattern")
+    // Markdown's bold and code marks and a no-break space may stand before the secret.
+    let pattern =
+        r"(?i)brain-(kit|invite|ticket)1:(?:[ \t\x{a0}`]|\*\*)*(?:\r?\n(?:[\s>`]|\*\*){0,64})?";
+    Regex::new(pattern).expect("marker pattern")
 });
 
 fn marked(text: &str, hits: &mut Vec<Hit>) {
@@ -192,25 +215,39 @@ fn next_group(text: &str, at: usize) -> Option<(usize, bool)> {
     }
 }
 
+/// Whether only blanks stand between `at` and the end of its line.
+fn ends_line(text: &str, at: usize) -> bool {
+    let end = at + blanks(text, at);
+    end == text.len() || wrapped(text, end).is_some()
+}
+
 /// Whether what follows `at` lets a group that began a line carry a kit on: a dash, a line break
 /// or the end, and not the next word of a sentence.
 fn carries_on(text: &str, at: usize) -> bool {
-    let end = at + blanks(text, at);
-    end == text.len() || wrapped(text, end).is_some() || text[at..].starts_with('-')
+    ends_line(text, at) || text[at..].starts_with('-')
 }
 
-/// Where the marked kit starting at `at` ends. Its first run may be of any length, as one typed
-/// without dashes is.
+/// Where the marked kit starting at `at` ends, read as runs joined by dashes and as groups parted
+/// by spaces.
 fn marked_kit(text: &str, at: usize) -> usize {
+    dashed_kit(text, at).max(spaced_kit(text, at))
+}
+
+/// Where its runs joined by dashes and line breaks end. The first may be of any length, as one
+/// typed without dashes is.
+fn dashed_kit(text: &str, at: usize) -> usize {
     let group = |at: usize| span_of(text, at, |b| b.is_ascii_alphanumeric());
     let mut end = at + group(at);
+    let mut dashed = false;
     while end > at {
         let Some((start, broken)) = next_group(text, end) else {
             break;
         };
         let len = group(start);
-        let new_line = text[end..start].contains('\n');
-        if len == 0 || (new_line && len > 4) || (broken && !carries_on(text, start + len)) {
+        dashed |= text[end..start].contains('-');
+        // Only a kit typed without dashes wraps into long runs.
+        let word = dashed && len > 4 && text[end..start].contains('\n');
+        if len == 0 || word || (broken && !carries_on(text, start + len)) {
             break;
         }
         end = start + len;
@@ -218,15 +255,68 @@ fn marked_kit(text: &str, at: usize) -> usize {
     end
 }
 
+/// The fewest groups that make a kit typed with spaces: fewer are a sentence's short words.
+const SPACED: usize = 8;
+
+/// Where the groups of four from `at` end, when spaces part some and there are [`SPACED`] or
+/// more; else `at`. A later line that no dash leads to is taken only when it holds nothing but
+/// groups, and never by a kit typed with dashes alone.
+fn spaced_kit(text: &str, at: usize) -> usize {
+    let typed = |b: u8| b.is_ascii_alphanumeric();
+    let Some(mut end) = four(text, at, typed) else {
+        return at;
+    };
+    let (mut groups, mut spaced, mut dashed) = (1, false, false);
+    loop {
+        let (start, broken) =
+            next_group(text, end).unwrap_or_else(|| (end + blanks(text, end), false));
+        if broken && ((dashed && !spaced) || !only_groups(text, start)) {
+            break;
+        }
+        let Some(next) = four(text, start, typed) else {
+            // The kit's text may end in a short group.
+            let tail = span_of(text, start, typed);
+            if (1..4).contains(&tail) && ends_line(text, start + tail) {
+                end = start + tail;
+            }
+            break;
+        };
+        let dash = text[end..start].contains('-');
+        dashed |= dash;
+        spaced |= !dash;
+        groups += 1;
+        end = next;
+    }
+    if spaced && groups >= SPACED { end } else { at }
+}
+
+/// Whether nothing but groups of a kit stands between `at` and the end of its line.
+fn only_groups(text: &str, at: usize) -> bool {
+    let line = text[at..].lines().next().unwrap_or_default();
+    line.split([' ', '\t', '-'])
+        .all(|word| word.len() <= 4 && word.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 fn kit_byte(b: u8) -> bool {
     b.is_ascii_alphabetic() || (b'1'..=b'7').contains(&b)
 }
 
-/// The length of the group of an unmarked kit at `at`, or none.
-fn kit_group(text: &str, at: usize) -> usize {
-    let len = span_of(text, at, |b| b.is_ascii_alphanumeric());
-    let all = text.as_bytes()[at..at + len].iter().all(|&b| kit_byte(b));
-    if len == 4 && all { 4 } else { 0 }
+/// Where the group of four at `at` ends, when each of its bytes is `wanted`: whole, or split in
+/// two by a wrap.
+fn four(text: &str, at: usize, wanted: impl Fn(u8) -> bool) -> Option<usize> {
+    let part = |from: usize| {
+        let len = span_of(text, from, |b| b.is_ascii_alphanumeric());
+        let all = text.as_bytes()[from..from + len].iter().all(|&b| wanted(b));
+        all.then_some(len)
+    };
+    match part(at)? {
+        4 => Some(at + 4),
+        len @ 1..=3 => {
+            let next = wrapped(text, at + len)?;
+            (part(next)? == 4 - len).then(|| next + 4 - len)
+        }
+        _ => None,
+    }
 }
 
 /// Kits with no marker: 12 or more groups of four joined by at least 8 dashes.
@@ -240,19 +330,23 @@ fn kits(text: &str, hits: &mut Vec<Hit>) {
         }
         let run = span_of(text, at, |b| b.is_ascii_alphanumeric());
         // A word alone on its line, with no dash, is not where a kit starts.
-        let alone = next_group(text, at + run).is_some_and(|(_, broken)| broken);
-        if kit_group(text, at) == 0 || alone {
+        let first = four(text, at, kit_byte)
+            .filter(|&end| !next_group(text, end).is_some_and(|(_, broken)| broken));
+        let Some(mut end) = first else {
             at += run;
             continue;
-        }
-        let (mut end, mut groups, mut dashes) = (at + 4, 1, 0);
+        };
+        let (mut groups, mut dashes) = (1, 0);
         while let Some((start, broken)) = next_group(text, end) {
-            if kit_group(text, start) == 0 || (broken && !carries_on(text, start + 4)) {
+            let Some(next) = four(text, start, kit_byte) else {
+                break;
+            };
+            if broken && !carries_on(text, next) {
                 break;
             }
             dashes += usize::from(text[end..start].contains('-'));
             groups += 1;
-            end = start + 4;
+            end = next;
         }
         if groups >= 12 && dashes >= 8 {
             // The kit's text may end in a short group.
@@ -283,8 +377,7 @@ fn token_run(text: &str, at: usize) -> usize {
             break;
         };
         let len = span_of(text, start, token_byte);
-        let after = start + len + blanks(text, start + len);
-        let alone = after == text.len() || wrapped(text, after).is_some();
+        let alone = ends_line(text, start + len);
         let coded = text[start..start + len]
             .bytes()
             .any(|b| b.is_ascii_digit() || b"_.-".contains(&b));
@@ -401,18 +494,47 @@ fn cards(text: &str, hits: &mut Vec<Hit>) {
             .find_iter(run.as_str())
             .map(|g| run.start() + g.start()..run.start() + g.end())
             .collect();
+        // Which groups each card of the run would be.
+        let mut found = Vec::new();
         let mut first = 0;
         while first < groups.len() {
             match card_end(text, run.range(), &groups[first..]) {
                 Some(last) => {
-                    let span = groups[first].start..groups[first + last].end;
-                    hits.push(hit(span, SecretKind::Card));
+                    found.push(first..first + last + 1);
                     first += last + 1;
                 }
                 None => first += 1,
             }
         }
+        // Cards that touch are judged together: what is beside one is beside them all.
+        let mut blocks = found.chunk_by(|a, b| a.end == b.start).peekable();
+        let mut before = 0;
+        while let Some(block) = blocks.next() {
+            let (start, end) = (block[0].start, block[block.len() - 1].end);
+            let after = blocks.peek().map_or(groups.len(), |next| next[0].start);
+            let in_list = listed(text, groups[before..start].iter().rev())
+                || listed(text, groups[end..after].iter());
+            for card in block {
+                let card = &groups[card.clone()];
+                // A list of four digit numbers has no longer group.
+                if !(in_list && card.iter().all(|group| group.len() <= 4)) {
+                    let span = card[0].start..card[card.len() - 1].end;
+                    hits.push(hit(span, SecretKind::Card));
+                }
+            }
+            before = end;
+        }
     }
+}
+
+/// Whether the numbers beside a card that are no card, nearest first, make it part of a list: the
+/// nearest has four digits and is not the only year.
+fn listed<'a>(text: &str, mut beside: impl Iterator<Item = &'a Range<usize>>) -> bool {
+    let Some(near) = beside.next().filter(|group| group.len() == 4) else {
+        return false;
+    };
+    let year = text[near.clone()].starts_with("19") || text[near.clone()].starts_with("20");
+    !year || beside.next().is_some_and(|group| group.len() == 4)
 }
 
 /// The last of the leading `groups` that together are a card: the longest that is one, so that a

@@ -23,6 +23,9 @@ use crate::callers;
 use crate::config::Config;
 use crate::plugin;
 
+/// The plugin's id in Claude Code, which `hooks` installs and the guard's status looks for.
+const PLUGIN: &str = "brain@brain";
+
 /// What the person said of the seat they are connecting: the tool is a caller of this kind from
 /// then on, whatever it or its model says of itself.
 #[derive(Default)]
@@ -788,7 +791,6 @@ impl Guard {
 /// Whether the Claude Code on `folder` has brain at all, and whether its own settings show the
 /// plugin, whose hook is the guard, installed for the person and switched on.
 fn claude_folder_guard(folder: &Path) -> Option<Guard> {
-    const PLUGIN: &str = "brain@brain";
     let market = recorded(&folder.join("plugins/known_marketplaces.json"), |v| {
         !v["brain"].is_null()
     });
@@ -1254,7 +1256,7 @@ fn hooks(dirs: &Dirs, exe: &Path, caller: Option<&str>) -> anyhow::Result<()> {
         .status();
     let add = ["plugin", "marketplace", "add"];
     claude(process::tool("claude").args(add).arg(folder))?;
-    claude(process::tool("claude").args(["plugin", "install", "brain@brain"]))
+    claude(process::tool("claude").args(["plugin", "install", PLUGIN]))
 }
 
 /// An installed brain from before `hook` exits 2 on it, which blocks every prompt.

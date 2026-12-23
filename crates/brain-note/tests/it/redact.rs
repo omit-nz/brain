@@ -516,6 +516,333 @@ fn a_large_paste_is_read_in_one_pass() {
     for unit in ["1111 ", "ABCD-", "brain1-", "a."] {
         redact(&unit.repeat(200_000 / unit.len()));
     }
+    // A marked kit is followed for as long as its groups go on.
+    for unit in ["ABCD ", "ABCD\n", "ABCDEFGH\n"] {
+        redact(&cat(&["brain-kit1: ", &unit.repeat(200_000 / unit.len())]));
+    }
     let took = started.elapsed();
     assert!(took.as_secs() < 30, "{took:?}");
+}
+
+const AFTER: &str = "\nKeep this safe.";
+
+/// Wraps `marker` and `body` by width at 20 to 120 columns, with the kit starting a line and with
+/// room on its first line for only 1 to 4 characters of `body`, and finds nothing of it left.
+fn removed_whole_at_every_width(marker: &str, body: &str) {
+    let mut left = Vec::new();
+    for width in 20..=120 {
+        for first in 0..=4 {
+            for sep in ["\n", "\r\n", "\n> "] {
+                let (lead, kit) = match first {
+                    0 => (
+                        "here\n".to_string(),
+                        chunked(&cat(&[marker, body]), width, sep),
+                    ),
+                    n => (
+                        format!("{} ", run("x", width - marker.len() - n - 1)),
+                        cat(&[marker, &body[..n], sep, &chunked(&body[n..], width, sep)]),
+                    ),
+                };
+                let clean = redact(&format!("{lead}{kit}{AFTER}")).map(|found| found.clean);
+                if clean != Some(format!("{lead}{GONE}{AFTER}")) {
+                    left.push((width, first, sep));
+                }
+            }
+        }
+    }
+    assert!(
+        left.is_empty(),
+        "{marker:?}, {} bytes: {} left in part, such as {:?}",
+        body.len(),
+        left.len(),
+        &left[..left.len().min(6)]
+    );
+}
+
+#[test]
+fn a_kit_wrapped_by_width_is_removed_whole() {
+    for count in [14, 20] {
+        removed_whole_at_every_width("", &kit(count));
+        removed_whole_at_every_width("brain-kit1:", &kit(count));
+    }
+}
+
+#[test]
+fn a_split_group_ends_at_a_words_end() {
+    // Two characters and two more make a group: two and five do not.
+    let got = found(&format!("{}-AB\nCDEFG", kit(12)));
+    assert_eq!(got.clean, format!("{GONE}\nCDEFG"));
+    // Nor does an unmarked kit's split group take a digit outside its letters.
+    let got = found(&format!("{}-AB\nC9 now", kit(12)));
+    assert_eq!(got.clean, format!("{GONE}\nC9 now"));
+}
+
+#[test]
+fn a_marked_kit_typed_with_spaces_or_no_dashes_is_removed_whole() {
+    for count in [14, 20] {
+        for marker in ["brain-kit1:", "brain-kit1: "] {
+            removed_whole_at_every_width(marker, &groups(count).concat());
+            removed_whole_at_every_width(marker, &groups(count).join(" "));
+        }
+    }
+    let spaced = |count: usize| groups(count).join(" ");
+    for secret in [
+        cat(&["brain-kit1: ", &spaced(20)]),
+        cat(&["brain-kit1:\n", &spaced(20)]),
+        cat(&["brain-kit1: ", &spaced(8)]),
+        cat(&["brain-kit1: ", &spaced(20), " QR"]),
+        cat(&["brain-kit1: ", &spaced(4), "-", &kit(8)]),
+        cat(&["brain-kit1: ", &spaced(6), "\n", &kit(6)]),
+        cat(&["brain-kit1: ", &spaced(6), "-", &kit(2), "\n", &spaced(6)]),
+        cat(&["brain-kit1: ", &spaced(6), "\n", &groups(6).join("\t")]),
+        // What is taken today: a long run after a dash.
+        cat(&["brain-kit1:", &kit(3), "-", &groups(9).concat()]),
+    ] {
+        let got = found(&format!("{secret}{AFTER}"));
+        assert_eq!(got.clean, format!("{GONE}{AFTER}"), "{secret}");
+        assert!(!got.may_send, "{secret}");
+    }
+    // With no dash to say the kit goes on, its last line stays when words follow on it.
+    let dashless = groups(20).concat();
+    let text = cat(&["brain-kit1:", &chunked(&dashless, 30, "\n"), " (keep safe)"]);
+    assert_eq!(
+        found(&text).clean,
+        format!("{GONE}\n{} (keep safe)", &dashless[60..])
+    );
+    // A later line that holds more than groups stays, as does a long word on the kit's line.
+    for after in [
+        "\nKeep this now.",
+        "\nKeep this somewhere",
+        " somewhere",
+        "\n",
+    ] {
+        let got = found(&cat(&["brain-kit1: ", &spaced(14), after]));
+        assert_eq!(got.clean, format!("{GONE}{after}"), "{after:?}");
+    }
+    // A kit that ends the text loses its short group too, and a dash with no group after it stays.
+    assert_eq!(
+        found(&cat(&["brain-kit1: ", &spaced(14), " QR"])).clean,
+        GONE
+    );
+    let got = found(&cat(&["brain-kit1:", &kit(14), "- (keep safe)"]));
+    assert_eq!(got.clean, format!("{GONE}- (keep safe)"));
+    // A kit typed with dashes takes no word from a later line that no dash leads to.
+    for after in ["\nKeep it safe", "\nThat was fine", "\nKeep this now"] {
+        let got = found(&cat(&["brain-kit1:", &kit(14), after]));
+        assert_eq!(got.clean, format!("{GONE}{after}"), "{after:?}");
+    }
+    // Words on the kit's line end it at the first that cannot be a group.
+    let got = found(&format!("brain-kit1: {} (keep safe)", spaced(14)));
+    assert_eq!(got.clean, format!("{GONE} (keep safe)"));
+    let got = found(&format!("brain-kit1: {} to me", spaced(14)));
+    assert_eq!(got.clean, format!("{GONE} to me"));
+    // Prose after a marker is no kit, nor are fewer than 8 groups parted by spaces.
+    for prose in [
+        "brain-kit1: and then the rest of it was lost".to_string(),
+        "brain-kit1: keep this safe with your other things".to_string(),
+        "the marker is brain-kit1:\nThat was fine".to_string(),
+        cat(&["brain-kit1: ", &spaced(7)]),
+    ] {
+        assert_eq!(redact(&prose), None, "{prose}");
+    }
+}
+
+/// A list of `count` four digit numbers parted by `sep`, the same for the same `seed`.
+fn numbers(seed: u64, count: usize, sep: &str) -> String {
+    let mut state = seed;
+    (0..count)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            format!("{:04}", (state >> 33) % 10_000)
+        })
+        .collect::<Vec<_>>()
+        .join(sep)
+}
+
+#[test]
+fn a_list_of_numbers_is_not_a_card() {
+    let mut lists = vec![
+        "open 3000 3001 4000 4001 5000 5173 6006 8000 8080 9000 please".to_string(),
+        "open 3000-3001-4000-4001-5000-5173-6006-8000-8080-9000 please".to_string(),
+        "3000 3001 4000 4001 5000".to_string(),
+        "9000 3000 3001 4000 4001".to_string(),
+        // A card beside another four digit number is read as a list too.
+        "order 1234 4111 1111 1111 1111".to_string(),
+        "4111 1111 1111 1111 1299".to_string(),
+        // A year with another number beyond it is one of the list.
+        "3000 3001 4000 4001 2024 8080".to_string(),
+        "8080 2024 3000 3001 4000 4001".to_string(),
+    ];
+    for seed in 0..500 {
+        for count in [20, 50] {
+            lists.push(numbers(seed, count, " "));
+        }
+    }
+    let taken: Vec<&String> = lists.iter().filter(|l| redact(l).is_some()).collect();
+    assert!(
+        taken.is_empty(),
+        "{} of {}, such as {:?}",
+        taken.len(),
+        lists.len(),
+        &taken[..taken.len().min(3)]
+    );
+    assert!(!holds_secret(&lists[0]));
+    // Four numbers alone that pass are a card.
+    assert_eq!(found("3000 3001 4000 4001").kinds, [SecretKind::Card]);
+}
+
+#[test]
+fn a_card_beside_other_numbers_is_still_found() {
+    let visa = "4111 1111 1111 1111";
+    let amex = "3782 822463 10005";
+    for (before, card, after) in [
+        ("order 12 ", visa, ""),
+        ("", visa, " 12 2027"),
+        ("", visa, " 12/27 123"),
+        ("", visa, " 123"),
+        ("", visa, " 2027"),
+        ("", visa, " 2027 80"),
+        ("2027 ", visa, ""),
+        ("1999 ", visa, ""),
+        ("", visa, " 90 250 15000"),
+        ("", "4000 0000 0000 0000 006", ""),
+        ("", "400000 0000000000006", ""),
+        // A list of four digit numbers has no longer group, so none of these is one.
+        ("", amex, " 1234"),
+        ("", "4111111111111111", " 1299"),
+        ("1234 ", "400000 0000000000006", " 5678"),
+    ] {
+        let got = found(&format!("{before}{card}{after}"));
+        assert_eq!(got.clean, format!("{before}{GONE}{after}"), "{card}{after}");
+        assert_eq!(got.kinds, [SecretKind::Card], "{card}");
+    }
+    let two = format!("{visa} 2027 5555 5555 5555 4444");
+    assert_eq!(found(&two).clean, format!("{GONE} 2027 {GONE}"));
+    for two in [
+        format!("{visa} 5555 5555 5555 4444"),
+        format!("{visa} {amex}"),
+    ] {
+        assert_eq!(found(&two).clean, format!("{GONE} {GONE}"), "{two}");
+    }
+}
+
+#[test]
+fn a_port_or_a_slot_in_an_address_is_no_password() {
+    for text in [
+        r#"{"api":"http://localhost:3000","owner":"me@example.com"}"#,
+        r#"{"registry":"http://localhost:4873","@acme/ui":"1.2.0"}"#,
+        "{'api':'http://localhost:65535','owner':'me@example.com'}",
+        r#"{"api":"http://localhost:3000"}{"to":"a@b"}"#,
+        "postgres://user:${DB_PASSWORD}@localhost/db",
+        "postgres://user:<password>@localhost/db",
+        "postgres://user:{{password}}@localhost/db",
+    ] {
+        assert_eq!(redact(text), None, "{text}");
+        // Storage still leaves it out, as it did before there was a guard.
+        assert!(holds_secret(text), "{text}");
+    }
+    let stopped = |password: &str| {
+        let text = cat(&["postgres://app:", password, "@db.example.com/main"]);
+        let got = found(&text);
+        assert_eq!(
+            got.clean,
+            format!("postgres://app:{GONE}@db.example.com/main"),
+            "{password}"
+        );
+        assert_eq!(got.kinds, [SecretKind::AddressPassword], "{password}");
+    };
+    for password in [
+        "pa\"ss\"word",
+        "it's-4-secret",
+        "pa<ss>word",
+        "<Passw0rd!>",
+        "x<password>",
+        "<password>x",
+        "${DB_PASSWORD}9",
+        "$uperSecret",
+        "Admin!(2024)",
+        "2024,Sommar!",
+        "1234?abcd",
+        "2024\"x",
+        "123456\",x",
+        "pw3000\",x",
+    ] {
+        stopped(password);
+    }
+    // No quote after the digits, so these stay stopped.
+    for text in [
+        "http://localhost:8080,admin@example.com",
+        "https://example.com:8443?user=me@example.com",
+    ] {
+        assert_eq!(found(text).kinds, [SecretKind::AddressPassword], "{text}");
+    }
+}
+
+#[test]
+fn a_key_header_with_no_key_after_it_passes() {
+    let edge = |word: &str| format!("-----{word} RSA {} KEY-----", "PRIVATE");
+    let begin = edge("BEGIN");
+    let body = run("QUJD", 8);
+    for text in [
+        format!("The file starts with a {begin} header, and then the lines."),
+        format!("look for {begin}"),
+        format!("{begin}\n{}", &body[..31]),
+    ] {
+        assert_eq!(redact(&text), None, "{text}");
+        assert!(holds_secret(&text), "{text}");
+    }
+    for key in [
+        format!("{begin}\n{body}"),
+        format!("{begin}\n{}", &body[..32]),
+        format!("{begin}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A\n\n{body}"),
+        format!("{begin}\nComment: made up\n\n{body}"),
+        format!("{begin}\\n{body}"),
+        format!("{begin} {body}"),
+        format!("{begin}\nQUJD\n{}", edge("END")),
+    ] {
+        let got = found(&format!("use {key}"));
+        assert_eq!(got.clean, format!("use {GONE}"), "{key}");
+        assert_eq!(got.kinds, [SecretKind::PrivateKey], "{key}");
+    }
+    // A loose shape stays stopped: a missed secret is worse than a false alarm.
+    for text in [
+        cat(&["use s", "k-learn-contrib-imbalanced-ensemble"]),
+        cat(&["class s", "k-cube-grid-container-item"]),
+        cat(&["Bear", "er authentication-is-required"]),
+        cat(&["Bear", "er YOUR_ACCESS_TOKEN_HERE"]),
+    ] {
+        assert_eq!(found(&text).kinds, [SecretKind::Token], "{text}");
+    }
+}
+
+#[test]
+fn markup_between_a_marker_and_its_secret_still_marks() {
+    let parts = invite()["brain1-".len()..].to_string();
+    for (marker, secret, kind) in [
+        ("kit", kit(14), SecretKind::RecoveryKit),
+        ("kit", kit(5), SecretKind::RecoveryKit),
+        ("invite", parts, SecretKind::Invite),
+        ("invite", run("a1", 20), SecretKind::Invite),
+        ("ticket", ticket(), SecretKind::Ticket),
+    ] {
+        for (before, between, after) in [
+            ("**", "** ", ""),
+            ("", " `", "`"),
+            ("`", "` ", ""),
+            ("", "\u{a0}", ""),
+            ("", " **", "**"),
+            ("**", "**\n", ""),
+            ("", "\n`", "`"),
+            ("", "\n**", "**"),
+        ] {
+            let text = format!("{before}brain-{marker}1:{between}{secret}{after}");
+            let got = found(&text);
+            assert!(!got.may_send, "{text}");
+            assert_eq!(got.clean, format!("{before}{GONE}{after}"), "{text}");
+            assert!(got.kinds.contains(&kind), "{text}: {:?}", got.kinds);
+            assert!(holds_secret(&text), "{text}");
+        }
+    }
 }
