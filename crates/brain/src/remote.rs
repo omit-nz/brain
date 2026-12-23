@@ -8,8 +8,9 @@
 //! connector signs in.
 //!
 //! A request names the public host or loopback, and its Origin, if any, is allowed. Its headers,
-//! then its whole body (at most `BODY`), each arrive within `read_time`, so a stalled client
-//! holds a connection no longer; one past `CONNECTIONS` is closed unanswered.
+//! then its whole body (at most `BODY`), each arrive within `read_time`, and a connection lasts
+//! `connection_life`, so neither a stalled client nor one that reads no reply keeps its place;
+//! one past `CONNECTIONS` is closed unanswered.
 
 use std::convert::Infallible;
 use std::ffi::OsStr;
@@ -30,6 +31,7 @@ use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::config::Config;
 
@@ -52,6 +54,11 @@ const FUNNEL_GONE: Duration = Duration::from_secs(2);
 /// How long a request's headers, and then its whole body, may take to arrive. A test shortens it.
 fn read_time() -> Duration {
     crate::daemon::test_ms("BRAIN_TEST_REMOTE_READ_MS").unwrap_or(Duration::from_secs(10))
+}
+
+/// How long one connection lasts, however busy. A test shortens it.
+fn connection_life() -> Duration {
+    crate::daemon::test_ms("BRAIN_TEST_REMOTE_LIFE_MS").unwrap_or(Duration::from_secs(5 * 60))
 }
 
 /// What `brain remote on` was asked for.
@@ -109,7 +116,8 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     };
     let port = listener.local_addr()?.port();
     let mut funnel = tailscale.map(|ts| ts.start(port)).transpose()?;
-    println!("brain is reachable at {}", app.resource);
+    // No claim that it answers there: whether the tunnel carries it is not known here.
+    println!("brain's address is {}", app.resource);
     println!(
         "It listens on http://{}, where your tunnel forwards.",
         listener.local_addr()?
@@ -132,13 +140,14 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
 pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
     let lock = dirs.data.join(LOCK);
     let said = if Lock::is_held(&lock) {
-        write_atomic(&dirs.data, Path::new(STOP), b"stop\n", Privacy::Private)?;
         let until = Instant::now() + Duration::from_secs(10);
         while Lock::is_held(&lock) {
             anyhow::ensure!(
                 Instant::now() < until,
                 "brain remote did not stop within 10 seconds; stop it where it runs"
             );
+            // Each time round: an `on` that has just taken the lock removes what it finds.
+            write_atomic(&dirs.data, Path::new(STOP), b"stop\n", Privacy::Private)?;
             std::thread::sleep(Duration::from_millis(50));
         }
         "brain is no longer reachable remotely."
@@ -463,6 +472,32 @@ impl App {
     }
 }
 
+/// Answers one connection until it closes, `life` at most however busy it is. What is then being
+/// answered has `read` to arrive and be taken, and the connection is dropped, whatever it holds.
+async fn converse<F: Future<Output = Response<Body>>>(
+    stream: impl AsyncRead + AsyncWrite + Unpin,
+    route: impl Fn(Request<Incoming>) -> F,
+    read: Duration,
+    life: Duration,
+) {
+    let service = hyper::service::service_fn(|req| {
+        let answer = route(req);
+        async move { Ok::<_, Infallible>(answer.await) }
+    });
+    let connection = hyper::server::conn::http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(read)
+        .serve_connection(TokioIo::new(stream), service);
+    tokio::pin!(connection);
+    if tokio::time::timeout(life, connection.as_mut())
+        .await
+        .is_err()
+    {
+        connection.as_mut().graceful_shutdown();
+        let _ = tokio::time::timeout(read, connection).await;
+    }
+}
+
 /// Answers connections until a stop is asked for, or the Funnel that carries them ends.
 async fn serve(
     listener: tokio::net::TcpListener,
@@ -501,15 +536,11 @@ async fn serve(
                 };
                 let app = app.clone();
                 tokio::spawn(async move {
-                    let service = hyper::service::service_fn(move |req| {
+                    let route = move |req| {
                         let app = app.clone();
-                        async move { Ok::<_, Infallible>(app.route(req).await) }
-                    });
-                    let _ = hyper::server::conn::http1::Builder::new()
-                        .timer(TokioTimer::new())
-                        .header_read_timeout(read_time())
-                        .serve_connection(TokioIo::new(stream), service)
-                        .await;
+                        async move { app.route(req).await }
+                    };
+                    converse(stream, route, read_time(), connection_life()).await;
                     drop(permit);
                 });
             }
@@ -534,6 +565,28 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A client that takes nothing is dropped, and its place goes to another.
+    #[test]
+    fn a_connection_whose_replies_are_never_read_is_dropped() {
+        use tokio::io::AsyncWriteExt as _;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            // A pipe that holds less than one reply. Two requests: the second is waiting on the
+            // first reply's way out when the connection's life ends.
+            let (mut client, served) = tokio::io::duplex(128);
+            let get = b"GET / HTTP/1.1\r\nhost: a\r\n\r\n";
+            client.write_all(&get.repeat(2)).await.unwrap();
+            let route = |_| async { reply(StatusCode::OK, "text/plain", vec![b'a'; 1024]) };
+            let short = Duration::from_millis(100);
+            let ended = converse(served, route, short, short);
+            let held = tokio::time::timeout(Duration::from_secs(5), ended).await;
+            assert!(held.is_ok(), "still held");
+        });
+    }
 
     #[test]
     fn only_an_https_origin_on_port_443_is_an_address() {
