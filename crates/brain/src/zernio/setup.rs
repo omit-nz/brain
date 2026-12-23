@@ -35,8 +35,8 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The accounts `answer` ticks out of `accounts`: `all`, or their numbers apart by spaces or
-/// commas. What was typed is never repeated back: a key pasted twice would be the answer, and a
+/// The accounts `answer` ticks out of `accounts`: `all`, or their numbers apart by any white
+/// space, a tab too, or commas. What was typed is never repeated back: a key pasted twice would be the answer, and a
 /// key can hold a comma, so no part of it is shown.
 fn ticked(answer: &str, accounts: &[Account]) -> anyhow::Result<Vec<String>> {
     let answer = answer.trim();
@@ -44,7 +44,10 @@ fn ticked(answer: &str, accounts: &[Account]) -> anyhow::Result<Vec<String>> {
         return Ok(accounts.iter().map(|a| a.id.clone()).collect());
     }
     let mut ids: Vec<String> = Vec::new();
-    for word in answer.split([' ', ',']).filter(|w| !w.is_empty()) {
+    for word in answer
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|w| !w.is_empty())
+    {
         let n: usize = word
             .parse()
             .ok()
@@ -126,11 +129,12 @@ pub(crate) fn connect(
          then kept in this computer's secret store."
     )?;
     out.flush()?;
-    // Every way the read can fail says what is still kept.
-    let typed = input.key().map_err(|e| match e.kind() {
+    // Every way a read can fail, of the key or of the choice, says what is still kept.
+    let unread = |e: io::Error| match e.kind() {
         io::ErrorKind::Interrupted => before.stopped("stopped with Ctrl-C"),
         _ => before.stopped(e),
-    })?;
+    };
+    let typed = input.key().map_err(unread)?;
     let key = Key::parse(&typed).map_err(|e| before.stopped(e))?;
     let client = Client::new(transport, api, &key, pace);
     // Echo is back on while Zernio answers: said, so the key is not pasted again into the open.
@@ -184,7 +188,8 @@ pub(crate) fn connect(
         "Which should brain read? Type their numbers, such as 1 3, or all, and press Enter."
     )?;
     out.flush()?;
-    let chosen = ticked(&answer(input)?, &accounts).map_err(|e| before.stopped(e))?;
+    let chosen =
+        ticked(&answer(input).map_err(unread)?, &accounts).map_err(|e| before.stopped(e))?;
     secrets.store(&key).map_err(|e| {
         before.stopped(format!(
             "brain keeps a key only in this computer's secret store, and it could not: {e}"

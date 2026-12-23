@@ -223,6 +223,19 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Text of Zernio's own as brain shows it: the key taken out first, then put on one line and cut
+/// to `BODY_SHOWN` characters, so an answer as long as its body, or holding line breaks, never
+/// reaches the terminal or a note whole.
+fn bounded(text: &str, key: &Key) -> String {
+    redact(text, key)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(BODY_SHOWN)
+        .collect()
+}
+
 /// `text` with every copy of the key taken out.
 pub(crate) fn redact(text: &str, key: &Key) -> String {
     let key = key.expose();
@@ -308,10 +321,10 @@ impl<'a> Client<'a> {
         sent.push_back(now);
     }
 
-    /// An answer brain could not read, with the key taken out where the text is built: serde
-    /// quotes the value it could not read, and that value can be anything Zernio sent.
+    /// An answer brain could not read, bounded where the text is built: serde quotes the value it
+    /// could not read, and that value can be anything Zernio sent, the key or a whole body.
     fn shape(&self, why: &str) -> Error {
-        Error::Shape(redact(why, self.key))
+        Error::Shape(bounded(why, self.key))
     }
 
     /// The body at `base` + `path`, read as JSON, or why there is none.
@@ -333,11 +346,11 @@ impl<'a> Client<'a> {
                 d.get("quotaExhausted")?
                     .as_bool()?
                     .then(|| match d.get("resetsAt") {
-                        Some(Value::String(s)) if !s.trim().is_empty() => redact(s, self.key),
+                        Some(Value::String(s)) if !s.trim().is_empty() => bounded(s, self.key),
                         Some(Value::String(_) | Value::Null) | None => {
                             "an unknown time".to_string()
                         }
-                        Some(other) => redact(&other.to_string(), self.key),
+                        Some(other) => bounded(&other.to_string(), self.key),
                     })
             });
             if let Some(at) = quota {
@@ -364,10 +377,7 @@ impl<'a> Client<'a> {
                 status => {
                     return Err(Error::Status {
                         status,
-                        body: redact(&reply.body, self.key)
-                            .chars()
-                            .take(BODY_SHOWN)
-                            .collect(),
+                        body: bounded(&reply.body, self.key),
                     });
                 }
             }

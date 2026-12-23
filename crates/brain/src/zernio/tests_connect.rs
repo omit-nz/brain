@@ -281,3 +281,68 @@ fn checking_is_said_before_zernio_is_asked() {
     assert!(first(&log, "key") < checking, "{log:?}");
     assert!(checking < first(&log, "get"), "{log:?}");
 }
+
+#[test]
+fn numbers_may_be_apart_by_any_white_space() {
+    let k = test_key();
+    for typed in ["1\t3", "1 \t 3", "1,\t3", "\t1\t\t3\t"] {
+        let (_dir, dirs) = home();
+        let s = FakeSecrets::default();
+        let (r, _) = connect_with(&dirs, &fake(), &s, &format!("{k}\n{typed}\n"));
+        r.unwrap_or_else(|e| panic!("{typed:?}: {e:#}"));
+        assert_eq!(
+            Config::load(&dirs).unwrap().feed.zernio.accounts,
+            ["acc_ig", "acc_other"],
+            "{typed:?}"
+        );
+    }
+}
+
+/// The key reads, and the choice after it fails as `kind`.
+struct ChoiceFails(io::ErrorKind);
+
+impl super::Input for ChoiceFails {
+    fn key(&mut self) -> io::Result<zeroize::Zeroizing<String>> {
+        Ok(zeroize::Zeroizing::new(test_key()))
+    }
+
+    fn line(&mut self) -> io::Result<String> {
+        Err(io::Error::new(
+            self.0,
+            "the line typed is longer than 4096 bytes",
+        ))
+    }
+}
+
+#[test]
+fn a_choice_that_cannot_be_read_says_what_is_kept() {
+    for (kind, why) in [
+        (io::ErrorKind::Interrupted, "stopped with Ctrl-C"),
+        (
+            io::ErrorKind::InvalidInput,
+            "the line typed is longer than 4096 bytes",
+        ),
+    ] {
+        let (_dir, dirs) = home();
+        let s = FakeSecrets::default();
+        let before = ["zk", "live", "BEFOREfake", "KEY", "0123456789"].join("_");
+        *s.kept.borrow_mut() = Some(before.clone());
+        let t = fake();
+        let mut input = ChoiceFails(kind);
+        let e = connect(
+            &dirs,
+            &t,
+            super::tests::API,
+            &t,
+            &s,
+            &mut input,
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            format!("{e:#}"),
+            format!("{why}. Nothing changed: the key connected before is still kept.")
+        );
+        assert_eq!(s.kept.borrow().as_deref(), Some(before.as_str()));
+    }
+}

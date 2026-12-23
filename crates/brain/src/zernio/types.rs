@@ -187,7 +187,12 @@ pub(crate) struct Numbers {
 
 /// The names each metric may come under; the first that holds a number is taken.
 const LIKES: &[&str] = &["likes", "likeCount", "like_count"];
-const COMMENTS: &[&str] = &["comments", "commentCount", "comments_count"];
+const COMMENTS: &[&str] = &[
+    "comments",
+    "commentCount",
+    "comment_count",
+    "comments_count",
+];
 const VIEWS: &[&str] = &["views", "viewCount", "view_count", "videoViews", "plays"];
 const REACH: &[&str] = &["reach"];
 const SAVES: &[&str] = &["saves", "saved"];

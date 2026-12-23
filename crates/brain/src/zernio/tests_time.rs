@@ -14,6 +14,9 @@ fn booked(posts: &str) -> super::tests::Fake {
             &format!(r#"{{"posts":[{posts}],"pagination":{{"pages":1}}}}"#),
         )
         .on("/analytics?postId=q1", 200, P1_NUMBERS)
+        // p1 is not booked here, so its native copy n_dup is a post of its own, read first: an
+        // answer for it, as a post Zernio cannot be reached for ends the numbers.
+        .on("/analytics?postId=n_dup", 200, P1_NUMBERS)
 }
 
 #[test]

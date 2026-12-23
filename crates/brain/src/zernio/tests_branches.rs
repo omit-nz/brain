@@ -138,7 +138,9 @@ fn ids_and_quota_times_never_make_a_link() {
     let t = fake()
         .on("/posts?limit=100&page=1&includeHidden=true", 200, posts)
         .on("/analytics?postId=%5B%5Bx%5D%5D", 200, gone)
-        .on("/analytics?postId=q2", 429, quota);
+        .on("/analytics?postId=q2", 429, quota)
+        // p1 is not booked here, so its native copy n_dup is a post of its own, read before q2.
+        .on("/analytics?postId=n_dup", 200, gone);
     let p = run(&t, &chosen());
     let text = note_text(&p);
     assert!(text.contains("Deleted."), "{text}");

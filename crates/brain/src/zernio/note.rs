@@ -1,8 +1,8 @@
 //! The week's note as text, and when it may replace the one already there. A pull never replaces
 //! a note that holds more numbers than it read, whatever the cause (Zernio still counting, no
-//! data, its quota, a busy or refused answer, a failed read, a post taken down or deleted, an
-//! account gone, another account's key, a metric no longer given): the frontmatter says how many
-//! numbers the note holds, each filled cell counted, so the next pull can tell.
+//! data, its quota, a busy or refused answer, no answer at all, a failed read, a post taken down
+//! or deleted, an account gone, another account's key, a metric no longer given): the frontmatter
+//! says how many numbers the note holds, each filled cell counted, so the next pull can tell.
 
 use std::path::Path;
 
@@ -10,7 +10,7 @@ use brain_note::Split;
 
 use super::Key;
 use super::client::redact;
-use super::pull::{Ask, BUSY, Cut, Got, Pulled, Row};
+use super::pull::{Ask, BUSY, Cut, Got, Pulled, Row, UNREACHED};
 use crate::import::provider::{Outcome, Rendered, id_of, note, write_keeping};
 
 /// How much of a post's text the note shows.
@@ -237,6 +237,9 @@ fn body(p: &Parts) -> String {
     }
     if p.cut.busy {
         b.push_str(&format!("\n{BUSY}\n"));
+    }
+    if p.cut.unreached {
+        b.push_str(&format!("\n{UNREACHED}\n"));
     }
     if let Some(status) = p.cut.refused {
         b.push_str(&format!("\n{}\n", refused_line(status)));

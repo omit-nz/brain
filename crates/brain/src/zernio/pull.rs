@@ -27,6 +27,8 @@ use crate::import::provider::Rendered;
 const PLATFORMS: &[(&str, &str)] = &[("instagram", "Instagram"), ("youtube", "YouTube")];
 /// What a pull says when Zernio answered 429 twice and the numbers loop stopped.
 pub(super) const BUSY: &str = "Zernio is busy; try again later to read the rest.";
+pub(super) const UNREACHED: &str =
+    "Zernio could not be reached; pull again later to read the rest.";
 
 /// Where a post came from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -154,13 +156,15 @@ macro_rules! ready {
 pub(super) struct Cut {
     pub quota: Option<String>,
     pub busy: bool,
+    /// Zernio could not be reached: every other post would wait out the client's limit too.
+    pub unreached: bool,
     /// Zernio refused analytics to this key (401, 402 or 403): the plan or key may not have them.
     pub refused: Option<u16>,
 }
 
 impl Cut {
     fn any(&self) -> bool {
-        self.quota.is_some() || self.busy || self.refused.is_some()
+        self.quota.is_some() || self.busy || self.unreached || self.refused.is_some()
     }
 }
 
@@ -334,6 +338,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     let mut cut = Cut {
         quota: None,
         busy: false,
+        unreached: false,
         refused: None,
     };
     for (number, item) in items.iter().enumerate() {
@@ -358,6 +363,11 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
                 // Zernio answered 429 twice in a row: asking more would only meet a third.
                 Err(Error::Busy) => {
                     cut.busy = true;
+                    Ok(Some(Answer::Quota(String::new())))
+                }
+                // No answer at all: each post after it would wait out the client's limit too.
+                Err(Error::Network(_)) => {
+                    cut.unreached = true;
                     Ok(Some(Answer::Quota(String::new())))
                 }
                 // This key or plan has no analytics: every other post would be refused too.
@@ -437,6 +447,9 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     }
     if cut.busy {
         lines.push(BUSY.to_string());
+    }
+    if cut.unreached {
+        lines.push(UNREACHED.to_string());
     }
     if let Some(status) = cut.refused {
         lines.push(note::refused_line(status));

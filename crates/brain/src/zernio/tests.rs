@@ -450,6 +450,8 @@ fn analytics_calls_stay_under_the_rate_limit() {
     for n in 0..150 {
         t = t.on(&format!("/analytics?postId=m{n}"), 200, N1_NUMBERS);
     }
+    // p1 is not booked here, so its native copy n_dup is a post of its own, read first.
+    t = t.on("/analytics?postId=n_dup", 200, N1_NUMBERS);
     // One 429 is waited out and tried once more.
     let busy = r#"{"error":"Rate limit exceeded.","details":{"retryAfterSeconds":12}}"#;
     let url = format!("{BASE}/analytics?postId=m7");
@@ -460,7 +462,8 @@ fn analytics_calls_stay_under_the_rate_limit() {
             .iter()
             .filter(|r| matches!(r.got, Got::Numbers(_)))
             .count(),
-        151
+        152,
+        "the 150, n1 and n_dup"
     );
     let calls = t.calls.borrow();
     let times: Vec<u64> = calls.iter().map(|c| c.2).collect();

@@ -10,7 +10,7 @@ use jiff::tz::{TimeZone, offset};
 use super::Key;
 use super::client::{Client, Error};
 use super::note::Saved;
-use super::pull::{Ask, Got, Origin, Pulled, Week, posts_in, pull};
+use super::pull::{Ask, Got, Origin, Pulled, UNREACHED, Week, posts_in, pull};
 use super::tests::{
     ACCOUNTS, API, Fake, FakeSecrets, NATIVE_IG, NONE_V2, P1_NUMBERS, chosen, fake, note_text, run,
     save, test_key,
@@ -458,5 +458,165 @@ fn asks_no_numbers_for_an_empty_id(t: &Fake, p: &Pulled) {
     );
     for r in p.rows.iter().filter(|r| r.post.is_empty()) {
         assert!(matches!(r.got, Got::NoData(None)), "{r:?}");
+    }
+}
+
+/// Text of Zernio's own as long as a body, with a line break in it.
+fn long_text() -> String {
+    format!("{}\n{}", "x".repeat(5_000), "y".repeat(5_000))
+}
+
+/// `text`, which says `long_text()`, holds it only cut, on one short line.
+fn bounded_in(text: &str, what: &str) {
+    let start: String = text.chars().take(300).collect();
+    assert!(
+        text.contains("xxxx"),
+        "{what}: Zernio's text is not said: {start}"
+    );
+    assert!(
+        !text.contains("yyyy"),
+        "{what}: the text past its line break is said: {start}"
+    );
+    for line in text.lines() {
+        let n = line.chars().count();
+        assert!(n <= 500, "{what}: a line of {n} characters");
+    }
+}
+
+#[test]
+fn a_long_reset_time_with_a_line_break_is_one_short_line() {
+    let quota = serde_json::json!({"details": {"quotaExhausted": true, "resetsAt": long_text()}})
+        .to_string();
+    let p = run(&Fake::default().on("/accounts", 429, &quota), &chosen());
+    bounded_in(&p.lines.join("\n"), "pull's line");
+
+    let mid = run(&fake().on("/analytics?postId=p1", 429, &quota), &chosen());
+    bounded_in(&note_text(&mid), "the note");
+    bounded_in(&mid.lines.join("\n"), "pull's lines");
+
+    let (_dir, dirs) = home();
+    let s = FakeSecrets::default();
+    let t = Fake::default().on("/accounts", 429, &quota);
+    let (r, said) = connect_with(&dirs, &t, &s, &format!("{}\nall\n", test_key()));
+    bounded_in(&format!("{:#}", r.unwrap_err()), "connect's refusal");
+    assert!(!said.contains("yyyy"), "{said}");
+}
+
+#[test]
+fn a_long_value_of_the_wrong_type_is_one_short_line() {
+    let accounts = serde_json::json!({"accounts": long_text()}).to_string();
+    let t = Fake::default().on("/accounts", 200, &accounts);
+    let Err(e) = pull_in(&t, &TimeZone::UTC) else {
+        panic!("the pull went on");
+    };
+    bounded_in(&format!("{e:#}"), "pull's line");
+
+    let numbers = serde_json::json!({"postId": "p1", "platformAnalytics": long_text()}).to_string();
+    let p = run(&fake().on("/analytics?postId=p1", 200, &numbers), &chosen());
+    bounded_in(&note_text(&p), "the note");
+
+    let (_dir, dirs) = home();
+    let s = FakeSecrets::default();
+    let t = Fake::default().on("/accounts", 200, &accounts);
+    let (r, _) = connect_with(&dirs, &t, &s, &format!("{}\nall\n", test_key()));
+    bounded_in(&format!("{:#}", r.unwrap_err()), "connect's refusal");
+}
+
+#[test]
+fn the_first_post_zernio_cannot_be_reached_for_ends_the_numbers() {
+    let post = |n: u32| {
+        format!(
+            r#"{{"_id":"p{n}","content":"Post {n}","status":"published","scheduledFor":"2026-12-{d}T09:00:00.000Z",
+            "platforms":[{{"platform":"instagram","status":"published","accountId":"acc_ig"}}]}}"#,
+            d = 13 + n
+        )
+    };
+    let numbers = |n: u32| {
+        format!(
+            r#"{{"postId":"p{n}","status":"published","syncStatus":"synced","platformAnalytics":[
+            {{"platform":"instagram","status":"published","syncStatus":"synced","accountId":"acc_ig",
+            "analytics":{{"likes":{}}}}}]}}"#,
+            10 + n
+        )
+    };
+    let posts: Vec<String> = (1..=5).map(post).collect();
+    // The third post has no answer: the stand-in fails to connect.
+    let mut t =
+        booked(&posts.join(",")).on_v2("/accounts/acc_ig/external-posts?limit=100", 200, NONE_V2);
+    for n in [1, 2, 4, 5] {
+        t = t.on(&format!("/analytics?postId=p{n}"), 200, &numbers(n));
+    }
+    let p = run(&t, &chosen());
+
+    let asked: Vec<String> = t.calls.borrow().iter().map(|c| c.0.clone()).collect();
+    let third = asked
+        .iter()
+        .position(|u| u.ends_with("/analytics?postId=p3"))
+        .expect("the third post was not asked for");
+    assert!(
+        !asked[third + 1..].iter().any(|u| u.contains("/analytics?")),
+        "asked again after Zernio could not be reached: {asked:?}"
+    );
+    let got: Vec<(&str, bool)> = p
+        .rows
+        .iter()
+        .map(|r| (r.post.as_str(), matches!(r.got, Got::Numbers(_))))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("p1", true),
+            ("p2", true),
+            ("p3", false),
+            ("p4", false),
+            ("p5", false)
+        ]
+    );
+    assert!(
+        p.rows[2..].iter().all(|r| r.got == Got::NotRead),
+        "{:?}",
+        p.rows
+    );
+    let note = note_text(&p);
+    assert!(note.contains("| 11 |") && note.contains("| 12 |"), "{note}");
+    assert_eq!(note.matches(UNREACHED).count(), 1, "{note}");
+    assert_eq!(
+        p.lines.iter().filter(|l| *l == UNREACHED).count(),
+        1,
+        "{:?}",
+        p.lines
+    );
+}
+
+#[test]
+fn every_name_a_metric_comes_under_is_read() {
+    // Which of likes, comments, views, reach and saves each name is read as.
+    let table = [
+        ("likes", 0),
+        ("likeCount", 0),
+        ("like_count", 0),
+        ("comments", 1),
+        ("commentCount", 1),
+        ("comment_count", 1),
+        ("comments_count", 1),
+        ("views", 2),
+        ("viewCount", 2),
+        ("view_count", 2),
+        ("videoViews", 2),
+        ("plays", 2),
+        ("reach", 3),
+        ("saves", 4),
+        ("saved", 4),
+    ];
+    for (name, which) in table {
+        let analytics = serde_json::json!({ name: 7 });
+        let n = super::types::Numbers::from(analytics.as_object().unwrap());
+        let mut want = [None; 5];
+        want[which] = Some(7.0);
+        assert_eq!(
+            [n.likes, n.comments, n.views, n.reach, n.saves],
+            want,
+            "{name}"
+        );
     }
 }
