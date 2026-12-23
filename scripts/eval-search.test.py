@@ -528,4 +528,8 @@ rust = SCRIPT.parent.parent.joinpath("crates/brain/src/mcp.rs").read_text()
 check("the gate reads as many due rows as the tool lists",
       f"const DUE_SHOWN: usize = {gate.DUE_SHOWN};" in rust)
 
+done = subprocess.run([sys.executable, str(SCRIPT), "cases", "--candidate", "c", "--last", "l"],
+                      capture_output=True, text=True, timeout=120)
+check("no vault is assumed", done.returncode == 2 and "--vault" in done.stderr, done.stderr)
+
 sys.exit(1 if Check.failed else 0)
