@@ -3,10 +3,10 @@
 use std::fs;
 use std::path::Path;
 
-#[cfg(unix)]
 use brain_index::floors::Drift;
+use brain_index::store::Store;
 use brain_index::{Index, Query, Scope};
-use brain_note::floor::{Caller, Floor, Tier};
+use brain_note::floor::{Caller, Floor, Tier, caller_satisfies};
 
 use super::{Fixture, accept};
 
@@ -707,4 +707,145 @@ fn a_skipped_file_under_a_floor_is_not_named_or_counted_to_a_caller_below_it() {
     assert_eq!(skipped(&idx), 2);
     idx.as_person();
     assert_eq!(skipped(&idx), 2);
+}
+
+/// A folder outside the vault whose floor the person accepted for `local` and `riley` alone.
+fn listed() -> (Fixture, Index, tempfile::TempDir) {
+    let (f, idx) = firm();
+    let outside = tempfile::tempdir().unwrap();
+    let floor = Floor {
+        tier: Some(Tier::Commercial),
+        providers: Some(vec!["local".into()]),
+        people: Some(vec!["riley".into()]),
+        id: Some("m1".into()),
+    };
+    idx.accept_outside_floor(outside.path(), &floor).unwrap();
+    (f, idx, outside)
+}
+
+#[test]
+fn an_outside_floor_file_that_changed_or_broke_keeps_the_lists_accepted_for_it() {
+    let (f, _idx, outside) = listed();
+    let store = Store::open(f.data.path()).unwrap();
+    let asks = |provider: &str, person: &str| Caller {
+        person: Some(person.into()),
+        ..caller(Tier::Owner, provider)
+    };
+    for (text, how) in [
+        ("id = \"m1\"\nmin_tier = \"consumer\"\n", Drift::Changed),
+        ("min_tier = [\n", Drift::Unreadable),
+    ] {
+        fs::write(outside.path().join(".brain-floor.toml"), text).unwrap();
+        let (floor, drift) = store.outside_floor(outside.path()).unwrap();
+        assert_eq!(drift, Some(how));
+        assert!(caller_satisfies(&floor, Some(&asks("local", "riley"))));
+        assert!(!caller_satisfies(&floor, Some(&asks("google", "riley"))));
+        assert!(!caller_satisfies(&floor, Some(&asks("local", "dana"))));
+    }
+}
+
+/// What stands where the folder was is a file, so whether a floor file is there cannot be told.
+#[cfg(unix)]
+#[test]
+fn an_outside_floor_file_brain_cannot_look_for_is_unreadable_and_not_missing() {
+    let (f, _idx, outside) = listed();
+    let store = Store::open(f.data.path()).unwrap();
+    let unknown = outside.path().join("memory");
+    fs::write(&unknown, "not a folder\n").unwrap();
+    let (floor, drift) = store.outside_floor(&unknown).unwrap();
+    assert_eq!(drift, Some(Drift::Unreadable));
+    assert_eq!(floor.tier, Some(Tier::Owner));
+    // One that is not there at all is still a folder with no floor.
+    let (floor, drift) = store.outside_floor(&outside.path().join("none")).unwrap();
+    assert!(floor.is_open() && drift.is_none());
+}
+
+#[test]
+fn with_the_gate_off_accepting_an_outside_floor_records_nothing() {
+    let f = Fixture::new();
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let outside = tempfile::tempdir().unwrap();
+    let floor = Floor {
+        id: Some("m1".into()),
+        ..Floor::owner_only()
+    };
+    idx.accept_outside_floor(outside.path(), &floor).unwrap();
+    let kept = Store::open(f.data.path())
+        .unwrap()
+        .accepted_outside_floor(outside.path())
+        .unwrap();
+    assert_eq!(kept, None);
+}
+
+#[test]
+fn a_reader_whose_floors_are_switched_off_hides_nothing_more() {
+    let (f, on) = firm();
+    drop(on);
+    let idx = Index::open(f.data.path())
+        .unwrap()
+        .with_floors(true)
+        .unwrap();
+    assert!(!idx.sees("retainers/case.md"));
+    let idx = idx.with_floors(false).unwrap();
+    assert!(idx.sees("retainers/case.md"));
+}
+
+#[test]
+fn a_stamped_note_is_not_seen_by_another_spelling_of_its_path() {
+    let (f, mut idx) = firm();
+    f.put("notes/Caf\u{e9}.md", "quokka derived\n");
+    f.pass(&mut idx);
+    let record = f.record_of("notes/Caf\u{e9}.md").unwrap();
+    f.store()
+        .execute(
+            "INSERT INTO stamps(key, kind, tier) VALUES (?1, 'note', 'commercial')",
+            [&record],
+        )
+        .unwrap();
+    idx.as_caller(Some(&caller(Tier::Consumer, "google")))
+        .unwrap();
+    for spelled in [
+        "notes/Caf\u{e9}.md",
+        "notes/caf\u{e9}.md",
+        "notes/Cafe\u{301}.md",
+        "NOTES/CAF\u{c9}.MD",
+    ] {
+        assert!(!idx.sees(spelled), "{spelled}");
+    }
+    // Its folder and the notes beside it are not the note.
+    for open in ["notes/open.md", "notes", ""] {
+        assert!(idx.sees(open), "{open}");
+    }
+    idx.as_caller(Some(&caller(Tier::Commercial, "anthropic")))
+        .unwrap();
+    assert!(idx.sees("notes/caf\u{e9}.md"));
+}
+
+#[test]
+fn a_file_passed_over_under_a_floor_is_not_counted_or_named_to_a_caller_below_it() {
+    // A copy of an AI tool's memory that holds a password is passed over and named.
+    let (f, mut idx) = firm();
+    let key = format!("PASSWORD={}\n", "q7".repeat(6));
+    let (open, floored) = ("working-memory/desk/a.md", "working-memory/retainers/a.md");
+    f.put(open, &key);
+    f.put(floored, &key);
+    f.put(
+        "working-memory/retainers/.brain-floor.toml",
+        "id = \"f2\"\nmin_tier = \"commercial\"\n",
+    );
+    f.pass(&mut idx);
+    accept(&idx, &f.vault(), "working-memory/retainers").unwrap();
+    let told = |idx: &Index| {
+        let s = idx.stats().unwrap();
+        (s.skipped.values().sum::<usize>(), s.withheld)
+    };
+    let both = vec![open.to_string(), floored.to_string()];
+    assert_eq!(told(&idx), (2, both.clone()));
+    idx.as_caller(Some(&caller(Tier::Consumer, "google")))
+        .unwrap();
+    assert_eq!(told(&idx), (1, vec![open.to_string()]));
+    idx.as_caller(Some(&caller(Tier::Commercial, "anthropic")))
+        .unwrap();
+    assert_eq!(told(&idx), (2, both));
 }

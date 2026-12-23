@@ -56,18 +56,25 @@ pub enum Drift {
     Gone,
 }
 
+/// The floor file of `folder`; none only where nothing is there.
 pub(crate) fn read_file(folder: &Path) -> Option<File> {
     let file = folder.join(FILE);
-    let meta = fs::symlink_metadata(&file).ok()?;
+    let unreadable = || File {
+        hash: Sha256::digest(b"unreadable").to_vec(),
+        floor: None,
+    };
+    let meta = match fs::symlink_metadata(&file) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        // Whether one is there cannot be told.
+        Err(_) => return Some(unreadable()),
+    };
     if meta.file_type().is_symlink() || meta.len() > MAX_FILE {
         let hash = Sha256::digest(format!("unreadable:{}", meta.len()).as_bytes()).to_vec();
         return Some(File { hash, floor: None });
     }
     let Ok(bytes) = fs::read(&file) else {
-        return Some(File {
-            hash: Sha256::digest(b"unreadable").to_vec(),
-            floor: None,
-        });
+        return Some(unreadable());
     };
     let floor = std::str::from_utf8(&bytes)
         .ok()
@@ -156,8 +163,19 @@ struct Found {
     unread: BTreeSet<String>,
 }
 
-/// The floor files under `root`. The walk skips what the vault walk skips: dot folders and
-/// underscore folders.
+#[cfg(test)]
+thread_local! {
+    /// The walks this thread made of a vault for its floors.
+    pub(crate) static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether the walk for floor files passes over a folder named `name`, as the vault walk does: a
+/// dot folder or an underscore folder.
+pub fn passed_over(name: &str) -> bool {
+    name.starts_with('.') || name.starts_with('_')
+}
+
+/// The floor files under `root`, but in the folders `passed_over`.
 fn find_floors(root: &Path) -> Found {
     fn walk(dir: &Path, rel: &str, out: &mut Found) {
         match fs::symlink_metadata(dir.join(FILE)) {
@@ -189,7 +207,7 @@ fn find_floors(root: &Path) -> Found {
             }
         };
         for (name, is_dir, path) in entries {
-            if !is_dir || name.starts_with('.') || name.starts_with('_') {
+            if !is_dir || passed_over(&name) {
                 continue;
             }
             let rel = if rel.is_empty() {
@@ -200,6 +218,8 @@ fn find_floors(root: &Path) -> Found {
             walk(&path, &rel, out);
         }
     }
+    #[cfg(test)]
+    WALKS.with(|n| n.set(n.get() + 1));
     let mut out = Found::default();
     walk(root, "", &mut out);
     out
@@ -508,17 +528,18 @@ impl Index {
         Ok(tx.commit()?)
     }
 
-    /// Whether `accept` would take the floor file `folder` holds: it has an id, and no other
-    /// folder holds that id at another floor.
-    pub fn accept_takes(&self, folder: &str) -> anyhow::Result<bool> {
+    /// The floor `accept` would take from the file `folder` holds, if any: it has an id, and no
+    /// other folder holds that id at another floor.
+    pub fn accept_takes(&self, folder: &str) -> anyhow::Result<Option<Floor>> {
         let (_, root) = self.here()?;
         let found = find_floors(&root);
         let file = found.folders.get(&key(folder)).and_then(|at| read_key(at));
         match file.and_then(|file| file.floor) {
-            Some(floor) if floor.id.is_some() => {
-                Ok(self.held_elsewhere(folder, &floor)?.is_empty())
-            }
-            _ => Ok(false),
+            Some(floor) if floor.id.is_some() => Ok(self
+                .held_elsewhere(folder, &floor)?
+                .is_empty()
+                .then_some(floor)),
+            _ => Ok(None),
         }
     }
 

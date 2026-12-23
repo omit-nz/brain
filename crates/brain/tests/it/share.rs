@@ -922,3 +922,57 @@ fn a_request_over_a_link_left_where_the_folder_was_opens_no_window() {
     assert!(result(&h).contains("is not there"), "{}", result(&h));
     assert_eq!(shown(&h), Vec::<String>::new());
 }
+
+/// The floor may be set after `brain share` checked for one, or anything may write the request.
+#[cfg(unix)]
+#[test]
+fn a_request_for_a_floored_folder_opens_no_window() {
+    let h = Home::with_floors();
+    h.init();
+    h.put("retainers/fees.md", "quokka fees\n");
+    h.put("suppliers/roses.md", "quokka roses\n");
+    h.run(&["index"]);
+    let gate = [("BRAIN_FLOORS_ON", "1")];
+    let d = asking(&h, &window(&h, "exit 0"), &gate);
+    d.wait_for_passes(1);
+    h.put(
+        "retainers/.brain-floor.toml",
+        "id = \"f1\"\nmin_tier = \"commercial\"\n",
+    );
+    leave(&h, "retainers", SystemClock.now());
+    wait_result(&h, &d, "failed: ");
+    // Any caller may be told how the last window ended, so it names no folder and no floor.
+    let kept = result(&h);
+    assert!(
+        kept.contains("never shared") && !kept.contains("retainers") && !kept.contains("floor"),
+        "{kept}"
+    );
+    assert_eq!(shown(&h), Vec::<String>::new());
+    assert_eq!(shared_folder(&h), None);
+}
+
+/// A folder that opens but does not list cannot say how it spells a name in it, so whether the
+/// name is floored is unknown: what is there answers as what is not.
+#[cfg(unix)]
+#[test]
+fn a_name_whose_spelling_the_disk_cannot_say_is_a_missing_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = two();
+    h.put("suppliers/rates/a.md", "quokka\n");
+    h.put("suppliers/prices", "not a folder\n");
+    let desk = h.vault.path().join("suppliers");
+    std::os::unix::fs::symlink(desk.join("rates"), desk.join("alias")).unwrap();
+    let mode = |m| fs::set_permissions(&desk, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o111);
+    let told = |name: &str| {
+        let out = h
+            .brain()
+            .args(["share", &format!("suppliers/{name}")])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stderr).unwrap().replace(name, "X")
+    };
+    let answers = ["rates", "prices", "alias", "gone"].map(told);
+    mode(0o755);
+    assert!(answers.iter().all(|a| *a == answers[3]), "{answers:?}");
+}

@@ -88,11 +88,12 @@ fn resolve_seen(
     };
     let not_a_folder = || format!("{typed:?} is not a folder in your notes");
     // In the words and with the cause of a name that is not there.
+    let missing = || anyhow::Error::from(io::Error::from_raw_os_error(2)).context(not_a_folder());
     let seen = |rel: &Path| -> anyhow::Result<()> {
         if sees(&brain_note::rel_key(rel)) {
             return Ok(());
         }
-        Err(io::Error::from_raw_os_error(2)).with_context(not_a_folder)
+        Err(missing())
     };
     let (mut at, mut spelled) = (root, PathBuf::new());
     seen(&spelled)?;
@@ -106,19 +107,18 @@ fn resolve_seen(
         // Before the disk is asked about it, so nothing it could answer is told.
         seen(&spelled.join(name))?;
         let meta = fs::symlink_metadata(&next).with_context(not_a_folder)?;
-        let held = held_name(&at, name, &next);
         // Again as the disk spells it, which may fold more than the floor's comparison does, and
-        // before anything of what is there is told.
-        if let Ok(Some(held)) = &held {
-            seen(&spelled.join(held))?;
-        }
+        // before anything of what is there is told. Where the disk cannot say, it may be floored.
+        let Ok(Some(held)) = held_name(&at, name, &next) else {
+            return Err(missing());
+        };
+        seen(&spelled.join(&held))?;
         if is_link(&next) {
             bail!("{typed:?} is reached through a link, which brain never follows");
         }
         if !meta.is_dir() {
             bail!(not_a_folder());
         }
-        let held = held?.with_context(not_a_folder)?;
         spelled.push(&held);
         at.push(held);
     }

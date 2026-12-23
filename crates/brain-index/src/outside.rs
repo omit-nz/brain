@@ -1,12 +1,13 @@
 //! The floors of folders outside the vault that brain shows a model the text of: a memory index
 //! the person named. A floor file there is only a request, as in the vault: the person accepts it
 //! at a terminal and the record holds. A file deleted since leaves the record in force, and one
-//! that asks for anything but the record reads as owner only.
+//! that asks for anything but the record reads as owner only, within the lists of the record. A
+//! folder in the vault that its walk passes over is one of these, since no pass sees its file.
 
 use std::path::Path;
 
 use anyhow::Context;
-use brain_note::floor::Floor;
+use brain_note::floor::{Floor, strictest};
 use brain_note::norm::normalise;
 use rusqlite::{OptionalExtension, params};
 
@@ -45,6 +46,9 @@ impl Index {
 
     /// The person accepts `shown`, the floor they were shown for `folder`, outside the vault.
     pub fn accept_outside_floor(&self, folder: &Path, shown: &Floor) -> anyhow::Result<()> {
+        if !self.floors {
+            return Ok(());
+        }
         self.refuse_shared_id_outside(folder, shown)?;
         let tx = self.conn.unchecked_transaction()?;
         record(&tx, OUTSIDE, &key(folder)?, shown, false)?;
@@ -93,7 +97,8 @@ impl Store {
         };
         let floor = match drift {
             None | Some(Drift::Removed) => accepted.unwrap_or_else(Floor::open),
-            Some(_) => Floor::owner_only(),
+            // Never looser than what was accepted, whose lists still hold.
+            Some(_) => strictest(&accepted.unwrap_or_default(), &Floor::owner_only()),
         };
         Ok((floor, drift))
     }

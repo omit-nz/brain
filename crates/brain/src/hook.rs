@@ -270,10 +270,15 @@ fn antigravity_stop(caller: Option<&str>) -> anyhow::Result<Said> {
     }
     // What a write put wrong and no step said is let go whatever ended the turn, but for what
     // waits because brain cannot tell what is floored.
-    let files = match Sight::of(&dirs.data, &asking(&dirs, caller), &config.vault) {
-        Sight::Nothing => Vec::new(),
-        Sight::All | Sight::Unfloored | Sight::Index(_) => post_write::staged_now(&dirs, id),
-    };
+    let mut files = post_write::staged_now(&dirs, id);
+    if !files.is_empty()
+        && matches!(
+            Sight::of(&dirs.data, &asking(&dirs, caller), &config.vault),
+            Sight::Nothing
+        )
+    {
+        files.clear();
+    }
     let left = Some(unlink(&dirs, id, files));
     if !ends {
         return Ok((None, left));

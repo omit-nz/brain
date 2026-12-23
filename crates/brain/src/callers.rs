@@ -8,7 +8,7 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
-use brain::brief::in_vault;
+use brain::brief::floored_in_vault;
 pub use brain_index::Asker;
 use brain_index::Index;
 use brain_index::callers::{CallerRow, NewCaller};
@@ -126,10 +126,10 @@ fn outside_floors(dirs: &Dirs, config: &Config, also: Option<&Path>) -> anyhow::
         .flatten()
         .map(|project| project.path().join("memory"));
     let indexes = config.session.indexes.iter().cloned();
-    // One inside the vault is under the vault's own floors.
+    // One the vault's own floors reach is under those.
     for folder in indexes
         .chain(memories)
-        .filter(|folder| in_vault(&config.vault, folder).is_none())
+        .filter(|folder| floored_in_vault(&config.vault, folder).is_none())
     {
         floors.push(store.outside_floor(&folder)?.0);
     }
@@ -182,9 +182,12 @@ pub fn need_every_floor(dirs: &Dirs, asker: &Asker, also: Option<&Path>) -> anyh
     anyhow::ensure!(!matches!(sight, Sight::Nothing), UNTOLD);
     anyhow::ensure!(
         sight.everything()
-            && outside_floors(dirs, &config, also)?
-                .iter()
-                .all(|floor| caller_satisfies(floor, asker.caller())),
+            // One brain cannot tell the floor of is met by no tool, and named to none.
+            && outside_floors(dirs, &config, also).is_ok_and(|floors| {
+                floors
+                    .iter()
+                    .all(|floor| caller_satisfies(floor, asker.caller()))
+            }),
         "this reaches all of your notes at once, and some are under a floor this tool does not \
          meet: run it yourself in a terminal"
     );

@@ -16,6 +16,7 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::Index;
+use crate::floors::InForce;
 
 /// Who is asking, as a door sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,19 +128,19 @@ impl Index {
         Ok(false)
     }
 
-    /// Every folder with a floor in force, for `floored`; read at open, so a share never meets a
-    /// floored note whoever asks.
-    pub(crate) fn load_floored(&self) -> anyhow::Result<()> {
-        let folders = self
-            .floors_in_force()?
-            .into_iter()
-            .map(|f| f.folder)
-            .collect();
+    /// Reads every folder with a floor in force, for `floored`: at open, so a share never meets a
+    /// floored note whoever asks, and again by a process that keeps its index open.
+    pub fn load_floored(&self) -> anyhow::Result<()> {
+        self.keep_floored(&self.floors_in_force()?);
+        Ok(())
+    }
+
+    /// `load_floored` from floors already read.
+    pub(crate) fn keep_floored(&self, force: &[InForce]) {
         self.hidden
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .floored = folders;
-        Ok(())
+            .floored = force.iter().map(|f| f.folder.clone()).collect();
     }
 
     pub(crate) fn hides(&self, path: &str, note: &str) -> bool {
@@ -173,6 +174,28 @@ impl Index {
             })
             .optional();
         note.is_ok_and(|note| !self.hides(rel, &note.unwrap_or_default()))
+            && self.stamped(rel).is_ok_and(|stamped| !stamped)
+    }
+
+    /// Whether a note stamped above the caller by its record is at `rel`, spelled another way.
+    fn stamped(&self, rel: &str) -> anyhow::Result<bool> {
+        let notes = {
+            let h = self.hidden.read().unwrap_or_else(|e| e.into_inner());
+            h.stamped_notes.clone()
+        };
+        let here = normalise(Path::new(rel));
+        let mut st = self
+            .conn
+            .prepare("SELECT path FROM main.notes WHERE note = ?1")?;
+        for note in &notes {
+            for path in st.query_map([note], |r| r.get::<_, String>(0))? {
+                // A path no normal form can be made of may be any note's.
+                if here.is_none() || normalise(Path::new(&path?)) == here {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// The floor in force at `rel`: the strictest of every folder's floor it is in, the open
@@ -198,14 +221,19 @@ impl Index {
     /// meets only the open floor. Read afresh at each call, so a revoke or a tightened floor
     /// holds on the next one. With floors off it hides nothing from anyone.
     pub fn as_caller(&self, caller: Option<&Caller>) -> anyhow::Result<()> {
+        self.judge(caller, &self.floors_in_force()?)
+    }
+
+    /// `as_caller` by the floors `force`, already read.
+    pub(crate) fn judge(&self, caller: Option<&Caller>, force: &[InForce]) -> anyhow::Result<()> {
         if !self.floors {
+            self.as_person();
             return Ok(());
         }
-        let folders = self
-            .floors_in_force()?
-            .into_iter()
+        let folders = force
+            .iter()
             .filter(|f| !caller_satisfies(&f.floor, caller))
-            .map(|f| f.folder)
+            .map(|f| f.folder.clone())
             .collect();
         let rank = |tier: &str| Tier::parse(tier).map(|t| t as i32).unwrap_or(i32::MAX);
         let mine = caller.map_or(-1, |c| c.tier as i32);

@@ -264,6 +264,13 @@ fn on_record(
         .vault_id(&vault.root)?
         .context("brain has no record of this vault")?;
     let folder = share::resolve(vault, &store.save_folder(&id)?, &request.folder)?;
+    // A floor may have been set since it was asked, or since this index was opened. How the window
+    // ended is told to any caller, so this names no folder and no floor.
+    idx.load_floored()?;
+    ensure!(
+        !idx.is_floored(&folder),
+        "a share request for a folder that is never shared was dropped"
+    );
     let window = share::window(idx.shared_count(&folder)?, &folder);
     store.set_meta(share::OPEN, "yes")?;
     Ok(Opened {

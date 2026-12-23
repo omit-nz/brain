@@ -2459,3 +2459,66 @@ fn the_tutorial_tells_a_caller_below_nothing_of_a_floored_memory() {
     set(&h, "working-memory");
     assert!(told().contains("holds no notes yet"));
 }
+
+/// A path in the config that brain cannot compare is one folder to fix, not the end of status.
+#[test]
+fn status_names_a_memory_index_brain_cannot_compare_and_says_the_rest() {
+    let h = firm();
+    let beside = tempfile::tempdir_in(h.vault.path().parent().unwrap()).unwrap();
+    let name = beside.path().file_name().unwrap().to_str().unwrap();
+    let listed = format!("../{name}");
+    configure(&h, &format!("[session]\nindexes = {}", json!([listed])));
+    let line = floors_said(&h, true);
+    assert!(
+        line.contains(&listed) && line.contains("cannot be read"),
+        "{line}"
+    );
+    let other = floors_said(&h, false);
+    assert!(other.contains("not as you accepted them: 1;"), "{other}");
+}
+
+/// `accept` refuses a name the prompt could not show as one word, so `set` is offered.
+#[test]
+fn status_offers_set_for_a_floor_file_that_names_no_plain_word() {
+    let claude = Claude::new();
+    let memory = claude.memory("-desk", "- [wombat](wombat.md): the merger\n");
+    let h = indexing(&[&memory]);
+    let file = "min_tier = \"consumer\"\nproviders = [\"one\\ntwo\"]\n";
+    for (folder, id) in [(h.vault.path().join("suppliers"), "f1"), (memory, "f2")] {
+        floor_file(&folder, &format!("id = \"{id}\"\n{file}"));
+    }
+    let said = floors_said(&h, true);
+    assert_eq!(said.matches("is not one you accepted").count(), 2, "{said}");
+    assert_eq!(said.matches("`brain floor set ").count(), 2, "{said}");
+    assert!(!said.contains("brain floor accept"), "{said}");
+}
+
+/// A file too large to be a floor names no id for the new one to take.
+#[test]
+fn set_takes_no_id_from_a_floor_file_over_the_size_brain_reads() {
+    let h = firm();
+    let suppliers = h.vault.path().join("suppliers");
+    let text = format!(
+        "id = \"f1\"\nmin_tier = \"consumer\"\n#{}\n",
+        "x".repeat(64 * 1024)
+    );
+    floor_file(&suppliers, &text);
+    set(&h, "suppliers");
+    let now = fs::read_to_string(suppliers.join(".brain-floor.toml")).unwrap();
+    assert!(now.contains("commercial") && !now.contains("f1"), "{now}");
+}
+
+#[test]
+fn the_command_offered_for_a_folder_named_like_a_flag_runs() {
+    let h = firm();
+    folder(&h, "-retainers");
+    floor_file(
+        &h.vault.path().join("-retainers"),
+        "id = \"f1\"\nmin_tier = \"commercial\"\n",
+    );
+    let line = floors_said(&h, true);
+    assert!(line.contains("`brain floor accept ./-retainers`"), "{line}");
+    let out = floored(&h, &["accept", "./-retainers"], "-retainers");
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(floors_said(&h, true), "");
+}
