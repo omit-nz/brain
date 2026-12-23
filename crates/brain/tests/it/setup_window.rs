@@ -433,11 +433,26 @@ fn it_asks_once_however_often_it_is_started() {
         std::thread::sleep(Duration::from_millis(50));
     }
     let waited = again.try_wait().unwrap().is_none();
-    w.release();
+    if waited {
+        w.release();
+    }
     assert!(!waited, "a second start waited on a second window");
     assert_eq!(again.wait().unwrap().code(), Some(1));
+    // Claude Desktop stops the first while its window is still open: the lock goes with it, the
+    // window does not, and a server started then opens none.
+    let mut first = first;
+    first.kill().unwrap();
+    first.wait().unwrap();
+    let mut third = w.extension(&h);
+    let started = Instant::now();
+    while third.try_wait().unwrap().is_none() && started.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let waited = third.try_wait().unwrap().is_none();
+    w.release();
+    assert!(!waited, "a start after a stop waited on a second window");
+    assert_eq!(third.wait().unwrap().code(), Some(1));
     assert_eq!(w.shown().len(), 1);
-    assert_eq!(first.wait_with_output().unwrap().status.code(), Some(1));
     // Started again after the answer: none for a day.
     for _ in 0..3 {
         w.extension_exits(&h);

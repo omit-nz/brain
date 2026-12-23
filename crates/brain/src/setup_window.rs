@@ -107,7 +107,7 @@ const SETUP_PAGE: &str = "https://brain.omit.nz/setup";
 
 /// The extension opened before brain.pkg: one window says to open it first. Claude Desktop starts
 /// the extension's server at each start and again after it exits, so it is held to once: none
-/// while one is open, and none for a day after one was answered.
+/// while one is open, and none for a day after one opened.
 pub fn installer_first(dirs: &Dirs) {
     if !dialog::can_ask() {
         return;
@@ -123,18 +123,19 @@ pub fn installer_first(dirs: &Dirs) {
     if recent {
         return;
     }
+    // Written as the window opens: Claude Desktop may stop a server that waits, which lets the
+    // lock go while the window stays open, and a server started then must open none either.
+    let name = asked
+        .file_name()
+        .map(Path::new)
+        .unwrap_or(Path::new("asked"));
+    let _ = write_atomic(&std::env::temp_dir(), name, b"", Privacy::Private);
     let answer = dialog::ask(&Ask::Confirm {
         title: TITLE,
         text: "brain itself is not on this Mac yet. Open brain.pkg first, then open this file \
                again.",
         yes: "Get brain.pkg",
     });
-    // Written before the lock goes, so a server started meanwhile opens none either.
-    let name = asked
-        .file_name()
-        .map(Path::new)
-        .unwrap_or(Path::new("asked"));
-    let _ = write_atomic(&std::env::temp_dir(), name, b"", Privacy::Private);
     if matches!(answer, Ok(Answer::Yes)) {
         open_page(SETUP_PAGE);
     }
