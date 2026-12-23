@@ -96,10 +96,14 @@ fn read(path: &Path) -> Option<String> {
 fn prose(text: &str) -> impl Iterator<Item = &str> {
     let mut open: Option<&str> = None;
     text.lines().filter(move |line| {
-        let line = line.trim_start();
+        let unindented = line.trim_start();
+        let indent = &line[..line.len() - unindented.len()];
+        let line = unindented;
         let mark = line.chars().next().unwrap_or_default();
         let (run, rest) = line.split_at(line.len() - line.trim_start_matches(mark).len());
-        let fence = matches!(mark, '`' | '~') && run.len() >= 3;
+        // Four columns of indent, or a tab, make an indented code block and never a fence.
+        let indented = indent.len() > 3 || indent.contains('\t');
+        let fence = !indented && matches!(mark, '`' | '~') && run.len() >= 3;
         match open {
             Some(opened) => {
                 if fence && run.starts_with(opened) && rest.trim().is_empty() {
@@ -135,13 +139,30 @@ fn outside_code(line: &str) -> Vec<&str> {
     outside
 }
 
-/// What Claude Code imports from `text`: each word that is `@` and a path, outside code.
-fn imports(text: &str) -> impl Iterator<Item = &str> {
-    prose(text)
-        .flat_map(outside_code)
+/// What Claude Code may import from a line of prose: the rest of a word after an `@` outside
+/// code that no letter or digit comes before, as one does in an address. Claude Code imports an
+/// `@` that starts a word, or that Markdown sets apart from what is before it, as in `**@x**`.
+/// Rather than parse Markdown, this reads more than Claude Code imports.
+fn line_imports(line: &str) -> impl Iterator<Item = &str> {
+    outside_code(line)
+        .into_iter()
         .flat_map(str::split_whitespace)
-        .filter_map(|word| word.strip_prefix('@'))
+        .filter_map(|word| {
+            let (at, _) = word
+                .match_indices('@')
+                .find(|&(at, _)| !word[..at].ends_with(char::is_alphanumeric))?;
+            Some(&word[at + 1..])
+        })
         .filter(|path| !path.is_empty())
+}
+
+fn imports(text: &str) -> impl Iterator<Item = &str> {
+    prose(text).flat_map(line_imports)
+}
+
+/// Whether `name`, under `processes/`, is a page: a `.md` file in the folder itself.
+fn is_page(name: &str) -> bool {
+    name.ends_with(".md") && !name.contains('/')
 }
 
 /// The lines under `heading` in `text`, up to the next `## ` heading.
@@ -197,7 +218,7 @@ fn brain_deps(manifest: &toml::Table, kinds: &[&str]) -> Vec<String> {
 /// The brain crates a contract's Inputs names against those its `[dependencies]` names. A crate
 /// is named by any `brain-` word, and `brain` itself in backticks. A sentence that says
 /// dev-dependency names dev-dependencies instead; it ends at `.`, `?`, `!`, a bullet or a blank
-/// line.
+/// line. Such sentences name every other crate that only `[dev-dependencies]` names.
 fn input_faults(root: &Path) -> Vec<String> {
     let mut faults = Vec::new();
     for (name, dir) in crates(root) {
@@ -234,9 +255,16 @@ fn input_faults(root: &Path) -> Vec<String> {
         let manifest: toml::Table = read(&dir.join("Cargo.toml")).unwrap().parse().unwrap();
         let deps = brain_deps(&manifest, &["dependencies", "build-dependencies"]);
         let dev = brain_deps(&manifest, &["dev-dependencies"]);
-        for krate in named_dev {
-            if !dev.contains(&krate) {
+        for krate in &named_dev {
+            if !dev.contains(krate) {
                 faults.push(format!("{name}: {krate} is no dev-dependency"));
+            }
+        }
+        for krate in &dev {
+            if *krate != name && !deps.contains(krate) && !named_dev.contains(krate) {
+                faults.push(format!(
+                    "{name}: Inputs do not name the dev-dependency {krate}"
+                ));
             }
         }
         if named != deps {
@@ -263,24 +291,24 @@ fn crate_list(line: &str) -> Option<Vec<&str>> {
 
 /// Each crate has one router line, with one pointer, at its own contract. Each process is a page in
 /// `processes/` itself, imported by some contract, and its one router line names exactly the crates
-/// whose contracts import it. A router line reads the same with a bullet or without.
+/// whose contracts import it. A router line is prose, and reads the same with a bullet or
+/// without.
 fn router_faults(root: &Path) -> Vec<String> {
     let router = read(&root.join("ARCHITECTURE.md")).unwrap_or_default();
-    let bare: Vec<&str> = router
-        .lines()
+    let bare: Vec<&str> = prose(&router)
         .map(|l| l.strip_prefix("- ").unwrap_or(l))
         .collect();
     let mut faults = Vec::new();
     let mut contracts = Vec::new();
     for (name, dir) in crates(root) {
         let start = format!("`{name}`");
-        let own = format!("`crates/{name}/CONTEXT.md`");
+        let own = format!("`crates/{name}/CONTEXT.md`.");
         let lines: Vec<&&str> = bare.iter().filter(|l| l.starts_with(&start)).collect();
         let pointers: Vec<&str> = lines
             .iter()
             .flat_map(|l| l.split("Contract: ").skip(1))
             .collect();
-        if lines.len() != 1 || pointers.len() != 1 || !pointers[0].starts_with(&own) {
+        if lines.len() != 1 || pointers != [own.as_str()] {
             faults.push(format!(
                 "{name}: it wants one router line with Contract: {own}"
             ));
@@ -292,8 +320,9 @@ fn router_faults(root: &Path) -> Vec<String> {
         let pointers = line.split("Contract: `").skip(1).map(|l| ("", l));
         for (folder, rest) in process.into_iter().chain(pointers) {
             let named = format!("{folder}{}", rest.split('`').next().unwrap_or_default());
-            if !root.join(&named).is_file() {
-                faults.push(format!("the router names {named}, which is no file"));
+            let page = folder.is_empty() || named.strip_prefix(folder).is_some_and(is_page);
+            if !page || !root.join(&named).is_file() {
+                faults.push(format!("the router names {named}, no file or no page"));
             }
         }
     }
@@ -338,8 +367,9 @@ fn router_faults(root: &Path) -> Vec<String> {
 
 /// What a session in each crate loads beyond the root: the router, the crate's contract and every
 /// page the contract imports. Claude Code follows an import from any file it loads, so only a
-/// contract imports, on a line of its own and only a page of `processes/`: what a session loads
-/// is then what the contract lists. An import that names no file is a fault, since it loads nothing.
+/// contract imports, on a line of its own, once, and only a page of `processes/`: what a session
+/// loads is then what the contract lists. An import that names no file is a fault, since it loads
+/// nothing.
 fn loaded_faults(root: &Path, spanning: &[(&str, &[&str])]) -> Vec<String> {
     let router = read(&root.join("ARCHITECTURE.md")).unwrap_or_default();
     let mut faults: Vec<String> = imports(&router)
@@ -349,23 +379,26 @@ fn loaded_faults(root: &Path, spanning: &[(&str, &[&str])]) -> Vec<String> {
     for (name, dir) in crates(root) {
         let contract = read(&dir.join("CONTEXT.md")).unwrap_or_default();
         let mut text = format!("{router}\n{contract}");
-        for import in imports(&contract) {
-            let page = import
-                .strip_prefix("../../processes/")
-                .is_some_and(|page| page.ends_with(".md") && !page.contains('/'));
-            let own_line = prose(&contract).any(|l| l.strip_prefix('@') == Some(import));
-            if !page || !own_line {
-                faults.push(format!("{name}: @{import} is no line importing a process"));
-            }
-            match read(&dir.join(import)) {
-                Some(imported) => {
-                    faults.extend(
-                        imports(&imported)
-                            .map(|inner| format!("{name}: @{import} imports @{inner}")),
-                    );
-                    text.push_str(&format!("\n{imported}"));
+        let mut seen = std::collections::HashSet::new();
+        for line in prose(&contract) {
+            for import in line_imports(line) {
+                let page = import.strip_prefix("../../processes/").is_some_and(is_page);
+                if !page || line.strip_prefix('@') != Some(import) {
+                    faults.push(format!("{name}: @{import} is no line importing a process"));
                 }
-                None => faults.push(format!("{name}: @{import} names no file")),
+                if !seen.insert(import) {
+                    faults.push(format!("{name}: @{import} is imported twice"));
+                }
+                match read(&dir.join(import)) {
+                    Some(imported) => {
+                        faults.extend(
+                            imports(&imported)
+                                .map(|inner| format!("{name}: @{import} imports @{inner}")),
+                        );
+                        text.push_str(&format!("\n{imported}"));
+                    }
+                    None => faults.push(format!("{name}: @{import} names no file")),
+                }
             }
         }
         loaded.insert(name, text);
@@ -401,6 +434,8 @@ fn size_faults(root: &Path) -> Vec<String> {
     faults
 }
 
+/// The router keeps what every crate needs, and the root `CLAUDE.md`, which every session loads,
+/// imports it and nothing else.
 fn kept_faults(root: &Path) -> Vec<String> {
     let router = read(&root.join("ARCHITECTURE.md")).unwrap_or_default();
     let mut faults: Vec<String> = KEPT
@@ -409,8 +444,13 @@ fn kept_faults(root: &Path) -> Vec<String> {
         .map(|kept| format!("router lost: {}", &kept[..40]))
         .collect();
     let claude = read(&root.join("CLAUDE.md")).unwrap_or_default();
-    if !claude.lines().any(|l| l == "@ARCHITECTURE.md") {
-        faults.push("CLAUDE.md does not import ARCHITECTURE.md".to_string());
+    let importing: Vec<&str> = prose(&claude)
+        .filter(|l| line_imports(l).next().is_some())
+        .collect();
+    if importing != ["@ARCHITECTURE.md"] {
+        faults.push(format!(
+            "CLAUDE.md's one import is the line @ARCHITECTURE.md, not {importing:?}"
+        ));
     }
     faults
 }
@@ -433,9 +473,7 @@ fn fixture() -> tempfile::TempDir {
     ] {
         put(
             &format!("crates/{name}/Cargo.toml"),
-            &format!(
-                "[package]\nname = \"{name}\"\n\n[dependencies]\n{deps}\n[dev-dependencies]\nbrain-c = {{ path = \"../brain-c\" }}\n"
-            ),
+            &format!("[package]\nname = \"{name}\"\n\n[dependencies]\n{deps}"),
         );
         put(&format!("crates/{name}/CLAUDE.md"), "@CONTEXT.md\n");
         put(
@@ -728,6 +766,14 @@ fn inputs_are_read_from_every_manifest_table_and_paragraph() {
             "[dependencies]\nbrainfuck = \"1\"\n".to_string(),
             "No brain crate.",
         ),
+        (
+            "[dev-dependencies]\nbrain-b = { path = \".\" }\n".to_string(),
+            "No brain crate.",
+        ),
+        (
+            format!("[dependencies]\nbrain-d = {dep}\n\n[dev-dependencies]\nbrain-d = {dep}\n"),
+            "It builds on brain-d.",
+        ),
     ] {
         let dir = fixture();
         let krate = dir.path().join("crates/brain-b");
@@ -748,6 +794,7 @@ fn a_fenced_example_is_no_heading_and_no_import() {
         ("```", "```rust"),
         ("~~~", "```"),
         ("````", "```"),
+        ("```", "    ```"),
     ] {
         let dir = fixture();
         edit(
@@ -796,7 +843,7 @@ fn only_a_contract_imports_and_only_a_page_of_processes() {
         fs::write(&p, format!("{}\n{line}\n", read(&p).unwrap())).unwrap();
         loaded_faults(dir.path(), &shared)
     };
-    for (file, line) in [
+    let refused = [
         ("processes/shared.md", "@../README.md"),
         ("processes/shared.md", "See @../README.md for more."),
         ("ARCHITECTURE.md", "@README.md"),
@@ -813,9 +860,27 @@ fn only_a_contract_imports_and_only_a_page_of_processes() {
             "See @../../README.md for more.",
         ),
         ("processes/shared.md", "A lone ` and then @../README.md"),
-    ] {
-        assert_ne!(planted(file, line), Vec::<String>::new(), "{file}: {line}");
-    }
+        ("processes/shared.md", "**@../README.md**"),
+        ("processes/shared.md", "*@../README.md*"),
+        ("processes/shared.md", "_@../README.md_"),
+        ("processes/shared.md", "[@../README.md](x.md)"),
+        ("processes/shared.md", "<b>@../README.md</b>"),
+        ("processes/shared.md", "**a**@../README.md"),
+        ("processes/shared.md", "(@../README.md)"),
+        ("processes/shared.md", "    ```\n@../README.md"),
+        ("processes/shared.md", "\t```\n@../README.md"),
+        ("ARCHITECTURE.md", "**@README.md**"),
+        ("crates/brain-b/CONTEXT.md", "@../../processes/shared.md"),
+        (
+            "crates/brain-b/CONTEXT.md",
+            "See @../../processes/shared.md for more.",
+        ),
+    ];
+    let let_by: Vec<_> = refused
+        .iter()
+        .filter(|(file, line)| planted(file, line).is_empty())
+        .collect();
+    assert_eq!(let_by, Vec::<&(&str, &str)>::new());
     let mut faults = Vec::new();
     for file in ["processes/shared.md", "crates/brain-b/CONTEXT.md"] {
         for line in [
@@ -942,4 +1007,65 @@ fn a_sentence_of_inputs_ends_at_a_mark_a_bullet_or_a_blank_line() {
         );
     }
     assert_eq!(faults, Vec::<String>::new());
+}
+
+#[test]
+fn the_root_claude_md_imports_the_router_and_nothing_else() {
+    let line = "@ARCHITECTURE.md\n";
+    let let_by: Vec<String> = [
+        format!("{line}\n@processes/shared.md\n"),
+        format!("{line}\n@gone.md\n"),
+        format!("{line}\nSee @processes/shared.md.\n"),
+        format!("{line}{line}"),
+        format!("```\n{line}```\n"),
+    ]
+    .into_iter()
+    .filter(|claude| {
+        let dir = fixture();
+        fs::write(dir.path().join("CLAUDE.md"), claude).unwrap();
+        kept_faults(dir.path()).is_empty()
+    })
+    .collect();
+    assert_eq!(let_by, Vec::<String>::new());
+}
+
+#[test]
+fn a_router_line_is_prose_ends_at_its_pointer_and_names_a_page() {
+    let own = "`crates/brain-a/CONTEXT.md`.";
+    let line = format!("- `brain-a`: a. Contract: {own}");
+    let glued = [
+        "`crates/brain-a/CONTEXT.md`extra.",
+        "`crates/brain-a/CONTEXT.md`.extra",
+        "`crates/brain-a/CONTEXT.md`",
+    ];
+    let mut plants = vec![(line.as_str(), format!("```\n{line}\n```"))];
+    plants.extend(glued.map(|to| (own, to.to_string())));
+    for page in ["processes/notes.txt", "processes/../CLAUDE.md"] {
+        plants.push((
+            "# Architecture\n",
+            format!("# Architecture\n\n`{page}`, loaded with `brain-a`.\n"),
+        ));
+    }
+    let let_by: Vec<String> = plants
+        .into_iter()
+        .filter(|(from, to)| {
+            let dir = fixture();
+            fs::write(dir.path().join("processes/notes.txt"), "x\n").unwrap();
+            assert_eq!(router_faults(dir.path()), Vec::<String>::new());
+            edit(dir.path().join("ARCHITECTURE.md"), from, to);
+            router_faults(dir.path()).is_empty()
+        })
+        .map(|(_, to)| to)
+        .collect();
+    assert_eq!(let_by, Vec::<String>::new());
+}
+
+#[test]
+fn a_dev_dependency_of_a_brain_crate_is_named() {
+    holds(input_faults, |root| {
+        let p = root.join("crates/brain-b/Cargo.toml");
+        let text =
+            read(&p).unwrap() + "\n[dev-dependencies]\nbrain-c = { path = \"../brain-c\" }\n";
+        fs::write(p, text).unwrap()
+    });
 }
