@@ -46,14 +46,17 @@ fn release_reads(source: &str) -> Vec<usize> {
     let is_function =
         |line: &&str| !line.starts_with("//") && (line.starts_with("fn ") || line.contains(" fn "));
     let open = |lines: &[&str]| {
-        let count = |c| {
-            lines
-                .iter()
-                .flat_map(|l| l.chars())
-                .filter(|&x| x == c)
-                .count()
-        };
-        count('{') > count('}')
+        let mut quoted = false;
+        let mut depth = 0i32;
+        for c in lines.iter().flat_map(|l| l.chars()) {
+            match c {
+                '"' => quoted = !quoted,
+                '{' if !quoted => depth += 1,
+                '}' if !quoted => depth -= 1,
+                _ => {}
+            }
+        }
+        depth > 0
     };
     (0..lines.len())
         .filter(|&at| lines[at].contains(SWITCH))
@@ -199,4 +202,11 @@ fn a_release_read_of_the_switch_is_found() {
     assert!(release_reads(&on_the_functions_line).is_empty());
     let gated_async = gated.replace("fn asked", "async fn asked");
     assert!(release_reads(&gated_async).is_empty());
+    let many_lines =
+        format!("#[cfg(debug_assertions)]\nfn asked(\n    a: u8,\n) -> bool {{\n    {read}\n}}\n");
+    assert!(release_reads(&many_lines).is_empty());
+    let braces_in_a_string = format!(
+        "#[cfg(debug_assertions)]\nfn a() {{ println!(\"{{{{\"); }}\nstatic X: bool = {read}.is_some();\n"
+    );
+    assert_eq!(release_reads(&braces_in_a_string), [3]);
 }
