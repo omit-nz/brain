@@ -25,7 +25,7 @@ use crate::room;
 use crate::sessions::{self, Choices, DAYS};
 use crate::usage;
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Default, PartialEq)]
 pub struct SetupArgs {
     /// Take the defaults and ask nothing. A bare `brain setup` does the same, then, in a terminal,
     /// the guided import.
@@ -72,6 +72,7 @@ pub struct SetupArgs {
 
 pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()> {
     let guided = args.guided && !args.auto;
+    let bare = args == SetupArgs::default();
     // An unreadable config stops here, before anything is asked or written.
     let before = Config::find(dirs)?;
     let home = std::env::home_dir().context("this computer names no home folder")?;
@@ -178,15 +179,16 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         }
         None => None,
     };
-    // Asked of a person: `--guided`, or a bare setup at a terminal. `--auto` and a script are
-    // never asked, so nothing they run waits for input.
+    // Asked of a person: `--guided`, or a bare setup at a terminal. One with any other flag, as
+    // `--memory on`, does what the flag says; that, `--auto` and a script are never asked, so
+    // nothing they run waits for input.
     let at_terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    let interactive = guided || (!args.auto && at_terminal);
+    let interactive = guided || (bare && at_terminal);
     // Connecting writes into Codex's own folder, so it is only ever done by an answer to this
     // question, as the Antigravity one is: Enter takes the default shown, which is on, or off over
     // a `brain` entry connecting would replace, or may, where Codex's config cannot be read. One
     // already as a connect would leave it is not asked about, and no more input connects nothing.
-    let codex = brain_platform::process::found("codex").map(|_| connect::codex_entry(dirs));
+    let codex = connect::codex_found().then(|| connect::codex_entry(dirs));
     let connect_codex = match codex {
         Some(entry) if interactive && entry != CodexEntry::Connected => {
             let warning = match entry {
@@ -354,6 +356,12 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
             Some(CodexEntry::Connected) => "Codex is already connected to brain.".into(),
         };
         println!("{}", terminal(&line));
+        // A connect says this too, and it is all that one would do to a Codex already connected.
+        if codex == Some(CodexEntry::Connected)
+            && let Some(said) = connect::codex_hooks_left_alone()
+        {
+            eprintln!("{}", terminal(&said));
+        }
     } else if let Err(e) = connect::codex(dirs, None, &[], &connect::Seat::default()) {
         eprintln!("{}", terminal(&format!("Codex was not connected: {e:#}")));
         println!("{}", terminal(&format!("To connect Codex, run {hint}.")));

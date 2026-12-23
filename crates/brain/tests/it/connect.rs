@@ -55,6 +55,7 @@ fn connect_to(
 ) -> std::process::Output {
     h.brain()
         .env("PATH", path)
+        .env_remove("BRAIN_CODEX")
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env_remove("XDG_DATA_HOME")
@@ -727,6 +728,7 @@ fn connect_codex_hooks(h: &Home, codex_home: &Path) -> (std::process::Output, Op
     let out = h
         .brain()
         .env("PATH", stub.path())
+        .env_remove("BRAIN_CODEX")
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
         .env("CODEX_HOME", codex_home)
@@ -994,6 +996,7 @@ fn connect_codex_takes_an_empty_codex_home_as_unset() {
     let out = h
         .brain()
         .env("PATH", stub.path())
+        .env_remove("BRAIN_CODEX")
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
         .env("CODEX_HOME", "")
@@ -1102,6 +1105,7 @@ fn connect_codex_writes_every_folder_variable_codex_would_drop() {
     let out = h
         .brain()
         .env("PATH", stub.path())
+        .env_remove("BRAIN_CODEX")
         .env("XDG_DATA_HOME", "/data home")
         .env("XDG_CONFIG_HOME", "/config")
         .args(["connect", "codex"])
@@ -1138,6 +1142,7 @@ fn connect_codex_writes_no_env_when_there_is_no_brain_home() {
         .env_remove("XDG_CONFIG_HOME")
         .env("HOME", home.path())
         .env("PATH", stub.path())
+        .env_remove("BRAIN_CODEX")
         .args(["connect", "codex"])
         .output()
         .unwrap();
@@ -1390,6 +1395,7 @@ fn connect_codex_keeps_the_persons_instructions_and_a_second_connect_adds_nothin
     let run = || {
         h.brain()
             .env("PATH", tool.path())
+            .env_remove("BRAIN_CODEX")
             .env("HOME", home.path())
             .env("CODEX_HOME", file.parent().unwrap())
             .args(["connect", "codex"])
@@ -1721,6 +1727,7 @@ fn connect_codex_says_both_when_neither_the_block_nor_the_hooks_can_be_added() {
     let out = h
         .brain()
         .env("PATH", tool.path())
+        .env_remove("BRAIN_CODEX")
         .env("BRAIN_HOME", &brain_home)
         .env("CODEX_HOME", codex.path())
         .args(["connect", "codex"])
@@ -2051,6 +2058,7 @@ fn codex_and_antigravity_carry_the_caller_they_were_pinned_as() {
     let out = h
         .brain()
         .env("PATH", tool.path())
+        .env_remove("BRAIN_CODEX")
         .env("CODEX_HOME", codex_home.path())
         .args(["connect", "codex"])
         .output()
@@ -2076,6 +2084,7 @@ fn codex_and_antigravity_carry_the_caller_they_were_pinned_as() {
     assert!(
         h.brain()
             .env("PATH", tool.path())
+            .env_remove("BRAIN_CODEX")
             .env("CODEX_HOME", codex_home.path())
             .args(["connect", "codex"])
             .output()

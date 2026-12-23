@@ -84,7 +84,8 @@ pub fn tool(program: impl AsRef<OsStr>) -> Command {
     Command::new(found(program).map_or_else(|| program.to_os_string(), PathBuf::into_os_string))
 }
 
-/// Where `program` is on PATH, as `tool` runs it, or `None` when it is not there.
+/// Where `program` is on PATH, as `tool` runs it, or `None` when it is not there. One named with
+/// its folder is that file, looked for nowhere else.
 pub fn found(program: impl AsRef<OsStr>) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     on_path(program.as_ref(), &path, EXTS)
@@ -98,40 +99,48 @@ const EXTS: &[&str] = if cfg!(windows) {
 };
 
 /// The first runnable `program` in a folder of `path`: `program.<ext>`, trying `exts` in order,
-/// or, when `exts` is empty, `program` itself with its executable bit set on Unix.
+/// or `program` itself when `exts` is empty or it ends in one of them already. A blank entry of
+/// `path`, which a shell reads as the folder it is in, is passed over: what happens to be there is
+/// no installed tool.
 fn on_path(program: &OsStr, path: &OsStr, exts: &[&str]) -> Option<PathBuf> {
-    if exts.is_empty() {
-        return std::env::split_paths(path)
-            .map(|dir| dir.join(program))
-            .find(|at| executable(at));
-    }
-    let names: Vec<OsString> = exts
+    let named = Path::new(program);
+    let ended = named
+        .extension()
+        .is_some_and(|e| exts.iter().any(|ext| e.eq_ignore_ascii_case(ext)));
+    let names: Vec<OsString> = if exts.is_empty() || ended {
+        vec![program.to_os_string()]
+    } else {
+        exts.iter()
+            .map(|ext| {
+                let mut name = program.to_os_string();
+                name.push(".");
+                name.push(ext);
+                name
+            })
+            .collect()
+    };
+    let folders: Vec<PathBuf> = match named.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => vec![PathBuf::new()],
+        _ => std::env::split_paths(path)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .collect(),
+    };
+    folders
         .iter()
-        .map(|ext| {
-            let mut name = program.to_os_string();
-            name.push(".");
-            name.push(ext);
-            name
-        })
-        .collect();
-    std::env::split_paths(path)
         .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
-        .find(|at| at.is_file())
+        .find(|at| at.is_file() && (!exts.is_empty() || executable(at)))
 }
 
-/// A file, and on Unix one with an executable bit set.
+/// Whether this person may run the file `at`: on Unix the system is asked, since an executable bit
+/// may be there for someone else alone.
 fn executable(at: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(at) else {
-        return false;
-    };
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+        rustix::fs::access(at, rustix::fs::Access::EXEC_OK).is_ok()
     }
     #[cfg(not(unix))]
     {
-        meta.is_file()
+        at.is_file()
     }
 }
 
@@ -203,6 +212,30 @@ mod tool_tests {
         write_atomic(dir.path(), Path::new("codex"), b"", Privacy::Normal).unwrap();
         let path = std::env::join_paths([dir.path()]).unwrap();
         assert_eq!(on_path(OsStr::new("codex"), &path, EXTS), None);
+    }
+
+    /// Tests run in the crate's folder, which holds `Cargo.toml`.
+    #[test]
+    fn a_blank_entry_of_path_is_not_the_folder_brain_is_in() {
+        assert!(Path::new("Cargo.toml").is_file());
+        let empty = tempfile::tempdir().unwrap();
+        let blank = std::env::join_paths([Path::new(""), empty.path(), Path::new("")]).unwrap();
+        for path in [OsStr::new(""), &blank] {
+            assert_eq!(on_path(OsStr::new("Cargo"), path, &["toml"]), None);
+        }
+    }
+
+    #[test]
+    fn a_program_named_with_its_folder_is_looked_for_there_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::fs::create_dir_private(&dir.path().join("src")).unwrap();
+        put(&dir.path().join("src"), "lib.rs", "");
+        let path = std::env::join_paths([dir.path()]).unwrap();
+        // This crate has a `src/lib.rs` too, and it is the one named.
+        let named = Path::new("src").join("lib.rs");
+        assert_eq!(on_path(named.as_os_str(), &path, &["rs"]), Some(named));
+        let gone = Path::new("no-such-folder").join("lib.rs");
+        assert_eq!(on_path(gone.as_os_str(), &path, &["rs"]), None);
     }
 
     /// What `found` asks on Windows: the `.cmd` shim npm installs.

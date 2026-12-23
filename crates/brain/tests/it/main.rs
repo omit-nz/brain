@@ -109,6 +109,8 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("BRAIN_OPEN", user.join("no-open"))
         // Nor the `agy` of whoever runs them.
         .env("BRAIN_AGY", user.join("no-agy"))
+        // Nor their `codex`. A test with a stand-in first on PATH takes this away.
+        .env("BRAIN_CODEX", user.join("no-codex"))
         // Nor the session of a Claude Code that is running the tests.
         .env_remove("CLAUDE_CODE_SESSION_ID");
     c

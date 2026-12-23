@@ -1478,6 +1478,7 @@ const IMPORT_LATER: &str = "To bring in your ChatGPT, Claude and Gemini history,
 fn setup_on_path(h: &Home, args: &[&str], stdin: &str, path: &Path) -> Output {
     let mut child = command(h, args)
         .env("PATH", path)
+        .env_remove("BRAIN_CODEX")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1491,28 +1492,7 @@ fn setup_on_path(h: &Home, args: &[&str], stdin: &str, path: &Path) -> Output {
 #[test]
 fn auto_setup_never_asks_for_exports_and_says_how_to_import_later() {
     let h = Home::new();
-    let mut child = command(&h, &["--auto"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let open = child.stdin.take();
-    let started = std::time::Instant::now();
-    while child.try_wait().unwrap().is_none() {
-        assert!(
-            started.elapsed().as_secs() < 120,
-            "setup --auto waited for input"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    drop(open);
-    let out = child.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let out = setup_held_open(&h, &["--auto"], None);
     let said = String::from_utf8(out.stdout).unwrap();
     let later = format!("{IMPORT_LATER}{}", this_brain("import guided"));
     assert!(said.contains(&later), "{said}");
@@ -1594,7 +1574,7 @@ fn guided_setup_connects_codex_on_a_yes_and_adds_it_once() {
 fn setup_held_open(h: &Home, args: &[&str], path: Option<&Path>) -> Output {
     let mut c = command(h, args);
     if let Some(path) = path {
-        c.env("PATH", path);
+        c.env("PATH", path).env_remove("BRAIN_CODEX");
     }
     let mut child = c
         .stdin(Stdio::piped())
@@ -1607,6 +1587,7 @@ fn setup_held_open(h: &Home, args: &[&str], path: Option<&Path>) -> Output {
     while child.try_wait().unwrap().is_none() {
         if started.elapsed().as_secs() >= 120 {
             let _ = child.kill();
+            let _ = child.wait();
             panic!("setup {args:?} waited for input");
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1666,6 +1647,17 @@ fn bare_setup_with_codex(
     codex: &tempfile::TempDir,
     typed: &str,
 ) -> (String, Vec<String>) {
+    setup_at_a_terminal(h, &[], codex, typed)
+}
+
+/// `bare_setup_with_codex`, with `args`.
+#[cfg(unix)]
+fn setup_at_a_terminal(
+    h: &Home,
+    args: &[&str],
+    codex: &tempfile::TempDir,
+    typed: &str,
+) -> (String, Vec<String>) {
     use rustix::fs::{Mode, OFlags};
     use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 
@@ -1677,8 +1669,9 @@ fn bare_setup_with_codex(
     unlockpt(&ours).unwrap();
     let name = ptsname(&ours, Vec::new()).unwrap();
     let theirs = rustix::fs::open(name, OFlags::RDWR | OFlags::NOCTTY, Mode::empty()).unwrap();
-    let mut child = command(h, &[])
+    let mut child = command(h, args)
         .env("PATH", std::env::join_paths(path).unwrap())
+        .env_remove("BRAIN_CODEX")
         .stdin(theirs.try_clone().unwrap())
         .stdout(theirs.try_clone().unwrap())
         .stderr(theirs.try_clone().unwrap())
@@ -1764,6 +1757,7 @@ fn codex_connected(h: &Home, more: &[&str]) -> tempfile::TempDir {
     let out = h
         .command()
         .env("PATH", codex.path())
+        .env_remove("BRAIN_CODEX")
         .args(["connect", "codex"])
         .args(more)
         .output()
@@ -1948,4 +1942,174 @@ fn enter_leaves_a_codex_whose_config_cannot_be_read() {
         );
         assert_eq!(calls, Vec::<String>::new(), "{held:?}: {said}");
     }
+}
+
+/// Setup with any flag does what the flag says, at a terminal too: it asks nothing and starts no
+/// import, and says how to do both.
+#[cfg(unix)]
+#[test]
+fn setup_with_a_flag_at_a_terminal_asks_nothing() {
+    let vault = tempfile::tempdir().unwrap();
+    for args in [
+        ["--memory", "on"],
+        ["--usage", "off"],
+        ["--sessions", "off"],
+        ["--review-days", "30"],
+        ["--me", "Ann Example"],
+        ["--vault", vault.path().to_str().unwrap()],
+    ] {
+        let h = Home::new();
+        super::connect::install(&h);
+        fs::create_dir_all(h.user.path().join(".claude/projects")).unwrap();
+        let codex = super::connect::stub("codex");
+        let (said, calls) = setup_at_a_terminal(&h, &args, &codex, "");
+        assert!(
+            !said.contains("Connect Codex to brain?"),
+            "{args:?}: {said}"
+        );
+        assert!(!said.contains("step 1 of 2"), "{args:?}: {said}");
+        assert!(said.contains("To connect Codex, run "), "{args:?}: {said}");
+        assert!(said.contains(IMPORT_LATER), "{args:?}: {said}");
+        assert_eq!(calls, Vec::<String>::new(), "{args:?}: {said}");
+    }
+}
+
+/// The `codex` of whoever runs the tests, first on the PATH, is neither seen nor run.
+#[cfg(unix)]
+#[test]
+fn no_test_reaches_a_codex_on_path() {
+    let h = Home::new();
+    super::connect::install(&h);
+    let codex = super::connect::stub("codex");
+    let old = std::env::var_os("PATH").unwrap();
+    let path = std::iter::once(codex.path().to_path_buf()).chain(std::env::split_paths(&old));
+    let path = std::env::join_paths(path).unwrap();
+    let out = setup_with(&h, &["--guided"], "", &[("PATH", Path::new(&path))]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains("Codex is not on this computer's PATH"),
+        "{said}"
+    );
+    for more in [&[][..], &["--remove"]] {
+        let mut c = h.command();
+        let c = c.env("PATH", &path).args(["connect", "codex"]).args(more);
+        assert!(!c.output().unwrap().status.success(), "{more:?}");
+    }
+    assert_eq!(super::connect::calls(codex.path()), Vec::<String>::new());
+}
+
+/// A seat another tool sits in on the same folder is not Codex's.
+#[cfg(unix)]
+#[test]
+fn a_codex_entry_with_another_tools_id_is_not_connected() {
+    let h = Home::with_floors();
+    h.init();
+    let codex = codex_connected(&h, &[]);
+    let home = h.user.path().join(".codex");
+    let store = brain_index::store::Store::open(&h.home.path().join("data")).unwrap();
+    let old = store.callers().unwrap().remove(0).id;
+    let id = "cd".repeat(16);
+    let new = brain_index::callers::NewCaller {
+        provider: "anthropic",
+        tool: "claude-code",
+        tier: brain_note::floor::Tier::Consumer,
+        person: None,
+        config_dir: home.to_str(),
+        sessions_root: None,
+    };
+    store
+        .mint_caller(&id, &new, "2026-12-17T00:00:00Z")
+        .unwrap();
+    drop(store);
+    // All that a connect writes carries the other tool's id, so only whose it is differs.
+    for name in ["config.toml", "hooks.json"] {
+        let held = fs::read_to_string(home.join(name)).unwrap();
+        assert!(held.contains(&old), "{name}: {held}");
+        fs::write(home.join(name), held.replace(&old, &id)).unwrap();
+    }
+    let (said, calls) = bare_setup_with_codex(&h, &codex, ENTERS);
+    assert!(
+        said.contains("(replaces your existing brain entry)"),
+        "{said}"
+    );
+    assert_eq!(calls, Vec::<String>::new(), "{said}");
+}
+
+/// What the person set on brain's entry is theirs and leaves it connected; a `url` beside the
+/// command is an entry Codex does not start.
+#[cfg(unix)]
+#[test]
+fn a_persons_own_settings_on_the_codex_entry_leave_it_connected() {
+    for (key, value, connected) in [
+        (
+            "disabled_tools",
+            toml::Value::Array(vec!["due".into()]),
+            true,
+        ),
+        ("startup_timeout_sec", 30.into(), true),
+        ("url", "https://example.invalid/mcp".into(), false),
+    ] {
+        let h = Home::new();
+        let codex = codex_connected(&h, &[]);
+        let file = h.user.path().join(".codex/config.toml");
+        let mut held: toml::Table = fs::read_to_string(&file).unwrap().parse().unwrap();
+        let entry = held["mcp_servers"]["brain"].as_table_mut().unwrap();
+        entry.insert(key.into(), value);
+        fs::write(&file, held.to_string()).unwrap();
+        let (said, _) = bare_setup_with_codex(&h, &codex, ENTERS);
+        assert_eq!(
+            said.contains("Codex is already connected to brain."),
+            connected,
+            "{key}: {said}"
+        );
+    }
+}
+
+/// A hooks file brain leaves alone is said, as a connect says it, not passed off as connected.
+#[cfg(unix)]
+#[test]
+fn a_connected_codex_whose_hooks_file_brain_leaves_alone_is_told_so() {
+    for (held, why) in [
+        (&b"[1, 2"[..], "is not a hooks file brain can read"),
+        (&b"\xff\xfe"[..], "cannot be read as text"),
+    ] {
+        let h = Home::new();
+        let codex = codex_connected(&h, &[]);
+        let file = h.user.path().join(".codex/hooks.json");
+        fs::write(&file, held).unwrap();
+        let (said, calls) = bare_setup_with_codex(&h, &codex, ENTERS);
+        assert!(
+            said.contains("Codex is already connected to brain."),
+            "{said}"
+        );
+        let line = format!("{} {why}, so brain left it alone", file.display());
+        assert!(said.contains(&line), "{said}");
+        assert_eq!(calls, Vec::<String>::new(), "{said}");
+        assert_eq!(fs::read(&file).unwrap(), held);
+    }
+}
+
+/// A `codex` earlier on PATH that only someone else may run does not hide the one that runs.
+#[cfg(unix)]
+#[test]
+fn a_codex_someone_else_may_run_does_not_hide_one_that_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    super::connect::install(&h);
+    let (first, later) = (super::connect::stub("codex"), super::connect::stub("codex"));
+    let mode = fs::Permissions::from_mode(0o611);
+    fs::set_permissions(first.path().join("codex"), mode).unwrap();
+    let path = std::env::join_paths([first.path(), later.path()]).unwrap();
+    let out = h
+        .command()
+        .env("PATH", path)
+        .env_remove("BRAIN_CODEX")
+        .args(["connect", "codex"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let calls = super::connect::calls(later.path());
+    assert!(calls.iter().any(|c| c.starts_with("mcp add")), "{calls:?}");
 }

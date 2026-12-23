@@ -1351,6 +1351,7 @@ fn codex_and_antigravity_connect_as_they_always_did_while_floors_are_off() {
     let out = h
         .brain()
         .env("PATH", tool.path())
+        .env_remove("BRAIN_CODEX")
         .env("CODEX_HOME", codex_home.path())
         .args(["connect", "codex"])
         .output()
@@ -1664,6 +1665,7 @@ fn a_codex_seat_on_its_own_folder_tells_its_server_where_it_runs() {
     let home = tempfile::tempdir().unwrap();
     let mut c = h.command();
     c.env("PATH", stub.path())
+        .env_remove("BRAIN_CODEX")
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
         .env("CODEX_HOME", codex_home.path())
@@ -1700,6 +1702,7 @@ fn connect_codex_remove_says_a_seat_it_cannot_revoke_and_still_removes_the_rest(
     let run = |more: &[&str]| {
         h.command()
             .env("PATH", stub.path())
+            .env_remove("BRAIN_CODEX")
             .env("HOME", home.path())
             .env("USERPROFILE", home.path())
             .env("CODEX_HOME", codex_home.path())
@@ -1747,6 +1750,7 @@ fn taking_brain_out_of_codex_or_gemini_revokes_the_seat_it_pinned() {
             let out = h
                 .command()
                 .env("PATH", stub.path())
+                .env_remove("BRAIN_CODEX")
                 .env("HOME", home.path())
                 .env("USERPROFILE", home.path())
                 .env("CODEX_HOME", folder)
@@ -1807,6 +1811,7 @@ fn codex_hooks_are_matched_as_before_while_floors_are_off() {
     let out = h
         .brain()
         .env("PATH", tool.path())
+        .env_remove("BRAIN_CODEX")
         .env("HOME", home.path())
         .env("CODEX_HOME", codex_home.path())
         .args(["connect", "codex"])
