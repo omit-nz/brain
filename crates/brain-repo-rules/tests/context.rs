@@ -110,10 +110,11 @@ fn list_item(line: &str) -> Option<&str> {
 }
 
 /// The lines of `text` outside fenced code blocks, where Markdown reads a heading and Claude Code
-/// reads an import. This is no Markdown parser, and two shapes can still hide a line it would
+/// reads an import. This is no Markdown parser, and three shapes can still hide a line it would
 /// read: an indented fence holding a deeper run of its own mark, which closes it here and is
-/// content to CommonMark at top level, and a code span across two lines, which `outside_code`
-/// pairs one line at a time.
+/// content to CommonMark at top level, a code span across two lines, which `outside_code` pairs
+/// one line at a time, and a fence after a number other than 1 that ends no paragraph, which
+/// opens one here and is prose to CommonMark.
 fn prose(text: &str) -> impl Iterator<Item = &str> {
     // The run of an open fence, its column, and the column of the list item it opened on, or 0.
     let mut open: Option<(&str, usize, usize)> = None;
@@ -177,12 +178,13 @@ fn line_imports(line: &str) -> impl Iterator<Item = &str> {
         .into_iter()
         .flat_map(str::split_whitespace)
         .filter_map(|word| {
-            let (at, _) = word
-                .match_indices('@')
-                .find(|&(at, _)| !word[..at].ends_with(char::is_alphanumeric))?;
+            let (at, _) = word.match_indices('@').find(|&(at, _)| {
+                !word[..at].ends_with(char::is_alphanumeric)
+                    && word[at + 1..]
+                        .starts_with(|c: char| c.is_alphanumeric() || "./~_-".contains(c))
+            })?;
             Some(&word[at + 1..])
         })
-        .filter(|path| path.starts_with(|c: char| c.is_alphanumeric() || "./~_-".contains(c)))
 }
 
 fn imports(text: &str) -> impl Iterator<Item = &str> {
@@ -896,6 +898,7 @@ fn only_a_contract_imports_and_only_a_page_of_processes() {
         ("processes/shared.md", "<b>@../README.md</b>"),
         ("processes/shared.md", "**a**@../README.md"),
         ("processes/shared.md", "(@../README.md)"),
+        ("processes/shared.md", "\"@\"**@../README.md**"),
         ("processes/shared.md", "    ```\n@../README.md"),
         ("processes/shared.md", "\t```\n@../README.md"),
         (
