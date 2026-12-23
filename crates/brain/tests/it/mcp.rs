@@ -3447,7 +3447,6 @@ fn installed_server(h: &Home, env: &[(&str, &str)], extra: &[&str]) -> (Mcp, Pat
 }
 
 /// This build, put where a managed install keeps brain, and that install's `bin` folder.
-#[cfg(unix)]
 pub(crate) fn installed_brain(h: &Home) -> (PathBuf, PathBuf) {
     let bin = h.home.path().join("data/bin");
     let current = bin.join("brain-current");
