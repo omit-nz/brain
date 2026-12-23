@@ -42,6 +42,11 @@ NAME = "tester"
 PLIST = Path.home() / "Library/LaunchAgents/nz.omit.brain.plist"
 REPO = Path(__file__).resolve().parent.parent
 
+# A release build reads no systemctl stub, so nothing this script starts gets a user bus to reach
+# the person's login items through.
+for bus in ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"):
+    os.environ.pop(bus, None)
+
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
@@ -53,7 +58,7 @@ def fail(why):
 
 
 class Brain:
-    """A throwaway brain: its own HOME for brain, BRAIN_HOME and stubbed launchctl and open."""
+    """A throwaway brain: its own HOME for brain, BRAIN_HOME and stubbed system tools and open."""
 
     def __init__(self, root, build):
         self.root = root
@@ -65,6 +70,7 @@ class Brain:
         self.extra = {
             "BRAIN_HOME": str(self.home),
             "BRAIN_LAUNCHCTL": str(root / "no-launchctl"),
+            "BRAIN_SYSTEMCTL": str(root / "no-systemctl"),
             "BRAIN_OPEN": str(root / "no-open"),
         }
         self.exe = self.home / "data/bin/brain-current/brain"
