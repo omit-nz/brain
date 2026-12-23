@@ -29,13 +29,14 @@ case $path in
   user) reply=$here/user.json ;;
   graphql)
     case $query in
-      *enqueuePullRequest*) echo "$asked" >>"$here/enqueued"; exit ;;
+      *enqueuePullRequest*) echo "$asked" >>"$here/enqueued"; [ ! -f "$here/refuse" ]; exit ;;
       *mergeQueue\(*) reply=$here/queue.json ;;
       *timelineItems*) reply=$here/pr.json ;;
       *) exit 1 ;;
     esac ;;
   */actions/runs\?head_sha=group*) reply=$here/group.json ;;
   */actions/runs\?event=merge_group*) reply=$here/runs.json ;;
+  */jobs*filter=all*) reply=$here/jobs.json; [ ! -f "$here/earlier.json" ] || reply=$here/earlier.json ;;
   */jobs*) reply=$here/jobs.json ;;
   */annotations*) id=${path%/annotations}; reply=$here/said.${id##*/} ;;
   *) exit 1 ;;
@@ -155,14 +156,29 @@ rm "$work/jobs.json"
 check "a job list that cannot be read" leave
 [ "$status" != 0 ] || { echo "FAIL: an unreadable job list must exit non-zero"; failed=1; }
 
-# Runs of replaced groups.
-echo '{"workflow_runs":[{"id":1,"status":"queued","head_sha":"live"},{"id":2,"status":"in_progress","head_sha":"gone"},{"id":3,"status":"completed","head_sha":"gone"},{"id":4,"status":"queued","head_sha":"group"}]}' >"$work/runs.json"
+# A job that ran red in an earlier attempt of the group.
+pr OPEN "$added" "$(removed head)"
+jobs 1 3
+mv "$work/jobs.json" "$work/earlier.json"
 jobs 1
+check "a red job in an earlier attempt" leave "ran and did not pass"
+rm "$work/earlier.json"
+
+# A refused enqueue is said, and does not stop the others.
+touch "$work/refuse"
+jobs 1
+run 5 6
+case $out in *"#5: the queue refused it"*"#6: the queue refused it"*) ;; *) echo "FAIL: a refusal stops the rest: $out"; failed=1 ;; esac
+[ "$status" != 0 ] || { echo "FAIL: a refusal must exit non-zero"; failed=1; }
+rm "$work/refuse"
+
+# Runs of replaced groups: only those of a pull request the queue still holds, under another commit.
+entry() { echo "{\"headCommit\":$2,\"pullRequest\":{\"number\":$1}}"; }
+echo "{\"data\":{\"repository\":{\"mergeQueue\":{\"entries\":{\"nodes\":[$(entry 1 '{"oid":"live"}'),$(entry 2 null)]}}}}}" >"$work/queue.json"
+one() { echo "{\"id\":$1,\"status\":\"$2\",\"head_sha\":\"$4\",\"head_branch\":\"gh-readonly-queue/main/pr-$3-base\"}"; }
+echo "{\"workflow_runs\":[$(one 1 queued 1 live),$(one 2 in_progress 1 old),$(one 3 completed 1 old),$(one 4 queued 2 old),$(one 5 in_progress 3 dropped),$(one 6 queued 12 merged)]}" >"$work/runs.json"
 run 5
-[ "$(tr '\n' ' ' <"$work/cancelled")" = "2 4 " ] || { echo "FAIL: replaced groups' runs: $out"; failed=1; }
-jobs 1 9
-run 5
-[ "$(tr '\n' ' ' <"$work/cancelled")" = "2 " ] || { echo "FAIL: an undecided group's run is left to finish: $out"; failed=1; }
+[ "$(tr '\n' ' ' <"$work/cancelled")" = "2 4 " ] || { echo "FAIL: replaced groups' runs: $(cat "$work/cancelled") $out"; failed=1; }
 rm "$work/queue.json"
 run 5
 [ ! -f "$work/cancelled" ] || { echo "FAIL: cancelled with an unreadable queue"; failed=1; }

@@ -1,6 +1,6 @@
 #!/bin/sh
 # requeue-unacquired.sh <pr>...: puts a pull request back in the merge queue when a macOS runner that
-# never came is all that threw it out, then cancels the runs of groups the queue no longer holds. Run by
+# never came is all that threw it out, then cancels the runs of groups the queue has replaced. Run by
 # hand, under the login that queued it: the queue starts no checks for what a workflow's token queues.
 #
 # Back only if every job of the dropped group that did not pass never got a runner, the head is the one
@@ -30,8 +30,7 @@ unpassed='.jobs[] | select(.conclusion != "success" and .conclusion != "skipped"
   | if (.runner_name // "") != "" then (if .status == "completed" then "ran" else "running" end)
     elif .status == "completed" then .id else empty end'
 
-# Groups with a job still running: not yet judged, so their runs are left to finish.
-undecided=' '
+refused=0
 
 judge() {
   pr=$1
@@ -46,14 +45,14 @@ FOUND
   runs=$(gh api "repos/$repo/actions/runs?head_sha=$group&event=merge_group&per_page=100" -q '.workflow_runs[].id')
   lost=''
   for run in $runs; do
-    jobs=$(gh api "repos/$repo/actions/runs/$run/jobs?per_page=100" -q "$unpassed")
+    jobs=$(gh api "repos/$repo/actions/runs/$run/jobs?filter=all&per_page=100" -q "$unpassed")
     lost="$lost $jobs"
   done
   # shellcheck disable=SC2086,SC2116  # one line, one space between words
   lost=$(echo $lost)
   case " $lost " in
     *" ran "*) echo "#$pr: a job ran and did not pass: left alone"; return ;;
-    *" running "*) undecided="$undecided$group "; echo "#$pr: a job is still running: run this again when it ends"; return ;;
+    *" running "*) echo "#$pr: a job is still running: run this again when it ends"; return ;;
   esac
   [ -n "$lost" ] || { echo "#$pr: no job lost a runner: left alone"; return; }
   for job in $lost; do
@@ -66,24 +65,29 @@ FOUND
 
   # shellcheck disable=SC2016
   gh api graphql -f 'query=mutation($id:ID!,$oid:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$oid}){mergeQueueEntry{position}}}' \
-    -f id="$id" -f oid="$head" >/dev/null
+    -f id="$id" -f oid="$head" >/dev/null || { echo "#$pr: the queue refused it"; refused=1; return; }
   echo "#$pr: put back at $head; every unpassed job of group $group never got a runner"
 }
 
 for pr in "$@"; do judge "$pr"; done
 
+# A group is replaced when the queue still holds its pull request under another commit. A dropped or
+# merged pull request's run is left to finish: cancelling it would hide how its jobs ended.
 # Runs first, then the queue: a group made between the two has no run in the first list.
 running=$(gh api "repos/$repo/actions/runs?event=merge_group&per_page=100" \
-  -q '.workflow_runs[] | select(.status != "completed") | "\(.id) \(.head_sha)"')
+  -q '.workflow_runs[] | select(.status != "completed") | "\(.id) \(.head_sha) \(.head_branch | capture("/pr-(?<n>[0-9]+)-").n)"')
 # shellcheck disable=SC2016
-live=$(gh api graphql -f 'query=query($owner:String!,$name:String!){repository(owner:$owner,name:$name){mergeQueue(branch:"main"){entries(first:100){nodes{headCommit{oid}}}}}}' \
-  -f owner="${repo%/*}" -f name="${repo#*/}" -q '.data.repository.mergeQueue.entries.nodes[].headCommit.oid // empty')
-# shellcheck disable=SC2086,SC2116
-held=" $(echo $live) $undecided"
-echo "$running" | while read -r run sha; do
-  [ -n "$run" ] || continue
-  case $held in *" $sha "*) continue ;; esac
-  if gh run cancel "$run" -R "$repo" >/dev/null; then
-    echo "cancelled run $run: the queue no longer holds $sha"
-  fi
+entries=$(gh api graphql -f 'query=query($owner:String!,$name:String!){repository(owner:$owner,name:$name){mergeQueue(branch:"main"){entries(first:100){nodes{headCommit{oid} pullRequest{number}}}}}}' \
+  -f owner="${repo%/*}" -f name="${repo#*/}" -q '.data.repository.mergeQueue.entries.nodes[] | "\(.pullRequest.number) \(.headCommit.oid // "")"')
+# shellcheck disable=SC2086,SC2116  # one line, one space between words
+entries=" $(echo $entries) "
+echo "$running" | while read -r run sha pr; do
+  case $entries in
+    *" $sha "*) ;;
+    *" $pr "*)
+      if gh run cancel "$run" -R "$repo" >/dev/null; then
+        echo "cancelled run $run: the queue replaced group $sha of #$pr"
+      fi ;;
+  esac
 done
+exit "$refused"
