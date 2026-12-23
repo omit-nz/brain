@@ -34,7 +34,7 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
 
-use self::auth::{Auth, show_code};
+use self::auth::{Auth, Time, show_code};
 use crate::config::Config;
 
 /// The port on `127.0.0.1` a person's own tunnel forwards to, unless `--port` names another.
@@ -117,7 +117,7 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
         hosts: vec![host, "127.0.0.1".into(), "localhost".into()],
         base,
         redirects,
-        auth: Mutex::new(Auth::new(Instant::now())),
+        auth: Mutex::new(Auth::new(Time::now())),
     });
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -607,7 +607,7 @@ async fn serve(
             }
             _ = &mut asked => return Ok(()),
             _ = look.tick() => {
-                app.auth().run_out(Instant::now());
+                app.auth().run_out(Time::now());
                 if stop.is_file() {
                     return Ok(());
                 }

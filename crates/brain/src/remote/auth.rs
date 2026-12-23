@@ -6,10 +6,13 @@ mod tokens;
 
 use std::collections::HashMap;
 use std::io::Write as _;
+use std::ops::Add;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use brain_platform::clock::{Clock as _, SystemClock};
+use jiff::Timestamp;
 use sha2::{Digest, Sha256};
 
 pub(super) use self::tokens::Redeem;
@@ -25,6 +28,38 @@ const WRONG_CODES: u8 = 5;
 const CLIENTS: usize = 32;
 
 const MINUTE: Duration = Duration::from_secs(60);
+
+/// A moment on both clocks. The monotonic one stands still while the computer sleeps, so a
+/// lifetime ends by whichever of the two gets there first.
+#[derive(Clone, Copy)]
+pub(super) struct Time {
+    pub(super) mono: Instant,
+    wall: Timestamp,
+}
+
+impl Time {
+    pub(super) fn now() -> Time {
+        Time {
+            mono: Instant::now(),
+            wall: SystemClock.now(),
+        }
+    }
+
+    fn reached(self, end: Time) -> bool {
+        self.mono >= end.mono || self.wall >= end.wall
+    }
+}
+
+impl Add<Duration> for Time {
+    type Output = Time;
+
+    fn add(self, life: Duration) -> Time {
+        Time {
+            mono: self.mono + life,
+            wall: self.wall + life,
+        }
+    }
+}
 
 /// `PAIRING_LIFE`, which a test shortens.
 fn pairing_life() -> Duration {
@@ -98,7 +133,7 @@ pub(super) struct Client {
 
 pub(super) struct Pairing {
     pub(super) code: String,
-    until: Instant,
+    until: Time,
     wrong: u8,
 }
 
@@ -132,15 +167,12 @@ pub(super) struct Auth {
     pub(super) pairing: Pairing,
     codes: HashMap<String, Code>,
     access: HashMap<String, Access>,
-    refresh: HashMap<String, Grant>,
-    /// Refresh tokens already traded, by digest, with their family: one shown again is stolen
-    /// or replayed, and ends the family.
-    used: HashMap<String, (String, Instant)>,
+    grants: HashMap<String, Grant>,
     pub(super) limits: Limits,
 }
 
 impl Auth {
-    pub(super) fn new(now: Instant) -> Auth {
+    pub(super) fn new(now: Time) -> Auth {
         Auth {
             clients: HashMap::new(),
             pairing: Pairing {
@@ -150,14 +182,13 @@ impl Auth {
             },
             codes: HashMap::new(),
             access: HashMap::new(),
-            refresh: HashMap::new(),
-            used: HashMap::new(),
+            grants: HashMap::new(),
             limits: Limits::default(),
         }
     }
 
     /// A fresh pairing code, said on the person's screen, never anywhere else.
-    fn next_code(&mut self, now: Instant) {
+    fn next_code(&mut self, now: Time) {
         self.pairing = Pairing {
             code: new_pairing_code(),
             until: now + pairing_life(),
@@ -170,8 +201,8 @@ impl Auth {
     }
 
     /// Replaces a pairing code past its life, so the one on screen works; whether it did.
-    pub(super) fn run_out(&mut self, now: Instant) -> bool {
-        let ran_out = now >= self.pairing.until;
+    pub(super) fn run_out(&mut self, now: Time) -> bool {
+        let ran_out = now.reached(self.pairing.until);
         if ran_out {
             say("The pairing code ran out.");
             self.next_code(now);
@@ -181,7 +212,7 @@ impl Auth {
 
     /// Checks a typed pairing code. The right one is used up, and one past its life or too many
     /// wrong ones replace it.
-    pub(super) fn pair(&mut self, typed: &str, now: Instant) -> bool {
+    pub(super) fn pair(&mut self, typed: &str, now: Time) -> bool {
         if self.run_out(now) {
             return false;
         }
@@ -255,7 +286,7 @@ mod tests {
 
     #[test]
     fn a_pairing_code_works_once_and_not_past_ten_minutes_or_five_wrong_tries() {
-        let start = Instant::now();
+        let start = Time::now();
         let mut auth = Auth::new(start);
         let first = auth.pairing.code.clone();
         for _ in 0..WRONG_CODES - 1 {
