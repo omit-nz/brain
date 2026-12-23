@@ -585,6 +585,16 @@ fn a_large_paste_is_read_in_one_pass() {
     for unit in ["ABCD ", "ABCD\n", "ABCDEFGH\n"] {
         redact(&cat(&["brain-kit1: ", &unit.repeat(200_000 / unit.len())]));
     }
+    // A shape's next match is looked for from near the end of the last one, never from each byte
+    // of one that runs the whole paste, and never at the same byte again.
+    let address = cat(&[&run("a", 200_000), "://u:", "hunter22x", "@db"]);
+    for text in [
+        run("AKIA", 50_000),
+        format!("{} ", tokens()[9]).repeat(5_000),
+        address,
+    ] {
+        found(&text);
+    }
     let took = started.elapsed();
     assert!(took.as_secs() < 30, "{took:?}");
 }
@@ -959,8 +969,10 @@ fn markup_between_a_marker_and_its_secret_still_marks() {
         ("kit", kit(14), SecretKind::RecoveryKit),
         ("kit", kit(5), SecretKind::RecoveryKit),
         ("invite", parts, SecretKind::Invite),
+        ("invite", invite(), SecretKind::Invite),
         ("invite", run("a1", 20), SecretKind::Invite),
         ("ticket", ticket(), SecretKind::Ticket),
+        ("ticket", run("aB3_", 8), SecretKind::Ticket),
     ] {
         for (before, between, after) in [
             ("**", "** ", ""),
@@ -971,6 +983,25 @@ fn markup_between_a_marker_and_its_secret_still_marks() {
             ("**", "**\n", ""),
             ("", "\n`", "`"),
             ("", "\n**", "**"),
+            ("", " \"", "\""),
+            ("", "'", "'"),
+            ("", " (", ")"),
+            ("", " [", "]"),
+            ("", " {", "}"),
+            ("", " <", ">"),
+            ("", " \\\"", "\\\""),
+            ("", " \u{201c}", "\u{201d}"),
+            ("", " \u{2018}", "\u{2019}"),
+            ("", " \u{ab}", "\u{bb}"),
+            ("", " \u{201e}", "\u{201c}"),
+            ("", " ~~", "~~"),
+            ("", " | ", " |"),
+            ("", " *", "*"),
+            ("", "\n\"", "\""),
+            ("", "\n  (\"", "\")"),
+            ("\"", "\" \"", "\""),
+            ("(", ") ", ""),
+            ("[", "] ", ""),
         ] {
             let text = format!("{before}brain-{marker}1:{between}{secret}{after}");
             let got = found(&text);
@@ -979,6 +1010,33 @@ fn markup_between_a_marker_and_its_secret_still_marks() {
             assert!(got.kinds.contains(&kind), "{text}: {:?}", got.kinds);
             assert!(holds_secret(&text), "{text}");
         }
+    }
+}
+
+#[test]
+fn each_quote_bracket_and_mark_may_stand_after_a_marker() {
+    let ticket = ticket();
+    for mark in "`\"'\u{201c}\u{201d}\u{201e}\u{2018}\u{2019}\u{201a}\u{ab}\u{bb}\u{2039}\u{203a}()[]{}<>\\*~|".chars()
+    {
+        for between in [format!(" {mark}"), format!("\n{mark}")] {
+            let text = format!("brain-ticket1:{between}{ticket}");
+            let got = found(&text);
+            assert!(!got.may_send, "{text}");
+            assert_eq!(got.clean, GONE, "{text}");
+        }
+    }
+}
+
+/// `-` and `_` are not marks: stepped over, a ticket that starts with one is a character short,
+/// and a narrow wrap is no longer followed.
+#[test]
+fn a_marked_ticket_that_starts_with_a_dash_or_underscore_is_taken_whole() {
+    for first in ["-", "_"] {
+        let ticket = cat(&[first, &ticket()[1..]]);
+        let text = cat(&["brain-ticket1:", &chunked(&ticket, 5, "\n"), " now"]);
+        let got = found(&text);
+        assert!(!got.may_send, "{text}");
+        assert_eq!(got.clean, format!("{GONE} now"), "{text}");
     }
 }
 
@@ -1106,6 +1164,17 @@ fn a_marked_secret_wrapped_near_its_marker_is_still_marked() {
     assert_eq!(found(&text).clean, format!("{GONE} now"));
 }
 
+/// Only a key's shape is looked for again inside a match of it: an address read again from each
+/// of those bytes takes the prompt hook past its budget.
+#[test]
+fn a_paste_of_long_addresses_is_read_in_one_pass() {
+    let text = cat(&[&run("a", 300), "://u:", "hunter22x", "@db "]).repeat(1_000);
+    let started = std::time::Instant::now();
+    assert_eq!(found(&text).kinds, [SecretKind::AddressPassword]);
+    let took = started.elapsed();
+    assert!(took.as_secs() < 2, "{took:?}");
+}
+
 /// Each unit starts an invite that is not whole, so each was read to the end of the text.
 #[test]
 fn a_large_paste_of_broken_invites_is_read_in_one_pass() {
@@ -1218,6 +1287,8 @@ fn an_invite_has_more_than_a_character_in_each_part() {
         "brain1-a-b-c-d-foo",
         "brain1-0-0-0-0-x",
         "brain1-add-bad-cab-fed-up",
+        // A digit short of four parts of 8, and the ticket's first character is not counted.
+        "brain1-0a0a0a0a-1b1b1b1b-2c2c2c2c-3d3d3d3-a",
     ] {
         assert_eq!(redact(text), None, "{text}");
     }
@@ -1253,4 +1324,144 @@ fn a_dashless_wrap_can_leave_a_group_of_an_unmarked_kit() {
         found(&format!("{}\nQR", kit(20))).clean,
         format!("{GONE}\nQR")
     );
+}
+
+/// A double paste puts one key against the next, and a greedy shape runs into the one after it.
+#[test]
+fn two_keys_typed_against_each_other_are_both_taken() {
+    // Each as it is, and longer than its shape says, in its own alphabet.
+    let mut keys: Vec<String> = tokens()
+        .into_iter()
+        .flat_map(|key| [cat(&[&key, &key[key.len() - 4..]]), key])
+        .collect();
+    // A header of a real token is longer than the made up one above.
+    keys.push(cat(&[
+        "eyJ",
+        &run("a", 150),
+        ".",
+        &run("b", 12),
+        ".",
+        &run("c", 12),
+    ]));
+    let mut left = Vec::new();
+    for first in &keys {
+        for second in &keys {
+            for between in ["", "=", "/", "+", ".", "-", "_", ":", "@", " "] {
+                // The limit `an_sk_key_typed_against_another_secret_is_left` pins.
+                if second.starts_with("sk-") && matches!(between, "" | "_") {
+                    continue;
+                }
+                let text = format!("use {first}{between}{second} please");
+                let rest = redact(&text).map(|got| got.clean.replace(GONE, ""));
+                if !rest.is_some_and(|rest| {
+                    rest == "use  please" || rest == format!("use {between} please")
+                }) {
+                    left.push(text);
+                }
+            }
+        }
+    }
+    assert!(
+        left.is_empty(),
+        "{} such as {:#?}",
+        left.len(),
+        &left[..left.len().min(3)]
+    );
+}
+
+/// A limit: `sk-` is read only at a word's start, as `task-` ends in it too.
+#[test]
+fn an_sk_key_typed_against_another_secret_is_left() {
+    let (first, second) = (&tokens()[1], cat(&["sk-", &run("a1", 10)]));
+    for between in ["", "_"] {
+        let got = found(&format!("use {first}{between}{second} now"));
+        assert!(got.clean.ends_with("a1a1 now"), "{}", got.clean);
+    }
+}
+
+/// A part may be short where a whole ticket or the other parts say what it is.
+#[test]
+fn an_invite_with_a_short_part_is_still_found() {
+    let parts = |relay: &str| {
+        format!(
+            "{relay}-{}-{}-{}",
+            run("0a", 16),
+            run("1b", 32),
+            run("2c", 32)
+        )
+    };
+    for invite in [
+        format!("brain1-{}-{}", parts("907dff"), ticket()),
+        format!("brain1-a-b-c-d-{}", ticket()),
+        // Cut in its ticket.
+        format!("brain1-{}-{}", parts("907dff"), &ticket()[..20]),
+    ] {
+        let got = found(&format!("join with {invite} now"));
+        assert_eq!(got.clean, format!("join with {GONE} now"), "{invite}");
+        assert_eq!(got.kinds, [SecretKind::Invite], "{invite}");
+    }
+    let wrapped = format!(
+        "brain-invite1:brain1-abc123-{}-{}-\n{}-{} (today)",
+        run("0a", 16),
+        run("1b", 32),
+        run("2c", 32),
+        ticket()
+    );
+    let got = found(&wrapped);
+    assert!(!got.may_send);
+    assert_eq!(got.clean, format!("{GONE} (today)"));
+}
+
+#[test]
+fn a_quote_where_an_addresss_password_starts_leaves_it_stopped() {
+    for (before, password, after) in [
+        (r#""redis://:"#, r#""+"S3cr3t9x"+""#, r#"@db.example.com""#),
+        (
+            r#""postgres://app:"#,
+            r#"",Sommar2024"#,
+            r#"@db.example.com/main""#,
+        ),
+    ] {
+        let got = found(&cat(&[before, password, after]));
+        assert_eq!(got.clean, cat(&[before, GONE, after]), "{password}");
+    }
+}
+
+#[test]
+fn an_empty_password_is_no_password() {
+    for text in [
+        r#"{"url":"redis://user:@localhost","email":"a@b.com"}"#,
+        "{'url':'redis://:@db:6379','to':'a@b'}",
+    ] {
+        assert_eq!(redact(text), None, "{text}");
+    }
+    // One that only starts like a host and a query is a password still.
+    let got = found("postgres://app:@t.pw?k=restofpassword@db/main");
+    assert_eq!(got.clean, format!("postgres://app:{GONE}@db/main"));
+}
+
+/// A limit: a password that holds a host's name and a query after an `@` keeps that part.
+#[test]
+fn a_password_holding_a_host_and_a_query_keeps_that_part() {
+    let got = found("postgres://app:S3cr@t.pw?k=restofpassword@db/main");
+    assert_eq!(
+        got.clean,
+        format!("postgres://app:{GONE}@t.pw?k=restofpassword@db/main")
+    );
+}
+
+/// A limit: a quote ends a port only when it is the one that opened the address.
+#[test]
+fn a_port_closed_by_a_quote_that_did_not_open_the_address_is_stopped() {
+    let got = found(r#"see http://localhost:3000","a@b""#);
+    assert_eq!(got.kinds, [SecretKind::AddressPassword]);
+    assert!(got.may_send);
+}
+
+/// A limit: what follows a marker behind a quote or a bracket is read as the secret, a template's
+/// slot too.
+#[test]
+fn a_long_slot_after_a_marker_is_taken_for_the_secret() {
+    let got = found("brain-ticket1:<your-ticket-goes-here>");
+    assert!(!got.may_send);
 }

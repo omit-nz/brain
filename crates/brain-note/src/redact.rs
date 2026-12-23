@@ -135,15 +135,22 @@ fn password(text: &str, at: usize, span: Range<usize>) -> Option<Range<usize>> {
         let head = &run[..close];
         match head.rfind('@') {
             Some(host) => end = host,
-            // A host and its port, and no password at all.
-            None if head.len() <= 5 && head.bytes().all(|b| b.is_ascii_digit()) => return None,
+            // A host and its port, and no password at all. A quote that stands first closes
+            // nothing: the password starts with it.
+            None if (1..=5).contains(&head.len()) && head.bytes().all(|b| b.is_ascii_digit()) => {
+                return None;
+            }
             None => {}
         }
     }
-    if let Some(found) = HOST_AND_QUERY.find(&run[..end]) {
+    // A query ends a password only where one stands before it.
+    if let Some(found) = HOST_AND_QUERY
+        .find(&run[..end])
+        .filter(|found| found.start() > 0)
+    {
         end = found.start();
     }
-    (!SLOT.is_match(&run[..end])).then(|| span.start..span.start + end)
+    (end > 0 && !SLOT.is_match(&run[..end])).then(|| span.start..span.start + end)
 }
 
 /// An END line, or a long run of base64.
@@ -168,12 +175,26 @@ fn holds_key_text(shape: &str) -> bool {
     })
 }
 
+/// How far back into a key the next one of its shape is looked for. A greedy shape runs on into
+/// the key typed against it, up to the first character it cannot take: a few letters of a key's
+/// start, or the whole header of a token in three parts. An address's password stops at the next
+/// `//` and a private key at its END line, and reading either again would cost its length.
+const OVERLAP: usize = 256;
+
 /// The key rule's fixed shapes. A shape with a group named `secret` gives up only that. A look
 /// alike that storage leaves out is not said to a person.
 fn shapes(text: &str, hits: &mut Vec<Hit>) {
     for (kind, re) in SECRETS.iter() {
         let Some(kind) = *kind else { continue };
-        for found in re.captures_iter(text) {
+        let back = if kind == SecretKind::Token {
+            OVERLAP
+        } else {
+            0
+        };
+        let mut from = 0;
+        while let Some(found) = re.captures_at(text, from) {
+            let whole = found.get_match();
+            from = whole.end().saturating_sub(back).max(whole.start() + 1);
             let span = found.name("secret").unwrap_or_else(|| found.get_match());
             let secret = match kind {
                 SecretKind::AddressPassword => {
@@ -193,10 +214,13 @@ fn shapes(text: &str, hits: &mut Vec<Hit>) {
 const PAYLOAD: usize = 16;
 
 static MARKER: LazyLock<Regex> = LazyLock::new(|| {
-    // Markdown's bold and code marks and a no-break space may stand before the secret.
-    let pattern =
-        r"(?i)brain-(kit|invite|ticket)1:(?:[ \t\x{a0}`]|\*\*)*(?:\r?\n(?:[\s>`]|\*\*){0,64})?";
-    Regex::new(pattern).expect("marker pattern")
+    // What may stand before the secret and is no part of it: quotes, brackets, a backslash that
+    // escapes a quote, and Markdown's marks. Not `-` or `_`, which a ticket may start with.
+    let marks = r#"`"'“”„‘’‚«»‹›()\[\]{}<>\\*~|"#;
+    let pattern = format!(
+        r"(?i)brain-(kit|invite|ticket)1:[ \t\x{{a0}}{marks}]*(?:\r?\n[\s{marks}]{{0,64}})?"
+    );
+    Regex::new(&pattern).expect("marker pattern")
 });
 
 fn marked(text: &str, hits: &mut Vec<Hit>) {
@@ -473,23 +497,27 @@ static INVITE_PARTS: LazyLock<Regex> = LazyLock::new(|| {
 /// as `add-bad-cab-fed` has fewer.
 const PART: usize = 8;
 
-/// How long the four parts at `at` and the ticket's first character are, when they stand there.
-fn invite_parts(text: &str, at: usize) -> Option<usize> {
+/// The invite whose parts start at `at`, when one stands there: where its ticket ends, if that
+/// is whole. A whole ticket says it is one whatever its parts hold. Without one, they have to hold
+/// as many hex digits between them as four of [`PART`], so that one short part hides nothing.
+fn invite_at(text: &str, at: usize) -> Option<Option<usize>> {
     let found = INVITE_PARTS.find(&text[at..])?;
-    let whole = |part: &str| part.bytes().filter(u8::is_ascii_hexdigit).count() >= PART;
-    found
+    let ticket = ticket_end(text, at + found.end() - 1);
+    let hex = found
         .as_str()
         .split('-')
         .take(4)
-        .all(whole)
-        .then_some(found.end())
+        .flat_map(str::bytes)
+        .filter(u8::is_ascii_hexdigit)
+        .count();
+    (ticket.is_some() || hex >= 4 * PART).then_some(ticket)
 }
 
 /// Where the invite whose parts start at `at` ends. A whole ticket is counted out, so that what
 /// stands after it on its last line does not keep that line in.
 fn invite_end(text: &str, at: usize) -> usize {
-    invite_parts(text, at)
-        .and_then(|parts| ticket_end(text, at + parts - 1))
+    invite_at(text, at)
+        .flatten()
         .unwrap_or_else(|| token_run(text, at))
 }
 
@@ -499,10 +527,10 @@ fn invites(text: &str, hits: &mut Vec<Hit>) {
     let mut run = 0;
     for found in INVITE.find_iter(text) {
         let at = found.end();
-        let Some(parts) = invite_parts(text, at) else {
+        let Some(ticket) = invite_at(text, at) else {
             continue;
         };
-        let end = ticket_end(text, at + parts - 1).unwrap_or_else(|| {
+        let end = ticket.unwrap_or_else(|| {
             if at >= run {
                 run = token_run(text, at);
             }

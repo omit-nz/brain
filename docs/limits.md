@@ -25,6 +25,10 @@ What brain does not handle yet, each tied by name to the test that pins it.
 - A recovery kit with no marker, wrapped where no dash shows that it goes on, keeps a first group alone on its line, and a last group of one to three characters on a line of its own. (`a_dashless_wrap_can_leave_a_group_of_an_unmarked_kit`)
 - A card number in groups of four with two or more other four digit numbers in the same run is taken for a list of numbers and is not stopped. (`a_list_of_numbers_is_not_a_card`)
 - A marked recovery kit typed without dashes and wrapped over lines keeps its last line when anything follows it on that line and the lines above hold enough of it to be stopped. (`a_marked_kit_typed_with_spaces_or_no_dashes_is_removed_whole`)
+- A password in an address that itself holds `@`, a host's name and a query, as in `S3cr@t.pw?k=rest`, keeps the part from that `@` in the clean text. (`a_password_holding_a_host_and_a_query_keeps_that_part`)
+- A port before a quote and a comma is stopped as a password where that quote did not open the address, as in `see http://localhost:3000","a@b"`; `send anyway:` passes it. (`a_port_closed_by_a_quote_that_did_not_open_the_address_is_stopped`)
+- A key that starts with `sk-`, typed straight after a key of another shape or joined to it by `_`, can be left in the clean text. (`an_sk_key_typed_against_another_secret_is_left`)
+- What follows one of brain's markers, behind a quote or a bracket too, is read as the secret once it holds 16 letters and digits: a template's `brain-ticket1:<your-ticket-goes-here>` is stopped, and `send anyway:` does not pass it. (`a_long_slot_after_a_marker_is_taken_for_the_secret`)
 - A secret written as a name and its value, such as `password: something`, is kept out of past sessions and is not stopped before it is sent. (`a_name_and_value_is_not_stopped`)
 - Codex is not guarded. (`the_codex_door_is_not_guarded`)
 
