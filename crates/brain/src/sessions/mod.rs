@@ -91,8 +91,11 @@ pub enum TranscriptsAction {
     },
     /// Set the store aside and start an empty one with reading off.
     Reset,
-    /// Take a session, or the days from one to another, out of the store for good. Only says what
-    /// it would take until `--apply`.
+    /// Take a session, or the days from one to another, out of the store. Only says what it would
+    /// take until `--apply`. A store you set aside earlier with `brain transcripts reset` is not
+    /// touched and still holds those words; delete it by hand to remove them (the files named
+    /// `transcripts-set-aside-*` in brain's data folder). A later release removes the words from
+    /// it by itself.
     Delete(DeleteArgs),
 }
 
