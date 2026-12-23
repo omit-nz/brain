@@ -17,7 +17,7 @@ use notify::{EventKindMask, RecursiveMode, Watcher};
 
 use crate::daemon::test_ms;
 use crate::held_watch::Held;
-use crate::mcp::fence_post;
+use crate::mcp::fence_posts;
 use crate::room::{self, Post};
 use crate::slips;
 
@@ -77,6 +77,12 @@ pub(crate) fn keep(p: &Post, reader: &str, named: bool) -> bool {
                             && room::names(&m.body, &crate::asks::name(reader)))))
         }
     }
+}
+
+/// `posts` as the lines they are said in, a line each.
+fn said_as(posts: &[&Post]) -> Vec<String> {
+    let fenced = fence_posts(posts).into_iter();
+    fenced.map(|f| f.replace('\n', "&#10;")).collect()
 }
 
 /// Whether a post read cleanly, or has stood unread long enough that its write is done. A file
@@ -630,13 +636,15 @@ pub(crate) fn hear(
                     !wait && keep(p, &f.reader, f.named)
                 };
                 let lines = |page: &room::Page| {
+                    let shown = |p: &Post| !ignored(p, pass) && !own(p, &f.reader);
+                    let said: Vec<&Post> = page.posts.iter().filter(|p| shown(p)).collect();
+                    let mut said_as = said_as(&said).into_iter();
                     let lines: Vec<_> = page
                         .posts
                         .iter()
                         .map(|p| {
                             let skipped = ignored(p, pass);
-                            let line = (!skipped && !own(p, &f.reader))
-                                .then(|| fence_post(p).replace('\n', "&#10;"));
+                            let line = shown(p).then(|| said_as.next()).flatten();
                             let ask = slips::asked_of(p, &f.reader).filter(|_| !skipped);
                             (p.file.clone(), line, ask)
                         })
@@ -951,45 +959,48 @@ pub(crate) fn poll_follows(
             files: Vec::new(),
             asked: Vec::new(),
         };
-        // Each post's file and line, and the ask it puts to the reader, and how many posts wait
-        // past the page.
-        let page = |page: &room::Page| {
-            let posts: Vec<_> = page
-                .posts
-                .iter()
-                .map(|p| {
-                    let line = (!own(p, reader)).then(|| fence_post(p).replace('\n', "&#10;"));
-                    (p.file.clone(), line, slips::asked_of(p, reader))
-                })
-                .collect();
-            (posts, page.more)
-        };
-        let mut read =
-            room::read_new_stamped(vault, data, name, reader, clock.now(), stamp, wanted, |p| {
-                (page(p), 0)
-            });
-        loop {
-            let Ok((posts, more)) = read else { break };
+        // The lines of a page that fit after `bytes` of others, the files and asks of the posts
+        // taken, own ones among them, and whether any wait past the page with room for more. Each
+        // post is fenced afresh with those before it, since one left out marks nothing.
+        let page = |page: &room::Page, bytes: usize| {
+            let (mut said, mut lines) = (Vec::new(), Vec::new());
+            let (mut files, mut asked) = (Vec::new(), Vec::new());
             let mut full = false;
-            for (file, line, ask) in posts {
-                if let Some(line) = line {
-                    if bytes > 0 && bytes + line.len() > max_bytes {
+            for p in &page.posts {
+                if !own(p, reader) {
+                    said.push(p);
+                    let next = said_as(&said);
+                    let size = bytes + next.iter().map(String::len).sum::<usize>();
+                    if (bytes > 0 || said.len() > 1) && size > max_bytes {
                         full = true;
                         break;
                     }
-                    bytes += line.len();
-                    said.push(line);
+                    lines = next;
                 }
-                now.files.push(file);
-                now.asked.extend(ask);
+                files.push(p.file.clone());
+                asked.extend(slips::asked_of(p, reader));
             }
-            if full || more == 0 {
+            (lines, files, asked, !full && page.more > 0)
+        };
+        let mut read =
+            room::read_new_stamped(vault, data, name, reader, clock.now(), stamp, wanted, |p| {
+                (page(p, bytes), 0)
+            });
+        loop {
+            let Ok((lines, files, asked, more)) = read else {
+                break;
+            };
+            bytes += lines.iter().map(String::len).sum::<usize>();
+            said.extend(lines);
+            now.files.extend(files);
+            now.asked.extend(asked);
+            if !more {
                 break;
             }
             // More than a page of posts: the rest are peeked at, apart from those taken so far.
             let taken: std::collections::HashSet<_> = now.files.iter().cloned().collect();
             read = room::peek_new(vault, data, name, reader, |f| taken.contains(f), wanted)
-                .map(|p| page(&p));
+                .map(|p| page(&p, bytes));
         }
         heard.push(now);
     }
@@ -1131,6 +1142,43 @@ mod tests {
         )
         .unwrap();
         assert_eq!(left, ["two", "three"]);
+    }
+
+    /// What a hook says marks a post only when the one that replaced it is said too.
+    #[test]
+    fn a_hook_marks_a_post_only_beside_the_one_that_replaced_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("rooms/r")).unwrap();
+        for (n, author, more, body) in [
+            (1, "ana", "", "one".to_string()),
+            (2, "ana", "", "x".repeat(1_000)),
+            (3, "bo", "supersedes: p1\n", "two".to_string()),
+        ] {
+            let post = format!(
+                "---\nid: p{n}\nauthor: {author}\nposted: 2026-11-26T12:0{n}:00Z\ntitle: t\n{more}---\n{body}\n"
+            );
+            let at = format!("rooms/r/20261126T120{n}00Z-t.md");
+            fs::write(dir.path().join(at), post).unwrap();
+        }
+        let said = |reader: &str, max_bytes: usize| {
+            let mark = data.path().join(room::reader_file("r", reader, "watch"));
+            fs::create_dir_all(mark.parent().unwrap()).unwrap();
+            fs::write(mark, "m").unwrap();
+            let follow = crate::push::Follow::Room {
+                room: "r".into(),
+                reader: reader.into(),
+                named: false,
+            };
+            poll_follows(&vault, data.path(), &SystemClock, &[follow], "m", max_bytes).0
+        };
+        let all = said("cy", 9_000);
+        assert_eq!(all.len(), 3);
+        assert!(all[0].contains(" overtaken_by=\"p3\""), "{}", all[0]);
+        let cut = said("cy", 500);
+        assert_eq!(cut.len(), 1);
+        assert!(!cut[0].contains("overtaken_by"), "{}", cut[0]);
     }
 
     fn follow_for(room: &str, reader: &str) -> Follow {

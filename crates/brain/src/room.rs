@@ -259,7 +259,7 @@ pub fn post(
 }
 
 /// The id `replaces` names, as brain writes one, which a post in `room` must have. The post's own
-/// is matched in any case but no other spelling, as `mark_overtaken` will match it.
+/// is matched in any case but no other spelling, as `overtaken` will match it.
 pub(crate) fn replaced(vault: &Vault, room: &str, replaces: &str) -> anyhow::Result<String> {
     let id = uuid::Uuid::parse_str(replaces)
         .map_err(|_| anyhow::anyhow!("{replaces:?} is not a post's id"))?;
@@ -588,8 +588,6 @@ pub struct Message {
     pub scheduled_id: Option<String>,
     /// What the post says it supersedes, as written, one name to a line.
     pub supersedes: Option<String>,
-    /// The id of the post on the same page that supersedes this one, or its path when it has none.
-    pub overtaken_by: Option<String>,
 }
 
 impl Message {
@@ -666,7 +664,6 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
             Ok(Some(fm)) => supersedes_of(fm),
             _ => None,
         },
-        overtaken_by: None,
     })
 }
 
@@ -797,7 +794,7 @@ pub(crate) fn peek_new(
 }
 
 /// The posts among `names` that `skip` does not name and `keep` wants, oldest first, at most
-/// `PAGE`, each marked with the one of them that supersedes it.
+/// `PAGE`.
 fn page_of(
     vault: &Vault,
     room: &str,
@@ -817,7 +814,6 @@ fn page_of(
         .collect();
     let more = posts.len().saturating_sub(PAGE);
     posts.truncate(PAGE);
-    mark_overtaken(&mut posts);
     Page { posts, more }
 }
 
@@ -903,8 +899,7 @@ pub(crate) fn posts_since(vault: &Vault, room: &str, from: Timestamp) -> anyhow:
 }
 
 /// The last `last` posts in `room`, oldest of them first, whoever has been shown them: no
-/// reader's seen set is read or written, so a read takes nothing from `new`. A post another of
-/// them supersedes is marked with it.
+/// reader's seen set is read or written, so a read takes nothing from `new`.
 pub fn read_last(vault: &Vault, room: &str, last: usize) -> anyhow::Result<Page> {
     check_room(room)?;
     anyhow::ensure!(
@@ -913,7 +908,7 @@ pub fn read_last(vault: &Vault, room: &str, last: usize) -> anyhow::Result<Page>
     );
     let names = post_names(vault, room)?;
     let more = names.len().saturating_sub(last);
-    let mut posts: Vec<Post> = names
+    let posts: Vec<Post> = names
         .iter()
         .skip(more)
         .map(|file| Post {
@@ -922,12 +917,13 @@ pub fn read_last(vault: &Vault, room: &str, last: usize) -> anyhow::Result<Page>
             file: file.clone(),
         })
         .collect();
-    mark_overtaken(&mut posts);
     Ok(Page { posts, more })
 }
 
-/// Marks each of `posts` that another of them supersedes, as search marks notes.
-fn mark_overtaken(posts: &mut [Post]) {
+/// Which of `posts` another of them supersedes, as search marks notes: the path of each with the
+/// id of the one that does, or its path when it has none. Give it only the posts that are shown,
+/// so no mark names one that is not.
+pub fn overtaken<'a>(posts: &[&'a Post]) -> HashMap<&'a str, String> {
     let named: Vec<Named> = posts
         .iter()
         .filter_map(|p| {
@@ -949,19 +945,14 @@ fn mark_overtaken(posts: &mut [Post]) {
         })
         .collect();
     let marks = overtakers(&named);
-    let by: HashMap<&str, String> = named
+    posts
         .iter()
-        .filter_map(|n| {
-            let over = *marks.get(n.path.as_str())?;
+        .filter_map(|p| {
+            let over = *marks.get(p.rel.as_str())?;
             let id = named.iter().find(|o| o.path == over)?.id.clone();
-            Some((n.path.as_str(), id.unwrap_or_else(|| over.to_string())))
+            Some((p.rel.as_str(), id.unwrap_or_else(|| over.to_string())))
         })
-        .collect();
-    for p in posts {
-        if let Ok(m) = &mut p.read {
-            m.overtaken_by = by.get(p.rel.as_str()).cloned();
-        }
-    }
+        .collect()
 }
 
 pub struct RoomInfo {

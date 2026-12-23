@@ -347,15 +347,13 @@ fn new_reply(name: &str, page: &room::Page, budget: usize) -> (String, usize) {
         return (format!("Nothing new in {}.", escape(name)), 0);
     }
     let mut out = format!("New in {}, oldest first:", escape(name));
-    let mut shown = 0;
-    for f in page.posts.iter().map(fence_post) {
-        if shown > 0 && out.len() + 1 + f.len() > budget - MORE_BYTES {
-            break;
-        }
+    let room = budget - MORE_BYTES - out.len();
+    let fenced = fence_within(page.posts.len(), room, |n| &page.posts[..n]);
+    for f in &fenced {
         out.push('\n');
-        out.push_str(&f);
-        shown += 1;
+        out.push_str(f);
     }
+    let shown = fenced.len();
     let left = page.posts.len() - shown + page.more;
     if left > 0 {
         out.push_str(&format!("\n{left} more not shown; call room_new again."));
@@ -377,8 +375,33 @@ fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// A room post, fenced and escaped as a note is; one that cannot be read is named with why.
-pub fn fence_post(p: &Post) -> String {
+/// `posts` fenced, each marked with the one of them that supersedes it.
+pub fn fence_posts(posts: &[&Post]) -> Vec<String> {
+    let marks = room::overtaken(posts);
+    posts
+        .iter()
+        .map(|p| fence_post(p, marks.get(p.rel.as_str()).map(String::as_str)))
+        .collect()
+}
+
+/// The most posts of `len` that fit in `room` bytes, a line each, fenced: `take` gives the ones to
+/// show when `n` are. One is given however long. Each number is fenced afresh, since what is left
+/// out marks nothing; the bytes that fit keep that short.
+fn fence_within<'a>(len: usize, room: usize, take: impl Fn(usize) -> &'a [Post]) -> Vec<String> {
+    let mut fits = Vec::new();
+    for n in 1..=len {
+        let next = fence_posts(&take(n).iter().collect::<Vec<_>>());
+        if n > 1 && next.iter().map(|f| 1 + f.len()).sum::<usize>() > room {
+            break;
+        }
+        fits = next;
+    }
+    fits
+}
+
+/// A room post, fenced and escaped as a note is, and marked as overtaken by the post `by` names;
+/// one that cannot be read is named with why.
+fn fence_post(p: &Post, by: Option<&str>) -> String {
     match &p.read {
         Ok(m) => format!(
             "<post id=\"{}\" room=\"{}\" author=\"{}\" session=\"{}\" posted=\"{}\" title=\"{}\"{}>{}</post>",
@@ -388,9 +411,7 @@ pub fn fence_post(p: &Post) -> String {
             short(&m.session_mark()),
             short(&m.posted),
             short(&m.title),
-            m.overtaken_by
-                .as_ref()
-                .map(|by| format!(" overtaken_by=\"{}\"", short(by)))
+            by.map(|by| format!(" overtaken_by=\"{}\"", short(by)))
                 .unwrap_or_default(),
             // The attributes at their longest leave this much of a reply.
             cut(&m.body, REPLY_BYTES / 2)
@@ -1657,22 +1678,16 @@ impl Server {
                 return Ok(format!("Nothing in {}.", escape(name)));
             }
             // Over the reply's budget the oldest are the ones left out, so the newest always show.
-            let fenced: Vec<String> = page.posts.iter().map(fence_post).collect();
             let mut out = format!("Last in {}, newest last:", escape(name));
-            let mut used = out.len();
-            let mut shown = 0;
-            for f in fenced.iter().rev() {
-                if shown > 0 && used + 1 + f.len() > REPLY_BYTES - MORE_BYTES {
-                    break;
-                }
-                used += 1 + f.len();
-                shown += 1;
-            }
-            for f in &fenced[fenced.len() - shown..] {
+            let room = REPLY_BYTES - MORE_BYTES - out.len();
+            let all = page.posts.len();
+            let fenced = fence_within(all, room, |n| &page.posts[all - n..]);
+            for f in &fenced {
                 out.push('\n');
                 out.push_str(f);
             }
-            let older = fenced.len() - shown + page.more;
+            let shown = fenced.len();
+            let older = all - shown + page.more;
             if older > 0 {
                 out.push_str(&format!("\n{older} older not shown"));
                 out.push_str(if last < room::PAGE {
@@ -1682,7 +1697,7 @@ impl Server {
                 });
             }
             if let Some(reader) = reader {
-                slips::read_by(&s.data, reader, &page.posts[page.posts.len() - shown..]);
+                slips::read_by(&s.data, reader, &page.posts[all - shown..]);
             }
             Ok(out)
         })

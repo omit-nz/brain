@@ -1904,6 +1904,94 @@ fn the_post_a_mark_names_shows_that_id() {
 }
 
 #[test]
+fn a_watch_marks_a_post_only_beside_the_one_that_replaced_it() {
+    let h = home();
+    let a = post_id(&h, T, &["plan one", "--as", "ana", "--kind", "ask"]);
+    let two = ["plan two", "--as", "bo", "--kind", "status", "--replaces"];
+    let b = post_id(&h, T1, &[&two[..], &[&a]].concat());
+    let heard = |args: &[&str]| {
+        let args = [&["watch", "--once", "--peek"][..], args].concat();
+        let said = room(&h, T1, &args);
+        assert!(said.contains(">plan one</post>"), "{args:?}: {said}");
+        said
+    };
+    assert!(heard(&["--as", "eli"]).contains(&format!(" overtaken_by=\"{b}\"")));
+    for passed_over in [
+        &["--as", "eli", "--ignore", "plan two"][..],
+        &["--as", "eli", "--kind", "ask"],
+        &["--as", "bo"],
+    ] {
+        let said = heard(passed_over);
+        assert!(!said.contains("overtaken_by"), "{passed_over:?}: {said}");
+    }
+}
+
+/// Eight of these are more than a reply holds, though it gives only the start of each.
+fn long() -> String {
+    "x".repeat(5_000)
+}
+
+#[test]
+fn a_reply_cut_short_marks_only_beside_the_posts_it_holds() {
+    let h = home();
+    let long = long();
+    let a = post_id(&h, T, &["plan one"]);
+    let b = post_id(&h, T, &["plan two", "--room", "both"]);
+    let c = post_id(&h, T, &["plan three", "--room", "both", "--replaces", &b]);
+    for name in ["squads", "both"] {
+        for _ in 0..8 {
+            room(&h, T1, &["post", &long, "--room", name]);
+        }
+    }
+    post_id(&h, T2, &["the last plan", "--replaces", &a]);
+    post_id(
+        &h,
+        T2,
+        &["the last plan", "--room", "both", "--replaces", &b],
+    );
+    let mut m = super::mcp::Mcp::start(&h);
+    let mut new = |name: &str| {
+        let args = serde_json::json!({"room": name, "as": "bo"});
+        let (text, err) = m.text("room_new", args);
+        assert!(!err && text.contains("more not shown"), "{text}");
+        assert!(!text.contains("the last plan"), "{text}");
+        text
+    };
+    let text = new("squads");
+    assert!(text.contains(">plan one</post>") && !text.contains("overtaken_by"));
+    // Of two that replace it, the one that is shown is named.
+    let text = new("both");
+    let mark = format!(" overtaken_by=\"{c}\">plan two</post>");
+    assert!(text.contains(&mark), "{text}");
+}
+
+/// A post written by hand can name a later one of its day.
+#[test]
+fn a_read_cut_short_marks_only_beside_the_posts_it_holds() {
+    let h = home();
+    put_plan(
+        &h,
+        26,
+        0,
+        "early",
+        &format!("id: {TWO}\nsupersedes: {ONE}\n"),
+    );
+    let long = long();
+    for _ in 0..8 {
+        room(&h, "2026-11-26T12:01:00Z", &["post", &long]);
+    }
+    put_plan(&h, 26, 3, "late", &format!("id: {ONE}\n"));
+    let mut m = super::mcp::Mcp::start(&h);
+    let (text, err) = m.text("room_read", serde_json::json!({}));
+    assert!(!err && text.contains("older not shown"), "{text}");
+    assert!(text.contains("title=\"late\"") && !text.contains("title=\"early\""));
+    assert!(!text.contains("overtaken_by"));
+    // The whole of it, in a terminal, has both.
+    let shown = room(&h, T, &["read"]);
+    assert!(shown.contains(&format!("  late\n  overtaken by {TWO}\n")));
+}
+
+#[test]
 fn a_listed_supersedes_marks_each() {
     let h = home();
     put_plan(&h, 26, 0, "one", &format!("id: {ONE}\n"));

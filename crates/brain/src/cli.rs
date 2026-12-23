@@ -1633,11 +1633,8 @@ fn search(
 /// A page's posts as lines: time, author and title, what overtook it, then the body indented. A
 /// post that overtook another on the page shows its id before its title.
 fn post_lines(page: &room::Page) -> Vec<String> {
-    let named: HashSet<&str> = page
-        .posts
-        .iter()
-        .filter_map(|p| p.read.as_ref().ok()?.overtaken_by.as_deref())
-        .collect();
+    let marks = room::overtaken(&page.posts.iter().collect::<Vec<_>>());
+    let named: HashSet<&str> = marks.values().map(String::as_str).collect();
     let mut lines = Vec::new();
     for p in &page.posts {
         match &p.read {
@@ -1658,7 +1655,7 @@ fn post_lines(page: &room::Page) -> Vec<String> {
                     m.title
                 ));
                 // Indented less than a body, which so cannot pass for it.
-                if let Some(by) = &m.overtaken_by {
+                if let Some(by) = marks.get(p.rel.as_str()) {
                     lines.push(format!("  overtaken by {by}"));
                 }
                 lines.extend(m.body.trim_end().lines().map(|l| format!("    {l}")));
