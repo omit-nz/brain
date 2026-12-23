@@ -35,7 +35,7 @@ draft_exclude='        exclude: ${{ fromJSON(github.event.pull_request.draft && 
 # shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
 meet_if="    if: \${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.meet != 'false' }}"
 # shellcheck disable=SC2016
-pkg_if="    if: \${{ !cancelled() && !github.event.pull_request.draft }}"
+pkg_if="    if: \${{ always() && !github.event.pull_request.draft }}"
 # shellcheck disable=SC2016
 windows_if="    if: \${{ !github.event.pull_request.draft }}"
 # holds <job> <line>: the job carries exactly that condition.
@@ -86,7 +86,7 @@ if section jobs pkg | grep -vxF "$pkg_if" | grep -E "^ {4,}(- )?[\"']?if[\"']? *
   exit 1
 fi
 # shellcheck disable=SC2016
-for line in '    needs: test' '      - run: test "${{ needs.test.result }}" = success'; do
+for line in '    needs: test' '    runs-on: ubuntu-24.04' '      - run: test "${{ needs.test.result }}" = success'; do
   grep -qxF "$line" <<<"$(section jobs pkg)" || { echo "pkg does not report the test matrix: $line" >&2; exit 1; }
 done
 # The package is built and installed by the macOS test entry, on every run of it: each of these steps,
@@ -97,9 +97,20 @@ built=$(section jobs test | awk '/^      - /{on=0} $0 == "      - if: matrix.os 
 for line in '        run: cargo build --locked -p brain' \
   '          scripts/build-pkg.sh "$release" 0.0.1 "$RUNNER_TEMP/brain.pkg"' \
   '          installer -pkg "$RUNNER_TEMP/brain.pkg" -target CurrentUserHomeDirectory' \
+  '          "$HOME/.local/bin/brain" --version' \
+  '          test "$("$HOME/.local/bin/brain" install-dir)" = "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"' \
   '        run: bash scripts/sign-macos.test.sh'; do
   grep -qxF "$line" <<<"$built" || { echo "the macOS test entry does not run: $line" >&2; exit 1; }
 done
+# Team sync's tests leave their own brain in target/, so the build comes before the packaging.
+if ! awk '/run: cargo build --locked -p brain$/{b=1} /scripts\/build-pkg.sh "\$release"/{exit !b}' <<<"$built"; then
+  echo "brain.pkg is packaged before brain is built again" >&2
+  exit 1
+fi
+if { section jobs test; section jobs pkg; } | grep -E "^ +(- )?[\"']?continue-on-error[\"']? *:"; then
+  echo "a failure in test or pkg would not turn its check red" >&2
+  exit 1
+fi
 # The answer reaches the condition unchanged.
 # shellcheck disable=SC2016
 if ! grep -qxF '      meet: ${{ steps.diff.outputs.meet }}' "$ci" ||
@@ -133,6 +144,14 @@ if [ -z "${CI_YML:-}" ]; then
   CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null || { echo "a long job section fails the check" >&2; exit 1; }
   # shellcheck disable=SC2016  # sed programs naming the workflow's own $BASE
   for skips in 's/^    needs: test$/    needs: wasm/' \
+    's/^        name: Build, check and install brain.pkg$/&\
+        continue-on-error: true/' \
+    's/^    needs: test$/&\
+    continue-on-error: true/' \
+    '/^          "$HOME\/.local\/bin\/brain" --version$/d' \
+    's/^          test "$("$HOME.*install-dir.*$/          true/' \
+    '/^    needs: test$/,/runs-on/s/runs-on: ubuntu-24.04/runs-on: macos-15/' \
+    '/run: cargo build --locked -p brain$/d' \
     's/= success$/!= failure/' \
     '/scripts\/build-pkg.sh/d' \
     "s/^      - if: matrix.os == 'macos-15'\$/      - if: matrix.os == 'macos-15' \&\& github.event_name == 'pull_request'/" \
@@ -146,7 +165,8 @@ if [ -z "${CI_YML:-}" ]; then
     's/{"os":"windows-2025"}/{"os":"ubuntu-24.04"}/' \
     "s/github.event.pull_request.draft \&\& '/github.event.pull_request.merged \&\& '/" \
     's/!github.event.pull_request.draft \&\& needs.changes.outputs.meet/needs.changes.outputs.meet/' \
-    's/^    if: ${{ !cancelled() \&\& !github.event.pull_request.draft }}$/    if: ${{ !cancelled() }}/' \
+    's/^    if: ${{ always() \&\& !github.event.pull_request.draft }}$/    if: ${{ !cancelled() \&\& !github.event.pull_request.draft }}/' \
+    's/^    if: ${{ always() \&\& !github.event.pull_request.draft }}$/    if: ${{ always() }}/' \
     '/^    if: ${{ !github.event.pull_request.draft }}$/d' \
     's/^  wasm:$/  extra:\
     runs-on: macos-15\

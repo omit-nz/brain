@@ -171,11 +171,11 @@ jobs:
         run: bash scripts/sign-macos.test.sh
 
   # The required check "pkg". The macOS test entry builds, installs and checks brain.pkg, so a run asks
-  # for one Mac, not two; this reports how the test matrix ended. It runs when the matrix failed, so it
-  # never passes by being skipped.
+  # for one Mac, not two; this reports how the test matrix ended. It runs however the matrix ended, cancelled
+  # too, so it never passes by being skipped.
   pkg:
     needs: test
-    if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    if: ${{ always() && !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     steps:
       - run: test "${{ needs.test.result }}" = success
