@@ -297,6 +297,9 @@ fn fold(
     for l in &unreadable {
         say_unreadable(&tx, l.file)?;
     }
+    for l in legacy {
+        say_restored(&tx, data, l.file)?;
+    }
     if !all_read {
         shut(&tx)?;
     }
@@ -1500,6 +1503,41 @@ fn say_unreadable(conn: &Connection, file: &str) -> rusqlite::Result<()> {
              folder as a file whose name starts {file}.unreadable- and upgraded the rest."
         ),
     )
+}
+
+/// What the mark of a lost record holds once its copy, of the day that follows, is in its place.
+pub(crate) const RESTORED_FROM: &str = "restored from ";
+/// What the mark of a lost record holds once no copy of it read.
+pub(crate) const RESTORED_NONE: &str = "restored none";
+
+/// Leaves the notice that `file` was lost and what was brought back, when its mark says so. A
+/// mark that says nothing is a set aside cut short, which the next start does again.
+fn say_restored(conn: &Connection, data: &Path, file: &str) -> anyhow::Result<()> {
+    let mark = data.join(files::lost(file));
+    let said = match fs::read_to_string(&mark) {
+        Ok(said) => said,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", mark.display())),
+    };
+    let kept = format!(
+        "Whatever was left of it brain kept in its data folder, as a file whose name starts \
+         {file}.unreadable-."
+    );
+    let text = if let Some(day) = said.strip_prefix(RESTORED_FROM) {
+        format!(
+            "brain lost {file}, which an earlier release wrote, and brought it back from its \
+             daily copy of {day}: what was written after that day is not in brain's record. {kept}"
+        )
+    } else if said == RESTORED_NONE {
+        format!(
+            "brain lost {file}, which an earlier release wrote, and no copy of it read, so what \
+             it held is not in brain's record. {kept}"
+        )
+    } else {
+        return Ok(());
+    };
+    say(conn, "main", store::HOURS_RESTORED, &text)?;
+    Ok(())
 }
 
 /// Leaves the notice that `file` was written since the upgrade, and kept as copy `number`.
