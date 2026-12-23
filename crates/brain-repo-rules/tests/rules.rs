@@ -1010,6 +1010,72 @@ fn only_the_daemon_grants_a_share() {
     assert_eq!(granting(&planted).len(), 4);
 }
 
+/// The files that write a `work_*` table, all but the one that may: a write anywhere else would
+/// skip the door's version check and its batch.
+fn writing_work(files: &[(PathBuf, String)]) -> Vec<String> {
+    let writes = |text: &str| {
+        // A quote or a line's trailing backslash ends no SQL word.
+        let text = text.to_lowercase().replace(['"', '`', '\\'], " ");
+        let words: Vec<&str> = text.split_whitespace().collect();
+        words.iter().enumerate().any(|(i, word)| {
+            (word.starts_with("work_") || word.contains(".work_"))
+                && matches!(
+                    &words[..i],
+                    [.., "insert" | "replace", "into"]
+                        | [.., "insert", "or", _, "into"]
+                        | [.., "update"]
+                        | [.., "update", "or", _]
+                        | [.., "delete", "from"]
+                )
+        })
+    };
+    files
+        .iter()
+        .map(|(path, text)| (path.to_string_lossy().replace('\\', "/"), text))
+        .filter(|(name, text)| !name.ends_with("crates/brain-work/src/applier.rs") && writes(text))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+#[test]
+fn only_the_work_applier_writes_work_tables() {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root().join("crates")).unwrap() {
+        let src = entry.unwrap().path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    assert!(files.len() > 20);
+    assert_eq!(writing_work(&files), Vec::<String>::new());
+    let at = |path: &str, text: &str| [(PathBuf::from(path), text.to_string())];
+    for planted in [
+        "conn.execute(\"INSERT INTO work_nodes(id) VALUES (?1)\", [id])",
+        "conn.execute(\"INSERT OR IGNORE INTO work_nodes VALUES (?1)\", [id])",
+        "conn.execute(\"REPLACE INTO work_nodes(id) VALUES (?1)\", [id])",
+        "conn.execute(\"UPDATE work_nodes SET state = 'done'\", [])",
+        "conn.execute(\"update or ignore store.work_nodes set state = 'done'\", [])",
+        "conn.execute(\"DELETE FROM work_nodes\", [])",
+        "conn.execute(\"DELETE FROM \\\n    work_clears WHERE node = ?1\", [id])",
+        "conn.execute(r#\"UPDATE \"work_nodes\" SET state = 'done'\"#, [])",
+    ] {
+        assert_eq!(
+            writing_work(&at("crates/brain-work/src/open.rs", planted)).len(),
+            1,
+            "{planted}"
+        );
+        let applier = at("crates/brain-work/src/applier.rs", planted);
+        assert_eq!(writing_work(&applier), Vec::<String>::new());
+    }
+    for fine in [
+        "conn.prepare(\"SELECT id FROM work_nodes WHERE owner = ?1\")",
+        "conn.execute(\"UPDATE notes SET size = 0\", [])",
+    ] {
+        let read = at("crates/brain-work/src/open.rs", fine);
+        assert_eq!(writing_work(&read), Vec::<String>::new(), "{fine}");
+    }
+}
+
 /// Words of building software. The work graph is for any kind of work, so its core has none.
 const SOFTWARE_WORDS: &[&str] = &["repo", "branch", "pr", "merge", "deploy", "commit"];
 
@@ -2086,6 +2152,8 @@ const TOLD: &[&str] = &[
     "work_edges",
     "work_moves",
     "work_clears",
+    "batches",
+    "changes",
 ];
 
 /// Whether a store migration does anything but add: a statement may only create, add a column,
@@ -2259,6 +2327,8 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "work_edges",
         "work_moves",
         "work_clears",
+        "batches",
+        "changes",
     ] {
         let planted = format!("UPDATE {table} SET x = 0;");
         assert!(removes_told(&planted), "{planted}");
