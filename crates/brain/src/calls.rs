@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use brain_index::activity::{self, readable};
 use brain_index::{Asker, Index};
+use brain_note::Vault;
 use brain_note::floor::floors_enabled;
 use brain_platform::dirs::Dirs;
 use brain_reflex::TRACES;
@@ -21,7 +22,9 @@ use jiff::Timestamp;
 use serde::Serializer;
 use serde_json::{Value, json};
 
+use crate::config::Config;
 use crate::import::Archive;
+use crate::room;
 
 /// The name a tool call's run goes under, among the hooks' and the memory passes'.
 const RUN: &str = "mcp";
@@ -205,6 +208,27 @@ fn listed(
             _ => false,
         })
     };
+    // A post no pass has read, a room copy or a slip is in no index: it is judged where it is,
+    // with the rooms read once, and only when a note neither holds is named.
+    let mut posts: Option<room::PostIds> = None;
+    let mut kept_back = |id: &str| -> anyhow::Result<bool> {
+        if let Some(held) = index.note_kept_from_ai(id, archive.place_of(id))? {
+            return Ok(held);
+        }
+        if posts.is_none() {
+            let vault = Vault::open(&Config::load(dirs)?.vault)?;
+            posts = Some(room::ids_open_to_models(&vault)?);
+        }
+        let posts = posts.as_ref().expect("just read");
+        let open = posts.open.get(id).copied();
+        // One no room holds is a note written since the last pass, or one long gone. Where a post
+        // or a room could not be read, it may be that post's, so only a post read open frees it.
+        Ok(if posts.whole {
+            open == Some(false)
+        } else {
+            open != Some(true)
+        })
+    };
     let mut out = Vec::new();
     for run in store.runs()?.iter().filter(|r| r.name == RUN) {
         if out.len() == n {
@@ -225,11 +249,13 @@ fn listed(
                 continue;
             }
             let response = span.response.unwrap_or_default();
-            let notes: Vec<&str> = span
-                .sources
-                .iter()
-                .filter_map(|s| s.strip_prefix("note:"))
-                .collect();
+            // A note tagged `no-ai` since, or gone with the tag, is named to the person alone.
+            let mut notes = Vec::new();
+            for id in span.sources.iter().filter_map(|s| s.strip_prefix("note:")) {
+                if reader.is_person() || !kept_back(id)? {
+                    notes.push(id);
+                }
+            }
             let mut aside = Vec::new();
             for id in &notes {
                 if archived(id)? {
@@ -285,6 +311,15 @@ mod tests {
             "id = \"f1\"\nmin_tier = \"commercial\"\n",
         );
         let vault = Vault::open(&root).unwrap();
+        create_dir_private(&dirs.config).unwrap();
+        let config = toml::to_string(&Config::new(root.clone(), "riley".into())).unwrap();
+        write_atomic(
+            &dirs.config,
+            Path::new("config.toml"),
+            config.as_bytes(),
+            Privacy::Private,
+        )
+        .unwrap();
         let now = SystemClock.now();
         crate::daemon::writer_index(&dirs, &vault, now)
             .unwrap()

@@ -42,13 +42,16 @@ impl Import {
     }
 
     fn clear(&self, extra: &[&str]) -> String {
-        self.h.run(&[&CLEAR[..], extra].concat())
+        self.h.person(&[&CLEAR[..], extra].concat())
     }
 
     /// A run with `--apply` that is expected not to succeed, or with a test hook set.
     fn apply_with(&self, hook: Option<(&str, &str)>) -> Output {
         let mut command = self.h.brain();
-        command.args(CLEAR).arg("--apply");
+        command
+            .args(CLEAR)
+            .arg("--apply")
+            .env("BRAIN_TEST_TERMINAL", "1");
         if let Some((name, value)) = hook {
             command.env(name, value);
         }
@@ -177,7 +180,7 @@ fn a_review_key_spelled_another_way_is_left() {
 fn the_days_that_would_have_written_what_is_left_are_named() {
     let i = stamped();
     // Further from every stamp than any seed reaches.
-    let said = i.h.run(&[
+    let said = i.h.person(&[
         "--now",
         NOW,
         "import",
@@ -192,7 +195,7 @@ fn the_days_that_would_have_written_what_is_left_are_named() {
 #[test]
 fn the_named_days_are_never_ahead() {
     let i = stamped();
-    let said = i.h.run(&[
+    let said = i.h.person(&[
         "--now",
         "2026-11-20T00:00:00Z",
         "import",

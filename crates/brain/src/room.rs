@@ -1,20 +1,26 @@
 //! Rooms: a room is the vault folder `rooms/<name>/` and a post is a private note in it, named by
 //! its UTC second and title so the folder lists in posting order. Each reader keeps the set of
-//! posts it has been shown in brain's data folder, never in the vault, so it never syncs.
+//! posts it has been shown in brain's data folder, never in the vault, so it never syncs. A post
+//! tagged `no-ai`, one brain cannot read, and a slip or copy of either is read, listed and counted
+//! only for the person at a terminal.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
 pub(crate) use brain_note::SLIP_OF;
-use brain_note::{COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, Split, Vault, rel_key, text_of};
+use brain_note::{
+    COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, Split, Vault, is_room_copy, kept_from_ai,
+    rel_key, text_of,
+};
 use brain_platform::fs::{
-    Lock, Privacy, create_dir_private, create_new, is_folder, is_link, write_atomic,
-    write_atomic_unsynced,
+    Lock, Privacy, create_dir_private, create_new, entries_but_files, is_folder, is_link,
+    write_atomic, write_atomic_unsynced,
 };
 use clap::ValueEnum;
 use jiff::Timestamp;
@@ -27,6 +33,108 @@ use crate::room_guard::Guard;
 use crate::slips;
 
 pub const DEFAULT_ROOM: &str = "squads";
+
+/// Whether this process answers the person at a terminal. Every other reader of a room is a model
+/// or brain's own work, so until a door says the person asks, a post tagged `no-ai` is not read,
+/// listed or counted: a door that forgets to say holds back too much, never too little.
+static FOR_THE_PERSON: AtomicBool = AtomicBool::new(false);
+
+/// From now on this process reads rooms for the person at a terminal, posts tagged `no-ai` too.
+pub fn read_as_person() {
+    FOR_THE_PERSON.store(true, Ordering::Relaxed);
+}
+
+/// Whether `post` may be shown to whoever this process answers: every post to the person, and to
+/// anyone else one that reads and is not tagged `no-ai`, nor quotes a post that is. A slip quotes
+/// its ask and a copy repeats its original, either perhaps from before a tag was written in it.
+/// Whatever brain cannot read is in doubt, held back from a model with its name.
+pub(crate) fn shown(vault: &Vault, post: &Post) -> bool {
+    FOR_THE_PERSON.load(Ordering::Relaxed) || open_to_models(vault, post)
+}
+
+pub(crate) fn open_to_models(vault: &Vault, post: &Post) -> bool {
+    let Ok(m) = &post.read else {
+        return false;
+    };
+    if m.no_ai {
+        return false;
+    }
+    if m.slip_of.is_some() {
+        // A slip ends `Post: <the ask's path>`. One that does not was changed by hand, and names
+        // no ask to judge it by.
+        return (m.body.trim_end().rsplit_once("Post: "))
+            .is_some_and(|(_, rel)| ask_open(vault, rel));
+    }
+    match &m.copy_of {
+        Some(of) => original_open(vault, &post.file, m, of),
+        None => true,
+    }
+}
+
+/// Whether `text`, the file at the vault path `rel`, is one a room read could show a model: a copy
+/// or a slip under the rooms is judged by the post it repeats, and anything else is no concern of
+/// this. The rooms folder and a room are met in any case, as a disk may fold it.
+pub(crate) fn repeats_nothing_kept(vault: &Vault, rel: &Path, text: &str) -> bool {
+    let parts: Vec<_> = (rel.components())
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect();
+    let Some((rooms, below)) = parts.split_first() else {
+        return true;
+    };
+    let rooms = rooms.to_ascii_lowercase();
+    if !is_room_copy(Path::new(&rooms), text) {
+        return true;
+    }
+    let [room, file] = below else {
+        return false;
+    };
+    let room = room.to_ascii_lowercase();
+    let post = Post {
+        read: read_post(vault, &room, file),
+        rel: rel_key(rel),
+        file: file.to_string(),
+    };
+    check_room(&room).is_ok() && open_to_models(vault, &post)
+}
+
+/// Whether the post at the vault path `rel`, an ask a slip names, reads and is not tagged.
+pub(crate) fn ask_open(vault: &Vault, rel: &str) -> bool {
+    let mut parts = rel.split('/');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(ROOMS), Some(room), Some(file), None) if check_room(room).is_ok() => {
+            read_post(vault, room, file)
+                .is_ok_and(|m| !m.no_ai && m.slip_of.is_none() && m.copy_of.is_none())
+        }
+        _ => false,
+    }
+}
+
+/// Whether the original `of` of the copy `m` in `file` reads and is not tagged: in the room the
+/// copy names, written in the same second and, unless that name was taken, under the same name. A
+/// copy or a slip is no original, since either repeats a post it is not judged by here.
+fn original_open(vault: &Vault, file: &str, m: &Message, of: &str) -> bool {
+    let (Some(room), Some(second)) = (&m.posted_in, file.get(..16)) else {
+        return false;
+    };
+    if check_room(room).is_err() {
+        return false;
+    }
+    // Whether the post `name` is open, where it is the original.
+    let judged = |name: &str| {
+        (read_post(vault, room, name).ok())
+            .filter(|o| o.id == *of)
+            .map(|o| !o.no_ai && o.copy_of.is_none() && o.slip_of.is_none())
+    };
+    if let Some(open) = judged(file) {
+        return open;
+    }
+    let Ok(names) = post_names(vault, room) else {
+        return false;
+    };
+    (names.iter())
+        .filter(|n| n.starts_with(second) && *n != file)
+        .any(|n| judged(n) == Some(true))
+}
 pub(crate) const ROOMS: &str = "rooms";
 /// Where each reader of a room keeps its lock, its watch mark and its last-read stamp.
 pub(crate) const READERS: &str = "room-readers";
@@ -282,7 +390,12 @@ fn open_askers(
         return Vec::new();
     };
     let mut askers: Vec<(String, String)> = Vec::new();
-    for message in posts.into_iter().filter_map(|p| p.read.ok()) {
+    // An ask this process may not show asks it nothing: a reply copied to its asker would say
+    // that it was there.
+    for message in (posts.into_iter())
+        .filter(|p| shown(vault, p))
+        .filter_map(|p| p.read.ok())
+    {
         let asker = asks::name(&message.author);
         let line = asks::first_line(&message.body).unwrap_or_default();
         let (stamp, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
@@ -553,6 +666,8 @@ pub struct Message {
     pub slip_of: Option<(String, String)>,
     /// The kind the post was given, if it names one this release knows.
     pub kind: Option<Kind>,
+    /// Tagged `no-ai`, as `kept_from_ai` reads it: the post reaches no model.
+    pub no_ai: bool,
     /// For a post that was held for a time, and its copies: the held post's id.
     pub scheduled_id: Option<String>,
 }
@@ -624,6 +739,7 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
         posted_in: Some(get(POSTED_IN)).filter(|r| !r.is_empty()),
         slip_of: Some((get(SLIP_OF), get(OWES))).filter(|(s, _)| !s.is_empty()),
         kind: Kind::named(&get(Kind::KEY)),
+        no_ai: kept_from_ai(&split),
         scheduled_id: Some(get(crate::scheduled::SCHEDULED_ID)).filter(|s| !s.is_empty()),
     })
 }
@@ -754,8 +870,8 @@ pub(crate) fn peek_new(
     Ok(page_of(vault, room, &names, skip, keep))
 }
 
-/// The posts among `names` that `skip` does not name and `keep` wants, oldest first, at most
-/// `PAGE`.
+/// The posts among `names` that `skip` does not name, this process may show and `keep` wants,
+/// oldest first, at most `PAGE`.
 fn page_of(
     vault: &Vault,
     room: &str,
@@ -771,7 +887,8 @@ fn page_of(
             rel: rel_key(&folder(room).join(file)),
             file: file.clone(),
         })
-        .filter(|p| keep(p))
+        // `keep` sees every post first: a watch learns from it which are still being written.
+        .filter(|p| keep(p) && shown(vault, p))
         .collect();
     let more = posts.len().saturating_sub(PAGE);
     posts.truncate(PAGE);
@@ -859,8 +976,8 @@ pub(crate) fn posts_since(vault: &Vault, room: &str, from: Timestamp) -> anyhow:
         .collect())
 }
 
-/// The last `last` posts in `room`, oldest of them first, whoever has been shown them: no
-/// reader's seen set is read or written, so a read takes nothing from `new`.
+/// The last `last` posts in `room` this process may show, oldest of them first, whoever has been
+/// shown them: no reader's seen set is read or written, so a read takes nothing from `new`.
 pub fn read_last(vault: &Vault, room: &str, last: usize) -> anyhow::Result<Page> {
     check_room(room)?;
     anyhow::ensure!(
@@ -868,16 +985,22 @@ pub fn read_last(vault: &Vault, room: &str, last: usize) -> anyhow::Result<Page>
         "last is a number of posts, 1 to {PAGE}"
     );
     let names = post_names(vault, room)?;
-    let more = names.len().saturating_sub(last);
-    let posts = names
-        .iter()
-        .skip(more)
-        .map(|file| Post {
-            read: read_post(vault, room, file),
-            rel: rel_key(&folder(room).join(file)),
-            file: file.clone(),
-        })
+    let read = |file: &String| Post {
+        read: read_post(vault, room, file),
+        rel: rel_key(&folder(room).join(file)),
+        file: file.clone(),
+    };
+    // The person's read takes only the posts it shows; anyone else's reads them all, so neither
+    // the page nor the count of the rest names a post it may not be shown.
+    let from = match FOR_THE_PERSON.load(Ordering::Relaxed) {
+        true => names.len().saturating_sub(last),
+        false => 0,
+    };
+    let mut posts: Vec<Post> = (names[from..].iter().map(read))
+        .filter(|p| shown(vault, p))
         .collect();
+    let more = from + posts.len().saturating_sub(last);
+    posts.drain(..posts.len().saturating_sub(last));
     Ok(Page { posts, more })
 }
 
@@ -958,15 +1081,83 @@ fn named(vault: &Vault) -> anyhow::Result<Vec<(String, PathBuf)>> {
     Ok(names)
 }
 
-/// Every room, by name; a folder whose name is not a room name is not a room.
+/// Every room, by name; a folder whose name is not a room name is not a room. A post this
+/// process may not show is neither counted nor dated.
 pub fn list(vault: &Vault) -> anyhow::Result<Vec<RoomInfo>> {
     let info = |name: String| {
         let posts = post_names(vault, &name)
-            .map(|names| (names.len(), names.last().and_then(|n| time_of(n))))
+            .map(|mut names| {
+                if !FOR_THE_PERSON.load(Ordering::Relaxed) {
+                    // A copy is judged by its original, found by the copy's own file name.
+                    names.retain(|file| {
+                        shown(
+                            vault,
+                            &Post {
+                                read: read_post(vault, &name, file),
+                                rel: rel_key(&folder(&name).join(file)),
+                                file: file.clone(),
+                            },
+                        )
+                    });
+                }
+                (names.len(), names.last().and_then(|n| time_of(n)))
+            })
             .map_err(|e| format!("{e:#}"));
         RoomInfo { name, posts }
     };
     Ok(room_names(vault)?.into_iter().map(info).collect())
+}
+
+/// The posts of every room by id, each id with whether a model may be shown it: an id two posts
+/// hold is open only where both are.
+pub(crate) struct PostIds {
+    pub open: HashMap<String, bool>,
+    /// Whether every room was listed, every post read, none was a link, which no room reads, and
+    /// every post kept from models said its id. Where one was not or did not, an id this does not
+    /// hold may be that post's, which may say `no-ai`.
+    pub whole: bool,
+}
+
+/// Every post's id in every room, as `PostIds` holds them.
+pub(crate) fn ids_open_to_models(vault: &Vault) -> anyhow::Result<PostIds> {
+    let mut out: HashMap<String, bool> = HashMap::new();
+    let mut whole = true;
+    for (room, at) in named(vault)? {
+        if is_link(&at) {
+            whole = false;
+            continue;
+        }
+        if !is_folder(&at) {
+            continue;
+        }
+        let Ok(names) = post_names(vault, &room) else {
+            whole = false;
+            continue;
+        };
+        whole &= entries_but_files(&at).is_ok_and(|odd| !odd.iter().any(|at| is_link(at)));
+        for file in names {
+            let post = Post {
+                read: read_post(vault, &room, &file),
+                rel: rel_key(&folder(&room).join(&file)),
+                file,
+            };
+            let Ok(m) = &post.read else {
+                whole = false;
+                continue;
+            };
+            let open = open_to_models(vault, &post);
+            if m.id.is_empty() {
+                // A post kept from models that says no id may be one a reply named before its
+                // frontmatter was taken away: any id may be its.
+                whole &= open;
+                continue;
+            }
+            out.entry(m.id.clone())
+                .and_modify(|held| *held &= open)
+                .or_insert(open);
+        }
+    }
+    Ok(PostIds { open: out, whole })
 }
 
 /// Every room's name, without listing what any room holds.

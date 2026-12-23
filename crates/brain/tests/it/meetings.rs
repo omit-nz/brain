@@ -384,6 +384,14 @@ fn opener(h: &Home) -> (PathBuf, PathBuf) {
     (script, got)
 }
 
+/// `brain meetings` for the person at a terminal, whom alone a held meeting is shown.
+fn listed(h: &Home) -> String {
+    let mut c = h.command();
+    c.arg("meetings");
+    super::at_terminal(c)
+}
+
+/// `brain meetings open args` for the person at a terminal.
 fn open(h: &Home, args: &[&str]) -> (Output, Vec<String>) {
     let (script, got) = opener(h);
     let out = h
@@ -391,6 +399,7 @@ fn open(h: &Home, args: &[&str]) -> (Output, Vec<String>) {
         .args(["meetings", "open"])
         .args(args)
         .env("BRAIN_OPEN", script)
+        .env("BRAIN_TEST_TERMINAL", "1")
         .output()
         .unwrap();
     let argv = fs::read_to_string(got)
@@ -406,7 +415,7 @@ fn meetings_lists_both_places_newest_first() {
     note(&held(&h), "2026-12-02-1400-meeting-2.md", 4);
     note(&held(&h), "not-a-meeting.md", 9);
     assert_eq!(
-        h.run(&["meetings"]),
+        listed(&h),
         "1  2026-12-03 09:30  12 min\n2  2026-12-02 14:00  4 min\n3  2026-12-02 14:00  3 min\n"
     );
 }
@@ -419,10 +428,10 @@ fn with_none_meetings_says_so() {
 #[test]
 fn meetings_print_no_name_and_no_text() {
     let (h, ..) = two();
-    let listed = h.run(&["meetings"]);
+    let names = listed(&h);
     let (out, _) = open(&h, &["2"]);
     ran(&out);
-    for text in [listed, said(&out)] {
+    for text in [names, said(&out)] {
         for secret in ["Zebedee", "quokkaphrase", "meeting.md"] {
             assert!(!text.contains(secret), "{text}");
         }

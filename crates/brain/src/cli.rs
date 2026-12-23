@@ -7,9 +7,11 @@ use brain_index::activity::{Activity, Reported, readable};
 use brain_index::infer::{self, InferBusy, InferClient};
 use brain_index::rerank::{self, Reranker};
 use brain_index::store::{self, Updating};
-use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, Unresolved, embed, is_gap};
+use brain_index::{
+    Index, NOTHING_SHARED, OtherVault, Query, Scope, Scores, Unresolved, embed, is_gap,
+};
 use brain_note::floor::floors_enabled;
-use brain_note::{Kind, Vault};
+use brain_note::{Kind, Split, Vault, kept_from_ai};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, wait_at_gate};
@@ -882,6 +884,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 title: title.as_deref(),
                 kind: kind.map(Kind::from),
                 corrects: None,
+                no_ai: false,
             };
             let days = config.review_days();
             let w = capture::write(&vault, &config.me, clock.today(), days, &c)?;
@@ -917,14 +920,27 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             println!("{}", terminal(&said));
             Ok(())
         }
-        Command::Room { action } => room_cmd(dirs, &*clock, action),
+        Command::Room { action } => {
+            let person = asker().is_person();
+            if person {
+                room::read_as_person();
+            }
+            room_cmd(dirs, &*clock, action, person)
+        }
         Command::Listen => crate::push::listen(
             dirs,
             &*clock,
             flag.as_deref(),
             &mut std::io::stdout().lock(),
         ),
-        Command::UnreadAsks { json, action } => slips_cmd(dirs, &*clock, json, action, &asker()),
+        Command::UnreadAsks { json, action } => {
+            // A case quotes the posts round its ask, which only the person reads all of.
+            let asker = asker();
+            if asker.is_person() {
+                room::read_as_person();
+            }
+            slips_cmd(dirs, &*clock, json, action, &asker)
+        }
         Command::Clients { action } => {
             Config::admit(dirs, &asker(), FloorsConfig::clients, clients_cmd::CLOSED)?;
             let hours = brain_hours::Hours::open(&dirs.data)?;
@@ -963,8 +979,9 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Usage { action } => match action {
             // What was sent counts the notes due under every floor.
             None => {
-                callers::need_every_floor(dirs, &asker(), None)?;
-                usage::show(dirs, clock.today())
+                let asker = asker();
+                callers::need_every_floor(dirs, &asker, None)?;
+                usage::show(dirs, clock.today(), asker.is_person())
             }
             Some(UsageAction::On) => usage::set(dirs, &*clock, true),
             Some(UsageAction::Off) => usage::set(dirs, &*clock, false),
@@ -976,7 +993,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 Ok(())
             }
         },
-        Command::Memory { action } => memory_cmd(dirs, &*clock, action, &asker()),
+        Command::Memory { action } => {
+            // No error of a pass names a file: one it cannot copy is passed over, and what it
+            // passed over is said to the person alone.
+            memory_cmd(dirs, &*clock, action, &asker())
+        }
         Command::Transcripts { action } => sessions::command(dirs, clock.now(), action),
         Command::Due { all, within, json } => due(dirs, &*clock, within, all, json, asking),
         Command::Mcp {
@@ -1075,20 +1096,27 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 ImportFrom::LearningLoop(args) => args.memory.as_deref(),
                 _ => None,
             };
-            callers::need_every_floor(dirs, &asker(), memories)?;
-            match from {
-                ImportFrom::LearningLoop(args) => import_learning_loop(dirs, clock.today(), args),
+            let asker = asker();
+            callers::need_every_floor(dirs, &asker, memories)?;
+            let person = asker.is_person();
+            let done = match from {
+                ImportFrom::LearningLoop(args) => {
+                    import_learning_loop(dirs, clock.today(), args, person)
+                }
                 ImportFrom::Chatgpt(a) => {
-                    provider_import(dirs, import::provider::Provider::ChatGpt, &a)
+                    provider_import(dirs, import::provider::Provider::ChatGpt, &a, person)
                 }
                 ImportFrom::Claude(a) => {
-                    provider_import(dirs, import::provider::Provider::Claude, &a)
+                    provider_import(dirs, import::provider::Provider::Claude, &a, person)
                 }
                 ImportFrom::Gemini(a) => {
-                    provider_import(dirs, import::provider::Provider::Gemini, &a)
+                    provider_import(dirs, import::provider::Provider::Gemini, &a, person)
                 }
-                ImportFrom::ClearReviewDates(args) => clear_review_dates(dirs, clock.today(), args),
-            }
+                ImportFrom::ClearReviewDates(args) => {
+                    clear_review_dates(dirs, clock.today(), args, person)
+                }
+            };
+            done.map_err(|e| named_to_person(e, person))
         }
         Command::Inbox { action } => {
             let vault = Vault::open(&Config::load(dirs)?.vault)?;
@@ -1107,6 +1135,15 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+/// An import's error as said to whoever ran it: one that names a file, which may say `no-ai`, is
+/// said whole to the person alone.
+fn named_to_person(e: anyhow::Error, person: bool) -> anyhow::Error {
+    if person || e.downcast_ref::<import::AtFile>().is_none() {
+        return e;
+    }
+    anyhow::anyhow!("a file could not be read or written; run it at your terminal to see which")
 }
 
 fn memory_cmd(
@@ -1136,6 +1173,7 @@ fn memory_cmd(
                 TrimAction::Off => memory_trim::off(dirs)?,
                 TrimAction::Undo => memory_trim::undo(dirs)?,
             };
+            // It names projects and counts lines of an index, one tagged `no-ai` too.
             if asker.is_person() {
                 println!("{}", terminal(&said));
             } else {
@@ -1176,7 +1214,8 @@ fn memory_cmd(
             .iter()
             .map(|(k, why)| format!("skipped: {k}: {why}")),
     );
-    // Each line names a project, and a count says how much is in one.
+    // Each line names a project or a copy, one tagged `no-ai` too, and a count says how much is
+    // in one.
     if !asker.is_person() {
         lines = vec![
             "brain made a pass over your auto-memory; what it did is said only at your terminal"
@@ -1284,7 +1323,8 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock, asking: Option<&str>) -> anyhow::Resu
         );
         return Ok(());
     };
-    // What a pass counts takes in notes under every floor, so only the person is told.
+    // What a pass counts takes in notes under every floor and tagged `no-ai`, so only the person
+    // is told.
     let person = callers::resolve(&dirs.data, asking, callers::at_terminal()).is_person();
     let tell = |line: String| {
         if person {
@@ -1358,7 +1398,8 @@ fn misses_cmd(
         None => {
             let mut misses = a.misses()?;
             misses.retain(|m| readable(m.by.as_ref(), &by));
-            // A miss may quote a note: only the person reads the words, others a count.
+            // A miss may quote a note, one under a floor or tagged `no-ai` too, in words no door
+            // can judge: only the person reads them, others a count.
             if !by.is_person() {
                 let n = misses.len();
                 if as_json {
@@ -1472,13 +1513,13 @@ fn slips_cmd(
     let a = activity(dirs)?;
     // What a caller reads of a slip is judged by its post, as of any note.
     let sight = Sight::of(&dirs.data, asker, &vault.root);
-    let may_read = |s: &brain_index::activity::Slip| slips::may_read(&sight, asker, s);
+    let may_read = |s: &brain_index::activity::Slip| slips::may_read(&vault, &sight, asker, s);
     match action {
         None => {
             let mut slips = a.slips()?;
             slips.retain(|s| may_read(s));
             // A slip quotes a post: only the person reads the words, others a count.
-            if !asker.is_person() {
+            if !asker.meets_every_floor() {
                 let counted = plural(slips.len(), "unread ask");
                 if !as_json {
                     println!("{}", sight.none(&counted));
@@ -1536,7 +1577,7 @@ fn slips_cmd(
             println!("{}", callers::recorded(asker, format!("unread ask {n}")));
         }
         Some(SlipsAction::Cases { into }) => {
-            if !asker.is_person() {
+            if !asker.meets_every_floor() {
                 let n = a.slips()?.iter().filter(|s| may_read(s)).count();
                 let counted = format!(
                     "{}; the cases hold what was asked, which is for the person at a terminal",
@@ -1552,7 +1593,7 @@ fn slips_cmd(
                 },
                 None => String::new(),
             };
-            let cases = slips::cases(&a, &vault, &dirs.data, &held)?;
+            let cases = slips::cases(&a, &vault, &dirs.data, &held, may_read)?;
             match into {
                 Some(path) => {
                     misses::append(&path, &held, &cases)?;
@@ -1573,7 +1614,7 @@ fn slips_cmd(
             };
             let n = slips::tick(&dirs.data, &vault, &config, clock.now(), &tell)?;
             // How many were due is counted over every floor, so only the person is told.
-            if asker.is_person() {
+            if asker.meets_every_floor() {
                 println!("{} posted", plural(n, "unread ask"));
             } else {
                 println!("the unread asks due now were raised");
@@ -1596,7 +1637,7 @@ fn list_gaps(
     let month = clock.now() - jiff::SignedDuration::from_hours(30 * 24);
     let filled = a.filled_since(month, asker)?;
     // A question may name a folder or a client: only the person reads the words, others a count.
-    if !asker.is_person() {
+    if !asker.meets_every_floor() {
         if as_json {
             let v = json!({ "open": open.len(), "filled_last_30_days": filled });
             println!("{}", serde_json::to_string_pretty(&v)?);
@@ -1604,6 +1645,14 @@ fn list_gaps(
             println!("{} open; {filled} filled in the last 30 days", open.len());
         }
         return Ok(());
+    }
+    // A gap's area is the folder of the note nearest its question when it was asked. The person
+    // is shown notes tagged `no-ai`, and a tool's rows are kept as the person's, so the area is
+    // the person's alone.
+    if !asker.is_person() {
+        for g in &mut open {
+            g.area = None;
+        }
     }
     if as_json {
         let rows: Vec<_> = open
@@ -1863,15 +1912,20 @@ fn post_text(text: Option<String>) -> anyhow::Result<String> {
     Ok(t.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(t))
 }
 
-fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Result<()> {
+fn room_cmd(
+    dirs: &Dirs,
+    clock: &dyn Clock,
+    action: RoomAction,
+    person: bool,
+) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     // Held posts live in the data folder, so they can be listed while the vault is away.
     match &action {
         RoomAction::Scheduled { room, json } => {
-            return list_scheduled(dirs, &config, room.as_deref(), *json);
+            return list_scheduled(dirs, &config, room.as_deref(), *json, person);
         }
         RoomAction::Cancel { id } => {
-            scheduled::cancel(&dirs.data, &config.vault, id)?;
+            scheduled::cancel(&dirs.data, &config.vault, id, person)?;
             println!("cancelled {}", terminal(id));
             return Ok(());
         }
@@ -2054,6 +2108,7 @@ fn list_scheduled(
     config: &Config,
     room: Option<&str>,
     as_json: bool,
+    person: bool,
 ) -> anyhow::Result<()> {
     let tz = jiff::tz::TimeZone::system();
     // The vault a daemon would post into now.
@@ -2074,6 +2129,9 @@ fn list_scheduled(
     let mut lines = Vec::new();
     for entry in all {
         match entry {
+            // A held post that says `no-ai`, or one that cannot be read, is the person's alone.
+            Ok(h) if !person && h.kept_from_ai() => {}
+            Err(_) if !person => {}
             Ok(h) if room.is_none_or(|r| r == h.room) => {
                 let state = state(&h);
                 let title = h
@@ -2119,7 +2177,7 @@ fn list_scheduled(
 fn list_calls(dirs: &Dirs, last: u32, as_json: bool, asker: &callers::Asker) -> anyhow::Result<()> {
     let calls = calls::last(dirs, usize::try_from(last)?, asker)?;
     // What was asked and which notes came back are the person's: others get how many, per tool.
-    if !asker.is_person() {
+    if !asker.meets_every_floor() {
         let mut per_tool = BTreeMap::new();
         for call in &calls {
             *per_tool
@@ -2257,19 +2315,74 @@ fn due(
 fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
-    // Who asks and what they read, once for the whole answer.
+    // Who asks, read once for the whole answer.
     let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
-    let (idx, resolved) = match reader_for(dirs, &config, &asker) {
-        Ok(idx) => {
-            let resolved = idx.resolve(target, clock.today());
-            (Some(idx), resolved)
+    let person = asker.is_person();
+    let sight = Sight::of(&dirs.data, &asker, &config.vault);
+    // The words of the file at `path`, or none where the asker may not have them: for anyone but
+    // the person that is also a file brain cannot read out, since saying so names it. The bytes
+    // read out are what is judged: a tag written since the index last read the file, at the same
+    // size and time, is met here. A room's copy or slip is judged by the post it repeats too.
+    let read_out = |path: &str| -> anyhow::Result<Option<String>> {
+        let path = Path::new(path);
+        match vault.read(path) {
+            Ok(text) => {
+                let may = person
+                    || !kept_from_ai(&Split::parse(&text))
+                        && sight.shows(&vault, path)
+                        && room::repeats_nothing_kept(&vault, path, &text);
+                Ok(may.then_some(text))
+            }
+            Err(why) if person => anyhow::bail!("cannot show {}: {why:?}", path.display()),
+            Err(_) => Ok(None),
         }
-        Err(e) => (None, Err(e)),
     };
-    let path = match resolved {
-        Ok(noted) => noted.path,
-        // The person is also shown a file they name that the index does not hold, or cannot yet.
-        // Anyone else reads only what the index shows them.
+    let found = reader_for(dirs, &config, &asker).and_then(|idx| {
+        // Notes the index answers with that the asker may not read now: the name is asked again
+        // as though they were not there.
+        let mut refused = Vec::new();
+        loop {
+            let noted = idx.resolve_without(target, clock.today(), &refused)?;
+            if let Some(text) = read_out(&noted.path)? {
+                return Ok(text);
+            }
+            refused.push(noted.path);
+        }
+    });
+    // Only a failure to read the index is hidden: for anyone but the person it answers as a name
+    // no note has. Its near list is empty by design, since a model that cannot read the index is
+    // told nothing of the vault. What names no note passes as it is: a miss, an index of another
+    // vault, one a newer brain wrote, and an index that is being made or brought up to date or is
+    // busy, which are states to ask again in. A record whose file is not there (`Updating::gone`)
+    // while no writer makes one is a failure, and is hidden.
+    let plain = |e: anyhow::Error| -> anyhow::Error {
+        let updating = e
+            .downcast_ref::<Updating>()
+            .is_some_and(|u| !u.gone || crate::out::writer_at_work(dirs));
+        let busy = e.chain().any(|c| {
+            c.downcast_ref::<rusqlite::Error>()
+                .is_some_and(|r| r.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy))
+        });
+        if person
+            || updating
+            || busy
+            || e.downcast_ref::<Unresolved>().is_some()
+            || (e.chain()).any(|c| c.is::<OtherVault>() || c.is::<brain_index::db::Newer>())
+        {
+            return e;
+        }
+        Unresolved {
+            target: target.to_string(),
+            same: Vec::new(),
+            near: Vec::new(),
+        }
+        .into()
+    };
+    let text = match found {
+        Ok(text) => text,
+        // Whoever meets every floor is also shown a file they name that the index does not hold,
+        // or cannot yet, judged by its bytes. Anyone else reads only what the index shows. What
+        // the asker may not read answers as the miss, so a tagged file is not told from no file.
         Err(e) => {
             // A title two notes have is a name already taken, whatever file is called it.
             if e.downcast_ref::<Unresolved>()
@@ -2278,23 +2391,15 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
                 return Err(e);
             }
             let file = vault.root.join(target).symlink_metadata();
-            if !asker.is_person() || !file.is_ok_and(|m| !m.is_dir()) {
-                return Err(e);
+            if !asker.meets_every_floor() || !file.is_ok_and(|m| !m.is_dir()) {
+                return Err(plain(e));
             }
-            target.to_string()
+            match read_out(target)? {
+                Some(text) => text,
+                None => return Err(plain(e)),
+            }
         }
     };
-    // A name the index answered, for a file that may not be read out: the miss a name no note has
-    // gets, with that note left out of the near ones.
-    if let Some(idx) = idx.filter(|_| !asker.is_person()) {
-        let missed = idx.missed(target, &path)?;
-        if !Sight::Index(Box::new(idx)).shows(&vault, Path::new(&path)) {
-            return Err(missed.into());
-        }
-    }
-    let text = vault
-        .read(Path::new(&path))
-        .map_err(|why| anyhow::anyhow!("cannot show {path}: {why:?}"))?;
     print!("{}", terminal(&text));
     Ok(())
 }
@@ -2573,7 +2678,8 @@ fn status(
     let models = infer::status(&dirs.data);
     // `None` for a count its records cannot say.
     let (mut behind, mut archived, mut unread) = (Some(0), Some(0), Vec::new());
-    // These counts take in copies under every floor, so only the person is told them.
+    // These counts take in copies under every floor and copies tagged `no-ai`, so only the
+    // person is told them.
     if !asker.is_person() {
         (behind, archived) = (None, None);
     } else if let Ok(vault) = Vault::open(&config.vault) {
@@ -2636,7 +2742,7 @@ fn status(
         &dirs.data,
         &config.vault,
         &config.session.indexes,
-        asker.is_person(),
+        asker.meets_every_floor(),
     )?;
     if as_json {
         let mut v = json!({
@@ -2758,7 +2864,7 @@ fn status(
         Err(e) => lines.push(sessions::unreadable(e)),
     }
     // Both name folders, rooms and lists as they are configured.
-    if asker.is_person() {
+    if asker.meets_every_floor() {
         lines.extend(config.out_of_bounds());
         lines.extend(config.guard.status());
     }
@@ -2801,14 +2907,22 @@ fn provider_import(
     dirs: &Dirs,
     provider: import::provider::Provider,
     a: &ProviderImport,
+    person: bool,
 ) -> anyhow::Result<()> {
-    import::provider::run(dirs, provider, a.file.as_deref(), a.memory.as_deref())
+    import::provider::run(
+        dirs,
+        provider,
+        a.file.as_deref(),
+        a.memory.as_deref(),
+        person,
+    )
 }
 
 fn import_learning_loop(
     dirs: &Dirs,
     today: jiff::civil::Date,
     a: LearningLoop,
+    person: bool,
 ) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let dst = Vault::open(&config.vault)?;
@@ -2875,30 +2989,38 @@ fn import_learning_loop(
             }
         }
     };
+    // A source that says `no-ai` or may, read where it is, and a copy in the vault that says it,
+    // are named and counted to the person alone.
+    let named =
+        |k: &str| person || !(plan.held.contains(k) || brain_index::file_tagged(&dst.root.join(k)));
+    let counted = |keys: &[String]| keys.iter().filter(|k| named(k)).count();
+    let conflicts: Vec<_> = plan.conflicts.iter().filter(|p| named(p)).collect();
+    // A skipped file's key is no place in the vault: its source alone is judged.
+    let skipped: Vec<_> = plan
+        .skipped
+        .iter()
+        .filter(|(k, _)| person || !plan.held_skips.contains(k))
+        .collect();
     let mut lines = vec![format!(
         "{} new, {} updated, {} unchanged, {}, {} skipped{}",
-        plan.new.len(),
-        plan.updated.len(),
-        plan.unchanged,
-        plural(plan.conflicts.len(), "conflict"),
-        plan.skipped.len(),
+        counted(&plan.new),
+        counted(&plan.updated),
+        counted(&plan.unchanged),
+        plural(conflicts.len(), "conflict"),
+        skipped.len(),
         if a.dry_run {
             " (dry run: nothing written)"
         } else {
             ""
         }
     )];
-    if !plan.conflicts.is_empty() {
+    if !conflicts.is_empty() {
         lines.push("changed on both sides, left as they are:".into());
-        lines.extend(plan.conflicts.iter().map(|p| format!("  {p}")));
+        lines.extend(conflicts.iter().map(|p| format!("  {p}")));
     }
-    if !plan.skipped.is_empty() {
+    if !skipped.is_empty() {
         lines.push("skipped:".into());
-        lines.extend(
-            plan.skipped
-                .iter()
-                .map(|(k, why)| format!("  {k}: {why:?}")),
-        );
+        lines.extend(skipped.iter().map(|(k, why)| format!("  {k}: {why:?}")));
     }
     println!("{}\n", terminal(&lines.join("\n")));
     if a.dry_run {
@@ -2924,7 +3046,7 @@ fn import_learning_loop(
     }
     println!(
         "{}",
-        terminal(&import::report(&dst, today, &plan.scope).to_string())
+        terminal(&import::report(&dst, today, &plan.scope, person).to_string())
     );
     Ok(())
 }
@@ -2954,10 +3076,13 @@ fn listed(lines: &mut Vec<String>, heading: &str, paths: Vec<String>) {
     lines.extend(paths.iter().map(|p| format!("  {p}")));
 }
 
+/// Clears the review dates an import wrote. What it found is counted over every note, one tagged
+/// `no-ai` too, so only the person is told what or how many; anyone else that it ran.
 fn clear_review_dates(
     dirs: &Dirs,
     today: jiff::civil::Date,
     a: ClearReviewDates,
+    person: bool,
 ) -> anyhow::Result<()> {
     if let Some(day) = a.imported_on.iter().find(|day| **day > today) {
         anyhow::bail!("{day} is still to come, so no import ran on it; nothing changed");
@@ -2991,10 +3116,12 @@ fn clear_review_dates(
     let mut done: Vec<String> = plan.changes.iter().map(|c| c.path()).collect();
     let (mut left, mut stopped, mut indexed) = (Vec::new(), Ok(()), Ok(()));
     if a.apply {
-        println!(
-            "clearing {}; if this is interrupted, run the same command again",
-            plural(plan.changes.len(), "review date")
-        );
+        if person {
+            println!(
+                "clearing {}; if this is interrupted, run the same command again",
+                plural(plan.changes.len(), "review date")
+            );
+        }
         let out = import::write_over(
             &vault,
             &of,
@@ -3072,11 +3199,28 @@ fn clear_review_dates(
             "the index could not be updated either; run `brain index`: {e:#}"
         ));
     }
+    if !person {
+        lines = vec![if a.apply && (stopped.is_err() || undone > 0) {
+            "the clearing did not finish; what it left is said only at your terminal"
+        } else if a.apply {
+            "the review dates an import wrote are cleared; what and how many is said only at your \
+             terminal"
+        } else {
+            "nothing written; what would be cleared is said only at your terminal"
+        }
+        .to_string()];
+    }
     println!("{}", terminal(&lines.join("\n")));
     stopped.context("the clearing stopped; run the same command again")?;
     indexed
         .context("the notes are written but the index could not be updated; run `brain index`")?;
-    anyhow::ensure!(undone == 0, "{} left undone", plural(undone, "note"));
+    if person {
+        anyhow::ensure!(undone == 0, "{} left undone", plural(undone, "note"));
+    }
+    anyhow::ensure!(
+        undone == 0,
+        "some notes were left undone; run it at your terminal to see which"
+    );
     Ok(())
 }
 

@@ -3,10 +3,11 @@
 
 use std::path::PathBuf;
 
-use brain_note::{Frontmatter, Kind, Split};
+use brain_note::{Frontmatter, Kind, Split, kept_from_ai};
 use sha2::{Digest, Sha256};
 
 use super::{Conversation, Provider, Who};
+use crate::import::NO_AI;
 
 /// Under the note size brain reads (2 MiB), with room for the head.
 const PART_BYTES: usize = 1_500_000;
@@ -19,6 +20,9 @@ pub(super) const MADE: &str = "import_hash";
 pub struct Rendered {
     pub rel: PathBuf,
     pub text: String,
+    /// The file name, without `.md`, a conversation's first part has; its other parts add `-<n>`.
+    /// None for a note that is no conversation.
+    pub stem: Option<String>,
 }
 
 pub(super) fn sha(bytes: &[u8]) -> String {
@@ -129,6 +133,8 @@ fn conversation_in_parts(
         };
         turns.push_str(&format!("**{who}**\n\n{}\n\n", m.text.trim()));
     }
+    // Judged as one note, so a tag in any part says the same for every part cut from it.
+    let tagged = kept_from_ai(&Split::parse(&format!("# {title}\n\n{turns}")));
     let parts = pieces(&turns, max);
     let count = parts.len();
     parts
@@ -153,6 +159,7 @@ fn conversation_in_parts(
             if let Some(d) = updated.as_deref() {
                 fields.push(("modified", d));
             }
+            fields.extend(tagged.then_some(NO_AI));
             let body = if n == 1 {
                 format!("# {shown}\n\n{part}")
             } else {
@@ -168,13 +175,15 @@ fn conversation_in_parts(
                     .join(provider.slug())
                     .join(format!("{file}.md")),
                 text: note(&id, &fields, me, &body)?,
+                stem: Some(name.clone()),
             })
         })
         .collect()
 }
 
 /// The note for the memories and custom instructions a person copied from `provider`'s settings,
-/// as they pasted them.
+/// as they pasted them. Its frontmatter is only words in the note, so a `no-ai` there, or one that
+/// cannot be told, is written into the note's own.
 pub fn memory(provider: Provider, pasted: &str, me: &str) -> anyhow::Result<Rendered> {
     let title = format!("{} memory and instructions", provider.assistant());
     let body = format!(
@@ -183,20 +192,18 @@ pub fn memory(provider: Provider, pasted: &str, me: &str) -> anyhow::Result<Rend
         pasted.trim()
     );
     let id = id_of(&format!("{}\0memory", provider.slug()));
+    let mut fields = vec![
+        ("title", title.as_str()),
+        ("kind", Kind::Knowledge.as_str()),
+        ("source", provider.slug()),
+    ];
+    fields.extend(kept_from_ai(&Split::parse(pasted.trim())).then_some(NO_AI));
     Ok(Rendered {
         rel: PathBuf::from("ai-history")
             .join(provider.slug())
             .join(format!("{}-memory.md", provider.slug())),
-        text: note(
-            &id,
-            &[
-                ("title", &title),
-                ("kind", Kind::Knowledge.as_str()),
-                ("source", provider.slug()),
-            ],
-            me,
-            &body,
-        )?,
+        text: note(&id, &fields, me, &body)?,
+        stem: None,
     })
 }
 

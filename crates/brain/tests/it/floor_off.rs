@@ -146,8 +146,15 @@ fn with_the_surface_off_the_side_stores_answer_a_shell_in_full() {
     let (tutorial, _) = m.text("tutorial", json!({"step": 4}));
     assert!(tutorial.contains("In the inbox: 1."), "{tutorial}");
     assert!(h.run(&["gaps"]).contains("zebrafinch"));
-    assert!(h.run(&["misses"]).contains("quokkaclientquery"));
-    assert!(h.run(&["misses", "cases"]).contains("quokkaclientquery"));
+    // A miss may quote a note tagged `no-ai` in words no door can judge, so its words are the
+    // person's alone, floors on or off: a shell is told how many.
+    assert_eq!(h.run(&["misses"]), "1 miss reported\n");
+    assert!(!h.run(&["misses", "cases"]).contains("quokkaclientquery"));
+    for args in [["misses", "--json"], ["misses", "cases"]] {
+        let mut c = h.command();
+        c.args(args);
+        assert!(super::at_terminal(c).contains("quokkaclientquery"));
+    }
     assert!(h.run(&["calls"]).contains("zebrafinch"));
     assert_eq!(h.run(&["show", "retainers/fees.md"]), "Paid monthly.\n");
     let status = h.run(&["status"]);
@@ -197,7 +204,7 @@ fn with_the_surface_off_the_clients_and_hours_read_no_floor() {
     let (reply, err) = m.text("clients", json!({"action": "list"}));
     assert!(!err, "{reply}");
     // A save of the config keeps it, and reads back.
-    h.run(&["memory", "unfollow"]);
+    h.person(&["memory", "unfollow"]);
     h.run(&["clients"]);
 }
 
@@ -221,15 +228,17 @@ fn with_the_surface_off_a_memory_pass_floors_no_copy_and_names_what_it_did() {
         .success();
     h.floors = false;
     let projects = claude.projects();
-    let told = said(&h, &["memory", "follow", projects.to_str().unwrap()], "");
+    let told = h.person(&["memory", "follow", projects.to_str().unwrap()]);
     assert!(told.contains("1 copied"), "{told}");
     let copy = h.vault.path().join("working-memory/-matters");
     assert!(copy.join("wombat.md").is_file());
     assert!(!copy.join(".brain-floor.toml").exists());
     fs::remove_file(memory.join("wombat.md")).unwrap();
     fs::write(memory.join("other.md"), "other\n").unwrap();
-    said(&h, &["memory", "run"], "");
+    // A tool's shell is told only that it ran: a copy may be tagged `no-ai`.
     let told = said(&h, &["memory", "run"], "");
+    assert!(told.contains("said only at your terminal"), "{told}");
+    let told = h.person(&["memory", "run"]);
     assert!(
         told.contains("archived: working-memory/-matters/wombat.md"),
         "{told}"

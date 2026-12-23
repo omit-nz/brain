@@ -94,7 +94,11 @@ enum Found {
 }
 
 pub(crate) fn stat(path: &Path) -> std::io::Result<(i64, i64)> {
-    let m = fs::metadata(path)?;
+    stat_of(&fs::metadata(path)?)
+}
+
+/// The size and time a row holds of the file `m` is of.
+pub(crate) fn stat_of(m: &fs::Metadata) -> std::io::Result<(i64, i64)> {
     let mtime = m
         .modified()?
         .duration_since(UNIX_EPOCH)
@@ -104,6 +108,16 @@ pub(crate) fn stat(path: &Path) -> std::io::Result<(i64, i64)> {
 
 pub(crate) fn sha256(text: &str) -> [u8; 32] {
     Sha256::digest(text.as_bytes()).into()
+}
+
+/// What the note says it discloses: one tagged `no-ai` is shared with no one, whatever else it
+/// says, as `shared_notes` has it.
+fn own_disclosure(note: &Note) -> Disclosure {
+    if note.no_ai {
+        Disclosure::Private
+    } else {
+        note.disclosure
+    }
 }
 
 /// The person's words: the title the note gives itself and its body. A title taken from the file
@@ -179,7 +193,9 @@ impl Index {
             [&vault_id],
         )?;
         let indexed_before: HashMap<String, Disclosure> = self
-            .pairs("SELECT note, disclosure FROM main.notes")?
+            .pairs(
+                "SELECT note, CASE WHEN no_ai THEN 'private' ELSE disclosure END FROM main.notes",
+            )?
             .into_iter()
             .map(|(note, own)| (note, Disclosure::parse(&own)))
             .collect();
@@ -431,7 +447,7 @@ impl Index {
             let r = &records[record_of[&c.id]];
             let path = &seen[c.seen].path;
             let own = match &found[c.seen] {
-                Found::Read { note, .. } => note.disclosure,
+                Found::Read { note, .. } => own_disclosure(note),
                 Found::Unread => indexed_before
                     .get(&c.id.to_string())
                     .copied()
@@ -530,7 +546,7 @@ impl Index {
                             today,
                             &at,
                         )?;
-                        let now = shown_as(&seen[c.seen].path, note.disclosure);
+                        let now = shown_as(&seen[c.seen].path, own_disclosure(note));
                         show(&tx, &c.id, now.as_deref())?;
                         out.added += 1;
                     }
@@ -879,9 +895,9 @@ pub(crate) fn insert(
         "INSERT INTO store.notes(id, source, path, volume, file_id, birth_ns, size, mtime_ns,
                                  file_hash, words_hash, here, first_seen, said, said_from,
                                  owner, line_owner, confirmed, line_confirmed, review,
-                                 line_review, status, line_status, status_at)
+                                 line_review, status, line_status, status_at, no_ai)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                 ?18, ?19, ?20, ?21, ?22)",
+                 ?18, ?19, ?20, ?21, ?22, ?23)",
         params![
             id,
             source,
@@ -905,6 +921,7 @@ pub(crate) fn insert(
             status.0.clone(),
             status.1,
             status.0.map(|_| today.to_string()),
+            n.no_ai,
         ],
     )?;
     if let Some(day) = &confirmed.0 {
@@ -929,8 +946,8 @@ fn update(
     tx.execute(
         "UPDATE store.notes SET volume = ?1, file_id = ?2, birth_ns = ?3, size = ?4,
                 mtime_ns = ?5, file_hash = ?6, words_hash = ?7, said = ?8,
-                said_from = ?9
-         WHERE id = ?10",
+                said_from = ?9, no_ai = ?10
+         WHERE id = ?11",
         params![
             volume,
             file_id,
@@ -941,6 +958,7 @@ fn update(
             &words[..],
             said,
             said_from,
+            n.no_ai,
             id
         ],
     )?;
@@ -1067,8 +1085,9 @@ fn index_row(
     let id: i64 = tx.query_row(
         "INSERT INTO main.notes(note, frontmatter_id, path, hash, size, mtime_ns, title, tags,
                                 kind, place, disclosure, owner, review, said, corrects,
-                                supersedes, text_hash, stem, embedded)
+                                supersedes, text_hash, stem, no_ai, embedded)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?20,
+                 ?21,
                  EXISTS (SELECT 1 FROM main.vectors
                          WHERE model = ?18 AND recipe = ?19 AND text_hash = ?17))
          ON CONFLICT(note) DO UPDATE SET
@@ -1078,7 +1097,7 @@ fn index_row(
              place = excluded.place, disclosure = excluded.disclosure, owner = excluded.owner,
              review = excluded.review, said = excluded.said, corrects = excluded.corrects,
              supersedes = excluded.supersedes, text_hash = excluded.text_hash,
-             stem = excluded.stem, embedded = excluded.embedded
+             stem = excluded.stem, no_ai = excluded.no_ai, embedded = excluded.embedded
          RETURNING id",
         params![
             note.to_string(),
@@ -1101,6 +1120,7 @@ fn index_row(
             model,
             RECIPE,
             crate::recent::stem(path),
+            n.no_ai,
         ],
         |r| r.get(0),
     )?;

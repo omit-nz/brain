@@ -1282,6 +1282,7 @@ impl Server {
                 title: a.title.as_deref(),
                 kind,
                 corrects: None,
+                no_ai: false,
             };
             let w = capture::write(&vault, &me, s.clock.today(), config.review_days(), &c)?;
             s.withdraw(&w);

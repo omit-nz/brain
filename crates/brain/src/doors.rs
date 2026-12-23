@@ -91,7 +91,7 @@ pub const DOORS: &[Door] = &[
     door(
         Tool,
         "report_slip",
-        "slips::report: a post the asker may not read is not there; the row records the asker",
+        "slips::report: a post the asker may not read, or a room read would not show it, is not there; the row records the asker",
     ),
     door(Tool, "due", VIEW),
     door(Tool, "tutorial", VIEW),
@@ -120,7 +120,7 @@ pub const DOORS: &[Door] = &[
     door(
         Command,
         "import",
-        "callers::need_every_floor: it reads and writes over the whole vault, and the memories it is given, and names what it finds",
+        "callers::need_every_floor: it reads and writes over the whole vault, and the memories it is given; it names and counts to a tool no note tagged `no-ai`, and what a clearing found to the person alone",
     ),
     partly(
         Command,
@@ -136,7 +136,7 @@ pub const DOORS: &[Door] = &[
     door(
         Command,
         "usage",
-        "callers::need_every_floor: what was sent counts the notes due under every floor",
+        "callers::need_every_floor: what was sent counts the notes due under every floor, and is shown to the person alone",
     ),
     door(Command, "search", CLI_VIEW),
     door(Command, "due", CLI_VIEW),
@@ -159,7 +159,11 @@ pub const DOORS: &[Door] = &[
         "callers::Sight: lists and moves only what the asker sees, and moves nothing out from under its floor",
     ),
     door(Command, "share", "share::ask, as the share tool"),
-    door(Command, "gaps", ROW),
+    door(
+        Command,
+        "gaps",
+        "activity rows record the asker; readable(), counts for anyone but the person, and an area for the person alone",
+    ),
     door(Command, "misses", ROW),
     door(
         Command,
@@ -169,7 +173,7 @@ pub const DOORS: &[Door] = &[
     door(
         Command,
         "unread-asks",
-        "slips::may_read: the row's asker and the floor of its post",
+        "slips::may_read: the row's asker, the floor of its post and, for a tool, a post that reads and is not tagged `no-ai`",
     ),
     partly(
         Command,

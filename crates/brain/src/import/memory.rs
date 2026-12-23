@@ -1,7 +1,7 @@
 //! Claude Code auto-memory: `<projects>/*/memory/*.md`, each a small note with `name`,
 //! `description` and a `type` either at the top or under `metadata`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -11,14 +11,14 @@ use brain_index::store::Store;
 use brain_note::floor::{Floor, floors_enabled, no_lower, strictest};
 use brain_note::memory_trim::{Facts, Group, is_memory};
 use brain_note::{
-    Frontmatter, Kind, MAX_NOTE_BYTES, Skip, Split, Value, Vault, WITHHELD, holds_secret, rel_key,
-    text_of,
+    Frontmatter, Kind, MAX_NOTE_BYTES, Skip, Split, Value, Vault, WITHHELD, holds_secret,
+    is_withheld, kept_from_ai, rel_key, text_of,
 };
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::is_link;
 
 use super::{
-    Source, Written,
+    NO_AI, Source, Written,
     follow::{project_behind, source_of},
 };
 use crate::floor_cmd;
@@ -43,6 +43,8 @@ pub fn left_out_by<'a>(
 /// The project under `from` whose memory `path` leads into, and what is left of the way there.
 pub(super) fn leads_into(from: &Path, path: &Path) -> Option<(String, PathBuf)> {
     let target = path.canonicalize().ok()?;
+    // Both as the disk has them, since `from` may be written from the folder brain is run in.
+    let from = from.canonicalize().ok()?;
     let mut parts = target.strip_prefix(from).ok()?.components();
     let project = parts.next()?.as_os_str().to_str()?.to_string();
     (parts.next()?.as_os_str() == "memory").then(|| (project, parts.as_path().to_path_buf()))
@@ -51,13 +53,15 @@ pub(super) fn leads_into(from: &Path, path: &Path) -> Option<(String, PathBuf)> 
 /// `all` once the folder under the notes of each project holds the floor the person put on its
 /// memory: the one on its memory index, and for a renamed project the one its old copies are
 /// under. It is written and accepted before a copy is, so no copy of a floored memory is open. A
-/// project whose folder cannot hold it is named in `skipped`, and none of its memory is copied.
+/// project whose folder cannot hold it is named in `skipped`, and in `held` since nothing of it
+/// was judged, and none of its memory is copied.
 pub(super) fn hold(
     dirs: &Dirs,
     vault: &Vault,
     followed: &Path,
     mut all: Vec<Source>,
     skipped: &mut Vec<(String, Skip)>,
+    held: &mut HashSet<String>,
 ) -> anyhow::Result<Vec<Source>> {
     if !floors_enabled() {
         return Ok(all);
@@ -84,7 +88,9 @@ pub(super) fn hold(
         let folder = copies.join(&project);
         if let Err(e) = hold_one(&index, vault, &rel_key(&folder), floor) {
             let why = format!("not copied, under a floor: {e:#}");
-            skipped.push((format!("memory/{project}"), Skip::Unreadable(why)));
+            let key = format!("memory/{project}");
+            held.insert(key.clone());
+            skipped.push((key, Skip::Unreadable(why)));
             held_back.push(folder);
         }
     }
@@ -127,10 +133,22 @@ fn floors_of_memories(
         .collect()
 }
 
+/// The floor the person accepted over the vault folder `rel`, on it and on each folder above. It is
+/// the least a later pass leaves in force, where a floor file changed by hand reads as owner only
+/// until one sees it.
+fn accepted_over(index: &Index, rel: &str) -> anyhow::Result<Floor> {
+    Path::new(rel)
+        .ancestors()
+        .try_fold(Floor::open(), |floor, folder| {
+            let accepted = index.accepted_floor(&rel_key(folder))?;
+            Ok(strictest(&floor, &accepted.unwrap_or_default()))
+        })
+}
+
 /// Gives the vault folder `rel` the floor `wanted`, or tightens the one brain gave it before,
 /// unless it is held that high already.
 fn hold_one(index: &Index, vault: &Vault, rel: &str, wanted: Floor) -> anyhow::Result<()> {
-    if !no_lower(&index.floor_of(rel)?, &wanted) {
+    if !no_lower(&accepted_over(index, rel)?, &wanted) {
         let written = match floor_cmd::give(index, vault, rel, wanted.clone())? {
             None => floor_cmd::tighten(index, vault, rel, &wanted)?,
             given => given,
@@ -140,7 +158,7 @@ fn hold_one(index: &Index, vault: &Vault, rel: &str, wanted: Floor) -> anyhow::R
         }
     }
     anyhow::ensure!(
-        no_lower(&index.floor_of(rel)?, &wanted),
+        no_lower(&accepted_over(index, rel)?, &wanted),
         "{rel} holds a floor lower than its memory's; set it with `brain floor set {rel}`"
     );
     Ok(())
@@ -148,12 +166,14 @@ fn hold_one(index: &Index, vault: &Vault, rel: &str, wanted: Floor) -> anyhow::R
 
 /// Every memory file to import, in a stable order. A project or memory folder that is a link is
 /// skipped as one, so a tree reached twice is read once. A project under a `left_out` folder is
-/// not read.
+/// not read. With `held`, a memory file passed over is in it too when it says `no-ai` or may, as
+/// `held_unread_or_tagged` judges it.
 pub fn sources(
     root: &Path,
     dst_folder: &Path,
     left_out: &[PathBuf],
     skipped: &mut Vec<(String, Skip)>,
+    mut held: Option<&mut HashSet<String>>,
 ) -> anyhow::Result<Vec<Source>> {
     let mut out = Vec::new();
     let from = root.canonicalize()?;
@@ -167,12 +187,21 @@ pub fn sources(
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
         let dir = project.join("memory");
+        // A project passed over whole is not read, so any memory in it may say `no-ai`: its
+        // name and its count are the person's.
+        let mut pass_over = |why: Skip| {
+            let key = format!("memory/{name}");
+            if let Some(held) = held.as_deref_mut() {
+                held.insert(key.clone());
+            }
+            skipped.push((key, why));
+        };
         if let Some(folder) = left_out_by(&from, &name, &dir, left_out) {
-            skipped.push((format!("memory/{name}"), Skip::LeftOut(folder.clone())));
+            pass_over(Skip::LeftOut(folder.clone()));
             continue;
         }
         if is_link(&project) || is_link(&dir) {
-            skipped.push((format!("memory/{name}"), Skip::Link));
+            pass_over(Skip::Link);
             continue;
         }
         if !dir.is_dir() {
@@ -184,7 +213,7 @@ pub fn sources(
         let mut files = match listed {
             Ok(files) => files,
             Err(e) => {
-                skipped.push((format!("memory/{name}"), Skip::Unreadable(e.to_string())));
+                pass_over(Skip::Unreadable(e.to_string()));
                 continue;
             }
         };
@@ -198,10 +227,19 @@ pub fn sources(
                 continue;
             }
             let key = format!("memory/{name}/{fname}");
+            let mut skip = |why: Skip| {
+                if let Some(held) = held.as_deref_mut()
+                    && held_unread_or_tagged(&file, &why)
+                {
+                    held.insert(key.clone());
+                }
+                skipped.push((key.clone(), why));
+            };
             if is_link(&file) {
-                let why = left_out_by(&from, &name, &file, left_out)
-                    .map_or(Skip::Link, |folder| Skip::LeftOut(folder.clone()));
-                skipped.push((key, why));
+                skip(
+                    left_out_by(&from, &name, &file, left_out)
+                        .map_or(Skip::Link, |folder| Skip::LeftOut(folder.clone())),
+                );
                 continue;
             }
             let mut modified = None;
@@ -223,12 +261,22 @@ pub fn sources(
                     from: Some(from.clone()),
                     modified,
                 }),
-                Ok(Err(why)) => skipped.push((key, why)),
-                Err(e) => skipped.push((key, Skip::Unreadable(e.to_string()))),
+                Ok(Err(why)) => skip(why),
+                Err(e) => skip(Skip::Unreadable(e.to_string())),
             }
         }
     }
     Ok(out)
+}
+
+/// Whether a source file passed over as `why` may say `no-ai`. One under a folder the person left
+/// out is never read, nor is a link followed, nor is one read that could not be or that is larger
+/// than a note may be: each is held. Any other is read for the tag.
+pub(super) fn held_unread_or_tagged(file: &Path, why: &Skip) -> bool {
+    match why {
+        Skip::LeftOut(_) | Skip::Link | Skip::Unreadable(_) | Skip::TooLarge(_) => true,
+        _ => brain_index::file_tagged(file),
+    }
 }
 
 /// Whether a project under `root` holds a memory file, by names alone, of those whose name and
@@ -279,9 +327,40 @@ fn text(v: Option<Value>) -> Option<String> {
         .filter(|t| !t.is_empty())
 }
 
+/// Whether the memory says `no-ai`, or may: its copy, or the stub in its place, says it too.
+pub(super) fn tagged(s: &Source) -> bool {
+    kept_from_ai(&Split::parse(&s.raw))
+}
+
+/// Whether `copy` is what brain writes for the memory's key, or its lack: the memory's words
+/// while they hold no credential, and a stub naming where the memory is while they do.
+pub(super) fn fits_its_key(s: &Source, copy: &str) -> bool {
+    if holds_secret(&s.raw) {
+        is_withheld(copy) && copy.contains(&named(s))
+    } else {
+        !is_withheld(copy)
+    }
+}
+
+/// `copy` with the `tags: no-ai` line the memory asks for, and nothing else of it changed, as
+/// dates a confirm wrote: for a copy that fits its key and lacks only the tag. None when its
+/// frontmatter cannot take the line, or already has tags.
+pub(super) fn with_tag(s: &Source, copy: &str) -> Option<String> {
+    if !tagged(s) || !fits_its_key(s, copy) {
+        return None;
+    }
+    let mut split = Split::parse(copy);
+    let fm = split.fm.as_mut().ok()?.as_mut()?;
+    if fm.get(NO_AI.0).is_some() || fm.set(NO_AI.0, NO_AI.1).is_err() {
+        return None;
+    }
+    Some(split.render())
+}
+
 /// The memory as a brain note: a new block with its id, title, kind, private visibility and
-/// owner, then its description, or its name, as the first body line. A memory that holds a
-/// credential is not copied: a stub says so, in no words of the memory's own.
+/// owner, and `no-ai` when the memory says it, then its description, or its name, as the first
+/// body line. A memory that holds a credential is not copied: a stub says so, in no words of the
+/// memory's own.
 pub fn to_note(s: &Source, id: &str, w: &Written<'_>) -> anyhow::Result<String> {
     if holds_secret(&s.raw) {
         return stub(s, id, w);
@@ -311,7 +390,9 @@ pub fn to_note(s: &Source, id: &str, w: &Written<'_>) -> anyhow::Result<String> 
         ("owner", w.me),
     ];
     fields.extend(changed.as_deref().map(|day| ("modified", day)));
-    render(s, id, &fields, &body)
+    // The block is new, so a tag the memory's own frontmatter held is written into it.
+    fields.extend(tagged(s).then_some(NO_AI));
+    render(id, &fields, &body)
 }
 
 /// The day the memory says it was last changed: its own `modified`, or Claude Code's under
@@ -350,22 +431,21 @@ fn stub(s: &Source, id: &str, w: &Written<'_>) -> anyhow::Result<String> {
          you have written in: delete its `withheld` line to have it searched.\n",
         named(s)
     );
-    render(
-        s,
-        id,
-        &[
-            ("title", &one_line(&stem(s))),
-            ("kind", Kind::Knowledge.as_str()),
-            ("visibility", "private"),
-            ("owner", w.me),
-            WITHHELD,
-        ],
-        &body,
-    )
+    let title = one_line(&stem(s));
+    let mut fields = vec![
+        ("title", title.as_str()),
+        ("kind", Kind::Knowledge.as_str()),
+        ("visibility", "private"),
+        ("owner", w.me),
+        WITHHELD,
+    ];
+    // It names the memory's file, so it says what the memory says.
+    fields.extend(tagged(s).then_some(NO_AI));
+    render(id, &fields, &body)
 }
 
-fn render(s: &Source, id: &str, fields: &[(&str, &str)], body: &str) -> anyhow::Result<String> {
-    let unsafe_value = |k: &str| anyhow::anyhow!("{}: {k} cannot hold a line break", s.key);
+fn render(id: &str, fields: &[(&str, &str)], body: &str) -> anyhow::Result<String> {
+    let unsafe_value = |k: &str| anyhow::anyhow!("{k} cannot hold a line break");
     let mut out = Frontmatter::new_with("id", id, "\n").map_err(|_| unsafe_value("id"))?;
     for (k, v) in fields {
         out.set(k, v).map_err(|_| unsafe_value(k))?;

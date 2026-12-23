@@ -8,8 +8,9 @@ use serde_json::{Value, json};
 
 use super::{Home, modelled};
 
+/// The open gaps as the person reads them, each area too.
 fn open_gaps(h: &Home) -> Vec<Value> {
-    h.json(&["gaps", "--json"])["open"]
+    h.person_json(&["gaps", "--json"])["open"]
         .as_array()
         .unwrap()
         .clone()
@@ -223,7 +224,10 @@ fn a_gap_is_filled_when_a_note_answers_it() {
     h.run(&["search", "zeppelin"]);
     assert_eq!(open_gaps(&h).len(), 1);
     h.put("z.md", "the zeppelin is moored at the north field\n");
-    let out = h.run(&["index"]);
+    // What a pass counted is told to the person alone.
+    let mut c = h.command();
+    c.arg("index");
+    let out = super::at_terminal(c);
     assert!(out.contains("1 gap filled"), "{out}");
     let g = h.json(&["gaps", "--json"]);
     assert_eq!(g["open"].as_array().unwrap().len(), 0);
@@ -247,7 +251,15 @@ fn with_the_runtime_a_gap_is_filled_only_by_an_answer() {
         .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
     let h = Home::new();
     h.init();
-    let run = |args: &[&str]| modelled(h.brain_with_runtime(&ort).args(args).output().unwrap());
+    // As the person, who is told what a pass counted; the models must load.
+    let run = |args: &[&str]| {
+        modelled(
+            (h.brain_with_runtime(&ort).env("BRAIN_TEST_TERMINAL", "1"))
+                .args(args)
+                .output()
+                .unwrap(),
+        )
+    };
     h.put(
         "recipe.md",
         "French toast: bread soaked in eggs and milk, fried in butter, a breakfast in France.\n",

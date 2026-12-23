@@ -168,7 +168,7 @@ fn a_folder_an_earlier_release_followed_is_still_followed() {
     let folder = toml::Value::String(projects.display().to_string());
     config_text.push_str(&format!("\n[memory]\nfollow = {folder}\n"));
     fs::write(&path, config_text).unwrap();
-    assert!(h.run(&["memory", "run"]).contains("1 copied"));
+    assert!(h.person(&["memory", "run"]).contains("1 copied"));
     h.run(&["usage", "off"]);
     assert_eq!(follows(&h), Some(projects));
     assert!(config(&h)["memory"].get("follow").is_none());
@@ -179,8 +179,8 @@ fn a_setup_after_unfollow_stays_off() {
     let h = Home::new();
     h.init_without_setup();
     let projects = projects(&h);
-    h.run(&["memory", "follow", projects.to_str().unwrap()]);
-    h.run(&["memory", "unfollow"]);
+    h.person(&["memory", "follow", projects.to_str().unwrap()]);
+    h.person(&["memory", "unfollow"]);
     let said = ran(&h, &["--auto"], "");
     assert_eq!(follows(&h), None);
     assert!(said.contains("Auto-memory: not followed;"), "{said}");
@@ -203,7 +203,7 @@ fn memory_on_keeps_the_folder_already_followed() {
     h.init_without_setup();
     projects(&h);
     let other = tempfile::tempdir().unwrap();
-    h.run(&["memory", "follow", other.path().to_str().unwrap()]);
+    h.person(&["memory", "follow", other.path().to_str().unwrap()]);
     ran(&h, &["--memory", "on"], "");
     assert_eq!(follows(&h), Some(real(other.path())));
 }
@@ -223,7 +223,7 @@ fn memory_off_stops_following() {
     let h = Home::new();
     h.init_without_setup();
     let projects = projects(&h);
-    h.run(&["memory", "follow", projects.to_str().unwrap()]);
+    h.person(&["memory", "follow", projects.to_str().unwrap()]);
     ran(&h, &["--memory", "off"], "");
     assert_eq!(follows(&h), None);
 }
@@ -243,7 +243,7 @@ fn a_second_setup_keeps_what_the_person_switched_off() {
     let mine = h.user.path().join("other-projects");
     fs::create_dir_all(&mine).unwrap();
     projects(&h);
-    h.run(&["memory", "follow", mine.to_str().unwrap()]);
+    h.person(&["memory", "follow", mine.to_str().unwrap()]);
     ran(&h, &["--auto"], "");
     assert_eq!(follows(&h), Some(real(&mine)));
 }
@@ -319,12 +319,12 @@ fn setup_over_a_moved_folder_is_not_refused_for_the_ledger() {
     let (old, new) = (root.join("old"), root.join("new"));
     h.init_at(&old);
     let projects = projects(&h);
-    h.run(&["memory", "follow", projects.to_str().unwrap()]);
-    h.run(&["memory", "run"]);
+    h.person(&["memory", "follow", projects.to_str().unwrap()]);
+    h.person(&["memory", "run"]);
     fs::rename(&old, &new).unwrap();
     ran(&h, &["--auto", "--vault", new.to_str().unwrap()], "");
     assert_eq!(vault_of(&h), new);
-    let said = h.run(&["memory", "run"]);
+    let said = h.person(&["memory", "run"]);
     assert!(said.contains("0 copied, 0 updated, 0 archived"), "{said}");
 }
 
@@ -630,7 +630,7 @@ fn every_no_to_auto_memory_is_recorded() {
     }
     let h = Home::new();
     h.init_without_setup();
-    h.run(&["memory", "unfollow"]);
+    h.person(&["memory", "unfollow"]);
     assert!(said_no(&h));
 }
 
@@ -639,10 +639,10 @@ fn asking_for_auto_memory_takes_the_no_back() {
     let h = Home::new();
     h.init_without_setup();
     let projects = projects(&h);
-    h.run(&["memory", "unfollow"]);
-    h.run(&["memory", "follow", projects.to_str().unwrap()]);
+    h.person(&["memory", "unfollow"]);
+    h.person(&["memory", "follow", projects.to_str().unwrap()]);
     assert!(!said_no(&h));
-    h.run(&["memory", "unfollow"]);
+    h.person(&["memory", "unfollow"]);
     ran(&h, &["--memory", "on"], "");
     assert!(!said_no(&h));
     assert_eq!(follows(&h), Some(projects));
@@ -702,7 +702,7 @@ fn a_no_in_any_common_spelling_is_a_no() {
 fn other_config_writes_keep_the_no() {
     let h = Home::new();
     h.init_without_setup();
-    h.run(&["memory", "unfollow"]);
+    h.person(&["memory", "unfollow"]);
     h.run(&["usage", "off"]);
     h.run(&["usage", "on"]);
     let missing = h.user.path().join("missing");
@@ -720,8 +720,8 @@ fn unfollow_with_nothing_copied_stays_off() {
     let h = Home::new();
     h.init_without_setup();
     let empty = tempfile::tempdir().unwrap();
-    h.run(&["memory", "follow", empty.path().to_str().unwrap()]);
-    h.run(&["memory", "unfollow"]);
+    h.person(&["memory", "follow", empty.path().to_str().unwrap()]);
+    h.person(&["memory", "unfollow"]);
     projects(&h);
     ran(&h, &["--auto"], "");
     assert_eq!(follows(&h), None);
@@ -753,8 +753,8 @@ fn memory_copied_before_off_was_recorded_keeps_setup_from_following() {
     let h = Home::new();
     h.init_without_setup();
     let p = projects(&h);
-    h.run(&["memory", "follow", p.to_str().unwrap()]);
-    h.run(&["memory", "unfollow"]);
+    h.person(&["memory", "follow", p.to_str().unwrap()]);
+    h.person(&["memory", "unfollow"]);
     forget_the_no(&h);
     ran(&h, &["--auto"], "");
     assert_eq!(follows(&h), None);
@@ -780,11 +780,11 @@ fn memory_copied_before_off_was_recorded_keeps_setup_from_following() {
     h.init_without_setup();
     let p = projects(&h);
     fs::write(p.join("p/memory/b.md"), "another memory\n").unwrap();
-    h.run(&["memory", "follow", p.to_str().unwrap()]);
+    h.person(&["memory", "follow", p.to_str().unwrap()]);
     fs::remove_file(p.join("p/memory/b.md")).unwrap();
-    h.run(&["memory", "run"]);
-    h.run(&["memory", "run"]);
-    h.run(&["memory", "unfollow"]);
+    h.person(&["memory", "run"]);
+    h.person(&["memory", "run"]);
+    h.person(&["memory", "unfollow"]);
     forget_the_no(&h);
     fs::remove_file(h.home.path().join("data/import-ledger.json")).unwrap();
     ran(&h, &["--auto"], "");

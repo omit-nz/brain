@@ -2,6 +2,7 @@
 //! Claude Code is given it by its session start hook; a tool with no such hook, by the first call
 //! it makes of brain's MCP server. It judges nothing, so it is not a reflex and is not shadowed.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use brain_index::Index;
@@ -274,8 +275,10 @@ fn memory_floor(data: &Path, folder: &Path) -> Floor {
         .map_or_else(|_| Floor::owner_only(), |(floor, _)| floor)
 }
 
-/// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session or it cannot
-/// be read, which is said on stderr.
+/// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session, or it cannot
+/// be read or says `no-ai`, each said on stderr: a brief is for a model. An index speaks of the
+/// memories beside it, in words brain cannot tell apart, so where one of them says `no-ai`, or may,
+/// none of it is given, and the brief says that alone.
 fn index_of(folder: &Path, hook: &Value) -> Option<String> {
     if loaded_already(folder, hook) {
         return None;
@@ -287,19 +290,68 @@ fn index_of(folder: &Path, hook: &Value) -> Option<String> {
         );
         None
     };
-    if is_link(folder) || is_link(&folder.join("MEMORY.md")) {
+    let file = folder.join("MEMORY.md");
+    if is_link(folder) || is_link(&file) {
         return skipped("a link, which brain does not follow");
     }
-    match std::fs::read_to_string(folder.join("MEMORY.md")) {
+    match std::fs::read_to_string(&file) {
         // The whole file is tested, so a key past what would be shown still leaves it out.
+        Ok(text) if brain_note::kept_from_ai(&brain_note::Split::parse(&text)) => {
+            skipped("its MEMORY.md says no-ai, or may, so it is left out")
+        }
         Ok(text) if brain_note::holds_secret(&text) => Some(format!(
             "{} is left out: it looks like it holds a key or password. Take it out of the file \
              to see the index again.",
-            folder.join("MEMORY.md").display()
+            file.display()
+        )),
+        // One line for them all, which says nothing of which memory it is.
+        Ok(_) if may_say_no_ai(folder).unwrap_or(true) => Some(format!(
+            "{} is left out: a memory under its folder says no-ai, or may.",
+            file.display()
         )),
         Ok(text) => Some(text),
         Err(e) => skipped(&format!("its MEMORY.md cannot be read: {e}")),
     }
+}
+
+/// The most files and folders looked at under one index's folder, since a session waits for them.
+const LOOKED_AT: usize = 20_000;
+
+/// Whether a memory under `folder` says `no-ai`, or may, those in hidden folders included, or a link
+/// there leads out of it. An error is a folder that could not be looked at to its end.
+fn may_say_no_ai(folder: &Path) -> anyhow::Result<bool> {
+    let root = folder.canonicalize()?;
+    let mut folders = vec![root.clone()];
+    let mut looked = 0;
+    while let Some(at) = folders.pop() {
+        for entry in std::fs::read_dir(at)? {
+            looked += 1;
+            anyhow::ensure!(looked <= LOOKED_AT, "too many files to look at");
+            let path = entry?.path();
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_dir() => {
+                    folders.push(path);
+                    continue;
+                }
+                // Where it leads is walked as itself when it is under the folder.
+                Ok(meta) if meta.is_symlink() && !path.canonicalize()?.starts_with(&root) => {
+                    return Ok(true);
+                }
+                Ok(_) => {}
+                // Gone since it was listed.
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            }
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+                && brain_index::file_tagged(&path)
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `folder` is the memory Claude Code keeps for this session's project, which sits beside

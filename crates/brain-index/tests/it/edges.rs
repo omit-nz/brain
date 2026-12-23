@@ -1,6 +1,6 @@
 use std::fs;
 
-use brain_index::{Index, db};
+use brain_index::{Index, db, files, store};
 
 use super::{Fixture, ID_A};
 
@@ -93,7 +93,7 @@ fn racing_openers_share_one_migrated_index() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(v, "4");
+    assert_eq!(v, "5");
 }
 
 /// A changed note waits for a vector of its new text; the old text's vector is kept, so changing
@@ -496,4 +496,40 @@ fn an_old_index_drops_an_unchanged_reminder() {
     let r = f.pass(&mut idx);
     assert_eq!(r.skipped.len(), 1);
     assert_eq!(idx.note_count().unwrap(), 0);
+}
+
+/// A record whose file is not there says it is updating once, however the error is printed: as
+/// the one line `{e}` gives and as the whole chain `{e:#}` gives.
+#[test]
+fn a_missing_record_says_it_is_updating_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = db::open_current(
+        &dir.path().join("cache.db"),
+        db::INDEX_MIGRATIONS,
+        db::Durability::Normal,
+        std::time::Duration::from_millis(10),
+    )
+    .expect_err("no file to open");
+    let sentence = "brain is updating its record of your notes";
+    for shown in [format!("{e}"), format!("{e:#}")] {
+        assert_eq!(shown.matches(sentence).count(), 1, "{shown}");
+    }
+    let gone = |e: &anyhow::Error| e.downcast_ref::<store::Updating>().map(|u| u.gone);
+    assert_eq!(gone(&e), Some(true));
+    // The store says the same of itself: made here once, and not there now.
+    fs::write(dir.path().join(files::BRAIN_MADE), "").unwrap();
+    let e = store::Store::open(dir.path())
+        .err()
+        .expect("no store to open");
+    assert_eq!(gone(&e), Some(true));
+    // One that is there and empty is one a writer is still making.
+    fs::write(dir.path().join("cache.db"), "").unwrap();
+    let e = db::open_current(
+        &dir.path().join("cache.db"),
+        db::INDEX_MIGRATIONS,
+        db::Durability::Normal,
+        std::time::Duration::from_millis(10),
+    )
+    .expect_err("an empty file");
+    assert_eq!(gone(&e), Some(false));
 }

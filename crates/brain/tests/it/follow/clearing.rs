@@ -76,7 +76,7 @@ fn comes_back_and_takes_a_change(h: &Home, p: &Projects) {
 #[test]
 fn an_archived_copys_stamped_date_is_cleared_too() {
     let (h, p) = stamped_with_one_archived();
-    let said = h.run(&CLEAR);
+    let said = h.person(&CLEAR);
     assert!(said.contains("3 review dates cleared"), "{said}");
     let archived = fs::read_to_string(archive_path(&h, "one")).unwrap();
     assert!(!archived.contains("review:"), "{archived}");
@@ -93,7 +93,7 @@ fn an_archived_copy_under_an_unreadable_folder_is_named() {
     let folder = h.vault.path().join("_archive/working-memory/-proj");
     let mode = |m| fs::set_permissions(&folder, fs::Permissions::from_mode(m)).unwrap();
     mode(0o000);
-    let said = h.run(&CLEAR);
+    let said = h.person(&CLEAR);
     mode(0o700);
     assert!(said.contains("2 review dates cleared"), "{said}");
     assert!(
@@ -111,6 +111,7 @@ fn a_follow_pass_started_during_a_clearing_waits() {
     let mut follow = h
         .command()
         .args(["memory", "run"])
+        .env("BRAIN_TEST_TERMINAL", "1")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -129,6 +130,44 @@ fn a_follow_pass_started_during_a_clearing_waits() {
     comes_back_and_takes_a_change(&h, &p);
 }
 
+/// A clearing that leaves a note undone is not told to a model as done.
+#[test]
+fn a_clearing_left_undone_is_not_said_to_be_cleared_to_a_model() {
+    for undone in [true, false] {
+        let (h, _p) = stamped_with_one_archived();
+        let gate = h.home.path().join("gate");
+        let waiting = h.home.path().join("gate.waiting");
+        fs::write(&gate, "").unwrap();
+        let child = h
+            .command()
+            .args(CLEAR)
+            .env("BRAIN_TEST_CLEAR_GATE", &gate)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while !waiting.exists() {
+            assert!(
+                std::time::Instant::now() < until,
+                "it never reached the gate"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if undone {
+            let path = h.vault.path().join("working-memory/-proj/stays.md");
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(&path, format!("{text}\nmine\n")).unwrap();
+        }
+        fs::remove_file(&waiting).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.success(), !undone, "{out:?}");
+        assert_eq!(said.contains("are cleared"), !undone, "{said}");
+    }
+}
+
 /// The ledger saved, the archive's records not, or both saved and no note written.
 #[test]
 fn a_clearing_killed_before_writing_loses_no_archived_record() {
@@ -138,7 +177,13 @@ fn a_clearing_killed_before_writing_loses_no_archived_record() {
         ("BRAIN_TEST_ABORT_AFTER_CLEARED", "1"),
     ] {
         let (h, p) = stamped_with_one_archived();
-        let out = h.brain().args(CLEAR).env(hook, at).output().unwrap();
+        let out = h
+            .brain()
+            .env("BRAIN_TEST_TERMINAL", "1")
+            .args(CLEAR)
+            .env(hook, at)
+            .output()
+            .unwrap();
         assert!(!out.status.success(), "{hook}");
         // The copies still in their places take their sources' changes too, written or not.
         p.write("stays", "stays second");
@@ -164,7 +209,12 @@ fn archive_records_that_cannot_be_saved_stop_the_run_and_hold_nothing() {
         assert!(done.success());
     };
     flag("uchg");
-    let out = h.brain().args(CLEAR).output().unwrap();
+    let out = h
+        .brain()
+        .env("BRAIN_TEST_TERMINAL", "1")
+        .args(CLEAR)
+        .output()
+        .unwrap();
     flag("nouchg");
     assert!(!out.status.success());
     assert!(copy(&h, "stays").unwrap().contains("review:"));
@@ -224,7 +274,7 @@ fn what_it_cannot_look_at_holds_nothing() {
         // From outside the vault, which may not be entered.
         let brain = || {
             let mut c = h.brain();
-            c.current_dir(h.home.path());
+            c.current_dir(h.home.path()).env("BRAIN_TEST_TERMINAL", "1");
             c
         };
         let out = brain().args(CLEAR).output().unwrap();

@@ -941,7 +941,7 @@ fn a_request_for_a_floored_folder_opens_no_window() {
     );
     leave(&h, "retainers", SystemClock.now());
     wait_result(&h, &d, "failed: ");
-    // Any caller may be told how the last window ended, so it names no folder and no floor.
+    // Told to the person alone, and it names no folder and no floor all the same.
     let kept = result(&h);
     assert!(
         kept.contains("never shared") && !kept.contains("retainers") && !kept.contains("floor"),

@@ -30,6 +30,7 @@ mod mcp;
 mod meetings;
 mod memory_trim;
 mod misses;
+mod no_ai_door;
 mod offer;
 mod people_cli;
 mod post_write;
@@ -201,6 +202,8 @@ impl Home {
             .command()
             .args(args)
             .env("BRAIN_TEST_CLEAR_GATE", &gate)
+            // The person, who is told what the clearing found.
+            .env("BRAIN_TEST_TERMINAL", "1")
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
@@ -215,6 +218,18 @@ impl Home {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         (child, waiting)
+    }
+
+    /// What `brain args` prints for the person at a terminal.
+    fn person(&self, args: &[&str]) -> String {
+        let mut c = self.command();
+        c.args(args);
+        at_terminal(c)
+    }
+
+    /// What `brain args` prints as JSON for the person at a terminal.
+    fn person_json(&self, args: &[&str]) -> Value {
+        serde_json::from_str(&self.person(args)).unwrap()
     }
 
     fn run(&self, args: &[&str]) -> String {
@@ -766,7 +781,10 @@ fn status_counts_skips_by_reason() {
     h.put("ok.md", "fine\n");
     fs::write(h.vault.path().join("bin.md"), [0xff, 0xfe]).unwrap();
     h.run(&["index"]);
-    let s = h.json(&["status", "--json"]);
+    // A tool is not told of it: its tag cannot be read.
+    let told = h.json(&["status", "--json"]);
+    assert_eq!(told["skipped"]["not utf-8"], serde_json::Value::Null);
+    let s = h.person_json(&["status", "--json"]);
     assert_eq!(s["notes"], 1);
     assert_eq!(s["pending"], 1);
     assert_eq!(s["skipped"]["not utf-8"], 1);
@@ -834,15 +852,22 @@ fn an_inbox_note_with_broken_frontmatter_is_listed_kept_and_skipped() {
     let broken = "---\ntitle: oops\nno closing fence\nwalrus here\n";
     h.put("0-inbox/broken.md", broken);
     h.put("0-inbox/also-broken.md", broken);
-    let listed = h.run(&["inbox"]);
+    // Frontmatter that does not close keeps a note from every model, so the person at a
+    // terminal is the one told of it.
+    let typed = |args: &[&str]| {
+        let mut c = h.command();
+        c.args(args);
+        at_terminal(c)
+    };
+    let listed = typed(&["inbox"]);
     assert!(listed.contains("0-inbox/broken.md"), "{listed}");
     assert!(listed.contains("frontmatter is broken"), "{listed}");
-    h.run(&["inbox", "keep", "0-inbox/broken.md"]);
+    typed(&["inbox", "keep", "0-inbox/broken.md"]);
     assert_eq!(
         fs::read_to_string(h.vault.path().join("1-fleeting/broken.md")).unwrap(),
         broken
     );
-    h.run(&["inbox", "skip", "0-inbox/also-broken.md"]);
+    typed(&["inbox", "skip", "0-inbox/also-broken.md"]);
     assert!(!h.vault.path().join("0-inbox/also-broken.md").exists());
 }
 

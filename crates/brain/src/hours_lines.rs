@@ -10,10 +10,12 @@ use crate::room;
 
 /// The lines quoting `me` by first name in any room, with every room's client lines, and how
 /// many posts or rooms could not be read. Every post is read: a room's client line may be its
-/// oldest.
+/// oldest. One tagged `no-ai` gives neither line: hours are kept once for whoever asks, so what a
+/// model reads of them would say something of the post.
 pub fn read(vault: &Vault, me: &str, tz: &TimeZone) -> anyhow::Result<(Lines, usize)> {
     let name = me.split_whitespace().next().unwrap_or_default();
-    let all = room::all_posts(vault)?;
+    let mut all = room::all_posts(vault)?;
+    all.posts.retain(|(_, post)| !post.no_ai);
     let posts: Vec<_> = all
         .posts
         .iter()
@@ -244,6 +246,27 @@ mod tests {
             "09:21",
             "Ana 09:20: too late for this segment.",
         );
+        assert_eq!(h.pass(), (PLACED, Some("a".into())));
+    }
+
+    /// A post tagged `no-ai` places nothing, by its client line or a line it quotes, since what a
+    /// model reads of the hours would then say something of it.
+    #[test]
+    fn a_no_ai_post_places_no_line() {
+        let h = Home::new();
+        h.post("lane-kiln", "08:00", "client: a\n#no-ai");
+        h.post("lane-kiln", "09:20", "Ana 09:13: yes, ship it.");
+        assert_eq!(h.pass(), (UNPLACED, None));
+
+        let h = Home::new();
+        h.post(
+            "squads",
+            "09:20",
+            "Ana 09:13: the Acme invoice goes out. #no-ai",
+        );
+        assert_eq!(h.pass(), (UNPLACED, None));
+        // The positive control: the same line in an untagged post places it.
+        h.post("squads", "09:21", "Ana 09:13: the Acme invoice goes out.");
         assert_eq!(h.pass(), (PLACED, Some("a".into())));
     }
 

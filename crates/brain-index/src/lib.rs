@@ -41,7 +41,7 @@ use std::time::Duration;
 use brain_note::Kind;
 use rusqlite::{Connection, OptionalExtension};
 
-pub use caller_view::Asker;
+pub use caller_view::{Asker, file_tagged};
 pub use embed::{Embedded, HashEmbedder, TokenCount};
 pub use reindex::Reindexed;
 pub use resolve::{CORRECTION_LABEL, Unresolved};
@@ -117,16 +117,16 @@ impl Index {
 
     fn opened(data: &Path, reader: bool) -> anyhow::Result<Index> {
         if !data.join(files::BRAIN_MADE).exists() {
-            return Err(store::Updating.into());
+            return Err(store::Updating::MAKING.into());
         }
         let conn = db::open_current(
             &data.join(files::CACHE),
             db::INDEX_MIGRATIONS,
             db::Durability::Normal,
-            Duration::from_millis(db::BUSY_MS),
+            db::busy(),
         )?;
         if !index_ready(&conn)? {
-            return Err(store::Updating.into());
+            return Err(store::Updating::MAKING.into());
         }
         Index::with_store(conn, data, reader)
     }
@@ -307,8 +307,12 @@ impl Index {
         for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (path, why) = row?;
             // Nothing of a file under a floor, or whose note is stamped, is counted or named to a
-            // caller below it.
-            if !self.sees(&path) {
+            // caller below it, nor of one tagged `no-ai` to a model, or one in doubt, which is not
+            // read to find out.
+            if !self.sees_frontmatter(&path)
+                || self.skip_in_doubt(&path, &why)?
+                || self.tagged(&path)?
+            {
                 continue;
             }
             let reason = why.split(':').next().unwrap_or_default().to_string();
@@ -383,12 +387,18 @@ impl Index {
     /// The gone notes that held what the person told brain, until their seven days have passed,
     /// so what was told is never lost unsaid.
     pub fn lost_told(&self, now: jiff::Timestamp) -> anyhow::Result<Vec<store::Lost>> {
-        Ok(store::gone(&self.conn, "store.notes")?
-            .into_iter()
-            .filter(|g| g.named(now))
-            .map(|g| g.lost)
-            .filter(|l| !self.hides(&l.path, &l.id.to_string()))
-            .collect())
+        let mut told = Vec::new();
+        for gone in store::gone(&self.conn, "store.notes")? {
+            if !gone.named(now) {
+                continue;
+            }
+            // A deleted note keeps the floor of the folder it was in, and its tag.
+            let id = gone.lost.id.to_string();
+            if !self.hides(&gone.lost.path, &id) && !self.gone_tagged(&id)? {
+                told.push(gone.lost);
+            }
+        }
+        Ok(told)
     }
 
     /// `owner`'s kept notes whose review falls on or before `by`, oldest review first.

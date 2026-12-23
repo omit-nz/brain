@@ -8,6 +8,7 @@ use anyhow::Context;
 use brain_index::Asker;
 use brain_index::Index;
 pub use brain_index::activity::REPORTED;
+use brain_index::activity::kept as kept_as;
 use brain_index::activity::{Activity, NewSlip, Slip, readable};
 use brain_index::store::Updating;
 use brain_note::Vault;
@@ -357,6 +358,11 @@ fn post(
             .find(|r| vault.root.join(room::folder(r)).is_dir())
             .unwrap_or_else(|| slip.room.clone()),
     };
+    // A post no model may read is quoted into no room, whether floors are on or off, nor is one
+    // gone or unreadable since it was found due: it may have been tagged before it went.
+    if !room::ask_open(vault, &slip.rel) {
+        return Ok(Posted::Held);
+    }
     // A slip names the asker, the addressee and the room and quotes the title, so it is written
     // only where no one reads who could not read the post: nowhere else, and nothing in its place.
     if let Some(index) = floors {
@@ -415,14 +421,16 @@ pub fn report(
     sight: &Sight,
 ) -> anyhow::Result<i64> {
     room::check_room(r.room)?;
-    // A post the asker may not read is a post that is not there.
+    // A post the asker may not read is a post that is not there: to anyone but the person, one a
+    // room read would not show them, such as a copy of a post tagged since.
     let find = |room: &str, from: Timestamp, hit: &dyn Fn(&str, &room::Message) -> bool| {
         anyhow::Ok(
             room::posts_since(vault, room, from)?
                 .into_iter()
                 .find_map(|p| {
+                    let open = r.by.is_person() || room::open_to_models(vault, &p);
                     let m = p.read.ok()?;
-                    let found = sight.sees(Path::new(&p.rel)) && hit(&p.rel, &m);
+                    let found = open && sight.sees(Path::new(&p.rel)) && hit(&p.rel, &m);
                     found.then(|| (room.to_string(), p.file, p.rel, m))
                 }),
         )
@@ -463,6 +471,12 @@ pub fn report(
         })?;
     }
     let (asked_in, file, rel, m) = found;
+    // A slip is brain's word about an ask, never an ask: no tick would ever post one of it.
+    anyhow::ensure!(
+        m.slip_of.is_none(),
+        "{} is an unread-ask slip, not an ask; report the ask it names",
+        r.post
+    );
     let owes = asks::name(r.owes);
     anyhow::ensure!(!owes.is_empty(), "{} names nobody", r.owes);
     let asked_at = room::posted_at(&file).unwrap_or(now);
@@ -484,15 +498,18 @@ pub fn report(
     }
     let kept = activity.slips()?.into_iter().find(|s| {
         let by = s.by.as_ref().unwrap_or(&Asker::Person);
-        s.kind == REPORTED && s.ask == m.id && s.owes == owes && by == r.by
+        s.kind == REPORTED && s.ask == m.id && s.owes == owes && kept_as(by) == kept_as(r.by)
     });
     Ok(kept.map(|s| s.id).unwrap_or_default())
 }
 
 /// Whether `asker` may read `slip`: a row no stricter than itself, about a post it may read, which
-/// for the person is every one.
-pub fn may_read(sight: &Sight, asker: &Asker, slip: &Slip) -> bool {
-    readable(slip.by.as_ref(), asker) && sight.sees(Path::new(&slip.rel))
+/// for the person is every one. A slip quotes its post's title, so for anyone else the post must
+/// still read and say no `no-ai`: one gone or unreadable may have said it.
+pub fn may_read(vault: &Vault, sight: &Sight, asker: &Asker, slip: &Slip) -> bool {
+    readable(slip.by.as_ref(), asker)
+        && sight.sees(Path::new(&slip.rel))
+        && (asker.is_person() || room::ask_open(vault, &slip.rel))
 }
 
 /// A slip as `brain slips --json` lists it.
@@ -519,14 +536,16 @@ pub fn say(line: String) {
     eprintln!("{line}");
 }
 
-/// Every slip as a case, oldest first, leaving out those `held` (a cases file's text) has
-/// already: the slip, its ask, the copies brain made of it, the posts after it in those rooms up
-/// to the slip, and when its addressee last read each room it reads.
+/// Every slip `may_read` passes as a case, oldest first, leaving out those `held` (a cases file's
+/// text) has already: the slip, its ask, the copies brain made of it, the posts after it in those
+/// rooms up to the slip, and when its addressee last read each room it reads. Of the posts, only
+/// those this process may show.
 pub fn cases(
     activity: &Activity,
     vault: &Vault,
     data: &Path,
     held: &str,
+    may_read: impl Fn(&Slip) -> bool,
 ) -> anyhow::Result<Vec<Value>> {
     let store = activity.store_id()?;
     let old: Vec<Value> = held
@@ -536,7 +555,7 @@ pub fn cases(
         .collect::<Result<_, _>>()?;
     let folded: Vec<&str> = old.iter().filter_map(|c| c["slip"].as_str()).collect();
     let mut out = Vec::new();
-    for s in activity.slips()?.iter().rev() {
+    for s in activity.slips()?.iter().rev().filter(|s| may_read(s)) {
         let key = format!("{store}/{}", s.id);
         if folded.contains(&key.as_str()) {
             continue;
@@ -558,7 +577,8 @@ pub fn cases(
                 .flatten()
             {
                 let at = room::posted_at(&p.file);
-                if let Ok(m) = p.read
+                if room::shown(vault, &p)
+                    && let Ok(m) = p.read
                     && at.is_some_and(|t| t <= s.at)
                 {
                     window.push((p.file, p.rel, m));
@@ -738,7 +758,12 @@ mod tests {
         let now = ts("2026-12-06T07:14:58Z");
         report(&vault, &activity, now, "cli", &report_of, &Sight::All).unwrap();
         room::LISTINGS.with(|n| n.set(0));
-        assert_eq!(cases(&activity, &vault, data.path(), "").unwrap().len(), 1);
+        assert_eq!(
+            cases(&activity, &vault, data.path(), "", |_| true)
+                .unwrap()
+                .len(),
+            1
+        );
         assert_eq!(room::LISTINGS.with(|n| n.get()), 3);
     }
 
@@ -1185,5 +1210,56 @@ mod tests {
         )
         .unwrap();
         assert!(old.is_empty(), "{old:?}");
+    }
+
+    /// A slip whose ask is gone by the time it would be posted quotes it nowhere.
+    #[test]
+    fn a_slip_whose_ask_is_gone_is_posted_nowhere() {
+        let (dir, data, vault) = two_asks();
+        let config = Config::new(dir.path().to_path_buf(), "me".into());
+        let asked = ts("2026-12-06T04:52:36Z");
+        tick(data.path(), &vault, &config, asked, &say).unwrap();
+        let now = ts("2026-12-06T07:24:36Z");
+        let activity = Activity::open(data.path()).unwrap();
+        let readers = asks::Readers::load(&vault, data.path()).unwrap();
+        let since = activity.slips_since(now).unwrap();
+        let (due, _) = due(&vault, data.path(), &readers, "", now, since, &say, || {
+            Ok(Shown::new())
+        })
+        .unwrap();
+        assert_eq!(due.len(), 2);
+        for d in &due {
+            let slip = NewSlip {
+                source: "daemon",
+                kind: d.kind,
+                ask: &d.ask,
+                room: &d.room,
+                asker: &d.asker,
+                owes: &d.owes,
+                asked_at: d.asked_at,
+                title: &d.title,
+                rel: &d.rel,
+                what: None,
+                by: &Asker::Unknown,
+            };
+            activity.record_slip(now, &slip).unwrap();
+        }
+        let slips = activity.unposted_slips().unwrap();
+        brain_platform::fs::remove(&vault.root.join(&slips[0].rel)).unwrap();
+        let posted = |slip: &Slip| {
+            super::post(
+                &vault,
+                data.path(),
+                &readers,
+                &config,
+                &activity,
+                now,
+                slip,
+                None,
+            )
+            .unwrap()
+        };
+        assert!(posted(&slips[0]) == Posted::Held);
+        assert!(posted(&slips[1]) == Posted::Wrote);
     }
 }

@@ -21,7 +21,7 @@ use std::time::SystemTime;
 use anyhow::{Context, bail};
 use brain_index::store::{Store, Updating};
 use brain_index::vaults::Recognised;
-use brain_note::{Layout, Place, Skip, Vault, holds_secret, is_withheld, mark, rel_key};
+use brain_note::{Layout, Place, Skip, Split, Vault, kept_from_ai, mark, rel_key};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, replace_unchanged, set_modified, write_atomic};
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,38 @@ pub use review::{Left, plan as plan_clearing, rewrite_one, wait_at_gate, write_o
 pub const LEDGER: &str = "import-ledger.json";
 /// Held by whoever reads, changes and saves the ledger.
 pub const LOCK: &str = "import.lock";
+
+/// The line a copy brain writes a new frontmatter block for says when its source says `no-ai`, or
+/// may: a tag the source held in its own block would otherwise not come across.
+pub(crate) const NO_AI: (&str, &str) = ("tags", "no-ai");
+
+/// `made`, which brain wrote from the note `from` by adding to its frontmatter, kept from models if
+/// `from` is. Frontmatter put over a note that has none brain can read makes words of what was
+/// doubt, so it then says `no-ai` itself. Tags already there are the person's and are not written
+/// over: that is an error.
+pub(crate) fn still_kept(from: &str, made: String) -> anyhow::Result<String> {
+    if !kept_from_ai(&Split::parse(from)) || kept_from_ai(&Split::parse(&made)) {
+        return Ok(made);
+    }
+    let mut split = Split::parse(&made);
+    let set = match split.fm.as_mut() {
+        Ok(Some(fm)) => fm.get(NO_AI.0).is_none() && fm.set(NO_AI.0, NO_AI.1).is_ok(),
+        _ => false,
+    };
+    anyhow::ensure!(set, "its frontmatter cannot take the no-ai tag");
+    Ok(split.render())
+}
+
+/// What an import could not do to the file it names. The file may say `no-ai`, so the name is
+/// said to the person alone.
+#[derive(Debug)]
+pub struct AtFile(pub String);
+
+impl std::fmt::Display for AtFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LedgerEntry {
@@ -319,11 +351,16 @@ impl Ledger {
 pub struct ImportPlan {
     pub new: Vec<String>,
     pub updated: Vec<String>,
-    pub unchanged: usize,
+    pub unchanged: Vec<String>,
     pub conflicts: Vec<String>,
     pub skipped: Vec<(String, Skip)>,
     /// Where every source's copy goes, written this run or not.
     pub scope: HashSet<String>,
+    /// The places above, of copies, whose source says `no-ai` or may: named and counted to the
+    /// person alone.
+    pub held: HashSet<String>,
+    /// The same of the keys of `skipped`: apart, since a folder may be named as a key begins.
+    pub held_skips: HashSet<String>,
 }
 
 /// A source to write, with the hash of its copy as classified (`None`: no copy yet).
@@ -491,15 +528,16 @@ fn sources(
     dst: &Vault,
     left_out: &[PathBuf],
     into: &Path,
-    skipped: &mut Vec<(String, Skip)>,
+    plan: &mut ImportPlan,
 ) -> anyhow::Result<Vec<Source>> {
-    let mut out = vault::sources(src, into, skipped);
+    let mut out = vault::sources(src, into, &mut plan.skipped, &mut plan.held_skips);
     if let Some(root) = memory {
         out.extend(memory::sources(
             root,
             &dst.layout.memory,
             left_out,
-            skipped,
+            &mut plan.skipped,
+            Some(&mut plan.held_skips),
         )?);
     }
     Ok(out)
@@ -518,7 +556,7 @@ fn classify(
     into: &Path,
 ) -> anyhow::Result<(ImportPlan, Vec<Todo>)> {
     let mut plan = ImportPlan::default();
-    let all = sources(src, memory, dst, left_out, into, &mut plan.skipped)?;
+    let all = sources(src, memory, dst, left_out, into, &mut plan)?;
     let todo = classify_sources(all, dst, of, ledger, &mut plan);
     Ok((plan, todo))
 }
@@ -534,24 +572,31 @@ fn classify_sources(
     let mut claimed = HashSet::new();
     for s in all {
         plan.scope.insert(rel_key(&s.dst_rel));
+        if kept_from_ai(&Split::parse(&s.raw)) {
+            plan.held.insert(rel_key(&s.dst_rel));
+        }
         let src_hash = hash(s.raw.as_bytes());
         let dst_path = dst.root.join(&s.dst_rel);
         let copy = std::fs::read(&dst_path).ok();
         let dst_hash = copy.as_deref().map(hash);
         // The copy is as brain left it, so writing over it takes no words of the person's.
         let ours = |e: &LedgerEntry| dst_hash.as_deref().is_some_and(|now| e.copy.accepts(now));
-        // A memory's copy holds its words only while they hold no credential, and its stub
-        // names where the memory is now, whatever an earlier release or rule left there.
-        let misfit = || {
+        // A memory's copy holds its words only while they hold no credential, its stub names
+        // where the memory is now, and either says `no-ai` when the memory does, whatever an
+        // earlier release or rule left there.
+        let untagged = || {
             s.memory
+                && memory::tagged(&s)
                 && copy.as_deref().is_some_and(|copy| {
-                    let copy = String::from_utf8_lossy(copy);
-                    if holds_secret(&s.raw) {
-                        !(is_withheld(&copy) && copy.contains(&memory::named(&s)))
-                    } else {
-                        is_withheld(&copy)
-                    }
+                    !kept_from_ai(&Split::parse(&String::from_utf8_lossy(copy)))
                 })
+        };
+        let misfit = || {
+            untagged()
+                || s.memory
+                    && copy.as_deref().is_some_and(|copy| {
+                        !memory::fits_its_key(&s, &String::from_utf8_lossy(copy))
+                    })
         };
         // Vault notes come first, so a vault note under working-memory/ keeps its path and the
         // memory note meant for it is the conflict.
@@ -563,7 +608,14 @@ fn classify_sources(
                 plan.new.push(rel_key(&s.dst_rel));
                 todo.push((s, dst_hash));
             }
-            Some(e) if e.src_hash == src_hash && !(ours(e) && misfit()) => plan.unchanged += 1,
+            // A copy the person wrote in keeps their words, but one that lacks its memory's tag
+            // is named to them, since it is not kept from a model.
+            Some(e) if e.src_hash == src_hash && !ours(e) && untagged() => {
+                plan.conflicts.push(rel_key(&s.dst_rel));
+            }
+            Some(e) if e.src_hash == src_hash && !(ours(e) && misfit()) => {
+                plan.unchanged.push(rel_key(&s.dst_rel));
+            }
             Some(e) if ours(e) => {
                 plan.updated.push(rel_key(&s.dst_rel));
                 todo.push((s, dst_hash));
@@ -602,9 +654,16 @@ pub fn apply(
     left_out: &[PathBuf],
 ) -> anyhow::Result<(ImportPlan, Vec<String>)> {
     let mut plan = ImportPlan::default();
-    let mut all = sources(src, memory, dst, left_out, w.into, &mut plan.skipped)?;
+    let mut all = sources(src, memory, dst, left_out, w.into, &mut plan)?;
     if let Some(root) = memory {
-        all = memory::hold(dirs, dst, root, all, &mut plan.skipped)?;
+        all = memory::hold(
+            dirs,
+            dst,
+            root,
+            all,
+            &mut plan.skipped,
+            &mut plan.held_skips,
+        )?;
     }
     // A record from before the ledger kept where a source was found learns it here.
     for s in &all {
@@ -641,11 +700,29 @@ fn write_one(
         .current(&s.key, of)
         .and_then(|e| e.id.clone())
         .or(returning);
-    let (text, id) = if s.memory {
+    let named = || AtFile(format!("copying {}", s.key));
+    // A copy of an unchanged memory that lacks only its tag gets the tag line and keeps the rest,
+    // as dates a confirm wrote into it.
+    let unchanged = ledger
+        .current(&s.key, of)
+        .is_some_and(|e| e.src_hash == hash(s.raw.as_bytes()));
+    let retagged = || {
+        let copy = std::fs::read_to_string(dst.root.join(&s.dst_rel)).ok()?;
+        (seen.as_deref() == Some(hash(copy.as_bytes()).as_str()))
+            .then(|| memory::with_tag(s, &copy))
+            .flatten()
+    };
+    let (text, id) = if s.memory
+        && unchanged
+        && prior.is_some()
+        && let Some(text) = retagged()
+    {
+        (text, prior)
+    } else if s.memory {
         let id = prior.unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
-        (memory::to_note(s, &id, w)?, Some(id))
+        (memory::to_note(s, &id, w).with_context(named)?, Some(id))
     } else {
-        let text = vault::to_note(s, w, prior.as_deref())?;
+        let text = vault::to_note(s, w, prior.as_deref()).with_context(named)?;
         let id = brain_note::Note::parse(&s.dst_rel, &text, brain_note::Place::Kept)
             .id
             .map(|u| u.to_string());
@@ -660,7 +737,7 @@ fn write_one(
         text.as_bytes(),
         Privacy::Normal,
     )
-    .with_context(|| format!("writing {}", rel_key(&s.dst_rel)))?;
+    .with_context(|| AtFile(format!("writing {}", rel_key(&s.dst_rel))))?;
     // Best effort: a copy that could not be stamped says it changed when brain wrote it.
     if let Some(at) = s.modified {
         let _ = set_modified(&dst.root, &s.dst_rel, at);

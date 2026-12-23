@@ -103,14 +103,21 @@ pub fn sync(
     let mut skipped = Vec::new();
     if is_link(followed) || std::fs::read_dir(followed).is_err() {
         // The copies made before still take the floors the person put on their memories.
-        memory::hold(dirs, vault, followed, Vec::new(), &mut skipped)?;
+        memory::hold(
+            dirs,
+            vault,
+            followed,
+            Vec::new(),
+            &mut skipped,
+            &mut HashSet::new(),
+        )?;
         bail!(
             "the followed folder {} is not there to read; nothing changed",
             followed.display()
         );
     }
     let folders = crate::sessions::left_out(dirs)?;
-    let mut all = memory::sources(followed, &vault.layout.memory, &folders, &mut skipped)?;
+    let mut all = memory::sources(followed, &vault.layout.memory, &folders, &mut skipped, None)?;
     let mut ledger = Ledger::load(dirs)?;
     let of = VaultId::of(dirs, vault)?;
     // What is left out, each a project or one memory of it.
@@ -128,7 +135,15 @@ pub fn sync(
             followed.display()
         )
     });
-    all = memory::hold(dirs, vault, followed, all, &mut skipped)?;
+    // What a pass passes over is told to the person alone, so nothing asks which are held.
+    all = memory::hold(
+        dirs,
+        vault,
+        followed,
+        all,
+        &mut skipped,
+        &mut HashSet::new(),
+    )?;
     if let Some(why) = refusal.as_ref().filter(|_| left_out.is_empty()) {
         bail!("{why}");
     }

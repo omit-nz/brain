@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use brain::fence::{TITLE_CHARS, escape};
 use brain_note::guard::{self, Finding, Hunk, Problem, Wrote};
-use brain_note::{Entry, Vault, rel_key};
+use brain_note::{Entry, TAG_KEYS, Vault, rel_key};
 use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, is_link, write_atomic};
@@ -72,9 +72,16 @@ pub fn say(dirs: &Dirs, payload: &str, asker: &Asker) -> anyhow::Result<Option<S
         true => Wrote::New,
         false => Wrote::Patch(&response.structured_patch),
     };
-    let found = guard::check(&text, &wrote, &config.guards.rules(&vault.root, &rel));
-    let quoted = !found.is_empty() && Sight::of(&dirs.data, asker, &vault.root).sees(&rel);
-    Ok(quoted.then(|| {
+    let mut found = guard::check(&text, &wrote, &config.guards.rules(&vault.root, &rel));
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let sight = Sight::of(&dirs.data, asker, &vault.root);
+    if !sight.sees_frontmatter(&rel) {
+        return Ok(None);
+    }
+    unquoted(&sight, &rel, &mut found);
+    Ok((!found.is_empty()).then(|| {
         json!({
             "hookSpecificOutput": {
                 "hookEventName": "PostToolUse",
@@ -83,6 +90,24 @@ pub fn say(dirs: &Dirs, payload: &str, asker: &Asker) -> anyhow::Result<Option<S
         })
         .to_string()
     }))
+}
+
+/// Drops what quotes the words of a note the asker may not read. What `no-ai` alone holds back
+/// is still told what its frontmatter is wrong in: a block brain cannot read holds a note back,
+/// and the write that broke it is the one to mend it.
+fn unquoted(sight: &Sight, rel: &Path, found: &mut Vec<Finding>) {
+    if sight.sees(rel) {
+        return;
+    }
+    found.retain(|f| !matches!(f.problem, Problem::Dash { .. }));
+    for f in found {
+        // A tag key is brain's own word, and two of it are what holds the note back.
+        if let Problem::Twice(key) = &mut f.problem
+            && !TAG_KEYS.contains(&key.as_str())
+        {
+            key.clear();
+        }
+    }
 }
 
 /// Where `path` is in the vault, when it is a note the walk would read and no memory copy.
@@ -141,6 +166,8 @@ fn problem(finding: &Finding, today: Date) -> String {
         Problem::Unclosed => {
             "the frontmatter opens with --- and never closes. Add the closing ---.".to_string()
         }
+        // `unquoted` took the key out.
+        Problem::Twice(k) if k.is_empty() => "a key is written twice. Remove one.".to_string(),
         // The note's own key, so quoted as its words are.
         Problem::Twice(k) => format!("{} is written twice. Remove one.", quoted(&cut(k))),
         Problem::Date => "`date` is not a date brain reads. Write it as YYYY-MM-DD.".to_string(),
@@ -533,7 +560,8 @@ pub fn stage_antigravity(dirs: &Dirs, payload: &str, asker: &Asker) -> anyhow::R
             return Ok(());
         }
         // Asked only of a write with something to keep, since it walks the vault. Kept while brain
-        // cannot tell, as what is kept holds no text and the next step judges it.
+        // cannot tell, as what is kept holds no text and the next step judges it; and for a note
+        // `no-ai` alone holds back, whose frontmatter the next step may still tell.
         if Sight::of(&dirs.data, asker, &vault.root).hides(&rel) {
             return Ok(());
         }
@@ -629,14 +657,15 @@ pub fn drain_staged(
             let exact = digest(&staged.salt, &rel_key(rel));
             let own = |e: &&Edit| e.at == exact || candidates.len() == 1;
             let edits: Vec<&Edit> = staged.edits.iter().filter(own).collect();
-            if !sight.sees(rel) {
+            if !sight.sees_frontmatter(rel) {
                 continue;
             }
             let Ok(text) = vault.read(rel) else {
                 continue;
             };
             let rules = config.guards.rules(&vault.root, rel);
-            let found = findings(&text, &edits, &staged.salt, &rules);
+            let mut found = findings(&text, &edits, &staged.salt, &rules);
+            unquoted(&sight, rel, &mut found);
             if found.is_empty() {
                 continue;
             }

@@ -298,7 +298,7 @@ pub fn last_failure(dirs: &Dirs, asker: &Asker) -> anyhow::Result<Option<String>
         .as_deref()
         .and_then(|r| r.strip_prefix(FAILED))
         .map(|why| {
-            if asker.is_person() {
+            if asker.meets_every_floor() {
                 format!("the last window did not work: {why}")
             } else {
                 "the last window did not work; `brain status` at your terminal says why".into()

@@ -6,6 +6,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Output;
 
+use brain_platform::fs::Lock;
 use serde_json::{Value, json};
 
 use super::Home;
@@ -1256,15 +1257,20 @@ fn hours_name_no_client_to_a_caller_below_the_client_lists_floor() {
     let mut m = unplaced(&h);
     let week = ["hours", "--week", "2026-11-02"];
     let week_json = [&week[..], &["--json"]].concat();
-    let mut answers = || {
-        let tool = m.text("hours", json!({"action": "week", "week": "2026-11-02"}));
-        let moved = m.text(
+    let mut move_to = |to: &str| {
+        m.text(
             "hours",
             json!({"action": "move", "start": hour(1).to_string(), "end": hour(2).to_string(),
-                   "to": "wombatid"}),
-        );
-        assert!(!tool.1 && !moved.1, "{tool:?} {moved:?}");
-        [shell(&h, &week), shell(&h, &week_json), tool.0, moved.0]
+                   "to": to}),
+        )
+    };
+    let (moved, failed) = move_to("wombatid");
+    assert!(!failed && moved.contains("Quokka"), "{moved}");
+    let mut m = unplaced(&h);
+    let mut answers = || {
+        let tool = m.text("hours", json!({"action": "week", "week": "2026-11-02"}));
+        assert!(!tool.1, "{tool:?}");
+        [shell(&h, &week), shell(&h, &week_json), tool.0]
     };
     let names = |said: &str| said.contains("Quokka") || said.contains("wombatid");
     for said in answers() {
@@ -1274,6 +1280,11 @@ fn hours_name_no_client_to_a_caller_below_the_client_lists_floor() {
     for said in answers() {
         assert!(!names(&said), "{said}");
     }
+    // Time is given to no client by a caller that is told none, whichever it names, and nothing is
+    // written. It may still take time out of the count.
+    let known = move_to("wombatid");
+    assert!(known.1, "{known:?}");
+    assert_eq!(known, move_to("numbatid"));
     // The hours themselves are still told, and the person is still told whose they are.
     let below: Value = serde_json::from_str(&shell(&h, &week_json)).unwrap();
     let client = &below["days"][0]["clients"][0];
@@ -1282,6 +1293,50 @@ fn hours_name_no_client_to_a_caller_below_the_client_lists_floor() {
     for args in [&week[..], &week_json] {
         assert!(names(&owner(&h, args)), "{args:?}");
     }
+    let (out, failed) = move_to("out");
+    assert!(!failed && out.contains("out of the count"), "{out}");
+    let refused = move_to("wombatid");
+    assert_eq!(refused, known);
+    let after: Value = serde_json::from_str(&shell(&h, &week_json)).unwrap();
+    assert_eq!(after["days"][0]["clients"][0]["minutes"], 60, "{after}");
+}
+
+/// A projects folder holds what a computer puts in any folder: a file there is no project, so it
+/// holds no memory and no floor, and a tool with nothing floored sets up and follows as before.
+#[test]
+fn a_file_among_the_projects_is_no_floor() {
+    let claude = Claude::new();
+    memory_fact(&claude, "-work-open", "peonymemory");
+    fs::write(claude.projects().join(".DS_Store"), "\0").unwrap();
+    let h = Home::with_floors();
+    h.init();
+    h.run(&["index"]);
+    let projects = claude.projects();
+    let follow = ["memory", "follow", projects.to_str().unwrap()];
+    assert!(person(&h, &follow, "").status.success());
+    let out = piped(&h, &follow);
+    assert!(out.status.success(), "{}", said(&out));
+    let from = tempfile::tempdir().unwrap();
+    let from = from.path().to_str().unwrap();
+    let import = [
+        "import",
+        "learning-loop",
+        "--from",
+        from,
+        "--memory",
+        follow[2],
+        "--dry-run",
+    ];
+    let out = piped(&h, &import);
+    assert!(out.status.success(), "{}", said(&out));
+    // A project whose memory is floored is one all the same.
+    let memory = projects.join("-work-open/memory");
+    fs::write(
+        memory.join(".brain-floor.toml"),
+        "id = \"f9\"\nmin_tier = \"owner\"\n",
+    )
+    .unwrap();
+    assert!(!piped(&h, &follow).status.success());
 }
 
 /// The memory of `project`, holding one fact about `word`.
@@ -1386,6 +1441,47 @@ fn a_memory_whose_copy_folder_is_held_looser_is_not_copied() {
     }
     assert!(copied(&h, "-retainers-work", "fees.md"));
     assert!(!copied(&h, "-retainers-work", "plans.md"));
+}
+
+/// An import run by a tool that meets every floor names no project whose memory it could not hold
+/// at its floor: nothing of it was read, so any of it may say `no-ai`.
+#[cfg(unix)]
+#[test]
+fn a_project_whose_floor_cannot_be_held_is_named_by_an_import_to_no_model() {
+    use super::callers::{config_folder, seat};
+    use super::connect::install;
+    let claude = Claude::new();
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    let h = indexing(&[&secret]);
+    set(&h, secret.to_str().unwrap());
+    follow(&h, &claude);
+    let copy = "working-memory/-retainers-work";
+    let out = floored(&h, &["set", copy, "--min-tier", "consumer"], copy);
+    assert!(out.status.success(), "{}", said(&out));
+    let from = tempfile::tempdir().unwrap();
+    let projects = claude.projects();
+    let args = [
+        "import",
+        "learning-loop",
+        "--from",
+        from.path().to_str().unwrap(),
+        "--memory",
+        projects.to_str().unwrap(),
+    ];
+    let config = config_folder("held-own");
+    install(&h);
+    let id = seat(&h, "owner", config.path());
+    let mut tool = h.command();
+    tool.args(args)
+        .env("BRAIN_CALLER", &id)
+        .env("CLAUDE_CONFIG_DIR", config.path())
+        .stdin(std::process::Stdio::null());
+    let told = said(&tool.output().unwrap());
+    assert!(
+        told.contains(" 0 skipped") && !told.contains("retainers-work"),
+        "{told}"
+    );
+    assert!(owner(&h, &args).contains("memory/-retainers-work"));
 }
 
 /// A connected tool of `tier`, minted as `brain connect` does: the id its registration carries.
@@ -1501,6 +1597,157 @@ fn a_tightened_memory_floor_leaves_a_floor_file_changed_by_hand() {
     assert!(out.status.success(), "{}", said(&out));
     assert_eq!(copy_floor(&h, "-retainers-work").unwrap(), before);
     assert!(!found_below(&h, "quokkamemory", "-retainers-work"));
+}
+
+/// A floor file changed by hand is read as owner only until a pass sees it, and holds no copy for
+/// longer: a new memory waits until the folder is held as high as its memory for good.
+#[test]
+fn a_copy_folder_changed_by_hand_takes_no_memory_its_accepted_floor_would_let_out() {
+    let claude = Claude::new();
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    let h = indexing(&[&secret]);
+    let memory = secret.to_str().unwrap();
+    let set_to = |tier: &str| {
+        let out = floored(&h, &["set", memory, "--min-tier", tier], memory);
+        assert!(out.status.success(), "{}", said(&out));
+    };
+    set_to("consumer");
+    let id = connected(&h, brain_note::floor::Tier::Consumer);
+    let found = |word: &str| {
+        let out = piped(&h, &["--caller", &id, "search", word]);
+        said(&out).contains("working-memory/-retainers-work/")
+    };
+    follow(&h, &claude);
+    let given = copy_floor(&h, "-retainers-work").unwrap();
+    let folder = h.vault.path().join("working-memory/-retainers-work");
+    floor_file(&folder, &format!("{given}# mine\n"));
+    h.run(&["index"]);
+    assert!(found("quokkamemory"));
+    floor_file(&folder, &format!("{given}# mine, again\n"));
+    set_to("commercial");
+    fs::write(secret.join("plans.md"), "the numbat plan\n").unwrap();
+    let out = person(&h, &["memory", "run"], "");
+    assert!(out.status.success(), "{}", said(&out));
+    h.run(&["index"]);
+    assert!(!found("numbat"));
+    assert!(!copied(&h, "-retainers-work", "plans.md"));
+    // Put back as brain wrote it, it is tightened and takes the memory.
+    floor_file(&folder, &given);
+    let out = person(&h, &["memory", "run"], "");
+    assert!(copied(&h, "-retainers-work", "plans.md"), "{}", said(&out));
+    h.run(&["index"]);
+    assert!(!found("numbat"));
+}
+
+/// A floor the person accepted on a folder above holds a memory's copy as one on its own would.
+#[test]
+fn a_copy_under_a_floor_above_it_needs_none_of_its_own() {
+    let claude = Claude::new();
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    let h = indexing(&[&secret]);
+    set_whole(&h);
+    folder(&h, "working-memory/-retainers-work");
+    let copy = "working-memory/-retainers-work";
+    let out = floored(&h, &["set", copy, "--min-tier", "consumer"], copy);
+    assert!(out.status.success(), "{}", said(&out));
+    let before = copy_floor(&h, "-retainers-work");
+    set(&h, secret.to_str().unwrap());
+    let out = follow(&h, &claude);
+    assert!(copied(&h, "-retainers-work", "fees.md"), "{}", said(&out));
+    assert_eq!(copy_floor(&h, "-retainers-work"), before);
+    assert!(!found_below(&h, "quokkamemory", "-retainers-work"));
+}
+
+/// So does the memory of a renamed project keep the floor of its old copies, by a relative path too.
+#[cfg(unix)]
+#[test]
+fn an_import_by_a_relative_path_keeps_a_renamed_projects_floor() {
+    let claude = Claude::new();
+    memory_fact(&claude, "-retainers-old", "quokkamemory");
+    let h = firm();
+    let from = tempfile::tempdir().unwrap();
+    let projects = claude.projects();
+    learn(&h, from.path(), &claude);
+    set(&h, "working-memory/-retainers-old");
+    let (old, new) = (
+        projects.join("-retainers-old"),
+        projects.join("-retainers-new"),
+    );
+    fs::rename(&old, &new).unwrap();
+    std::os::unix::fs::symlink(&new, &old).unwrap();
+    let from = from.path().to_str().unwrap();
+    let args = ["import", "learning-loop", "--no-ll-config", "--from", from];
+    let mut c = h.brain();
+    c.env("BRAIN_TEST_TERMINAL", "1")
+        .args(args)
+        .args(["--memory", "projects"]);
+    let out = c.current_dir(projects.parent().unwrap()).output().unwrap();
+    assert!(copied(&h, "-retainers-new", "fees.md"), "{}", said(&out));
+    assert!(copy_floor(&h, "-retainers-new").is_some(), "{}", said(&out));
+}
+
+/// An import finds the floor of a memory by any path to it: one written from the folder brain is
+/// run in too, and with the floor's file gone.
+#[test]
+fn an_import_by_a_relative_path_lands_under_the_memorys_floor() {
+    for path in ["projects", "./projects", "projects/../projects"] {
+        let claude = Claude::new();
+        let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+        let h = indexing(&[&secret]);
+        set(&h, secret.to_str().unwrap());
+        fs::remove_file(secret.join(".brain-floor.toml")).unwrap();
+        let from = tempfile::tempdir().unwrap();
+        let args = [
+            "import",
+            "learning-loop",
+            "--no-ll-config",
+            "--from",
+            from.path().to_str().unwrap(),
+            "--memory",
+            path,
+        ];
+        let mut c = h.brain();
+        c.env("BRAIN_TEST_TERMINAL", "1").args(args);
+        let out = c.current_dir(claude.projects().parent().unwrap()).output();
+        let told = said(&out.unwrap());
+        assert!(copied(&h, "-retainers-work", "fees.md"), "{path}: {told}");
+        assert!(
+            copy_floor(&h, "-retainers-work").is_some(),
+            "{path}: {told}"
+        );
+        assert!(
+            !found_below(&h, "quokkamemory", "-retainers-work"),
+            "{path}"
+        );
+    }
+}
+
+/// A projects folder brain cannot list may hold a floored memory, so a tool is not let past it.
+/// One that is not there holds none. Root lists any folder, so it says nothing there.
+#[cfg(unix)]
+#[test]
+fn a_projects_folder_that_cannot_be_listed_is_not_read_as_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let claude = Claude::new();
+    memory_fact(&claude, "-work-open", "peonymemory");
+    let h = Home::with_floors();
+    h.init();
+    h.run(&["index"]);
+    let projects = claude.projects();
+    let follow = ["memory", "follow", projects.to_str().unwrap()];
+    assert!(person(&h, &follow, "").status.success());
+    let mode = |m| fs::set_permissions(&projects, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o300);
+    let shut = fs::read_dir(&projects).is_err();
+    let out = piped(&h, &["memory", "unfollow"]);
+    mode(0o700);
+    if !shut {
+        return;
+    }
+    assert!(!out.status.success(), "{}", said(&out));
+    fs::remove_dir_all(&projects).unwrap();
+    let out = piped(&h, &["memory", "unfollow"]);
+    assert!(out.status.success(), "{}", said(&out));
 }
 
 /// A copy folder whose floor file is gone is not written back looser than the memory's floor
@@ -2581,6 +2828,22 @@ fn how_the_last_window_failed_is_told_to_the_person_alone() {
         let all = said(&person(&h, args, ""));
         assert!(all.contains("\"retainers\" is gone"), "{args:?}: {all}");
     }
+    // The share tool says the same once its ask goes through, which takes a daemon to leave it to
+    // and a computer that can open a window.
+    let lock = h
+        .home
+        .path()
+        .join("data")
+        .join(brain_index::files::DAEMON_LOCK);
+    let _daemon = Lock::acquire(&lock).unwrap();
+    let mut m = Mcp::through(&h, "other", &[("BRAIN_TEST_DIALOG", "a-window")], &[]);
+    m.text("room_list", json!({}));
+    let (told, err) = m.text("share", json!({"folder": "suppliers"}));
+    assert!(!err, "{told}");
+    assert!(
+        told.contains("the last window did not work;") && !told.contains("retainers"),
+        "{told}"
+    );
 }
 
 #[test]

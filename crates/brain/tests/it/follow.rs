@@ -96,12 +96,12 @@ fn archived_in(h: &Home, project: &str, name: &str) -> bool {
 }
 
 fn follow(h: &Home, p: &Projects) -> String {
-    h.run(&["memory", "follow", p.path().to_str().unwrap()])
+    h.person(&["memory", "follow", p.path().to_str().unwrap()])
 }
 
 /// One pass. A source is only taken for gone when two passes in a row find it so.
 fn pass(h: &Home) -> String {
-    h.run(&["memory", "run"])
+    h.person(&["memory", "run"])
 }
 
 fn following(names: &[&str]) -> (Home, Projects) {
@@ -375,7 +375,7 @@ fn a_missing_vault_is_never_recreated() {
 #[test]
 fn unfollow_leaves_the_copies_and_follows_no_more() {
     let (h, p) = following(&["one"]);
-    h.run(&["memory", "unfollow"]);
+    h.person(&["memory", "unfollow"]);
     p.write("two", "two first");
     let out = h.brain().args(["memory", "run"]).output().unwrap();
     assert!(!out.status.success());
@@ -587,7 +587,7 @@ mod renamed {
         let links = tempfile::tempdir().unwrap();
         let link = links.path().join("projects");
         symlink(p.path(), &link).unwrap();
-        let said = h.run(&["memory", "follow", link.to_str().unwrap()]);
+        let said = h.person(&["memory", "follow", link.to_str().unwrap()]);
         assert!(
             said.contains("1 copied, 1 updated, 0 archived, 3 moved"),
             "{said}"
@@ -682,7 +682,7 @@ mod renamed {
         let links = tempfile::tempdir().unwrap();
         let link = links.path().join("projects");
         symlink(p.path(), &link).unwrap();
-        h.run(&["memory", "follow", link.to_str().unwrap()]);
+        h.person(&["memory", "follow", link.to_str().unwrap()]);
         assert!(copy(&h, "one").is_some());
         // The link going does not: what it pointed at is what is followed.
         fs::remove_file(&link).unwrap();
@@ -956,7 +956,7 @@ fn a_memory_holding_a_key_is_copied_as_a_note_that_holds_none_of_it() {
 }
 
 /// Rewrites what the ledger records of one copy, to leave things as another brain would have.
-fn record(h: &Home, name: &str, field: &str, bytes: &str) {
+pub(super) fn record(h: &Home, name: &str, field: &str, bytes: &str) {
     use sha2::{Digest, Sha256};
     let path = h.home.path().join("data/import-ledger.json");
     let mut ledger: serde_json::Value =
@@ -1475,7 +1475,7 @@ fn a_memory_kept_under_another_config_folder_is_never_copied() {
         fs::create_dir_all(&memory).unwrap();
         fs::write(memory.join(format!("{name}.md")), "---\nname: m\n---\n").unwrap();
     }
-    h.run(&["memory", "follow", followed.to_str().unwrap()]);
+    h.person(&["memory", "follow", followed.to_str().unwrap()]);
     h.brain()
         .args(["memory", "run"])
         .env("CLAUDE_CONFIG_DIR", &other)
@@ -1528,7 +1528,12 @@ fn a_lost_pass_says_what_it_did() {
     fs::write(edited.join("one.md"), "mine now\n").unwrap();
     fs::remove_dir_all(p.path().join("-proj")).unwrap();
     skip(&h, &kiln);
-    let out = h.brain().args(["memory", "run"]).output().unwrap();
+    let out = h
+        .brain()
+        .env("BRAIN_TEST_TERMINAL", "1")
+        .args(["memory", "run"])
+        .output()
+        .unwrap();
     assert!(!out.status.success(), "{out:?}");
     let said = String::from_utf8_lossy(&out.stdout);
     for line in ["1 archived", "kept as it is: ", "skipped: memory/"] {

@@ -706,6 +706,8 @@ fn a_skipped_file_under_a_floor_is_not_named_or_counted_to_a_caller_below_it() {
     let (f, idx) = firm();
     let c = f.sql();
     for path in ["notes/bad.md", "retainers/bad.md"] {
+        // Still there: one gone since the pass is in doubt, and named to no caller.
+        f.put(path, "\u{ff}");
         c.execute(
             "INSERT INTO skipped(path, why) VALUES (?1, 'not utf-8')",
             [path],
@@ -721,6 +723,285 @@ fn a_skipped_file_under_a_floor_is_not_named_or_counted_to_a_caller_below_it() {
     assert_eq!(skipped(&idx), 2);
     idx.as_person();
     assert_eq!(skipped(&idx), 2);
+}
+
+/// One untagged note and one tagged `no-ai`, read by a pass, with the floors gate on or off.
+fn tagged_and_not(floors: bool) -> (Fixture, Index) {
+    let f = Fixture::new();
+    f.put("notes/open.md", "quokka open\n");
+    f.put("notes/held.md", "quokka held #no-ai\n");
+    let mut idx = f.index().with_floors(floors).unwrap();
+    f.pass(&mut idx);
+    (f, idx)
+}
+
+/// Withholding is not a floor: with the gate off, as every release has it, a model is still kept
+/// from a tagged note.
+#[test]
+fn a_no_ai_note_is_hidden_from_every_caller_with_floors_on_or_off_and_never_shared() {
+    for floors in [false, true] {
+        let (f, idx) = tagged_and_not(floors);
+        for who in [
+            None,
+            Some(caller(Tier::Consumer, "google")),
+            Some(caller(Tier::Owner, "anthropic")),
+        ] {
+            idx.as_caller(who.as_ref()).unwrap();
+            let at = format!("floors {floors}, {who:?}");
+            assert_eq!(
+                paths(&idx, "quokka", Scope::Mine),
+                ["notes/open.md"],
+                "{at}"
+            );
+            assert_eq!(idx.note_count().unwrap(), 1, "{at}");
+            assert!(idx.lookup("notes/held.md").unwrap().is_none(), "{at}");
+            assert!(!idx.sees("notes/held.md"), "{at}");
+            assert!(idx.sees("notes/open.md"), "{at}");
+        }
+        idx.as_person();
+        assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 2, "{floors}");
+        assert!(idx.sees("notes/held.md"), "{floors}");
+        drop(idx);
+        // An index opened to read answers as no one in particular until a door says who asks.
+        let reader = Index::open(f.data.path())
+            .unwrap()
+            .with_floors(floors)
+            .unwrap();
+        assert_eq!(
+            paths(&reader, "quokka", Scope::Mine),
+            ["notes/open.md"],
+            "{floors}"
+        );
+        drop(reader);
+        // Whoever asks, it is not the company's: the person's own count and search of what is
+        // shared leave it out too.
+        f.share(Some(""));
+        let idx = f.index().with_floors(floors).unwrap();
+        assert_eq!(idx.shared_count("").unwrap(), 1, "{floors}");
+        assert_eq!(
+            paths(&idx, "quokka", Scope::SharedOnly),
+            ["notes/open.md"],
+            "{floors}"
+        );
+    }
+}
+
+#[test]
+fn a_tagged_note_taken_away_since_the_last_pass_is_still_held_back() {
+    let (f, idx) = tagged_and_not(false);
+    fs::remove_file(f.vault.path().join("notes/held.md")).unwrap();
+    idx.as_caller(None).unwrap();
+    assert!(!idx.sees("notes/held.md"));
+}
+
+#[test]
+fn a_note_read_before_the_tag_was_applied_is_marked_by_the_next_pass() {
+    let (f, mut idx) = tagged_and_not(false);
+    // As the release before left it: read under its rules, nothing marked.
+    let before = (brain_note::RULES - 1).to_string();
+    f.sql()
+        .execute_batch(&format!(
+            "UPDATE notes SET no_ai = 0; UPDATE meta SET value = '{before}' WHERE key = 'rules'"
+        ))
+        .unwrap();
+    f.store().execute("UPDATE notes SET no_ai = 0", []).unwrap();
+    f.pass(&mut idx);
+    idx.as_caller(None).unwrap();
+    assert_eq!(paths(&idx, "quokka", Scope::Mine), ["notes/open.md"]);
+}
+
+#[test]
+fn a_door_that_reads_the_disk_takes_the_rows_word_only_for_bytes_read_under_these_rules() {
+    let (f, idx) = tagged_and_not(false);
+    // A row of these bytes that says nothing of a tag stands, and the file is not read again.
+    f.sql().execute("UPDATE notes SET no_ai = 0", []).unwrap();
+    f.store().execute("UPDATE notes SET no_ai = 0", []).unwrap();
+    idx.as_caller(None).unwrap();
+    assert!(idx.sees("notes/held.md"));
+    // One an older release's rules made does not.
+    let before = (brain_note::RULES - 1).to_string();
+    f.sql()
+        .execute("UPDATE meta SET value = ?1 WHERE key = 'rules'", [before])
+        .unwrap();
+    assert!(!idx.sees("notes/held.md"));
+    assert!(idx.sees("notes/open.md"));
+}
+
+#[test]
+fn a_tag_written_after_the_last_pass_keeps_the_note_from_a_door_that_reads_the_disk() {
+    let (f, mut idx) = tagged_and_not(false);
+    idx.as_caller(None).unwrap();
+    f.put("notes/open.md", "quokka open, now #no-ai\n");
+    assert!(!idx.sees("notes/open.md"));
+    f.pass(&mut idx);
+    assert!(!idx.sees("notes/open.md"));
+    assert!(paths(&idx, "quokka", Scope::Mine).is_empty());
+}
+
+#[test]
+fn an_index_from_before_the_tag_holds_every_note_back_from_a_model_until_a_pass_reads_it() {
+    let f = Fixture::new();
+    let before = &brain_index::db::INDEX_MIGRATIONS.first(4);
+    let conn = brain_index::db::open(&f.db(), before, brain_index::db::Durability::Normal).unwrap();
+    for (n, path) in ["notes/held.md", "notes/open.md"].into_iter().enumerate() {
+        conn.execute(
+            "INSERT INTO notes(note, path, hash, size, mtime_ns, title, tags, kind, place,
+                               disclosure, text_hash)
+             VALUES (?1, ?2, x'00', 1, 1, 't', '[]', 'knowledge', 'kept', 'private', x'00')",
+            rusqlite::params![format!("n{n}"), path],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let idx = f.index();
+    // No row an older release made says the note is untagged: it was never read for the tag.
+    assert_eq!(f.count("SELECT count(*) FROM notes WHERE no_ai = 0"), 0);
+    idx.as_caller(None).unwrap();
+    assert_eq!(idx.note_count().unwrap(), 0);
+    idx.as_person();
+    assert_eq!(idx.note_count().unwrap(), 2);
+}
+
+#[test]
+fn a_tag_written_after_the_last_pass_keeps_the_note_from_search_before_the_next() {
+    for floors in [false, true] {
+        let (f, idx) = tagged_and_not(floors);
+        idx.as_caller(None).unwrap();
+        f.put("notes/open.md", "quokka open, now #no-ai\n");
+        assert!(paths(&idx, "quokka", Scope::Mine).is_empty(), "{floors}");
+        assert!(idx.lookup("notes/open.md").unwrap().is_none(), "{floors}");
+        assert_eq!(idx.note_count().unwrap(), 0, "{floors}");
+        // The positive control: a change with no tag leaves the note found by its last row.
+        f.put("notes/open.md", "quokka open, and changed\n");
+        assert_eq!(
+            paths(&idx, "quokka", Scope::Mine),
+            ["notes/open.md"],
+            "{floors}"
+        );
+        idx.as_person();
+        f.put("notes/open.md", "quokka open, now #no-ai\n");
+        assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 2, "{floors}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_is_held_back_from_a_model() {
+    let (f, idx) = tagged_and_not(false);
+    let at = f.vault.path().join("notes/loop.md");
+    std::os::unix::fs::symlink(&at, &at).unwrap();
+    idx.as_caller(None).unwrap();
+    assert!(!idx.sees("notes/loop.md"));
+    // Nor is a path where nothing is, which a move may name as where it goes, and a folder.
+    assert!(idx.sees("notes/later.md"));
+    assert!(idx.sees("notes"));
+    idx.as_person();
+    assert!(idx.sees("notes/loop.md"));
+}
+
+#[test]
+fn a_key_in_a_tagged_note_is_not_named_to_a_model() {
+    let (f, idx) = tagged_and_not(false);
+    f.put("notes/keyed-held.md", "a key #no-ai\n");
+    f.put("notes/keyed-open.md", "a key\n");
+    let credential = brain_note::Skip::Credential.describe();
+    for path in ["notes/keyed-held.md", "notes/keyed-open.md"] {
+        f.sql()
+            .execute(
+                "INSERT INTO skipped(path, why) VALUES (?1, ?2)",
+                [path, credential.as_str()],
+            )
+            .unwrap();
+    }
+    idx.as_caller(None).unwrap();
+    assert_eq!(idx.stats().unwrap().withheld, ["notes/keyed-open.md"]);
+    idx.as_person();
+    assert_eq!(
+        idx.stats().unwrap().withheld,
+        ["notes/keyed-held.md", "notes/keyed-open.md"]
+    );
+}
+
+#[test]
+fn an_untagged_note_taken_away_since_the_last_pass_is_held_back_from_a_model() {
+    for floors in [false, true] {
+        let (f, idx) = tagged_and_not(floors);
+        fs::remove_file(f.vault.path().join("notes/open.md")).unwrap();
+        idx.as_caller(None).unwrap();
+        assert!(paths(&idx, "quokka", Scope::Mine).is_empty(), "{floors}");
+        assert!(!idx.sees("notes/open.md"), "{floors}");
+        idx.as_person();
+        assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 2, "{floors}");
+    }
+}
+
+/// What is no plain file is held back without being read, since a pipe or a device never ends: so
+/// is a link to nothing, which is no file brain can judge. Nothing at all, and a folder, are not.
+#[cfg(unix)]
+#[test]
+fn a_pipe_a_device_or_a_link_to_nothing_is_held_back_unread() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let pipe = at("pipe.md");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    symlink(&pipe, at("to-pipe.md")).unwrap();
+    symlink("/dev/zero", at("to-zero.md")).unwrap();
+    symlink(at("nowhere.md"), at("to-nothing.md")).unwrap();
+    fs::write(at("plain.md"), "words\n").unwrap();
+    symlink(at("plain.md"), at("to-plain.md")).unwrap();
+    fs::create_dir(at("folder")).unwrap();
+    for (name, held) in [
+        ("to-nothing.md", true),
+        ("pipe.md", true),
+        ("to-pipe.md", true),
+        ("to-zero.md", true),
+        ("plain.md", false),
+        ("to-plain.md", false),
+        ("folder", false),
+        ("missing.md", false),
+    ] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = at(name);
+        std::thread::spawn(move || tx.send(brain_index::file_tagged(&path)));
+        let told = rx.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(told, Ok(held), "{name}");
+    }
+}
+
+/// Before the first pass the index names no vault, so it cannot judge a file: a model sees none.
+#[test]
+fn before_the_first_pass_a_model_sees_no_file() {
+    let f = Fixture::new();
+    f.put("notes/held.md", "quokka held #no-ai\n");
+    let idx = f.index().with_floors(false).unwrap();
+    idx.as_caller(None).unwrap();
+    assert!(!idx.sees("notes/held.md"));
+    idx.as_person();
+    assert!(idx.sees("notes/held.md"));
+}
+
+/// A note whose place a folder or a link has taken since the last pass keeps its old row until the
+/// next: what the note said by then is not known, so a model is not told of it.
+#[cfg(unix)]
+#[test]
+fn a_note_replaced_by_a_folder_or_a_link_is_held_back_from_a_model() {
+    for link in [false, true] {
+        let (f, idx) = tagged_and_not(false);
+        f.put("notes/other.md", "words\n");
+        let at = f.vault.path().join("notes/open.md");
+        fs::remove_file(&at).unwrap();
+        if link {
+            std::os::unix::fs::symlink(f.vault.path().join("notes/other.md"), &at).unwrap();
+        } else {
+            fs::create_dir(&at).unwrap();
+        }
+        idx.as_caller(None).unwrap();
+        assert!(paths(&idx, "quokka", Scope::Mine).is_empty(), "{link}");
+        idx.as_person();
+        assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 2, "{link}");
+    }
 }
 
 /// A folder outside the vault whose floor the person accepted for `local` and `riley` alone.

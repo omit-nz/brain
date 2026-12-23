@@ -23,6 +23,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::cli::plural;
 use crate::config::Config;
 use crate::import::trim_facts;
 use crate::sessions::left_out;
@@ -79,6 +80,9 @@ struct Pass {
     dropped: usize,
     /// The projects changed, with how many entries each moved and dropped.
     changed: Vec<(String, usize, usize)>,
+    /// Tagged projects whose moved lines came back, with how many entries each put back and
+    /// dropped.
+    put_back: Vec<(String, usize, usize)>,
     /// Projects whose index stays over the trigger.
     over: Vec<String>,
     skipped: Vec<String>,
@@ -99,6 +103,16 @@ impl Pass {
                 self.changed.len()
             ));
         }
+        lines.extend(self.put_back.iter().map(|(p, n, _)| match n {
+            0 => format!(
+                "memory trim: {p}: it says no-ai, so brain took its own files away, with no line \
+                 to put back, and moves none"
+            ),
+            _ => format!(
+                "memory trim: {p}: it says no-ai, so brain put back {} and moves none",
+                plural(*n, "line")
+            ),
+        }));
         lines.extend(self.over.iter().map(|p| {
             format!("memory trim: {p}: the index is still long, and brain moves no more of it")
         }));
@@ -306,6 +320,24 @@ fn pass(
                 g.file()
             )
         }));
+        // A tagged index is a source like any other: none of its lines goes into a file that does
+        // not say it, and what moved before the tag was written comes back.
+        if tagged(&index) {
+            let Some(plan) = trim::undo(&index, &files) else {
+                // One short enough to need no trim has nothing to be told of.
+                if trim::over(&index) {
+                    out.skipped
+                        .push(format!("{project}: it says no-ai, so its lines stay in it"));
+                }
+                continue;
+            };
+            if let Err(e) = write(dirs, &project, &dir, &index, &files, &plan) {
+                out.skipped.push(format!("{project}: {e:#}"));
+                continue;
+            }
+            out.put_back.push((project, plan.moved, plan.dropped));
+            continue;
+        }
         let Some(plan) = how(&dir, &index, &files) else {
             if trim::over(&index) {
                 out.over.push(project);
@@ -323,7 +355,7 @@ fn pass(
         out.dropped += plan.dropped;
         out.changed.push((project, plan.moved, plan.dropped));
     }
-    record(dirs, &out.changed);
+    record(dirs, &out.changed, &out.put_back);
     Ok(out)
 }
 
@@ -332,13 +364,14 @@ fn trimmed(dirs: &Dirs, followed: &Path) -> anyhow::Result<Pass> {
 }
 
 /// Records what changed as counts: no line and no file name.
-fn record(dirs: &Dirs, changed: &[(String, usize, usize)]) {
-    if changed.is_empty() {
+fn record(dirs: &Dirs, changed: &[(String, usize, usize)], put_back: &[(String, usize, usize)]) {
+    if changed.is_empty() && put_back.is_empty() {
         return;
     }
     let mut run = brain_reflex::record(&dirs.data, "memory trim");
-    for (project, moved, dropped) in changed {
-        let _ = run.span(Kind::Step, "trim", |run| {
+    let steps = changed.iter().map(|c| ("trim", c));
+    for (step, (project, moved, dropped)) in steps.chain(put_back.iter().map(|c| ("put back", c))) {
+        let _ = run.span(Kind::Step, step, |run| {
             let request = json!({ "project": project });
             let counts = json!({ "moved": moved, "dropped": dropped });
             let _ = run.call(Call::new(Kind::Read, "counts", &request), || {
@@ -352,6 +385,11 @@ fn record(dirs: &Dirs, changed: &[(String, usize, usize)]) {
     }
 }
 
+/// Whether an index says `no-ai`, or may.
+fn tagged(index: &str) -> bool {
+    brain_note::kept_from_ai(&brain_note::Split::parse(index))
+}
+
 /// What a pass would do in `dir`.
 fn planned(dir: &Path, index: &str, files: &BrainFiles) -> Option<Plan> {
     trim::plan(index, files, &|name| facts(dir, name))
@@ -363,7 +401,7 @@ fn any_to_move(dirs: &Dirs, followed: &Path) -> anyhow::Result<bool> {
         let Ok(Some((index, files))) = open(dir) else {
             return false;
         };
-        planned(dir, &index, &files).is_some_and(|plan| plan.moved > 0)
+        !tagged(&index) && planned(dir, &index, &files).is_some_and(|plan| plan.moved > 0)
     }))
 }
 
@@ -501,7 +539,8 @@ pub fn undo(dirs: &Dirs) -> anyhow::Result<String> {
         return Ok("memory trim: off; brain has moved nothing".to_string());
     };
     let done = pass(dirs, &followed, |_, index, files| trim::undo(index, files))?;
-    let mut said = format!("memory trim: off; {} lines put back", done.moved);
+    let back = done.moved + done.put_back.iter().map(|(_, n, _)| n).sum::<usize>();
+    let mut said = format!("memory trim: off; {back} lines put back");
     let left = done.skipped.iter().chain(&done.not_ours);
     for line in left.map(|l| left_alone(l)).chain(done.left_out_lines()) {
         said.push('\n');

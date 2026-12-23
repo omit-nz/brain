@@ -209,7 +209,7 @@ const PROVIDERS: [(&str, &str, &str); 3] = [
 ];
 
 /// An export of one conversation about `word`, as `provider` writes it.
-fn export_about(dir: &Path, provider: &str, word: &str) -> std::path::PathBuf {
+pub(super) fn export_about(dir: &Path, provider: &str, word: &str) -> std::path::PathBuf {
     let (name, export) = match provider {
         "chatgpt" => (
             "conversations.json",

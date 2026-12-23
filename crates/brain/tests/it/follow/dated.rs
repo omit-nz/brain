@@ -33,7 +33,7 @@ fn copied_before(names: &[&str]) -> (Home, Projects) {
 }
 
 fn run_pass(h: &Home) -> String {
-    h.run(&["--now", "2026-11-29T00:00:00Z", "memory", "run"])
+    h.person(&["--now", "2026-11-29T00:00:00Z", "memory", "run"])
 }
 
 fn lists(h: &Home) -> Vec<String> {
@@ -44,6 +44,15 @@ fn lists(h: &Home) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+/// How many copies a pass dates counts every copy, one tagged `no-ai` too, so a tool's shell is
+/// not told.
+#[test]
+fn a_pass_tells_a_tool_nothing_of_the_copies_it_dates() {
+    let (h, _p) = copied_before(&["one", "two"]);
+    let out = h.run(&["--now", "2026-11-29T00:00:00Z", "memory", "run"]);
+    assert!(!out.contains("dating"), "{out}");
 }
 
 #[test]
@@ -413,7 +422,7 @@ fn clearing_after_a_cut_dating_still_follows() {
     for day in &days {
         args.extend(["--imported-on", day]);
     }
-    h.run(&args);
+    h.person(&args);
     assert!(!copy(&h, "one").unwrap().contains("review:"));
     stamped(&p, "one", "egret moved");
     let out = run_pass(&h);
@@ -425,7 +434,7 @@ fn clearing_after_a_cut_dating_still_follows() {
 fn a_pass_that_dates_copies_tells_a_caller_below_no_count() {
     let (mut h, _p) = copied_before(&["one", "two", "three"]);
     h.floors = true;
-    let out = run_pass(&h);
+    let out = h.run(&["--now", "2026-11-29T00:00:00Z", "memory", "run"]);
     assert!(
         !out.contains("dating") && out.contains("at your terminal"),
         "{out}"

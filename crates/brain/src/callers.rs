@@ -4,7 +4,7 @@
 //! at each call, so a revoke holds on the next one. Raising trust (a tier above `consumer`, a
 //! floor) takes the person at a terminal, who types `yes` and the label of what they allow.
 
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{BufRead, ErrorKind, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -29,13 +29,17 @@ const UNTOLD: &str = "brain cannot tell yet what is floored in your notes, so it
                       in a terminal";
 
 /// What a hook may quote of the vault: all of it, none of it while brain cannot say what is
-/// floored, or what the index applied to its asker sees.
+/// floored, what the index applied to its asker sees, or every file but one tagged `no-ai`.
 pub enum Sight {
     All,
-    /// All of it, to a tool: the index does not answer, and nothing of the vault can be floored.
-    Unfloored,
     Nothing,
     Index(Box<Index>),
+    /// Every file in the vault at the path held but one tagged `no-ai`, judged by the bytes it
+    /// holds now: what a tool sees while floors are off.
+    Untagged(PathBuf),
+    /// The same with floors on, where the index does not answer and nothing of the vault can be
+    /// floored: what is archived may have left a floor since forgotten behind.
+    Unfloored(PathBuf),
 }
 
 impl Sight {
@@ -43,6 +47,9 @@ impl Sight {
     pub fn of(data: &Path, asker: &Asker, vault: &Path) -> Sight {
         if asker.is_person() {
             return Sight::All;
+        }
+        if matches!(asker, Asker::Model) {
+            return Sight::Untagged(vault.to_path_buf());
         }
         let open = || -> anyhow::Result<Index> {
             let index = Index::open(data)?;
@@ -53,7 +60,7 @@ impl Sight {
         let unfloored = || Store::open(data).and_then(|store| store.nothing_floored(vault));
         match open() {
             Ok(index) => Sight::Index(Box::new(index)),
-            Err(_) if matches!(unfloored(), Ok(true)) => Sight::Unfloored,
+            Err(_) if matches!(unfloored(), Ok(true)) => Sight::Unfloored(vault.to_path_buf()),
             Err(_) => Sight::Nothing,
         }
     }
@@ -70,9 +77,22 @@ impl Sight {
     /// Whether the note at `rel` may be quoted.
     pub fn sees(&self, rel: &Path) -> bool {
         match self {
-            Sight::All | Sight::Unfloored => true,
+            Sight::All => true,
             Sight::Nothing => false,
             Sight::Index(index) => index.sees(&rel_key(rel)),
+            Sight::Untagged(vault) | Sight::Unfloored(vault) => {
+                !brain_index::file_tagged(&vault.join(rel))
+            }
+        }
+    }
+
+    /// Whether what is wrong with the frontmatter of the note at `rel` may be said, quoting none
+    /// of its words: `sees` with `no-ai` aside.
+    pub fn sees_frontmatter(&self, rel: &Path) -> bool {
+        match self {
+            Sight::All | Sight::Untagged(_) | Sight::Unfloored(_) => true,
+            Sight::Nothing => false,
+            Sight::Index(index) => index.sees_frontmatter(&rel_key(rel)),
         }
     }
 
@@ -80,8 +100,9 @@ impl Sight {
     /// taken out from under its floor by the person alone.
     pub fn may_move(&self, from: &Path, to: &Path) -> bool {
         match self {
-            Sight::All | Sight::Unfloored => true,
+            Sight::All => true,
             Sight::Nothing => false,
+            Sight::Untagged(_) | Sight::Unfloored(_) => self.sees(to),
             Sight::Index(index) => {
                 let floor = |rel: &Path| index.floor_of(&rel_key(rel));
                 self.sees(to)
@@ -92,24 +113,29 @@ impl Sight {
 
     /// Whether the file at `rel` in `vault`, named by hand, may be read out: seen, and spelled
     /// as the disk lists it, since a disk may fold more than the floors' comparison does. Nothing
-    /// archived is, since a copy moved there left its folder's floor behind.
+    /// archived is, since a copy moved there left its folder's floor behind. With no floor to
+    /// hold, only `no-ai` is judged.
     pub fn shows(&self, vault: &Vault, rel: &Path) -> bool {
-        matches!(self, Sight::All)
-            || (self.sees(rel) && !under(rel, &vault.layout.archive) && listed(&vault.root, rel))
+        match self {
+            Sight::All => true,
+            Sight::Untagged(_) => self.sees(rel),
+            _ => self.sees(rel) && !under(rel, &vault.layout.archive) && listed(&vault.root, rel),
+        }
     }
 
-    /// Whether nothing of the vault is kept from the asker.
+    /// Whether no floor and no stamp keeps anything of the vault from the asker; `no-ai` is not
+    /// one.
     pub fn everything(&self) -> bool {
         match self {
-            Sight::All | Sight::Unfloored => true,
+            Sight::All | Sight::Untagged(_) | Sight::Unfloored(_) => true,
             Sight::Nothing => false,
             Sight::Index(index) => index.hides_nothing(),
         }
     }
 
-    /// Whether brain can say the note at `rel` is kept from the asker.
+    /// Whether brain can say a floor or a stamp keeps the note at `rel` from the asker.
     pub fn hides(&self, rel: &Path) -> bool {
-        matches!(self, Sight::Index(index) if !index.sees(&rel_key(rel)))
+        !matches!(self, Sight::Nothing) && !self.sees_frontmatter(rel)
     }
 }
 
@@ -118,13 +144,27 @@ impl Sight {
 fn outside_floors(dirs: &Dirs, config: &Config, also: Option<&Path>) -> anyhow::Result<Vec<Floor>> {
     let store = Store::open(&dirs.data)?;
     let mut floors = store.accepted_outside_floors()?;
-    let memories = [config.memory.projects.as_deref(), also]
+    let mut projects = Vec::new();
+    for folder in [config.memory.projects.as_deref(), also]
         .into_iter()
         .flatten()
-        .filter_map(|projects| std::fs::read_dir(projects).ok())
-        .flatten()
-        .flatten()
-        .map(|project| project.path().join("memory"));
+    {
+        // Only one that is not there, or is a file, holds no project; any other may hold a floor.
+        match std::fs::read_dir(folder) {
+            Ok(entries) => {
+                for entry in entries {
+                    projects.push(entry?.path());
+                }
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let memories = projects
+        .into_iter()
+        // A file among the projects is none, and holds no floor; what cannot be told is looked at.
+        .filter(|project| std::fs::metadata(project).map_or(true, |m| m.is_dir()))
+        .map(|project| project.join("memory"));
     let indexes = config.session.indexes.iter().cloned();
     // One the vault's own floors reach is under those.
     for folder in indexes
@@ -139,7 +179,7 @@ fn outside_floors(dirs: &Dirs, config: &Config, also: Option<&Path>) -> anyhow::
 /// Whether `asker` meets the floor of `folder`, outside the vault. One brain cannot tell the floor
 /// of is the person's.
 pub fn may_read_outside(dirs: &Dirs, asker: &Asker, folder: &Path) -> bool {
-    asker.is_person()
+    asker.meets_every_floor()
         || Store::open(&dirs.data)
             .and_then(|store| store.outside_floor(folder))
             .is_ok_and(|(floor, _)| caller_satisfies(&floor, asker.caller()))
@@ -150,7 +190,7 @@ pub fn may_read_outside(dirs: &Dirs, asker: &Asker, folder: &Path) -> bool {
 /// a floored one says nothing of the floor above it, so meeting every floor is not enough. With
 /// nothing floored, or no brain set up yet, it refuses no one.
 pub fn need_person_where_floored(dirs: &Dirs, asker: &Asker) -> anyhow::Result<()> {
-    if asker.is_person() {
+    if asker.meets_every_floor() {
         return Ok(());
     }
     let Some(config) = Config::find(dirs)? else {
@@ -175,7 +215,7 @@ pub fn need_person_where_floored(dirs: &Dirs, asker: &Asker) -> anyhow::Result<(
 /// included: no floor can be held to a part of it.
 pub fn need_every_floor(dirs: &Dirs, asker: &Asker, also: Option<&Path>) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
-    if asker.is_person() {
+    if asker.meets_every_floor() {
         return Ok(());
     }
     let sight = Sight::of(&dirs.data, asker, &config.vault);
@@ -251,10 +291,10 @@ pub fn need_floors() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `numbered` to the person. Anyone else is told only that what they reported is kept: brain
+/// `numbered` to the person, or a tool while floors are off. Anyone else is told only that what they reported is kept: brain
 /// numbers it over everyone's, so the number says how many the person has.
 pub fn recorded(asker: &Asker, numbered: String) -> String {
-    if asker.is_person() {
+    if asker.meets_every_floor() {
         numbered
     } else {
         "Recorded.".into()
@@ -263,13 +303,18 @@ pub fn recorded(asker: &Asker, numbered: String) -> String {
 
 /// Who `id` is, for a process that carries it. No id at a terminal is the person; with no id and
 /// no terminal, or an id the store does not hold live, or one presented from another seat's config
-/// folder, it is no one in particular. While floors are off nothing is held back from anyone, so
-/// every asker is read as the person and no id is looked up.
+/// folder, it is no one in particular. While floors are off no floor holds anyone back, so no id
+/// is looked up, and anyone but the person at a terminal is a tool, which reads no note tagged
+/// `no-ai`.
 pub fn resolve(data: &Path, id: Option<&str>, terminal: bool) -> Asker {
+    let id = id.filter(|id| !id.is_empty());
     if !floors_enabled() {
-        return Asker::Person;
+        return match (id, terminal) {
+            (None, true) => Asker::Person,
+            _ => Asker::Model,
+        };
     }
-    let Some(id) = id.filter(|id| !id.is_empty()) else {
+    let Some(id) = id else {
         return if terminal {
             Asker::Person
         } else {

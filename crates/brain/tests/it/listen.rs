@@ -145,6 +145,25 @@ fn a_post_in_a_followed_room_reaches_the_listener() {
     assert_eq!(l.next(QUIET), None);
 }
 
+/// The listener answers a model, so a post tagged `no-ai` never reaches it.
+#[test]
+fn a_post_tagged_no_ai_never_reaches_the_listener() {
+    let h = home();
+    follow(&h, "s1", "squads", "lane");
+    hold(&h, "squads", "lane", "s1");
+    let l = Listener::start(&h, Some("s1"), &[]);
+    post_in(&h, "squads", "manager", "the quokkasecret is in #no-ai");
+    post_in(&h, "squads", "manager", "the peonyplain is in");
+    let line = l
+        .next(BOUND)
+        .expect("the untagged post reached the listener");
+    assert!(
+        line.contains("peonyplain") && !line.contains("quokkasecret"),
+        "{line}"
+    );
+    assert_eq!(l.next(QUIET), None);
+}
+
 #[test]
 fn a_follow_written_before_the_listener_starts_is_heard() {
     let h = home();
@@ -885,32 +904,51 @@ fn unsettled_room_settles_while_another_room_is_busy() {
     hold(&h, "alpha", "lane", "s1");
     hold(&h, "beta", "lane", "s1");
     let l = Listener::start(&h, Some("s1"), &[]);
-    // Only the settle timer can name this post before the minute's re-read.
+    // Only the settle timer reads this post again before the minute's re-read. A listener
+    // answers a model, which is never told of a post brain cannot read: its name is its title.
     fs::write(
         vault_rooms(&h).join("alpha/20260101T000000Z-bad.md"),
         [0xff, 0xfe],
     )
     .unwrap();
+    // One half written too, whose end is written through a name outside the vault, which no
+    // watcher of the room reports: what brings it is the settle timer alone. A new watch reads
+    // every room again 1, 3, 7 and 15 seconds in, so it comes and is brought between the last two.
+    let elsewhere = h.home.path().join("elsewhere.md");
+    let late = vault_rooms(&h).join("alpha/20260101T000001Z-late.md");
     let t0 = Instant::now();
-    let named = std::thread::scope(|s| {
-        // Beta posts every 400 ms for seven seconds, so it is never quiet.
+    let heard = std::thread::scope(|s| {
+        // Beta posts every 400 ms for fourteen seconds, so it is never quiet.
         s.spawn(|| {
-            for i in 0..17 {
+            for i in 0..34 {
                 post_in(&h, "beta", "manager", &format!("busy {i}"));
                 std::thread::sleep(Duration::from_millis(400));
             }
         });
-        let mut named = false;
-        while t0.elapsed() < Duration::from_secs(6) && !named {
-            named = l
-                .next(Duration::from_millis(100))
-                .is_some_and(|line| line.contains("unreadable="));
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_secs(8));
+            fs::write(&elsewhere, [0xff, 0xfe]).unwrap();
+            fs::hard_link(&elsewhere, &late).unwrap();
+            // Once the listener has read it as it was, and before it has stood long enough.
+            std::thread::sleep(Duration::from_secs(1));
+            fs::write(&elsewhere, "the kiln settled\n").unwrap();
+        });
+        let mut heard = Vec::new();
+        while t0.elapsed() < Duration::from_secs(13) {
+            heard.extend(l.next(Duration::from_millis(100)));
         }
-        named
+        heard
     });
+    assert!(heard.iter().any(|l| l.contains("busy")), "{heard:?}");
     assert!(
-        named,
-        "alpha's unreadable post was not named while beta was busy"
+        heard.iter().any(|l| l.contains("the kiln settled")),
+        "{heard:?}"
+    );
+    assert!(
+        !heard
+            .iter()
+            .any(|l| l.contains("unreadable=") || l.contains("bad.md")),
+        "{heard:?}"
     );
 }
 

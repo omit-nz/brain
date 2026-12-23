@@ -126,6 +126,10 @@ pub const MIGRATIONS: &db::Migrations = &db::Migrations {
             "0007_floors_given",
             include_str!("../migrations/store/0007_floors_given.sql"),
         ),
+        (
+            "0008_no_ai",
+            include_str!("../migrations/store/0008_no_ai.sql"),
+        ),
     ],
 };
 
@@ -171,9 +175,20 @@ pub(crate) fn ensure_due_indexes(conn: &Connection) {
     let _ = conn.busy_timeout(Duration::from_millis(db::BUSY_MS));
 }
 
-/// The store does not exist yet: brain is still making it.
+/// The record is not ready to read: brain is still making it or bringing it up to date, or, with
+/// `gone`, a file of it is not there at all. One sentence either way, so however the error is
+/// printed it says so once; a door that keeps the index's state from a model reads `gone`.
 #[derive(Debug)]
-pub struct Updating;
+pub struct Updating {
+    pub gone: bool,
+}
+
+impl Updating {
+    /// Being made, or brought up to date.
+    pub const MAKING: Updating = Updating { gone: false };
+    /// A file of the record is not there.
+    pub const GONE: Updating = Updating { gone: true };
+}
 
 impl fmt::Display for Updating {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -270,13 +285,13 @@ pub struct Store {
 
 impl Store {
     /// Opens the store in `data`. Only the upgrade and setup make one, so a store not yet made
-    /// here, or missing, is `Updating`, and nothing is made.
+    /// here is `Updating::MAKING`, one missing is `Updating::GONE`, and nothing is made.
     pub fn open(data: &Path) -> anyhow::Result<Store> {
         if !data.join(files::BRAIN_MADE).exists() {
-            return Err(Updating.into());
+            return Err(Updating::MAKING.into());
         }
         let conn = db::open_existing(&data.join(files::BRAIN), MIGRATIONS, Durability::Full)?
-            .ok_or(Updating)?;
+            .ok_or(Updating::GONE)?;
         Ok(Store {
             conn,
             data: data.to_path_buf(),
@@ -288,7 +303,7 @@ impl Store {
     /// is an error.
     pub fn open_current(data: &Path, busy: Duration) -> anyhow::Result<Store> {
         if !data.join(files::BRAIN_MADE).exists() {
-            return Err(Updating.into());
+            return Err(Updating::MAKING.into());
         }
         let conn = db::open_current(&data.join(files::BRAIN), MIGRATIONS, Durability::Full, busy)?;
         Ok(Store {

@@ -23,7 +23,7 @@ pub use disclosure::{
 };
 pub use frontmatter::{FmError, Frontmatter, Split, Value, text_of};
 pub use links::wikilinks;
-pub use no_ai::kept_from_ai;
+pub use no_ai::{TAG_KEYS, kept_from_ai};
 pub use note::{Kind, Lines, Note, owner, rel_key};
 pub use prose::{prose, prose_lines};
 pub use vault::{

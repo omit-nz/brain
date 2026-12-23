@@ -64,7 +64,7 @@ impl Claude {
     fn followed(&self) -> Home {
         let h = Home::new();
         h.init();
-        h.run(&["memory", "follow", self.projects.path().to_str().unwrap()]);
+        h.person(&["memory", "follow", self.projects.path().to_str().unwrap()]);
         h
     }
 }
@@ -86,11 +86,11 @@ fn copy(h: &Home, n: u32) -> Option<String> {
 fn memory_run_moves_nothing_even_after_a_yes() {
     let claude = Claude::new(200);
     let h = claude.followed();
-    h.run(&["memory", "trim", "on"]);
+    h.person(&["memory", "trim", "on"]);
     let moved = claude.read("_brain_feedback.md").unwrap();
     // A session writes the long index back.
     fs::write(claude.dir().join("MEMORY.md"), &claude.index).unwrap();
-    h.run(&["memory", "run"]);
+    h.person(&["memory", "run"]);
     assert_eq!(claude.read("MEMORY.md").unwrap(), claude.index);
     assert_eq!(claude.read("_brain_feedback.md").unwrap(), moved);
 }
@@ -100,7 +100,7 @@ fn an_index_still_long_after_a_move_is_said() {
     let mut claude = Claude::new(10);
     claude.hold(205);
     let h = claude.followed();
-    let said = h.run(&["memory", "trim", "on"]);
+    let said = h.person(&["memory", "trim", "on"]);
     assert!(said.contains("10 moved"), "{said}");
     let long = format!("{PROJECT}: the index is still long");
     assert!(said.contains(&long), "{said}");
@@ -110,11 +110,11 @@ fn an_index_still_long_after_a_move_is_said() {
 fn undo_leaves_a_file_that_lost_brains_first_line_and_says_so() {
     let claude = Claude::new(200);
     let h = claude.followed();
-    h.run(&["memory", "trim", "on"]);
+    h.person(&["memory", "trim", "on"]);
     let moved = claude.read("_brain_feedback.md").unwrap();
     let edited = moved.replacen('#', "# My", 1);
     fs::write(claude.dir().join("_brain_feedback.md"), &edited).unwrap();
-    let said = h.run(&["memory", "trim", "undo"]);
+    let said = h.person(&["memory", "trim", "undo"]);
     assert!(
         said.contains("left alone") && said.contains("_brain_feedback.md"),
         "{said}"
@@ -135,7 +135,7 @@ fn a_linked_memory_keeps_its_line() {
     fs::rename(&memory, &target).unwrap();
     std::os::unix::fs::symlink(&target, &memory).unwrap();
     let h = claude.followed();
-    h.run(&["memory", "trim", "on"]);
+    h.person(&["memory", "trim", "on"]);
     let index = claude.read("MEMORY.md").unwrap();
     assert!(index.contains("(feedback_000.md)"), "{index}");
     let moved = claude.read("_brain_feedback.md").unwrap();
@@ -166,7 +166,7 @@ mod windowless {
 fn on_trims_with_a_copy_first_and_undo_puts_every_line_back() {
     let claude = Claude::new(200);
     let h = claude.followed();
-    let said = h.run(&["memory", "trim", "on"]);
+    let said = h.person(&["memory", "trim", "on"]);
     assert!(said.contains("moved"), "{said}");
     let index = claude.read("MEMORY.md").unwrap();
     assert_eq!(index.lines().count(), 135);
@@ -175,7 +175,7 @@ fn on_trims_with_a_copy_first_and_undo_puts_every_line_back() {
     assert!(moved.contains("(feedback_000.md)"));
     assert_eq!(copy(&h, 1).unwrap(), claude.index);
 
-    let said = h.run(&["memory", "trim", "undo"]);
+    let said = h.person(&["memory", "trim", "undo"]);
     assert!(said.contains("put back"), "{said}");
     assert_eq!(
         counted(&claude.read("MEMORY.md").unwrap()),
@@ -192,7 +192,7 @@ fn an_index_that_holds_a_key_is_left_alone_and_never_copied() {
     let index = format!("{}token: {key}\n", claude.index);
     fs::write(claude.dir().join("MEMORY.md"), &index).unwrap();
     let h = claude.followed();
-    let said = h.run(&["memory", "trim", "on"]);
+    let said = h.person(&["memory", "trim", "on"]);
     assert!(said.contains("left alone"), "{said}");
     assert!(!said.contains(&key), "{said}");
     assert_eq!(claude.read("MEMORY.md").unwrap(), index);
@@ -206,7 +206,7 @@ fn a_left_out_project_is_never_trimmed() {
     let claude = Claude::named(200, &project);
     let h = claude.followed();
     h.run(&["transcripts", "skip", work.path().to_str().unwrap()]);
-    h.run(&["memory", "trim", "on"]);
+    h.person(&["memory", "trim", "on"]);
     let index = claude
         .projects
         .path()
@@ -248,13 +248,13 @@ fn on_and_undo_name_a_left_out_project_and_leave_it() {
         .join(&project)
         .join("memory/MEMORY.md");
     let h = claude.followed();
-    h.run(&["memory", "trim", "on"]);
+    h.person(&["memory", "trim", "on"]);
     let moved = fs::read_to_string(&index).unwrap();
     assert_ne!(moved, claude.index);
     h.run(&["transcripts", "skip", work.path().to_str().unwrap()]);
     let line = format!("memory trim: left alone: {project}: left out: ");
     for args in [["memory", "trim", "undo"], ["memory", "trim", "on"]] {
-        let said = h.run(&args);
+        let said = h.person(&args);
         assert!(said.contains(&line), "{said}");
         assert_eq!(fs::read_to_string(&index).unwrap(), moved);
     }
@@ -269,7 +269,7 @@ fn a_linked_memory_folder_is_not_touched() {
     fs::create_dir_all(&link).unwrap();
     let other = Claude::new(200);
     std::os::unix::fs::symlink(other.dir(), link.join("memory")).unwrap();
-    h.run(&["memory", "trim", "on"]);
+    h.person(&["memory", "trim", "on"]);
     assert_eq!(other.read("MEMORY.md").unwrap(), other.index);
 }
 
@@ -363,7 +363,7 @@ mod window {
     fn a_typed_off_is_never_asked() {
         let claude = Claude::new(200);
         let h = claude.followed();
-        h.run(&["memory", "trim", "off"]);
+        h.person(&["memory", "trim", "off"]);
         let _d = daemon(&h, 0);
         a_while();
         assert_eq!(opened(&h), 0);
@@ -375,6 +375,21 @@ mod window {
         let claude = Claude::new(100);
         let h = claude.followed();
         let _d = daemon(&h, 0);
+        a_while();
+        assert_eq!(opened(&h), 0);
+    }
+
+    #[test]
+    fn a_long_index_tagged_no_ai_asks_nothing() {
+        let claude = Claude::new(200);
+        fs::write(
+            claude.dir().join("MEMORY.md"),
+            format!("{}#no-ai\n", claude.index),
+        )
+        .unwrap();
+        let h = claude.followed();
+        let d = daemon(&h, 0);
+        d.wait_for_passes(1);
         a_while();
         assert_eq!(opened(&h), 0);
     }
@@ -408,7 +423,7 @@ mod window {
     fn an_answer_that_cannot_be_read_moves_nothing() {
         let claude = Claude::new(200);
         let h = claude.followed();
-        h.run(&["memory", "trim", "on"]);
+        h.person(&["memory", "trim", "on"]);
         let trimmed = claude.read("MEMORY.md").unwrap();
         let long = format!("{trimmed}{}", claude.index);
         fs::write(claude.dir().join("MEMORY.md"), &long).unwrap();
@@ -422,4 +437,99 @@ mod window {
         assert_eq!(claude.read("MEMORY.md").unwrap(), long);
         assert_eq!(opened(&h), 0);
     }
+}
+
+/// An index tagged `no-ai` is a source like any other: brain moves none of its lines into a file
+/// that does not say it, and puts back what it moved before the tag was written.
+#[test]
+fn an_index_tagged_no_ai_moves_no_line_into_an_untagged_file() {
+    let claude = Claude::new(200);
+    let tagged = format!("{}#no-ai\n", claude.index);
+    fs::write(claude.dir().join("MEMORY.md"), &tagged).unwrap();
+    let h = claude.followed();
+    let said = h.person(&["memory", "trim", "on"]);
+    assert!(said.contains("left alone"), "{said}");
+    assert_eq!(claude.read("MEMORY.md").unwrap(), tagged);
+    assert_eq!(claude.read("_brain_feedback.md"), None);
+
+    let claude = Claude::new(200);
+    let h = claude.followed();
+    h.person(&["memory", "trim", "on"]);
+    assert!(claude.read("_brain_feedback.md").is_some());
+    let index = claude.read("MEMORY.md").unwrap();
+    fs::write(claude.dir().join("MEMORY.md"), format!("{index}#no-ai\n")).unwrap();
+    h.person(&["memory", "trim", "on"]);
+    assert_eq!(claude.read("_brain_feedback.md"), None);
+    let back = claude.read("MEMORY.md").unwrap();
+    assert!(
+        back.contains("(feedback_000.md)") && back.contains("#no-ai"),
+        "{back}"
+    );
+}
+
+/// A tagged index short enough to need no trim is not talked about: there is nothing to leave.
+#[test]
+fn a_short_index_tagged_no_ai_is_passed_over_without_a_word() {
+    let claude = Claude::new(10);
+    fs::write(
+        claude.dir().join("MEMORY.md"),
+        format!("{}#no-ai\n", claude.index),
+    )
+    .unwrap();
+    let h = claude.followed();
+    let said = h.person(&["memory", "trim", "on"]);
+    assert!(!said.contains("no-ai"), "{said}");
+}
+
+/// An index tagged and written whole again since its lines moved has nothing to put back: brain
+/// says it took its files away, not that it put back 0 lines.
+#[test]
+fn a_tagged_index_with_no_line_to_put_back_is_not_told_of_any() {
+    let claude = Claude::new(200);
+    let h = claude.followed();
+    h.person(&["memory", "trim", "on"]);
+    assert!(claude.read("_brain_feedback.md").is_some());
+    let whole = format!("{}#no-ai\n", claude.index);
+    fs::write(claude.dir().join("MEMORY.md"), whole).unwrap();
+    let said = h.person(&["memory", "trim", "on"]);
+    assert!(said.contains("no line to put back"), "{said}");
+    assert!(!said.contains(" 0 lines"), "{said}");
+    assert_eq!(claude.read("_brain_feedback.md"), None);
+}
+
+/// Lines put back into an index tagged since they moved are told as put back, by `undo` and by a
+/// pass, not as an index left alone.
+#[test]
+fn undo_of_a_tagged_index_says_what_it_put_back() {
+    let moved = |said: &str| -> usize {
+        let line = said.lines().find(|l| l.contains(" moved, ")).unwrap();
+        line.trim_start_matches("memory trim: ")
+            .split(' ')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let tag = |claude: &Claude| {
+        let index = claude.read("MEMORY.md").unwrap();
+        fs::write(claude.dir().join("MEMORY.md"), format!("{index}#no-ai\n")).unwrap();
+    };
+
+    let claude = Claude::new(200);
+    let h = claude.followed();
+    let n = moved(&h.person(&["memory", "trim", "on"]));
+    assert!(n > 0);
+    tag(&claude);
+    let said = h.person(&["memory", "trim", "undo"]);
+    assert!(said.contains(&format!("{n} lines put back")), "{said}");
+    assert!(!said.contains("left alone"), "{said}");
+    assert_eq!(claude.read("_brain_feedback.md"), None);
+
+    let claude = Claude::new(200);
+    let h = claude.followed();
+    let n = moved(&h.person(&["memory", "trim", "on"]));
+    tag(&claude);
+    let said = h.person(&["memory", "trim", "on"]);
+    assert!(said.contains(&format!("put back {n} lines")), "{said}");
+    assert!(!said.contains("left alone"), "{said}");
 }

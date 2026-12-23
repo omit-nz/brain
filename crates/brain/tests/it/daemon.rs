@@ -488,6 +488,32 @@ fn start_up_is_over_when_the_passes_stop_however_many_there_were() {
     );
 }
 
+/// A pass that comes during the settle wait starts it again: a note saved early in the wait is
+/// indexed, and counted, by the time it ends.
+#[test]
+fn start_up_is_not_over_while_passes_still_come() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", &note_with_id(1, "first words"));
+    let d = Daemon::watching(&h);
+    let first = d.settled();
+    let vault = h.vault.path().to_path_buf();
+    let save = std::thread::spawn(move || {
+        // Early, so a watcher that takes its time still reports it before the wait is over.
+        std::thread::sleep(Duration::from_millis(100));
+        fs::write(vault.join("b.md"), note_with_id(2, "saved while settling")).unwrap();
+    });
+    let settled = d.settled();
+    save.join().unwrap();
+    assert!(settled > first, "{first} then {settled}:\n{}", d.stderr());
+    assert_eq!(
+        found(&h, "saved while settling"),
+        vec!["b.md"],
+        "{}",
+        d.stderr()
+    );
+}
+
 /// Editors that empty a note before writing it, or move it aside first, are read halfway by a
 /// pass when the two steps are further apart than the debounce. The second step puts it right.
 #[test]

@@ -252,7 +252,7 @@ fn removed_copies_alone_cause_no_refusal() {
 fn archived_copies_alone_cause_no_refusal() {
     let (h, p) = two();
     archive_one(&h, &p);
-    h.run(&["memory", "unfollow"]);
+    h.person(&["memory", "unfollow"]);
     let empty = Projects::new();
     let said = follow(&h, &empty);
     assert!(said.contains("0 archived"), "{said}");
@@ -520,20 +520,20 @@ fn sha256(bytes: &[u8]) -> String {
 #[test]
 fn status_counts_what_is_archived() {
     let (h, p) = two();
-    assert!(!h.run(&["status"]).contains("out of search"));
-    assert_eq!(h.json(&["status", "--json"])["memories_archived"], 0);
+    assert!(!h.person(&["status"]).contains("out of search"));
+    assert_eq!(h.person_json(&["status", "--json"])["memories_archived"], 0);
     archive_one(&h, &p);
-    let said = h.run(&["status"]);
+    let said = h.person(&["status"]);
     assert!(
         said.contains("1 followed memory is gone from Claude Code or left out, and out of search"),
         "{said}"
     );
-    assert_eq!(h.json(&["status", "--json"])["memories_archived"], 1);
+    assert_eq!(h.person_json(&["status", "--json"])["memories_archived"], 1);
     fs::remove_file(archive_path(&h, "one")).unwrap();
-    assert_eq!(h.json(&["status", "--json"])["memories_archived"], 0);
+    assert_eq!(h.person_json(&["status", "--json"])["memories_archived"], 0);
     fs::write(h.home.path().join(ARCHIVE), "not json").unwrap();
-    assert!(h.json(&["status", "--json"])["memories_archived"].is_null());
-    assert!(h.run(&["status"]).contains("cannot be read"));
+    assert!(h.person_json(&["status", "--json"])["memories_archived"].is_null());
+    assert!(h.person(&["status"]).contains("cannot be read"));
 }
 
 #[test]
@@ -541,7 +541,7 @@ fn another_followed_folder_restores_nothing_and_takes_no_id() {
     let (h, p) = two();
     let copied = copy(&h, "one").unwrap();
     archive_one(&h, &p);
-    h.run(&["memory", "unfollow"]);
+    h.person(&["memory", "unfollow"]);
     let other = Projects::new();
     other.write("one", "one first");
     follow(&h, &other);
@@ -737,7 +737,7 @@ fn a_spare_at_the_archived_path_does_not_unrecord_the_live_copy() {
     fs::write(archive_path(&h, "one"), &copied).unwrap();
     let said = pass(&h);
     assert!(!said.contains("kept as it is"), "{said}");
-    assert_eq!(h.json(&["status", "--json"])["memories_archived"], 0);
+    assert_eq!(h.person_json(&["status", "--json"])["memories_archived"], 0);
     p.write("one", "one second");
     pass(&h);
     assert!(copy(&h, "one").unwrap().contains("one second"));
@@ -801,7 +801,7 @@ fn a_deleted_archived_file_superseded_before_the_second_look_purges_nothing() {
     let one = id(&h, "one");
     archive_one(&h, &p);
     fs::remove_file(archive_path(&h, "one")).unwrap();
-    h.run(&["memory", "unfollow"]);
+    h.person(&["memory", "unfollow"]);
     let other = Projects::new();
     other.write("one", "one first");
     follow(&h, &other);

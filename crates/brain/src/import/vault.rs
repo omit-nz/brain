@@ -1,20 +1,33 @@
 //! Notes from a learning-loop vault. The copy is the source byte for byte but for the lines the
 //! import adds: `visibility` when none is declared, and `owner` outside the inbox when the note
-//! has none.
+//! has none, and `no-ai` where those lines would hide that the source is kept from models.
 
 use brain_note::{Entry, Frontmatter, Place, Skip, Split, Vault, rel_key};
 
+use std::collections::HashSet;
 use std::path::Path;
 
-use super::{Source, Written};
+use super::{Source, Written, memory::held_unread_or_tagged, still_kept};
 
-pub fn sources(src: &Vault, into: &Path, skipped: &mut Vec<(String, Skip)>) -> Vec<Source> {
+/// Every note of `src` to copy. A file passed over is in `skipped`, and in `held` too when it says
+/// `no-ai` or may, as `held_unread_or_tagged` judges it where it is in `src`.
+pub fn sources(
+    src: &Vault,
+    into: &Path,
+    skipped: &mut Vec<(String, Skip)>,
+    held: &mut HashSet<String>,
+) -> Vec<Source> {
     let mut out = Vec::new();
+    let mut skip = |rel: &Path, why: Skip| {
+        let key = format!("vault/{}", rel_key(&into.join(rel)));
+        if held_unread_or_tagged(&src.root.join(rel), &why) {
+            held.insert(key.clone());
+        }
+        skipped.push((key, why));
+    };
     for entry in src.walk() {
         match entry {
-            Entry::Skipped { rel, why } => {
-                skipped.push((format!("vault/{}", rel_key(&into.join(rel))), why));
-            }
+            Entry::Skipped { rel, why } => skip(&rel, why),
             Entry::Note { rel, .. } => match src.read(&rel) {
                 Ok(raw) => out.push(Source {
                     modified: std::fs::metadata(src.root.join(&rel))
@@ -27,7 +40,7 @@ pub fn sources(src: &Vault, into: &Path, skipped: &mut Vec<(String, Skip)>) -> V
                     memory: false,
                     from: Some(src.root.clone()),
                 }),
-                Err(why) => skipped.push((format!("vault/{}", rel_key(&into.join(&rel))), why)),
+                Err(why) => skip(&rel, why),
             },
         }
     }
@@ -66,7 +79,7 @@ pub fn to_note(s: &Source, w: &Written<'_>, prior_id: Option<&str>) -> anyhow::R
     if adds.is_empty() {
         return Ok(s.raw.clone());
     }
-    let unsafe_value = |k: &str| anyhow::anyhow!("{}: {k} cannot hold a line break", s.key);
+    let unsafe_value = |k: &str| anyhow::anyhow!("{k} cannot hold a line break");
     let fm = match split.fm.as_mut() {
         Ok(Some(fm)) => fm,
         _ => {
@@ -85,5 +98,5 @@ pub fn to_note(s: &Source, w: &Written<'_>, prior_id: Option<&str>) -> anyhow::R
     for (k, v) in adds {
         fm.set(k, &v).map_err(|_| unsafe_value(k))?;
     }
-    Ok(split.render())
+    still_kept(&s.raw, split.render())
 }
