@@ -16,7 +16,8 @@ use jiff::{SignedDuration, Timestamp};
 use ll_core::scoring::fts_escape_or;
 use rusqlite::types::Value;
 use rusqlite::{
-    Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+    params_from_iter,
 };
 use uuid::Uuid;
 
@@ -920,19 +921,55 @@ fn kept_records(data: &Path, which: &Which, records: &mut BTreeSet<String>) -> a
          readable, then run this again",
     )?;
     for path in paths {
-        read_records(&path, which, records).with_context(|| {
-            format!(
+        read_records(&path, which, records).map_err(|e| {
+            let step = if fixable(&e) {
+                "Make it readable and writable"
+            } else {
+                "Remove that file, and any beside it named the same with -wal, -shm or -journal"
+            };
+            let said = format!(
                 "nothing was deleted: {} may still hold the words, and brain cannot take them \
-                 out of it. Remove that file, then run this again",
+                 out of it. {step}, then run this again",
                 path.display()
-            )
+            );
+            e.context(said)
         })?;
     }
     Ok(())
 }
 
+/// Whether a kept store failed for something outside it, so that it may yet be read whole.
+fn fixable(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.is::<std::io::Error>()
+            || cause
+                .downcast_ref::<rusqlite::Error>()
+                .and_then(rusqlite::Error::sqlite_error_code)
+                .is_some_and(|code| {
+                    matches!(
+                        code,
+                        ErrorCode::DatabaseBusy
+                            | ErrorCode::DatabaseLocked
+                            | ErrorCode::CannotOpen
+                            | ErrorCode::ReadOnly
+                            | ErrorCode::PermissionDenied
+                            | ErrorCode::DiskFull
+                            | ErrorCode::SystemIoFailure
+                    )
+                })
+    })
+}
+
 /// `kept_records` of the one store at `path`.
 fn read_records(path: &Path, which: &Which, records: &mut BTreeSet<String>) -> anyhow::Result<()> {
+    // The scrub writes to the store and its logs. Tried before SQLite sees them: it gives the
+    // files it makes to read a store that store's own mode, and they outlast a change of it.
+    for end in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(end);
+        let file = Path::new(&file);
+        fs::can_write(file).with_context(|| format!("{} cannot be written", file.display()))?;
+    }
     let conn = match db::open_plain_to_read(path)? {
         PlainTarget::Skip => return Ok(()),
         PlainTarget::InvalidHeader => bail!("it is not a database"),
@@ -941,12 +978,12 @@ fn read_records(path: &Path, which: &Which, records: &mut BTreeSet<String>) -> a
     // Damage away from what is read below would keep words in the file that no scrub reaches.
     let check: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
     ensure!(check == "ok", "it is damaged: {check}");
-    let mut held = false;
     for prefix in PREFIXES {
-        // One with words and no record of them fails below: what it holds is not known.
+        // One with words and not every table a scrub takes them out of fails below.
         if !db::has_table(&conn, &format!("{prefix}exchanges"))? {
             continue;
         }
+        conn.prepare(&format!("SELECT session FROM {prefix}titles"))?;
         let mut st = conn.prepare(&format!(
             "SELECT r.record, e.cwd, e.at, e.until,
                     EXISTS (SELECT 1 FROM {prefix}seen s
@@ -958,14 +995,9 @@ fn read_records(path: &Path, which: &Which, records: &mut BTreeSet<String>) -> a
             let cwd: Option<String> = row.get(1)?;
             if which.names(cwd.as_deref(), row.get(2)?, row.get(3)?, row.get(4)?)? {
                 records.insert(row.get(0)?);
-                held = true;
             }
         }
     }
-    ensure!(
-        !held || !std::fs::metadata(path)?.permissions().readonly(),
-        "it is write protected"
-    );
     Ok(())
 }
 

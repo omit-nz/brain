@@ -1513,7 +1513,7 @@ fn a_store_that_holds_no_session_record_does_not_hold_up_a_delete() {
 
 #[test]
 fn a_delete_is_refused_while_a_kept_store_holds_words_and_not_what_names_them() {
-    for lost in ["session_records", "session_seen"] {
+    for lost in ["session_records", "session_seen", "session_titles"] {
         let mut t = split_between_stores();
         let aside = Connection::open(t.path().join(ASIDE)).unwrap();
         aside.execute_batch(&format!("DROP TABLE {lost};")).unwrap();
@@ -1526,9 +1526,10 @@ fn a_delete_is_refused_while_a_kept_store_holds_words_and_not_what_names_them() 
     }
 }
 
-/// A store that can be read and not written would keep the words a delete says it took.
+/// A store that can be read and not written would keep the words a delete says it took, and the
+/// check leaves no file behind that would stop a later scrub.
 #[test]
-fn a_delete_is_refused_while_a_kept_store_that_holds_its_words_is_write_protected() {
+fn a_delete_is_refused_while_a_kept_store_is_write_protected() {
     let mut t = split_between_stores();
     let aside = t.path().join(ASIDE);
     let allow = |readonly| {
@@ -1537,15 +1538,46 @@ fn a_delete_is_refused_while_a_kept_store_that_holds_its_words_is_write_protecte
         fs::set_permissions(&aside, permissions).unwrap();
     };
     allow(true);
+    let before = files_under(&t.path());
 
     let refused = delete_s1(&mut t.s);
+    let unchanged = files_under(&t.path()) == before;
+    let made = t.path().join(format!("{ASIDE}-shm")).exists();
     allow(false);
     let refused = format!("{:#}", refused.unwrap_err());
 
-    assert!(refused.contains("write protected"), "{refused}");
-    assert_eq!(t.texts("firing"), ["firing log"]);
+    assert!(refused.contains("cannot be written"), "{refused}");
+    assert!(
+        refused.contains("Make it readable and writable"),
+        "{refused}"
+    );
+    assert!(unchanged && !made, "a file changed");
     delete_s1(&mut t.s).unwrap();
+    let held = "SELECT count(*) FROM session_exchanges WHERE uuid = 'u1'";
+    assert_eq!(count(&t.path(), ASIDE, held), 0);
     assert_refused_elsewhere(&mut t, "u1");
+}
+
+/// An index that no longer matches its table passes a quick check and gives short answers.
+#[test]
+fn a_delete_is_refused_while_a_kept_stores_index_does_not_match() {
+    let mut t = split_between_stores();
+    let aside = Connection::open(t.path().join(ASIDE)).unwrap();
+    aside
+        .execute_batch(
+            "CREATE INDEX skew ON session_records(record);
+             PRAGMA writable_schema = ON;
+             UPDATE sqlite_master SET sql = 'CREATE INDEX skew ON session_records(exchange)'
+             WHERE name = 'skew';",
+        )
+        .unwrap();
+    drop(aside);
+
+    let refused = format!("{:#}", delete_s1(&mut t.s).unwrap_err());
+
+    assert!(refused.contains("it is damaged"), "{refused}");
+    assert!(refused.contains("Remove that file"), "{refused}");
+    assert_eq!(t.texts("firing"), ["firing log"]);
 }
 
 #[cfg(unix)]
