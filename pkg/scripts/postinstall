@@ -12,14 +12,24 @@ ln -sfn "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current/brain
 profile="$HOME/.zprofile"
 # shellcheck disable=SC2016
 path_line='export PATH="$HOME/.local/bin:$PATH" # added by brain.pkg'
+# A PATH line with an entry that is the person's own ~/.local/bin, as a profile spells it: ~ outside
+# quotes, $HOME or ${HOME} outside single ones, or the home's own path. Not a longer name, another
+# folder's .local/bin, a comment or a later command.
+sets='^[[:space:]]*(export[[:space:]]+)?PATH='
+ends='/\.local/bin/?([^[:alnum:]_./-]|$)'
+home=$(printf '%s' "${HOME%/}" | LC_ALL=C sed 's/[][\.*^$+?(){}|]/\\&/g')
+# shellcheck disable=SC2016
+tilde="$sets([^#;&|\"']*:)?~$ends"
+# shellcheck disable=SC2016
+named="$sets"'([^#;&|'"'"']*:)?"?\$(HOME|\{HOME\})"?'"$ends"
+whole="$sets([^#;&|]*:)?[\"']?${home}[\"']?$ends"
 if ! (
   if [ -e "$profile" ] && [ ! -r "$profile" ]; then
     exit 1
   fi
   if [ -f "$profile" ] && {
     grep -Fq '# added by brain.pkg' "$profile" ||
-      # The folder itself, not a longer name, a comment or a later command that has it.
-      grep -Eq '^[[:space:]]*(export[[:space:]]+)?PATH=[^#;&|]*/\.local/bin/?([^[:alnum:]_./-]|$)' "$profile"
+      grep -Eq -e "$tilde" -e "$named" -e "$whole" "$profile"
   }; then
     exit 0
   fi

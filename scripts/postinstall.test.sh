@@ -87,7 +87,8 @@ rm -rf "$home"
 # The folder in every way a PATH line ends it.
 # shellcheck disable=SC2016
 for line in 'export PATH="$PATH:$HOME/.local/bin"' 'PATH=~/.local/bin:$PATH' 'export PATH=$PATH:~/.local/bin' \
-  'export PATH="$HOME/.local/bin/:$PATH"' 'export PATH="$PATH:${HOME}/.local/bin" # mine'; do
+  'export PATH="$HOME/.local/bin/:$PATH"' 'export PATH="$PATH:${HOME}/.local/bin" # mine' \
+  'export PATH="$HOME"/.local/bin:$PATH' 'export PATH=/opt/x:"$HOME/.local/bin":$PATH'; do
   home=$(mktemp -d)
   printf '%s\n' "$line" >"$home/.zprofile"
   run
@@ -95,11 +96,35 @@ for line in 'export PATH="$PATH:$HOME/.local/bin"' 'PATH=~/.local/bin:$PATH' 'ex
   rm -rf "$home"
 done
 
+# The home's own path, one a pattern would misread among them.
+top=$(mktemp -d)
+for name in plain 'a.b+c (d)'; do
+  home="$top/$name"
+  for line in "export PATH=\"$home/.local/bin:\$PATH\"" "export PATH=\$PATH:'$home/.local/bin'"; do
+    mkdir -p "$home"
+    printf '%s\n' "$line" >"$home/.zprofile"
+    run
+    check "the path of the home $name: nothing is added" "$(count "$home/.zprofile")" 0
+    rm -rf "$home"
+  done
+done
+home="$top/a.b"
+mkdir -p "$home"
+# shellcheck disable=SC2016
+printf 'export PATH="%s/.local/bin:$PATH"\n' "$top/aXb" >"$home/.zprofile"
+run
+check "the path of a home that only looks like it: the PATH line is added" "$(count "$home/.zprofile")" 1
+rm -rf "$top"
+
 # A line that has the words and does not put the folder on the PATH.
 # shellcheck disable=SC2016
 for line in 'export PATH="$PATH:$HOME/.local/binaries"' 'export PATH="$PATH:$HOME/.local/bin-old"' \
   'export PATH="$PATH:$HOME/.local/bin/tools"' 'export PATH="/opt/x:$PATH" # not ~/.local/bin' \
-  'export PATH="/opt/x:$PATH"; ls ~/.local/bin'; do
+  'export PATH="/opt/x:$PATH"; ls ~/.local/bin' 'export PATH="$PATH:$HOME/proj/.local/bin"' \
+  'export PATH="$PATH:/usr/.local/bin"' 'export PATH="$PATH:/x$HOME/.local/bin"' 'PATH=~other/.local/bin:$PATH' \
+  'export PATH="$PATH:$HOMEBREW/.local/bin"' 'export PATH="$PATH:$OTHER/.local/bin"' \
+  'export PATH="$PATH:/Users/other/.local/bin"' 'export PATH="~/.local/bin:$PATH"' \
+  "PATH='\$HOME/.local/bin':\$PATH"; do
   home=$(mktemp -d)
   printf '%s\n' "$line" >"$home/.zprofile"
   run
