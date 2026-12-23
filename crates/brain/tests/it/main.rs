@@ -177,8 +177,8 @@ impl Home {
         c
     }
 
-    /// A clearing run held once its first records are saved and before it writes a note. It goes
-    /// on once the file returned is removed.
+    /// A clearing run held once its first records are saved and before it writes a note, or a
+    /// provider import held before it reads one. It goes on once the file returned is removed.
     fn held(&self, args: &[&str]) -> (std::process::Child, std::path::PathBuf) {
         let gate = self.home.path().join("gate");
         fs::write(&gate, "").unwrap();
@@ -187,6 +187,7 @@ impl Home {
             .command()
             .args(args)
             .env("BRAIN_TEST_CLEAR_GATE", &gate)
+            .env("BRAIN_TEST_PROVIDER_GATE", &gate)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
