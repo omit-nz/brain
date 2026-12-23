@@ -1612,11 +1612,7 @@ fn search(
             .changed
             .map(|d| format!(", changed {d}"))
             .unwrap_or_default();
-        let overtaken = h
-            .overtaken_by
-            .as_ref()
-            .map(|by| format!("\n    overtaken by {by}"))
-            .unwrap_or_default();
+        let overtaken = overtaken_line(h.overtaken_by.as_deref());
         let older = h
             .older_than
             .as_ref()
@@ -2070,6 +2066,12 @@ fn due(
     Ok(())
 }
 
+/// The line under a note that another corrects or supersedes.
+fn overtaken_line(by: Option<&str>) -> String {
+    by.map(|by| format!("\n    overtaken by {by}"))
+        .unwrap_or_default()
+}
+
 fn list_notes(
     dirs: &Dirs,
     clock: &dyn Clock,
@@ -2085,9 +2087,13 @@ fn list_notes(
             Some(said) => said.to_string(),
             None => format!("first seen {}", n.first_seen),
         };
+        let overtaken = overtaken_line(n.overtaken_by.as_deref());
         println!(
             "{}",
-            terminal(&format!("{day}  {}  {}  {}", n.note, n.path, n.title))
+            terminal(&format!(
+                "{day}  {}  {}  {}{overtaken}",
+                n.note, n.path, n.title
+            ))
         );
     }
     for line in page.after(page.more.then_some(notes::MORE)) {

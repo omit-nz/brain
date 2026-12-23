@@ -416,8 +416,37 @@ fn the_tool_marks_a_note_another_supersedes_and_not_the_other() {
     // The mark stands when the note that overtakes is itself outside what was asked for.
     let (said, _) = tool(&h, json!({"limit": 1}));
     assert!(said.contains("overtaken_by=\"r&amp;d.md\""), "{said}");
-    let listed = h.run(&["notes"]);
-    assert!(!listed.contains("overtaken"), "{listed}");
+}
+
+#[test]
+fn the_command_marks_an_overtaken_note_as_the_tool_does() {
+    let h = indexed(&[
+        ("old.md", "point the quince at the copy\n"),
+        ("r&d.md", "---\nsupersedes: old\n---\nlater\n"),
+    ]);
+    let mark = |evicted: &str| {
+        let mut brain = h.brain();
+        brain.env("BRAIN_TEST_EVICTED", evicted).arg("notes");
+        let said = String::from_utf8(brain.output().unwrap().stdout).unwrap();
+        let mut lines = said.lines();
+        lines.find(|l| l.contains("  old.md  ")).expect(&said);
+        assert_eq!(said.matches("overtaken by").count(), 1, "{said}");
+        lines.next().unwrap_or_default().to_owned()
+    };
+    assert_eq!(mark(""), "    overtaken by r&d.md");
+    assert_eq!(
+        mark("r&d.md"),
+        "    overtaken by a note that could not be checked"
+    );
+    h.put(
+        "r&d.md",
+        "---\nsupersedes: old\ntags: [no-ai]\n---\nlater\n",
+    );
+    let said = h.run(&["notes"]);
+    assert!(
+        said.contains("old.md") && !said.contains("overtaken"),
+        "{said}"
+    );
 }
 
 /// Whether such a note is tagged is not known, so the mark stands and does not name it.
