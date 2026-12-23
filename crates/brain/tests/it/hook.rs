@@ -987,6 +987,7 @@ fn a_clipboard_that_reads_nothing_did_not_take_the_text() {
 }
 
 /// Looking a caller up opens the store, which waits for nothing ahead of the guard.
+#[cfg(unix)]
 #[test]
 fn a_stopped_prompt_looks_no_caller_up() {
     let h = Home::with_floors();
@@ -1002,6 +1003,7 @@ fn a_stopped_prompt_looks_no_caller_up() {
     assert!(unknown(&out), "{out:?}");
 }
 
+#[cfg(unix)]
 #[test]
 fn each_other_hook_says_a_caller_brain_does_not_know() {
     let h = Home::with_floors();
