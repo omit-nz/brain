@@ -85,6 +85,13 @@ if section jobs pkg | grep -vxF "$pkg_if" | grep -E "^ {4,}(- )?[\"']?if[\"']? *
   echo "a pkg step has a condition: pkg would pass the queue without building" >&2
   exit 1
 fi
+# A pull request's run checks out its merge commit, so the first parent is the base it was merged into. The event's
+# base.sha stays where it was while main moves, and main's own changes would then count as the pull request's.
+# shellcheck disable=SC2016
+base_line="          BASE: \${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before }}"
+grep -qxF "$base_line" <<<"$(section jobs changes)" \
+  || { echo "the changes job does not diff a pull request against HEAD^1" >&2; exit 1; }
+
 # The answers reach the conditions unchanged.
 for job in meet pkg; do
   # shellcheck disable=SC2016
@@ -127,6 +134,7 @@ if [ -z "${CI_YML:-}" ]; then
         run: cargo build --locked -p brain/' \
     's/^      pkg: .*/      pkg: false/' \
     's/changed.sh "$BASE" pkg/changed.sh "$BASE" meet/' \
+    "s/github.event_name == 'pull_request' \&\& 'HEAD^1'/github.event.pull_request.base.sha/" \
     's/, ready_for_review\]/]/' \
     '/^        exclude: /d' \
     's/{"os":"macos-15"},//' \

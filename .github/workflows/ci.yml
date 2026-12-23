@@ -195,7 +195,8 @@ jobs:
           fetch-depth: 0
       - id: diff
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          # A pull request's checkout is its merge commit; the event's base.sha goes stale as main moves.
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before }}
         run: |
           {
             echo "meet=$(sh scripts/changed.sh "$BASE" meet)"
