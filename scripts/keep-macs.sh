@@ -49,13 +49,14 @@ keep() {
 again() {
   of=$(gh api "repos/$repo/actions/runs/$1" \
     -q 'select(.event == "pull_request" and .path == ".github/workflows/ci.yml")
-      | "\(if .run_started_at > "'"$2"'" then "again" else .status end) \(.head_sha) \(.head_repository.full_name) \(.head_branch) \(.conclusion)"') || { failed=1; return 1; }
+      | "\(if .status != "completed" and .run_started_at > "'"$2"'" then "again" else .status end) \(.head_sha) \(.head_repository.full_name) \(.head_branch) \(.conclusion)"') || { failed=1; return 1; }
   [ -n "$of" ] || return 0
   read -r status sha from branch conclusion <<OF
 $of
 OF
-  # Started since the note: a rerun has it.
-  [ "$status" != again ] || return 0
+  # Started since the note and still going: nothing to wait for. Once it ends, it is judged like any
+  # other, since the rerun may have been of one job only.
+  [ "$status" != again ] || return 1
   [ "$status" = completed ] || { echo "run $1 has not ended"; unended=1; return 1; }
   [ "$conclusion" = cancelled ] || return 0
   # A newer run of the commit, or a pull request that has moved on or closed, leaves nothing to redo.

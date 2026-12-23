@@ -243,7 +243,7 @@ queue 0
 noted keep-macs-1
 run 1 in_progress ""
 sed -i.bak 's/2026-01-01/2026-01-03/' "$work/run.1"
-check "a run already started again since its note is given back, with no wait" 0 "" "" "100" ""
+check "a run going again since its note keeps it, with no wait: one job may be all a person reran" 0 "" "" "" ""
 [ ! -f "$work/slept" ] || { echo "FAIL no nap for a rerun in progress"; failed=1; }
 
 reset
