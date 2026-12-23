@@ -68,7 +68,7 @@ pub fn scrub_url(url: &str) -> String {
     let (authority, tail) = after.split_at(after.find(['/', '?', '#']).unwrap_or(after.len()));
     let host = authority.rsplit('@').next().unwrap_or("");
     let checked = !scheme.is_empty() && (userinfo.is_some() || !authority.is_empty());
-    if checked && !clean_host(host) {
+    if (checked && !clean_host(host)) || !scan(host).is_empty() {
         return SECRET.to_string();
     }
     let routed_by_query = userinfo.is_some_and(|at| rest[..at].contains(['?', '#']));
@@ -113,7 +113,7 @@ fn clean_host(host: &str) -> bool {
     // Brackets hold an IPv6 address, with a zone, and a port after them if any.
     if let Some(bracketed) = host.strip_prefix('[') {
         return bracketed.split_once(']').is_some_and(|(ip, port)| {
-            // A zone is a name of letters, digits and `.-_`, and reads as no secret.
+            // A zone is a name of letters, digits and `.-_`; the host's scan reads it for a secret.
             let (ip, zone) = ip.split_once('%').unwrap_or((ip, "a"));
             let zone_ok = zone
                 .bytes()
@@ -121,7 +121,6 @@ fn clean_host(host: &str) -> bool {
             ip.parse::<std::net::Ipv6Addr>().is_ok()
                 && !zone.is_empty()
                 && zone_ok
-                && scan(zone).is_empty()
                 && (port.is_empty()
                     || port
                         .strip_prefix(':')
@@ -164,6 +163,7 @@ pub(super) fn find_urls(s: &str) -> Vec<Range<usize>> {
             .len();
         let host = sep + 3 + userinfo_at(&s[sep + 3..]).map_or(0, |k| k + 1);
         let stop = url_stop(s, host);
+        let userinfo = host > sep + 3 && !s[sep + 3..stop].contains("://");
         at = stop;
         // Trailing punctuation is the sentence's, and a `]` is the address's only when it closes
         // a `[` in it, as a bracketed IPv6 host does.
@@ -176,8 +176,8 @@ pub(super) fn find_urls(s: &str) -> Vec<Range<usize>> {
             url = &url[..url.len() - c.len_utf8()];
         }
         let end = start + url.len();
-        // A `://` that is no address is read past, not the token it is in; one after `@` has one.
-        if (start < sep || s[..sep].ends_with('@')) && end > sep + 3 {
+        // A `://` that is no address is read past, not the token it is in; userinfo can make one.
+        if (start < sep || s[..sep].ends_with('@') || userinfo) && end > sep + 3 {
             urls.push(start..end);
         } else {
             at = sep + 3;

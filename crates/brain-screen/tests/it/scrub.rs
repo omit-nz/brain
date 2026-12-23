@@ -1177,3 +1177,16 @@ fn a_run_of_mixed_parts_is_a_token() {
     );
     assert_eq!(scrub_title("Xk92-Qp47-Lm83-Zv15-Bn64"), "[SECRET]");
 }
+
+/// A host and a path read as one run are no token: an address the title holds prints as
+/// `scrub_url` cuts it.
+#[test]
+fn a_pull_request_address_is_kept_whole() {
+    for url in [
+        "https://git.example/QuietHarbor/tidepool/pull/2957",
+        "https://code.example.com/NorthwindLabs/lanternfish/pull/2957",
+    ] {
+        assert_eq!(scrub_url(url), url);
+        assert_eq!(scrub_title(url), url);
+    }
+}

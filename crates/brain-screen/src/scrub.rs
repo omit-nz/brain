@@ -81,13 +81,13 @@ pub fn scrub_title(s: &str) -> String {
         .map(|(r, label)| (r, label.to_string()))
         .collect();
     spans.extend(urls.into_iter().map(|u| {
-        // What `@` or `/` glues to a scheme goes with it, a secret if it changes or scans the read.
+        // What `@` or `/` glues to a scheme goes with it, a secret if it changes the read.
         let glued = &s[..u.start];
         let from = glued.strip_suffix(['@', '/']).map_or(u.start, |head| {
             head.trim_end_matches(|c: char| !c.is_whitespace()).len()
         });
         match scrub_url(&s[from..u.end]) {
-            r if r == scrub_url(&s[u.clone()]) && scan(&r).is_empty() => (from..u.end, r),
+            r if r == scrub_url(&s[u.clone()]) => (from..u.end, r),
             _ => (from..u.end, SECRET.into()),
         }
     }));

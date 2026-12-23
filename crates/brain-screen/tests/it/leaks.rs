@@ -293,6 +293,14 @@ fn rows() -> Vec<(As, String, String)> {
             "1111",
         ),
         (Title, "Your code is 482\u{3000}913", "482"),
+        // Round sixteen.
+        (Title, "://admin:hunter2@example.com", "hunter2"),
+        (Title, "${PROTO}://admin:hunter2@db.local", "hunter2"),
+        (
+            Title,
+            "://x#fadmin:pw,pwd=1@https://a.com hunter2",
+            "hunter2",
+        ),
         // Round fourteen.
         (Title, "://abc://4111111111111111", "4111111111111111"),
         (Title, "x abc://4111111111111111", "4111111111111111"),
@@ -433,6 +441,7 @@ fn rows() -> Vec<(As, String, String)> {
         ),
     ]);
     let sk = ["s", "k-abcdefghijklmnopqrstuvwx"].concat();
+    rows.push((Url, format!("https://{sk}"), sk.clone()));
     rows.push((Title, format!("://abc://{sk}"), sk.clone()));
     let ghp = ["gh", "p_a1B2a1B2a1B2a1B2a1B2"].concat();
     rows.push((
