@@ -15,7 +15,7 @@ impl Hours {
     /// still to come is read as it happens. `forget_in_copies` follows once it has committed.
     pub fn forget_here(&self, start: i64, end: i64, now: i64) -> anyhow::Result<()> {
         self.transaction(|| {
-            self.cut(&self.conn, start, end)?;
+            self.cut(&self.conn, start, end, None)?;
             keep(&self.conn, start, end.min(now))?;
             Ok(())
         })
@@ -32,28 +32,20 @@ impl Hours {
                 true => keep(copy, start, end.min(now))?,
                 false => 0,
             };
-            Ok(kept + self.cut(copy, start, end)?)
+            Ok(kept + self.cut(copy, start, end, None)?)
         })?;
         Ok(())
     }
 
-    /// Takes out of the record, in one change, every span starting from `from` and before `to`
-    /// whose key is `<key>:` and more for one of `keys`: what a reading of segments a delete ended or took
-    /// placed again while it ran. Nothing, and no wait for the record, without keys.
+    /// Cuts `from..to` out of the record in one change, as `forget_here` does, but only out of
+    /// spans whose key is one of `keys` and then `:`: what a reading of the segments a delete
+    /// ended or took placed again while it ran. It keeps no range. Nothing, and no wait for the
+    /// record, without keys or time.
     pub fn forget_keys(&self, keys: &[String], from: i64, to: i64) -> anyhow::Result<()> {
-        if keys.is_empty() {
+        if keys.is_empty() || from >= to {
             return Ok(());
         }
-        self.transaction(|| {
-            for key in keys {
-                self.conn.execute(
-                    "DELETE FROM hour_spans WHERE key >= ?1 || ':' AND key < ?1 || ';'
-                     AND start_ms >= ?2 AND start_ms < ?3",
-                    params![key, from, to],
-                )?;
-            }
-            Ok(())
-        })
+        self.transaction(|| Ok(self.cut(&self.conn, from, to, Some(keys)).map(|_| ())?))
     }
 
     /// The parts of `start..end` the person took back none of, in order.
@@ -125,8 +117,15 @@ impl Hours {
         Ok((a < b && !self.locked_in(conn, a, b)?).then_some((a, b)))
     }
 
-    /// Cuts `start..end` out of the spans of open weeks in the record or copy at `conn`.
-    fn cut(&self, conn: &Connection, start: i64, end: i64) -> rusqlite::Result<usize> {
+    /// Cuts `start..end` out of the spans of open weeks in the record or copy at `conn`, of those
+    /// whose key is one of `only` and then `:` when it is given.
+    fn cut(
+        &self,
+        conn: &Connection,
+        start: i64,
+        end: i64,
+        only: Option<&[String]>,
+    ) -> rusqlite::Result<usize> {
         let rows: Vec<(String, i64, i64)> = conn
             .prepare(
                 "SELECT key, start_ms, end_ms FROM hour_spans WHERE end_ms > ?1 AND start_ms < ?2",
@@ -134,7 +133,15 @@ impl Hours {
             .query_map([start, end], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<Result<_, _>>()?;
         let mut changed = 0;
-        for (key, s, e) in rows {
+        let named = |key: &str| {
+            only.is_none_or(|keys| {
+                keys.iter().any(|k| {
+                    key.strip_prefix(k.as_str())
+                        .is_some_and(|r| r.starts_with(':'))
+                })
+            })
+        };
+        for (key, s, e) in rows.into_iter().filter(|(key, ..)| named(key)) {
             // Only the part of the range in weeks still open, so a span across the edge of a
             // reviewed week loses what lies in the open one.
             let Some((start, end)) = self.open_part(conn, start.max(s), end.min(e))? else {

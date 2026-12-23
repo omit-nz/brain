@@ -453,6 +453,8 @@ fn the_store_has_no_text_link_client_or_change_table() {
             "screen_segments",
             "screen_settings",
             "sensitive_on",
+            // What `AUTOINCREMENT` keeps of segment ids: a table name and a number.
+            "sqlite_sequence",
         ]
     );
 }

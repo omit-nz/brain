@@ -206,11 +206,15 @@ fn place(to: &ToHours, prefix: &str, seg: &Segment, now_ms: i64) -> anyhow::Resu
     Ok(recorded.placed)
 }
 
+/// The prefix of the keys of brain's own segments' spans, and of those of rows moved in.
+const OWN: &str = "seg:screen";
+const MOVED: &str = "seg:old";
+
 /// What every key `placed` puts segment `id`'s spans under starts with, before its `:`.
 pub(crate) fn keys_of(id: i64, moved_uid: Option<&str>) -> String {
     match moved_uid {
-        None => format!("seg:screen:{id}"),
-        Some(uid) => format!("seg:old:{uid}"),
+        None => format!("{OWN}:{id}"),
+        Some(uid) => format!("{MOVED}:{uid}"),
     }
 }
 
@@ -253,7 +257,7 @@ pub(crate) fn placed(to: &ToHours, id: i64, seg: &Closed, now_ms: i64) -> anyhow
     to.hours.transaction(|| match &seg.moved_uid {
         None => {
             let seg = segment(to, id.to_string(), seg);
-            let placed = place(to, "seg:screen", &seg, now_ms)?;
+            let placed = place(to, OWN, &seg, now_ms)?;
             took_over_at(to.hours, seg.started_at_ms)?;
             Ok(placed)
         }
@@ -265,7 +269,7 @@ pub(crate) fn placed(to: &ToHours, id: i64, seg: &Closed, now_ms: i64) -> anyhow
             if let Some(since) = took_over(to.hours)? {
                 seg.ended_at_ms = seg.ended_at_ms.min(since);
             }
-            place(to, "seg:old", &seg, now_ms)
+            place(to, MOVED, &seg, now_ms)
         }
     })
 }

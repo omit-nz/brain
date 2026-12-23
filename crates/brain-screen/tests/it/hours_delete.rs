@@ -704,11 +704,11 @@ fn a_delete_that_reads_the_turns_owes_nothing() {
     assert_eq!(marks(&w), before);
 }
 
-/// A delete of the planned day whose own placing puts a span back at an hour after now under
-/// a key of its own under `key` of the segments' ids, as a run's batch that read the segments before they committed places
-/// one. A segment from 9 hours before now reaches into the range, so its placing reads the turns;
-/// another, dated an hour after now by a clock run ahead, is taken, as is one inside the range
-/// in the past. The ids of the three, and what the delete gave.
+/// A delete of the planned day whose own placing puts back a span an hour after now, keyed by
+/// what `key` makes of the segments' ids, as a run's batch that read the segments before they
+/// committed places one. A segment from 9 hours before now reaches into the range, so its
+/// placing reads the turns; another, dated an hour after now by a clock run ahead, is taken, as
+/// is one inside the range in the past. The ids of the three, and what the delete gave.
 fn placed_meanwhile(
     w: &World,
     key: impl Fn([i64; 3]) -> String,
@@ -729,21 +729,9 @@ fn placed_meanwhile(
         10,
         Signals::default(),
     );
-    let ahead = (noon + HOUR) * 1000;
     let signals = |_| {
-        let again = Span {
-            key: format!("{}again", key([before, after, past])),
-            start_ms: ahead,
-            end_ms: ahead + 5 * MIN * 1000,
-            client_id: Some("c1".into()),
-            project_id: None,
-            out: false,
-            app_type: AppType::Other,
-            source: Source::Rules,
-            rule: None,
-            written_at_ms: now(),
-        };
-        w.hours.put_span(&again)?;
+        w.hours
+            .put_span(&ahead(format!("{}again", key([before, after, past]))))?;
         Ok(Signals::default())
     };
     let to = ToHours {
@@ -756,6 +744,23 @@ fn placed_meanwhile(
     ([before, after, past], gone)
 }
 
+/// The span `placed_meanwhile` puts back, under `key`: 5 minutes from an hour after now.
+fn ahead(key: String) -> Span {
+    let at = now() + HOUR * 1000;
+    Span {
+        key,
+        start_ms: at,
+        end_ms: at + 5 * MIN * 1000,
+        client_id: Some("c1".into()),
+        project_id: None,
+        out: false,
+        app_type: AppType::Other,
+        source: Source::Rules,
+        rule: None,
+        written_at_ms: now(),
+    }
+}
+
 /// The span placed again of the row the delete took is taken out once more.
 #[test]
 fn a_delete_takes_again_what_is_still_to_come_placed_meanwhile() {
@@ -766,8 +771,9 @@ fn a_delete_takes_again_what_is_still_to_come_placed_meanwhile() {
     assert!(spans(&w).iter().all(|s| s.1 <= noon - 8 * HOUR));
 }
 
-/// A span still to come of a segment the delete did not touch, as a capture that closed one
-/// after the delete began places, stays: the second cut is of the rows the delete took alone.
+/// A span still to come under the id the next segment gets, as a capture that closes one after
+/// the delete began places, stays: the second cut is of the rows the delete took alone, and no
+/// id of theirs is given again.
 #[test]
 fn a_delete_leaves_what_a_segment_it_did_not_take_placed_since() {
     let w = World::new();
@@ -831,4 +837,121 @@ fn a_delete_owes_its_placing_again_though_a_copy_cannot_be_cut() {
     });
     assert!(gone.is_err());
     assert_eq!(marks(&w), (None, None));
+}
+
+/// A delete of time still to come keeps what a row had before it: the second cut is of the range
+/// only, so the blocks of a taken row before it stay.
+#[test]
+fn a_delete_of_a_range_to_come_keeps_a_rows_time_before_it() {
+    let w = World::new();
+    let noon = now() / 1000;
+    w.closed(
+        seg("test.notes", "Moonbeam", "", noon + 10 * MIN),
+        60,
+        Signals::default(),
+    );
+    let to = forget_to(&w.hours);
+    w.store
+        .forget(noon + 30 * MIN, noon + 40 * MIN, &to, now())
+        .unwrap();
+    let before: Vec<_> = spans(&w)
+        .into_iter()
+        .filter(|s| s.0 < noon + 30 * MIN)
+        .collect();
+    assert_eq!(before.first().map(|s| s.0), Some(noon + 10 * MIN));
+    assert_eq!(
+        before
+            .iter()
+            .map(|s| s.1.min(noon + 30 * MIN) - s.0)
+            .sum::<i64>(),
+        20 * MIN
+    );
+    assert!(
+        spans(&w)
+            .iter()
+            .all(|s| s.1 <= noon + 30 * MIN || s.0 >= noon + 40 * MIN)
+    );
+}
+
+/// A reviewed week keeps what the person said was right through the second cut as through the
+/// first.
+#[test]
+fn a_delete_cuts_nothing_again_in_a_reviewed_week() {
+    let w = World::new();
+    let noon = now() / 1000;
+    w.closed(
+        seg("test.notes", "Moonbeam", "", noon + HOUR),
+        10,
+        Signals::default(),
+    );
+    w.hours
+        .lock_week((monday() + 28 * 86_400) * 1000, now())
+        .unwrap();
+    let before = spans(&w);
+    assert!(!before.is_empty());
+    let to = forget_to(&w.hours);
+    w.store
+        .forget(noon - 8 * HOUR, noon + 16 * HOUR, &to, now())
+        .unwrap();
+    assert_eq!(spans(&w), before);
+}
+
+/// A row moved in, dated an hour after now, taken by the delete: what a batch placed of it
+/// meanwhile is under the key the bridge gave it, and goes as well.
+#[test]
+fn a_delete_takes_again_what_a_moved_row_placed_meanwhile() {
+    let w = World::new();
+    let noon = now() / 1000;
+    let none = |_| Ok(Signals::default());
+    let row = seg("test.notes", "Moonbeam", "", noon + HOUR);
+    let moved = w.to(&none);
+    w.store
+        .move_in(
+            &older(1, "ahead"),
+            &row,
+            noon + HOUR + 10 * MIN,
+            &moved,
+            now(),
+        )
+        .unwrap();
+    w.closed(
+        seg("test.notes", "Moonbeam", "", noon - 9 * HOUR),
+        120,
+        Signals::default(),
+    );
+    let signals = |_| {
+        w.hours.put_span(&ahead("seg:old:ahead:again".into()))?;
+        Ok(Signals::default())
+    };
+    let to = ToHours {
+        signals: &signals,
+        ..forget_to(&w.hours)
+    };
+    let gone = w
+        .store
+        .forget(noon - 8 * HOUR, noon + 16 * HOUR, &to, now());
+    assert_eq!(gone.unwrap(), 1);
+    assert_eq!(still_to_come(&w), []);
+}
+
+/// A segment written after a delete took the last one does not take its id, so the spans the
+/// delete takes again by that id are never the new segment's.
+#[test]
+fn a_segment_written_after_a_delete_takes_a_new_id() {
+    let w = World::new();
+    let first = w.closed(
+        seg("test.notes", "Moonbeam", "", monday()),
+        10,
+        Signals::default(),
+    );
+    let to = forget_to(&w.hours);
+    w.store
+        .forget(monday(), monday() + 10 * MIN, &to, now())
+        .unwrap();
+    let next = w.closed(
+        seg("test.notes", "Moonbeam", "", monday() + HOUR),
+        10,
+        Signals::default(),
+    );
+    assert!(next > first);
 }

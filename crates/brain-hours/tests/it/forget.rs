@@ -145,3 +145,41 @@ fn a_cut_of_no_keys_waits_for_no_writer() {
     holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
     h.forget_keys(&[], 0, i64::MAX).unwrap();
 }
+
+/// A cut by key takes only the spans of those keys inside its range, clipping one across its
+/// start: what lies before or after it, or under another key, stays.
+#[test]
+fn a_second_cut_takes_only_what_is_in_from_and_to() {
+    let (d, h) = hours();
+    for (key, from, to) in [
+        ("k:1", 0, 30),
+        ("k:2", 60, 90),
+        ("k:3", 120, 150),
+        ("k:4", 40, 70),
+    ] {
+        h.put_span(&span(key, from, to, Some("a"), Source::Rules))
+            .unwrap();
+    }
+    h.put_span(&span("j:1", 60, 90, Some("a"), Source::Rules))
+        .unwrap();
+    let keys = ["k".to_string()];
+    h.forget_keys(&keys, monday() + 50 * MIN, monday() + 120 * MIN)
+        .unwrap();
+    let left: Vec<_> = kept(&d);
+    let want = [
+        ("k:1", 0, 30),
+        ("k:4", 40, 50),
+        ("j:1", 60, 90),
+        ("k:3", 120, 150),
+    ];
+    assert_eq!(left, want.map(|(k, s, e)| (k.to_string(), s, e)));
+}
+
+/// A cut of no time takes no wait for a record another writer holds either.
+#[test]
+fn a_cut_of_no_time_waits_for_no_writer() {
+    let (d, h) = hours();
+    let holder = rusqlite::Connection::open(d.path().join("brain.db")).unwrap();
+    holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    h.forget_keys(&["k".to_string()], 10, 10).unwrap();
+}

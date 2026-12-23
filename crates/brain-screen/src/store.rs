@@ -27,6 +27,10 @@ pub const MIGRATIONS: &Migrations = &Migrations {
             "0002_moved_kind",
             include_str!("../migrations/screen/0002_moved_kind.sql"),
         ),
+        (
+            "0003_segment_ids",
+            include_str!("../migrations/screen/0003_segment_ids.sql"),
+        ),
     ],
 };
 
@@ -250,7 +254,9 @@ impl Store {
     /// segments and the copies. One after the segments commit is returned once every later step
     /// has run: the segments are gone and the record is cut up to now, but a copy that failed,
     /// or a span still to come placed again meanwhile, may still hold some of the range, and
-    /// running the delete again finishes it. How many segments went.
+    /// running the delete again cuts it. A placing it failed to owe a second time stays unowed,
+    /// so a run begun between the two commits may keep a mark that missed an open row, until
+    /// the directory or the terminals change. How many segments went.
     pub fn forget(&self, start: i64, end: i64, to: &ToHours, now_ms: i64) -> anyhow::Result<usize> {
         let now = now_ms.div_euclid(1000);
         if start >= end {
@@ -324,7 +330,7 @@ impl Store {
         // Again, each in one change: what a run's batch between the two commits placed of the
         // rows taken, which no kept range covers; and the placing owed, since a run begun then
         // read an open row not yet closed, and would mark it done though it missed that row.
-        let later = to.hours.forget_keys(&taken, now_ms, ms.1);
+        let later = to.hours.forget_keys(&taken, ms.0.max(now_ms), ms.1);
         let again = match owed {
             true => to.hours.transaction(|| hours::owe(to.hours)),
             false => Ok(()),
