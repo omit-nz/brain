@@ -436,6 +436,40 @@ fn cookies_are_held_to_their_own_cap() {
     assert_eq!(first_line_soon(&mut stream), "HTTP/1.1 431");
 }
 
+/// A cookie line at its cap counts the same whether the blank line comes with it or after it.
+#[test]
+fn a_cookie_line_at_its_cap_is_taken_however_it_is_split() {
+    let (host, _) = host(fast());
+    // `Cookie: a=` and the value, without the line break: 4096 is the cap of `fast()`.
+    let line = |n: usize| format!("Cookie: a={}", "c".repeat(n - "Cookie: a=".len()));
+    for (n, want) in [(4096, 200), (4097, 431)] {
+        let whole = get(&host, "/view", &format!("{}\r\n", line(n)));
+        assert_eq!(status(&whole), want, "{n} whole");
+        let mut stream = connect(&host);
+        let head = format!("GET /view HTTP/1.1\r\n{}{}\r\n", here(&host), line(n));
+        stream.write_all(head.as_bytes()).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        stream.write_all(b"\r\n").unwrap();
+        assert_eq!(status(&read_all(&mut stream)), want, "{n} split");
+    }
+}
+
+/// A name that could still be `Cookie` is not held against the header cap while it arrives.
+#[test]
+fn a_head_at_the_cap_is_taken_when_a_cookie_name_is_split() {
+    let (host, _) = host(fast());
+    let start = format!("GET /view HTTP/1.1\r\n{}X-Pad: ", here(&host));
+    // With the line break before the cookie, exactly the cap of 1024 bytes besides cookies.
+    let head = format!("{start}{}", "a".repeat(1022 - start.len()));
+    let mut stream = connect(&host);
+    stream
+        .write_all(format!("{head}\r\nCook").as_bytes())
+        .unwrap();
+    thread::sleep(Duration::from_millis(50));
+    stream.write_all(b"ie: a=1\r\n\r\n").unwrap();
+    assert_eq!(status(&read_all(&mut stream)), 200);
+}
+
 #[test]
 fn a_head_just_inside_the_cap_is_taken_however_it_is_split() {
     let (host, _) = host(fast());

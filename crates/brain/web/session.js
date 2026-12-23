@@ -15,6 +15,8 @@ const brainSession = (() => {
 
   // Set once the session has ended: a token storage would not let go of is not used again.
   let ended = false;
+  // Which call of `start` is the latest: only that one keeps a session or stops the page.
+  let latest = 0;
 
   function held() {
     if (ended) {
@@ -63,6 +65,7 @@ const brainSession = (() => {
   // Spends the code in the address, if there is one, for this tab's session. A page with neither
   // a code nor a session, or whose code is refused, was not opened from brain.
   async function start() {
+    const mine = ++latest;
     const found = CODE.exec(location.hash);
     if (!found) {
       if (held() === null) {
@@ -77,6 +80,10 @@ const brainSession = (() => {
     const answer = await fetch("/session", { method: "POST", body: found[1], credentials: "omit" })
       .catch(() => null);
     const session = answer && answer.ok ? await answer.json().catch(() => null) : null;
+    // A code pasted while this one was out has its own start, whose outcome is this one's too.
+    if (mine !== latest) {
+      return ready;
+    }
     if (!session || typeof session.token !== "string" || typeof session.proof !== "string") {
       stop(answer && answer.status === 401 ? OPEN : STOPPED);
       return false;

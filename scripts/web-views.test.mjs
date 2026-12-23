@@ -255,3 +255,31 @@ test("session_js_takes_a_code_pasted_into_a_stopped_page", async () => {
   page.heard.hashchange();
   assert.equal(await page.brainSession.ready, true);
 });
+
+test("session_js_an_older_code_answering_last_does_not_end_the_newer_session", async () => {
+  // Code A is out when code B is pasted; B is answered, then A with a 401.
+  const A = "a".repeat(64);
+  const B = "b".repeat(64);
+  const NEWER = "n".repeat(64);
+  let answerA;
+  const page = tab("#c=" + A, (path, options) => {
+    if (path === "/session" && options.body === A) {
+      return new Promise((done) => { answerA = () => done(json(401, {})); });
+    }
+    if (path === "/session") return json(200, { token: NEWER, proof: PROOF });
+    return json(200, {});
+  });
+  const first = page.brainSession.ready;
+  page.location.hash = "#c=" + B;
+  page.heard.hashchange();
+  assert.equal(page.location.hash, "", "the code stayed in the address bar");
+  assert.equal(await page.brainSession.ready, true);
+  answerA();
+  // The older start gives the newer one's outcome.
+  assert.equal(await first, true);
+  assert.deepEqual(said(page), []);
+  assert.equal(JSON.parse(page.stored.get("brain-session")).token, NEWER);
+  const answer = await page.brainSession.request("/api/status");
+  assert.ok(answer && answer.ok);
+  assert.equal(bearer(page.asked.at(-1)), "Bearer " + NEWER);
+});

@@ -88,8 +88,10 @@ pub fn read_head(
         .ok_or(Refusal::Status(400))
 }
 
-/// How many bytes of `head` are not `Cookie` lines, and how many are, each with its line break.
-/// A last line still arriving counts as a cookie while it could still be one.
+/// How many bytes of `head` are not in `Cookie` lines, and how many are. A cookie line is counted
+/// without its line break, which goes with the rest: so the same line counts the same whether or
+/// not its break, or the blank line after it, has arrived. A last line still arriving counts as a
+/// cookie while it could still be one.
 fn sizes(head: &[u8]) -> (usize, usize) {
     const NAME: &[u8] = b"cookie:";
     let mut cookies = 0;
@@ -103,7 +105,7 @@ fn sizes(head: &[u8]) -> (usize, usize) {
             NAME.eq_ignore_ascii_case(start)
         };
         if cookie {
-            cookies += line.len() + usize::from(!last);
+            cookies += line.strip_suffix(b"\r").unwrap_or(line).len();
         }
     }
     (head.len() - cookies, cookies)
