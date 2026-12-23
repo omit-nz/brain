@@ -127,16 +127,17 @@ use AppKind::{Editor, Finance, Health, Mail, Other, Password, PersonalChat, Syst
 
 #[rustfmt::skip]
 const APPS: &[App] = &[
-    app(CHROMIUM, &["com.google.Chrome*"],
+    app(CHROMIUM, &["com.google.Chrome", "com.google.Chrome.*"],
         &["chrome.exe"], &["google-chrome", "com.google.Chrome"]),
-    app(CHROMIUM, &["org.chromium.Chromium"], &[],
+    app(CHROMIUM, &["org.chromium.Chromium", "org.chromium.Chromium.*"], &[],
         &["chromium", "chromium-browser", "org.chromium.Chromium"]),
-    app(CHROMIUM, &["com.microsoft.edgemac*"], &["msedge.exe"],
+    app(CHROMIUM, &["com.microsoft.edgemac", "com.microsoft.edgemac.*"], &["msedge.exe"],
         &["microsoft-edge", "com.microsoft.Edge"]),
-    app(CHROMIUM, &["com.brave.Browser*"], &["brave.exe"], &["brave-browser", "com.brave.Browser"]),
+    app(CHROMIUM, &["com.brave.Browser", "com.brave.Browser.*"], &["brave.exe"],
+        &["brave-browser", "com.brave.Browser"]),
     app(CHROMIUM, &["company.thebrowser.Browser", "company.thebrowser.dia"], &["Arc.exe"], &[]),
-    app(CHROMIUM, &["com.operasoftware.Opera"], &["opera.exe"], &["opera", "com.opera.Opera"]),
-    app(CHROMIUM, &["com.vivaldi.Vivaldi"], &["vivaldi.exe"],
+    app(CHROMIUM, &["com.operasoftware.Opera*"], &["opera.exe"], &["opera", "com.opera.Opera"]),
+    app(CHROMIUM, &["com.vivaldi.Vivaldi", "com.vivaldi.Vivaldi.*"], &["vivaldi.exe"],
         &["vivaldi-stable", "com.vivaldi.Vivaldi"]),
     app(BROWSER, &["com.apple.Safari", "com.kagi.kagimacOS", "com.duckduckgo.macos.browser"], &[],
         &["org.gnome.Epiphany"]),

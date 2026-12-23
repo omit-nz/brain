@@ -143,6 +143,31 @@ fn the_catalogue_turns_every_sensitive_kind_off() {
     assert_eq!(app_kind(Os::Mac, "com.intuit.Quick"), None);
     assert_eq!(app_kind(Os::Mac, "com.intuit.turbotax"), None);
 
+    // A browser's family is the browser and what follows it after a dot: its channels and its
+    // web apps, not another of its maker's apps that shares the start of its id. Opera names
+    // its channels with no dot.
+    let chromium = Some(AppKind::Browser(Engine::Chromium));
+    for id in [
+        "com.google.Chrome",
+        "com.google.Chrome.dev",
+        "com.google.Chrome.app.abcdefghijklmnop",
+        "org.chromium.Chromium.app.abcdefghijklmnop",
+        "com.microsoft.edgemac.Beta",
+        "com.brave.Browser.nightly",
+        "com.vivaldi.Vivaldi.snapshot",
+        "com.operasoftware.OperaGX",
+        "com.operasoftware.OperaDeveloper",
+    ] {
+        assert_eq!(app_kind(Os::Mac, id), chromium, "{id}");
+    }
+    for id in [
+        "com.google.chromeremotedesktop.me2me-host",
+        "com.microsoft.edgemacHelper",
+        "com.brave.BrowserVPN",
+    ] {
+        assert_eq!(app_kind(Os::Mac, id), None, "{id}");
+    }
+
     // An id belongs to its own OS, and an app that is not sensitive is on.
     assert_eq!(app_kind(Os::Windows, "com.apple.mail"), None);
     for (os, id) in [

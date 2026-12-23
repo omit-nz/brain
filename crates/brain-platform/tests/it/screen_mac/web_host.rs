@@ -181,6 +181,9 @@ fn a_chromium_channel_or_web_app_whose_tree_is_not_built_reads_present() {
         "com.brave.Browser.beta",
         "com.microsoft.edgemac.Beta",
         "com.google.Chrome.app.abcdefghijklmnopabcdefghijklmnop",
+        "com.vivaldi.Vivaldi.app.abcdefghijklmnopabcdefghijklmnop",
+        "com.operasoftware.OperaGX",
+        "org.chromium.Chromium.app.abcdefghijklmnopabcdefghijklmnop",
     ] {
         let a = app(bundle);
         let mac = FakeMac {
