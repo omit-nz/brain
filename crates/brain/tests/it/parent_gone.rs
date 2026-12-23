@@ -917,11 +917,59 @@ fn threads_of(pid: u32) -> usize {
         .unwrap()
 }
 
+/// A line held by a full stderr past its wait leaves the lines after it nothing to wait for, and
+/// once stderr drains, lines are said again.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn lines_held_by_a_full_stderr_are_dropped_until_it_drains() {
+    let h = one_note();
+    let err = FullErr::new(&h);
+    let (command, _, modelled) =
+        Mcp::command(&crate::built(), &h, "claude-code", &[], &[], "mcp.err");
+    let (_orphan, mut m) = Orphan::speaking_to(&command, err.stderr(), modelled);
+    err.fill();
+    // A store that will not open records nothing, and says so.
+    fs::create_dir_all(h.home.path().join("data").join(brain_reflex::TRACES)).unwrap();
+    // Its line is held past its wait.
+    m.text("room_list", json!({}));
+    let started = Instant::now();
+    for _ in 0..HELD_CALLS {
+        m.text("room_list", json!({}));
+    }
+    // About 1 s for each, had each waited for its line.
+    assert!(
+        started.elapsed() < Duration::from_millis(2500),
+        "{HELD_CALLS} calls took {:?}",
+        started.elapsed()
+    );
+    // The held line, written once there is room.
+    let mut read = String::new();
+    let said = |read: &str| read.matches("is not traced").count();
+    let end = Instant::now() + BOUND;
+    while said(&read) == 0 {
+        assert!(Instant::now() < end, "the held line was never written");
+        read.push_str(&err.drain());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let held = said(&read);
+    m.text("room_list", json!({}));
+    let end = Instant::now() + BOUND;
+    while said(&read) == held {
+        assert!(Instant::now() < end, "no line was said once stderr drained");
+        read.push_str(&err.drain());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Calls whose lines come while one is held.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const HELD_CALLS: usize = 5;
+
 /// A FIFO for a server's stderr, held open by a reader that never reads, so it fills.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 struct FullErr {
     fifo: PathBuf,
-    _reader: fs::File,
+    reader: fs::File,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -936,8 +984,8 @@ impl FullErr {
                 .success()
         );
         // Opened first, so the opens to write to it do not wait.
-        let _reader = FullErr::open(&fifo, false);
-        FullErr { fifo, _reader }
+        let reader = FullErr::open(&fifo, false);
+        FullErr { fifo, reader }
     }
 
     /// An open of the FIFO that does not wait, to write to it when `write`.
@@ -973,6 +1021,22 @@ impl FullErr {
             .open(&self.fifo)
             .unwrap()
             .into()
+    }
+
+    /// Reads what the FIFO holds now, without waiting for more.
+    fn drain(&self) -> String {
+        use std::io::{ErrorKind, Read};
+        let mut held = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            match (&self.reader).read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => held.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(e) => panic!("{e}"),
+            }
+        }
+        String::from_utf8_lossy(&held).into_owned()
     }
 
     /// Fills the FIFO through an open of its own, which alone does not wait.

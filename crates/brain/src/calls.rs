@@ -7,7 +7,7 @@ use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -187,32 +187,50 @@ struct Sayer {
     stuck: Arc<Mutex<bool>>,
 }
 
+/// The saying thread, started at the first line said. One that would not start is tried again
+/// at the next line, so a process briefly at its thread limit still says what comes later.
 fn sayer() -> Option<&'static Sayer> {
-    static SAYER: OnceLock<Option<Sayer>> = OnceLock::new();
-    SAYER
-        .get_or_init(|| {
-            let (lines, given) = mpsc::channel::<(String, mpsc::Sender<()>)>();
-            let stuck = Arc::new(Mutex::new(false));
-            let freed = Arc::clone(&stuck);
-            let pause = crate::daemon::test_ms("BRAIN_TEST_SAYING_PAUSE_MS");
-            thread::Builder::new()
-                .name("saying".into())
-                .spawn(move || {
-                    for (line, said) in given {
-                        if let Some(pause) = pause {
-                            thread::sleep(pause);
-                        }
-                        let _ = writeln!(std::io::stderr(), "{line}");
-                        let mut stuck = freed.lock().unwrap_or_else(PoisonError::into_inner);
-                        *stuck = false;
-                        let _ = said.send(());
-                        drop(stuck);
+    static SAYER: Started<Sayer> = Started::new();
+    SAYER.get_or_try(|| {
+        let (lines, given) = mpsc::channel::<(String, mpsc::Sender<()>)>();
+        let stuck = Arc::new(Mutex::new(false));
+        let freed = Arc::clone(&stuck);
+        let pause = crate::daemon::test_ms("BRAIN_TEST_SAYING_PAUSE_MS");
+        thread::Builder::new()
+            .name("saying".into())
+            .spawn(move || {
+                for (line, said) in given {
+                    if let Some(pause) = pause {
+                        thread::sleep(pause);
                     }
-                })
-                .ok()?;
-            Some(Sayer { lines, stuck })
-        })
-        .as_ref()
+                    let _ = writeln!(std::io::stderr(), "{line}");
+                    let mut stuck = freed.lock().unwrap_or_else(PoisonError::into_inner);
+                    *stuck = false;
+                    let _ = said.send(());
+                    drop(stuck);
+                }
+            })
+            .ok()?;
+        Some(Sayer { lines, stuck })
+    })
+}
+
+/// A value made once it can be: unlike `OnceLock`, a make that fails is not kept, and the next
+/// ask makes it again.
+struct Started<T: 'static>(Mutex<Option<&'static T>>);
+
+impl<T> Started<T> {
+    const fn new() -> Self {
+        Started(Mutex::new(None))
+    }
+
+    fn get_or_try(&self, make: impl FnOnce() -> Option<T>) -> Option<&'static T> {
+        let mut made = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if made.is_none() {
+            *made = make().map(|value| &*Box::leak(Box::new(value)));
+        }
+        *made
+    }
 }
 
 /// The notes, posts and past sessions a reply named, as a purge knows them. Their own text is
@@ -293,7 +311,16 @@ pub fn last(dirs: &Dirs, n: usize) -> anyhow::Result<Vec<Value>> {
 
 #[cfg(test)]
 mod tests {
-    use super::Records;
+    use super::{Records, Started};
+
+    /// A make that failed is tried again at the next ask, and one that worked is kept.
+    #[test]
+    fn a_failed_start_is_tried_again() {
+        let started: Started<u8> = Started::new();
+        assert_eq!(started.get_or_try(|| None), None);
+        assert_eq!(started.get_or_try(|| Some(1)), Some(&1));
+        assert_eq!(started.get_or_try(|| Some(2)), Some(&1));
+    }
 
     #[test]
     fn a_record_that_panics_leaves_the_writer_for_the_next() {
