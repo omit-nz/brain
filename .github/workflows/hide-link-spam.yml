@@ -32,12 +32,9 @@ jobs:
           for pause in 0 10 30; do
             sleep "$pause"
             rm -rf "$RUNNER_TEMP/repo"
-            # The last try holds a comment it still cannot read; before it, a fault may pass.
-            hold=
-            [ "$pause" != 30 ] || hold=--hold
             git clone -q --depth 1 --filter=blob:none --no-checkout --branch "$BRANCH" \
               "https://github.com/$GITHUB_REPOSITORY" "$RUNNER_TEMP/repo" &&
               git -C "$RUNNER_TEMP/repo" show HEAD:scripts/hide-link-spam.py >"$RUNNER_TEMP/hide-link-spam.py" &&
-              python3 -I "$RUNNER_TEMP/hide-link-spam.py" "$hold" &&
+              python3 -I "$RUNNER_TEMP/hide-link-spam.py" &&
               exit 0
           done

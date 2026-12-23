@@ -11,8 +11,7 @@ clone address, a commit and the pages a bug report needs, so a bug report with a
 stays. An edit is judged by the whole comment as it now reads, so a comment the maintainer unhid is
 hidden again if its author edits it.
 
-A comment that cannot be read is never kept: the run fails, and with --hold, the workflow's last try,
-the comment is minimized too and waits for the maintainer to unhide it.
+A comment that cannot be read stays visible, whoever wrote it, and the run fails.
 
 A bot is kept: an app comments as itself only where it was installed, and it has no permission to
 look up."""
@@ -193,12 +192,7 @@ def main():
                 raise ValueError("body_html is empty and the body is not")
             outside = links(html, comment["html_url"], repo)
         except Exception as error:
-            url = comment.get("html_url")
-            print(f"could not read {url}: {error!r}", file=sys.stderr)
-            if "--hold" not in sys.argv[1:]:
-                sys.exit(1)
-            minimize(comment["node_id"])
-            sys.exit(f"held {url} for the maintainer, hidden as spam until unhidden")
+            sys.exit(f"could not read {comment.get('html_url')}: {error!r}")
     verdict = "keep"
     if outside:
         # The permission, not author_association: that calls a member with private membership

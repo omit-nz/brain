@@ -2,7 +2,7 @@
 """hide-link-spam.py over fixture events and a stub gh that returns a comment's body_html shaped as
 GitHub renders it, then the workflow's run step with a stub git: a comment that holds a link is
 minimized when its author cannot push, a bug report with a screenshot, a log or a link to this
-repository stays, and a comment that cannot be read is held."""
+repository stays, and a comment that cannot be read stays visible and fails the run."""
 
 import itertools
 import json
@@ -74,7 +74,7 @@ class Run:
     """One run over one comment: what it printed and exited with, the gh calls, the hides."""
 
     def __init__(self, html="", body="x", *, command=None, permission="read", user="User",
-                 url=ISSUE, hold=False, response=None, event=None, files=(), **env):
+                 url=ISSUE, response=None, event=None, files=(), **env):
         with tempfile.TemporaryDirectory() as tmp:
             state = pathlib.Path(tmp)
             (state / "bin").mkdir()
@@ -102,7 +102,7 @@ class Run:
                 (state / "run.sh").write_text(block)
                 command = ["sh", "-e", str(state / "run.sh")]
             else:
-                command = [sys.executable, "-I", str(SCRIPT), *(["--hold"] if hold else [""])]
+                command = [sys.executable, "-I", str(SCRIPT)]
             done = subprocess.run(
                 command, capture_output=True, text=True, timeout=120,
                 env={"PATH": f"{state}/bin{os.pathsep}{os.environ['PATH']}", "STATE": tmp,
@@ -125,8 +125,9 @@ class Run:
         return (self.code == 0 and f"bo: {verdict}" in self.out.splitlines()
                 and self.hidden == (verdict == "hide"))
 
-    def held(self, url=ISSUE):
-        return self.code != 0 and self.hidden == 1 and f"held {url}" in self.err
+    def unread(self, url=ISSUE):
+        return (self.code != 0 and not self.hidden and f"could not read {url}" in self.err
+                and "keep" not in self.out)
 
 
 def expect(name, verdict, html, **how):
@@ -206,7 +207,7 @@ expect("an original beside an address that is no proxy", "hide",
 expect("an original from another host with no proxy", "hide",
        p('<video src="http://localhost/a.mp4" data-canonical-src="https://example.com/a.mp4"></video>'))
 
-# 4: a comment that cannot be read is held on the last try, never kept.
+# 4: a comment that cannot be read stays visible, whoever wrote it, and the run fails.
 unreadable = (
     ("a failed read", {"FETCH_FAILS": 9}),
     ("no body_html", {"response": json.dumps({"body": "x"})}),
@@ -217,17 +218,10 @@ unreadable = (
 )
 for name, how in unreadable:
     for url in (ISSUE, REVIEW):
-        run = Run(url=url, hold=True, **how)
-        check(f"{name} is held, on {url}", run.held(url), run.said)
-    run = Run(**how)
-    check(f"{name} is left to the next try", run.code != 0 and not run.hidden and ISSUE in run.err
-          and "keep" not in run.out, run.said)
-run = Run(link, hold=True, permission="write", FETCH_FAILS=9)
-check("a comment that cannot be read is held whoever wrote it", run.held(), run.said)
-run = Run(link, hold=True, event=lambda e: e["comment"].pop("id"))
-check("an event with no id to read by is held", run.held(), run.said)
-run = Run(link, hold=True, event=lambda e: [e["comment"].pop(k) for k in ("id", "node_id")])
-check("an event with nothing to hold by fails the run", run.code != 0 and not run.hidden, run.said)
+        run = Run(url=url, **how)
+        check(f"{name} stays visible and fails the run, on {url}", run.unread(url), run.said)
+run = Run(link, FETCH_FAILS=9)
+check("a failed read asks nothing more", run.unread() and len(run.calls) == 1, run.said)
 run = Run("", "")
 check("an empty comment is kept", run.judged("keep"), run.said)
 
@@ -372,10 +366,10 @@ run = Run(link, command="workflow", permission="")
 check("a lookup that keeps failing: three tries, red, nothing hidden",
       run.code != 0 and run.clones == 3 and not run.hidden, run.said)
 run = Run(p("thanks"), command="workflow", FETCH_FAILS=2)
-check("a read that fails twice holds nothing", run.judged("keep") and run.clones == 3, run.said)
-run = Run(p("thanks"), command="workflow", FETCH_FAILS=9)
-check("a read that keeps failing: three tries, held once, red",
-      run.held() and run.clones == 3, run.said)
+check("a read that fails twice", run.judged("keep") and run.clones == 3, run.said)
+run = Run(link, command="workflow", FETCH_FAILS=9)
+check("a read that keeps failing: three tries, red, nothing hidden",
+      run.unread() and run.clones == 3, run.said)
 run = Run(link, command="workflow", files=[("json.py", "raise SystemExit('planted')\n")])
 check("the step takes no module from the script's folder", run.judged("hide"), run.said)
 
