@@ -6,6 +6,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Output;
 
+use brain_platform::fs::Lock;
 use serde_json::{Value, json};
 
 use super::Home;
@@ -2704,6 +2705,22 @@ fn how_the_last_window_failed_is_told_to_the_person_alone() {
         let all = said(&person(&h, args, ""));
         assert!(all.contains("\"retainers\" is gone"), "{args:?}: {all}");
     }
+    // The share tool says the same once its ask goes through, which takes a daemon to leave it to
+    // and a computer that can open a window.
+    let lock = h
+        .home
+        .path()
+        .join("data")
+        .join(brain_index::files::DAEMON_LOCK);
+    let _daemon = Lock::acquire(&lock).unwrap();
+    let mut m = Mcp::through(&h, "other", &[("BRAIN_TEST_DIALOG", "a-window")], &[]);
+    m.text("room_list", json!({}));
+    let (told, err) = m.text("share", json!({"folder": "suppliers"}));
+    assert!(!err, "{told}");
+    assert!(
+        told.contains("the last window did not work;") && !told.contains("retainers"),
+        "{told}"
+    );
 }
 
 #[test]
