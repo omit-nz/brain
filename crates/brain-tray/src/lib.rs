@@ -59,8 +59,8 @@ pub fn start(
 }
 
 enum Update {
-    /// The menu, and the line that ran before it was read, or no words.
-    Menu(Vec<Entry>, Vec<String>),
+    /// The menu, and the click that ran before it was read, or no words.
+    Menu(Vec<Entry>, Arc<[String]>),
     Marked(bool),
     Quit(Ended),
 }
@@ -68,9 +68,9 @@ enum Update {
 /// The running icon. Each command runs on its own thread, since one may wait for a person, and the
 /// menu and the host are asked for on others, so none holds up the icon or another click.
 pub struct Tray {
-    run: Box<dyn Fn(Vec<String>)>,
-    /// The lines clicked whose own menu has not been taken, and which every menu since offers.
-    running: Vec<Vec<String>>,
+    run: Box<dyn Fn(Arc<[String]>)>,
+    /// The clicks whose own menu has not been taken, and whose line every menu since offers.
+    running: Vec<Arc<[String]>>,
     updates: Receiver<Update>,
     /// Dropped with the tray, which ends the host's thread.
     _watching: Sender<()>,
@@ -108,7 +108,7 @@ impl Tray {
         let (done, finished) = mpsc::channel();
         let (reader, say) = (controller.clone(), send.clone());
         std::thread::spawn(move || {
-            let mut ran = Vec::new();
+            let mut ran = Arc::default();
             loop {
                 if send.send(Update::Menu(reader.menu(), ran)).is_err() {
                     return;
@@ -119,7 +119,7 @@ impl Tray {
                 };
             }
         });
-        let run = move |args: Vec<String>| {
+        let run = move |args: Arc<[String]>| {
             let (controller, done, say) = (controller.clone(), done.clone(), say.clone());
             std::thread::spawn(move || {
                 let _ = match controller.click(&args) {
@@ -170,9 +170,10 @@ impl Tray {
     fn send(&mut self, args: &[String]) {
         // A line offered ever since it was clicked is impatience when clicked again, not a second
         // wish. A delete again covers the time since the first.
-        if args.iter().any(|a| a == "forget") || !self.running.iter().any(|line| line == args) {
-            self.running.push(args.to_vec());
-            (self.run)(args.to_vec());
+        if args.iter().any(|a| a == "forget") || !self.running.iter().any(|line| **line == *args) {
+            let line: Arc<[String]> = args.into();
+            self.running.push(line.clone());
+            (self.run)(line);
         }
     }
 
@@ -212,9 +213,10 @@ impl App for Tray {
         }
         match self.updates.try_recv() {
             Ok(Update::Menu(menu, ran)) => {
-                let offered = |line: &[String]| menu::offers(&menu, line);
-                self.running.retain(|line| *line != ran && offered(line));
-                self.can_mark = offered(&words(MARK));
+                self.running
+                    .retain(|line| !Arc::ptr_eq(line, &ran) && menu::offers(&menu, line));
+                let mark = |e: &Entry| matches!(e, Entry::Item { args, .. } if marks(args));
+                self.can_mark = menu.iter().any(mark);
                 if !self.can_mark {
                     self.shortcut = None;
                 }

@@ -404,6 +404,12 @@ fn a_slow_host_probe_does_not_stall_the_icon() {
     assert!(ticked.elapsed() < Duration::from_secs(1));
 }
 
+/// Lets a command that should not have run show itself. Each runs on its own thread, so nothing
+/// else says when one would have.
+fn settle() {
+    std::thread::sleep(Duration::from_millis(100));
+}
+
 fn next_shown(tray: &mut Tray) -> Vec<Entry> {
     for _ in 0..300 {
         if let Step::Show(menu) = tray.tick() {
