@@ -133,7 +133,7 @@ const ROWS: &[(&str, W, &[N], Gated)] = &[
     ("r9 I3", Title("=\u{338}=\u{338} - quote.md"), &[("client", "ne", &["≠≠"])], G),
     ("r9 I3", Title("🔒 quote.md"), &[("client", "m", &["🔒", "!!!"])], G),
     ("r9 I4", Title("x.txt - Archive - Editor"), &[ARCHIVE], F),
-    ("r9 I4", Doc("jobs/private/x.md"), &[("folder", "jobs/private", &[])], F),
+    ("r9 I4", Doc("jobs/sealed/x.md"), &[("folder", "jobs/sealed", &[])], F),
     ("r9 I5", Url("https://xn--kinga-fwa.example/"), &[("client", "a", &["kāinga.example"])], G),
     ("r9 I5", Url("https://xn--rr-guab.example/"), &[("site", "rūrū.example", &[])], Gated::Never(Kind::Site)),
     ("r9 I6", Url("https://tuiglass.example/"), &[("client", "t", &["https://me@tuiglass.example"])], G),

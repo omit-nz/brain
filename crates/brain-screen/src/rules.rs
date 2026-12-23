@@ -176,7 +176,7 @@ impl Rules {
     }
 
     fn under(&self, path: &Path) -> Option<Gated> {
-        let named: Vec<Gated> = (path.components())
+        let named: Vec<Gated> = (own_parts(path).components())
             .filter_map(|c| match c {
                 Component::Normal(name) => self.title(&name.to_string_lossy()),
                 _ => None,
@@ -207,6 +207,14 @@ impl Rules {
         let client = self.domains.iter().any(|d| domain_rule_matches(d, host));
         client.then_some(Gated::Client)
     }
+}
+
+/// `path` without the `/private` that resolving macOS's own links puts before `tmp`, `var` and
+/// `etc`: no part of a name the person gave.
+fn own_parts(path: &Path) -> &Path {
+    let system = |rest: &&Path| ["tmp", "var", "etc"].iter().any(|d| rest.starts_with(d));
+    let linked = path.strip_prefix("/private").ok().filter(system);
+    linked.filter(|_| cfg!(target_os = "macos")).unwrap_or(path)
 }
 
 /// Whether a note is held back: tagged no-ai, too large to read, or unreadable. A large one is
