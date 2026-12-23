@@ -804,3 +804,32 @@ fn a_file_passed_over_under_a_floor_is_not_counted_or_named_to_a_caller_below_it
         .unwrap();
     assert_eq!(told(&idx), (2, both));
 }
+
+#[test]
+fn a_file_passed_over_is_counted_to_no_caller_below_the_stamp_on_its_note() {
+    let (f, mut idx) = firm();
+    f.put("notes/derived.md", "quokka derived\n");
+    f.pass(&mut idx);
+    let record = f.record_of("notes/derived.md").unwrap();
+    f.store()
+        .execute(
+            "INSERT INTO stamps(key, kind, tier) VALUES (?1, 'note', 'commercial')",
+            [&record],
+        )
+        .unwrap();
+    f.sql()
+        .execute(
+            "INSERT INTO skipped(path, why) VALUES ('notes/derived.md', 'embedding failed: x'),
+                    ('notes/open.md', 'embedding failed: x')",
+            [],
+        )
+        .unwrap();
+    let count = || idx.stats().unwrap().skipped["embedding failed"];
+    assert_eq!(count(), 2);
+    idx.as_caller(Some(&caller(Tier::Consumer, "google")))
+        .unwrap();
+    assert_eq!(count(), 1);
+    idx.as_caller(Some(&caller(Tier::Commercial, "anthropic")))
+        .unwrap();
+    assert_eq!(count(), 2);
+}
