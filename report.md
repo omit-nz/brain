@@ -1,77 +1,65 @@
-# Work graph 1a, fix round 2 of the repo rules
+# Work graph 1a, fix round 3
 
-Branch `work-graph-1a` at `14fb616`, one commit on `b2fa864`. Only
-`crates/brain-repo-rules/tests/rules.rs` changed. No pull request opened. Nothing blocks.
+Branch `work-graph-1a` at `9dbeb2c`, one commit on `14fb616`. Tests only: 3 files, 69 lines
+added, no production code changed. No pull request opened, no PR body edited.
 
-## Fixes
+## Finding 1 does not happen in this tree
 
-1. `writing_work` keeps the dot as a word. It skips a schema only where it stands before the
-   table being matched. `{:?}` and `{:}` count as a name, as `{}` does. Planted: the `.unwrap()`
-   line, `"UPDATE work_nodes".to_owned()`, `{:?}.work_nodes`, `{:}.work_nodes`.
-2. The list in the every-column rule splits at a double quote and a semicolon too. Planted:
-   `concat!("SELECT *", " FROM work_nodes")` and `SELECT *;`.
-3. The quotes around a single name come off before a RETURNING list is cut. Planted:
-   `RETURNING "id", *` in a raw string and with escaped quotes. A control,
-   `RETURNING "id"` followed by `at * 1000` in the Rust after it, must pass.
-4. Done, it was a small change. `work_tables()` reads the names from the `brain-work`
-   migrations, and the test asserts the five are among them. The control
-   `hasher.update(work_id); fn update(work_dir: &Path) {}` must pass.
+The review said search marks a replaced post with the path of the addressee copy. It does not:
+`search_marks_the_replaced_post_with_the_original_not_its_copy` passed on the untouched code.
 
-Added beyond the ask:
+- `crates/brain-index/src/reindex.rs:299` skips every post under `rooms/` that carries `copy_of`
+  (`Skip::RoomCopy`, there since 2026-12-13). A copy is never indexed, so the ranking in
+  `recent.rs` never meets one in search.
+- The rest of the finding is right. The copy does carry the same `supersedes` and a later id.
+  With that skip broken, search marks A with `rooms/lane-ana/...`, the copy, as described.
+- So there was no red to fix, and `room.rs`, `recent.rs` and `docs/rooms.md` are unchanged. The
+  sentence in `docs/rooms.md` that search marks "by the new post's path" is true.
+- The test stays, since it goes red if the skip is lost.
 
-- `work_` alone still counts as a table in the write rule. Matching whole names would
-  otherwise have let `DELETE FROM work_{}` through, which the prefix caught. Planted.
-- The column list also splits at a backslash and reads `\n` and `\t` as spaces. Without that,
-  `SELECT *\` carried on to the next line passed, and so did `SELECT id,\n* FROM`. Planted.
+Not covered: a copy a person moves out of `rooms/` by hand is no longer a room copy to brain,
+and would be indexed. This is from reading the code, not a test.
 
-## Red, then green
+## Findings 2 and 3
 
-- Plants on the old rules: 72 run, 70 passed, 2 failed (`no_core_code_reads_extensions`,
-  `only_the_work_applier_writes_work_tables`). The first missed all six column lines then
-  planted. The second stops at its first miss, the `{:?}` line; the guards below show the others.
-- After the fixes: 72 run, 72 passed.
-- 16 of 16 guards, each broken alone, turned one test red (71 passed, 1 failed):
+The code was already right, as the review said. What was missing was a test, so each was green
+on the untouched code and seen red by breaking its guard.
+
+- `a_failed_show_leaves_no_transaction_open` in `crates/brain-work/tests/it/invariants.rs`.
+- `a_refused_write_says_what_stands` in `crates/brain-index/tests/it/records.rs`, with the three
+  sentences asserted whole.
+
+## Guards broken
+
+Each break was put back. 5 of 5 turned their test red.
 
 | Guard broken | What went red |
 | --- | --- |
-| the dot pops its word while splitting | the `.unwrap()` line |
-| no schema skip | `store.work_nodes` |
-| `{}` not a name | `{}.work_nodes` |
-| `{:}` not a name | `{:}.work_nodes` |
-| `{:?}` not a name | `{:?}.work_nodes` |
-| `work_` prefix in place of the names | the `hasher.update(work_id)` control |
-| `work_` alone not a name | `DELETE FROM work_{}` |
-| no table read from the migration | the check for the five names |
-| list not split at a quote | the `concat!` line |
-| list not split at a semicolon | `SELECT *;` |
-| list not split at a backslash | `SELECT *\` over two lines |
-| names keep their quotes | both `RETURNING "id", *` lines |
-| escaped quotes kept | the escaped `RETURNING` line |
-| `\n` kept | `SELECT id,\n*` |
-| `\t` kept | `SELECT id,\t*` |
-| RETURNING list not cut | both RETURNING controls |
+| room copies no longer skipped by the index | `overtaken_by` is the `rooms/lane-ana/` path, wanted `rooms/lane-bo/` |
+| `RELEASE work_show` moved after `view?` | `assertion failed: conn.is_autocommit()` |
+| words of the stale arm | `a has changed; version 3: now` |
+| words of the missing record arm | `no record gone` |
+| words of the later batch arm | `later batch: b` |
 
-The `\n` plant was made stricter and the `\t` plant added after the first green run, so those
-two were seen red by their broken guards, not on the old rules.
+The first, second and last were broken in one build, each in a different test's code. The other
+two had a run each.
 
-## Whole workspace at `14fb616`
+## Whole workspace at `9dbeb2c`
 
-Linux, uid 1000 in its own clone, with the ONNX Runtime from `scripts/fetch-ort.sh` and the
-pinned model.
+Linux. The tests ran as uid 1000 in its own clone, with the ONNX Runtime from
+`scripts/fetch-ort.sh` and the pinned model. fmt and clippy ran in the main checkout, as root.
 
 ```
 cargo fmt --all --check                                          exit 0
 cargo clippy --workspace --all-targets --locked -- -D warnings   exit 0
 cargo nextest run --workspace --locked --no-fail-fast            exit 0
-     Summary [ 424.183s] 3526 tests run: 3526 passed, 14 skipped
+     Summary [ 421.226s] 3529 tests run: 3529 passed, 14 skipped
 ```
 
 The commit went through the hooks in `.githooks`. Not run: macOS, Windows, the `team-sync`
 feature.
 
-## Known limits, left as they are
+## Pull request #434
 
-- A RETURNING list still ends at the first quote that is not around a single name, so
-  `concat!("... RETURNING", " *")` passes. This is from reading the code, not a planted line.
-- Rust that calls `update` on a variable named exactly as a table, `x.update(work_nodes)`, is
-  still flagged. Also from reading the code.
+It was a draft when this commit was pushed and is not now: `robinslange` marked it ready at
+2026-12-23T05:45:38Z. This session only read the pull request.
