@@ -220,6 +220,9 @@ fn set_pragmas(conn: &Connection, path: &Path, durability: Durability) -> anyhow
 
 const BUSY: Duration = Duration::from_millis(BUSY_MS);
 
+/// A test makes a file writable here, after an open of it has answered read only.
+const READ_ONLY_GATE: &str = "BRAIN_TEST_READ_ONLY_OPEN_GATE";
+
 /// What `open` gives, asked again until it is writable or `wait` has passed: SQLite on Windows
 /// answers a write open that fails, as while another opener renames the file into place, by
 /// opening read only and saying nothing. `None` from `open` is such an answer, already let go.
@@ -239,6 +242,7 @@ fn writable<T, E: From<rusqlite::Error>>(
             )
             .into());
         }
+        wait_at_gate(READ_ONLY_GATE);
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -494,12 +498,7 @@ pub fn open_read_only(path: &Path) -> anyhow::Result<Option<Connection>> {
 /// only read only: a caller that skips a copy it cannot open waits that long on a read only one
 /// before it skips it.
 pub fn open_copy(path: &Path) -> rusqlite::Result<Connection> {
-    open_copy_within(path, BUSY)
-}
-
-/// `open_copy`, waiting `wait` for a copy that opens only read only to turn writable.
-pub fn open_copy_within(path: &Path, wait: Duration) -> rusqlite::Result<Connection> {
-    let conn = open_writable(path, COPY_FLAGS, wait)?;
+    let conn = open_writable(path, COPY_FLAGS, BUSY)?;
     conn.execute_batch(COPY_PRAGMAS)?;
     Ok(conn)
 }
@@ -518,7 +517,8 @@ pub enum PlainTarget {
 }
 
 /// Opens a copy or archived store at `path` as `open_copy` does, for a scrub after a change has
-/// committed: never made, migrated or switched to WAL.
+/// committed: never made, migrated or switched to WAL. One that stays read only is an error, even
+/// when it holds nothing to take out.
 pub fn open_plain_for_scrub(path: &Path) -> anyhow::Result<PlainTarget> {
     let head = std::fs::symlink_metadata(path).and_then(|m| {
         if !m.is_file() {
@@ -870,6 +870,24 @@ fn migrate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_database_that_stays_read_only_is_said_to_be() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let asked = Instant::now();
+        let wait = Duration::from_millis(100);
+        // Asked for read only, so every answer is, as of a file that stays held.
+        let e = open_writable(file.path(), OpenFlags::SQLITE_OPEN_READ_ONLY, wait)
+            .map_err(rusqlite::Error::from)
+            .unwrap_err();
+        assert!(
+            e.to_string().contains("cannot be opened for writing"),
+            "{e}"
+        );
+        // Said once the wait asked for has passed, not the five seconds `open_copy` gives.
+        let took = asked.elapsed();
+        assert!(took < Duration::from_secs(2), "said after {took:?}");
+    }
 
     #[test]
     fn a_wait_for_a_writable_database_is_time_not_tries() {

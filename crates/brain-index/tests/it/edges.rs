@@ -2,6 +2,7 @@ use std::fs;
 
 use brain_index::{Index, db};
 
+use super::migrations::at_gate;
 use super::{Fixture, ID_A};
 
 const ID_B: &str = "0195f2e0-0000-7000-8000-00000000000b";
@@ -17,8 +18,11 @@ fn skipped_rows(f: &Fixture) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Set once an open has answered read only, before it is tried again.
+const READ_ONLY_GATE: &str = "BRAIN_TEST_READ_ONLY_OPEN_GATE";
+
 /// What `open` gives while a handle that shares only reading holds `db`, as the rename another
-/// opener is in the middle of does, let go half a second in.
+/// opener is in the middle of does, let go once the open has answered read only.
 #[cfg(windows)]
 fn while_held<T: Send>(db: &std::path::Path, open: impl FnOnce() -> T + Send) -> T {
     use std::os::windows::fs::OpenOptionsExt;
@@ -28,12 +32,7 @@ fn while_held<T: Send>(db: &std::path::Path, open: impl FnOnce() -> T + Send) ->
         .share_mode(FILE_SHARE_READ)
         .open(db)
         .unwrap();
-    std::thread::scope(|s| {
-        let opened = s.spawn(open);
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        drop(held);
-        opened.join().unwrap()
-    })
+    at_gate(READ_ONLY_GATE, open, || drop(held))
 }
 
 /// SQLite on Windows opens a file it cannot open for writing as read only and says nothing.
@@ -58,6 +57,12 @@ fn a_database_briefly_held_against_writing_is_not_opened_read_only() {
     let copy = while_held(&db, || db::open_copy(&db)).unwrap();
     copy.execute(WRITE, []).unwrap();
     drop(copy);
+    let scrub = while_held(&db, || db::open_plain_for_scrub(&db)).unwrap();
+    let db::PlainTarget::Open(scrub) = scrub else {
+        panic!("the database was not opened");
+    };
+    scrub.execute(WRITE, []).unwrap();
+    drop(scrub);
     let other = f.db().with_file_name("other.db");
     let other = db::open(&other, steps, normal).unwrap();
     let other = while_held(&db, || {
@@ -84,49 +89,62 @@ fn with_mode(f: &Fixture, mode: u32) -> Option<std::path::PathBuf> {
     Some(db)
 }
 
+/// What `open` gives of `db`, read only when it starts and made writable once it has seen that.
 #[cfg(unix)]
-#[test]
-fn a_database_that_stays_read_only_is_said_to_be() {
-    let f = Fixture::new();
-    let Some(db) = with_mode(&f, 0o400) else {
-        return;
-    };
-    let wait = std::time::Duration::from_millis(100);
-    let asked = std::time::Instant::now();
-    let e = db::open_copy_within(&db, wait).unwrap_err();
-    assert!(
-        e.to_string().contains("cannot be opened for writing"),
-        "{e}"
-    );
-    // Said once the wait asked for has passed, not the five seconds `open_copy` gives.
-    let took = asked.elapsed();
-    assert!(
-        took < std::time::Duration::from_secs(2),
-        "said after {took:?}"
-    );
+fn once_writable<T: Send>(db: &std::path::Path, open: impl FnOnce() -> T + Send) -> T {
+    use std::os::unix::fs::PermissionsExt;
+    at_gate(READ_ONLY_GATE, open, || {
+        fs::set_permissions(db, fs::Permissions::from_mode(0o600)).unwrap();
+    })
 }
 
 /// A database read only when it is opened, made writable a moment later, is opened writable.
 #[cfg(unix)]
 #[test]
 fn a_database_that_turns_writable_is_opened_writable() {
-    use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
     let Some(db) = with_mode(&f, 0o400) else {
         return;
     };
-    let copy = std::thread::scope(|s| {
-        let opened = s.spawn(|| db::open_copy(&db));
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
-        opened.join().unwrap()
-    })
-    .unwrap();
+    let copy = once_writable(&db, || db::open_copy(&db)).unwrap();
     copy.execute(
         "UPDATE meta SET value = value WHERE key = 'schema_version'",
         [],
     )
     .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_scrub_open_of_a_database_that_turns_writable_is_writable() {
+    let f = Fixture::new();
+    let Some(db) = with_mode(&f, 0o400) else {
+        return;
+    };
+    let target = once_writable(&db, || db::open_plain_for_scrub(&db)).unwrap();
+    let db::PlainTarget::Open(conn) = target else {
+        panic!("the database was not opened");
+    };
+    conn.execute(
+        "UPDATE meta SET value = value WHERE key = 'schema_version'",
+        [],
+    )
+    .unwrap();
+}
+
+/// A scrub that had nothing to change there still says it could not have.
+#[cfg(unix)]
+#[test]
+fn a_scrub_open_of_a_database_that_stays_read_only_fails() {
+    let f = Fixture::new();
+    let Some(db) = with_mode(&f, 0o400) else {
+        return;
+    };
+    let Err(e) = db::open_plain_for_scrub(&db) else {
+        panic!("a read only database was opened for a scrub");
+    };
+    let said = format!("{e:#}");
+    assert!(said.contains("cannot be opened for writing"), "{said}");
 }
 
 #[cfg(unix)]
