@@ -15,6 +15,7 @@ use brain_platform::fs::{Privacy, is_folder, remove_any, write_atomic};
 use jiff::{SignedDuration, Timestamp};
 
 use crate::daemon;
+use crate::import::wait_at_gate;
 use crate::share::REQUESTS;
 
 /// The request the daemon looks for. What it holds is never read.
@@ -131,16 +132,23 @@ pub fn ask(
 pub fn said(dirs: &Dirs, seen: bool) -> Option<&'static str> {
     let store = Store::open(&dirs.data).ok()?;
     let waits = loss_waiting(&store).ok()??;
-    let kept = store.meta(SAID).ok()??;
-    let (code, about) = kept.split_once(' ')?;
-    let said = Said::ALL.into_iter().find(|s| s.code() == code)?;
-    if about != waits {
-        return None;
-    }
+    let (said, value) = kept(&store, &waits).ok()??;
     if seen {
-        store.set_meta(SAID, "").ok()?;
+        wait_at_gate("BRAIN_TEST_FENCE_SAID_GATE");
+        // Only what is said here: the daemon may have kept another result since.
+        store.clear_meta(SAID, &value).ok()?;
     }
     Some(said.text())
+}
+
+/// The result kept about the loss `about` and not yet seen, with the value that holds it.
+fn kept(store: &Store, about: &str) -> anyhow::Result<Option<(Said, String)>> {
+    let value = store.meta(SAID)?.unwrap_or_default();
+    let said = value
+        .split_once(' ')
+        .filter(|(_, of)| *of == about)
+        .and_then(|(code, _)| Said::ALL.into_iter().find(|s| s.code() == code));
+    Ok(said.map(|said| (said, value)))
 }
 
 /// Keeps what came of a request about the loss `about`, with no window open any more.
@@ -285,20 +293,31 @@ impl Turn {
         if another_window || !waiting(dirs) {
             return Ok(None);
         }
-        drop_request(dirs)?;
         if !dialog::can_ask() {
+            drop_request(dirs)?;
             return Ok(None);
         }
-        let store = Store::open(&dirs.data)?;
-        let Some(about) = loss_waiting(&store)? else {
+        // The request goes only once the store has what comes of it, so a look the store is too
+        // busy for is made again.
+        let busy = "fence_loss: the request could not be put on record yet";
+        let store = Store::open(&dirs.data).context(busy)?;
+        let Some(about) = loss_waiting(&store).context(busy)? else {
+            drop_request(dirs)?;
             return Ok(None);
         };
         if self.quiet_until.is_some_and(|until| now < until) {
-            keep(&store, &about, Said::AskedAlready)?;
+            // What the person has not seen yet says more than that it was asked again.
+            if kept(&store, &about).context(busy)?.is_none() {
+                keep(&store, &about, Said::AskedAlready).context(busy)?;
+            }
+            drop_request(dirs)?;
             return Ok(None);
         }
         // On record first, so a stop while it is open is told from one that never opened.
-        store.set_meta(OPEN, &format!("{OPENED}{about}"))?;
+        store
+            .set_meta(OPEN, &format!("{OPENED}{about}"))
+            .context(busy)?;
+        drop_request(dirs)?;
         let (tx, answer) = mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(dialog::ask(&Ask::Confirm {

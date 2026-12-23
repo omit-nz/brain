@@ -496,6 +496,15 @@ impl Store {
         Ok(())
     }
 
+    /// Forgets `key` while it still holds `value`, and leaves one set since.
+    pub fn clear_meta(&self, key: &str, value: &str) -> anyhow::Result<()> {
+        self.conn.execute(
+            "DELETE FROM meta WHERE key = ?1 AND value = ?2",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
     /// Sets several keys in one commit, so a stop leaves all of them or none.
     pub fn set_metas(&self, pairs: &[(&str, &str)]) -> anyhow::Result<()> {
         let tx = self.conn.unchecked_transaction()?;

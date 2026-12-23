@@ -368,6 +368,7 @@ fn after_a_no_no_window_opens_for_ten_minutes() {
         (at + jiff::SignedDuration::from_mins(9)).to_string(),
     )
     .unwrap();
+    assert!(typed_status(&h).contains(SAID_NO));
     assert!(piped(&h, &env).status.success());
     until(
         "the request to be answered as asked already",
@@ -401,6 +402,7 @@ fn after_a_window_that_did_not_open_no_window_opens_for_a_while() {
         || left_said(&h).is_some_and(|s| s == "not-opened"),
         || d.stderr(),
     );
+    assert!(typed_status(&h).contains(NOT_OPENED));
     assert!(piped(&h, &env).status.success());
     until(
         "the request to be answered as asked already",
@@ -907,4 +909,86 @@ fn nothing_is_removed_through_a_linked_requests_folder() {
     a_while();
     assert!(kept.exists(), "removed through the link");
     assert!(shown(&h).is_empty(), "asked through the link");
+}
+
+/// A look the store is too busy for leaves the request, and a later look opens the window.
+#[cfg(unix)]
+#[test]
+fn a_request_the_store_was_too_busy_for_is_taken_later() {
+    let h = lost();
+    let (_answer, stub) = held_window(&h);
+    let d = asking(&h, &stub);
+    let store = rusqlite::Connection::open(h.store_db()).unwrap();
+    store.execute_batch("BEGIN IMMEDIATE").unwrap();
+    fs::create_dir_all(request(&h).parent().unwrap()).unwrap();
+    fs::write(request(&h), "").unwrap();
+    until(
+        "a look at the request",
+        || !request(&h).exists() || d.stderr().contains("could not be put on record yet"),
+        || d.stderr(),
+    );
+    assert!(request(&h).exists(), "taken before the store had it");
+    store.execute_batch("ROLLBACK").unwrap();
+    until("the window to open", || shown(&h).len() == 1, || d.stderr());
+    until("the request to go", || !request(&h).exists(), || d.stderr());
+}
+
+/// A result stands until the person has seen it, whatever is asked meanwhile.
+#[cfg(unix)]
+#[test]
+fn an_unseen_result_stands_through_the_cool_down() {
+    for (code, result) in [(1, SAID_NO), (3, NOT_OPENED)] {
+        let h = lost();
+        let stub = window(&h, &format!("exit {code}"));
+        let d = asking(&h, &stub);
+        let env = [("BRAIN_TEST_DIALOG", stub.as_str())];
+        assert!(piped(&h, &env).status.success());
+        until(
+            "the result to be kept",
+            || left_said(&h).is_some(),
+            || d.stderr(),
+        );
+        assert!(piped(&h, &env).status.success());
+        until("the request to go", || !request(&h).exists(), || d.stderr());
+        a_while();
+        let status = typed_status(&h);
+        assert!(status.contains(result), "{status}");
+    }
+}
+
+/// A result kept while the person is shown the one before it is still theirs to see.
+#[cfg(unix)]
+#[test]
+fn a_result_kept_while_another_is_shown_is_said_next() {
+    let h = lost();
+    let stub = window(&h, "exit 1");
+    let d = asking(&h, &stub);
+    assert!(piped(&h, &[("BRAIN_TEST_DIALOG", &stub)]).status.success());
+    until(
+        "the no to be kept",
+        || left_said(&h).is_some(),
+        || d.stderr(),
+    );
+    drop(d);
+    let gate = h.home.path().join("gate");
+    fs::write(&gate, "").unwrap();
+    let mut first = h
+        .command()
+        .arg("status")
+        .env("BRAIN_TEST_TERMINAL", "1")
+        .env("BRAIN_TEST_FENCE_SAID_GATE", &gate)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let waiting = h.home.path().join("gate.waiting");
+    until("the look to be part-way", || waiting.exists(), String::new);
+    let store = brain_index::store::Store::open(&h.home.path().join("data")).unwrap();
+    let kept = store.meta("fence_loss.said").unwrap().unwrap();
+    store
+        .set_meta("fence_loss.said", &kept.replacen("no ", "not-opened ", 1))
+        .unwrap();
+    fs::remove_file(&waiting).unwrap();
+    assert!(first.wait().unwrap().success());
+    let status = typed_status(&h);
+    assert!(status.contains(NOT_OPENED), "{status}");
 }
