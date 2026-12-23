@@ -4,7 +4,7 @@
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, bail, ensure};
 use brain_platform::clock::{Clock, SystemClock};
@@ -577,25 +577,27 @@ pub(crate) const BUSY_MS: u64 = 5000;
 /// leave no copy in it. Best effort: a reader still holding an older snapshot keeps the WAL, and
 /// the next call empties it.
 pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<()> {
-    wal_emptied(conn, schema).map(drop)
-}
-
-/// `forget_wal`, saying whether the WAL is empty: false when a reader still holding an older
-/// snapshot kept it, with whatever text deleted rows left in it.
-pub fn wal_emptied(conn: &Connection, schema: &str) -> anyhow::Result<bool> {
-    let busy: i64 = conn.query_row(
+    conn.query_row(
         &format!("PRAGMA \"{schema}\".wal_checkpoint(TRUNCATE)"),
         [],
-        |r| r.get(0),
+        |_| Ok(()),
     )?;
-    Ok(busy == 0)
+    Ok(())
 }
 
 /// Folds the log into the file behind `conn` and empties it; false when another connection kept
-/// it, and with it the pages of what was deleted. Nothing happens in rollback mode.
-pub(crate) fn clear_log(conn: &Connection) -> rusqlite::Result<bool> {
-    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-    Ok(busy == 0)
+/// it, and with it the pages of what was deleted. Nothing happens in rollback mode. While another
+/// connection checkpoints, SQLite answers busy at once, past the busy handler, so it is asked
+/// again until `BUSY_MS` is spent.
+pub fn clear_log(conn: &Connection) -> rusqlite::Result<bool> {
+    let until = Instant::now() + Duration::from_millis(BUSY_MS);
+    loop {
+        let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        if busy == 0 || Instant::now() >= until {
+            return Ok(busy == 0);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Switching to WAL takes an exclusive lock, and SQLite answers a second connection switching at

@@ -1,7 +1,7 @@
-//! `sync.db`: what team sync cannot read again from anywhere else, in its own file so a release
-//! before this one keeps working on the same data folder. Never rebuilt: a log's high-water mark
-//! and applied cursor, the control entries, which folder a log is, a row for each synced file with
-//! its merge base, and the person's yes, the wipe and the refusals that must outlive a restart.
+//! `sync.db`: what team sync cannot read again from anywhere else, in its own file beside
+//! `brain.db`. Never rebuilt: a log's high-water mark and applied cursor, the control entries,
+//! which folder a log is, a row for each synced file with its merge base, and the person's yes,
+//! the wipe and the refusals that must outlive a restart.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -217,7 +217,7 @@ impl State {
     /// dropped row leaves it too. A reader still holding an older snapshot keeps the log, and then
     /// this is an error: the text a wipe meant to forget is still in it.
     pub fn forget_wal(&self) -> Result<()> {
-        if !db::wal_emptied(&self.conn, "main").context("emptying the write-ahead log")? {
+        if !db::clear_log(&self.conn).context("emptying the write-ahead log")? {
             bail!(
                 "a reader holds the write-ahead log, so text that was deleted may still be in it"
             );

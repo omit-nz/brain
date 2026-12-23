@@ -849,7 +849,7 @@ impl Sessions {
         let ids = chosen(&tx)?;
         let exchanges = remove(&tx, "session_", &ids)?;
         tx.commit()?;
-        let log_kept = exchanges > 0 && !clear_log(&self.conn)?;
+        let log_kept = !clear_log(&self.conn)?;
         Ok(Removed {
             exchanges,
             log_kept,

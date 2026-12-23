@@ -677,6 +677,34 @@ fn agent_rows_give_no_title_and_drop_apart() {
     assert_eq!(left[0].title.as_deref(), Some("Glazes"));
 }
 
+/// The rows are gone at the first try, so the next finds none to take and must not say done.
+#[test]
+fn a_repeated_drop_of_agents_still_says_the_log_is_kept() {
+    let mut t = Store::new();
+    let mut said = ex("a1", "s1", 20, "the qzvx7word from an agent");
+    said.agent = true;
+    t.take("s1/agent.jsonl", vec![said]);
+    t.take("s2.jsonl", vec![ex("u1", "s2", 20, "an unrelated line")]);
+    let reader = sql(t.dir.path(), files::CACHE);
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM session_exchanges")
+        .unwrap();
+
+    for (attempt, dropped) in [("first", 1), ("again", 0)] {
+        let gone = t.s.drop_agents().unwrap();
+        assert_eq!(
+            (gone.exchanges, gone.log_kept),
+            (dropped, true),
+            "{attempt}"
+        );
+        assert!(t.holds("qzvx7word"), "{attempt}");
+    }
+
+    drop(reader);
+    assert!(!t.s.drop_agents().unwrap().log_kept);
+    assert!(!t.holds("qzvx7word"));
+}
+
 /// What agents said is read under one choice and written under the same, or not at all.
 #[test]
 fn a_choice_about_agents_made_under_a_read_holds() {
