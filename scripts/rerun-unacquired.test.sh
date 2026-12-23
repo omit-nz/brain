@@ -50,6 +50,7 @@ listing() {
       and ($e == "" or .event == $e) and ($c == "" or .created_at >= $c))]}' "$@" | jq -r "$filter"
 }
 case $path in
+  */jobs\?filter=all*) id=${path%/jobs*}; reply=$here/all.${id##*/} ;;
   */jobs*) id=${path%/jobs*}; reply=$here/jobs.${id##*/} ;;
   */annotations*) id=${path%/annotations}; reply=$here/said.${id##*/} ;;
   */workflows/ci.yml/runs)
@@ -92,6 +93,14 @@ jobs() {
   for id in "$@"; do list="$list,$(job "$id")"; done
   echo "{\"jobs\":[$list]}" >"$work/jobs.$of"
 }
+# history <run> <attempt:job id>...: every unsuccessful job of every attempt.
+history() {
+  of=$1
+  shift
+  list=''
+  for h in "$@"; do list="$list${list:+,}$(job "${h#*:}" | jq -c --argjson a "${h%:*}" '. + {run_attempt: $a}')"; done
+  echo "{\"jobs\":[$list]}" >"$work/all.$of"
+}
 # live <run> <status> <label>: a run with one job still to go on that runner.
 live() {
   echo "{\"jobs\":[{\"id\":7,\"status\":\"$2\",\"conclusion\":null,\"runner_name\":null,\"labels\":[\"$3\"]}]}" >"$work/jobs.$1"
@@ -129,7 +138,14 @@ reruns "every lost job lost its runner" 77
 listed "$(run 77 completed failure 2)"
 reruns "the second attempt still reruns" 77
 listed "$(run 77 completed failure 3)"
-reruns "the third attempt is the last" none
+history 77 1:1 2:1 3:1
+reruns "the third lost runner is the last" none
+history 77 1:4 2:4 3:1
+reruns "attempts that someone cancelled spend no rerun" 77
+history 77 1:1 1:2 2:4 3:1
+reruns "two jobs lost in one attempt are one loss" 77
+rm "$work/all.77"
+reruns "a history that cannot be read" none 1
 listed "$(run 77 completed success)"
 reruns "a green run" none
 listed "$(run 77 completed cancelled 1 b o/r merge_group)"
