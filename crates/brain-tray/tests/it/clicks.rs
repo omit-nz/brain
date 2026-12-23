@@ -251,7 +251,12 @@ fn clicks_that_end_together_share_one_read() {
     });
     settle();
     assert_eq!(reads(), 3);
-    for line in others {
+    // The fourth read begins once the third menu was sent, so one tick takes both.
+    tray.clicked(&words("stop"));
+    wait(&mut tray, "the menu was not read for the stop", |_| {
+        (reads() == 4).then_some(())
+    });
+    for line in others.into_iter().chain(["screen mark"]) {
         let late = format!("{line} did not run again");
         wait(&mut tray, &late, |tray| {
             tray.tick();
