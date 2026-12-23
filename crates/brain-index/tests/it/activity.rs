@@ -1,5 +1,6 @@
 use brain_index::activity::{
-    Activity, BRAIN_ACTIVITY_MIGRATIONS, LEGACY_ACTIVITY_MIGRATIONS, NewSlip, Reported, SlipState,
+    Activity, BRAIN_ACTIVITY_MIGRATIONS, LEGACY_ACTIVITY_MIGRATIONS, NewSlip, Reported, SendState,
+    SendState::*, SlipState,
 };
 use brain_index::db::{self, Durability};
 use brain_index::files;
@@ -401,46 +402,53 @@ fn slips_since_is_set_once() {
 }
 
 const SENT_ON: jiff::civil::Date = date(2026, 12, 19);
+const ANY: [SendState; 4] = [Pending, Sent, Refused, Failed];
 
 /// A store with `SENT_ON`'s report ledgered and each of `outcomes` recorded for it in turn.
-fn ledgered(outcomes: &[&str]) -> (tempfile::TempDir, Activity) {
+fn ledgered(outcomes: &[(SendState, &str)]) -> (tempfile::TempDir, Activity) {
     let (dir, a) = store();
     let at: Timestamp = "2026-12-20T01:00:00Z".parse().unwrap();
     a.ledger(SENT_ON, at, b"{}", "sig").unwrap();
-    for outcome in outcomes {
-        a.outcome(SENT_ON, outcome).unwrap();
+    for (state, detail) in outcomes {
+        a.outcome(SENT_ON, *state, detail).unwrap();
     }
     (dir, a)
 }
 
-fn outcome(a: &Activity) -> String {
-    a.send(SENT_ON).unwrap().unwrap().outcome
+/// Holds `SENT_ON`, once `outcomes` are recorded, to `kept`: none of `later` changes its row.
+fn stays(outcomes: &[(SendState, &str)], kept: (SendState, &str), later: &[SendState]) {
+    let (_d, a) = ledgered(outcomes);
+    let row = a.send(SENT_ON).unwrap();
+    let stands = row.as_ref().map(|r| (r.state, r.outcome.as_str()));
+    assert_eq!(stands, Some(kept));
+    for to in later {
+        assert!(a.outcome(SENT_ON, *to, "503").is_err(), "{to:?}");
+        assert_eq!(a.send(SENT_ON).unwrap(), row, "{to:?}");
+    }
 }
 
 #[test]
 fn a_sent_day_cannot_become_failed() {
-    let (_d, a) = ledgered(&["sent"]);
-    for later in ["failed: 503", "refused: 400", "sent", "pending"] {
-        assert!(a.outcome(SENT_ON, later).is_err(), "{later}");
-        assert_eq!(outcome(&a), "sent");
-    }
+    stays(&[(Sent, "")], (Sent, "sent"), &ANY);
 }
 
 #[test]
 fn a_refused_day_cannot_become_sent() {
-    let (_d, a) = ledgered(&["refused: 400"]);
-    for later in ["sent", "failed: 503"] {
-        assert!(a.outcome(SENT_ON, later).is_err(), "{later}");
-        assert_eq!(outcome(&a), "refused: 400");
-    }
+    stays(&[(Refused, "400")], (Refused, "refused: 400"), &ANY);
+}
+
+#[test]
+fn no_day_goes_back_to_pending() {
+    stays(&[], (Pending, "pending"), &[Pending]);
+    stays(&[(Failed, "503")], (Failed, "failed: 503"), &[Pending]);
 }
 
 #[test]
 fn a_failed_day_may_be_sent_on_a_retry() {
-    let (_d, a) = ledgered(&["failed: 503", "failed: TimedOut", "sent"]);
-    assert_eq!(outcome(&a), "sent");
+    let (_d, a) = ledgered(&[(Failed, "503"), (Failed, "TimedOut"), (Sent, "")]);
+    assert_eq!(a.send(SENT_ON).unwrap().unwrap().state, Sent);
     // A day never ledgered has no state to leave.
-    assert!(a.outcome(date(2026, 12, 18), "sent").is_err());
+    assert!(a.outcome(date(2026, 12, 18), Sent, "").is_err());
 }
 
 /// What `sql` reads in a store that held `rows` before it had states, once it is migrated.
@@ -556,7 +564,7 @@ fn a_waiting_slip_cannot_be_marked_posted() {
 
 #[test]
 fn a_day_in_a_state_brain_does_not_know_is_an_error() {
-    let (dir, a) = ledgered(&["sent"]);
+    let (dir, a) = ledgered(&[(Sent, "")]);
     let raw = rusqlite::Connection::open(dir.path().join(files::BRAIN)).unwrap();
     raw.execute_batch("PRAGMA ignore_check_constraints = ON")
         .unwrap();

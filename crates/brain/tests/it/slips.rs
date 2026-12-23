@@ -563,10 +563,14 @@ fn the_list_says_the_state_of_each() {
     at(&h, SECOND, &[&report[..], &["--post", rel]].concat());
     tick(&h, "2026-12-06T07:24:36Z");
     let db = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
-    for state in ["posted", "posting", "pending"] {
+    for (state, posting, posted) in [
+        ("posted", None, Some(START)),
+        ("posting", Some("slips-inbox"), None),
+        ("pending", None, None),
+    ] {
         db.execute(
-            "UPDATE slips SET state = ?1 WHERE kind = 'unshown'",
-            [state],
+            "UPDATE slips SET state = ?1, posting = ?2, posted = ?3 WHERE kind = 'unshown'",
+            (state, posting, posted),
         )
         .unwrap();
         let listed = h.run(&["unread-asks"]);

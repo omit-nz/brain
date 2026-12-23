@@ -221,16 +221,6 @@ impl SendState {
         SendState::Failed,
     ];
 
-    /// The state an outcome's text says, read as migration `0002_send_states` reads it.
-    fn of(outcome: &str) -> SendState {
-        match outcome {
-            "sent" => SendState::Sent,
-            o if o.starts_with("refused") => SendState::Refused,
-            o if o.starts_with("failed") => SendState::Failed,
-            _ => SendState::Pending,
-        }
-    }
-
     fn as_str(self) -> &'static str {
         match self {
             SendState::Pending => "pending",
@@ -298,17 +288,21 @@ impl Activity {
         signature: &str,
     ) -> anyhow::Result<()> {
         self.conn.execute(
-            "INSERT INTO activity_sends(day, at, body, signature, outcome) VALUES (?1, ?2, ?3, ?4, 'pending')
+            "INSERT INTO activity_sends(day, at, body, signature, state, outcome)
+             VALUES (?1, ?2, ?3, ?4, 'pending', 'pending')
              ON CONFLICT(day) DO NOTHING",
             params![day.to_string(), at.to_string(), body, signature],
         )?;
         Ok(())
     }
 
-    /// Records what came of sending `day`, and gives the state that puts it in. An error, and
-    /// nothing changed, when the day may not come to that state from the one it is in.
-    pub fn outcome(&self, day: Date, outcome: &str) -> anyhow::Result<SendState> {
-        let to = SendState::of(outcome);
+    /// Records that sending `day` came to `to`, and gives the outcome as kept: `detail` in it if
+    /// there is any. An error, and nothing changed, when `day` may not come to `to` from its state.
+    pub fn outcome(&self, day: Date, to: SendState, detail: &str) -> anyhow::Result<String> {
+        let outcome = match detail {
+            "" => to.as_str().into(),
+            _ => format!("{}: {detail}", to.as_str()),
+        };
         let moved = self.conn.execute(
             &format!(
                 "UPDATE activity_sends SET state = ?2, outcome = ?3 WHERE day = ?1 AND state IN ({})",
@@ -320,7 +314,7 @@ impl Activity {
             moved == 1,
             "the usage report of {day} cannot become {outcome} from where it stands"
         );
-        Ok(to)
+        Ok(outcome)
     }
 
     /// Every ledgered send, oldest day first.
@@ -784,10 +778,8 @@ mod tests {
     /// Comments count too, so nothing here has to tell a comment from a statement. No DELETE is
     /// looked for: `store_migrations_only_add` refuses one, and a new table may say ON DELETE.
     fn writes_beside(sql: &str, fills: &[&str]) -> bool {
-        let mut rest = sql.to_string();
-        for fill in fills {
-            rest = rest.replace(fill, "");
-        }
+        let bare = |sql: String, fill: &&str| sql.replace(fill, "");
+        let rest = fills.iter().fold(sql.to_string(), bare);
         rest.to_lowercase()
             .split(|c: char| !(c.is_alphanumeric() || c == '_'))
             .any(|w| matches!(w, "update" | "insert" | "replace"))
@@ -806,20 +798,15 @@ mod tests {
     /// their crate is built on this one.
     fn namespaces() -> [(Steps, &'static [&'static str]); 4] {
         let after = |m: &db::Migrations, carried: usize| -> Steps {
-            let later = m.steps[carried..].iter();
-            later
-                .map(|(n, sql)| (n.to_string(), sql.to_string()))
-                .collect()
+            let owned = |(n, sql): &(&str, &str)| (n.to_string(), sql.to_string());
+            m.steps[carried..].iter().map(owned).collect()
         };
+        let text = |path: &Path| std::fs::read_to_string(path).unwrap();
         let hours = std::fs::read_dir("../brain-hours/migrations/brain_hours").unwrap();
         let mut hours: Steps = hours
             .map(|step| step.unwrap().path())
-            .map(|p| {
-                (
-                    p.display().to_string(),
-                    std::fs::read_to_string(&p).unwrap(),
-                )
-            })
+            .filter(|path| path.extension().is_some_and(|e| e == "sql"))
+            .map(|path| (path.display().to_string(), text(&path)))
             .collect();
         hours.sort();
         hours.remove(0);
@@ -849,9 +836,14 @@ mod tests {
             assert_eq!(unfilled(&later, fills), ["planted"]);
         }
         let later = &BRAIN_ACTIVITY_MIGRATIONS.steps[1..];
-        let all: String = later.iter().map(|(_, sql)| *sql).collect();
-        let at: Vec<_> = FILLS.iter().map(|fill| all.find(fill)).collect();
-        assert!(at.iter().all(Option::is_some) && at.is_sorted(), "{at:?}");
+        let at = |fill: &str| (0..later.len()).find_map(|i| Some((i, later[i].1.find(fill)?)));
+        let in_order = |fills: &[&str]| {
+            let at: Vec<_> = fills.iter().map(|fill| at(fill)).collect();
+            at.iter().all(Option::is_some) && at.is_sorted_by(|a, b| a < b)
+        };
+        let across: String = later.iter().map(|(_, sql)| *sql).collect();
+        assert!(in_order(FILLS));
+        assert!(!in_order(&[FILLS[0], FILLS[0]]) && !in_order(&[&across]));
     }
 
     #[test]
