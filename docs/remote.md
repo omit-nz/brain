@@ -27,8 +27,8 @@ No other brain tool is reachable from outside.
 ## What leaves your computer
 
 - The words Claude searches for, and what brain answers with: the notes that match, including private ones, the closest notes when nothing answers and, when asked, room posts. They go to Claude and so to Anthropic, as anything you show Claude does. `search_company` answers from shared notes only.
-- A note or a room post tagged `no-ai` is never sent, nor is a note that corrects or supersedes one, directly or through others, whatever their dates, or one that corrects or supersedes a note brain cannot find, such as a `supersedes` link that names a folder. A note changed since brain last read it is held back the same way until brain has read it again. Such notes are left out before a search matches, so they take no place in its results. The statistics that rank words still cover every note, so their words can change the order of the notes sent.
-- An app cannot correct a note that one of those corrects or supersedes: its correction would replace one it was never shown. Nor can it correct any note while a tagged correction, or a note that says it supersedes another, has not been read by brain yet, or while a file in your notes folder cannot be read. With brain stopped, `brain index` reads them.
+- A note or a room post tagged `no-ai` is never sent, nor is a note that corrects or supersedes one, directly or through others, whatever their dates, or one that corrects or supersedes a note brain cannot find, such as a `supersedes` link that names a folder. A note changed since brain last read it is held back the same way until brain has read it again. Such notes are left out before a search matches, so they take no place in its results. The statistics that rank words still cover every note, so the words of those left out can change the order of what is sent and, where a limit cuts it short, which notes are sent.
+- An app cannot correct a note that one of those corrects or supersedes: its correction would replace one it was never shown. Nor can it correct any note while a correction it did not save itself, or a note that says it supersedes another, has not been read by brain yet, or while a file in your notes folder cannot be read. With brain stopped, `brain index` reads them. A refusal shows an app that something it was not shown stands in the way, though not what.
 - A note an app saves gets a random ending to its file name, so the name says nothing of the notes already there. brain numbers the file names of other inbox notes of one name, so a note in your inbox is named to the app by its id, with no path.
 - Past sessions are left out, even with reading of them switched on: a session may have read or been told what a `no-ai` note holds, and what was said then carries no tag.
 - Nothing else: your notes folder, the index and every other note stay here.
@@ -53,6 +53,7 @@ Any tunnel you run that serves `https://<your name>` on port 443 and forwards to
 
 - claude.ai reaches port 443 only, and a name with an IPv4 address. Whether a Tailscale Funnel name has one is not known yet.
 - A restart of `brain remote on` signs every app out.
+- A connection lasts at most five minutes, and 32 can be open at once.
 - Up to 120 requests a minute for each app signed in, renewing its sign-in included, and 20 a minute for each sign-in step. Up to 32 apps can sign in while it runs.
 - If the reply that renews an app's sign-in is lost on the way, brain ends that sign-in, since it cannot tell a retry from a stolen copy. Sign in again with the code on screen.
 - After brain updates, restart `brain remote on`.

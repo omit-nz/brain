@@ -81,6 +81,12 @@ fn connection_life() -> Duration {
     crate::daemon::test_ms("BRAIN_TEST_REMOTE_LIFE_MS").unwrap_or(Duration::from_secs(5 * 60))
 }
 
+/// How long a stop waits for the calls still running. `off` gives up after ten seconds, so this
+/// leaves it room. A test shortens it.
+fn stop_time() -> Duration {
+    crate::daemon::test_ms("BRAIN_TEST_REMOTE_STOP_MS").unwrap_or(Duration::from_secs(5))
+}
+
 /// How long one `tailscale` call may take. A test shortens it.
 fn tailscale_time() -> Duration {
     crate::daemon::test_ms("BRAIN_TEST_TAILSCALE_MS").unwrap_or(Duration::from_secs(5))
@@ -204,6 +210,8 @@ pub fn on(dirs: &Dirs, clock: Box<dyn Clock>, on: On) -> anyhow::Result<()> {
     let left = funnel.and_then(Funnel::end);
     // Held until the Funnel is down, so no other program takes the port and is served by it.
     drop(listener);
+    // Waits for the calls still running, so what they record is there to be written.
+    runtime.shutdown_timeout(stop_time());
     app.mcp.finish();
     brain_platform::fs::remove(&dirs.data.join(STOP))?;
     let mut out = std::io::stdout();
@@ -717,8 +725,12 @@ impl App {
         let mut r = (self.mcp)
             .handle(Request::from_parts(parts, Full::new(body)), app)
             .await;
-        r.headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        let h = r.headers_mut();
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        h.insert(
+            "x-content-type-options",
+            HeaderValue::from_static("nosniff"),
+        );
         r
     }
 }

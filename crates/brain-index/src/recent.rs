@@ -288,7 +288,7 @@ pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
 /// note that declares one, directly or through others, by a name it answers to among others and
 /// whatever the dates say, and every note declaring a name no note answers to, since it may mean
 /// one of them. Second, every note that shares a history with any of those: what one of them
-/// replaces, and whatever else replaces that.
+/// replaces, whatever else replaces that, and so on to the end of every branch.
 pub(crate) fn kept_with<'a>(
     notes: &'a [Named],
     kept: &HashSet<String>,
@@ -298,18 +298,18 @@ pub(crate) fn kept_with<'a>(
     let declared: Vec<(usize, usize)> = (names.iter())
         .flat_map(|(over, found, _)| found.iter().map(|&target| (*over, target)))
         .collect();
-    // `set` and all it leads to: up to what declares each, or down to what each declares.
-    let grown = |mut set: HashSet<usize>, up: bool| loop {
-        let more: Vec<usize> = (declared.iter())
-            .map(|&(over, target)| if up { (target, over) } else { (over, target) })
+    // `set` and all it leads to over `steps`.
+    let grown = |mut set: HashSet<usize>, steps: &[(usize, usize)]| loop {
+        let more: Vec<usize> = (steps.iter())
             .filter(|(from, to)| set.contains(from) && !set.contains(to))
-            .map(|(_, to)| to)
+            .map(|&(_, to)| to)
             .collect();
         if more.is_empty() {
             return set;
         }
         set.extend(more);
     };
+    let up: Vec<(usize, usize)> = declared.iter().map(|&(over, to)| (to, over)).collect();
     let unnamed = (names.iter())
         .filter(|(_, found, _)| found.is_empty())
         .map(|&(over, ..)| over);
@@ -317,8 +317,9 @@ pub(crate) fn kept_with<'a>(
         .filter(|&i| kept.contains(&notes[i].path))
         .chain(unnamed)
         .collect();
-    let held = grown(marked, true);
-    let shared = grown(grown(held.clone(), false), true);
+    let held = grown(marked, &up);
+    // A history is everything joined to it, by either end, however it branches.
+    let shared = grown(held.clone(), &[declared.as_slice(), &up].concat());
     let paths = |set: HashSet<usize>| set.into_iter().map(|i| notes[i].path.as_str()).collect();
     (paths(held), paths(shared))
 }

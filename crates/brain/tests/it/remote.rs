@@ -1620,6 +1620,7 @@ fn both_protocols_are_answered_in_json_and_no_stream_is_opened() {
         assert_eq!(r.status(), 200, "{method}");
         assert_eq!(r.headers()["content-type"], "application/json", "{method}");
         assert_eq!(r.headers()["cache-control"], "no-store", "{method}");
+        assert_eq!(r.headers()["x-content-type-options"], "nosniff", "{method}");
         r.json().unwrap()
     };
     let found = ask("2026-07-28", "server/discover", json!({"_meta": meta}));
@@ -3329,4 +3330,144 @@ fn a_code_shown_again_ends_its_sign_in_past_a_used_up_limit() {
     );
     // Ended: its token is no sign-in's now, so it is counted with the junk.
     assert_eq!(again.status(), 429);
+}
+
+/// The note is judged on the file brain itself would read, so one that became a link, whatever it
+/// points at, is held back.
+#[cfg(unix)]
+#[test]
+fn a_note_swapped_for_a_link_is_held_back() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let token = s.sign_in();
+    let asked = json!({"query": "tomato beds watered"});
+    let said = s.call(&token, "search_my_brain", asked.clone());
+    assert!(said.contains("Tuesdays"), "{said}");
+    let note = h.vault.path().join("watering.md");
+    let aside = h.home.path().join("watering.md");
+    std::fs::rename(&note, &aside).unwrap();
+    std::os::unix::fs::symlink(&aside, &note).unwrap();
+    let said = s.call(&token, "search_my_brain", asked);
+    assert!(!said.contains("Tuesdays"), "{said}");
+}
+
+/// Only that no one note answers is said as that: a database that cannot be read is a failure.
+#[test]
+fn a_remote_correction_says_a_failure_as_a_failure() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &[], READY);
+    let token = s.sign_in();
+    let db = rusqlite::Connection::open(h.index_db()).unwrap();
+    db.execute("UPDATE notes SET title = x'00'", []).unwrap();
+    let said = s.call(
+        &token,
+        "correct",
+        json!({"target": "watering.md", "correction": "On Mondays."}),
+    );
+    assert!(said.starts_with("brain could not do that."), "{said}");
+    assert_eq!(h.inbox(), Vec::<String>::new());
+}
+
+/// Starts a save and returns once its note is written, the call still at what follows a save.
+fn capturing(h: &Home, s: &Serving, token: &str) -> TcpStream {
+    let asked = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "capture", "arguments": {"text": "The hose is green."}},
+    })
+    .to_string();
+    let mut call = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    write!(
+        call,
+        "POST /mcp HTTP/1.1\r\nhost: 127.0.0.1\r\nauthorization: Bearer {token}\r\ncontent-type: application/json\r\naccept: application/json, text/event-stream\r\nmcp-protocol-version: 2025-11-25\r\ncontent-length: {}\r\n\r\n{asked}",
+        asked.len()
+    )
+    .unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    while h.inbox().is_empty() {
+        assert!(Instant::now() < until, "no save");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    call
+}
+
+/// A call still being answered when brain is told to stop is recorded before brain says it has
+/// stopped.
+#[test]
+fn a_call_in_flight_at_a_stop_is_recorded_before_brain_says_it_stopped() {
+    let h = gardened();
+    let env = [("BRAIN_TEST_JUDGING_PAUSE_MS", "3000")];
+    let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &env, READY);
+    let token = s.sign_in();
+    let _call = capturing(&h, &s, &token);
+    let mut off = h.command().args(["remote", "off"]).spawn().unwrap();
+    s.wait_for("brain is no longer reachable remotely.");
+    let calls = h.run(&["calls", "--json"]);
+    assert!(off.wait().unwrap().success());
+    assert!(calls.contains("\"capture\""), "{calls}");
+}
+
+/// A call that does not finish does not keep brain from stopping: it has a few seconds.
+#[test]
+fn a_stop_does_not_wait_for_a_call_that_does_not_finish() {
+    let h = gardened();
+    let env = [
+        ("BRAIN_TEST_JUDGING_PAUSE_MS", "60000"),
+        ("BRAIN_TEST_REMOTE_STOP_MS", "500"),
+    ];
+    let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &env, READY);
+    let token = s.sign_in();
+    let _call = capturing(&h, &s, &token);
+    h.run(&["remote", "off"]);
+    assert!(s.stopped_within(Duration::from_secs(5)), "still running");
+}
+
+/// The terminal `brain remote on` runs in says each tool an app calls, and which app.
+#[test]
+fn each_tool_an_app_calls_is_said_on_the_terminal() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let token = s.sign_in();
+    s.call(&token, "due", json!({}));
+    h.run(&["remote", "off"]);
+    assert!(s.stopped_within(Duration::from_secs(5)));
+    let err = s.stderr();
+    let line = err.lines().find(|l| l.ends_with(") called due"));
+    assert!(
+        line.is_some_and(|l| l.starts_with("brain remote: https://claude.ai (app ")),
+        "{err}"
+    );
+}
+
+/// An app's own corrections are known to it and stop nothing; any other that brain has yet to read
+/// may replace one the app is not shown, tagged or not.
+#[test]
+fn a_remote_correction_is_refused_while_any_other_correction_is_unread() {
+    let h = gardened();
+    let id = "01920000-0000-7000-8000-0000000000aa";
+    let held = |tags: &str| format!("---\nid: {id}\n{tags}---\nThe beds are fed on Fridays.\n");
+    h.put("old.md", &held("tags: [no-ai]\n"));
+    h.put("old-copy.md", &held(""));
+    h.put("hose.md", "The hose is green.\n");
+    h.run(&["index"]);
+    let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &[], READY);
+    let token = s.sign_in();
+    let fix = |target: &str| {
+        s.call(
+            &token,
+            "correct",
+            json!({"target": target, "correction": "On Mondays."}),
+        )
+    };
+    for target in ["watering.md", "hose.md", "old-copy.md"] {
+        let said = fix(target);
+        assert!(said.starts_with("Saved the correction"), "{target}: {said}");
+    }
+    let saved = h.inbox();
+    h.put(
+        "theirs.md",
+        &format!("---\ncorrects: {id}\n---\nOn Sundays.\n"),
+    );
+    let said = fix("old-copy.md");
+    assert!(said.contains("no one note answers to that"), "{said}");
+    assert_eq!(h.inbox(), saved);
 }

@@ -11,6 +11,7 @@
 //! tools, and saving once the person chose it. Each of its calls carries the `Signed` app.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
@@ -463,6 +464,8 @@ struct State {
     clock: Box<dyn Clock>,
     records: calls::Records,
     gaps: Mutex<Vec<usage::Logged>>,
+    /// The hashes of the corrections apps saved through this server.
+    saved: Mutex<HashSet<[u8; 32]>>,
     /// Whether this answers apps signed in through `brain remote`: other people's servers and no
     /// session of this computer, with a few of the tools.
     remote: bool,
@@ -480,6 +483,10 @@ impl State {
             return what.to_string();
         }
         left_stopped(&self.dirs, what)
+    }
+
+    fn saved(&self) -> MutexGuard<'_, HashSet<[u8; 32]>> {
+        self.saved.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn gaps(&self) -> MutexGuard<'_, Vec<usage::Logged>> {
@@ -983,32 +990,37 @@ struct Call<'a> {
     index: Cell<Option<Index>>,
 }
 
-/// Whether the note or post at `path` in `root` is kept from an app: its file, read now, is
-/// tagged no-ai, cannot be read, or is no longer what `indexed` is the hash of, so what the index
-/// holds of it cannot be judged.
-fn kept_from_models(root: &Path, path: &str, indexed: &[u8]) -> bool {
-    std::fs::read_to_string(root.join(path)).map_or(true, |raw| {
+/// Whether the note or post at `path` in the vault is kept from an app: its file, read now as a
+/// pass reads it, is tagged no-ai, cannot be read, or is no longer what `indexed` is the hash of,
+/// so what the index holds of it cannot be judged.
+fn kept_from_models(vault: &Vault, path: &str, indexed: &[u8]) -> bool {
+    vault.read(Path::new(path)).map_or(true, |raw| {
         Sha256::digest(&raw)[..] != *indexed
             || brain_note::kept_from_ai(&brain_note::Split::parse(&raw))
     })
 }
 
-/// Whether a file of the vault that the index has not read as it is may be a supersession, or a
-/// tagged correction, which a correction from an app would then replace unseen. An app writes no
-/// `supersedes`, so what it saves itself does not stop its next correction.
-fn correction_may_be_unread(index: &Index, vault: &Vault) -> anyhow::Result<bool> {
+/// Whether a file of the vault that the index has not read as it is may be a supersession or a
+/// correction, which a correction from an app could then replace unseen. What an app saved
+/// through this server, the hashes in `saved`, it was shown the target of, and stops nothing.
+fn correction_may_be_unread(
+    index: &Index,
+    vault: &Vault,
+    saved: &HashSet<[u8; 32]>,
+) -> anyhow::Result<bool> {
     for entry in vault.walk() {
         let why = match entry {
             Entry::Note { rel, place } => match vault.read(&rel) {
                 Ok(raw) => {
-                    if index.has_read(&Sha256::digest(&raw))?
+                    let hash: [u8; 32] = Sha256::digest(&raw).into();
+                    if index.has_read(&hash)?
+                        || saved.contains(&hash)
                         || vault.never_searched(&rel, &raw).is_some()
                     {
                         continue;
                     }
                     let note = Note::parse(&rel, &raw, place);
-                    let tagged = || brain_note::kept_from_ai(&brain_note::Split::parse(&raw));
-                    if note.supersedes.is_some() || note.corrects.is_some() && tagged() {
+                    if note.supersedes.is_some() || note.corrects.is_some() {
                         return Ok(true);
                     }
                     continue;
@@ -1080,7 +1092,7 @@ impl Call<'_> {
         // The remote door's own rule, until every tool caller is judged a model.
         if self.remote {
             index.leave_out(self.clock.today(), |path, indexed| {
-                kept_from_models(&vault.root, path, indexed)
+                kept_from_models(vault, path, indexed)
             })?;
         }
         Ok(index)
@@ -1455,10 +1467,13 @@ impl Server {
             // A remote app corrects only a note it could be shown and that no note it is not
             // shown replaces, and is not told which.
             let wrong = if remote {
-                let unread = correction_may_be_unread(&index, &vault)?;
-                let shown = noted
-                    .ok()
-                    .filter(|n| !unread && !index.shadows_left_out(&n.path));
+                // That no one note answers is said as below; any other failure is one.
+                let noted = match noted {
+                    Err(e) if !e.is::<Unresolved>() => return Err(e),
+                    noted => noted.ok(),
+                };
+                let unread = correction_may_be_unread(&index, &vault, &s.state.saved())?;
+                let shown = noted.filter(|n| !unread && !index.shadows_left_out(&n.path));
                 shown.ok_or_else(|| {
                     Said("no one note answers to that; search for it and use its id".into())
                 })?
@@ -1474,6 +1489,9 @@ impl Server {
                 &correction,
                 remote,
             )?;
+            if remote && let Ok(raw) = vault.read(Path::new(&w.rel)) {
+                s.state.saved().insert(Sha256::digest(&raw).into());
+            }
             s.withdraw(&w);
             usage::count(
                 &s.activity,
@@ -2506,6 +2524,7 @@ fn open_state(dirs: &Dirs, clock: Box<dyn Clock>, o: Opened) -> anyhow::Result<S
         clock,
         records: calls::Records::start()?,
         gaps: Mutex::default(),
+        saved: Mutex::default(),
         remote,
         gaps_held,
         instructions,

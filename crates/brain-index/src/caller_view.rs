@@ -106,6 +106,10 @@ impl Index {
     pub fn leave_out(&self, today: Date, kept: impl Fn(&str, &[u8]) -> bool) -> anyhow::Result<()> {
         // Never committed: the snapshot ends with the connection.
         self.conn.execute_batch("BEGIN")?;
+        // A database joins the snapshot at its first read, so the store is read here and not
+        // after the notes are judged.
+        self.conn
+            .query_row("SELECT COUNT(*) FROM store.notes", [], |_| Ok(()))?;
         let (mut ids, mut marked) = (HashMap::new(), HashSet::new());
         {
             let mut st = self
