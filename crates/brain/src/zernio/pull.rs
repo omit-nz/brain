@@ -67,6 +67,8 @@ pub(crate) enum Got {
 
 #[derive(Debug)]
 pub(crate) struct Row {
+    /// The number of the item the row is of: one per post, so rows are counted by it, not by id.
+    pub item: usize,
     pub post: String,
     pub at: Timestamp,
     pub platform: String,
@@ -165,7 +167,7 @@ impl Cut {
 /// How many posts `rows` are of: a post on two platforms is two rows and one post.
 pub(crate) fn posts_in<'r>(rows: impl IntoIterator<Item = &'r Row>) -> usize {
     rows.into_iter()
-        .map(|r| (r.origin.word(), r.post.as_str()))
+        .map(|r| r.item)
         .collect::<BTreeSet<_>>()
         .len()
 }
@@ -334,11 +336,14 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         busy: false,
         refused: None,
     };
-    for item in &items {
-        let asked = item
-            .targets
-            .iter()
-            .any(|t| t.out == Out::Yes && t.at <= ask.now);
+    for (number, item) in items.iter().enumerate() {
+        // An empty id names no post: numbers asked for under it could be another's.
+        let named = !item.id.is_empty();
+        let asked = named
+            && item
+                .targets
+                .iter()
+                .any(|t| t.out == Out::Yes && t.at <= ask.now);
         let fetched = if !asked {
             Ok(None)
         } else if cut.any() {
@@ -372,6 +377,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
                 (Out::Failed, _) => Got::PostFailed,
                 (Out::Not(word), _) => Got::NotOut(word),
                 (Out::Yes, _) if t.at > ask.now => Got::NotYet,
+                (Out::Yes, _) if !named => Got::NoData(None),
                 (Out::Yes, Err(why)) => Got::Failed(why.clone()),
                 (Out::Yes, Ok(None)) => Got::NotYet,
                 (Out::Yes, Ok(Some(Answer::Pending))) => Got::Pending,
@@ -384,6 +390,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
                 ),
             };
             rows.push(Row {
+                item: number,
                 post: item.id.clone(),
                 at: t.at,
                 platform: t.platform.clone(),
