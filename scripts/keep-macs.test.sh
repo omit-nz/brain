@@ -65,7 +65,8 @@ case $path in
   */pulls)
     { has state=open && has head=fork:b; } || exit 1
     reply=$here/pulls.json ;;
-  */jobs*) id=${path%/jobs*}; reply=$here/jobs.${id##*/} ;;
+  */attempts/*/jobs*) id=${path%/attempts/*}; attempt=${path%/jobs*}; echo "${id##*/}-${attempt##*/}" >>"$here/asked_jobs"
+    reply=$here/jobs.${id##*/} ;;
   */actions/runs/*)
     echo "${path##*/}" >>"$here/looked"
     [ ! -f "$here/gone.${path##*/}" ] || { echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
@@ -91,7 +92,7 @@ chmod +x "$work/gh" "$work/sleep"
 reset() {
   rm -f "$work"/cancel "$work"/rerun "$work"/deleted "$work"/out "$work"/jobs.* "$work"/run.* "$work"/later.* \
     "$work"/refuse.* "$work"/noted_first "$work"/slept "$work"/undeletable "$work"/later_queue "$work"/looked \
-    "$work"/gone.* "$work"/relents "$work"/flaky.* "$work"/noisy
+    "$work"/gone.* "$work"/asked_jobs "$work"/relents "$work"/flaky.* "$work"/noisy
   echo '{"workflow_runs":[]}' >"$work/queued.json"
   echo '{"workflow_runs":[]}' >"$work/in_progress.json"
   echo '{"artifacts":[]}' >"$work/page.json"
@@ -525,6 +526,7 @@ echo '{"workflow_runs":[{"id":1,"run_attempt":1}]}' >"$work/queued.json"
 echo '{"workflow_runs":[{"id":1,"run_attempt":2}]}' >"$work/in_progress.json"
 jobs 1 "$(job macos-15 queued)"
 check "a run rerun between the two lists is noted at its later attempt" 0 "1" "" "" '["1-2"]'
+[ "$(said asked_jobs)" = 1-2 ] || { echo "FAIL the jobs read are those of the attempt noted: $(said asked_jobs)"; failed=1; }
 
 reset
 queue 1
@@ -548,6 +550,18 @@ run 1 completed cancelled
 newest 1
 : >"$work/refuse.1"
 check "a rerun refused because a person got there first does not fail the call" 0 "" "" "" ""
+[ "$(wc -l <"$work/slept" | tr -d ' ')" = 1 ] || { echo "FAIL no nap after the later attempt is seen"; failed=1; }
+
+reset
+queue 1
+runs queued 1 3
+jobs 1 "$(job macos-15 queued)"
+jobs 3 "$(job macos-15 queued)"
+: >"$work/refuse.1"
+echo '{"data":{"repository":{"mergeQueue":{"entries":{"totalCount":0}}}}}' >"$work/later_queue"
+: >"$work/flaky.artifacts"
+check "with a run cancelled, a failed read of the notes fails at once" 1 "3" "" "" "[1,3]"
+[ "$(wc -l <"$work/slept" | tr -d ' ')" = 1 ] || { echo "FAIL the upload does not wait on the retries"; failed=1; }
 
 reset
 queue 1

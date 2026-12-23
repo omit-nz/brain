@@ -34,7 +34,7 @@ keep() {
   for one in $(printf '%s\n' $runs | sort -t- -k1,1n -k2,2nr | awk -F- '!seen[$1]++'); do
     run=${one%-*}
     case $cancelled in *" $one "*) continue ;; esac
-    if ! waiting=$(gh api "repos/$repo/actions/runs/$run/jobs?per_page=100" -q "$waits"); then
+    if ! waiting=$(gh api "repos/$repo/actions/runs/$run/attempts/${one#*-}/jobs?per_page=100" -q "$waits"); then
       failed=1
       continue
     fi
@@ -134,7 +134,8 @@ while :; do
       keep
     else
       give_back
-      # What this call cancelled is noted only once it ends, so it does not wait on older notes.
+      # What this call cancelled is noted only once it ends, so it does not wait on older notes,
+      # nor retry a failed read of them: the next call does.
       [ "$cancelled" = ' ' ] || break
     fi
   else

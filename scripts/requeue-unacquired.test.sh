@@ -63,7 +63,8 @@ printf '[{"message":"%s"}]' "$lost" >"$work/said.5"
 
 # job <id>: 1 and 2 lost their runner, 3 failed, 4 was cancelled unexplained, 5 ran and quotes the lost
 # words, 6 is the Linux job reporting the tests, 7 is a macOS pkg that failed, 8 still waits for a
-# runner, 9 is still running, 10 is running with no runner named yet.
+# runner, 9 is still running, 10 is running with no runner named yet, 11 has its runner and
+# is not yet marked as running.
 job() {
   case $1 in
     1 | 2) echo "{\"id\":$1,\"name\":\"test\",\"status\":\"completed\",\"conclusion\":\"cancelled\",\"runner_name\":\"\",\"labels\":[\"macos-15\"]}" ;;
@@ -74,6 +75,7 @@ job() {
     7) echo '{"id":7,"name":"pkg","status":"completed","conclusion":"failure","runner_name":"r","labels":["macos-15"]}' ;;
     8) echo '{"id":8,"name":"test","status":"queued","conclusion":null,"runner_name":null,"labels":["macos-15"]}' ;;
     9) echo '{"id":9,"name":"test","status":"in_progress","conclusion":null,"runner_name":"r","labels":["ubuntu-24.04"]}' ;;
+    11) echo '{"id":11,"name":"test","status":"queued","conclusion":null,"runner_name":"r","labels":["macos-15"]}' ;;
     10) echo '{"id":10,"name":"test","status":"in_progress","conclusion":null,"runner_name":null,"labels":["macos-15"]}' ;;
   esac
 }
@@ -144,6 +146,8 @@ jobs 1 9
 check "a job still running may yet be red" leave "still running"
 jobs 1 10
 check "a running job with no runner named is not a waiting one" leave "still running"
+jobs 1 11
+check "a job with a runner is not a waiting one" leave "still running"
 jobs 1
 echo "{\"jobs\":[$(job 3)]}" >"$work/page2.json"
 check "a red job past the first page of jobs" leave "ran and did not pass"

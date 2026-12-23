@@ -28,7 +28,7 @@ dropped='.data.repository.pullRequest | .headRefOid as $head | .timelineItems.no
 unpassed='.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
   | select((.name == "pkg" and (.runner_name // "") != "" and any(.labels[]; startswith("ubuntu"))) | not)
   | if .status == "completed" then (if (.runner_name // "") != "" then "ran" else .id end)
-    elif .status == "in_progress" then "running" else empty end'
+    elif .status == "in_progress" or (.runner_name // "") != "" then "running" else empty end'
 
 failed=0
 
