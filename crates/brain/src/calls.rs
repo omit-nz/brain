@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -33,10 +33,12 @@ const WAIT: Duration = Duration::from_secs(1);
 const LAST_WAIT: Duration = Duration::from_secs(6);
 
 /// How long a record tries the trace store again after it first would not open: a store busy
-/// past its own wait, or an I/O error that passes. Under the exit's wait, so a store that fails
-/// at once and stays that way is still said before the server goes. A store that stays busy is
-/// not: each try waits the store's own five seconds, so its last try can end near ten seconds,
-/// past the exit's wait, and the server goes saying only how many records were not written.
+/// past its own wait, or an I/O error that passes. Once a record has used this up, each later one
+/// gets a single try until an open succeeds. Under the exit's wait, so when a store fails at once
+/// and stays that way, the record that uses this up is still said before the server goes, and so
+/// are those queued behind it, at one quick try each. A store that stays busy is not: each try
+/// waits the store's own five seconds, so the last try can end near ten seconds, past the exit's
+/// wait, and the server goes saying only how many records were not written.
 const AGAIN: Duration = Duration::from_secs(4);
 
 /// The pause between tries of a store that would not open.
@@ -67,6 +69,8 @@ pub struct Records {
     jobs: mpsc::Sender<Job>,
     /// Calls queued and not written: still waiting, or failed.
     unwritten: Arc<AtomicUsize>,
+    /// Whether a record has tried the store for all of `AGAIN` and no open has succeeded since.
+    gave_up: Arc<AtomicBool>,
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -83,6 +87,7 @@ impl Records {
         Ok(Records {
             jobs,
             unwritten: Arc::default(),
+            gave_up: Arc::default(),
         })
     }
 
@@ -124,12 +129,13 @@ impl Records {
         let sources = named(reply);
         let unwritten = Arc::clone(&self.unwritten);
         unwritten.fetch_add(1, Ordering::SeqCst);
+        let gave_up = Arc::clone(&self.gave_up);
         let written = self.queue(move || {
             let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
             let mut call = Call::new(Kind::Tool, tool, &request);
             // Written with the request, so no row is ever without the notes a purge finds it by.
             call.sources = &sources;
-            let store = match open(&data) {
+            let store = match open(&data, &gave_up) {
                 Ok(store) => store,
                 Err(e) => {
                     eprintln!("brain: this {tool} call was not traced: {e}");
@@ -161,18 +167,26 @@ impl Records {
     }
 }
 
-/// The trace store in `data`, tried again for a bounded time when it will not open. A link or a
-/// newer release's file is not tried again: waiting does not change either.
-fn open(data: &Path) -> Result<Store, Error> {
+/// The trace store in `data`, tried again for a bounded time when it will not open, or tried once
+/// while `gave_up` says an earlier record had all that time. A link or a newer release's file is
+/// not tried again: waiting does not change either.
+fn open(data: &Path, gave_up: &AtomicBool) -> Result<Store, Error> {
     let path = data.join(TRACES);
     let mut failed = None;
     loop {
         let e = match Store::open(&path) {
-            Ok(store) => return Ok(store),
+            Ok(store) => {
+                gave_up.store(false, Ordering::SeqCst);
+                return Ok(store);
+            }
             Err(e) => e,
         };
+        if matches!(e, Error::Link(_) | Error::Newer(_)) || gave_up.load(Ordering::SeqCst) {
+            return Err(e);
+        }
         let since = *failed.get_or_insert_with(Instant::now);
-        if matches!(e, Error::Link(_) | Error::Newer(_)) || since.elapsed() >= AGAIN {
+        if since.elapsed() >= AGAIN {
+            gave_up.store(true, Ordering::SeqCst);
             return Err(e);
         }
         thread::sleep(PAUSE);
@@ -257,7 +271,10 @@ pub fn last(dirs: &Dirs, n: usize) -> anyhow::Result<Vec<Value>> {
 
 #[cfg(test)]
 mod tests {
-    use super::Records;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    use super::{AGAIN, Records, open};
 
     #[test]
     fn a_record_that_panics_leaves_the_writer_for_the_next() {
@@ -266,5 +283,19 @@ mod tests {
             .queue(|| panic!("a record that cannot be written"))
             .recv();
         assert!(records.queue(|| {}).recv().is_ok());
+    }
+
+    /// A store given up on is tried once a record, and one that opens is worth the wait again.
+    #[test]
+    fn a_store_given_up_on_is_tried_once_until_it_opens() {
+        let data = tempfile::tempdir().unwrap();
+        let gave_up = AtomicBool::new(true);
+        let asked = Instant::now();
+        // No folder to hold it, so it will not open.
+        assert!(open(&data.path().join("missing"), &gave_up).is_err());
+        assert!(asked.elapsed() < AGAIN, "{:?}", asked.elapsed());
+        assert!(gave_up.load(Ordering::SeqCst));
+        assert!(open(data.path(), &gave_up).is_ok());
+        assert!(!gave_up.load(Ordering::SeqCst));
     }
 }

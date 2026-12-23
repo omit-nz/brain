@@ -507,6 +507,26 @@ fn a_trace_store_that_cannot_be_written_leaves_the_reply_alone() {
     assert!(said.contains("not traced"), "{said}");
 }
 
+/// A store that stays shut is tried for four seconds once, not for every call: when the first
+/// record has given up, the next gets one try, and its reply does not wait its full second.
+#[test]
+fn a_store_that_stays_shut_holds_no_reply_after_the_first_record_gives_up() {
+    let h = one_note();
+    fs::create_dir_all(h.home.path().join("data").join(TRACES)).unwrap();
+    let mut m = Mcp::start(&h);
+    let asked = Instant::now();
+    m.text("room_list", json!({}));
+    let (said, _) = untraced(&h, asked);
+    assert!(said.contains("not traced"), "{said}");
+    let asked = Instant::now();
+    let (text, err) = m.text("room_list", json!({}));
+    let took = asked.elapsed();
+    assert!(!err && text.starts_with("No rooms yet"), "{text}");
+    // Tried again, the record outlasts the second a reply waits for it, so the reply can take no
+    // less. One failed open takes milliseconds, and the rest is slack for a slow runner.
+    assert!(took < Duration::from_secs(1), "answered after {took:?}");
+}
+
 /// A link in the trace store's place is not tried again: waiting does not change it, so the call
 /// is said as not traced at once, not after the four seconds a store that may pass is given.
 #[cfg(unix)]
