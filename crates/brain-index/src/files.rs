@@ -44,8 +44,11 @@ pub const INDEX_2: &str = "index-2.db";
 pub const TRUTH: [&str; 4] = [STORE, HOURS, TRANSCRIPTS, ACTIVITY];
 /// Held by the one process that writes the store and the index.
 pub const WRITER_LOCK: &str = "writer.lock";
-/// Held by the daemon alone, for as long as it serves.
+/// Held by the daemon alone, from the start that went through for as long as it serves.
 pub const DAEMON_LOCK: &str = "daemon.lock";
+/// Held by the daemon alone from its first step, so one runs at a time, a start that keeps
+/// failing too.
+pub const DAEMON_START_LOCK: &str = "daemon-start.lock";
 
 /// The name that says the record `file` of a release before `BRAIN` was found gone, until a fold
 /// has failed closed for it.
