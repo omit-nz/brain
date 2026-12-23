@@ -108,7 +108,7 @@ pub const RERANK_FLOOR: f64 = 0.0;
 /// vault does not hold, -9.3 or less. It says what is on the subject, never what
 /// answers: a note near an absent fact scores as high as an answer.
 pub const NEAR_FLOOR: f64 = -7.0;
-/// With no hit, how many close notes are named.
+/// With no hit, how many close notes are kept; a note that overtakes one is listed on top of these.
 const NEAR: usize = 3;
 
 /// A search of this many words or fewer is read as a topic, not a question. The cross-encoder

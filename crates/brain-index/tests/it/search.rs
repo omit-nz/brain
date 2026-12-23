@@ -611,7 +611,12 @@ fn only_the_three_closest_are_named() {
         );
     }
     f.pass(&mut idx);
-    assert_eq!(judged(&idx, BARELY).near.len(), 3);
+    let near = judged(&idx, BARELY).near;
+    assert_eq!(near.len(), 3);
+    // Clear of the near floor, so the two left out, much the same text, are cut by the count.
+    for hit in &near {
+        assert!(hit.score >= NEAR_FLOOR + 2.0, "{hit:?}");
+    }
 }
 
 /// A shared-only search draws its close notes, and what overtakes them, from what is shared.
