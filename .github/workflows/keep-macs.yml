@@ -1,0 +1,41 @@
+name: keep-macs
+
+# While the merge queue has an entry, ci runs still waiting for a macOS runner give up their place; they
+# are rerun once the queue is empty. See scripts/keep-macs.sh.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [requested, completed]
+  # pull_request_target runs main's copy, and nothing of the pull request's is checked out.
+  pull_request_target:
+    types: [dequeued]
+
+permissions:
+  contents: read
+  actions: write
+  pull-requests: read
+
+# One at a time, so that two calls never rerun the same note.
+concurrency:
+  group: keep-macs
+  cancel-in-progress: false
+
+jobs:
+  keep:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'merge_group'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - id: keep
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo kept >"$RUNNER_TEMP/kept"
+          sh scripts/keep-macs.sh
+      # Also after a failure: what was cancelled before it still has to be noted.
+      - if: always() && steps.keep.outputs.name != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.keep.outputs.name }}
+          path: ${{ runner.temp }}/kept
+          retention-days: 3
