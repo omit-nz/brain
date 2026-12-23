@@ -109,20 +109,24 @@ fn open_node(r: &Row) -> rusqlite::Result<OpenNode> {
     })
 }
 
-/// Named so a test can ask how it is read.
-fn open_sql() -> String {
+/// Named so a test can ask how it is read. An owner is `?2`, compared plainly: with an `OR` for
+/// everyone's the index would be scanned and not searched.
+fn open_sql(owned: bool) -> String {
+    let owner = if owned { "AND n.owner = ?2" } else { "" };
     format!(
-        "{NODE} WHERE n.state NOT IN ('done', 'dropped') AND (?2 IS NULL OR n.owner = ?2)
+        "{NODE} WHERE n.state NOT IN ('done', 'dropped') {owner}
          ORDER BY last_moved, n.id"
     )
 }
 
 /// Every node of `owner`, or of everyone, that is neither done nor dropped.
 pub fn open_for(conn: &Connection, owner: Option<&str>, now_ms: i64) -> anyhow::Result<OpenList> {
-    let nodes = conn
-        .prepare(&open_sql())?
-        .query_map(params![now_ms, owner], open_node)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut open = conn.prepare(&open_sql(owner.is_some()))?;
+    let nodes = match owner {
+        Some(owner) => open.query_map(params![now_ms, owner], open_node)?,
+        None => open.query_map([now_ms], open_node)?,
+    }
+    .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(OpenList {
         oldest_moved: nodes.first().map(|n| n.last_moved),
         nodes,
@@ -226,22 +230,41 @@ mod tests {
     use super::*;
     use crate::BRAIN_WORK_MIGRATIONS;
 
+    fn plan(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> Vec<String> {
+        conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(params, |r| r.get("detail"))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
     /// Closed nodes only grow in number, and the open list is read again and again.
     #[test]
     fn open_nodes_are_read_without_the_closed_ones() {
         let data = tempfile::tempdir().unwrap();
         let brain = data.path().join("brain.db");
         let conn = db::open(&brain, BRAIN_WORK_MIGRATIONS, Durability::Full).unwrap();
-        for owner in [None, Some("sam")] {
-            let plan: Vec<String> = conn
-                .prepare(&format!("EXPLAIN QUERY PLAN {}", open_sql()))
-                .unwrap()
-                .query_map(params![1, owner], |r| r.get("detail"))
-                .unwrap()
-                .map(Result::unwrap)
-                .collect();
-            let nodes = plan.iter().find(|step| step.contains(" n ")).unwrap();
-            assert!(nodes.contains("INDEX work_nodes_open"), "{plan:?}");
+        let everyone = plan(&conn, &open_sql(false), [1]);
+        let one = plan(&conn, &open_sql(true), params![1, "sam"]);
+        for (plan, read) in [
+            (everyone, "SCAN n USING INDEX work_nodes_open"),
+            (one, "SEARCH n USING INDEX work_nodes_open (owner=?)"),
+        ] {
+            assert!(plan.iter().any(|step| step == read), "{read}: {plan:?}");
         }
+    }
+
+    /// An undo takes back the moves its batch added.
+    #[test]
+    fn the_moves_of_a_batch_are_found_by_an_index() {
+        let data = tempfile::tempdir().unwrap();
+        let brain = data.path().join("brain.db");
+        let conn = db::open(&brain, BRAIN_WORK_MIGRATIONS, Durability::Full).unwrap();
+        let plan = plan(&conn, "SELECT id FROM work_moves WHERE batch = ?1", ["b"]);
+        assert_eq!(
+            plan,
+            ["SEARCH work_moves USING INDEX work_moves_batch (batch=?)"]
+        );
     }
 }

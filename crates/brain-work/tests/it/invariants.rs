@@ -245,6 +245,30 @@ fn an_external_pool_with_a_cap_is_refused() {
     pool("human", 1).unwrap();
 }
 
+#[test]
+fn a_blank_pool_name_room_author_or_batch_is_refused() {
+    let mut g = graph();
+    g.plant("n", "active");
+    g.moved("n", 1);
+    g.conn()
+        .execute_batch(
+            "INSERT INTO work_pools VALUES ('p', 'reviewers', 'human', 3);
+             INSERT INTO work_clears VALUES ('n', 'menus', 'noor', 1);",
+        )
+        .unwrap();
+    for field in [
+        "work_pools SET name",
+        "work_clears SET room",
+        "work_clears SET author",
+        "work_moves SET batch",
+    ] {
+        for blank in ["''"].iter().chain(&BLANK) {
+            let done = g.conn().execute(&format!("UPDATE {field} = {blank}"), []);
+            assert!(is_check(&done), "{field} = {blank}: {done:?}");
+        }
+    }
+}
+
 /// A move of node `n` between the two states, with the class it is said to leave.
 fn step(g: &mut Graph, from: &str, to: &str, class: Option<&str>) -> rusqlite::Result<usize> {
     g.conn().execute(

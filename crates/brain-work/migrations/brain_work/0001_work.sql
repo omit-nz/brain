@@ -4,7 +4,8 @@
 
 CREATE TABLE work_pools(
     id   TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
+    name TEXT NOT NULL
+         CHECK (trim(name, ' ' || char(9) || char(10) || char(13)) <> ''),
     kind TEXT NOT NULL CHECK (kind IN ('agent', 'human', 'external')),
     -- Nodes active at once. An external pool has no cap, written 0.
     cap  INTEGER NOT NULL CHECK (cap >= 0),
@@ -88,17 +89,22 @@ CREATE TABLE work_moves(
     at            INTEGER NOT NULL,
     -- What closed it: a room post, an adapter's reference, or who did it by hand.
     evidence      TEXT NOT NULL DEFAULT '',
-    batch         TEXT NOT NULL,
+    batch         TEXT NOT NULL
+                  CHECK (trim(batch, ' ' || char(9) || char(10) || char(13)) <> ''),
     CHECK (from_state <> to_state),
     CHECK ((from_state = 'blocked') = (blocker_class IS NOT NULL))
 ) STRICT;
 CREATE INDEX work_moves_node ON work_moves(node, at);
+-- What an undo removes.
+CREATE INDEX work_moves_batch ON work_moves(batch);
 
 -- A node that closes itself when `author` answers in `room` after `since`, in whole seconds as a
 -- post's time is.
 CREATE TABLE work_clears(
     node   TEXT PRIMARY KEY REFERENCES work_nodes(id),
-    room   TEXT NOT NULL,
-    author TEXT NOT NULL,
+    room   TEXT NOT NULL
+           CHECK (trim(room, ' ' || char(9) || char(10) || char(13)) <> ''),
+    author TEXT NOT NULL
+           CHECK (trim(author, ' ' || char(9) || char(10) || char(13)) <> ''),
     since  INTEGER NOT NULL
 ) STRICT;

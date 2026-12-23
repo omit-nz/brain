@@ -4,8 +4,10 @@ CREATE TABLE schema_migrations (namespace TEXT NOT NULL, id TEXT NOT NULL, appli
 INSERT INTO "schema_migrations" VALUES('work','0001_work','2026-12-23T00:00:00Z');
 CREATE TABLE work_clears(
     node   TEXT PRIMARY KEY REFERENCES work_nodes(id),
-    room   TEXT NOT NULL,
-    author TEXT NOT NULL,
+    room   TEXT NOT NULL
+           CHECK (trim(room, ' ' || char(9) || char(10) || char(13)) <> ''),
+    author TEXT NOT NULL
+           CHECK (trim(author, ' ' || char(9) || char(10) || char(13)) <> ''),
     since  INTEGER NOT NULL
 ) STRICT;
 INSERT INTO "work_clears" VALUES('0194f000-0000-7000-8000-000000000002','menus','noor',1791000000);
@@ -32,7 +34,8 @@ CREATE TABLE work_moves(
     at            INTEGER NOT NULL,
     -- What closed it: a room post, an adapter's reference, or who did it by hand.
     evidence      TEXT NOT NULL DEFAULT '',
-    batch         TEXT NOT NULL,
+    batch         TEXT NOT NULL
+                  CHECK (trim(batch, ' ' || char(9) || char(10) || char(13)) <> ''),
     CHECK (from_state <> to_state),
     CHECK ((from_state = 'blocked') = (blocker_class IS NOT NULL))
 ) STRICT;
@@ -89,7 +92,8 @@ INSERT INTO "work_nodes" VALUES('0194f000-0000-7000-8000-000000000004','The bake
 INSERT INTO "work_nodes" VALUES('0194f000-0000-7000-8000-000000000003','Fit the oven','brief','blocked',NULL,'sam','the kitchen',1800000000000,NULL,'the oven heats','owner_decision','0194f000-0000-7000-8000-000000000002',1795000000000,'0194f000-0000-7000-8000-000000000009','','','{}',4,1790000000000);
 CREATE TABLE work_pools(
     id   TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
+    name TEXT NOT NULL
+         CHECK (trim(name, ' ' || char(9) || char(10) || char(13)) <> ''),
     kind TEXT NOT NULL CHECK (kind IN ('agent', 'human', 'external')),
     -- Nodes active at once. An external pool has no cap, written 0.
     cap  INTEGER NOT NULL CHECK (cap >= 0),
@@ -98,5 +102,6 @@ CREATE TABLE work_pools(
 INSERT INTO "work_pools" VALUES('0194f000-0000-7000-8000-000000000001','reviewers','human',3);
 CREATE INDEX work_edges_to ON work_edges(to_node);
 CREATE INDEX work_nodes_open ON work_nodes(owner) WHERE state NOT IN ('done', 'dropped');
+CREATE INDEX work_moves_batch ON work_moves(batch);
 CREATE INDEX work_moves_node ON work_moves(node, at);
 COMMIT;
