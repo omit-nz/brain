@@ -191,6 +191,15 @@ pub struct Week {
     pub unassigned: Vec<Stretch>,
 }
 
+/// The spans over a stretch, as the sweep reads them: searched by their start, and in the order
+/// of their keys, so of two of one source written together the same one stands whatever order
+/// a cut left their rows in; `+key` keeps the order from choosing the key's index for the search.
+pub(crate) const SWEEP: &str = "SELECT start_ms, end_ms, client_id, out, source, written_at_ms,
+         first_client, app_type
+     FROM hour_spans
+     WHERE end_ms > ?1 AND start_ms < ?2
+     ORDER BY +key";
+
 /// One span as the sweep reads it.
 struct Cover {
     start: i64,
@@ -427,12 +436,7 @@ impl Hours {
             .into_iter()
             .map(|c| (c.id, c.name))
             .collect();
-        let mut stmt = self.conn.prepare(
-            "SELECT start_ms, end_ms, client_id, out, source, written_at_ms, first_client, app_type
-             FROM hour_spans
-             WHERE end_ms > ?1 AND start_ms < ?2
-             ORDER BY key",
-        )?;
+        let mut stmt = self.conn.prepare(SWEEP)?;
         let covers: Vec<Cover> = stmt
             .query_map([start, end], |r| {
                 Ok(Cover {
