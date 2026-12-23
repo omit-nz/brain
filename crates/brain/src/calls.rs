@@ -183,7 +183,7 @@ pub fn last(dirs: &Dirs, n: usize, reader: &Asker) -> anyhow::Result<Vec<Value>>
     if !path.exists() {
         return Ok(Vec::new());
     }
-    listed(dirs, &path, &Index::open(&dirs.data)?, n, reader)
+    listed(dirs, &path, &Index::open_as_owner(&dirs.data)?, n, reader)
 }
 
 /// `last`, from the traces at `path` and the notes `index` holds.
@@ -315,7 +315,10 @@ mod tests {
         run.finish().unwrap();
 
         let archived = |reader: &Asker| {
-            let index = Index::open(&dirs.data).unwrap().with_floors(true).unwrap();
+            let index = Index::open_as_owner(&dirs.data)
+                .unwrap()
+                .with_floors(true)
+                .unwrap();
             let calls = listed(&dirs, &dirs.data.join(TRACES), &index, 1, reader).unwrap();
             calls[0]["archived"].clone()
         };
