@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, bail};
 use brain_platform::fs::is_link;
 
-use crate::disclosure::Place;
+use crate::disclosure::{Place, holds_secret, is_withheld};
 
 /// A note larger than this is skipped: it is almost certainly not a note someone wrote.
 pub const MAX_NOTE_BYTES: u64 = 2 * 1024 * 1024;
@@ -188,6 +188,18 @@ impl Vault {
                 .follow_links(false)
                 .sort_by_file_name()
                 .into_iter(),
+        }
+    }
+
+    /// Why a pass never searches the file at `rel`, going by its text `raw`: a memory copy that
+    /// holds a secret or stands in for one, or a room copy.
+    pub fn never_searched(&self, rel: &Path, raw: &str) -> Option<Skip> {
+        if self.layout.is_memory(rel) && (holds_secret(raw) || is_withheld(raw)) {
+            Some(Skip::Credential)
+        } else if is_room_copy(rel, raw) {
+            Some(Skip::RoomCopy)
+        } else {
+            None
         }
     }
 

@@ -504,7 +504,9 @@ pub(crate) fn build_index(
     )?;
     abort_at("index-built");
     let built = data.join(files::building(files::CACHE));
-    db::seal(idx.conn, &built, &data.join(files::CACHE))?;
+    // `idx` has a drop of its own, so its connection is swapped out to be closed.
+    let conn = std::mem::replace(&mut idx.conn, db::open_memory()?);
+    db::seal(conn, &built, &data.join(files::CACHE))?;
     Ok(kept)
 }
 

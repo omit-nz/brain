@@ -993,19 +993,23 @@ fn kept_from_models(root: &Path, path: &str, indexed: &[u8]) -> bool {
     })
 }
 
-/// Whether a file of the vault that the index has not read as it is may be a tagged correction or
-/// supersession, which a correction from an app would then replace unseen.
+/// Whether a file of the vault that the index has not read as it is may be a supersession, or a
+/// tagged correction, which a correction from an app would then replace unseen. An app writes no
+/// `supersedes`, so what it saves itself does not stop its next correction.
 fn correction_may_be_unread(index: &Index, vault: &Vault) -> anyhow::Result<bool> {
     for entry in vault.walk() {
         let why = match entry {
             Entry::Note { rel, place } => match vault.read(&rel) {
                 Ok(raw) => {
-                    if brain_note::kept_from_ai(&brain_note::Split::parse(&raw)) {
-                        let note = Note::parse(&rel, &raw, place);
-                        let declares = note.corrects.is_some() || note.supersedes.is_some();
-                        if declares && !index.has_read(&note.hash)? {
-                            return Ok(true);
-                        }
+                    if index.has_read(&Sha256::digest(&raw))?
+                        || vault.never_searched(&rel, &raw).is_some()
+                    {
+                        continue;
+                    }
+                    let note = Note::parse(&rel, &raw, place);
+                    let tagged = || brain_note::kept_from_ai(&brain_note::Split::parse(&raw));
+                    if note.supersedes.is_some() || note.corrects.is_some() && tagged() {
+                        return Ok(true);
                     }
                     continue;
                 }

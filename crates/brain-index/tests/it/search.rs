@@ -1035,3 +1035,40 @@ fn a_pass_during_a_call_changes_nothing_a_left_out_index_reads() {
     assert_eq!(paths(&hits), ["feed.md"]);
     assert!(hits[0].snippet.contains("Fridays"), "{}", hits[0].snippet);
 }
+
+/// A pass that drops a note empties the log of its words, which a snapshot held meanwhile stops.
+/// The last to let go of one empties it, and none waits for another.
+#[test]
+fn the_words_a_pass_dropped_leave_the_log_once_the_last_snapshot_is_gone() {
+    let f = Fixture::new();
+    f.put("feed.md", "the quince is fed on Fridays\n");
+    f.put("gone.md", "the zeppelin code\n");
+    let mut writer = f.index();
+    f.pass(&mut writer);
+    let logged = || {
+        [f.db(), f.store_db()].map(|db| {
+            let mut wal = db.into_os_string();
+            wal.push("-wal");
+            std::fs::metadata(wal).map_or(0, |m| m.len())
+        })
+    };
+    // An index that held no snapshot leaves the log to SQLite.
+    drop(f.index());
+    assert_ne!(logged()[0], 0);
+    let today = jiff::civil::date(2026, 11, 28);
+    let readers = [f.index(), f.index()];
+    for reader in &readers {
+        reader.leave_out(today, |_, _| false).unwrap();
+        reader.search(&query("quince"), None, None).unwrap();
+    }
+    std::fs::remove_file(f.vault().root.join("gone.md")).unwrap();
+    f.pass(&mut writer);
+    assert_ne!(logged()[0], 0, "held by the snapshots");
+    let [first, last] = readers;
+    let let_go = std::time::Instant::now();
+    drop(first);
+    // Well under the five seconds a connection waits for a busy one.
+    assert!(let_go.elapsed() < std::time::Duration::from_secs(4));
+    drop(last);
+    assert_eq!(logged(), [0, 0]);
+}

@@ -982,6 +982,33 @@ fn a_note_withheld_for_a_secret_keeps_its_record_and_loses_its_words() {
     );
 }
 
+/// Only a secret costs a note the words confirmed in it: a post that is now a room copy leaves
+/// search as its original's words, and keeps them.
+#[test]
+fn a_post_that_becomes_a_room_copy_leaves_search_and_keeps_its_words() {
+    let f = Fixture::new();
+    let rel = "rooms/desk/a.md";
+    f.put(rel, "a post\n");
+    pass(&f);
+    let id = f.record_of(rel).unwrap();
+    f.store()
+        .execute(
+            "INSERT INTO confirmed_words(note, title, body) VALUES (?1, 'a', 'a post')",
+            [&id],
+        )
+        .unwrap();
+    f.put(
+        rel,
+        "---\ncopy_of: 01920000-0000-7000-8000-000000000009\n---\na post\n",
+    );
+    pass(&f);
+    assert_eq!(f.index().note_count().unwrap(), 0);
+    assert_eq!(
+        one::<i64>(&f.store(), "SELECT count(*) FROM confirmed_words", []),
+        1
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn an_unchanged_note_is_not_read() {

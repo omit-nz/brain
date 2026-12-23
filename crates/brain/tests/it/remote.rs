@@ -627,7 +627,7 @@ impl Tailscale {
 cd 'DIR'
 echo "$*" >> asked
 case "$*" in
-  'status --json') echo '{"Self":{"DNSName":"desk.tail1.ts.net."}}' ;;
+  'status --json') echo '{"BackendState":"Running","Self":{"DNSName":"desk.tail1.ts.net."}}' ;;
   'funnel status --json')
     if [ -f client ] && kill -0 "$(cat client)" 2>/dev/null; then
       echo '{"Foreground":{"s":{"Web":{"desk.tail1.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:'"$(cat port)"'"}}}}}}}'
@@ -779,6 +779,28 @@ fn every_stop_ends_the_funnel_client() {
 }
 
 /// With no client there is no Funnel, so brain says so and ends.
+/// A stopped or signed out Tailscale still names this computer, and its client would end at once,
+/// so it is said before any address is.
+#[cfg(unix)]
+#[test]
+fn a_tailscale_that_is_not_running_is_said_before_any_address() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, "exit 1", "{}");
+    let script = std::fs::read_to_string(&ts.bin).unwrap();
+    std::fs::write(&ts.bin, script.replace("\"Running\"", "\"Stopped\"")).unwrap();
+    let out = h
+        .brain()
+        .args(["remote", "on", "--tailscale"])
+        .env("BRAIN_TAILSCALE", &ts.bin)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("Tailscale is not running"), "{said}");
+    assert!(out.stdout.is_empty(), "no address is announced");
+    assert_eq!(ts.asked(), "status --json\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_funnel_client_that_ends_ends_it() {
@@ -916,11 +938,13 @@ fn a_sign_in_goes_back_only_to_an_allowed_app_and_only_with_the_code_on_screen()
         q.extend([("pairing_code", s.code()), ("answer", "allow".into())]);
         q
     };
+    let not_base64url = "!".repeat(43);
     for (k, v) in [
         ("response_type", None),
         ("response_type", Some("token")),
         ("code_challenge", None),
         ("code_challenge", Some("short")),
+        ("code_challenge", Some(not_base64url.as_str())),
         ("code_challenge_method", None),
         ("code_challenge_method", Some("plain")),
         (
@@ -933,6 +957,15 @@ fn a_sign_in_goes_back_only_to_an_allowed_app_and_only_with_the_code_on_screen()
         assert_eq!(r.status(), 400, "{k} {v:?}");
         assert!(r.headers().get("location").is_none());
     }
+
+    // Every letter base64url has is one a challenge may hold.
+    let mut dashed = asked(&client).to_vec();
+    dashed.retain(|(k, _)| *k != "code_challenge");
+    dashed.extend([
+        ("code_challenge", format!("{}a", "-_".repeat(21))),
+        ("answer", "deny".into()),
+    ]);
+    assert_eq!(s.post_form("/authorize", &dashed).status(), 303);
 
     let mut denied = asked(&client).to_vec();
     denied.push(("answer", "deny".into()));
@@ -1033,6 +1066,22 @@ fn another_apps_redirect_is_allowed_only_once_named() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("not an https address"));
+}
+
+/// A browser's Origin names no default port, so a redirect allowed with `:443` written is the same
+/// app's.
+#[test]
+fn a_default_port_written_in_an_allowed_redirect_does_not_turn_its_app_away() {
+    let h = gardened();
+    let app = "https://app.example:443/oauth/callback";
+    let s = Serving::start(&h, &["--url", PUBLIC, "--allow-redirect", app], &[], READY);
+    let r = s
+        .http
+        .get(format!("{}/.well-known/oauth-protected-resource", s.local))
+        .header("origin", "https://app.example")
+        .send()
+        .unwrap();
+    assert_eq!(r.status(), 200);
 }
 
 /// Each sign-in step takes twenty a minute, in all, and then says how long to wait.
@@ -2781,6 +2830,55 @@ fn a_remote_correction_is_refused_while_a_tagged_one_is_unread() {
     h.run(&["index"]);
     let said = fix("pot.md");
     assert!(said.starts_with("Saved the correction"), "{said}");
+}
+
+/// A note that says it supersedes a tagged one is held back once read, whatever its own tags, and
+/// what else it corrects is then replaced by a note the app is not shown.
+#[test]
+fn a_remote_correction_is_refused_while_a_superseding_note_is_unread() {
+    let h = gardened();
+    h.put("feed.md", "The beds are fed on Fridays.\n");
+    h.put("old.md", "the quince price is forty #no-ai\n");
+    h.run(&["index"]);
+    let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &[], READY);
+    let token = s.sign_in();
+    h.put(
+        "new.md",
+        "---\nsupersedes: \"[[old]]\"\ncorrects: feed.md\n---\nThe beds are fed on Sundays.\n",
+    );
+    let fix = json!({"target": "feed.md", "correction": "On Mondays."});
+    let said = s.call(&token, "correct", fix);
+    assert!(said.contains("no one note answers to that"), "{said}");
+    assert_eq!(h.inbox(), Vec::<String>::new());
+}
+
+/// A pass never takes a room copy, nor a memory that holds a key, so neither replaces anything
+/// and neither can hold up an app's corrections until it is read: it never is.
+#[test]
+fn a_file_no_pass_takes_stops_no_remote_correction() {
+    let h = gardened();
+    h.run(&["index"]);
+    let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &[], READY);
+    let token = s.sign_in();
+    let declares = "corrects: watering.md\ntags: [no-ai]";
+    let key = "q7".repeat(6);
+    for (path, text) in [
+        (
+            "working-memory/-p/key.md",
+            format!("---\n{declares}\n---\nheron password: {key}\n"),
+        ),
+        (
+            "rooms/desk/copy.md",
+            format!("---\ncopy_of: 01920000-0000-7000-8000-000000000009\n{declares}\n---\nsaid\n"),
+        ),
+    ] {
+        h.put(path, &text);
+        h.run(&["index"]);
+        let fix = json!({"target": "watering.md", "correction": "On Mondays."});
+        let said = s.call(&token, "correct", fix);
+        assert!(said.starts_with("Saved the correction"), "{path}: {said}");
+        std::fs::remove_file(h.vault.path().join(path)).unwrap();
+    }
 }
 
 /// A note that cannot be read may be that correction.

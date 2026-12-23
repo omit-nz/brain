@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use brain_note::floor::{Caller, Tier, caller_satisfies};
 use brain_note::norm::{normalise, within};
@@ -66,6 +67,23 @@ pub(crate) fn attach(conn: &Connection, state: &Shared) -> rusqlite::Result<()> 
         Ok(held(&h.floored, &HashSet::new(), &ctx.get::<String>(0)?))
     })?;
     Ok(())
+}
+
+/// An index dropped with `leave_out`'s snapshot open empties the log once it has let go: a pass
+/// that dropped a note meanwhile could not, and its words would stay in it. It waits for no one,
+/// since whoever holds the log then empties it in turn.
+impl Drop for Index {
+    fn drop(&mut self) {
+        if self.conn.is_autocommit() {
+            return;
+        }
+        // Each is a best effort: the next pass that drops a note empties the log too.
+        let _ = self.conn.execute_batch("ROLLBACK");
+        let _ = self.conn.busy_timeout(Duration::ZERO);
+        let _ = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    }
 }
 
 /// The view every reader selects from. With nothing to hide it is the table itself, so no row

@@ -323,3 +323,25 @@ fn the_folder_match_follows_the_gate() {
         brain_note::floor::floors_enabled()
     );
 }
+
+/// What a pass never searches by its text: a memory copy holding a secret or standing in for one,
+/// and a room post written again. A note of the person's that holds a secret is searched.
+#[test]
+fn only_a_memory_copy_is_left_unsearched_for_what_it_holds() {
+    let root = tempfile::tempdir().unwrap();
+    let vault = Vault::open(root.path()).unwrap();
+    let keyed = format!("password: {}\n", "q7".repeat(6));
+    let stand_in = "---\nwithheld: credential\n---\nnot copied\n";
+    let copy = "---\ncopy_of: 01920000-0000-7000-8000-000000000009\n---\nsaid\n";
+    for (path, raw, why) in [
+        ("working-memory/-p/key.md", &*keyed, Some(Skip::Credential)),
+        ("working-memory/-p/out.md", stand_in, Some(Skip::Credential)),
+        ("working-memory/-p/plain.md", "a memory\n", None),
+        ("key.md", &*keyed, None),
+        ("out.md", stand_in, None),
+        ("rooms/desk/copy.md", copy, Some(Skip::RoomCopy)),
+        ("rooms/desk/post.md", "said\n", None),
+    ] {
+        assert_eq!(vault.never_searched(Path::new(path), raw), why, "{path}");
+    }
+}

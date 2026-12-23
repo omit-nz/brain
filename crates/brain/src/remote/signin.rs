@@ -204,7 +204,12 @@ impl App {
         if get("response_type") != "code" {
             return Err("brain answers only the authorization code flow.".into());
         }
-        if get("code_challenge_method") != "S256" || get("code_challenge").len() != 43 {
+        let base64url = |b: u8| b.is_ascii_alphanumeric() || b"-_".contains(&b);
+        let challenge = get("code_challenge");
+        if get("code_challenge_method") != "S256"
+            || challenge.len() != 43
+            || !challenge.bytes().all(base64url)
+        {
             return Err("brain needs PKCE with S256.".into());
         }
         let resource = get("resource");
@@ -215,7 +220,7 @@ impl App {
             client: client.to_string(),
             redirect: redirect.to_string(),
             state: q.get("state").cloned(),
-            challenge: get("code_challenge").to_string(),
+            challenge: challenge.to_string(),
             resource: (!resource.is_empty()).then(|| canonical(resource)),
         })
     }
