@@ -875,6 +875,54 @@ fn a_watch_that_reports_one_save_to_no_one_is_opened_again_once() {
     );
 }
 
+/// Once a watch has missed a save, the new one may be as deaf, so the next save is found in
+/// seconds: well before the 60 s that is the soonest routine pass while no save was missed, and
+/// here the usual one is ten minutes away. The bound is wide, since the wait grows with what a
+/// pass costs. The line said at the miss names no note.
+#[test]
+fn a_save_after_a_missed_one_is_found_in_seconds() {
+    let h = Home::new();
+    h.init();
+    fs::create_dir(h.vault.path().join("birds")).unwrap();
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "600000"),
+        ],
+    );
+    d.wait_for_passes(1);
+    put_whole(&h, "birds/n.md", note_with_id(1, "a note about pelicans"));
+    // A share request gets a pass at once, which finds the note no event reported. This one says
+    // nothing, so it opens no window.
+    let requests = h.home.path().join("data/requests");
+    fs::create_dir_all(&requests).unwrap();
+    fs::write(requests.join("share.json"), "{}").unwrap();
+    let missed = || {
+        d.stderr()
+            .lines()
+            .find(|l| l.contains("watching the notes folder again"))
+            .map(str::to_owned)
+    };
+    until("the first miss", || missed().is_some(), || d.stderr());
+    // The pass after the new watch, so the second save is left to a routine one.
+    until("the pass after it", || d.passes() >= 3, || d.stderr());
+    put_whole(&h, "m.md", note_with_id(2, "a note about herons"));
+    let saved = Instant::now();
+    while notes(&h) < 2 {
+        assert!(
+            saved.elapsed() < Duration::from_secs(50),
+            "the second save was not found:\n{}",
+            d.stderr()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let line = missed().unwrap();
+    assert!(line.contains("0 in the root, 1 in a subfolder"), "{line}");
+    assert!(line.contains("had received nothing in the"), "{line}");
+    assert!(!line.contains("birds") && !line.contains(".md"), "{line}");
+}
+
 /// The pass that first indexes the notes finds them with no event, and no watch had been open
 /// before it: that is no dead watch.
 #[test]

@@ -47,12 +47,13 @@ use crate::{gaps, hours_bridge, hours_cmd, plugin, scheduled, slips, usage};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
-/// cheap (`backstop`), and no sooner than `BACKSTOP_FLOOR`.
+/// cheap (`backstop`), and no sooner than `BACKSTOP_FLOOR`, or than `RETRY` for a `BACKSTOP` after
+/// a watch was found deaf (`Ear`).
 const BACKSTOP: Duration = Duration::from_secs(600);
 const BACKSTOP_FLOOR: Duration = Duration::from_secs(60);
 const IDLE_PER_PASS: u32 = 50;
 /// When a pass failed, or missed a note it will call gone on the next, the next pass comes this
-/// soon.
+/// soon. While a watch was lately deaf, no routine pass comes sooner.
 const RETRY: Duration = Duration::from_secs(6);
 /// How long the watcher holds an event, so what one save does in a burst (a temporary file, a
 /// rename) is one pass. It counts from the first event and never waits for quiet: a longer one
@@ -331,11 +332,98 @@ fn read_sessions(dirs: &Dirs, clock: &dyn Clock, said: &mut HashSet<String>) -> 
 }
 
 /// How long after a pass the routine one comes: `IDLE_PER_PASS` times what a pass costs, taken as
-/// the cheaper of the last two, so one slow reread of many notes does not stretch the wait.
-fn backstop(took: Duration, before: Duration) -> Duration {
+/// the cheaper of the last two, so one slow reread of many notes does not stretch the wait, and
+/// no sooner than `floor`.
+fn backstop(took: Duration, before: Duration, floor: Duration) -> Duration {
     took.min(before)
         .saturating_mul(IDLE_PER_PASS)
-        .clamp(BACKSTOP_FLOOR, BACKSTOP)
+        .clamp(floor, BACKSTOP)
+}
+
+/// What the open watch has reported, and when one was last found deaf. The watch opened after a
+/// deaf one may be as deaf, so until one hears, or a `BACKSTOP` has gone by, passes come sooner.
+struct Ear {
+    opened: Instant,
+    last: Option<LastReport>,
+    deaf: Option<Instant>,
+}
+
+struct LastReport {
+    at: Instant,
+    events: usize,
+    /// Each kind once. None when what came was an error of the watcher's own.
+    kinds: Vec<EventKind>,
+}
+
+impl Ear {
+    fn new(now: Instant) -> Ear {
+        Ear {
+            opened: now,
+            last: None,
+            deaf: None,
+        }
+    }
+
+    /// A new watch is open, which has reported nothing yet.
+    fn open(&mut self, now: Instant) {
+        self.opened = now;
+        self.last = None;
+    }
+
+    /// Whether `result` asks for a pass. An error asks for one, and is no word that the watch hears.
+    fn take_in(&mut self, root: &Path, result: &DebounceEventResult, now: Instant) -> bool {
+        let mut kinds = Vec::new();
+        for event in result.iter().flatten() {
+            if !kinds.contains(&event.kind) {
+                kinds.push(event.kind);
+            }
+        }
+        self.last = Some(LastReport {
+            at: now,
+            events: result.as_ref().map_or_else(Vec::len, Vec::len),
+            kinds,
+        });
+        let matters = matters(root, result);
+        if matters && result.is_ok() {
+            self.deaf = None;
+        }
+        matters
+    }
+
+    fn was_deaf_lately(&self, now: Instant) -> bool {
+        self.deaf
+            .is_some_and(|at| now.saturating_duration_since(at) < BACKSTOP)
+    }
+
+    /// What to say of a watch that reported nothing of what `r` found: no name, path or word of a
+    /// note, for a log a person may pass on.
+    fn missed(&self, r: &Reindexed, now: Instant) -> String {
+        let since = |at| now.saturating_duration_since(at).as_secs();
+        let folders = r.added + r.changed + r.moved + r.removed - r.in_root;
+        let last = match &self.last {
+            None => format!(
+                "had received nothing in the {} s since it was opened",
+                since(self.opened)
+            ),
+            Some(last) => {
+                let kinds: Vec<_> = last.kinds.iter().map(|k| format!("{k:?}")).collect();
+                let kinds = if kinds.is_empty() {
+                    "an error".to_owned()
+                } else {
+                    kinds.join(", ")
+                };
+                format!(
+                    "last received a report {} s before (events: {}, kinds: {kinds})",
+                    since(last.at),
+                    last.events
+                )
+            }
+        };
+        format!(
+            "the watcher reported nothing of the notes just found ({} in the root, {folders} in a subfolder) and {last}; watching the notes folder again",
+            r.in_root
+        )
+    }
 }
 
 /// Whether a debug build is to hear nothing from its watcher, as a dead one does.
@@ -659,6 +747,7 @@ fn serve(
     // The next pass is the routine one, and nothing has asked for it sooner.
     let mut routine = false;
     let mut took_before = Duration::ZERO;
+    let mut ear = Ear::new(Instant::now());
     // When a pass last did what follows it, and what the last pass found owed a purge.
     let mut tidied = Instant::now();
     let mut owed = Vec::new();
@@ -705,6 +794,9 @@ fn serve(
                         open_watch(&vault.root, tx.clone())
                     })
                     .is_some();
+            if opened {
+                ear.open(Instant::now());
+            }
             let was_open = up && !opened;
             let led_by_event = std::mem::take(&mut heard);
             let started = Instant::now();
@@ -751,8 +843,12 @@ fn serve(
                         rekeyed = import::rekey_if_free(dirs, &vault);
                     }
                     routine = r.removed == 0;
-                    let wait = backstop(took, std::mem::replace(&mut took_before, took));
-                    let wait = test_ms("BRAIN_TEST_BACKSTOP_MS").unwrap_or(wait);
+                    let before = std::mem::replace(&mut took_before, took);
+                    let mut wait = test_ms("BRAIN_TEST_BACKSTOP_MS")
+                        .unwrap_or_else(|| backstop(took, before, BACKSTOP_FLOOR));
+                    if ear.was_deaf_lately(Instant::now()) {
+                        wait = wait.min(backstop(took, before, RETRY));
+                    }
                     // And a pass comes when that falls due, however dear passes are.
                     let wait = wait.min(retries_every.saturating_sub(tidied.elapsed()));
                     next = Instant::now() + if routine { wait } else { RETRY };
@@ -769,12 +865,12 @@ fn serve(
                             let _ = tx.send(Err(vec![error]));
                         }
                         if !reports_within(JUDGED_AFTER, &vault.root, &rx, &mut events) {
-                            eprintln!(
-                                "{}",
-                                terminal(
-                                    "the watcher reported nothing of the notes just found; watching the notes folder again"
-                                )
-                            );
+                            let now = Instant::now();
+                            for event in &events {
+                                ear.take_in(&vault.root, event, now);
+                            }
+                            eprintln!("{}", terminal(&ear.missed(&r, now)));
+                            ear.deaf = Some(now);
                             watch.close();
                             routine = false;
                             next = Instant::now();
@@ -986,7 +1082,7 @@ fn serve(
             if event.is_err() {
                 usage::count(&dirs.data, clock.today(), Event::ErrorWatch, None);
             }
-            if matters(&vault.root, event) {
+            if ear.take_in(&vault.root, event, Instant::now()) {
                 say(&woken_lines(event));
                 due = true;
                 heard = true;
@@ -1913,7 +2009,90 @@ mod tests {
             (s(8), s(2), s(100)),
             (s(2), s(8), s(100)),
         ] {
-            assert_eq!(backstop(took, before), wait, "{took:?} after {before:?}");
+            let got = backstop(took, before, BACKSTOP_FLOOR);
+            assert_eq!(got, wait, "{took:?} after {before:?}");
         }
+        for (took, wait) in [(s(0), s(6)), (s(1), s(50)), (s(30), s(600))] {
+            assert_eq!(backstop(took, took, RETRY), wait, "{took:?}, lately deaf");
+        }
+    }
+
+    /// The sooner passes last a `BACKSTOP` from the last miss and no longer, and a watch that never
+    /// missed gets none.
+    #[test]
+    fn a_deaf_watch_brings_passes_sooner_for_a_while() {
+        let start = Instant::now();
+        let mut ear = Ear::new(start);
+        assert!(!ear.was_deaf_lately(start));
+        ear.deaf = Some(start);
+        ear.open(start);
+        let just = Duration::from_millis(1);
+        assert!(ear.was_deaf_lately(start + BACKSTOP - just));
+        assert!(!ear.was_deaf_lately(start + BACKSTOP));
+    }
+
+    /// Only a report of what a pass would look at ends them: not an error, nor a hidden folder's.
+    #[test]
+    fn a_watch_that_hears_brings_the_usual_passes_back() {
+        let root = Path::new("/v");
+        let start = Instant::now();
+        let mut ear = Ear::new(start);
+        ear.deaf = Some(start);
+        let made = |path: &str| {
+            let kind = EventKind::Create(notify::event::CreateKind::File);
+            let event = notify::Event::new(kind).add_path(path.into());
+            Ok(vec![notify_debouncer_full::DebouncedEvent::new(
+                event, start,
+            )])
+        };
+        assert!(ear.take_in(root, &Err(vec![notify::Error::generic("x")]), start));
+        assert!(!ear.take_in(root, &made("/v/.obsidian/a.md"), start));
+        assert!(ear.was_deaf_lately(start));
+        assert!(ear.take_in(root, &made("/v/a.md"), start));
+        assert!(!ear.was_deaf_lately(start));
+    }
+
+    #[test]
+    fn a_miss_says_what_the_watch_received_last_and_names_nothing() {
+        let root = Path::new("/v");
+        let start = Instant::now();
+        let after = |s| start + Duration::from_secs(s);
+        let r = Reindexed {
+            added: 1,
+            changed: 2,
+            in_root: 1,
+            ..Reindexed::default()
+        };
+        let mut ear = Ear::new(start);
+        let said = ear.missed(&r, after(9));
+        assert!(said.contains("(1 in the root, 2 in a subfolder)"), "{said}");
+        assert!(said.contains("received nothing in the 9 s since"), "{said}");
+        let event = |kind| {
+            let event = notify::Event::new(kind).add_path("/v/secret/plan.md".into());
+            notify_debouncer_full::DebouncedEvent::new(event, start)
+        };
+        let made = EventKind::Create(notify::event::CreateKind::File);
+        let gone = EventKind::Remove(notify::event::RemoveKind::File);
+        ear.take_in(
+            root,
+            &Ok(vec![event(made), event(gone), event(made)]),
+            after(10),
+        );
+        let said = ear.missed(&r, after(15));
+        let last =
+            "last received a report 5 s before (events: 3, kinds: Create(File), Remove(File));";
+        assert!(said.contains(last), "{said}");
+        assert!(!said.contains("secret") && !said.contains("plan"), "{said}");
+        // A path the watcher's own error names stays out as well.
+        let error = notify::Error::generic("x").add_path("/v/secret".into());
+        ear.take_in(root, &Err(vec![error]), after(16));
+        let said = ear.missed(&r, after(17));
+        assert!(
+            said.contains("a report 1 s before (events: 1, kinds: an error);"),
+            "{said}"
+        );
+        assert!(!said.contains("secret"), "{said}");
+        ear.open(after(20));
+        assert!(ear.missed(&r, after(21)).contains("in the 1 s since"));
     }
 }

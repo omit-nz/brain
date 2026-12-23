@@ -555,6 +555,23 @@ fn later(path: &Path, secs: u64) {
 }
 
 #[test]
+fn a_pass_counts_what_it_found_in_the_root() {
+    let f = Fixture::new();
+    f.put("a.md", &long("alpha"));
+    f.put("birds/b.md", &long("bravo"));
+    f.put("birds/c.md", &long("charlie"));
+    let r = pass(&f);
+    assert_eq!((r.added, r.in_root), (3, 1));
+    // One moved out of its folder, one changed in it, and one gone from the root.
+    let v = f.vault.path();
+    fs::rename(v.join("birds/b.md"), v.join("b.md")).unwrap();
+    f.put("birds/c.md", &long("changed"));
+    fs::remove_file(v.join("a.md")).unwrap();
+    let r = pass(&f);
+    assert_eq!((r.moved, r.changed, r.removed, r.in_root), (1, 1, 1, 2));
+}
+
+#[test]
 fn a_missing_vault_changes_no_record() {
     let f = Fixture::new();
     f.put("a.md", "kept\n");
