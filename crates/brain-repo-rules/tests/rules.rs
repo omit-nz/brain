@@ -1461,14 +1461,17 @@ fn stages_the_model_before_the_tests(workflow: &str) -> Result<(), String> {
         .ok_or("the test job does not stage the model")?;
     let restored = steps
         .iter()
-        .position(|s| s["with"]["path"].as_str() == Some(".model-cache"))
+        .position(|s| {
+            action(s).is_some_and(|(uses, _)| uses == "actions/cache")
+                && s["with"]["path"].as_str() == Some(".model-cache")
+        })
         .ok_or("the test job restores no model cache")?;
     let tested = steps
         .iter()
         .position(|s| {
             s["run"]
                 .as_str()
-                .is_some_and(|r| r.contains("cargo nextest run"))
+                .is_some_and(|r| r.contains("cargo nextest run") || r.contains("cargo test"))
         })
         .ok_or("the test job runs no tests")?;
     if restored < staged && staged < tested {
@@ -1485,7 +1488,12 @@ fn the_test_job_stages_the_model_before_the_tests() {
     let step = format!("        run: {FETCH_MODELS}\n");
     assert!(workflow.contains(&step), "nothing to plant on");
     let skipped = format!("        if: false\n{step}");
-    for planted in ["        run: true\n", skipped.as_str()] {
+    let allowed_to_fail = format!("        continue-on-error: true\n{step}");
+    for planted in [
+        "        run: true\n",
+        skipped.as_str(),
+        allowed_to_fail.as_str(),
+    ] {
         let planted = workflow.replace(&step, planted);
         assert!(stages_the_model_before_the_tests(&planted).is_err());
     }
@@ -1503,7 +1511,20 @@ fn the_test_job_stages_the_model_before_the_tests() {
     );
     assert!(early.contains(FETCH_MODELS), "nothing to plant on");
     assert!(stages_the_model_before_the_tests(&early).is_err());
+    let not_a_cache = planted(&workflow, "uses: actions/cache@", "uses: actions/other@");
+    assert!(stages_the_model_before_the_tests(&not_a_cache).is_err());
+    let tested_first = workflow.replacen(
+        toolchain,
+        &format!("      - run: cargo test --locked\n{toolchain}"),
+        1,
+    );
+    assert!(stages_the_model_before_the_tests(&tested_first).is_err());
 }
+
+/// A saved cache is never saved again under its key, so the key is made from the files that pin
+/// what it holds.
+const PINNED_FILES: &str =
+    "-${{ hashFiles('scripts/fetch-models.sh', 'crates/brain-index/build.rs') }}";
 
 /// Every job outside the test job that builds brain, or runs a release of it, first restores the
 /// models main's test job saved. Only a run on main saves a cache a tag or another branch can read,
@@ -1524,6 +1545,9 @@ fn takes_the_saved_models(ci: &str, release: &str) -> Result<(), String> {
         .is_some_and(|(key, older)| key.starts_with(older))
     {
         return Err("the test job falls back to no earlier copy".into());
+    }
+    if !key.as_str().is_some_and(|key| key.ends_with(PINNED_FILES)) {
+        return Err("the cache key does not follow the files that pin the models".into());
     }
     for (file, docs) in [("ci", &ci), ("release", &release)] {
         for (name, job) in docs[0]["jobs"].as_hash().ok_or("no jobs")? {
@@ -1585,7 +1609,9 @@ fn a_job_that_builds_or_runs_brain_takes_the_saved_models() {
     assert_eq!(takes_the_saved_models(&ci, &release), Ok(()));
     let restore = "uses: actions/cache/restore@";
     let saves = "uses: actions/cache@";
-    let key = "key: ll-core-models-0.2.3-bge-small-2\n          restore-keys";
+    let key = &format!("key: ll-core-models-0.2.3-bge-small{PINNED_FILES}\n          restore-keys");
+    let fixed = |workflow: &str| workflow.replace(PINNED_FILES, "-2");
+    assert!(takes_the_saved_models(&fixed(&ci), &fixed(&release)).is_err());
     let dir = "LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache\n    steps:";
     // Each `nth` is one job's copy of the line, so every job is planted on by itself.
     let planted_nth = |workflow: &str, from: &str, to: &str, nth: usize| {

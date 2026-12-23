@@ -3,8 +3,6 @@
 # in it. Runs on Linux and macOS.
 #
 # Usage: fetch-models.test.sh
-# The stubs are written with single quotes on purpose: their dollar signs are the stubs' own.
-# shellcheck disable=SC2016
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -14,12 +12,13 @@ mkdir -p "$box/bin"
 
 model=$(awk '$2 == "onnx/model_quantized.onnx" {print $3}' "$here/fetch-models.sh")
 tokens=$(awk '$2 == "tokenizer.json" {print $3}' "$here/fetch-models.sh")
+revision=$(sed -n 's/^revision=//p' "$here/fetch-models.sh")
 dir=$box/models/bge-small-en-v1.5
 
 printf '#!/bin/sh\ncat\n' >"$box/bin/sha256sum"
 cat >"$box/bin/curl" <<STUB
 #!/bin/sh
-box=$box
+box='$box'
 echo "\$*" >>"\$box/calls"
 while [ \$# -gt 0 ]; do
   [ "\$1" != -o ] || out=\$2
@@ -48,7 +47,8 @@ clear_all
 fetch || fail "a clean fetch fails"
 both || fail "a clean fetch does not place both files"
 [ "$(wc -l <"$box/calls" | tr -d ' ')" = 2 ] || fail "not one download a file"
-for flag in '--retry 8' --retry-all-errors '--connect-timeout 30' '--speed-limit 1000' '--speed-time 60'; do
+for flag in '--retry 8' --retry-all-errors '--connect-timeout 30' '--speed-limit 1000' '--speed-time 60' '--proto =https' \
+  "https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/$revision/"; do
   [ "$(grep -cF -e "$flag" "$box/calls")" = 2 ] || fail "a download without $flag"
 done
 echo "ok: both files are fetched, with retries and a stall limit"
@@ -59,8 +59,10 @@ fetch || fail "a second run fails"
 echo "ok: a good file is kept"
 
 printf stale >"$dir/tokenizer.json"
+rm -f "$box/calls"
 fetch || fail "a stale file is not replaced"
 both || fail "a stale file stays"
+[ "$(wc -l <"$box/calls" | tr -d ' ')" = 1 ] || fail "the good file is fetched with the stale one"
 echo "ok: a stale file is replaced"
 
 clear_all
@@ -72,5 +74,16 @@ echo "ok: wrong bytes are refused and removed"
 clear_all
 : >"$box/reset"
 ! fetch || fail "a failed download passes"
-[ ! -e "$dir/model_quantized.onnx" ] || fail "a half download is placed"
-echo "ok: a failed download places nothing"
+[ -z "$(ls "$dir")" ] || fail "a half download is left behind"
+echo "ok: a failed download leaves nothing"
+
+# A computer with shasum and no sha256sum: only the tools the script runs are on the PATH.
+clear_all
+mkdir "$box/bare"
+for tool in bash sh cat cut basename mkdir mv rm; do ln -s "$(command -v "$tool")" "$box/bare/$tool"; done
+ln -s "$box/bin/curl" "$box/bare/curl"
+printf '#!/bin/sh\ncat\n' >"$box/bare/shasum"
+chmod +x "$box/bare/shasum"
+PATH="$box/bare" bash "$here/fetch-models.sh" "$box/models" 2>"$box/err" || fail "a fetch with only shasum fails"
+both || fail "a fetch with only shasum does not place both files"
+echo "ok: shasum serves where there is no sha256sum"

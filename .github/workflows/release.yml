@@ -40,7 +40,7 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .model-cache
-          key: ll-core-models-0.2.3-bge-small-2
+          key: ll-core-models-0.2.3-bge-small-${{ hashFiles('scripts/fetch-models.sh', 'crates/brain-index/build.rs') }}
           restore-keys: ll-core-models-0.2.3-bge-small
       - name: Version matches the tag and its commits
         run: |
@@ -105,7 +105,7 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .model-cache
-          key: ll-core-models-0.2.3-bge-small-2
+          key: ll-core-models-0.2.3-bge-small-${{ hashFiles('scripts/fetch-models.sh', 'crates/brain-index/build.rs') }}
           restore-keys: ll-core-models-0.2.3-bge-small
       - name: Models
         run: scripts/fetch-models.sh "$LL_MODELS_DIR"
@@ -391,7 +391,7 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .model-cache
-          key: ll-core-models-0.2.3-bge-small-2
+          key: ll-core-models-0.2.3-bge-small-${{ hashFiles('scripts/fetch-models.sh', 'crates/brain-index/build.rs') }}
           restore-keys: ll-core-models-0.2.3-bge-small
       - name: The build carries a release key
         run: test "$(od -An -v -tx1 crates/brain/src/keys/release.pub | tr -d ' \n')" != "$(printf '%064d' 0)"
