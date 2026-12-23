@@ -72,9 +72,8 @@ pub fn scrub_title(s: &str) -> String {
         // still ends where the address did.
         blanked.replace_range(url.clone(), &BLANK.to_string().repeat(url.len()));
     }
-    // A key's armour holds a space, so no address holds it: the key scan reads the title as it
-    // is, and an address blanked before it cannot hide where a key starts.
-    // A token glued to an address is split by the blanking, so the title is scanned as it is too.
+    // The title is scanned as it is too: a key's armour holds a space, so no address holds it,
+    // and a token glued to an address is split by the blanking.
     let mut found = scan(s);
     scan_text(&blanked, &mut found);
     let mut spans: Vec<(Range<usize>, String)> = found
@@ -82,12 +81,14 @@ pub fn scrub_title(s: &str) -> String {
         .map(|(r, label)| (r, label.to_string()))
         .collect();
     spans.extend(urls.into_iter().map(|u| {
-        // Userinfo glued before the scheme goes with the address, and `scrub_url` reads it too.
-        let from = s[..u.start]
-            .strip_suffix('@')
-            .map(|head| head.trim_end_matches(|c: char| !c.is_whitespace()).len())
-            .unwrap_or(u.start);
-        (from..u.end, scrub_url(&s[from..u.end]))
+        // Glued userinfo goes with the address, all a secret if it changes how the address reads.
+        let from = s[..u.start].strip_suffix('@').map_or(u.start, |head| {
+            head.trim_end_matches(|c: char| !c.is_whitespace()).len()
+        });
+        match scrub_url(&s[from..u.end]) {
+            read if read == scrub_url(&s[u.clone()]) => (from..u.end, read),
+            _ => (from..u.end, SECRET.into()),
+        }
     }));
     // The sort is stable: of two equal spans the scan's label, pushed first, stands over the address.
     spans.sort_by_key(|(r, _)| (r.start, Reverse(r.end)));

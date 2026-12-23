@@ -293,6 +293,28 @@ fn rows() -> Vec<(As, String, String)> {
             "1111",
         ),
         (Title, "Your code is 482\u{3000}913", "482"),
+        // Round thirteen.
+        (Title, "bob@data:text/plain,page-words", "page-words"),
+        (Title, "x@javascript:alert('Sekrit9x')", "Sekrit9x"),
+        (Title, "@data:,Sekrit9x", "Sekrit9x"),
+        (Title, "see me@data:text/plain,Sekrit9x", "Sekrit9x"),
+        (
+            Title,
+            "https://a.com/\"bob@https://u:Sekrit9x@a.com",
+            "Sekrit9x",
+        ),
+        (Title, "https://a.com/<Sekrit9x@https://a.com", "Sekrit9x"),
+        (Title, "://Sekrit9x#f@https://a.com", "Sekrit9x"),
+        (
+            Title,
+            "javascript:bob@https://a.com/login,hunter2",
+            "hunter2",
+        ),
+        (
+            Title,
+            "Issue #42,bob@https://a.com/login,hunter2",
+            "hunter2",
+        ),
         // Round twelve.
         (
             Title,
