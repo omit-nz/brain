@@ -1121,15 +1121,22 @@ fn an_apps_name_is_shown_as_text() {
 fn an_apps_name_shows_only_what_can_be_read() {
     let h = gardened();
     let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
-    let unseen =
-        "\u{ad}\u{61c}\u{200b}\u{200f}\u{202a}\u{202e}\u{2060}\u{2066}\u{2069}\u{206f}\u{feff}";
-    for (given, shown) in [
+    let unseen = "\u{ad}\u{61c}\u{200b}\u{200f}\u{202a}\u{202e}\u{2060}\u{2066}\u{2069}\u{206f}\u{feff}\u{34f}\u{115f}\u{1160}\u{180e}\u{2800}\u{3164}\u{ffa0}\u{e0000}\u{e0041}\u{e007f}";
+    let alone = [
+        "\u{34f}",
+        "\u{180e}",
+        "\u{2800}",
+        "\u{3164}",
+        "\u{e0041}",
+        "\u{e007f}",
+    ];
+    for (given, shown) in alone.map(|c| (c.to_string(), "an app")).into_iter().chain([
         (format!("Cl{unseen}aude"), "Claude"),
         (String::new(), "an app"),
         ("   ".into(), "an app"),
         (unseen.to_string(), "an app"),
         ("  Claude ".into(), "Claude"),
-    ] {
+    ]) {
         let app = json!({"client_name": given, "redirect_uris": [CALLBACK]});
         let r = (s.http.post(format!("{}/register", s.local)))
             .json(&app)
@@ -1167,6 +1174,21 @@ fn a_state_that_could_not_go_back_unchanged_is_refused() {
         assert_eq!(r.status(), 400, "{state:?}");
         assert!(r.headers().get("location").is_none());
     }
+    // Bytes that are no UTF-8 would go back as the replacement character.
+    let mut q = asked(&client).to_vec();
+    q.retain(|(k, _)| *k != "state");
+    let query = form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(&q)
+        .finish();
+    let query = format!("{query}&state=a%FFb");
+    assert_eq!(s.get(&format!("/authorize?{query}")).status(), 400);
+    let r = (s.http.post(format!("{}/authorize", s.local)))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(format!("{query}&answer=deny"))
+        .send()
+        .unwrap();
+    assert_eq!(r.status(), 400);
+    assert!(r.headers().get("location").is_none());
 }
 
 /// A browser's Origin names no default port, so a redirect allowed with `:443` written is the same

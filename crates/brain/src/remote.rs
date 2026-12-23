@@ -440,20 +440,27 @@ fn origin_of(url: &str) -> Option<String> {
 /// are as that policy spells a source (CSP3, 2.3.1): a browser drops any other, an IPv6 address
 /// among them, and the sign-in could not come back.
 fn redirect_allowed(url: &str) -> bool {
-    let host = |b: u8| b.is_ascii_alphanumeric() || b".-".contains(&b);
+    let label =
+        |l: &str| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    // As written, since `origin_of` has dropped a `:443`; a leading zero is a port no browser's
+    // origin names.
     let port = |p: &str| {
-        p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<std::num::NonZeroU16>().is_ok()
+        !p.starts_with('0')
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<std::num::NonZeroU16>().is_ok()
     };
-    origin_of(url).is_some_and(|o| {
-        let named = &o["https://".len()..];
-        let (name, at) = match named.split_once(':') {
-            Some((name, at)) => (name, Some(at)),
-            None => (named, None),
-        };
-        !name.is_empty() && name.bytes().all(host) && at.is_none_or(port)
-    }) && url
-        .bytes()
-        .all(|b| b.is_ascii_graphic() && !b"?#;,'".contains(&b))
+    let written = url.strip_prefix("https://").unwrap_or_default();
+    let written = written.split(['/', '?', '#']).next().unwrap_or_default();
+    let (name, at) = match written.split_once(':') {
+        Some((name, at)) => (name, Some(at)),
+        None => (written, None),
+    };
+    origin_of(url).is_some()
+        && name.strip_suffix('.').unwrap_or(name).split('.').all(label)
+        && at.is_none_or(port)
+        && url
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b"?#;,'".contains(&b))
 }
 
 /// The name a `Host` header gives, without its port.
@@ -854,6 +861,7 @@ mod tests {
     fn a_redirect_to_allow_is_an_https_address_with_nothing_that_ends_a_header() {
         assert!(redirect_allowed("https://app.example:8443/oauth/callback"));
         assert!(redirect_allowed("https://app.example:65535/cb"));
+        assert!(redirect_allowed("https://app.example.:443/cb"));
         let refused = [
             "http://app.example/cb",
             "https:///cb",
@@ -867,6 +875,12 @@ mod tests {
             "https://app.example:+80/cb",
             "https://app.example:65536/cb",
             "https://app.example:0/cb",
+            "https://app.example:0443/cb",
+            "https://app.example:08443/cb",
+            "https://app.example:8443:443/cb",
+            "https://a..b/cb",
+            "https://.a.example/cb",
+            "https://a.example../cb",
             "https://u@app.example/cb",
             "https://u:p@app.example/cb",
             "https://app.example/cb?x=1",

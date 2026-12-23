@@ -60,11 +60,13 @@ fn escape_html(s: &str) -> String {
     out
 }
 
-/// A character that shows as nothing, or turns what stands around it: a control, one of no width
-/// or a mark of direction.
+/// A character that shows as nothing, or turns what stands around it: a control, one of no width,
+/// a filler or blank, a tag or a mark of direction.
 fn unseen(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+            | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}'
+            | '\u{e0000}'..='\u{e007f}')
 }
 
 /// A sign-in page, which no other page can frame. Its form posts to this server, which answers
@@ -205,8 +207,15 @@ impl App {
             return Err("This sign-in is for another address.".into());
         }
         // A form sends a line break back changed (RFC 6749, A.5, has a state printable).
-        if get("state").chars().any(char::is_control) {
-            return Err("brain cannot send back a state with control characters in it.".into());
+        // Bytes that are no UTF-8 have been read as the replacement character by now.
+        if get("state")
+            .chars()
+            .any(|c| c.is_control() || c == char::REPLACEMENT_CHARACTER)
+        {
+            return Err(
+                "brain cannot send back a state with control characters or bytes that are not UTF-8 in it."
+                    .into(),
+            );
         }
         Ok(Asked {
             name: c.name.clone(),
