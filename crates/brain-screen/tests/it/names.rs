@@ -160,6 +160,24 @@ fn a_client_is_gated_by_domain_name_or_contact_in_the_title() {
     );
 }
 
+#[test]
+fn a_one_letter_name_with_symbols_is_held_as_written() {
+    let rules = rules(&Rows {
+        never: vec![never(Kind::Folder, "C++"), client("plus", &["A+"])],
+        ..Rows::default()
+    });
+    for (title, gated) in [
+        ("main.c - Editor", None),
+        ("Write a plan - Docs", None),
+        ("~/C++/a.txt", Some(Gated::Folder)),
+        ("A+ - quote.md", Some(Gated::Client)),
+    ] {
+        let mut p = probe(editor());
+        p.window_title = [Some(title.into()), Some(title.into())].into();
+        assert_eq!(read(&mut p, &on(), &rules).err(), gated, "{title}");
+    }
+}
+
 /// A never client row that keeps `names`, whose id the directory does not hold.
 fn client(key: &str, names: &[&str]) -> Never {
     Never {

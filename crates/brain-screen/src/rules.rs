@@ -321,10 +321,15 @@ fn scripts_apart(folded: &str) -> String {
     out
 }
 
-/// A name's words, or when it has none, its symbols as written.
+/// A name's words, or when it has none, its symbols as written. One Latin letter or digit of a
+/// longer name (`C++`, `A+`) is no word of it, or it would gate every `main.c`.
 fn found_by(name: &str, words_of: &mut Vec<String>, marks: &mut Vec<String>) {
-    let found: Vec<String> = readings(name).iter().filter_map(|f| words(f)).collect();
     let written = as_written(name.trim());
+    let lone = |w: &String| w.trim().len() == 1 && written.chars().count() > 1;
+    let found: Vec<String> = (readings(name).iter())
+        .filter_map(|f| words(f))
+        .filter(|w| !lone(w))
+        .collect();
     if found.is_empty() && !written.is_empty() {
         marks.push(written);
     }
