@@ -1079,35 +1079,53 @@ fn confined_isolates_external_binaries() {
     }
 }
 
-/// The stubs a release build has always read.
-const RELEASE_STUBS: [&str; 3] = ["BRAIN_LAUNCHCTL", "BRAIN_OPEN", "BRAIN_AGY"];
+/// The `BRAIN_` variables source outside the debug builds may name. A test hook is named
+/// `BRAIN_TEST_`; anything else, a new tool stub above all, is read under
+/// `#[cfg(debug_assertions)]`.
+const RELEASE_NAMES: [&str; 13] = [
+    "BRAIN_AGY",
+    "BRAIN_CALLER",
+    "BRAIN_COREML_MODEL_PATH",
+    // Read, and ignored by a release build.
+    "BRAIN_FLOORS_ON",
+    "BRAIN_HOME",
+    "BRAIN_LAUNCHCTL",
+    // Set for an extension.
+    "BRAIN_ME",
+    "BRAIN_NOTES",
+    "BRAIN_OPEN",
+    "BRAIN_RERANK_BACKEND",
+    "BRAIN_RERANK_WORKERS",
+    "BRAIN_SEARCH_TIMERS",
+    "BRAIN_WORK",
+];
 
-/// The stubs `confined` sets: every `BRAIN_` variable it names but `BRAIN_HOME`.
-fn stub_names(main: &str) -> Vec<String> {
-    let confined = main.split("fn confined").nth(1).expect("fn confined");
-    let body = confined.split("\n}\n").next().unwrap();
-    body.split(".env(\"")
-        .skip(1)
-        .filter_map(|rest| rest.split_once('"').map(|(name, _)| name.to_string()))
-        .filter(|name| name.starts_with("BRAIN_") && name != "BRAIN_HOME")
-        .collect()
+/// Whether the statement on line `at` is under `#[cfg(debug_assertions)]`: the attribute comes
+/// before it with no other statement or block between.
+fn debug_only(lines: &[&str], at: usize) -> bool {
+    lines[..at]
+        .iter()
+        .rev()
+        .map(|l| l.split(" //").next().unwrap_or(l).trim())
+        .filter(|l| !l.starts_with("//"))
+        .take_while(|l| !l.ends_with([';', '{', '}', ',']))
+        .any(|l| l == "#[cfg(debug_assertions)]")
 }
 
-/// The places a stub in `names` is read with no `#[cfg(debug_assertions)]` in the three lines above.
-fn release_reads(sources: &[(PathBuf, String)], names: &[String]) -> Vec<String> {
+/// The places a `BRAIN_` variable is named that a release build may not read.
+fn release_reads(sources: &[(PathBuf, String)]) -> Vec<String> {
     let mut found = Vec::new();
     for (path, text) in sources {
         let lines: Vec<&str> = text.lines().collect();
         for (i, line) in lines.iter().enumerate() {
-            for name in names {
-                let quoted = format!("\"{name}\"");
-                if RELEASE_STUBS.contains(&name.as_str()) || !line.contains(&quoted) {
+            let named = line.split('"').filter(|s| {
+                s.starts_with("BRAIN_") && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+            });
+            for name in named {
+                if name.starts_with("BRAIN_TEST_") || RELEASE_NAMES.contains(&name) {
                     continue;
                 }
-                let guarded = lines[i.saturating_sub(3)..=i]
-                    .iter()
-                    .any(|l| l.trim() == "#[cfg(debug_assertions)]");
-                if !guarded {
+                if !debug_only(&lines, i) {
                     found.push(format!("{}:{}: {name}", path.display(), i + 1));
                 }
             }
@@ -1118,9 +1136,6 @@ fn release_reads(sources: &[(PathBuf, String)], names: &[String]) -> Vec<String>
 
 #[test]
 fn new_tool_stubs_are_debug_only() {
-    let main = fs::read_to_string(root().join("crates/brain/tests/it/main.rs")).unwrap();
-    let names = stub_names(&main);
-    assert!(names.iter().any(|n| n == "BRAIN_SYSTEMCTL"), "{names:?}");
     let mut files = Vec::new();
     for krate in fs::read_dir(root().join("crates")).unwrap() {
         let src = krate.unwrap().path().join("src");
@@ -1129,7 +1144,7 @@ fn new_tool_stubs_are_debug_only() {
         }
     }
     assert!(!files.is_empty());
-    assert_eq!(release_reads(&files, &names), Vec::<String>::new());
+    assert_eq!(release_reads(&files), Vec::<String>::new());
     // No guard, the opposite of one, and one that lets some release builds through.
     for guard in [
         "",
@@ -1139,11 +1154,27 @@ fn new_tool_stubs_are_debug_only() {
         let read = format!("fn tool() {{\n{guard}\nstd::env::var_os(\"BRAIN_SYSTEMCTL\");\n}}\n");
         let planted = [(PathBuf::from("crates/x/src/a.rs"), read)];
         assert_eq!(
-            release_reads(&planted, &names),
+            release_reads(&planted),
             ["crates/x/src/a.rs:3: BRAIN_SYSTEMCTL"],
             "{guard}"
         );
     }
+    let planted = |body: &str| {
+        let read = format!("fn tool() {{\n{body}\n}}\n");
+        release_reads(&[(PathBuf::from("a.rs"), read)])
+    };
+    // A guard on the statement, or the block, before the read's own.
+    for earlier in ["let a = 1; // why", "if a {\n}", "let a = A {\nb: 1,"] {
+        let body =
+            format!("#[cfg(debug_assertions)]\n{earlier}\nstd::env::var_os(\"BRAIN_SYSTEMCTL\");");
+        assert_eq!(planted(&body).len(), 1, "{earlier}");
+    }
+    // A statement rustfmt split over lines is still the one guarded.
+    let split = "#[cfg(debug_assertions)]\n// Why, and so on,\nif let Some(stub) =\nstd::env::var_os(\"BRAIN_SYSTEMCTL\")";
+    assert_eq!(planted(split), Vec::<String>::new());
+    // A stub no test helper has been told of yet.
+    let unlisted = "std::env::var_os(\"BRAIN_GIT\");";
+    assert_eq!(planted(unlisted), ["a.rs:2: BRAIN_GIT"]);
 }
 
 /// The pages under `root` beyond the crates' sources: every Markdown file under `docs` at any
