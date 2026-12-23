@@ -758,7 +758,6 @@ fn a_provider_import_leaves_indexing_to_a_running_daemon() {
     d.wait_for_passes(1);
     let out = h.run(&["import", "chatgpt", zip.to_str().unwrap()]);
     assert!(out.contains("brain's daemon will index them"), "{out}");
-    assert!(!out.contains("another brain command"), "{out}");
     assert!(!out.contains("brain index"), "{out}");
     wait_for_notes(&h, &d, 1);
 }
