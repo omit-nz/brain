@@ -163,10 +163,5 @@ pub fn open(dirs: &Dirs, config: &Config, n: u32) -> anyhow::Result<()> {
         .ok()
         .and_then(|n| meetings.get(n.checked_sub(1)?))
         .with_context(|| format!("there is no meeting {n}; `brain meetings` lists them"))?;
-    // Debug builds only, so no installed brain can be told to run something on a transcript.
-    let instead = cfg!(debug_assertions)
-        .then(|| std::env::var_os("BRAIN_OPEN"))
-        .flatten()
-        .map(PathBuf::from);
-    editor::open_text(instead.as_deref(), &meeting.path).context("opening the meeting")
+    editor::open_text(&meeting.path).context("opening the meeting")
 }

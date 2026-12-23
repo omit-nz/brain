@@ -20,11 +20,11 @@ const NO: &str = "They did not set brain up, and nothing was written";
 const INSTALLER_FIRST: &str =
     "brain itself is not on this Mac yet. Open brain.pkg first, then open this file again.";
 
-/// Stand-ins for the windows: each notes the text it shows, answers the setup window `setup` and
-/// any other `counts` (0 a yes, 1 a no, 2 a window that failed), and waits for `release` before
-/// it answers a window whose button is `hold` (`*` for all). It gives up waiting once the test is
-/// gone, so no window is left behind. The window processes keep their files in a temporary
-/// folder of the test's own.
+/// Stand-ins for the windows: each notes its process group, then the text it shows, answers the
+/// setup window `setup` and any other `counts` (0 a yes, 1 a no, 2 a window that failed), and
+/// waits for `release` before it answers a window whose button is `hold` (`*` for all). It gives
+/// up waiting once the test is gone, so no window is left behind. The window processes keep their
+/// files in a temporary folder of the test's own.
 struct Windows {
     path: String,
     dir: tempfile::TempDir,
@@ -36,7 +36,8 @@ impl Windows {
         fs::create_dir(dir.path().join("tmp")).unwrap();
         let d = dir.path().display();
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n---\\n' \"$2\" >> '{d}/shown'\n\
+            "#!/bin/sh\nps -o pgid= -p $$ | tr -d ' ' >> '{d}/pgid'\n\
+             printf '%s\\n---\\n' \"$2\" >> '{d}/shown'\n\
              if [ '{hold}' = '*' ] || [ '{hold}' = \"$3\" ]; then\n\
              until [ -e '{d}/release' ] || [ ! -d '{d}/tmp' ]; do sleep 0.1; done; fi\n\
              if [ \"$3\" = 'Set up brain' ]; then exit {setup}; fi\nexit {counts}\n"
@@ -227,9 +228,18 @@ fn a_no_writes_nothing() {
     let mut m = w.server(&h, "1000");
     let before = everything(&h);
     assert!(m.text("setup", json!({})).0.starts_with(OPENED));
-    assert!(outcome(&mut m).starts_with(NO));
+    let said_no = outcome(&mut m);
+    assert!(said_no.starts_with(NO), "{said_no}");
     assert_eq!(everything(&h), before);
     assert_eq!(w.shown().len(), 1, "no counts window after a no");
+    // The no ends with a way on, for a person who asked again since.
+    assert!(
+        said_no.ends_with(
+            "Do not open the window again unless they ask. If they have asked again since they \
+             closed it, call setup once more."
+        ),
+        "{said_no}"
+    );
     // The no is said once, and nothing holds it: asked again, the tool opens the window again, as
     // the setup page tells a person who clicked Not now to say "set up brain" again.
     assert!(m.text("setup", json!({})).0.starts_with(OPENED));
@@ -263,7 +273,7 @@ fn setup_gets_the_name_and_folder_shown() {
     assert_eq!(
         shown,
         &format!(
-            "brain will be set up for Test Person, with a new notes folder at {}, and runs in \
+            "brain will be set up for Test Person, with its notes folder at {}, and runs in \
              the background from then on.",
             vault.display()
         )
@@ -1028,4 +1038,133 @@ fn an_installer_window_that_failed_is_asked_again() {
     std::thread::sleep(Duration::from_millis(500));
     w.extension_exits(&h);
     w.until_shown(2);
+}
+
+/// A ~/brain that already has brain's two folders is taken as it is, so the window does not call
+/// it new.
+#[test]
+fn an_existing_notes_folder_is_not_called_new() {
+    let h = Home::new();
+    let vault = h.user.path().join("brain");
+    fs::create_dir_all(vault.join("0-inbox")).unwrap();
+    fs::create_dir_all(vault.join("working-memory")).unwrap();
+    fs::write(
+        vault.join("0-inbox/a.md"),
+        "---\nid: 0197b1c2-0000-7000-8000-000000000001\n---\nan invented note\n",
+    )
+    .unwrap();
+    let w = Windows::new(0, 1, "");
+    let mut m = w.server(&h, "1000");
+    m.text("setup", json!({}));
+    let said = outcome(&mut m);
+    let shown = &w.shown()[0];
+    assert!(shown.contains("with its notes folder at"), "{shown}");
+    assert!(!shown.contains("new"), "{shown}");
+    assert!(said.contains("brain is set up for Test Person"), "{said}");
+}
+
+/// The same folder holding a note brain did not make would be refused by setup, so no window
+/// asks for a yes that cannot be kept.
+#[test]
+fn a_folder_of_their_own_notes_opens_no_window() {
+    let h = Home::new();
+    let vault = h.user.path().join("brain");
+    fs::create_dir_all(vault.join("0-inbox")).unwrap();
+    fs::create_dir_all(vault.join("working-memory")).unwrap();
+    fs::write(vault.join("0-inbox/mine.md"), "their own words\n").unwrap();
+    let w = Windows::new(0, 1, "");
+    let mut m = w.server(&h, "1000");
+    let before = everything(&h);
+    let (said, _) = m.text("setup", json!({}));
+    assert_eq!(
+        said,
+        format!(
+            "The folder {} already holds notes brain did not make, so brain cannot set itself up \
+             there. No window opened and nothing was written. Say so plainly. If they rename or \
+             move that folder, ask again.",
+            vault.display()
+        )
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(w.shown().is_empty());
+    assert_eq!(everything(&h), before);
+}
+
+/// A failure nobody has asked about yet is kept for a day, and said once.
+#[test]
+fn a_failed_outcome_is_kept_a_day() {
+    let h = Home::new();
+    let w = Windows::new(1, 0, "");
+    let mut m = w.server(&h, "1000");
+    m.text("setup", json!({}));
+    let left = left(&w, "brain-setup-window.outcome-");
+    // Its process is gone before the outcome is made a failure.
+    let started = Instant::now();
+    while w.temp("brain-setup-window.state-").is_some() {
+        assert!(started.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    fs::write(
+        &left,
+        "\nfailed\nbrain setup did not finish: an invented reason. Say so plainly.",
+    )
+    .unwrap();
+    set_age(&left, Duration::from_secs(11 * 60));
+    let (said, failed) = m.text("setup", json!({}));
+    assert!(failed, "{said}");
+    assert!(
+        said.starts_with("brain setup did not finish: an invented reason."),
+        "{said}"
+    );
+    assert!(m.text("setup", json!({})).0.starts_with(OPENED));
+}
+
+/// The window's process group is its own, not the server's, so what ends the server's group
+/// leaves the window.
+#[test]
+fn the_window_has_a_process_group_of_its_own() {
+    let h = Home::new();
+    let w = Windows::new(1, 0, "*");
+    let mut m = w.server(&h, "1000");
+    m.text("setup", json!({}));
+    w.until_shown(1);
+    let window = fs::read_to_string(w.dir.path().join("pgid")).unwrap();
+    let out = std::process::Command::new("ps")
+        .args(["-o", "pgid=", "-p", &m.pid().to_string()])
+        .output()
+        .unwrap();
+    let server = String::from_utf8(out.stdout).unwrap();
+    assert!(!server.trim().is_empty());
+    assert_ne!(window.trim(), server.trim());
+    w.release();
+    outcome(&mut m);
+}
+
+/// A no left unread is not said once a config made another way is there: the tool answers as it
+/// does with that config.
+#[test]
+fn an_outcome_a_config_does_not_speak_of_is_dropped() {
+    let h = Home::new();
+    let w = Windows::new(1, 0, "");
+    let mut m = w.server(&h, "1000");
+    m.text("setup", json!({}));
+    left(&w, "brain-setup-window.outcome-");
+    h.init_without_setup();
+    assert_eq!(m.text("setup", json!({})).0, crate::mcp::OFFER);
+}
+
+/// The window process itself looks for a config first: over one it shows nothing.
+#[test]
+fn a_window_process_over_a_config_shows_nothing() {
+    let h = Home::new();
+    h.init_without_setup();
+    let w = Windows::new(0, 0, "");
+    let out = h
+        .command()
+        .arg("setup-window")
+        .envs(w.env(&h, "1000"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(w.shown().is_empty());
 }

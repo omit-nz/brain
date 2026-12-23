@@ -29,7 +29,7 @@ const COUNTS: Ask<'static> = Ask::ConfirmYesDefault {
     title: TITLE,
     text: "brain sends omit one report a day of counts of its own use, so omit can see what to \
            fix. It never sends note text, titles, questions or paths. You can turn it off here, \
-           and later with `brain usage off`.",
+           and later with the command brain usage off.",
     yes: "Keep on",
     no: "Turn off",
 };
@@ -41,14 +41,15 @@ const SETUP_PAGE: &str = "https://brain.omit.nz/setup";
 const OPENED: &str = "A window on their screen asks whether to set up brain. Tell them to answer it there, then call setup again to learn what came of it.";
 const STILL_OPEN: &str = "The window asking them to set up brain is still open on their screen. Tell them to answer it, then call setup again.";
 const SETTING_UP: &str = "They said yes in the window, and brain is setting itself up now. Call setup again in a moment to learn how it went.";
-const NO: &str = "They did not set brain up, and nothing was written. Do not open the window again unless they ask.";
+const NO: &str = "They did not set brain up, and nothing was written. Do not open the window again unless they ask. If they have asked again since they closed it, call setup once more.";
 const MEANWHILE: &str = "brain was set up another way while the window was open, so the window set nothing up. Say so in one sentence.";
 const NO_NAME: &str = "brain found no name on this computer that a window can show plainly, so no window opened and nothing was written. Tell them in one sentence that brain sets itself up under the full name of their Mac account, set in System Settings under Users & Groups, and to ask again once it is there.";
 const NO_FOLDER: &str = "The folders brain and brain-notes in their home folder already hold other things, or their home folder's path cannot be shown plainly, so brain cannot choose a notes folder by itself. No window opened and nothing was written. Say so plainly. If they rename or move one of those two folders, ask again.";
 
 /// A starting window process is taken as open for this long before it holds the lock.
 const STARTING: Duration = Duration::from_secs(10);
-/// What to say is dropped once it is older than this.
+/// What to say is dropped once it is older than this; a failure, which nobody may have asked
+/// about yet, is kept for a day.
 const KEPT: Duration = Duration::from_secs(10 * 60);
 /// The end of what a failed setup says.
 const ASK_AGAIN: &str = "They can ask again, or write to us at hello@omit.nz with these words.";
@@ -112,8 +113,8 @@ fn said(dirs: &Dirs, desktop: bool) -> Option<String> {
     }
     // Chosen here only to say why no window opens; the window process chooses again for itself,
     // so nothing a caller gives reaches its window.
-    if let Err(said) = chosen() {
-        return Some(said.to_string());
+    if let Err(said) = chosen(dirs) {
+        return Some(said);
     }
     let started =
         write_temp(&state, "starting").and_then(|()| detach(&[OsStr::new("setup-window")]));
@@ -138,11 +139,13 @@ fn said_while_open(state: &Path) -> String {
 /// does not speak of. Its first line is the notes folder it speaks of, if any.
 fn outcome_for(path: &Path, config: Option<&Config>) -> Option<String> {
     let text = std::fs::read_to_string(path).ok();
-    let fresh = age(path).is_some_and(|ago| ago < KEPT);
+    let ago = age(path);
     let _ = brain_platform::fs::remove(path);
     let (of, said) = text?
         .split_once('\n')
         .map(|(a, b)| (a.to_string(), b.to_string()))?;
+    let kept = if said.starts_with(FAILED) { DAY } else { KEPT };
+    let fresh = ago.is_some_and(|ago| ago < kept);
     // As folders: setup keeps the path resolved, and the window the path it showed.
     let speaks = config.is_none_or(|config| {
         crate::setup::resolved(&config.vault) == crate::setup::resolved(Path::new(&of))
@@ -150,8 +153,10 @@ fn outcome_for(path: &Path, config: Option<&Config>) -> Option<String> {
     (fresh && speaks).then_some(said)
 }
 
-/// The account's name and brain's default folder, each one a window shows plainly.
-fn chosen() -> Result<(String, PathBuf), &'static str> {
+/// The account's name and brain's default folder, each one a window shows plainly, and the
+/// folder one setup takes: asked the same way setup asks, reading only, so a window is never
+/// answered for a setup that would then refuse it.
+fn chosen(dirs: &Dirs) -> Result<(String, PathBuf), String> {
     let name = [
         brain_platform::account::name(),
         brain_platform::account::full_name(),
@@ -163,7 +168,13 @@ fn chosen() -> Result<(String, PathBuf), &'static str> {
     let home = std::env::home_dir().ok_or(NO_FOLDER)?;
     let folder = crate::setup::default_folder(&home).map_err(|_| NO_FOLDER)?;
     if !crate::room::shown_plainly(&folder.to_string_lossy()) {
-        return Err(NO_FOLDER);
+        return Err(NO_FOLDER.into());
+    }
+    if crate::setup::take_folder(dirs, &folder, true, None).is_err() {
+        return Err(format!(
+            "The folder {} already holds notes brain did not make, so brain cannot set itself up there. No window opened and nothing was written. Say so plainly. If they rename or move that folder, ask again.",
+            folder.display()
+        ));
     }
     Ok((name, folder))
 }
@@ -199,7 +210,7 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
         let _ = brain_platform::fs::remove(&state);
         return Ok(());
     }
-    let (name, folder) = match chosen() {
+    let (name, folder) = match chosen(dirs) {
         Ok(chosen) => chosen,
         Err(said) => {
             let _ = brain_platform::fs::remove(&state);
@@ -217,7 +228,7 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
 /// What came of the windows: the notes folder it speaks of, if any, and what to say.
 fn ask_and_set_up(dirs: &Dirs, name: &str, folder: &Path, state: &Path) -> (String, String) {
     let text = format!(
-        "brain will be set up for {name}, with a new notes folder at {}, and runs in the \
+        "brain will be set up for {name}, with its notes folder at {}, and runs in the \
          background from then on.",
         folder.display()
     );
@@ -374,14 +385,9 @@ pub fn run_installer(dirs: &Dirs) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Opens `page`, a fixed address; one that does not open changes nothing. A debug build runs the
-/// program `BRAIN_OPEN` names instead, so no test opens a browser.
+/// Opens `page`, a fixed address; one that does not open changes nothing.
 fn open_page(page: &str) {
-    let instead = cfg!(debug_assertions)
-        .then(|| std::env::var_os("BRAIN_OPEN"))
-        .flatten()
-        .map(PathBuf::from);
-    let _ = brain_platform::editor::open_page(instead.as_deref(), page);
+    let _ = brain_platform::editor::open_page(page);
 }
 
 #[cfg(test)]
@@ -390,6 +396,21 @@ mod tests {
 
     #[test]
     fn keep_on_is_the_default_button() {
+        // As a real Mac runs it: the script, and its words from a file.
+        let (args, words) = dialog::osascript_command(&COUNTS).unwrap();
+        assert!(
+            args[1].contains("default button (item 3 of argv)"),
+            "{}",
+            args[1]
+        );
+        assert!(
+            args[1].contains("cancel button (item 4 of argv)"),
+            "{}",
+            args[1]
+        );
+        let words = std::fs::read_to_string(words.path()).unwrap();
+        let keep = words.find("Keep on").unwrap();
+        assert!(words[keep..].contains("Turn off"), "{words}");
         let args = dialog::osascript_args(&COUNTS).unwrap();
         assert!(
             args[1].contains("default button (item 3 of argv)"),
@@ -402,5 +423,14 @@ mod tests {
             args[1]
         );
         assert_eq!(&args[4..], ["Keep on", "Turn off"]);
+    }
+
+    /// The window shows plain text: a backtick would show as one.
+    #[test]
+    fn the_counts_window_holds_no_backtick() {
+        let Ask::ConfirmYesDefault { text, .. } = COUNTS else {
+            unreachable!()
+        };
+        assert!(!text.contains('`'), "{text}");
     }
 }
