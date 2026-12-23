@@ -38,12 +38,14 @@ use crate::config::Config;
 use crate::held_watch::Held;
 use crate::import::wait_at_gate;
 use crate::import::{self, Archive, Followed, Written};
+use crate::login;
 use crate::memory_trim::Trimmer;
 use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
 use crate::{gaps, hours_bridge, hours_cmd, plugin, scheduled, slips, usage};
+use brain_platform::service::Item;
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -494,6 +496,10 @@ fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Optio
             version,
         ),
     };
+    // The daemon replaces itself; the tray is another process, still running the old release.
+    if matches!(installed, Ok(Some(_))) {
+        login::restart_after_update(&[Item::Tray], std::io::stderr());
+    }
     installed
         .map_err(|e| {
             eprintln!("{}", terminal(&format!("update failed: {e:#}")));
