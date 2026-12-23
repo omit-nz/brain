@@ -2112,8 +2112,12 @@ mod tests {
         let r = Reindexed::default();
         let said = ear.miss(root, &[], &r, start);
         assert!(said.contains("last received a report"), "{said}");
+        // A time still to come, so the reopening shows as an earlier one.
+        let later = start + Duration::from_secs(30);
+        ear.opened = later;
         watch.close();
         assert!(!ear.ensure(&mut watch, open));
+        assert!(ear.opened < later, "opened when the new watch was");
         let said = ear.miss(root, &[], &r, start);
         assert!(said.contains("had received nothing in the"), "{said}");
     }
