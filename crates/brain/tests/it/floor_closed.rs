@@ -796,7 +796,6 @@ fn status_names_nothing_under_a_floor_to_a_caller_below_it() {
 }
 
 /// What `share` answers over MCP starts with the last window's failure, which may name a folder.
-#[cfg(target_os = "macos")]
 #[test]
 fn the_share_tool_says_no_name_from_the_last_window_to_a_caller_below() {
     let h = firm();
@@ -811,7 +810,9 @@ fn the_share_tool_says_no_name_from_the_last_window_to_a_caller_below() {
             .join(brain_index::files::DAEMON_LOCK),
     )
     .unwrap();
-    let mut m = unplaced(&h);
+    // A stand-in for the window, which nothing here opens, so `share` answers on every platform.
+    let mut m = Mcp::through(&h, "other", &[("BRAIN_TEST_DIALOG", "none")], &[]);
+    m.text("room_list", json!({}));
     let (reply, err) = m.text("share", json!({"folder": "suppliers"}));
     assert!(!err, "{reply}");
     assert!(

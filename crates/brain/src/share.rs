@@ -182,7 +182,7 @@ pub fn ask(
         bail!("{typed:?} is under a floor, which is never shared");
     }
     ensure!(
-        dialog::supported(),
+        dialog::can_ask(),
         "windows are macOS only at first, so nothing can be shared here yet"
     );
     if !daemon::running(dirs) {
