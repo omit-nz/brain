@@ -1110,3 +1110,33 @@ fn held_post_keeps_replaces_and_old_held_file_still_parses() {
     let shown = ok(&h, &["room", "read"]);
     assert!(shown.contains(&format!("overtaken by {id}")), "{shown}");
 }
+
+/// Its id is minted when it is held, before that of a post made while it waits.
+#[test]
+fn a_held_post_overtakes_a_replacement_posted_while_it_waited() {
+    let h = home();
+    let out = ok(&h, &["room", "post", "plan one", "--as", "ana"]);
+    let old = out.lines().next().unwrap();
+    let id = hold(&h, "plan three", T1, &["--replaces", old]);
+    let two = ["room", "post", "plan two", "--as", "ana", "--replaces", old];
+    ok_in(&h, UTC, "2026-11-26T08:30:00Z", &two);
+    let mut d = daemon_at(&h, DUE, &[]);
+    wait_for_post(&h, &d, "squads", "plan three");
+    d.kill();
+    let shown = ok(&h, &["room", "read"]);
+    assert!(shown.contains(&format!("overtaken by {id}")), "{shown}");
+    h.run(&["index"]);
+    let found = h.json(&["search", "--json", "--rooms", "plan one"]);
+    let hits = found["hits"].as_array().unwrap();
+    let path = |word: &str| {
+        let hit = hits
+            .iter()
+            .find(|x| x["path"].as_str().unwrap().contains(word));
+        hit.unwrap_or_else(|| panic!("{found}"))
+    };
+    assert_eq!(
+        path("plan-one")["overtaken_by"],
+        path("plan-three")["path"],
+        "{found}"
+    );
+}

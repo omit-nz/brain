@@ -13,8 +13,8 @@ use anyhow::Context;
 use brain_index::{Named, overtakers};
 pub(crate) use brain_note::SLIP_OF;
 use brain_note::{
-    COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, SUPERSEDES, Split, Vault, posted_day, rel_key,
-    supersedes_of, text_of,
+    COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, SUPERSEDES, Split, Vault, posted_at, posted_day,
+    rel_key, supersedes_of, text_of,
 };
 use brain_platform::fs::{
     Lock, Privacy, create_dir_private, create_new, is_folder, is_link, write_atomic,
@@ -258,16 +258,19 @@ pub fn post(
     Ok(posted)
 }
 
-/// The id `replaces` names, as brain writes one, which a post in `room` must have.
+/// The id `replaces` names, as brain writes one, which a post in `room` must have. The post's own
+/// is matched in any case but no other spelling, as `mark_overtaken` will match it.
 pub(crate) fn replaced(vault: &Vault, room: &str, replaces: &str) -> anyhow::Result<String> {
     let id = uuid::Uuid::parse_str(replaces)
         .map_err(|_| anyhow::anyhow!("{replaces:?} is not a post's id"))?;
+    let id = id.to_string();
     let held = post_names(vault, room)?
         .iter()
+        .rev()
         .filter_map(|file| read_post(vault, room, file).ok())
-        .any(|m| uuid::Uuid::parse_str(&m.id) == Ok(id));
+        .any(|m| m.id.eq_ignore_ascii_case(&id));
     anyhow::ensure!(held, "no post in {room} has the id {id}");
-    Ok(id.to_string())
+    Ok(id)
 }
 
 /// Where the copy of a post in `room` goes for a reader with `readings`: the room it read last,
@@ -508,6 +511,12 @@ thread_local! {
     pub(crate) static LISTINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Posts read on this thread, so a test can count them.
+    static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The post file names in `room`, in posting order: plain `.md` files not starting with `.`, so
 /// a writer's temporary file is never read half written, and holding no control character, so
 /// each is one line of a seen set. A missing room holds none.
@@ -579,8 +588,7 @@ pub struct Message {
     pub scheduled_id: Option<String>,
     /// What the post says it supersedes, as written, one name to a line.
     pub supersedes: Option<String>,
-    /// The id of the listed post that supersedes this one, or its path when it has none. Only
-    /// `read_last` looks.
+    /// The id of the post on the same page that supersedes this one, or its path when it has none.
     pub overtaken_by: Option<String>,
 }
 
@@ -620,6 +628,8 @@ pub const READ_DEFAULT: usize = 10;
 /// A post as its frontmatter says; one written without frontmatter (by hand, in a notes app) is
 /// its text, its time read from its file name and its title its first line.
 fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
+    #[cfg(test)]
+    READS.with(|n| n.set(n.get() + 1));
     let text = vault
         .read(&folder(room).join(file))
         .map_err(|why| why.describe())?;
@@ -787,7 +797,7 @@ pub(crate) fn peek_new(
 }
 
 /// The posts among `names` that `skip` does not name and `keep` wants, oldest first, at most
-/// `PAGE`.
+/// `PAGE`, each marked with the one of them that supersedes it.
 fn page_of(
     vault: &Vault,
     room: &str,
@@ -807,6 +817,7 @@ fn page_of(
         .collect();
     let more = posts.len().saturating_sub(PAGE);
     posts.truncate(PAGE);
+    mark_overtaken(&mut posts);
     Page { posts, more }
 }
 
@@ -958,18 +969,6 @@ pub struct RoomInfo {
     /// How many posts it holds and the newest one's time (RFC 3339, read from its file name),
     /// or why its folder cannot be read.
     pub posts: Result<(usize, Option<String>), String>,
-}
-
-/// When a post named `20261126T080000Z-...` was posted.
-pub(crate) fn posted_at(file: &str) -> Option<Timestamp> {
-    let t = file.get(..16)?;
-    let zoned = jiff::fmt::strtime::parse("%Y%m%dT%H%M%SZ", t)
-        .ok()?
-        .to_datetime()
-        .ok()?
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .ok()?;
-    Some(zoned.timestamp())
 }
 
 /// `20261126T080000Z-...` as `2026-11-26T08:00:00Z`.
@@ -1252,6 +1251,20 @@ mod tests {
             authors(&v, data.path(), "me", only_y),
             (vec!["y".to_string()], 0)
         );
+    }
+
+    /// What is replaced is most often recent, and a room only grows.
+    #[test]
+    fn a_replaced_post_is_looked_for_from_the_newest() {
+        let (_d, v) = vault();
+        for i in 0..5 {
+            say(&v, "x", &format!("x {i}"));
+        }
+        let newest = post_names(&v, "r").unwrap().pop().unwrap();
+        let id = read_post(&v, "r", &newest).unwrap().id;
+        let before = READS.with(|n| n.get());
+        assert_eq!(replaced(&v, "r", &id).unwrap(), id);
+        assert_eq!(READS.with(|n| n.get()) - before, 1);
     }
 
     #[test]

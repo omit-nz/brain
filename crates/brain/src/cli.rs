@@ -428,7 +428,7 @@ enum RoomAction {
         #[arg(long, value_enum)]
         kind: Option<room::Kind>,
         /// The id of an earlier post in the room that this one replaces, as `room post` printed
-        /// it: `room read` then marks that post overtaken.
+        /// it: `room read` and `room new` then mark that post overtaken.
         #[arg(long, value_name = "ID")]
         replaces: Option<String>,
         /// Hold it and post it at this time instead: "YYYY-MM-DD HH:MM" in this computer's time

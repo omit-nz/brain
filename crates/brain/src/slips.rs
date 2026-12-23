@@ -65,7 +65,7 @@ pub fn due(
     let mut posts = Vec::new();
     for name in room::room_names(vault)? {
         for p in posts_in(vault, &name, from).into_iter().flatten() {
-            let Some(at) = room::posted_at(&p.file) else {
+            let Some(at) = brain_note::posted_at(&p.file) else {
                 continue;
             };
             if let Ok(m) = p.read {
@@ -183,7 +183,7 @@ pub(crate) fn asked_of(p: &room::Post, reader: &str) -> Option<((String, String)
     if ask.is_empty() || !asks::addressees(&m.body, "").contains(&owes) {
         return None;
     }
-    Some(((ask.clone(), owes), room::posted_at(&p.file)?))
+    Some(((ask.clone(), owes), brain_note::posted_at(&p.file)?))
 }
 
 /// Keeps the asks for `reader` among posts just shown to it.
@@ -375,7 +375,7 @@ pub fn report(
     if let Some(of) = found.3.copy_of.clone() {
         let asked_in = found.3.posted_in.clone().unwrap_or_default();
         room::check_room(&asked_in)?;
-        let at = room::posted_at(&found.1).unwrap_or(Timestamp::MIN);
+        let at = brain_note::posted_at(&found.1).unwrap_or(Timestamp::MIN);
         found = find(&asked_in, at, &|_, m| m.id == of)?.with_context(|| {
             format!(
                 "{} is a copy of {of}, which {asked_in} no longer holds",
@@ -386,7 +386,7 @@ pub fn report(
     let (asked_in, file, rel, m) = found;
     let owes = asks::name(r.owes);
     anyhow::ensure!(!owes.is_empty(), "{} names nobody", r.owes);
-    let asked_at = room::posted_at(&file).unwrap_or(now);
+    let asked_at = brain_note::posted_at(&file).unwrap_or(now);
     let slip = NewSlip {
         source,
         kind: REPORTED,
@@ -463,7 +463,7 @@ pub fn cases(
         let mut window = Vec::new();
         for name in room::room_names(vault)? {
             for p in posts_in(vault, &name, s.asked_at).into_iter().flatten() {
-                let at = room::posted_at(&p.file);
+                let at = brain_note::posted_at(&p.file);
                 if let Ok(m) = p.read
                     && at.is_some_and(|t| t <= s.at)
                 {

@@ -1806,6 +1806,63 @@ const ONE: &str = "0195f2e0-0000-7000-8000-000000000001";
 const TWO: &str = "0195f2e0-0000-7000-8000-000000000002";
 const THREE: &str = "0195f2e0-0000-7000-8000-000000000003";
 
+/// The mark matches ids as brain writes them, in any case: a post it cannot match is refused, not
+/// taken and never marked.
+#[test]
+fn replaces_takes_only_an_id_the_mark_will_match() {
+    let h = home();
+    let bare = ONE.replace('-', "");
+    for id in [
+        bare.clone(),
+        format!("\"{{{ONE}}}\""),
+        format!("urn:uuid:{ONE}"),
+    ] {
+        put_plan(&h, 26, 0, "one", &format!("id: {id}\n"));
+        for given in [ONE, &bare] {
+            let said = refused(&h, &["post", "plan two", "--replaces", given]);
+            assert!(said.contains(&format!("the id {ONE}")), "{id}: {said}");
+        }
+    }
+    assert_eq!(in_room(&h, "squads").len(), 1);
+    put_plan(&h, 26, 0, "one", &format!("id: {}\n", ONE.to_uppercase()));
+    let b = post_id(
+        &h,
+        "2026-11-26T12:01:00Z",
+        &["plan two", "--replaces", &bare],
+    );
+    let shown = room(&h, T, &["read"]);
+    assert!(
+        shown.contains(&format!("  one\n  overtaken by {b}\n")),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_post_and_its_replacement_new_together_are_marked_as_read_marks_them() {
+    let h = home();
+    let a = post_id(&h, T, &["plan one", "--as", "ana"]);
+    room(&h, T, &["new", "--as", "early"]);
+    let b = post_id(&h, T1, &["plan two", "--as", "ana", "--replaces", &a]);
+    let new = room(&h, T1, &["new", "--as", "bo"]);
+    assert!(
+        new.contains(&format!("  plan one\n  overtaken by {b}\n")),
+        "{new}"
+    );
+    assert_eq!(new, room(&h, T1, &["read"]));
+    let mut m = super::mcp::Mcp::start(&h);
+    let (text, err) = m.text("room_new", serde_json::json!({"as": "cy"}));
+    assert!(!err, "{text}");
+    let mark = format!(" title=\"plan one\" overtaken_by=\"{b}\">plan one</post>");
+    assert!(text.contains(&mark), "{text}");
+    assert_eq!(text.matches("overtaken_by").count(), 1, "{text}");
+    // Shown the first post before there was a second, a reader is given the second unmarked.
+    let later = room(&h, T1, &["new", "--as", "early"]);
+    assert!(
+        later.contains("plan two") && !later.contains("overtaken"),
+        "{later}"
+    );
+}
+
 #[test]
 fn a_listed_supersedes_marks_each() {
     let h = home();

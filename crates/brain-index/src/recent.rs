@@ -111,10 +111,11 @@ pub struct Named {
 }
 
 impl Named {
-    /// When the note was written, then its v7 id for two of one millisecond. brain's id says when
-    /// it was minted, which a copy or a move leaves alone (an import mints one as it copies); a
-    /// note without one has its file's time.
-    fn written(&self) -> (i64, Option<uuid::Uuid>) {
+    /// The second the note was written, then the millisecond, then its v7 id for two of one
+    /// millisecond. brain's id says when it was minted, which a copy or a move leaves alone (an
+    /// import mints one as it copies); a note without one has its file's time. A room post's file
+    /// name gives its second instead: one held for a time has its id from when it was held.
+    fn written(&self) -> (i64, i64, Option<uuid::Uuid>) {
         let minted = self
             .id
             .as_deref()
@@ -125,7 +126,14 @@ impl Named {
                 let ms = secs as i64 * 1_000 + i64::from(nanos) / 1_000_000;
                 Some((ms, Some(id)))
             });
-        minted.unwrap_or((self.file_ns / 1_000_000, None))
+        let (ms, id) = minted.unwrap_or((self.file_ns / 1_000_000, None));
+        let path = Path::new(&self.path);
+        let posted = path
+            .file_name()
+            .filter(|_| brain_note::is_post(path))
+            .and_then(|file| brain_note::posted_at(&file.to_string_lossy()))
+            .map(|at| at.as_second());
+        (posted.unwrap_or(ms.div_euclid(1_000)), ms, id)
     }
 }
 
@@ -253,7 +261,7 @@ fn declarations(notes: &[Named]) -> HashMap<(usize, usize), bool> {
 }
 
 /// Of one day's notes the later written wins, then by path.
-fn rank(n: &Named) -> (Option<Date>, (i64, Option<uuid::Uuid>), &str) {
+fn rank(n: &Named) -> (Option<Date>, (i64, i64, Option<uuid::Uuid>), &str) {
     (n.said, n.written(), &n.path)
 }
 

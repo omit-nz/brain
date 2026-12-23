@@ -127,6 +127,18 @@ pub fn posted_day(posted: &str) -> Option<jiff::civil::Date> {
     Some(at.to_zoned(TimeZone::system()).date())
 }
 
+/// When a post in a file named `20261126T080000Z-...` was posted.
+pub fn posted_at(file: &str) -> Option<jiff::Timestamp> {
+    let t = file.get(..16)?;
+    let zoned = jiff::fmt::strtime::parse("%Y%m%dT%H%M%SZ", t)
+        .ok()?
+        .to_datetime()
+        .ok()?
+        .to_zoned(TimeZone::UTC)
+        .ok()?;
+    Some(zoned.timestamp())
+}
+
 /// A vault path as stored and printed everywhere: components joined with `/` on every platform.
 pub fn rel_key(rel: &Path) -> String {
     rel.components()
