@@ -824,7 +824,9 @@ fn a_watch_error_does_not_stand_for_a_heard_save() {
         ],
     );
     d.wait_for_passes(1);
-    h.put("n.md", &note_with_id(1, "a note about pelicans"));
+    // A pass that caught the note created and not yet written would be a miss of its own, with an
+    // error of its own.
+    put_whole(&h, "n.md", note_with_id(1, "a note about pelicans"));
     wait_for_notes(&h, &d, 1);
     until(
         "the watch to be opened again",
