@@ -88,7 +88,8 @@ rm -rf "$home"
 # shellcheck disable=SC2016
 for line in 'export PATH="$PATH:$HOME/.local/bin"' 'PATH=~/.local/bin:$PATH' 'export PATH=$PATH:~/.local/bin' \
   'export PATH="$HOME/.local/bin/:$PATH"' 'export PATH="$PATH:${HOME}/.local/bin" # mine' \
-  'export PATH="$HOME"/.local/bin:$PATH' 'export PATH=/opt/x:"$HOME/.local/bin":$PATH'; do
+  'export PATH="$HOME"/.local/bin:$PATH' 'export PATH=/opt/x:"$HOME/.local/bin":$PATH' \
+  'PATH=$PATH:~/.local/bin; export PATH' 'PATH="$PATH:$HOME/.local/bin/"; export PATH'; do
   home=$(mktemp -d)
   printf '%s\n' "$line" >"$home/.zprofile"
   run
@@ -124,7 +125,10 @@ for line in 'export PATH="$PATH:$HOME/.local/binaries"' 'export PATH="$PATH:$HOM
   'export PATH="$PATH:/usr/.local/bin"' 'export PATH="$PATH:/x$HOME/.local/bin"' 'PATH=~other/.local/bin:$PATH' \
   'export PATH="$PATH:$HOMEBREW/.local/bin"' 'export PATH="$PATH:$OTHER/.local/bin"' \
   'export PATH="$PATH:/Users/other/.local/bin"' 'export PATH="~/.local/bin:$PATH"' \
-  "PATH='\$HOME/.local/bin':\$PATH"; do
+  "PATH='\$HOME/.local/bin':\$PATH" 'export PATH="$PATH:$HOME/.local/bin+old"' \
+  'export PATH="$HOME/.local/bin~:$PATH"' 'export PATH="$HOME/.local/bin@2:$PATH"' \
+  'export PATH="$HOME/.local/bin,x:$PATH"' 'export PATH="$HOME/.local/bin"/tools:$PATH' \
+  'export PATH="$HOME/.local/bin"-old:$PATH'; do
   home=$(mktemp -d)
   printf '%s\n' "$line" >"$home/.zprofile"
   run

@@ -16,7 +16,8 @@ path_line='export PATH="$HOME/.local/bin:$PATH" # added by brain.pkg'
 # quotes, $HOME or ${HOME} outside single ones, or the home's own path. Not a longer name, another
 # folder's .local/bin, a comment or a later command.
 sets='^[[:space:]]*(export[[:space:]]+)?PATH='
-ends='/\.local/bin/?([^[:alnum:]_./-]|$)'
+# The entry ends at a closing quote or not, then a colon, a semicolon, a space or the line's end.
+ends='/\.local/bin/?["'"'"']?([:;[:space:]]|$)'
 home=$(printf '%s' "${HOME%/}" | LC_ALL=C sed 's/[][\.*^$+?(){}|]/\\&/g')
 # shellcheck disable=SC2016
 tilde="$sets([^#;&|\"']*:)?~$ends"
