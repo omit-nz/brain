@@ -61,17 +61,24 @@ const CARD_MARKS: &[char] = &['-', '.'];
 
 const QUOTES: &[(char, char)] = &[('"', '"'), ('\'', '\''), ('“', '”'), ('‘', '’')];
 
+/// Whether `scrub_title` hides this title whole because an address in it is glued to text before
+/// it. It keeps no count: a caller that counts such titles calls this, and keeps only the number.
+pub fn glued_address(s: &str) -> bool {
+    find_urls(s).is_none()
+}
+
 /// A window title with what reads as a secret, a card number or a one-time code replaced by a
 /// label, and each address in it cut as `scrub_url` cuts one. The title is read whole, its
-/// addresses blanked, so a word before an address still names a code after it.
+/// addresses blanked, so a word before an address still names a code after it. A title with an
+/// address glued to text before it is hidden whole.
 pub fn scrub_title(s: &str) -> String {
-    let urls = find_urls(s);
+    let Some(urls) = find_urls(s) else {
+        return SECRET.to_string();
+    };
     // The title is scanned as it is too: a key's armour holds a space, so no address holds it,
-    // and a token glued to an address is split by the blanking. Both blankings are read, and
-    // what either finds is hidden.
+    // and a token glued to an address is split by the blanking.
     let mut found = scan(s);
-    scan_text(&blanked(s, &urls, true), &mut found);
-    scan_text(&blanked(s, &urls, false), &mut found);
+    scan_text(&blanked(s, &urls), &mut found);
     let mut spans: Vec<(Range<usize>, String)> = found
         .iter()
         .map(|(r, label)| (r.clone(), label.to_string()))
@@ -83,16 +90,9 @@ pub fn scrub_title(s: &str) -> String {
             .iter()
             .any(|(r, _)| u.contains(&r.start) && r.end > u.end)
     };
-    spans.extend(urls.into_iter().map(|u| {
-        // What `@` or `/` glues to a scheme goes with it, a secret if it changes the read.
-        let glued = &s[..u.start];
-        let from = glued.strip_suffix(['@', '/']).map_or(u.start, |head| {
-            head.trim_end_matches(|c: char| !c.is_whitespace()).len()
-        });
-        match scrub_url(&s[from..u.end]) {
-            r if r == scrub_url(&s[u.clone()]) && !crossed(&u) => (from..u.end, r),
-            _ => (from..u.end, SECRET.into()),
-        }
+    spans.extend(urls.into_iter().map(|u| match crossed(&u) {
+        true => (u, SECRET.into()),
+        false => (u.clone(), scrub_url(&s[u])),
     }));
     // The sort is stable: of two equal spans the scan's label, pushed first, stands over the address.
     spans.sort_by_key(|(r, _)| (r.start, Reverse(r.end)));

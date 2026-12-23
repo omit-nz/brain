@@ -4,4 +4,4 @@
 
 mod scrub;
 
-pub use scrub::{scrub_title, scrub_url};
+pub use scrub::{glued_address, scrub_title, scrub_url};

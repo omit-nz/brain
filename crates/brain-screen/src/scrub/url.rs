@@ -225,39 +225,46 @@ fn scheme_char(c: char) -> bool {
 }
 
 /// The title with each address blanked, with a byte that is neither a space nor a word so a value
-/// that was an address still ends where the address did. With `from_scheme` a `://` address is
-/// blanked from its last scheme word, so a name glued before it, `password:` in
-/// `x/password:https://`, is still read by the scan, whose span then crosses the address and
-/// hides it; a page shows its head too, but its range is hidden whole. Without it each address
-/// goes whole, so its head cannot push a code's word out of reach.
-pub(super) fn blanked(s: &str, urls: &[Range<usize>], from_scheme: bool) -> String {
+/// that was an address still ends where the address did.
+pub(super) fn blanked(s: &str, urls: &[Range<usize>]) -> String {
     let mut out = s.to_string();
     for url in urls {
-        let from = match s[url.clone()].find("://") {
-            Some(i) if from_scheme => s[..url.start + i].trim_end_matches(scheme_char).len(),
-            _ => url.start,
-        };
-        out.replace_range(from..url.end, &BLANK.to_string().repeat(url.end - from));
+        out.replace_range(url.clone(), &BLANK.to_string().repeat(url.len()));
     }
     out
 }
 
-pub(super) fn find_urls(s: &str) -> Vec<Range<usize>> {
+/// Schemes a word glued before reads into, as `see` does in `seehttps://`.
+const SCHEMES: &[&str] = &[
+    "http", "https", "ftp", "sftp", "ssh", "ws", "wss", "file", "git",
+];
+
+/// Whether an address may start here: at the start of the title, or after a space, with only
+/// opening brackets and quotes between, and its scheme word not a word run into a scheme.
+fn free_start(s: &str, start: usize) -> bool {
+    let word = s[start..]
+        .split("://")
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let run_in = SCHEMES.iter().any(|k| {
+        word.strip_suffix(k)
+            .is_some_and(|w| w.ends_with(|c: char| c.is_ascii_alphanumeric()))
+            && !SCHEMES.contains(&word.as_str())
+    });
+    let head = s[..start].trim_end_matches(|c| "([{<\"'“‘«".contains(c));
+    !run_in && (head.is_empty() || head.ends_with(char::is_whitespace))
+}
+
+/// The addresses in a title, or none when any is glued to text before it, as `password:https://`,
+/// `admin:pw@jdbc:postgresql://` or `a/data:,x` are: then the title is hidden whole, whatever the
+/// glued text holds, so `view-source:` and `URL:` titles go too, an accepted cost.
+pub(super) fn find_urls(s: &str) -> Option<Vec<Range<usize>>> {
     let mut urls = Vec::new();
     let mut at = 0;
     while let Some(i) = s[at..].find("://") {
         let sep = at + i;
-        // A compound scheme, `jdbc:postgresql` or `my_app`, is walked back through whole only when
-        // userinfo is glued before it: else `password:https://` would lose the name to the address.
-        let plain = s[..sep].trim_end_matches(scheme_char).len();
-        let whole = s[..sep]
-            .trim_end_matches(|c| scheme_char(c) || c == ':' || c == '_')
-            .len();
-        let start = if s[..whole].ends_with(['@', '/']) {
-            whole
-        } else {
-            plain
-        };
+        let start = s[..sep].trim_end_matches(scheme_char).len();
         let host = sep + 3 + userinfo_at(&s[sep + 3..]).map_or(0, |k| k + 1);
         let stop = url_stop(s, host);
         // Userinfo right before an address is left to it, which takes it as glued, so a value
@@ -281,6 +288,9 @@ pub(super) fn find_urls(s: &str) -> Vec<Range<usize>> {
         let end = start + url.len();
         // A `://` that is no address is read past, not the token it is in; userinfo can make one.
         if (start < sep || s[..sep].ends_with('@') || userinfo) && end > sep + 3 {
+            if !free_start(s, start) {
+                return None;
+            }
             urls.push(start..end);
         } else {
             at = sep + 3;
@@ -305,11 +315,14 @@ pub(super) fn find_urls(s: &str) -> Vec<Range<usize>> {
                     && (rest.contains(['(', ';', '=']) || word.contains(['.', '%', '`']))
             };
             if page && starts_word(s.as_bytes(), i) {
+                if !free_start(s, i) {
+                    return None;
+                }
                 urls.push(i..line_end);
             }
         }
     }
-    urls
+    Some(urls)
 }
 
 /// Whether the line after `data:` reads as a page: a media type such as `text/plain`, then any
