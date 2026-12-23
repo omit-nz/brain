@@ -27,7 +27,10 @@ climbs='https?://github[.]com/[^?#]*(/|\\|%2f|%5c)(\\?[.]|%2e){2}($|[^0-9a-z.])'
 attached='(^|[^\])\[[[:alnum:]._+-]*\]\(https://github[.]com/user-attachments/files/[[:alnum:]._%/+-]*\)'
 
 # targets: prints each markdown or html target that leaves the page, read to its own delimiter, with
-# the spaces in it closed up. One too long to read whole is marked, so that it is not allowed.
+# the spaces in it closed up; each source of a srcset is one. A character reference or a backslash
+# before the first ? or # makes a target read another way than it is written. Such a target, or one
+# too long to read whole, is marked, so that it is not allowed. A drive path, or one backslash before
+# a letter or digit as in \n, cannot leave the site and is not marked for it.
 targets() {
   awk '{
     gsub(/(\]\(|\]:|([Hh][Rr][Ee][Ff]|[Ss][Rr][Cc]([Ss][Ee][Tt])?)[[:space:]]*=)/, "&\001")
@@ -45,9 +48,17 @@ targets() {
         if (stop) { t = substr(t, 1, stop - 1); cut = 0 }
         sub(/^[[:space:]]+/, "", t)
       } else if (match(t, /[[:space:]]/)) { t = substr(t, 1, RSTART - 1); cut = 0 }
-      if (t ~ /^(\/\/+[^\/[:space:]#?*!]|[Hh][Tt][Tt][Pp][Ss]?:[^[:space:]:])/) {
-        gsub(/[[:space:]]/, "", t)
-        print (cut ? "cut:" : "") t
+      m = 1
+      source[1] = t
+      if (part[i] ~ /[Ss][Ee][Tt][[:space:]]*=$/) m = split(t, source, ",")
+      for (j = 1; j <= m; j++) {
+        u = source[j]
+        sub(/^[[:space:]]+/, "", u)
+        odd = u ~ /^[^?#]*(\\|&(#|[A-Za-z][A-Za-z0-9]*;))/ && u !~ /^([A-Za-z]:\\|\\[A-Za-z0-9])/
+        if (odd || u ~ /^(\/\/+[^\/[:space:]#?*!]|[Hh][Tt][Tt][Pp][Ss]?:[^[:space:]:])/) {
+          gsub(/[[:space:]]/, "", u)
+          print (cut || odd ? "no:" : "") u
+        }
       }
     }
   }'
@@ -56,20 +67,23 @@ targets() {
 # links <jq path>: prints each link in the text there that is not allowed, one to a line, without
 # the punctuation after it.
 links() {
-  text=$(field "$1" | tr '\n' ' ')
+  # A blockquote marker is not text, so a target on the next quoted line follows its opener.
+  text=$(field "$1" | sed -E 's/^([[:space:]]*>)+//' | tr '\n' ' ')
   urls=$(
     # Each URL on a line of its own, so none rides inside an allowed one.
     printf '%s\n' "$text" | awk '{ gsub(/[Hh][Tt][Tt][Pp][Ss]?:\/\//, "\n&"); print }' |
       grep -oiE 'https?://[^[:space:]<]*' || :
     # And each github.com one whole, so a URL inside its path does not cut off a climb.
     printf '%s\n' "$text" | grep -oiE 'https?://github[.]com/[^[:space:]<]*' || :
+    # An autolink needs no slashes after its scheme. A :: there is a path in code.
+    printf '%s\n' "$text" | grep -oiE '<https?:[^[:space:]<>:][^[:space:]<>]*' | sed 's/^<//'
     printf '%s\n' "$text" | targets
   )
   {
     printf '%s' "$urls" | grep -viE "$allowed"
     printf '%s' "$urls" | grep -iE "$climbs"
     printf '%s\n' "$text" | sed -E "s#$attached#\1 #g" |
-      grep -oiE '(^|[^[:alnum:].-])www[.][[:alnum:]-]+[.][[:alnum:]][^[:space:]<]*' | sed 's/^[^Ww]*//'
+      grep -oiE '(^|[^[:alnum:].-])www[.][^[:space:]</\]+[.][^[:space:][:punct:]][^[:space:]<]*' | sed 's/^[^Ww]*//'
   } | sed "s/$end//"
 }
 

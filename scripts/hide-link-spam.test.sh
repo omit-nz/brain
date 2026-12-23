@@ -214,6 +214,52 @@ out "escaped dots in a markdown target" "[x]($repo/issues/\\.\\./\\.\\./x)" hide
 out "backslashes in an href" "<a href=\"$repo/issues/x\\..\\..\">x</a>" hide
 out "a climb after a space in an href" "<a href=\"$repo/issues/a b/../../../../cy\">x</a>" hide
 
+# What a browser may read another way than it is written is not allowed in a target.
+out "a slash as a number" '[x](&#47;&#47;example.com)' hide
+out "a colon as a number" '[x](https&#58;//example.com)' hide
+out "a letter as a number" '[x](h&#116;tps://example.com)' hide
+out "escaped slashes" '[x](\/\/example.com)' hide
+out "a number in an href" '<a href="&#47;&#47;example.com">x</a>' hide
+out "a named slash in an href" '<a href="&sol;&sol;example.com">x</a>' hide
+out "a backslash after a slash" '<a href="/\example.com">x</a>' hide
+out "two backslashes" '<a href="\\example.com">x</a>' hide
+out "a drive letter later in a target" '<a href="&#47;&#47;example.com/C:\x">x</a>' hide
+
+out "an autolink with no slashes" '<http:example.com>' hide
+out "an autolink with one slash" '<http:/example.com>' hide
+out "an https autolink in capitals with one slash" '<HTTPS:/example.com>' hide
+out "a Rust generic" 'got Vec<http::HeaderValue> and Option<https::Client>' keep
+
+out "a quoted target on the next line" "$(printf '%s\n' '> [x](' '> //example.com)')" hide
+out "a quoted reference on the next line" "$(printf '%s\n' '> [x]:' '> //example.com' '>' '> [x]')" hide
+out "a nested quote" "$(printf '%s\n' ' > >[x](' ' > >//example.com)')" hide
+
+out "dots as numbers that climb" "[x]($repo/issues/&#46;&#46;/&#46;&#46;/&#46;&#46;/cy/x)" hide
+out "dots as numbers to a raw file" "[x]($repo/issues/&#46;&#46;/raw/1a2b/setup.exe)" hide
+out "named dots in an href" "<a href=\"$repo/issues/&period;&period;/raw/1a2b/x\">x</a>" hide
+
+out "a www. host with an underscore" 'www.a_b.example.com' hide
+out "a www. host that is not ASCII" 'www.bücher.example' hide
+out "a www. name that ends a sentence" '(the host is not www.ana.)' keep
+out "a www. host under a domain that is not ASCII" 'www.example.рф' hide
+out "a folder named like a www. host" 'read /srv/www.d/site.conf and C:\sites\www.old\web.config' keep
+
+out "a second source in a source set" '<img srcset="a.png 1x, //example.com/b.png 2x">' hide
+out "a number in a second source" '<img srcset="a.png 1x, &#47;&#47;example.com/b.png 2x">' hide
+out "a source set of screenshots" "<img srcset=\"$assets 1x, $assets-4e 2x\">" keep
+out "a comma in a target that is no source set" '[x](http://localhost/a,//b)' keep
+
+out "a Windows path in prose" 'it fails on C:\Users\ana\notes\log.txt and \\ana\share' keep
+# shellcheck disable=SC2016 # The backticks are markdown.
+out "a Windows path in code" 'run `dir C:\Users\ana` then `printf "a\n"`' keep
+out "character references in prose" 'ana &amp; bo type &lt;br&gt; and &#47; in a note' keep
+# shellcheck disable=SC2016 # The backticks are markdown.
+out "character references in code" 'the note holds `&#47;&#47;` and `a &amp;&amp; b`' keep
+out "a Windows path after a colon" '[error]: C:\Users\ana\log.txt not found' keep
+out "a string escape after a colon" 'print("[%s]:\n" % name)' keep
+out "a Windows path in a source variable" 'const src = "C:\\Users\\ana"; then it stops' keep
+out "a character reference after the path" '[x](http://localhost/?a=1&amp;b=2) [y](docs/traces.md#a&#46;b)' keep
+
 check "an edit that adds a link" NONE read "$link" hide User 'thanks ana'
 check "an edit of a comment already unhidden" NONE read "- [x] done, $link" keep User "- [ ] done, $link"
 check "an edit that adds a link to a screenshot" NONE read "$link" hide User "![i]($assets)"
