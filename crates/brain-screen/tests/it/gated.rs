@@ -229,6 +229,9 @@ const ROWS: &[(&str, W, &[N], Gated)] = &[
     // An Old Korean letter is Hangul too: a name that ends in one ends where another script starts.
     ("r13", Title("키위\u{119e}v2 - Editor"), &[("client", "k", &["키위\u{119e}"])], G),
     ("r13", Title("키위\u{a965}v2 - Editor"), &[("client", "k", &["키위\u{a965}"])], G),
+    ("r14", Title("키위\u{d7cb}v2 - Editor"), &[("client", "k", &["키위\u{d7cb}"])], G),
+    // A stored key with `..` in it names no folder, whether or not it resolves.
+    ("r14", Title("Plan - Made Up"), &[("raw", "clients/..", &[])], Gated::Unreadable),
 ];
 
 #[test]

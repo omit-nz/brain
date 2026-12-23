@@ -203,17 +203,24 @@ impl Rules {
 
 /// What a folder key holds by: its path when it is a full one, and the name a title gives it,
 /// the last part that is one, or a root as written. `None` for a key with no name, which would
-/// hold nothing, or a path with no comparable form: silently either way.
+/// hold nothing, or with a `..` part, or a path with no comparable form: silently each way.
 pub(crate) fn folder_holds(key: &str) -> Option<(Option<String>, &str)> {
     let folder = unstarred(key);
     let path = match Path::new(folder).is_absolute() {
         true => Some(normalise(Path::new(folder))?),
         false => None,
     };
-    let named = |part: &&str| !matches!(as_written(part.trim()).as_str(), "" | ".");
-    let root = || Path::new(folder).has_root().then_some(folder);
-    let name = folder.rsplit(['/', '\\']).find(named).or_else(root)?;
-    Some((path, name))
+    let mut last = None;
+    for part in folder.split(['/', '\\']) {
+        match as_written(part.trim()).as_str() {
+            // Only the disk says which folder it is, and a stored one stops loading once it goes.
+            ".." => return None,
+            "" | "." => {}
+            _ => last = Some(part),
+        }
+    }
+    let root = Path::new(folder).has_root().then_some(folder);
+    Some((path, last.or(root)?))
 }
 
 /// `path` without the `/private` that macOS keeps `tmp`, `var` and `etc` under: resolving its
@@ -269,11 +276,11 @@ fn as_written(text: &str) -> String {
     norm::fold(text).replace(drawn, "")
 }
 
-/// A symbol a name is told apart by (`C++`, `C#`, `A+`, the drive `C:`), as the punctuation
-/// around a name is not.
+/// A symbol a name is told apart by (`C++`, `C#`, `A+`, `E!`, `5%`, a key cap, the drive `C:`),
+/// as the punctuation around a name is not.
 fn symbol(c: char) -> bool {
     use GeneralCategory::*;
-    matches!(c, '*' | '#' | ':')
+    matches!(c, '*' | '#' | ':' | '!' | '%' | '\u{20e3}')
         || matches!(
             get_general_category(c),
             MathSymbol | CurrencySymbol | ModifierSymbol | OtherSymbol
@@ -360,7 +367,9 @@ fn hangul_joined(folded: &str) -> String {
 /// Hangul or a script written without spaces, stays one.
 fn found_by(name: &str, words_of: &mut Vec<String>, marks: &mut Vec<String>) {
     let written = as_written(name.trim());
-    let bare = written.trim_matches(|c: char| is_sign(c) || !(c.is_alphanumeric() || symbol(c)));
+    // U+20E3 is a sign against a name, and what tells a key cap from its digit.
+    let around = |c| (is_sign(c) && c != '\u{20e3}') || !(c.is_alphanumeric() || symbol(c));
+    let bare = written.trim_matches(around);
     let lone = |w: &String| {
         let mut letters = w.trim().chars();
         let one = letters.next().filter(|_| letters.next().is_none());

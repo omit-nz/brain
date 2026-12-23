@@ -248,7 +248,7 @@ fn one_letter_with_a_symbol_is_no_word_in_another_alphabet() {
 
 #[test]
 fn a_letter_beside_any_symbol_is_held_as_written() {
-    for name in ["Z#", "Z$", "Z^", "Z°", "Z:"] {
+    for name in ["Z#", "Z$", "Z^", "Z°", "Z:", "Z!", "Z%", "Z\u{20e3}"] {
         let row = || vec![never(Kind::Folder, name)];
         assert_eq!(titled(row(), "z.md - Editor"), None, "{name}");
         let title = format!("{name} - Files");

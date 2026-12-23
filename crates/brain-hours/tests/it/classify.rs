@@ -185,6 +185,16 @@ fn a_sign_in_a_name_is_found_in_a_title_that_types_it() {
         classify(&window, &two(), &Signals::default()),
         placed("a", None, Rule::Title)
     );
+    // A name kept with the sign is found where a title types its letters.
+    let marked = Directory {
+        clients: vec![client("k", "Kiwi™")],
+        projects: Vec::new(),
+    };
+    let window = seg(AppType::Other, "KiwiTM - plan", "", 0, 1);
+    assert_eq!(
+        classify(&window, &marked, &Signals::default()),
+        placed("k", None, Rule::Title)
+    );
 }
 
 #[test]

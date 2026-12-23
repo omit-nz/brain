@@ -291,15 +291,24 @@ fn set_never_rejects_a_folder_key_that_holds_nothing() {
         names: vec![],
     };
     let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("Archive/old")).unwrap();
     let gone = format!("{}/Gone/..", home.path().display());
-    let mut keys = vec![".", "./", "\u{200e}"];
-    // Windows resolves `..` under a missing folder.
-    if cfg!(unix) {
-        keys.push(&gone);
-    }
-    for key in keys {
-        assert!(o.store.set_never(&folder(key)).is_err(), "{key:?}");
-    }
+    // It resolves today, and would stop loading when `old` is removed.
+    let back = format!("{}/Archive/old/..", home.path().display());
+    let keys = [
+        ".",
+        "./",
+        "\u{200e}",
+        "clients/..",
+        "clients\\..",
+        "clients/..\u{200e}",
+        &gone,
+        &back,
+    ];
+    let taken: Vec<&str> = (keys.into_iter())
+        .filter(|key| o.store.set_never(&folder(key)).is_ok())
+        .collect();
+    assert!(taken.is_empty(), "{taken:?}");
     assert!(o.store.never().unwrap().is_empty());
     o.store.set_never(&folder("clients/.")).unwrap();
     // An app's id is no path, so it is not read as one.
