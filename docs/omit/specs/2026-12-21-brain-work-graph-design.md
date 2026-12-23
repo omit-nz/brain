@@ -103,7 +103,7 @@ CREATE TABLE work_pools(
   name TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('agent','human','external')),
   cap  INTEGER NOT NULL CHECK (cap >= 0)      -- concurrent active nodes; external has no cap (0)
-);
+) STRICT;
 
 CREATE TABLE work_nodes(
   id            TEXT PRIMARY KEY,             -- uuid v7
@@ -133,7 +133,7 @@ CREATE TABLE work_nodes(
   CHECK (state IN ('queued','dropped') OR trim(done_check, ' ' || char(9) || char(10) || char(13)) <> ''),
   CHECK (state <> 'blocked' OR (blocker_class IS NOT NULL AND follow_up_at IS NOT NULL AND trim(blocker_ref, ' ' || char(9) || char(10) || char(13)) <> '')),
   CHECK (state = 'blocked' OR (blocker_class IS NULL AND blocker_ref = '' AND follow_up_at IS NULL AND follow_up_post = ''))
-);
+) STRICT;
 
 CREATE TABLE work_edges(
   id        TEXT PRIMARY KEY,
@@ -142,25 +142,25 @@ CREATE TABLE work_edges(
   kind      TEXT NOT NULL CHECK (kind IN ('serves','blocks')),
   UNIQUE (from_node, to_node, kind),
   CHECK (from_node <> to_node)
-);
+) STRICT;
 
 CREATE TABLE work_moves(                       -- append only; the source of every duration
   id            TEXT PRIMARY KEY,
   node          TEXT NOT NULL REFERENCES work_nodes(id),
   from_state    TEXT NOT NULL CHECK (from_state IN ('queued','locked','active','blocked','done','dropped')),
   to_state      TEXT NOT NULL CHECK (to_state IN ('queued','locked','active','blocked','done','dropped')),
-  blocker_class TEXT,                          -- the class in force on the side being left
+  blocker_class TEXT CHECK (blocker_class IN ('owner_decision','external_wait','dependency','missing_ruling','tooling_ci','tooling_access')), -- the class in force on the side being left
   at            INTEGER NOT NULL,
   evidence      TEXT NOT NULL DEFAULT '',     -- what closed it: a room post id, an adapter reference, a file hash
   batch         TEXT NOT NULL
-);
+) STRICT;
 
 CREATE TABLE work_clears(                      -- a node that closes itself when an event arrives
   node   TEXT PRIMARY KEY REFERENCES work_nodes(id),
   room   TEXT NOT NULL,                        -- the room to watch
   author TEXT NOT NULL,                        -- the post that clears it must come from this author
   since  INTEGER NOT NULL                      -- only a post after this counts
-);
+) STRICT;
 
 CREATE TABLE ruling_links(                     -- made by 1b's migration, not by 1a's first
   rule_note TEXT NOT NULL,                     -- the rule note's stable id, never a file stem
