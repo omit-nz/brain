@@ -571,3 +571,25 @@ fn how_the_last_window_failed_is_told_to_the_person_alone() {
         assert!(all.contains("\"retainers\" is gone"), "{args:?}: {all}");
     }
 }
+
+#[test]
+fn a_memory_pass_tells_only_the_person_what_it_did() {
+    let claude = Claude::new();
+    let (h, fact) = following(&claude);
+    // One is left, or the folder itself would be taken for lost.
+    fs::copy(&fact, fact.with_file_name("hours.md")).unwrap();
+    fs::remove_file(&fact).unwrap();
+    // A source is only taken for gone when two passes in a row find it so.
+    for _ in 0..2 {
+        let out = piped(&h, &["memory", "run"]);
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(
+            said(&out),
+            "brain made a pass over your auto-memory; what it did is said only at your terminal\n"
+        );
+    }
+    let copy = "_archive/working-memory/-retainers-work/fees.md";
+    assert!(h.vault.path().join(copy).exists());
+    let all = said(&person(&h, &["memory", "run"], ""));
+    assert!(all.contains("copied"), "{all}");
+}

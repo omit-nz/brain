@@ -934,7 +934,10 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 Ok(())
             }
         },
-        Command::Memory { action } => memory_cmd(dirs, &*clock, action),
+        Command::Memory { action } => {
+            let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
+            memory_cmd(dirs, &*clock, action, &asker)
+        }
         Command::Transcripts { action } => sessions::command(dirs, clock.now(), action),
         Command::Due { all, within, json } => due(dirs, &*clock, within, all, json, asking),
         Command::Mcp {
@@ -1061,7 +1064,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     }
 }
 
-fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::Result<()> {
+fn memory_cmd(
+    dirs: &Dirs,
+    clock: &dyn Clock,
+    action: MemoryAction,
+    asker: &callers::Asker,
+) -> anyhow::Result<()> {
     let config = match action {
         MemoryAction::Unfollow => {
             Config::edit(dirs, |config| config.memory.off())?;
@@ -1092,7 +1100,12 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
     let _held = Lock::acquire(&dirs.data.join(import::LOCK))?;
     let writer = Lock::try_acquire(&writer_lock(dirs))?;
     let w = Written::for_memory(&config.me, &vault);
-    let done = import::sync(dirs, &vault, followed, &w, clock.today(), |vault| {
+    let dating = |line: &str| {
+        if asker.is_person() {
+            println!("{line}");
+        }
+    };
+    let done = import::sync(dirs, &vault, followed, &w, clock.today(), dating, |vault| {
         if writer.is_some() {
             let r = daemon::writer_index(dirs, vault, clock.now())?.reindex(vault, clock.now())?;
             daemon::forget(dirs, &r, clock.now());
@@ -1111,6 +1124,13 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
             .iter()
             .map(|(k, why)| format!("skipped: {k}: {why}")),
     );
+    // Each line names a project, and a count says how much is in one.
+    if !asker.is_person() {
+        lines = vec![
+            "brain made a pass over your auto-memory; what it did is said only at your terminal"
+                .to_string(),
+        ];
+    }
     println!("{}", terminal(&lines.join("\n")));
     if let Some(why) = done.lost {
         anyhow::bail!("{why}");
