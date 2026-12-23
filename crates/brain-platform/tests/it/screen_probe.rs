@@ -167,6 +167,10 @@ fn the_catalogue_turns_every_sensitive_kind_off() {
     ] {
         assert_eq!(app_kind(Os::Mac, id), chromium, "{id}");
     }
+    // So Opera's family is wider than its browsers: any app of its maker whose id starts so is
+    // read as a Chromium browser, which gates it until it answers as one.
+    let not_a_browser = "com.operasoftware.OperaExampleTool";
+    assert_eq!(app_kind(Os::Mac, not_a_browser), chromium);
     for id in [
         "com.google.chromeremotedesktop.me2me-host",
         "com.microsoft.edgemacHelper",
@@ -174,6 +178,19 @@ fn the_catalogue_turns_every_sensitive_kind_off() {
     ] {
         assert_eq!(app_kind(Os::Mac, id), None, "{id}");
     }
+
+    // The previews and the Firefox forks have no known private signal, so each must be known as
+    // a browser to gate. Thunderbird shares its maker's prefix and stays mail.
+    let other = Some(AppKind::Browser(Engine::Other));
+    for id in [
+        "org.mozilla.nightly",
+        "org.torproject.torbrowser",
+        "com.apple.SafariTechnologyPreview",
+    ] {
+        assert_eq!(app_kind(Os::Mac, id), other, "{id}");
+    }
+    let mail = app_kind(Os::Mac, "org.mozilla.thunderbird");
+    assert_eq!(mail, Some(AppKind::Mail));
 
     // An id belongs to its own OS, and an app that is not sensitive is on.
     assert_eq!(app_kind(Os::Windows, "com.apple.mail"), None);

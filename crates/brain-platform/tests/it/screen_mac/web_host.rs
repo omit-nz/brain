@@ -204,3 +204,20 @@ fn a_chromium_channel_or_web_app_whose_tree_is_not_built_reads_present() {
         assert_eq!(p.privacy(&a), Privacy::Unknown, "{bundle}");
     }
 }
+
+#[test]
+fn a_firefox_channel_whose_tree_is_not_built_is_of_unknown_privacy() {
+    // Firefox says nothing of a private window, so a channel the catalogue did not know would
+    // read as a native app and keep a private window's title.
+    let nightly = app("org.mozilla.nightly");
+    let mac = FakeMac {
+        front: Some(nightly.clone()),
+        nodes: vec![
+            node(&[("AXRole", "AXWindow")], &[1]),
+            node(&[("AXRole", "AXGroup")], &[]),
+        ],
+        web: Ok(None),
+        ..FakeMac::default()
+    };
+    assert_eq!(probe(mac).privacy(&nightly), Privacy::Unknown);
+}
