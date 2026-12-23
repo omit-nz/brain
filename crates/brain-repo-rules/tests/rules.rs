@@ -1238,14 +1238,17 @@ fn reading_extensions(files: &[(PathBuf, String)]) -> Vec<String> {
         .iter()
         .map(|(path, text)| (path.to_string_lossy().replace('\\', "/"), text))
         .filter(|(path, text)| {
-            path.contains("crates/brain-work/src/") || text.contains("work_nodes")
+            path.contains("crates/brain-work/src/") || text.to_lowercase().contains("work_nodes")
         })
         .filter(|(_, text)| {
             let text = text.to_lowercase();
             let text = text.replace("\\n", " ").replace("\\t", " ");
             let text = unquoted_names(&text.replace("\\\"", "\""));
             let every_column = ["select", "returning"].iter().any(|list| {
-                text.split(list).skip(1).any(|rest| {
+                let starts: Vec<usize> = names(&text, list).collect();
+                let ends = starts.iter().skip(1).copied().chain([text.len()]);
+                starts.iter().zip(ends).any(|(&start, end)| {
+                    let rest = &text[start + list.len()..end];
                     // A list ends at `from`, but one returned ends with its statement or string.
                     let end = |c| list == &"returning" && matches!(c, '"' | ';');
                     let rest = rest.split(end).next().unwrap_or_default();
@@ -1323,6 +1326,19 @@ fn no_core_code_reads_extensions() {
             "crates/brain/src/q.rs",
             "\"SELECT id,\\t* FROM work_nodes\"",
         ),
+        ("crates/brain/src/r.rs", "SELECT * FROM WORK_NODES"),
+        (
+            "crates/brain/src/s.rs",
+            "delete from Work_Nodes returning *;",
+        ),
+        (
+            "crates/brain/src/longer_words.rs",
+            "// Of work_nodes.\nlet selected = wide * 2; let preselect = wide * 2;",
+        ),
+        (
+            "crates/brain/src/longer_returns.rs",
+            "// Of work_nodes.\nlet returnings = wide * 2; let unreturning = wide * 2;",
+        ),
         (
             "crates/brain/src/returns.rs",
             "\"UPDATE work_nodes SET version = 1 RETURNING id\"; at * 1000",
@@ -1357,7 +1373,9 @@ fn no_core_code_reads_extensions() {
             "crates/brain/src/n.rs",
             "crates/brain/src/o.rs",
             "crates/brain/src/p.rs",
-            "crates/brain/src/q.rs"
+            "crates/brain/src/q.rs",
+            "crates/brain/src/r.rs",
+            "crates/brain/src/s.rs"
         ]
     );
 }
