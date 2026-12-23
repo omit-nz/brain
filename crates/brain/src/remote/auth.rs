@@ -9,7 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
 
-/// How long a pairing code works, and an authorization code after it.
+/// How long a pairing code works.
 const PAIRING_LIFE: Duration = Duration::from_secs(10 * 60);
 pub(super) const CODE_LIFE: Duration = Duration::from_secs(60);
 

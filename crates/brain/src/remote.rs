@@ -115,7 +115,7 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     for r in &on.redirects {
         anyhow::ensure!(
             redirect_allowed(r),
-            "{r} is not an https address an app can be sent back to: it needs a host, and plain ASCII with no user name, query, #, white space, ;, comma or single quote"
+            "{r} is not an https address an app can be sent back to: it needs a host name, and plain ASCII with no user name, query, #, white space, ;, comma or single quote"
         );
         redirects.push(r.clone());
     }
@@ -420,24 +420,33 @@ fn origin_host(url: &str) -> anyhow::Result<String> {
     Ok(host)
 }
 
-/// `https://host` of an https address with a host and no user in it.
+/// `https://host` of an https address with a host and no user in it, as a browser's Origin names
+/// it: with no default port.
 fn origin_of(url: &str) -> Option<String> {
     let host = url
         .strip_prefix("https://")?
         .split(['/', '?', '#'])
         .next()?;
+    let host = host.strip_suffix(":443").unwrap_or(host);
     (!host.is_empty() && !host.contains('@'))
         .then(|| format!("https://{}", host.to_ascii_lowercase()))
 }
 
 /// Whether `--allow-redirect` may name `url`. It goes into the sign-in page's
 /// Content-Security-Policy, where a query voids a source, a `*` widens it and the rest of what is
-/// refused here ends it, and into a header, which takes printable ASCII alone.
+/// refused here ends it, and into a header, which takes printable ASCII alone. Its host and port
+/// are as that policy spells a source (CSP3, 2.3.1): a browser drops any other, an IPv6 address
+/// among them, and the sign-in could not come back.
 fn redirect_allowed(url: &str) -> bool {
-    let host = |b: u8| b.is_ascii_alphanumeric() || b".-:[]".contains(&b);
+    let host = |b: u8| b.is_ascii_alphanumeric() || b".-".contains(&b);
+    let port = |p: &str| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok();
     origin_of(url).is_some_and(|o| {
         let named = &o["https://".len()..];
-        !named.starts_with(':') && named.bytes().all(host)
+        let (name, at) = match named.split_once(':') {
+            Some((name, at)) => (name, Some(at)),
+            None => (named, None),
+        };
+        !name.is_empty() && name.bytes().all(host) && at.is_none_or(port)
     }) && url
         .bytes()
         .all(|b| b.is_ascii_graphic() && !b"?#;,'".contains(&b))
@@ -793,11 +802,19 @@ mod tests {
     #[test]
     fn a_redirect_to_allow_is_an_https_address_with_nothing_that_ends_a_header() {
         assert!(redirect_allowed("https://app.example:8443/oauth/callback"));
+        assert!(redirect_allowed("https://app.example:65535/cb"));
         let refused = [
             "http://app.example/cb",
             "https:///cb",
             "https://:443/cb",
             "https://*.example/cb",
+            "https://[::1]:8443/cb",
+            "https://[foo]/cb",
+            "https://:8443/cb",
+            "https://app.example:/cb",
+            "https://app.example:bar/cb",
+            "https://app.example:+80/cb",
+            "https://app.example:65536/cb",
             "https://u@app.example/cb",
             "https://u:p@app.example/cb",
             "https://app.example/cb?x=1",

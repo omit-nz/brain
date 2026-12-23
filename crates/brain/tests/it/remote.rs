@@ -922,11 +922,13 @@ fn a_sign_in_goes_back_only_to_an_allowed_app_and_only_with_the_code_on_screen()
         q.extend([("pairing_code", s.code()), ("answer", "allow".into())]);
         q
     };
+    let not_base64url = "!".repeat(43);
     for (k, v) in [
         ("response_type", None),
         ("response_type", Some("token")),
         ("code_challenge", None),
         ("code_challenge", Some("short")),
+        ("code_challenge", Some(not_base64url.as_str())),
         ("code_challenge_method", None),
         ("code_challenge_method", Some("plain")),
         (
@@ -939,6 +941,15 @@ fn a_sign_in_goes_back_only_to_an_allowed_app_and_only_with_the_code_on_screen()
         assert_eq!(r.status(), 400, "{k} {v:?}");
         assert!(r.headers().get("location").is_none());
     }
+
+    // Every letter base64url has is one a challenge may hold.
+    let mut dashed = asked(&client).to_vec();
+    dashed.retain(|(k, _)| *k != "code_challenge");
+    dashed.extend([
+        ("code_challenge", format!("{}a", "-_".repeat(21))),
+        ("answer", "deny".into()),
+    ]);
+    assert_eq!(s.post_form("/authorize", &dashed).status(), 303);
 
     let mut denied = asked(&client).to_vec();
     denied.push(("answer", "deny".into()));
@@ -1104,6 +1115,76 @@ fn an_apps_name_is_shown_as_text() {
     assert!(!page.contains("<img"), "{page}");
 }
 
+/// A name an app gives is shown as it reads: nothing in it turns the line around or hides in it,
+/// and one with nothing left to show is called an app.
+#[test]
+fn an_apps_name_shows_only_what_can_be_read() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let unseen =
+        "\u{ad}\u{61c}\u{200b}\u{200f}\u{202a}\u{202e}\u{2060}\u{2066}\u{2069}\u{206f}\u{feff}";
+    for (given, shown) in [
+        (format!("Cl{unseen}aude"), "Claude"),
+        (String::new(), "an app"),
+        ("   ".into(), "an app"),
+        (unseen.to_string(), "an app"),
+        ("  Claude ".into(), "Claude"),
+    ] {
+        let app = json!({"client_name": given, "redirect_uris": [CALLBACK]});
+        let r = (s.http.post(format!("{}/register", s.local)))
+            .json(&app)
+            .send()
+            .unwrap();
+        let said = r.json::<Value>().unwrap();
+        assert_eq!(said["client_name"], shown, "{given:?}");
+        let page = s.page(said["client_id"].as_str().unwrap()).text().unwrap();
+        let heading = format!("<h1>Let {shown} reach your brain?</h1>");
+        assert!(page.contains(&heading), "{page}");
+    }
+}
+
+/// A form sends a line break back changed, so a state that holds one is refused on the page
+/// rather than returned as another (RFC 6749, A.5, has a state printable).
+#[test]
+fn a_state_that_could_not_go_back_unchanged_is_refused() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let client = s.client(CALLBACK);
+    for state in ["a\nb", "a\rb", "a\u{0}b", "a\u{7f}b"] {
+        let mut q = asked(&client).to_vec();
+        q.retain(|(k, _)| *k != "state");
+        q.push(("state", state.into()));
+        let query = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(&q)
+            .finish();
+        assert_eq!(
+            s.get(&format!("/authorize?{query}")).status(),
+            400,
+            "{state:?}"
+        );
+        q.push(("answer", "deny".into()));
+        let r = s.post_form("/authorize", &q);
+        assert_eq!(r.status(), 400, "{state:?}");
+        assert!(r.headers().get("location").is_none());
+    }
+}
+
+/// A browser's Origin names no default port, so a redirect allowed with `:443` written is the same
+/// app's.
+#[test]
+fn a_default_port_written_in_an_allowed_redirect_does_not_turn_its_app_away() {
+    let h = gardened();
+    let app = "https://app.example:443/oauth/callback";
+    let s = Serving::start(&h, &["--url", PUBLIC, "--allow-redirect", app], &[], READY);
+    let r = s
+        .http
+        .get(format!("{}/.well-known/oauth-protected-resource", s.local))
+        .header("origin", "https://app.example")
+        .send()
+        .unwrap();
+    assert_eq!(r.status(), 200);
+}
+
 /// Another app's allowed redirect is not this app's: each is sent back only to what it registered.
 #[test]
 fn an_app_is_sent_back_only_to_its_own_redirect() {
@@ -1193,24 +1274,22 @@ fn a_pairing_code_left_past_its_life_is_replaced_on_screen() {
 #[test]
 fn a_sign_in_is_answered_with_the_screen_closed() {
     let h = gardened();
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
     let mut brain = h
         .command()
-        .args(["remote", "on", "--url", PUBLIC, "--port", &port.to_string()])
+        .args(["remote", "on", "--url", PUBLIC, "--port", "0"])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     let mut out = BufReader::new(brain.stdout.take().unwrap());
-    let (mut line, mut code) = (String::new(), String::new());
+    let (mut line, mut code, mut local) = (String::new(), String::new(), String::new());
     while !line.starts_with(READY) {
         line.clear();
         assert!(out.read_line(&mut line).unwrap() > 0);
         if let Some(shown) = line.strip_prefix("Pairing code to type when it asks: ") {
             code = shown.trim().to_string();
+        }
+        if let Some(rest) = line.strip_prefix("It listens on ") {
+            local = rest.split_once(',').unwrap().0.to_string();
         }
     }
     drop(out);
@@ -1219,7 +1298,6 @@ fn a_sign_in_is_answered_with_the_screen_closed() {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
-    let local = format!("http://127.0.0.1:{port}");
     let app = json!({"redirect_uris": [CALLBACK]});
     let r = http.post(format!("{local}/register")).json(&app).send();
     let id = r.unwrap().json::<Value>().unwrap()["client_id"].clone();
