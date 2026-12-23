@@ -152,6 +152,8 @@ reruns "the second attempt still reruns" 77
 listed "$(ci_run 77 completed failure 3)"
 history 77 1:1 2:1 3:1
 reruns "the third lost runner is the last" none
+history 77 1:1 1:11 2:1 2:11 3:1 3:11
+reruns "pkg reports do not hide the losses" none
 history 77 1:4 2:4 3:1
 reruns "attempts that someone cancelled spend no rerun" 77
 history 77 1:1 1:2 2:4 3:1
