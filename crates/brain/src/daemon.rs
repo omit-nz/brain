@@ -268,8 +268,8 @@ fn on_record(
         .vault_id(&vault.root)?
         .context("brain has no record of this vault")?;
     let folder = share::resolve(vault, &store.save_folder(&id)?, &request.folder)?;
-    // A floor may have been set since it was asked, or since this index was opened. How the window
-    // ended is told to any caller, so this names no folder and no floor.
+    // A floor may have been set since it was asked, or since this index was opened. Why it was
+    // dropped is told to the person alone, and names no folder and no floor all the same.
     idx.load_floored()?;
     ensure!(
         !idx.is_floored(&folder),
