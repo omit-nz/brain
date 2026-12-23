@@ -6,11 +6,39 @@ use super::{BLANK, CODE, Span, byte_runs, inline_space};
 
 const CODE_WORDS: &[&str] = &["code", "otp", "passcode", "pin", "2fa", "mfa", "password"];
 
+fn code_word(w: &str) -> bool {
+    CODE_WORDS.iter().any(|k| w.eq_ignore_ascii_case(k))
+}
+
 fn mentions_code<'a>(words: impl Iterator<Item = &'a str>) -> bool {
-    words
-        .filter(|w| !w.is_empty())
-        .take(6)
-        .any(|w| CODE_WORDS.iter().any(|k| w.eq_ignore_ascii_case(k)))
+    words.filter(|w| !w.is_empty()).take(6).any(code_word)
+}
+
+/// Whether one of the six words before a code is a code word. A run glued to a blanked address,
+/// its head as `admin:pw@jdbc:`, spends none of the six, though a code word in it still counts.
+fn announced(before: &str) -> bool {
+    let mut left = 6;
+    for chunk in before.rsplit(char::is_whitespace) {
+        let mut words = chunk
+            .rsplit(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty());
+        if chunk.contains(BLANK) {
+            if words.any(code_word) {
+                return true;
+            }
+            continue;
+        }
+        for w in words {
+            if left == 0 {
+                return false;
+            }
+            left -= 1;
+            if code_word(w) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn standalone(b: &[u8], run: &Range<usize>) -> bool {
@@ -31,7 +59,6 @@ fn standalone(b: &[u8], run: &Range<usize>) -> bool {
 
 pub(super) fn codes(s: &str, spans: &mut Vec<Span>) {
     let b = s.as_bytes();
-    let not_word = |c: char| !c.is_alphanumeric();
     let runs = byte_runs(b, |c| c.is_ascii_digit());
     // `482 913` and `482-913` are one code in two groups. So `Code review: 120-150 lines`
     // loses its range: an accepted cost, as a narrower reading would print a code.
@@ -64,10 +91,10 @@ pub(super) fn codes(s: &str, spans: &mut Vec<Span>) {
         let line_end = s[run.end..].find('\n').map_or(s.len(), |i| run.end + i);
         let after =
             s[run.end..line_end].trim_start_matches(|c: char| inline_space(c) || c == BLANK);
-        let announced = mentions_code(s[line_start..chain].rsplit(not_word));
+        let announced = announced(&s[line_start..chain]);
         let followed = after.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("is"))
             && after[2..].chars().next().is_some_and(inline_space)
-            && mentions_code(after.split(not_word));
+            && mentions_code(after.split(|c: char| !c.is_alphanumeric()));
         if announced || followed {
             spans.push((run, CODE));
         }

@@ -196,6 +196,10 @@ fn a_scheme_head_does_not_push_a_code_word_out() {
     for t in [
         "code for the new admin:pw@jdbc:postgresql://db 482913",
         "code for the new a/b/jdbc:postgresql://db 482913",
+        // Address heads spend none of the six words before a code, wherever they are.
+        "x/otp:https://a.example one two three a/data:q:ssh://h 482913",
+        "x/otp:https://a.example one two three a/javascript:q:ssh://h 482913",
+        "x/otp:https://a.example one two three admin:pw@jdbc:postgresql://db 482913",
     ] {
         hides("482913", &[], &[t]);
     }
