@@ -61,6 +61,7 @@ impl Daemon {
     }
 
     pub(crate) fn start_with(h: &Home, env: &[(&str, &str)]) -> Daemon {
+        crate::seed_models_for_runtime(h.home.path(), env);
         let mut child = crate::confined(&crate::built(), h.user.path())
             .arg("daemon")
             // A watch can be dead from the start, so a test that is not about the watcher
