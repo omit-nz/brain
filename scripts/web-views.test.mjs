@@ -23,6 +23,8 @@ function tab(hash, answers, kept = null, throws = []) {
     fields,
     stored,
     lines: [],
+    heard: {},
+    addEventListener: (type, then) => { page.heard[type] = then; },
     sessionStorage: {
       getItem: (k) => (stored.has(k) ? stored.get(k) : null),
       setItem: (k, v) => {
@@ -39,7 +41,10 @@ function tab(hash, answers, kept = null, throws = []) {
     document: {
       querySelectorAll: (selector) => (selector === "input, textarea" ? fields : []),
       getElementById: (id) => page.lines.find((el) => el.id === id) || null,
-      createElement: () => ({}),
+      createElement: () => {
+        const el = { remove: () => { page.lines = page.lines.filter((e) => e !== el); } };
+        return el;
+      },
       body: { prepend: (el) => { page.lines.unshift(el); } },
     },
     fetch: async (path, options = {}) => {
@@ -230,4 +235,23 @@ test("session_js_sends_no_cookie", async () => {
   for (const r of page.asked) {
     assert.equal(r.options.credentials, "omit", r.path);
   }
+});
+
+test("session_js_takes_a_code_pasted_into_a_stopped_page", async () => {
+  // A page whose code was never spent, given the fallback address: only the fragment changes.
+  const page = tab("", daemon(PROOF));
+  assert.equal(await page.brainSession.ready, false);
+  assert.deepEqual(said(page), [OPEN]);
+  page.location.hash = "#c=" + CODE;
+  page.heard.hashchange();
+  assert.equal(await page.brainSession.ready, true);
+  assert.equal(page.location.hash, "", "the code stayed in the address bar");
+  assert.deepEqual(said(page), []);
+  const answer = await page.brainSession.request("/api/status");
+  assert.ok(answer && answer.ok);
+  assert.equal(bearer(page.asked.at(-1)), "Bearer " + TOKEN);
+  // A fragment with no code in it changes nothing.
+  page.location.hash = "#other";
+  page.heard.hashchange();
+  assert.equal(await page.brainSession.ready, true);
 });

@@ -1,5 +1,6 @@
 // brain's session for this tab. The launch code comes in the address's fragment, which no
-// server or Referer sees; as the page loads it is taken out of the address bar and spent for a
+// server or Referer sees; as the page loads, or when an address with a code is pasted into the
+// tab and only the fragment changes, it is taken out of the address bar and spent for a
 // session whose token and proof live in this tab's sessionStorage alone. Every request waits for
 // that and carries the token. The first that fails to connect or answers 401 ends the session:
 // the token is dropped, every field is cleared and nothing more is sent. A secret goes only after
@@ -10,6 +11,7 @@ const brainSession = (() => {
   const KEY = "brain-session";
   const OPEN = "Open this page from brain.";
   const STOPPED = "brain stopped or restarted. Open it again from brain.";
+  const CODE = /^#c=([0-9a-f]{64})$/;
 
   // Set once the session has ended: a token storage would not let go of is not used again.
   let ended = false;
@@ -61,7 +63,7 @@ const brainSession = (() => {
   // Spends the code in the address, if there is one, for this tab's session. A page with neither
   // a code nor a session, or whose code is refused, was not opened from brain.
   async function start() {
-    const found = /^#c=([0-9a-f]{64})$/.exec(location.hash);
+    const found = CODE.exec(location.hash);
     if (!found) {
       if (held() === null) {
         stop(OPEN);
@@ -84,11 +86,25 @@ const brainSession = (() => {
       stop(STOPPED);
       return false;
     }
+    // A page stopped before is live again with this session, and no longer says it stopped.
+    ended = false;
+    const line = document.getElementById("brain-stopped");
+    if (line) {
+      line.remove();
+    }
     return true;
   }
 
   // Whether this tab has a session, once the code in its address is spent.
-  const ready = start();
+  let ready = start();
+
+  // An address with a code pasted into a tab already on its page changes only the fragment, and
+  // loads nothing: the code is spent by the same path as at load.
+  addEventListener("hashchange", () => {
+    if (CODE.test(location.hash)) {
+      ready = start();
+    }
+  });
 
   // A request with the token, or null once the session has ended.
   async function request(path, options = {}) {
@@ -129,5 +145,11 @@ const brainSession = (() => {
     return request(path, options);
   }
 
-  return { ready, request, send };
+  return {
+    get ready() {
+      return ready;
+    },
+    request,
+    send,
+  };
 })();

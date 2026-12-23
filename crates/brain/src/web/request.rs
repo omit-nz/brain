@@ -46,21 +46,24 @@ pub enum Refusal {
     Status(u16),
 }
 
-/// Reads up to the blank line that ends the headers, all of it before `deadline` and in at most
-/// `cap` bytes. Gives the head and whatever bytes of the body came with it.
+/// Reads up to the blank line that ends the headers, all of it before `deadline`: at most
+/// `header_bytes` of it besides its `Cookie` lines, and at most `cookie_bytes` of those. Gives
+/// the head and whatever bytes of the body came with it.
 pub fn read_head(
     stream: &mut TcpStream,
     deadline: Instant,
-    cap: usize,
+    limits: &super::Limits,
 ) -> Result<(Head, Vec<u8>), Refusal> {
+    let (cap, cookie_cap) = (limits.header_bytes, limits.cookie_bytes);
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
     let end = loop {
         if let Some(at) = find(&buffer, b"\r\n\r\n") {
             break at;
         }
-        // With no blank line in it yet, a head this long cannot end within the cap.
-        if buffer.len() >= cap + 4 {
+        // With no blank line in it yet, a head this long cannot end within the caps.
+        let (rest, cookies) = sizes(&buffer);
+        if rest >= cap + 4 || cookies > cookie_cap {
             return Err(Refusal::Status(431));
         }
         let left = deadline.saturating_duration_since(Instant::now());
@@ -72,7 +75,8 @@ pub fn read_head(
             Ok(n) => buffer.extend_from_slice(&chunk[..n]),
         }
     };
-    if end > cap {
+    let (rest, cookies) = sizes(&buffer[..end]);
+    if rest > cap || cookies > cookie_cap {
         return Err(Refusal::Status(431));
     }
     let rest = buffer.split_off(end + 4);
@@ -82,6 +86,27 @@ pub fn read_head(
     parse(&text)
         .map(|head| (head, rest))
         .ok_or(Refusal::Status(400))
+}
+
+/// How many bytes of `head` are not `Cookie` lines, and how many are, each with its line break.
+/// A last line still arriving counts as a cookie while it could still be one.
+fn sizes(head: &[u8]) -> (usize, usize) {
+    const NAME: &[u8] = b"cookie:";
+    let mut cookies = 0;
+    let mut lines = head.split(|&b| b == b'\n').peekable();
+    while let Some(line) = lines.next() {
+        let last = lines.peek().is_none();
+        let start = &line[..line.len().min(NAME.len())];
+        let cookie = if last && line.len() < NAME.len() {
+            NAME[..start.len()].eq_ignore_ascii_case(start)
+        } else {
+            NAME.eq_ignore_ascii_case(start)
+        };
+        if cookie {
+            cookies += line.len() + usize::from(!last);
+        }
+    }
+    (head.len() - cookies, cookies)
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {

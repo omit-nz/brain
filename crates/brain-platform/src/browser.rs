@@ -30,8 +30,12 @@ fn output(program: &Path, args: &[&str]) -> io::Result<std::process::Output> {
 /// Opens `file` in the default browser for `http`. The file's path is the only argument that
 /// names it, so whatever it holds is on no command line. A debug build with
 /// `BRAIN_BROWSER=<program>` runs that program in the browser's place, with the file as its one
-/// argument. The browser gets none of the caller's streams: a caller whose output is captured, or
-/// is a protocol, neither waits for the browser to close nor reads what it prints.
+/// argument. The browser's standard streams are null. On macOS and Linux it gets none of the
+/// caller's, so a caller whose output is captured, or is a protocol, neither waits for the browser
+/// to close nor reads what it prints. On Windows `Command` starts it with handle inheritance on,
+/// and nothing here starts a process that inherits nothing, so it may hold brain's own stdout and
+/// stderr where those are inheritable, and a shell capturing `brain open` can wait until it
+/// closes. Untried on Windows, as the spec says.
 pub fn open(file: &Path) -> io::Result<()> {
     let stand_in = crate::debug::var("BRAIN_BROWSER").map(PathBuf::from);
     let browser = match stand_in {

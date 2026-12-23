@@ -27,6 +27,9 @@ pub struct Limits {
     /// To send the request line and headers.
     pub header_time: Duration,
     pub header_bytes: usize,
+    /// `Cookie` lines, counted on their own and not in `header_bytes`. The browser sends every
+    /// cookie of `127.0.0.1`, whatever port set it, with a page or script; none is read.
+    pub cookie_bytes: usize,
     /// Without a byte while a body arrives.
     pub body_idle: Duration,
     /// Without the client taking a byte while an answer is sent.
@@ -44,6 +47,7 @@ impl Default for Limits {
         Limits {
             header_time: Duration::from_secs(10),
             header_bytes: 16 * 1024,
+            cookie_bytes: 64 * 1024,
             body_idle: Duration::from_secs(10),
             write_idle: Duration::from_secs(10),
             connections: 16,
@@ -320,7 +324,7 @@ fn handle(stream: &mut TcpStream, shared: &Shared) -> io::Result<()> {
     stream.set_write_timeout(Some(shared.limits.write_idle))?;
     let drain = Some(shared.limits.drain);
     let deadline = Instant::now() + shared.limits.header_time;
-    let (head, already) = match request::read_head(stream, deadline, shared.limits.header_bytes) {
+    let (head, already) = match request::read_head(stream, deadline, &shared.limits) {
         Ok(read) => read,
         Err(Refusal::Drop) => return Ok(()),
         Err(Refusal::Status(status)) => {

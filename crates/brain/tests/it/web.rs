@@ -16,6 +16,7 @@ fn fast() -> Limits {
     Limits {
         header_time: Duration::from_millis(400),
         header_bytes: 1024,
+        cookie_bytes: 4096,
         body_idle: Duration::from_millis(300),
         write_idle: Duration::from_millis(300),
         connections: 4,
@@ -174,6 +175,7 @@ fn the_default_limits_are_the_specs() {
     let limits = Limits::default();
     assert_eq!(limits.header_time, Duration::from_secs(10));
     assert_eq!(limits.header_bytes, 16 * 1024);
+    assert_eq!(limits.cookie_bytes, 64 * 1024);
     assert_eq!(limits.body_idle, Duration::from_secs(10));
     assert_eq!(limits.write_idle, Duration::from_secs(10));
     assert_eq!(limits.connections, 16);
@@ -413,6 +415,24 @@ fn a_request_past_the_header_cap_is_refused() {
     stream
         .write_all(format!("GET /view HTTP/1.1\r\nX-Pad: {}", "a".repeat(2000)).as_bytes())
         .unwrap();
+    assert_eq!(first_line_soon(&mut stream), "HTTP/1.1 431");
+}
+
+/// Cookies have a cap of their own: what does not fit the header cap beside them is still refused.
+#[test]
+fn cookies_are_held_to_their_own_cap() {
+    let (host, _) = host(fast());
+    let jar = |n: usize| format!("Cookie: a={}\r\n", "c".repeat(n));
+    assert_eq!(status(&get(&host, "/view", &jar(3000))), 200);
+    let lower = format!("cookie: a=1\r\nCOOKIE: {}\r\n", "c".repeat(2000));
+    assert_eq!(status(&get(&host, "/view", &lower)), 200);
+    assert_eq!(status(&get(&host, "/view", &jar(5000))), 431);
+    let both = format!("{}X-Pad: {}\r\n", jar(3000), "a".repeat(2000));
+    assert_eq!(status(&get(&host, "/view", &both)), 431);
+    // A cookie line that never ends is refused once it passes its cap.
+    let mut stream = connect(&host);
+    let start = format!("GET /view HTTP/1.1\r\nCookie: {}", "c".repeat(5000));
+    stream.write_all(start.as_bytes()).unwrap();
     assert_eq!(first_line_soon(&mut stream), "HTTP/1.1 431");
 }
 
@@ -916,6 +936,22 @@ fn the_view_files_are_the_same_with_and_without_a_session() {
         assert_eq!(without, get(&v.host, path, &as_session(&token)), "{path}");
         assert!(!without.contains(&token));
     }
+}
+
+/// Another local server's cookies, sent with the page and its script, do not keep them from loading
+/// or the code from being spent.
+#[test]
+fn the_page_and_its_script_load_with_20_kib_of_cookies() {
+    let v = viewed();
+    let jar: String = (0..5)
+        .map(|i| format!("Cookie: other{i}={}\r\n", "c".repeat(4096)))
+        .collect();
+    assert!(jar.len() > 20 * 1024);
+    for path in ["/status", "/session.js"] {
+        assert_eq!(status(&get(&v.host, path, &jar)), 200, "{path}");
+    }
+    let (code, _) = opened(&v);
+    assert!(spend(&v, &code).is_ok());
 }
 
 #[test]
