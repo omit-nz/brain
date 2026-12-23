@@ -94,26 +94,29 @@ fn read(path: &Path) -> Option<String> {
 /// The lines of `text` outside fenced code blocks, where Markdown reads a heading and Claude Code
 /// reads an import.
 fn prose(text: &str) -> impl Iterator<Item = &str> {
-    let mut open: Option<&str> = None;
+    // The run of an open fence and the columns before it.
+    let mut open: Option<(&str, usize)> = None;
     text.lines().filter(move |line| {
         let unindented = line.trim_start();
         let indent = &line[..line.len() - unindented.len()];
         let line = unindented;
         let mark = line.chars().next().unwrap_or_default();
         let (run, rest) = line.split_at(line.len() - line.trim_start_matches(mark).len());
-        // Four columns of indent, or a tab, make an indented code block and never a fence.
-        let indented = indent.len() > 3 || indent.contains('\t');
-        let fence = !indented && matches!(mark, '`' | '~') && run.len() >= 3;
+        let fence = matches!(mark, '`' | '~') && run.len() >= 3 && !indent.contains('\t');
         match open {
-            Some(opened) => {
-                if fence && run.starts_with(opened) && rest.trim().is_empty() {
+            Some((opened, at)) => {
+                // A closer stands at most three columns past its opener, as in a list item.
+                let near = indent.len() <= at + 3;
+                if fence && near && run.starts_with(opened) && rest.trim().is_empty() {
                     open = None;
                 }
                 false
             }
             None => {
                 // A backtick in what follows backticks makes the line a code span, not a fence.
-                open = (fence && !(mark == '`' && rest.contains('`'))).then_some(run);
+                // Four columns of indent, or a tab, make an indented code block and no fence.
+                let opens = fence && indent.len() <= 3 && !(mark == '`' && rest.contains('`'));
+                open = opens.then_some((run, indent.len()));
                 open.is_none()
             }
         }
@@ -869,6 +872,10 @@ fn only_a_contract_imports_and_only_a_page_of_processes() {
         ("processes/shared.md", "(@../README.md)"),
         ("processes/shared.md", "    ```\n@../README.md"),
         ("processes/shared.md", "\t```\n@../README.md"),
+        (
+            "processes/shared.md",
+            "- a\n\n  ```\n  x\n     ```\n@../README.md",
+        ),
         ("ARCHITECTURE.md", "**@README.md**"),
         ("crates/brain-b/CONTEXT.md", "@../../processes/shared.md"),
         (
