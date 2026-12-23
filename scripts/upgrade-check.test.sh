@@ -250,6 +250,10 @@ block "Going back" >"$work/real-going-back.sh"
 steps "$(cat "$work/real-going-back.sh")" 'exit 1'
 expect 1 "steps for coming forward that stop fail" good "$work/copy/scripts/upgrade-check.sh"
 said "the steps for coming forward stopped"
+block "Coming forward again" >"$work/real-coming-forward.sh"
+steps "$(sed 's/ verdicts\.db / /' "$work/real-going-back.sh")" "$(cat "$work/real-coming-forward.sh")"
+expect 1 "steps for going back that leave a stub fail" good "$work/copy/scripts/upgrade-check.sh"
+said "after going back, verdicts.db is still a stub"
 
 # The two blocks on a folder made by hand.
 block "Going back" >"$work/going-back.sh"
@@ -300,6 +304,8 @@ layout() {
   echo sessions >"$a/transcripts.db.1"
   # A stub with nothing to restore.
   echo "$stub" >"$d/index-2.db"
+  echo "$stub" >"$d/verdicts.db"
+  echo verdicts >"$a/verdicts.db.1"
   echo first >"$a/store-copies/day"
   echo second >"$a/store-copies.2/day"
   echo hours-day >"$a/hours-copies/day"
@@ -326,6 +332,7 @@ restored() {
   is activity.db-wal -
   is transcripts.db sessions
   is index-2.db -
+  is verdicts.db verdicts
   is store-copies/day second
   is hours-copies/day hours-day
   is store.made b
@@ -403,8 +410,8 @@ restored
   failures=1
 }
 aside=$({ find "$a"/before-going-back.* -type f 2>/dev/null || true; } | wc -l | tr -d ' ')
-[ "$aside" = 7 ] || {
-  echo "FAIL: $aside files set aside, not the 7 of the four stubs"
+[ "$aside" = 8 ] || {
+  echo "FAIL: $aside files set aside, not the 8 of the five stubs"
   failures=1
 }
 again going-back
@@ -426,6 +433,7 @@ again going-back
 restored
 layout cut-folder
 cut going-back legacy-pre-brain-db/store-copies.2
+refused coming-forward "coming forward ran when a copy folder was cut" "going back has not finished: store-copies"
 again going-back
 restored
 # The part a cut copy left is a copy of records: it goes where a later delete reaches it.
@@ -433,6 +441,12 @@ restored
   echo "FAIL: the part of a cut copy is not in the archive"
   failures=1
 }
+
+# One stub left is enough to stop coming forward.
+layout stub-left
+again going-back
+echo "$stub" >"$d/verdicts.db"
+refused coming-forward "coming forward ran with a stub left" "going back has not finished: verdicts.db"
 
 # A name only like a record's is not taken for its copy.
 layout dots
@@ -445,9 +459,10 @@ set_aside() {
   is brain.db -
   is brain.db-wal -
   is brain.made -
-  is cache.db -
-  is cache.db-wal -
-  is cache.db-shm -
+  # Past sessions' words are in it alone.
+  is cache.db words
+  is cache.db-wal log
+  is cache.db-shm log
   is store.db ten
   set -- "$d"/brain.db.unreadable-*[0-9]
   if [ $# != 1 ] || [ "$(cat "$1" 2>/dev/null)" != new ] || [ "$(cat "$1-wal" 2>/dev/null)" != log ]; then

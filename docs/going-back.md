@@ -10,7 +10,7 @@ To go back instead, take the steps below. They replace only what was stubbed, so
 
 ## What going back loses
 
-Everything the new release recorded after the upgrade, including what you took back with it: a deleted session, a left out folder, sharing off, sessions off, hours off, a declined person. The old files hold those as they were before. All of it stays in `brain.db`, which an earlier release cannot read. Your notes are never written by these steps.
+Everything the new release recorded after the upgrade, including what you took back with it: a deleted session, a left out folder, sharing off, sessions off, hours off, a declined person. The old files hold those as they were before. All of it stays in `brain.db`, which an earlier release cannot read, and what past sessions said since the upgrade stays in `cache.db`, which no step below deletes. Your notes are never written by these steps.
 
 ## Before you start
 
@@ -76,7 +76,7 @@ Then run `brain index` with the earlier release, from where you unpacked it. It 
 
 If you only start the new release again, it keeps what the earlier one wrote in `legacy-pre-brain-db/`, takes from it only what keeps things from being read or recorded, turns sharing off and says so.
 
-To take in what the earlier release wrote instead, run this after the steps above, before the new release first starts, with the earlier one stopped. It refuses a folder those steps have not finished on. If it stops, run it again before the new release starts. Records only the new release could hold then leave the live record. What keeps things from being read or recorded, such as a left out folder or a deleted session, is read back from the record set aside, and sharing is off.
+To take in what the earlier release wrote instead, run this after the steps above, before the new release first starts, with the earlier one stopped. Save it as `coming-forward.sh` and run `sh coming-forward.sh "<data folder>"`; pasted into zsh, which reads `#` as a comment only in a script, its comments are read as commands and `$1` is empty. It refuses a folder those steps have not finished on: a stub left, or a record, a copy folder or a marker not yet put back. If it stops, run it again before the new release starts. Records only the new release could hold then leave the live record. What keeps things from being read or recorded, such as a left out folder or a deleted session, is read back from the record set aside, and sharing is off. What past sessions said since the upgrade is only in `cache.db`, which the steps keep: the new release adds what the earlier one recorded beside it, and leaves out a session either one deleted.
 
 ```sh
 set -eu
@@ -87,7 +87,7 @@ stubbed() {
 }
 # Only after going back: a stub left, or a name not yet given its copy, means the folder is still
 # the new release's.
-for name in store.db hours.db transcripts.db activity.db verdicts.db index-2.db; do
+for name in store.db hours.db transcripts.db activity.db verdicts.db index-2.db store-copies hours-copies store.made hours.made; do
   if stubbed "$name" || { [ ! -e "$name" ] && ls legacy-pre-brain-db | grep -qE "^$(printf %s "$name" | sed 's/\./\\./g')(\.[0-9]+)?$"; }; then
     echo "going back has not finished: $name is not the earlier release's own" >&2
     exit 1
@@ -111,7 +111,8 @@ if [ -f brain.made ]; then
     done
   done <brain.made
 fi
-rm -f brain.made cache.db cache.db-wal cache.db-shm
+# cache.db stays: what past sessions said since the upgrade is in it alone.
+rm -f brain.made
 # The database last: until it has moved, these steps run again.
 for end in -shm -wal ''; do
   if [ -e "brain.db$end" ]; then mv "brain.db$end" "brain.db.unreadable-$sec$end"; fi

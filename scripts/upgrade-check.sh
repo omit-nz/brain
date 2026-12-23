@@ -127,6 +127,11 @@ refused transcripts status
 [ "$(stubs)" = "$had_stubs" ] || fail "the release changed a stub"
 
 sh "$work/going-back.sh" "$data" || fail "the steps for going back stopped"
+# Every name is the release's own again, or gone where it had no copy.
+for f in store.db hours.db transcripts.db activity.db verdicts.db index-2.db; do
+  ! LC_ALL=C grep -qs 'triggermeta_insertedmeta[C]REATE TRIGGER meta_inserted' "$data/$f" "$data/$f-wal" ||
+    fail "after going back, $f is still a stub"
+done
 run "$old" index
 [ "$(note_id "$old")" = "$before" ] || fail "after going back, the release does not find its note"
 says "$old" "left out: $work/left-by-release" transcripts status || fail "after going back, a left out folder is read"
