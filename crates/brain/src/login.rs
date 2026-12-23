@@ -1,5 +1,6 @@
 //! brain's login items as the commands use them.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -108,14 +109,16 @@ fn say_not_restarted(what: &str, e: &anyhow::Error) {
 }
 
 /// Restarts each of `which` that is loaded, so none goes on running the release just replaced.
-pub(crate) fn restart_after_update(which: &[Item]) {
+/// Says which in `said`: a command's standard output, the daemon's log.
+pub(crate) fn restart_after_update(which: &[Item], mut said: impl Write) {
     for &item in which {
         let what = match item {
             Item::Daemon => "daemon",
             Item::Tray => "tray",
         };
         match restart(item) {
-            Ok(true) => println!("restarted the {what}"),
+            // The restart is done; a reader gone from `said` changes nothing.
+            Ok(true) => drop(writeln!(said, "restarted the {what}")),
             Ok(false) => {}
             Err(e) => say_not_restarted(what, &e),
         }

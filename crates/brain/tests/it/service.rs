@@ -442,8 +442,31 @@ fn start_and_stop_on_windows_say_so() {
         let said = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{command}: {said}");
         assert!(said.contains("macOS and Linux only"), "{said}");
+        // `start` also says what to run in its place.
+        assert_eq!(
+            said.contains("`brain daemon`"),
+            command == "start",
+            "{said}"
+        );
     }
     assert!(s.stub.calls().is_empty());
+}
+
+/// `init` starts no daemon there, on a new brain or over one: it says how to run one.
+#[cfg(windows)]
+#[test]
+fn init_on_windows_says_to_run_the_daemon_by_hand() {
+    let s = Setup::new(true);
+    let vault = s.h.vault.path().to_str().unwrap().to_string();
+    for run in ["first", "second"] {
+        let out = installed(&s, &["init", "--me", "riley", "--vault", &vault]);
+        assert!(
+            out.contains("run `brain daemon` in a terminal"),
+            "{run}: {out}"
+        );
+        assert!(!out.contains("`brain start`"), "{run}: {out}");
+    }
+    assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
 }
 
 #[cfg(windows)]
@@ -614,6 +637,13 @@ fn update_restarts_a_loaded_daemon() {
 }
 
 #[test]
+fn the_help_of_start_names_both_systems_with_a_login_item() {
+    let out = Setup::new(false).brain(&["start", "--help"]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("(macOS and Linux)"), "{said}");
+}
+
+#[test]
 fn an_unsigned_local_release_is_refused() {
     let s = Setup::new(true);
     let releases = tempfile::tempdir().unwrap();
@@ -687,7 +717,6 @@ fn init_from_a_build_outside_the_install_starts_nothing() {
 }
 
 /// The installed brain, so that `init` and `setup` run as they do for a person.
-#[cfg(unix)]
 fn installed(s: &Setup, args: &[&str]) -> String {
     let exe =
         s.h.home
@@ -727,7 +756,7 @@ fn setup_starts_the_daemon_on_a_new_brain_and_restarts_a_running_one() {
     assert!(out.contains("brain's daemon restarted"), "{out}");
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 #[test]
 fn init_over_a_stopped_brain_starts_nothing() {
     let s = Setup::new(true);
@@ -742,7 +771,7 @@ fn init_over_a_stopped_brain_starts_nothing() {
     assert!(out.contains("brain's daemon is not running"), "{out}");
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 #[test]
 fn setup_leaves_a_stopped_daemon_stopped() {
     let s = Setup::new(true);

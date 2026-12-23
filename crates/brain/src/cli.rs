@@ -292,7 +292,7 @@ enum Command {
         #[arg(long, hide = true)]
         from_dir: Option<PathBuf>,
     },
-    /// Run the daemon at every login, and now (macOS).
+    /// Run the daemon at every login, and now (macOS and Linux).
     Start,
     /// Stop the daemon, and keep it from starting at login.
     Stop,
@@ -2145,7 +2145,7 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
             );
         }
         // The new release is in place either way, so an item left as it was is only said.
-        login::restart_after_update(&[Item::Daemon, Item::Tray]);
+        login::restart_after_update(&[Item::Daemon, Item::Tray], std::io::stdout());
     }
     Ok(())
 }

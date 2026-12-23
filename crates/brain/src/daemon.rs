@@ -498,7 +498,7 @@ fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Optio
     };
     // The daemon replaces itself; the tray is another process, still running the old release.
     if matches!(installed, Ok(Some(_))) {
-        login::restart_after_update(&[Item::Tray]);
+        login::restart_after_update(&[Item::Tray], std::io::stderr());
     }
     installed
         .map_err(|e| {
