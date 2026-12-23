@@ -45,6 +45,10 @@ const QUESTION: &str = "Claude Code only loads the start of a project's memory i
     first.";
 const YES: &str = "Move older lines";
 
+pub fn lock(dirs: &Dirs) -> PathBuf {
+    dirs.data.join(LOCK)
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct State {
@@ -452,6 +456,20 @@ impl Trimmer {
         }
         Ok(None)
     }
+}
+
+/// One pass after `brain memory add` wrote a line, where there is a yes for the followed folder.
+/// Says what it moved.
+pub fn after_add(dirs: &Dirs) -> anyhow::Result<Option<String>> {
+    let Some(followed) = Config::load(dirs)?.memory.projects else {
+        return Ok(None);
+    };
+    let _held = Lock::acquire(&dirs.data.join(LOCK))?;
+    let state = State::read(dirs)?;
+    if state.on == Some(true) && state.folder.as_ref() == Some(&followed) {
+        return Ok(trimmed(dirs, &followed)?.said());
+    }
+    Ok(None)
 }
 
 /// `brain memory trim on`: the yes, typed, and one pass now.

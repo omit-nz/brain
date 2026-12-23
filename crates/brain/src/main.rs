@@ -22,6 +22,7 @@ mod import;
 mod inbox;
 mod mcp;
 mod meetings;
+mod memory_add;
 mod memory_trim;
 mod misses;
 mod offer;
