@@ -164,6 +164,12 @@ check() {
 
 reset
 queue 1
+runs queued 1
+jobs 1 '{"status":"queued","runner_name":"r","labels":["macos-15"]}' "$(job macos-26 queued)"
+check "a queued Mac job with a runner holds its Mac" 0 "" "" "" ""
+
+reset
+queue 1
 runs queued 1 4
 runs in_progress 2 3
 jobs 1 "$(job ubuntu-24.04 in_progress)" "$(job macos-15 queued)"

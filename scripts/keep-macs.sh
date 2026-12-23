@@ -19,7 +19,8 @@ trap 'rm -f "$err"' EXIT
 
 # Whether the run waits for a Mac and holds none.
 waits='[.jobs[] | select(any(.labels[]; ascii_downcase | startswith("macos")))]
-  | any(.status == "queued") and all(.status != "in_progress")'
+  | any(.status == "queued")
+    and all(.status == "completed" or (.status != "in_progress" and (.runner_name // "") == ""))'
 
 keep() {
   runs=''
