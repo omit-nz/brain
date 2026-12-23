@@ -2969,3 +2969,33 @@ fn every_daemon_test_that_waits_on_a_report_runs_alone() {
         "the daemon group in .config/nextest.toml holds exactly the tests that wait on a report"
     );
 }
+
+/// Releases with no Windows archive, so no Windows line may name one: 0.13.0 went out without,
+/// and 0.13.1 never went out.
+const NOT_ON_WINDOWS: &[&str] = &["0.13.0", "0.13.1"];
+
+/// The version the start page's PowerShell line installs, or why a person copying it gets none.
+fn windows_example(page: &str) -> Result<&str, String> {
+    let version = page
+        .lines()
+        .find(|l| l.contains("scripts/install.ps1"))
+        .and_then(|l| l.split_whitespace().last())
+        .ok_or("docs/start.md has no install.ps1 line")?;
+    if NOT_ON_WINDOWS.contains(&version) {
+        return Err(format!("{version} has no Windows archive"));
+    }
+    if !page.contains(&format!("in place of {version}:")) {
+        return Err(format!("the text above the line does not name {version}"));
+    }
+    Ok(version)
+}
+
+#[test]
+fn the_start_pages_windows_line_names_a_release_windows_has() {
+    let page = fs::read_to_string(root().join("docs/start.md")).unwrap();
+    assert!(
+        windows_example(&page).is_ok(),
+        "{:?}",
+        windows_example(&page)
+    );
+}

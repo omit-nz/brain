@@ -6,10 +6,10 @@ From nothing to your notes and your AI history in brain, on your own.
 
 On a Mac with Apple silicon: download `brain.pkg` from the [releases page](https://github.com/omit-nz/brain/releases) and open it.
 
-On Windows (x86_64), in PowerShell, with the newest version from the releases page in place of 0.13.0:
+On Windows (x86_64), in PowerShell, with the newest version from the releases page in place of 0.13.2:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/omit-nz/brain/main/scripts/install.ps1))) 0.13.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/omit-nz/brain/main/scripts/install.ps1))) 0.13.2
 ```
 
 Then open a new PowerShell window, so it finds `brain`.
@@ -46,7 +46,9 @@ Drag a file into the window, or type its path.
 
 Press Enter for one that has not come yet. It ends with the one command to run when the email arrives.
 
-Type `skip` for Claude or Gemini if you do not use it.
+Run it again whenever you like: what is already in brain is said to be, and Enter keeps it.
+
+Type `none` for the memories if there are none, and `skip` for Claude or Gemini if you do not use it.
 
 ## Then
 
