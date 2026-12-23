@@ -3,7 +3,7 @@
 -- which neither the clock nor the id can be trusted for. `writer` is an agent's session or a
 -- bridge's name, and empty where there is none; `at` is milliseconds since 1970.
 CREATE TABLE batches (
-    id TEXT PRIMARY KEY,
+    id TEXT NOT NULL PRIMARY KEY,
     seq INTEGER NOT NULL UNIQUE,
     writer_kind TEXT NOT NULL
         CHECK (writer_kind IN ('person', 'agent', 'bridge', 'import', 'daemon')),
@@ -13,7 +13,7 @@ CREATE TABLE batches (
     -- Nothing writes it yet.
     request TEXT,
     undoes TEXT REFERENCES batches(id) CHECK (undoes <> id)
-);
+) STRICT;
 -- A batch is undone once.
 CREATE UNIQUE INDEX batches_undoes ON batches(undoes) WHERE undoes IS NOT NULL;
 -- Each record as a batch found it and left it, by `id` in write order.
@@ -23,8 +23,10 @@ CREATE TABLE changes (
     record_kind TEXT NOT NULL,
     record TEXT NOT NULL,
     verb TEXT NOT NULL,
+    -- The version it was made from, none for a create: the log alone knows that of a record gone.
+    version INTEGER,
     before TEXT,
     after TEXT
-);
+) STRICT;
 CREATE INDEX changes_by_batch ON changes(batch);
 CREATE INDEX changes_by_record ON changes(record_kind, record);

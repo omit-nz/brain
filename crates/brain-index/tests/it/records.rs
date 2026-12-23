@@ -23,6 +23,8 @@ struct Records {
     refuse_check: bool,
     /// The kind and record `invert` answers with, in place of the change's own.
     invert_to: Option<(&'static str, &'static str)>,
+    /// The version `apply` puts a removed record back at, in place of one above its last.
+    put_back_at: Option<i64>,
     /// Where `handles` meets another thread, then gives it time to write.
     meet: Option<Arc<Barrier>>,
     applied: Vec<(Batch, Change)>,
@@ -70,14 +72,17 @@ impl Applier for Records {
         let Change {
             record,
             expect_version,
+            before,
             after,
             ..
         } = change;
+        let insert = "INSERT INTO fixture_records(id, version, body) VALUES (?1, ?2, ?3)";
         let changed = match (expect_version, after) {
-            (None, body) => tx.execute(
-                "INSERT INTO fixture_records(id, version, body) VALUES (?1, 1, ?2)",
-                params![record, body],
-            )?,
+            (None, body) => tx.execute(insert, params![record, 1, body])?,
+            (Some(version), Some(body)) if before.is_none() => {
+                let back = self.put_back_at.unwrap_or(version + 1);
+                tx.execute(insert, params![record, back, body])?
+            }
             (Some(version), Some(body)) => tx.execute(
                 "UPDATE fixture_records SET version = version + 1, body = ?3
                  WHERE id = ?1 AND version = ?2",
@@ -279,10 +284,15 @@ fn stale_expect_version_is_refused_and_writes_nothing() {
         vec![create("b", "new"), set("a", 2, "old", "mine")],
     )
     .unwrap_err();
-    let WriteError::Stale { record, current } = err else {
+    let WriteError::Stale {
+        record_kind,
+        record,
+        current,
+    } = err
+    else {
         panic!("{err:?}");
     };
-    assert_eq!(record, "a");
+    assert_eq!((&*record_kind, &*record), ("fixture", "a"));
     assert_eq!(
         current,
         Some(RecordState {
@@ -498,7 +508,8 @@ fn undo_is_refused_when_a_later_batch_touched_the_record() {
     write(&mut conn, vec![set("b", 1, "two", "dos")]).unwrap();
     let err = undo(&mut conn, &first, Writer::Person).unwrap_err();
     assert!(
-        matches!(&err, WriteError::LaterBatchTouched { record } if record == "b"),
+        matches!(&err, WriteError::LaterBatchTouched { record_kind, record }
+            if (&**record_kind, &**record) == ("fixture", "b")),
         "{err:?}"
     );
     assert_eq!(count(&conn, "batches"), 3);
@@ -518,14 +529,14 @@ fn a_refused_write_says_what_stands() {
     let stale = write(&mut conn, vec![set("a", 2, "old", "mine")]).unwrap_err();
     assert_eq!(
         stale.to_string(),
-        "a has changed since; it is now at version 3: now"
+        "fixture a has changed since; it is now at version 3: now"
     );
     let gone = write(&mut conn, vec![set("gone", 1, "x", "y")]).unwrap_err();
-    assert_eq!(gone.to_string(), "there is no record gone");
+    assert_eq!(gone.to_string(), "there is no fixture record gone");
     let first = write(&mut conn, vec![create("b", "two")]).unwrap();
     write(&mut conn, vec![set("b", 1, "two", "dos")]).unwrap();
     let blocked = undo(&mut conn, &first, Writer::Person).unwrap_err();
-    assert_eq!(blocked.to_string(), "a later batch changed b");
+    assert_eq!(blocked.to_string(), "a later batch changed fixture b");
 }
 
 #[test]
@@ -625,8 +636,10 @@ fn an_agent_with_no_session_undoes_nothing() {
     let (_dir, _, mut conn) = fresh();
     let own = write_as(&mut conn, Writer::Agent(None), vec![create("a", "one")]).unwrap();
     refused(undo(&mut conn, &own, Writer::Agent(None)));
-    // An empty session id is no session.
+    // An empty session id is no session, and neither is one of spaces.
     refused(undo(&mut conn, &own, agent("")));
+    let spaces = write_as(&mut conn, agent("  "), vec![create("b", "two")]).unwrap();
+    refused(undo(&mut conn, &spaces, agent("  ")));
     assert_eq!(held(&conn, "a"), Some((1, "one".into())));
 }
 
@@ -636,6 +649,8 @@ fn a_bridge_with_no_name_undoes_nothing() {
     let bridge = |name: &str| Writer::Bridge(name.into());
     let unnamed = write_as(&mut conn, bridge(""), vec![create("a", "one")]).unwrap();
     refused(undo(&mut conn, &unnamed, bridge("")));
+    let spaces = write_as(&mut conn, bridge(" \t"), vec![create("c", "three")]).unwrap();
+    refused(undo(&mut conn, &spaces, bridge(" \t")));
     assert_eq!(held(&conn, "a"), Some((1, "one".into())));
     let named = write_as(&mut conn, bridge("forms"), vec![create("b", "two")]).unwrap();
     undo(&mut conn, &named, bridge("forms")).unwrap();
@@ -781,7 +796,121 @@ fn undo_is_refused_when_the_record_is_not_there_or_gone_as_its_change_left_it() 
     // Left as the batch left it, the removal is taken back.
     conn.execute("DELETE FROM fixture_records", []).unwrap();
     undo(&mut conn, &removed, Writer::Person).unwrap();
-    assert_eq!(held(&conn, "b"), Some((1, "two".into())));
+    assert_eq!(held(&conn, "b"), Some((2, "two".into())));
+}
+
+fn remove(record: &str, version: i64, before: &str) -> Change {
+    Change {
+        verb: "remove".into(),
+        after: None,
+        ..set(record, version, before, "")
+    }
+}
+
+/// A version is never restored: who still holds the one from before the removal is stale.
+#[test]
+fn a_stale_write_after_an_undone_removal_is_refused() {
+    let (_dir, _, mut conn) = fresh();
+    write(&mut conn, vec![create("a", "one")]).unwrap();
+    let batch = write(
+        &mut conn,
+        vec![set("a", 1, "one", "two"), remove("a", 2, "two")],
+    )
+    .unwrap();
+    undo(&mut conn, &batch, Writer::Person).unwrap();
+    // Put back above 2, then its first change taken back.
+    assert_eq!(held(&conn, "a"), Some((4, "one".into())));
+    for old in [1, 2, 3] {
+        let err = write(&mut conn, vec![set("a", old, "one", "mine")]).unwrap_err();
+        assert!(
+            matches!(&err, WriteError::Stale { current: Some(c), .. } if c.version == 4),
+            "{old}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn an_undo_that_puts_a_record_back_at_an_old_version_is_refused() {
+    let (_dir, _, mut conn) = fresh();
+    write(&mut conn, vec![create("a", "one")]).unwrap();
+    write(&mut conn, vec![set("a", 1, "one", "two")]).unwrap();
+    let removed = write(&mut conn, vec![remove("a", 2, "two")]).unwrap();
+    for old in [1, 2] {
+        let mut applier = Records {
+            put_back_at: Some(old),
+            ..Records::default()
+        };
+        let result = records::undo(&mut conn, &mut applier, NOW, &removed, Writer::Person);
+        let why = refused(result);
+        assert!(why.contains(&format!("back at version {old}")), "{why}");
+    }
+    assert_eq!(held(&conn, "a"), None);
+    assert_eq!(count(&conn, "batches"), 3);
+}
+
+/// Each would make an undo that fails, or that removes a record the change did not make.
+#[test]
+fn a_change_that_undo_could_not_take_back_is_refused() {
+    let (_dir, _, mut conn) = fresh();
+    write(&mut conn, vec![create("a", "one")]).unwrap();
+    let bad = [
+        Change {
+            before: Some("zero".into()),
+            ..create("b", "two")
+        },
+        Change {
+            after: None,
+            ..create("b", "")
+        },
+        Change {
+            before: None,
+            ..set("a", 1, "", "two")
+        },
+        Change {
+            before: None,
+            ..remove("a", 1, "")
+        },
+    ];
+    for change in bad {
+        let mut applier = Records::default();
+        let said = format!("{change:?}");
+        let result = records::write(&mut conn, &mut applier, NOW, Writer::Person, "x", |_| {
+            Ok(vec![change])
+        });
+        assert!(
+            matches!(&result, Err(WriteError::Refused(why)) if why.contains("could not be undone")),
+            "{said}: {result:?}"
+        );
+        assert!(applier.applied.is_empty(), "{said}");
+    }
+    assert_eq!(count(&conn, "batches"), 1);
+}
+
+#[test]
+fn a_batch_with_no_id_is_refused_by_the_database() {
+    let (_dir, _, conn) = fresh();
+    let done = conn.execute(
+        "INSERT INTO batches(id, seq, writer_kind, writer, at, label)
+         VALUES (NULL, 1, 'person', '', 0, 'x')",
+        [],
+    );
+    let Err(rusqlite::Error::SqliteFailure(e, _)) = done else {
+        panic!("{done:?}");
+    };
+    assert_eq!(e.extended_code, rusqlite::ffi::SQLITE_CONSTRAINT_NOTNULL);
+}
+
+#[test]
+fn a_log_value_of_another_type_is_refused_by_the_database() {
+    let (_dir, _, mut conn) = fresh();
+    write(&mut conn, vec![create("a", "one")]).unwrap();
+    for bad in ["batches SET at = 'soon'", "changes SET before = x'00'"] {
+        let done = conn.execute(&format!("UPDATE {bad}"), []);
+        let Err(rusqlite::Error::SqliteFailure(e, _)) = done else {
+            panic!("{bad}: {done:?}");
+        };
+        assert_eq!(e.extended_code, rusqlite::ffi::SQLITE_CONSTRAINT_DATATYPE);
+    }
 }
 
 fn undo_row(conn: &Connection, id: &str, seq: i64, undoes: &str) -> Option<i32> {

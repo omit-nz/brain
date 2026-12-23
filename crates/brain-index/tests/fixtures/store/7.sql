@@ -176,7 +176,7 @@ INSERT INTO floor_seen VALUES('0194f000-0000-7000-8000-000000000001','retainers'
 INSERT INTO callers VALUES('00112233445566778899aabbccddeeff','anthropic','commercial',NULL,NULL,NULL,'2026-12-17T00:00:00Z',0,'claude-code');
 INSERT INTO stamps VALUES('notes/derived.md','path','commercial');
 CREATE TABLE batches (
-    id TEXT PRIMARY KEY,
+    id TEXT NOT NULL PRIMARY KEY,
     seq INTEGER NOT NULL UNIQUE,
     writer_kind TEXT NOT NULL
         CHECK (writer_kind IN ('person', 'agent', 'bridge', 'import', 'daemon')),
@@ -186,21 +186,23 @@ CREATE TABLE batches (
     -- Nothing writes it yet.
     request TEXT,
     undoes TEXT REFERENCES batches(id) CHECK (undoes <> id)
-);
+) STRICT;
 CREATE TABLE changes (
     id INTEGER PRIMARY KEY,
     batch TEXT NOT NULL REFERENCES batches(id),
     record_kind TEXT NOT NULL,
     record TEXT NOT NULL,
     verb TEXT NOT NULL,
+    -- The version it was made from, none for a create: the log alone knows that of a record gone.
+    version INTEGER,
     before TEXT,
     after TEXT
-);
+) STRICT;
 CREATE UNIQUE INDEX batches_undoes ON batches(undoes) WHERE undoes IS NOT NULL;
 CREATE INDEX changes_by_batch ON changes(batch);
 CREATE INDEX changes_by_record ON changes(record_kind, record);
 INSERT INTO batches VALUES('01941f00-3333-7a51-9d3e-6b2f0c8e4a17',1,'agent','s1',1798000000000,'add a node',NULL,NULL);
 INSERT INTO batches VALUES('01941f00-4444-7a51-9d3e-6b2f0c8e4a17',2,'person','',1798000001000,'undo',NULL,'01941f00-3333-7a51-9d3e-6b2f0c8e4a17');
-INSERT INTO changes VALUES(1,'01941f00-3333-7a51-9d3e-6b2f0c8e4a17','work','n1','add',NULL,'{"title":"glaze the bowls"}');
-INSERT INTO changes VALUES(2,'01941f00-4444-7a51-9d3e-6b2f0c8e4a17','work','n1','undo add','{"title":"glaze the bowls"}',NULL);
+INSERT INTO changes VALUES(1,'01941f00-3333-7a51-9d3e-6b2f0c8e4a17','work','n1','add',NULL,NULL,'{"title":"glaze the bowls"}');
+INSERT INTO changes VALUES(2,'01941f00-4444-7a51-9d3e-6b2f0c8e4a17','work','n1','undo add',0,'{"title":"glaze the bowls"}',NULL);
 COMMIT;

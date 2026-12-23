@@ -18,14 +18,16 @@ pub trait Applier {
         record: &str,
     ) -> Result<Option<RecordState>, WriteError>;
     /// Makes `change`. A record it keeps is left one version higher, by an inverse too: a version
-    /// is never restored. It raises the version of no record but `change.record`: each record a
-    /// write raises needs a change of its own, or the log and an undo would miss it.
+    /// is never restored. An inverse with an `expect_version` and no `before` puts a removed record
+    /// back, one version above that one, and the undo is refused if it does not. It raises the
+    /// version of no record but `change.record`: each record a write raises needs a change of its
+    /// own, or the log and an undo would miss it.
     fn apply(&mut self, tx: &Transaction, batch: &Batch, change: &Change)
     -> Result<(), WriteError>;
     /// Refuses what the batch as a whole may not leave behind; asked once, after its last change.
     fn check(&self, tx: &Transaction) -> Result<(), WriteError>;
     /// The change that takes `change` back, to the same record; of a create, one that removes it.
-    /// `change` is as the log holds it, with no `expect_version`, and the door sets the inverse's.
+    /// The door sets the inverse's `expect_version`.
     fn invert(&self, change: &Change) -> Change;
 }
 
@@ -56,12 +58,17 @@ impl Writer {
     fn columns(&self) -> (&'static str, &str) {
         match self {
             Writer::Person => ("person", ""),
-            Writer::Agent(session) => ("agent", session.as_deref().unwrap_or_default()),
-            Writer::Bridge(name) => ("bridge", name),
+            Writer::Agent(session) => ("agent", named(session.as_deref().unwrap_or_default())),
+            Writer::Bridge(name) => ("bridge", named(name)),
             Writer::Import => ("import", ""),
             Writer::Daemon => ("daemon", ""),
         }
     }
+}
+
+/// A writer's name, empty when it is only spaces.
+fn named(name: &str) -> &str {
+    if name.trim().is_empty() { "" } else { name }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,8 +82,10 @@ pub struct Change {
     pub record_kind: String,
     pub record: String,
     pub verb: String,
-    /// The version the change was made from; none only for a create.
+    /// The version the change was made from; none only for a create. Of a change that puts a
+    /// removed record back, the version it was removed at.
     pub expect_version: Option<i64>,
+    /// The record as the change found it; none when there was no record.
     pub before: Option<String>,
     /// The record as the change leaves it; none only when the change removes the record.
     pub after: Option<String>,
@@ -86,11 +95,13 @@ pub struct Change {
 pub enum WriteError {
     /// The record is not at the version the change names; `current` is the record as it is.
     Stale {
+        record_kind: String,
         record: String,
         current: Option<RecordState>,
     },
     /// A batch after the one to undo changed this record.
     LaterBatchTouched {
+        record_kind: String,
         record: String,
     },
     Refused(String),
@@ -101,20 +112,23 @@ impl fmt::Display for WriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             WriteError::Stale {
+                record_kind,
                 record,
                 current: Some(now),
             } => write!(
                 f,
-                "{record} has changed since; it is now at version {}: {}",
+                "{record_kind} {record} has changed since; it is now at version {}: {}",
                 now.version, now.body
             ),
             WriteError::Stale {
+                record_kind,
                 record,
                 current: None,
-            } => write!(f, "there is no record {record}"),
-            WriteError::LaterBatchTouched { record } => {
-                write!(f, "a later batch changed {record}")
-            }
+            } => write!(f, "there is no {record_kind} record {record}"),
+            WriteError::LaterBatchTouched {
+                record_kind,
+                record,
+            } => write!(f, "a later batch changed {record_kind} {record}"),
             WriteError::Refused(why) => f.write_str(why),
             WriteError::Failed(err) => write!(f, "{err:#}"),
         }
@@ -136,7 +150,9 @@ impl From<rusqlite::Error> for WriteError {
 }
 
 /// Writes what `changes` gives as one batch, or nothing. `changes` runs inside the write's
-/// transaction, so what it reads there cannot move before it is written. An empty list is refused.
+/// transaction, so what it reads there cannot move before it is written. An empty list is refused,
+/// and so is a change that says it found a record and names no version, or the other way round:
+/// `undo` could not take it back.
 pub fn write(
     conn: &mut Connection,
     applier: &mut dyn Applier,
@@ -151,11 +167,24 @@ pub fn write(
         return Err(WriteError::Refused("a write needs a change".into()));
     }
     refuse_unhandled(applier, &changes)?;
+    // One that finds nothing and leaves nothing is no change either.
+    let lame = |c: &&Change| {
+        c.expect_version.is_some() != c.before.is_some()
+            || (c.before.is_none() && c.after.is_none())
+    };
+    if let Some(c) = changes.iter().find(lame) {
+        return Err(WriteError::Refused(format!(
+            "the {} of {} {} could not be undone: a change has a version and a before, or neither \
+             and an after",
+            c.verb, c.record_kind, c.record
+        )));
+    }
     let batch = open_batch(&tx, now_ms, &writer, label, None)?;
     for change in &changes {
         let current = applier.current(&tx, &change.record_kind, &change.record)?;
         if current.as_ref().map(|c| c.version) != change.expect_version {
             return Err(WriteError::Stale {
+                record_kind: change.record_kind.clone(),
                 record: change.record.clone(),
                 current,
             });
@@ -210,20 +239,23 @@ pub fn undo(
         )));
     }
     refuse_unhandled(applier, &changes)?;
-    let touched: Option<String> = tx
+    let touched: Option<(String, String)> = tx
         .query_row(
-            "SELECT mine.record FROM changes mine
+            "SELECT mine.record_kind, mine.record FROM changes mine
              JOIN changes later ON later.record_kind = mine.record_kind
                                AND later.record = mine.record
              JOIN batches b ON b.id = later.batch
              WHERE mine.batch = ?1 AND b.seq > ?2
              ORDER BY mine.id LIMIT 1",
             params![batch.0, seq],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    if let Some(record) = touched {
-        return Err(WriteError::LaterBatchTouched { record });
+    if let Some((record_kind, record)) = touched {
+        return Err(WriteError::LaterBatchTouched {
+            record_kind,
+            record,
+        });
     }
     let undoing = open_batch(&tx, now_ms, &by, "undo", Some(batch))?;
     for change in changes.iter().rev() {
@@ -249,8 +281,20 @@ pub fn undo(
                 change.record, inverse.record_kind, inverse.record
             )));
         }
-        inverse.expect_version = current.map(|c| c.version);
+        // With no record there the batch removed it, and it goes back above the version it had, or
+        // a writer still holding that one would write over it.
+        let removed_at = change.expect_version.filter(|_| current.is_none());
+        inverse.expect_version = current.map(|c| c.version).or(removed_at);
         apply(&tx, applier, &undoing, &inverse)?;
+        if let Some(was) = removed_at
+            && let Some(now) = applier.current(&tx, &change.record_kind, &change.record)?
+            && now.version <= was
+        {
+            return Err(WriteError::Refused(format!(
+                "{} is back at version {}, and it was removed at {was}",
+                change.record, now.version
+            )));
+        }
     }
     applier.check(&tx)?;
     tx.commit()?;
@@ -296,13 +340,14 @@ fn apply(
 ) -> Result<(), WriteError> {
     applier.apply(tx, batch, change)?;
     tx.execute(
-        "INSERT INTO changes(batch, record_kind, record, verb, before, after)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO changes(batch, record_kind, record, verb, version, before, after)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             batch.id.0,
             change.record_kind,
             change.record,
             change.verb,
+            change.expect_version,
             change.before,
             change.after
         ],
@@ -313,7 +358,7 @@ fn apply(
 /// The changes of `batch` in write order, as the log holds them.
 fn changes_of(tx: &Transaction, batch: &BatchId) -> Result<Vec<Change>, WriteError> {
     let mut stmt = tx.prepare(
-        "SELECT record_kind, record, verb, before, after FROM changes
+        "SELECT record_kind, record, verb, version, before, after FROM changes
          WHERE batch = ?1 ORDER BY id",
     )?;
     let rows = stmt.query_map([&batch.0], |r| {
@@ -321,9 +366,9 @@ fn changes_of(tx: &Transaction, batch: &BatchId) -> Result<Vec<Change>, WriteErr
             record_kind: r.get(0)?,
             record: r.get(1)?,
             verb: r.get(2)?,
-            expect_version: None,
-            before: r.get(3)?,
-            after: r.get(4)?,
+            expect_version: r.get(3)?,
+            before: r.get(4)?,
+            after: r.get(5)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
