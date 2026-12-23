@@ -355,12 +355,18 @@ impl App {
         };
         let get = |k: &str| f.get(k).map(String::as_str).unwrap_or_default();
         self.auth().replayed(get("code"));
-        // A live refresh token is counted by its sign-in alone, so nothing sent by those who hold
-        // none can use up a signed-in app's.
-        let family = (get("grant_type") == "refresh_token")
-            .then(|| self.auth().family(get("refresh_token")))
-            .flatten();
-        let step = family.map_or("token".to_string(), |f| format!("token {f}"));
+        // A live refresh token is counted by its sign-in alone and a live code by itself, so
+        // nothing sent by those who hold neither can use up an app's.
+        let own = match get("grant_type") {
+            "refresh_token" => (self.auth())
+                .family(get("refresh_token"))
+                .map(|family| format!("token {family}")),
+            "authorization_code" => (self.auth())
+                .live_code(get("code"), Time::now())
+                .map(|code| format!("code {code}")),
+            _ => None,
+        };
+        let step = own.unwrap_or_else(|| "token".to_string());
         if let Some(r) = self.refused(&step) {
             return r;
         }

@@ -1215,8 +1215,7 @@ fn a_live_refresh_token_is_served_past_the_token_limit_and_has_its_own() {
         ];
         s.post_form("/token", &asked)
     };
-    // The two trades were two of the twenty.
-    for _ in 2..20 {
+    for _ in 0..20 {
         assert_eq!(refresh(&one, "junk").status(), 400);
     }
     assert_eq!(refresh(&one, "junk").status(), 429);
@@ -1626,6 +1625,32 @@ fn a_port_that_is_taken_is_named() {
         err.contains(&format!("listening on 127.0.0.1:{port}")),
         "{err}"
     );
+}
+
+/// Junk at /token cannot use up the trade of a new sign-in, whose code lasts a minute. A code
+/// once used is junk again.
+#[test]
+fn a_live_code_is_traded_past_the_token_limit() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let junk = [("grant_type", "authorization_code"), ("code", "junk")];
+    for _ in 0..20 {
+        assert_eq!(s.post_form("/token", &junk).status(), 400);
+    }
+    assert_eq!(s.post_form("/token", &junk).status(), 429);
+    let client = s.client(CALLBACK);
+    let code = s.code();
+    let code = s.allow(&client, &code);
+    let trade = [
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("redirect_uri", CALLBACK),
+        ("client_id", client.as_str()),
+        ("code_verifier", VERIFIER),
+        ("resource", "https://brain.example/mcp"),
+    ];
+    assert_eq!(s.post_form("/token", &trade).status(), 200);
+    assert_eq!(s.post_form("/token", &trade).status(), 429);
 }
 
 /// The token endpoint reads no request that repeats a parameter either.
