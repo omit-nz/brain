@@ -4,9 +4,9 @@
 
 use std::fmt;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
-use brain_platform::fs::is_folder;
 use rusqlite::{Connection, ErrorCode};
 use uuid::Uuid;
 
@@ -41,13 +41,38 @@ pub struct ScrubOutcome {
 /// again, while a store set aside or archived is kept. No link is followed, and logs, markers and
 /// temporary files are not targets.
 pub fn walk_sqlite_targets(data: &Path) -> Vec<(PathBuf, bool)> {
+    walk(data, &mut None)
+}
+
+/// The targets that may hold what was said in past sessions, all of them named for
+/// `transcripts.db`. A folder that cannot be listed is the error, since one may be in it.
+pub(crate) fn kept_sessions(data: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let mut unlisted = None;
+    let found = walk(data, &mut unlisted);
+    if let Some(e) = unlisted {
+        return Err(e);
+    }
+    Ok(found
+        .into_iter()
+        .map(|(path, _)| path)
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("transcripts"))
+        })
+        .collect())
+}
+
+/// `walk_sqlite_targets`, with the first failure to list a folder that may hold a store of past
+/// sessions put in `unlisted`.
+fn walk(data: &Path, unlisted: &mut Option<anyhow::Error>) -> Vec<(PathBuf, bool)> {
     let mut found = Vec::new();
-    for (path, name) in files_in(&data.join(files::BRAIN_COPIES)) {
+    // These hold copies of `brain.db` and nothing said.
+    for (path, name) in stores(&entries(&data.join(files::BRAIN_COPIES), &mut None)) {
         if name.ends_with(".db") {
             found.push((path, true));
         }
     }
-    for (path, name) in files_in(data) {
+    for (path, name) in stores(&entries(data, unlisted)) {
         let set_aside = [files::BRAIN, files::VERDICTS]
             .iter()
             .chain(&files::TRUTH)
@@ -64,34 +89,56 @@ pub fn walk_sqlite_targets(data: &Path) -> Vec<(PathBuf, bool)> {
             found.push((path, false));
         }
     }
-    archived(&data.join(files::LEGACY_ARCHIVE), &mut found);
+    archived(&data.join(files::LEGACY_ARCHIVE), &mut found, unlisted);
     found
 }
 
 /// Every file under the archive `dir`, however deep: it holds stores by any name. A link, at
 /// any depth, is not a folder to go into.
-fn archived(dir: &Path, found: &mut Vec<(PathBuf, bool)>) {
-    if !is_folder(dir) {
-        return;
+fn archived(dir: &Path, found: &mut Vec<(PathBuf, bool)>, unlisted: &mut Option<anyhow::Error>) {
+    let held = entries(dir, unlisted);
+    for (path, kind) in &held {
+        if kind.is_dir() {
+            archived(path, found, unlisted);
+        }
     }
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        archived(&entry.path(), found);
-    }
-    found.extend(files_in(dir).into_iter().map(|(path, _)| (path, false)));
+    found.extend(stores(&held).map(|(path, _)| (path, false)));
 }
 
-/// The plain files in the folder `dir` that could be a store, with their names; none when `dir`
-/// is a link.
-fn files_in(dir: &Path) -> Vec<(PathBuf, String)> {
-    if !is_folder(dir) {
-        return Vec::new();
+/// What the folder `dir` holds. A failure to look is put in `unlisted`, beside what was listed
+/// before it.
+fn entries(dir: &Path, unlisted: &mut Option<anyhow::Error>) -> Vec<(PathBuf, fs::FileType)> {
+    let mut found = Vec::new();
+    if let Err(e) = list(dir, &mut found) {
+        let said = format!("listing {}", dir.display());
+        unlisted.get_or_insert(anyhow::Error::new(e).context(said));
     }
-    fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .filter_map(|e| Some((e.path(), e.file_name().into_string().ok()?)))
+    found
+}
+
+/// Puts in `found` what the folder `dir` holds: nothing when it is not there or is a link.
+fn list(dir: &Path, found: &mut Vec<(PathBuf, fs::FileType)>) -> io::Result<()> {
+    match fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        looked => {
+            if !looked?.is_dir() {
+                return Ok(());
+            }
+        }
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        found.push((entry.path(), entry.file_type()?));
+    }
+    Ok(())
+}
+
+/// The plain files among `entries` that could be a store, with their names.
+fn stores(entries: &[(PathBuf, fs::FileType)]) -> impl Iterator<Item = (PathBuf, String)> {
+    entries
+        .iter()
+        .filter(|(_, kind)| kind.is_file())
+        .filter_map(|(path, _)| Some((path.clone(), path.file_name()?.to_str()?.to_owned())))
         .filter(|(_, name)| {
             let log = ["-wal", "-shm", "-journal"]
                 .iter()
@@ -100,7 +147,6 @@ fn files_in(dir: &Path) -> Vec<(PathBuf, String)> {
             let marker = name.ends_with(".made") || name.contains(".made.");
             !(log || marker || name.contains(".tmp."))
         })
-        .collect()
 }
 
 /// Runs `work` on every target in `data`, which says how many rows it changed. A target SQLite

@@ -463,6 +463,23 @@ pub enum PlainTarget {
 /// Opens a copy or archived store at `path` as `open_copy` does, for a scrub after a change has
 /// committed: never made, migrated or switched to WAL.
 pub fn open_plain_for_scrub(path: &Path) -> anyhow::Result<PlainTarget> {
+    let target = open_plain(path, COPY_FLAGS)?;
+    if let PlainTarget::Open(conn) = &target {
+        let set = conn.execute_batch(COPY_PRAGMAS);
+        named(conn, path, "setting the pragmas of", set)?;
+    }
+    Ok(target)
+}
+
+/// Opens a kept store at `path` to read only, so nothing in it is changed.
+pub(crate) fn open_plain_to_read(path: &Path) -> anyhow::Result<PlainTarget> {
+    open_plain(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+}
+
+fn open_plain(path: &Path, flags: OpenFlags) -> anyhow::Result<PlainTarget> {
     let head = std::fs::symlink_metadata(path).and_then(|m| {
         if !m.is_file() {
             return Ok(None);
@@ -479,13 +496,10 @@ pub fn open_plain_for_scrub(path: &Path) -> anyhow::Result<PlainTarget> {
         Ok(Some(_)) => {}
     }
     wait_at_gate(GATE);
-    let conn = match open_file(path, COPY_FLAGS) {
-        Err(e) if gone(&e.error, path) => return Ok(PlainTarget::Skip),
-        result => opened(result, path)?,
-    };
-    let set = conn.execute_batch(COPY_PRAGMAS);
-    named(&conn, path, "setting the pragmas of", set)?;
-    Ok(PlainTarget::Open(conn))
+    match open_file(path, flags) {
+        Err(e) if gone(&e.error, path) => Ok(PlainTarget::Skip),
+        result => opened(result, path).map(PlainTarget::Open),
+    }
 }
 
 /// A connection to no file, for a database to be attached to, which SQLite opens with the same

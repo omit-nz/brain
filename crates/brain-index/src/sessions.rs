@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use anyhow::{Context, bail, ensure};
 use brain_note::holds_secret;
 use brain_platform::fs::{self, Privacy, wait_at_gate, write_atomic};
 use jiff::civil::Date;
@@ -20,6 +21,7 @@ use rusqlite::{
 use uuid::Uuid;
 
 pub use crate::db::Newer;
+use crate::db::PlainTarget;
 use crate::reindex::abort_at;
 use crate::rerank::{Reranker, best_first};
 use crate::search::passage;
@@ -170,6 +172,33 @@ pub enum Which {
         to: Date,
         folders: Vec<PathBuf>,
     },
+}
+
+impl Which {
+    /// The session named, or no session's id.
+    fn session(&self) -> &str {
+        match self {
+            Which::Session(session) => session,
+            Which::Days { .. } => "",
+        }
+    }
+
+    /// Whether this names an exchange of `cwd` said from `at` to `until`, in milliseconds since
+    /// 1970, and `seen` under `session()`.
+    fn names(&self, cwd: Option<&str>, at: i64, until: i64, seen: bool) -> anyhow::Result<bool> {
+        Ok(match self {
+            Which::Session(_) => seen,
+            Which::Days { from, to, folders } => {
+                let first = day_of(Timestamp::from_millisecond(at)?);
+                let last = day_of(Timestamp::from_millisecond(until)?);
+                // Any of its words said in those days.
+                first <= *to
+                    && last >= *from
+                    && (folders.is_empty()
+                        || folders.iter().any(|f| under(cwd.unwrap_or_default(), f)))
+            }
+        })
+    }
 }
 
 /// What a delete took, or a preview says it would.
@@ -720,12 +749,13 @@ impl Sessions {
             }
         }
         drop(held);
-        // A copy held only in a kept store is refused and scrubbed by its records too.
-        if let Which::Session(session) = which
-            && let Err(e) = kept_records(&self.data, session, &mut records)
-        {
-            eprintln!("brain: {e:#}");
-        }
+        // A copy held only in a kept store is refused and scrubbed by its records too, so one
+        // that cannot be read refuses the delete before anything is taken.
+        kept_records(&self.data, which, &mut records).context(
+            "nothing was deleted: not all that is kept of past sessions can be read. Make what is \
+             named here readable, or delete it if it is a file you no longer need, then run this \
+             again",
+        )?;
         let made = now.as_millisecond();
         let removed = self.fence(|tx| {
             refuse_records(tx, &records, made)?;
@@ -886,23 +916,46 @@ pub(crate) fn take_out(
     Ok(Refusals::load(truth, Timestamp::MIN)?.take_out(conn, truth, prefix)?)
 }
 
-/// Adds to `records` those of every exchange a kept store saw under `session`.
-fn kept_records(data: &Path, session: &str, records: &mut BTreeSet<String>) -> anyhow::Result<()> {
-    scrub::in_every_target(data, |conn| {
-        for prefix in PREFIXES {
-            if !db::has_table(conn, &format!("{prefix}seen"))? {
-                continue;
-            }
-            let mut st = conn.prepare(&format!(
-                "SELECT r.record FROM {prefix}records r
-                 JOIN {prefix}seen s ON s.exchange = r.exchange WHERE s.session = ?1"
-            ))?;
-            for record in st.query_map([session], |r| r.get(0))? {
-                records.insert(record?);
+/// Adds to `records` those of every exchange `which` names in the kept stores, reading only. A
+/// store or folder that cannot be read is the error: what it holds of what is named is unknown.
+fn kept_records(data: &Path, which: &Which, records: &mut BTreeSet<String>) -> anyhow::Result<()> {
+    for path in scrub::kept_sessions(data)? {
+        read_records(&path, which, records)
+            .with_context(|| format!("reading past sessions kept in {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// `kept_records` of the one store at `path`.
+fn read_records(path: &Path, which: &Which, records: &mut BTreeSet<String>) -> anyhow::Result<()> {
+    let conn = match db::open_plain_to_read(path)? {
+        PlainTarget::Skip => return Ok(()),
+        PlainTarget::InvalidHeader => bail!("it is not a database"),
+        PlainTarget::Open(conn) => conn,
+    };
+    // Damage away from what is read below would keep words in the file that no scrub reaches.
+    let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+    ensure!(check == "ok", "it is damaged: {check}");
+    'names: for prefix in PREFIXES {
+        for table in ["exchanges", "records", "seen"] {
+            if !db::has_table(&conn, &format!("{prefix}{table}"))? {
+                continue 'names;
             }
         }
-        Ok(0)
-    })?;
+        let mut st = conn.prepare(&format!(
+            "SELECT r.record, e.cwd, e.at, e.until,
+                    EXISTS (SELECT 1 FROM {prefix}seen s
+                            WHERE s.exchange = e.id AND s.session = ?1)
+             FROM {prefix}exchanges e JOIN {prefix}records r ON r.exchange = e.id"
+        ))?;
+        let mut rows = st.query([which.session()])?;
+        while let Some(row) = rows.next()? {
+            let cwd: Option<String> = row.get(1)?;
+            if which.names(cwd.as_deref(), row.get(2)?, row.get(3)?, row.get(4)?)? {
+                records.insert(row.get(0)?);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1617,11 +1670,7 @@ fn matching(
                         WHERE s.exchange = e.id AND s.session = ?1)
          FROM session_exchanges e",
     )?;
-    let named = match which {
-        Which::Session(session) => session.as_str(),
-        Which::Days { .. } => "",
-    };
-    let rows = st.query_map([named], |r| {
+    let rows = st.query_map([which.session()], |r| {
         Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, String>(1)?,
@@ -1636,21 +1685,7 @@ fn matching(
     let mut sessions = BTreeSet::new();
     for row in rows {
         let (id, session, cwd, at, until, seen) = row?;
-        let named = match which {
-            Which::Session(_) => seen,
-            Which::Days { from, to, folders } => {
-                let first = day_of(Timestamp::from_millisecond(at)?);
-                let last = day_of(Timestamp::from_millisecond(until)?);
-                // Any of its words said in those days.
-                first <= *to
-                    && last >= *from
-                    && (folders.is_empty()
-                        || folders
-                            .iter()
-                            .any(|f| under(cwd.as_deref().unwrap_or_default(), f)))
-            }
-        };
-        if named || copied.contains(&id) {
+        if which.names(cwd.as_deref(), at, until, seen)? || copied.contains(&id) {
             ids.push(id);
             sessions.insert(session);
             // Every session it was said in, so a copy's delete names the one it copied.

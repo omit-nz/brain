@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +15,7 @@ use jiff::Timestamp;
 use jiff::civil::{Date, date};
 use jiff::tz::TimeZone;
 use rusqlite::Connection;
+use rusqlite::config::DbConfig;
 
 /// Noon here on a day of November 2026.
 fn at(day: i8) -> Timestamp {
@@ -1217,6 +1219,363 @@ fn a_delete_takes_a_fork_copy_set_aside_before() {
             refused: 1
         }
     );
+}
+
+/// `u1` of `s1` held only in a store set aside, beside `u3` of `s3` and `u4` of `s4` said in
+/// another folder, and `u2` of `s1` in the live one.
+fn split_between_stores() -> Store {
+    let mut t = Store::new();
+    let mut shed = ex("u4", "s4", 20, "shed shelf");
+    shed.cwd = Some("/work/shed".into());
+    let kept = vec![
+        ex("u1", "s1", 20, "glaze shelf"),
+        ex("u3", "s3", 22, "slip bucket"),
+        shed,
+    ];
+    t.take("a.jsonl", kept);
+    t.s.set_aside(&t.path().join(ASIDE)).unwrap();
+    t.s.set_switch(Switch::On).unwrap();
+    t.take("c.jsonl", vec![ex("u2", "s1", 21, "firing log")]);
+    t
+}
+
+fn delete_s1(s: &mut Sessions) -> anyhow::Result<()> {
+    let which = Which::Session("s1".into());
+    s.delete(&which, &Default::default(), at(28)).map(drop)
+}
+
+/// Every file under `dir` with its bytes, but for what SQLite makes to read one: a shared memory
+/// file, and a log with nothing in it.
+fn files_under(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_under(&path));
+            continue;
+        }
+        let name = path.to_string_lossy().into_owned();
+        // Windows refuses to read a shared memory file while SQLite holds it.
+        if name.ends_with("-shm") {
+            continue;
+        }
+        let bytes = fs::read(&path).unwrap();
+        if !(name.ends_with("-wal") && bytes.is_empty()) {
+            found.insert(path, bytes);
+        }
+    }
+    found
+}
+
+/// Records a delete did not name are read again.
+fn assert_read_again(t: &mut Store, records: &[(&str, &str)]) {
+    for (record, session) in records {
+        let again = t.take("d.jsonl", vec![ex(record, session, 22, "slip bucket")]);
+        let stored = Taken::Read {
+            stored: 1,
+            refused: 0,
+        };
+        assert_eq!(again, stored, "{record}");
+    }
+}
+
+/// `record` read again under another session id is refused.
+fn assert_refused_elsewhere(t: &mut Store, record: &str) {
+    let again = t.take("b.jsonl", vec![ex(record, "s2", 20, "glaze shelf")]);
+    let refused = Taken::Read {
+        stored: 0,
+        refused: 1,
+    };
+    assert_eq!(again, refused);
+}
+
+/// What a kept store holds of a session is not known while it cannot be read, so nothing is
+/// taken and no file is touched, the copies a scrub would remove among them.
+#[test]
+fn a_delete_is_refused_while_a_kept_store_is_damaged() {
+    // Each takes the store's bytes and where the page of its titles begins, which reading
+    // records never reaches.
+    type Damage = fn(&mut Vec<u8>, usize);
+    let damages: [(&str, Damage); 5] = [
+        ("not a database", |b, _| b.fill(b'x')),
+        ("cut short", |b, _| b.truncate(b.len() / 2)),
+        ("emptied", |b, _| b.clear()),
+        ("every page torn", |b, _| b[4096..].fill(0xff)),
+        ("a page of titles torn", |b, at| b[at..at + 4096].fill(0xff)),
+    ];
+    for (damage, apply) in damages {
+        let mut t = split_between_stores();
+        let copies = t.path().join(files::BRAIN_COPIES);
+        fs::create_dir_all(&copies).unwrap();
+        fs::write(copies.join("brain.1.2026-11-20.db"), "junk").unwrap();
+        fs::write(t.path().join("brain.db.v1"), "junk").unwrap();
+        let aside = t.path().join(ASIDE);
+        let page = "SELECT rootpage FROM sqlite_master WHERE name = 'session_titles'";
+        let titles = (count(&t.path(), ASIDE, page) - 1) * 4096;
+        let whole = fs::read(&aside).unwrap();
+        let mut damaged = whole.clone();
+        apply(&mut damaged, titles.try_into().unwrap());
+        fs::write(&aside, damaged).unwrap();
+        let before = files_under(&t.path());
+
+        let refused = format!("{:#}", delete_s1(&mut t.s).expect_err(damage));
+
+        assert!(
+            refused.contains("nothing was deleted"),
+            "{damage}: {refused}"
+        );
+        assert!(refused.contains(ASIDE), "{damage}: {refused}");
+        assert!(!refused.contains("scrubbing"), "{damage}: {refused}");
+        assert!(files_under(&t.path()) == before, "{damage}: a file changed");
+        assert!(t.s.deleted_sessions().unwrap().is_empty(), "{damage}");
+        assert_eq!(t.texts("firing"), ["firing log"], "{damage}");
+
+        fs::write(&aside, whole).unwrap();
+        delete_s1(&mut t.s).expect(damage);
+        assert!(t.find("firing").is_empty(), "{damage}");
+        assert_refused_elsewhere(&mut t, "u1");
+        assert_read_again(&mut t, &[("u3", "s3"), ("u4", "s4")]);
+    }
+}
+
+/// A store as a release before `brain.db` wrote it, holding `u9` of `s1`.
+fn old_store(path: &Path) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let old = db::open(path, LEGACY_SESSIONS_MIGRATIONS, Durability::Normal).unwrap();
+    let said = at(20).as_millisecond();
+    old.execute_batch(&format!(
+        "INSERT INTO exchanges(id, uuid, session, cwd, at, until, agent, text)
+         VALUES (1, 'u9', 's1', '/work/kiln', {said}, {said}, 0, 'ash glaze');
+         INSERT INTO records(exchange, record, held) VALUES (1, 'u9', 1);
+         INSERT INTO seen(exchange, session) VALUES (1, 's1');"
+    ))
+    .unwrap();
+}
+
+#[test]
+fn a_delete_reads_every_kept_store_of_past_sessions() {
+    for place in [
+        "transcripts.db.unreadable-1795000000",
+        "transcripts.db.upgrading",
+        "legacy-pre-brain-db/transcripts.db.1",
+        "legacy-pre-brain-db/older/transcripts.db.2",
+    ] {
+        let mut t = Store::new();
+        t.take("c.jsonl", vec![ex("u2", "s1", 21, "firing log")]);
+        let kept = t.path().join(place);
+        old_store(&kept);
+        let whole = fs::read(&kept).unwrap();
+        fs::write(&kept, "junk").unwrap();
+
+        let refused = format!("{:#}", delete_s1(&mut t.s).expect_err(place));
+        let name = kept.file_name().unwrap().to_str().unwrap();
+        assert!(refused.contains(name), "{place}: {refused}");
+        assert_eq!(t.texts("firing"), ["firing log"], "{place}");
+
+        fs::write(&kept, whole).unwrap();
+        delete_s1(&mut t.s).expect(place);
+        assert_refused_elsewhere(&mut t, "u9");
+    }
+}
+
+/// A store whose writer was stopped holds its last words in its log: they are read from there,
+/// and a refusal leaves both files as they were.
+#[test]
+fn a_delete_reads_a_kept_stores_log_and_leaves_it() {
+    let mut t = Store::new();
+    let kept = t.path().join(ASIDE);
+    drop(db::open(&kept, CACHE_SESSIONS_MIGRATIONS, Durability::Full).unwrap());
+    let writer = Connection::open(&kept).unwrap();
+    writer
+        .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .unwrap();
+    let said = at(20).as_millisecond();
+    writer
+        .execute_batch(&format!(
+            "INSERT INTO session_exchanges
+                 (id, uuid, session, at, until, agent, typed, text)
+             VALUES (1, 'u9', 's1', {said}, {said}, 0, 0, 'ash glaze');
+             INSERT INTO session_records(exchange, record, held) VALUES (1, 'u9', 1);
+             INSERT INTO session_seen(exchange, session) VALUES (1, 's1');"
+        ))
+        .unwrap();
+    drop(writer);
+    let torn = t
+        .path()
+        .join(files::LEGACY_ARCHIVE)
+        .join("transcripts.db.1");
+    fs::create_dir_all(torn.parent().unwrap()).unwrap();
+    fs::write(&torn, "junk").unwrap();
+    let before = files_under(&t.path());
+    let log = t.path().join(format!("{ASIDE}-wal"));
+    assert!(before.contains_key(&log), "the log holds nothing");
+
+    delete_s1(&mut t.s).unwrap_err();
+
+    assert!(files_under(&t.path()) == before, "a file changed");
+    fs::remove_file(&torn).unwrap();
+    delete_s1(&mut t.s).unwrap();
+    assert_refused_elsewhere(&mut t, "u9");
+}
+
+/// A store that goes between the look at it and its open has nothing left to take.
+#[test]
+fn a_kept_store_gone_before_it_is_opened_does_not_hold_up_a_delete() {
+    let mut t = split_between_stores();
+    let aside = t.path().join(ASIDE);
+    let gate = t.path().join("gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    std::thread::scope(|scope| {
+        let deleting = scope.spawn(|| {
+            let var = "BRAIN_TEST_OPEN_EXISTING_GATE";
+            let _gated = brain_platform::fs::gate_this_thread(var, &gate);
+            delete_s1(&mut t.s)
+        });
+        while !waiting.exists() {
+            assert!(!deleting.is_finished(), "the delete never reached its gate");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        fs::remove_file(&aside).unwrap();
+        fs::remove_file(&waiting).unwrap();
+        deleting.join().unwrap().unwrap();
+    });
+}
+
+/// A delete of a folder's days refuses the records it names, wherever they are read from later.
+#[test]
+fn a_delete_of_a_folders_days_refuses_the_records_a_kept_store_holds() {
+    let mut t = split_between_stores();
+    let which = Which::Days {
+        from: day(20),
+        to: day(20),
+        folders: vec![PathBuf::from("/work/kiln")],
+    };
+    let aside = t.path().join(ASIDE);
+    let whole = fs::read(&aside).unwrap();
+    fs::write(&aside, "junk").unwrap();
+    let refused = t.s.delete(&which, &Default::default(), at(28)).unwrap_err();
+    assert!(format!("{refused:#}").contains(ASIDE), "{refused:#}");
+
+    fs::write(&aside, whole).unwrap();
+    t.s.delete(&which, &Default::default(), at(28)).unwrap();
+    let mut moved = ex("u1", "s2", 20, "glaze shelf");
+    moved.cwd = Some("/work/shed".into());
+    let refused = Taken::Read {
+        stored: 0,
+        refused: 1,
+    };
+    assert_eq!(t.take("b.jsonl", vec![moved]), refused);
+    // Said on another day, and said in another folder.
+    assert_read_again(&mut t, &[("u3", "s3"), ("u4", "s4")]);
+}
+
+#[test]
+fn a_store_that_holds_no_session_record_does_not_hold_up_a_delete() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let data = t.path();
+    let archive = data.join(files::LEGACY_ARCHIVE);
+    let copies = data.join(files::BRAIN_COPIES);
+    for folder in [&archive, &copies] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let unreadable = [
+        copies.join("brain.1.2026-11-20.db"),
+        data.join("brain.db.v1"),
+        data.join("brain.db.building"),
+        data.join("brain.db.unreadable-1795000000"),
+        data.join("verdicts.db.unreadable-1795000000"),
+        data.join("hours.db.unreadable-1795000000"),
+        data.join("activity.db.unreadable-1795000000"),
+        data.join("store.db.unreadable-1795000000"),
+        archive.join("store.db.1"),
+        archive.join("hours.db.1"),
+        archive.join("activity.db.1"),
+        archive.join("verdicts.db.1"),
+        archive.join("index-2.db.1"),
+        archive.join(".DS_Store"),
+    ];
+    for path in unreadable {
+        fs::write(path, "junk").unwrap();
+    }
+    // Part of a store's tables, each of the three missing in turn: no record can be read
+    // through it.
+    for (day, tables) in [
+        (17, ["exchanges", "seen"]),
+        (18, ["records", "seen"]),
+        (19, ["exchanges", "records"]),
+    ] {
+        let partial = Connection::open(data.join(format!("transcripts-set-aside-{day}.db")));
+        let partial = partial.unwrap();
+        for table in tables {
+            partial
+                .execute_batch(&format!(
+                    "CREATE TABLE session_{table}(x); CREATE TABLE {table}(x);"
+                ))
+                .unwrap();
+        }
+    }
+
+    delete_s1(&mut t.s).unwrap();
+
+    assert!(t.find("glaze").is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unlistable_folder_of_record_copies_does_not_hold_up_a_delete() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let copies = t.path().join(files::BRAIN_COPIES);
+    fs::create_dir_all(&copies).unwrap();
+    fs::set_permissions(&copies, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let deleted = delete_s1(&mut t.s);
+
+    fs::set_permissions(&copies, fs::Permissions::from_mode(0o700)).unwrap();
+    deleted.unwrap();
+    assert!(t.find("glaze").is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_delete_is_refused_while_a_folder_of_kept_stores_cannot_be_listed() {
+    use std::os::unix::fs::PermissionsExt;
+    let chmod = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let older = "legacy-pre-brain-db/older";
+    // The folder shut, the mode it is given and what is said of it.
+    for (folder, mode, named) in [
+        (files::LEGACY_ARCHIVE, 0o000, files::LEGACY_ARCHIVE),
+        (older, 0o000, older),
+        // Its names can be listed, and nothing under them looked at.
+        (files::LEGACY_ARCHIVE, 0o600, older),
+        ("", 0o300, "listing"),
+    ] {
+        let mut t = Store::new();
+        t.take("c.jsonl", vec![ex("u2", "s1", 21, "firing log")]);
+        old_store(&t.path().join(older).join("transcripts.db.1"));
+        let shut = t.path().join(folder);
+        chmod(&shut, mode);
+        if fs::read_dir(&shut).is_ok() && fs::metadata(shut.join(".")).is_ok() {
+            println!("skipped: run as root, so no folder is unlistable");
+            chmod(&shut, 0o700);
+            return;
+        }
+
+        let refused = delete_s1(&mut t.s);
+        chmod(&shut, 0o700);
+        let refused = format!("{:#}", refused.expect_err(named));
+
+        assert!(refused.contains("nothing was deleted"), "{refused}");
+        assert!(refused.contains(named), "{named} {mode:o}: {refused}");
+        assert!(t.s.deleted_sessions().unwrap().is_empty());
+        delete_s1(&mut t.s).unwrap();
+        assert_refused_elsewhere(&mut t, "u9");
+    }
 }
 
 #[test]
