@@ -147,6 +147,33 @@ mod unix {
         assert!(said.contains("Failed to connect to bus"), "{said}");
     }
 
+    /// What systemd 255 answers: `is-active` exits 3 and prints `activating` for a daemon that
+    /// waits to be started again after a crash, and `failed` for one it gave up on. Both are
+    /// wanted. One the person stopped is `inactive`, and a tray that is not active stays so.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_daemon_that_crashed_is_restarted() {
+        for (state, item, restarts) in [
+            ("activating", Item::Daemon, true),
+            ("failed", Item::Daemon, true),
+            ("inactive", Item::Daemon, false),
+            ("activating", Item::Tray, false),
+            ("failed", Item::Tray, false),
+        ] {
+            let stub = Stub::new("exit 0");
+            stub.start(item).unwrap();
+            stub.answers(&format!(
+                "[ \"$2\" = is-active ] || exit 0\ncase \"$*\" in *--quiet*) ;; *) echo {state} ;; esac\nexit 3"
+            ));
+            stub.calls();
+            let restarted = stub.items().restart_if_loaded(item).unwrap();
+            assert_eq!(restarted, restarts, "{state} {item:?}");
+            let calls = stub.calls();
+            let again = calls.iter().any(|c| c.starts_with("--user restart"));
+            assert_eq!(again, restarts, "{calls:?}");
+        }
+    }
+
     /// No command starts the tray, so what is said of one names none.
     #[test]
     fn what_is_said_of_the_tray_names_no_command() {

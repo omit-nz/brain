@@ -88,13 +88,20 @@ pub(super) fn unload(service: &Service, item: Item) -> io::Result<()> {
 }
 
 pub(super) fn restart(service: &Service, item: Item) -> io::Result<bool> {
-    let args = ["--user", "is-active", "--quiet", name(item)];
-    let active = service.output(&args)?;
-    // Not active, or no such unit. Any other failure, as of the user bus, is no answer.
-    if let Some(3 | 4) = active.status.code() {
-        return Ok(false);
+    // Not `--quiet`: the state it prints tells a crash from a stop.
+    let args = ["--user", "is-active", name(item)];
+    let asked = service.output(&args)?;
+    // 3 is not active and 4 no such unit. Any other failure, as of the user bus, is no answer.
+    if let Some(3 | 4) = asked.status.code() {
+        // A daemon that waits to be started again after a crash, or that systemd gave up on, is
+        // wanted, and the new release may be what mends it.
+        let crashed = matches!(asked.stdout.trim_ascii(), b"activating" | b"failed");
+        if !(crashed && item == Item::Daemon) {
+            return Ok(false);
+        }
+    } else {
+        service.checked(&args, asked)?;
     }
-    service.checked(&args, active)?;
     service.run(&["--user", "daemon-reload"])?;
     service.run(&["--user", "restart", name(item)])?;
     Ok(true)
