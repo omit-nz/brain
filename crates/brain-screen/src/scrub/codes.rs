@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::{BLANK, CODE, Span, digit_runs, inline_space};
+use super::{BLANK, CODE, Span, byte_runs, inline_space};
 
 const CODE_WORDS: &[&str] = &["code", "otp", "passcode", "pin", "2fa", "mfa", "password"];
 
@@ -32,7 +32,7 @@ fn standalone(b: &[u8], run: &Range<usize>) -> bool {
 pub(super) fn codes(s: &str, spans: &mut Vec<Span>) {
     let b = s.as_bytes();
     let not_word = |c: char| !c.is_alphanumeric();
-    let runs = digit_runs(b);
+    let runs = byte_runs(b, |c| c.is_ascii_digit());
     // `482 913` and `482-913` are one code in two groups. So `Code review: 120-150 lines`
     // loses its range: an accepted cost, as a narrower reading would print a code.
     let joined = |a: &Range<usize>, n: &Range<usize>| {

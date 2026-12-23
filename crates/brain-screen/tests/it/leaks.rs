@@ -301,6 +301,25 @@ fn rows() -> Vec<(As, String, String)> {
             "://x#fadmin:pw,pwd=1@https://a.com hunter2",
             "hunter2",
         ),
+        // Round eighteen. The last two were hidden before it: a port is skipped only behind a
+        // scheme, and only as far as a port goes.
+        (
+            Title,
+            "://admin:hunter2@example.com/?next=https://a.com",
+            "hunter2",
+        ),
+        (
+            Title,
+            "${PROTO}://admin:hunter2@db.local/?callback=http://x.test",
+            "hunter2",
+        ),
+        (Title, "://admin:hunter2@https://", "hunter2"),
+        (Url, "wifi password:12345", "12345"),
+        (
+            Url,
+            "http://token.a.com:4111111111111111",
+            "4111111111111111",
+        ),
         // Round fourteen.
         (Title, "://abc://4111111111111111", "4111111111111111"),
         (Title, "x abc://4111111111111111", "4111111111111111"),

@@ -68,7 +68,12 @@ pub fn scrub_url(url: &str) -> String {
     let (authority, tail) = after.split_at(after.find(['/', '?', '#']).unwrap_or(after.len()));
     let host = authority.rsplit('@').next().unwrap_or("");
     let checked = !scheme.is_empty() && (userinfo.is_some() || !authority.is_empty());
-    if (checked && !clean_host(host)) || !scan(host).is_empty() {
+    // Behind a scheme the digits after the last `:` are a port, not a value the host's name assigns.
+    let named = match host.rsplit_once(':') {
+        Some((name, port)) if !scheme.is_empty() && port.parse::<u16>().is_ok() => name,
+        _ => host,
+    };
+    if (checked && !clean_host(host)) || !scan(named).is_empty() {
         return SECRET.to_string();
     }
     let routed_by_query = userinfo.is_some_and(|at| rest[..at].contains(['?', '#']));
@@ -156,14 +161,19 @@ fn url_stop(s: &str, from: usize) -> usize {
 pub(super) fn find_urls(s: &str) -> Vec<Range<usize>> {
     let mut urls = Vec::new();
     let mut at = 0;
+    let scheme_char = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
     while let Some(i) = s[at..].find("://") {
         let sep = at + i;
-        let start = s[..sep]
-            .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || "+-.".contains(c))
-            .len();
+        let start = s[..sep].trim_end_matches(scheme_char).len();
         let host = sep + 3 + userinfo_at(&s[sep + 3..]).map_or(0, |k| k + 1);
         let stop = url_stop(s, host);
-        let userinfo = host > sep + 3 && !s[sep + 3..stop].contains("://");
+        // Userinfo right before an address is left to it, which takes it as glued, so a value
+        // named before still reads past that address. A `://` with no name after it is none.
+        let userinfo = host > sep + 3
+            && !s[host..stop]
+                .trim_start_matches(scheme_char)
+                .strip_prefix("://")
+                .is_some_and(|name| name.contains(char::is_alphanumeric));
         at = stop;
         // Trailing punctuation is the sentence's, and a `]` is the address's only when it closes
         // a `[` in it, as a bracketed IPv6 host does.

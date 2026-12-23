@@ -151,19 +151,16 @@ fn private_keys(s: &str, spans: &mut Vec<Span>) {
     }
 }
 
-fn digit_runs(b: &[u8]) -> Vec<Range<usize>> {
+/// Each longest run of the bytes `keep` takes.
+fn byte_runs(b: &[u8], keep: impl Fn(u8) -> bool) -> Vec<Range<usize>> {
     let mut runs = Vec::new();
     let mut i = 0;
     while i < b.len() {
-        if !b[i].is_ascii_digit() {
-            i += 1;
-            continue;
+        let end = run_end(b, i, &keep);
+        if end > i {
+            runs.push(i..end);
         }
-        let start = i;
-        while i < b.len() && b[i].is_ascii_digit() {
-            i += 1;
-        }
-        runs.push(start..i);
+        i = end.max(i + 1);
     }
     runs
 }
@@ -190,7 +187,7 @@ fn luhn(b: &[u8], runs: &[Range<usize>]) -> bool {
 
 fn cards(s: &str, spans: &mut Vec<Span>) {
     let b = s.as_bytes();
-    let runs = digit_runs(b);
+    let runs = byte_runs(b, |c| c.is_ascii_digit());
     let mut i = 0;
     while i < runs.len() {
         let mut digits = 0;
@@ -267,15 +264,12 @@ fn prefixed(s: &str, spans: &mut Vec<Span>) {
 }
 
 fn hex_runs(s: &str, spans: &mut Vec<Span>) {
-    let b = s.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        let end = run_end(b, i, |c| c.is_ascii_hexdigit());
-        if end - i >= 32 {
-            spans.push((i..end, SECRET));
-        }
-        i = end.max(i + 1);
-    }
+    let hex = byte_runs(s.as_bytes(), |c| c.is_ascii_hexdigit());
+    spans.extend(
+        hex.into_iter()
+            .filter(|r| r.len() >= 32)
+            .map(|r| (r, SECRET)),
+    );
 }
 
 fn entropy(b: &[u8]) -> f64 {
@@ -316,16 +310,12 @@ fn is_named(core: &[u8]) -> bool {
 
 fn dense_runs(s: &str, spans: &mut Vec<Span>) {
     let b = s.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        let run_start = i;
-        i = run_end(b, i, |c| {
-            c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'+' | b'/')
-        });
-        if i == run_start {
-            i += 1;
-            continue;
-        }
+    let token = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'+' | b'/');
+    for Range {
+        start: run_start,
+        end: i,
+    } in byte_runs(b, token)
+    {
         let mut end = i;
         while end > run_start && !b[end - 1].is_ascii_alphanumeric() {
             end -= 1;

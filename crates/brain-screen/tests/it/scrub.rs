@@ -1190,3 +1190,15 @@ fn a_pull_request_address_is_kept_whole() {
         assert_eq!(scrub_title(url), url);
     }
 }
+
+/// Behind a scheme the digits after a host are its port, not a value the host's name assigns.
+#[test]
+fn a_port_after_a_secret_sounding_host_is_kept() {
+    for url in [
+        "http://my-keycloak:8080/realms",
+        "http://token-service:3000/health",
+        "http://secrets:8200/ui",
+    ] {
+        assert_eq!(scrub_url(url), url);
+    }
+}
