@@ -518,3 +518,28 @@ fn a_delete_keeps_a_moved_rows_time_before_its_range() {
     assert_eq!(gone.unwrap(), 0);
     assert_eq!(w.ends(), [Some(monday() + 5 * MIN)]);
 }
+
+/// A row moved in from the older capture, ended by a delete while the turns cannot be read: it
+/// is not brain's own, so it does not mark when brain's capture took over.
+#[test]
+fn a_delete_whose_turn_cannot_be_read_keeps_no_takeover_for_a_moved_row() {
+    let w = World::new();
+    let none = |_| Ok(Signals::default());
+    let to = w.to(&none);
+    let row = seg("test.notes", "Moonbeam", "", monday());
+    assert!(
+        w.store
+            .move_in(&older(1, "early"), &row, monday() + 10 * MIN, &to, now())
+            .unwrap()
+    );
+    let fail = |_| anyhow::bail!("the turns cannot be read");
+    let failing = ToHours {
+        signals: &fail,
+        ..to
+    };
+    w.store
+        .forget(monday() + 5 * MIN, monday() + 15 * MIN, &failing, now())
+        .unwrap();
+    assert_eq!(w.ends(), [Some(monday() + 5 * MIN)]);
+    assert_eq!(w.hours.setting("screen_since").unwrap(), None);
+}
