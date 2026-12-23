@@ -1003,8 +1003,42 @@ fn a_delete_refuses_the_records_of_a_read_only_kept_store() {
     t.s.set_aside(&aside).unwrap();
     t.s.set_switch(Switch::On).unwrap();
     fs::set_permissions(&aside, fs::Permissions::from_mode(0o400)).unwrap();
+    if fs::File::options().write(true).open(&aside).is_ok() {
+        println!("skipped: this user writes a file of mode 400");
+        return;
+    }
     t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
         .unwrap();
+    // A fork carries the record under another session id.
+    t.take("b.jsonl", vec![ex("u1", "s2", 20, "glaze shelf")]);
+    assert!(t.find("glaze").is_empty());
+}
+
+/// What a kept store holds of a session is not known while it cannot be read, so nothing is taken.
+#[cfg(unix)]
+#[test]
+fn a_delete_is_refused_while_a_kept_store_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let aside = t.path().join(ASIDE);
+    t.s.set_aside(&aside).unwrap();
+    t.s.set_switch(Switch::On).unwrap();
+    t.take("c.jsonl", vec![ex("u2", "s1", 21, "firing log")]);
+    fs::set_permissions(&aside, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::File::open(&aside).is_ok() {
+        println!("skipped: run as root, so no file is unreadable");
+        return;
+    }
+    let delete =
+        |s: &mut Sessions| s.delete(&Which::Session("s1".into()), &Default::default(), at(28));
+    let refused = format!("{:#}", delete(&mut t.s).unwrap_err());
+    assert!(refused.contains(ASIDE), "{refused}");
+    assert!(t.s.deleted_sessions().unwrap().is_empty());
+    assert_eq!(t.texts("firing"), ["firing log"]);
+    fs::set_permissions(&aside, fs::Permissions::from_mode(0o600)).unwrap();
+    delete(&mut t.s).unwrap();
+    assert!(t.find("firing").is_empty());
     // A fork carries the record under another session id.
     t.take("b.jsonl", vec![ex("u1", "s2", 20, "glaze shelf")]);
     assert!(t.find("glaze").is_empty());

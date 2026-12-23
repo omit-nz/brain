@@ -1633,6 +1633,18 @@ fn a_fold_does_not_wait_out_a_locked_cache() {
     assert!(took < Duration::from_secs(4), "the fold took {took:?}");
 }
 
+#[test]
+fn a_fold_takes_the_mark_from_a_cache_it_can_write() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    mirror_of(&f, MARKED);
+
+    drop(run(&f));
+
+    let cache = open(&f.data.path().join(files::CACHE));
+    assert_eq!(column(&cache, "SELECT value FROM fence_meta"), [""; 0]);
+}
+
 /// The rows of each fence's copy beside the words, its mark aside.
 fn mirror_rows(f: &Fixture) -> Vec<Vec<String>> {
     let cache = open(&f.data.path().join(files::CACHE));

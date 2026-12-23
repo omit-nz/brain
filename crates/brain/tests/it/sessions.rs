@@ -679,6 +679,35 @@ fn a_delete_takes_a_session_or_days_under_a_folder() {
     assert!(found(&h, "shino").contains("noted"));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_delete_names_the_kept_store_it_cannot_read_and_takes_nothing() {
+    let h = ready();
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    h.run(&["transcripts", "run"]);
+    let name = "transcripts-set-aside-2026-11-20.db";
+    let kept = h.home.path().join("data").join(name);
+    rusqlite::Connection::open(&kept)
+        .unwrap()
+        .execute_batch("CREATE TABLE other(x)")
+        .unwrap();
+    shut(&kept, true);
+    if fs::File::open(&kept).is_ok() {
+        println!("skipped: run as root, so no file is unreadable");
+        return;
+    }
+    let delete = ["transcripts", "delete", "--session", "s1", "--apply"];
+    let out = h.brain().args(delete).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("nothing was deleted"), "{said}");
+    assert!(said.contains(name), "{said}");
+    assert!(found(&h, "celadon").contains("top shelf"));
+    shut(&kept, false);
+    assert!(h.run(&delete).contains("deleted 1 exchange"));
+    assert!(!found(&h, "celadon").contains("top shelf"));
+}
+
 #[test]
 fn a_deleted_session_is_never_read_again() {
     let h = ready();
