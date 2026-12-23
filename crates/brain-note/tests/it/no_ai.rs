@@ -105,11 +105,8 @@ fn other_words_do_not_keep_a_note_from_ai() {
         "---\ntitle: x\n---\nbody\n",
         "---\ntags: [client, 2026]\n---\nx\n",
         "- a root sequence\n",
-        "---\ntags: [a]\n? [no-ai]\n: c\n---\nx\n",
-        "---\ntags: [work/no-ai-policy]\n---\nx\n",
         "a #work/no-ai-policy b\n",
         "---\ntags: [a]\n...\ntags: [b]\n---\nx\n",
-        "---\n- tags\n- no-ai\n---\nx\n",
         "---\ntags:\n---\nx\n",
     ] {
         assert!(!kept(raw), "{raw:?}");
@@ -230,24 +227,28 @@ fn kept_of<'a>(texts: &[&'a str]) -> Vec<&'a str> {
     texts.iter().copied().filter(|t| kept(t)).collect()
 }
 
-/// A comment is words, so punctuation and emphasis beside the tag are no part of it.
+/// Anywhere in the frontmatter the word is the tag: under any key, in a value, a key or a comment,
+/// whatever is beside it. A letter or digit joined to it makes another word.
 #[test]
-fn a_tag_in_a_comment_is_read_among_any_marks() {
+fn the_word_anywhere_in_the_frontmatter_is_the_tag() {
     let held = [
-        "---\ntitle: t\n# no-ai: client call\n---\nx\n",
-        "---\ntitle: t\ntags: [client] # no-ai.\n---\nx\n",
-        "---\ntitle: t\ntags: #no-ai; private\n---\nx\n",
-        "---\ntitle: t\n# **#no-ai**\n---\nx\n",
-        "---\ntitle: t\n# (#no-ai)\n---\nx\n",
-        "---\ntitle: t\n# _#no-ai_\n---\nx\n",
-        "---\ntitle: t\n# client/no-ai!\n---\nx\n",
-    ];
+        "tags: no-ai.",
+        "tags: -no-ai",
+        "title:x\ntags:no-ai",
+        "title: our no-ai policy",
+        "status: {review: [NO-AI]}",
+        "title: t # no-ai: client call",
+        "- tags\n- no-ai",
+        "title: \"no\\x2dai\"",
+        "note: \"no-\\\n  ai\"",
+    ]
+    .map(|fm| format!("---\n{fm}\n---\nx\n"));
+    let held = held.each_ref().map(String::as_str);
     assert_eq!(kept_of(&held), held);
     let open = [
-        "---\ntitle: t\n# no-airline.\n---\nx\n",
-        "---\ntitle: t\n# _#no-airline_\n---\nx\n",
-        "---\ntitle: t\n# (no-ai-policy)\n---\nx\n",
-        "---\ntitle: t\n# no ai: words\n---\nx\n",
+        "---\ntitle: no-airline # no-ai2\n---\nx\n",
+        "---\ntitle: a casino-ai\n---\nx\n",
+        "---\ntitle: no ai\n---\nwe say no-ai here\n",
     ];
     assert_eq!(kept_of(&open), [""; 0]);
 }
@@ -283,21 +284,6 @@ fn a_tag_in_the_body_is_read_whatever_is_joined_before_it() {
 /// A tag key with no space after its colon is no key to YAML, which reads the line as a string.
 #[test]
 fn a_tag_key_with_no_space_after_it_is_doubt() {
-    let held = [
-        "---\ntags:no-ai\n---\nx\n",
-        "---\ntags:[no-ai]\n---\nx\n",
-        "---\nTags:no-ai\n---\nx\n",
-        "---\ntag:no-ai\n---\nx\n",
-        "---\n# mine\ntags:no-ai\n---\nx\n",
-        "---\ntitle: t\ntags:no-ai\n---\nx\n",
-        "---\ntags:no-ai\ntitle: t\n---\nx\n",
-    ];
-    assert_eq!(kept_of(&held), held);
-    let open = [
-        "---\ntitle:no-ai\n---\nx\n",
-        "---\na line of words\n---\nx\n",
-        "---\ntagged:no-ai\n---\nx\n",
-        "---\n- tags\n- no-ai\n---\nx\n",
-    ];
-    assert_eq!(kept_of(&open), [""; 0]);
+    assert!(kept("---\nTags:client\n---\nx\n"));
+    assert!(!kept("---\ntagged:client\n---\nx\n"));
 }

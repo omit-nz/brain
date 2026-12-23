@@ -11,8 +11,8 @@ pub const TAG_KEYS: [&str; 2] = ["tags", "tag"];
 /// Deeper than any note nests its frontmatter; past it the note is held back.
 const MAX_DEPTH: usize = 32;
 
-/// Whether the note must reach no model: tagged `no-ai` in its frontmatter or as `#no-ai` in its
-/// body, or with tags that cannot be read, since a missed tag lets the note out. A NUL is in no
+/// Whether the note must reach no model: with the word `no-ai` anywhere in its frontmatter, or
+/// `#no-ai` in its body, or with tags that cannot be read, since a missed tag lets the note out. A NUL is in no
 /// text: one is left by another encoding, whose tag is not spelled as it is here. Frontmatter that
 /// opens or ends its lines in a way [`Split`] does not take may hold the tag, so it is doubt too.
 pub fn kept_from_ai(split: &Split<'_>) -> bool {
@@ -21,27 +21,33 @@ pub fn kept_from_ai(split: &Split<'_>) -> bool {
         Ok(None) => opens_another_way(split.body),
         Ok(Some(fm)) => {
             let text = fm.text();
-            text.contains('\0') || lone_return(&text) || commented(&text) || yaml_keeps(&text)
+            text.contains('\0') || lone_return(&text) || says_tag(&text) || yaml_keeps(&text)
         }
     };
     tagged || split.body.contains('\0') || body_names_tag(split.body)
 }
 
-fn body_names_tag(body: &str) -> bool {
-    words_name_tag(body, false)
+/// Whether the word `no-ai` is in `text`, in any letter case and beside any mark. A letter or digit
+/// joined to it makes another word.
+fn says_tag(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    text.match_indices(TAG).any(|(at, _)| {
+        !text[..at].ends_with(char::is_alphanumeric)
+            && !text[at + TAG.len()..].starts_with(char::is_alphanumeric)
+    })
 }
 
-/// Whether a word of `text` names the tag, alone or as a part between slashes: after a `#` on it or
-/// on a part before it, or with none where the text is `marked` as a comment. Dashes and
-/// underscores before a part, and underscores after it, are emphasis or a list's.
-fn words_name_tag(text: &str, marked: bool) -> bool {
-    text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '#' | '-' | '_' | '/')))
+/// Whether a word of `body` names the tag, alone or as a part between slashes, after a `#` on it or
+/// on a part before it. Dashes and underscores before a part, and underscores after it, are
+/// emphasis or a list's.
+fn body_names_tag(body: &str) -> bool {
+    body.split(|c: char| !(c.is_alphanumeric() || matches!(c, '#' | '-' | '_' | '/')))
         .any(|word| {
-            let mut marked = marked;
+            let mut marked = false;
             word.split('/').any(|part| {
                 let part = part.trim_start_matches(['-', '_']);
                 marked |= part.starts_with('#');
-                marked && names_tag(part)
+                marked && part.trim_matches(['#', '_']).eq_ignore_ascii_case(TAG)
             })
         })
 }
@@ -60,17 +66,6 @@ fn lone_return(text: &str) -> bool {
     text.replace("\r\n", "\n").contains('\r')
 }
 
-/// Whether a comment in the block names the tag. YAML drops `tags: #no-ai`, `[client] # no-ai`
-/// and `- #no-ai` as comments, so they are read as written.
-fn commented(text: &str) -> bool {
-    // A comment runs to the end of its line, so only the first mark that starts one is read.
-    text.lines().any(|line| {
-        (line.match_indices('#'))
-            .find(|(at, _)| *at == 0 || line[..*at].ends_with(char::is_whitespace))
-            .is_some_and(|(at, _)| words_name_tag(&line[at + 1..], true))
-    })
-}
-
 /// Whether YAML reads the block as naming the tag. A block YAML cannot read, `tags: [#a, #b]`
 /// among them, is doubt: no rewrite of it is read in its place.
 fn yaml_keeps(text: &str) -> bool {
@@ -78,9 +73,11 @@ fn yaml_keeps(text: &str) -> bool {
 }
 
 /// One pass over the parser's events, so a deep note costs no stack and an alias is never
-/// expanded. Doubt, which holds the note back, is an alias, nesting past `MAX_DEPTH`, a tag key
-/// written twice, a block scalar or a mapping under a tag key, any word of its value that names the
-/// tag, and a tag key with no space after its colon, which YAML reads as words. Keys are read at the first level of every document, however they are spelled.
+/// expanded. A scalar is read as YAML spells it out, where an escape or a fold may hide the word
+/// from `says_tag` of the text. Doubt, which holds the note back, is an alias, nesting past
+/// `MAX_DEPTH`, a tag key written twice, a block scalar or a mapping under a tag key, and a tag key
+/// with no space after its colon, which YAML reads as words. Keys are read at the first level of
+/// every document, however they are spelled.
 fn walk(text: &str) -> Result<bool, ScanError> {
     let mut parser = Parser::new_from_str(text);
     let (mut depth, mut mapping, mut key_turn) = (0, false, true);
@@ -93,7 +90,7 @@ fn walk(text: &str) -> Result<bool, ScanError> {
             }
             Event::Alias(_) => return Ok(true),
             Event::Scalar(text, style, ..) => {
-                if depth == 0 && opens_with_tag_key(&text) {
+                if says_tag(&text) || depth == 0 && opens_with_tag_key(&text) {
                     return Ok(true);
                 }
                 if depth == 1 && mapping && key_turn {
@@ -107,9 +104,7 @@ fn walk(text: &str) -> Result<bool, ScanError> {
                     if tag_keys > 1 || (watching && !TAG_KEYS.contains(&text.as_str())) {
                         return Ok(true);
                     }
-                } else if watching
-                    && (names_tag(&text)
-                        || matches!(style, TScalarStyle::Literal | TScalarStyle::Folded))
+                } else if watching && matches!(style, TScalarStyle::Literal | TScalarStyle::Folded)
                 {
                     return Ok(true);
                 }
@@ -147,15 +142,4 @@ fn opens_with_tag_key(text: &str) -> bool {
             .iter()
             .any(|tag| tag.eq_ignore_ascii_case(key.trim()))
     })
-}
-
-/// Whether one frontmatter value names the tag, alone or among others parted by commas or spaces.
-fn names_tag(value: &str) -> bool {
-    value
-        .split(|c: char| matches!(c, ',' | '/') || c.is_whitespace())
-        .any(|part| is_tag(part.trim_matches(|c| matches!(c, '"' | '\'' | '#' | '[' | ']' | '_'))))
-}
-
-fn is_tag(word: &str) -> bool {
-    word.eq_ignore_ascii_case(TAG)
 }
