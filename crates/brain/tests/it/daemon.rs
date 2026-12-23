@@ -810,7 +810,7 @@ fn a_save_during_a_routine_pass_is_no_deaf_watch() {
 }
 
 /// An error of the watcher's own, waiting when a routine pass finds a save, is no word that the
-/// watch hears.
+/// watch hears. It is counted once, though the watch that sent it is closed.
 #[test]
 fn a_watch_error_does_not_stand_for_a_heard_save() {
     let h = Home::new();
@@ -831,6 +831,19 @@ fn a_watch_error_does_not_stand_for_a_heard_save() {
         || d.stderr().contains("watching the notes folder again"),
         || d.stderr(),
     );
+    // By then the turn that closed the watch is over.
+    until(
+        "the pass after the new watch",
+        || d.passes() >= 3,
+        || d.stderr(),
+    );
+    let usage = h.run(&["usage"]);
+    let counted: Vec<_> = usage
+        .lines()
+        .filter(|l| l.contains("error_watch"))
+        .collect();
+    assert_eq!(counted.len(), 1, "{usage}");
+    assert_eq!(counted[0].split_whitespace().last(), Some("1"), "{usage}");
 }
 
 /// A watch the system dropped (its event service restarted) reports nothing, and only the routine

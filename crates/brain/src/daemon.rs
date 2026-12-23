@@ -36,7 +36,7 @@ use notify::{EventKind, EventKindMask, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, Debouncer, NoCache};
 
 use crate::config::Config;
-use crate::held_watch::Held;
+use crate::held_watch::FedWatch;
 use crate::import::wait_at_gate;
 use crate::import::{self, Archive, Followed, Written};
 use crate::memory_trim::Trimmer;
@@ -366,17 +366,17 @@ impl Ear {
     }
 
     /// Whether `watch` was open already. If not it is opened, and has reported nothing yet.
-    fn ensure<W, E: Display>(
+    fn ensure<W, T, E: Display>(
         &mut self,
-        watch: &mut Held<W>,
-        open: impl FnOnce() -> Result<W, E>,
+        watch: &mut FedWatch<W, T>,
+        open: impl FnOnce(mpsc::Sender<T>) -> Result<W, E>,
         now: Instant,
     ) -> bool {
         let mut tried = false;
         let up = watch
-            .ensure(|| {
+            .ensure(|tx| {
                 tried = true;
-                open()
+                open(tx)
             })
             .is_some();
         if up && tried {
@@ -699,10 +699,7 @@ fn serve(
         }
         std::thread::sleep(RETRY);
     }
-    // `tx` stays here, so the channel never closes: a watch that is missing or dead is a loop with
-    // no events, and the passes by the clock carry on. `close_watch` replaces both ends at once.
-    let (mut tx, mut rx) = mpsc::channel();
-    let mut watch: Held<Debouncer<notify::RecommendedWatcher, NoCache>> = Held::new();
+    let mut watch = FedWatch::new();
     let (vault, mut idx, provider, reranker) = match start(dirs, &root, &**clock) {
         // Moved while this started: the wait above finds it.
         Err(_) if !root.is_dir() => return Ok(None),
@@ -818,7 +815,7 @@ fn serve(
             // Back from away: some systems report nothing of the return, and their watch went
             // with the folder.
             missing.clear();
-            close_watch(&mut watch, &mut tx, &mut rx);
+            watch.close();
             due = true;
             routine = false;
         }
@@ -832,12 +829,8 @@ fn serve(
             // The watch first, then the pass: what was saved before is found by the pass, what
             // comes after is heard by the watch.
             // Not while the folder is away: there is nothing to watch, and nothing to say of it.
-            let was_open = !away
-                && ear.ensure(
-                    &mut watch,
-                    || open_watch(&vault.root, tx.clone()),
-                    Instant::now(),
-                );
+            let was_open =
+                !away && ear.ensure(&mut watch, |tx| open_watch(&vault.root, tx), Instant::now());
             let led_by_event = std::mem::take(&mut heard);
             let started = Instant::now();
             if routine {
@@ -899,12 +892,16 @@ fn serve(
                             && std::env::var_os("BRAIN_TEST_WATCH_ERROR").is_some()
                         {
                             let error = notify::Error::generic("a watcher error");
-                            let _ = tx.send(Err(vec![error]));
+                            watch.send(Err(vec![error]));
                         }
-                        if !reports_within(JUDGED_AFTER, &vault.root, &rx, &mut events) {
+                        if !reports_within(JUDGED_AFTER, &vault.root, watch.reports(), &mut events)
+                        {
                             let said = ear.miss(&vault.root, &events, &r, Instant::now());
                             eprintln!("{}", terminal(&said));
-                            close_watch(&mut watch, &mut tx, &mut rx);
+                            watch.close();
+                            // `miss` took them in, and they are no word of the next watch.
+                            count_watch_errors(dirs, &**clock, &events);
+                            events.clear();
                             routine = false;
                             next = Instant::now();
                         }
@@ -925,7 +922,7 @@ fn serve(
                     routine = false;
                     // A vault folder that went away and came back is a new folder to the
                     // watcher on some systems; watching it again costs nothing when it is not.
-                    close_watch(&mut watch, &mut tx, &mut rx);
+                    watch.close();
                     embedding = provider.is_some();
                 }
             }
@@ -1105,16 +1102,14 @@ fn serve(
                 .min(next_scheduled.saturating_duration_since(Instant::now()))
                 .min(slipped.unwrap_or(Duration::MAX))
         };
-        // `tx` is held above, so the channel only ever times out.
-        if let Ok(event) = rx.recv_timeout(wait) {
+        // `watch` holds the sender too, so the channel only ever times out.
+        if let Ok(event) = watch.reports().recv_timeout(wait) {
             events.push(event);
         }
-        take_queued(&rx, &mut events);
+        take_queued(watch.reports(), &mut events);
         due = Instant::now() >= next;
+        count_watch_errors(dirs, &**clock, &events);
         for event in &events {
-            if event.is_err() {
-                usage::count(&dirs.data, clock.today(), Event::ErrorWatch, None);
-            }
             if ear.take_in(&vault.root, event, Instant::now()) {
                 say(&woken_lines(event));
                 due = true;
@@ -1125,15 +1120,11 @@ fn serve(
     }
 }
 
-/// Closes the watch and replaces the channel it fed. A closed watcher's thread may still send, so
-/// what it had queued and what it sends later goes with the old channel, never to the next watch.
-fn close_watch<W>(
-    watch: &mut Held<W>,
-    tx: &mut mpsc::Sender<DebounceEventResult>,
-    rx: &mut Receiver<DebounceEventResult>,
-) {
-    watch.close();
-    (*tx, *rx) = mpsc::channel();
+/// Counts the watcher's own errors among `events`: once each, as the loop is done with them.
+fn count_watch_errors(dirs: &Dirs, clock: &dyn Clock, events: &[DebounceEventResult]) {
+    for _ in events.iter().filter(|event| event.is_err()) {
+        usage::count(&dirs.data, clock.today(), Event::ErrorWatch, None);
+    }
 }
 
 /// Every event waiting, onto `events`.
@@ -1347,9 +1338,11 @@ fn open_watch(
         );
     let heard = move |result: DebounceEventResult| {
         let lines = heard_lines(&result);
-        // Sent first, so a test that reads the line knows the loop has the report.
-        let _ = tx.send(result);
-        say(&lines);
+        // Said once sent, so a test that reads the line knows the loop has the report. A watch
+        // that was closed has no one to send to.
+        if tx.send(result).is_ok() {
+            say(&lines);
+        }
     };
     let mut watcher = notify_debouncer_full::new_debouncer_opt::<_, notify::RecommendedWatcher, _>(
         config, heard, NoCache,
@@ -2071,25 +2064,9 @@ mod tests {
     }
 
     /// Opens a new watch, as `serve` does: after the one before it, if any, was closed.
-    fn new_watch(ear: &mut Ear, watch: &mut Held<()>, at: Instant) {
+    fn new_watch(ear: &mut Ear, watch: &mut FedWatch<(), ()>, at: Instant) {
         watch.close();
-        assert!(!ear.ensure(watch, || Ok::<_, notify::Error>(()), at));
-    }
-
-    /// Neither what a closed watch had queued nor what its thread still sends reaches the next one.
-    #[test]
-    fn a_closed_watch_takes_its_channel_with_it() {
-        let (mut tx, mut rx) = mpsc::channel();
-        let mut watch = Held::new();
-        watch.ensure(|| Ok::<_, notify::Error>(()));
-        let old = tx.clone();
-        old.send(saved("retainers/case.md")).unwrap();
-        close_watch(&mut watch, &mut tx, &mut rx);
-        assert!(rx.try_recv().is_err(), "what the old watch had queued");
-        assert!(old.send(saved("a.md")).is_err(), "what it sends later");
-        assert!(watch.ensure(|| Err::<(), _>("closed")).is_none());
-        tx.send(saved("b.md")).unwrap();
-        assert!(rx.try_recv().is_ok(), "the new channel carries");
+        assert!(!ear.ensure(watch, |_| Ok::<_, notify::Error>(()), at));
     }
 
     /// The sooner passes last a `BACKSTOP` from the last miss and no longer, and a watch that never
@@ -2098,16 +2075,24 @@ mod tests {
     fn a_deaf_watch_brings_passes_sooner_for_a_while() {
         let start = Instant::now();
         let cheap = Duration::ZERO;
+        let root = Path::new("/v");
         let mut ear = Ear::new(start);
-        new_watch(&mut ear, &mut Held::new(), start);
+        let mut watch = FedWatch::new();
+        new_watch(&mut ear, &mut watch, start);
         assert_eq!(ear.wait(None, cheap, cheap, start), BACKSTOP_FLOOR);
-        ear.miss(Path::new("/v"), &[], &Reindexed::default(), start);
+        ear.miss(root, &[], &Reindexed::default(), start);
+        // Opened again, and not heard yet.
+        new_watch(&mut ear, &mut watch, start);
+        assert!(!ear.take_in(root, &made("/v/.obsidian/a.md", start), start));
+        assert!(ear.was_deaf_lately(start));
         let last = start + BACKSTOP - Duration::from_millis(1);
         assert_eq!(ear.wait(None, cheap, cheap, last), RETRY);
         assert_eq!(
             ear.wait(None, cheap, cheap, start + BACKSTOP),
             BACKSTOP_FLOOR
         );
+        assert!(ear.take_in(root, &made("/v/a.md", start), start));
+        assert!(!ear.was_deaf_lately(start), "the new watch hears");
     }
 
     /// Only a report of what a pass would look at ends them: not an error, a notice to look again,
@@ -2146,13 +2131,13 @@ mod tests {
         let after = |s| start + Duration::from_secs(s);
         let r = Reindexed::default();
         let mut ear = Ear::new(start);
-        let mut watch = Held::new();
+        let mut watch = FedWatch::new();
         new_watch(&mut ear, &mut watch, after(10));
         let said = ear.miss(root, &[], &r, after(12));
         assert!(said.contains("nothing in the 2 s since"), "{said}");
         new_watch(&mut ear, &mut watch, after(20));
         ear.take_in(root, &made("/v/a.md", after(23)), after(23));
-        assert!(ear.ensure(&mut watch, || Err("it is open"), after(30)));
+        assert!(ear.ensure(&mut watch, |_| Err("it is open"), after(30)));
         let said = ear.miss(root, &[], &r, after(33));
         assert!(said.contains("received a report 10 s before"), "{said}");
         new_watch(&mut ear, &mut watch, after(40));
@@ -2167,12 +2152,12 @@ mod tests {
         let start = Instant::now();
         let after = |s| start + Duration::from_secs(s);
         let mut ear = Ear::new(start);
-        let mut watch = Held::new();
+        let mut watch = FedWatch::new();
         new_watch(&mut ear, &mut watch, after(1));
         ear.take_in(root, &made("/v/a.md", after(5)), after(5));
         ear.miss(root, &[], &Reindexed::default(), after(6));
         watch.close();
-        let fails = || Err(notify::Error::generic("a watcher that cannot be made"));
+        let fails = |_| Err(notify::Error::generic("a watcher that cannot be made"));
         assert!(!ear.ensure(&mut watch, fails, after(10)));
         assert_eq!(ear.opened, after(1));
         assert_eq!(ear.last.as_ref().map(|last| last.at), Some(after(5)));
@@ -2191,7 +2176,7 @@ mod tests {
             ..Reindexed::default()
         };
         let mut ear = Ear::new(start);
-        let mut watch = Held::new();
+        let mut watch = FedWatch::new();
         new_watch(&mut ear, &mut watch, start);
         let said = ear.miss(root, &[], &r, after(9));
         assert!(
