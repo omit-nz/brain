@@ -38,21 +38,33 @@ fn debug_only_files(sources: &[(String, String)]) -> HashSet<String> {
     files
 }
 
-/// The lines of `source` that name the switch in a function without `#[cfg(debug_assertions)]`
-/// directly above it.
+/// The lines of `source` that name the switch outside a function with `#[cfg(debug_assertions)]`
+/// directly above it or on its line. A function is a line with `fn ` in it, whatever comes before
+/// (`pub`, `async`, `unsafe`, `extern "C"`), and the read is in it while its braces are still open.
 fn release_reads(source: &str) -> Vec<usize> {
     let lines: Vec<&str> = source.lines().map(str::trim).collect();
-    let is_function = |line: &&str| {
-        let line = line.strip_prefix("pub").map_or(*line, |rest| {
-            rest.trim_start_matches(|c| c != ' ').trim_start()
-        });
-        line.starts_with("fn ")
+    let is_function =
+        |line: &&str| !line.starts_with("//") && (line.starts_with("fn ") || line.contains(" fn "));
+    let open = |lines: &[&str]| {
+        let count = |c| {
+            lines
+                .iter()
+                .flat_map(|l| l.chars())
+                .filter(|&x| x == c)
+                .count()
+        };
+        count('{') > count('}')
     };
     (0..lines.len())
         .filter(|&at| lines[at].contains(SWITCH))
         .filter(|&at| {
-            let function = lines[..=at].iter().rposition(is_function);
-            !function.is_some_and(|f| f > 0 && lines[f - 1] == DEBUG_ONLY)
+            let function = lines[..=at]
+                .iter()
+                .rposition(is_function)
+                .filter(|&f| f == at || open(&lines[f..at]));
+            !function.is_some_and(|f| {
+                lines[f].starts_with(DEBUG_ONLY) || (f > 0 && lines[f - 1] == DEBUG_ONLY)
+            })
         })
         .map(|at| at + 1)
         .collect()
@@ -176,4 +188,15 @@ fn a_release_read_of_the_switch_is_found() {
     assert_eq!(release_reads(&the_wrong_build), [3]);
     let after_a_gated_one = format!("{gated}fn place() {{\n    {read}\n}}\n");
     assert_eq!(release_reads(&after_a_gated_one), [6]);
+
+    for qualifier in ["async", "const", "unsafe", "pub async", "extern \"C\""] {
+        let after = format!("{gated}{qualifier} fn place() {{\n    {read}\n}}\n");
+        assert_eq!(release_reads(&after), [6], "{qualifier}");
+    }
+    let outside_any_function = format!("{gated}static OFF: bool = {read}.is_none();\n");
+    assert_eq!(release_reads(&outside_any_function), [5]);
+    let on_the_functions_line = format!("#[cfg(debug_assertions)] fn asked() {{ {read}; }}\n");
+    assert!(release_reads(&on_the_functions_line).is_empty());
+    let gated_async = gated.replace("fn asked", "async fn asked");
+    assert!(release_reads(&gated_async).is_empty());
 }
