@@ -8,7 +8,6 @@
 //! posts only inside `<post>` fences, escaped, with control characters stripped.
 
 use std::cell::Cell;
-use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -44,10 +43,10 @@ use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
-    ErrorData, Implementation, ListToolsResult, PaginatedRequestParams, ProtocolVersion, RequestId,
+    ErrorData, Implementation, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
     ResultType, ServerCapabilities, ServerConfig,
 };
-use rmcp::service::RequestContext;
+use rmcp::service::{RequestContext, RunningServiceCancellationToken};
 use rmcp::{RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -441,7 +440,8 @@ struct State {
     clock: Box<dyn Clock>,
     records: calls::Records,
     gaps: Mutex<Vec<usage::Logged>>,
-    running: Arc<Running>,
+    running: Running,
+    serving: Serving,
 }
 
 /// How long a server whose client has gone waits for the calls still running before it exits.
@@ -449,65 +449,34 @@ const LAST_CALLS_WAIT: Duration = Duration::from_secs(30);
 
 /// The tool calls running now, so a server whose client has gone finishes them before it exits: a
 /// save writes its note and then takes back the gaps it answers, and an exit between the two would
-/// leave a gap the note answers open. A call runs until its reply is written: the reply is the
-/// call's to give, and an exit before it is written cuts it.
+/// leave a gap the note answers open.
 #[derive(Default)]
 struct Running {
-    now: Mutex<Now>,
+    /// How many run, and whether the server is closing.
+    now: Mutex<(usize, bool)>,
     changed: Condvar,
 }
 
-#[derive(Default)]
-struct Now {
-    /// The calls at work.
-    calls: usize,
-    /// The calls done whose replies are still to be written, by their request ids as JSON.
-    owed: HashSet<String>,
-    closing: bool,
-}
+/// A call counted as running until it drops.
+struct Runs<'a>(&'a Running);
 
-/// A call counted as running until it drops, and then until its reply is written once it `owes`
-/// one.
-struct Runs {
-    running: Arc<Running>,
-    reply: Option<String>,
-}
+impl Running {
+    fn now(&self) -> MutexGuard<'_, (usize, bool)> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
-impl Runs {
     /// Counts a call in. Once the server is closing no call starts: it waits here until the
     /// process exits, so nothing is begun that the exit could cut.
-    fn enter(running: &Arc<Running>) -> Runs {
-        let mut now = running.now();
-        while now.closing {
-            now = running
+    fn enter(&self) -> Runs<'_> {
+        let mut now = self.now();
+        while now.1 {
+            now = self
                 .changed
                 .wait(now)
                 .unwrap_or_else(PoisonError::into_inner);
         }
-        now.calls += 1;
-        Runs {
-            running: Arc::clone(running),
-            reply: None,
-        }
-    }
-
-    /// The call is done, and runs on until the reply to request `reply` is written. A call whose
-    /// request is not known, or whose client gave up on it, runs no longer than this.
-    fn owes(mut self, reply: Option<String>) {
-        self.reply = reply;
-    }
-}
-
-impl Running {
-    fn now(&self) -> MutexGuard<'_, Now> {
-        self.now.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The reply to request `id` is written.
-    fn replied(&self, id: &str) {
-        if self.now().owed.remove(id) {
-            self.changed.notify_all();
-        }
+        now.0 += 1;
+        Runs(self)
     }
 
     /// Lets no new call start, says so on stderr, and waits at most `bound` for the running ones
@@ -516,113 +485,61 @@ impl Running {
     /// another process holds and nothing drains, and a write that never returns must not keep this
     /// server from ending.
     fn close(&self, bound: Duration) {
-        self.now().closing = true;
+        self.now().1 = true;
         calls::say_unheld(
             "brain: the app that started this server has gone; no new call starts".into(),
             Duration::ZERO,
         );
         let now = self.now();
-        let _ = self
-            .changed
-            .wait_timeout_while(now, bound, |now| now.calls > 0 || !now.owed.is_empty());
+        let _ = self.changed.wait_timeout_while(now, bound, |now| now.0 > 0);
     }
 }
 
-impl Drop for Runs {
-    /// One lock, so a call done is never seen as neither at work nor owed.
+impl Drop for Runs<'_> {
     fn drop(&mut self) {
-        let mut now = self.running.now();
-        now.calls -= 1;
-        if let Some(reply) = self.reply.take() {
-            now.owed.insert(reply);
-        }
-        drop(now);
-        self.running.changed.notify_all();
+        self.0.now().0 -= 1;
+        self.0.changed.notify_all();
     }
 }
 
-tokio::task_local! {
-    /// The request a tool call is answering, as JSON, which its reply carries.
-    static REPLY: String;
+/// The stdio service while it runs, so a server whose client has gone writes the replies of the
+/// calls that have ended before it exits.
+#[derive(Default)]
+struct Serving {
+    /// What stops the service, and whether it has stopped.
+    now: Mutex<(Option<RunningServiceCancellationToken>, bool)>,
+    changed: Condvar,
 }
 
-/// A request's id as its reply carries it.
-fn reply_to(id: &RequestId) -> Option<String> {
-    serde_json::to_string(id).ok()
-}
-
-/// The server's stdout, which says when each reply is written: a reply line counts as written
-/// once it has been flushed.
-struct Replies<W> {
-    out: W,
-    running: Arc<Running>,
-    /// The line being written, to its end.
-    line: Vec<u8>,
-    /// The ids of the replies written whole and not yet flushed.
-    unflushed: Vec<String>,
-}
-
-impl<W> Replies<W> {
-    fn new(out: W, running: Arc<Running>) -> Self {
-        Replies {
-            out,
-            running,
-            line: Vec::new(),
-            unflushed: Vec::new(),
-        }
+impl Serving {
+    fn now(&self) -> MutexGuard<'_, (Option<RunningServiceCancellationToken>, bool)> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes in `bytes` as written, keeping the id of each reply whose line they end.
-    fn wrote(&mut self, bytes: &[u8]) {
-        for part in bytes.split_inclusive(|b| *b == b'\n') {
-            self.line.extend_from_slice(part);
-            if part.ends_with(b"\n") {
-                let line = std::mem::take(&mut self.line);
-                if let Ok(said) = serde_json::from_slice::<Value>(&line)
-                    && said.get("method").is_none()
-                    && (said.get("result").is_some() || said.get("error").is_some())
-                    && let Some(id) = said.get("id")
-                {
-                    self.unflushed.push(id.to_string());
-                }
-            }
+    fn started(&self, stop: RunningServiceCancellationToken) {
+        self.now().0 = Some(stop);
+    }
+
+    fn stopped(&self) {
+        self.now().1 = true;
+        self.changed.notify_all();
+    }
+
+    /// Stops the service and waits at most `bound` for it to stop. Stopped, rmcp takes no new
+    /// request and writes the replies the calls that ended have given, for at most 2 s: it drops
+    /// those of calls the client gave up on, and gives up at a write that fails.
+    fn stop(&self, bound: Duration) {
+        let mut now = self.now();
+        if let Some(stop) = now.0.take() {
+            stop.cancel();
+            let _ = self.changed.wait_timeout_while(now, bound, |now| !now.1);
         }
     }
 }
 
-impl<W: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Replies<W> {
-    fn poll_write(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        let wrote = std::pin::Pin::new(&mut self.out).poll_write(cx, buf);
-        if let std::task::Poll::Ready(Ok(n)) = wrote {
-            self.wrote(&buf[..n]);
-        }
-        wrote
-    }
-
-    fn poll_flush(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        let flushed = std::pin::Pin::new(&mut self.out).poll_flush(cx);
-        if let std::task::Poll::Ready(Ok(())) = flushed {
-            for id in std::mem::take(&mut self.unflushed) {
-                self.running.replied(&id);
-            }
-        }
-        flushed
-    }
-
-    fn poll_shutdown(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.out).poll_shutdown(cx)
-    }
-}
+/// How long a server whose client has gone waits for the replies of its last calls to be written:
+/// rmcp's own 2 s, and the time to close its output.
+const LAST_REPLIES_WAIT: Duration = Duration::from_secs(5);
 
 impl State {
     fn gaps(&self) -> MutexGuard<'_, Vec<usage::Logged>> {
@@ -1316,87 +1233,78 @@ impl Server {
         f: impl FnOnce(&Call<'_>, A) -> anyhow::Result<String> + Send + 'static,
     ) -> Result<String, String> {
         let state = self.state.clone();
-        let reply = REPLY.try_with(Clone::clone).ok();
         tokio::task::spawn_blocking(move || {
-            let runs = Runs::enter(&state.running);
-            let out = (|| {
-                let args = json!(&asked);
-                let opened = open(&state);
-                let set_up = !matches!(opened, Ok(None));
-                // An error can repeat what was asked, however long that was.
-                let failed_as = |e: anyhow::Error| {
-                    let said = match e.downcast_ref::<OtherVault>() {
-                        Some(other) => rebuilding(&state.dirs, other),
-                        None => newer_message(&e).unwrap_or_else(|| format!("{e:#}")),
-                    };
-                    e.downcast_ref::<Unresolved>()
-                        .map_or_else(|| cut(&said, ERROR_BYTES), fenced)
+            let _runs = state.running.enter();
+            let args = json!(&asked);
+            let opened = open(&state);
+            let set_up = !matches!(opened, Ok(None));
+            // An error can repeat what was asked, however long that was.
+            let failed_as = |e: anyhow::Error| {
+                let said = match e.downcast_ref::<OtherVault>() {
+                    Some(other) => rebuilding(&state.dirs, other),
+                    None => newer_message(&e).unwrap_or_else(|| format!("{e:#}")),
                 };
-                let updating = || {
-                    Ok(crate::out::updating(&state.dirs, || {
-                        left_stopped(&state.dirs, NO_RECORD)
-                    }))
-                };
-                // A tool that went on without the record, and then needed it, is answered too.
-                let answered = |out: anyhow::Result<String>| match out {
-                    Err(e) if e.chain().any(|c| c.is::<Updating>()) => updating(),
-                    out => out.map_err(failed_as),
-                };
-                let call = |index| Call {
-                    state: &state,
-                    index: Cell::new(index),
-                };
-                let out = match opened {
-                    // Turning updating on is how a record that needs updating gets made. A report
-                    // is kept while only the index is missing; while brain's record is behind,
-                    // it answers that brain is updating.
-                    Err(e)
-                        if matches!(tool, "turn_updating_on" | "report_miss")
-                            && e.is::<Updating>() =>
-                    {
-                        answered(f(&call(None), asked))
-                    }
-                    // Not a failure: every tool answers once a writer has made brain's record.
-                    Err(e) if e.is::<Updating>() => updating(),
-                    Err(e) => Err(failed_as(e)),
-                    Ok(None) if tool != "setup" => {
-                        let due = offer::due(&state.dirs.data, state.clock.now());
-                        Ok(if due { offer::OFFER } else { offer::NOT_SET_UP }.to_string())
-                    }
-                    Ok(index) => answered(f(&call(index), asked)),
-                };
-                // Before setup nothing is written, a record of the call included.
-                if !set_up {
-                    return out;
+                e.downcast_ref::<Unresolved>()
+                    .map_or_else(|| cut(&said, ERROR_BYTES), fenced)
+            };
+            let updating = || {
+                Ok(crate::out::updating(&state.dirs, || {
+                    left_stopped(&state.dirs, NO_RECORD)
+                }))
+            };
+            // A tool that went on without the record, and then needed it, is answered too.
+            let answered = |out: anyhow::Result<String>| match out {
+                Err(e) if e.chain().any(|c| c.is::<Updating>()) => updating(),
+                out => out.map_err(failed_as),
+            };
+            let call = |index| Call {
+                state: &state,
+                index: Cell::new(index),
+            };
+            let out = match opened {
+                // Turning updating on is how a record that needs updating gets made. A report
+                // is kept while only the index is missing; while brain's record is behind,
+                // it answers that brain is updating.
+                Err(e)
+                    if matches!(tool, "turn_updating_on" | "report_miss") && e.is::<Updating>() =>
+                {
+                    answered(f(&call(None), asked))
                 }
-                let (reply, failed) = match &out {
-                    Ok(text) => (text, false),
-                    Err(text) => (text, true),
-                };
-                state.records.record(
-                    &state.dirs.data,
-                    state.door.as_str(),
-                    tool,
-                    args,
-                    reply,
-                    failed,
-                );
-                // After the record, which counts what the tool itself said.
-                match state.brief() {
-                    Some(brief) => {
-                        let ahead = |said: String| format!("{brief}\n\n{said}");
-                        out.map(ahead).map_err(ahead)
-                    }
-                    None => out,
+                // Not a failure: every tool answers once a writer has made brain's record.
+                Err(e) if e.is::<Updating>() => updating(),
+                Err(e) => Err(failed_as(e)),
+                Ok(None) if tool != "setup" => {
+                    let due = offer::due(&state.dirs.data, state.clock.now());
+                    Ok(if due { offer::OFFER } else { offer::NOT_SET_UP }.to_string())
                 }
-            })();
-            (out, runs)
+                Ok(index) => answered(f(&call(index), asked)),
+            };
+            // Before setup nothing is written, a record of the call included.
+            if !set_up {
+                return out;
+            }
+            let (reply, failed) = match &out {
+                Ok(text) => (text, false),
+                Err(text) => (text, true),
+            };
+            state.records.record(
+                &state.dirs.data,
+                state.door.as_str(),
+                tool,
+                args,
+                reply,
+                failed,
+            );
+            // After the record, which counts what the tool itself said.
+            match state.brief() {
+                Some(brief) => {
+                    let ahead = |said: String| format!("{brief}\n\n{said}");
+                    out.map(ahead).map_err(ahead)
+                }
+                None => out,
+            }
         })
         .await
-        .map(|(out, runs)| {
-            runs.owes(reply);
-            out
-        })
         .unwrap_or_else(|e| Err(format!("brain failed: {e}")))
     }
 }
@@ -2116,23 +2024,13 @@ impl Server {
         self.state.installed_exe.as_ref()?;
         let hello = json!(context.peer.peer_info().as_deref());
         let state = self.state.clone();
-        let reply = reply_to(&context.id);
-        // A call handed on is a call running: a server whose parent has gone waits for it and
-        // its reply, and hands on none once it is closing.
+        // A call handed on is a call running: a server whose parent has gone waits for it, and
+        // hands on none once it is closing.
         let sent = tokio::task::spawn_blocking(move || {
-            let runs = Runs::enter(&state.running);
-            (state.send_on(hello, method, params), runs)
+            let _runs = state.running.enter();
+            state.send_on(hello, method, params)
         });
-        match sent.await {
-            Ok((sent, runs)) => {
-                // Answered here instead, the call runs on in `blocking`.
-                if matches!(sent, Some(Sent::Answered(_) | Sent::Lost)) {
-                    runs.owes(reply);
-                }
-                sent
-            }
-            Err(_) => Some(Sent::Lost),
-        }
+        sent.await.unwrap_or(Some(Sent::Lost))
     }
 }
 
@@ -2195,12 +2093,8 @@ impl ServerHandler for Server {
             ))])
             .into()),
             Some(Sent::NotStarted) | None => {
-                let reply = reply_to(&context.id);
                 let call = ToolCallContext::new(self, request, context);
-                match reply {
-                    Some(reply) => REPLY.scope(reply, self.tool_router.call(call)).await,
-                    None => self.tool_router.call(call).await,
-                }
+                self.tool_router.call(call).await
             }
         }
     }
@@ -2440,7 +2334,8 @@ pub fn run(
         clock,
         records: calls::Records::start()?,
         gaps: Mutex::default(),
-        running: Arc::default(),
+        running: Running::default(),
+        serving: Serving::default(),
     };
     let server = Server {
         state: Arc::new(state),
@@ -2450,14 +2345,15 @@ pub fn run(
     // A client that is killed can leave this server's input open (a pipe another of its children
     // still holds), so the end of input never comes; the client's own going ends the server too.
     // Held weakly, so a server that ends the usual way still drops its state, and a child with it.
-    // The calls still running finish first, then their records are written, then the newer brain
-    // calls are handed to is ended.
+    // The calls still running finish first, then their replies are written, then their records,
+    // then the newer brain calls are handed to is ended.
     let ending = Arc::downgrade(&state);
     let watch = brain_platform::process::end_with_parent(
         brain_platform::process::PARENT_EVERY,
         move || {
             if let Some(state) = ending.upgrade() {
                 state.running.close(LAST_CALLS_WAIT);
+                state.serving.stop(LAST_REPLIES_WAIT);
                 state.records.flush_unheld();
                 state.let_go_upgraded();
             }
@@ -2477,10 +2373,11 @@ pub fn run(
             .enable_all()
             .build()?
             .block_on(async {
-                let (input, output) = rmcp::transport::stdio();
-                let output = Replies::new(output, Arc::clone(&state.running));
-                let service = server.serve((input, output)).await?;
-                service.waiting().await?;
+                let service = server.serve(rmcp::transport::stdio()).await?;
+                state.serving.started(service.cancellation_token());
+                let waited = service.waiting().await;
+                state.serving.stopped();
+                waited?;
                 anyhow::Ok(())
             })
     })();

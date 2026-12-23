@@ -407,6 +407,11 @@ fn a_helper_whose_parent_had_gone_before_it_looked_keeps_running() {
 #[cfg(unix)]
 const BIG_REPLY: usize = 200_000;
 
+/// How long a test leaves a closing server's replies unread: less than the 2 s rmcp waits for
+/// them to be written.
+#[cfg(unix)]
+const UNREAD: Duration = Duration::from_millis(1000);
+
 /// More than the 2 s between a helper's looks at its parent.
 const PARENT_LOOKS: Duration = Duration::from_millis(2500);
 
@@ -536,6 +541,112 @@ fn a_call_that_never_ends_does_not_hold_a_server_past_its_bound() {
     );
 }
 
+/// A call running in this server when the parent goes is answered in full before the server
+/// ends. Answers nobody reads fill the pipe to the client first, so the reply is still waiting to
+/// be written when the call has ended, and a server that took the call as done then would end
+/// with it unwritten.
+#[cfg(unix)]
+#[test]
+fn a_call_in_flight_when_the_parent_goes_is_answered_in_full() {
+    let h = indexed(&[]);
+    let (mut orphan, mut m, err) = pausing(&h, "4000");
+    let saved = m.next_id();
+    m.send_call(
+        "capture",
+        json!({"text": "The van goes to the garage on Friday."}),
+    );
+    noted(&h);
+    for _ in 0..UNREAD_LISTS {
+        m.send_list();
+    }
+    orphan.lose_parent();
+    closing(&err);
+    // The save has ended once its record is written.
+    crate::calls::written(&h, 1);
+    std::thread::sleep(UNREAD);
+    let said = m.read_until_closed();
+    assert!(
+        said.iter()
+            .any(|r| r["id"] == saved && r["result"].is_object()),
+        "the save was not answered: {} lines",
+        said.len()
+    );
+    assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
+}
+
+/// Lists of the tools, unread, that fill the pipe to the client many times over.
+#[cfg(unix)]
+const UNREAD_LISTS: usize = 40;
+
+/// A call the client gave up on is never answered, and holds a server whose parent goes no
+/// longer than it runs.
+#[cfg(unix)]
+#[test]
+fn a_call_given_up_on_does_not_hold_a_server_whose_parent_goes() {
+    let h = indexed(&[]);
+    let (mut orphan, mut m, _) = pausing(&h, "1000");
+    let given_up = m.next_id();
+    m.send_call(
+        "capture",
+        json!({"text": "The van goes to the garage on Friday."}),
+    );
+    noted(&h);
+    m.cancel(given_up);
+    crate::calls::written(&h, 1);
+    orphan.lose_parent();
+    // The server sees its parent gone within about 2 s; waiting on a reply never to be written,
+    // it would end at its 30 s bound.
+    assert!(
+        orphan.ends_within(BOUND),
+        "a call given up on held the server"
+    );
+}
+
+/// A server whose replies cannot be written, its client killed, ends when its parent goes once
+/// its calls have ended.
+#[cfg(unix)]
+#[test]
+fn a_server_whose_replies_cannot_be_written_ends_when_its_parent_goes() {
+    let h = indexed(&[]);
+    let (mut orphan, mut m, _) = pausing(&h, "3000");
+    m.send_call(
+        "capture",
+        json!({"text": "The van goes to the garage on Friday."}),
+    );
+    noted(&h);
+    m.stop_reading();
+    orphan.lose_parent();
+    assert!(
+        orphan.ends_within(BOUND),
+        "a reply that could not be written held the server"
+    );
+}
+
+/// A list of the tools handed on and lost as the server closes is not asked again, and does not
+/// hold the server.
+#[cfg(unix)]
+#[test]
+fn a_list_handed_on_and_lost_as_the_server_closes_does_not_hold_it() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    let (mut orphan, mut m, bin, err) = installed(&h, &[]);
+    let newer = h.home.path().join("lost");
+    // Lost once the server has seen its parent gone.
+    install_stand_in(&bin, &newer, &[("SLOW_LIST", "4"), ("FAIL_AT", "1")]);
+    m.send_list();
+    let end = Instant::now() + BOUND;
+    while read(&newer, "calls.count") != "1" {
+        assert!(Instant::now() < end, "the list was not handed on");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    orphan.lose_parent();
+    closing(&err);
+    assert!(
+        orphan.ends_within(BOUND),
+        "a list lost as the server closed held it"
+    );
+    assert_eq!(read(&newer, "spawns.count"), "1");
+}
+
 /// Waits for the server writing to `err` to say it is closing.
 fn closing(err: &Path) {
     let end = Instant::now() + BOUND;
@@ -628,8 +739,9 @@ fn a_call_handed_on_is_answered_and_none_is_handed_on_once_closing() {
         assert!(Instant::now() < end, "the newer brain did not reply");
         std::thread::sleep(Duration::from_millis(20));
     }
-    // Time for a server that had ended its call to exit with the reply unwritten.
-    std::thread::sleep(PARENT_LOOKS);
+    // Time for a server that had ended its call to exit with the reply unwritten, and less than
+    // the replies of a closing server are waited on.
+    std::thread::sleep(UNREAD);
     let said = m.read_until_closed();
     let whole = "o".repeat(BIG_REPLY);
     assert!(

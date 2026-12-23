@@ -28,7 +28,8 @@ A tool whose reply is only how to set brain up has no result until brain is set 
 pub(crate) struct Mcp {
     child: Child,
     stdin: Option<ChildStdin>,
-    stdout: BufReader<ChildStdout>,
+    /// None once the test has stopped reading.
+    stdout: Option<BufReader<ChildStdout>>,
     next: u64,
     init: Value,
     /// The server's stderr, when it was given the runtime and so must load the models.
@@ -140,7 +141,7 @@ impl Mcp {
         let mut m = Mcp {
             child,
             stdin: Some(stdin),
-            stdout,
+            stdout: Some(stdout),
             next: 1,
             init: Value::Null,
             modelled,
@@ -157,6 +158,32 @@ impl Mcp {
         m
     }
 
+    fn out(&mut self) -> &mut BufReader<ChildStdout> {
+        self.stdout.as_mut().expect("the test stopped reading")
+    }
+
+    /// Closes the end the server's replies are read from, so its writes fail, as with a client
+    /// that has been killed.
+    #[cfg(unix)]
+    pub(crate) fn stop_reading(&mut self) {
+        self.stdout = None;
+    }
+
+    /// Tells the server the client gave up on request `id`.
+    #[cfg(unix)]
+    pub(crate) fn cancel(&mut self, id: u64) {
+        let params = json!({"requestId": id, "reason": "given up"});
+        self.send(json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": params}));
+    }
+
+    /// Asks for the tools and does not wait for the answer.
+    #[cfg(unix)]
+    pub(crate) fn send_list(&mut self) {
+        let id = self.next;
+        self.next += 1;
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": {}}));
+    }
+
     /// The id the next request will be sent with.
     #[cfg(unix)]
     pub(crate) fn next_id(&self) -> u64 {
@@ -168,7 +195,7 @@ impl Mcp {
     pub(crate) fn read_until_closed(&mut self) -> Vec<Value> {
         let mut said = Vec::new();
         let mut line = String::new();
-        while self.stdout.read_line(&mut line).unwrap_or(0) > 0 {
+        while self.out().read_line(&mut line).unwrap_or(0) > 0 {
             said.push(serde_json::from_str(&line).unwrap_or_else(|_| json!(line)));
             line.clear();
         }
@@ -229,7 +256,7 @@ impl Mcp {
         loop {
             let mut line = String::new();
             assert_ne!(
-                self.stdout.read_line(&mut line).unwrap(),
+                self.out().read_line(&mut line).unwrap(),
                 0,
                 "the server closed"
             );
@@ -265,7 +292,7 @@ impl Mcp {
         while left > 0 {
             let mut line = String::new();
             assert_ne!(
-                self.stdout.read_line(&mut line).unwrap(),
+                self.out().read_line(&mut line).unwrap(),
                 0,
                 "the server closed"
             );
@@ -1480,7 +1507,7 @@ fn concurrent_captures_and_searches_succeed_without_index_mutex() {
     while left > 0 {
         let mut line = String::new();
         assert_ne!(
-            m.stdout.read_line(&mut line).unwrap(),
+            m.out().read_line(&mut line).unwrap(),
             0,
             "the server closed"
         );
@@ -3390,6 +3417,7 @@ while IFS= read -r line; do
     *\"tools/list\"*)
       n=$(( $(cat "$STAND_IN_DIR/calls.count" 2>/dev/null || echo 0) + 1 ))
       echo "$n" > "$STAND_IN_DIR/calls.count"
+      [ -n "${SLOW_LIST:-}" ] && sleep "$SLOW_LIST"
       case " ${FAIL_AT:-} " in *" $n "*) exit 1 ;; esac
       printf "%s\n" "$line" > "$STAND_IN_DIR/list.line"
       printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"room_own","description":"stand-in","inputSchema":{"type":"object"}}]}}\n' "$id"
@@ -3609,7 +3637,7 @@ fn upgraded_child_hang_times_out_kills_child_and_unblocks_server() {
     let mut next_reply = || {
         let mut line = String::new();
         assert_ne!(
-            m.stdout.read_line(&mut line).unwrap(),
+            m.out().read_line(&mut line).unwrap(),
             0,
             "the server closed"
         );
@@ -3800,7 +3828,7 @@ fn calls_queued_behind_a_failing_newer_brain_start_it_no_more_than_twice() {
     for _ in &ids {
         let mut line = String::new();
         assert_ne!(
-            m.stdout.read_line(&mut line).unwrap(),
+            m.out().read_line(&mut line).unwrap(),
             0,
             "the server closed"
         );
