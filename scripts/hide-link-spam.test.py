@@ -262,6 +262,10 @@ expect("an emoji image", "keep", p(
 expect("a mail address", "keep", p(a("mailto:ana@example.com", "ana@example.com")))
 hide("a www. host", "http://www.example.com")
 keep("an upload at the older host", "https://user-images.githubusercontent.com/1/2-a.png")
+for attached in ("fix.zip", "Setup.EXE", "fix%2Ezip", "logs.tar.gz"):
+    hide(f"an attached {attached}", f"https://github.com/user-attachments/files/12/{attached}")
+for attached in ("run.log", "notes.txt", "shot.png", "clip.mp4"):
+    keep(f"an attached {attached}", f"https://github.com/user-attachments/files/12/{attached}")
 
 # Every address on the page is judged.
 expect("an image source", "hide", p('<img src="//example.com/ad.png">'))

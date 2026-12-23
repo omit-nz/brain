@@ -11,6 +11,8 @@ clone address, a commit and the pages a bug report needs, so a bug report with a
 stays. An edit is judged by the whole comment as it now reads, so a comment the maintainer unhid is
 hidden again if its author edits it.
 
+An attached archive or program is hidden, so paste a log as text. Other attachments stay.
+
 A comment that cannot be read stays visible, whoever wrote it, and the run fails.
 
 A bot is kept: an app comments as itself only where it was installed, and it has no permission to
@@ -28,6 +30,10 @@ GITHUB_FILES = ("private-user-images.githubusercontent.com", "user-images.github
                 "github.githubassets.com")
 LOOPBACK = ("localhost", "127.0.0.1", "0.0.0.0", "[::1]")
 PAGES = ("issues", "pull", "discussions", "actions", "releases", "assets")
+# Attachments hidden by their name: an archive or a program sent as "the fix" carries malware.
+PROGRAMS = (".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst", ".exe", ".msi",
+            ".msix", ".dll", ".scr", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".jar", ".sh", ".dmg",
+            ".pkg", ".iso", ".img", ".apk", ".ipa", ".deb", ".rpm", ".appimage", ".cab")
 # What a browser takes off both ends of an address: the space and the control characters below it.
 ENDS = "".join(map(chr, range(33)))
 
@@ -79,7 +85,7 @@ def ours(path, repo):
         return False
     lower = [part.lower() for part in path]
     if lower[:1] == ["user-attachments"]:
-        return len(lower) > 1
+        return len(lower) > 1 and not unquote(lower[-1]).endswith(PROGRAMS)
     owner, name = repo.lower().split("/")
     if len(lower) < 2 or lower[0] != owner:
         return False
