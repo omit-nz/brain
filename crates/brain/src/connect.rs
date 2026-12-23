@@ -357,19 +357,31 @@ pub fn codex_entry(dirs: &Dirs) -> CodexEntry {
     let Ok(home) = crate::codex_agents::home() else {
         return CodexEntry::Missing;
     };
+    match codex_brain(&home) {
+        Err(_) => CodexEntry::Unreadable,
+        Ok(None) => CodexEntry::Missing,
+        Ok(Some(entry)) if codex_as_set(dirs, &home, &entry) == Some(true) => CodexEntry::Connected,
+        Ok(Some(_)) => CodexEntry::Other,
+    }
+}
+
+/// The `brain` entry of Codex's `config.toml`, if it has one; an error when the file is there and
+/// cannot be read.
+fn codex_brain(home: &Path) -> anyhow::Result<Option<toml::Value>> {
     let text = match std::fs::read_to_string(home.join("config.toml")) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return CodexEntry::Missing,
-        Err(_) => return CodexEntry::Unreadable,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
     };
-    let Ok(config) = text.trim_start_matches('\u{feff}').parse::<toml::Table>() else {
-        return CodexEntry::Unreadable;
-    };
-    match config.get("mcp_servers").and_then(|s| s.get("brain")) {
-        None => CodexEntry::Missing,
-        Some(entry) if codex_as_set(dirs, &home, entry) == Some(true) => CodexEntry::Connected,
-        Some(_) => CodexEntry::Other,
-    }
+    let config: toml::Table = text.trim_start_matches('\u{feff}').parse()?;
+    let servers = config.get("mcp_servers");
+    Ok(servers.and_then(|s| s.get("brain")).cloned())
+}
+
+/// The id `args` start brain's server with.
+fn caller_in<'a>(args: &[&'a str]) -> Option<&'a str> {
+    let at = args.iter().position(|a| *a == "--caller")?;
+    args.get(at + 1).copied()
 }
 
 /// Whether a plain connect would leave `entry`, brain's instructions and its hooks as they are,
@@ -385,10 +397,7 @@ fn codex_as_set(dirs: &Dirs, home: &Path, entry: &toml::Value) -> Option<bool> {
             .collect::<Option<_>>()?,
         None => Vec::new(),
     };
-    let caller = args
-        .iter()
-        .position(|a| *a == "--caller")
-        .and_then(|at| args.get(at + 1).copied());
+    let caller = caller_in(&args);
     let seated = match caller {
         Some(id) if floors_enabled() => {
             let row = Store::open(&dirs.data).ok()?.caller(id).ok()??;
@@ -422,16 +431,20 @@ fn codex_as_set(dirs: &Dirs, home: &Path, entry: &toml::Value) -> Option<bool> {
 /// there already, whatever hooks of the person's are around them, or brain leaves the file alone.
 fn codex_hooks_as_set(exe: &Path, home: &Path, caller: Option<&str>) -> Option<bool> {
     let (start, prompt) = codex_hook_commands(exe, caller).ok()?;
-    let (text, merged) = match codex_hooks_merged(home, &start, &prompt) {
-        Ok((Some(text), merged)) => (text, merged),
-        Ok((None, _)) => return Some(false),
-        Err(_) => return Some(true),
-    };
+    Some(match codex_hooks_merged(home, &start, &prompt) {
+        Ok((Some(text), merged)) => same_brain_hooks(&text, &merged, &start, &prompt),
+        Ok((None, _)) => false,
+        Err(_) => true,
+    })
+}
+
+/// Whether `held` has brain's hooks just as `merged`, what a connect would write over it, does.
+fn same_brain_hooks(held: &str, merged: &str, start: &str, prompt: &str) -> bool {
     let ours = |t: &str| {
         let root: Value = serde_json::from_str(t.trim_start_matches('\u{feff}')).ok()?;
-        Some(brains_codex_hooks(&root, &start, &prompt))
+        Some(brains_codex_hooks(&root, start, prompt))
     };
-    Some(ours(&merged) == ours(&text))
+    ours(merged) == ours(held)
 }
 
 /// What Codex's `hooks.json` holds, if it is there, and what a connect would write in its place;
@@ -464,30 +477,32 @@ fn codex_hooks_merged(
     }
 }
 
-/// What to tell the person of a Codex `hooks.json` a connect would leave alone, or `None` where
-/// there is nothing to: it would not, or the file is reached through a link and Codex finds both
-/// of brain's hooks there all the same.
-pub fn codex_hooks_left_alone() -> Option<String> {
+/// What to tell the person of a connected Codex whose `hooks.json` a connect would leave alone, or
+/// `None` where there is nothing to: it would not, or the file is reached through a link and holds
+/// brain's hooks there just as a connect would write them.
+pub fn codex_hooks_left_alone(dirs: &Dirs) -> Option<String> {
     let home = crate::codex_agents::home().ok()?;
-    let windows = std::env::consts::FAMILY == "windows";
-    let [start, prompt] =
-        ["session-start", "prompt"].map(|point| hook_command("brain", point, windows, None));
+    let entry = codex_brain(&home).ok()??;
+    let args = entry.get("args").and_then(toml::Value::as_array);
+    let args: Vec<&str> = args
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a.as_str())
+        .collect();
+    let (start, prompt) = codex_hook_commands(&installed(dirs).ok()?, caller_in(&args)).ok()?;
     let said = codex_hooks_merged(&home, &start, &prompt).err()?;
     let file = home.join("hooks.json");
     if !is_link(&home) && !is_link(&file) {
         return Some(said);
     }
-    let held = std::fs::read_to_string(&file)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok())
-        .map(|root| brains_codex_hooks(&root, &start, &prompt))
-        .unwrap_or_default();
-    let both = ["SessionStart", "UserPromptSubmit"]
-        .iter()
-        .all(|event| held.iter().any(|(on, ..)| on == event));
-    (!both).then(|| {
+    let as_written = std::fs::read_to_string(&file).is_ok_and(|held| {
+        merge_codex_hooks(Some(&held), &start, &prompt, floors_enabled())
+            .is_some_and(|merged| same_brain_hooks(&held, &merged, &start, &prompt))
+    });
+    (!as_written).then(|| {
         format!(
-            "{} does not hold both of brain's hooks, and brain adds none through a link.",
+            "{} does not hold both of brain's hooks as this brain writes them, and brain writes \
+             none through a link, so Codex may run neither.",
             file.display()
         )
     })

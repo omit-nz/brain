@@ -2115,13 +2115,43 @@ fn a_codex_someone_else_may_run_does_not_hide_one_that_runs() {
 }
 
 /// Hooks kept in a dotfiles folder and linked back are hooks Codex reads, so nothing is said of
-/// them; a linked file short of one of brain's is told so.
+/// them while they are as brain writes them, for a pinned Codex too. Short of one, or as another
+/// computer, another release or an earlier connect wrote them, the person is told.
 #[cfg(unix)]
 #[test]
-fn a_connected_codex_with_its_hooks_behind_a_link_is_told_only_what_is_missing() {
+fn a_connected_codex_with_its_hooks_behind_a_link_is_told_when_they_are_not_brains_own() {
     use std::os::unix::fs::symlink;
-    for linked in ["hooks.json", ""] {
-        let h = Home::new();
+    let no_prompt = |held: &str| {
+        let mut held: serde_json::Value = serde_json::from_str(held).unwrap();
+        let events = held["hooks"].as_object_mut().unwrap();
+        events.remove("UserPromptSubmit").unwrap();
+        held.to_string()
+    };
+    let elsewhere = |held: &str| {
+        let at = held.find("/data/bin/brain-current/brain'").unwrap();
+        let from = held[..at].rfind('\'').unwrap() + 1;
+        held.replace(&held[from..at], "/Users/other/brain")
+    };
+    let other_matcher = |held: &str| held.replace("startup|resume", "startup");
+    let other_id = |held: &str| {
+        let at = held.find("--caller ").unwrap() + "--caller ".len();
+        let id = held[at..].split(' ').next().unwrap();
+        held.replace(id, &"cd".repeat(16))
+    };
+    type Change<'a> = (&'a str, &'a dyn Fn(&str) -> String);
+    let every: [Change; 3] = [
+        ("no prompt hook", &no_prompt),
+        ("another computer", &elsewhere),
+        ("other matcher", &other_matcher),
+    ];
+    let pinned: [Change; 1] = [("other id", &other_id)];
+    for (linked, floors) in [("hooks.json", false), ("", false), ("hooks.json", true)] {
+        let h = if floors {
+            Home::with_floors()
+        } else {
+            Home::new()
+        };
+        h.init();
         let codex = codex_connected(&h, &[]);
         let link = match linked {
             "" => h.user.path().join(".codex"),
@@ -2141,19 +2171,19 @@ fn a_connected_codex_with_its_hooks_behind_a_link_is_told_only_what_is_missing()
         assert_eq!(calls, Vec::<String>::new(), "{linked}: {said}");
 
         let file = h.user.path().join(".codex/hooks.json");
-        let mut held: serde_json::Value =
-            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-        held["hooks"]
-            .as_object_mut()
-            .unwrap()
-            .remove("UserPromptSubmit");
-        fs::write(&file, held.to_string()).unwrap();
-        let (said, _) = bare_setup_with_codex(&h, &codex, ENTERS);
-        let line = format!(
-            "{} does not hold both of brain's hooks, and brain adds none through a link.",
-            file.display()
-        );
-        assert!(said.contains(&line), "{linked}: {said}");
+        let written = fs::read_to_string(&file).unwrap();
+        for (case, change) in every.iter().chain(pinned.iter().filter(|_| floors)) {
+            let changed = change(&written);
+            assert_ne!(changed, written, "{case}");
+            fs::write(&file, &changed).unwrap();
+            let (said, _) = bare_setup_with_codex(&h, &codex, ENTERS);
+            let line = format!(
+                "{} does not hold both of brain's hooks as this brain writes them",
+                file.display()
+            );
+            assert!(said.contains(&line), "{case} {linked}: {said}");
+            assert_eq!(fs::read_to_string(&file).unwrap(), changed, "{case}");
+        }
     }
 }
 

@@ -358,7 +358,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         println!("{}", terminal(&line));
         // A connect says this too, and it is all that one would do to a Codex already connected.
         if codex == Some(CodexEntry::Connected)
-            && let Some(said) = connect::codex_hooks_left_alone()
+            && let Some(said) = connect::codex_hooks_left_alone(dirs)
         {
             eprintln!("{}", terminal(&said));
         }
