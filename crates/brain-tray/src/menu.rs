@@ -6,6 +6,8 @@ use brain_platform::gui::Entry;
 
 use crate::Brain;
 
+const UNKNOWN: &str = "Screen context: unknown";
+
 pub struct Controller<B> {
     brain: B,
     /// The tray starts with brain, so the box begins ticked.
@@ -37,12 +39,19 @@ fn valued(value: &str, command: &str) -> Entry {
     }
 }
 
-/// Whether a line of `menu`, or of a menu in it, runs `args`.
+/// A menu of its own under one line, unless it would be empty.
+fn sub(label: &str, entries: Vec<Entry>) -> Option<Entry> {
+    let label = label.into();
+    (!entries.is_empty()).then_some(Entry::Sub { label, entries })
+}
+
+/// Whether a line of `menu`, or of a menu in it, runs `args`. An unread menu rules no line out.
 pub(crate) fn offers(menu: &[Entry], args: &[String]) -> bool {
     menu.iter().any(|entry| match entry {
         Entry::Item { args: runs, .. } | Entry::Check { args: runs, .. } => runs == args,
         Entry::Sub { entries, .. } => offers(entries, args),
-        Entry::Text(_) | Entry::Separator => false,
+        Entry::Text(said) => said == UNKNOWN,
+        Entry::Separator => false,
     })
 }
 
@@ -79,7 +88,7 @@ impl<B: Brain> Controller<B> {
 
     /// The menu before `brain` has answered, or when its answer cannot be read.
     pub(crate) fn unread(&self) -> Vec<Entry> {
-        self.under(vec![Entry::Text("Screen context: unknown".into())])
+        self.under(vec![Entry::Text(UNKNOWN.into())])
     }
 
     /// `menu` with the tray's own controls below it.
@@ -122,12 +131,7 @@ impl<B: Brain> Controller<B> {
             .take(5)
             .map(|tag| valued(tag, "screen mark --tag"))
             .collect();
-        if !tags.is_empty() {
-            menu.push(Entry::Sub {
-                label: "Mark with tag".into(),
-                entries: tags,
-            });
-        }
+        menu.extend(sub("Mark with tag", tags));
         if paused.is_none() {
             menu.extend([
                 item("Pause for an hour", "screen pause --for 1h"),
@@ -152,12 +156,7 @@ impl<B: Brain> Controller<B> {
                     .then(|| valued(value, &format!("screen again --{kind}")))
             })
             .collect();
-        if !never.is_empty() {
-            menu.push(Entry::Sub {
-                label: "Not recorded".into(),
-                entries: never,
-            });
-        }
+        menu.extend(sub("Not recorded", never));
         menu.extend([
             Entry::Separator,
             item("Turn off screen context...", "screen off"),

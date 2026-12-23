@@ -1,12 +1,22 @@
 //! Clicks while another command runs.
 
-use std::sync::atomic::Ordering;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use brain_platform::gui::{App, Step};
-use brain_tray::{Controller, LIMIT, Tray};
+use brain_tray::{Brain, Controller, LIMIT, Tray};
 
-use super::{Stub, lines, next_shown, stub, words};
+use super::{Stub, lines, next_shown, settle, stub, words};
+
+fn until_quit(tray: &mut Tray) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !matches!(tray.tick(), Step::Quit) {
+        assert!(Instant::now() < end, "the tray never quit");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
 
 /// Clicks "screen off", then again with "tray off" once `again` is true, and gives what ran.
 /// `holds` does not return until both are clicked.
@@ -27,10 +37,7 @@ fn clicked_twice(holds: &'static str, again: fn(&Stub) -> bool) -> Vec<String> {
     tray.clicked(&words("screen off"));
     tray.clicked(&words("tray off"));
     drop(held);
-    while !matches!(tray.tick(), Step::Quit) {
-        assert!(Instant::now() < end, "the tray never quit");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    until_quit(&mut tray);
     brain.ran.lock().unwrap().clone()
 }
 
@@ -73,9 +80,7 @@ fn no_click_waits_behind_an_open_question() {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
-    while !matches!(tray.tick(), Step::Quit) {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    until_quit(&mut tray);
 }
 
 /// The menu is read again while a question is open, and shows what the other click did.
@@ -164,9 +169,8 @@ fn a_line_still_offered_while_it_runs_runs_once() {
         next_shown(&mut tray);
         tray.clicked(&words(line));
         tray.clicked(&words("tray off"));
-        while !matches!(tray.tick(), Step::Quit) {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        until_quit(&mut tray);
+        settle();
         let ran = brain.ran.lock().unwrap();
         assert_eq!(ran.iter().filter(|r| *r == line).count(), 1, "{ran:?}");
     }
@@ -182,4 +186,71 @@ fn a_line_runs_again_once_its_menu_is_read() {
         next_shown(&mut tray);
         assert_eq!(brain.ran.lock().unwrap().len(), times);
     }
+}
+
+/// A `brain` whose "screen off" asks, and returns once for each answer sent.
+struct Asks {
+    state: Mutex<&'static str>,
+    asked: AtomicUsize,
+    answers: Mutex<Receiver<()>>,
+}
+
+impl Brain for &Asks {
+    fn run(&self, args: &[String]) -> Option<String> {
+        match args.join(" ").as_str() {
+            "screen state" => return Some(self.state.lock().unwrap().to_string()),
+            "screen off" => {
+                self.asked.fetch_add(1, Ordering::Relaxed);
+                let _ = self.answers.lock().unwrap().recv();
+            }
+            _ => {}
+        }
+        Some(String::new())
+    }
+}
+
+/// A tray whose first menu has been taken, over a `brain` that asks.
+fn asking() -> (&'static Asks, mpsc::Sender<()>, Tray) {
+    let (answer, answers) = mpsc::channel();
+    let brain: &'static Asks = Box::leak(Box::new(Asks {
+        state: Mutex::new("on"),
+        asked: AtomicUsize::new(0),
+        answers: Mutex::new(answers),
+    }));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT);
+    next_shown(&mut tray);
+    (brain, answer, tray)
+}
+
+/// Two questions of one line are open, and one is answered: the other still runs.
+#[test]
+fn an_answer_to_one_run_leaves_the_other_running() {
+    let (brain, answer, mut tray) = asking();
+    tray.clicked(&words("screen off"));
+    for (state, click) in [("off", "stop"), ("on", "screen on")] {
+        *brain.state.lock().unwrap() = state;
+        tray.clicked(&words(click));
+        next_shown(&mut tray);
+    }
+    tray.clicked(&words("screen off"));
+    answer.send(()).unwrap();
+    next_shown(&mut tray);
+    tray.clicked(&words("screen off"));
+    settle();
+    assert_eq!(brain.asked.load(Ordering::Relaxed), 2);
+}
+
+/// The state could not be read once, which says nothing of the line.
+#[test]
+fn an_unread_menu_does_not_offer_a_running_line_anew() {
+    let (brain, _answer, mut tray) = asking();
+    tray.clicked(&words("screen off"));
+    for (state, click) in [("", "stop"), ("on", "start")] {
+        *brain.state.lock().unwrap() = state;
+        tray.clicked(&words(click));
+        next_shown(&mut tray);
+    }
+    tray.clicked(&words("screen off"));
+    settle();
+    assert_eq!(brain.asked.load(Ordering::Relaxed), 1);
 }
