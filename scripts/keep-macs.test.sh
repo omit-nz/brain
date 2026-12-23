@@ -48,9 +48,13 @@ case $path in
     elif has status=in_progress; then reply=$here/in_progress.json
     elif has head_sha=s1; then reply=$here/newest.json
     else exit 1; fi ;;
-  */commits/s1/pulls) reply=$here/pulls.json ;;
+  */pulls)
+    { has state=open && has head=fork:b; } || exit 1
+    reply=$here/pulls.json ;;
   */jobs*) id=${path%/jobs*}; reply=$here/jobs.${id##*/} ;;
-  */actions/runs/*) reply=$here/run.${path##*/} ;;
+  */actions/runs/*)
+    echo "${path##*/}" >>"$here/looked"
+    reply=$here/run.${path##*/} ;;
   *) exit 1 ;;
 esac
 [ -f "$reply" ] || exit 1
@@ -63,12 +67,13 @@ echo "$1" >>"$here/slept"
 for f in "$here"/later.*; do
   [ ! -f "$f" ] || mv "$f" "$here/run.${f##*.}"
 done
+[ ! -f "$here/later_queue" ] || mv "$here/later_queue" "$here/queue.json"
 STUB
 chmod +x "$work/gh" "$work/sleep"
 
 reset() {
   rm -f "$work"/cancel "$work"/rerun "$work"/deleted "$work"/out "$work"/jobs.* "$work"/run.* "$work"/later.* \
-    "$work"/refuse.* "$work"/noted_first "$work"/slept "$work"/undeletable
+    "$work"/refuse.* "$work"/noted_first "$work"/slept "$work"/undeletable "$work"/later_queue "$work"/looked
   echo '{"workflow_runs":[]}' >"$work/queued.json"
   echo '{"workflow_runs":[]}' >"$work/in_progress.json"
   echo '{"artifacts":[]}' >"$work/page.json"
@@ -110,7 +115,7 @@ noted() {
 }
 # run <id> <status> <conclusion> [event] [path]
 run() {
-  echo "{\"id\":$1,\"status\":\"$2\",\"conclusion\":\"$3\",\"event\":\"${4:-pull_request}\",\"path\":\"${5:-.github/workflows/ci.yml}\",\"head_sha\":\"s1\"}" >"$work/run.$1"
+  echo "{\"id\":$1,\"status\":\"$2\",\"conclusion\":\"$3\",\"event\":\"${4:-pull_request}\",\"path\":\"${5:-.github/workflows/ci.yml}\",\"head_sha\":\"s1\",\"head_branch\":\"b\",\"head_repository\":{\"full_name\":\"fork/r\"}}" >"$work/run.$1"
 }
 newest() { echo "{\"workflow_runs\":[{\"id\":$1}]}" >"$work/newest.json"; }
 
@@ -145,7 +150,7 @@ reset
 queue 1
 runs queued 1
 jobs 1 "$(job macos-15 queued)" "$(job ubuntu-24.04 completed failure)"
-check "a run with a real failure is cancelled but never rerun" 0 "1" "" "" ""
+check "a run with a failed job gives up its place like any other" 0 "1" "" "" keep-macs-1
 
 reset
 queue 1
@@ -201,7 +206,7 @@ queue 0
 noted keep-macs-1
 run 1 completed cancelled
 newest 1
-echo '[{"state":"closed","head":{"sha":"s1"}},{"state":"open","head":{"sha":"s2"}}]' >"$work/pulls.json"
+echo '[{"state":"open","head":{"sha":"s2"}}]' >"$work/pulls.json"
 check "a commit no open pull request is at is not rerun" 0 "" "" "100" ""
 
 reset
@@ -215,6 +220,23 @@ run 1 completed cancelled
 mv "$work/run.1" "$work/later.1"
 mv "$work/held" "$work/run.1"
 check "a run still being cancelled is waited for" 0 "" "1" "100" ""
+
+reset
+queue 0
+noted keep-macs-1
+run 1 in_progress ""
+echo '{"data":{"repository":{"mergeQueue":{"entries":{"totalCount":1}}}}}' >"$work/later_queue"
+runs queued 2
+jobs 2 "$(job macos-15 queued)"
+check "a queue that fills during the wait is served at once" 0 "2" "" "" keep-macs-2
+
+reset
+queue 0
+noted keep-macs-1 keep-macs-3
+run 1 in_progress ""
+run 3 in_progress ""
+check "two runs that do not end share one wait" 0 "" "" "" ""
+[ "$(wc -l <"$work/slept" | tr -d ' ')" = 10 ] || { echo "FAIL one wait for all notes"; failed=1; }
 
 reset
 queue 0
@@ -261,10 +283,17 @@ check "a note cannot rerun another workflow" 0 "" "" "100" ""
 reset
 queue 0
 noted keep-macs-1@600 keep-macs-1@700
-run 600 completed success pull_request .github/workflows/ci.yml
+run 600 completed success workflow_run .github/workflows/ci.yml
 run 700 completed success pull_request .github/workflows/keep-macs.yml
 run 1 completed cancelled
 newest 1
 check "a note another run uploaded is not believed" 0 "" "" "" ""
+
+reset
+queue 0
+noted keep-macs-1@600 keep-macs-2@600 keep-macs-3@600
+run 600 completed success pull_request
+check "a forger is asked about once" 0 "" "" "" ""
+[ "$(grep -c '^600$' "$work/looked")" = 1 ] || { echo "FAIL one lookup for each forger"; failed=1; }
 
 exit "$failed"
