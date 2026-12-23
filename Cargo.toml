@@ -55,7 +55,15 @@ rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", 
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
 
 [profile.dev]
+# Panics still name their line, and a debug build without the rest is smaller to compile, link and
+# keep. For a debugger's variables, one shell can ask for CARGO_PROFILE_DEV_DEBUG=2.
+debug = "line-tables-only"
 # Incremental state is a third of each worktree's target/ and is never garbage-collected; with it
 # off sccache can cache workspace crates too. Opt back in for one shell with
 # CARGO_PROFILE_DEV_INCREMENTAL=true.
 incremental = false
+
+# An unoptimised SHA-2 is about a tenth of the whole suite's processor time. Its debug assertions and
+# overflow checks stay on.
+[profile.dev.package.sha2]
+opt-level = 2

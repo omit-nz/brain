@@ -295,3 +295,20 @@ fn a_switch_of_selection_compiles_nothing_and_a_change_is_seen() {
         assert_eq!(said(dir, all), word);
     }
 }
+
+/// The debug info of a build here and in CI is one setting, so neither differs from what the other
+/// measured, and a build typed by hand is not the slower one.
+#[test]
+fn the_dev_profile_is_set_in_one_place() {
+    let dev = &toml_at(&root().join("Cargo.toml"))["profile"]["dev"];
+    assert_eq!(dev["debug"].as_str(), Some("line-tables-only"));
+    let sha2 = dev.get("package").and_then(|p| p.get("sha2"));
+    let fast: toml::Table = "opt-level = 2".parse().unwrap();
+    // The level alone: a debug assertion or an overflow check turned off would test less.
+    assert_eq!(sha2.and_then(|s| s.as_table()), Some(&fast));
+    let ci = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert!(
+        !ci.contains("CARGO_PROFILE_"),
+        "ci.yml sets the profile again"
+    );
+}
