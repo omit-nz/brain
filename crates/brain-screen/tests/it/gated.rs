@@ -175,6 +175,12 @@ const ROWS: &[(&str, W, &[N], Gated)] = &[
     // letters is found by its ASCII host.
     ("r12 I4", UnixDoc("vault/x.txt"), &[("folder", "<root>/alias", &[])], F),
     ("r12 I4", Title("ssh xn--kinga-fwa.example"), &[("client", "a", &["www.kāinga.example"])], G),
+    // A folder path that ends in a wildcard holds what is under it; one with no comparable form
+    // cannot be held, so the never list is unreadable.
+    ("r12 M1", Doc("Archive/x.txt"), &[("folder", "<root>/Archive/*", &[])], F),
+    ("r12 M1", UnixDoc("vault/x.txt"), &[("folder", "<root>/alias/**", &[])], F),
+    ("r12 M1", UnixDoc("x.txt"), &[("folder", "/*", &[])], F),
+    ("r12 M1", UnixDoc("x.txt"), &[("folder", "<root>/Gone/..", &[])], Gated::Unreadable),
 ];
 
 #[test]

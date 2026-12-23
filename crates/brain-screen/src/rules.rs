@@ -75,11 +75,16 @@ impl Rules {
                     if row.key.trim().is_empty() {
                         return Err(Unreadable { what: "never" });
                     }
-                    if Path::new(&row.key).is_absolute() {
-                        rules.folder_paths.extend(normalise(Path::new(&row.key)));
+                    let folder = unstarred(&row.key);
+                    if Path::new(folder).is_absolute() {
+                        // A path with no comparable form would hold nothing, silently.
+                        let path = normalise(Path::new(folder));
+                        rules
+                            .folder_paths
+                            .push(path.ok_or(Unreadable { what: "never" })?);
                     }
                     // A folder given as a path is found by its own name too, as a title gives it.
-                    let last = row.key.trim_end_matches(['/', '\\']).rsplit(['/', '\\']);
+                    let last = folder.trim_end_matches(['/', '\\']).rsplit(['/', '\\']);
                     for name in [row.key.as_str()].into_iter().chain(last.take(1)) {
                         found_by(name, &mut rules.folders, &mut rules.marks);
                     }
@@ -221,6 +226,19 @@ fn no_ai(doc: &Path) -> bool {
         return true;
     }
     std::fs::read_to_string(doc).map_or(true, |text| kept_from_ai(&Split::parse(&text)))
+}
+
+/// A folder key without a trailing `/*` or `/**`, which say what is under it. The separator stays,
+/// so a root stays one.
+fn unstarred(mut key: &str) -> &str {
+    loop {
+        let cut = key.trim_end_matches(['/', '\\']);
+        let bare = cut.trim_end_matches('*');
+        if bare.len() == cut.len() || !bare.ends_with(['/', '\\']) {
+            return key;
+        }
+        key = bare;
+    }
 }
 
 /// Every way `text` folds: a sign that decomposes to letters is a space, and a name may also
