@@ -1,8 +1,8 @@
-//! brain asks ONNX Runtime for no telemetry before any model loads. Of the builds brain ships
-//! only Microsoft's Windows one reports, so no behaviour shows the ask elsewhere; the table of C
-//! functions the ort crate calls does. These count the two telemetry calls in it, and need ONNX
-//! Runtime. They do not show that the runtime holds to it: on Windows a trace session can switch
-//! reporting back on.
+//! brain asks ONNX Runtime for no telemetry before any model loads. Of the versions brain takes
+//! only Microsoft's own Windows builds report, and brain ships none of them, so no behaviour shows
+//! the ask; the table of C functions the ort crate calls does. These count the two telemetry calls
+//! in it, and need ONNX Runtime. They do not show that the runtime holds to it: in one of those
+//! builds a Windows trace session can switch reporting back on.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
