@@ -1,11 +1,13 @@
 //! The port's scrub of a window's title and address, kept before either is written. Part 1 reads no
 //! window text, so there is no scrub of it here.
 
+mod codes;
 mod url;
 
 use std::cmp::Reverse;
 use std::ops::Range;
 
+use codes::codes;
 use url::find_urls;
 pub use url::scrub_url;
 
@@ -14,6 +16,11 @@ const CARD: &str = "[CARD]";
 const CODE: &str = "[CODE]";
 
 type Span = (Range<usize>, &'static str);
+
+/// What an address in a title is blanked with before the scan: neither a space nor a word, so a
+/// value that was an address ends where it did, and the scan reads across it where it reads
+/// across a space.
+const BLANK: char = '\u{1}';
 
 const PREFIXES: &[(&str, usize)] = &[
     ("sk-", 16),
@@ -49,9 +56,8 @@ const ASSIGNED_NAMES: &[&str] = &[
     "-key",
 ];
 
-const CODE_WORDS: &[&str] = &["code", "otp", "passcode", "pin", "2fa", "mfa", "password"];
-
-const CARD_GAP: &[char] = &[' ', '\u{a0}', '-', '.'];
+/// What may join a card's groups besides a space: a `-` or a `.`.
+const CARD_MARKS: &[char] = &['-', '.'];
 
 const QUOTES: &[(char, char)] = &[('"', '"'), ('\'', '\''), ('“', '”'), ('‘', '’')];
 
@@ -62,13 +68,30 @@ pub fn scrub_title(s: &str) -> String {
     let urls = find_urls(s);
     let mut blanked = s.to_string();
     for url in &urls {
-        blanked.replace_range(url.clone(), &" ".repeat(url.len()));
+        // Blanked with a byte that is neither a space nor a word, so a value that was an address
+        // still ends where the address did.
+        blanked.replace_range(url.clone(), &BLANK.to_string().repeat(url.len()));
     }
-    let mut spans: Vec<(Range<usize>, String)> = scan(&blanked)
+    // The title is scanned as it is too: a key's armour holds a space, so no address holds it,
+    // and a token glued to an address is split by the blanking.
+    let mut found = scan(s);
+    scan_text(&blanked, &mut found);
+    let mut spans: Vec<(Range<usize>, String)> = found
         .into_iter()
         .map(|(r, label)| (r, label.to_string()))
         .collect();
-    spans.extend(urls.into_iter().map(|u| (u.clone(), scrub_url(&s[u]))));
+    spans.extend(urls.into_iter().map(|u| {
+        // What `@` or `/` glues to a scheme goes with it, a secret if it changes the read.
+        let glued = &s[..u.start];
+        let from = glued.strip_suffix(['@', '/']).map_or(u.start, |head| {
+            head.trim_end_matches(|c: char| !c.is_whitespace()).len()
+        });
+        match scrub_url(&s[from..u.end]) {
+            r if r == scrub_url(&s[u.clone()]) => (from..u.end, r),
+            _ => (from..u.end, SECRET.into()),
+        }
+    }));
+    // The sort is stable: of two equal spans the scan's label, pushed first, stands over the address.
     spans.sort_by_key(|(r, _)| (r.start, Reverse(r.end)));
     let mut out = String::with_capacity(s.len());
     let mut at = 0;
@@ -86,15 +109,20 @@ pub fn scrub_title(s: &str) -> String {
 fn scan(s: &str) -> Vec<Span> {
     let mut spans = Vec::new();
     private_keys(s, &mut spans);
-    cards(s, &mut spans);
-    jwts(s, &mut spans);
-    prefixed(s, &mut spans);
-    hex_runs(s, &mut spans);
-    dense_runs(s, &mut spans);
-    assignments(s, &mut spans);
-    bearers(s, &mut spans);
-    codes(s, &mut spans);
+    scan_text(s, &mut spans);
     spans
+}
+
+/// Every scan but the key scan.
+fn scan_text(s: &str, spans: &mut Vec<Span>) {
+    cards(s, spans);
+    jwts(s, spans);
+    prefixed(s, spans);
+    hex_runs(s, spans);
+    dense_runs(s, spans);
+    assignments(s, spans);
+    bearers(s, spans);
+    codes(s, spans);
 }
 
 fn private_keys(s: &str, spans: &mut Vec<Span>) {
@@ -123,19 +151,16 @@ fn private_keys(s: &str, spans: &mut Vec<Span>) {
     }
 }
 
-fn digit_runs(b: &[u8]) -> Vec<Range<usize>> {
+/// Each longest run of the bytes `keep` takes.
+fn byte_runs(b: &[u8], keep: impl Fn(u8) -> bool) -> Vec<Range<usize>> {
     let mut runs = Vec::new();
     let mut i = 0;
     while i < b.len() {
-        if !b[i].is_ascii_digit() {
-            i += 1;
-            continue;
+        let end = run_end(b, i, &keep);
+        if end > i {
+            runs.push(i..end);
         }
-        let start = i;
-        while i < b.len() && b[i].is_ascii_digit() {
-            i += 1;
-        }
-        runs.push(start..i);
+        i = end.max(i + 1);
     }
     runs
 }
@@ -162,7 +187,7 @@ fn luhn(b: &[u8], runs: &[Range<usize>]) -> bool {
 
 fn cards(s: &str, spans: &mut Vec<Span>) {
     let b = s.as_bytes();
-    let runs = digit_runs(b);
+    let runs = byte_runs(b, |c| c.is_ascii_digit());
     let mut i = 0;
     while i < runs.len() {
         let mut digits = 0;
@@ -170,7 +195,10 @@ fn cards(s: &str, spans: &mut Vec<Span>) {
         for j in i..runs.len() {
             let glued = j == i || {
                 let gap = &s[runs[j - 1].end..runs[j].start];
-                (1..=2).contains(&gap.chars().count()) && gap.chars().all(|c| CARD_GAP.contains(&c))
+                (1..=2).contains(&gap.chars().count())
+                    && gap
+                        .chars()
+                        .all(|c| inline_space(c) || CARD_MARKS.contains(&c))
             };
             digits += runs[j].len();
             if !glued || digits > 19 {
@@ -180,13 +208,12 @@ fn cards(s: &str, spans: &mut Vec<Span>) {
                 found = Some(j);
             }
         }
-        match found {
-            Some(j) => {
-                spans.push((runs[i].start..runs[j].end, CARD));
-                i = j + 1;
-            }
-            None => i += 1,
+        // Every start is tried, so a number glued before a card cannot take its first groups and
+        // leave the rest: the spans overlap and the merge hides them all.
+        if let Some(j) = found {
+            spans.push((runs[i].start..runs[j].end, CARD));
         }
+        i += 1;
     }
 }
 
@@ -237,15 +264,12 @@ fn prefixed(s: &str, spans: &mut Vec<Span>) {
 }
 
 fn hex_runs(s: &str, spans: &mut Vec<Span>) {
-    let b = s.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        let end = run_end(b, i, |c| c.is_ascii_hexdigit());
-        if end - i >= 32 {
-            spans.push((i..end, SECRET));
-        }
-        i = end.max(i + 1);
-    }
+    let hex = byte_runs(s.as_bytes(), |c| c.is_ascii_hexdigit());
+    spans.extend(
+        hex.into_iter()
+            .filter(|r| r.len() >= 32)
+            .map(|r| (r, SECRET)),
+    );
 }
 
 fn entropy(b: &[u8]) -> f64 {
@@ -264,18 +288,34 @@ fn entropy(b: &[u8]) -> f64 {
         .sum()
 }
 
+/// A path, a branch or a dated file name: separated parts, each a word of one case after its
+/// first letter, a number, or a word then a number. A random token is not.
+fn is_named(core: &[u8]) -> bool {
+    let sep = |c: &u8| matches!(c, b'-' | b'_' | b'/');
+    // `Xk92-Qp47-Lm83` is a token in groups: most of its parts mix letters and digits.
+    let mixed =
+        |p: &&[u8]| p.iter().any(u8::is_ascii_digit) && p.iter().any(u8::is_ascii_alphabetic);
+    core.iter().any(sep)
+        && core.split(sep).filter(mixed).count() * 2 <= core.split(sep).count()
+        && core.split(sep).all(|part| {
+            let letters = part.iter().take_while(|c| c.is_ascii_alphabetic()).count();
+            let (word, number) = part.split_at(letters);
+            number.iter().all(u8::is_ascii_digit)
+                && word.get(1..).is_none_or(|tail| {
+                    tail.iter().all(u8::is_ascii_lowercase)
+                        || word.iter().all(u8::is_ascii_uppercase)
+                })
+        })
+}
+
 fn dense_runs(s: &str, spans: &mut Vec<Span>) {
     let b = s.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        let run_start = i;
-        i = run_end(b, i, |c| {
-            c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'+' | b'/')
-        });
-        if i == run_start {
-            i += 1;
-            continue;
-        }
+    let token = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'+' | b'/');
+    for Range {
+        start: run_start,
+        end: i,
+    } in byte_runs(b, token)
+    {
         let mut end = i;
         while end > run_start && !b[end - 1].is_ascii_alphanumeric() {
             end -= 1;
@@ -292,7 +332,8 @@ fn dense_runs(s: &str, spans: &mut Vec<Span>) {
             && core.iter().any(u8::is_ascii_digit)
             && core.iter().any(u8::is_ascii_lowercase)
             && core.iter().any(u8::is_ascii_uppercase)
-            && entropy(core) >= floor;
+            && entropy(core) >= floor
+            && !is_named(core);
         if dense {
             let padding = if end == i {
                 (run_end(b, i, |c| c == b'=') - i).min(2)
@@ -305,10 +346,9 @@ fn dense_runs(s: &str, spans: &mut Vec<Span>) {
 }
 
 fn assignments(s: &str, spans: &mut Vec<Span>) {
-    let is_quote = |c: char| QUOTES.iter().any(|&(o, e)| c == o || c == e);
     for (i, _) in s.match_indices(['=', ':']) {
         let name_end = s[..i]
-            .trim_end_matches(|c: char| matches!(c, ' ' | '\t') || is_quote(c))
+            .trim_end_matches(|c: char| inline_space(c) || c == BLANK || is_quote(c))
             .len();
         let name_start = s[..name_end]
             .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
@@ -317,26 +357,47 @@ fn assignments(s: &str, spans: &mut Vec<Span>) {
         if !ASSIGNED_NAMES.iter().any(|k| name.contains(k)) {
             continue;
         }
-        let value = i + 1 + s[i + 1..].len() - s[i + 1..].trim_start_matches([' ', '\t']).len();
+        // `==`, `:=` and `=>` are one operator: the value starts after all of it.
+        let after = s[i + 1..].trim_start_matches(['=', '>']);
+        let value = s.len() - after.trim_start_matches(inline_space).len();
         let Some(first) = s[value..].chars().next() else {
             continue;
         };
         let (start, end) = match QUOTES.iter().find(|&&(o, _)| o == first) {
             Some(&(_, close)) => {
                 let inner = value + first.len_utf8();
-                (
-                    inner,
-                    s[inner..]
-                        .find([close, '\n'])
-                        .map_or(s.len(), |k| inner + k),
-                )
+                // A quote after a backslash is part of the value.
+                let mut escaped = false;
+                let end = s[inner..].char_indices().find(|&(_, c)| {
+                    let ends = c == '\n' || (c == close && !escaped);
+                    escaped = c == '\\' && !escaped;
+                    ends
+                });
+                (inner, end.map_or(s.len(), |(k, _)| inner + k))
             }
-            None => (
-                value,
-                s[value..]
-                    .find(char::is_whitespace)
-                    .map_or(s.len(), |k| value + k),
-            ),
+            // An address as the value may be only the start of it, as in `password:
+            // https://a.com/login hunter2`, so the next word with a letter or digit goes too.
+            None => {
+                let word_end = |from: usize| {
+                    s[from..]
+                        .find(char::is_whitespace)
+                        .map_or(s.len(), |k| from + k)
+                };
+                let mut end = word_end(value);
+                if s[value..end].contains(BLANK) {
+                    loop {
+                        let next = s.len() - s[end..].trim_start_matches(inline_space).len();
+                        if next == end {
+                            break;
+                        }
+                        end = word_end(next);
+                        if s[next..end].chars().any(char::is_alphanumeric) {
+                            break;
+                        }
+                    }
+                }
+                (value, end)
+            }
         };
         if end > start {
             spans.push((start..end, SECRET));
@@ -344,62 +405,64 @@ fn assignments(s: &str, spans: &mut Vec<Span>) {
     }
 }
 
+/// A space within a line: any whitespace but a line break, so a no break or thin space too. Every
+/// trim and gap in scrub takes this, not a list of its own.
+fn inline_space(c: char) -> bool {
+    c.is_whitespace() && c != '\n'
+}
+
+fn is_quote(c: char) -> bool {
+    QUOTES.iter().any(|&(o, e)| c == o || c == e)
+}
+
 fn bearers(s: &str, spans: &mut Vec<Span>) {
     let b = s.as_bytes();
     let lower = s.to_ascii_lowercase();
-    for scheme in ["bearer ", "basic "] {
+    for scheme in ["bearer", "basic"] {
         for (i, m) in lower.match_indices(scheme) {
-            let start = i + m.len();
-            let end = s[start..]
-                .find(char::is_whitespace)
-                .map_or(s.len(), |k| start + k);
-            if starts_word(b, i) && end - start >= 8 {
+            let after = &s[i + m.len()..];
+            let gap = after.trim_start_matches(inline_space);
+            if gap.len() == after.len() {
+                continue;
+            }
+            // A token runs past any quote to a space or straight quote, less a closing curly one.
+            let token = gap.trim_start_matches(|c: char| c == '\\' || is_quote(c));
+            let start = s.len() - token.len();
+            let stop = token.find(|c: char| c.is_whitespace() || "\"'".contains(c));
+            let word = &token[..stop.unwrap_or(token.len())];
+            let end = start + word.trim_end_matches(is_quote).len();
+            // `basic` needs its header or a token's shape, a digit, `=`, `+`, `/` or a capital
+            // after the first letter: `Basic JavaScript` loses its word, an accepted cost.
+            let shaped = scheme != "basic"
+                || s[start..end].bytes().enumerate().any(|(k, c)| {
+                    c.is_ascii_digit() || b"=+/".contains(&c) || (k > 0 && c.is_ascii_uppercase())
+                })
+                || header(&lower[..i]);
+            if shaped && starts_word(b, i) && end - start >= 8 {
                 spans.push((start..end, SECRET));
             }
         }
     }
 }
 
-fn mentions_code<'a>(words: impl Iterator<Item = &'a str>) -> bool {
-    words
-        .filter(|w| !w.is_empty())
-        .take(6)
-        .any(|w| CODE_WORDS.iter().any(|k| w.eq_ignore_ascii_case(k)))
-}
-
-fn standalone(b: &[u8], run: &Range<usize>) -> bool {
-    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    let decimal = |sep: Option<&u8>, digit: Option<&u8>| {
-        matches!(sep, Some(b'.' | b',')) && digit.is_some_and(u8::is_ascii_digit)
-    };
-    let before = run.start.checked_sub(1).map(|i| b[i]);
-    let after = b.get(run.end).copied();
-    !before.is_some_and(word)
-        && !after.is_some_and(word)
-        && !decimal(
-            before.as_ref(),
-            run.start.checked_sub(2).and_then(|i| b.get(i)),
-        )
-        && !decimal(after.as_ref(), b.get(run.end + 1))
-}
-
-fn codes(s: &str, spans: &mut Vec<Span>) {
-    let b = s.as_bytes();
-    let not_word = |c: char| !c.is_alphanumeric();
-    for run in digit_runs(b) {
-        if !(4..=8).contains(&run.len()) || !standalone(b, &run) {
-            continue;
-        }
-        let line_start = s[..run.start].rfind('\n').map_or(0, |i| i + 1);
-        let line_end = s[run.end..].find('\n').map_or(s.len(), |i| run.end + i);
-        let after = s[run.end..line_end].trim_start();
-        let announced = mentions_code(s[line_start..run.start].rsplit(not_word));
-        let followed = after
-            .get(..3)
-            .is_some_and(|p| p.eq_ignore_ascii_case("is "))
-            && mentions_code(after.split(not_word));
-        if announced || followed {
-            spans.push((run, CODE));
-        }
-    }
+/// Whether text ends with the Authorization header's name, however it is spelled, quoted,
+/// indexed or joined to its value: its last letters and digits are compared with every mark
+/// removed. So `Authorization - Basic Concepts` loses its last word: an accepted cost, as a list
+/// of marks kept missing one.
+fn header(before: &str) -> bool {
+    let mut name: Vec<char> = before
+        .chars()
+        .rev()
+        .filter(|c| c.is_alphanumeric())
+        .take(24)
+        .collect();
+    name.reverse();
+    let name: String = name.into_iter().collect();
+    [
+        "authorization",
+        "authorizationheader",
+        "authorizationheadervalue",
+    ]
+    .iter()
+    .any(|h| name.ends_with(h))
 }
