@@ -574,6 +574,25 @@ fn a_call_in_flight_when_the_parent_goes_is_answered_in_full() {
     assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
 }
 
+/// A server whose client holds its output open and never reads it still ends when its parent
+/// goes: the replies waiting behind the full pipe are waited on only so long.
+#[cfg(unix)]
+#[test]
+fn a_server_whose_replies_are_never_read_ends_when_its_parent_goes() {
+    let h = indexed(&[]);
+    let (command, err, modelled) =
+        Mcp::command(&crate::built(), &h, "claude-code", &[], &[], "mcp.err");
+    let (mut orphan, mut m) = Orphan::speaking(&command, &err, modelled);
+    for _ in 0..UNREAD_LISTS {
+        m.send_list();
+    }
+    orphan.lose_parent();
+    assert!(
+        orphan.ends_within(BOUND),
+        "replies never read held the server"
+    );
+}
+
 /// Lists of the tools, unread, that fill the pipe to the client many times over.
 #[cfg(unix)]
 const UNREAD_LISTS: usize = 40;
