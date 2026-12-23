@@ -171,3 +171,33 @@ fn an_app_whose_bundle_cannot_be_read_is_a_web_host_that_gates() {
     }
     assert_eq!(asks.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn a_chromium_channel_or_web_app_whose_tree_is_not_built_reads_present() {
+    // Channels of a catalogued browser, and the shims its installed web apps run as, carry no
+    // engine framework of their own, and build their trees as the browser does.
+    for bundle in [
+        "com.google.Chrome.dev",
+        "com.brave.Browser.beta",
+        "com.microsoft.edgemac.Beta",
+        "com.google.Chrome.app.abcdefghijklmnopabcdefghijklmnop",
+    ] {
+        let a = app(bundle);
+        let mac = FakeMac {
+            front: Some(a.clone()),
+            nodes: vec![
+                node(&[("AXRole", "AXWindow")], &[1]),
+                node(&[("AXRole", "AXGroup")], &[]),
+            ],
+            ..FakeMac::default()
+        };
+        let mut p = probe(mac);
+        for sample in 0..2 {
+            p.screen_locked();
+            assert!(p.web_area(&a), "{bundle}, sample {sample}");
+            assert!(p.password_present(&a), "{bundle}, sample {sample}");
+        }
+        // Its private mode is asked like the browser's, and gates when unanswered.
+        assert_eq!(p.privacy(&a), Privacy::Unknown, "{bundle}");
+    }
+}
