@@ -162,6 +162,8 @@ fn the_catalogue_turns_every_sensitive_kind_off() {
         "com.vivaldi.Vivaldi.snapshot",
         "com.operasoftware.OperaGX",
         "com.operasoftware.OperaDeveloper",
+        "company.thebrowser.Browser",
+        "company.thebrowser.dia",
     ] {
         assert_eq!(app_kind(Os::Mac, id), chromium, "{id}");
     }
