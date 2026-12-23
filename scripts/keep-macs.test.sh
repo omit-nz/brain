@@ -119,12 +119,15 @@ run() {
 }
 newest() { echo "{\"workflow_runs\":[{\"id\":$1}]}" >"$work/newest.json"; }
 
+# said <file>: its lines on one, or nothing.
+said() { [ ! -f "$work/$1" ] || xargs <"$work/$1"; }
+
 # check <name> <status> <cancelled> <rerun> <deleted> <noted name>
 check() {
   status=0
   : >"$work/out"
   PATH="$work:$PATH" GITHUB_REPOSITORY=o/r GITHUB_OUTPUT="$work/out" sh "$here/keep-macs.sh" >"$work/log" 2>&1 || status=$?
-  got="$status|$(cat "$work/cancel" 2>/dev/null | xargs)|$(cat "$work/rerun" 2>/dev/null | xargs)|$(cat "$work/deleted" 2>/dev/null | xargs)|$(sed -n 's/^name=//p' "$work/out" | tail -1)"
+  got="$status|$(said cancel)|$(said rerun)|$(said deleted)|$(sed -n 's/^name=//p' "$work/out" | tail -1)"
   want="$2|$3|$4|$5|$6"
   if [ "$got" = "$want" ]; then
     echo "ok   $1"
