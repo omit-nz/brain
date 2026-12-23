@@ -64,14 +64,17 @@ pub fn runtime() -> anyhow::Result<PathBuf> {
             })?;
         std::ffi::CStr::from_ptr(((*base).GetVersionString)()).to_string_lossy()
     };
-    // As the ort crate reads it: a runtime older than it takes makes it wait forever.
-    let minor = version
-        .split('.')
-        .nth(1)
-        .and_then(|m| m.parse::<u32>().ok());
-    if !minor.is_some_and(|minor| minor >= ort::MINOR_VERSION) {
+    // As the ort crate reads it: a runtime older than it takes makes it wait forever. From 1.29
+    // the runtime sends telemetry over HTTPS while its environment is made, before brain can ask
+    // it not to.
+    let mut numbers = version.split('.').map(|n| n.parse::<u32>().ok());
+    let taken = matches!(
+        (numbers.next().flatten(), numbers.next().flatten()),
+        (Some(1), Some(ort::MINOR_VERSION..=28))
+    );
+    if !taken {
         bail!(
-            "ORT_DYLIB_PATH names {}, which reports ONNX Runtime version {version:?}; brain needs 1.{} or newer",
+            "ORT_DYLIB_PATH names {}, which reports ONNX Runtime version {version:?}; brain takes 1.{} to 1.28, since a newer one sends telemetry before brain can turn it off",
             ort.display(),
             ort::MINOR_VERSION
         );
@@ -117,8 +120,8 @@ pub fn model_config() -> ModelConfig {
 const THREADS: usize = 4;
 
 /// Sets this process's ONNX Runtime environment, which counts only before the first model loads.
-/// It asks for no telemetry, since nothing leaves the computer without a yes and Microsoft's
-/// Windows builds report unless asked not to. There it is only a request: a start event may still
+/// It asks for no telemetry: Microsoft's Windows builds report unless asked not to. There it is
+/// only a request: a start event may still
 /// be logged, and a Windows trace session that enables or updates the provider switches reporting
 /// back on. It also gives the process one pool of `THREADS`, whose idle threads sleep. Left to
 /// itself a model gets a thread a core, spinning between pieces of work, which cost a search

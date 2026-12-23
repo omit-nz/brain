@@ -3045,11 +3045,16 @@ fn installs_any_runtime(line: &str) -> bool {
     line.split(['&', '|', ';']).any(|command| {
         let quotes = ['"', '\''];
         let mut words = command.split_whitespace().map(|w| w.trim_matches(quotes));
-        let installs = words.any(|w| ["install", "add", "upgrade", "install-package"].contains(&w));
+        let installs = words
+            .any(|w| ["install", "reinstall", "add", "upgrade", "install-package"].contains(&w));
         let flagged = command
             .split_once("-version ")
             .and_then(|(_, after)| after.split_whitespace().next())
             .is_some_and(|word| version(word.trim_matches(quotes)).is_some());
+        // A download of whatever is newest.
+        if command.contains("onnxruntime/releases/latest") {
+            return true;
+        }
         installs
             && !flagged
             && words
@@ -3091,7 +3096,8 @@ fn runtime_too_new(path: &str, text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Every file where ONNX Runtime can be pinned, with its path from `root`.
+/// The CI, packaging and script files, where ONNX Runtime is fetched or pinned, with their paths
+/// from `root`.
 fn pin_files(root: &Path) -> Vec<(String, String)> {
     let mut pending: Vec<PathBuf> = [".github", "pkg", "scripts"]
         .map(|dir| root.join(dir))
@@ -3162,6 +3168,11 @@ fn an_onnx_runtime_that_sends_telemetry_itself_is_found() {
         (".github/workflows/ci.yml", "      ORT_VERSION: '1.29'"),
         ("scripts/install.sh", "pip install onnxruntime==1.29"),
         // Installs that name no exact version, which may be any.
+        (
+            "scripts/install.sh",
+            "curl -LO https://github.com/microsoft/onnxruntime/releases/latest/download/x.tgz",
+        ),
+        ("scripts/install.sh", "brew reinstall onnxruntime"),
         ("scripts/install.sh", "pip install onnxruntime"),
         ("scripts/install.sh", "pip3 install 'onnxruntime>=1.24'"),
         ("scripts/install.sh", "uv add onnxruntime-directml"),
@@ -3281,6 +3292,10 @@ fn an_onnx_runtime_that_sends_telemetry_itself_is_found() {
         ),
         ("scripts/fetch-ort.sh", "# 1.29.0 reports over HTTPS"),
         ("scripts/fetch-ort.sh", "python3.12 -c 'pass'"),
+        (
+            "scripts/install.sh",
+            "gh release download v1.24.2 --repo microsoft/onnxruntime",
+        ),
         (
             "scripts/install.sh",
             "install -m 755 \"$tmp/libonnxruntime.dylib\" lib/",
