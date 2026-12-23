@@ -100,6 +100,29 @@ fn a_chrome_family_window_says_whether_it_is_private() {
 }
 
 #[test]
+fn a_channel_is_asked_by_its_own_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = dir.path().join("args");
+    let script = stub(
+        dir.path(),
+        "osascript",
+        &format!("printf '%s\\n' \"$@\" > '{}'", args.display()),
+    );
+    // Chrome may run beside its channel, so asking Chrome would answer for the wrong window.
+    let dev = app("com.google.Chrome.dev");
+    let mut p = MacProbe::with(FakeMac::default(), Osascript::at(script)).unwrap();
+    let asked = |what: &str| {
+        let said = fs::read_to_string(&args).unwrap();
+        let ask = format!("tell application id \"com.google.Chrome.dev\" to get {what}");
+        assert!(said.contains(&ask), "{said}");
+    };
+    p.privacy(&dev);
+    asked("mode of front window");
+    p.browser_url(&dev);
+    asked("URL of active tab of front window");
+}
+
+#[test]
 fn a_hung_applescript_is_killed_and_gates() {
     let dir = tempfile::tempdir().unwrap();
     let pid_file = dir.path().join("child");
