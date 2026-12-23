@@ -3,7 +3,7 @@
 //! in `tests`.
 
 use super::Key;
-use super::client::{Answer, Client, Error};
+use super::client::{Answer, Client, Error, Fault};
 use super::tests::{API, BASE2, Fake, chosen, fake, run, test_key};
 
 /// A post of the week on Instagram, as one item of a booked list.
@@ -150,9 +150,158 @@ fn an_answer_too_large_is_not_read() {
     use std::io::Read;
     let most = super::client::BODY_MOST;
     let e = super::client::body_of(std::io::repeat(b'a').take(most as u64 + 1)).unwrap_err();
-    assert!(e.contains("too large"), "{e}");
+    assert!(
+        matches!(&e, Fault::Unread(why) if why.contains("too large")),
+        "{e:?}"
+    );
     let fits = super::client::body_of(std::io::repeat(b'a').take(1000)).unwrap();
     assert_eq!(fits.len(), 1000);
+}
+
+/// A body that gives `first` and then fails, as one broken off or stalled to the time limit.
+struct BreaksOff(&'static [u8]);
+
+impl std::io::Read for BreaksOff {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.0.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "operation timed out",
+            ));
+        }
+        let n = self.0.len().min(buf.len());
+        buf[..n].copy_from_slice(&self.0[..n]);
+        self.0 = &self.0[n..];
+        Ok(n)
+    }
+}
+
+#[test]
+fn a_body_that_breaks_off_is_zernio_not_reached() {
+    let e = super::client::body_of(BreaksOff(br#"{"accounts":["#)).unwrap_err();
+    assert!(matches!(e, Fault::Unreached(_)), "{e:?}");
+    // Through the real client, from a server on this computer that promises more than it sends.
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = server.local_addr().unwrap();
+    let serve = std::thread::spawn(move || {
+        let (mut c, _) = server.accept().unwrap();
+        let mut asked = [0u8; 4096];
+        let _ = c.read(&mut asked).unwrap();
+        c.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"accounts\":[",
+        )
+        .unwrap();
+    });
+    let http = super::client::Http::new().unwrap();
+    let got = super::client::Transport::get(&http, &format!("http://{at}/accounts"), "k");
+    serve.join().unwrap();
+    assert!(matches!(got, Err(Fault::Unreached(_))), "{:?}", got.err());
+}
+
+/// `Fake`, but the body of `post`'s numbers is too large to read.
+struct TooLargeFor<'a>(&'a Fake, &'static str);
+
+impl super::client::Transport for TooLargeFor<'_> {
+    fn get(&self, url: &str, key: &str) -> Result<super::client::Reply, Fault> {
+        if url.ends_with(&format!("/analytics?postId={}", self.1)) {
+            self.0
+                .calls
+                .borrow_mut()
+                .push((url.to_string(), key.to_string(), 0));
+            return Err(Fault::Unread(
+                "it was too large to read (over 16 MB)".into(),
+            ));
+        }
+        super::client::Transport::get(self.0, url, key)
+    }
+}
+
+#[test]
+fn an_answer_too_large_does_not_stop_the_numbers() {
+    let t = fake();
+    let key = Key::parse(&test_key()).unwrap();
+    let p = super::pull::pull(&super::pull::Ask {
+        client: Client::new(&TooLargeFor(&t, "p1"), API, &key, &t),
+        chosen: &chosen(),
+        week: super::pull::Week::of(jiff::civil::date(2026, 12, 16)),
+        now: "2026-12-21T08:00:00Z".parse::<jiff::Timestamp>().unwrap(),
+        tz: &jiff::tz::TimeZone::UTC,
+        me: "me",
+    })
+    .unwrap();
+    assert!(t.asked("/analytics?postId=p1"));
+    assert!(t.asked("/analytics?postId=n1"), "the numbers stopped at p1");
+    assert!(
+        !p.lines.iter().any(|l| l.contains("could not be reached")),
+        "{:?}",
+        p.lines
+    );
+}
+
+/// No run of 6 or more characters of `key` is in `text`.
+fn holds_no_part_of(text: &str, key: &str) {
+    let key: Vec<char> = key.chars().collect();
+    for part in key.windows(6) {
+        let part: String = part.iter().collect();
+        assert!(!text.contains(&part), "{part} is in: {text}");
+    }
+}
+
+#[test]
+fn the_key_is_taken_out_before_zernios_text_is_cut() {
+    let k = test_key();
+    let at_the_cut = format!("{}{k}", "x".repeat(290));
+    // A refused answer's body.
+    let t = Fake::default().on("/accounts", 500, &at_the_cut);
+    let got = client_says(&t, |c| count(c.accounts()));
+    holds_no_part_of(&got.unwrap_err().to_string(), &k);
+    // A quota's reset time.
+    let quota = serde_json::json!({"details": {"quotaExhausted": true, "resetsAt": at_the_cut}});
+    let t = Fake::default().on("/accounts", 429, &quota.to_string());
+    let key = Key::parse(&k).unwrap();
+    match Client::new(&t, API, &key, &t).accounts() {
+        Ok(Answer::Quota(at)) => holds_no_part_of(&at, &k),
+        other => panic!("{other:?}"),
+    }
+    // A value of the wrong type, which serde quotes after words of its own: as many fewer
+    // characters before the key, so it still meets the cut.
+    let wrong = |value: &str| {
+        let t = Fake::default().on(
+            "/accounts",
+            200,
+            &serde_json::json!({ "accounts": value }).to_string(),
+        );
+        client_says(&t, |c| count(c.accounts()))
+            .unwrap_err()
+            .to_string()
+    };
+    let before = wrong("MARK").find("MARK").unwrap() - "Zernio's answer could not be read: ".len();
+    let said = wrong(&format!("{}{k}", "x".repeat(290 - before)));
+    holds_no_part_of(&said, &k);
+}
+
+#[test]
+fn a_reset_time_that_is_not_a_string_and_a_refused_body_are_one_short_line() {
+    let long = format!("{}\n{}", "x".repeat(5_000), "y".repeat(5_000));
+    let one_short_line = |text: &str| {
+        assert!(!text.contains('\n'), "a line break in: {}", &text[..200]);
+        assert!(
+            text.chars().count() <= 400,
+            "{} characters",
+            text.chars().count()
+        );
+    };
+    let quota = serde_json::json!({"details": {"quotaExhausted": true, "resetsAt": {"at": long}}});
+    let t = Fake::default().on("/accounts", 429, &quota.to_string());
+    let key = Key::parse(&test_key()).unwrap();
+    match Client::new(&t, API, &key, &t).accounts() {
+        Ok(Answer::Quota(at)) => one_short_line(&at),
+        other => panic!("{other:?}"),
+    }
+    let t = Fake::default().on("/accounts", 500, &long);
+    let got = client_says(&t, |c| count(c.accounts()));
+    one_short_line(&got.unwrap_err().to_string());
 }
 
 /// Why a pull against `t` stopped.

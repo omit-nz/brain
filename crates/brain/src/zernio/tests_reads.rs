@@ -620,3 +620,71 @@ fn every_name_a_metric_comes_under_is_read() {
         );
     }
 }
+
+#[test]
+fn long_names_and_ids_of_zernios_give_short_lines_and_the_numbers_are_still_read() {
+    let long = |c: char| c.to_string().repeat(10_000);
+    let short_lines = |text: &str, what: &str| {
+        for line in text.lines() {
+            let n = line.chars().count();
+            assert!(n <= 400, "{what}: a line of {n} characters");
+        }
+    };
+    // An account whose name, and one on another platform whose name and platform, are as long as
+    // a body, a post id as long, and a ticked account Zernio no longer shows, its id as long.
+    let accounts = serde_json::json!({"accounts": [
+        {"_id": "acc_ig", "platform": "instagram", "username": long('n'), "followersCount": 3},
+        {"_id": "acc_yt", "platform": "youtube", "displayName": "Garden Notes Video"},
+        {"_id": "acc_li", "platform": long('p'), "username": long('o')},
+    ]})
+    .to_string();
+    let id = long('i');
+    let post =
+        serde_json::json!({"posts": [{"_id": id, "content": "Long id", "status": "published",
+        "scheduledFor": "2026-12-16T09:00:00.000Z",
+        "platforms": [
+            {"platform": "instagram", "status": "published", "accountId": "acc_ig"},
+            {"platform": "youtube", "status": "published", "accountId": "acc_yt"}]}],
+        "pagination": {"pages": 1}})
+        .to_string();
+    // Instagram's numbers are read; YouTube's say why there are none, which lists the post's id.
+    let numbers = serde_json::json!({"postId": id, "platformAnalytics": [
+        {"platform": "instagram", "status": "published", "syncStatus": "synced",
+         "accountId": "acc_ig", "analytics": {"likes": 21}},
+        {"platform": "youtube", "status": "published", "syncStatus": "unavailable",
+         "accountId": "acc_yt", "errorMessage": "Deleted."}]})
+    .to_string();
+    let t = fake()
+        .on("/accounts", 200, &accounts)
+        .on(PAGE_1, 200, &post)
+        .on(&format!("/analytics?postId={id}"), 200, &numbers)
+        .on_v2("/accounts/acc_ig/external-posts?limit=100", 200, NONE_V2);
+
+    let (_dir, dirs) = home();
+    let s = FakeSecrets::default();
+    let (r, said) = connect_with(&dirs, &t, &s, &format!("{}\n1\n", test_key()));
+    r.unwrap();
+    short_lines(&said, "the list connect prints");
+    assert!(said.contains("nnn") && said.contains("ooo"), "{said}");
+
+    // The account on another platform is ticked too, as a choice made before can hold it: the
+    // note lists it.
+    let mut ticked = chosen();
+    ticked.push("acc_li".into());
+    ticked.push(long('m'));
+    let p = run(&t, &ticked);
+    short_lines(&p.lines.join("\n"), "pull's lines");
+    assert!(p.lines.iter().any(|l| l.contains("mmm")), "{:?}", p.lines);
+    let note = note_text(&p);
+    short_lines(&note, "the note");
+    for part in ["iii", "nnn", "ppp", "ooo"] {
+        assert!(note.contains(part), "{part}: {note}");
+    }
+    let ig = p.rows.iter().find(|r| r.platform == "instagram").unwrap();
+    assert!(
+        matches!(&ig.got, Got::Numbers(n) if n.likes == Some(21.0)),
+        "{:?}",
+        p.rows
+    );
+    assert_eq!(ig.post, id, "the id itself is cut");
+}

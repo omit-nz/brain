@@ -17,7 +17,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use super::client::{Account, Answer, Client, Error, Numbers, redact};
-use super::note::{self, Shown, cell, excerpt, quota_says};
+use super::note::{self, NAME_SHOWN, Shown, clip, excerpt, quota_says};
 use super::target::{Out, entry_for, got_from, out_of, parse, time_of};
 pub(crate) use super::week::Week;
 use crate::import::provider::Rendered;
@@ -197,7 +197,11 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     // platform refusing: Zernio's own words stand.
     // The account is named, redacted as in the note.
     let native_fail = |e: super::client::Error, a: &Account| {
-        let which = cell(&hide(&format!("{} {}", a.platform, a.name())));
+        let which = format!(
+            "{} {}",
+            clip(&a.platform, NAME_SHOWN, key),
+            clip(&a.name(), NAME_SHOWN, key)
+        );
         match e {
             Error::Status { status: 401, .. } => anyhow::anyhow!(
                 "{}; that account may need reconnecting in Zernio ({which})",
@@ -215,7 +219,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         .chosen
         .iter()
         .filter(|id| !seen_accounts.iter().any(|a| &a.id == *id))
-        .map(|id| hide(id))
+        .map(|id| clip(id, NAME_SHOWN, key))
         .collect();
     let accounts: Vec<Account> = seen_accounts
         .into_iter()
@@ -224,7 +228,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     // Names as the note and the rows show them: redacted here, before the note is hashed.
     let names: BTreeMap<&str, String> = accounts
         .iter()
-        .map(|a| (a.id.as_str(), cell(&hide(&a.name()))))
+        .map(|a| (a.id.as_str(), clip(&a.name(), NAME_SHOWN, key)))
         .collect();
     let posts = ready!(ask.client.posts().map_err(fail)?, hide);
     let mut items: Vec<Item> = Vec::new();
@@ -466,7 +470,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     let shown: Vec<Shown> = accounts
         .iter()
         .map(|a| Shown {
-            platform: hide(&a.platform),
+            platform: clip(&a.platform, NAME_SHOWN, key),
             name: names[a.id.as_str()].clone(),
             followers: a.followers,
         })

@@ -19,7 +19,7 @@ const EXCERPT: usize = 60;
 /// them, no data not): what the next pull reads back.
 const READ: &str = "numbers_read";
 
-/// An account as the note lists it, its name already redacted and on one line.
+/// An account as the note lists it, its platform and name already redacted, on one line and cut.
 pub(super) struct Shown {
     pub platform: String,
     pub name: String,
@@ -52,6 +52,10 @@ pub(super) fn cell(text: &str) -> String {
         .replace(']', ")")
         .replace('#', "")
 }
+
+/// The most characters of a name, platform or post id of Zernio's that the note and the terminal
+/// show: the id used to ask Zernio or to match is never cut.
+pub(super) const NAME_SHOWN: usize = 100;
 
 /// Text from Zernio as brain keeps it: the key taken out, on one line as `cell` makes it, and cut
 /// to at most `most` characters, the `...` that says so included.
@@ -165,7 +169,7 @@ fn body(p: &Parts) -> String {
     for a in p.accounts {
         b.push_str(&format!(
             "- {} {}: followers {}\n",
-            cell(&a.platform),
+            a.platform,
             a.name,
             shown(a.followers)
         ));
@@ -211,7 +215,7 @@ fn body(p: &Parts) -> String {
                         "- {} {} post {}: {}",
                         r.at.to_zoned(ask.tz.clone()).date(),
                         r.platform,
-                        cell(&redact(&r.post, ask.client.key)),
+                        clip(&r.post, NAME_SHOWN, ask.client.key),
                         cell(&why)
                     )
                 })

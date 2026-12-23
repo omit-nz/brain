@@ -80,9 +80,10 @@ pub(crate) struct Reply {
 /// Why a call gave brain no answer to read.
 #[derive(Debug)]
 pub(crate) enum Fault {
-    /// No answer came back.
+    /// No answer came back, or it broke off or stalled while its body was arriving: Zernio was
+    /// not reached, and asking for the next post would wait as long.
     Unreached(String),
-    /// One came back and could not be read: too large, or broken off before its end.
+    /// One came back whole enough to refuse and could not be read: too large.
     Unread(String),
 }
 
@@ -119,7 +120,7 @@ impl Transport for Http {
             .headers()
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|v| v.to_str().ok()?.trim().parse().ok());
-        let body = body_of(reply).map_err(Fault::Unread)?;
+        let body = body_of(reply)?;
         Ok(Reply {
             status,
             body,
@@ -130,18 +131,20 @@ impl Transport for Http {
 
 /// An answer's body, read up to `BODY_MOST` and refused past it, so a huge answer is never held.
 /// Bytes that are not text become U+FFFD, so the status still decides what the answer is (a 429
-/// whose body is not text is still waited for).
-pub(super) fn body_of(from: impl std::io::Read) -> Result<String, String> {
+/// whose body is not text is still waited for). A read that fails while the body arrives, broken
+/// off or stalled to the time limit, is Zernio not reached, as a failed connect is; a body too
+/// large is an answer that could not be read.
+pub(super) fn body_of(from: impl std::io::Read) -> Result<String, Fault> {
     use std::io::Read;
     let mut bytes = Vec::new();
     from.take(BODY_MOST as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| Fault::Unreached(e.to_string()))?;
     if bytes.len() > BODY_MOST {
-        return Err(format!(
+        return Err(Fault::Unread(format!(
             "it was too large to read (over {} MB)",
             BODY_MOST >> 20
-        ));
+        )));
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }

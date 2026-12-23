@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use brain_platform::dirs::Dirs;
 
 use super::client::{Account, Answer, Api, Client, Error, Pace, Transport, redact};
-use super::note::quota_says;
+use super::note::{NAME_SHOWN, quota_says};
 use super::pull::{platforms_read, read_platform};
 use super::{Input, Key, Secrets};
 use crate::config::Config;
@@ -16,8 +16,9 @@ use crate::config::Config;
 /// one. More than a few is not a slip, and stops.
 const BLANKS_SKIPPED: usize = 3;
 
-/// One account as the person is shown it to tick, on one line whatever Zernio's names hold.
-fn account_line(n: usize, a: &Account) -> String {
+/// One account as the person is shown it to tick, on one line whatever Zernio's names hold, and
+/// each name cut.
+fn account_line(n: usize, a: &Account, key: &Key) -> String {
     let name = match (a.handle(), a.display()) {
         (Some(h), Some(d)) if h.trim_start_matches('@') != d => format!("{h} ({d})"),
         (Some(h), _) => h,
@@ -27,7 +28,11 @@ fn account_line(n: usize, a: &Account) -> String {
     let followers = a.followers.map_or("followers: no data".to_string(), |f| {
         format!("{f:.0} followers")
     });
-    one_line(&format!("{n}. {}: {name}, {followers}", a.platform))
+    format!(
+        "{n}. {}: {}, {followers}",
+        named(&a.platform, key),
+        named(&name, key)
+    )
 }
 
 /// `text` with every run of white space, a line break among them, one space.
@@ -35,9 +40,20 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// A name of Zernio's as connect shows it: the key taken out first, then on one line and cut to
+/// `NAME_SHOWN` characters, the `...` that says so included.
+fn named(text: &str, key: &Key) -> String {
+    let line = one_line(&redact(text, key));
+    if line.chars().count() <= NAME_SHOWN {
+        return line;
+    }
+    let cut: String = line.chars().take(NAME_SHOWN - 3).collect();
+    format!("{}...", cut.trim_end())
+}
+
 /// The accounts `answer` ticks out of `accounts`: `all`, or their numbers apart by any white
-/// space, a tab too, or commas. What was typed is never repeated back: a key pasted twice would be the answer, and a
-/// key can hold a comma, so no part of it is shown.
+/// space, a tab too, or commas. What was typed is never repeated back: a key pasted twice would
+/// be the answer, and a key can hold a comma, so no part of it is shown.
 fn ticked(answer: &str, accounts: &[Account]) -> anyhow::Result<Vec<String>> {
     let answer = answer.trim();
     if answer.eq_ignore_ascii_case("all") {
@@ -173,12 +189,12 @@ pub(crate) fn connect(
     }
     writeln!(out, "Zernio holds these accounts:")?;
     for (n, a) in accounts.iter().enumerate() {
-        writeln!(out, "{}", shown(&account_line(n + 1, a)))?;
+        writeln!(out, "{}", shown(&account_line(n + 1, a, &key)))?;
     }
     if !other.is_empty() {
         let names: Vec<String> = other
             .iter()
-            .map(|a| format!("{} {}", a.platform, a.name()))
+            .map(|a| format!("{} {}", named(&a.platform, &key), named(&a.name(), &key)))
             .collect();
         let line = format!("Not read by brain, so not offered: {}.", names.join(", "));
         writeln!(out, "{}", shown(&one_line(&line)))?;
