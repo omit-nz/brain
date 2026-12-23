@@ -197,3 +197,30 @@ fn a_long_line_of_comment_marks_costs_no_time() {
     assert!(!kept(&raw));
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }
+
+/// Frontmatter that opens in a way this reader does not take may hold the tag: with the line ends
+/// of an old Mac, or with a comment after its first fence.
+#[test]
+fn frontmatter_that_opens_another_way_is_kept_back() {
+    for text in [
+        "---\rtags: [no-ai]\r---\rwords\r",
+        "\u{feff}---\rtags: [no-ai]\r---\rwords\r",
+        "---\rtags: [no-ai]\r---\r\nwords\n",
+        "--- # x\ntags: [no-ai]\n---\nwords\n",
+        "---\t# x\ntags: [no-ai]\n---\nwords\n",
+        "---\ntitle: x # a\r# no-ai\n---\nwords\n",
+    ] {
+        assert!(kept(text), "{text:?}");
+    }
+    for text in [
+        "words\rmore\r",
+        "---\r\ntitle: x\r\n---\r\nwords\r\n",
+        "---\ntitle: x\n---\nwords\rmore\n",
+        "--- \ntitle: x\n--- \nwords\n",
+        "----\nwords\n",
+        "---",
+        "words\n\n--- x\n",
+    ] {
+        assert!(!kept(text), "{text:?}");
+    }
+}

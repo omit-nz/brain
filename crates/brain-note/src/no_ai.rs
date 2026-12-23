@@ -13,14 +13,15 @@ const MAX_DEPTH: usize = 32;
 
 /// Whether the note must reach no model: tagged `no-ai` in its frontmatter or as `#no-ai` in its
 /// body, or with tags that cannot be read, since a missed tag lets the note out. A NUL is in no
-/// text: one is left by another encoding, whose tag is not spelled as it is here.
+/// text: one is left by another encoding, whose tag is not spelled as it is here. Frontmatter that
+/// opens or ends its lines in a way [`Split`] does not take may hold the tag, so it is doubt too.
 pub fn kept_from_ai(split: &Split<'_>) -> bool {
     let tagged = match &split.fm {
         Err(_) => true,
-        Ok(None) => false,
+        Ok(None) => opens_another_way(split.body),
         Ok(Some(fm)) => {
             let text = fm.text();
-            text.contains('\0') || commented(&text) || yaml_keeps(&text)
+            text.contains('\0') || lone_return(&text) || commented(&text) || yaml_keeps(&text)
         }
     };
     tagged
@@ -29,6 +30,20 @@ pub fn kept_from_ai(split: &Split<'_>) -> bool {
             .body
             .split(|c: char| !(c.is_alphanumeric() || matches!(c, '#' | '-' | '_' | '/')))
             .any(|word| word.strip_prefix('#').is_some_and(names_tag))
+}
+
+/// Whether `text`, in which no frontmatter was found, begins with a fence that has more after it: a
+/// comment, or a lone return, which ended the lines of an old Mac.
+fn opens_another_way(text: &str) -> bool {
+    let first = text.split('\n').next().unwrap_or_default();
+    first
+        .strip_prefix("---")
+        .is_some_and(|after| after.starts_with(char::is_whitespace) && !after.trim().is_empty())
+}
+
+/// Whether a line of `text` ends with a return and no line feed.
+fn lone_return(text: &str) -> bool {
+    text.replace("\r\n", "\n").contains('\r')
 }
 
 /// Whether a comment in the block names the tag. YAML drops `tags: #no-ai`, `[client] # no-ai`
