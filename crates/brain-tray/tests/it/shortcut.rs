@@ -1,5 +1,5 @@
-use std::sync::Mutex;
 use std::sync::atomic::Ordering;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use brain_platform::gui::{App, Entry, Face, Key, Shortcut, Step, follow};
@@ -299,26 +299,36 @@ fn the_key_follows_the_menu() {
     assert_eq!(asked, 1);
 }
 
-/// A tray whose first menu waits to be shown.
-fn unshown(brain: &'static Stub) -> Tray {
+/// A tray whose first menu waits to be shown, and no other can come while the lock is held.
+fn unshown(mut brain: Stub) -> (&'static Stub, Tray, MutexGuard<'static, ()>) {
+    brain.holds = "screen state";
+    let brain: &'static Stub = Box::leak(Box::new(brain));
     let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
+    wait(&mut tray, "the menu was not read", |_| {
+        (brain.let_go.load(Ordering::Relaxed) == 1).then_some(())
+    });
+    let held = brain.held.lock().unwrap();
     tray.clicked(&words("stop"));
     // The second read begins once the first menu was sent.
     wait(&mut tray, "the menu was not read again", |_| {
         (brain.reads.load(Ordering::Relaxed) == 2).then_some(())
     });
-    tray
+    (brain, tray, held)
+}
+
+/// Clicks `line` and waits until its thread has ended, so what it had to say waits for a tick.
+fn click_and_wait(brain: &Stub, tray: &mut Tray, line: &str) {
+    tray.clicked(&words(line));
+    wait(tray, "the click never ended", |_| {
+        (brain.ran.lock().unwrap().contains(&line.to_string()) && brain.idle()).then_some(())
+    });
 }
 
 /// The key is asked for with the menu that wants it, never in place of quitting.
 #[test]
 fn a_key_newly_wanted_does_not_hold_back_quitting() {
-    let brain: &'static Stub = Box::leak(Box::new(stub("on\n")));
-    let mut tray = unshown(brain);
-    tray.clicked(&words("tray off"));
-    wait(&mut tray, "the click never ended", |_| {
-        (brain.ran.lock().unwrap().len() == 2 && brain.idle()).then_some(())
-    });
+    let (brain, mut tray, _held) = unshown(stub("on\n"));
+    click_and_wait(brain, &mut tray, "tray off");
     let step = tray.tick();
     let step = follow(&mut Key::<()>::new(), &mut tray, step, || {
         (Shortcut::Taken, None)
@@ -326,19 +336,30 @@ fn a_key_newly_wanted_does_not_hold_back_quitting() {
     assert!(matches!(step, Step::Quit));
 }
 
+#[test]
+fn quitting_comes_before_a_marks_answer_that_waits() {
+    let (brain, mut tray, _held) = unshown(stub("on\n"));
+    click_and_wait(brain, &mut tray, "screen mark");
+    click_and_wait(brain, &mut tray, "tray off");
+    assert!(matches!(tray.tick(), Step::Quit));
+}
+
 /// One tick says one thing, so the menu read before a mark's answer is shown after it.
 #[test]
 fn a_marks_answer_does_not_lose_the_menu_before_it() {
-    let mut brain = stub("on\n");
-    brain.holds = "screen state";
-    let brain: &'static Stub = Box::leak(Box::new(brain));
-    let mut tray = unshown(brain);
-    // No other menu can come.
-    let _held = brain.held.lock().unwrap();
-    tray.clicked(&words("screen mark"));
-    wait(&mut tray, "the click never ended", |_| {
-        (brain.ran.lock().unwrap().len() == 2 && brain.idle()).then_some(())
-    });
+    let (brain, mut tray, _held) = unshown(stub("on\n"));
+    click_and_wait(brain, &mut tray, "screen mark");
     assert!(matches!(tray.tick(), Step::Face(Face::Tick)));
     assert!(matches!(tray.tick(), Step::Show(_)));
+}
+
+/// Two answers wait for one tick, and a tick behind a cross would say both were recorded.
+#[test]
+fn a_cross_is_not_lost_to_a_tick_behind_it() {
+    let mut brain = stub("on\n");
+    brain.fails = "screen mark --tag=alpha";
+    let (brain, mut tray, _held) = unshown(brain);
+    click_and_wait(brain, &mut tray, brain.fails);
+    click_and_wait(brain, &mut tray, "screen mark");
+    assert!(matches!(tray.tick(), Step::Face(Face::Cross)));
 }

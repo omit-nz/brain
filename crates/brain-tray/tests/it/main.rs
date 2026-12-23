@@ -31,6 +31,8 @@ struct Stub {
     /// The one command that does not return while a test holds `held`.
     holds: &'static str,
     held: Mutex<()>,
+    /// How many times `holds` got past `held`.
+    let_go: AtomicUsize,
     ran: Mutex<Vec<String>>,
     /// How many times the menu has begun to be read.
     reads: AtomicUsize,
@@ -71,6 +73,7 @@ impl Brain for &Stub {
         };
         if line == self.holds {
             drop(self.held.lock().unwrap());
+            self.let_go.fetch_add(1, Ordering::Relaxed);
         }
         std::thread::sleep(self.slow);
         (line != self.fails).then(|| out.to_string())

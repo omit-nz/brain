@@ -215,6 +215,7 @@ impl App for Tray {
     }
 
     fn tick(&mut self) -> Step {
+        let mut marked = None;
         while let Ok(update) = self.updates.try_recv() {
             match update {
                 Update::Menu(menu, ran) => {
@@ -223,15 +224,17 @@ impl App for Tray {
                         .retain(|line| !done(line) && menu::offers(&menu, line));
                     self.unshown = Some(menu);
                 }
-                Update::Marked(recorded) => {
-                    self.flashed = Some(Instant::now());
-                    return Step::Face(if recorded { Face::Tick } else { Face::Cross });
-                }
+                // One cross among them is what the icon says.
+                Update::Marked(recorded) => marked = Some(recorded && marked != Some(false)),
                 Update::Quit(ended) => {
                     self.ended = ended;
                     return Step::Quit;
                 }
             }
+        }
+        if let Some(recorded) = marked {
+            self.flashed = Some(Instant::now());
+            return Step::Face(if recorded { Face::Tick } else { Face::Cross });
         }
         if self.flashed.is_some_and(|at| at.elapsed() >= self.flash) {
             self.flashed = None;
