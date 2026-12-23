@@ -122,7 +122,11 @@ pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
     }
     for (heading, list, by_date) in [
         ("left as you changed them:", &o.kept, false),
-        ("left as a later export wrote them:", &o.newer, true),
+        (
+            "left as a later export wrote them; if this export is the newer, delete them and import again:",
+            &o.newer,
+            true,
+        ),
         (
             "left as a dated export wrote them, this export gives no date:",
             &o.undated,
@@ -467,5 +471,47 @@ mod tests {
             .join("ai-history/claude/claude-export-memory.md");
         let kept = std::fs::read_to_string(note).unwrap();
         assert!(kept.contains("the newer memory"), "{kept}");
+    }
+
+    /// A Gemini conversation is dated by its latest activity, so the export made after the person
+    /// deleted that activity reads as the older one: brain cannot tell, so it says the way out.
+    #[test]
+    fn a_conversation_left_as_it_is_says_how_to_take_this_exports() {
+        let vault = tempfile::tempdir().unwrap();
+        let export = |turns: &[(&str, &str)]| {
+            let records: Vec<_> = turns
+                .iter()
+                .map(|(day, words)| {
+                    serde_json::json!({
+                        "header": "Gemini Apps", "title": format!("Prompted {words}"),
+                        "time": format!("2026-01-{day}T00:00:00.000Z"),
+                        "products": ["Gemini Apps"],
+                        "details": [{"name": "x", "url": "https://gemini.google.com/app/abc"}],
+                        "safeHtmlItem": [{"html": "<p>Yes.</p>"}]
+                    })
+                })
+                .collect();
+            let dir = tempfile::tempdir().unwrap();
+            let text = serde_json::Value::from(records).to_string();
+            put(dir.path(), "MyActivity.json", text.as_bytes());
+            notes(Provider::Gemini, Some(dir.path()), None, "me").unwrap()
+        };
+        let first = export(&[("05", "the deleted turn"), ("01", "the first turn")]);
+        write(vault.path(), &first.notes).unwrap();
+        let second = export(&[("01", "the first turn")]);
+        let out = write(vault.path(), &second.notes).unwrap();
+        assert_eq!(out.newer.len(), 1, "{out:?}");
+        let said = summary(Provider::Gemini, &second, &out);
+        assert!(
+            said.contains("if this export is the newer, delete them and import again"),
+            "{said}"
+        );
+
+        let note = vault.path().join(&out.newer[0]);
+        remove_any(&note).unwrap();
+        write(vault.path(), &second.notes).unwrap();
+        let text = std::fs::read_to_string(&note).unwrap();
+        assert!(text.contains("the first turn"), "{text}");
+        assert!(!text.contains("the deleted turn"), "{text}");
     }
 }
