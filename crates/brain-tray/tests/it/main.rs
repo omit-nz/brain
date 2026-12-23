@@ -4,9 +4,10 @@ mod installed;
 mod repeats;
 mod shortcut;
 
+use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use brain_platform::fs::Lock;
@@ -33,6 +34,20 @@ struct Stub {
     ran: Mutex<Vec<String>>,
     /// How many times the menu has begun to be read.
     reads: AtomicUsize,
+    /// Held by each thread that ran a clicked line, until that thread has ended.
+    threads: Arc<()>,
+}
+
+impl Stub {
+    /// Whether every thread that ran a clicked line has ended, so all it had to say was sent.
+    fn idle(&self) -> bool {
+        Arc::strong_count(&self.threads) == 1
+    }
+}
+
+thread_local! {
+    /// Dropped as the thread ends.
+    static THREAD: RefCell<Option<Arc<()>>> = const { RefCell::new(None) };
 }
 
 impl Brain for &Stub {
@@ -49,6 +64,7 @@ impl Brain for &Stub {
             "screen tags" => self.tags,
             "screen never --list" => self.never,
             _ => {
+                THREAD.set(Some(self.threads.clone()));
                 self.ran.lock().unwrap().push(line.clone());
                 ""
             }
@@ -432,7 +448,6 @@ fn a_failed_stop_shows_the_menu_again() {
     assert_eq!(next_shown(&mut tray), before);
 }
 
-/// A single `&` in a label marks a shortcut letter and is not shown.
 #[test]
 fn a_tag_is_shown_as_it_was_written() {
     let mut brain = stub("on\n");
@@ -440,6 +455,6 @@ fn a_tag_is_shown_as_it_was_written() {
     let menu = Controller::new(&brain).menu();
     assert_eq!(marks(&menu), [["screen", "mark", "--tag=R&D"]]);
     assert!(
-        said(&lines(&menu, "")).contains(&"Mark with tag > R&&D => screen mark --tag=R&D".into())
+        said(&lines(&menu, "")).contains(&"Mark with tag > R&D => screen mark --tag=R&D".into())
     );
 }

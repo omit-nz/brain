@@ -298,3 +298,47 @@ fn the_key_follows_the_menu() {
     assert!(!menu.contains("+K"), "{menu}");
     assert_eq!(asked, 1);
 }
+
+/// A tray whose first menu waits to be shown.
+fn unshown(brain: &'static Stub) -> Tray {
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
+    tray.clicked(&words("stop"));
+    // The second read begins once the first menu was sent.
+    wait(&mut tray, "the menu was not read again", |_| {
+        (brain.reads.load(Ordering::Relaxed) == 2).then_some(())
+    });
+    tray
+}
+
+/// The key is asked for with the menu that wants it, never in place of quitting.
+#[test]
+fn a_key_newly_wanted_does_not_hold_back_quitting() {
+    let brain: &'static Stub = Box::leak(Box::new(stub("on\n")));
+    let mut tray = unshown(brain);
+    tray.clicked(&words("tray off"));
+    wait(&mut tray, "the click never ended", |_| {
+        (brain.ran.lock().unwrap().len() == 2 && brain.idle()).then_some(())
+    });
+    let step = tray.tick();
+    let step = follow(&mut Key::<()>::new(), &mut tray, step, || {
+        (Shortcut::Taken, None)
+    });
+    assert!(matches!(step, Step::Quit));
+}
+
+/// One tick says one thing, so the menu read before a mark's answer is shown after it.
+#[test]
+fn a_marks_answer_does_not_lose_the_menu_before_it() {
+    let mut brain = stub("on\n");
+    brain.holds = "screen state";
+    let brain: &'static Stub = Box::leak(Box::new(brain));
+    let mut tray = unshown(brain);
+    // No other menu can come.
+    let _held = brain.held.lock().unwrap();
+    tray.clicked(&words("screen mark"));
+    wait(&mut tray, "the click never ended", |_| {
+        (brain.ran.lock().unwrap().len() == 2 && brain.idle()).then_some(())
+    });
+    assert!(matches!(tray.tick(), Step::Face(Face::Tick)));
+    assert!(matches!(tray.tick(), Step::Show(_)));
+}

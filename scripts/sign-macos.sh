@@ -3,7 +3,7 @@
 # from: the update archive and brain.pkg. brain and its runtime library are signed with the
 # hardened runtime and notarised, and so is brain-tray; the archive packs those bytes; brain.pkg holds the same folder,
 # signed with the Developer ID Installer identity, notarised and stapled. Every identity must be
-# omit's team (crates/brain/src/keys/team_id), and both files must meet what an installed brain
+# omit's team (crates/brain/src/keys/team_id), and all three files must meet what an installed brain
 # asks of an update (the_release_checks_what_an_update_checks keeps the two the same).
 #
 # Usage: scripts/sign-macos.sh <release-folder> <version> <out-dir>

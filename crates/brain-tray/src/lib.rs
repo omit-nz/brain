@@ -59,8 +59,8 @@ pub fn start(
 }
 
 enum Update {
-    /// The menu, and the click that ran before it was read, or no words.
-    Menu(Vec<Entry>, Arc<[String]>),
+    /// The menu, and the clicks that ran before it was read.
+    Menu(Vec<Entry>, Vec<Arc<[String]>>),
     Marked(bool),
     Quit(Ended),
 }
@@ -68,13 +68,15 @@ enum Update {
 /// The running icon. Each command runs on its own thread, since one may wait for a person, and the
 /// menu and the host are asked for on others, so none holds up the icon or another click.
 pub struct Tray {
-    run: Box<dyn Fn(Arc<[String]>)>,
+    run: Box<dyn Fn(Arc<[String]>) + Send>,
     /// The clicks whose own menu has not been taken, and whose line every menu since offers.
     running: Vec<Arc<[String]>>,
     updates: Receiver<Update>,
     /// Dropped with the tray, which ends the host's thread.
     _watching: Sender<()>,
     shown: Vec<Entry>,
+    /// The last menu read, until a tick has room to show it.
+    unshown: Option<Vec<Entry>>,
     /// Whether the last menu read can mark, so the shortcut has something to do.
     can_mark: bool,
     /// How asking for the shortcut went, which the menu says.
@@ -108,25 +110,30 @@ impl Tray {
         let (done, finished) = mpsc::channel();
         let (reader, say) = (controller.clone(), send.clone());
         std::thread::spawn(move || {
-            let mut ran = Arc::default();
+            let mut ran = Vec::new();
             loop {
                 if send.send(Update::Menu(reader.menu(), ran)).is_err() {
                     return;
                 }
                 ran = match finished.recv_timeout(REFRESH) {
                     Err(RecvTimeoutError::Disconnected) => return,
-                    args => args.unwrap_or_default(),
+                    first => first.into_iter().chain(finished.try_iter()).collect(),
                 };
             }
         });
         let run = move |args: Arc<[String]>| {
             let (controller, done, say) = (controller.clone(), done.clone(), say.clone());
             std::thread::spawn(move || {
-                let _ = match controller.click(&args) {
-                    Clicked::Quit => say.send(Update::Quit(Ended::Quit)),
-                    Clicked::Marked(recorded) => say.send(Update::Marked(recorded)),
-                    Clicked::Done => Ok(()),
-                };
+                match controller.click(&args) {
+                    Clicked::Quit => {
+                        let _ = say.send(Update::Quit(Ended::Quit));
+                        return;
+                    }
+                    Clicked::Marked(recorded) => {
+                        let _ = say.send(Update::Marked(recorded));
+                    }
+                    Clicked::Done => {}
+                }
                 let _ = done.send(args);
             });
         };
@@ -136,6 +143,7 @@ impl Tray {
             updates,
             _watching: watching,
             shown,
+            unshown: None,
             can_mark: false,
             shortcut: None,
             flash,
@@ -207,36 +215,43 @@ impl App for Tray {
     }
 
     fn tick(&mut self) -> Step {
+        while let Ok(update) = self.updates.try_recv() {
+            match update {
+                Update::Menu(menu, ran) => {
+                    let done = |line: &Arc<_>| ran.iter().any(|click| Arc::ptr_eq(click, line));
+                    self.running
+                        .retain(|line| !done(line) && menu::offers(&menu, line));
+                    self.unshown = Some(menu);
+                }
+                Update::Marked(recorded) => {
+                    self.flashed = Some(Instant::now());
+                    return Step::Face(if recorded { Face::Tick } else { Face::Cross });
+                }
+                Update::Quit(ended) => {
+                    self.ended = ended;
+                    return Step::Quit;
+                }
+            }
+        }
         if self.flashed.is_some_and(|at| at.elapsed() >= self.flash) {
             self.flashed = None;
             return Step::Face(Face::Ring);
         }
-        match self.updates.try_recv() {
-            Ok(Update::Menu(menu, ran)) => {
-                self.running
-                    .retain(|line| !Arc::ptr_eq(line, &ran) && menu::offers(&menu, line));
-                let mark = |e: &Entry| matches!(e, Entry::Item { args, .. } if marks(args));
-                self.can_mark = menu.iter().any(mark);
-                if !self.can_mark {
-                    self.shortcut = None;
-                }
-                let menu = self.noted(menu);
-                if menu == self.shown {
-                    return Step::Stay;
-                }
-                self.shown = menu.clone();
-                Step::Show(menu)
-            }
-            Ok(Update::Marked(recorded)) => {
-                self.flashed = Some(Instant::now());
-                Step::Face(if recorded { Face::Tick } else { Face::Cross })
-            }
-            Ok(Update::Quit(ended)) => {
-                self.ended = ended;
-                Step::Quit
-            }
-            _ => Step::Stay,
+        let Some(menu) = self.unshown.take() else {
+            return Step::Stay;
+        };
+        // Only now: a shortcut newly wanted turns this step into a menu, and would lose a Quit.
+        let mark = |e: &Entry| matches!(e, Entry::Item { args, .. } if marks(args));
+        self.can_mark = menu.iter().any(mark);
+        if !self.can_mark {
+            self.shortcut = None;
         }
+        let menu = self.noted(menu);
+        if menu == self.shown {
+            return Step::Stay;
+        }
+        self.shown = menu.clone();
+        Step::Show(menu)
     }
 
     fn clicked(&mut self, args: &[String]) {

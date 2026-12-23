@@ -190,7 +190,7 @@ the_install_carries_brain_tray() {
   for exe in brain brain.exe; do
     mkdir -p "$box/built/target/release" "$box/packed"
     touch "$box/built/target/release/$exe" "$box/built/target/release/${exe/brain/brain-tray}"
-    (cd "$box/built" && EXE=$exe dir="$box/packed" bash -euc "$(grep -F 'cp "target/release/$EXE"' "$release")")
+    (cd "$box/built" && EXE=$exe dir="$box/packed" bash -euc "$(grep -F 'cp "target/release/$EXE"' "$release")") || check "$t" false
     check "$t" "[ -f '$box/packed/$exe' ] && [ -f '$box/packed/${exe/brain/brain-tray}' ]"
   done
 }

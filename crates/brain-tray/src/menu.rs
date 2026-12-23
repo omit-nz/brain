@@ -54,8 +54,7 @@ fn valued(value: &str, command: &str) -> Entry {
         *flag = format!("{flag}={value}");
     }
     Entry::Item {
-        // One `&` would mark a shortcut letter and not show.
-        label: value.replace('&', "&&"),
+        label: value.into(),
         args,
     }
 }
