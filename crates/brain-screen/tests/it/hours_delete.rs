@@ -1,5 +1,6 @@
-//! What a delete takes, and only that: not time after now, not a row a crash left open, not the
-//! undecided time before its range, and not a record kept before the range was. Every client,
+//! What a delete takes, and only that: it keeps no time after now as taken back, and takes not a
+//! row a crash left open, not the undecided time before its range, and not a record kept before
+//! the range was. Every client,
 //! app and title here is made up.
 
 use brain_hours::Signals;
@@ -392,4 +393,44 @@ fn an_empty_range_takes_nothing() {
     let at = monday() + 5 * MIN;
     assert_eq!(w.store.forget(at, at, &to, now()).unwrap(), 0);
     assert_eq!(w.ends(), [Some(monday() + 10 * MIN)]);
+}
+
+/// The planned `--today` at noon, today's copy made first: the copy keeps as taken back no time
+/// after now either.
+#[test]
+fn a_delete_to_the_end_of_the_day_keeps_no_time_to_come_in_a_copy() {
+    let w = World::new();
+    let noon = now() / 1000;
+    w.closed(
+        seg("test.notes", "Moonbeam", "", noon - HOUR),
+        10,
+        Signals::default(),
+    );
+    let copy = w.copy();
+    let to = forget_to(&w.hours);
+    w.store
+        .forget(noon - 8 * HOUR, noon + 16 * HOUR, &to, now())
+        .unwrap();
+    let kept: i64 = Connection::open(&copy)
+        .unwrap()
+        .query_row("SELECT max(end_ms) FROM forgotten", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, now());
+}
+
+/// A row left open a day ahead of now by a clock run ahead and set back, a delete inside it: it
+/// is ended at the range, as a closed row there is, not left open to count the deleted minutes.
+#[test]
+fn a_delete_ends_an_open_row_that_began_after_now() {
+    let w = World::new();
+    let ahead = now() / 1000 + DAY;
+    w.store
+        .open_segment(&seg("test.notes", "Moonbeam", "", ahead))
+        .unwrap();
+    let to = forget_to(&w.hours);
+    assert_eq!(
+        w.store.forget(ahead + 60, ahead + 120, &to, now()).unwrap(),
+        0
+    );
+    assert_eq!(w.ends(), [Some(ahead + 60)]);
 }

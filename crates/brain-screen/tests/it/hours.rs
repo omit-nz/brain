@@ -191,7 +191,6 @@ impl World {
         tx.commit().unwrap();
     }
 
-    /// Each segment's end, in the order they were opened, read under the test's key.
     /// Makes today's daily copy of the hours record, the only one, and gives its path.
     pub(crate) fn copy(&self) -> std::path::PathBuf {
         let today = "2027-01-06".parse().unwrap();
@@ -201,6 +200,7 @@ impl World {
         all.next().unwrap().unwrap().path()
     }
 
+    /// Each segment's end, in the order they were opened, read under the test's key.
     pub(crate) fn ends(&self) -> Vec<Option<i64>> {
         let path = self.dirs.data.join(files::SCREEN_DIR).join("screen.db");
         let conn = db::open_keyed(&path, MIGRATIONS, &KEY).unwrap();
