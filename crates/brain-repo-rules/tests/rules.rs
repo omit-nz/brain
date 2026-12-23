@@ -423,7 +423,7 @@ fn self_hosted_labels_are_refused() {
 const SAVE_FROM_MAIN: &str = "${{ github.ref == 'refs/heads/main' }}";
 
 /// The one job condition a compiling job may carry: it holds on every push.
-const PKG_IF: &str = "${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}";
+const PKG_IF: &str = "${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}";
 
 /// The action a step runs, lower-cased as GitHub resolves it, and the ref it is taken at.
 fn action(step: &Yaml) -> Option<(String, &str)> {
