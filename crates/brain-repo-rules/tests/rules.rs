@@ -627,19 +627,21 @@ fn runs_uncapped(workflow: &str, script: &dyn Fn(&str) -> Option<String>) -> Res
             }
         }
         let mut seen = Vec::new();
-        let script: String = steps
+        let ran: String = steps
             .iter()
             .filter_map(|step| step["run"].as_str())
             .map(|run| with_scripts(run, script, &mut seen))
             .collect::<String>()
             .replace("\\\n", " ");
-        if CAPS.iter().any(|(key, _)| script.contains(key)) {
+        if CAPS.iter().any(|(key, _)| ran.contains(key)) {
             return Err(format!("{name:?} sets a cap in a script"));
         }
-        for line in script
-            .lines()
-            .filter(|line| line.contains("cargo ") || line.contains("worker-build "))
-        {
+        // A line that names a script which runs cargo may pass flags on to it.
+        let reaches_cargo = |line: &&str| {
+            let reached = with_scripts(line, script, &mut Vec::new());
+            reached.contains("cargo ") || reached.contains("worker-build ")
+        };
+        for line in ran.lines().filter(reaches_cargo) {
             let flag = |word: &str| {
                 word.starts_with("-j")
                     || ["--jobs", "--build-jobs", "--test-threads"]
@@ -650,7 +652,7 @@ fn runs_uncapped(workflow: &str, script: &dyn Fn(&str) -> Option<String>) -> Res
                 return Err(format!("{name:?} caps a command: {line}"));
             }
             builds = true;
-            tests |= line.contains("cargo nextest ");
+            tests |= line.split_whitespace().any(|word| word == "nextest");
         }
     }
     for ((key, value), needed) in CAPS.into_iter().zip([builds, tests]) {
@@ -713,6 +715,9 @@ fn a_capped_runner_is_found() {
         ("a threads flag", run, "run: cargo nextest run --workspace --locked --test-threads=6"),
         ("a script's cap", run, "run: bash scripts/planted-cap.sh"),
         ("a script's flag", run, "run: sh ./scripts/planted-flag.sh --locked"),
+        ("a flag passed to the test script", run, "run: sh scripts/test.sh --test-threads 6"),
+        ("jobs passed to the test script", run, "run: sh scripts/test.sh -j 6"),
+        ("a wrapped flag to the test script", run, "run: |\n          sh scripts/test.sh \\\n            --test-threads 6"),
         ("a build action", run, "uses: example/cargo-action@v1\n        with:\n          command: nextest run --workspace --locked"),
     ]
     .into_iter()
@@ -720,6 +725,39 @@ fn a_capped_runner_is_found() {
     .map(|(name, ..)| name)
     .collect();
     assert_eq!(missed, Vec::<&str>::new());
+}
+
+#[test]
+fn nextest_is_seen_however_its_command_is_spaced() {
+    let lines = [
+        "cargo \\\n            nextest run",
+        "cargo +stable nextest run",
+    ];
+    let missed: Vec<&str> = lines
+        .into_iter()
+        .filter(|line| {
+            let workflow = format!(
+                "env:\n  CARGO_BUILD_JOBS: default\njobs:\n  t:\n    steps:\n      - run: |\n          {line}\n"
+            );
+            runs_uncapped(&workflow, &repo_script).is_ok()
+        })
+        .collect();
+    assert_eq!(missed, Vec::<&str>::new());
+}
+
+/// `test-threads` can be more than a machine has cores, so only `num-test-threads` leaves no
+/// slot free beside a test that runs alone.
+#[test]
+fn a_test_that_runs_alone_takes_every_test_thread() {
+    let nextest = toml_at(&root().join(".config/nextest.toml"));
+    let taken: Vec<&str> = nextest["profile"]["default"]["overrides"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|o| o.get("threads-required")?.as_str())
+        .collect();
+    assert!(!taken.is_empty());
+    assert!(taken.iter().all(|t| *t == "num-test-threads"), "{taken:?}");
 }
 
 /// Whether any value under `node` reads the `secrets` context.
