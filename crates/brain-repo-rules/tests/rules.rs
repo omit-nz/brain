@@ -423,7 +423,7 @@ fn self_hosted_labels_are_refused() {
 const SAVE_FROM_MAIN: &str = "${{ github.ref == 'refs/heads/main' }}";
 
 /// The one job condition a compiling job may carry: it holds on every push.
-const PKG_IF: &str = "${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}";
+const PKG_IF: &str = "${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}";
 
 /// The action a step runs, lower-cased as GitHub resolves it, and the ref it is taken at.
 fn action(step: &Yaml) -> Option<(String, &str)> {
@@ -1991,6 +1991,8 @@ fn removes_told(sql: &str) -> bool {
                 !matches!(words.get(1..3), Some(["or", w]) if *w != "ignore")
                     && !words.iter().any(|w| TOLD.contains(w))
             }
+            // An index holds nothing a table does not.
+            Some(&"drop") => words.get(1) == Some(&"index"),
             Some(_) => false,
         };
         !adds
@@ -2142,6 +2144,7 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "UPDATE OR IGNORE notes SET size = 0;",
         "INSERT INTO meta(key, value) VALUES ('a', 'b') ON CONFLICT DO NOTHING;",
         "-- drop nothing\nCREATE INDEX a ON notes(path);",
+        "DROP INDEX a;\nCREATE UNIQUE INDEX a ON gaps(query, by_tier);",
     ] {
         assert!(!removes_told(fine), "{fine}");
     }

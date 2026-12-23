@@ -575,6 +575,59 @@ fn a_gap_is_rechecked_as_the_one_who_asked_it() {
     assert_eq!(gaps["filled_last_30_days"], 1, "{gaps}");
 }
 
+/// Asks one question as the person and as a caller below a floor, the person first where
+/// `person_first`, and answers it from under the floor: who has a gap, and whether it is filled.
+fn asked_by_both(person_first: bool) -> Vec<(String, bool)> {
+    let h = firm();
+    let args = ["search", "alpacawidget"];
+    if person_first {
+        owner(&h, &args);
+        shell(&h, &args);
+    } else {
+        shell(&h, &args);
+        owner(&h, &args);
+    }
+    h.put("retainers/new.md", "The alpacawidget is in the retainer.\n");
+    h.run(&["index"]);
+    let db = rusqlite::Connection::open(h.store_db()).unwrap();
+    let mut st = db
+        .prepare("SELECT by_tier, filled_at IS NOT NULL FROM gaps ORDER BY by_tier")
+        .unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn a_question_a_caller_below_asked_first_is_still_filled_for_the_person() {
+    let each = [("owner".to_string(), true), ("unknown".to_string(), false)];
+    assert_eq!(asked_by_both(false), each);
+}
+
+#[test]
+fn a_question_the_person_asked_first_is_not_filled_for_a_caller_below() {
+    let each = [("owner".to_string(), true), ("unknown".to_string(), false)];
+    assert_eq!(asked_by_both(true), each);
+}
+
+/// A caller below that asks what the person has open already sees its own count rise as for any
+/// other question, so the count says nothing of what the person asked.
+#[test]
+fn the_count_of_gaps_does_not_tell_a_caller_below_what_the_person_asked() {
+    let h = firm();
+    owner(&h, &["search", "llamawidget"]);
+    let open = || {
+        let gaps: Value = serde_json::from_str(&shell(&h, &["gaps", "--json"])).unwrap();
+        gaps["open"].as_u64().unwrap()
+    };
+    assert_eq!(open(), 0);
+    shell(&h, &["search", "zebrafinch"]);
+    assert_eq!(open(), 1);
+    shell(&h, &["search", "llamawidget"]);
+    assert_eq!(open(), 2);
+}
+
 /// A gap from before askers were recorded was the person's to ask: it is looked for as theirs.
 #[test]
 fn a_gap_with_no_asker_is_rechecked_as_the_person() {
@@ -743,7 +796,6 @@ fn status_names_nothing_under_a_floor_to_a_caller_below_it() {
 }
 
 /// What `share` answers over MCP starts with the last window's failure, which may name a folder.
-#[cfg(target_os = "macos")]
 #[test]
 fn the_share_tool_says_no_name_from_the_last_window_to_a_caller_below() {
     let h = firm();
@@ -758,7 +810,9 @@ fn the_share_tool_says_no_name_from_the_last_window_to_a_caller_below() {
             .join(brain_index::files::DAEMON_LOCK),
     )
     .unwrap();
-    let mut m = unplaced(&h);
+    // A stand-in for the window, which nothing here opens, so `share` answers on every platform.
+    let mut m = Mcp::through(&h, "other", &[("BRAIN_TEST_DIALOG", "none")], &[]);
+    m.text("room_list", json!({}));
     let (reply, err) = m.text("share", json!({"folder": "suppliers"}));
     assert!(!err, "{reply}");
     assert!(
@@ -976,6 +1030,58 @@ fn a_caller_below_counts_the_unread_asks_it_may_read_and_reads_no_word_of_them()
     assert_eq!(owner(&h, &["unread-asks", "cases"]).lines().count(), 3);
 }
 
+/// brain numbers misses and unread asks over everyone's, so the number tells how many the person
+/// has: only the person is told it.
+#[test]
+fn a_caller_below_is_told_no_number_of_a_miss_or_an_unread_ask() {
+    let h = firm();
+    let miss = |query: &'static str| {
+        [
+            "misses",
+            "report",
+            "--kind",
+            "missing",
+            "--query",
+            query,
+            "--expected",
+            "x",
+            "--truth",
+            "y",
+            "--source",
+            "none.md",
+        ]
+    };
+    for n in 1..=6 {
+        assert_eq!(owner(&h, &miss("mine")), format!("miss {n}\n"));
+    }
+    let mut m = unplaced(&h);
+    let (told, err) = m.text(
+        "report_miss",
+        json!({"kind": "missing", "query": "theirs", "expected": "x", "truth": "y",
+               "source": "none.md"}),
+    );
+    assert!(!err, "{told}");
+    assert_eq!(
+        told,
+        "Recorded. If the truth belongs in their notes, offer capture."
+    );
+    assert_eq!(shell(&h, &miss("theirs")), "Recorded.\n");
+    assert_eq!(owner(&h, &miss("mine")), "miss 9\n");
+
+    let ask = "For ana: the spring catalogue.";
+    h.run(&["room", "post", "--room", "lane-cy", "--as", "bo", ask]);
+    let (id, _) = post(&h, "lane-cy", "spring");
+    assert_eq!(owner(&h, &report("lane-cy", &id, "ana")), "unread ask 1\n");
+    let (told, err) = m.text(
+        "report_slip",
+        json!({"room": "lane-cy", "post": id, "owes": "dee"}),
+    );
+    assert!(!err, "{told}");
+    assert_eq!(told, "Recorded.");
+    assert_eq!(shell(&h, &report("lane-cy", &id, "eli")), "Recorded.\n");
+    assert_eq!(owner(&h, &report("lane-cy", &id, "fay")), "unread ask 4\n");
+}
+
 /// A slip names a post's room and title, so it is written only where no one reads who could not
 /// read the post.
 #[test]
@@ -1058,6 +1164,9 @@ fn a_tick_raises_nothing_into_a_vault_the_index_does_not_hold() {
         format!("vault = {}\n{}", json!(other), kept.join("\n")),
     )
     .unwrap();
+    let db = rusqlite::Connection::open(h.store_db()).unwrap();
+    db.execute("DELETE FROM activity_meta WHERE key = 'slips_since'", [])
+        .unwrap();
     let out = person(
         &h,
         &["--now", "2026-12-06T07:24:36Z", "unread-asks", "tick"],
@@ -1065,6 +1174,15 @@ fn a_tick_raises_nothing_into_a_vault_the_index_does_not_hold() {
     );
     assert!(!out.status.success(), "{}", said(&out));
     assert!(!other.join("rooms").exists(), "{}", said(&out));
+    // Nor is anything kept of the look: the next tick over the right folder starts afresh.
+    let since: i64 = db
+        .query_row(
+            "SELECT count(*) FROM activity_meta WHERE key = 'slips_since'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(since, 0);
 }
 
 /// The client list and the hours take their floors from the config: open unless written, and the
@@ -1115,6 +1233,55 @@ fn the_client_list_and_the_hours_take_their_floors_from_the_config() {
         refused.contains("the hours are not open to this tool"),
         "{refused}"
     );
+}
+
+/// Hours name clients, so what they say of one is under the floor of the client list too: a caller
+/// below it is told the minutes, and no name or id, by any door of the hours.
+#[test]
+fn hours_name_no_client_to_a_caller_below_the_client_lists_floor() {
+    let h = firm();
+    let start: jiff::Timestamp = "2026-11-02T10:00:00Z".parse().unwrap();
+    let hour = |n: i64| start + jiff::SignedDuration::from_hours(n);
+    let hours = brain_hours::Hours::open(&h.home.path().join("data")).unwrap();
+    hours.set_switch(brain_hours::Switch::On).unwrap();
+    hours
+        .client_add(&brain_hours::Client {
+            id: "wombatid".into(),
+            name: "Quokka Florists".into(),
+            active: true,
+        })
+        .unwrap();
+    let (from, to) = (hour(0).as_millisecond(), hour(1).as_millisecond());
+    hours.move_range(from, to, Some("wombatid"), to).unwrap();
+    let mut m = unplaced(&h);
+    let week = ["hours", "--week", "2026-11-02"];
+    let week_json = [&week[..], &["--json"]].concat();
+    let mut answers = || {
+        let tool = m.text("hours", json!({"action": "week", "week": "2026-11-02"}));
+        let moved = m.text(
+            "hours",
+            json!({"action": "move", "start": hour(1).to_string(), "end": hour(2).to_string(),
+                   "to": "wombatid"}),
+        );
+        assert!(!tool.1 && !moved.1, "{tool:?} {moved:?}");
+        [shell(&h, &week), shell(&h, &week_json), tool.0, moved.0]
+    };
+    let names = |said: &str| said.contains("Quokka") || said.contains("wombatid");
+    for said in answers() {
+        assert!(names(&said), "{said}");
+    }
+    configure(&h, "[floors.clients]\nmin_tier = \"consumer\"");
+    for said in answers() {
+        assert!(!names(&said), "{said}");
+    }
+    // The hours themselves are still told, and the person is still told whose they are.
+    let below: Value = serde_json::from_str(&shell(&h, &week_json)).unwrap();
+    let client = &below["days"][0]["clients"][0];
+    assert_eq!(client["minutes"], 120, "{below}");
+    assert_eq!(client["by_source"]["person"], 120, "{below}");
+    for args in [&week[..], &week_json] {
+        assert!(names(&owner(&h, args)), "{args:?}");
+    }
 }
 
 /// The memory of `project`, holding one fact about `word`.
@@ -1262,6 +1429,121 @@ fn a_project_whose_floor_cannot_be_held_is_named_by_an_import_to_no_model() {
     assert!(owner(&h, &args).contains("memory/-retainers-work"));
 }
 
+/// A connected tool of `tier`, minted as `brain connect` does: the id its registration carries.
+fn connected(h: &Home, tier: brain_note::floor::Tier) -> String {
+    let id = "00112233445566778899aabbccddeeff";
+    let new = brain_index::callers::NewCaller {
+        provider: "anthropic",
+        tool: "claude-code",
+        tier,
+        person: None,
+        config_dir: None,
+        sessions_root: None,
+    };
+    brain_index::store::Store::open(&h.home.path().join("data"))
+        .unwrap()
+        .mint_caller(id, &new, "2026-12-17T00:00:00Z")
+        .unwrap();
+    id.into()
+}
+
+/// A floor brain itself put on a memory's copies follows the memory's floor up, whether or not
+/// the person has accepted that file since, so no copy stays open at the floor it was made under.
+#[test]
+fn a_tightened_memory_floor_tightens_the_floor_brain_gave_its_copy() {
+    for accepted_since in [false, true] {
+        let claude = Claude::new();
+        let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+        let h = indexing(&[&secret]);
+        let memory = secret.to_str().unwrap();
+        let copy = "working-memory/-retainers-work";
+        let out = floored(&h, &["set", memory, "--min-tier", "consumer"], memory);
+        assert!(out.status.success(), "{}", said(&out));
+        follow(&h, &claude);
+        let floor = copy_floor(&h, "-retainers-work").expect("no floor on the copy");
+        assert!(floor.contains("min_tier = \"consumer\""), "{floor}");
+        if accepted_since {
+            let out = floored(&h, &["accept", copy], copy);
+            assert!(out.status.success(), "{}", said(&out));
+        }
+        let consumer = connected(&h, brain_note::floor::Tier::Consumer);
+        let found = || {
+            let out = piped(&h, &["--caller", &consumer, "search", "quokkamemory"]);
+            said(&out).contains(copy)
+        };
+        assert!(found());
+
+        let out = floored(&h, &["set", memory, "--min-tier", "owner"], memory);
+        assert!(out.status.success(), "{}", said(&out));
+        fs::write(secret.join("plans.md"), "the numbat plan\n").unwrap();
+        let out = person(&h, &["memory", "run"], "");
+        assert!(out.status.success(), "{}", said(&out));
+        let floor = copy_floor(&h, "-retainers-work").unwrap();
+        assert!(floor.contains("min_tier = \"owner\""), "{floor}");
+        assert!(!said(&out).contains("skipped:"), "{}", said(&out));
+        assert!(copied(&h, "-retainers-work", "plans.md"));
+        assert!(!found());
+        // It is accepted too: nothing is left for the person to settle.
+        assert_eq!(floors_said(&h, true), "");
+    }
+}
+
+/// The person's own floor on a copy folder is theirs, the same words as brain's or stricter: a
+/// pass never writes over it.
+#[test]
+fn a_tightened_memory_floor_leaves_the_floor_the_person_put_on_the_copy() {
+    let claude = Claude::new();
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    let h = indexing(&[&secret]);
+    let memory = secret.to_str().unwrap();
+    let copy = "working-memory/-retainers-work";
+    let set_to = |folder: &str, tier: &str| {
+        let out = floored(&h, &["set", folder, "--min-tier", tier], folder);
+        assert!(out.status.success(), "{}", said(&out));
+    };
+    set_to(memory, "consumer");
+    follow(&h, &claude);
+    let skipped = "skipped: memory/-retainers-work: unreadable: not copied, under a floor";
+    // What the person sets, whether a pass finds it lower or higher than the memory's.
+    for (theirs, memorys, skips) in [
+        ("consumer", "commercial", true),
+        ("owner", "commercial", false),
+    ] {
+        set_to(copy, theirs);
+        let before = copy_floor(&h, "-retainers-work");
+        set_to(memory, memorys);
+        let out = person(&h, &["memory", "run"], "");
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(said(&out).contains(skipped), skips, "{}", said(&out));
+        assert_eq!(copy_floor(&h, "-retainers-work"), before, "{theirs}");
+    }
+}
+
+/// A floor file on a copy folder that brain gave and a hand has changed since is no longer
+/// brain's: it is not written over, and reads as owner only until the person settles it.
+#[test]
+fn a_tightened_memory_floor_leaves_a_floor_file_changed_by_hand() {
+    let claude = Claude::new();
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    let h = indexing(&[&secret]);
+    let memory = secret.to_str().unwrap();
+    for tier in ["consumer", "commercial"] {
+        let out = floored(&h, &["set", memory, "--min-tier", tier], memory);
+        assert!(out.status.success(), "{}", said(&out));
+        if tier == "consumer" {
+            follow(&h, &claude);
+            let given = copy_floor(&h, "-retainers-work").unwrap();
+            let folder = h.vault.path().join("working-memory/-retainers-work");
+            floor_file(&folder, &format!("{given}people = [\"riley\"]\n"));
+        }
+    }
+    let before = copy_floor(&h, "-retainers-work").unwrap();
+    let out = person(&h, &["memory", "run"], "");
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(copy_floor(&h, "-retainers-work").unwrap(), before);
+    assert!(!found_below(&h, "quokkamemory", "-retainers-work"));
+}
+
 /// A copy folder whose floor file is gone is not written back looser than the memory's floor
 /// because a looser one was accepted for it.
 #[test]
@@ -1365,17 +1647,15 @@ fn a_memory_pass_tells_a_caller_below_no_name_and_no_count() {
     set(&h, secret.to_str().unwrap());
     let projects = claude.projects();
     let follows = ["memory", "follow", projects.to_str().unwrap()];
-    for args in [&follows[..], &["memory", "run"], &["memory", "trim", "on"]] {
-        let out = piped(&h, args);
-        let told = said(&out);
-        assert!(out.status.success(), "{told}");
-        assert!(told.contains("at your terminal"), "{args:?}: {told}");
-        assert!(
-            !told.contains("retainers") && !told.contains("copied"),
-            "{args:?}: {told}"
-        );
-    }
-    assert!(copied(&h, "-retainers-work", "fees.md"));
+    owner(&h, &follows);
+    fs::write(secret.join("plans.md"), "the numbat plan\n").unwrap();
+    let told = shell(&h, &["memory", "run"]);
+    assert!(told.contains("at your terminal"), "{told}");
+    assert!(
+        !told.contains("retainers") && !told.contains("copied"),
+        "{told}"
+    );
+    assert!(copied(&h, "-retainers-work", "plans.md"));
     assert!(said(&person(&h, &["memory", "run"], "")).contains("copied"));
 }
 
@@ -1823,9 +2103,11 @@ fn a_shell_below_is_not_told_there_is_nothing_where_brain_cannot_tell() {
         "no unread asks",
         "0 unread asks",
         "\"unread_asks\"",
+        "no post",
         "are under a floor",
     ];
-    let asks: [&[&str]; 8] = [
+    let report = report("lane-cy", "none", "ana");
+    let asks: [&[&str]; 9] = [
         &["meetings"],
         &["meetings", "open", "1"],
         &["inbox"],
@@ -1833,6 +2115,7 @@ fn a_shell_below_is_not_told_there_is_nothing_where_brain_cannot_tell() {
         &["unread-asks"],
         &["unread-asks", "--json"],
         &["unread-asks", "cases"],
+        &report,
         &CLEAR,
     ];
     for args in asks {
@@ -1842,4 +2125,570 @@ fn a_shell_below_is_not_told_there_is_nothing_where_brain_cannot_tell() {
             assert!(!told.contains(word), "{args:?}: {told}");
         }
     }
+}
+
+/// A home with nothing floored in the notes, and the memory of one project its config names.
+fn open_notes_and_a_memory(claude: &Claude) -> (Home, std::path::PathBuf) {
+    let h = Home::with_floors();
+    h.init();
+    h.put("suppliers/roses.md", "---\nowner: riley\n---\nMondays.\n");
+    h.run(&["index"]);
+    let secret = memory_fact(claude, "-retainers-work", "quokkamemory");
+    configure(&h, &format!("[session]\nindexes = {}", json!([&secret])));
+    (h, secret)
+}
+
+fn config_text(h: &Home) -> String {
+    fs::read_to_string(h.home.path().join("config/config.toml")).unwrap()
+}
+
+/// A folder inside a floored one holds no floor of its own, so meeting every floor is not enough
+/// to point brain at it: only the person does, wherever anything is floored.
+#[test]
+fn a_tool_that_meets_every_floor_points_brain_at_no_other_folder() {
+    let h = firm();
+    h.put(
+        "retainers/2026/memo.md",
+        "---\nid: 0195f2e0-0000-7000-8000-000000000001\n---\nThe quokka retainer.\n",
+    );
+    h.run(&["index"]);
+    let id = connected(&h, brain_note::floor::Tier::Commercial);
+    let sub = h.vault.path().join("retainers/2026");
+    let sub = sub.to_str().unwrap();
+    let before = config_text(&h);
+    for args in [
+        &["--caller", &id, "init", "--me", "riley", "--vault", sub][..],
+        &["--caller", &id, "setup", "--vault", sub, "--memory", "off"],
+    ] {
+        let out = h.brain().args(args).write_stdin("no\n").output().unwrap();
+        assert!(!out.status.success(), "{args:?}: {}", said(&out));
+        assert!(said(&out).contains("terminal"), "{args:?}: {}", said(&out));
+        assert_eq!(config_text(&h), before, "{args:?}");
+    }
+}
+
+#[test]
+fn with_nothing_floored_any_caller_points_brain_at_another_folder() {
+    let claude = Claude::new();
+    for command in ["init", "setup"] {
+        let (h, _) = open_notes_and_a_memory(&claude);
+        let other = tempfile::tempdir().unwrap();
+        let other = other.path().canonicalize().unwrap().join("notes");
+        let to = other.to_str().unwrap();
+        shell(&h, &[command, "--me", "riley", "--vault", to]);
+        assert!(config_text(&h).contains("notes"), "{command}");
+        assert!(other.is_dir(), "{command}");
+    }
+}
+
+/// What is followed, trimmed and set up decides what brain keeps of a floored memory, and trimming
+/// writes inside it. With a floor anywhere, a memory outside the notes included, only the person
+/// changes it; with none, any caller does, as before.
+#[test]
+fn only_the_person_changes_what_is_followed_once_a_floor_is_in_force() {
+    for floored_memory in [false, true] {
+        let claude = Claude::new();
+        let (h, secret) = open_notes_and_a_memory(&claude);
+        let projects = claude.projects();
+        let follow = ["memory", "follow", projects.to_str().unwrap()];
+        if floored_memory {
+            set(&h, secret.to_str().unwrap());
+        }
+        owner(&h, &follow);
+        let trim = h.home.path().join("data/memory-trim.json");
+        let kept = || (config_text(&h), fs::read_to_string(&trim).ok());
+        for args in [
+            &["memory", "trim", "on"][..],
+            &["memory", "trim", "off"],
+            &["memory", "trim", "undo"],
+            &["memory", "unfollow"],
+            &follow,
+            &["setup", "--memory", "off", "--sessions", "off"],
+        ] {
+            let before = kept();
+            let out = piped(&h, args);
+            let told = said(&out);
+            assert_eq!(out.status.success(), !floored_memory, "{args:?}: {told}");
+            if floored_memory {
+                assert!(told.contains("in a terminal"), "{args:?}: {told}");
+                assert!(!told.contains("retainers"), "{args:?}: {told}");
+                assert_eq!(kept(), before, "{args:?}");
+            }
+        }
+        for args in [&["memory", "trim", "off"][..], &["memory", "unfollow"]] {
+            owner(&h, args);
+        }
+    }
+}
+
+/// An import names and counts the memories it reads, so it is for a caller that meets the floors
+/// on them too, whether the person accepted one or it waits for them.
+#[test]
+fn an_import_is_refused_to_a_caller_below_the_floor_of_a_memory_outside_the_notes() {
+    let from = tempfile::tempdir().unwrap();
+    for accepted in [true, false] {
+        let claude = Claude::new();
+        let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+        let h = Home::with_floors();
+        h.init();
+        h.run(&["index"]);
+        let id = connected(&h, brain_note::floor::Tier::Commercial);
+        let projects = claude.projects();
+        let import = [
+            "import",
+            "learning-loop",
+            "--from",
+            from.path().to_str().unwrap(),
+            "--memory",
+            projects.to_str().unwrap(),
+            "--dry-run",
+        ];
+        shell(&h, &import);
+        if accepted {
+            configure(&h, &format!("[session]\nindexes = {}", json!([&secret])));
+            set(&h, secret.to_str().unwrap());
+        } else {
+            floor_file(&secret, "id = \"f1\"\nmin_tier = \"commercial\"\n");
+        }
+        let out = piped(&h, &import);
+        assert!(!out.status.success(), "{accepted}: {}", said(&out));
+        assert!(!said(&out).contains("retainers"), "{}", said(&out));
+        let as_tool = [&["--caller", &id][..], &import].concat();
+        // One waiting for the person is the person's alone.
+        let out = piped(&h, &as_tool);
+        assert_eq!(out.status.success(), accepted, "{}", said(&out));
+        owner(&h, &import);
+    }
+}
+
+/// A note leaves a floored inbox folder only for a folder held as high, whoever reads it: moved
+/// into the open, or into the archive, it would be read by all. The person moves it where they say.
+#[test]
+fn a_tool_moves_no_floored_capture_out_from_under_its_floor() {
+    let h = firm();
+    h.put("0-inbox/clients/draft.md", "quokkadraft\n");
+    h.put("0-inbox/clients/other.md", "quokkaother\n");
+    h.put("0-inbox/idea.md", "peonyidea\n");
+    h.run(&["index"]);
+    set(&h, "0-inbox/clients");
+    let id = connected(&h, brain_note::floor::Tier::Commercial);
+    let tool = |args: &[&str]| piped(&h, &[&["--caller", &id, "inbox"][..], args].concat());
+    let draft = "0-inbox/clients/draft.md";
+    assert!(said(&tool(&[])).contains(draft));
+    for args in [&["keep", draft, "--to", "permanent"][..], &["skip", draft]] {
+        let out = tool(args);
+        assert!(!out.status.success(), "{args:?}: {}", said(&out));
+        assert!(h.vault.path().join(draft).is_file(), "{args:?}");
+    }
+    // One in the open goes where it is asked to, and a floored one into a folder held as high.
+    assert!(
+        tool(&["keep", "0-inbox/idea.md", "--to", "fleeting"])
+            .status
+            .success()
+    );
+    folder(&h, "3-permanent");
+    set(&h, "3-permanent");
+    let out = tool(&["keep", draft, "--to", "permanent"]);
+    assert!(out.status.success(), "{}", said(&out));
+    owner(
+        &h,
+        &["inbox", "keep", "0-inbox/clients/other.md", "--to", "maps"],
+    );
+}
+
+/// What the person reported is told to no caller below them, not by its own report counting for
+/// nothing either: each keeps the one it made.
+#[test]
+fn a_report_of_an_ask_the_person_reported_is_kept_as_the_callers_own() {
+    let h = firm();
+    let ask = "For ana: the spring catalogue.";
+    h.run(&["room", "post", "--room", "lane-cy", "--as", "bo", ask]);
+    let (id, _) = post(&h, "lane-cy", "spring");
+    let report = report("lane-cy", &id, "ana");
+    assert_eq!(owner(&h, &report), "unread ask 1\n");
+    assert_eq!(shell(&h, &["unread-asks"]), "0 unread asks\n");
+    for _ in 0..2 {
+        shell(&h, &report);
+        assert_eq!(shell(&h, &["unread-asks"]), "1 unread ask\n");
+    }
+    assert_eq!(owner(&h, &report), "unread ask 1\n");
+    let listed = owner(&h, &["unread-asks"]);
+    assert_eq!(listed.matches("reported (cli)").count(), 2, "{listed}");
+}
+
+/// What a tick could not do names rooms and asks, so only the person is told it.
+#[test]
+fn a_tick_says_what_went_wrong_to_the_person_alone() {
+    let h = firm();
+    slips_room(&h, "slips-inbox");
+    two_asks(&h);
+    h.put("rooms/slips-inbox", "a file where the room would be\n");
+    let tick = ["--now", "2026-12-06T07:24:36Z", "unread-asks", "tick"];
+    let out = piped(&h, &tick);
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(said(&out), "the unread asks due now were raised\n");
+    let out = person(&h, &tick, "");
+    assert!(said(&out).contains("not posted"), "{}", said(&out));
+}
+
+/// A pass that finds no memory to read takes nothing for gone, but the copies it has still take
+/// the floor the person put on their memory, its folder emptied or away.
+#[test]
+fn a_memory_floor_reaches_the_copies_of_a_followed_folder_with_nothing_to_read() {
+    for away in [false, true] {
+        let claude = Claude::new();
+        let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+        let h = indexing(&[&secret]);
+        follow(&h, &claude);
+        assert!(found_below(&h, "quokkamemory", "-retainers-work"));
+        set(&h, secret.to_str().unwrap());
+        fs::remove_file(secret.join("fees.md")).unwrap();
+        let projects = claude.projects();
+        if away {
+            fs::rename(&projects, projects.with_extension("away")).unwrap();
+        }
+        let out = person(&h, &["memory", "run"], "");
+        assert!(!out.status.success(), "{}", said(&out));
+        assert!(copied(&h, "-retainers-work", "fees.md"), "{away}");
+        assert!(copy_floor(&h, "-retainers-work").is_some(), "{away}");
+        assert!(!found_below(&h, "quokkamemory", "-retainers-work"));
+    }
+}
+
+/// `brain import learning-loop` of `from` with the memories of `claude`, by the person.
+fn learn(h: &Home, from: &Path, claude: &Claude) -> String {
+    let (from, projects) = (from.to_str().unwrap(), claude.projects());
+    let args = ["import", "learning-loop", "--no-ll-config", "--from", from];
+    let memory = ["--memory", projects.to_str().unwrap()];
+    owner(h, &[&args[..], &memory].concat())
+}
+
+/// A folder of the notes imported beside the memories is no project of theirs: its name floors
+/// nothing, and what holds a project's memory back holds no note back.
+#[test]
+fn an_import_judges_only_the_memories_by_the_floors_of_their_projects() {
+    let claude = Claude::new();
+    // Its index alone: there is no memory in it to copy.
+    let bare = claude.memory("-bare-work", "- [fees](fees.md): fees\n");
+    let held = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    let h = indexing(&[&bare, &held]);
+    set(&h, bare.to_str().unwrap());
+    set(&h, held.to_str().unwrap());
+    let copy = "working-memory/-retainers-work";
+    folder(&h, copy);
+    let out = floored(&h, &["set", copy, "--min-tier", "consumer"], copy);
+    assert!(out.status.success(), "{}", said(&out));
+    let from = tempfile::tempdir().unwrap();
+    for rel in [
+        "-bare-work/roses.md",
+        "working-memory/-retainers-work/own.md",
+    ] {
+        let file = from.path().join(rel);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "Mondays.\n").unwrap();
+    }
+    let told = learn(&h, from.path(), &claude);
+    assert!(h.vault.path().join("-bare-work/roses.md").is_file());
+    assert_eq!(copy_floor(&h, "-bare-work"), None, "{told}");
+    assert!(copied(&h, "-retainers-work", "own.md"), "{told}");
+    assert!(!copied(&h, "-retainers-work", "fees.md"), "{told}");
+}
+
+/// Runs `search` until it holds at the gate it is given, once it has read the notes, revokes the
+/// connected tool, and lets it finish.
+fn revoked_during(h: &Home, id: &str, search: impl FnOnce(&Path) + Send) {
+    let gate = h.home.path().join("searched");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    std::thread::scope(|s| {
+        let running = s.spawn(|| search(&gate));
+        while !waiting.exists() {
+            assert!(!running.is_finished(), "the search met no gate");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let store = brain_index::store::Store::open(&h.home.path().join("data")).unwrap();
+        assert!(store.revoke_caller(id).unwrap());
+        fs::remove_file(&waiting).unwrap();
+    });
+}
+
+/// A call answers as one asker from end to end: a tool revoked while its search runs has read as
+/// itself, so the question and the call are kept as its own and not as anyone's.
+#[test]
+fn what_a_tool_revoked_during_its_call_asked_is_kept_as_its_own() {
+    const GATE: &str = "BRAIN_TEST_SEARCHED_GATE";
+    let h = firm();
+    let id = connected(&h, brain_note::floor::Tier::Commercial);
+    revoked_during(&h, &id, |gate| {
+        let out = h
+            .brain()
+            .env(GATE, gate)
+            .args(["--caller", &id, "search", "zebrafinch"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", said(&out));
+    });
+    assert_eq!(askers(&h), ["gap zebrafinch: commercial"]);
+
+    let h = firm();
+    let id = connected(&h, brain_note::floor::Tier::Commercial);
+    revoked_during(&h, &id, |gate| {
+        let env = [(GATE, gate.to_str().unwrap())];
+        let mut m = Mcp::through(&h, "other", &env, &["--caller", &id]);
+        let (reply, err) = m.text("search_my_brain", json!({"query": "zebrafinch"}));
+        assert!(!err, "{reply}");
+    });
+    assert_eq!(askers(&h), ["gap zebrafinch: commercial"]);
+    let calls = shell(&h, &["calls"]);
+    assert!(!calls.contains("search_my_brain"), "{calls}");
+    assert!(owner(&h, &["calls"]).contains("zebrafinch"));
+}
+
+/// A note the index names whose file is no longer there by that name answers as a name no note
+/// has, and says no path that was not asked for.
+#[test]
+fn show_of_a_note_whose_file_is_gone_by_its_name_says_no_path() {
+    let h = firm();
+    fs::rename(
+        h.vault.path().join("suppliers/roses.md"),
+        h.vault.path().join("suppliers/ROSES.md"),
+    )
+    .unwrap();
+    let asked = |target: &str| {
+        let out = piped(&h, &["show", target]);
+        assert!(!out.status.success(), "{target}: {}", said(&out));
+        said(&out).replace(target, "TARGET")
+    };
+    assert_eq!(asked("roses"), asked("tulip"));
+}
+
+/// The count of misses is from no note, so a tool is told it with no index to read.
+#[test]
+fn a_caller_below_counts_miss_cases_with_no_index() {
+    let h = firm();
+    no_index(&h);
+    let told = shell(&h, &["misses", "cases"]);
+    assert!(told.starts_with("0 misses reported;"), "{told}");
+}
+
+/// The tutorial says brain is reading a memory only to who may read it.
+#[test]
+fn the_tutorial_tells_a_caller_below_nothing_of_a_floored_memory() {
+    let claude = Claude::new();
+    let h = Home::with_floors();
+    h.init();
+    h.run(&["index"]);
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    configure(
+        &h,
+        &format!(
+            "[session]\nindexes = {}\n[memory]\nprojects = {}",
+            json!([&secret]),
+            json!(claude.projects())
+        ),
+    );
+    let mut m = unplaced(&h);
+    let _writing =
+        brain_platform::fs::Lock::acquire(&h.home.path().join("data/writer.lock")).unwrap();
+    let mut told = || m.text("tutorial", json!({"step": 1})).0;
+    assert!(told().contains("still reading"));
+    set(&h, secret.to_str().unwrap());
+    assert!(told().contains("holds no notes yet"));
+    memory_fact(&claude, "-work-open", "peonymemory");
+    assert!(told().contains("still reading"));
+    // Its copies under a floor of their own are kept from the caller too.
+    folder(&h, "working-memory");
+    set(&h, "working-memory");
+    assert!(told().contains("holds no notes yet"));
+}
+
+/// A path in the config that brain cannot compare is one folder to fix, not the end of status.
+#[test]
+fn status_names_a_memory_index_brain_cannot_compare_and_says_the_rest() {
+    let h = firm();
+    let beside = tempfile::tempdir_in(h.vault.path().parent().unwrap()).unwrap();
+    let name = beside.path().file_name().unwrap().to_str().unwrap();
+    let listed = format!("../{name}");
+    configure(&h, &format!("[session]\nindexes = {}", json!([listed])));
+    let line = floors_said(&h, true);
+    assert!(
+        line.contains(&listed) && line.contains("cannot be read"),
+        "{line}"
+    );
+    let other = floors_said(&h, false);
+    assert!(other.contains("not as you accepted them: 1;"), "{other}");
+}
+
+/// `accept` refuses a name the prompt could not show as one word, so `set` is offered.
+#[test]
+fn status_offers_set_for_a_floor_file_that_names_no_plain_word() {
+    let claude = Claude::new();
+    let memory = claude.memory("-desk", "- [wombat](wombat.md): the merger\n");
+    let h = indexing(&[&memory]);
+    let file = "min_tier = \"consumer\"\nproviders = [\"one\\ntwo\"]\n";
+    for (folder, id) in [(h.vault.path().join("suppliers"), "f1"), (memory, "f2")] {
+        floor_file(&folder, &format!("id = \"{id}\"\n{file}"));
+    }
+    let said = floors_said(&h, true);
+    assert_eq!(said.matches("is not one you accepted").count(), 2, "{said}");
+    assert_eq!(said.matches("`brain floor set ").count(), 2, "{said}");
+    assert!(!said.contains("brain floor accept"), "{said}");
+}
+
+/// A file too large to be a floor names no id for the new one to take.
+#[test]
+fn set_takes_no_id_from_a_floor_file_over_the_size_brain_reads() {
+    let h = firm();
+    let suppliers = h.vault.path().join("suppliers");
+    let text = format!(
+        "id = \"f1\"\nmin_tier = \"consumer\"\n#{}\n",
+        "x".repeat(64 * 1024)
+    );
+    floor_file(&suppliers, &text);
+    set(&h, "suppliers");
+    let now = fs::read_to_string(suppliers.join(".brain-floor.toml")).unwrap();
+    // Quoted whole: a new id is random and may hold those letters.
+    assert!(
+        now.contains("commercial") && !now.contains("\"f1\""),
+        "{now}"
+    );
+}
+
+#[test]
+fn the_command_offered_for_a_folder_named_like_a_flag_runs() {
+    let h = firm();
+    folder(&h, "-retainers");
+    floor_file(
+        &h.vault.path().join("-retainers"),
+        "id = \"f1\"\nmin_tier = \"commercial\"\n",
+    );
+    let line = floors_said(&h, true);
+    assert!(line.contains("`brain floor accept ./-retainers`"), "{line}");
+    let out = floored(&h, &["accept", "./-retainers"], "-retainers");
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(floors_said(&h, true), "");
+}
+
+/// The firm with a followed memory of its retainers work, its copy floored by the person.
+fn following(claude: &Claude) -> (Home, std::path::PathBuf) {
+    let fact = claude
+        .memory("-retainers-work", "- [fees](fees.md): fees\n")
+        .join("fees.md");
+    fs::write(
+        &fact,
+        "---\nname: fees\ndescription: the fees are monthly\ntype: project\n---\n",
+    )
+    .unwrap();
+    let h = firm();
+    let projects = fact.ancestors().nth(3).unwrap().to_str().unwrap();
+    let out = person(&h, &["memory", "follow", projects], "");
+    assert!(out.status.success(), "{}", said(&out));
+    set(&h, "working-memory/-retainers-work");
+    (h, fact)
+}
+
+#[test]
+fn status_counts_copies_behind_or_archived_to_the_person_alone() {
+    let claude = Claude::new();
+    let (h, fact) = following(&claude);
+    let counts = |out: Output| -> (Value, Value) {
+        let status: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (
+            status["behind_source"].clone(),
+            status["memories_archived"].clone(),
+        )
+    };
+    let args = ["status", "--json"];
+    fs::write(&fact, "the fees are weekly\n").unwrap();
+    assert_eq!(counts(person(&h, &args, "")), (json!(1), json!(0)));
+    assert_eq!(counts(piped(&h, &args)), (Value::Null, Value::Null));
+    assert!(said(&person(&h, &["status"], "")).contains("behind its source"));
+    assert!(!said(&piped(&h, &["status"])).contains("behind its source"));
+}
+
+#[test]
+fn how_the_last_window_failed_is_told_to_the_person_alone() {
+    let h = firm();
+    brain_index::store::Store::open(&h.home.path().join("data"))
+        .unwrap()
+        .set_meta("share.result", "failed: \"retainers\" is gone")
+        .unwrap();
+    for args in [&["share", "suppliers"][..], &["status"]] {
+        let below = said(&piped(&h, args));
+        assert!(
+            below.contains("the last window did not work;") && !below.contains("retainers"),
+            "{args:?}: {below}"
+        );
+        let all = said(&person(&h, args, ""));
+        assert!(all.contains("\"retainers\" is gone"), "{args:?}: {all}");
+    }
+}
+
+#[test]
+fn a_memory_pass_tells_only_the_person_what_it_did() {
+    let claude = Claude::new();
+    let (h, fact) = following(&claude);
+    // One is left, or the folder itself would be taken for lost.
+    fs::copy(&fact, fact.with_file_name("hours.md")).unwrap();
+    fs::remove_file(&fact).unwrap();
+    // A source is only taken for gone when two passes in a row find it so.
+    for _ in 0..2 {
+        let out = piped(&h, &["memory", "run"]);
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(
+            said(&out),
+            "brain made a pass over your auto-memory; what it did is said only at your terminal\n"
+        );
+    }
+    let copy = "_archive/working-memory/-retainers-work/fees.md";
+    assert!(h.vault.path().join(copy).exists());
+    let all = said(&person(&h, &["memory", "run"], ""));
+    assert!(all.contains("copied"), "{all}");
+}
+
+#[test]
+fn an_index_with_no_note_for_the_caller_is_not_called_empty() {
+    let h = firm();
+    set_whole(&h);
+    let below = said(&piped(&h, &["status"]));
+    assert!(below.contains("0 notes"), "{below}");
+    assert!(!below.contains("the index is empty"), "{below}");
+    let new = Home::with_floors();
+    new.init();
+    new.run(&["index"]);
+    let all = said(&person(&new, &["status"], ""));
+    assert!(all.contains("the index is empty"), "{all}");
+}
+
+/// The vault's floors hold over a memory index in a folder its walk passes over, so a looser floor
+/// there is said to be held tighter, as for any folder.
+#[test]
+fn a_floor_on_a_memory_index_says_when_the_vault_holds_it_tighter() {
+    let h = firm();
+    for rel in ["retainers/.x/memory", "suppliers/.x/memory"] {
+        h.put(
+            &format!("{rel}/MEMORY.md"),
+            "- [wombat](wombat.md): the merger\n",
+        );
+    }
+    let root = h.vault.path().canonicalize().unwrap();
+    let held = root.join("retainers/.x/memory");
+    let free = root.join("suppliers/.x/memory");
+    configure(&h, &format!("[session]\nindexes = {}", json!([held, free])));
+    let (held, free) = (held.to_str().unwrap(), free.to_str().unwrap());
+    let loosened = |path: &str| said(&floored(&h, &["set", path, "--min-tier", "consumer"], path));
+    let told = loosened(held);
+    assert!(
+        told.contains("but commercial and above is in force"),
+        "{told}"
+    );
+    assert!(!told.contains("is now"), "{told}");
+    let told = said(&floored(&h, &["accept", held], held));
+    assert!(
+        told.contains("but commercial and above is in force"),
+        "{told}"
+    );
+    let told = loosened(free);
+    assert!(told.contains("is now consumer and above"), "{told}");
+    assert!(!told.contains("in force"), "{told}");
 }

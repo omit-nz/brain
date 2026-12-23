@@ -3,7 +3,7 @@
 
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, bail};
@@ -12,9 +12,10 @@ use brain_platform::fs::{
     create_dir_private, ensure_private_file, remove, replace_file, tighten_private_file,
     wait_at_gate,
 };
+use brain_platform::shared_memory::system_calls;
 use rusqlite::config::DbConfig;
 use rusqlite::functions::FunctionFlags;
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, ffi};
 
 mod keyed;
 pub use keyed::open_keyed;
@@ -99,7 +100,117 @@ fn connect(path: &Path) -> anyhow::Result<Connection> {
     };
     create_dir_private(dir)?;
     ensure_private_file(dir, Path::new(name))?;
-    Connection::open(path).with_context(|| format!("opening {}", path.display()))
+    opened(open_file(path, OpenFlags::default()), path)
+}
+
+/// Has SQLite make brain's system calls (`brain_platform::shared_memory`), once a process. They
+/// hold for every connection, one another crate opens too, as `traces.db` is.
+///
+/// SQLite writes its table of calls with no lock, so another thread inside SQLite meanwhile is a
+/// data race. `brain`'s `main` calls this before it starts a thread or opens a database, so there is
+/// none. A test binary has no such `main` and gets it at its first use of `db`: where its tests share
+/// a process, one that opens a database some other way at that moment does race with it.
+pub fn install_system_calls() {
+    static INSTALLED: Mutex<bool> = Mutex::new(false);
+    let mut installed = INSTALLED.lock().unwrap_or_else(PoisonError::into_inner);
+    if *installed {
+        return;
+    }
+    for (name, call) in system_calls() {
+        // SAFETY: a VFS SQLite returns lives as long as the process, and `name` is SQLite's own
+        // name for a call of that shape. In `brain` no other thread is inside SQLite yet.
+        let set = unsafe {
+            let vfs = ffi::sqlite3_vfs_find(std::ptr::null());
+            // No VFS: SQLite could not start. Nothing is recorded, so the next open tries again.
+            let Some(methods) = vfs.as_ref() else { return };
+            methods
+                .xSetSystemCall
+                .map(|set| set(vfs, name.as_ptr(), Some(call)))
+        };
+        assert_eq!(set, Some(ffi::SQLITE_OK), "SQLite has no call {name:?}");
+    }
+    *installed = true;
+}
+
+/// An open SQLite refused, with the thread's last error as it was straight after. SQLite's own
+/// number for it went with the connection. This may be a later one, made by closing that, or an older
+/// one, when no system call of the open failed: a hint.
+struct Refused {
+    error: rusqlite::Error,
+    system: Option<i32>,
+}
+
+impl From<Refused> for rusqlite::Error {
+    fn from(refused: Refused) -> Self {
+        refused.error
+    }
+}
+
+/// SQLite's own open of the file at `path`, once it makes the system calls brain answers for it.
+fn open_file(path: &Path, flags: OpenFlags) -> Result<Connection, Refused> {
+    install_system_calls();
+    Connection::open_with_flags(path, flags).map_err(|error| Refused {
+        system: std::io::Error::last_os_error().raw_os_error(),
+        error,
+    })
+}
+
+/// `result`, an open of `path`, its error naming the file and the thread's last error.
+fn opened(result: Result<Connection, Refused>, path: &Path) -> anyhow::Result<Connection> {
+    result.map_err(|Refused { error, system }| {
+        failed(error.into(), "opening", path, "last system error", system)
+    })
+}
+
+/// `result`, what `call` gave on `conn`, its error naming the call, the database at `path` and
+/// the system's own error. SQLite's code alone says a truncate failed, not of which file or why.
+pub(crate) fn named<T>(
+    conn: &Connection,
+    path: &Path,
+    call: &str,
+    result: rusqlite::Result<T>,
+) -> anyhow::Result<T> {
+    result.map_err(|e| failed_on(conn, path, call, e.into()))
+}
+
+/// `named`, for an error that may already say more than SQLite's own.
+fn failed_on(conn: &Connection, path: &Path, call: &str, e: anyhow::Error) -> anyhow::Error {
+    // SAFETY: the handle is `conn`'s own, open for as long as `conn` is borrowed.
+    let system = unsafe { ffi::sqlite3_system_errno(conn.handle()) };
+    failed(e, call, path, "system error", Some(system))
+}
+
+/// `e` under what failed on which file, and `system`, called `kind`, when there is one: 0 is none.
+fn failed(
+    e: anyhow::Error,
+    call: &str,
+    path: &Path,
+    kind: &str,
+    system: Option<i32>,
+) -> anyhow::Error {
+    let mut said = format!("{call} {}", path.display());
+    let code = e
+        .downcast_ref::<rusqlite::Error>()
+        .and_then(rusqlite::Error::sqlite_error_code);
+    // SQLite keeps the system's error for these two alone; at any other it is an older one.
+    let system = system.filter(|n| *n != 0);
+    if let (Some(ErrorCode::SystemIoFailure | ErrorCode::CannotOpen), Some(system)) = (code, system)
+    {
+        said.push_str(&format!(" ({kind} {system})"));
+    }
+    e.context(said)
+}
+
+/// The pragmas `open` and `open_current` set.
+fn set_pragmas(conn: &Connection, path: &Path, durability: Durability) -> anyhow::Result<()> {
+    let set = |name: &str, value: &str| {
+        let done = conn.pragma_update(None, name, value);
+        named(conn, path, &format!("PRAGMA {name} on"), done)
+    };
+    set("synchronous", sync_mode(durability))?;
+    set("foreign_keys", "ON")?;
+    // Deleted rows are zeroed, not left in free pages; a database attached later takes this too.
+    set("secure_delete", "ON")
 }
 
 /// What `open` does with a database it has open: pragmas, then the schema brought up to date.
@@ -110,11 +221,8 @@ fn settle(
     durability: Durability,
 ) -> anyhow::Result<Connection> {
     conn.pragma_update(None, "busy_timeout", BUSY_MS as i64)?;
-    use_wal(&conn)?;
-    conn.pragma_update(None, "synchronous", sync_mode(durability))?;
-    conn.pragma_update(None, "foreign_keys", "ON")?;
-    // Deleted rows are zeroed, not left in free pages; a database attached later takes this too.
-    conn.pragma_update(None, "secure_delete", "ON")?;
+    use_wal(&conn, path)?;
+    set_pragmas(&conn, path, durability)?;
     conn.create_scalar_function(
         "brain_stem",
         1,
@@ -122,8 +230,9 @@ fn settle(
         |ctx| Ok(crate::recent::stem(&ctx.get::<String>(0)?)),
     )?;
     let copy = (durability == Durability::Full).then_some(path);
-    migrate(&mut conn, migrations, copy)
-        .with_context(|| format!("migrating {}", path.display()))?;
+    if let Err(e) = migrate(&mut conn, migrations, copy) {
+        return Err(failed_on(&conn, path, "migrating", e));
+    }
     if let Some(path) = copy {
         drop_earlier_copies(path)?;
     }
@@ -143,7 +252,8 @@ pub fn open_existing(
         return Ok(None);
     };
     // Empty, or cut to nothing since the look: reading it writes nothing.
-    if conn.query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0))? == 0 {
+    let pages = conn.query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0));
+    if named(&conn, path, "PRAGMA page_count on", pages)? == 0 {
         return Ok(None);
     }
     settle(conn, path, migrations, durability).map(Some)
@@ -161,10 +271,9 @@ fn open_never_making(path: &Path) -> anyhow::Result<Option<Connection>> {
     }
     wait_at_gate(GATE);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    match Connection::open_with_flags(path, flags) {
-        Ok(conn) => Ok(Some(conn)),
-        Err(e) if gone(&e, path) => Ok(None),
-        Err(e) => Err(e).with_context(|| format!("opening {}", path.display())),
+    match open_file(path, flags) {
+        Err(e) if gone(&e.error, path) => Ok(None),
+        result => opened(result, path).map(Some),
     }
 }
 
@@ -175,8 +284,9 @@ pub(crate) fn hold(path: &Path) -> anyhow::Result<Option<Connection>> {
     let Some(conn) = open_never_making(path)? else {
         return Ok(None);
     };
-    conn.execute_batch("PRAGMA secure_delete = ON; PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE")
-        .with_context(|| format!("locking {}", path.display()))?;
+    let held =
+        conn.execute_batch("PRAGMA secure_delete = ON; PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE");
+    named(&conn, path, "locking", held)?;
     Ok(Some(conn))
 }
 
@@ -209,16 +319,13 @@ pub fn open_current(
     current_there(path)?;
     wait_at_gate(GATE);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = match Connection::open_with_flags(path, flags) {
-        Ok(conn) => conn,
-        Err(e) if gone(&e, path) => return Err(crate::store::Updating::GONE.into()),
-        Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
+    let conn = match open_file(path, flags) {
+        Err(e) if gone(&e.error, path) => return Err(crate::store::Updating::GONE.into()),
+        result => opened(result, path)?,
     };
     conn.busy_timeout(busy)?;
-    conn.pragma_update(None, "synchronous", sync_mode(durability))?;
-    conn.pragma_update(None, "foreign_keys", "ON")?;
-    conn.pragma_update(None, "secure_delete", "ON")?;
-    if Applied::read(&conn, "main", migrations)?.behind() {
+    set_pragmas(&conn, path, durability)?;
+    if Applied::read_at(&conn, path, "main", migrations)?.behind() {
         return Err(crate::store::Updating::MAKING.into());
     }
     Ok(conn)
@@ -252,12 +359,12 @@ pub fn attach(
     current_there(path)?;
     wait_at_gate(GATE);
     match conn.execute("ATTACH DATABASE ?1 AS ?2", [uri(path), schema.to_string()]) {
-        Ok(_) => {}
         Err(e) if gone(&e, path) => return Err(crate::store::Updating::GONE.into()),
-        Err(e) => return Err(e).with_context(|| format!("attaching {}", path.display())),
-    }
-    conn.pragma_update(Some(schema), "synchronous", "FULL")?;
-    if Applied::read(conn, schema, migrations)?.behind() {
+        result => named(conn, path, "attaching", result)?,
+    };
+    let full = conn.pragma_update(Some(schema), "synchronous", "FULL");
+    named(conn, path, "PRAGMA synchronous on", full)?;
+    if Applied::read_at(conn, path, schema, migrations)?.behind() {
         return Err(crate::store::Updating::MAKING.into());
     }
     Ok(())
@@ -329,7 +436,7 @@ fn uri(path: &Path) -> String {
 /// migrated, and a log beside it stays as it was found.
 pub(crate) fn quick_check(path: &Path) -> rusqlite::Result<String> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(path, flags)?;
+    let conn = open_file(path, flags)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     conn.query_row("PRAGMA quick_check", [], |r| r.get(0))
 }
@@ -340,18 +447,21 @@ pub fn open_read_only(path: &Path) -> anyhow::Result<Option<Connection>> {
         return Ok(None);
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    Ok(Some(Connection::open_with_flags(path, flags)?))
+    opened(open_file(path, flags), path).map(Some)
 }
 
 /// A daily copy opened to change in place, as it is: never made, migrated or switched to WAL,
 /// with deletes overwritten and a removed row's children removed with it. A copy another holds
 /// is waited for as long as rusqlite waits on any open, five seconds.
 pub fn open_copy(path: &Path) -> rusqlite::Result<Connection> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(path, flags)?;
-    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
+    let conn = open_file(path, COPY_FLAGS)?;
+    conn.execute_batch(COPY_PRAGMAS)?;
     Ok(conn)
 }
+
+const COPY_FLAGS: OpenFlags =
+    OpenFlags::SQLITE_OPEN_READ_WRITE.union(OpenFlags::SQLITE_OPEN_NO_MUTEX);
+const COPY_PRAGMAS: &str = "PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;";
 
 /// A file a scrub found where it looks for copies, as it can be scrubbed.
 pub enum PlainTarget {
@@ -381,15 +491,19 @@ pub fn open_plain_for_scrub(path: &Path) -> anyhow::Result<PlainTarget> {
         Ok(Some(_)) => {}
     }
     wait_at_gate(GATE);
-    match open_copy(path) {
-        Ok(conn) => Ok(PlainTarget::Open(conn)),
-        Err(e) if gone(&e, path) => Ok(PlainTarget::Skip),
-        Err(e) => Err(e).with_context(|| format!("opening {}", path.display())),
-    }
+    let conn = match open_file(path, COPY_FLAGS) {
+        Err(e) if gone(&e.error, path) => return Ok(PlainTarget::Skip),
+        result => opened(result, path)?,
+    };
+    let set = conn.execute_batch(COPY_PRAGMAS);
+    named(&conn, path, "setting the pragmas of", set)?;
+    Ok(PlainTarget::Open(conn))
 }
 
-/// A connection to no file, for a database to be attached to.
+/// A connection to no file, for a database to be attached to, which SQLite opens with the same
+/// system calls.
 pub fn open_memory() -> anyhow::Result<Connection> {
+    install_system_calls();
     Ok(Connection::open_in_memory()?)
 }
 
@@ -501,7 +615,7 @@ pub fn wal_emptied(conn: &Connection, schema: &str) -> anyhow::Result<bool> {
 /// Switching to WAL takes an exclusive lock, and SQLite answers a second connection switching at
 /// the same moment with SQLITE_BUSY at once rather than waiting. WAL is kept in the file, so that
 /// connection only has to try again until the first has switched it.
-fn use_wal(conn: &Connection) -> anyhow::Result<()> {
+fn use_wal(conn: &Connection, path: &Path) -> anyhow::Result<()> {
     const STEP_MS: u64 = 10;
     for _ in 0..BUSY_MS / STEP_MS {
         match conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0)) {
@@ -510,7 +624,7 @@ fn use_wal(conn: &Connection) -> anyhow::Result<()> {
             Err(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => {
                 std::thread::sleep(std::time::Duration::from_millis(STEP_MS));
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => return named(conn, path, "PRAGMA journal_mode = WAL on", Err(e)),
         }
     }
     bail!("this database stayed locked for {BUSY_MS} ms while switching to WAL")
@@ -575,6 +689,22 @@ impl Applied {
                 .map(|(id, _)| ran.iter().any(|r| r == id))
                 .collect(),
             total: total as usize,
+        })
+    }
+
+    /// `read`, SQLite's own error naming `path`, the file `schema` is.
+    fn read_at(
+        conn: &Connection,
+        path: &Path,
+        schema: &str,
+        migrations: &Migrations,
+    ) -> anyhow::Result<Applied> {
+        Applied::read(conn, schema, migrations).map_err(|e| {
+            if e.is::<rusqlite::Error>() {
+                failed_on(conn, path, "reading the schema of", e)
+            } else {
+                e
+            }
         })
     }
 
@@ -699,4 +829,21 @@ fn migrate(
     }
     tx.commit()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_system_error_of_none_is_not_said() {
+        let refused =
+            || rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_CANTOPEN), None);
+        let said = |system| {
+            let e = refused().into();
+            failed(e, "opening", Path::new("t.db"), "system error", system)
+        };
+        assert_eq!(said(Some(0)).to_string(), "opening t.db");
+        assert_eq!(said(Some(5)).to_string(), "opening t.db (system error 5)");
+    }
 }

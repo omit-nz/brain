@@ -436,6 +436,33 @@ fn slips_are_recorded_once() {
     assert!(a.unposted_slips().unwrap().is_empty());
 }
 
+/// A session's report is one for each that makes it, and reads back as what it is; what the daemon
+/// raises is one for all.
+#[test]
+fn a_reported_slip_is_kept_once_for_each_that_reports_it() {
+    let (_d, a) = store();
+    let at: Timestamp = "2026-12-07T01:00:00Z".parse().unwrap();
+    let askers = [
+        Asker::Person,
+        Asker::Unknown,
+        tool(Tier::Consumer, "anthropic", None),
+        tool(Tier::Commercial, "anthropic", Some("sam")),
+    ];
+    for by in &askers {
+        let reported = NewSlip {
+            by,
+            ..slip("a", "reported")
+        };
+        assert!(a.record_slip(at, &reported).unwrap().is_some(), "{by:?}");
+        assert_eq!(a.record_slip(at, &reported).unwrap(), None, "{by:?}");
+    }
+    assert!(a.record_slip(at, &slip("a", "unshown")).unwrap().is_some());
+    assert_eq!(a.record_slip(at, &slip("a", "unshown")).unwrap(), None);
+    let kinds: Vec<String> = a.slips().unwrap().into_iter().map(|s| s.kind).collect();
+    let reported = kinds.iter().filter(|k| *k == "reported").count();
+    assert_eq!((reported, kinds.len()), (askers.len(), askers.len() + 1));
+}
+
 #[test]
 fn slips_since_is_set_once() {
     let (_d, a) = store();
@@ -551,6 +578,64 @@ fn a_row_from_before_askers_were_recorded_has_none() {
     let old = a.open_gaps(10).unwrap();
     assert_eq!(old.len(), 1);
     assert_eq!(old[0].by, None);
+}
+
+#[test]
+fn a_question_has_one_open_gap_for_each_that_asked_it() {
+    let (_d, a) = store();
+    let at: Timestamp = "2026-12-07T01:00:00Z".parse().unwrap();
+    let askers = [
+        Asker::Unknown,
+        Asker::Person,
+        tool(Tier::Consumer, "anthropic", None),
+        tool(Tier::Commercial, "anthropic", None),
+        tool(Tier::Commercial, "openai", None),
+        tool(Tier::Commercial, "openai", Some("sam")),
+    ];
+    let log = |query: &str, by: &Asker| a.log_gap(at, Door::Cli, query, None, by).unwrap();
+    let first: Vec<(i64, bool)> = askers.iter().map(|by| log("who signs", by)).collect();
+    assert!(first.iter().all(|(_, new)| *new), "{first:?}");
+    // Each asked again, in other spacing and case, is the gap of the one that asks.
+    let again: Vec<(i64, bool)> = askers.iter().map(|by| log(" Who Signs ", by)).collect();
+    let same: Vec<(i64, bool)> = first.iter().map(|(id, _)| (*id, false)).collect();
+    assert_eq!(again, same);
+    assert_eq!(a.open_gaps(10).unwrap().len(), askers.len());
+}
+
+/// A store the step before made takes the asker into the key of an open gap: each row keeps the
+/// asker it had, and one with none is still the person's.
+#[test]
+fn an_open_gap_from_before_gaps_were_kept_for_each_asker_keeps_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::make(dir.path());
+    let brain = dir.path().join(files::BRAIN);
+    let before = BRAIN_ACTIVITY_MIGRATIONS.first(2);
+    let old = db::open(&brain, &before, Durability::Full).unwrap();
+    old.execute_batch(
+        "INSERT INTO gaps(id, at, door, query, by_tier) VALUES
+            (1, '2026-12-01T00:00:00Z', 'cli', 'an old question', NULL),
+            (2, '2026-12-02T00:00:00Z', 'cli', 'a later question', 'unknown');",
+    )
+    .unwrap();
+    drop(old);
+    drop(db::open(&brain, BRAIN_ACTIVITY_MIGRATIONS, Durability::Full).unwrap());
+    let a = Activity::open(dir.path()).unwrap();
+    let kept: Vec<_> = a
+        .open_gaps(10)
+        .unwrap()
+        .into_iter()
+        .map(|g| (g.id, g.by))
+        .collect();
+    assert_eq!(kept, [(2, Some(Asker::Unknown)), (1, None)]);
+    assert!(readable(kept[1].1.as_ref(), &Asker::Person));
+    assert!(!readable(kept[1].1.as_ref(), &Asker::Unknown));
+
+    let at: Timestamp = "2026-12-07T01:00:00Z".parse().unwrap();
+    let log = |query: &str, by: &Asker| a.log_gap(at, Door::Cli, query, None, by).unwrap();
+    assert_eq!(log("an old question", &Asker::Person), (1, false));
+    assert_eq!(log("a later question", &Asker::Unknown), (2, false));
+    assert_eq!(log("an old question", &Asker::Unknown), (3, true));
+    assert_eq!(log("a later question", &Asker::Person), (4, true));
 }
 
 #[test]

@@ -54,8 +54,7 @@ CREATE TABLE notes (
     said TEXT,
     said_from TEXT,
     confirmed_for TEXT,
-    shown_under TEXT,
-    no_ai INTEGER NOT NULL DEFAULT 1
+    shown_under TEXT
 );
 CREATE TABLE ids (id TEXT PRIMARY KEY, note TEXT NOT NULL REFERENCES notes(id));
 CREATE TABLE history (
@@ -91,9 +90,9 @@ CREATE INDEX notes_file_hash ON notes(file_hash);
 -- and a review day, one gone whose traces were purged, so its path is a hash.
 INSERT INTO vaults VALUES('01938a2e-7c4f-7a51-9d3e-6b2f0c8e4a17','/Users/someone/notes','apfs:6c1f0e2a','inbox',NULL,0);
 INSERT INTO sources VALUES(1,'01938a2e-7c4f-7a51-9d3e-6b2f0c8e4a17','home','home','/Users/someone/notes',NULL,NULL);
-INSERT INTO notes VALUES('01938a2f-0d11-7b02-8e45-1f3c2a9b6d40',1,'decisions/pricing.md',0,1795327490,X'0000000000000000000000000004a1f3',1764201600123456789,412,1764547200987654321,X'5be0c6b8b6f4a0f1e0d4b2c9a7e3f1d5c8b6a4e2f0d8c6b4a2e0f8d6c4b2a0e8',X'a3f1c5e7d9b1a3c5e7f9d1b3a5c7e9f1d3b5a7c9e1f3d5b7a9c1e3f5d7b9a1c3',1,0,NULL,NULL,NULL,'kept',NULL,NULL,NULL,'2026-11-20',X'a3f1c5e7d9b1a3c5e7f9d1b3a5c7e9f1d3b5a7c9e1f3d5b7a9c1e3f5d7b9a1c3',NULL,NULL,'confirmed: 2026-11-20',NULL,NULL,'2026-11-01T09:12:44Z','2026-11-20T08:00:02Z',1764547200987654321,'2026-11-01','frontmatter','2026-11-20','decisions',0);
-INSERT INTO notes VALUES('01938a2f-3a90-7c4e-b1d2-7e8f9a0b1c2d',1,'clients/harbour.md',0,1795327490,X'0000000000000000000000000004a1f9',1764288000000000000,1033,1764633600000000000,X'9e7d5c3b1a0f8e6d4c2b0a9f7e5d3c1b0a8f6e4d2c0b9a7f5e3d1c0b8a6f4e2d',X'c2e4a6f8b0d2c4e6a8f0b2d4c6e8a0f2b4d6c8e0a2f4b6d8c0e2a4f6b8d0c2e4',1,0,NULL,NULL,NULL,NULL,'open','2026-11-15T10:30:00Z','sam',NULL,NULL,'2026-12-15','owner: sam',NULL,'review: 2026-12-15','status: open','2026-11-02T14:05:10Z',NULL,NULL,'2026-11-02','file',NULL,NULL,0);
-INSERT INTO notes VALUES('01938a2f-6b2c-7d11-a9e8-3c4d5e6f7a8b',1,'7f3e9a1c5b2d8e4f6a0c3b7d1e9f5a2c8b4d0e6f3a9c7b5d1e8f2a4c6b0d9e3f',1,NULL,NULL,NULL,88,1762000000000000000,X'1d3f5b7d9f1b3d5f7b9d1f3b5d7f9b1d3f5b7d9f1b3d5f7b9d1f3b5d7f9b1d3f',X'2e4a6c8e0a2c4e6a8c0e2a4c6e8a0c2e4a6c8e0a2c4e6a8c0e2a4c6e8a0c2e4a',0,0,'2026-11-10T07:00:00Z',NULL,NULL,'skipped',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'2026-10-28T11:00:00Z',NULL,NULL,NULL,NULL,NULL,NULL,1);
+INSERT INTO notes VALUES('01938a2f-0d11-7b02-8e45-1f3c2a9b6d40',1,'decisions/pricing.md',0,1795327490,X'0000000000000000000000000004a1f3',1764201600123456789,412,1764547200987654321,X'5be0c6b8b6f4a0f1e0d4b2c9a7e3f1d5c8b6a4e2f0d8c6b4a2e0f8d6c4b2a0e8',X'a3f1c5e7d9b1a3c5e7f9d1b3a5c7e9f1d3b5a7c9e1f3d5b7a9c1e3f5d7b9a1c3',1,0,NULL,NULL,NULL,'kept',NULL,NULL,NULL,'2026-11-20',X'a3f1c5e7d9b1a3c5e7f9d1b3a5c7e9f1d3b5a7c9e1f3d5b7a9c1e3f5d7b9a1c3',NULL,NULL,'confirmed: 2026-11-20',NULL,NULL,'2026-11-01T09:12:44Z','2026-11-20T08:00:02Z',1764547200987654321,'2026-11-01','frontmatter','2026-11-20','decisions');
+INSERT INTO notes VALUES('01938a2f-3a90-7c4e-b1d2-7e8f9a0b1c2d',1,'clients/harbour.md',0,1795327490,X'0000000000000000000000000004a1f9',1764288000000000000,1033,1764633600000000000,X'9e7d5c3b1a0f8e6d4c2b0a9f7e5d3c1b0a8f6e4d2c0b9a7f5e3d1c0b8a6f4e2d',X'c2e4a6f8b0d2c4e6a8f0b2d4c6e8a0f2b4d6c8e0a2f4b6d8c0e2a4f6b8d0c2e4',1,0,NULL,NULL,NULL,NULL,'open','2026-11-15T10:30:00Z','sam',NULL,NULL,'2026-12-15','owner: sam',NULL,'review: 2026-12-15','status: open','2026-11-02T14:05:10Z',NULL,NULL,'2026-11-02','file',NULL,NULL);
+INSERT INTO notes VALUES('01938a2f-6b2c-7d11-a9e8-3c4d5e6f7a8b',1,'7f3e9a1c5b2d8e4f6a0c3b7d1e9f5a2c8b4d0e6f3a9c7b5d1e8f2a4c6b0d9e3f',1,NULL,NULL,NULL,88,1762000000000000000,X'1d3f5b7d9f1b3d5f7b9d1f3b5d7f9b1d3f5b7d9f1b3d5f7b9d1f3b5d7f9b1d3f',X'2e4a6c8e0a2c4e6a8c0e2a4c6e8a0c2e4a6c8e0a2c4e6a8c0e2a4c6e8a0c2e4a',0,0,'2026-11-10T07:00:00Z',NULL,NULL,'skipped',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'2026-10-28T11:00:00Z',NULL,NULL,NULL,NULL,NULL,NULL);
 INSERT INTO ids VALUES('7c1d9e2a-4b3f-4e5a-8c6d-0f1e2a3b4c5d','01938a2f-0d11-7b02-8e45-1f3c2a9b6d40');
 INSERT INTO ids VALUES('8d2e0f3b-5c4a-4f6b-9d7e-1a2b3c4d5e6f','01938a2f-3a90-7c4e-b1d2-7e8f9a0b1c2d');
 INSERT INTO history VALUES(1,'01938a2f-0d11-7b02-8e45-1f3c2a9b6d40','2026-11-01T09:12:44Z','new',NULL,'decisions/pricing.md',X'5be0c6b8b6f4a0f1e0d4b2c9a7e3f1d5c8b6a4e2f0d8c6b4a2e0f8d6c4b2a0e8',412,1764547200987654321,'pass');
@@ -139,7 +138,7 @@ CREATE TABLE floors_accepted (
     tier TEXT NOT NULL CHECK (tier IN ('consumer', 'commercial', 'owner')),
     providers TEXT,
     people TEXT
-);
+, given INTEGER NOT NULL DEFAULT 0 CHECK (given IN (0, 1)));
 CREATE TABLE floor_paths (
     vault TEXT NOT NULL,
     id TEXT NOT NULL REFERENCES floors_accepted(id),
@@ -171,7 +170,7 @@ CREATE TABLE stamps (
     kind TEXT NOT NULL CHECK (kind IN ('note', 'path')),
     tier TEXT NOT NULL CHECK (tier IN ('consumer', 'commercial', 'owner'))
 );
-INSERT INTO floors_accepted VALUES('f1','commercial','["anthropic"]',NULL);
+INSERT INTO floors_accepted VALUES('f1','commercial','["anthropic"]',NULL,1);
 INSERT INTO floor_paths VALUES('0194f000-0000-7000-8000-000000000001','f1','retainers');
 INSERT INTO floor_seen VALUES('0194f000-0000-7000-8000-000000000001','retainers',x'00','f1','commercial','["anthropic"]',NULL);
 INSERT INTO callers VALUES('00112233445566778899aabbccddeeff','anthropic','commercial',NULL,NULL,NULL,'2026-12-17T00:00:00Z',0,'claude-code');

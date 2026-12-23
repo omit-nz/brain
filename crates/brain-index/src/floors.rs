@@ -56,18 +56,25 @@ pub enum Drift {
     Gone,
 }
 
+/// The floor file of `folder`; none only where nothing is there.
 pub(crate) fn read_file(folder: &Path) -> Option<File> {
     let file = folder.join(FILE);
-    let meta = fs::symlink_metadata(&file).ok()?;
+    let unreadable = || File {
+        hash: Sha256::digest(b"unreadable").to_vec(),
+        floor: None,
+    };
+    let meta = match fs::symlink_metadata(&file) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        // Whether one is there cannot be told.
+        Err(_) => return Some(unreadable()),
+    };
     if meta.file_type().is_symlink() || meta.len() > MAX_FILE {
         let hash = Sha256::digest(format!("unreadable:{}", meta.len()).as_bytes()).to_vec();
         return Some(File { hash, floor: None });
     }
     let Ok(bytes) = fs::read(&file) else {
-        return Some(File {
-            hash: Sha256::digest(b"unreadable").to_vec(),
-            floor: None,
-        });
+        return Some(unreadable());
     };
     let floor = std::str::from_utf8(&bytes)
         .ok()
@@ -156,8 +163,19 @@ struct Found {
     unread: BTreeSet<String>,
 }
 
-/// The floor files under `root`. The walk skips what the vault walk skips: dot folders and
-/// underscore folders.
+#[cfg(test)]
+thread_local! {
+    /// The walks this thread made of a vault for its floors.
+    pub(crate) static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether the walk for floor files passes over a folder named `name`, as the vault walk does: a
+/// dot folder or an underscore folder.
+pub fn passed_over(name: &str) -> bool {
+    name.starts_with('.') || name.starts_with('_')
+}
+
+/// The floor files under `root`, but in the folders `passed_over`.
 fn find_floors(root: &Path) -> Found {
     fn walk(dir: &Path, rel: &str, out: &mut Found) {
         match fs::symlink_metadata(dir.join(FILE)) {
@@ -189,7 +207,7 @@ fn find_floors(root: &Path) -> Found {
             }
         };
         for (name, is_dir, path) in entries {
-            if !is_dir || name.starts_with('.') || name.starts_with('_') {
+            if !is_dir || passed_over(&name) {
                 continue;
             }
             let rel = if rel.is_empty() {
@@ -200,6 +218,8 @@ fn find_floors(root: &Path) -> Found {
             walk(&path, &rel, out);
         }
     }
+    #[cfg(test)]
+    WALKS.with(|n| n.set(n.get() + 1));
     let mut out = Found::default();
     walk(root, "", &mut out);
     out
@@ -222,26 +242,28 @@ impl Store {
     }
 }
 
-/// Records `floor` as what the person accepted for the folder `key` of `vault`, in the place of
-/// what was accepted for it before.
+/// Records `floor` as what was accepted for the folder `key` of `vault`, in the place of what was
+/// accepted for it before: `given` where brain wrote and accepted it, else on the person's word.
 pub(crate) fn record(
     conn: &Connection,
     vault: &str,
     key: &str,
     floor: &Floor,
+    given: bool,
 ) -> anyhow::Result<()> {
     let id = floor.id.as_deref().context("the floor holds no id")?;
     let tier = floor.tier.context("the floor holds no tier")?;
     conn.execute(
-        "INSERT INTO store.floors_accepted(id, tier, providers, people)
-         VALUES (?1, ?2, ?3, ?4)
+        "INSERT INTO store.floors_accepted(id, tier, providers, people, given)
+         VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(id) DO UPDATE SET tier = excluded.tier, providers = excluded.providers,
-                                       people = excluded.people",
+                                       people = excluded.people, given = excluded.given",
         params![
             id,
             tier.as_str(),
             list(&floor.providers),
-            list(&floor.people)
+            list(&floor.people),
+            given
         ],
     )?;
     conn.execute(
@@ -375,6 +397,22 @@ impl Index {
         Ok(records.into_iter().reduce(|a, b| floor::strictest(&a, &b)))
     }
 
+    /// The floor in the record of `folder`, where it is one brain gave and no word of the person's
+    /// has taken its place.
+    pub fn given_floor(&self, folder: &str) -> anyhow::Result<Option<Floor>> {
+        let (vault, _) = self.here()?;
+        let mut records = self.floor_records(&vault, &key(folder))?;
+        let (Some(floor), true) = (records.pop(), records.is_empty()) else {
+            return Ok(None);
+        };
+        let given: bool = self.conn.query_row(
+            "SELECT given FROM store.floors_accepted WHERE id = ?1",
+            [&floor.id],
+            |r| r.get(0),
+        )?;
+        Ok(given.then_some(floor))
+    }
+
     /// The floor `folder`'s file asks for as it stands: what the person is shown before they
     /// accept it. Folders of one name whose files differ ask for no one floor.
     pub fn floor_file(&self, vault: &Vault, folder: &str) -> anyhow::Result<Floor> {
@@ -490,17 +528,18 @@ impl Index {
         Ok(tx.commit()?)
     }
 
-    /// Whether `accept` would take the floor file `folder` holds: it has an id, and no other
-    /// folder holds that id at another floor.
-    pub fn accept_takes(&self, folder: &str) -> anyhow::Result<bool> {
+    /// The floor `accept` would take from the file `folder` holds, if any: it has an id, and no
+    /// other folder holds that id at another floor.
+    pub fn accept_takes(&self, folder: &str) -> anyhow::Result<Option<Floor>> {
         let (_, root) = self.here()?;
         let found = find_floors(&root);
         let file = found.folders.get(&key(folder)).and_then(|at| read_key(at));
         match file.and_then(|file| file.floor) {
-            Some(floor) if floor.id.is_some() => {
-                Ok(self.held_elsewhere(folder, &floor)?.is_empty())
-            }
-            _ => Ok(false),
+            Some(floor) if floor.id.is_some() => Ok(self
+                .held_elsewhere(folder, &floor)?
+                .is_empty()
+                .then_some(floor)),
+            _ => Ok(None),
         }
     }
 
@@ -544,6 +583,21 @@ impl Index {
     /// recorded is what was on the screen. A floor with no id is refused, and so is one whose
     /// record another folder holds at another floor.
     pub fn accept_floor(&self, vault: &Vault, folder: &str, shown: &Floor) -> anyhow::Result<()> {
+        self.accept(vault, folder, shown, false)
+    }
+
+    /// `accept_floor` for a floor brain wrote itself, which only made the folder stricter.
+    pub fn accept_given(&self, vault: &Vault, folder: &str, floor: &Floor) -> anyhow::Result<()> {
+        self.accept(vault, folder, floor, true)
+    }
+
+    fn accept(
+        &self,
+        vault: &Vault,
+        folder: &str,
+        shown: &Floor,
+        given: bool,
+    ) -> anyhow::Result<()> {
         if !self.floors {
             return Ok(());
         }
@@ -560,7 +614,7 @@ impl Index {
         let (vault_id, _) = self.here()?;
         let key = key(folder);
         let tx = self.conn.unchecked_transaction()?;
-        record(&tx, &vault_id, &key, shown)?;
+        record(&tx, &vault_id, &key, shown, given)?;
         // What the person accepts is read afresh, whatever id the folder was held under. Only
         // this folder is: a pass over the others would forget what the index may still hold.
         tx.execute(

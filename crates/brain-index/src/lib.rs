@@ -168,9 +168,10 @@ impl Index {
 
     /// Reads what is floored, and for a reader hides it until a door says who asks.
     fn floor(&self) -> anyhow::Result<()> {
-        self.load_floored()?;
+        let force = self.floors_in_force()?;
+        self.keep_floored(&force);
         if self.reader {
-            self.as_caller(None)?;
+            self.judge(None, &force)?;
         }
         Ok(())
     }
@@ -305,9 +306,13 @@ impl Index {
         let credential = brain_note::Skip::Credential.describe();
         for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (path, why) = row?;
-            // Nothing of a file under a floor is counted or named to a caller below it, nor of
-            // one tagged `no-ai` to a model, or one in doubt, which is not read to find out.
-            if self.hides(&path, "") || self.skip_in_doubt(&path, &why)? || self.tagged(&path)? {
+            // Nothing of a file under a floor, or whose note is stamped, is counted or named to a
+            // caller below it, nor of one tagged `no-ai` to a model, or one in doubt, which is not
+            // read to find out.
+            if !self.sees_frontmatter(&path)
+                || self.skip_in_doubt(&path, &why)?
+                || self.tagged(&path)?
+            {
                 continue;
             }
             let reason = why.split(':').next().unwrap_or_default().to_string();
@@ -640,6 +645,23 @@ mod tests {
         .map(Result::unwrap)
         .collect::<Vec<_>>()
         .join("\n")
+    }
+
+    /// Every hook opens a reader, so opening one reads the vault's folders once.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn opening_a_reader_walks_the_vault_for_floors_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, data) = (dir.path().join("vault"), dir.path().join("data"));
+        create_dir_private(&vault).unwrap();
+        create_dir_private(&data).unwrap();
+        let vault = Vault::open(&vault).unwrap();
+        upgrade::ready(&data, &vault, SystemClock.now()).unwrap();
+        let idx = Index::open(&data).unwrap().with_floors(true).unwrap();
+        let walks = || crate::floors::WALKS.with(|n| n.replace(0));
+        walks();
+        idx.floor().unwrap();
+        assert_eq!(walks(), 1);
     }
 
     #[test]

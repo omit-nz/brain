@@ -519,11 +519,6 @@ pub fn stage_antigravity(dirs: &Dirs, payload: &str, asker: &Asker) -> anyhow::R
     let Some(rel) = note_at(&vault, Path::new(&unquote(&path))) else {
         return Ok(());
     };
-    // Kept while brain cannot tell, as what is kept holds no text and the next step judges it;
-    // and for a note `no-ai` alone holds back, whose frontmatter the next step may still tell.
-    if Sight::of(&dirs.data, asker, &vault.root).hides(&rel) {
-        return Ok(());
-    }
     let Ok(text) = vault.read(&rel) else {
         return Ok(());
     };
@@ -562,6 +557,12 @@ pub fn stage_antigravity(dirs: &Dirs, payload: &str, asker: &Asker) -> anyhow::R
             None => return Ok(()),
         };
         if findings(&text, &made.iter().collect::<Vec<_>>(), &salt, &rules).is_empty() {
+            return Ok(());
+        }
+        // Asked only of a write with something to keep, since it walks the vault. Kept while brain
+        // cannot tell, as what is kept holds no text and the next step judges it; and for a note
+        // `no-ai` alone holds back, whose frontmatter the next step may still tell.
+        if Sight::of(&dirs.data, asker, &vault.root).hides(&rel) {
             return Ok(());
         }
         kept.edits.extend(made);

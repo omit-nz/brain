@@ -93,14 +93,15 @@ pub(super) fn hold(
         }
     }
     all.retain(|s| {
-        !held_back
-            .iter()
-            .any(|folder| s.dst_rel.parent() == Some(folder))
+        !s.memory
+            || !held_back
+                .iter()
+                .any(|folder| s.dst_rel.parent() == Some(folder))
     });
     Ok(all)
 }
 
-/// The floor on the memory of each project read in `all` and each brain holds copies of.
+/// The floor on the memory of each project whose memories are read in `all` and each brain holds copies of.
 fn floors_of_memories(
     dirs: &Dirs,
     vault: &Vault,
@@ -110,6 +111,7 @@ fn floors_of_memories(
     let store = Store::open(&dirs.data)?;
     let read = all
         .iter()
+        .filter(|s| s.memory)
         .filter_map(|s| s.dst_rel.parent()?.file_name())
         .map(|name| name.to_owned());
     let held = fs::read_dir(vault.root.join(&vault.layout.memory))
@@ -129,12 +131,17 @@ fn floors_of_memories(
         .collect()
 }
 
-/// Gives the vault folder `rel` the floor `wanted`, unless it is held that high already.
+/// Gives the vault folder `rel` the floor `wanted`, or tightens the one brain gave it before,
+/// unless it is held that high already.
 fn hold_one(index: &Index, vault: &Vault, rel: &str, wanted: Floor) -> anyhow::Result<()> {
-    if !no_lower(&index.floor_of(rel)?, &wanted)
-        && let Some(written) = floor_cmd::give(index, vault, rel, wanted.clone())?
-    {
-        index.accept_floor(vault, rel, &written)?;
+    if !no_lower(&index.floor_of(rel)?, &wanted) {
+        let written = match floor_cmd::give(index, vault, rel, wanted.clone())? {
+            None => floor_cmd::tighten(index, vault, rel, &wanted)?,
+            given => given,
+        };
+        if let Some(written) = written {
+            index.accept_given(vault, rel, &written)?;
+        }
     }
     anyhow::ensure!(
         no_lower(&index.floor_of(rel)?, &wanted),
@@ -258,12 +265,14 @@ pub(super) fn held_unread_or_tagged(file: &Path, why: &Skip) -> bool {
     }
 }
 
-/// Whether a project under `root` holds a memory file, by names alone.
-pub fn any(root: &Path) -> bool {
+/// Whether a project under `root` holds a memory file, by names alone, of those whose name and
+/// memory folder `may` passes.
+pub fn any(root: &Path, may: impl Fn(&Path, &Path) -> bool) -> bool {
     let listed = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
     listed(root).any(|project| {
-        listed(&project.path().join("memory"))
-            .any(|file| is_memory(&file.file_name().to_string_lossy()))
+        let memory = project.path().join("memory");
+        listed(&memory).any(|file| is_memory(&file.file_name().to_string_lossy()))
+            && may(Path::new(&project.file_name()), &memory)
     })
 }
 

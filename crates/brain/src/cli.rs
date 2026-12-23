@@ -14,7 +14,7 @@ use brain_note::floor::floors_enabled;
 use brain_note::{Kind, Split, Vault, kept_from_ai};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::Lock;
+use brain_platform::fs::{Lock, wait_at_gate};
 use brain_platform::service::{self, Launchctl};
 use brain_report::{Door, Event};
 use clap::builder::NonEmptyStringValueParser;
@@ -813,11 +813,8 @@ fn index(dirs: &Dirs) -> anyhow::Result<Index> {
 /// The index, to answer `asking` from: refused while it holds another vault's notes. With no id a
 /// person at a terminal is read as themselves, and a pipe as no one in particular.
 fn reader(dirs: &Dirs, config: &Config, asking: Option<&str>) -> anyhow::Result<Index> {
-    reader_for(
-        dirs,
-        config,
-        &callers::resolve(&dirs.data, asking, callers::at_terminal()),
-    )
+    let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    reader_for(dirs, config, &asker)
 }
 
 /// `reader`, for an asker already resolved.
@@ -952,9 +949,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Hours { action, week, json } => {
-            Config::admit(dirs, &asker(), FloorsConfig::hours, hours_cmd::CLOSED)?;
+            let asker = asker();
+            Config::admit(dirs, &asker, FloorsConfig::hours, hours_cmd::CLOSED)?;
             let said = match action {
-                None => hours_cmd::show(dirs, clock.now(), week.flatten().as_deref(), json)?,
+                None => {
+                    hours_cmd::show(dirs, &asker, clock.now(), week.flatten().as_deref(), json)?
+                }
                 Some(HoursAction::On) => hours_cmd::on(dirs)?,
                 Some(HoursAction::Off) => hours_cmd::off(dirs)?,
                 Some(HoursAction::Bridge) => {
@@ -979,7 +979,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             // What was sent counts the notes due under every floor.
             None => {
                 let asker = asker();
-                callers::need_every_floor(dirs, &asker)?;
+                callers::need_every_floor(dirs, &asker, None)?;
                 usage::show(dirs, clock.today(), asker.is_person())
             }
             Some(UsageAction::On) => usage::set(dirs, &*clock, true),
@@ -1091,8 +1091,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         }
         Command::PluginRefresh => plugin::refresh(dirs),
         Command::Import { from } => {
+            let memories = match &from {
+                ImportFrom::LearningLoop(args) => args.memory.as_deref(),
+                _ => None,
+            };
             let asker = asker();
-            callers::need_every_floor(dirs, &asker)?;
+            callers::need_every_floor(dirs, &asker, memories)?;
             let person = asker.is_person();
             let done = match from {
                 ImportFrom::LearningLoop(args) => {
@@ -1147,6 +1151,9 @@ fn memory_cmd(
     action: MemoryAction,
     asker: &callers::Asker,
 ) -> anyhow::Result<()> {
+    if !matches!(action, MemoryAction::Run) {
+        callers::need_person_where_floored(dirs, asker)?;
+    }
     let config = match action {
         MemoryAction::Unfollow => {
             Config::edit(dirs, |config| config.memory.off())?;
@@ -1449,11 +1456,10 @@ fn misses_cmd(
                 source: &source,
                 shown: shown.as_deref(),
             };
-            println!("miss {}", a.report_miss(clock.now(), Door::Cli, &r, &by)?);
+            let n = a.report_miss(clock.now(), Door::Cli, &r, &by)?;
+            println!("{}", callers::recorded(&by, format!("miss {n}")));
         }
         Some(MissesAction::Cases { into }) => {
-            let vault = Vault::open(&config.vault)?;
-            let index = reader(dirs, &config, asking)?;
             if !by.is_person() {
                 let mut misses = a.misses()?;
                 misses.retain(|m| readable(m.by.as_ref(), &by));
@@ -1464,6 +1470,8 @@ fn misses_cmd(
                 );
                 return Ok(());
             }
+            let vault = Vault::open(&config.vault)?;
+            let index = reader_for(dirs, &config, &by)?;
             let held = match &into {
                 Some(path) => match std::fs::read_to_string(path) {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -1565,7 +1573,7 @@ fn slips_cmd(
                 by: asker,
             };
             let n = slips::report(&vault, &a, clock.now(), source, &r, &sight)?;
-            println!("unread ask {n}");
+            println!("{}", callers::recorded(asker, format!("unread ask {n}")));
         }
         Some(SlipsAction::Cases { into }) => {
             if !asker.meets_every_floor() {
@@ -1598,7 +1606,12 @@ fn slips_cmd(
             }
         }
         Some(SlipsAction::Tick) => {
-            let n = slips::tick(&dirs.data, &vault, &config, clock.now())?;
+            let tell = |line| {
+                if asker.is_person() {
+                    slips::say(line);
+                }
+            };
+            let n = slips::tick(&dirs.data, &vault, &config, clock.now(), &tell)?;
             // How many were due is counted over every floor, so only the person is told.
             if asker.meets_every_floor() {
                 println!("{} posted", plural(n, "unread ask"));
@@ -1684,7 +1697,9 @@ fn search(
     asking: Option<&str>,
 ) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
-    let idx = reader(dirs, &config, asking)?;
+    // Who asks, read once: what is kept of the search is kept as the one it answered.
+    let by = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    let idx = reader_for(dirs, &config, &by)?;
     if s.shared_only && idx.shared_folder()?.is_none() {
         let said = if s.json {
             serde_json::to_string_pretty(
@@ -1732,7 +1747,8 @@ fn search(
         found => found?,
     };
     let ms = started.elapsed().as_millis();
-    let by = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    // A test that revokes the caller of a search that has read the notes makes this gate's file.
+    wait_at_gate("BRAIN_TEST_SEARCHED_GATE");
     usage::searched(&dirs.data, clock, Door::Cli, text, &found, ms, &by);
     let gap = is_gap(&found);
     let answers = found.hits.len();
@@ -2869,7 +2885,8 @@ fn status(
     lines.extend(floors);
     lines.extend(connect::unpinned(dirs));
     lines.extend(aside_lines);
-    if s.notes == 0 {
+    // A caller's count leaves out what it may not read, so only the person's says it is empty.
+    if s.notes == 0 && asker.is_person() {
         lines.push("the index is empty; run `brain index`".into());
     }
     println!("{}", terminal(&lines.join("\n")));
@@ -3234,12 +3251,23 @@ mod tests {
             .any(|e| span == *e || span.starts_with(&format!("{e} ")))
     }
 
-    /// Every `` `brain ...` `` in `text`, without the backticks.
+    /// Every `` `brain ...` `` in `text`, without the backticks, and without the folder the Mac
+    /// and Linux install link brain into, where a page gives the full path.
     fn spans(text: &str) -> impl Iterator<Item = &str> {
         text.split('`')
             .skip(1)
             .step_by(2)
+            .map(|s| s.strip_prefix("~/.local/bin/").unwrap_or(s))
             .filter(|s| s.starts_with("brain "))
+    }
+
+    /// Every span in `pages` that names no command brain has.
+    fn unknown<'a>(cli: &clap::Command, pages: &[&'a str]) -> Vec<&'a str> {
+        pages
+            .iter()
+            .flat_map(|page| spans(page))
+            .filter(|s| !runs_an_extension(s) && named(cli, s).is_none())
+            .collect()
     }
 
     /// The command `span` names, as its path; `None` when a word where a command goes is none.
@@ -3300,16 +3328,21 @@ mod tests {
     #[test]
     fn the_docs_name_the_commands_the_cli_has() {
         let cli = Cli::command();
-        let unknown: Vec<&str> = PAGES
-            .iter()
-            .flat_map(|page| spans(page))
-            .filter(|s| !runs_an_extension(s) && named(&cli, s).is_none())
-            .collect();
-        assert_eq!(unknown, Vec::<&str>::new(), "named, and not a command");
+        assert_eq!(
+            unknown(&cli, PAGES),
+            Vec::<&str>::new(),
+            "named, and not a command"
+        );
         let listed: Vec<String> = spans(COMMANDS).filter_map(|s| named(&cli, s)).collect();
         let mut commands = Vec::new();
         runnable(&cli, "", &mut commands);
         commands.retain(|c| !listed.contains(c));
         assert_eq!(commands, Vec::<String>::new(), "a command, and not listed");
+    }
+
+    #[test]
+    fn a_command_given_by_its_full_path_is_checked() {
+        let page = "Run `~/.local/bin/brain mend`, then `~/.local/bin/brain status`.";
+        assert_eq!(unknown(&Cli::command(), &[page]), ["brain mend"]);
     }
 }

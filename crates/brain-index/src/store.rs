@@ -123,8 +123,12 @@ pub const MIGRATIONS: &db::Migrations = &db::Migrations {
             include_str!("../migrations/store/0006_callers_tool.sql"),
         ),
         (
-            "0007_no_ai",
-            include_str!("../migrations/store/0007_no_ai.sql"),
+            "0007_floors_given",
+            include_str!("../migrations/store/0007_floors_given.sql"),
+        ),
+        (
+            "0008_no_ai",
+            include_str!("../migrations/store/0008_no_ai.sql"),
         ),
     ],
 };
