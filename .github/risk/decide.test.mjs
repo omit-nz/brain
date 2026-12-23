@@ -95,3 +95,8 @@ Test.test('the engine reads nothing of its own', () => {
   const source = Fs.readFileSync(new URL('decide.mjs', import.meta.url), 'utf8')
   assert.doesNotMatch(source, /\bimport\b|require\(|fetch\(|process\./)
 })
+
+Test.test('a test or docs name takes no workflow or action off a list', () => {
+  for (const path of ['.github/workflows/x.test.yml', '.github/actions/test/action.yml'])
+    assert.equal(lane([{ path, status: 'added', additions: 1, deletions: 0 }], rules).lane, 'needs-you', path)
+})
