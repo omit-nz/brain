@@ -48,36 +48,42 @@ impl<W> Held<W> {
 /// watch replaces the channel too: what the watch had queued and what it sends later goes with the
 /// old one, never to the next watch.
 pub(crate) struct FedWatch<W, T> {
-    held: Held<W>,
     // Kept here, so the channel never closes: with a watch that is missing or dead it only times
     // out, and the clock carries on.
     tx: Sender<T>,
     rx: Receiver<T>,
+    // Last, as fields drop in order: a watch being let go has no one to send to.
+    held: Held<W>,
 }
 
 impl<W, T> FedWatch<W, T> {
     pub(crate) fn new() -> Self {
         let (tx, rx) = mpsc::channel();
         FedWatch {
-            held: Held::new(),
             tx,
             rx,
+            held: Held::new(),
         }
     }
 
-    /// As `Held::ensure`, with the sender the new watch is to feed.
+    /// As `Held::ensure`, with the sender the new watch is to feed. What an `open` that fails sent
+    /// goes with its channel.
     pub(crate) fn ensure<E: Display>(
         &mut self,
         open: impl FnOnce(Sender<T>) -> Result<W, E>,
     ) -> Option<&mut W> {
         let tx = &self.tx;
-        self.held.ensure(|| open(tx.clone()))
+        if self.held.ensure(|| open(tx.clone())).is_none() {
+            self.close();
+        }
+        self.held.watch.as_mut()
     }
 
     /// Lets go of the watch and of its channel, so the next `ensure` opens a new one on a new one.
     pub(crate) fn close(&mut self) {
-        self.held.close();
+        // The channel first, so what the watch sends as it goes is refused, not taken and lost.
         (self.tx, self.rx) = mpsc::channel();
+        self.held.close();
     }
 
     /// What the open watch reports.
@@ -94,6 +100,7 @@ impl<W, T> FedWatch<W, T> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::sync::mpsc::TryRecvError;
 
     use super::*;
@@ -111,6 +118,38 @@ mod tests {
         let new = watch.ensure(Ok::<_, &str>).unwrap();
         new.send(3).unwrap();
         assert_eq!(watch.reports().try_recv(), Ok(3));
+    }
+
+    /// A watch that reports once more as it is let go, and keeps whether anyone was there to hear.
+    struct Parting<'a>(Sender<u8>, &'a RefCell<Vec<bool>>);
+
+    impl Drop for Parting<'_> {
+        fn drop(&mut self) {
+            self.1.borrow_mut().push(self.0.send(1).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_watch_let_go_has_no_one_to_send_to() {
+        let heard = RefCell::new(Vec::new());
+        let mut closed = FedWatch::new();
+        closed.ensure(|tx| Ok::<_, &str>(Parting(tx, &heard)));
+        closed.close();
+        let mut dropped = FedWatch::new();
+        dropped.ensure(|tx| Ok::<_, &str>(Parting(tx, &heard)));
+        drop(dropped);
+        assert_eq!(*heard.borrow(), [false, false], "closed, then dropped");
+    }
+
+    #[test]
+    fn an_open_that_fails_leaves_nothing_for_a_later_watch() {
+        let mut watch = FedWatch::new();
+        let fails = |tx: Sender<u8>| {
+            tx.send(1).unwrap();
+            Err::<(), _>("no")
+        };
+        assert!(watch.ensure(fails).is_none());
+        assert_eq!(watch.reports().try_recv(), Err(TryRecvError::Empty));
     }
 
     #[test]

@@ -815,8 +815,11 @@ fn a_save_during_a_routine_pass_is_no_deaf_watch() {
 fn a_watch_error_does_not_stand_for_a_heard_save() {
     let h = Home::new();
     h.init();
-    let d = Daemon::start_with(
+    // One time for the daemon and for the count of the day, so no midnight comes between them.
+    let now = "2026-11-25T03:00:00Z";
+    let d = Daemon::start_at(
         &h,
+        now,
         &[
             ("BRAIN_TEST_DEAF_WATCH", "1"),
             ("BRAIN_TEST_WATCH_ERROR", "1"),
@@ -839,7 +842,7 @@ fn a_watch_error_does_not_stand_for_a_heard_save() {
         || d.passes() >= 3,
         || d.stderr(),
     );
-    let usage = h.run(&["usage"]);
+    let usage = h.run(&["--now", now, "usage"]);
     let counted: Vec<_> = usage
         .lines()
         .filter(|l| l.contains("error_watch"))
