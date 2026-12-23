@@ -16,7 +16,8 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Instant;
 
-pub use self::{ax::document_path, browser::Osascript};
+pub use self::ax::document_path;
+pub use self::browser::Osascript;
 
 use self::ax::{BUDGET, Found, WALK, find};
 
