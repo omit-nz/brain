@@ -636,6 +636,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "unicode-general-category",
+ "unicode-normalization",
  "zeroize",
 ]
 

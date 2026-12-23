@@ -15,6 +15,7 @@ use brain_platform::screen::{
     split_web_url,
 };
 use unicode_general_category::{GeneralCategory, get_general_category};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::gate::Gated;
 use crate::store::Store;
@@ -133,12 +134,14 @@ impl Rules {
     /// A never client, else a private folder, named in `text`.
     pub(crate) fn title(&self, text: &str) -> Option<Gated> {
         let folded = readings(text);
-        let written = as_written(text);
+        let written = written_ways(text);
         let any = |words: &[String], marks: &[String]| {
             words
                 .iter()
                 .any(|w| folded.iter().any(|f| f.contains(w.as_str())))
-                || marks.iter().any(|m| written.contains(m.as_str()))
+                || marks
+                    .iter()
+                    .any(|m| written.iter().any(|w| w.contains(m.as_str())))
         };
         if any(&self.clients, &self.client_marks) {
             Some(Gated::Client)
@@ -276,6 +279,17 @@ fn as_written(text: &str) -> String {
     norm::fold(text).replace(drawn, "")
 }
 
+/// `text` as [`as_written`] gives it, and again with each compatibility form (a full width or
+/// small sign) as the plain one: both ways a mark, and the text it is looked for in, are read. A
+/// whole name is read the first way alone: a folder typed `E！` holds the word `e`, which the
+/// second would make the mark `e!`.
+fn written_ways(text: &str) -> [String; 2] {
+    [
+        as_written(text),
+        as_written(&text.nfkc().collect::<String>()),
+    ]
+}
+
 /// A symbol a name is told apart by (`C++`, `C#`, `A+`, `E!`, `5%`, a key cap, the drive `C:`),
 /// as the punctuation around a name is not.
 fn symbol(c: char) -> bool {
@@ -382,7 +396,7 @@ fn found_by(name: &str, words_of: &mut Vec<String>, marks: &mut Vec<String>) {
         .partition(lone);
     let mark = if dropped.is_empty() { &written } else { bare };
     if (!dropped.is_empty() || found.is_empty()) && !mark.is_empty() {
-        marks.push(mark.to_string());
+        marks.extend(written_ways(mark));
     }
     words_of.extend(found);
 }

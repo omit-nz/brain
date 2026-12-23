@@ -260,6 +260,46 @@ fn a_letter_beside_any_symbol_is_held_as_written() {
 }
 
 #[test]
+fn a_mark_is_found_in_any_compatibility_form() {
+    let found = [
+        // The title types the sign full width or small.
+        ("Z!", "Z\u{ff01} - Files"),
+        ("5%", "5\u{ff05} - Files"),
+        ("Z#", "Z\u{ff03} - Files"),
+        ("Z$", "Z\u{fe69} - Files"),
+        // The name is typed so, the title plain.
+        ("Z\u{ff0b}", "Z+ - Files"),
+        // And still as written: read plain, the kana voiced mark moves inside the accent.
+        ("Z\u{b4}", "Z\u{b4}\u{ff9e} - Files"),
+    ];
+    let missed: Vec<_> = (found.into_iter())
+        .filter(|(name, title)| {
+            titled(vec![never(Kind::Folder, name)], title) != Some(Gated::Folder)
+        })
+        .collect();
+    assert_eq!(missed, []);
+    for (name, title) in [("E!", "Plan E - Docs"), ("5%", "Chapter 5 - Docs")] {
+        let row = vec![never(Kind::Folder, name)];
+        assert_eq!(titled(row, title), None, "{name}");
+    }
+    // A name typed with a full width sign keeps the word it held.
+    let row = vec![never(Kind::Folder, "E\u{ff01}")];
+    assert_eq!(titled(row, "e.md - Editor"), Some(Gated::Folder));
+    // A folder on a document's path is read as a title is.
+    let notes = tempfile::tempdir().unwrap();
+    let dir = notes.path().join("Z\u{ff01}");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("x.txt"), "x").unwrap();
+    let rules = rules(&Rows {
+        never: vec![never(Kind::Folder, "Z!")],
+        ..Rows::default()
+    });
+    let mut p = probe(editor());
+    p.document = [Some(dir.join("x.txt"))].into();
+    assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Folder));
+}
+
+#[test]
 fn a_korean_name_is_joined_only_between_hangul() {
     for (name, title) in [
         ("Kea 키위 건설", "Kea 키위건설"),
