@@ -1,9 +1,10 @@
 //! The `brain` beside the tray, run as a real command.
 
+use std::io::Read;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use brain_tray::{Brain, Installed, LIMIT, trailing};
+use brain_tray::{Brain, Installed, LIMIT, pass_on, trailing};
 
 use super::words;
 
@@ -120,4 +121,16 @@ fn no_more_is_taken_than_is_kept() {
     let (say, said) = mpsc::channel();
     (0..3).for_each(|_| say.send(vec![0; 1 << 20]).unwrap());
     assert!(trailing(&said, end).len() <= 1 << 20);
+}
+
+/// What waits while a command runs is held in memory, so it is capped as it is sent. The rest is
+/// still read, or the writer would block.
+#[test]
+fn what_is_sent_is_capped() {
+    let mut printed = std::io::repeat(0).take(3 << 20);
+    let (say, said) = mpsc::channel();
+    pass_on(&mut printed, &say);
+    let sent: usize = said.try_iter().map(|chunk| chunk.len()).sum();
+    assert!(((1 << 20)..=(1 << 20) + 4096).contains(&sent), "{sent}");
+    assert_eq!(printed.limit(), 0, "not read to the end");
 }

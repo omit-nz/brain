@@ -20,6 +20,19 @@ const TRAILING: Duration = Duration::from_secs(1);
 /// The most kept of one command's output, near enough: a writer may never pause.
 const MOST: usize = 1 << 20;
 
+/// Sends what `from` gives, up to about `MOST`.
+pub fn pass_on(mut from: impl Read, say: &mpsc::Sender<Vec<u8>>) {
+    let mut chunk = [0; 4096];
+    let mut sent = 0;
+    // Read to the end even once nobody listens: what still holds the output may write.
+    while let Ok(read @ 1..) = from.read(&mut chunk) {
+        if sent < MOST {
+            sent += read;
+            let _ = say.send(chunk[..read].to_vec());
+        }
+    }
+}
+
 /// What is sent until `end` and had been by then, up to `MOST`.
 pub fn trailing(said: &mpsc::Receiver<Vec<u8>>, end: Instant) -> Vec<u8> {
     let left = || end.checked_duration_since(Instant::now());
@@ -52,19 +65,9 @@ impl Brain for Installed {
             .spawn()
             .inspect_err(|e| eprintln!("{}: {e}", self.program.display()))
             .ok()?;
-        let mut stdout = child.stdout.take()?;
+        let stdout = child.stdout.take()?;
         let (say, said) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut chunk = [0; 4096];
-            let mut sent = 0;
-            // Read to the end even once nobody listens: what still holds the output may write.
-            while let Ok(read @ 1..) = stdout.read(&mut chunk) {
-                if sent < MOST {
-                    sent += read;
-                    let _ = say.send(chunk[..read].to_vec());
-                }
-            }
-        });
+        std::thread::spawn(move || pass_on(stdout, &say));
         let end = Instant::now() + limit;
         let status = loop {
             match child.try_wait() {
