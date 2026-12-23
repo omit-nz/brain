@@ -59,7 +59,9 @@ pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
 /// stops instead (`replace_unchanged` has a small window of its own between that check and the
 /// rename). A note whose own path is a link is left as the person's, without a read, and the
 /// rest go on; a linked folder on the way stops the write, as a new or grown note there always
-/// did, and so does a run with nothing to write, since brain reads nothing through the folder.
+/// did, and so does a run whose notes are all unchanged, since brain reads nothing through the
+/// folder. A note withheld as a secret, or whose own path is a link, is passed over before the
+/// read, so it stops nothing.
 pub fn write_keeping(
     root: &Path,
     notes: &[Rendered],
