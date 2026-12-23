@@ -753,22 +753,21 @@ fn a_test_that_runs_alone_takes_every_test_thread() {
     let overrides = nextest["profile"]["default"]["overrides"]
         .as_array()
         .unwrap();
-    let room = overrides.iter().find(|o| {
-        o.get("filter")
-            .and_then(|f| f.as_str())
-            .is_some_and(|f| f.contains("a_room_removed_while_it_is_listed_holds_no_posts"))
-    });
-    assert_eq!(
-        room.and_then(|o| o.get("threads-required")?.as_str()),
-        Some("num-test-threads"),
+    assert!(
+        overrides.iter().any(|o| {
+            o.get("filter").and_then(|f| f.as_str())
+                == Some("test(=room::tests::a_room_removed_while_it_is_listed_holds_no_posts)")
+        }),
         "the room test does not run alone"
     );
-    let taken: Vec<&str> = overrides
-        .iter()
-        .filter_map(|o| o.get("threads-required")?.as_str())
-        .collect();
-    assert!(!taken.is_empty());
-    assert!(taken.iter().all(|t| *t == "num-test-threads"), "{taken:?}");
+    // Every override here is one that keeps tests alone.
+    for o in overrides {
+        assert_eq!(
+            o.get("threads-required").and_then(|t| t.as_str()),
+            Some("num-test-threads"),
+            "{o}"
+        );
+    }
 }
 
 /// Whether any value under `node` reads the `secrets` context.
