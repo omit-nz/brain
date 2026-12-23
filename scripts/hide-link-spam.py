@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Judges the comment of the event at $GITHUB_EVENT_PATH, prints "<login>: hide" or "<login>: keep",
+and on hide minimizes it as spam. It hides a comment that holds a link that is not allowed when its
+author cannot push to $GITHUB_REPOSITORY.
+
+A link is what GitHub's own rendering of the comment (body_html, read with the comment) makes one:
+an href, a src, a source of a srcset or a data-canonical-src. An address shown as plain text or in
+code is no link and does not count. A mention is not counted, nor is a mail address. Allowed are the
+writer's own computer, a GitHub attachment, upload or emoji, and, of this repository, its root and
+clone address, a commit and the pages a bug report needs, so a bug report with a screenshot or a log
+stays. An edit is judged by the whole comment as it now reads, so a comment the maintainer unhid is
+hidden again if its author edits it.
+
+A comment that cannot be read is never kept: the run fails, and with --hold, the workflow's last try,
+the comment is minimized too and waits for the maintainer to unhide it.
+
+A bot is kept: an app comments as itself only where it was installed, and it has no permission to
+look up."""
+
+import json
+import os
+import subprocess
+import sys
+from html.parser import HTMLParser
+from urllib.parse import unquote, urlsplit
+
+PROXY = "camo.githubusercontent.com"
+GITHUB_FILES = ("private-user-images.githubusercontent.com", "github.githubassets.com")
+LOOPBACK = ("localhost", "127.0.0.1", "0.0.0.0", "[::1]")
+PAGES = ("issues", "pull", "discussions", "actions", "releases")
+# What a browser takes off both ends of an address: the space and the control characters below it.
+ENDS = "".join(map(chr, range(33)))
+
+
+def read(address, page):
+    """The parts of `address` as a browser showing `page` reads it."""
+    url = "".join(c for c in address.strip(ENDS) if c not in "\t\n\r")
+    scheme = urlsplit(url).scheme
+    # A backslash is a slash in an http address.
+    rest = (url[len(scheme) + 1:] if scheme else url).replace("\\", "/")
+    base = urlsplit(page)
+    # A host follows // or a scheme that is not the page's. Anything else is a path on its site.
+    if rest.startswith("//") or scheme not in ("", base.scheme):
+        return urlsplit(f"{scheme or base.scheme}://{rest.lstrip('/')}")
+    if not rest.startswith("/"):
+        # Not urljoin: it drops an empty segment that a browser's .. would take.
+        rest = base.path.rsplit("/", 1)[0] + "/" + rest
+    return urlsplit(f"{base.scheme}://{base.netloc}{rest}")
+
+
+def segments(path):
+    """The path's segments with . and .. taken out, however their dots are spelled."""
+    kept = []
+    parts = path.split("/")[1:]
+    for at, part in enumerate(parts):
+        dots = part.lower().replace("%2e", ".")
+        if dots == "..":
+            del kept[-1:]
+        if dots not in (".", ".."):
+            kept.append(part)
+        elif at == len(parts) - 1:
+            kept.append("")
+    return kept
+
+
+def port(text):
+    """A number, nothing, or a placeholder: $PORT, ${PORT} or {port}."""
+    text = unquote(text)
+    name = text.removeprefix("$")
+    if name.startswith("{") and name.endswith("}"):
+        name = name[1:-1]
+    return not text or text.isdecimal() or (name != text and name.isidentifier())
+
+
+def ours(path, repo):
+    """Whether this github.com path is an attachment or a page of `repo` a bug report needs."""
+    # The server may decode %2f and %5c, and climb.
+    if ".." in unquote("/".join(path)).replace("\\", "/").split("/"):
+        return False
+    lower = [part.lower() for part in path]
+    if lower[:1] == ["user-attachments"]:
+        return len(lower) > 1
+    owner, name = repo.lower().split("/")
+    if len(lower) < 2 or lower[0] != owner:
+        return False
+    if lower[1] in (name, name + ".git") and lower[2:] in ([], [""]):
+        return True
+    if lower[1] != name:
+        return False
+    kind, rest = lower[2], lower[3:]
+    if kind == "blob":
+        tag = rest[0] if len(rest) > 1 else ""
+        return tag == "main" or (tag[:1] == "v" and tag[1:2].isdecimal()
+                                 and all(c.isalnum() or c in ".+-" for c in tag))
+    if kind == "commit":
+        return len(rest) == 1 and 7 <= len(rest[0]) <= 40 and not rest[0].strip("0123456789abcdef")
+    return kind in PAGES
+
+
+def allowed(address, page, repo):
+    try:
+        url = read(address, page)
+    except ValueError:
+        return False
+    if url.scheme == "mailto":
+        return True
+    if url.scheme not in ("http", "https"):
+        return False
+    # A host is compared whole, so no address that names a user before it is allowed.
+    netloc = url.netloc.lower()
+    if netloc in GITHUB_FILES:
+        return True
+    if netloc == "github.com":
+        return ours(segments(url.path), repo)
+    host, colon, number = netloc.rpartition(":")
+    if not colon or netloc.endswith("]"):
+        host, number = netloc, ""
+    return host in LOOPBACK and port(number)
+
+
+def sources(srcset):
+    """The address of each source. A comma ends one at the end of a word or among its descriptors."""
+    # A browser breaks words at ASCII whitespace only; str.split would break at more.
+    for space in "\t\n\f\r":
+        srcset = srcset.replace(space, " ")
+    wanted = True
+    for word in filter(None, srcset.split(" ")):
+        if not wanted:
+            _, comma, word = word.partition(",")
+            wanted = bool(comma)
+        address = word.strip(",")
+        if address:
+            yield address
+            wanted = word.endswith(",")
+
+
+class Addresses(HTMLParser):
+    """Every address in a comment's HTML."""
+
+    def __init__(self, page):
+        super().__init__()
+        self.page, self.found, self.proxied = page, [], set()
+
+    def handle_starttag(self, tag, attrs):
+        named = dict(attrs)
+        # GitHub takes out a class a commenter types, so these two are its own.
+        mention = {"user-mention", "team-mention"} & set((named.get("class") or "").split())
+        source = named.get("src") or ""
+        if named.get("data-canonical-src") and read(source, self.page).netloc == PROXY:
+            self.proxied.add(source)
+        for name, value in attrs:
+            value = value or ""
+            if name in ("src", "data-canonical-src") or (name == "href" and not mention):
+                self.found.append(value)
+            elif name == "srcset":
+                self.found.extend(sources(value))
+
+
+def links(html, page, repo):
+    """The addresses in `html` that are not allowed. The image proxy's own address stands for the
+    original GitHub names beside it, which is judged."""
+    parser = Addresses(page)
+    parser.feed(html)
+    return [a for a in parser.found if a not in parser.proxied and not allowed(a, page, repo)]
+
+
+def gh(*args):
+    return subprocess.run(["gh", "api", *args], check=True, stdout=subprocess.PIPE, text=True,
+                          encoding="utf-8").stdout
+
+
+def minimize(node):
+    query = ("mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: SPAM}) "
+             "{ minimizedComment { isMinimized } } }")
+    print(gh("graphql", "-f", f"id={node}", "-f", f"query={query}",
+             "-q", ".data.minimizeComment.minimizedComment.isMinimized"), end="")
+
+
+def main():
+    with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
+        event = json.load(file)
+    repo = os.environ["GITHUB_REPOSITORY"]
+    comment = event["comment"]
+    login = comment["user"]["login"]
+    outside = []
+    if comment["user"]["type"] != "Bot":
+        try:
+            kind = "pulls" if "pull_request" in event else "issues"
+            read_back = json.loads(gh("-H", "Accept: application/vnd.github.full+json",
+                                      f"repos/{repo}/{kind}/comments/{comment['id']}"))
+            html = read_back["body_html"]
+            if not html.strip() and read_back.get("body") != "":
+                raise ValueError("body_html is empty and the body is not")
+            outside = links(html, comment["html_url"], repo)
+        except Exception as error:
+            url = comment.get("html_url")
+            print(f"could not read {url}: {error!r}", file=sys.stderr)
+            if "--hold" not in sys.argv[1:]:
+                sys.exit(1)
+            minimize(comment["node_id"])
+            sys.exit(f"held {url} for the maintainer, hidden as spam until unhidden")
+    verdict = "keep"
+    if outside:
+        # The permission, not author_association: that calls a member with private membership
+        # CONTRIBUTOR, and a member or collaborator may only read. A failed lookup hides nothing.
+        permission = gh(f"repos/{repo}/collaborators/{login}/permission", "--jq", ".permission").strip()
+        if permission not in ("admin", "write"):
+            verdict = "hide"
+    print(f"{login}: {verdict}", flush=True)
+    if verdict == "hide":
+        minimize(comment["node_id"])
+
+
+if __name__ == "__main__":
+    main()

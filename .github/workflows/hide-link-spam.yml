@@ -1,8 +1,8 @@
 name: hide-link-spam
 
-# Minimizes as spam a comment that gains a link when its author cannot push. It posts, labels and
-# notifies nothing. It runs the default branch's copy of the script, which reads the event's payload,
-# and never checks out or runs a pull request's code.
+# Minimizes as spam a comment that holds a link when its author cannot push. It posts, labels and
+# notifies nothing. It runs the default branch's copy of the script, which reads the event's payload
+# and GitHub's rendering of the comment, and never checks out or runs a pull request's code.
 on:
   issue_comment:
     types: [created, edited]
@@ -31,9 +31,12 @@ jobs:
           for pause in 0 10 30; do
             sleep "$pause"
             rm -rf "$RUNNER_TEMP/repo"
+            # The last try holds a comment it still cannot read; before it, a fault may pass.
+            hold=
+            [ "$pause" != 30 ] || hold=--hold
             git clone -q --depth 1 --filter=blob:none --no-checkout --branch "$BRANCH" \
               "https://github.com/$GITHUB_REPOSITORY" "$RUNNER_TEMP/repo" &&
-              git -C "$RUNNER_TEMP/repo" show HEAD:scripts/hide-link-spam.sh >"$RUNNER_TEMP/hide-link-spam.sh" &&
-              sh "$RUNNER_TEMP/hide-link-spam.sh" &&
+              git -C "$RUNNER_TEMP/repo" show HEAD:scripts/hide-link-spam.py >"$RUNNER_TEMP/hide-link-spam.py" &&
+              python3 -I "$RUNNER_TEMP/hide-link-spam.py" "$hold" &&
               exit 0
           done
