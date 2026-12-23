@@ -13,7 +13,13 @@ failed=0
 cat >"$work/gh" <<'STUB'
 #!/bin/sh
 here=$(dirname "$0")
-if [ "$1" = run ]; then echo "$3" >>"$here/cancelled"; exit; fi
+if [ "$1" = run ]; then
+  # As a gh that reads its input would.
+  cat >/dev/null
+  [ ! -f "$here/refuse.$3" ] || exit 1
+  echo "$3" >>"$here/cancelled"
+  exit
+fi
 path='' filter='' query='' asked=''
 shift
 while [ $# -gt 0 ]; do
@@ -62,7 +68,7 @@ job() {
     4) echo '{"id":4,"name":"test","status":"completed","conclusion":"cancelled","runner_name":"","labels":["macos-15"]}' ;;
     5) echo '{"id":5,"name":"test","status":"completed","conclusion":"failure","runner_name":"r","labels":["macos-15"]}' ;;
     6) echo '{"id":6,"name":"pkg","status":"completed","conclusion":"failure","runner_name":"r","labels":["ubuntu-24.04"]}' ;;
-    7) echo '{"id":3,"name":"pkg","status":"completed","conclusion":"failure","runner_name":"r","labels":["macos-15"]}' ;;
+    7) echo '{"id":7,"name":"pkg","status":"completed","conclusion":"failure","runner_name":"r","labels":["macos-15"]}' ;;
     8) echo '{"id":8,"name":"test","status":"queued","conclusion":null,"runner_name":null,"labels":["macos-15"]}' ;;
     9) echo '{"id":9,"name":"test","status":"in_progress","conclusion":null,"runner_name":"r","labels":["ubuntu-24.04"]}' ;;
   esac
@@ -90,7 +96,7 @@ pr() {
 
 echo '{"login":"me"}' >"$work/user.json"
 echo '{"workflow_runs":[{"id":77}]}' >"$work/group.json"
-echo '{"data":{"repository":{"mergeQueue":{"entries":{"nodes":[{"headCommit":{"oid":"live"}},{"headCommit":null}]}}}}}' >"$work/queue.json"
+echo '{"data":{"repository":{"mergeQueue":{"entries":{"nodes":[]}}}}}' >"$work/queue.json"
 echo '{"workflow_runs":[]}' >"$work/runs.json"
 
 run() {
@@ -144,6 +150,8 @@ pr MERGED "$added" "$(removed head)"
 check "not open" leave
 pr OPEN "$theirs" "$(removed head)"
 check "queued by someone else" leave "someone"
+pr OPEN "$added" "$(removed old)" '{"__typename":"AddedToMergeQueueEvent","enqueuer":null}' "$(removed head)"
+check "the last queueing names no one, so an older one does not count" leave "queued by nobody"
 pr OPEN "$added" "$(removed head)" "$added" "$(removed head)"
 check "a second drop stops and says so" leave "#5: dropped twice"
 pr OPEN "$added" "$(removed old)" "$added" "$(removed head)"
@@ -172,7 +180,7 @@ case $out in *"#5: the queue refused it"*"#6: the queue refused it"*) ;; *) echo
 [ "$status" != 0 ] || { echo "FAIL: a refusal must exit non-zero"; failed=1; }
 rm "$work/refuse"
 
-# A read that fails for one pull request does not stop the next, or the cancel pass.
+# A read that fails for one pull request does not stop the next.
 rm -f "$work/jobs.json"
 run 5 6
 case $out in *"#5: could not be judged, or put back"*"#6: could not be judged, or put back"*) ;; *) echo "FAIL: a failed read stops the rest: $out"; failed=1 ;; esac
@@ -184,6 +192,18 @@ one() { echo "{\"id\":$1,\"status\":\"$2\",\"head_sha\":\"$4\",\"head_branch\":\
 echo "{\"workflow_runs\":[$(one 1 queued 1 live),$(one 2 in_progress 1 old),$(one 3 completed 1 old),$(one 4 queued 2 old),$(one 5 in_progress 3 dropped),$(one 6 queued 12 merged)]}" >"$work/runs.json"
 run 5
 [ "$(tr '\n' ' ' <"$work/cancelled")" = "2 4 " ] || { echo "FAIL: replaced groups' runs: $(cat "$work/cancelled") $out"; failed=1; }
+: >"$work/refuse.2"
+run 5
+[ "$(tr '\n' ' ' <"$work/cancelled")" = "4 " ] || { echo "FAIL: a refused cancel stops the rest: $out"; failed=1; }
+case $out in *"run 2 of replaced group old of #1 could not be cancelled"*) ;; *) echo "FAIL: a refused cancel is not said: $out"; failed=1 ;; esac
+[ "$status" != 0 ] || { echo "FAIL: a refused cancel must exit non-zero"; failed=1; }
+rm "$work/refuse.2"
+cp "$work/runs.json" "$work/kept.json"
+nameless='{"id":9,"status":"queued","head_sha":"old","head_branch":null}'
+echo "{\"workflow_runs\":[$nameless,$(one 2 in_progress 1 old)]}" >"$work/runs.json"
+run 5
+[ "$(cat "$work/cancelled" 2>/dev/null)" = 2 ] || { echo "FAIL: a run with no branch stops the cancel pass: $out"; failed=1; }
+mv "$work/kept.json" "$work/runs.json"
 rm "$work/queue.json"
 run 5
 [ ! -f "$work/cancelled" ] || { echo "FAIL: cancelled with an unreadable queue"; failed=1; }

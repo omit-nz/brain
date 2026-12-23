@@ -21,7 +21,7 @@ history='query=query($owner:String!,$name:String!,$number:Int!){repository(owner
 dropped='.data.repository.pullRequest | .headRefOid as $head | .timelineItems.nodes as $events
   | def of_head: .reason == "failed_checks" and any(.beforeCommit.parents.nodes[]?; .oid == $head);
   if .state == "OPEN" and ($events | length > 0) and ($events | last | of_head) then
-    "\(.id) \($head) \($events | last | .beforeCommit.oid) \([$events[] | select(of_head)] | length) \([$events[] | .enqueuer.login // empty] | last)"
+    "\(.id) \($head) \($events | last | .beforeCommit.oid) \([$events[] | select(of_head)] | length) \([$events[] | select(.__typename == "AddedToMergeQueueEvent")] | last | .enqueuer.login // "nobody GitHub names")"
   else empty end'
 # One line for each job that did not pass. A pkg that ran on Linux only reports how the test matrix ended.
 # A job still waiting for a runner has not failed.
@@ -83,19 +83,25 @@ done
 # merged pull request's run is left to finish: cancelling it would hide how its jobs ended.
 # Runs first, then the queue: a group made between the two has no run in the first list.
 running=$(gh api "repos/$repo/actions/runs?event=merge_group&per_page=100" \
-  -q '.workflow_runs[] | select(.status != "completed") | "\(.id) \(.head_sha) \(.head_branch | capture("/pr-(?<n>[0-9]+)-").n)"')
+  -q '.workflow_runs[] | select(.status != "completed") | "\(.id) \(.head_sha) \(.head_branch // "" | capture("/pr-(?<n>[0-9]+)-").n)"')
 # shellcheck disable=SC2016
 entries=$(gh api graphql -f 'query=query($owner:String!,$name:String!){repository(owner:$owner,name:$name){mergeQueue(branch:"main"){entries(first:100){nodes{headCommit{oid} pullRequest{number}}}}}}' \
   -f owner="${repo%/*}" -f name="${repo#*/}" -q '.data.repository.mergeQueue.entries.nodes[] | "\(.pullRequest.number) \(.headCommit.oid // "")"')
 # shellcheck disable=SC2086,SC2116  # one line, one space between words
 entries=" $(echo $entries) "
-echo "$running" | while read -r run sha pr; do
+while read -r run sha pr; do
+  [ -n "$run" ] || continue
   case $entries in
     *" $sha "*) ;;
     *" $pr "*)
-      if gh run cancel "$run" -R "$repo" >/dev/null; then
+      if gh run cancel "$run" -R "$repo" >/dev/null </dev/null; then
         echo "cancelled run $run: the queue replaced group $sha of #$pr"
+      else
+        echo "run $run of replaced group $sha of #$pr could not be cancelled"
+        failed=1
       fi ;;
   esac
-done
+done <<RUNNING
+$running
+RUNNING
 exit "$failed"
