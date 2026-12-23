@@ -3395,7 +3395,7 @@ fn capturing(h: &Home, s: &Serving, token: &str) -> TcpStream {
 #[test]
 fn a_call_in_flight_at_a_stop_is_recorded_before_brain_says_it_stopped() {
     let h = gardened();
-    let env = [("BRAIN_TEST_JUDGING_PAUSE_MS", "3000")];
+    let env = [("BRAIN_TEST_JUDGING_PAUSE_MS", "2000")];
     let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &env, READY);
     let token = s.sign_in();
     let _call = capturing(&h, &s, &token);

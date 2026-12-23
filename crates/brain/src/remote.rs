@@ -81,10 +81,13 @@ fn connection_life() -> Duration {
     crate::daemon::test_ms("BRAIN_TEST_REMOTE_LIFE_MS").unwrap_or(Duration::from_secs(5 * 60))
 }
 
-/// How long a stop waits for the calls still running. `off` gives up after ten seconds, so this
-/// leaves it room. A test shortens it.
+/// How long `off` waits for the serving process to stop.
+const OFF_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a stop waits for the calls still running. With the wait for their records after it,
+/// it is inside `OFF_WAIT`. A test shortens it.
 fn stop_time() -> Duration {
-    crate::daemon::test_ms("BRAIN_TEST_REMOTE_STOP_MS").unwrap_or(Duration::from_secs(5))
+    crate::daemon::test_ms("BRAIN_TEST_REMOTE_STOP_MS").unwrap_or(Duration::from_secs(3))
 }
 
 /// How long one `tailscale` call may take. A test shortens it.
@@ -226,11 +229,12 @@ pub fn on(dirs: &Dirs, clock: Box<dyn Clock>, on: On) -> anyhow::Result<()> {
 pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
     let lock = dirs.data.join(LOCK);
     let said = if Lock::is_held(&lock) {
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + OFF_WAIT;
         while Lock::is_held(&lock) {
             anyhow::ensure!(
                 Instant::now() < until,
-                "brain remote did not stop within 10 seconds; stop it where it runs"
+                "brain remote did not stop within {} seconds; stop it where it runs",
+                OFF_WAIT.as_secs()
             );
             // Each time round: an `on` that has just taken the lock removes what it finds.
             write_atomic(&dirs.data, Path::new(STOP), b"stop\n", Privacy::Private)?;
@@ -852,6 +856,12 @@ mod tests {
             let held = tokio::time::timeout(Duration::from_secs(5), ended).await;
             assert!(held.is_ok(), "still held");
         });
+    }
+
+    /// `off` waits long enough for a stop that has calls to wait for and their records to write.
+    #[test]
+    fn off_waits_longer_than_a_stop_takes() {
+        assert!(stop_time() + crate::calls::LAST_WAIT < OFF_WAIT);
     }
 
     #[test]

@@ -30,7 +30,7 @@ const WAIT: Duration = Duration::from_secs(1);
 
 /// How long the server's exit waits for the queue, all of it: one record's own wait for a held
 /// store, and a second more.
-const LAST_WAIT: Duration = Duration::from_secs(6);
+pub const LAST_WAIT: Duration = Duration::from_secs(6);
 
 /// The most characters an argument is kept with; longer is no question or name.
 const LONGEST: usize = 2_000;
