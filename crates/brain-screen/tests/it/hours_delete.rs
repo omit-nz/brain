@@ -329,6 +329,7 @@ fn a_delete_to_the_end_of_the_day_takes_a_row_dated_after_now() {
         Signals::default(),
     );
     assert!(!spans(&w).is_empty());
+    let copy = w.copy();
     let to = forget_to(&w.hours);
     assert_eq!(
         w.store
@@ -338,6 +339,7 @@ fn a_delete_to_the_end_of_the_day_takes_a_row_dated_after_now() {
     );
     assert_eq!(w.ends(), []);
     assert_eq!(spans(&w), []);
+    assert_eq!(minutes(&copy), []);
 }
 
 /// Brain's own row closed past now, as when the clock was set back: the delete keeps its time
@@ -433,4 +435,24 @@ fn a_delete_ends_an_open_row_that_began_after_now() {
         0
     );
     assert_eq!(w.ends(), [Some(ahead + 60)]);
+}
+
+/// A row moved in from the older capture, 0 to 10 minutes and counted, the last of it deleted:
+/// its time before the range stays, since a row once moved in is never moved in again.
+#[test]
+fn a_delete_keeps_a_moved_rows_time_before_its_range() {
+    let w = World::new();
+    let none = |_| Ok(Signals::default());
+    let to = w.to(&none);
+    let row = seg("test.notes", "Moonbeam", "", monday());
+    assert!(
+        w.store
+            .move_in(&older(1, "kept"), &row, monday() + 10 * MIN, &to, now())
+            .unwrap()
+    );
+    let gone = w
+        .store
+        .forget(monday() + 5 * MIN, monday() + 15 * MIN, &to, now());
+    assert_eq!(gone.unwrap(), 0);
+    assert_eq!(w.ends(), [Some(monday() + 5 * MIN)]);
 }
