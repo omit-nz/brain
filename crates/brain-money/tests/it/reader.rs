@@ -151,15 +151,13 @@ fn a_day_is_read_in_its_named_format_only() {
     for (format, cell, read) in [
         ("d/m/y", "02/11/2026", Some("2026-11-02")),
         ("d/m/y", "2/1/2026", Some("2026-01-02")),
-        ("d/m/y", "02/11/26", Some("2026-11-02")),
-        ("d/m/y", "02/11/6", None),
-        ("d/m/y", "02/11/026", None),
-        ("d-m-y", "02-11-26", Some("2026-11-02")),
+        ("d/m/y", "02/11/26", None),
         ("d/m/y", "02/257/2026", None),
         ("d/m/y", "31/02/2026", None),
         ("d/m/y", "2026-11-02", None),
+        ("d/m/yy", "02/11/26", Some("2026-11-02")),
+        ("d/m/yy", "02/11/2026", None),
         ("y-m-d", "2026-11-02", Some("2026-11-02")),
-        ("y-m-d", "26-11-02", None),
     ] {
         let file = format!("Date,Description,Amount\n{cell},A,1\n");
         let done = money.import(file.as_bytes(), Some(named(format)), format, NOW);
@@ -1291,4 +1289,32 @@ fn two_currency_columns_are_refused() {
     );
     assert!(said.contains("names the column Currency twice"), "{said}");
     assert_eq!(amounts(data.path()), Vec::<i64>::new());
+}
+
+/// A date with the year first, read by a kept day first format, is refused with its file, and
+/// nothing is kept: as a two digit year, `26/11/02` would be 26 November 2002.
+#[test]
+fn a_year_first_date_is_refused_by_a_day_first_format() {
+    let (data, money) = made();
+    for (format, kept, year_first) in [
+        ("d/m/y", "03/11/2026", "26/11/02"),
+        ("d-m-y", "03-11-2026", "26-11-02"),
+    ] {
+        let mapping = Mapping {
+            date_format: format.into(),
+            ..everyday()
+        };
+        let first = format!("Date,Description,Amount\n{kept},A,1\n");
+        money
+            .import(first.as_bytes(), Some(mapping), format, NOW)
+            .unwrap();
+        let before = records(data.path());
+        let file = format!("Date,Description,Amount\n{kept},A,1\n{year_first},B,2\n");
+        let done = money.import(file.as_bytes(), None, format, NOW);
+        assert!(
+            done.unwrap_err().is::<Unreadable>(),
+            "{format} {year_first}"
+        );
+        assert_eq!(records(data.path()), before, "{format}");
+    }
 }

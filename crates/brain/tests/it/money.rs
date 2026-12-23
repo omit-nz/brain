@@ -998,8 +998,8 @@ fn no_window_is_asked_for_in_a_synced_folder() {
 
 /// A debit printed negative is refused, as a reversal brain does not guess at, and the reply says
 /// how many, since the totals then show income with no spending. No figure and no description is
-/// in it, and a row refused for another cause is not counted: a summary line with figures, a
-/// shifted row, and a row in another currency.
+/// in it, and a row refused for another cause is not counted, though it holds a negative debit
+/// too: a summary line with figures, a shifted row, and a row in another currency.
 #[test]
 fn a_negative_side_is_said_with_its_count() {
     let h = on();
@@ -1035,8 +1035,8 @@ fn a_negative_side_is_said_with_its_count() {
          2026-11-02,COFFEE,-5.50,,NZD\n\
          2026-11-03,EXAMPLE,,100.00,NZD\n\
          Total,,-5.50,100.00,\n\
-         2026-11-04,TEA,1.00,,NZD,MORE\n\
-         2026-11-05,TEA,1.00,,AUD\n",
+         2026-11-04,TEA,-1.00,,NZD,MORE\n\
+         2026-11-05,TEA,-1.00,,AUD\n",
     );
     let reply = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{out:?}");
@@ -1078,94 +1078,5 @@ fn a_negative_side_is_said_with_its_count() {
     assert!(
         err.contains("no row could be read by this mapping") && err.contains(&said(3)),
         "{err}"
-    );
-}
-
-/// d/m/y reads a year of two digits as well as four, so a bank that changes how it prints the
-/// year keeps one mapping: a later file needs no flags.
-#[test]
-fn a_two_digit_year_reads_in_the_same_mapping() {
-    let h = on();
-    let import = |name: &str, body: &str, flags: &[&str]| {
-        let file = h.home.path().join(name);
-        fs::write(&file, body).unwrap();
-        h.brain()
-            .args(["money", "import"])
-            .arg(&file)
-            .args(["--account", "cheque"])
-            .args(flags)
-            .output()
-            .unwrap()
-    };
-    let out = import(
-        "first.csv",
-        "Posted,Payee,Amount\n03/11/2026,FUEL,-1.00\n04/11/2026,FUEL,-2.00\n",
-        &[
-            "--date",
-            "Posted",
-            "--date-format",
-            "d/m/y",
-            "--amount",
-            "Amount",
-            "--description",
-            "Payee",
-            "--currency",
-            "NZD",
-        ],
-    );
-    assert!(out.status.success(), "{out:?}");
-    let out = import(
-        "second.csv",
-        "Posted,Payee,Amount\n03/12/26,FUEL,-3.00\n",
-        &[],
-    );
-    assert!(out.status.success(), "{out:?}");
-    assert!(
-        String::from_utf8_lossy(&out.stdout).contains("1 added"),
-        "{out:?}"
-    );
-    let conn = rusqlite::Connection::open(h.store_db()).unwrap();
-    let mut st = conn
-        .prepare("SELECT day FROM money_transactions ORDER BY day")
-        .unwrap();
-    let days: Vec<String> = st
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    assert_eq!(days, ["2026-11-03", "2026-11-04", "2026-12-03"]);
-    // The month first warning reads a two digit year too, in an account that holds no day past
-    // the 12th to settle it.
-    let file = h.home.path().join("ambiguous.csv");
-    fs::write(
-        &file,
-        "Posted,Payee,Amount\n05/01/27,FUEL,-1.00\n06/01/27,FUEL,-2.00\n",
-    )
-    .unwrap();
-    let out = h
-        .brain()
-        .args(["money", "import"])
-        .arg(&file)
-        .args([
-            "--account",
-            "savings",
-            "--date",
-            "Posted",
-            "--date-format",
-            "d/m/y",
-        ])
-        .args([
-            "--amount",
-            "Amount",
-            "--description",
-            "Payee",
-            "--currency",
-            "NZD",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        String::from_utf8_lossy(&out.stdout).contains("would also read with the month first"),
-        "{out:?}"
     );
 }

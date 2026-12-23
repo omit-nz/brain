@@ -17,7 +17,7 @@ use crate::store::{Money, account_label};
 const HEADER_WITHIN: usize = 20;
 
 /// The date formats a mapping may name.
-pub const DATE_FORMATS: [&str; 4] = ["d/m/y", "d-m-y", "y-m-d", "y/m/d"];
+pub const DATE_FORMATS: [&str; 5] = ["d/m/y", "d/m/yy", "d-m-y", "y-m-d", "y/m/d"];
 
 /// Which columns of a layout hold what, named by their header text. It is kept for one header
 /// row and one account together, so another account with the same header is never read by it.
@@ -73,11 +73,9 @@ pub(crate) fn day(format: &str, cell: &str) -> Option<Date> {
         let digits = (1..=len).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
         digits.then(|| s.parse::<i16>().ok()).flatten()
     };
-    // Last in a day first format, a year of two digits (20yy) or four is never taken for the day
-    // or month; first, it wants four.
-    let year = match (format.starts_with('y'), year.len()) {
-        (false, 2) => 2000 + number(year, 2)?,
-        (_, 4) => number(year, 4)?,
+    let year = match (format.ends_with("yy"), year.len()) {
+        (true, 2) => 2000 + number(year, 2)?,
+        (false, 4) => number(year, 4)?,
         _ => return None,
     };
     let (month, day) = (number(month, 2)?, number(day, 2)?);
