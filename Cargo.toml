@@ -58,10 +58,11 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 # Panics still name their line, and a debug build without the rest is smaller to compile, link and
 # keep. For a debugger's variables, one shell can ask for CARGO_PROFILE_DEV_DEBUG=2.
 debug = "line-tables-only"
-# Incremental state is a third of each worktree's target/ and is never garbage-collected; with it
-# off sccache can cache workspace crates too. Opt back in for one shell with
-# CARGO_PROFILE_DEV_INCREMENTAL=true.
-incremental = false
+# After an edit, clippy and a test build take about a third of the time they do without it. Its state
+# is never garbage-collected, but with the debug info above cut a worktree's target/ is still smaller
+# than it was with neither. sccache does not cache crates built this way; one shell that wants it can
+# set CARGO_INCREMENTAL=0.
+incremental = true
 
 # An unoptimised SHA-2 is about a tenth of the whole suite's processor time. Its debug assertions and
 # overflow checks stay on.

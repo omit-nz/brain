@@ -294,6 +294,13 @@ fn a_switch_of_selection_compiles_nothing_and_a_change_is_seen() {
         assert_eq!(said(dir, one), word);
         assert_eq!(said(dir, all), word);
     }
+    assert!(
+        fs::read_dir(dir.join("target/debug/incremental"))
+            .unwrap()
+            .next()
+            .is_some(),
+        "the changes above were not compiled as this workspace compiles them"
+    );
 }
 
 /// The debug info of a build here and in CI is one setting, so neither differs from what the other
@@ -302,6 +309,7 @@ fn a_switch_of_selection_compiles_nothing_and_a_change_is_seen() {
 fn the_dev_profile_is_set_in_one_place() {
     let dev = &toml_at(&root().join("Cargo.toml"))["profile"]["dev"];
     assert_eq!(dev["debug"].as_str(), Some("line-tables-only"));
+    assert_eq!(dev["incremental"].as_bool(), Some(true));
     let sha2 = dev.get("package").and_then(|p| p.get("sha2"));
     let fast: toml::Table = "opt-level = 2".parse().unwrap();
     // The level alone: a debug assertion or an overflow check turned off would test less.
