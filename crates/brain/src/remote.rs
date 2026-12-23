@@ -143,7 +143,8 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     let served = runtime.block_on(serve(&listener, app, &dirs.data, stop, funnel.as_mut()));
     // Before a word is printed: the terminal may be what closed.
     let left = funnel.and_then(Funnel::end);
-    // Held until the Funnel is down, so no other program takes the port and is served by it.
+    // Held until `Funnel::end` returns, so no other program takes the port while the Funnel goes
+    // down. Where it returns a warning, the port is freed all the same.
     drop(listener);
     brain_platform::fs::remove(&dirs.data.join(STOP))?;
     let mut out = std::io::stdout();
