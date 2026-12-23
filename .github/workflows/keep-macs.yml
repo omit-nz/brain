@@ -15,14 +15,15 @@ permissions:
   actions: write
   pull-requests: read
 
-# One at a time, so that two calls never rerun the same note.
+# One at a time, so that two calls never rerun the same note. A waiting call may be replaced by a newer
+# one, which does all it would have done.
 concurrency:
   group: keep-macs
   cancel-in-progress: false
 
 jobs:
+  # No condition: a skipped call would still take the waiting place of one that has work to do.
   keep:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'merge_group'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -34,7 +35,7 @@ jobs:
           sh scripts/keep-macs.sh
       # Also after a failure: what was cancelled before it still has to be noted.
       - if: always() && steps.keep.outputs.name != ''
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ steps.keep.outputs.name }}
           path: ${{ runner.temp }}/kept
