@@ -283,7 +283,8 @@ fn the_key_is_taken_out_before_zernios_text_is_cut() {
 
 #[test]
 fn a_reset_time_that_is_not_a_string_and_a_refused_body_are_one_short_line() {
-    let long = format!("{}\n{}", "x".repeat(5_000), "y".repeat(5_000));
+    // A line break early, inside the cut, and one past it.
+    let long = format!("x\nx{}\n{}", "x".repeat(5_000), "y".repeat(5_000));
     let one_short_line = |text: &str| {
         assert!(!text.contains('\n'), "a line break in: {}", &text[..200]);
         assert!(

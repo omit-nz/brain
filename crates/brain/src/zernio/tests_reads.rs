@@ -688,3 +688,89 @@ fn long_names_and_ids_of_zernios_give_short_lines_and_the_numbers_are_still_read
     );
     assert_eq!(ig.post, id, "the id itself is cut");
 }
+
+/// No run of 6 or more characters of `key` is in `text`.
+fn holds_no_part_of(text: &str, key: &str, what: &str) {
+    let key: Vec<char> = key.chars().collect();
+    for part in key.windows(6) {
+        let part: String = part.iter().collect();
+        assert!(!text.contains(&part), "{what}: {part} is in it");
+    }
+}
+
+#[test]
+fn a_key_at_the_cut_of_a_name_or_id_leaves_no_part_of_itself() {
+    let k = test_key();
+    // 87 characters and then the key: the key runs across the cut at 100.
+    let at_the_cut = |c: char| format!("{}{k}", c.to_string().repeat(87));
+    let accounts = serde_json::json!({"accounts": [
+        {"_id": "acc_ig", "platform": "instagram", "username": at_the_cut('n')},
+        {"_id": "acc_yt", "platform": "youtube", "displayName": "Garden Notes Video"},
+        {"_id": "acc_li", "platform": at_the_cut('p'), "username": at_the_cut('o')},
+    ]})
+    .to_string();
+    let id = at_the_cut('i');
+    let post =
+        serde_json::json!({"posts": [{"_id": id, "content": "At the cut", "status": "published",
+        "scheduledFor": "2026-12-16T09:00:00.000Z",
+        "platforms": [
+            {"platform": "instagram", "status": "published", "accountId": "acc_ig"},
+            {"platform": "youtube", "status": "published", "accountId": "acc_yt"}]}],
+        "pagination": {"pages": 1}})
+        .to_string();
+    // YouTube says why there are no numbers, which lists the post's id.
+    let numbers = serde_json::json!({"postId": id, "platformAnalytics": [
+        {"platform": "instagram", "status": "published", "syncStatus": "synced",
+         "accountId": "acc_ig", "analytics": {"likes": 21}},
+        {"platform": "youtube", "status": "published", "syncStatus": "unavailable",
+         "accountId": "acc_yt", "errorMessage": "Deleted."}]})
+    .to_string();
+    let t = fake()
+        .on("/accounts", 200, &accounts)
+        .on(PAGE_1, 200, &post)
+        .on(&format!("/analytics?postId={id}"), 200, &numbers)
+        .on_v2("/accounts/acc_ig/external-posts?limit=100", 200, NONE_V2);
+
+    let (_dir, dirs) = home();
+    let s = FakeSecrets::default();
+    let (r, said) = connect_with(&dirs, &t, &s, &format!("{k}\n1\n"));
+    r.unwrap();
+    for part in ["nnn", "ppp", "ooo"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    holds_no_part_of(&said, &k, "the list connect prints");
+
+    let mut ticked = chosen();
+    ticked.push("acc_li".into());
+    ticked.push(at_the_cut('m'));
+    let p = run(&t, &ticked);
+    assert!(p.lines.iter().any(|l| l.contains("mmm")), "{:?}", p.lines);
+    holds_no_part_of(&p.lines.join("\n"), &k, "pull's lines");
+    let note = note_text(&p);
+    for part in ["iii", "nnn", "ppp", "ooo"] {
+        assert!(note.contains(part), "{part}: {note}");
+    }
+    holds_no_part_of(&note, &k, "the note");
+}
+
+#[test]
+fn a_native_list_that_fails_names_a_long_account_on_one_short_line() {
+    let accounts = ACCOUNTS.replace("@garden.notes", &"n".repeat(10_000));
+    let t = fake().on("/accounts", 200, &accounts).on_v2(
+        "/accounts/acc_ig/external-posts?limit=100",
+        500,
+        "{}",
+    );
+    let Err(e) = pull_in(&t, &TimeZone::UTC) else {
+        panic!("the pull went on");
+    };
+    let said = format!("{e:#}");
+    assert!(!said.contains('\n'), "a line break in it");
+    let n = said.chars().count();
+    assert!(n <= 500, "a line of {n} characters");
+    assert!(
+        said.contains("instagram @nnnn"),
+        "{}",
+        &said[..300.min(said.len())]
+    );
+}
