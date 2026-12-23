@@ -215,20 +215,28 @@ fn the_published_pipe_name_carries_the_neutral_prefix() {
     );
 }
 
-/// A server dropped after the next one bound, as in an old process that waits as the parent of the
-/// next release, leaves the name the next one published, so clients still find it.
-#[cfg(windows)]
+/// A server dropped after the next one bound at the same path, as in an old process that waits as
+/// the parent of the next release, leaves the socket or the name the next one published, so
+/// clients still find it.
 #[test]
 fn a_late_drop_leaves_the_next_servers_file() {
     let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(if cfg!(windows) {
+        "control.pipe"
+    } else {
+        "control.sock"
+    });
     let old = Server::bind(dir.path(), CONTROL).unwrap();
     let next = Arc::new(Server::bind(dir.path(), CONTROL).unwrap());
-    let published = std::fs::read_to_string(dir.path().join("control.pipe")).unwrap();
+    #[cfg(windows)]
+    let published = std::fs::read_to_string(&file).unwrap();
     drop(old);
-    assert_eq!(
-        std::fs::read_to_string(dir.path().join("control.pipe")).unwrap(),
-        published
+    assert!(
+        file.exists(),
+        "the next server's file went with the old one"
     );
+    #[cfg(windows)]
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), published);
     let accepting = Arc::clone(&next);
     let serving = thread::spawn(move || {
         let mut stream = accepting.accept().unwrap();
@@ -241,7 +249,7 @@ fn a_late_drop_leaves_the_next_servers_file() {
     serving.join().unwrap();
     // The next one, dropped in its turn, takes its own name away.
     drop(next);
-    assert!(!dir.path().join("control.pipe").exists());
+    assert!(!file.exists());
 }
 
 /// Both endpoints of a data folder too deep to bind in share one private folder under `/tmp` on

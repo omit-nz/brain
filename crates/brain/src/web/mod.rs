@@ -222,10 +222,11 @@ impl Drop for Host {
         if let Some(accepting) = self.accepting.take() {
             // Wakes the accept loop, which then sees `stop`. A connect can fail while the process
             // is out of file descriptors; then the loop is let go after `THREAD_END`: `open` is
-            // false, so nothing it still holds can run.
-            let port = self.port;
+            // false, so nothing it still holds can run. Each connect has 100 ms, as the control
+            // endpoint's has, so no one connect holds the drop past `THREAD_END`.
+            let address = (Ipv4Addr::LOCALHOST, self.port).into();
             end_thread(accepting, "the web host", THREAD_END, || {
-                let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
+                let _ = TcpStream::connect_timeout(&address, Duration::from_millis(100));
             });
         }
     }

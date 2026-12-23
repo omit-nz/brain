@@ -565,7 +565,8 @@ fn brain_open_says_a_daemon_did_not_answer() {
     assert_eq!(daemon.kinds(), ["open"]);
 }
 
-/// Off macOS, a daemon between two releases, its lock free for a moment, is waited for.
+/// On every system, a daemon between two releases, its lock free for a moment, is waited for and
+/// never started beside.
 #[test]
 fn brain_open_finds_a_daemon_that_is_just_starting() {
     let h = Home::new();

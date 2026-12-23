@@ -26,4 +26,5 @@ From the next release, the daemon listens on one port, on `127.0.0.1` alone, at 
 
 - Reproducible builds and a published SBOM (later).
 - Signed installers for Windows (later).
+- The local web host (from the next release): its request parser is capped and tested but not fuzzed; its Origin check is untried in any browser until a real browser test (Chrome and Edge) comes, and in Firefox and Safari after it; and its views have had no outside review.
 - On Linux there is no package yet, so the first install trusts GitHub's HTTPS and the release's own `SHA256SUMS`; `docs/release.md` says exactly what that first install trusts.

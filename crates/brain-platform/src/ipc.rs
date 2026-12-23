@@ -172,6 +172,8 @@ mod sys {
     pub struct Server {
         listener: UnixListener,
         socket: PathBuf,
+        /// The device and inode of the socket this server bound, so a drop takes away only it.
+        bound: (u64, u64),
         made_dir: Option<PathBuf>,
     }
 
@@ -189,9 +191,11 @@ mod sys {
             files::remove(&socket)?;
             let listener = UnixListener::bind(&socket)?;
             rustix::fs::chmod(&socket, rustix::fs::Mode::from_raw_mode(0o600))?;
+            let bound = identity(&socket)?;
             Ok(Server {
                 listener,
                 socket,
+                bound,
                 made_dir,
             })
         }
@@ -202,9 +206,18 @@ mod sys {
         }
     }
 
+    fn identity(path: &Path) -> io::Result<(u64, u64)> {
+        let meta = fs::symlink_metadata(path)?;
+        Ok((meta.dev(), meta.ino()))
+    }
+
     impl Drop for Server {
         fn drop(&mut self) {
-            let _ = files::remove(&self.socket);
+            // Only while it is still the socket this server bound: a server dropped late, in an
+            // old process that waits as the parent of the next release, leaves the next one's.
+            if identity(&self.socket).is_ok_and(|now| now == self.bound) {
+                let _ = files::remove(&self.socket);
+            }
             // Only once empty: another endpoint of this data folder may still serve in it.
             if let Some(dir) = &self.made_dir {
                 let _ = files::remove_empty_dir(dir);

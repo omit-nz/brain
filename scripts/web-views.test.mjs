@@ -283,3 +283,63 @@ test("session_js_an_older_code_answering_last_does_not_end_the_newer_session", a
   assert.ok(answer && answer.ok);
   assert.equal(bearer(page.asked.at(-1)), "Bearer " + NEWER);
 });
+
+// A tab live on TOKEN whose requests with TOKEN are held until `answer(status, body)`, and with
+// a code pasted that the daemon answers at once with NEWER.
+const NEWER = "n".repeat(64);
+const NEWER_PROOF = "q".repeat(64);
+function heldOld() {
+  const out = {};
+  out.page = tab("#c=" + CODE, (path, options) => {
+    if (path === "/session") {
+      return options.body === CODE
+        ? json(200, { token: TOKEN, proof: PROOF })
+        : json(200, { token: NEWER, proof: NEWER_PROOF });
+    }
+    if (bearer({ options }) === "Bearer " + TOKEN) {
+      return new Promise((done) => { out.answer = (status, body) => done(json(status, body)); });
+    }
+    if (path === "/alive") return json(200, { proof: NEWER_PROOF });
+    return json(200, {});
+  });
+  out.paste = async () => {
+    out.page.location.hash = "#c=" + "b".repeat(64);
+    out.page.heard.hashchange();
+    assert.equal(await out.page.brainSession.ready, true);
+  };
+  out.liveOnNewer = async () => {
+    assert.deepEqual(said(out.page), []);
+    assert.equal(JSON.parse(out.page.stored.get("brain-session")).token, NEWER);
+    const answer = await out.page.brainSession.request("/api/status");
+    assert.ok(answer && answer.ok);
+    assert.equal(bearer(out.page.asked.at(-1)), "Bearer " + NEWER);
+  };
+  return out;
+}
+const settle = () => new Promise((done) => setImmediate(done));
+
+test("session_js_an_old_requests_401_does_not_end_the_newer_session", async () => {
+  const t = heldOld();
+  assert.equal(await t.page.brainSession.ready, true);
+  const old = t.page.brainSession.request("/api/status");
+  await settle();
+  await t.paste();
+  t.answer(401, {});
+  assert.equal(await old, null, "the old request's caller gets null");
+  await t.liveOnNewer();
+});
+
+test("session_js_an_old_proof_does_not_end_the_newer_session_or_send", async () => {
+  for (const [status, body] of [[401, {}], [200, { proof: PROOF }]]) {
+    const t = heldOld();
+    assert.equal(await t.page.brainSession.ready, true);
+    const sent = t.page.brainSession.send("/api/secret", { method: "POST", body: "key" });
+    await settle();
+    assert.equal(t.page.asked.at(-1).path, "/alive");
+    await t.paste();
+    t.answer(status, body);
+    assert.equal(await sent, null, `${status}`);
+    assert.ok(!t.page.asked.some((r) => r.path === "/api/secret"), `a secret went at ${status}`);
+    await t.liveOnNewer();
+  }
+});

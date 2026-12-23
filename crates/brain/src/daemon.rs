@@ -633,12 +633,13 @@ fn start_views(dirs: &Dirs, clock: &Arc<dyn Clock>) -> (Option<web::Host>, Optio
     match Control::start(&dirs.data, launcher) {
         Ok(control) => (host.ok(), Some(control)),
         Err(e) => {
-            // Nobody could learn the web host's port, so it is stopped too.
+            // Nobody could learn the web host's port, so it is stopped too: before that is said.
             let stopped = if host.is_ok() {
                 "; the web host is stopped too"
             } else {
                 ""
             };
+            drop(host);
             eprintln!(
                 "{}",
                 terminal(&format!("the control endpoint did not start: {e}{stopped}"))

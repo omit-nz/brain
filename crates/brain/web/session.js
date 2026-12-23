@@ -15,8 +15,21 @@ const brainSession = (() => {
 
   // Set once the session has ended: a token storage would not let go of is not used again.
   let ended = false;
-  // Which call of `start` is the latest: only that one keeps a session or stops the page.
+  // Which call of `start` is the latest. A session is the start it came from, with its token and
+  // its proof, taken together once per call: an answer for it may keep a session or end one only
+  // while it is still the latest start's. One rule for `start`, `request` and `proven`.
   let latest = 0;
+
+  function still(n) {
+    return n === latest;
+  }
+
+  // Stops the page, unless the answer is for a session that is no longer the tab's.
+  function end(n, line) {
+    if (still(n)) {
+      stop(line);
+    }
+  }
 
   function held() {
     if (ended) {
@@ -81,11 +94,11 @@ const brainSession = (() => {
       .catch(() => null);
     const session = answer && answer.ok ? await answer.json().catch(() => null) : null;
     // A code pasted while this one was out has its own start, whose outcome is this one's too.
-    if (mine !== latest) {
+    if (!still(mine)) {
       return ready;
     }
     if (!session || typeof session.token !== "string" || typeof session.proof !== "string") {
-      stop(answer && answer.status === 401 ? OPEN : STOPPED);
+      end(mine, answer && answer.status === 401 ? OPEN : STOPPED);
       return false;
     }
     // A session that cannot be kept cannot be used.
@@ -113,43 +126,54 @@ const brainSession = (() => {
     }
   });
 
-  // A request with the token, or null once the session has ended.
-  async function request(path, options = {}) {
+  // The tab's session once `ready` is in: its token, its proof and the start it came from, or
+  // null once it has ended.
+  async function current() {
     await ready;
-    const session = held();
-    if (!session) {
+    const kept = held();
+    if (!kept) {
       stop(STOPPED);
       return null;
     }
+    return { token: kept.token, proof: kept.proof, n: latest };
+  }
+
+  // A request with `session`'s token, or null if it fails. A failure ends `session` only.
+  async function asked(session, path, options = {}) {
     const headers = Object.assign({}, options.headers, { Authorization: "Bearer " + session.token });
     const sent = Object.assign({}, options, { headers, credentials: "omit" });
     const answer = await fetch(path, sent).catch(() => null);
     if (!answer || answer.status === 401) {
-      stop(STOPPED);
+      end(session.n, STOPPED);
       return null;
     }
     return answer;
   }
 
-  // Whether the daemon answers with this session's proof now.
-  async function proven() {
-    await ready;
-    const session = held();
-    const answer = await request("/alive", { method: "POST" });
+  // A request with the token, or null once the session has ended.
+  async function request(path, options = {}) {
+    const session = await current();
+    return session && asked(session, path, options);
+  }
+
+  // Whether the daemon answers with `session`'s proof now, while it is still the tab's.
+  async function proven(session) {
+    const answer = await asked(session, "/alive", { method: "POST" });
     const said = answer && answer.ok ? await answer.json().catch(() => null) : null;
-    if (!session || !said || said.proof !== session.proof) {
-      stop(STOPPED);
+    if (!said || said.proof !== session.proof || !still(session.n)) {
+      end(session.n, STOPPED);
       return false;
     }
     return true;
   }
 
-  // Sends a secret or a file, only once the daemon has just proved itself.
+  // Sends a secret or a file, only once the daemon has just proved itself to the same session.
   async function send(path, options) {
-    if (!(await proven())) {
+    const session = await current();
+    if (!session || !(await proven(session))) {
       return null;
     }
-    return request(path, options);
+    return asked(session, path, options);
   }
 
   return {
