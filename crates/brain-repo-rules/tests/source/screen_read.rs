@@ -73,9 +73,12 @@ const READS: &[&str] = &[
     "screencapture",
     "kAXStringForRangeParameterizedAttribute",
     "kAXAttributedStringForRangeParameterizedAttribute",
-    // AppleScript runs a page's own script by this word, and a page's script reads its text.
-    "javascript",
 ];
+
+/// What the platform's screen code, which alone speaks AppleScript, must not name either:
+/// AppleScript runs a page's own script by this word, and a page's script reads its text.
+/// `brain-screen` names `javascript:` addresses to drop them, so the word is free there.
+const PLATFORM_READS: &[&str] = &["javascript"];
 
 /// Whether `text` holds `name` as a whole identifier, not as part of a longer one.
 fn names(text: &str, name: &str) -> bool {
@@ -92,7 +95,8 @@ fn screen_reads(sources: &[Source]) -> Vec<String> {
         }
         // The `windows` crate spells a namespace in lower case and with `::`.
         let text = s.text.replace("::", ".").to_ascii_lowercase();
-        for name in READS {
+        let platform = s.path.starts_with(DIRS[0]).then_some(PLATFORM_READS);
+        for name in READS.iter().chain(platform.into_iter().flatten()) {
             if names(&text, &name.to_ascii_lowercase()) {
                 out.push(format!("{}: {name}", s.path));
             }
@@ -112,6 +116,14 @@ fn no_screen_code_reads_text_or_pixels() {
             let planted = src("any", &format!("{dir}planted.rs"), &format!("x({name});"));
             assert_eq!(screen_reads(&[planted]).len(), 1, "{dir} {name}");
         }
+    }
+    for name in PLATFORM_READS {
+        let planted = src(
+            "any",
+            &format!("{}planted.rs", DIRS[0]),
+            &format!("x({name});"),
+        );
+        assert_eq!(screen_reads(&[planted]).len(), 1, "{name}");
     }
     for harmless in [
         "ContextPattern",
@@ -278,4 +290,22 @@ fn mac_reads_of_text_or_pixels_are_caught() {
         );
         assert_eq!(screen_reads(&[planted]), Vec::<String>::new(), "{harmless}");
     }
+}
+
+#[test]
+fn a_javascript_address_is_named_freely_outside_the_platform() {
+    // The redaction drops a `javascript:` address by its scheme, and runs no script.
+    let scrub = src(
+        "brain-screen",
+        "crates/brain-screen/src/scrub/url.rs",
+        "for scheme in [\"data:\", \"javascript:\"] {",
+    );
+    assert_eq!(screen_reads(&[scrub]), Vec::<String>::new());
+    // The platform's screen code speaks AppleScript, where the word runs a page's script.
+    let platform = src(
+        "brain-platform",
+        "crates/brain-platform/src/screen/mac/x.rs",
+        "for scheme in [\"data:\", \"javascript:\"] {",
+    );
+    assert_eq!(screen_reads(&[platform]).len(), 1);
 }
