@@ -30,8 +30,8 @@ The spec's `## Container check` stands: a namespace in the existing `brain.db`, 
 Codebase care applies to every task. Values below are the spec's, by line.
 
 - Invariants are SQL CHECKs on `work_nodes`, not code paths (spec:131-135). Guard: test: `locked_without_owner_is_refused_by_the_database`, added in T3.
-- Every write is `UPDATE ... WHERE id = ? AND version = ?`; zero rows changed refuses with the node as it is (spec:177); storing a follow-up post id is the one write that bumps no version (spec:235). Every version checked is the caller's or one read inside the write's own transaction. Guard: test: `stale_version_write_is_refused_with_current_row`, added in T4.
-- A post clears a node only when room, author (compared exactly, as the post records it), time (whole seconds, after `since`) and a line beginning `answered work:<node id>` all match (spec:243). Guard: tests: `post_naming_another_node_clears_nothing`, `wrong_room_clears_nothing`, `a_question_naming_the_node_clears_nothing`, added in T6.
+- Every write is `UPDATE ... WHERE id = ? AND version = ?`; zero rows changed refuses with the node as it is (spec:177); storing a follow-up post id is the one write that bumps no version (spec:228). Every version checked is the caller's or one read inside the write's own transaction. Guard: test: `stale_version_write_is_refused_with_current_row`, added in T4.
+- A post clears a node only when room, author (compared exactly, as the post records it), time (whole seconds, after `since`) and a line beginning `answered work:<node id>` all match (spec:236). Guard: tests: `post_naming_another_node_clears_nothing`, `wrong_room_clears_nothing`, `a_question_naming_the_node_clears_nothing`, added in T6.
 - No write leaves an open node with a path of edges to a `done` node, or a `blocked` node on a `done` blocker (spec:175). Guard: tests: `done_with_an_open_node_leading_in_is_refused`, `undo_that_blocks_a_node_on_a_done_blocker_is_refused`, added in T4.
 - `extensions` is never read by the core (spec:179). Guard: test: `no_core_code_reads_extensions`, added in T3.
 - The words `repo`, `branch`, `pr`, `merge`, `deploy`, `commit` do not appear in `crates/brain-work/` schemas, enums or views (spec:179). Guard: test: `work_core_has_no_software_vocabulary`, added in T3, in `crates/brain-repo-rules`, with a planted-word case so it cannot pass on an empty scan.
@@ -69,7 +69,7 @@ none
 
 - Health, the view, tiers, the intake classifier: phases 1b to 3 of the spec.
 - Guarded verbs and requests: Phase 2 (PR 369's Q7).
-- A separate `work list` of all nodes: `work open` and `work show` cover phase 1a; `list` follows with the view (spec:233).
+- A separate `work list` of all nodes: `work open` and `work show` cover phase 1a; `list` follows with the view (spec:226).
 - An adapter for merges and file changes: those events reach the graph by `work done --evidence adapter:<name>:<ref>` calls until the push slice lands.
 - The outbox, requests and approver from PR 369: not part of the door slice (spec:89).
 - Stale rules and root cause in `show`: they come with the rules and health of 1b.
