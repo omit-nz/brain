@@ -88,10 +88,9 @@ pub fn notes(
     })
 }
 
-/// Why a memory left as it was may be the older one, and what the person can do about it.
-const OLDER_MEMORY: &str = "a memory that does not say when it last changed is dated by its export's latest \
-    conversation, so a newer one can look older; if this export's is the newer, delete the note \
-    and import again";
+/// Why a memory left as a later export wrote it may be the older one.
+const OLDER_MEMORY: &str = "when its file gives no date, a memory is dated by its export's latest \
+    conversation, so a newer one can look older";
 
 pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
     let conversations = made.conversations;
@@ -120,7 +119,7 @@ pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
             kinds.join(", ")
         ));
     }
-    for (heading, list, by_date) in [
+    for (heading, list, by_day) in [
         ("left as you changed them:", &o.kept, false),
         (
             "left as a later export wrote them; if this export is the newer, delete them and import again:",
@@ -128,9 +127,9 @@ pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
             true,
         ),
         (
-            "left as a dated export wrote them, this export gives no date:",
+            "left as a dated export wrote them, this export gives no date; if it is the newer, delete them and import again:",
             &o.undated,
-            true,
+            false,
         ),
         (
             "not copied, they look like they hold a key or password:",
@@ -141,7 +140,7 @@ pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
         if !list.is_empty() {
             lines.push(heading.into());
             lines.extend(list.iter().map(|p| {
-                if by_date && *p == memory {
+                if by_day && *p == memory {
                     format!("  {p} ({OLDER_MEMORY})")
                 } else {
                     format!("  {p}")
@@ -336,11 +335,12 @@ mod tests {
         let said = summary(Provider::Claude, &made, &out);
         assert!(
             said.contains(
-                "this export gives no date:\n  ai-history/claude/claude-export-memory.md"
+                "this export gives no date; if it is the newer, delete them and import again:\n  ai-history/claude/claude-export-memory.md"
             ),
             "{said}"
         );
-        assert!(said.contains("delete the note and import again"), "{said}");
+        // Nothing dated this memory, so nothing is said of how one is dated.
+        assert!(said.ends_with("claude-export-memory.md"), "{said}");
     }
 
     #[test]
@@ -430,10 +430,9 @@ mod tests {
         let second = notes(Provider::Claude, Some(second.path()), None, "me").unwrap();
         let out = write(vault.path(), &second.notes).unwrap();
         let said = summary(Provider::Claude, &second, &out);
-        let way_out = "delete the note and import again";
-        let lines: Vec<&str> = said.lines().filter(|l| l.contains(way_out)).collect();
-        assert_eq!(lines.len(), 1, "{said}");
-        assert!(lines[0].contains("claude-export-memory.md"), "{said}");
+        assert_eq!(said.matches("import again").count(), 1, "{said}");
+        let why = "claude-export-memory.md (when its file gives no date";
+        assert!(said.contains(why), "{said}");
 
         let note = vault
             .path()
