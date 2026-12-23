@@ -1439,6 +1439,62 @@ fn a_test_job_that_refetches_the_model_is_found() {
     assert!(caches_the_models_folder(&elsewhere).is_err());
 }
 
+const FETCH_MODELS: &str = r#"scripts/fetch-models.sh "$LL_MODELS_DIR""#;
+
+/// The test job stages bge-small after the cache is restored and before the first test runs, in a
+/// step that cannot be passed over. A restored cache is no proof it is there: one saved without it
+/// hits on every run, and then each test home downloads its own, where one reset fails the test.
+fn stages_the_model_before_the_tests(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let steps = docs[0]["jobs"]["test"]["steps"]
+        .as_vec()
+        .ok_or("test: no steps")?;
+    let staged = steps
+        .iter()
+        .position(|s| {
+            s["run"].as_str().map(str::trim) == Some(FETCH_MODELS)
+                && s["if"].is_badvalue()
+                && s["continue-on-error"].is_badvalue()
+        })
+        .ok_or("the test job does not stage the model")?;
+    let restored = steps
+        .iter()
+        .position(|s| s["with"]["path"].as_str() == Some(".model-cache"))
+        .ok_or("the test job restores no model cache")?;
+    let tested = steps
+        .iter()
+        .position(|s| {
+            s["run"]
+                .as_str()
+                .is_some_and(|r| r.contains("cargo nextest run"))
+        })
+        .ok_or("the test job runs no tests")?;
+    if restored < staged && staged < tested {
+        Ok(())
+    } else {
+        Err("the model is not staged between the cache and the tests".into())
+    }
+}
+
+#[test]
+fn the_test_job_stages_the_model_before_the_tests() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(stages_the_model_before_the_tests(&workflow), Ok(()));
+    let step = format!("        run: {FETCH_MODELS}\n");
+    assert!(workflow.contains(&step), "nothing to plant on");
+    let skipped = format!("        if: false\n{step}");
+    for planted in ["        run: true\n", skipped.as_str()] {
+        let planted = workflow.replace(&step, planted);
+        assert!(stages_the_model_before_the_tests(&planted).is_err());
+    }
+    let late = workflow.replace(&step, "        run: true\n").replace(
+        "      - run: cargo test --doc --workspace --locked\n",
+        &format!("      - run: {FETCH_MODELS}\n"),
+    );
+    assert!(late.contains(FETCH_MODELS), "nothing to plant on");
+    assert!(stages_the_model_before_the_tests(&late).is_err());
+}
+
 const SHIPPED_CHECK: &str = "cargo test --locked -p brain-repo-rules --test source -- --ignored --exact every_shipped_step_is_released";
 
 /// The build of every target runs the ignored check that each migration step it ships is pinned,

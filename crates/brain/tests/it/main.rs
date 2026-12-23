@@ -377,6 +377,16 @@ fn a_shared_models_folder_is_linked_into_a_home() {
     assert_eq!(fs::read(seeded.join("tokenizer.json")).unwrap(), b"tokens");
 }
 
+/// The script CI stages the model with fetches the revision ll-core reads: with another, every home
+/// finds the wrong bytes and downloads its own.
+#[test]
+fn the_staged_model_is_the_one_ll_core_reads() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fetch-models.sh");
+    let script = fs::read_to_string(script).unwrap();
+    let pinned = script.lines().find_map(|l| l.strip_prefix("revision="));
+    assert_eq!(pinned, Some(ll_core::models::bge_small::BGE_SMALL_REVISION));
+}
+
 #[test]
 fn a_cold_shared_models_folder_seeds_only_what_it_has() {
     let shared = tempfile::tempdir().unwrap();
