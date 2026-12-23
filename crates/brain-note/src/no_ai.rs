@@ -129,7 +129,7 @@ fn walk(text: &str) -> Result<bool, ScanError> {
 fn names_tag(value: &str) -> bool {
     value
         .split(|c: char| matches!(c, ',' | '/') || c.is_whitespace())
-        .any(|part| is_tag(part.trim_matches(|c| matches!(c, '"' | '\'' | '#' | '[' | ']'))))
+        .any(|part| is_tag(part.trim_matches(|c| matches!(c, '"' | '\'' | '#' | '[' | ']' | '_'))))
 }
 
 fn is_tag(word: &str) -> bool {

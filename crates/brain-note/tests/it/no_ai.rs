@@ -69,6 +69,24 @@ fn a_tag_in_underscore_emphasis_is_read() {
 }
 
 #[test]
+fn each_part_of_a_nested_tag_is_read_without_its_emphasis() {
+    for raw in [
+        "_#no-ai_/private\n",
+        "_#urgent_/_#no-ai_\n",
+        "---\ntitle: t\n# _#no-ai_\n---\nwords\n",
+    ] {
+        assert!(kept(raw), "{raw:?}");
+    }
+    for raw in [
+        "_#no-airline_/private\n",
+        "#urgent/#no-ai_r\n",
+        "---\ntitle: t\n# _#no-airline_\n---\nwords\n",
+    ] {
+        assert!(!kept(raw), "{raw:?}");
+    }
+}
+
+#[test]
 fn a_fence_ended_by_a_lone_carriage_return_keeps_a_note_from_ai() {
     for raw in [
         "---\rtags: [no-ai]\r---\rwords\r",
