@@ -2,7 +2,20 @@
 
 use std::ops::Range;
 
-use super::{SECRET, scan};
+use super::{SECRET, scan, starts_word};
+
+/// The top level media types (RFC 6838), which a `data:` page may give without a subtype.
+const MEDIA_TYPES: &[&str] = &[
+    "application",
+    "audio",
+    "font",
+    "image",
+    "message",
+    "model",
+    "multipart",
+    "text",
+    "video",
+];
 
 const URL_KEYWORDS: &[&str] = &[
     "reset", "magic", "verify", "invite", "callback", "oauth", "confirm", "token", "login",
@@ -12,21 +25,55 @@ const URL_KEYWORDS: &[&str] = &[
 /// before a segment that reads as a token, or after one that names a reset, login or invite. A
 /// `data:` or `javascript:` address is page content, not a place, so it keeps its scheme alone.
 pub fn scrub_url(url: &str) -> String {
+    let lower = url.trim_start().to_ascii_lowercase();
+    let bare = lower.trim_start_matches("view-source:");
     for scheme in ["data:", "javascript:"] {
-        if url
-            .get(..scheme.len())
-            .is_some_and(|s| s.eq_ignore_ascii_case(scheme))
-        {
+        if bare.starts_with(scheme) {
             return scheme.to_string();
         }
     }
-    let (scheme, rest) = url.find("://").map_or(("", url), |i| url.split_at(i + 3));
+    // Text before `://` that reads as a secret takes the address; a prefix with no path or query,
+    // or with userinfo, as in `admin:hunter2@db://x`, is the scheme, dropped through its last `@`
+    // and any byte a scheme or userinfo has no use for hides the address; the host is checked.
+    let (scheme, rest) = match url.find("://") {
+        Some(i) if !scan(&url[..i]).is_empty() => return SECRET.to_string(),
+        Some(i) if url[..i].contains('@') || !url[..i].contains(['/', '?', '#']) => {
+            if !url[..i]
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"+-._:@".contains(&c))
+            {
+                return SECRET.to_string();
+            }
+            let from = url[..i].rfind('@').map_or(0, |at| at + 1);
+            (&url[from..i + 3], &url[i + 3..])
+        }
+        _ => ("", url),
+    };
     let userinfo = userinfo_at(rest);
+    // Two `@`s with a `/`, `?` or `#` between them, or a `?` or `#` after a `/` before the `@`:
+    // a password, or a path and query, and no telling which.
+    let unsure = |at: usize| {
+        let before = &rest[..at];
+        before
+            .split_once('@')
+            .is_some_and(|(_, between)| between.contains(['/', '?', '#']))
+            || before
+                .find(['?', '#'])
+                .is_some_and(|q| before[..q].contains('/'))
+    };
+    if userinfo.is_some_and(unsure) {
+        return SECRET.to_string();
+    }
     let after = userinfo.map_or(rest, |at| &rest[at + 1..]);
     let (authority, tail) = after.split_at(after.find(['/', '?', '#']).unwrap_or(after.len()));
     let host = authority.rsplit('@').next().unwrap_or("");
     let checked = !scheme.is_empty() && (userinfo.is_some() || !authority.is_empty());
-    if checked && !clean_host(host) {
+    // Behind a scheme the digits after the last `:` are a port, not a value the host's name assigns.
+    let named = match host.rsplit_once(':') {
+        Some((name, port)) if checked && port.len() <= 5 && port.parse::<u16>().is_ok() => name,
+        _ => host,
+    };
+    if (checked && !clean_host(host)) || !scan(named).is_empty() {
         return SECRET.to_string();
     }
     let routed_by_query = userinfo.is_some_and(|at| rest[..at].contains(['?', '#']));
@@ -49,24 +96,41 @@ pub fn scrub_url(url: &str) -> String {
     format!("{scheme}{host}{}", segments[..keep].join("/"))
 }
 
-/// The `@` ending userinfo: the first `@` before any whitespace, when the run before it holds a
-/// `:`. An `@` opening a path segment after a clean host (`localhost:5173/@vite/client`) is not one.
+/// The `@` ending userinfo: the last `@` before any whitespace, when the run before the first
+/// holds a `:`, since a password may hold an `@`. An `@` opening a path segment after a clean
+/// host (`localhost:5173/@vite/client`) is not one.
 fn userinfo_at(rest: &str) -> Option<usize> {
     let run = &rest[..rest.find(char::is_whitespace).unwrap_or(rest.len())];
-    run.find('@').filter(|&at| {
-        let before = &run[..at];
-        let first_slash = before.find('/').unwrap_or(before.len());
-        let path_at = before.ends_with('/')
-            && clean_host(&before[..first_slash])
-            && !before[first_slash..].contains(['"', '\'', '<', '>']);
-        before.contains(':') && !path_at
-    })
+    run.find('@')
+        .filter(|&at| {
+            let before = &run[..at];
+            let first_slash = before.find('/').unwrap_or(before.len());
+            let path_at = before.ends_with('/')
+                && clean_host(&before[..first_slash])
+                && !before[first_slash..].contains(['"', '\'', '<', '>']);
+            before.contains(':') && !path_at
+        })
+        .and_then(|_| run.rfind('@'))
 }
 
 fn clean_host(host: &str) -> bool {
     let digits = |p: &str| p.chars().all(|c| c.is_ascii_digit());
-    if host.starts_with('[') {
-        return host.ends_with(']') || host.rsplit_once("]:").is_some_and(|(_, p)| digits(p));
+    // Brackets hold an IPv6 address, with a zone, and a port after them if any.
+    if let Some(bracketed) = host.strip_prefix('[') {
+        return bracketed.split_once(']').is_some_and(|(ip, port)| {
+            // A zone is a name of letters, digits and `.-_`; the host's scan reads it for a secret.
+            let (ip, zone) = ip.split_once('%').unwrap_or((ip, "a"));
+            let zone_ok = zone
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c));
+            ip.parse::<std::net::Ipv6Addr>().is_ok()
+                && !zone.is_empty()
+                && zone_ok
+                && (port.is_empty()
+                    || port
+                        .strip_prefix(':')
+                        .is_some_and(|p| !p.is_empty() && digits(p)))
+        });
     }
     let (name, port) = host.rsplit_once(':').unwrap_or((host, "0"));
     !name.is_empty()
@@ -82,11 +146,10 @@ fn cut_keeping(segment: &str) -> Option<usize> {
     let keyword = segment
         .split(['-', '_'])
         .any(|w| URL_KEYWORDS.iter().any(|k| w.eq_ignore_ascii_case(k)));
-    if keyword {
-        Some(1)
-    } else {
-        (!scan(segment).is_empty()).then_some(0)
+    if !scan(segment).is_empty() {
+        return Some(0);
     }
+    keyword.then_some(1)
 }
 
 fn url_stop(s: &str, from: usize) -> usize {
@@ -98,21 +161,78 @@ fn url_stop(s: &str, from: usize) -> usize {
 pub(super) fn find_urls(s: &str) -> Vec<Range<usize>> {
     let mut urls = Vec::new();
     let mut at = 0;
+    let scheme_char = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
     while let Some(i) = s[at..].find("://") {
         let sep = at + i;
-        let start = s[..sep]
-            .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || "+-.".contains(c))
-            .len();
+        let start = s[..sep].trim_end_matches(scheme_char).len();
         let host = sep + 3 + userinfo_at(&s[sep + 3..]).map_or(0, |k| k + 1);
         let stop = url_stop(s, host);
+        // Userinfo right before an address is left to it, which takes it as glued, so a value
+        // named before still reads past that address. A `://` with no name after it is none.
+        let userinfo = host > sep + 3
+            && !s[host..stop]
+                .trim_start_matches(scheme_char)
+                .strip_prefix("://")
+                .is_some_and(|name| name.contains(char::is_alphanumeric));
         at = stop;
-        let end = start
-            + s[start..stop]
-                .trim_end_matches(|c| ".,;:!?)]}".contains(c))
-                .len();
-        if start < sep && end > sep + 3 {
+        // Trailing punctuation is the sentence's, and a `]` is the address's only when it closes
+        // a `[` in it, as a bracketed IPv6 host does.
+        let mut url = &s[start..stop];
+        while let Some(c) = url.chars().next_back() {
+            let stray = c == ']' && url.matches(']').count() > url.matches('[').count();
+            if !(stray || ".,;:!?)}”’".contains(c)) {
+                break;
+            }
+            url = &url[..url.len() - c.len_utf8()];
+        }
+        let end = start + url.len();
+        // A `://` that is no address is read past, not the token it is in; userinfo can make one.
+        if (start < sep || s[..sep].ends_with('@') || userinfo) && end > sep + 3 {
             urls.push(start..end);
+        } else {
+            at = sep + 3;
+        }
+    }
+    // A page written into its address has spaces in it, so it runs to the end of its line.
+    let lower = s.to_ascii_lowercase();
+    for scheme in ["data:", "javascript:"] {
+        for (i, m) in lower.match_indices(scheme) {
+            let line_end = s[i..].find('\n').map_or(s.len(), |k| i + k);
+            let rest = &s[i + m.len()..line_end];
+            let word = rest.split(char::is_whitespace).next().unwrap_or("");
+            // Script glued to its scheme reads as one by a call, a statement or an assignment on
+            // its line, or a property in its first word, and a data: page may start after a space.
+            // Both err toward hiding, `JavaScript:The Good Parts (2nd edition)` and `Raw data:
+            // video, 2024 totals` go; script after a space or a quote is kept. Accepted costs.
+            let page = if scheme == "data:" {
+                data_shaped(rest.trim_start())
+            } else {
+                !word.is_empty() && (rest.contains(['(', ';', '=']) || word.contains('.'))
+            };
+            if page && starts_word(s.as_bytes(), i) {
+                urls.push(i..line_end);
+            }
         }
     }
     urls
+}
+
+/// Whether the line after `data:` reads as a page: a media type such as `text/plain`, then any
+/// `;` parameters, a space allowed after each `;`, then the `,` before the data; or the `,` alone.
+fn data_shaped(line: &str) -> bool {
+    let Some((head, _)) = line.split_once(',') else {
+        return false;
+    };
+    let mut parts = head.split(';');
+    let media = parts.next().unwrap_or("").to_ascii_lowercase();
+    let parameters: Vec<&str> = parts.map(str::trim_start).collect();
+    if media.contains(char::is_whitespace)
+        || parameters.iter().any(|p| p.contains(char::is_whitespace))
+    {
+        return false;
+    }
+    media.is_empty()
+        || media.contains('/')
+        || MEDIA_TYPES.contains(&media.as_str())
+        || parameters.iter().any(|p| p.eq_ignore_ascii_case("base64"))
 }
