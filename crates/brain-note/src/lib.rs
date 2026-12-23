@@ -28,5 +28,5 @@ pub use note::{Kind, Lines, Note, owner, rel_key};
 pub use prose::{prose, prose_lines};
 pub use vault::{
     COPY_OF, Entry, INBOX, Layout, MAX_NOTE_BYTES, POSTED, SLIP_OF, Skip, Vault, Walk, is_post,
-    is_room_copy, under, under_with,
+    is_room_copy, posted_at, under, under_with,
 };

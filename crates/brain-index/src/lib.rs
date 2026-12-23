@@ -36,7 +36,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use brain_note::{Kind, is_post};
+use brain_note::{Kind, is_post, posted_at};
 use rusqlite::{Connection, OptionalExtension};
 
 pub use embed::{Embedded, HashEmbedder, TokenCount};
@@ -422,7 +422,7 @@ impl Index {
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
             let path: String = r.get(1)?;
-            if is_post(Path::new(&path)) || in_a_room(&path) {
+            if is_post(Path::new(&path)) || is_post_in_any_case(&path) {
                 continue;
             }
             out.push(Listed {
@@ -571,15 +571,18 @@ pub struct Noted {
     pub frontmatter_id: Option<uuid::Uuid>,
 }
 
-/// Whether `path` is where a post sits, `rooms/<room>/<file>`, in any case: on a disk that ignores
-/// case, brain's posts land in a `Rooms` folder the person already has, under its spelling. What
-/// else that folder holds is theirs.
-fn in_a_room(path: &str) -> bool {
-    let mut parts = path.split('/');
-    parts
-        .next()
-        .is_some_and(|p| p.eq_ignore_ascii_case("rooms"))
-        && parts.count() == 2
+/// Whether `path` is `rooms/<room>/<file>` with "rooms" in any ASCII case and a file name brain
+/// gives a post, `<time>-<words>`. On a disk that ignores case, brain's posts land in a `Rooms`
+/// folder the person already has, under its spelling. Only those are left out: any other name in
+/// that folder, at any depth, is the person's own note.
+fn is_post_in_any_case(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    let [rooms, _, file] = parts[..] else {
+        return false;
+    };
+    rooms.eq_ignore_ascii_case("rooms")
+        && posted_at(file).is_some()
+        && file.as_bytes().get(16) == Some(&b'-')
 }
 
 /// A note as a list of notes names it.

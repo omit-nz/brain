@@ -271,6 +271,37 @@ fn a_folder_called_rooms_with_a_capital_is_listed() {
     assert_eq!(listed(&h, &["--folder", "Rooms"]), ["Rooms/kitchen.md"]);
 }
 
+#[test]
+fn a_note_one_folder_down_in_a_folder_called_rooms_is_listed() {
+    let h = indexed(&[
+        ("Rooms/kitchen/plan.md", &note("2026-12-01", "# Plan")),
+        // A time alone is no post's name.
+        (
+            "Rooms/kitchen/20261201T080000Z.md",
+            &note("2026-10-01", "# Timed"),
+        ),
+    ]);
+    assert_eq!(
+        listed(&h, &["--folder", "Rooms"]),
+        ["Rooms/kitchen/plan.md", "Rooms/kitchen/20261201T080000Z.md"]
+    );
+}
+
+#[test]
+fn a_note_one_folder_down_in_a_folder_called_rooms_marks_the_one_it_supersedes() {
+    let h = indexed(&[
+        ("old.md", &note("2026-11-01", "# Old")),
+        (
+            "Rooms/kitchen/plan.md",
+            "---\ndate: 2026-12-01\nsupersedes: old\n---\n# Plan\n",
+        ),
+    ]);
+    let (said, _) = tool(&h, json!({}));
+    let old = line_of(&said, "old.md");
+    let mark = " overtaken_by=\"Rooms/kitchen/plan.md\" />";
+    assert!(old.ends_with(mark), "{said}");
+}
+
 /// Where a disk that ignores case puts brain's posts when the person has a `Rooms` folder.
 #[test]
 fn a_post_under_a_folder_called_rooms_with_a_capital_is_not_listed() {

@@ -41,6 +41,18 @@ pub fn is_post(rel: &Path) -> bool {
     rel.starts_with("rooms")
 }
 
+/// When a post named `20261126T080000Z-...` was posted.
+pub fn posted_at(file: &str) -> Option<jiff::Timestamp> {
+    let t = file.get(..16)?;
+    let zoned = jiff::fmt::strtime::parse("%Y%m%dT%H%M%SZ", t)
+        .ok()?
+        .to_datetime()
+        .ok()?
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .ok()?;
+    Some(zoned.timestamp())
+}
+
 /// Whether the file at `rel` is a room post brain wrote again from another: a copy to the room
 /// its addressee reads, or a reminder of an ask nobody has answered.
 pub fn is_room_copy(rel: &Path, raw: &str) -> bool {
