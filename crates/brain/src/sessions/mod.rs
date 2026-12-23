@@ -442,7 +442,7 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
                 plural(removed.exchanges, "exchange"),
                 memory_said(dirs, &folder, &store.skipped()?)?
             );
-            with_log_kept(said, removed.log_kept)
+            finished(said, &removed)?
         }
         TranscriptsAction::Unskip { folder } => {
             for folder in spellings(&folder)? {
@@ -461,7 +461,7 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
                         "what agents said is no longer read; {} dropped.",
                         plural(removed.exchanges, "exchange")
                     );
-                    with_log_kept(said, removed.log_kept)
+                    finished(said, &removed)?
                 }
             }
         }
@@ -574,6 +574,20 @@ fn with_log_kept(said: String, log_kept: bool) -> String {
     }
 }
 
+/// What is said of a change after which a kept file may still hold what it took.
+fn unfinished(why: &str) -> String {
+    format!("a kept file may still hold the words, and brain tries again at its next pass ({why}).")
+}
+
+/// `said` of a change that dropped words, an error when a kept file could not be scrubbed.
+fn finished(said: String, removed: &Removed) -> anyhow::Result<String> {
+    let said = with_log_kept(said, removed.log_kept);
+    if let Some(why) = &removed.unscrubbed {
+        bail!("{said}\nnot finished: {}", unfinished(why));
+    }
+    Ok(said)
+}
+
 fn delete(
     dirs: &Dirs,
     store: &mut Sessions,
@@ -632,8 +646,15 @@ fn delete(
             format!("session:{}", escape(&id))
         })
         .collect();
-    brain_reflex::purge(&dirs.data, &named.into_iter().collect::<Vec<_>>())
-        .context("deleted, but the calls that named it could not be purged from the traces")?;
+    brain_reflex::purge(&dirs.data, &named.into_iter().collect::<Vec<_>>()).with_context(|| {
+        let done = match &all.unscrubbed {
+            None => "deleted".into(),
+            Some(why) => {
+                format!("the delete is not finished: a kept file may still hold the words ({why})")
+            }
+        };
+        format!("{done}, but the calls that named it could not be purged from the traces")
+    })?;
     // What a hook kept for a session that is gone: that it runs, what it follows, what it staged.
     for id in all.sessions.iter().chain(&args.session) {
         crate::push::remove_session_files(&dirs.data, id);
@@ -645,8 +666,8 @@ fn delete(
     let done = match &all.unscrubbed {
         None => format!("deleted {size}; it is not read again."),
         Some(why) => format!(
-            "the delete is not finished: a kept file may still hold the words, and brain tries \
-             again at its next pass ({why}). What was named is not read again."
+            "the delete of {size} is not finished: {} What was named is not read again.",
+            unfinished(why)
         ),
     };
     let mut lines = vec![done, STAYS.into()];
@@ -770,10 +791,10 @@ pub fn choose(
     if let Some(days) = choices.days {
         store.set_days(days)?;
     }
-    let mut log_kept = false;
+    let mut dropped = Removed::default();
     let mut named = Vec::new();
     for folder in &choices.leave_out {
-        log_kept |= leave_out(&mut store, folder)?.log_kept;
+        add_dropped(&mut dropped, leave_out(&mut store, folder)?);
         named.extend(spellings(folder)?);
     }
     let taken = followed
@@ -783,7 +804,7 @@ pub fn choose(
     match choices.agents {
         // Ticked already: nothing new to read the files again for.
         Some(cli::Switch::On) if store.settings()?.agents => {}
-        Some(switch) => log_kept |= switch_agents(&mut store, switch)?.log_kept,
+        Some(switch) => add_dropped(&mut dropped, switch_agents(&mut store, switch)?),
         None => {}
     }
     match choices.switch {
@@ -794,7 +815,7 @@ pub fn choose(
     let settings = store.settings()?;
     if settings.switch != Some(Switch::On) {
         let said = "Past sessions: not read; `brain transcripts on` reads them.";
-        return Ok(with_log_kept(format!("{said}{taken}"), log_kept));
+        return Ok(noted(format!("{said}{taken}"), &dropped));
     }
     let mut line = format!(
         "Past sessions: the last {} days are read, newest first, while brain's daemon runs. \
@@ -808,16 +829,27 @@ pub fn choose(
         ));
     }
     line.push_str(&taken);
-    Ok(with_log_kept(line, log_kept))
+    Ok(noted(line, &dropped))
+}
+
+/// `finished` for a run that goes on to other things: it is said, not failed.
+fn noted(said: String, removed: &Removed) -> String {
+    finished(said, removed).unwrap_or_else(|e| e.to_string())
+}
+
+/// Adds what a later change dropped to what earlier ones did. Each scrubs every kept file again,
+/// so the latest says what is left undone.
+fn add_dropped(all: &mut Removed, later: Removed) {
+    all.exchanges += later.exchanges;
+    all.log_kept |= later.log_kept;
+    all.unscrubbed = later.unscrubbed;
 }
 
 /// Leaves `folder` out under each of its spellings, and says what that dropped.
 fn leave_out(store: &mut Sessions, folder: &Path) -> anyhow::Result<Removed> {
     let mut all = Removed::default();
     for folder in spellings(folder)? {
-        let removed = store.skip(&folder)?;
-        all.exchanges += removed.exchanges;
-        all.log_kept |= removed.log_kept;
+        add_dropped(&mut all, store.skip(&folder)?);
     }
     Ok(all)
 }
@@ -832,8 +864,11 @@ fn switch_agents(store: &mut Sessions, switch: cli::Switch) -> anyhow::Result<Re
             Ok(Removed::default())
         }
         cli::Switch::Off => {
-            store.set_agents(false)?;
-            store.drop_agents()
+            let unscrubbed = store.set_agents(false)?.unscrubbed;
+            Ok(Removed {
+                unscrubbed,
+                ..store.drop_agents()?
+            })
         }
     }
 }

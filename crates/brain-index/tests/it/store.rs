@@ -3093,10 +3093,9 @@ fn scrub_skips_symlinks_inside_legacy_archive_and_copies() {
 
     for data in [data.path(), linked_archive.path()] {
         assert_eq!(targets(data), Vec::<(String, bool)>::new());
-        assert_eq!(
-            scrub::confirmed_words(data, &[target]).unwrap(),
-            scrub::ScrubOutcome::default()
-        );
+        // What a link leads to is not looked at, so the scrub says it is not done.
+        let why = scrub::confirmed_words(data, &[target]).unwrap_err();
+        assert!(why.to_string().contains("is a link"), "{why}");
     }
     assert!(matches!(
         db::open_plain_for_scrub(&legacy.join("linked.db")).unwrap(),

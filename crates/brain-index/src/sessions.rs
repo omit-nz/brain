@@ -401,9 +401,8 @@ impl Sessions {
         set_meta(&self.truth, "days", &days.clamp(least, most).to_string())
     }
 
-    pub fn set_agents(&mut self, agents: bool) -> anyhow::Result<()> {
-        self.fence(|tx| set_meta(tx, "agents", flag(agents)))?;
-        Ok(())
+    pub fn set_agents(&mut self, agents: bool) -> anyhow::Result<Removed> {
+        self.fence(|tx| set_meta(tx, "agents", flag(agents)))
     }
 
     /// Every change to what keeps a session from being read. `brain.db`'s write lock is had
@@ -738,7 +737,20 @@ impl Sessions {
 
     /// What `delete` would take, taking nothing.
     pub fn preview(&self, which: &Which, gone: &BTreeSet<String>) -> anyhow::Result<Deleted> {
-        Ok(matching(&self.conn, which, gone)?.1)
+        Ok(self.named(which, gone)?.1)
+    }
+
+    /// What a delete of `which` refuses and takes, over the live store and the kept ones. `gone`
+    /// is as for `delete`.
+    fn named(
+        &self,
+        which: &Which,
+        gone: &BTreeSet<String>,
+    ) -> anyhow::Result<(BTreeSet<String>, Deleted)> {
+        let mut said = Vec::new();
+        said_in(&self.conn, "session_", &mut said)?;
+        kept_said(&self.data, &mut said)?;
+        taking(which, gone, said)
     }
 
     /// Takes what `which` names out of the store, and keeps it from being read again, whether or
@@ -750,20 +762,9 @@ impl Sessions {
         gone: &BTreeSet<String>,
         now: Timestamp,
     ) -> anyhow::Result<Deleted> {
-        let (ids, mut deleted) = matching(&self.conn, which, gone)?;
-        let mut records = gone.clone();
-        let mut held = self
-            .conn
-            .prepare("SELECT record FROM session_records WHERE exchange = ?1")?;
-        for id in ids {
-            for record in held.query_map([id], |r| r.get(0))? {
-                records.insert(record?);
-            }
-        }
-        drop(held);
         // A copy held only in a kept store is refused and scrubbed by its records too, so one
         // that cannot be read refuses the delete before anything is taken.
-        kept_records(&self.data, which, &mut records)?;
+        let (records, mut deleted) = self.named(which, gone)?;
         let made = now.as_millisecond();
         let removed = self.fence(|tx| {
             refuse_records(tx, &records, made)?;
@@ -904,7 +905,9 @@ fn scrub_kept(data: &Path, truth: &Connection) -> anyhow::Result<()> {
     if refusals.none(truth)? {
         return Ok(());
     }
-    scrub::in_every_target(data, |conn| {
+    let words = PREFIXES.map(|prefix| format!("{prefix}exchanges"));
+    let words = words.each_ref().map(String::as_str);
+    scrub::in_targets_of(data, scrub::SESSIONS, &words, |conn| {
         let mut removed = 0;
         for prefix in PREFIXES {
             if db::has_table(conn, &format!("{prefix}exchanges"))? {
@@ -926,26 +929,26 @@ pub(crate) fn take_out(
     Ok(Refusals::load(truth, Timestamp::MIN)?.take_out(conn, truth, prefix)?)
 }
 
-/// Adds to `records` those of every exchange `which` names in the kept stores, reading only. A
-/// store or folder that cannot be read is the error: what it holds of what is named is unknown.
-fn kept_records(data: &Path, which: &Which, records: &mut BTreeSet<String>) -> anyhow::Result<()> {
+/// Adds to `said` what the kept stores hold, reading only. A store or folder that cannot be read
+/// is the error: what it holds of what is named is unknown.
+fn kept_said(data: &Path, said: &mut Vec<Said>) -> anyhow::Result<()> {
     let paths = scrub::kept_sessions(data).context(
-        "nothing was deleted: a folder that may hold the words cannot be listed. Make it \
-         readable, then run this again",
+        "nothing was deleted: brain cannot look at all that may hold the words. Fix what \
+         follows, then run this again",
     )?;
     for path in paths {
-        read_records(&path, which, records).map_err(|e| {
+        read_store(&path, said).map_err(|e| {
             let step = if fixable(&e) {
                 "Make it readable and writable"
             } else {
                 "Remove that file, and any beside it named the same with -wal, -shm or -journal"
             };
-            let said = format!(
+            let why = format!(
                 "nothing was deleted: {} may still hold the words, and brain cannot take them \
                  out of it. {step}, then run this again",
                 path.display()
             );
-            e.context(said)
+            e.context(why)
         })?;
     }
     Ok(())
@@ -976,8 +979,8 @@ fn fixable(error: &anyhow::Error) -> bool {
     })
 }
 
-/// `kept_records` of the one store at `path`.
-fn read_records(path: &Path, which: &Which, records: &mut BTreeSet<String>) -> anyhow::Result<()> {
+/// `kept_said` of the one store at `path`.
+fn read_store(path: &Path, said: &mut Vec<Said>) -> anyhow::Result<()> {
     // The scrub writes to the store and its logs. Tried before SQLite sees them: it gives the
     // files it makes to read a store that store's own mode, and they outlast a change of it.
     for end in ["", "-wal", "-shm"] {
@@ -1000,21 +1003,93 @@ fn read_records(path: &Path, which: &Which, records: &mut BTreeSet<String>) -> a
             continue;
         }
         conn.prepare(&format!("SELECT session FROM {prefix}titles"))?;
-        let mut st = conn.prepare(&format!(
-            "SELECT r.record, e.cwd, e.at, e.until,
-                    EXISTS (SELECT 1 FROM {prefix}seen s
-                            WHERE s.exchange = e.id AND s.session = ?1)
-             FROM {prefix}exchanges e JOIN {prefix}records r ON r.exchange = e.id"
-        ))?;
-        let mut rows = st.query([which.session()])?;
-        while let Some(row) = rows.next()? {
-            let cwd: Option<String> = row.get(1)?;
-            if which.names(cwd.as_deref(), row.get(2)?, row.get(3)?, row.get(4)?)? {
-                records.insert(row.get(0)?);
-            }
-        }
+        said_in(&conn, prefix, said)?;
     }
     Ok(())
+}
+
+/// What a store holds of one exchange that says whether a delete takes it.
+struct Said {
+    uuid: String,
+    session: String,
+    /// Every session it was seen under.
+    seen: Vec<String>,
+    cwd: Option<String>,
+    at: i64,
+    until: i64,
+    records: Vec<String>,
+}
+
+/// Adds to `said` every exchange of the word tables of `conn` whose names start `prefix`.
+fn said_in(conn: &Connection, prefix: &str, said: &mut Vec<Said>) -> anyhow::Result<()> {
+    let mut st = conn.prepare(&format!(
+        "SELECT id, uuid, session, cwd, at, until FROM {prefix}exchanges"
+    ))?;
+    let mut seen = conn.prepare(&format!(
+        "SELECT session FROM {prefix}seen WHERE exchange = ?1"
+    ))?;
+    let mut records = conn.prepare(&format!(
+        "SELECT record FROM {prefix}records WHERE exchange = ?1"
+    ))?;
+    let mut rows = st.query([])?;
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+        said.push(Said {
+            uuid: row.get(1)?,
+            session: row.get(2)?,
+            cwd: row.get(3)?,
+            at: row.get(4)?,
+            until: row.get(5)?,
+            seen: seen
+                .query_map([id], |r| r.get(0))?
+                .collect::<Result<_, _>>()?,
+            records: records
+                .query_map([id], |r| r.get(0))?
+                .collect::<Result<_, _>>()?,
+        });
+    }
+    Ok(())
+}
+
+/// The records a delete of `which` refuses, and what taking them comes to. An exchange holding
+/// a refused record goes too and brings its own, until no copy is left that could be read again.
+fn taking(
+    which: &Which,
+    gone: &BTreeSet<String>,
+    mut said: Vec<Said>,
+) -> anyhow::Result<(BTreeSet<String>, Deleted)> {
+    let mut records = gone.clone();
+    let mut out = Deleted::default();
+    let (mut sessions, mut counted) = (BTreeSet::new(), BTreeSet::new());
+    loop {
+        let before = said.len();
+        let mut left = Vec::new();
+        for one in said {
+            let seen = one.seen.iter().any(|s| s == which.session());
+            if !which.names(one.cwd.as_deref(), one.at, one.until, seen)?
+                && !one.records.iter().any(|r| records.contains(r))
+            {
+                left.push(one);
+                continue;
+            }
+            records.extend(one.records);
+            // Every session it was said in, so a copy's delete names the one it copied.
+            sessions.insert(one.session);
+            sessions.extend(one.seen);
+            // Another store's copy of it is the same exchange.
+            if counted.insert(one.uuid) {
+                let folder = one.cwd.unwrap_or_else(|| "(no folder)".into());
+                *out.by_folder.entry(folder).or_insert(0) += 1;
+            }
+        }
+        said = left;
+        if said.len() == before {
+            break;
+        }
+    }
+    out.exchanges = counted.len();
+    out.sessions = sessions.into_iter().collect();
+    Ok((records, out))
 }
 
 /// The word tables of `cache.db`, each before those that refer to it.
@@ -1697,68 +1772,6 @@ fn refuse_records(conn: &Connection, records: &BTreeSet<String>, made: i64) -> a
         st.execute(params![record, made])?;
     }
     Ok(())
-}
-
-/// The exchanges holding any of `records`.
-fn holding(conn: &Connection, records: &BTreeSet<String>) -> anyhow::Result<BTreeSet<i64>> {
-    let mut out = BTreeSet::new();
-    if records.is_empty() {
-        return Ok(out);
-    }
-    let mut st = conn.prepare("SELECT exchange, record FROM session_records")?;
-    let mut rows = st.query([])?;
-    while let Some(row) = rows.next()? {
-        if records.contains(&row.get::<_, String>(1)?) {
-            out.insert(row.get(0)?);
-        }
-    }
-    Ok(out)
-}
-
-/// The ids of the exchanges `which` and `gone` name, and what taking them would come to.
-fn matching(
-    conn: &Connection,
-    which: &Which,
-    gone: &BTreeSet<String>,
-) -> anyhow::Result<(Vec<i64>, Deleted)> {
-    let copied = holding(conn, gone)?;
-    let mut st = conn.prepare(
-        "SELECT id, session, cwd, at, until,
-                EXISTS (SELECT 1 FROM session_seen s
-                        WHERE s.exchange = e.id AND s.session = ?1)
-         FROM session_exchanges e",
-    )?;
-    let rows = st.query_map([which.session()], |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, Option<String>>(2)?,
-            r.get::<_, i64>(3)?,
-            r.get::<_, i64>(4)?,
-            r.get::<_, bool>(5)?,
-        ))
-    })?;
-    let mut ids = Vec::new();
-    let mut out = Deleted::default();
-    let mut sessions = BTreeSet::new();
-    for row in rows {
-        let (id, session, cwd, at, until, seen) = row?;
-        if which.names(cwd.as_deref(), at, until, seen)? || copied.contains(&id) {
-            ids.push(id);
-            sessions.insert(session);
-            // Every session it was said in, so a copy's delete names the one it copied.
-            let mut under =
-                conn.prepare_cached("SELECT session FROM session_seen WHERE exchange = ?1")?;
-            for seen in under.query_map([id], |r| r.get(0))? {
-                sessions.insert(seen?);
-            }
-            let folder = cwd.unwrap_or_else(|| "(no folder)".into());
-            *out.by_folder.entry(folder).or_insert(0) += 1;
-        }
-    }
-    out.exchanges = ids.len();
-    out.sessions = sessions.into_iter().collect();
-    Ok((ids, out))
 }
 
 fn ids(conn: &Connection, sql: &str, args: [i64; 1]) -> anyhow::Result<Vec<i64>> {

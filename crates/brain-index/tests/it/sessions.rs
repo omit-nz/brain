@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -1674,6 +1674,339 @@ fn a_delete_is_not_reported_done_while_a_kept_store_cannot_be_scrubbed() {
     // The next pass.
     t.s.reconcile().unwrap();
     assert_eq!(count(&t.path(), place, held), 0);
+}
+
+/// A folder the scrub cannot list may hold a store, so the pass is not complete and is tried again.
+#[cfg(unix)]
+#[test]
+fn a_scrub_that_cannot_list_a_folder_is_not_complete() {
+    let mut t = Store::new();
+    let place = "legacy-pre-brain-db/older/transcripts.db.1";
+    old_store(&t.path().join(place));
+    let older = t.path().join("legacy-pre-brain-db/older");
+    let _shut = Shut::new(&older, 0o000);
+    if fs::read_dir(&older).is_ok() {
+        println!("skipped: run as root, so no folder is unlistable");
+        return;
+    }
+
+    let removed = t.s.skip(Path::new("/work/kiln")).unwrap();
+
+    let why = removed.unscrubbed.expect("reported as done");
+    assert!(why.contains("older"), "{why}");
+    assert!(why.contains("make it readable"), "{why}");
+    assert!(!mirror_complete(&t.path()), "marked complete");
+    drop(_shut);
+    t.s.reconcile().unwrap();
+    assert_eq!(count(&t.path(), place, "SELECT count(*) FROM exchanges"), 0);
+    assert!(mirror_complete(&t.path()));
+}
+
+/// The copies of `brain.db` hold other records, whose scrub cannot be done without them.
+#[cfg(unix)]
+#[test]
+fn a_scrub_of_every_copy_says_it_could_not_list_the_copies() {
+    let t = Store::new();
+    let copies = t.path().join(files::BRAIN_COPIES);
+    fs::create_dir_all(&copies).unwrap();
+    let _shut = Shut::new(&copies, 0o000);
+    if fs::read_dir(&copies).is_ok() {
+        println!("skipped: run as root, so no folder is unlistable");
+        return;
+    }
+
+    let why = brain_index::scrub::in_every_target(&t.path(), &[], |_| Ok(0))
+        .expect_err("reported as done");
+
+    assert!(why.to_string().contains(files::BRAIN_COPIES), "{why}");
+}
+
+/// No link is followed, so a kept store behind one is neither read nor scrubbed.
+#[cfg(unix)]
+#[test]
+fn a_delete_is_refused_while_a_kept_store_is_behind_a_link() {
+    for linked in [
+        ASIDE,
+        "legacy-pre-brain-db/transcripts.db.1",
+        "legacy-pre-brain-db/older",
+        "legacy-pre-brain-db",
+    ] {
+        let mut t = Store::new();
+        t.take("c.jsonl", vec![ex("u2", "s1", 21, "firing log")]);
+        let path = t.path().join(linked);
+        let outside = tempfile::tempdir().unwrap();
+        let moved = outside.path().join("moved");
+        if linked.ends_with(".db") || linked.ends_with(".1") {
+            old_store(&moved);
+        } else {
+            old_store(&moved.join("transcripts.db.2"));
+        }
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&moved, &path).unwrap();
+
+        let refused = format!("{:#}", delete_s1(&mut t.s).expect_err(linked));
+
+        assert!(refused.contains("nothing was deleted"), "{refused}");
+        assert!(
+            refused.contains(&format!("{linked} is a link")),
+            "{refused}"
+        );
+        assert!(t.s.deleted_sessions().unwrap().is_empty(), "{linked}");
+        // The scrub after another change passes it over too, and says so.
+        let removed = t.s.skip(Path::new("/work/shed")).unwrap();
+        let why = removed.unscrubbed.expect(linked);
+        assert!(why.contains(&format!("{linked} is a link")), "{why}");
+
+        fs::remove_file(&path).unwrap();
+        fs::rename(&moved, &path).unwrap();
+        delete_s1(&mut t.s).expect(linked);
+        assert_refused_elsewhere(&mut t, "u9");
+    }
+}
+
+/// A record any copy of a deleted exchange holds is refused, however far the copies reach.
+#[test]
+fn a_delete_refuses_every_record_a_kept_copy_shares() {
+    let copy = |uuid: &str, session: &str, records: [&str; 2]| {
+        let mut e = ex(uuid, session, 20, "glaze shelf");
+        e.records = records.map(String::from).to_vec();
+        e
+    };
+    // Named by the session's file, or by a match in the live store.
+    for live in [false, true] {
+        let mut t = Store::new();
+        t.take("fork.jsonl", vec![copy("u1", "s2", ["u1", "a2"])]);
+        t.s.set_aside(&t.path().join(ASIDE)).unwrap();
+        t.s.set_switch(Switch::On).unwrap();
+        // The live store, read first, holds a copy of the copy.
+        t.take("other.jsonl", vec![copy("a2", "s3", ["a2", "a3"])]);
+        let mut gone = BTreeSet::new();
+        if live {
+            t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+        } else {
+            gone.insert("u1".to_string());
+        }
+
+        let which = Which::Session("s1".into());
+        t.s.delete(&which, &gone, at(28)).unwrap();
+
+        for record in ["a2", "a3"] {
+            let again = t.take("b.jsonl", vec![ex(record, "s4", 20, "glaze shelf")]);
+            let refused = Taken::Read {
+                stored: 0,
+                refused: 1,
+            };
+            assert_eq!(again, refused, "{record}, live {live}");
+        }
+    }
+}
+
+/// What only a kept store holds is counted, by the preview as by the delete, and an exchange
+/// held twice once.
+#[test]
+fn a_preview_and_a_delete_count_what_kept_stores_hold() {
+    let mut t = Store::new();
+    let both = ex("u1", "s1", 20, "glaze shelf");
+    let kept = ex("u5", "s1", 20, "slip bucket");
+    t.take("a.jsonl", vec![both.clone(), kept]);
+    t.s.set_aside(&t.path().join(ASIDE)).unwrap();
+    t.s.set_switch(Switch::On).unwrap();
+    // `u1` in both, as a set aside cut short leaves it.
+    t.take("c.jsonl", vec![both, ex("u2", "s1", 21, "firing log")]);
+    let which = Which::Session("s1".into());
+
+    let preview = t.s.preview(&which, &Default::default()).unwrap();
+
+    assert_eq!(preview.exchanges, 3);
+    assert_eq!(preview.sessions, ["s1"]);
+    assert_eq!(preview.by_folder, [("/work/kiln".to_string(), 3)].into());
+    let deleted = t.s.delete(&which, &Default::default(), at(28)).unwrap();
+    assert_eq!(deleted.exchanges, 3);
+    assert_eq!(deleted.sessions, ["s1"]);
+    // Gone from both, so nothing is left to count.
+    let after = t.s.preview(&which, &Default::default()).unwrap();
+    assert_eq!(after.exchanges, 0);
+    // A preview says what the delete would do, which is refuse.
+    fs::write(t.path().join(ASIDE), "junk").unwrap();
+    let refused = t.s.preview(&which, &Default::default()).unwrap_err();
+    assert!(format!("{refused:#}").contains(ASIDE), "{refused:#}");
+}
+
+/// Holds a read of the store the variable names open, as another program would, until killed.
+#[test]
+fn the_held_reader_child() {
+    if let Ok(store) = std::env::var("BRAIN_TEST_HELD_READER") {
+        let reader = Connection::open(&store).unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        let held = "SELECT count(*) FROM session_exchanges";
+        let _: i64 = reader.query_row(held, [], |r| r.get(0)).unwrap();
+        fs::write(format!("{store}.held"), "").unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(300));
+    }
+}
+
+/// Another process reading a store, since this one closing the file would drop its own locks.
+struct Reader(std::process::Child);
+
+impl Reader {
+    fn holding(store: &Path) -> Reader {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["sessions::the_held_reader_child", "--exact"])
+            .env("BRAIN_TEST_HELD_READER", store)
+            .spawn()
+            .unwrap();
+        let mut reader = Reader(child);
+        let held = format!("{}.held", store.display());
+        while !Path::new(&held).exists() {
+            assert_eq!(reader.0.try_wait().unwrap(), None, "the reader stopped");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        reader
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A reader holding an older view of a store keeps its log from being written back, and the
+/// words stay in the file.
+#[test]
+fn a_delete_is_not_reported_done_while_a_reader_keeps_a_kept_stores_log() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "celadon shelf")]);
+    let aside = t.path().join(ASIDE);
+    t.s.set_aside(&aside).unwrap();
+    let reader = Reader::holding(&aside);
+
+    let which = Which::Session("s1".into());
+    let deleted = t.s.delete(&which, &Default::default(), at(28)).unwrap();
+
+    assert!(t.holds("celadon"), "the reader held nothing");
+    let why = deleted.unscrubbed.expect("reported as done");
+    assert!(why.contains(ASIDE), "{why}");
+    assert!(why.contains("another program is reading it"), "{why}");
+    // The rows are gone, so the next pass changes none, and the log is still to be written back.
+    let again = t.s.reconcile().unwrap();
+    assert!(again.unscrubbed.is_some(), "the retry reported done");
+
+    drop(reader);
+    assert_eq!(t.s.reconcile().unwrap().unscrubbed, None);
+    assert!(!t.holds("celadon"));
+}
+
+/// A record brain keeps for something else never holds a session's words, so a delete does not
+/// wait on it. Any other file that cannot be opened may hold them.
+#[cfg(unix)]
+#[test]
+fn a_delete_waits_only_on_files_that_may_hold_sessions() {
+    for (place, may_hold) in [
+        ("legacy-pre-brain-db/hours.db.1", false),
+        ("legacy-pre-brain-db/store-copies/1.2026-11-20.db", false),
+        ("brain-copies/brain.1.2026-11-20.db", false),
+        ("store.db.upgrading", false),
+        ("legacy-pre-brain-db/notes.txt", true),
+        ("legacy-pre-brain-db/old-sessions.db", true),
+    ] {
+        let mut t = Store::new();
+        t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+        let path = t.path().join(place);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "x").unwrap();
+        let _shut = Shut::new(&path, 0o000);
+        if fs::read(&path).is_ok() {
+            println!("skipped: run as root, so every file opens");
+            return;
+        }
+
+        let which = Which::Session("s1".into());
+        let deleted = t.s.delete(&which, &Default::default(), at(28)).unwrap();
+
+        let why = deleted.unscrubbed;
+        assert_eq!(why.is_some(), may_hold, "{place}: {why:?}");
+        if let Some(why) = why {
+            assert!(why.contains(place), "{why}");
+            assert!(why.contains("readable and writable"), "{why}");
+        }
+    }
+}
+
+/// A verdict purge leaves past sessions' stores alone, however they stand.
+#[cfg(unix)]
+#[test]
+fn a_scrub_of_one_record_waits_on_no_store_of_another() {
+    let t = Store::new();
+    let archive = t.path().join(files::LEGACY_ARCHIVE);
+    fs::create_dir_all(&archive).unwrap();
+    let places = [
+        t.path().join(ASIDE),
+        archive.join("transcripts.db.1"),
+        archive.join("verdicts.db.1"),
+    ];
+    let shut = places.map(|path| {
+        fs::write(&path, "x").unwrap();
+        Shut::new(&path, 0o000)
+    });
+    if fs::read(archive.join("verdicts.db.1")).is_ok() {
+        println!("skipped: run as root, so every file opens");
+        return;
+    }
+
+    let why =
+        brain_index::scrub::in_targets_of(&t.path(), files::VERDICTS, &[], |_| Ok(0)).unwrap_err();
+
+    drop(shut);
+    let why = why.to_string();
+    assert!(why.contains("verdicts.db.1"), "{why}");
+    assert!(!why.contains("transcripts"), "{why}");
+}
+
+/// One file that cannot be scrubbed never hides another that holds the words.
+#[cfg(unix)]
+#[test]
+fn a_scrub_names_every_file_it_could_not_change() {
+    let t = Store::new();
+    let archive = t.path().join(files::LEGACY_ARCHIVE);
+    fs::create_dir_all(&archive).unwrap();
+    let shut = ["first.db", "second.db"].map(|name| {
+        fs::write(archive.join(name), "x").unwrap();
+        Shut::new(&archive.join(name), 0o000)
+    });
+    if fs::read(archive.join("first.db")).is_ok() {
+        println!("skipped: run as root, so every file opens");
+        return;
+    }
+
+    let why = brain_index::scrub::in_every_target(&t.path(), &[], |_| Ok(0)).unwrap_err();
+
+    drop(shut);
+    for name in ["first.db", "second.db"] {
+        assert!(why.to_string().contains(name), "{why}");
+    }
+}
+
+/// `path` given `mode` until this is dropped.
+#[cfg(unix)]
+struct Shut(PathBuf, fs::Permissions);
+
+#[cfg(unix)]
+impl Shut {
+    fn new(path: &Path, mode: u32) -> Shut {
+        use std::os::unix::fs::PermissionsExt;
+        let was = fs::metadata(path).unwrap().permissions();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        Shut(path.to_path_buf(), was)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Shut {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.0, self.1.clone());
+    }
 }
 
 #[test]
