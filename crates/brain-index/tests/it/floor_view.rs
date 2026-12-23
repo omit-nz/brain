@@ -5,7 +5,7 @@ use std::path::Path;
 
 use brain_index::floors::Drift;
 use brain_index::store::Store;
-use brain_index::{Index, Query, Scope};
+use brain_index::{Asker, Index, Query, Scope};
 use brain_note::floor::{Caller, Floor, Tier, caller_satisfies};
 
 use super::{Fixture, accept};
@@ -116,6 +116,20 @@ fn the_owner_reads_everything_and_the_person_applied_after_a_caller_does_again()
     assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 1);
     idx.as_person();
     assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 2);
+}
+
+#[test]
+fn the_person_meets_every_floor_and_a_tool_only_what_its_seat_reaches() {
+    let floor = |tier| Floor {
+        tier: Some(tier),
+        ..Floor::open()
+    };
+    assert!(Asker::Person.meets(&Floor::owner_only()));
+    let tool = Asker::Tool(caller(Tier::Commercial, "other"));
+    assert!(tool.meets(&floor(Tier::Commercial)));
+    assert!(!tool.meets(&floor(Tier::Owner)));
+    assert!(Asker::Unknown.meets(&Floor::open()));
+    assert!(!Asker::Unknown.meets(&floor(Tier::Consumer)));
 }
 
 #[test]

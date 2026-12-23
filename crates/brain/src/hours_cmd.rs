@@ -16,7 +16,7 @@ use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 
 use crate::callers::Asker;
-use crate::config::Config;
+use crate::config::{Config, FloorsConfig};
 use crate::{clients_cmd, hours_bridge, sessions};
 
 /// What a caller below the floor of the hours is told.
@@ -108,7 +108,7 @@ struct Clients {
 impl Clients {
     fn told(dirs: &Dirs, asker: &Asker) -> Clients {
         Clients {
-            named: Config::admit(dirs, asker, "clients", clients_cmd::CLOSED).is_ok(),
+            named: Config::admit(dirs, asker, FloorsConfig::clients, clients_cmd::CLOSED).is_ok(),
         }
     }
 
@@ -431,7 +431,7 @@ mod tests {
                 rooms: Default::default(),
                 hours: Default::default(),
                 rerank: Default::default(),
-                floors: None,
+                floors: Default::default(),
                 guard: Default::default(),
             })
         })

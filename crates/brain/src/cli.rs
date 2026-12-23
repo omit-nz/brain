@@ -26,7 +26,7 @@ use crate::callers::{self, Sight};
 use crate::calls;
 use crate::capture::{self, Capture};
 use crate::clients_cmd;
-use crate::config::Config;
+use crate::config::{Config, FloorsConfig};
 use crate::connect;
 use crate::daemon::{self, writer_lock};
 use crate::floor_cmd;
@@ -921,7 +921,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         ),
         Command::UnreadAsks { json, action } => slips_cmd(dirs, &*clock, json, action, &asker()),
         Command::Clients { action } => {
-            Config::admit(dirs, &asker(), "clients", clients_cmd::CLOSED)?;
+            Config::admit(dirs, &asker(), FloorsConfig::clients, clients_cmd::CLOSED)?;
             let hours = brain_hours::Hours::open(&dirs.data)?;
             let action = clients_action(action.unwrap_or(ClientsAction::List));
             let said = clients_cmd::apply(&hours, action)?;
@@ -930,7 +930,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         }
         Command::Hours { action, week, json } => {
             let asker = asker();
-            Config::admit(dirs, &asker, "hours", hours_cmd::CLOSED)?;
+            Config::admit(dirs, &asker, FloorsConfig::hours, hours_cmd::CLOSED)?;
             let said = match action {
                 None => {
                     hours_cmd::show(dirs, &asker, clock.now(), week.flatten().as_deref(), json)?
