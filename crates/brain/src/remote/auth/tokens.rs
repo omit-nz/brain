@@ -110,6 +110,13 @@ impl Auth {
         Some(self.tokens(app, &family, now))
     }
 
+    /// The digest of `code`, while it is one that can still be traded.
+    pub(in crate::remote) fn live_code(&self, code: &str, now: Time) -> Option<String> {
+        let digest = digest(code);
+        let kept = self.codes.get(&digest)?;
+        (!now.reached(kept.until)).then_some(digest)
+    }
+
     /// Ends what `code` was traded for, which only a code already used has. Like a traded refresh
     /// token, one shown again is ended ahead of any limit.
     pub(in crate::remote) fn replayed(&mut self, code: &str) {

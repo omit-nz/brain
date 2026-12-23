@@ -62,11 +62,13 @@ fn escape_html(s: &str) -> String {
     out
 }
 
-/// A character that shows as nothing, or turns what stands around it: a control, one of no width
-/// or a mark of direction.
+/// A character that shows as nothing, or turns what stands around it: a control, one of no width,
+/// a filler or blank, a tag or a mark of direction.
 fn unseen(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+            | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}'
+            | '\u{e0000}'..='\u{e007f}')
 }
 
 /// A sign-in page, which no other page can frame. Its form posts to this server, which answers
@@ -226,8 +228,15 @@ impl App {
             return Err("This sign-in is for another address.".into());
         }
         // A form sends a line break back changed (RFC 6749, A.5, has a state printable).
-        if get("state").chars().any(char::is_control) {
-            return Err("brain cannot send back a state with control characters in it.".into());
+        // Bytes that are no UTF-8 have been read as the replacement character by now.
+        if get("state")
+            .chars()
+            .any(|c| c.is_control() || c == char::REPLACEMENT_CHARACTER)
+        {
+            return Err(
+                "brain cannot send back a state with control characters or bytes that are not UTF-8 in it."
+                    .into(),
+            );
         }
         Ok(Asked {
             client: client.to_string(),
@@ -351,12 +360,18 @@ impl App {
         };
         let get = |k: &str| f.get(k).map(String::as_str).unwrap_or_default();
         self.auth().replayed(get("code"));
-        // A live refresh token is counted by its sign-in alone, so nothing sent by those who hold
-        // none can use up a signed-in app's.
-        let family = (get("grant_type") == "refresh_token")
-            .then(|| self.auth().family(get("refresh_token")))
-            .flatten();
-        let step = family.map_or("token".to_string(), |f| format!("token {f}"));
+        // A live refresh token is counted by its sign-in alone and a live code by itself, so
+        // nothing sent by those who hold neither can use up an app's.
+        let own = match get("grant_type") {
+            "refresh_token" => (self.auth())
+                .family(get("refresh_token"))
+                .map(|family| format!("token {family}")),
+            "authorization_code" => (self.auth())
+                .live_code(get("code"), Time::now())
+                .map(|code| format!("code {code}")),
+            _ => None,
+        };
+        let step = own.unwrap_or_else(|| "token".to_string());
         if let Some(r) = self.refused(&step) {
             return r;
         }

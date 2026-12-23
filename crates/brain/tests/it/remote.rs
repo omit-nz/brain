@@ -415,14 +415,14 @@ fn the_address_says_where_to_sign_in_and_off_stops_it() {
     );
 
     let status = h.run(&["remote", "status"]);
-    assert!(status.contains("is reachable remotely"), "{status}");
+    assert!(status.starts_with("brain remote is running;"), "{status}");
     let again = h
         .brain()
         .args(["remote", "on", "--url", PUBLIC, "--port", "0"])
         .output()
         .unwrap();
     assert!(!again.status.success());
-    assert!(String::from_utf8_lossy(&again.stderr).contains("already reachable"));
+    assert!(String::from_utf8_lossy(&again.stderr).contains("already running"));
     let off = h.run(&["remote", "off"]);
     assert!(off.contains("no longer reachable remotely"), "{off}");
     assert!(s.stopped_within(Duration::from_secs(5)));
@@ -1323,8 +1323,7 @@ fn a_live_refresh_token_is_served_past_the_token_limit_and_has_its_own() {
         ];
         s.post_form("/token", &asked)
     };
-    // The two trades were two of the twenty.
-    for _ in 2..20 {
+    for _ in 0..20 {
         assert_eq!(refresh(&one, "junk").status(), 400);
     }
     assert_eq!(refresh(&one, "junk").status(), 429);
@@ -1847,15 +1846,22 @@ fn no_reply_names_a_tool_the_app_does_not_have() {
 fn an_apps_name_shows_only_what_can_be_read() {
     let h = gardened();
     let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
-    let unseen =
-        "\u{ad}\u{61c}\u{200b}\u{200f}\u{202a}\u{202e}\u{2060}\u{2066}\u{2069}\u{206f}\u{feff}";
-    for (given, shown) in [
+    let unseen = "\u{ad}\u{61c}\u{200b}\u{200f}\u{202a}\u{202e}\u{2060}\u{2066}\u{2069}\u{206f}\u{feff}\u{34f}\u{115f}\u{1160}\u{180e}\u{2800}\u{3164}\u{ffa0}\u{e0000}\u{e0041}\u{e007f}";
+    let alone = [
+        "\u{34f}",
+        "\u{180e}",
+        "\u{2800}",
+        "\u{3164}",
+        "\u{e0041}",
+        "\u{e007f}",
+    ];
+    for (given, shown) in alone.map(|c| (c.to_string(), "an app")).into_iter().chain([
         (format!("Cl{unseen}aude"), "Claude"),
         (String::new(), "an app"),
         ("   ".into(), "an app"),
         (unseen.to_string(), "an app"),
         ("  Claude ".into(), "Claude"),
-    ] {
+    ]) {
         let app = json!({"client_name": given, "redirect_uris": [CALLBACK]});
         let r = (s.http.post(format!("{}/register", s.local)))
             .json(&app)
@@ -1893,6 +1899,21 @@ fn a_state_that_could_not_go_back_unchanged_is_refused() {
         assert_eq!(r.status(), 400, "{state:?}");
         assert!(r.headers().get("location").is_none());
     }
+    // Bytes that are no UTF-8 would go back as the replacement character.
+    let mut q = asked(&client).to_vec();
+    q.retain(|(k, _)| *k != "state");
+    let query = form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(&q)
+        .finish();
+    let query = format!("{query}&state=a%FFb");
+    assert_eq!(s.get(&format!("/authorize?{query}")).status(), 400);
+    let r = (s.http.post(format!("{}/authorize", s.local)))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(format!("{query}&answer=deny"))
+        .send()
+        .unwrap();
+    assert_eq!(r.status(), 400);
+    assert!(r.headers().get("location").is_none());
 }
 
 /// Another app's allowed redirect is not this app's: each is sent back only to what it registered.
@@ -2193,6 +2214,32 @@ fn a_port_that_is_taken_is_named() {
     );
 }
 
+/// Junk at /token cannot use up the trade of a new sign-in, whose code lasts a minute. A code
+/// once used is junk again.
+#[test]
+fn a_live_code_is_traded_past_the_token_limit() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let junk = [("grant_type", "authorization_code"), ("code", "junk")];
+    for _ in 0..20 {
+        assert_eq!(s.post_form("/token", &junk).status(), 400);
+    }
+    assert_eq!(s.post_form("/token", &junk).status(), 429);
+    let client = s.client(CALLBACK);
+    let code = s.code();
+    let code = s.allow(&client, &code);
+    let trade = [
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("redirect_uri", CALLBACK),
+        ("client_id", client.as_str()),
+        ("code_verifier", VERIFIER),
+        ("resource", "https://brain.example/mcp"),
+    ];
+    assert_eq!(s.post_form("/token", &trade).status(), 200);
+    assert_eq!(s.post_form("/token", &trade).status(), 429);
+}
+
 /// The token endpoint reads no request that repeats a parameter either.
 #[test]
 fn a_token_request_with_a_parameter_given_twice_is_refused() {
@@ -2267,8 +2314,7 @@ fn a_traded_token_ends_its_sign_in_past_a_used_up_limit() {
     };
     let thiefs: Value = refresh(&stolen).json().unwrap();
     let thiefs = thiefs["refresh_token"].as_str().unwrap();
-    // The trade was one of the twenty.
-    for _ in 1..20 {
+    for _ in 0..20 {
         assert_eq!(refresh("junk").status(), 400);
     }
     assert_eq!(refresh(&stolen).status(), 429);
@@ -3314,8 +3360,7 @@ fn a_code_shown_again_ends_its_sign_in_past_a_used_up_limit() {
     ];
     let first: Value = s.post_form("/token", &trade).json().unwrap();
     let refresh = first["refresh_token"].as_str().unwrap();
-    // The trade was one of the twenty.
-    for _ in 1..20 {
+    for _ in 0..20 {
         let junk = s.post_form("/token", &[("grant_type", "x")]);
         assert_eq!(junk.status(), 400);
     }

@@ -10,8 +10,8 @@
 //!
 //! A request names the public host or loopback, and its Origin, if any, is allowed. Its headers,
 //! then its whole body (at most `BODY`), each arrive within `read_time`, and a connection lasts
-//! `connection_life`, so neither a stalled client nor one that reads no reply keeps its place;
-//! one past `CONNECTIONS` is closed unanswered.
+//! `connection_life`, plus the answering of a request then in hand, so neither a stalled client
+//! nor one that reads no reply keeps its place; one past `CONNECTIONS` is closed unanswered.
 
 mod auth;
 mod signin;
@@ -139,7 +139,7 @@ pub fn on(dirs: &Dirs, clock: Box<dyn Clock>, on: On) -> anyhow::Result<()> {
         redirects.push(r.clone());
     }
     let Some(_held) = Lock::try_acquire(&dirs.data.join(LOCK))? else {
-        anyhow::bail!("brain is already reachable remotely; brain remote off stops it");
+        anyhow::bail!("brain remote is already running; brain remote off stops it");
     };
     brain_platform::fs::remove(&dirs.data.join(STOP))?;
     let tailscale = on.tailscale.then(Tailscale::find).transpose()?;
@@ -211,7 +211,8 @@ pub fn on(dirs: &Dirs, clock: Box<dyn Clock>, on: On) -> anyhow::Result<()> {
     ));
     // Before a word is printed: the terminal may be what closed.
     let left = funnel.and_then(Funnel::end);
-    // Held until the Funnel is down, so no other program takes the port and is served by it.
+    // Held until `Funnel::end` returns, so no other program takes the port while the Funnel goes
+    // down. Where it returns a warning, the port is freed all the same.
     drop(listener);
     // Waits for the calls still running, so what they record is there to be written.
     runtime.shutdown_timeout(stop_time());
@@ -250,7 +251,8 @@ pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
 
 pub fn status(dirs: &Dirs) -> String {
     if Lock::is_held(&dirs.data.join(LOCK)) {
-        "brain is reachable remotely; brain remote off stops it.".into()
+        // The lock says it runs, not that a tunnel reaches it.
+        "brain remote is running; brain remote off stops it.".into()
     } else {
         "brain is not reachable remotely.".into()
     }
@@ -479,20 +481,27 @@ fn origin_of(url: &str) -> Option<String> {
 /// are as that policy spells a source (CSP3, 2.3.1): a browser drops any other, an IPv6 address
 /// among them, and the sign-in could not come back.
 fn redirect_allowed(url: &str) -> bool {
-    let host = |b: u8| b.is_ascii_alphanumeric() || b".-".contains(&b);
+    let label =
+        |l: &str| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    // As written, since `origin_of` has dropped a `:443`; a leading zero is a port no browser's
+    // origin names.
     let port = |p: &str| {
-        p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<std::num::NonZeroU16>().is_ok()
+        !p.starts_with('0')
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<std::num::NonZeroU16>().is_ok()
     };
-    origin_of(url).is_some_and(|o| {
-        let named = &o["https://".len()..];
-        let (name, at) = match named.split_once(':') {
-            Some((name, at)) => (name, Some(at)),
-            None => (named, None),
-        };
-        !name.is_empty() && name.bytes().all(host) && at.is_none_or(port)
-    }) && url
-        .bytes()
-        .all(|b| b.is_ascii_graphic() && !b"?#;,'".contains(&b))
+    let written = url.strip_prefix("https://").unwrap_or_default();
+    let written = written.split(['/', '?', '#']).next().unwrap_or_default();
+    let (name, at) = match written.split_once(':') {
+        Some((name, at)) => (name, Some(at)),
+        None => (written, None),
+    };
+    origin_of(url).is_some()
+        && name.strip_suffix('.').unwrap_or(name).split('.').all(label)
+        && at.is_none_or(port)
+        && url
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b"?#;,'".contains(&b))
 }
 
 /// The name a `Host` header gives, without its port.
@@ -741,17 +750,26 @@ impl App {
     }
 }
 
-/// Answers one connection until it closes, `life` at most however busy it is. What is then being
-/// answered has `read` to arrive and be taken, and the connection is dropped, whatever it holds.
+/// Answers one connection until it closes. After `life`, a request `route` is answering is let
+/// finish, however long it takes; then what is left has `read` to arrive and be taken, and the
+/// connection is dropped, whatever it holds.
 async fn converse<F: Future<Output = Response<Body>>>(
     stream: impl AsyncRead + AsyncWrite + Unpin,
     route: impl Fn(Request<Incoming>) -> F,
     read: Duration,
     life: Duration,
 ) {
+    // Whether `route` is at work on a request; HTTP/1.1 is one at a time.
+    let (answering, mut answered) = tokio::sync::watch::channel(false);
     let service = hyper::service::service_fn(|req| {
+        answering.send_replace(true);
         let answer = route(req);
-        async move { Ok::<_, Infallible>(answer.await) }
+        let answering = answering.clone();
+        async move {
+            let response = answer.await;
+            answering.send_replace(false);
+            Ok::<_, Infallible>(response)
+        }
     });
     let connection = hyper::server::conn::http1::Builder::new()
         .timer(TokioTimer::new())
@@ -763,6 +781,10 @@ async fn converse<F: Future<Output = Response<Body>>>(
         .is_err()
     {
         connection.as_mut().graceful_shutdown();
+        tokio::select! {
+            _ = connection.as_mut() => return,
+            _ = answered.wait_for(|answering| !answering) => {}
+        }
         let _ = tokio::time::timeout(read, connection).await;
     }
 }
@@ -847,14 +869,48 @@ mod tests {
         runtime.block_on(async {
             // A pipe that holds less than one reply. Two requests: the second is waiting on the
             // first reply's way out when the connection's life ends.
-            let (mut client, served) = tokio::io::duplex(128);
+            // The second delay puts the answer after the connection's life has ended.
+            for delay in [0, 300] {
+                let (mut client, served) = tokio::io::duplex(128);
+                let get = b"GET / HTTP/1.1\r\nhost: a\r\n\r\n";
+                client.write_all(&get.repeat(2)).await.unwrap();
+                let route = move |_| async move {
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    reply(StatusCode::OK, "text/plain", vec![b'a'; 1024])
+                };
+                let short = Duration::from_millis(100);
+                let ended = converse(served, route, short, short);
+                let held = tokio::time::timeout(Duration::from_secs(5), ended).await;
+                assert!(held.is_ok(), "still held after {delay} ms");
+            }
+        });
+    }
+
+    /// A request being answered when the connection's life ends is answered, however long after.
+    #[test]
+    fn a_request_being_answered_is_not_cut_by_the_connections_life() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (mut client, served) = tokio::io::duplex(4096);
             let get = b"GET / HTTP/1.1\r\nhost: a\r\n\r\n";
-            client.write_all(&get.repeat(2)).await.unwrap();
-            let route = |_| async { reply(StatusCode::OK, "text/plain", vec![b'a'; 1024]) };
+            client.write_all(get).await.unwrap();
+            let route = |_| async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                reply(StatusCode::OK, "text/plain", "done")
+            };
             let short = Duration::from_millis(100);
-            let ended = converse(served, route, short, short);
-            let held = tokio::time::timeout(Duration::from_secs(5), ended).await;
-            assert!(held.is_ok(), "still held");
+            let mut got = Vec::new();
+            let (_, read) = tokio::join!(
+                converse(served, route, short, short),
+                client.read_to_end(&mut got)
+            );
+            read.unwrap();
+            let got = String::from_utf8_lossy(&got);
+            assert!(got.ends_with("done"), "{got:?}");
         });
     }
 
@@ -925,6 +981,7 @@ mod tests {
     fn a_redirect_to_allow_is_an_https_address_with_nothing_that_ends_a_header() {
         assert!(redirect_allowed("https://app.example:8443/oauth/callback"));
         assert!(redirect_allowed("https://app.example:65535/cb"));
+        assert!(redirect_allowed("https://app.example.:443/cb"));
         let refused = [
             "http://app.example/cb",
             "https:///cb",
@@ -938,6 +995,12 @@ mod tests {
             "https://app.example:+80/cb",
             "https://app.example:65536/cb",
             "https://app.example:0/cb",
+            "https://app.example:0443/cb",
+            "https://app.example:08443/cb",
+            "https://app.example:8443:443/cb",
+            "https://a..b/cb",
+            "https://.a.example/cb",
+            "https://a.example../cb",
             "https://u@app.example/cb",
             "https://u:p@app.example/cb",
             "https://app.example/cb?x=1",
