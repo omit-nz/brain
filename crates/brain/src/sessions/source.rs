@@ -217,21 +217,7 @@ fn recorded_folder(root: &Path, conversation: &str) -> anyhow::Result<Option<Str
 /// The folder a `file://` URI names, percent decoded: `file:///C:/a` is `C:/a`, and one with a
 /// host is that share.
 fn folder_of(uri: &str) -> Option<String> {
-    let mut rest = uri.strip_prefix("file://")?.as_bytes();
-    let mut bytes = Vec::with_capacity(rest.len());
-    while let Some((&byte, after)) = rest.split_first() {
-        let escaped = (byte == b'%')
-            .then(|| after.split_at_checked(2))
-            .flatten()
-            .and_then(|(hex, left)| {
-                let hex = std::str::from_utf8(hex).ok()?;
-                Some((u8::from_str_radix(hex, 16).ok()?, left))
-            });
-        let (byte, left) = escaped.unwrap_or((byte, after));
-        bytes.push(byte);
-        rest = left;
-    }
-    let path = String::from_utf8(bytes).ok()?;
+    let path = brain::fence::unescaped(uri.strip_prefix("file://")?)?;
     Some(match path.strip_prefix('/') {
         Some(drive) if drive.get(1..2) == Some(":") => drive.to_string(),
         Some(_) => path,

@@ -2810,3 +2810,53 @@ fn show_judges_a_copy_or_a_slip_by_its_post() {
         }
     }
 }
+
+/// A memory index names its memories by title and summary: the entry of one that is tagged, or
+/// that cannot be read, is in no brief, however it is linked and wherever its lines run on.
+#[test]
+fn an_index_line_about_a_tagged_memory_is_in_no_brief() {
+    let claude = super::brief::Claude::new();
+    let index = format!(
+        "# Memory\n\n\
+         - [First {SECRET}](held.md): one {SECRET}\n  runs on {SECRET}\nand on {SECRET}\n\
+         - [plain](plain.md): the {PLAIN}\n\
+         - ahead {SECRET}\n  of its link [here](<a held.md>)\n    - under it {SECRET}\n\n  and after it {SECRET}\n\
+         - [escaped {SECRET}](./a%20held.md#part \"title\")\n\
+         - wiki {SECRET} [[held|its name]]\n\
+         - bare {SECRET}, in `held.md`.\n\
+         - [broken {SECRET}](broken.md)\n\
+         - [nowhere](nowhere.md): the peonylast\n\n\
+         A closing peonyword.\n"
+    );
+    let folder = claude.memory("-work", &index);
+    let put = |name: &str, text: &str| fs::write(folder.join(name), text).unwrap();
+    put("held.md", "---\ntags: [no-ai]\n---\nwords\n");
+    put("a held.md", "words #no-ai\n");
+    put("broken.md", "---\nname: broken\n");
+    put("plain.md", "words\n");
+    let h = super::brief::brain(&[&folder]);
+    let mut m = Mcp::through(&h, "antigravity", &[], &[]);
+    for brief in [session_start(&h, None), search(&mut m, PLAIN)] {
+        assert!(!brief.contains(SECRET), "{brief}");
+        for word in [PLAIN, "peonylast", "peonyword", "# Memory"] {
+            assert!(brief.contains(word), "{word}: {brief}");
+        }
+    }
+}
+
+/// An index left out because it says `no-ai`, or may, is said to be where every other is.
+#[test]
+fn an_index_left_out_for_its_tag_is_said_to_be() {
+    for text in ["- the `#no-ai` tag\n", "---\nnever closed\n"] {
+        let claude = super::brief::Claude::new();
+        let folder = claude.memory("-work", text);
+        let h = super::brief::brain(&[&folder]);
+        let mut c = h.brain();
+        let out = c.args(["hook", "session-start"]);
+        let out = out.write_stdin(r#"{"source":"startup"}"#).output().unwrap();
+        assert!(out.stdout.is_empty(), "{out:?}");
+        let told = String::from_utf8_lossy(&out.stderr);
+        assert!(told.contains("so it is left out"), "{told}");
+        assert!(told.contains(folder.to_str().unwrap()), "{told}");
+    }
+}

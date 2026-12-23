@@ -2,6 +2,7 @@
 //! Claude Code is given it by its session start hook; a tool with no such hook, by the first call
 //! it makes of brain's MCP server. It judges nothing, so it is not a reflex and is not shadowed.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use brain_index::Index;
@@ -15,7 +16,7 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::fence::{TITLE_CHARS, escape, fence_ref};
+use crate::fence::{TITLE_CHARS, escape, fence_ref, unescaped};
 
 pub const BRIEF: Standing = Standing {
     name: "brief",
@@ -247,7 +248,8 @@ fn memory_floor(data: &Path, folder: &Path) -> Floor {
 }
 
 /// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session, it cannot
-/// be read, which is said on stderr, or it is tagged `no-ai`: a brief is for a model.
+/// be read or it says `no-ai`, each said on stderr: a brief is for a model. An entry about a memory
+/// that says `no-ai` is left out of it.
 fn index_of(folder: &Path, hook: &Value) -> Option<String> {
     if loaded_already(folder, hook) {
         return None;
@@ -264,15 +266,102 @@ fn index_of(folder: &Path, hook: &Value) -> Option<String> {
     }
     match std::fs::read_to_string(folder.join("MEMORY.md")) {
         // The whole file is tested, so a key past what would be shown still leaves it out.
-        Ok(text) if brain_note::kept_from_ai(&brain_note::Split::parse(&text)) => None,
+        Ok(text) if brain_note::kept_from_ai(&brain_note::Split::parse(&text)) => {
+            skipped("its MEMORY.md says no-ai, or may, so it is left out")
+        }
         Ok(text) if brain_note::holds_secret(&text) => Some(format!(
             "{} is left out: it looks like it holds a key or password. Take it out of the file \
              to see the index again.",
             folder.join("MEMORY.md").display()
         )),
-        Ok(text) => Some(text),
+        Ok(text) => Some(without_tagged(folder, &text)).filter(|text| !text.trim().is_empty()),
         Err(e) => skipped(&format!("its MEMORY.md cannot be read: {e}")),
     }
+}
+
+/// The depth of a line that is no heading: below every heading, and lower the more it is indented.
+const BODY: usize = 10;
+
+/// How deep `line` is in an index: its level for a heading.
+fn depth(line: &str) -> usize {
+    let text = line.trim_start();
+    let level = text.bytes().take_while(|b| *b == b'#').count();
+    if (1..=6).contains(&level) && text[level..].starts_with(char::is_whitespace) {
+        level
+    } else {
+        BODY + line.len() - text.len()
+    }
+}
+
+/// Whether `line` begins an entry of its own: a list item, a heading or a row of a table.
+fn begins(line: &str) -> bool {
+    let text = line.trim_start();
+    let number = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let numbered = number.len() < text.len() && number.starts_with(['.', ')']);
+    depth(line) < BODY || text.starts_with(['-', '*', '+', '|']) || numbered
+}
+
+/// The index `text` of `folder` without what it says of a memory that says `no-ai`, or may: each
+/// entry that names one, with the lines it runs on over and all that is nested under it. An index
+/// that names one in a link's definition, whose entry may be anywhere, is left out whole.
+fn without_tagged(folder: &Path, text: &str) -> String {
+    let mut entries: Vec<(usize, String)> = Vec::new();
+    let mut blank = false;
+    for line in text.split_inclusive('\n') {
+        let empty = line.trim().is_empty();
+        match entries.last_mut() {
+            Some((at, entry))
+                if empty || !begins(line) && *at >= BODY && (!blank || depth(line) > *at) =>
+            {
+                entry.push_str(line)
+            }
+            _ => entries.push((depth(line), line.to_string())),
+        }
+        blank = empty;
+    }
+    let mut out = String::new();
+    let mut dropped = None;
+    for (at, entry) in entries {
+        if dropped.is_some_and(|over| at > over) {
+            continue;
+        }
+        dropped = names_tagged(folder, &entry).then_some(at);
+        if dropped.is_none() {
+            out.push_str(&entry);
+        } else if entry.trim_start().starts_with('[') && entry.contains("]:") {
+            return String::new();
+        }
+    }
+    out
+}
+
+/// Whether `entry` names a file, by a link or in its words, that says `no-ai` or may; one that is
+/// not there does not.
+fn names_tagged(folder: &Path, entry: &str) -> bool {
+    let markdown = |name: &str| {
+        let end = name.to_ascii_lowercase().find(".md")? + ".md".len();
+        Some(name[..end].trim_start_matches('<').to_string())
+    };
+    let mut names = BTreeSet::new();
+    for line in entry.lines() {
+        // A link's file may have spaces and brackets in its name, so it runs to its extension.
+        names.extend(line.split("](").skip(1).filter_map(markdown));
+        for link in line.split("[[").skip(1) {
+            let name = link.split(['|', '#', ']']).next().unwrap_or_default();
+            names.insert(format!("{name}.md"));
+        }
+        let words = line.split(|c: char| c.is_whitespace() || "()[]<>\"'`|,;:".contains(c));
+        names.extend(words.filter_map(markdown));
+    }
+    names.iter().any(|name| {
+        // An address or a pattern is no file, and some systems call it one that cannot be read.
+        !name.contains("://")
+            && !name.contains(['*', '?'])
+            && [Some(name.clone()), unescaped(name)]
+                .into_iter()
+                .flatten()
+                .any(|name| brain_index::file_tagged(&folder.join(name.trim())))
+    })
 }
 
 /// Whether `folder` is the memory Claude Code keeps for this session's project, which sits beside

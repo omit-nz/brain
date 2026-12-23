@@ -63,3 +63,22 @@ pub fn cut(body: &str, room: usize) -> String {
     out.push_str("...");
     out
 }
+
+/// `text` percent decoded, where that is UTF-8.
+pub fn unescaped(text: &str) -> Option<String> {
+    let mut rest = text.as_bytes();
+    let mut bytes = Vec::with_capacity(rest.len());
+    while let Some((&byte, after)) = rest.split_first() {
+        let escaped = (byte == b'%')
+            .then(|| after.split_at_checked(2))
+            .flatten()
+            .and_then(|(hex, left)| {
+                let hex = std::str::from_utf8(hex).ok()?;
+                Some((u8::from_str_radix(hex, 16).ok()?, left))
+            });
+        let (byte, left) = escaped.unwrap_or((byte, after));
+        bytes.push(byte);
+        rest = left;
+    }
+    String::from_utf8(bytes).ok()
+}
