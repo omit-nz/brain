@@ -134,9 +134,10 @@ fn urls_inside_text_are_scrubbed_as_urls() {
         scrub_title("open https://u:p@a.com/reset/8d7f6a?token=x now."),
         "open https://a.com/reset now."
     );
+    // Glued to `DATABASE_URL=`, the address hides the title whole.
     assert_eq!(
         scrub_title("DATABASE_URL=postgres://omit:hunter2@localhost:5432/omit"),
-        "DATABASE_URL=postgres://localhost:5432/omit"
+        "[SECRET]"
     );
     assert_eq!(
         scrub_title("see https://a.com/docs/a/b/c/d/e"),
@@ -534,8 +535,9 @@ fn round_five_shapes_read_as_expected() {
 
 #[test]
 fn an_email_after_a_port_url_with_no_whitespace_is_read_as_userinfo() {
+    // The address is glued to `"url":"`, so the title goes whole.
     let got = scrub_title(r#"{"url":"http://localhost:3000","email":"a@b.com"}"#);
-    assert_eq!(got, r#"{"url":"http://b.com"}"#);
+    assert_eq!(got, "[SECRET]");
     assert!(!got.contains("a@b.com"));
 }
 
@@ -682,17 +684,12 @@ fn a_secret_running_into_an_address_is_still_hidden() {
         scrub_title("password=\"hunter2 https://a.com\" saved"),
         "password=\"[SECRET]\" saved"
     );
-    assert_eq!(
-        scrub_title("password=\"abc://hunter2\""),
-        "password=\"[SECRET]\""
-    );
-    assert_eq!(
-        scrub_title("password=\"abc://hunter2\" saved"),
-        "password=\"[SECRET]\" saved"
-    );
+    // An address glued to `password="` hides the title whole.
+    assert_eq!(scrub_title("password=\"abc://hunter2\""), "[SECRET]");
+    assert_eq!(scrub_title("password=\"abc://hunter2\" saved"), "[SECRET]");
     assert_eq!(
         scrub_title("password=\"https://a.com hunter2\""),
-        "password=\"[SECRET]\""
+        "[SECRET]"
     );
     let begin = armour("BEGIN", "");
     let title = format!("{begin}\nMIIEvQIBADANBgkq\nhttps://a.com/x tail");
@@ -785,11 +782,9 @@ fn brackets_hold_an_ipv6_address_or_the_url_goes() {
 
 #[test]
 fn a_blanked_address_is_still_a_value() {
-    assert_eq!(scrub_title("password=abc://hunter2"), "password=[SECRET]");
-    assert_eq!(
-        scrub_title("password=abc://hunter2 next"),
-        "password=[SECRET]"
-    );
+    // Glued to `password=`, the address hides the title whole.
+    assert_eq!(scrub_title("password=abc://hunter2"), "[SECRET]");
+    assert_eq!(scrub_title("password=abc://hunter2 next"), "[SECRET]");
     assert_eq!(
         scrub_title("token: https://a.com/docs Dashboard"),
         "token: [SECRET]"
@@ -879,9 +874,9 @@ fn a_bracketed_host_keeps_its_bracket() {
 #[test]
 fn an_address_shaped_secret_is_hidden_and_words_still_reach_across_an_address() {
     for (title, want) in [
-        ("password=abc://hunter2", "password=[SECRET]"),
+        ("password=abc://hunter2", "[SECRET]"),
         ("password: abc://hunter2", "password: [SECRET]"),
-        ("password=abc://hunter2 saved", "password=[SECRET]"),
+        ("password=abc://hunter2 saved", "[SECRET]"),
         (
             "Authorization: Bearer abc://hunter2",
             "Authorization: Bearer [SECRET]",
@@ -902,14 +897,9 @@ fn an_address_shaped_secret_is_hidden_and_words_still_reach_across_an_address() 
 #[test]
 fn a_closing_smart_quote_is_not_part_of_an_address() {
     for (title, want) in [
-        (
-            "password=\u{201c}abc://hunter2\u{201d} saved",
-            "password=\u{201c}[SECRET]\u{201d} saved",
-        ),
-        (
-            "password=\u{2018}abc://hunter2\u{2019} saved",
-            "password=\u{2018}[SECRET]\u{2019} saved",
-        ),
+        // A quote opens the address, but `password=` is glued before it: hidden whole.
+        ("password=\u{201c}abc://hunter2\u{201d} saved", "[SECRET]"),
+        ("password=\u{2018}abc://hunter2\u{2019} saved", "[SECRET]"),
         (
             "see \u{201c}https://a.com\u{201d} now",
             "see \u{201c}https://a.com\u{201d} now",
@@ -1010,10 +1000,7 @@ fn the_word_after_an_address_value_goes_with_it() {
         scrub_title("password: https://a.com/login hunter2"),
         "password: [SECRET]"
     );
-    assert_eq!(
-        scrub_title("password=\"abc://hunter2\" saved"),
-        "password=\"[SECRET]\" saved"
-    );
+    assert_eq!(scrub_title("password=\"abc://hunter2\" saved"), "[SECRET]");
 }
 
 #[test]

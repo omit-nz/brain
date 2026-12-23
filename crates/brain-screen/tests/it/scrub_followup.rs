@@ -320,3 +320,67 @@ fn doubled_separators_do_not_make_a_name() {
     let t = "Xk92---Qp47--Lm83--Zv15--Bn64--Wd30--Ht56--Jc71--Rf28--Gs94";
     hides("Qp47", &[], &[t]);
 }
+
+#[test]
+fn an_address_may_start_the_title_or_follow_a_space_a_bracket_or_a_quote() {
+    for t in [
+        "https://a.example/docs",
+        "see https://a.example/docs",
+        "see (https://a.example/docs)",
+        "see [https://a.example/docs]",
+        "see \"https://a.example/docs\"",
+        "see 'https://a.example/docs'",
+        "see \u{201c}https://a.example/docs\u{201d}",
+        "see (\"https://a.example/docs\")",
+    ] {
+        assert!(!brain_screen::glued_address(t), "{t}");
+        assert_eq!(scrub_title(t), t);
+    }
+    // Read as before: what an allowed address holds is still cut.
+    assert_eq!(
+        scrub_title("open (https://u:p@a.example/reset/8d7f6a) now"),
+        "open (https://a.example/reset) now"
+    );
+}
+
+#[test]
+fn a_word_glued_before_an_address_hides_the_title() {
+    for t in ["seehttps://a.example/x", "go2ssh://h"] {
+        assert!(brain_screen::glued_address(t), "{t}");
+        assert_eq!(scrub_title(t), "[SECRET]");
+    }
+    // A scheme of its own, or one joined by a mark, is not a word run into one.
+    for t in ["sftp://h/x", "git+ssh://h/x"] {
+        assert!(!brain_screen::glued_address(t), "{t}");
+    }
+}
+
+#[test]
+fn every_glued_shape_found_hides_the_title() {
+    for t in [
+        "password:https://a.example/login hunter2",
+        "password :https://a.example hunter2",
+        "token:http://a.example swordfish9",
+        "API/token:https://a.example zebra77",
+        "Settings/password:https://a.example/login hunter2",
+        "u:p@password:https://a.example hunter2",
+        "a/data:password:https://a.example hunter2",
+        "a/javascript:token:ssh://localhost hunter2",
+        "x/Authorization:https://a.example Basic abcdefghij",
+        "OTP 482913:myapp://open",
+        "Your code is 482913:https://a.example/x",
+        "admin:hunter2@jdbc:postgresql://db/app",
+        "admin:hunter2/jdbc:postgresql://db/app",
+        "admin:hunter2@my_app://db/app",
+        "code for the new admin:pw@jdbc:postgresql://db 482913",
+        "x/otp:https://a.example one two three a/data:q:ssh://h 482913",
+        "x/otp:https://a.example one two three admin:pw@jdbc:postgresql://db 482913",
+        "password=abc://hunter2",
+        "a/data:,hunter2",
+        "view-source:https://a.example/x?token=hunter2",
+        "URL:https://a.example/x",
+    ] {
+        assert!(brain_screen::glued_address(t), "{t}");
+        assert_eq!(scrub_title(t), "[SECRET]", "{t}");
+    }
+}
