@@ -846,7 +846,7 @@ fn a_forget_ahead_of_now_leaves_a_gated_segment() {
     gated.private = true;
     gated.stretch_id = None;
     o.store.open_segment(&gated).unwrap();
-    assert_eq!(o.store.delete_range(now + 10, now + 20).unwrap(), 0);
+    assert_eq!(o.store.delete_range(now + 600, now + 700).unwrap(), 0);
     assert_eq!(o.store.delete_range(now + 3_600, now + 7_200).unwrap(), 0);
     assert_eq!(count(&raw(&o), "SELECT count(*) FROM screen_segments"), 1);
 }
@@ -872,4 +872,18 @@ fn a_gated_segment_left_open_last_closes_at_now() {
         "{end} not in {before}..={after}"
     );
     assert_ne!(end, started + 910);
+}
+
+/// A gated segment left open that starts after now came from a clock since set back, so now
+/// says nothing of how long it ran: a forget of the time it covers takes it.
+#[test]
+fn a_forget_reaches_a_gated_segment_a_fast_clock_left_open() {
+    let o = open();
+    let now = SystemClock.now().as_second();
+    let mut gated = segment("", "", now + 86_400);
+    gated.private = true;
+    gated.stretch_id = None;
+    o.store.open_segment(&gated).unwrap();
+    assert_eq!(o.store.delete_range(now + 86_460, now + 86_520).unwrap(), 1);
+    assert_eq!(count(&raw(&o), "SELECT count(*) FROM screen_segments"), 0);
 }
