@@ -1,0 +1,334 @@
+//! The sign-in: the smallest authorization server the connector specs ask for. Dynamic client
+//! registration (RFC 7591) for the redirect addresses the person allows, and the authorization
+//! code grant with PKCE S256 behind a pairing code `brain remote on` prints on the person's own
+//! screen, so the address alone opens nothing and no secret is ever part of it.
+
+use std::collections::HashMap;
+use std::time::Instant;
+
+use hyper::header::{self, HeaderValue};
+use hyper::{Response, StatusCode};
+use serde_json::{Value, json};
+
+use super::auth::{CODE_LIFE, Client, Code, digest, new_token};
+use super::{App, Body, json_reply, oauth_error, origin_of, reply, too_many};
+
+/// Calls a minute for each sign-in step, in all.
+const SIGN_IN_PER_MINUTE: u32 = 20;
+
+/// A resource as RFC 8707 compares it: scheme and host in lower case, no default port, no
+/// trailing slash.
+fn canonical(resource: &str) -> String {
+    let (scheme, rest) = resource.split_once("://").unwrap_or(("", resource));
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = host.to_ascii_lowercase();
+    let host = host.strip_suffix(":443").unwrap_or(&host);
+    format!(
+        "{}://{host}{}",
+        scheme.to_ascii_lowercase(),
+        path.trim_end_matches('/')
+    )
+}
+
+pub(super) fn form(bytes: &[u8]) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for (k, v) in form_urlencoded::parse(bytes) {
+        // A name given twice is refused by keeping neither.
+        if out.insert(k.to_string(), v.to_string()).is_some() {
+            out.insert(k.to_string(), String::new());
+        }
+    }
+    out
+}
+
+fn escape_html(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A sign-in page, which no other page can frame. Its form posts to this server, which answers
+/// with a redirect to one of `to`, the allowed callbacks: Chromium holds that redirect to
+/// `form-action` too, so each is named there.
+fn page(status: StatusCode, inner: &str, to: &[String]) -> Response<Body> {
+    let mut r = reply(
+        status,
+        "text/html; charset=utf-8",
+        format!(
+            "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>brain</title></head><body style=\"font-family:system-ui;max-width:32em;margin:3em auto;padding:0 1em\">{inner}</body></html>"
+        ),
+    );
+    let form_action = std::iter::once("'self'")
+        .chain(to.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let h = r.headers_mut();
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_str(&format!(
+            "default-src 'none'; style-src 'unsafe-inline'; form-action {form_action}; frame-ancestors 'none'"
+        ))
+        .expect("an origin is ascii"),
+    );
+    // Not no-referrer: a browser then posts the form with `Origin: null`, which is refused.
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
+    r
+}
+
+pub(super) fn refused_page(said: &str) -> Response<Body> {
+    page(
+        StatusCode::BAD_REQUEST,
+        &format!("<p>{}</p>", escape_html(said)),
+        &[],
+    )
+}
+
+/// What an authorization request carries, checked against the registered app.
+pub(super) struct Asked {
+    client: String,
+    redirect: String,
+    state: Option<String>,
+}
+
+impl App {
+    /// The refusal when a sign-in step has been asked too often this minute.
+    fn refused(&self, step: &str) -> Option<Response<Body>> {
+        self.auth()
+            .limits
+            .take(step, SIGN_IN_PER_MINUTE, Instant::now())
+            .err()
+            .map(too_many)
+    }
+
+    pub(super) fn register(&self, body: &[u8]) -> Response<Body> {
+        if let Some(r) = self.refused("register") {
+            return r;
+        }
+        let Ok(asked) = serde_json::from_slice::<Value>(body) else {
+            return oauth_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_client_metadata",
+                "the registration is not JSON",
+            );
+        };
+        let redirects: Vec<String> =
+            serde_json::from_value(asked["redirect_uris"].clone()).unwrap_or_default();
+        if redirects.is_empty() || !redirects.iter().all(|r| self.redirects.contains(r)) {
+            return oauth_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_redirect_uri",
+                "brain sends a sign-in back only to an app the person allowed with brain remote on",
+            );
+        }
+        let method = &asked["token_endpoint_auth_method"];
+        if !method.is_null() && method != "none" {
+            return oauth_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_client_metadata",
+                "brain registers public clients only (token_endpoint_auth_method none)",
+            );
+        }
+        let name: String = asked["client_name"]
+            .as_str()
+            .unwrap_or("an app")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(60)
+            .collect();
+        let client = Client {
+            name: name.clone(),
+            redirects: redirects.clone(),
+        };
+        let Some(id) = self.auth().register(client) else {
+            return oauth_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_client_metadata",
+                "too many apps registered; restart brain remote to clear them",
+            );
+        };
+        json_reply(
+            StatusCode::CREATED,
+            &json!({
+                "client_id": id,
+                "client_name": name,
+                "redirect_uris": redirects,
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+                "token_endpoint_auth_method": "none",
+            }),
+        )
+    }
+
+    /// The parts of an authorization request every step checks; an error here is shown on the
+    /// page, never sent to a redirect that is not the app's own.
+    pub(super) fn asked(&self, q: &HashMap<String, String>) -> Result<Asked, String> {
+        let get = |k: &str| q.get(k).map(String::as_str).unwrap_or_default();
+        let (client, redirect) = (get("client_id"), get("redirect_uri"));
+        let auth = self.auth();
+        let Some(c) = auth.clients.get(client) else {
+            return Err(
+                "This app is not registered with brain. Remove the connector and add it again."
+                    .into(),
+            );
+        };
+        if !c.redirects.iter().any(|r| r == redirect) {
+            return Err("This sign-in names an address that is not the app's own.".into());
+        }
+        if get("response_type") != "code" {
+            return Err("brain answers only the authorization code flow.".into());
+        }
+        if get("code_challenge_method") != "S256" || get("code_challenge").len() != 43 {
+            return Err("brain needs PKCE with S256.".into());
+        }
+        let resource = get("resource");
+        if !resource.is_empty() && canonical(resource) != canonical(&self.resource) {
+            return Err("This sign-in is for another address.".into());
+        }
+        Ok(Asked {
+            client: client.to_string(),
+            redirect: redirect.to_string(),
+            state: q.get("state").cloned(),
+        })
+    }
+
+    pub(super) fn pairing_page(
+        &self,
+        q: &HashMap<String, String>,
+        asked: &Asked,
+        wrong: Option<&str>,
+    ) -> Response<Body> {
+        let name = self.auth().clients[&asked.client].name.clone();
+        let to = origin_of(&asked.redirect).unwrap_or_default();
+        let mut hidden = String::new();
+        for k in [
+            "client_id",
+            "redirect_uri",
+            "response_type",
+            "code_challenge",
+            "code_challenge_method",
+            "state",
+            "resource",
+            "scope",
+        ] {
+            if let Some(v) = q.get(k) {
+                hidden.push_str(&format!(
+                    "<input type=\"hidden\" name=\"{k}\" value=\"{}\">",
+                    escape_html(v)
+                ));
+            }
+        }
+        let wrong = wrong
+            .map(|w| format!("<p><strong>{}</strong></p>", escape_html(w)))
+            .unwrap_or_default();
+        page(
+            StatusCode::OK,
+            &format!(
+                "<h1>Let {} reach your brain?</h1><p>It signs in for {}. It may search your notes and list what is due. It cannot change anything. Your notes stay on your computer; what it searches for and the notes it is shown go to that app.</p>{wrong}<form method=\"post\" action=\"/authorize\">{hidden}<p><label>Pairing code from <code>brain remote on</code><br><input name=\"pairing_code\" autocomplete=\"off\" autofocus required size=\"12\"></label></p><p><button name=\"answer\" value=\"allow\">Allow</button> <button name=\"answer\" value=\"deny\" formnovalidate>Deny</button></p></form>",
+                escape_html(&name),
+                escape_html(&to),
+            ),
+            &self.redirects,
+        )
+    }
+
+    /// The redirect back to the app, with `pairs`, its state and this server as the issuer.
+    fn back_to(&self, asked: &Asked, pairs: &[(&str, &str)]) -> Response<Body> {
+        let mut query = form_urlencoded::Serializer::new(String::new());
+        for (k, v) in pairs {
+            query.append_pair(k, v);
+        }
+        if let Some(state) = &asked.state {
+            query.append_pair("state", state);
+        }
+        query.append_pair("iss", &self.base);
+        let mut r = reply(StatusCode::SEE_OTHER, "text/plain", "");
+        r.headers_mut().insert(
+            header::LOCATION,
+            HeaderValue::from_str(&format!("{}?{}", asked.redirect, query.finish()))
+                .expect("an encoded address"),
+        );
+        r
+    }
+
+    pub(super) fn authorize(&self, f: &HashMap<String, String>) -> Response<Body> {
+        if let Some(r) = self.refused("authorize") {
+            return r;
+        }
+        let asked = match self.asked(f) {
+            Ok(asked) => asked,
+            Err(said) => return refused_page(&said),
+        };
+        if f.get("answer").map(String::as_str) != Some("allow") {
+            return self.back_to(&asked, &[("error", "access_denied")]);
+        }
+        let typed = f
+            .get("pairing_code")
+            .map(String::as_str)
+            .unwrap_or_default();
+        let now = Instant::now();
+        if !self.auth().pair(typed, now) {
+            return self.pairing_page(
+                f,
+                &asked,
+                Some("That is not the pairing code brain remote on shows. Look again on your computer."),
+            );
+        }
+        let code = new_token();
+        let mut auth = self.auth();
+        auth.codes.retain(|_, c| c.until > now);
+        auth.codes.insert(
+            digest(&code),
+            Code {
+                until: now + CODE_LIFE,
+            },
+        );
+        drop(auth);
+        self.back_to(&asked, &[("code", &code)])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_resource_compares_as_rfc_8707_canonical() {
+        assert_eq!(
+            canonical("HTTPS://Brain.Example:443/mcp/"),
+            "https://brain.example/mcp"
+        );
+        assert_ne!(
+            canonical("https://brain.example/other"),
+            canonical("https://brain.example/mcp")
+        );
+    }
+
+    #[test]
+    fn html_is_escaped_on_the_pairing_page() {
+        assert_eq!(
+            escape_html("<b a=\"x\">'&\u{7}"),
+            "&lt;b a=&quot;x&quot;&gt;&#39;&amp;"
+        );
+    }
+
+    #[test]
+    fn a_name_given_twice_in_a_form_is_kept_empty() {
+        let f = form(b"code=a&code=b&state=s");
+        assert_eq!(f["code"], "");
+        assert_eq!(f["state"], "s");
+    }
+}
