@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Writes THIRD-PARTY-CRATES.txt, the notices of the crates compiled into brain: what cargo-about
+# Writes THIRD-PARTY-CRATES.txt, the notices of the crates brain is built from: what cargo-about
 # collects (about.toml, about.hbs), then what it leaves out (scripts/check-notices.py add).
 # `check` fails when the committed file is not what it would write. Run it after a change to
 # Cargo.lock.

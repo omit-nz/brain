@@ -29,7 +29,7 @@ OURS = ("NOTICE", "LICENSE", CRATES)
 BRAIN = [
     ("LICENSE", "Apache License"),
     ("NOTICE", "SQLite"),
-    (CRATES, "The crates compiled into brain"),
+    (CRATES, "The crates brain is built from"),
     (RUST, "Copyright notices for The Rust Standard Library"),
 ]
 RUNTIME = [
@@ -64,7 +64,7 @@ NATIVE = {
     "libsqlite3-sys": [("NOTICE", "SQLite")],
     "openssl-src": [("NOTICE", "the OpenSSL Project Authors")],
     "openssl-sys": [("NOTICE", "the OpenSSL Project Authors")],
-    "sqlcipher-src": [("NOTICE", "ZETETIC LLC"), ("NOTICE", "LibTomCrypt")],
+    "sqlcipher-src": [("NOTICE", "ZETETIC LLC")],
 }
 # A library can be headers alone, in C as in C++, so a header counts as its source does. One that only
 # declares what a system library has is refused too, until a person has read it and named the crate.
@@ -378,7 +378,7 @@ def add(notices):
         # Taken under every licence it names, so that each file of it is held.
         under = " AND ".join(sorted(set().union(*ways(sources[name, version]))))
         text += (
-            f"\n{rule}\nSource code built into brain ({under}), used by:\n"
+            f"\n{rule}\nSource code brain is built from ({under}), used by:\n"
             f"  {name} {version}  https://crates.io/crates/{name}/{version}\n"
         )
     listed, held, more = taken(text), plain(text), {}

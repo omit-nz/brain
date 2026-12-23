@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 import tarfile
@@ -29,7 +30,7 @@ NOTICE = (
 OURS = {
     "NOTICE": NOTICE,
     "LICENSE": "Apache License",
-    "THIRD-PARTY-CRATES.txt": f"The crates compiled into brain\n\nMIT License (MIT), used by:\n{CRATE}\n{MIT}",
+    "THIRD-PARTY-CRATES.txt": f"The crates brain is built from\n\nMIT License (MIT), used by:\n{CRATE}\n{MIT}",
 }
 HELD = OURS | {"COPYRIGHT-library.html": "Copyright notices for The Rust Standard Library"}
 LINUX = HELD | {
@@ -95,12 +96,12 @@ def listed(*under, text=""):
     """The checkout's own files, with the crate named one listed under each licence, as about.hbs
     lays them out, and `text` below the last."""
     parts = "".join(f"\n{'=' * 80}\nA licence ({licence}), used by:\n\n{CRATE}\n{'-' * 80}\n" for licence in under)
-    return OURS | {"THIRD-PARTY-CRATES.txt": f"The crates compiled into brain\n{parts}\n{text}"}
+    return OURS | {"THIRD-PARTY-CRATES.txt": f"The crates brain is built from\n{parts}\n{text}"}
 
 
-def checkout(box, tree, ours, sources, build, model, clarified=""):
+def checkout(box, tree, ours, sources, build, model, clarified="", other=None):
     root = Path(box, "checkout").resolve()
-    put(root, ours | {"about.toml": f'targets = ["t"]\n{clarified}', "crates/brain/Cargo.toml": "", "crates/brain/build.rs": model})
+    put(root, ours | {"about.toml": f'targets = [\n    "t",\n    "u",\n]\n{clarified}', "crates/brain/Cargo.toml": "", "crates/brain/build.rs": model})
     put(root / "registry", {"one/Cargo.toml": "", "two-src/Cargo.toml": ""})
     put(root / "registry/one", dict(sources))
     put(root / "registry/two-src", {"LICENSE": MIT.replace("One", "Two \u2014 and others")})
@@ -112,22 +113,25 @@ def checkout(box, tree, ours, sources, build, model, clarified=""):
         {"name": "two-src", "version": "2.0.0", "source": "registry", "manifest_path": f"{root}/registry/two-src/Cargo.toml"},
     ]
     own = f"brain v9.9.9 ({root}/crates/brain)|Apache-2.0\n"
-    put(root / "bin", {"normal": own + tree, "build": own + tree + build, "metadata": json.dumps({"packages": packages})})
+    other = (tree, build) if other is None else other
+    for target, (normal, more) in (("t", (tree, build)), ("u", other)):
+        put(root / "bin", {f"normal,no-proc-macro {target}": own + normal, f"normal,build {target}": own + normal + more})
+    put(root / "bin", {"metadata": json.dumps({"packages": packages})})
     stub = root / "bin/cargo"
     stub.write_text(
-        f'#!/bin/sh\ncase "$*" in\n*normal,build*) cat "{root}/bin/build" ;;\n'
-        f'tree*) cat "{root}/bin/normal" ;;\n*) cat "{root}/bin/metadata" ;;\nesac\n'
+        f'#!/bin/sh\ncase "$1" in\ntree) [ "$2 $3 $4 $5 $7" = "--locked -p brain -e --target" ] && cat "{root}/bin/$6 $8" ;;\n'
+        f'*) cat "{root}/bin/metadata" ;;\nesac\n'
     )
     stub.chmod(0o755)
     return root
 
 
-def crates(tree, ours=OURS, sources=(), build="", model="", whole=False, clarified=""):
-    """`tree` is what cargo tree prints; `sources` are files in the crate named one, with their text,
+def crates(tree, ours=OURS, sources=(), build="", model="", whole=False, clarified="", other=None):
+    """`tree` is what cargo tree prints, and `other` that and its build for the second target; `sources` are files in the crate named one, with their text,
     all there are when `whole`, or beside its MIT licence. `clarified` is the end of about.toml."""
     with tempfile.TemporaryDirectory() as box:
         sources = dict(sources) if whole else {"LICENSE": MIT} | dict(sources)
-        root = checkout(box, tree, ours, sources, build, model, clarified)
+        root = checkout(box, tree, ours, sources, build, model, clarified, other)
         return run(root, "crates", PATH=f"{root}/bin:{os.environ['PATH']}")
 
 
@@ -139,6 +143,11 @@ def added(tree, ours, sources, build=""):
         done = run(root, "add", root / "THIRD-PARTY-CRATES.txt", PATH=path)
         text = (root / "THIRD-PARTY-CRATES.txt").read_text("utf-8")
         return done, text, run(root, "crates", PATH=path)
+
+
+def holds(label, true):
+    passed.append(bool(true))
+    print(("ok   " if passed[-1] else "FAIL ") + label)
 
 
 def without(held, name):
@@ -169,6 +178,9 @@ for name in (*HELD, "lib/LICENSE", "lib/ThirdPartyNotices.txt"):
 refused("a file no notice is named for is refused", files(LINUX | {"lib/other.so": ""}, "tar"), "lib/other.so ships")
 refused("a file in a hidden folder is refused", files(LINUX | {".x/y": ""}), ".x/y ships")
 refused("a notice that is not the checkout's is refused", files(LINUX | {"NOTICE": NOTICE + "x"}), "not this checkout's")
+refused("a LICENSE that is not is refused", files(LINUX | {"LICENSE": "Apache License x"}, "tar"), "LICENSE is not this checkout's")
+passes("an archive that lists its folders passes", files(LINUX, "tar", more=[("brain-9.9.9/lib", tarfile.DIRTYPE, "")]))
+passes("a .mcpb that lists its folders passes", files(MCPB, "mcpb", more=[("server/", "")]))
 for name in ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
     refused(f"{name} is refused", files(WINDOWS | {name: ""}, "tar"), f"{name} ships and no notice")
 bare = OURS | {"NOTICE": NOTICE.replace("built by omit", "")}
@@ -177,6 +189,9 @@ refused(
     files(WINDOWS | {"NOTICE": bare["NOTICE"]}, "tar", bare),
     "lib/onnxruntime.dll: NOTICE does not say",
 )
+for word in ("ONNX Runtime", "Copyright (c) Microsoft Corporation"):
+    less = OURS | {"NOTICE": NOTICE.replace(word, "")}
+    refused(f"a library with no {word!r} in NOTICE is refused", files(LINUX | {"NOTICE": less["NOTICE"]}, "tar", less), "lib/libonnxruntime.so: NOTICE does not say")
 refused("ONNX Runtime's notices without it are refused", files(without(LINUX, "lib/libonnxruntime.so")), "a notice of nothing")
 refused("an archive with no brain is refused", files(without(LINUX, "brain")), "there is no brain")
 
@@ -226,6 +241,10 @@ print(("ok   " if passed[-1] else "FAIL ") + "it runs with the Python macOS brin
 
 ONE = "one v1.0.0|MIT\n"
 passes("a crate the notices list passes", crates(ONE))
+TWO = "two v2.0.0|MIT\n"
+refused("a crate only the second target has is refused", crates(ONE, other=(ONE + TWO, "")), "two 2.0.0 (MIT) is compiled in")
+refused("a source crate only its build uses is refused", crates(ONE, other=(ONE, "two-src v2.0.0|MIT\n")), "two-src 2.0.0 (MIT) is compiled in")
+refused("a crate only the first has is refused", crates(ONE + TWO, other=(ONE, "")), "two 2.0.0 (MIT) is compiled in")
 refused("a crate they do not list is refused", crates(ONE + "two v2.0.0|MIT\n"), "two 2.0.0 (MIT) is compiled in")
 refused("another version of a listed crate is refused", crates("one v1.0.1|MIT\n"), "one 1.0.1 (MIT) is compiled in")
 refused("a crate from git is refused as any other", crates("two v2.0.0 (https://x)|MIT\n"), "two 2.0.0")
@@ -244,9 +263,10 @@ for says, under in (
 passes("an MPL crate taken under MIT passes", crates("one v1.0.0|MIT OR MPL-2.0\n"))
 refused("a licence that is not all it asks is refused", crates("one v1.0.0|MIT AND ISC\n"), "is not what MIT AND ISC asks")
 refused("C no notice is named for is refused", crates(ONE, sources={"vendor/x.c": ""}), "holds C or C++")
-for name in ("x.hpp", "x.hh", "x.hxx", "x.h", "x.HPP"):
+for name in ("x.hpp", "x.hh", "x.hxx", "x.h", "x.HPP", "x.cc", "x.cpp", "x.cxx", "x.s", "x.S", "x.asm"):
     refused(f"a library that is {name} alone is refused", crates(ONE, sources={f"include/{name}": ""}), "holds C or C++")
-passes("C in a crate's tests passes", crates(ONE, sources={"tests/x.c": ""}))
+for name in ("tests", "test", "benches", "examples", "compare", "perl"):
+    passes(f"C in a crate's {name} passes", crates(ONE, sources={f"{name}/x.c": ""}))
 refused("a source crate only a build uses is refused", crates(ONE, build="two-src v2.0.0|MIT\n"), "two-src 2.0.0 (MIT) is compiled in")
 passes("a build tool passes", crates(ONE, build="cc v2.0.0|MIT\n"))
 model = "https://huggingface.co/who/model/resolve/abc"
@@ -336,7 +356,54 @@ known = next(ast.literal_eval(n.value) for n in parsed.body if isinstance(n, ast
 passed.append(set(re.findall(r'"([^"]+)"', accepted)) <= known.keys())
 print(("ok   " if passed[-1] else "FAIL ") + "every licence about.toml accepts has its words")
 passes("a licence of a crate's tests passes", crates(ONE, sources={"tests/x/LICENSE": "The tests'"}))
-passes("source named as a licence passes", crates(ONE, sources={"src/license.rs": "mod"}))
+for name in ("license.rs", "license.pm", "license.py", "license.sh"):
+    passes(f"source named {name} passes", crates(ONE, sources={f"src/{name}": "mod"}))
+
+# What the made up checkout above does not reach is asked of the script's own functions.
+script = runpy.run_path(str(SCRIPT))
+NATIVE = {
+    "aws-lc-sys": ["AWS Libcrypto (AWS-LC)", "the fiat-crypto authors"],
+    "esaxx-rs": ["Yuta Mori", "Daisuke Okanohara"],
+    "libsqlite3-sys": ["SQLite"],
+    "openssl-src": ["the OpenSSL Project Authors"],
+    "openssl-sys": ["the OpenSSL Project Authors"],
+    "sqlcipher-src": ["ZETETIC LLC"],
+}
+with tempfile.TemporaryDirectory() as box:
+    put(Path(box), {"x.c": ""})
+    for name, words in NATIVE.items():
+        file = "THIRD-PARTY-CRATES.txt" if name in ("aws-lc-sys", "esaxx-rs") else "NOTICE"
+        for word in words:
+            held = {file: " ".join(w for w in words if w != word)}
+            holds(f"{name} without {word!r} is refused", script["native"](name, Path(box), held) == [f"{file} does not say {word!r}"])
+        holds(f"{name} with its notice passes", script["native"](name, Path(box), {file: " ".join(words)}) == [])
+
+
+def bare(name, under="Apache-2.0", needed=()):
+    return script["unsaid"](name, Path("x"), {under}, dict(needed), [], {}, {})
+
+
+for name in ("objc2-core-foundation", "objc2-core-services"):
+    holds(f"{name}, published with no licence file, passes", not bare(name))
+holds("another crate with none is refused", bare("one"))
+holds("one of them taken under another licence is refused", bare("objc2-core-services", "MIT"))
+holds("one of them that now has a file is read as any other", bare("objc2-core-services", needed={Path("x/NOTICE"): "x"}))
+holds("a licence with an exception is that licence", script["ways"]("MIT WITH x AND ISC") == [{"MIT", "ISC"}])
+holds("NOTICE does not name LibTomCrypt, which is not compiled in", "tomcrypt" not in (SCRIPT.parent.parent / "NOTICE").read_text().lower())
+header = (SCRIPT.parent.parent / "about.hbs").read_text().splitlines()[0]
+holds("the crates' notices do not call every crate compiled in", (script["CRATES"], header.split(",")[0]) in script["BRAIN"] and "compiled into" not in header)
+
+refused("a listing that links to another crate is refused", crates(ONE, OURS | {"THIRD-PARTY-CRATES.txt": OURS["THIRD-PARTY-CRATES.txt"].replace("crates/one", "crates/other")}), "one 1.0.0 (MIT) is compiled in")
+passes("two crates under one licence are both listed", crates(ONE + TWO, OURS | {"THIRD-PARTY-CRATES.txt": OURS["THIRD-PARTY-CRATES.txt"].replace(CRATE, CRATE + "  two 2.0.0  https://crates.io/crates/two/2.0.0\n")}))
+refused("a checkout with no NOTICE is refused", crates(ONE, without(OURS, "NOTICE"), model=model), "NOTICE does not say 'who/model'")
+refused("a model another crate fetches is refused", crates(ONE, sources={"build.rs": model}), "one builds in who/model")
+passes("a file that by its name is no licence need not be held", crates(ONE, sources={"README.md": "How to use it"}))
+passes("a file named for two licences is read for both", crates(half, listed("MIT", "ISC", text=said + carried), cut, clarified=clarify.replace('license = "ISC"', 'license = "Zlib AND ISC"')))
+passes("a folder named licenses passes", crates(ONE, sources={"licenses/x.txt": ""}))
+passes("the licence not taken may be left out inside the crate too", crates("one v1.0.0|MIT OR Apache-2.0\n", sources={"LICENSE-APACHE": APACHE, "src/LICENSE-APACHE": APACHE}))
+gone = clarify.replace("src/queue.rs", "src/gone.rs")
+refused("a named file that is gone is refused", crates(isc, listed("ISC", text=said), cut, whole=True, clarified=gone), "it has no file of ISC")
+passes("a second named file is read", crates(isc, listed("ISC", text=said), cut, whole=True, clarified=gone + clarify))
 
 done, text, then = added(ONE, OURS, {"LICENSE": MIT, "NOTICE": "One, by its authors"}, "two-src v2.0.0|MIT\n")
 passes("what cargo-about leaves out is added", done)
@@ -345,4 +412,7 @@ passed.append(all(text.count(w) == 1 for w in ("  two-src 2.0.0  https://crates.
 print(("ok   " if passed[-1] else "FAIL ") + "each is there once")
 blank = OURS | {"THIRD-PARTY-CRATES.txt": OURS["THIRD-PARTY-CRATES.txt"] + "Copyright (c) <year> <owner>"}
 refused("a licence with no holder's name is refused", crates(ONE, blank), "no copyright line")
+with tempfile.TemporaryDirectory() as box:
+    for args in ([], ["files"], ["add"], ["add", "x", "y"], ["other", "x"]):
+        refused(f"called with {args} it says how it is used", run(Path(box), *args), "Usage:")
 sys.exit(0 if all(passed) else 1)

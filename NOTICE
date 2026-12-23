@@ -13,8 +13,8 @@ Each release archive, brain.pkg and the .mcpb hold brain, which builds in:
   https://github.com/soc/option-ext. brain does not change it.
 - the Rust standard library, under the licences in COPYRIGHT-library.html.
 - SQLCipher, by Zetetic LLC, for its keyed stores, under the licence below. It carries SQLite, which
-  is in the public domain (https://www.sqlite.org/copyright.html), and LibTomCrypt, used here as
-  public domain. https://github.com/sqlcipher/sqlcipher
+  is in the public domain (https://www.sqlite.org/copyright.html), and is built with OpenSSL, below.
+  https://github.com/sqlcipher/sqlcipher
 - OpenSSL, Copyright the OpenSSL Project Authors, Apache License 2.0, the text in LICENSE.
   https://www.openssl.org
 - the reranker model ms-marco-MiniLM-L-6-v2 and its tokenizer, Apache License 2.0, the text in

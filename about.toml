@@ -1,5 +1,5 @@
-# What cargo-about collects into THIRD-PARTY-CRATES.txt, the notices of the crates compiled into
-# brain. scripts/crate-notices.sh runs it, at the version pinned there.
+# What cargo-about collects into THIRD-PARTY-CRATES.txt, the notices of the crates brain is
+# built from. scripts/crate-notices.sh runs it, at the version pinned there.
 
 # The three release targets, as in .github/workflows/release.yml.
 targets = [
