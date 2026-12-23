@@ -695,7 +695,14 @@ fn a_search_before_a_save_leaves_no_gap_the_save_answers() {
     );
     drop(m);
     let gaps: Value = serde_json::from_str(&h.run(&["gaps", "--json"])).unwrap();
-    let gaps = gaps.to_string();
+    // The questions alone: a time of asking can hold the digits of one.
+    let gaps: Vec<&str> = gaps["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["query"].as_str().unwrap())
+        .collect();
+    let gaps = gaps.join("\n");
     assert!(!gaps.contains("Acme"), "{gaps}");
     assert!(!gaps.contains("4471"), "{gaps}");
     assert!(!gaps.contains("kiln"), "{gaps}");
