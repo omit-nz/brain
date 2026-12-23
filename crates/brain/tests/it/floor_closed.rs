@@ -516,3 +516,40 @@ fn the_command_offered_for_a_folder_named_like_a_flag_runs() {
     assert!(out.status.success(), "{}", said(&out));
     assert_eq!(floors_said(&h, true), "");
 }
+
+/// The firm with a followed memory of its retainers work, its copy floored by the person.
+fn following(claude: &Claude) -> (Home, std::path::PathBuf) {
+    let fact = claude
+        .memory("-retainers-work", "- [fees](fees.md): fees\n")
+        .join("fees.md");
+    fs::write(
+        &fact,
+        "---\nname: fees\ndescription: the fees are monthly\ntype: project\n---\n",
+    )
+    .unwrap();
+    let h = firm();
+    let projects = fact.ancestors().nth(3).unwrap().to_str().unwrap();
+    let out = person(&h, &["memory", "follow", projects], "");
+    assert!(out.status.success(), "{}", said(&out));
+    set(&h, "working-memory/-retainers-work");
+    (h, fact)
+}
+
+#[test]
+fn status_counts_copies_behind_or_archived_to_the_person_alone() {
+    let claude = Claude::new();
+    let (h, fact) = following(&claude);
+    let counts = |out: Output| -> (Value, Value) {
+        let status: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (
+            status["behind_source"].clone(),
+            status["memories_archived"].clone(),
+        )
+    };
+    let args = ["status", "--json"];
+    fs::write(&fact, "the fees are weekly\n").unwrap();
+    assert_eq!(counts(person(&h, &args, "")), (json!(1), json!(0)));
+    assert_eq!(counts(piped(&h, &args)), (Value::Null, Value::Null));
+    assert!(said(&person(&h, &["status"], "")).contains("behind its source"));
+    assert!(!said(&piped(&h, &["status"])).contains("behind its source"));
+}

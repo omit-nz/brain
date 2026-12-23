@@ -2353,7 +2353,10 @@ fn status(
     let models = infer::status(&dirs.data);
     // `None` for a count its records cannot say.
     let (mut behind, mut archived, mut unread) = (Some(0), Some(0), Vec::new());
-    if let Ok(vault) = Vault::open(&config.vault) {
+    // These counts take in copies under every floor, so only the person is told them.
+    if !asker.is_person() {
+        (behind, archived) = (None, None);
+    } else if let Ok(vault) = Vault::open(&config.vault) {
         match VaultId::of(dirs, &vault) {
             Ok(of) => {
                 match Ledger::load(dirs) {
