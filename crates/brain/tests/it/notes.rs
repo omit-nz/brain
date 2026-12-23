@@ -506,6 +506,17 @@ fn the_command_marks_an_overtaken_note_as_the_tool_does() {
     );
 }
 
+#[test]
+fn an_escape_a_title_leaves_open_does_not_eat_the_mark() {
+    let h = indexed(&[
+        ("old.md", "# Old \u{1b}]0;ledger\n"),
+        ("later.md", "---\nsupersedes: old\n---\nlater\n"),
+    ]);
+    let said = h.run(&["notes"]);
+    assert!(said.contains("\n    overtaken by later.md\n"), "{said}");
+    assert!(!said.contains('\u{1b}'), "{said}");
+}
+
 /// Whether such a note is tagged is not known, so the mark stands and does not name it.
 #[test]
 fn a_note_that_supersedes_one_and_cannot_be_checked_is_marked_without_its_name() {

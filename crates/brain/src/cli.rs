@@ -2087,13 +2087,11 @@ fn list_notes(
             Some(said) => said.to_string(),
             None => format!("first seen {}", n.first_seen),
         };
-        let overtaken = overtaken_line(n.overtaken_by.as_deref());
+        // Each line alone: an escape a title leaves open must not eat the mark under it.
         println!(
-            "{}",
-            terminal(&format!(
-                "{day}  {}  {}  {}{overtaken}",
-                n.note, n.path, n.title
-            ))
+            "{}{}",
+            terminal(&format!("{day}  {}  {}  {}", n.note, n.path, n.title)),
+            terminal(&overtaken_line(n.overtaken_by.as_deref()))
         );
     }
     for line in page.after(page.more.then_some(notes::MORE)) {
