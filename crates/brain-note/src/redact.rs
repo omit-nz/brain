@@ -213,30 +213,39 @@ fn shapes(text: &str, hits: &mut Vec<Hit>) {
 /// How much of a marked secret has to follow its marker: prose that names a marker passes.
 const PAYLOAD: usize = 16;
 
-static MARKER: LazyLock<Regex> = LazyLock::new(|| {
-    // What may stand before the secret and is no part of it: quotes, brackets, a backslash that
-    // escapes a quote, and Markdown's marks. Not `-` or `_`, which a ticket may start with.
-    let marks = r#"`"'“”„‘’‚«»‹›()\[\]{}<>\\*~|"#;
-    let pattern = format!(
-        r"(?i)brain-(kit|invite|ticket)1:[ \t\x{{a0}}{marks}]*(?:\r?\n[\s{marks}]{{0,64}})?"
-    );
-    Regex::new(&pattern).expect("marker pattern")
-});
+static MARKER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)brain-(kit|invite|ticket)1:").expect("marker pattern"));
+
+/// Where a marker's secret may start in `after`, what follows the marker: at its first letter or
+/// digit, whatever stands before that. A ticket may itself start with `-` or `_`, so each of those
+/// before it is a start too: the last ones, as many as a ticket has characters before its dot,
+/// which keeps a long rule of them linear.
+fn starts(after: &str) -> impl Iterator<Item = usize> {
+    let first = after.find(char::is_alphanumeric).unwrap_or(after.len());
+    let own = after[..first].rmatch_indices(['-', '_']).map(|(i, _)| i);
+    own.take(TICKET.0).chain([first])
+}
+
+/// Where the marked ticket starting at `at` ends. A whole one is counted out however it wraps,
+/// and a longer one is read on.
+fn marked_ticket(text: &str, at: usize) -> usize {
+    let run = token_run(text, at);
+    ticket_end(text, at).map_or(run, |whole| whole.max(run))
+}
 
 fn marked(text: &str, hits: &mut Vec<Hit>) {
     for found in MARKER.captures_iter(text) {
-        let at = found.get_match().end();
-        let (kind, end) = match found[1].to_ascii_lowercase().as_str() {
-            "kit" => (SecretKind::RecoveryKit, marked_kit(text, at)),
-            "invite" => (SecretKind::Invite, invite_end(text, at)),
-            // A whole ticket is counted out however it wraps, and a longer one is read on.
-            _ => {
-                let run = token_run(text, at);
-                let end = ticket_end(text, at).map_or(run, |whole| whole.max(run));
-                (SecretKind::Ticket, end)
-            }
-        };
-        if alphanumerics(&text[at..end]) >= PAYLOAD {
+        let after = found.get_match().end();
+        let (kind, end_from): (_, fn(&str, usize) -> usize) =
+            match found[1].to_ascii_lowercase().as_str() {
+                "kit" => (SecretKind::RecoveryKit, marked_kit),
+                "invite" => (SecretKind::Invite, invite_end),
+                _ => (SecretKind::Ticket, marked_ticket),
+            };
+        let end = starts(&text[after..])
+            .map(|start| end_from(text, after + start))
+            .fold(after, usize::max);
+        if alphanumerics(&text[after..end]) >= PAYLOAD {
             hits.push(Hit {
                 span: found.get_match().start()..end,
                 kind,

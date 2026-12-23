@@ -1027,17 +1027,121 @@ fn each_quote_bracket_and_mark_may_stand_after_a_marker() {
     }
 }
 
-/// `-` and `_` are not marks: stepped over, a ticket that starts with one is a character short,
-/// and a narrow wrap is no longer followed.
+#[test]
+fn nothing_but_a_letter_or_a_digit_ends_what_stands_between_a_marker_and_its_secret() {
+    let mut between: Vec<String> = (0x21..0x7f_u8)
+        .map(char::from)
+        .filter(char::is_ascii_punctuation)
+        .flat_map(|c| {
+            [
+                c.to_string(),
+                format!(" {c} "),
+                format!("\n{c} "),
+                format!("{c}\n"),
+            ]
+        })
+        .collect();
+    between.extend(
+        [
+            "::",
+            "->",
+            " -> ",
+            " => ",
+            " \u{2192} ",
+            "\u{21d2} ",
+            " \u{27a1}\u{fe0f} ",
+            " \u{2022} ",
+            " \u{2026} ",
+            "\n---\n",
+            "\r\n=> ",
+        ]
+        .map(String::from),
+    );
+    between.extend([format!("\n{}\n", run("=", 80)), run("-", 80)]);
+    let mut left = Vec::new();
+    for (marker, secret, kind) in [
+        ("kit", kit(14), SecretKind::RecoveryKit),
+        ("kit", kit(5), SecretKind::RecoveryKit),
+        ("invite", invite(), SecretKind::Invite),
+        ("invite", run("a1", 20), SecretKind::Invite),
+        ("ticket", ticket(), SecretKind::Ticket),
+        ("ticket", run("aB3_", 8), SecretKind::Ticket),
+    ] {
+        for sep in &between {
+            let text = format!("here brain-{marker}1:{sep}{secret} now");
+            let taken = redact(&text).is_some_and(|got| {
+                !got.may_send
+                    && got.clean == format!("here {GONE} now")
+                    && got.kinds.contains(&kind)
+            });
+            if !taken {
+                left.push(text);
+            }
+        }
+    }
+    assert!(
+        left.is_empty(),
+        "{} such as {:#?}",
+        left.len(),
+        &left[..left.len().min(3)]
+    );
+}
+
+/// A ticket may itself start with `-` or `_`: read only from its first letter or digit, it is a
+/// character short, and a narrow wrap is no longer followed.
 #[test]
 fn a_marked_ticket_that_starts_with_a_dash_or_underscore_is_taken_whole() {
-    for first in ["-", "_"] {
-        let ticket = cat(&[first, &ticket()[1..]]);
-        let text = cat(&["brain-ticket1:", &chunked(&ticket, 5, "\n"), " now"]);
-        let got = found(&text);
-        assert!(!got.may_send, "{text}");
-        assert_eq!(got.clean, format!("{GONE} now"), "{text}");
+    for first in ["-", "_", "-_"] {
+        let ticket = cat(&[first, &ticket()[first.len()..]]);
+        let rule = format!("{} ", run("-", 40));
+        for sep in ["", "=", ": ", " - ", " -> ", "\n_ ", &rule] {
+            for width in [1, 5, ticket.len()] {
+                let text = cat(&[
+                    "brain-ticket1:",
+                    sep,
+                    &chunked(&ticket, width, "\n"),
+                    " now",
+                ]);
+                let got = found(&text);
+                assert!(!got.may_send, "{text}");
+                assert_eq!(got.clean, format!("{GONE} now"), "{text}");
+            }
+        }
     }
+}
+
+#[test]
+fn a_marker_named_in_prose_with_punctuation_after_it_passes() {
+    for prose in [
+        "the marker is brain-kit1:.",
+        "brain-kit1: = then the groups",
+        "brain-ticket1: -> see the notes",
+        "brain-invite1: \u{2192} and so on",
+        "brain-kit1: - keep it safe\n- and apart",
+        "set brain-ticket1: = \"\"; and then",
+        "brain-kit1:, brain-invite1:, brain-ticket1:",
+        "| brain-kit1: | the recovery kit |",
+        "brain-ticket1:\n\n## What it holds",
+    ] {
+        assert_eq!(redact(prose), None, "{prose}");
+    }
+}
+
+/// Only the last `-` and `_` before a secret can be its start: read from each one of a long
+/// rule, a paste takes the square of its length.
+#[test]
+fn a_long_rule_after_a_marker_is_read_in_one_pass() {
+    let text = cat(&[
+        "brain-ticket1:",
+        &run("-", 200_000),
+        "\n",
+        &ticket(),
+        " now",
+    ]);
+    let started = std::time::Instant::now();
+    assert_eq!(found(&text).clean, format!("{GONE} now"));
+    let took = started.elapsed();
+    assert!(took.as_secs() < 2, "{took:?}");
 }
 
 /// A made-up id in a UUID's shape.
@@ -1458,10 +1562,14 @@ fn a_port_closed_by_a_quote_that_did_not_open_the_address_is_stopped() {
     assert!(got.may_send);
 }
 
-/// A limit: what follows a marker behind a quote or a bracket is read as the secret, a template's
-/// slot too.
+/// A limit: what follows a marker, behind any punctuation, is read as the secret: a template's
+/// slot too, or a long joined word.
 #[test]
 fn a_long_slot_after_a_marker_is_taken_for_the_secret() {
-    let got = found("brain-ticket1:<your-ticket-goes-here>");
-    assert!(!got.may_send);
+    for text in [
+        "brain-ticket1:<your-ticket-goes-here>",
+        "brain-ticket1: -> authentication-and-authorisation",
+    ] {
+        assert!(!found(text).may_send, "{text}");
+    }
 }
