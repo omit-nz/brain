@@ -228,24 +228,24 @@ fn pick_asked<T>(
     (tells || others.iter().any(|row| !judge(row).held())).then_some(picked)
 }
 
-/// What marks a note that the notes of `by`, newest first, correct or supersede: the newest that
-/// may be named, or `UNTOLD` when none may and one may yet be tagged `no-ai`. One that is there no
-/// more overtakes nothing, and one tagged, now or when it was indexed, is not spoken of.
+/// What marks a note that the notes of `by`, newest first, correct or supersede: the newest, or
+/// `UNTOLD` when that one may yet be tagged `no-ai`, since an older one named in its place would
+/// read as current. One that is there no more overtakes nothing, and one tagged, now or when it
+/// was indexed, is not spoken of, so both are passed over.
 fn mark<'a>(
     by: impl Iterator<Item = &'a Listed>,
     judge: impl Fn(&'a Listed) -> Seen,
     was_tagged: impl Fn(&Listed) -> anyhow::Result<bool>,
 ) -> anyhow::Result<Option<String>> {
-    let mut untold = false;
     for by in by {
         match judge(by) {
             Seen::Named => return Ok(Some(by.path.clone())),
             Seen::Tagged | Seen::Gone => {}
-            Seen::Edited => untold = untold || !was_tagged(by)?,
-            Seen::Unchecked => untold = true,
+            Seen::Edited if was_tagged(by)? => {}
+            Seen::Edited | Seen::Unchecked => return Ok(Some(UNTOLD.to_owned())),
         }
     }
-    Ok(untold.then(|| UNTOLD.to_owned()))
+    Ok(None)
 }
 
 /// The indexed notes `ask` matches, newest first. Only the files of the notes named are read,

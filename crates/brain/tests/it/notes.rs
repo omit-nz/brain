@@ -633,7 +633,7 @@ fn a_post_that_supersedes_a_note_hides_no_other_and_marks_nothing() {
 }
 
 #[test]
-fn of_several_notes_that_supersede_one_the_newest_that_may_be_named_is() {
+fn of_several_notes_that_supersede_one_the_newest_untagged_one_makes_the_mark() {
     let first = ("first.md", "2026-12-01", "first");
     let second = ("second.md", "2026-12-02", "second");
     let tagged = ("tagged.md", "2026-12-03", "#no-ai");
@@ -644,14 +644,61 @@ fn of_several_notes_that_supersede_one_the_newest_that_may_be_named_is() {
     );
     assert_eq!(
         mark(&[first, second, tagged], "second.md").as_deref(),
-        Some("first.md"),
-        "the newest cannot be checked and an older one can"
+        Some("a note that could not be checked"),
+        "an older one would read as current"
+    );
+    assert_eq!(
+        mark(&[first, second, tagged], "first.md").as_deref(),
+        Some("second.md"),
+        "only an older one cannot be checked"
     );
     assert_eq!(
         mark(&[first, tagged], "first.md").as_deref(),
         Some("a note that could not be checked")
     );
     assert_eq!(mark(&[tagged], ""), None);
+}
+
+/// `second.md` is the newer of two notes that supersede `old.md`. Only while it may still stand
+/// does it keep `first.md` from being named.
+#[test]
+fn a_newer_note_that_changed_hides_an_older_one_only_while_it_may_stand() {
+    let second =
+        |more: &str| format!("---\ndate: 2026-12-02\nsupersedes: old\n---\nsecond {more}\n");
+    let mark = |indexed_as: &str, change: &dyn Fn(&Home)| {
+        let first = "---\ndate: 2026-12-01\nsupersedes: old\n---\nfirst\n";
+        let h = indexed(&[
+            ("old.md", &note("2026-11-01", "# Old")),
+            ("first.md", first),
+            ("second.md", &second(indexed_as)),
+        ]);
+        change(&h);
+        let (said, _) = tool(&h, json!({}));
+        let (_, mark) = line_of(&said, "old.md")
+            .split_once(" overtaken_by=\"")
+            .unwrap();
+        mark.trim_end_matches("\" />").to_owned()
+    };
+    let untold = "a note that could not be checked";
+    let at = |h: &Home| h.vault.path().join("second.md");
+    let edited = |h: &Home| h.put("second.md", &second("edited"));
+    assert_eq!(mark("", &edited), untold, "edited");
+    let unreadable = |h: &Home| fs::write(at(h), [0xff, 0xfe, 0x00]).unwrap();
+    assert_eq!(mark("", &unreadable), untold, "unreadable");
+    assert_eq!(mark("#no-ai", &edited), "first.md", "tagged when indexed");
+    let tagged = |h: &Home| h.put("second.md", &second("#no-ai"));
+    assert_eq!(mark("", &tagged), "first.md", "tagged now");
+    let deleted = |h: &Home| fs::remove_file(at(h)).unwrap();
+    assert_eq!(mark("", &deleted), "first.md", "deleted");
+    #[cfg(unix)]
+    {
+        let linked = |h: &Home| {
+            let away = h.home.path().join("away.md");
+            fs::rename(at(h), &away).unwrap();
+            std::os::unix::fs::symlink(&away, at(h)).unwrap();
+        };
+        assert_eq!(mark("", &linked), "first.md", "a link");
+    }
 }
 
 /// The tag taken off since the index says nothing of whether the note may be spoken of yet.
