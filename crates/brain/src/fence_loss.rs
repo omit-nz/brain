@@ -3,7 +3,7 @@
 //! model or a pipe can leave, only asks the daemon to open that window; it is never the answer.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use anyhow::{Context, bail, ensure};
@@ -11,7 +11,7 @@ use brain_index::people::{acknowledge_loss_shown, loss_waiting};
 use brain_index::store::Store;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, remove_any, write_atomic};
+use brain_platform::fs::{Privacy, is_folder, remove_any, write_atomic};
 use jiff::{SignedDuration, Timestamp};
 
 use crate::daemon;
@@ -163,14 +163,24 @@ pub fn say_lost(dirs: &Dirs) -> anyhow::Result<()> {
     }
 }
 
+/// Where a request is left, while the folder for them is brain's own: nothing is looked for or
+/// removed through a link in its place.
+fn request(dirs: &Dirs) -> Option<PathBuf> {
+    let folder = dirs.data.join(REQUESTS);
+    is_folder(&folder).then(|| folder.join(REQUEST))
+}
+
 /// Whether a request is left for the daemon.
 fn waiting(dirs: &Dirs) -> bool {
-    std::fs::symlink_metadata(dirs.data.join(REQUESTS).join(REQUEST)).is_ok()
+    request(dirs).is_some_and(|path| std::fs::symlink_metadata(path).is_ok())
 }
 
 /// Whatever is there, a folder too: one that stayed would fail every look and every request.
 fn drop_request(dirs: &Dirs) -> anyhow::Result<()> {
-    Ok(remove_any(&dirs.data.join(REQUESTS).join(REQUEST))?)
+    if let Some(path) = request(dirs) {
+        remove_any(&path)?;
+    }
+    Ok(())
 }
 
 /// What a window came to.

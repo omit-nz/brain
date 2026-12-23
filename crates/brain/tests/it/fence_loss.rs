@@ -891,3 +891,20 @@ fn nothing_put_beside_the_request_stops_the_window() {
     assert!(piped(&h, &[("BRAIN_TEST_DIALOG", &stub)]).status.success());
     until("the window to open", || shown(&h).len() == 1, || d.stderr());
 }
+
+#[cfg(unix)]
+#[test]
+fn nothing_is_removed_through_a_linked_requests_folder() {
+    let h = lost();
+    let elsewhere = h.home.path().join("elsewhere");
+    let kept = elsewhere.join("fence_loss/kept.txt");
+    fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    fs::write(&kept, "theirs").unwrap();
+    let requests = h.home.path().join("data/requests");
+    let _ = fs::remove_dir_all(&requests);
+    std::os::unix::fs::symlink(&elsewhere, &requests).unwrap();
+    let _d = asking(&h, &window(&h, "exit 1"));
+    a_while();
+    assert!(kept.exists(), "removed through the link");
+    assert!(shown(&h).is_empty(), "asked through the link");
+}
