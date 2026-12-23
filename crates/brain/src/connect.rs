@@ -334,6 +334,8 @@ fn codex_places(caller: Option<&str>) -> Vec<String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CodexEntry {
     Missing,
+    /// The config is there and cannot be read, so it may hold one.
+    Unreadable,
     /// Made by hand, or by a connect that set it another way: a plain connect would change it.
     Other,
     /// As a plain `brain connect codex` would leave it, its instructions and hooks too.
@@ -344,12 +346,15 @@ pub fn codex_entry(dirs: &Dirs) -> CodexEntry {
     let Ok(home) = crate::codex_agents::home() else {
         return CodexEntry::Missing;
     };
-    let config = std::fs::read_to_string(home.join("config.toml")).ok();
-    let config = config.and_then(|t| t.trim_start_matches('\u{feff}').parse::<toml::Table>().ok());
-    let entry = config
-        .as_ref()
-        .and_then(|c| c.get("mcp_servers")?.get("brain"));
-    match entry {
+    let text = match std::fs::read_to_string(home.join("config.toml")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return CodexEntry::Missing,
+        Err(_) => return CodexEntry::Unreadable,
+    };
+    let Ok(config) = text.trim_start_matches('\u{feff}').parse::<toml::Table>() else {
+        return CodexEntry::Unreadable;
+    };
+    match config.get("mcp_servers").and_then(|s| s.get("brain")) {
         None => CodexEntry::Missing,
         Some(entry) if codex_as_set(dirs, &home, entry) == Some(true) => CodexEntry::Connected,
         Some(_) => CodexEntry::Other,
@@ -400,8 +405,8 @@ fn codex_as_set(dirs: &Dirs, home: &Path, entry: &toml::Value) -> Option<bool> {
     )
 }
 
-/// Whether a connect would leave Codex's `hooks.json` as it is: it holds brain's two hooks
-/// already, or it is a file brain leaves alone.
+/// Whether a connect would leave brain's hooks in Codex's `hooks.json` as they are: its two are
+/// there already, whatever hooks of the person's are around them, or brain leaves the file alone.
 fn codex_hooks_as_set(exe: &Path, home: &Path, caller: Option<&str>) -> Option<bool> {
     let file = home.join("hooks.json");
     if is_link(home) || is_link(&file) {
@@ -415,8 +420,27 @@ fn codex_hooks_as_set(exe: &Path, home: &Path, caller: Option<&str>) -> Option<b
     let Some(merged) = merge_codex_hooks(Some(&text), &start, &prompt, floors_enabled()) else {
         return Some(true);
     };
-    let read = |t: &str| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok();
-    Some(read(&merged) == read(&text))
+    let ours = |t: &str| {
+        let root: Value = serde_json::from_str(t.trim_start_matches('\u{feff}')).ok()?;
+        Some(brains_codex_hooks(&root, &start, &prompt))
+    };
+    Some(ours(&merged) == ours(&text))
+}
+
+/// Brain's own hooks in `root`, each with its event and the matcher it runs under.
+fn brains_codex_hooks(root: &Value, start: &str, prompt: &str) -> Vec<(String, Value, Value)> {
+    let mut found = Vec::new();
+    for (event, command) in [("SessionStart", start), ("UserPromptSubmit", prompt)] {
+        for entry in root["hooks"][event].as_array().into_iter().flatten() {
+            for hook in entry["hooks"].as_array().into_iter().flatten() {
+                let runs = hook["command"].as_str();
+                if runs.is_some_and(|c| is_brains(c, command, floors_enabled())) {
+                    found.push((event.into(), entry["matcher"].clone(), hook.clone()));
+                }
+            }
+        }
+    }
+    found
 }
 
 /// The commands Codex runs at session start and at each prompt.

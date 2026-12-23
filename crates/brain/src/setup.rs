@@ -184,19 +184,21 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     let interactive = guided || (!args.auto && at_terminal);
     // Connecting writes into Codex's own folder, so it is only ever done by an answer to this
     // question, as the Antigravity one is: Enter takes the default shown, which is on, or off over
-    // a `brain` entry connecting would replace. One already as a connect would leave it is not
+    // a `brain` entry connecting would replace, or may, where Codex's config cannot be read. One already as a connect would leave it is not
     // asked about, and no more input connects nothing.
     let codex = brain_platform::process::found("codex").map(|_| connect::codex_entry(dirs));
     let connect_codex = match codex {
         Some(entry) if interactive && entry != CodexEntry::Connected => {
-            let held = entry == CodexEntry::Other;
+            let warning = match entry {
+                CodexEntry::Other => " (replaces your existing brain entry)",
+                CodexEntry::Unreadable => {
+                    " (its config.toml cannot be read, so a brain entry in it may be replaced)"
+                }
+                CodexEntry::Missing | CodexEntry::Connected => "",
+            };
+            let held = !warning.is_empty();
             let asked = format!(
-                "Connect Codex to brain{}? It runs {}",
-                if held {
-                    " (replaces your existing brain entry)"
-                } else {
-                    ""
-                },
+                "Connect Codex to brain{warning}? It runs {}",
                 guided::this_brain("connect codex")
             );
             let on_enter = if held { Switch::Off } else { Switch::On };
@@ -340,6 +342,11 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
             Some(CodexEntry::Missing) => {
                 format!("To connect Codex, run {hint}, then start a new session.")
             }
+            Some(CodexEntry::Unreadable) => format!(
+                "Codex's config.toml cannot be read, so brain cannot tell whether Codex is \
+                 connected. Once it can be, run {hint} to connect it, which replaces a brain \
+                 entry in it."
+            ),
             Some(CodexEntry::Other) => format!(
                 "Codex has a brain entry of its own. To replace it, run {hint}, then start a new \
                  session."

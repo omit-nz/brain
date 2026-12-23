@@ -1859,3 +1859,69 @@ fn a_codex_already_connected_is_not_asked_about() {
         assert_eq!(calls, Vec::<String>::new(), "{said}");
     }
 }
+
+/// Hooks of the person's own, before brain's, after them or beside one in its entry, do not make
+/// a connected Codex any less connected.
+#[cfg(unix)]
+#[test]
+fn a_persons_own_codex_hooks_leave_it_connected() {
+    use serde_json::{Value, json};
+    let mine = || json!({"type": "command", "command": "echo mine"});
+    type Place<'a> = (&'a str, &'a dyn Fn(&mut Vec<Value>));
+    let places: [Place; 3] = [
+        ("after", &|list| list.push(json!({"hooks": [mine()]}))),
+        ("before", &|list| list.insert(0, json!({"hooks": [mine()]}))),
+        ("beside", &|list| {
+            list[0]["hooks"].as_array_mut().unwrap().push(mine());
+        }),
+    ];
+    for (place, add) in places {
+        let h = Home::new();
+        let codex = codex_connected(&h, &[]);
+        let file = h.user.path().join(".codex/hooks.json");
+        let mut hooks: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        for event in ["SessionStart", "UserPromptSubmit"] {
+            add(hooks["hooks"][event].as_array_mut().unwrap());
+        }
+        hooks["hooks"]["Stop"] = json!([{"hooks": [mine()]}]);
+        fs::write(&file, hooks.to_string()).unwrap();
+        let (said, calls) = bare_setup_with_codex(&h, &codex, ENTERS);
+        assert!(
+            said.contains("Codex is already connected to brain."),
+            "{place}: {said}"
+        );
+        assert!(!said.contains("Connect Codex to brain"), "{place}: {said}");
+        assert_eq!(calls, Vec::<String>::new(), "{place}: {said}");
+    }
+}
+
+/// A Codex config brain cannot read may hold a `brain` entry, so the question says so and Enter
+/// connects nothing: one that is no TOML, one that is no text, and one that is a folder.
+#[cfg(unix)]
+#[test]
+fn enter_leaves_a_codex_whose_config_cannot_be_read() {
+    let asked = format!(
+        "Connect Codex to brain (its config.toml cannot be read, so a brain entry in it may be \
+         replaced)? It runs {} (on/off) [off]: ",
+        this_brain("connect codex")
+    );
+    let broken = b"[mcp_servers.brain\ncommand = \"mine\"\n";
+    for held in [Some(&broken[..]), Some(&b"\xff\xfe"[..]), None] {
+        let h = Home::new();
+        super::connect::install(&h);
+        let codex = super::connect::stub("codex");
+        let file = h.user.path().join(".codex/config.toml");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        match held {
+            Some(bytes) => fs::write(&file, bytes).unwrap(),
+            None => fs::create_dir(&file).unwrap(),
+        }
+        let (said, calls) = bare_setup_with_codex(&h, &codex, &format!("\n{ENTERS}"));
+        assert!(said.contains(&asked), "{held:?}: {said}");
+        assert!(
+            said.contains("Codex's config.toml cannot be read, so brain cannot tell"),
+            "{held:?}: {said}"
+        );
+        assert_eq!(calls, Vec::<String>::new(), "{held:?}: {said}");
+    }
+}
