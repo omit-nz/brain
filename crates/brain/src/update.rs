@@ -72,16 +72,21 @@ pub fn program(bin: &Path) -> PathBuf {
     installed_binary(bin, exe_name())
 }
 
-/// A binary of the install, inside its app bundle when it holds one. A `Brain.app` that is a link
-/// is not the release's bundle (a swap replaces the folder whole, never a link in it), so it is
-/// refused and the binary is looked for at the root.
+/// The app bundle of the release folder `release`, when it holds one. A `Brain.app` that is a
+/// link is not the release's bundle: a swap replaces the folder whole, never a link in it.
+fn bundle_in(release: &Path) -> Option<PathBuf> {
+    let bundle = release.join(BUNDLE);
+    std::fs::symlink_metadata(&bundle)
+        .is_ok_and(|m| m.is_dir())
+        .then_some(bundle)
+}
+
+/// A binary of the install, inside its app bundle when it holds one, else at its root.
 fn installed_binary(bin: &Path, name: String) -> PathBuf {
     let install = install_dir(bin);
-    let bundle = install.join(BUNDLE);
-    if std::fs::symlink_metadata(&bundle).is_ok_and(|m| m.is_dir()) {
-        bundle.join("Contents/MacOS").join(name)
-    } else {
-        install.join(name)
+    match bundle_in(&install) {
+        Some(bundle) => bundle.join("Contents/MacOS").join(name),
+        None => install.join(name),
     }
 }
 

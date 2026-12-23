@@ -13,9 +13,7 @@ fn beside_bundle() -> Option<(PathBuf, PathBuf)> {
     let root = std::env::current_exe()
         .and_then(|e| e.canonicalize())
         .ok()?;
-    let inside = root
-        .parent()?
-        .join(BUNDLE)
+    let inside = super::bundle_in(root.parent()?)?
         .join("Contents/MacOS")
         .join(root.file_name()?);
     brain_platform::process::is_executable(&inside).then_some((root, inside))

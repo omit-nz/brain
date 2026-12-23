@@ -175,6 +175,22 @@ fn a_bundle_that_cannot_run_leaves_the_install_on_the_root() {
     }
 }
 
+/// A `Brain.app` that is a link is not the release's bundle, so nothing moves through it.
+#[test]
+fn a_linked_bundle_is_not_entered() {
+    let b = Bridged::new().with_bundle();
+    let bundle = b.root().parent().unwrap().join("Brain.app");
+    let elsewhere = b.home().join("Brain.app");
+    fs::rename(&bundle, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &bundle).unwrap();
+    b.installed_bare(&b.root());
+    let before = fs::read_to_string(b.agent()).unwrap();
+    let said = b.run(&b.root(), &["--version"], "");
+    assert!(said.starts_with("brain "), "{said}");
+    assert_eq!(fs::read_link(b.link()).unwrap(), b.root());
+    assert_eq!(fs::read_to_string(b.agent()).unwrap(), before);
+}
+
 /// Doors started at once move the install at once, so none leans on a name another may hold.
 #[test]
 fn two_moves_at_once_leave_one_working_link() {
