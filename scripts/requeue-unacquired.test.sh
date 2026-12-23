@@ -172,6 +172,11 @@ case $out in *"#5: the queue refused it"*"#6: the queue refused it"*) ;; *) echo
 [ "$status" != 0 ] || { echo "FAIL: a refusal must exit non-zero"; failed=1; }
 rm "$work/refuse"
 
+# A read that fails for one pull request does not stop the next, or the cancel pass.
+rm -f "$work/jobs.json"
+run 5 6
+case $out in *"#5: could not be judged, or put back"*"#6: could not be judged, or put back"*) ;; *) echo "FAIL: a failed read stops the rest: $out"; failed=1 ;; esac
+
 # Runs of replaced groups: only those of a pull request the queue still holds, under another commit.
 entry() { echo "{\"headCommit\":$2,\"pullRequest\":{\"number\":$1}}"; }
 echo "{\"data\":{\"repository\":{\"mergeQueue\":{\"entries\":{\"nodes\":[$(entry 1 '{"oid":"live"}'),$(entry 2 null)]}}}}}" >"$work/queue.json"

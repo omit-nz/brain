@@ -30,7 +30,7 @@ unpassed='.jobs[] | select(.conclusion != "success" and .conclusion != "skipped"
   | if (.runner_name // "") != "" then (if .status == "completed" then "ran" else "running" end)
     elif .status == "completed" then .id else empty end'
 
-refused=0
+failed=0
 
 judge() {
   pr=$1
@@ -65,11 +65,19 @@ FOUND
 
   # shellcheck disable=SC2016
   gh api graphql -f 'query=mutation($id:ID!,$oid:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$oid}){mergeQueueEntry{position}}}' \
-    -f id="$id" -f oid="$head" >/dev/null || { echo "#$pr: the queue refused it"; refused=1; return; }
+    -f id="$id" -f oid="$head" >/dev/null || { echo "#$pr: the queue refused it"; return 1; }
   echo "#$pr: put back at $head; every unpassed job of group $group never got a runner"
 }
 
-for pr in "$@"; do judge "$pr"; done
+# A subshell of its own, so that a failed call stops that pull request alone: set -e is off inside
+# anything that tests a status.
+for pr in "$@"; do
+  set +e
+  (set -e; judge "$pr")
+  status=$?
+  set -e
+  [ "$status" = 0 ] || { echo "#$pr: could not be judged, or put back"; failed=1; }
+done
 
 # A group is replaced when the queue still holds its pull request under another commit. A dropped or
 # merged pull request's run is left to finish: cancelling it would hide how its jobs ended.
@@ -90,4 +98,4 @@ echo "$running" | while read -r run sha pr; do
       fi ;;
   esac
 done
-exit "$refused"
+exit "$failed"
