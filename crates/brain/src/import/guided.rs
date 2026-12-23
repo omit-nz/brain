@@ -98,6 +98,10 @@ const STEPS: &[Step] = &[
     },
 ];
 
+/// What a screen adds when an earlier run brought in what it asks for, or only the memories of it.
+const ALREADY: &str = "Already in brain: Enter keeps it as it is, or give a newer file.";
+const MEMORIES_ALONE: &str = "The memories are already in brain, and no conversation is yet.";
+
 const CHATGPT_APP: &str = "ChatGPT's own app can search brain too, on a plan that allows a \
                            custom MCP server: https://github.com/omit-nz/brain/blob/main/docs/other-tools.md";
 
@@ -126,10 +130,17 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
     );
     for step in STEPS {
         let (memory_in, export_in) = provider::already_in(&vault, step.provider);
-        // An export that holds the memories too is in once either is: it may hold nothing else.
-        let export_in = export_in || (step.memory.is_none() && memory_in);
+        // An export that holds the memories too, of which only those are in. They may have come
+        // from a file of their own, or from an export with no conversation in it, and nothing
+        // says which, so both are told as they are: these are in, the conversations are not.
+        let memory_alone = step.memory.is_none() && memory_in && !export_in;
         let pasted = match &step.memory {
-            Some(screen) => match ask(&mut input, screen, memory_in, home.as_deref())? {
+            Some(screen) => match ask(
+                &mut input,
+                screen,
+                memory_in.then_some(ALREADY),
+                home.as_deref(),
+            )? {
                 Answer::Skip => {
                     println!("{}: left out.", step.provider);
                     continue;
@@ -138,7 +149,11 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
             },
             None => None,
         };
-        let export = match ask(&mut input, &step.export, export_in, home.as_deref())? {
+        let already = match memory_alone {
+            true => Some(MEMORIES_ALONE),
+            false => export_in.then_some(ALREADY),
+        };
+        let export = match ask(&mut input, &step.export, already, home.as_deref())? {
             Answer::Nothing => Answer::Skip,
             answer => answer,
         };
@@ -161,7 +176,15 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
         }
         let parts = [
             (pasted.as_ref(), memory_in, "the memories"),
-            (Some(&export), export_in, "the export"),
+            (
+                Some(&export),
+                export_in,
+                if memory_alone {
+                    "the conversations"
+                } else {
+                    "the export"
+                },
+            ),
         ];
         let asked = parts.iter().filter(|(a, ..)| a.is_some()).count();
         let mut later = Vec::new();
@@ -190,7 +213,10 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
             continue;
         }
         waiting = true;
-        let line = match later.len() == asked {
+        if memory_alone {
+            kept.push("the memories");
+        }
+        let line = match later.len() == asked && kept.is_empty() {
             true => format!("{}: not yet{missing}.", step.provider),
             false => format!(
                 "{}: {} not yet{missing}{}.",
@@ -243,15 +269,15 @@ fn bring_in(dirs: &Dirs, provider: Provider, export: Option<&Path>, pasted: Opti
 fn ask(
     input: &mut impl BufRead,
     screen: &Screen,
-    already: bool,
+    already: Option<&str>,
     home: Option<&Path>,
 ) -> anyhow::Result<Answer> {
     println!("\n{}", screen.title);
     for line in screen.lines {
         println!("  {line}");
     }
-    if already {
-        println!("  Already in brain: Enter keeps it as it is, or give a newer file.");
+    if let Some(already) = already {
+        println!("  {already}");
     }
     print!("{}: ", screen.asks);
     std::io::stdout().flush()?;

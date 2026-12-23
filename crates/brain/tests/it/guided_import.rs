@@ -398,29 +398,85 @@ fn a_dropped_path_with_an_apostrophe_is_found() {
     );
 }
 
-/// Claude's export holds its memories too, so one that held nothing else is in all the same.
+/// Claude's memories may be in alone, from a file of their own or an export that held nothing
+/// else. They are said to be in, and the conversations not yet.
 #[test]
-fn a_claude_export_of_memories_alone_is_already_in_the_next_time() {
+fn claude_memories_alone_are_in_and_the_conversations_are_not_yet() {
+    let from_a_file = |h: &Home| {
+        let notes = h.user.path().join("notes.txt");
+        std::fs::write(&notes, "Grows ferns.").unwrap();
+        let mut c = h.command();
+        c.args(["import", "claude", "--memory"]).arg(notes);
+        c.output().unwrap()
+    };
+    let from_an_export = |h: &Home| {
+        let export = h.user.path().join("claude-export");
+        std::fs::create_dir_all(&export).unwrap();
+        let memories = exports().join("claude/memories.json");
+        std::fs::copy(memories, export.join("memories.json")).unwrap();
+        guided(h, &format!("skip\n{}\nskip\n", export.display()))
+    };
+    let ways: [&dyn Fn(&Home) -> Output; 2] = [&from_a_file, &from_an_export];
+    for bring_in in ways {
+        let h = Home::new();
+        h.init();
+        // A folder is no conversation, whatever its name.
+        std::fs::create_dir_all(h.vault.path().join("ai-history/gemini/old.md")).unwrap();
+        let first = said(&bring_in(&h));
+        assert!(
+            first.contains("Claude: 0 conversations read; 1 new"),
+            "{first}"
+        );
+        let enter = said(&guided(&h, "skip\n\nskip\n"));
+        assert!(
+            enter.contains("The memories are already in brain, and no conversation is yet."),
+            "{enter}"
+        );
+        assert!(
+            enter.contains("Claude: the conversations not yet; the memories already in."),
+            "{enter}"
+        );
+        assert!(!enter.contains("Already in brain:"), "{enter}");
+        assert!(enter.contains(&run_again()), "{enter}");
+
+        // Once a conversation is in, so is the export.
+        let zip = exports().join("claude");
+        said(&guided(&h, &format!("skip\n{}\nskip\n", zip.display())));
+        let after = said(&guided(&h, "skip\n\nskip\n"));
+        assert!(after.contains("Claude: already in."), "{after}");
+        assert!(!after.contains(&run_again()), "{after}");
+    }
+}
+
+/// Whichever of two files is the bad one, there is something left to run again for.
+#[test]
+fn one_bad_file_of_two_is_left_to_run_again_for() {
     let h = Home::new();
     h.init();
-    let export = h.user.path().join("claude-export");
-    std::fs::create_dir_all(&export).unwrap();
-    std::fs::copy(
-        exports().join("claude/memories.json"),
-        export.join("memories.json"),
-    )
-    .unwrap();
-    // A folder is no conversation, whatever its name.
-    std::fs::create_dir_all(h.vault.path().join("ai-history/gemini/old.md")).unwrap();
-    let first = said(&guided(&h, &format!("skip\n{}\nskip\n", export.display())));
-    assert!(
-        first.contains("Claude: 0 conversations read; 1 new"),
-        "{first}"
-    );
-    let second = said(&guided(&h, "skip\n\n\n\n"));
-    assert!(second.contains("Claude: already in."), "{second}");
-    assert!(second.contains("Gemini: not yet."), "{second}");
-    assert_eq!(second.matches("Already in brain:").count(), 1, "{second}");
+    let empty = h.user.path().join("empty.txt");
+    std::fs::write(&empty, "").unwrap();
+    let html = h.user.path().join("Takeout");
+    std::fs::create_dir_all(&html).unwrap();
+    std::fs::write(html.join("MyActivity.html"), "<html></html>").unwrap();
+    let x = exports();
+    for typed in [
+        format!(
+            "{}\n{}\nskip\nskip\n",
+            empty.display(),
+            x.join("chatgpt").display()
+        ),
+        format!(
+            "skip\nskip\n{}\n{}\n",
+            x.join("gemini-saved-info.txt").display(),
+            html.display()
+        ),
+    ] {
+        let said = said(&guided(&h, &typed));
+        assert_eq!(said.matches("not brought in").count(), 1, "{said}");
+        assert!(said.contains("; 1 new"), "{said}");
+        assert!(!said.contains("not yet."), "{said}");
+        assert!(said.contains(&run_again()), "{said}");
+    }
 }
 
 /// One file that cannot be brought in is said, and neither hides what became of the other nor
