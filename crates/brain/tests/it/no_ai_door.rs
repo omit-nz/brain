@@ -2918,3 +2918,112 @@ fn a_tagged_conversation_under_a_new_first_day_tags_the_note_of_the_old_one() {
     assert!(!told.contains("ai-history"), "{told}");
     assert!(person(&h, &["search", SECRET]).contains("ai-history"));
 }
+
+/// The brief of a session shown one memory folder that holds `index` and each of `files`.
+fn briefed(index: &str, files: &[(&str, &str)]) -> (super::brief::Claude, Home, String) {
+    let claude = super::brief::Claude::new();
+    let folder = claude.memory("-work", index);
+    for (name, text) in files {
+        let at = folder.join(name);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(at, text).unwrap();
+    }
+    let h = super::brief::brain(&[&folder]);
+    let brief = session_start(&h, None);
+    (claude, h, brief)
+}
+
+/// However an entry names a tagged memory, by its file's name in any place or dress, or by the
+/// name the memory gives itself, it is in no brief. An untagged one of a like name is.
+#[test]
+fn an_index_entry_is_left_out_however_it_names_a_tagged_memory() {
+    let held = "words #no-ai\n";
+    let files = [
+        ("held.md", held),
+        ("notes.mdc-rules.md", held),
+        ("feedback_claude.md_edits.md", held),
+        ("a_long_name.md", held),
+        ("sub/deep.md", held),
+        (
+            "feedback_x.md",
+            "---\nname: some-slug\ntags: [no-ai]\n---\nwords\n",
+        ),
+        ("feedback_y.md", "---\nname: \"other slug\"\nnever closed\n"),
+        ("feedback_held.md", "words\n"),
+        ("notes.md", "words\n"),
+        ("plain-slug.md", "words\n"),
+    ];
+    for entry in [
+        "[T](notes.mdc-rules.md)",
+        "[T](feedback_claude.md_edits.md)",
+        "see feedback_claude.md_edits.md",
+        "see **held.md**",
+        "see _held.md_",
+        "see ~~***held.md***~~",
+        "see HELD.MD.",
+        "[T](a\\_long\\_name.md)",
+        "[[some-slug]]",
+        "[[Some Slug|T]]",
+        "[[sub/deep]]",
+        "[T](some-slug)",
+        "[[other-slug]]",
+        "see /home/riley/.claude/projects/p/memory/held.md",
+        "see memory/held.md",
+        "see memory\\\\held.md",
+        "see deep.md",
+    ] {
+        let index = format!("- the {PLAIN}\n- {entry}: the {SECRET}\n");
+        let (_claude, _h, brief) = briefed(&index, &files);
+        assert!(
+            brief.contains(PLAIN) && !brief.contains(SECRET),
+            "{entry}: {brief}"
+        );
+    }
+    for entry in [
+        "[T](feedback_held.md)",
+        "see **notes.md**",
+        "[[plain-slug]]",
+        "all *.md files",
+        "[T](https://example.com/some.md)",
+    ] {
+        let (_claude, _h, brief) = briefed(&format!("- {entry}: the {PLAIN}\n"), &files);
+        assert!(brief.contains(PLAIN), "{entry}: {brief}");
+    }
+}
+
+/// A line indented by a tab is under the entry above it as Markdown has it, and a definition
+/// that names a tagged memory leaves the index out wherever it stands.
+#[test]
+fn what_belongs_to_a_left_out_entry_goes_with_it() {
+    let files = [("held.md", "words #no-ai\n")];
+    let index = format!("- the {PLAIN}\n  - [x](held.md)\n\t- detail {SECRET}\n- the peonylast\n");
+    let (_claude, _h, brief) = briefed(&index, &files);
+    assert!(
+        brief.contains(PLAIN) && brief.contains("peonylast"),
+        "{brief}"
+    );
+    assert!(!brief.contains(SECRET), "{brief}");
+    for definition in [
+        "  [s]: held.md",
+        "> [s]: <held.md> 'T'",
+        "- > [s]:\n  held.md",
+    ] {
+        let index = format!("- [The {SECRET}][s]: summary\n- plain\n\n{definition}\n");
+        let (_claude, _h, brief) = briefed(&index, &files);
+        assert!(!brief.contains(SECRET), "{definition}: {brief}");
+    }
+}
+
+/// An index cut to fit that also lost an entry does not send its reader to the file, which still
+/// holds it: it says how many are not shown. One that lost none names the file as ever.
+#[test]
+fn a_cut_index_that_lost_an_entry_does_not_point_at_its_file() {
+    let long = "- one line of many, long enough to add up\n".repeat(400);
+    for (tag, lost) in [("words #no-ai\n", true), ("words\n", false)] {
+        let index = format!("- [x](held.md): the {SECRET}\n{long}");
+        let (_claude, _h, brief) = briefed(&index, &[("held.md", tag)]);
+        assert_eq!(brief.contains(SECRET), !lost, "{brief}");
+        assert_eq!(brief.contains("more entries: read "), !lost, "{brief}");
+        assert_eq!(brief.contains("more entries not shown"), lost, "{brief}");
+    }
+}

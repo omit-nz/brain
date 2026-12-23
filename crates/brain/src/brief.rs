@@ -10,7 +10,8 @@ use brain_index::floors::passed_over;
 use brain_index::sessions::project_name;
 use brain_index::store::{Door, Store, Updating};
 use brain_note::floor::{Caller, Floor, caller_satisfies, floors_enabled};
-use brain_note::rel_key;
+use brain_note::norm::fold;
+use brain_note::{MAX_NOTE_BYTES, rel_key};
 use brain_platform::fs::is_link;
 use brain_reflex::{Cx, Point, Standing};
 use jiff::civil::Date;
@@ -83,6 +84,18 @@ struct Overdue {
     title: String,
 }
 
+/// The words of a memory index a session is shown. A trace of an earlier release holds the text
+/// alone.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Shown {
+    Whole(String),
+    /// Without its entries about memories that say `no-ai`, which its file still holds.
+    Less {
+        less: String,
+    },
+}
+
 fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
     let today: String = cx.read("today", &Value::Null, |env| {
         Ok((env.clock.today().to_string(), Vec::new()))
@@ -112,7 +125,7 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
             "transcript": hook["transcript_path"],
         });
         let file = Path::new(&folder).join("MEMORY.md");
-        let text: Option<String> = cx.read("index", &request, |env| {
+        let text: Option<Shown> = cx.read("index", &request, |env| {
             let folder = Path::new(&folder);
             let caller = env.caller.as_ref();
             let met = meets(&mut opened, &env.data, &env.vault, folder, caller);
@@ -146,7 +159,7 @@ pub fn first_call(
 ) -> anyhow::Result<Option<String>> {
     let mut opened = Opened::No;
     let due = due_notes(&mut opened, data, vault, me, today, caller)?;
-    let indexes: Vec<(String, String)> = indexes
+    let indexes: Vec<(String, Shown)> = indexes
         .iter()
         .filter(|folder| meets(&mut opened, data, vault, folder, caller))
         .filter_map(|folder| {
@@ -213,7 +226,7 @@ fn unsaid_notice(
 }
 
 /// The brief, or the notice alone when there is nothing of the person's to fence.
-fn compose(notice: Option<String>, due: &Due, indexes: &[(String, String)]) -> Option<String> {
+fn compose(notice: Option<String>, due: &Due, indexes: &[(String, Shown)]) -> Option<String> {
     if due.all == 0 && indexes.is_empty() {
         return notice;
     }
@@ -278,7 +291,7 @@ fn memory_floor(data: &Path, folder: &Path) -> Floor {
 /// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session, it cannot
 /// be read or it says `no-ai`, each said on stderr: a brief is for a model. An entry about a memory
 /// that says `no-ai` is left out of it.
-fn index_of(folder: &Path, hook: &Value) -> Option<String> {
+fn index_of(folder: &Path, hook: &Value) -> Option<Shown> {
     if loaded_already(folder, hook) {
         return None;
     }
@@ -297,12 +310,24 @@ fn index_of(folder: &Path, hook: &Value) -> Option<String> {
         Ok(text) if brain_note::kept_from_ai(&brain_note::Split::parse(&text)) => {
             skipped("its MEMORY.md says no-ai, or may, so it is left out")
         }
-        Ok(text) if brain_note::holds_secret(&text) => Some(format!(
+        Ok(text) if brain_note::holds_secret(&text) => Some(Shown::Whole(format!(
             "{} is left out: it looks like it holds a key or password. Take it out of the file \
              to see the index again.",
             folder.join("MEMORY.md").display()
-        )),
-        Ok(text) => Some(without_tagged(folder, &text)).filter(|text| !text.trim().is_empty()),
+        ))),
+        Ok(text) => match Tagged::under(folder) {
+            Ok(tagged) => {
+                let left = without_tagged(folder, &tagged, &text);
+                let shown = if left == text {
+                    Shown::Whole(text)
+                } else {
+                    Shown::Less { less: left }
+                };
+                let (Shown::Whole(words) | Shown::Less { less: words }) = &shown;
+                (!words.trim().is_empty()).then_some(shown)
+            }
+            Err(e) => skipped(&format!("its memories cannot be listed: {e}")),
+        },
         Err(e) => skipped(&format!("its MEMORY.md cannot be read: {e}")),
     }
 }
@@ -310,14 +335,19 @@ fn index_of(folder: &Path, hook: &Value) -> Option<String> {
 /// The depth of a line that is no heading: below every heading, and lower the more it is indented.
 const BODY: usize = 10;
 
-/// How deep `line` is in an index: its level for a heading.
+/// How deep `line` is in an index: its level for a heading, else its indent in columns, where a
+/// tab runs to the next multiple of four as Markdown has it.
 fn depth(line: &str) -> usize {
     let text = line.trim_start();
     let level = text.bytes().take_while(|b| *b == b'#').count();
     if (1..=6).contains(&level) && text[level..].starts_with(char::is_whitespace) {
         level
     } else {
-        BODY + line.len() - text.len()
+        let indent = &line[..line.len() - text.len()];
+        BODY + indent.chars().fold(0, |at, c| match c {
+            '\t' => at / 4 * 4 + 4,
+            _ => at + 1,
+        })
     }
 }
 
@@ -329,13 +359,139 @@ fn begins(line: &str) -> bool {
     depth(line) < BODY || text.starts_with(['-', '*', '+', '|']) || numbered
 }
 
+/// The memories under a folder that say `no-ai`, or may, by what an index may call them.
+#[derive(Default)]
+struct Tagged {
+    /// Their files' names, folded.
+    files: BTreeSet<String>,
+    /// Their files' names with no extension, and the names they give themselves, each as `slug`
+    /// has it.
+    slugs: BTreeSet<String>,
+}
+
+/// `name` as two ways to write one link agree: folded, with a dash for all but letters and digits.
+fn slug(name: &str) -> String {
+    let dashed = |c: char| if c.is_alphanumeric() { c } else { '-' };
+    fold(name.trim()).chars().map(dashed).collect()
+}
+
+impl Tagged {
+    /// Those of every folder under `folder` but hidden ones and links. An error lists none, since
+    /// what could not be listed may hold one.
+    fn under(folder: &Path) -> std::io::Result<Tagged> {
+        let mut found = Tagged::default();
+        let mut folders = vec![folder.to_path_buf()];
+        while let Some(at) = folders.pop() {
+            for entry in std::fs::read_dir(at)? {
+                let entry = entry?;
+                let (path, name) = (entry.path(), entry.file_name());
+                let name = name.to_string_lossy();
+                if name.starts_with('.') {
+                    continue;
+                }
+                if entry.file_type()?.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let folded = fold(&name);
+                let Some(stem) = folded.strip_suffix(".md") else {
+                    continue;
+                };
+                if brain_index::file_tagged(&path) {
+                    found.slugs.insert(slug(stem));
+                    found.slugs.extend(own_name(&path).map(|own| slug(&own)));
+                    found.files.insert(folded);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Whether `entry` names one, by its file's name anywhere in it or by a link's target.
+    fn named_in(&self, entry: &str) -> bool {
+        let plain = entry.replace('\\', "");
+        let decoded = unescaped(&plain);
+        let folded: Vec<String> = [Some(entry.to_string()), Some(plain), decoded]
+            .into_iter()
+            .flatten()
+            .map(|text| fold(&text))
+            .collect();
+        folded.iter().any(|text| {
+            self.files.iter().any(|name| holds_name(text, name))
+                || targets(text).any(|target| {
+                    let last = target.rsplit('/').next().unwrap_or_default();
+                    self.slugs.contains(&slug(last))
+                })
+        })
+    }
+}
+
+/// The name the memory at `path` gives itself, read as a line since its frontmatter may be broken.
+fn own_name(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_NOTE_BYTES {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();
+    let name = text.lines().find_map(|line| line.strip_prefix("name:"))?;
+    Some(name.trim().trim_matches(['"', '\'']).to_string())
+}
+
+/// What each link of `text` leads to, as written: `[[target|words]]` and `[words](target)`.
+fn targets(text: &str) -> impl Iterator<Item = &str> {
+    let wiki = text.split("[[").skip(1);
+    let inline = text.split("](").skip(1);
+    wiki.map(|link| link.split(['|', '#', ']']).next().unwrap_or_default())
+        .chain(inline.map(|link| {
+            let target = link.split([')', '#']).next().unwrap_or_default();
+            target.trim().trim_matches(['<', '>'])
+        }))
+}
+
+/// Whether `text` holds the file name `name`, both folded, as a name of its own: not as a part of
+/// a longer one, which marks of emphasis round it do not make it.
+fn holds_name(text: &str, name: &str) -> bool {
+    let joins = |c: char| c.is_alphanumeric() || c == '-';
+    text.match_indices(name).any(|(at, _)| {
+        let (before, after) = (&text[..at], &text[at + name.len()..]);
+        let before = before.trim_end_matches('_').chars().next_back();
+        let mut after = after.trim_start_matches('_').chars();
+        let next = after.next();
+        // A full stop ends a sentence, or goes on to another extension.
+        let next = if next == Some('.') {
+            after.next()
+        } else {
+            next
+        };
+        !before.is_some_and(joins) && !next.is_some_and(joins)
+    })
+}
+
+/// Whether `line` begins the definition of a link, `[label]: target`, in a quote or a list or not.
+fn defines(line: &str) -> bool {
+    let text = line.trim_start_matches(|c: char| c.is_whitespace() || ">-*+".contains(c));
+    (text
+        .strip_prefix('[')
+        .and_then(|label| label.split_once("]:")))
+    .is_some_and(|(label, _)| !label.starts_with('[') && !label.contains("]("))
+}
+
 /// The index `text` of `folder` without what it says of a memory that says `no-ai`, or may: each
 /// entry that names one, with the lines it runs on over and all that is nested under it. An index
 /// that names one in a link's definition, whose entry may be anywhere, is left out whole.
-fn without_tagged(folder: &Path, text: &str) -> String {
+fn without_tagged(folder: &Path, tagged: &Tagged, text: &str) -> String {
+    let names = |words: &str| tagged.named_in(words) || names_tagged(folder, words);
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    // A definition's target may be on the line after it.
+    let defined = (0..lines.len())
+        .filter(|&i| defines(lines[i]))
+        .any(|i| names(&lines[i..lines.len().min(i + 2)].concat()));
+    if defined {
+        return String::new();
+    }
     let mut entries: Vec<(usize, String)> = Vec::new();
     let mut blank = false;
-    for line in text.split_inclusive('\n') {
+    for line in lines {
         let empty = line.trim().is_empty();
         match entries.last_mut() {
             Some((at, entry))
@@ -353,33 +509,40 @@ fn without_tagged(folder: &Path, text: &str) -> String {
         if dropped.is_some_and(|over| at > over) {
             continue;
         }
-        dropped = names_tagged(folder, &entry).then_some(at);
+        dropped = names(&entry).then_some(at);
         if dropped.is_none() {
             out.push_str(&entry);
-        } else if entry.trim_start().starts_with('[') && entry.contains("]:") {
-            return String::new();
         }
     }
     out
 }
 
-/// Whether `entry` names a file, by a link or in its words, that says `no-ai` or may; one that is
-/// not there does not.
+/// Whether a link of `entry`, or a path in its words, leads to a file that says `no-ai` or may,
+/// wherever that is: `Tagged` knows only those under the index's folder. One that is not there
+/// does not.
 fn names_tagged(folder: &Path, entry: &str) -> bool {
-    let markdown = |name: &str| {
-        let end = name.to_ascii_lowercase().find(".md")? + ".md".len();
-        Some(name[..end].trim_start_matches('<').to_string())
+    // Each place a file's name may end, since a name may hold an extension.
+    let markdown = |words: &str| -> Vec<String> {
+        let ends = words.to_ascii_lowercase();
+        ends.match_indices(".md")
+            .map(|(at, end)| {
+                let marks = |c: char| "*_~<".contains(c);
+                words[..at + end.len()]
+                    .trim_start_matches(marks)
+                    .to_string()
+            })
+            .collect()
     };
     let mut names = BTreeSet::new();
     for line in entry.lines() {
         // A link's file may have spaces and brackets in its name, so it runs to its extension.
-        names.extend(line.split("](").skip(1).filter_map(markdown));
+        names.extend(line.split("](").skip(1).flat_map(markdown));
+        let words = line.split(|c: char| c.is_whitespace() || "()[]<>\"'`|,;:".contains(c));
+        names.extend(words.flat_map(markdown));
         for link in line.split("[[").skip(1) {
             let name = link.split(['|', '#', ']']).next().unwrap_or_default();
             names.insert(format!("{name}.md"));
         }
-        let words = line.split(|c: char| c.is_whitespace() || "()[]<>\"'`|,;:".contains(c));
-        names.extend(words.filter_map(markdown));
     }
     names.iter().any(|name| {
         // An address or a pattern is no file, and some systems call it one that cannot be read.
@@ -442,7 +605,7 @@ pub fn project_root(cwd: &Path) -> PathBuf {
 }
 
 /// `notice` is brain's own words, so it stands before the fence round the person's.
-fn assemble(notice: Option<&str>, due: &Due, indexes: &[(String, String)]) -> String {
+fn assemble(notice: Option<&str>, due: &Due, indexes: &[(String, Shown)]) -> String {
     let mut out = notice.map(|n| format!("{n}\n\n")).unwrap_or_default();
     out.push_str(OPEN);
     if due.all > 0 {
@@ -458,23 +621,31 @@ fn assemble(notice: Option<&str>, due: &Due, indexes: &[(String, String)]) -> St
             ));
         }
     }
-    for (i, (path, text)) in indexes.iter().enumerate() {
+    for (i, (path, shown)) in indexes.iter().enumerate() {
         // Each index gets an even share of what is left, so a long one never crowds out the next.
         let share = MOST.saturating_sub(out.len() + CLOSE.len()) / (indexes.len() - i);
-        out.push_str(&section(&escape(path), &escape(text), share));
+        let (text, whole) = match shown {
+            Shown::Whole(text) => (text, true),
+            Shown::Less { less } => (less, false),
+        };
+        out.push_str(&section(&escape(path), &escape(text), whole, share));
     }
     out.push_str(CLOSE);
     out
 }
 
-/// An index in at most `room` bytes: whole lines, and what is left over said.
-fn section(path: &str, text: &str, room: usize) -> String {
+/// An index in at most `room` bytes: whole lines, and what is left over said. Its file is named
+/// for the rest only where `text` is all of it, since the file holds what was left out too.
+fn section(path: &str, text: &str, all: bool, room: usize) -> String {
     let head = format!("Memory index ({path}):\n");
     let whole = format!("{head}{}\n", text.trim_end());
     if whole.len() <= room {
         return whole;
     }
-    let tail = |left: usize| format!("{left} more entries: read {path}\n");
+    let tail = |left: usize| match all {
+        true => format!("{left} more entries: read {path}\n"),
+        false => format!("{left} more entries not shown\n"),
+    };
     // Room for the longest the closing line can be.
     let space = room.saturating_sub(tail(usize::MAX).len());
     let mut out = head;
