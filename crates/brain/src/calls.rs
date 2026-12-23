@@ -119,7 +119,10 @@ impl Records {
             let mut call = Call::new(Kind::Tool, tool, &request);
             // Written with the request, so no row is ever without the notes a purge finds it by.
             call.sources = &sources;
-            let mut run = brain_reflex::record(&data, RUN);
+            // Each line said from a thread of its own: a full stderr must not hold the records
+            // after this one, and a closed one must not panic.
+            let say = |line: String| say_unheld(line, SAID_WAIT);
+            let mut run = brain_reflex::record_saying(&data, RUN, say);
             // A recording run answers with what it was given, so there is nothing to read back.
             let _ = run.call(call, || Ok(Reply::new(response)));
             // A store that would not open gives a run that records nothing and finishes well.
@@ -129,7 +132,7 @@ impl Records {
                     unwritten.fetch_sub(1, Ordering::SeqCst);
                 }
                 Ok(()) => {}
-                Err(e) => eprintln!("brain: this {tool} call was not traced: {e}"),
+                Err(e) => say(format!("brain: this {tool} call was not traced: {e}")),
             }
         });
         let _ = written.recv_timeout(WAIT);
@@ -153,7 +156,7 @@ impl Records {
 }
 
 /// How long a process on its way out waits for a line it says to be written.
-const SAID_WAIT: Duration = Duration::from_secs(1);
+pub const SAID_WAIT: Duration = Duration::from_secs(1);
 
 /// Writes `line` to stderr on a thread of its own, waiting at most `wait` for it. Stderr can be a
 /// pipe that another process holds and nothing drains, and a write that never returns must not

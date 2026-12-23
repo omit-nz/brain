@@ -25,7 +25,7 @@ pub(crate) fn one_note() -> Home {
     )])
 }
 
-fn calls(h: &Home) -> Vec<Value> {
+pub(crate) fn calls(h: &Home) -> Vec<Value> {
     h.json(&["calls", "--json"]).as_array().unwrap().clone()
 }
 

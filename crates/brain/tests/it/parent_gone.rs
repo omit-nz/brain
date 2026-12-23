@@ -51,6 +51,7 @@ enum Shape {
     /// Under a shell, an app, whose own parent has gone before the helper starts.
     Launched,
     /// Under a shell that exits before the helper first looks at it, the test still holding it.
+    #[cfg(unix)]
     Orphaned,
     /// Under a shell, its output the test's to read.
     Speaking,
@@ -253,8 +254,7 @@ fn kill(pid: u32) {
 
 /// `cmd` runs `command` as its child, which inherits its input. Its output is the test's to read
 /// only with `Shape::Speaking`, and thrown away otherwise. With `Shape::Launched` the first `cmd`
-/// starts a second one, which runs the helper, and exits at once; with `Shape::Orphaned` it starts
-/// the helper and exits. The line is quoted by hand, for `cmd /s /c` keeps it as given: each word
+/// starts a second one, which runs the helper, and exits at once. The line is quoted by hand, for `cmd /s /c` keeps it as given: each word
 /// in quotes, so a space is kept. Where a line is quoted again, as `Shape::Launched` quotes it, the
 /// first `cmd` sees the words outside quotes, so every character `cmd` acts on outside them is
 /// refused, as are `%` and `"`, which it acts on inside them too.
@@ -275,7 +275,6 @@ fn shell(command: &Command, shape: Shape) -> Command {
         Shape::Speaking => line,
         Shape::Parent => format!("{line} >NUL 2>&1"),
         Shape::Launched => format!("start \"\" /b cmd /d /s /c \"{line} >NUL 2>&1\""),
-        Shape::Orphaned => format!("start \"\" /b {line} >NUL 2>&1"),
     };
     let mut cmd = Command::new("cmd");
     cmd.raw_arg(format!("/d /s /c \"{body}\""));
@@ -388,10 +387,11 @@ fn a_listener_whose_apps_launcher_has_gone_listens_until_the_app_goes() {
 /// A helper whose parent ended before the helper first looked at it, while the process that
 /// started that parent still holds it: Windows still opens a process that has ended while it is
 /// held, and took that for a parent that had just gone, so the helper ended as it began. Unix has
-/// handed the helper on by then. Its parent being gone already, it is never said gone. On Unix
-/// the shape waits until the helper's parent has changed; on Windows nothing makes the helper
-/// look only after cmd has ended, so there the order is likely, not forced, and the unit test
-/// `an_ended_parent_still_held_is_not_watched` in brain-platform pins it.
+/// handed the helper on by then. Its parent being gone already, it is never said gone. Unix only:
+/// the shape waits there until the helper's parent has changed, and on Windows nothing can make
+/// the helper look only once cmd has ended, so the unit test
+/// `an_ended_parent_still_held_is_not_watched` in brain-platform pins it there.
+#[cfg(unix)]
 #[test]
 fn a_helper_whose_parent_had_gone_before_it_looked_keeps_running() {
     let h = Home::new();
@@ -413,6 +413,7 @@ const BIG_REPLY: usize = 200_000;
 const UNREAD: Duration = Duration::from_millis(1000);
 
 /// More than the 2 s between a helper's looks at its parent.
+#[cfg(unix)]
 const PARENT_LOOKS: Duration = Duration::from_millis(2500);
 
 /// Before setup, with no session, a listener only waits for its reader, and still ends.
@@ -521,6 +522,62 @@ fn a_call_arriving_after_the_parent_is_gone_is_not_begun() {
     assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
     assert_eq!(h.inbox().len(), 1, "{:?}", h.inbox());
 }
+
+/// An idle server whose parent goes says it is closing before it exits, though nothing is left
+/// to wait for.
+#[test]
+fn an_idle_server_says_it_is_closing_before_it_exits() {
+    let h = indexed(&[]);
+    let (command, err, modelled) =
+        Mcp::command(&crate::built(), &h, "claude-code", &[], &[], "mcp.err");
+    let (mut orphan, _m) = Orphan::speaking(&command, &err, modelled);
+    orphan.lose_parent();
+    assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
+    let said = fs::read_to_string(&err).unwrap();
+    assert!(said.contains("has gone; no new call starts"), "{said:?}");
+}
+
+/// Calls that arrive once the server is closing wait for its exit on no thread of their own: a
+/// burst of them neither parks a thread each nor holds the runtime's end.
+#[cfg(target_os = "linux")]
+#[test]
+fn calls_arriving_once_closing_take_no_thread() {
+    let h = indexed(&[]);
+    let (mut orphan, mut m, err) = pausing(&h, "6000");
+    m.send_call(
+        "capture",
+        json!({"text": "The van goes to the garage on Friday."}),
+    );
+    noted(&h);
+    orphan.lose_parent();
+    closing(&err);
+    let threads = || {
+        let status = fs::read_to_string(format!("/proc/{}/status", orphan.pid)).unwrap();
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix("Threads:"))
+            .unwrap()
+            .trim()
+            .parse::<usize>()
+            .unwrap()
+    };
+    let before = threads();
+    for _ in 0..LATE_CALLS {
+        m.send_call_if_open("due", json!({"within_days": 7}));
+    }
+    // Time for each to have been given a thread, the save still in its pause.
+    std::thread::sleep(Duration::from_millis(1000));
+    let after = threads();
+    assert!(
+        after < before + LATE_CALLS / 2,
+        "{before} threads before {LATE_CALLS} late calls, {after} after"
+    );
+    assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
+}
+
+/// Calls sent to a closing server at once.
+#[cfg(target_os = "linux")]
+const LATE_CALLS: usize = 20;
 
 /// A call that never ends holds a server whose parent has gone for at most its bound.
 #[test]
@@ -824,34 +881,88 @@ enum End {
     InputEnds,
 }
 
+/// A FIFO for a server's stderr, held open by a reader that never reads, so it fills.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct FullErr {
+    fifo: PathBuf,
+    _reader: fs::File,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl FullErr {
+    fn new(h: &Home) -> FullErr {
+        let fifo = h.home.path().join("err.fifo");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        // Opened first, so the opens to write to it do not wait.
+        let _reader = FullErr::open(&fifo, false);
+        FullErr { fifo, _reader }
+    }
+
+    /// An open of the FIFO that does not wait, to write to it when `write`.
+    fn open(fifo: &Path, write: bool) -> fs::File {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NONBLOCK differs between architectures: these are the ones its value is known for, and
+        // elsewhere the test does not build.
+        #[cfg(all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "riscv64"
+            )
+        ))]
+        const NONBLOCK: i32 = 0o4000;
+        #[cfg(target_os = "macos")]
+        const NONBLOCK: i32 = 0x0004;
+        fs::OpenOptions::new()
+            .read(!write)
+            .write(write)
+            .custom_flags(NONBLOCK)
+            .open(fifo)
+            .unwrap()
+    }
+
+    /// The server's stderr.
+    fn stderr(&self) -> Stdio {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&self.fifo)
+            .unwrap()
+            .into()
+    }
+
+    /// Fills the FIFO through an open of its own, which alone does not wait.
+    fn fill(&self) {
+        use std::io::{ErrorKind, Write};
+        let mut fill = FullErr::open(&self.fifo, true);
+        for size in [4096, 1] {
+            loop {
+                match fill.write(&vec![b'.'; size]) {
+                    Ok(_) => {}
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                    Err(e) => panic!("{e}"),
+                }
+            }
+        }
+    }
+}
+
 /// Speaks to a server at home `h` once, with its store held when `busy`, fills its stderr, and
 /// brings it to its `end`.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn full_stderr_ends(h: &Home, busy: bool, end: End) {
-    use std::io::{ErrorKind, Write};
-    use std::os::unix::fs::OpenOptionsExt;
-    #[cfg(target_os = "linux")]
-    const NONBLOCK: i32 = 0o4000;
-    #[cfg(target_os = "macos")]
-    const NONBLOCK: i32 = 0x0004;
-    let fifo = h.home.path().join("err.fifo");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
-    // Held and never read. Opened first, so the opens to write to it do not wait.
-    let _reader = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(NONBLOCK)
-        .open(&fifo)
-        .unwrap();
-    let err = fs::OpenOptions::new().write(true).open(&fifo).unwrap();
+    let err = FullErr::new(h);
     let (command, _, modelled) =
         Mcp::command(&crate::built(), h, "claude-code", &[], &[], "mcp.err");
-    let (mut orphan, mut m) = Orphan::speaking_to(&command, err.into(), modelled);
+    let (mut orphan, mut m) = Orphan::speaking_to(&command, err.stderr(), modelled);
     let held = busy.then(|| {
         m.text("room_list", json!({}));
         written(h, 1);
@@ -860,21 +971,7 @@ fn full_stderr_ends(h: &Home, busy: bool, end: End) {
         held
     });
     m.text("room_list", json!({}));
-    // Filled through an open of its own, which alone does not wait.
-    let mut fill = fs::OpenOptions::new()
-        .write(true)
-        .custom_flags(NONBLOCK)
-        .open(&fifo)
-        .unwrap();
-    for size in [4096, 1] {
-        loop {
-            match fill.write(&vec![b'.'; size]) {
-                Ok(_) => {}
-                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                Err(e) => panic!("{e}"),
-            }
-        }
-    }
+    err.fill();
     match end {
         End::ParentGoes => orphan.lose_parent(),
         End::InputEnds => m.hang_up(),
@@ -884,6 +981,60 @@ fn full_stderr_ends(h: &Home, busy: bool, end: End) {
         "brain mcp did not end, held by its stderr"
     );
     drop(held);
+}
+
+/// A record left unwritten because its store would not open, said while stderr is full, does not
+/// hold the records of the calls after it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_store_that_would_not_open_with_stderr_full_does_not_hold_the_next_record() {
+    let h = one_note();
+    let traces = h.home.path().join("data").join(brain_reflex::TRACES);
+    next_record_written(&h, || {
+        // A store that will not open records nothing, and says so.
+        fs::create_dir_all(&traces).unwrap();
+        move || fs::remove_dir(&traces).unwrap()
+    });
+}
+
+/// A record left unwritten because its store stayed busy, said while stderr is full, does not
+/// hold the records of the calls after it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_store_that_stayed_busy_with_stderr_full_does_not_hold_the_next_record() {
+    let h = one_note();
+    Mcp::start(&h).text("room_list", json!({}));
+    written(&h, 1);
+    let held = db(&h);
+    next_record_written(&h, || {
+        held.execute_batch("BEGIN IMMEDIATE").unwrap();
+        // Past the 5 s the record waits for the store, so it gives up and says so.
+        move || {
+            std::thread::sleep(Duration::from_secs(6));
+            held.execute_batch("COMMIT").unwrap();
+        }
+    });
+}
+
+/// Speaks to a server whose stderr is full: one call while `refuse` keeps its record from being
+/// written, then, once what `refuse` gave has let the store be, a call whose record is written.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn next_record_written<F: FnOnce()>(h: &Home, refuse: impl FnOnce() -> F) {
+    let before = crate::calls::calls(h).len();
+    let err = FullErr::new(h);
+    let (command, _, modelled) =
+        Mcp::command(&crate::built(), h, "claude-code", &[], &[], "mcp.err");
+    let (_orphan, mut m) = Orphan::speaking_to(&command, err.stderr(), modelled);
+    err.fill();
+    let let_be = refuse();
+    m.text("room_list", json!({}));
+    let_be();
+    m.text("due", json!({"within_days": 7}));
+    let listed = written(h, before + 1);
+    assert!(
+        listed.iter().any(|c| c["args"]["within_days"] == 7),
+        "{listed:?}"
+    );
 }
 
 /// A newer brain that holds a call, whose own wait for it is longer than a closing server's bound,

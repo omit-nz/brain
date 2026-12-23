@@ -440,7 +440,7 @@ struct State {
     clock: Box<dyn Clock>,
     records: calls::Records,
     gaps: Mutex<Vec<usage::Logged>>,
-    running: Running,
+    running: Arc<Running>,
     serving: Serving,
 }
 
@@ -458,25 +458,22 @@ struct Running {
 }
 
 /// A call counted as running until it drops.
-struct Runs<'a>(&'a Running);
+struct Runs(Arc<Running>);
 
 impl Running {
     fn now(&self) -> MutexGuard<'_, (usize, bool)> {
         self.now.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Counts a call in. Once the server is closing no call starts: it waits here until the
-    /// process exits, so nothing is begun that the exit could cut.
-    fn enter(&self) -> Runs<'_> {
-        let mut now = self.now();
-        while now.1 {
-            now = self
-                .changed
-                .wait(now)
-                .unwrap_or_else(PoisonError::into_inner);
+    /// Counts a call in, or None once the server is closing: no call starts then, so nothing is
+    /// begun that the exit could cut.
+    fn enter(running: &Arc<Running>) -> Option<Runs> {
+        let mut now = running.now();
+        if now.1 {
+            return None;
         }
         now.0 += 1;
-        Runs(self)
+        Some(Runs(Arc::clone(running)))
     }
 
     /// Lets no new call start, says so on stderr, and waits at most `bound` for the running ones
@@ -488,14 +485,14 @@ impl Running {
         self.now().1 = true;
         calls::say_unheld(
             "brain: the app that started this server has gone; no new call starts".into(),
-            Duration::ZERO,
+            calls::SAID_WAIT,
         );
         let now = self.now();
         let _ = self.changed.wait_timeout_while(now, bound, |now| now.0 > 0);
     }
 }
 
-impl Drop for Runs<'_> {
+impl Drop for Runs {
     fn drop(&mut self) {
         self.0.now().0 -= 1;
         self.0.changed.notify_all();
@@ -1233,8 +1230,12 @@ impl Server {
         f: impl FnOnce(&Call<'_>, A) -> anyhow::Result<String> + Send + 'static,
     ) -> Result<String, String> {
         let state = self.state.clone();
+        // Once the server is closing a call waits for the exit, on no thread.
+        let Some(runs) = Running::enter(&state.running) else {
+            return std::future::pending().await;
+        };
         tokio::task::spawn_blocking(move || {
-            let _runs = state.running.enter();
+            let _runs = runs;
             let args = json!(&asked);
             let opened = open(&state);
             let set_up = !matches!(opened, Ok(None));
@@ -2025,9 +2026,12 @@ impl Server {
         let hello = json!(context.peer.peer_info().as_deref());
         let state = self.state.clone();
         // A call handed on is a call running: a server whose parent has gone waits for it, and
-        // hands on none once it is closing.
+        // hands on none once it is closing, when the call waits for the exit, on no thread.
+        let Some(runs) = Running::enter(&state.running) else {
+            return std::future::pending().await;
+        };
         let sent = tokio::task::spawn_blocking(move || {
-            let _runs = state.running.enter();
+            let _runs = runs;
             state.send_on(hello, method, params)
         });
         sent.await.unwrap_or(Some(Sent::Lost))
@@ -2334,7 +2338,7 @@ pub fn run(
         clock,
         records: calls::Records::start()?,
         gaps: Mutex::default(),
-        running: Running::default(),
+        running: Arc::default(),
         serving: Serving::default(),
     };
     let server = Server {

@@ -552,7 +552,8 @@ pub(crate) fn hear(
     let mut errored = false;
     let mut printed = false;
     let mut said_ready = false;
-    // A once watch alone ends with its parent; a running one is ended by its reader.
+    // Here a once watch alone looks at its parent. A running one is ended by its reader, and
+    // `brain listen`, which runs one, ends with its parent through its own watch.
     let started_under = once.then(brain_platform::process::Parent::now);
     // The posts a peek has given, which no seen set on disk records.
     let mut peeked: std::collections::HashSet<PathBuf> = Default::default();
