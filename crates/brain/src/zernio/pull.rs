@@ -226,7 +226,8 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     // The booked targets that got a row and their posts, each with its account, so the native
     // copy of one is not a second row, and one account's booked post never hides another's
     // native one. A booked target with no row in this week does not hide its native copy. An
-    // empty id, of a post or a platform, matches nothing: the lookup below says so, once.
+    // empty id, of a post or a platform, matches nothing: the lookup below says so, once, and a
+    // post with an empty id is never in `seen`, so two of them are both shown.
     let mut booked: BTreeSet<(String, String)> = BTreeSet::new();
     let mut seen = BTreeSet::new();
     for post in &posts {
@@ -238,7 +239,8 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
                 continue;
             };
             if !names.contains_key(id)
-                || !seen.insert((post.id.clone(), t.platform.to_lowercase(), id.to_string()))
+                || (!post.id.is_empty()
+                    && !seen.insert((post.id.clone(), t.platform.to_lowercase(), id.to_string())))
             {
                 continue;
             }
@@ -298,7 +300,8 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
             let is_booked = mine(&post.id) || post.platform_post_id.as_ref().is_some_and(mine);
             if is_booked
                 || !read_platform(&post.platform)
-                || !seen.insert((post.id.clone(), String::new(), account.id.clone()))
+                || (!post.id.is_empty()
+                    && !seen.insert((post.id.clone(), String::new(), account.id.clone())))
             {
                 continue;
             }

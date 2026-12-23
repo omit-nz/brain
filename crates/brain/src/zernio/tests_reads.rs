@@ -376,6 +376,7 @@ fn a_username_of_spaces_or_with_a_space_before_its_at_is_read_trimmed() {
     assert_eq!(account(" @name").name(), "@name");
     assert_eq!(account("@ name ").name(), "@name");
     assert_eq!(account(" @ ").name(), "Garden Notes");
+    assert_eq!(account("@ @name").name(), "@name");
 }
 
 #[test]
@@ -400,4 +401,39 @@ fn a_reset_time_that_is_empty_or_spaces_is_an_unknown_time() {
             "{at}"
         );
     }
+}
+
+#[test]
+fn two_posts_with_an_empty_id_are_both_shown() {
+    let post = |content: &str, at: &str| {
+        format!(
+            r#"{{"_id":"","content":"{content}","status":"published","scheduledFor":"{at}",
+            "platforms":[{{"platform":"instagram","status":"published","accountId":"acc_ig"}}]}}"#
+        )
+    };
+    let two_booked = format!(
+        "{},{}",
+        post("First", "2026-12-16T09:00:00.000Z"),
+        post("Second", "2026-12-17T09:00:00.000Z")
+    );
+    let p = run(&booked(&two_booked), &chosen());
+    let booked_rows = p.rows.iter().filter(|r| r.origin == Origin::Booked).count();
+    assert_eq!(booked_rows, 2, "{:?}", p.rows);
+
+    let native = |content: &str, at: &str| {
+        format!(r#"{{"id":"","platform":"instagram","content":"{content}","publishedAt":"{at}"}}"#)
+    };
+    let two_native = format!(
+        r#"{{"data":[{},{}],"pagination":{{"nextCursor":null,"hasMore":false}}}}"#,
+        native("Out in the app", "2026-12-16T12:00:00.000Z"),
+        native("Out again", "2026-12-18T12:00:00.000Z")
+    );
+    let t = booked("").on_v2(
+        "/accounts/acc_ig/external-posts?limit=100",
+        200,
+        &two_native,
+    );
+    let p = run(&t, &["acc_ig".into(), "acc_yt".into(), "acc_other".into()]);
+    let native_rows = p.rows.iter().filter(|r| r.origin == Origin::Native).count();
+    assert_eq!(native_rows, 2, "{:?}", p.rows);
 }

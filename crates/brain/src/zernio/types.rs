@@ -17,15 +17,14 @@ pub(crate) struct Account {
 }
 
 impl Account {
-    /// `@name`, however Zernio wrote it: its examples carry the `@`, so one is never doubled, and
-    /// white space around the name or the `@` is no part of it.
+    /// `@name`, however Zernio wrote it: its examples carry the `@`, so one is never doubled. Every
+    /// `@` and space at the front, and the space at the end, is no part of the name.
     pub(crate) fn handle(&self) -> Option<String> {
         let name = self
             .username
             .as_deref()?
-            .trim()
-            .trim_start_matches('@')
-            .trim();
+            .trim_start_matches(|c: char| c == '@' || c.is_whitespace())
+            .trim_end();
         (!name.is_empty()).then(|| format!("@{name}"))
     }
 
