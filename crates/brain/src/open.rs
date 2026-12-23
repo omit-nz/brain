@@ -60,9 +60,14 @@ pub fn notes(index: &Index, vault: &Vault, owner: &str, today: Date) -> anyhow::
     Ok(Open { notes, unread })
 }
 
-/// Whether the note at `path` in the vault, which could not be read, is no longer there.
+/// Whether the note at `path` in the vault, which could not be read, is no longer there: nothing
+/// is, or a folder is, or a file is where one of its folders was.
 pub fn gone(vault: &Vault, path: &Path) -> bool {
-    matches!(vault.root.join(path).try_exists(), Ok(false))
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::metadata(vault.root.join(path)) {
+        Ok(there) => there.is_dir(),
+        Err(e) => matches!(e.kind(), NotFound | NotADirectory),
+    }
 }
 
 /// Whether a heading outside code holds the word `open` or `waiting`.

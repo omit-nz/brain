@@ -730,6 +730,29 @@ fn a_note_that_cannot_be_read_is_said_to_be_unchecked() {
     );
 }
 
+/// What took the note's place is no note that could not be read.
+#[test]
+fn a_note_a_folder_or_a_file_took_the_place_of_is_gone() {
+    let h = kept();
+    let wheel = h.vault.path().join("studio-old/wheel.md");
+    fs::remove_file(&wheel).unwrap();
+    fs::create_dir(&wheel).unwrap();
+    let said = h.run(&["notes"]);
+    assert_eq!(said.lines().count(), 3, "a folder at its path: {said}");
+    assert!(
+        !said.contains("not checked"),
+        "a folder at its path: {said}"
+    );
+    fs::remove_dir_all(h.vault.path().join("studio-old")).unwrap();
+    fs::write(h.vault.path().join("studio-old"), "x").unwrap();
+    let said = h.run(&["notes"]);
+    assert_eq!(said.lines().count(), 3, "a file for its folder: {said}");
+    assert!(
+        !said.contains("not checked"),
+        "a file for its folder: {said}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_note_without_permission_to_read_is_said_to_be_unchecked() {
