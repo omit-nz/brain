@@ -65,8 +65,9 @@ pub fn unit(
         None => String::new(),
     };
     // Where brain's folders are without `BRAIN_HOME`, carried whenever set, as `brain connect`
-    // carries them. The user manager has none of what only a shell profile sets.
-    for (key, value) in xdg {
+    // carries them. The user manager has none of what only a shell profile sets. Only an absolute
+    // one names a folder, to `Dirs::resolve` too.
+    for (key, value) in xdg.iter().filter(|(_, v)| Path::new(v).is_absolute()) {
         let value = held(Path::new(value))?;
         env.push_str(&format!("Environment=\"{key}={value}\"\n"));
     }

@@ -1179,6 +1179,18 @@ fn a_unit_carries_the_xdg_folders_it_is_handed() {
     }
 }
 
+/// As brain's own folders take them: an empty or relative value names none.
+#[cfg(unix)]
+#[test]
+fn a_unit_leaves_out_an_xdg_folder_that_is_not_absolute() {
+    for value in ["", "relative", "rel\nx"] {
+        let xdg = [("XDG_CONFIG_HOME", value.into())];
+        let unit = brain_platform::service::unit(Item::Daemon, Path::new("/brain"), None, &xdg);
+        let unit = unit.unwrap_or_else(|e| panic!("{value:?}: {e}"));
+        assert!(!unit.contains("XDG_"), "{value:?}: {unit}");
+    }
+}
+
 #[test]
 fn a_unit_escapes_backslash_and_quote_and_refuses_a_newline() {
     let unit = |exe| brain_platform::service::unit(Item::Daemon, Path::new(exe), None, &[]);
