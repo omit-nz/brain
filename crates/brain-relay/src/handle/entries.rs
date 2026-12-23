@@ -3,7 +3,8 @@
 use std::collections::HashSet;
 
 use brain_wire::{
-    Blobs, Entry, MOST_BLOB_BYTES, MOST_BLOBS, Page, Refused, Request, Right, TeamKeys, Want, Wire,
+    Arrival, Arrivals, Blobs, Entry, MOST_BLOB_BYTES, MOST_BLOBS, Page, Refused, Request, Right,
+    TeamKeys, Want, Wire,
 };
 
 use super::{Blob, Then, access, blob_key, commit, room, store};
@@ -35,12 +36,52 @@ pub fn get_entries(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> R
         Right::Removed { until_seq, .. } => until_seq,
         Right::Recover => return Ok(access::refuse(Refused::Unlisted)),
     };
-    let after = req.path.rsplit_once("?after=").map(|(_, after)| after);
-    let Some(after) = after.and_then(|after| after.parse::<u64>().ok()) else {
+    let Some(after) = after(req) else {
         return Ok(access::refuse(Refused::Malformed));
     };
     signed.remember(db, now_ms)?;
     Ok(access::reply(200, &page(db, after, until)?))
+}
+
+/// The most arrivals one reply tells, each 24 bytes.
+const MOST_ARRIVALS: usize = 10_000;
+
+/// `GET /arrivals?after={seq}`: when each commit that changed the access list came. It says when a
+/// computer was let in, which no entry does, by a clock no computer of the team sets.
+pub fn get_arrivals(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Result<Then> {
+    let (signed, right) = match access::admit(db, now_ms, req)? {
+        Ok(admitted) => admitted,
+        Err(refused) => return Ok(access::refuse(refused)),
+    };
+    if right != Right::Admin && !(right == Right::Recover && route.log == route.org) {
+        return Ok(access::refuse(Refused::Unlisted));
+    }
+    let Some(after) = after(req) else {
+        return Ok(access::refuse(Refused::Malformed));
+    };
+    signed.remember(db, now_ms)?;
+    let sql = "SELECT first, last, at_ms FROM arrivals WHERE first > ? ORDER BY first LIMIT ?";
+    let args = [store::int(after), store::int(MOST_ARRIVALS as u64 + 1)];
+    let mut arrivals = db
+        .exec(sql, &args)?
+        .iter()
+        .map(|row| {
+            Ok(Arrival {
+                first: store::as_u64(&row[0])?,
+                last: store::as_u64(&row[1])?,
+                at_ms: store::as_u64(&row[2])?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let more = arrivals.len() > MOST_ARRIVALS;
+    arrivals.truncate(MOST_ARRIVALS);
+    Ok(access::reply(200, &Arrivals { arrivals, more }))
+}
+
+/// The sequence a path asks to go on after.
+fn after(req: &Request) -> Option<u64> {
+    let (_, after) = req.path.rsplit_once("?after=")?;
+    after.parse().ok()
 }
 
 /// The entries past `after`, as many as `MOST_BLOB_BYTES` holds and never none. Their sizes are

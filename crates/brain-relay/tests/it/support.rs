@@ -260,7 +260,7 @@ impl Log {
         [
             "log", "entries", "access", "blobs", "nonces", "removed", "outbox", "cut", "seen",
             "readers", "refused", "receipts", "joins", "owners", "lowered", "recovery", "spent",
-            "room", "size",
+            "room", "size", "arrivals",
         ]
         .iter()
         .map(|t| self.count(t))

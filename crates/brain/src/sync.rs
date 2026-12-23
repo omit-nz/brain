@@ -45,6 +45,8 @@ pub enum Action {
     Remove,
     /// Makes a member an owner.
     SecondOwner,
+    /// Takes an owner's role from a person, who stays a member. It takes the recovery kit.
+    Demote,
     /// Uses the recovery kit: to win a team back on a new computer, or on an owner's to replace the
     /// kit, take an owner's lost computer out, or finish either.
     Recover,
@@ -113,6 +115,10 @@ pub fn team_sync(dirs: &Dirs, args: &TeamSync) -> Result<String> {
             ensure!(db(dirs).try_exists()?, "this computer is in no team");
             Request::SecondOwner
         }
+        Action::Demote => {
+            ensure!(db(dirs).try_exists()?, "this computer is in no team");
+            Request::Demote
+        }
         Action::Recover => Request::Recover,
         Action::Remove => bail!("this team sync action is not built yet"),
     };
@@ -165,6 +171,10 @@ fn team_lines(state: &State) -> Result<Vec<String>> {
     let mut lines = Vec::new();
     if state.owners()? == Some(1) {
         lines.push(format!("The team: {ONE_OWNER}."));
+    }
+    match state.kept_owners()? {
+        0 => {}
+        kept => lines.push(format!("{}.", crate::sync_kit::relay_kept(kept))),
     }
     if let Some(release_ms) = state.release_ms()? {
         lines.push(format!(

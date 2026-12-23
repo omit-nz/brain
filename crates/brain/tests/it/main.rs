@@ -49,6 +49,8 @@ mod status_profile;
 #[cfg(feature = "team-sync")]
 mod sync;
 #[cfg(feature = "team-sync")]
+mod sync_adds;
+#[cfg(feature = "team-sync")]
 mod sync_join;
 #[cfg(feature = "team-sync")]
 mod sync_log;

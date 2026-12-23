@@ -34,7 +34,7 @@ pub(crate) fn typed(world: &World, computer: &Computer) -> Kit {
 }
 
 /// A kit nothing lists yet, with the keys it holds.
-fn new_kit(world: &World, n: u8) -> (Kit, Computer) {
+pub(crate) fn new_kit(world: &World, n: u8) -> (Kit, Computer) {
     let holds = teammate(world, n);
     (typed(world, &holds), holds)
 }
@@ -301,6 +301,7 @@ fn a_pass_cut_short_is_finished_with_the_kit() {
     let (next, next_holds) = new_kit(w, 30);
     let wanted = Change {
         remove: &[Id(w.second.id)],
+        revoke: &[],
         demote: &[],
         kit: Some(&next),
     };
@@ -512,4 +513,63 @@ fn every_added_or_promoted_owner_reads_every_folder() {
         }
         assert_eq!(right_of(w, ORG, owner), Some(Right::Admin));
     }
+}
+
+#[test]
+fn every_way_an_owners_computer_is_listed_says_when_the_relay_kept_one() {
+    let t = team3();
+    let w = &t.world;
+    let p = party(w, &w.first);
+    let kept = || w.first.state.kept_owners().unwrap();
+    let lowers = |computer: &Computer| {
+        let key = computer.access.key.verifying_key().to_bytes();
+        let logs = w.relay.logs.lock().unwrap();
+        let sql = "INSERT INTO lowered(key) VALUES(?)";
+        logs[&ORG].execute(sql, [key]).unwrap();
+    };
+    team::owner_pass(&p).unwrap();
+    assert_eq!(kept(), 0);
+    // One of Bea's two is kept as a reader when she is made an owner.
+    lowers(&t.bea);
+    assert!(!team::set_owner(&p, Id(BEA)).unwrap());
+    assert_eq!(kept(), 1);
+    assert_eq!(right_of(w, ORG, &t.bea), Some(Right::Read));
+    // A share lists every owner's computer as an admin.
+    w.first.state.set_kept_owners(0).unwrap();
+    let (log, _dir) = share(&t, &["Cy"]);
+    assert_eq!(kept(), 1);
+    assert_eq!(right_of(w, log, &t.bea), Some(Right::Read));
+    // So does the owner pass.
+    w.first.state.set_kept_owners(0).unwrap();
+    team::owner_pass(&p).unwrap();
+    assert_eq!(kept(), 1);
+    // The computer that was kept says so itself.
+    reads(w, &t.bea, log).unwrap();
+    team::owner_pass(&party(w, &t.bea)).unwrap();
+    assert_eq!(t.bea.state.kept_owners().unwrap(), 1);
+    // A change with the kit puts it right, and says that it did.
+    let kit = typed(w, &w.kit);
+    change(&p, &[&kit], &Change::default()).unwrap();
+    assert_eq!(kept(), 0);
+    assert_eq!(right_of(w, ORG, &t.bea), Some(Right::Admin));
+}
+
+#[test]
+fn a_release_says_when_the_relay_kept_an_owners_computer() {
+    let world = World::new();
+    let (old, next) = (typed(&world, &world.kit), new_kit(&world, 9).0);
+    recovery::start(&world.relay, &old).unwrap();
+    waits_out(&world.relay);
+    let new = Fresh::new(&old);
+    new.state.set_kept_owners(3).unwrap();
+    let release = Release {
+        kit: &old,
+        next: &next,
+        person: Id(PERSON),
+        computer: "fresh",
+        lost: &[Id(world.first.id)],
+        logs: &[ORG, FOLDER],
+    };
+    recovery::release(&new.party(&world.relay), &release).unwrap();
+    assert_eq!(new.state.kept_owners().unwrap(), 0);
 }

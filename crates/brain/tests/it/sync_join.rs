@@ -312,6 +312,35 @@ fn with_two_owners_one_of_them_adds_a_computer_alone() {
     assert_eq!(joined, [true, true]);
 }
 
+/// The relay's record that `/owners` once took `Admin` from the access key of `seed`.
+fn lowers(world: &World, seed: [u8; 32]) {
+    let key = DeviceSeed::from_bytes(&seed).access(ORG.0).verifying_key();
+    let logs = world.relay.logs.lock().unwrap();
+    let sql = "INSERT INTO lowered(key) VALUES(?)";
+    logs[&ORG].execute(sql, [key.to_bytes()]).unwrap();
+}
+
+#[test]
+fn an_owners_computer_the_relay_keeps_as_a_reader_is_told_to_whoever_approved_it() {
+    let world = World::new();
+    let first = &world.first;
+    second_owner(&world);
+    joining(&world, [5; 32], Whose::Existing(PERSON));
+    // The world's second computer never was confirmed, and counts for nothing.
+    assert_eq!(first.state.kept_owners().unwrap(), 0);
+    lowers(&world, [6; 32]);
+    joining(&world, [6; 32], Whose::Existing(PERSON));
+    let access: AccessState = get(&world.relay, first, ORG, "access");
+    let key = DeviceSeed::from_bytes(&[6; 32]).access(ORG.0);
+    let row = access
+        .keys
+        .iter()
+        .find(|l| l.key == key.verifying_key().to_bytes())
+        .unwrap();
+    assert_eq!(row.right, brain_wire::Right::Read);
+    assert_eq!(first.state.kept_owners().unwrap(), 1);
+}
+
 /// Joins `SEED` up to the welcome, then does `instead` of proving the finish code.
 fn unproved(world: &World, instead: impl FnOnce() + Send) {
     let first = &world.first;

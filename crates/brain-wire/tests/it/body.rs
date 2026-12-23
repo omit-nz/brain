@@ -327,6 +327,22 @@ fn every_join_message_has_one_encoding() {
 }
 
 #[test]
+fn when_entries_arrived_has_one_encoding() {
+    let arrival = Arrival {
+        first: 2,
+        last: 4,
+        at_ms: 9,
+    };
+    one(
+        Arrivals {
+            arrivals: vec![arrival],
+            more: true,
+        },
+        &[&n(1), &long(2), &long(4), &long(9), &[1]],
+    );
+}
+
+#[test]
 fn every_recovery_body_has_one_encoding() {
     one(RecoveryAct::Started, &[&[0]]);
     assert_eq!(RecoveryAct::from_bytes(&[1]), Err(Refused::Malformed));

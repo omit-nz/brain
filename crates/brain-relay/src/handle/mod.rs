@@ -86,6 +86,7 @@ pub fn handle(
     let then = match route.what {
         What::PostEntries => entries::post_entries(db, now_ms, route, req, team),
         What::GetEntries => entries::get_entries(db, now_ms, route, req),
+        What::GetArrivals => entries::get_arrivals(db, now_ms, route, req),
         What::PostOwners => owners::post_owners(db, now_ms, route, req),
         What::GetAccess => access::get_access(db, now_ms, route, req),
         What::PostBlobs => entries::post_blobs(db, now_ms, route, req),

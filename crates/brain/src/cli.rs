@@ -353,6 +353,8 @@ enum SyncAction {
     Leave,
     /// Make a member an owner, who can win the team back at once.
     SecondOwner,
+    /// Make an owner a member, with the recovery kit.
+    Demote,
     /// Use the recovery kit: win a team back, replace the kit, or take an owner's computer out.
     Recover,
     /// What sync is doing.
@@ -865,6 +867,7 @@ fn team_sync(dirs: &Dirs, action: SyncAction) -> anyhow::Result<()> {
         SyncAction::On => (Action::On, None, None),
         SyncAction::Leave => (Action::Leave, None, None),
         SyncAction::SecondOwner => (Action::SecondOwner, None, None),
+        SyncAction::Demote => (Action::Demote, None, None),
         SyncAction::Recover => (Action::Recover, None, None),
         SyncAction::Status => (Action::Status, None, None),
     };

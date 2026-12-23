@@ -300,16 +300,18 @@ mod actions {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use brain_seal::DeviceSeed;
-    use brain_sync::{Keys, State, Transport};
-    use brain_wire::{Head, Method, Request, ServerMsg, Ticket, Wire};
+    use brain_seal::codes::RecoveryCode;
+    use brain_seal::{DeviceSeed, Proposable, Role, TeamOp};
+    use brain_sync::{Keys, State, Transport, pull};
+    use brain_wire::{AccessState, Head, Id, Method, Request, Right, ServerMsg, Ticket, Wire};
     use ed25519_dalek::SigningKey;
     use serde_json::json;
     use tungstenite::Message;
 
     use super::super::Home;
     use super::super::mcp::Mcp;
-    use crate::sync_log::{ORG, Relay};
+    use crate::sync_log::{Computer, ORG, Relay, World, get};
+    use crate::sync_team::{BEA, by_hand, team3};
 
     /// A relay address whose listener counts the connections made to it and answers none.
     struct Counted {
@@ -338,9 +340,13 @@ mod actions {
     }
 
     fn served() -> Served {
+        serving(Relay::default())
+    }
+
+    fn serving(relay: Relay) -> Served {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = format!("http://{}", listener.local_addr().unwrap());
-        let relay = Arc::new(Relay::default());
+        let relay = Arc::new(relay);
         let held = relay.clone();
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -1439,6 +1445,244 @@ mod actions {
         state.set_waits_for_kit(ORG, false).unwrap();
         let said = status(&b);
         assert!(!said.contains("recover"), "{said}");
+    }
+
+    /// The first computer of a test's team as a person's computer, which has read `folder`, and its relay behind HTTP.
+    fn computer_of(world: World, folder: Id) -> (Box_, Served) {
+        let relay = serving(world.relay);
+        let b = computer();
+        let first = &world.first.keys;
+        let keys = Keys {
+            seed: DeviceSeed::from_bytes(&first.seed.to_bytes()),
+            org: ORG,
+            genesis: first.genesis,
+            inviter: [0; 32],
+            machine: [0; 32],
+            relay: relay.addr.clone(),
+        };
+        fs::write(b.secrets.join("keys"), &*keys.encode().unwrap()).unwrap();
+        fs::write(b.secrets.join("ticket"), ticket()).unwrap();
+        // As the daemon reads each log the relay names to it.
+        let state = State::open(&b.db()).unwrap();
+        for log in [ORG, folder] {
+            pull(&state, &*relay.relay, &world.first.access, log, &keys).unwrap();
+        }
+        (b, relay)
+    }
+
+    fn right_at(relay: &Served, log: Id, by: &Computer, of: &Computer) -> Option<Right> {
+        let listed: AccessState = get(&relay.relay, by, log, "access");
+        let key = of.access.key.verifying_key().to_bytes();
+        let found = listed.keys.iter().find(|l| l.key == key);
+        found.map(|l| l.right)
+    }
+
+    /// `with_kits`, its first kit typed and the windows after it answered by `said` where it has
+    /// an answer.
+    fn with_kit_and(
+        b: &mut Box_,
+        args: &[&str],
+        kits: &[&str],
+        said: impl Fn(&str) -> Option<String>,
+    ) -> Vec<String> {
+        ok(&b.run(args));
+        let child = b.answering();
+        let (mut shown, mut kits) = (None, kits.iter());
+        let mut all = Vec::new();
+        answered(b, child, |asked| {
+            all.push(asked.text.clone());
+            if let Some(said) = said(&asked.text) {
+                return said;
+            }
+            match asked.kind.as_str() {
+                "show" => {
+                    shown = Some(kit_groups(&asked.text));
+                    "Done".into()
+                }
+                "type" if asked.text.contains("type groups") => {
+                    let groups: &Vec<String> = shown.as_ref().unwrap();
+                    let wanted = groups_asked(&asked.text).into_iter();
+                    let back: Vec<_> = wanted.map(|n| groups[n - 1].clone()).collect();
+                    back.join(" ")
+                }
+                "type" => kits.next().expect("one answer too many").to_string(),
+                _ => "Yes".into(),
+            }
+        });
+        all
+    }
+
+    #[test]
+    fn a_window_shows_who_a_stolen_computer_added_and_takes_out_what_is_marked() {
+        let s = crate::sync_adds::stolen();
+        let kit = crate::sync_recovery::typed(&s.t.world, &s.t.world.kit);
+        let kit = kit.text().to_string();
+        let (first, second) = (Computer::new(1), Computer::new(2));
+        // The stolen computer added the owner's third one long before it was stolen.
+        {
+            let logs = s.t.world.relay.logs.lock().unwrap();
+            let sql = "UPDATE arrivals SET at_ms = 1577880000000 WHERE first = 10";
+            assert_eq!(logs[&ORG].execute(sql, []).unwrap(), 1);
+        }
+        let (mut b, relay) = computer_of(s.t.world, s.log);
+        let asked = with_kit_and(&mut b, &["recover"], &[&kit], |text| {
+            if text.contains("other computers of the team's owners") {
+                return Some("1".into());
+            }
+            if text.contains("last in safe hands") {
+                return Some("2020-06-01 12:00".into());
+            }
+            text.contains("These are what").then(|| "marked".into())
+        });
+        let tree = asked.iter().find(|t| t.contains("These are what")).unwrap();
+        let lines: Vec<&str> = tree.lines().filter(|l| l.contains("computer 1")).collect();
+        assert_eq!(lines.len(), 3, "{tree}");
+        assert!(
+            lines[0].starts_with("1. ") && lines[0].contains("2020-01-01"),
+            "{tree}"
+        );
+        assert!(!lines[0].contains("[marked]"), "{tree}");
+        assert!(
+            lines[1].starts_with("    2. ") && lines[1].contains("\"Dan\""),
+            "{tree}"
+        );
+        assert!(lines[1].contains("[marked]"), "{tree}");
+        assert!(
+            lines[2].starts_with("3. ") && lines[2].contains("\"plans\""),
+            "{tree}"
+        );
+        assert!(lines[2].contains("[marked]"), "{tree}");
+
+        let is_out = |right| matches!(right, Some(Right::Removed { .. }));
+        assert!(is_out(right_at(&relay, ORG, &first, &second)));
+        assert!(is_out(right_at(&relay, ORG, &first, &s.dan)));
+        assert!(is_out(right_at(&relay, s.log, &first, &s.partner)));
+        assert_eq!(right_at(&relay, ORG, &first, &s.own), Some(Right::Admin));
+        // No name a teammate gave reaches the AI.
+        let said = status(&b);
+        assert!(said.contains("the change is made everywhere"), "{said}");
+        assert!(
+            !said.contains("Dan") && !said.contains("computer 1"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_window_marks_nothing_when_no_time_is_known_and_takes_out_the_numbers_typed() {
+        let s = crate::sync_adds::stolen();
+        let kit = crate::sync_recovery::typed(&s.t.world, &s.t.world.kit);
+        let kit = kit.text().to_string();
+        let first = Computer::new(1);
+        let (mut b, relay) = computer_of(s.t.world, s.log);
+        let asked = with_kit_and(&mut b, &["recover"], &[&kit], |text| {
+            if text.contains("other computers of the team's owners") {
+                return Some("1".into());
+            }
+            if text.contains("last in safe hands") {
+                return Some("0".into());
+            }
+            text.contains("These are what").then(|| "3".into())
+        });
+        let tree = asked.iter().find(|t| t.contains("These are what")).unwrap();
+        assert!(!tree.contains("[marked]"), "{tree}");
+        let is_out = |right| matches!(right, Some(Right::Removed { .. }));
+        assert!(is_out(right_at(&relay, s.log, &first, &s.partner)));
+        assert_eq!(right_at(&relay, ORG, &first, &s.own), Some(Right::Admin));
+        assert!(!is_out(right_at(&relay, ORG, &first, &s.dan)));
+    }
+
+    #[test]
+    fn a_recovery_shows_what_the_lost_computers_added_and_takes_out_what_is_picked() {
+        let s = crate::sync_adds::stolen();
+        let world = s.t.world;
+        let relay = serving(world.relay);
+        let code = RecoveryCode {
+            seed: DeviceSeed::from_bytes(&world.kit.keys.seed.to_bytes()),
+            org: ORG.0,
+            genesis: world.first.keys.genesis,
+            relay: relay.addr.clone(),
+            ticket: ticket(),
+        };
+        let kit = code.to_text().to_string();
+        let mut b = computer();
+        with_kits(&mut b, &["recover"], &[&kit], "");
+        crate::sync_recovery::waits_out(&relay.relay);
+        let asked = with_kit_and(&mut b, &["recover"], &[&kit], |text| {
+            if text.contains("the computers of the team's owners") {
+                // The second one, and the first stays.
+                return Some("2".into());
+            }
+            if text.contains("last in safe hands") {
+                return Some("2020-06-01 12:00".into());
+            }
+            text.contains("These are what").then(|| "1".into())
+        });
+        let tree = asked.iter().find(|t| t.contains("These are what")).unwrap();
+        assert!(
+            tree.contains("computer 10") && tree.contains("[marked]"),
+            "{tree}"
+        );
+        assert!(!tree.contains("computer 12"), "{tree}");
+        let said = status(&b);
+        assert!(said.contains("the team is recovered"), "{said}");
+        assert!(said.contains("added more than the list showed"), "{said}");
+        let is_out = |right| matches!(right, Some(Right::Removed { .. }));
+        assert!(is_out(right_at(&relay, ORG, &world.first, &world.second)));
+        assert!(is_out(right_at(&relay, ORG, &world.first, &s.own)));
+        assert!(!is_out(right_at(&relay, ORG, &world.first, &s.dan)));
+        let first = right_at(&relay, ORG, &world.first, &world.first);
+        assert_eq!(first, Some(Right::Admin));
+    }
+
+    #[test]
+    fn a_window_takes_an_owners_role_with_the_kit() {
+        let t = team3();
+        let owner = TeamOp::Change(Proposable::SetRole {
+            person: BEA,
+            role: Role::Owner,
+        });
+        by_hand(&t.world, owner, &[]);
+        let kit = crate::sync_recovery::typed(&t.world, &t.world.kit);
+        let kit = kit.text().to_string();
+        let first = Computer::new(1);
+        let (mut b, relay) = computer_of(t.world, crate::sync_log::FOLDER);
+        assert_eq!(right_at(&relay, ORG, &first, &t.bea), Some(Right::Admin));
+        // A member, a name nobody has and the person at this computer have no role to take.
+        for (name, why) in [
+            ("Cy", "no other owner"),
+            ("Eve", "no other owner"),
+            ("owner", "no other owner"),
+        ] {
+            with_kits(&mut b, &["demote"], &[name], "");
+            assert!(status(&b).contains(why), "{name}: {}", status(&b));
+        }
+        let next = with_kits(&mut b, &["demote"], &["Bea", &kit], "").unwrap();
+        assert_ne!(next, kit);
+        let said = status(&b);
+        assert!(said.contains("is a member now"), "{said}");
+        assert!(!said.contains("Bea"), "{said}");
+        for computer in [&t.bea, &t.bea2] {
+            assert_eq!(right_at(&relay, ORG, &first, computer), Some(Right::Read));
+        }
+        // The kit was replaced with it.
+        with_kits(&mut b, &["recover"], &[&kit], "0");
+        assert!(status(&b).contains("did not work"), "{}", status(&b));
+    }
+
+    #[test]
+    fn a_kept_owners_computer_is_in_the_status() {
+        let relay = counted();
+        let b = computer();
+        b.in_team(&relay.addr);
+        let state = State::open(&b.db()).unwrap();
+        state.set_kept_owners(2).unwrap();
+        let said = status(&b);
+        assert!(
+            said.contains("The relay kept 2 owner's computer(s)"),
+            "{said}"
+        );
+        state.set_kept_owners(0).unwrap();
+        assert!(!status(&b).contains("The relay kept"));
     }
 
     /// The groups a window asks for, as numbers from one.

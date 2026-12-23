@@ -13,7 +13,7 @@ pub(crate) const MOST_INTEGER: u64 = (1 << 53) - 1;
 /// What an object is made of, each text as SQLite keeps it. `made` brings a change here to objects
 /// already made. A new table, index or constraint needs no more; a new column, or any change to a
 /// table with a counter, which a table made again starts over, needs its own step in `migrate`.
-const TABLES: [&str; 26] = [
+const TABLES: [&str; 27] = [
     "CREATE TABLE log(one INTEGER PRIMARY KEY CHECK(one = 1), org TEXT NOT NULL, id TEXT NOT NULL, \
      epoch INTEGER NOT NULL, access_version INTEGER NOT NULL, head_seq INTEGER NOT NULL, \
      head_hash BLOB NOT NULL)",
@@ -45,6 +45,9 @@ const TABLES: [&str; 26] = [
     "CREATE TABLE lowered(key BLOB PRIMARY KEY)",
     // The one recovery that waits, on the team log.
     "CREATE TABLE recovery(one INTEGER PRIMARY KEY CHECK(one = 1), started INTEGER NOT NULL)",
+    // When each commit that changed the access list came. Its entries are counted, and it is not.
+    "CREATE TABLE arrivals(first INTEGER PRIMARY KEY, last INTEGER NOT NULL, \
+     at_ms INTEGER NOT NULL)",
     "CREATE TABLE spent(key BLOB PRIMARY KEY, day INTEGER NOT NULL, bytes INTEGER NOT NULL)",
     "CREATE TABLE room(key BLOB PRIMARY KEY, until INTEGER NOT NULL)",
     // Kept as rows are written, so a write need not read them all. After the tables it counts,
@@ -90,7 +93,8 @@ pub(crate) fn ensure(db: &dyn Sql) -> Result<()> {
     Ok(())
 }
 
-/// Makes one table, index or trigger. `size` starts with what an older object holds already.
+/// Makes one table, index or trigger. `size` and `arrivals` start with
+/// what an older object holds already.
 fn make(db: &dyn Sql, sql: &str) -> Result<()> {
     db.exec(sql, &[])?;
     if sql.starts_with("CREATE TABLE size(") {
@@ -100,6 +104,12 @@ fn make(db: &dyn Sql, sql: &str) -> Result<()> {
                      + 100 * ((SELECT count(*) FROM blobs) + (SELECT count(*) FROM removed) \
                      + (SELECT count(*) FROM cut))";
         db.exec(count, &[])?;
+    }
+    // What an older relay took came before any time that is kept.
+    if sql.starts_with("CREATE TABLE arrivals(") {
+        let older = "INSERT INTO arrivals(first, last, at_ms) \
+                     SELECT 1, head_seq, 0 FROM log WHERE head_seq > 0";
+        db.exec(older, &[])?;
     }
     Ok(())
 }

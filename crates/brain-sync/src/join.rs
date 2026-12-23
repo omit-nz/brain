@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 use crate::keys::{Access, Keys};
 use crate::log::{Make, Relay, Roster, SyncError, commit_control, now_ms, pull};
 use crate::state::State;
+use crate::team::{Party, note_kept};
 use crate::transport::{Offline, Transport};
 use crate::waiter::{Timer, Waiter};
 
@@ -464,6 +465,13 @@ impl Approving {
         })?;
         let welcome = request.admit(transport, state, keys, &reveal.device, &codes.finish)?;
         request.grant(transport, state, keys, person, &reveal.device)?;
+        // The computer joined either way, and the next owner pass reads it back too.
+        let _ = note_kept(&Party {
+            transport,
+            state,
+            access: &request.access,
+            keys,
+        });
         Ok(welcome)
     }
 }

@@ -9,4 +9,4 @@ mod team;
 pub use folder::{Anchor, Folder, MOST_LISTED};
 pub use keys::{LogKeys, Logged, Opened, log_keys};
 pub use ops::{ActorKind, Device, FolderOp, Held, Member, Op, Proposable, Role, TeamOp};
-pub use team::{Computer, Listing, MOST_DEVICES, Person, Removed, Team};
+pub use team::{Added, Computer, Listing, MOST_DEVICES, Person, Removed, Team};

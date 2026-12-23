@@ -14,9 +14,7 @@ use brain_seal::{
     Logged, Member, Op, Payload, Position, Proposable, Role, Sealed, SignedOp, Team, TeamOp,
     log_keys, open_payload, seal_payload,
 };
-use brain_wire::{
-    AccessState, AccessWrite, Commit, Entry, Head, Id, Listed, Page, Right, SUITE, Ticket,
-};
+use brain_wire::{AccessWrite, Commit, Entry, Head, Id, Listed, Page, Right, SUITE, Ticket};
 use ed25519_dalek::SigningKey;
 use zeroize::Zeroizing;
 
@@ -30,7 +28,7 @@ use crate::transport::Transport;
 mod pass;
 
 pub use pass::owner_pass;
-pub(crate) use pass::{folder_pass, note_waiting};
+pub(crate) use pass::{folder_pass, note_kept, note_waiting};
 
 /// The most members a `Create` lists, as `brain_seal` holds it: the rest are granted by the
 /// owner pass, one an entry.
@@ -337,21 +335,7 @@ pub fn set_owner(p: &Party<'_>, person: Id) -> Result<bool, SyncError> {
         }
     }
     owner_pass(p)?;
-    let team = read_team(p)?;
-    let relay = Relay {
-        transport: p.transport,
-        access: p.access,
-        org: p.keys.org,
-        log: p.keys.org,
-    };
-    let listed: AccessState = relay.get("access")?;
-    let is_admin = |key| {
-        let mut rows = listed.keys.iter();
-        rows.any(|l| l.key == key && l.right == Right::Admin)
-    };
-    let computers = team.computers();
-    let mut theirs = computers.iter().filter(|c| c.person == person.0);
-    Ok(theirs.all(|c| !c.confirmed || is_admin(c.device.access)))
+    Ok(p.state.kept_owners().map_err(store)? == 0)
 }
 
 /// Reads the team log to its head and takes it as applied: it has no files.
@@ -376,6 +360,22 @@ pub(crate) fn owner_computer(team: &Team, keys: &Keys) -> Option<brain_seal::Id>
         .iter()
         .any(|p| p.id == computer.person && p.role == Role::Owner);
     owner.then_some(mine)
+}
+
+/// The owner named `name` who is not this computer's person, where one and no other is.
+pub fn other_owner_named(p: &Party<'_>, name: &str) -> Result<Option<Id>, SyncError> {
+    let team = read_team(p)?;
+    let me = owner_computer(&team, p.keys).ok_or(NOT_ALLOWED)?;
+    let computers = team.computers();
+    let mine = computers.iter().find(|c| c.device.id == me);
+    let people = team.people();
+    let mut named = people.iter().filter(|person| {
+        person.name == name
+            && person.role == Role::Owner
+            && mine.is_some_and(|c| c.person != person.id)
+    });
+    let first = named.next().map(|person| Id(person.id));
+    Ok(first.filter(|_| named.next().is_none()))
 }
 
 /// Makes a folder log for the folder at `path`, named `name`, granting every computer of each of
@@ -477,8 +477,10 @@ pub fn share(p: &Party<'_>, path: &Path, name: &str, people: &[String]) -> Resul
     p.state.set_folder(log, path).map_err(store)?;
     // The folder stands and is mapped: a grant that fails here is made by the next owner pass.
     if past_the_cap {
-        let _ = folder_pass(p, log, &[]);
+        let _ = folder_pass(p, log, &[], &[]);
     }
+    // The folder is shared either way, and the next owner pass reads them back too.
+    let _ = note_kept(p);
     Ok(log)
 }
 

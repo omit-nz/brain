@@ -5,6 +5,7 @@
 use brain_seal::{Folder, FolderOp, Held, Op, Proposable, Role, Team, TeamOp};
 use brain_wire::{Id, Owners, Prove, RecoveryAct, RecoveryState, ServerMsg};
 
+use crate::adds::{Read, of_kit};
 use crate::keys::{Access, Keys};
 use crate::kit::{Change, Kit, change, relay, role, store, with_kit};
 use crate::log::{self, Relay, Roster, SyncError, now_ms};
@@ -74,7 +75,7 @@ pub fn logs(socket: &dyn Pushes, kit: &Kit) -> Result<Vec<Id>, SyncError> {
     }
 }
 
-/// A computer of an owner, as a person who lost one picks from.
+/// A computer that is or was an owner's, as a person who lost one picks from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerComputer {
     pub id: Id,
@@ -83,38 +84,57 @@ pub struct OwnerComputer {
     pub person_name: String,
     /// The key it signs its requests with.
     pub access: [u8; 32],
+    /// Whether its person is an owner now.
+    pub owner: bool,
+    /// Whether it was taken out of the team already.
+    pub gone: bool,
 }
 
-/// The confirmed computers of the team's owners, as the kit reads them.
+/// The confirmed computers of the team's owners, as the kit reads them, and then any other that
+/// added one that is still there, gone itself or a member's now.
 pub fn owner_computers(
     transport: &dyn Transport,
     state: &crate::State,
     kit: &Kit,
 ) -> Result<Vec<OwnerComputer>, SyncError> {
-    Ok(owners_of(&team_of_kit(transport, state, kit)?))
+    owners_computers(&of_kit(transport, state, kit))
 }
 
-/// The same, as an owner's computer reads them.
+/// The same, as an owner's computer reads them, which reads the folders too.
 pub fn owners_computers(p: &Party<'_>) -> Result<Vec<OwnerComputer>, SyncError> {
-    Ok(owners_of(&read_team(p)?))
-}
-
-fn owners_of(team: &Team) -> Vec<OwnerComputer> {
+    let read = Read::of(p)?;
+    let team = &read.team;
     let people = team.people();
-    team.computers()
-        .into_iter()
-        .filter(|c| c.confirmed)
-        .filter_map(|c| {
-            let person = people.iter().find(|p| p.id == c.person)?;
-            (person.role == Role::Owner).then(|| OwnerComputer {
-                id: Id(c.device.id),
-                access: c.device.access,
-                name: c.device.computer,
-                person: Id(person.id),
-                person_name: person.name.clone(),
-            })
+    let computers = team.computers();
+    let owners = computers.iter().filter(|c| c.confirmed).filter_map(|c| {
+        let person = people.iter().find(|p| p.id == c.person)?;
+        (person.role == Role::Owner).then(|| OwnerComputer {
+            id: Id(c.device.id),
+            access: c.device.access,
+            name: c.device.computer.clone(),
+            person: Id(person.id),
+            person_name: person.name.clone(),
+            owner: true,
+            gone: false,
         })
-        .collect()
+    });
+    let removed = team.removed();
+    let others = read.others_who_added().into_iter().filter_map(|added| {
+        let held = computers.iter().find(|c| c.device.id == added.device.0);
+        let held = held.map(|c| (c.person, c.device.access));
+        let gone = removed.iter().find(|r| r.device == added.device.0);
+        let (person, access) = held.or(gone.map(|r| (r.person, r.access)))?;
+        Some(OwnerComputer {
+            id: added.device,
+            access,
+            name: added.name.clone(),
+            person: Id(person),
+            person_name: added.person.clone(),
+            owner: added.owner,
+            gone: added.gone,
+        })
+    });
+    Ok(owners.chain(others).collect())
 }
 
 fn team_of_kit(
@@ -198,6 +218,7 @@ pub fn release(p: &Party<'_>, r: &Release<'_>) -> Result<Removal, SyncError> {
     }
     let wanted = Change {
         remove: r.lost,
+        revoke: &[],
         demote: &[],
         kit: Some(r.next),
     };

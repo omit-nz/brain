@@ -18,6 +18,7 @@ Listed         key | Right | not_after (option of u64)
 Right          0 Read | 1 Write | 2 Admin | 3 Recover | 4 Removed until_seq (u64) hash (32)
 RecoveryState  release_ms (option of u64) | number (u64)
 RecoveryAct    0 Started
+Arrivals       list of (first (u64) | last (u64) | at_ms (u64)) | more (0 or 1)
 ```
 
 `Owners` is the body of `POST /owners`. Its signature is Ed25519, by the access key the team log

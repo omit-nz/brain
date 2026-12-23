@@ -38,6 +38,7 @@ fn every_route_has_one_path() {
         (Post, "/join/7/refuse", What::PostRefuse(7)),
         (Post, "/recovery", What::PostRecovery),
         (Get, "/recovery", What::GetRecovery),
+        (Get, "/arrivals?after=3", What::GetArrivals),
     ];
     for (method, tail, what) in cases {
         let found = at(method, &team, tail).unwrap();

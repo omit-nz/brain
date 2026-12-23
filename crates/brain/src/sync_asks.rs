@@ -58,6 +58,7 @@ pub enum Request {
     Leave,
     On,
     SecondOwner,
+    Demote,
     Recover,
 }
 
@@ -76,6 +77,7 @@ impl Request {
             Request::Leave => "leave",
             Request::On => "on",
             Request::SecondOwner => "second owner",
+            Request::Demote => "demote",
             Request::Recover => "recover",
         }
     }
@@ -224,6 +226,7 @@ fn answer(dirs: &Dirs, net: &Net, request: &Request) -> Result<String> {
         Request::Leave => leave_team(dirs, net),
         Request::On => turn_on(dirs),
         Request::SecondOwner => sync_kit::second_owner(dirs, net),
+        Request::Demote => sync_kit::demote(dirs, net),
         Request::Recover => sync_kit::recover(dirs, net),
     }
 }
@@ -617,7 +620,7 @@ fn approve(dirs: &Dirs, net: &Net) -> Result<String> {
         return Ok("not now: nothing was added".into());
     };
     approving.approve(transport.as_ref(), &state, &keys, &code)?;
-    Ok(format!("{name}'s computer joined the team"))
+    sync_kit::with_kept(&state, format!("{name}'s computer joined the team"))
 }
 
 fn share(dirs: &Dirs, net: &Net, folder: &str, people: &[String]) -> Result<String> {
@@ -652,7 +655,7 @@ fn share(dirs: &Dirs, net: &Net, folder: &str, people: &[String]) -> Result<Stri
         keys: &keys,
     };
     team::share(&p, &path, &name, people)?;
-    Ok(format!("{folder:?} is shared"))
+    sync_kit::with_kept(&state, format!("{folder:?} is shared"))
 }
 
 fn accept(dirs: &Dirs, net: &Net) -> Result<String> {

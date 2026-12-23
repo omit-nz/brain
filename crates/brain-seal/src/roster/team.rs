@@ -47,6 +47,17 @@ pub struct Removed {
     pub until_seq: u64,
 }
 
+/// A computer as an entry listed it: who signed that entry and where it is in the log. Whose it is
+/// is known of a team's computers only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Added {
+    pub by: Id,
+    pub seq: u64,
+    pub device: Id,
+    pub computer: String,
+    pub person: Option<(Id, String)>,
+}
+
 /// Who signed an entry.
 #[derive(Debug, Clone, Copy)]
 enum Signer {
@@ -496,6 +507,34 @@ impl Team {
     /// Every removed computer and replaced kit.
     pub fn retired(&self) -> &[Device] {
         &self.retired
+    }
+
+    /// Every computer the team has listed, in log order, the first one by itself.
+    pub fn added(&self) -> Vec<Added> {
+        let added = |taken: &Taken<TeamOp>| {
+            let (person, name, device) = match &taken.op {
+                TeamOp::Genesis {
+                    person,
+                    name,
+                    first,
+                    ..
+                } => (person, name, first),
+                TeamOp::Change(Proposable::AddDevice {
+                    person,
+                    name,
+                    device,
+                }) => (person, name, device),
+                _ => return None,
+            };
+            Some(Added {
+                by: taken.by,
+                seq: taken.at.seq,
+                device: device.id,
+                computer: device.computer.clone(),
+                person: Some((*person, name.clone())),
+            })
+        };
+        self.log.iter().filter_map(added).collect()
     }
 
     /// Every kit the team has held, the one it holds now last.

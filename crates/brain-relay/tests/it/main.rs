@@ -2,6 +2,7 @@
 //! plan states; the behaviour comes with Tasks 5, 6, 10, 14 and 16, and nothing here calls it.
 
 mod access;
+mod arrivals;
 mod commits;
 mod cuts;
 mod joins;
@@ -68,8 +69,8 @@ fn the_testing_storage_is_a_sql_over_a_connection_and_a_blob_map() {
 fn join_step(what: What) -> Option<&'static str> {
     use What::*;
     match what {
-        PostEntries | GetEntries | GetAccess | PostBlobs | GetBlobs | PostRemoved | GetRemoved
-        | Socket | PostOwners | PostRecovery | GetRecovery => None,
+        PostEntries | GetEntries | GetArrivals | GetAccess | PostBlobs | GetBlobs | PostRemoved
+        | GetRemoved | Socket | PostOwners | PostRecovery | GetRecovery => None,
         PostJoin => Some("open"),
         GetJoinList => Some("list"),
         GetJoin(_) => Some("poll"),
@@ -90,6 +91,7 @@ fn a_route_added_to_what_does_not_compile_until_it_is_placed_among_the_join_step
     let steps: Vec<_> = [
         PostEntries,
         GetEntries,
+        GetArrivals,
         PostOwners,
         GetAccess,
         PostBlobs,

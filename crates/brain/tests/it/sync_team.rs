@@ -98,7 +98,11 @@ pub(crate) fn team(world: &World) -> Team {
 /// Writes one team operation as the first computer, with the kit's approval where it takes one, and
 /// the access list it leaves.
 pub(crate) fn by_hand(world: &World, op: TeamOp, wraps: &[Device]) {
-    let by = &world.first;
+    by_hand_of(world, &world.first, op, wraps);
+}
+
+/// The same, as `by`, whatever computer that is.
+pub(crate) fn by_hand_of(world: &World, by: &Computer, op: TeamOp, wraps: &[Device]) {
     let page: Page = get(&world.relay, by, ORG, "entries?after=0");
     let before = page.entries.last().unwrap();
     let mut after = team(world);
@@ -145,15 +149,27 @@ pub(crate) fn teammate(world: &World, n: u8) -> Computer {
 
 /// Adds `computer` to the team for `person`, confirmed.
 pub(crate) fn add(world: &World, person: [u8; 16], name: &str, computer: &Computer) {
+    add_of(world, &world.first, person, name, computer);
+}
+
+/// The same, as `by`.
+pub(crate) fn add_of(
+    world: &World,
+    by: &Computer,
+    person: [u8; 16],
+    name: &str,
+    computer: &Computer,
+) {
     let device = computer.device();
     let added = Proposable::AddDevice {
         person,
         name: name.into(),
         device: device.clone(),
     };
-    by_hand(world, TeamOp::Change(added), &[device]);
-    by_hand(
+    by_hand_of(world, by, TeamOp::Change(added), &[device]);
+    by_hand_of(
         world,
+        by,
         TeamOp::Confirm {
             device: computer.id,
         },
@@ -501,7 +517,18 @@ pub(crate) fn folder_by_hand(
     to: &[WrapPublic],
     list: impl Fn(&mut Vec<Listed>, &Entry),
 ) {
-    let first = &world.first;
+    folder_by_hand_of(world, &world.first, log, op, to, list);
+}
+
+/// The same, as `first`.
+pub(crate) fn folder_by_hand_of(
+    world: &World,
+    first: &Computer,
+    log: Id,
+    op: FolderOp,
+    to: &[WrapPublic],
+    list: impl Fn(&mut Vec<Listed>, &Entry),
+) {
     let page: Page = get(&world.relay, first, log, "entries?after=0");
     let before = page.entries.last().unwrap();
     let keys = keys_of(world, log);

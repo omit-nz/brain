@@ -2,6 +2,7 @@
 //! serves to a shared folder, and joins, removes and recovers, over a `Transport` it is handed.
 //! It holds no HTTP client and reads no clock: `brain` provides both.
 
+pub mod adds;
 pub mod folder;
 pub mod join;
 pub mod keys;

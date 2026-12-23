@@ -97,7 +97,7 @@ pub fn remove_device(
     removal.done.push(keys.org);
     let team = log::team(state, keys)?;
     for folder in state.logs()?.into_iter().filter(|log| *log != keys.org) {
-        let passed = folder_pass(&p, folder, &[]).is_ok();
+        let passed = folder_pass(&p, folder, &[], &[]).is_ok();
         let gone = folder_of(state, keys, team.as_ref(), folder)
             .is_some_and(|roster| listed(&roster, &[device.0]).is_empty());
         match passed && gone {

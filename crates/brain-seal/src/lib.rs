@@ -23,7 +23,7 @@ pub use pad::{pad, padded_len, unpad};
 pub use payload::{APPROVE, Approval, Clear, OP, Payload, Position, Sealed, SignedOp};
 pub use receipt::{RECEIPT, Receipt};
 pub use roster::{
-    ActorKind, Anchor, Computer, Device, Folder, FolderOp, Held, Listing, LogKeys, Logged,
+    ActorKind, Added, Anchor, Computer, Device, Folder, FolderOp, Held, Listing, LogKeys, Logged,
     MOST_DEVICES, MOST_LISTED, Member, Op, Opened, Person, Proposable, Removed, Role, Team, TeamOp,
     log_keys,
 };

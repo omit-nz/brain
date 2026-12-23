@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::roster::check::{self, Last, Taken, rule};
-use crate::roster::{FolderOp, Held, Listing, Member, Op, Team};
+use crate::roster::{Added, FolderOp, Held, Listing, Member, Op, Team};
 use crate::{Clear, Id, IdentityPublic, Position, Refused, SignedChanges, SignedOp};
 
 /// The most members a `Create` lists: each is about 4.5 KB of its entry, record and wrap, and the
@@ -335,6 +335,40 @@ impl Folder {
     fn kit(&self) -> Result<&Member, Refused> {
         let kit = self.members.iter().find(|m| m.right == Held::Recover);
         kit.map_or_else(|| rule("recovery key"), Ok)
+    }
+
+    /// Every computer the log has listed, a kit not among them, as the entry that last let it in
+    /// did: a change of its right lets no one in.
+    pub fn added(&self) -> Vec<Added> {
+        let mut added: Vec<Added> = Vec::new();
+        let mut out: Vec<Id> = Vec::new();
+        for taken in self.taken.iter() {
+            let members = match &taken.op {
+                FolderOp::Create { members, .. } => &members[..],
+                FolderOp::Grant { member } => std::slice::from_ref(member),
+                FolderOp::Revoke { device } => {
+                    out.push(*device);
+                    continue;
+                }
+                FolderOp::NewEpoch { .. } => continue,
+            };
+            for member in members.iter().filter(|m| m.right != Held::Recover) {
+                let known = added.iter().any(|a| a.device == member.device);
+                if known && !out.contains(&member.device) {
+                    continue;
+                }
+                out.retain(|device| *device != member.device);
+                added.retain(|a| a.device != member.device);
+                added.push(Added {
+                    by: taken.by,
+                    seq: taken.at.seq,
+                    device: member.device,
+                    computer: member.computer.clone(),
+                    person: None,
+                });
+            }
+        }
+        added
     }
 
     /// Every kit the log has listed.

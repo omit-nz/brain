@@ -5,7 +5,7 @@ use std::cell::Cell;
 use brain_relay::sql::{Result, Row, Value};
 use brain_relay::testing::SqliteSql;
 use brain_relay::{Sql, StoreError, What, cut, pending, record_blobs, take_report};
-use brain_wire::{Cut, Head, JoinRequest, Joins, Method, Report, Right, Wire};
+use brain_wire::{Arrival, Arrivals, Cut, Head, JoinRequest, Joins, Method, Report, Right, Wire};
 use rusqlite::Connection;
 
 use crate::support::{FOLDER, Log, NOW, ORG, body, listed, public, status, write};
@@ -174,11 +174,11 @@ fn all(conn: &Connection) -> Vec<(String, String, Vec<Row>)> {
     schema(conn).into_iter().map(each).collect()
 }
 
-/// Without what each key sent today, which no older relay counted.
+/// Without what each key sent today and when entries arrived, which no older relay counted.
 fn current(log: &Log) -> Vec<(String, String, Vec<Row>)> {
     let mut all = all(&log.conn);
     all.iter_mut()
-        .filter(|(name, ..)| name == "spent")
+        .filter(|(name, ..)| name == "spent" || name == "arrivals")
         .for_each(|(_, _, held)| held.clear());
     all
 }
@@ -232,6 +232,26 @@ fn an_older_object_becomes_what_a_new_one_is_once_and_keeps_every_row() {
         let (before, held) = (version(&log), all(&log.conn));
         log.atomically(pending).unwrap();
         assert_eq!((version(&log), all(&log.conn)), (before, held), "{shape}");
+    }
+}
+
+/// Time 0 is before any the relay kept, so that no entry of then passes for a new one.
+#[test]
+fn entries_an_older_relay_took_have_a_time_before_all_others() {
+    for (shape, sql) in shapes() {
+        let log = made_in(&sql, &team());
+        let told = |after| {
+            let path = format!("/arrivals?after={after}");
+            let then = log.call(ADMIN, What::GetArrivals, Method::Get, &path, Vec::new());
+            Arrivals::from_bytes(&body(then)).unwrap().arrivals
+        };
+        let head = log.head.get().seq;
+        let arrival = |first, last, at_ms| Arrival { first, last, at_ms };
+        assert_eq!(told(0), [arrival(1, head, 0)], "{shape}");
+        let entries = log.entries(ADMIN, 2, 1);
+        let keys = [listed(ADMIN, Right::Admin), listed(4, Right::Read)];
+        assert_eq!(log.commit(ADMIN, entries, Some(write(2, 2, &keys))), 200);
+        assert_eq!(told(head), [arrival(head + 1, head + 1, NOW)], "{shape}");
     }
 }
 

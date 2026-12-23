@@ -22,6 +22,12 @@ The kit is typed once in a window on this person's screen and held in memory unt
 2. One entry on the team's log makes the change and a new key.
 3. Each folder follows, in one commit each.
 
+Taking a computer out, brain shows a tree of every computer it added to the team and every partner it let into a folder, and what those added in turn, each with when. The time is the relay's, so a stolen computer's own clock does not matter. The person says when the computer was last in safe hands, brain marks what was added after that, and only what the person then picks is taken out. The kit alone reads no folder, so a recovery shows no partners: brain says after it whether to look again.
+
+Taking an owner's role is the `demote` action. The person stays a member and keeps every folder, and a new kit takes the place of the one they may have seen.
+
+The relay keeps a computer that lost an owner's right as a reader, whatever a later change says. Whenever an owner's computer is listed, by a join, a promotion, a share, a recovery or the pass that keeps folders in step, brain reads the relay's list back, and `status` and the window say if one was kept. The `recover` action, with the kit, makes it an owner's again.
+
 A change cut short leaves the relay right and some folders behind. `status` names them, and the `recover` action finishes them. Where the kit was replaced it asks for both kits, so both are kept until brain says it is done.
 
 ## Winning a team back with the kit alone

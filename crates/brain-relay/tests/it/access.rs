@@ -44,6 +44,7 @@ fn every_route_refuses_the_unsigned_and_the_unlisted() {
     for (what, method, tail) in [
         (What::PostEntries, Method::Post, "/entries"),
         (What::GetEntries, Method::Get, "/entries?after=0"),
+        (What::GetArrivals, Method::Get, "/arrivals?after=0"),
         (What::GetAccess, Method::Get, "/access"),
         (What::PostBlobs, Method::Post, "/b"),
         (What::GetBlobs, Method::Post, "/b/get"),

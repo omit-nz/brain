@@ -360,6 +360,11 @@ fn write(db: &dyn Sql, now_ms: u64, route: &Route, taken: Taken) -> Result<()> {
     }
     if let Some(access) = &taken.access {
         store::replace_access(db, now_ms, &access.keys)?;
+        if let (Some(first), Some(last)) = (taken.entries.first(), taken.entries.last()) {
+            let args = [first.seq, last.seq, now_ms].map(store::int);
+            let sql = "INSERT INTO arrivals(first, last, at_ms) VALUES(?, ?, ?)";
+            db.exec(sql, &args)?;
+        }
     }
     if let Some(team) = &taken.team {
         owners::hold(db, team.number, team.version)?;

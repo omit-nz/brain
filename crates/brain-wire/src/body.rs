@@ -236,6 +236,26 @@ record! {
 }
 
 record! {
+    /// The entries `first` to `last` came in one commit with an access list, at `at_ms` on the
+    /// relay's clock.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Arrival {
+        pub first: u64,
+        pub last: u64,
+        pub at_ms: u64,
+    }
+}
+
+record! {
+    /// `GET /arrivals`: in log order. With `more`, the rest is asked for after the last `last`.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Arrivals {
+        pub arrivals: Vec<Arrival>,
+        pub more: bool,
+    }
+}
+
+record! {
     /// A computer asking to join: its commitment to what it will reveal, and the one-use key the
     /// challenge is sealed to, which the commitment covers.
     #[derive(Debug, Clone, PartialEq, Eq)]

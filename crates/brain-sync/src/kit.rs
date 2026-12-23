@@ -13,7 +13,9 @@ use zeroize::Zeroizing;
 use crate::keys::{Access, Keys};
 use crate::log::{self, Relay, Roster, SyncError, now_ms};
 use crate::remove::{Removal, commit};
-use crate::team::{KIT_NAME, Party, device, folder_pass, note_waiting, owner_computer, read_team};
+use crate::team::{
+    KIT_NAME, Party, device, folder_pass, note_kept, note_waiting, owner_computer, read_team,
+};
 
 /// How many times `/owners` is sent again after another took its number.
 const TRIES: usize = 5;
@@ -104,6 +106,8 @@ impl Kit {
 pub struct Change<'a> {
     /// Computers taken out of the team, an owner's or a member's.
     pub remove: &'a [Id],
+    /// Partners taken out of one folder each: the folder's log and the computer.
+    pub revoke: &'a [(Id, Id)],
     /// People who stop being owners and go on as members, who keep every folder.
     pub demote: &'a [Id],
     /// The kit that takes over, kept and proved by the person before this is called.
@@ -120,6 +124,12 @@ pub fn change(p: &Party<'_>, kits: &[&Kit], change: &Change<'_>) -> Result<Remov
     let team = read_team(p)?;
     let mine = owner_computer(&team, p.keys).ok_or(NOT_ALLOWED)?;
     if change.remove.iter().any(|gone| gone.0 == mine) || is_demoted(&team, change, mine) {
+        return Err(BAD_INPUT);
+    }
+    // Only a partner is taken out of a folder alone here: the team log says who else is in one.
+    let computers = team.computers();
+    let of_team = |device: Id| computers.iter().any(|c| c.device.id == device.0);
+    if change.revoke.iter().any(|(_, device)| of_team(*device)) {
         return Err(BAD_INPUT);
     }
     let team_log = relay(p, p.keys.org);
@@ -183,13 +193,17 @@ pub fn change(p: &Party<'_>, kits: &[&Kit], change: &Change<'_>) -> Result<Remov
         if log == p.keys.org {
             continue;
         }
-        let passed = heal(p, kits, log).and_then(|()| folder_pass(p, log, &typed));
+        let of_log = change.revoke.iter().filter(|(of, _)| *of == log);
+        let gone: Vec<_> = of_log.map(|(_, device)| device.0).collect();
+        let passed = heal(p, kits, log).and_then(|()| folder_pass(p, log, &typed, &gone));
         let behind = note_waiting(p, log)?;
         match passed.is_ok() && !behind {
             true => done.done.push(log),
             false => done.waiting.push(log),
         }
     }
+    // The change is made either way, and the next owner pass reads them back too.
+    let _ = note_kept(p);
     Ok(done)
 }
 

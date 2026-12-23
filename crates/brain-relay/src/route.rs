@@ -10,6 +10,8 @@ pub enum What {
     PostEntries,
     /// `GET /entries?after={seq}`, a `Page`.
     GetEntries,
+    /// `GET /arrivals?after={seq}`, an `Arrivals`: Admin, or the kit on the team log.
+    GetArrivals,
     /// `POST /owners`, an `Owners` on the team log.
     PostOwners,
     /// `GET /access`, Admin.
@@ -76,6 +78,10 @@ fn parse(req: &Request) -> Option<Route> {
         (Method::Get, ["entries"], Some(query)) => {
             number(query.strip_prefix("after=")?)?;
             What::GetEntries
+        }
+        (Method::Get, ["arrivals"], Some(query)) => {
+            number(query.strip_prefix("after=")?)?;
+            What::GetArrivals
         }
         (Method::Get, ["access"], None) => What::GetAccess,
         (Method::Post, ["b"], None) => What::PostBlobs,

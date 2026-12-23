@@ -35,6 +35,8 @@ const RESETS: &str = "resets";
 /// is released, in milliseconds.
 const OWNERS: &str = "owners";
 const RELEASE: &str = "release";
+/// Of the team log: how many owners' computers the relay keeps from being an owner's.
+const KEPT: &str = "kept";
 /// Set while a recovery begun on this computer is unfinished. No pass runs then.
 const RECOVERING: &str = "recovering";
 /// Before the id of a log that waits for the recovery kit.
@@ -300,6 +302,15 @@ impl State {
 
     pub fn owners(&self) -> Result<Option<u64>> {
         self.setting(OWNERS)?.map(count).transpose()
+    }
+
+    /// Notes how many owners' computers the relay does not list as an owner's.
+    pub fn set_kept_owners(&self, kept: usize) -> Result<()> {
+        self.set(KEPT, Some(i64::try_from(kept)?))
+    }
+
+    pub fn kept_owners(&self) -> Result<u64> {
+        Ok(self.setting(KEPT)?.map(count).transpose()?.unwrap_or(0))
     }
 
     /// Notes when the recovery that waits is released, or that none waits.
