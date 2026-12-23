@@ -1,11 +1,11 @@
 //! Clicks while another command runs.
 
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
 
 use brain_platform::gui::{App, Step};
 use brain_tray::{Controller, FLASH, LIMIT, Tray};
 
+use super::shortcut::{until, wait};
 use super::{Stub, lines, next_shown, stub, words};
 
 /// Clicks "screen off", then again with "tray off" once `again` is true, and gives what ran.
@@ -18,19 +18,12 @@ fn clicked_twice(holds: &'static str, again: fn(&Stub) -> bool) -> Vec<String> {
     next_shown(&mut tray);
     let held = brain.held.lock().unwrap();
     tray.clicked(&words("screen off"));
-    let end = Instant::now() + Duration::from_secs(10);
-    while !again(brain) {
-        assert!(Instant::now() < end, "the second click never came due");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait(&mut tray, |_| again(brain).then_some(()));
     // Quitting is the different line: it still runs, after what queued before it.
     tray.clicked(&words("screen off"));
     tray.clicked(&words("tray off"));
     drop(held);
-    while !matches!(tray.tick(), Step::Quit) {
-        assert!(Instant::now() < end, "the tray never quit");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    until(&mut tray, |step| matches!(step, Step::Quit));
     brain.ran.lock().unwrap().clone()
 }
 
@@ -67,15 +60,9 @@ fn no_click_waits_behind_an_open_question() {
         "tray off",
     ] {
         tray.clicked(&words(line));
-        let end = Instant::now() + Duration::from_secs(10);
-        while !ran(line) {
-            assert!(Instant::now() < end, "{line} waits for the answer");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait(&mut tray, |_| ran(line).then_some(()));
     }
-    while !matches!(tray.tick(), Step::Quit) {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    until(&mut tray, |step| matches!(step, Step::Quit));
 }
 
 /// The menu is read again while a question is open, and shows what the other click did.
@@ -103,11 +90,9 @@ fn a_delete_clicked_again_runs_again() {
     let _slow = brain.held.lock().unwrap();
     for times in 1..=2 {
         tray.clicked(&words("screen forget --last 15m"));
-        let end = Instant::now() + Duration::from_secs(10);
-        while brain.ran.lock().unwrap().len() < times {
-            assert!(Instant::now() < end, "the delete did not run");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait(&mut tray, |_| {
+            (brain.ran.lock().unwrap().len() >= times).then_some(())
+        });
     }
 }
 
@@ -125,7 +110,6 @@ fn a_line_offered_anew_runs_while_its_old_question_is_open() {
         let ran = brain.ran.lock().unwrap();
         ran.iter().filter(|line| *line == "screen off").count()
     };
-    let end = Instant::now() + Duration::from_secs(10);
     tray.clicked(&words("screen off"));
     // Each other click has the menu read again.
     for (state, click, offered) in [
@@ -138,10 +122,7 @@ fn a_line_offered_anew_runs_while_its_old_question_is_open() {
         assert!(lines(&menu, "").iter().any(|(_, a)| *a == words(offered)));
     }
     tray.clicked(&words("screen off"));
-    while offs() < 2 {
-        assert!(Instant::now() < end, "the click was dropped");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait(&mut tray, |_| (offs() == 2).then_some(()));
 }
 
 /// Another command's menu still offers the line, so it is the old wish.
@@ -164,9 +145,7 @@ fn a_line_still_offered_while_it_runs_runs_once() {
         next_shown(&mut tray);
         tray.clicked(&words(line));
         tray.clicked(&words("tray off"));
-        while !matches!(tray.tick(), Step::Quit) {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        until(&mut tray, |step| matches!(step, Step::Quit));
         let ran = brain.ran.lock().unwrap();
         assert_eq!(ran.iter().filter(|r| *r == line).count(), 1, "{ran:?}");
     }

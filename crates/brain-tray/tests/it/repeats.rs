@@ -61,4 +61,9 @@ fn a_repeat_on_a_redrawn_menu_still_shows_it_again() {
     tray.clicked(&words("stop"));
     drop(held);
     until(&mut tray, |step| matches!(step, Step::Show(_)));
+    tray.clicked(&words("tray off"));
+    until(&mut tray, |step| matches!(step, Step::Quit));
+    let ran = brain.ran.lock().unwrap();
+    let stops = ran.iter().filter(|line| *line == "stop").count();
+    assert_eq!(stops, 1, "{ran:?}");
 }
