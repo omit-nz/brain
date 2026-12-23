@@ -1010,21 +1010,29 @@ fn only_the_daemon_grants_a_share() {
     assert_eq!(granting(&planted).len(), 4);
 }
 
-/// Words of building software. The work graph is for any kind of work, so its core has none.
-const SOFTWARE_WORDS: &[&str] = &["repo", "branch", "pr", "merge", "deploy", "commit"];
+/// Words of building software, one and many. The work graph is for any kind of work, so its core
+/// has none.
+const SOFTWARE_WORDS: &[&str] = &[
+    "repo", "repos", "branch", "branches", "pr", "prs", "merge", "merges", "deploy", "deploys",
+    "commit", "commits",
+];
 
-/// Each software word in `files`, comments too, as `path: word`. A name is split at `_` and at
-/// each capital, so `MergeDone` holds one and `prompt` holds none.
+/// Each software word in `files`, comments too, as `path: word`. A name is split at `_` and where
+/// a capital starts a word, so `MergeDone`, `PRState` and `PRs` hold one and `prompt` holds none.
 fn software_words(files: &[(PathBuf, String)]) -> Vec<String> {
     let mut found = Vec::new();
     for (path, text) in files {
+        let chars: Vec<char> = text.chars().collect();
+        let at = |i: usize| chars.get(i).copied().unwrap_or(' ');
         let mut split = String::new();
-        let mut lower = false;
-        for c in text.chars() {
-            if lower && c.is_uppercase() {
+        for (i, &c) in chars.iter().enumerate() {
+            let before = if i == 0 { ' ' } else { at(i - 1) };
+            // The `s` of `PRs` is the end of the word its capitals make.
+            let plural = at(i + 1) == 's' && !at(i + 2).is_lowercase();
+            let starts = before.is_uppercase() && at(i + 1).is_lowercase() && !plural;
+            if c.is_uppercase() && (before.is_lowercase() || starts) {
                 split.push(' ');
             }
-            lower = c.is_lowercase();
             split.push(c);
         }
         for word in split.to_lowercase().split(|c: char| !c.is_alphanumeric()) {
@@ -1051,6 +1059,10 @@ fn work_core_has_no_software_vocabulary() {
         ("c.rs", "enum Evidence { PrClosed, Hand }"),
         ("d.rs", "struct Node { last_commit: String, repo: String }"),
         ("e.rs", "// Deploy"),
+        ("f.sql", "CHECK (kind IN ('branches', 'repos'))"),
+        ("g.rs", "// commits, prs, PRs, merges and deploys"),
+        ("h.rs", "enum PRState { OpenPR, HTTPDeploy }"),
+        ("i.rs", "struct PRNumber(i64);"),
         ("fine.rs", "let prompt = \"a report, merged and emergent\";"),
     ]
     .map(|(p, t)| (PathBuf::from(p), t.to_string()));
@@ -1062,7 +1074,18 @@ fn work_core_has_no_software_vocabulary() {
             "c.rs: pr",
             "d.rs: commit",
             "d.rs: repo",
-            "e.rs: deploy"
+            "e.rs: deploy",
+            "f.sql: branches",
+            "f.sql: repos",
+            "g.rs: commits",
+            "g.rs: prs",
+            "g.rs: prs",
+            "g.rs: merges",
+            "g.rs: deploys",
+            "h.rs: pr",
+            "h.rs: pr",
+            "h.rs: deploy",
+            "i.rs: pr"
         ]
     );
 }
@@ -1078,13 +1101,15 @@ fn reading_extensions(files: &[(PathBuf, String)]) -> Vec<String> {
         })
         .filter(|(_, text)| {
             let text = text.to_lowercase();
-            let every_column = text.split("select").skip(1).any(|rest| {
-                rest.starts_with(char::is_whitespace)
-                    && rest
-                        .split_whitespace()
+            let every_column = ["select", "returning"].iter().any(|list| {
+                text.split(list).skip(1).any(|rest| {
+                    // The list ends at `from`, or with its statement or string.
+                    let rest = rest.split(['"', ';']).next().unwrap_or_default();
+                    rest.replace("*from", "* from")
+                        .split(|c: char| c.is_whitespace() || c == ',')
                         .take_while(|w| *w != "from")
-                        .map(|w| w.trim_end_matches(','))
                         .any(|w| w == "*" || w.ends_with(".*"))
+                })
             });
             every_column || names(&text, "extensions").next().is_some()
         })
@@ -1112,6 +1137,24 @@ fn no_core_code_reads_extensions() {
             "SELECT e.kind, n.* FROM work_edges e JOIN work_nodes n",
         ),
         (
+            "crates/brain/src/e.rs",
+            "\"UPDATE work_nodes SET version = 1 RETURNING *\"",
+        ),
+        (
+            "crates/brain/src/f.rs",
+            "SELECT n.*,b.state FROM work_nodes n",
+        ),
+        ("crates/brain/src/g.rs", "SELECT *,1 FROM work_nodes"),
+        ("crates/brain/src/h.rs", "SELECT*FROM work_nodes"),
+        (
+            "crates/brain/src/i.rs",
+            "DELETE FROM work_nodes RETURNING id,work_nodes.*",
+        ),
+        (
+            "crates/brain/src/returns.rs",
+            "\"UPDATE work_nodes SET version = 1 RETURNING id\"; at * 1000",
+        ),
+        (
             "crates/brain-work/src/fine.rs",
             "SELECT count(*) FROM work_nodes",
         ),
@@ -1124,7 +1167,12 @@ fn no_core_code_reads_extensions() {
             "crates/brain-work/src/a.rs",
             "crates/brain/src/b.rs",
             "crates/brain/src/c.rs",
-            "crates/brain/src/d.rs"
+            "crates/brain/src/d.rs",
+            "crates/brain/src/e.rs",
+            "crates/brain/src/f.rs",
+            "crates/brain/src/g.rs",
+            "crates/brain/src/h.rs",
+            "crates/brain/src/i.rs"
         ]
     );
 }
