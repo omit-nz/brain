@@ -322,7 +322,7 @@ The critical path to the demo is freeze (32), daemon (24), removal (20), join up
 
 **One public release, with the owner rules.** Team sync, Tasks 1 to 17, is built behind the off by default `team-sync` feature and reaches `main` as its pull requests clear. The readers outside the project review one protocol, the one with the rules of that section.
 
-**Owner rules (Calls 17), estimate, all guess, agent hours with review rounds:** 28 to 49. Shapes and vectors 3 to 5, relay guard, `/owners` and the push 6 to 10, roster, voiding and the deletion of proposals 7 to 12, windows and owner passes 5 to 8, the reader and relay limits against a flood 5 to 10, tests and documents 2 to 4. Restore (Task 16) 14 to 24 more, part of it shared. Neither figure is measured. Waits: a builder, the integration branch on `main`, review reads, the maintainer's merges.
+**Owner rules (Calls 17), estimate, all guess, agent hours with review rounds:** 28 to 49. Shapes and vectors 3 to 5, relay guard, `/owners` and the push 6 to 10, roster, voiding and the deletion of proposals 7 to 12, windows and owner passes 5 to 8, the reader and relay limits against a flood 5 to 10, tests and documents 2 to 4. Restore (Task 16) 14 to 24 more, part of it shared. Neither figure was measured when written. Measured on 23 December: the three build steps of the rules, restore among them, took about 2.6 agent hours, on Linux only and not yet reviewed; finished tasks of this plan took about 0.27 of their guesses. Waits: the integration branch on `main`, review reads, the maintainer's merges.
 
 After the demo, Tasks 15, 16, 17, 19 and 20 are about 4.7 lane days, and the release does not wait for Task 18 (tickets minted by hand until the account service's contract is written).
 
