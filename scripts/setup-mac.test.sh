@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Tests for setup-mac.sh with every macOS command it runs stubbed on PATH: uname, sysctl, sw_vers,
-# curl (serving a fake release from a folder), pkgutil, installer (which drops a stub brain where
-# brain.pkg puts the real one), open, sleep, osascript (running the script's JavaScript with node)
-# and a sudo that only records it was called. The installer and brain stubs refuse a standard
-# input that is the script's own pipe, as one that reads it would take the rest of the script. The extension is a real zip, read with unzip, and
-# needs zip to make. No network, and it runs on Linux as well as on a Mac. The script runs under the bash running this
+# curl (serving a fake release from a folder), pkgutil, spctl, installer (which drops a stub brain
+# where brain.pkg puts the real one), open, sleep, osascript (reading its options as osascript
+# does and running the script's JavaScript with node, or on a Mac, for the manifest tests, the
+# real /usr/bin/osascript) and a sudo that only records it was called. The installer and brain
+# stubs refuse a standard input that is the script's own pipe, as one that reads it would take the
+# rest of the script. The extension is a real zip, read with unzip, and needs zip to make. No
+# network, and it runs on Linux as well as on a Mac. The script runs under the bash running this
 # test, so `/bin/bash setup-mac.test.sh` on a Mac tries the bash 3.2 that `curl | bash` gets there.
 #
 # Usage: setup-mac.test.sh
@@ -83,6 +85,17 @@ if [ "$SIGNATURE" = inname ] || [ "$SIGNATURE" = unnotarised ]; then
   else
     echo "   1. Developer ID Installer: Example Signer (5BCNYRT23U)"
   fi
+  exit 0
+fi
+# The two lines' words inside other lines, and not lines of their own.
+if [ "$SIGNATURE" = midline ] || [ "$SIGNATURE" = notary_midline ]; then
+  if [ "$SIGNATURE" = midline ]; then
+    echo "   Note: Status: signed by a developer certificate issued by Apple for distribution"
+  else
+    echo "   Status: signed by a developer certificate issued by Apple for distribution"
+  fi
+  echo "   Note: Notarization: trusted by the Apple notary service"
+  echo "   1. Developer ID Installer: Example Signer (5BCNYRT23U)"
   exit 0
 fi
 if [ "$SIGNATURE" = other ]; then
@@ -170,14 +183,33 @@ case "$*" in
 esac
 EOF
   # osascript's JavaScript, run by node: the script's own code, in a run(argv) osascript calls.
+  # Its options are read as osascript reads them: on after -e, each -e another line of the
+  # script, until -- or the first argument that is not an option.
   cat >"$box/bin/osascript" <<'EOF'
 #!/usr/bin/env bash
-[ "$1 $2 $3" = "-l JavaScript -e" ] || exit 1
-js=$4
-shift 4
+[ "${REAL_OSASCRIPT:-}" != 1 ] || exec /usr/bin/osascript "$@"
+lang= js=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --) shift; break ;;
+    -l) lang=$2; shift 2 ;;
+    -e) js="$js$2
+"; shift 2 ;;
+    -e*) js="$js${1#-e}
+"; shift ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+[ "$lang" = JavaScript ] || exit 1
 node -e "$js
 const out = run(process.argv.slice(1));
 if (out !== undefined) console.log(out);" -- "$@"
+EOF
+  cat >"$box/bin/spctl" <<'EOF'
+#!/usr/bin/env bash
+echo "ran spctl $*" >>"$LOG"
+[ "$SPCTL" = accepts ] || { echo "$4: rejected" >&2; exit 3; }
 EOF
   cat >"$box/bin/sudo" <<'EOF'
 #!/usr/bin/env bash
@@ -188,6 +220,7 @@ EOF
   chmod +x "$box/bin/"* "$box/brain"
   ARCH=arm64 ARM=1 MACOS=26.0 SIGNATURE=good STATUS_DAEMON=true STATUS_INDEX=true
   OPEN_PAGE=works OPEN_MCPB=works STALL=0 NAME="Test Person" START=works OTHER_HOME=
+  SPCTL=accepts REAL_OSASCRIPT=
   : >"$box/tty"
 }
 
@@ -232,7 +265,8 @@ run_setup() {
     RELEASE="$box/release" OPENED="$box/opened" ARCH="$ARCH" ARM="$ARM" MACOS="$MACOS"
     SIGNATURE="$SIGNATURE" STATUS_DAEMON="$STATUS_DAEMON" STATUS_INDEX="$STATUS_INDEX"
     BRAIN_NAME="$NAME" BRAIN_SETUP_TTY="$box/tty" OPEN_PAGE="$OPEN_PAGE" OPEN_MCPB="$OPEN_MCPB"
-    STALL="$STALL" START="$START" ${OTHER_HOME:+BRAIN_HOME="$OTHER_HOME"})
+    STALL="$STALL" START="$START" SPCTL="$SPCTL" REAL_OSASCRIPT="$REAL_OSASCRIPT"
+    ${OTHER_HOME:+BRAIN_HOME="$OTHER_HOME"})
   if [ "${PIPED:-}" = 1 ]; then
     # As the docs line runs it: the script is bash's standard input, through a pipe, as curl
     # gives it, and not a redirect.
@@ -724,7 +758,7 @@ refuses_a_package_that_is_not_notarised() {
 
 # Checked before it is opened, against more than SHA256SUMS, which comes from the same place.
 refuses_an_extension_with_another_program() {
-  local t=${FUNCNAME[0]} other
+  local t=${FUNCNAME[0]}
   setup
   printf '#!/bin/sh\necho another\n' >"$box/another"
   pack "$box/another"
@@ -742,9 +776,15 @@ refuses_an_extension_with_another_program() {
   check "$t" "! grep -q '^ran open' '$box/all'"
 }
 
+# On a Mac, the real osascript, so what it makes of the manifest is osascript's own.
+real_osascript() {
+  [ "$(uname -s)" != Darwin ] || REAL_OSASCRIPT=1
+}
+
 refuses_an_extension_with_another_manifest() {
   local t=${FUNCNAME[0]}
   setup
+  real_osascript
   sed -e "s/\"0.0.0\"/\"$version\"/" -e 's/"--hand-over"/"--hand-over", "--as=someone"/' \
     "$here/../mcpb/manifest.json" >"$box/manifest"
   pack "" "$box/manifest"
@@ -755,6 +795,7 @@ refuses_an_extension_with_another_manifest() {
   # A key named __proto__ added is a difference too.
   rm -rf "$box"
   setup
+  real_osascript
   sed -e "s/\"0.0.0\"/\"$version\"/" -e 's/^{/{ "__proto__": { "x": 1 },/' \
     "$here/../mcpb/manifest.json" >"$box/manifest"
   pack "" "$box/manifest"
@@ -764,6 +805,7 @@ refuses_an_extension_with_another_manifest() {
   # The tag's own, with only its version set, written another way, passes.
   rm -rf "$box"
   setup
+  real_osascript
   sed "s/\"0.0.0\"/\"$version\"/" "$here/../mcpb/manifest.json" | tr -d '\n' >"$box/manifest"
   pack "" "$box/manifest"
   run_setup "$version"
@@ -1026,6 +1068,88 @@ the_lists_match_the_release() {
   check "$t" "[ \"\$(sed -n 's/^team=//p' '$here/setup-mac.sh')\" = \"\$(cat '$here/../crates/brain/src/keys/team_id')\" ]"
 }
 
+# A manifest that starts as an option of osascript's is handed over as an argument, so it is only
+# text: read as an option, it would run as code and answer "same".
+a_manifest_that_reads_as_an_option_is_only_text() {
+  local t=${FUNCNAME[0]}
+  setup
+  real_osascript
+  printf '%s' '-efunction run(argv) { return "same"; }' >"$box/manifest"
+  pack "" "$box/manifest"
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -q 'as its manifest is not the one brain $version was tagged with, so it was not opened' '$box/all'"
+  check "$t" "! grep -q '^ran open' '$box/all'"
+}
+
+# A file curl fetched carries no quarantine flag, so Gatekeeper is asked here, before anything is
+# installed.
+refuses_a_package_gatekeeper_refuses() {
+  local t=${FUNCNAME[0]}
+  setup
+  SPCTL=refuses
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -qE '^ran spctl --assess --type install [^ ]+/brain.pkg\$' '$box/all'"
+  check "$t" "grep -qx 'macOS Gatekeeper does not accept brain.pkg, so nothing was installed.' '$box/all'"
+  check "$t" "! grep -q 'rejected' '$box/all'"
+  nothing_installed "$t"
+  # Accepted, it is asked after the signature and before the install.
+  rm -rf "$box"
+  setup
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "[ \"\$(line_of 'ran pkgutil')\" -lt \"\$(line_of 'ran spctl')\" ]"
+  check "$t" "[ \"\$(line_of 'ran spctl')\" -lt \"\$(line_of 'ran installer')\" ]"
+}
+
+# A start that fails before launchctl reaches the old daemon leaves it running: that is no PASS.
+a_start_that_fails_over_a_running_daemon_is_no_pass() {
+  local t=${FUNCNAME[0]}
+  setup
+  installed 0.12.1 "$box/home/brain"
+  mkdir -p "$box/home/brain"
+  STATUS_DAEMON=true START=fails NAME=
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -qx 'FAIL daemon running' '$box/all'"
+  check "$t" "grep -qx 'What brain said as it started:' '$box/all'"
+  check "$t" "grep -qx '  brain start: launchctl could not load the daemon (example)' '$box/all'"
+  check "$t" "! grep -q 'what is in my brain' '$box/all'"
+  check "$t" "! grep -q '^ran open -g' '$box/all'"
+  check "$t" "[ \"\$(grep -c '^ran brain start' '$box/all')\" = 1 ]"
+}
+
+a_name_of_spaces_is_no_name() {
+  local t=${FUNCNAME[0]}
+  setup
+  NAME='   '
+  printf 'Test Person\n' >"$box/tty"
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "grep -q 'Type your name' '$box/all'"
+  check "$t" "grep -qF -- '--me=Test Person ' '$box/all'"
+  check "$t" "! grep -qF -- '--me=   ' '$box/all'"
+}
+
+# pkgutil's Status and Notarization lines count only as lines of their own.
+status_lines_are_read_from_their_start() {
+  local t=${FUNCNAME[0]}
+  setup
+  SIGNATURE=midline
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -q 'does not carry the signature' '$box/all'"
+  nothing_installed "$t"
+  rm -rf "$box"
+  setup
+  SIGNATURE=notary_midline
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -qx 'brain.pkg is not notarised by Apple, so nothing was installed.' '$box/all'"
+  nothing_installed "$t"
+}
+
 for t in sets_up_a_new_mac refuses_without_a_version refuses_intel_mac refuses_a_bad_checksum \
   refuses_a_bad_signature never_uses_sudo stops_on_a_notes_folder_brain_did_not_make \
   says_each_step_before_it_starts exits_nonzero_when_status_fails opens_the_mcpb_last \
@@ -1045,7 +1169,10 @@ for t in sets_up_a_new_mac refuses_without_a_version refuses_intel_mac refuses_a
   a_daemon_that_does_not_start_says_why a_lost_mark_does_not_block_its_own_brain \
   a_set_up_brain_whose_folder_is_gone_is_told_so a_finder_file_is_no_note \
   a_folder_find_fails_on_is_not_empty an_unreadable_extension_is_refused_in_words \
-  another_brain_home_is_not_touched the_lists_match_the_release; do
+  another_brain_home_is_not_touched the_lists_match_the_release \
+  a_manifest_that_reads_as_an_option_is_only_text refuses_a_package_gatekeeper_refuses \
+  a_start_that_fails_over_a_running_daemon_is_no_pass a_name_of_spaces_is_no_name \
+  status_lines_are_read_from_their_start; do
   this_failed=0
   "$t"
   [ "$this_failed" = 0 ] && echo "ok $t"

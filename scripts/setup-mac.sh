@@ -3,16 +3,17 @@
 #
 #   curl --proto '=https' -fsSL https://raw.githubusercontent.com/omit-nz/brain/main/scripts/setup-mac.sh | bash -s -- <version>
 #
-# Made for a person who has never used Terminal, following https://brain.omit.nz/setup alone.
+# For a person at home in Terminal, who finds this line in docs/install.md.
 # Six steps, each said on one line before it starts: check this Mac; download brain.pkg for the
-# named release and check it against SHA256SUMS and its Developer ID signature; install it for this
-# person alone, with no admin password; run `brain setup` over a new notes folder at ~/brain with
-# past sessions and auto-memory off, and usage counts as brain sets them, which it says first, or
-# `brain start` for a brain set up there before; download the Claude Desktop extension, check it is
-# the release's own, keep it in brain's data folder and open it in Claude Desktop, so Claude
-# Desktop asks for the one click no script can make; and read `brain status` back as PASS or FAIL
-# lines, exiting non-zero on any FAIL. A daemon that is not running shows what brain said as it set
-# up or started.
+# named release and check it against SHA256SUMS, its Developer ID signature, Apple's notarisation
+# and Gatekeeper's own assessment, as curl sets no quarantine flag and installer asks Gatekeeper
+# nothing; install it for this person alone, with no admin password; run `brain setup` over a new
+# notes folder at ~/brain with past sessions and auto-memory off, and usage counts as brain sets
+# them, which it says first, or `brain start` for a brain set up there before, whose daemon passes
+# only when that start did; download the Claude Desktop extension, check it is the release's own,
+# keep it in brain's data folder and open it in Claude Desktop, so Claude Desktop asks for the one
+# click no script can make; and read `brain status` back as PASS or FAIL lines, exiting non-zero on
+# any FAIL. A daemon that is not running shows what brain said as it set up or started.
 # When every line is PASS, and only then, it says so and opens https://brain.omit.nz/setup#ready
 # in the browser, so the page knows: the part after # stays in the browser, and the address is
 # the same for everyone, with no version, name or path in it. A page that does not open changes
@@ -89,9 +90,9 @@ newer() {
 }
 
 # A name, and not the setup line, which a second paste leaves waiting where the name is read. A
-# name of spaces alone arrives empty, as read trims them.
+# name of spaces alone is none, typed or in BRAIN_NAME.
 named() {
-  [ -n "$1" ] && ! pasted "$1"
+  [ -n "${1//[[:space:]]/}" ] && ! pasted "$1"
 }
 pasted() {
   case "$1" in *"curl "* | *"|"* | *"://"*) return 0 ;; esac
@@ -131,7 +132,9 @@ same_manifest() {
   tagged.version = argv[2];
   return JSON.stringify(sorted(packed)) === JSON.stringify(sorted(tagged)) ? "same" : "other";
 }'
-  [ "$(osascript -l JavaScript -e "$js" "$(cat "$1")" "$(cat "$2")" "$3" 2>/dev/null </dev/null)" = same ]
+  # After --, the manifests are only arguments: osascript reads options after -e, so a manifest
+  # that starts with -e would otherwise run as code.
+  [ "$(osascript -l JavaScript -e "$js" -- "$(cat "$1")" "$(cat "$2")" "$3" 2>/dev/null </dev/null)" = same ]
 }
 
 # The files a release packs in its extension: these, or these with the two licence lists the 0.13
@@ -236,12 +239,16 @@ main() {
   local signature
   # The signer's line whole, so a name that only holds the team id in it does not pass.
   if ! signature=$(pkgutil --check-signature "$work/brain.pkg" 2>&1 </dev/null) ||
-    ! grep -q 'Status: signed by a developer certificate issued by Apple for distribution' <<<"$signature" ||
+    ! grep -Eq '^[[:space:]]*Status: signed by a developer certificate issued by Apple for distribution' <<<"$signature" ||
     ! grep -Eq "^[[:space:]]*1\. Developer ID Installer: [^()]+ \($team\)$" <<<"$signature"; then
     stop "brain.pkg does not carry the signature of omit's Apple developer account (team $team), so nothing was installed."
   fi
-  grep -q 'Notarization: trusted by the Apple notary service' <<<"$signature" ||
+  grep -Eq '^[[:space:]]*Notarization: trusted by the Apple notary service' <<<"$signature" ||
     stop "brain.pkg is not notarised by Apple, so nothing was installed."
+  # Gatekeeper's own assessment, revocation included, which a file curl fetched never gets. The
+  # pkgutil checks above stay, as Gatekeeper can be switched off.
+  spctl --assess --type install "$work/brain.pkg" >/dev/null 2>&1 </dev/null ||
+    stop "macOS Gatekeeper does not accept brain.pkg, so nothing was installed."
 
   say "step 3 of 6: installing brain for you alone, with no password, about 30 seconds"
   installer -pkg "$work/brain.pkg" -target CurrentUserHomeDirectory >"$work/installer.log" 2>&1 </dev/null || {
@@ -253,12 +260,13 @@ main() {
   [ -x "$HOME/.local/bin/brain" ] || stop "brain.pkg installed, but brain is not in $HOME/.local/bin; $again."
 
   # What brain said as it set up or started, shown if its daemon is not running at the end.
-  local said did
+  # A start that failed leaves the old daemon up, so the daemon line passes only with it.
+  local said did started=1
   if [ -n "$set_up" ]; then
     # Set up before: started on the new program, with its name and every choice kept as it is.
     say "step 4 of 6: starting brain over your notes folder at $vault, up to a minute"
     said="$work/start.log" did=started
-    brain start >"$said" 2>&1 </dev/null || true
+    brain start >"$said" 2>&1 </dev/null || started=0
   else
     say "step 4 of 6: setting up your notes folder at $vault, up to a minute"
     local name=${BRAIN_NAME:-} tty=${BRAIN_SETUP_TTY:-/dev/tty}
@@ -310,7 +318,7 @@ main() {
   done
   local failed=0 line
   for line in \
-    "$([ "$(field daemon)" = true ] && echo PASS || echo FAIL) daemon running" \
+    "$([ "$(field daemon)" = true ] && [ "$started" = 1 ] && echo PASS || echo FAIL) daemon running" \
     "$([ "$(field search_indexes_built)" = true ] && echo PASS || echo FAIL) index built" \
     "$(same_folder "$(field vault)" "$vault" && echo PASS || echo FAIL) notes folder $vault" \
     "$([ "$(field version)" = "$version" ] && echo PASS || echo FAIL) brain $version" \
@@ -318,7 +326,7 @@ main() {
     say "$line"
     case "$line" in FAIL*) failed=1 ;; esac
   done
-  if [ "$(field daemon)" != true ]; then
+  if [ "$(field daemon)" != true ] || [ "$started" != 1 ]; then
     say "What brain said as it $did:"
     sed 's/^/  /' "$said"
   fi
