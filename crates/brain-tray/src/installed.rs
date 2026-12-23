@@ -20,11 +20,18 @@ const TRAILING: Duration = Duration::from_secs(1);
 /// The most kept of one command's output, near enough: a writer may never pause.
 const MOST: usize = 1 << 20;
 
-/// What is sent until `end` and had been by then.
+/// What is sent until `end` and had been by then, up to `MOST`.
 pub fn trailing(said: &mpsc::Receiver<Vec<u8>>, end: Instant) -> Vec<u8> {
     let left = || end.checked_duration_since(Instant::now());
     let read = std::iter::from_fn(|| said.recv_timeout(left()?).ok());
-    read.chain(said.try_iter()).flatten().collect()
+    let mut out = Vec::new();
+    for chunk in read.chain(said.try_iter()) {
+        out.extend(chunk);
+        if out.len() >= MOST {
+            break;
+        }
+    }
+    out
 }
 
 /// The `brain` at `program`, each command stopped after `limit`.
@@ -49,12 +56,15 @@ impl Brain for Installed {
         let (say, said) = mpsc::channel();
         std::thread::spawn(move || {
             let mut chunk = [0; 4096];
-            let mut sent = 0;
+            let (mut say, mut sent) = (Some(say), 0);
             // Read to the end even once nobody listens: what still holds the output may write.
             while let Ok(read @ 1..) = stdout.read(&mut chunk) {
-                if sent < MOST {
+                if let Some(to) = &say {
+                    let _ = to.send(chunk[..read].to_vec());
                     sent += read;
-                    let _ = say.send(chunk[..read].to_vec());
+                    if sent >= MOST {
+                        say = None;
+                    }
                 }
             }
         });

@@ -79,25 +79,33 @@ pub fn args_from_id(id: &str) -> Option<Vec<String>> {
     (!id.is_empty()).then(|| id.split('\n').map(str::to_string).collect())
 }
 
+/// `text` as a native label shows it: one `&` would mark a shortcut letter and not show.
+pub fn menu_label(text: &str) -> String {
+    text.replace('&', "&&")
+}
+
 fn item(entry: &Entry) -> io::Result<Box<dyn IsMenuItem>> {
     Ok(match entry {
-        Entry::Text(text) => Box::new(MenuItem::with_id("", text, false, None)),
-        Entry::Item { label, args } => {
-            Box::new(MenuItem::with_id(id_from_args(args), label, true, None))
-        }
+        Entry::Text(text) => Box::new(MenuItem::with_id("", menu_label(text), false, None)),
+        Entry::Item { label, args } => Box::new(MenuItem::with_id(
+            id_from_args(args),
+            menu_label(label),
+            true,
+            None,
+        )),
         Entry::Check {
             label,
             checked,
             args,
         } => Box::new(CheckMenuItem::with_id(
             id_from_args(args),
-            label,
+            menu_label(label),
             true,
             *checked,
             None,
         )),
         Entry::Sub { label, entries } => {
-            let sub = Submenu::with_id("", label, true);
+            let sub = Submenu::with_id("", menu_label(label), true);
             for entry in entries {
                 sub.append(item(entry)?.as_ref())
                     .map_err(io::Error::other)?;

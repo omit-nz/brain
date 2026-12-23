@@ -18,6 +18,12 @@ fn probe_child() {
     }
 }
 
+/// A single `&` in a native label marks a shortcut letter and is not shown.
+#[test]
+fn a_label_is_shown_as_it_was_written() {
+    assert_eq!(brain_platform::gui::menu_label("R&D"), "R&&D");
+}
+
 fn probe(bus: &str, want: &str) {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "gui::probe_child"])

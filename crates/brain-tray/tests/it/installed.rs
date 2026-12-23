@@ -108,5 +108,31 @@ fn installed_keeps_only_so_much_of_what_is_printed() {
     let out = installed("/bin/sh")
         .run(&["-c".into(), script.into()])
         .unwrap();
-    assert!(out.len() <= (1 << 20) + 4096, "{}", out.len());
+    let kept = (1 << 20)..=(1 << 20) + 4096;
+    assert!(kept.contains(&out.len()), "{}", out.len());
+}
+
+/// What was printed is all there is to keep, so nobody waits for the output to be closed.
+#[cfg(unix)]
+#[test]
+fn installed_does_not_wait_once_it_has_all_it_keeps() {
+    let script = "head -c 3000000 /dev/zero; sleep 5 2>/dev/null &";
+    // Reading on takes a second every time, and a busy machine stalls only now and then.
+    let at_once = (0..5).any(|_| {
+        let asked = Instant::now();
+        let out = installed("/bin/sh").run(&["-c".into(), script.into()]);
+        assert!(out.is_some());
+        asked.elapsed() < Duration::from_millis(900)
+    });
+    assert!(at_once, "every run waited");
+}
+
+#[test]
+fn no_more_is_taken_than_is_kept() {
+    let end = Instant::now()
+        .checked_sub(Duration::from_millis(1))
+        .unwrap();
+    let (say, said) = mpsc::channel();
+    (0..3).for_each(|_| say.send(vec![0; 1 << 20]).unwrap());
+    assert!(trailing(&said, end).len() <= 1 << 20);
 }

@@ -55,15 +55,15 @@ pub fn start(
 }
 
 enum Update {
-    /// The menu, and the click that ran before it was read, or no words.
-    Menu(Vec<Entry>, Arc<[String]>),
+    /// The menu, and the clicks that ran before it was read.
+    Menu(Vec<Entry>, Vec<Arc<[String]>>),
     Quit(Ended),
 }
 
 /// The running icon. Each command runs on its own thread, since one may wait for a person, and the
 /// menu and the host are asked for on others, so none holds up the icon or another click.
 pub struct Tray {
-    run: Box<dyn Fn(Arc<[String]>)>,
+    run: Box<dyn Fn(Arc<[String]>) + Send>,
     /// The clicks whose own menu has not been taken, and whose line every menu since offers.
     running: Vec<Arc<[String]>>,
     updates: Receiver<Update>,
@@ -96,14 +96,14 @@ impl Tray {
         let (done, finished) = mpsc::channel();
         let (reader, quit) = (controller.clone(), send.clone());
         std::thread::spawn(move || {
-            let mut ran = Arc::default();
+            let mut ran = Vec::new();
             loop {
                 if send.send(Update::Menu(reader.menu(), ran)).is_err() {
                     return;
                 }
                 ran = match finished.recv_timeout(REFRESH) {
                     Err(RecvTimeoutError::Disconnected) => return,
-                    args => args.unwrap_or_default(),
+                    first => first.into_iter().chain(finished.try_iter()).collect(),
                 };
             }
         });
@@ -112,6 +112,7 @@ impl Tray {
             std::thread::spawn(move || {
                 if controller.click(&args) {
                     let _ = quit.send(Update::Quit(Ended::Quit));
+                    return;
                 }
                 let _ = done.send(args);
             });
@@ -138,19 +139,25 @@ impl Tray {
 
 impl App for Tray {
     fn tick(&mut self) -> Step {
-        match self.updates.try_recv() {
-            Ok(Update::Menu(menu, ran)) => {
-                self.running
-                    .retain(|line| !Arc::ptr_eq(line, &ran) && menu::offers(&menu, line));
-                if menu == self.shown {
-                    return Step::Stay;
+        let mut last = None;
+        while let Ok(update) = self.updates.try_recv() {
+            match update {
+                Update::Menu(menu, ran) => {
+                    let done = |line: &Arc<_>| ran.iter().any(|click| Arc::ptr_eq(click, line));
+                    self.running
+                        .retain(|line| !done(line) && menu::offers(&menu, line));
+                    last = Some(menu);
                 }
+                Update::Quit(ended) => {
+                    self.ended = ended;
+                    return Step::Quit;
+                }
+            }
+        }
+        match last {
+            Some(menu) if menu != self.shown => {
                 self.shown = menu.clone();
                 Step::Show(menu)
-            }
-            Ok(Update::Quit(ended)) => {
-                self.ended = ended;
-                Step::Quit
             }
             _ => Step::Stay,
         }
