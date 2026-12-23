@@ -1036,20 +1036,66 @@ fn unasked_models(files: &[(String, String)]) -> Vec<String> {
         .collect()
 }
 
+/// The test code of the crate at `dir`: all of `tests/`, and each file of `src/` from where its
+/// tests begin.
+fn test_code(dir: &Path) -> Vec<(PathBuf, String)> {
+    let mut out = Vec::new();
+    for folder in ["tests", "src"] {
+        let mut files = Vec::new();
+        rs_files(&dir.join(folder), &mut files);
+        for file in files {
+            let text = fs::read_to_string(&file).unwrap();
+            let from = match folder {
+                "tests" => Some(0),
+                _ => ["#[cfg(test)]", "#[test]"]
+                    .iter()
+                    .filter_map(|mark| text.find(mark))
+                    .min(),
+            };
+            if let Some(from) = from {
+                out.push((file, text[from..].to_string()));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_test_module_under_src_is_test_code() {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, text) in [
+        ("tests/a.rs", "fn helper() {}"),
+        ("src/plain.rs", "fn product() {}"),
+        ("src/x.rs", "fn product() {}\n#[cfg(test)]\nmod tests {}"),
+        ("src/x/tests.rs", "use a::b;\n#[test]\nfn t() {}"),
+    ] {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let mut read: Vec<String> = test_code(dir.path()).into_iter().map(|f| f.1).collect();
+    read.sort();
+    assert_eq!(
+        read,
+        [
+            "#[cfg(test)]\nmod tests {}",
+            "#[test]\nfn t() {}",
+            "fn helper() {}"
+        ]
+    );
+}
+
 #[test]
 fn a_test_asks_for_the_runtime_before_ll_cores_models() {
     let root = root();
-    let mut files = Vec::new();
-    for (_, dir) in crate_dirs() {
-        rs_files(&dir.join("tests"), &mut files);
-    }
-    let tests: Vec<(String, String)> = files
-        .iter()
+    let tests: Vec<(String, String)> = crate_dirs()
+        .into_iter()
         // This file plants the calls it looks for.
-        .filter(|f| !f.starts_with(root.join("crates/brain-repo-rules")))
-        .map(|f| {
-            let path = f.strip_prefix(&root).unwrap().display().to_string();
-            (path, fs::read_to_string(f).unwrap())
+        .filter(|(name, _)| name != "brain-repo-rules")
+        .flat_map(|(_, dir)| test_code(&dir))
+        .map(|(file, text)| {
+            let path = file.strip_prefix(&root).unwrap().display().to_string();
+            (path, text)
         })
         .collect();
     assert!(!tests.is_empty(), "no test sources found");
