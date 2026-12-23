@@ -286,8 +286,12 @@ pub fn tool_move(
         })?;
         Ok(t.as_millisecond())
     };
-    let hours = Hours::open(&dirs.data)?;
     let client = (to != "out").then_some(to);
+    // Before the list is looked in: an asker that is not told it is answered alike for every id.
+    if client.is_some() {
+        Config::admit(dirs, asker, FloorsConfig::clients, clients_cmd::CLOSED)?;
+    }
+    let hours = Hours::open(&dirs.data)?;
     let put = hours.move_range(
         time("start", start)?,
         time("end", end)?,

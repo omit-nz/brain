@@ -1256,15 +1256,20 @@ fn hours_name_no_client_to_a_caller_below_the_client_lists_floor() {
     let mut m = unplaced(&h);
     let week = ["hours", "--week", "2026-11-02"];
     let week_json = [&week[..], &["--json"]].concat();
-    let mut answers = || {
-        let tool = m.text("hours", json!({"action": "week", "week": "2026-11-02"}));
-        let moved = m.text(
+    let mut move_to = |to: &str| {
+        m.text(
             "hours",
             json!({"action": "move", "start": hour(1).to_string(), "end": hour(2).to_string(),
-                   "to": "wombatid"}),
-        );
-        assert!(!tool.1 && !moved.1, "{tool:?} {moved:?}");
-        [shell(&h, &week), shell(&h, &week_json), tool.0, moved.0]
+                   "to": to}),
+        )
+    };
+    let (moved, failed) = move_to("wombatid");
+    assert!(!failed && moved.contains("Quokka"), "{moved}");
+    let mut m = unplaced(&h);
+    let mut answers = || {
+        let tool = m.text("hours", json!({"action": "week", "week": "2026-11-02"}));
+        assert!(!tool.1, "{tool:?}");
+        [shell(&h, &week), shell(&h, &week_json), tool.0]
     };
     let names = |said: &str| said.contains("Quokka") || said.contains("wombatid");
     for said in answers() {
@@ -1274,6 +1279,11 @@ fn hours_name_no_client_to_a_caller_below_the_client_lists_floor() {
     for said in answers() {
         assert!(!names(&said), "{said}");
     }
+    // Time is given to no client by a caller that is told none, whichever it names, and nothing is
+    // written. It may still take time out of the count.
+    let known = move_to("wombatid");
+    assert!(known.1, "{known:?}");
+    assert_eq!(known, move_to("numbatid"));
     // The hours themselves are still told, and the person is still told whose they are.
     let below: Value = serde_json::from_str(&shell(&h, &week_json)).unwrap();
     let client = &below["days"][0]["clients"][0];
@@ -1282,6 +1292,12 @@ fn hours_name_no_client_to_a_caller_below_the_client_lists_floor() {
     for args in [&week[..], &week_json] {
         assert!(names(&owner(&h, args)), "{args:?}");
     }
+    let (out, failed) = move_to("out");
+    assert!(!failed && out.contains("out of the count"), "{out}");
+    let refused = move_to("wombatid");
+    assert_eq!(refused, known);
+    let after: Value = serde_json::from_str(&shell(&h, &week_json)).unwrap();
+    assert_eq!(after["days"][0]["clients"][0]["minutes"], 60, "{after}");
 }
 
 /// A projects folder holds what a computer puts in any folder: a file there is no project, so it
