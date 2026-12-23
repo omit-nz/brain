@@ -3,8 +3,10 @@ const TEST = /\.test\.[a-z]+$|(^|\/)(test|tests|__tests__)\//
 const OTHER_TEST = /\.spec\.|_test\.|(^|\/)(e2e|Tests|UITests)\/|Tests?\.swift$|(^|\/)tests\.rs$/
 const DOC = /\.(md|txt)$/
 
-// GitHub runs every workflow and action under .github/, whatever its name says.
-const exempt = n => TEST.test(n) && !n.startsWith('.github/')
+// GitHub runs every workflow and action under .github/, and a migration runner every file in its folder, whatever the
+// name says.
+const RUN_BY_FOLDER = /^\.github\/|(^|\/)migrations\//
+const exempt = n => TEST.test(n) && !RUN_BY_FOLDER.test(n)
 const isAnyTest = n => TEST.test(n) || OTHER_TEST.test(n)
 const on = (patterns, name) => patterns.some(r => r.test(name))
 const regexes = sources => sources.map(s => new RegExp(s))
