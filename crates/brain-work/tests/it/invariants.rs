@@ -260,6 +260,24 @@ fn a_doubled_or_dangling_edge_is_refused() {
 }
 
 #[test]
+fn a_row_pointing_at_nothing_is_refused() {
+    let mut g = graph();
+    g.plant("n", "queued");
+    for bad in [
+        "UPDATE work_nodes SET pool = 'nobody'",
+        "INSERT INTO work_moves(id, node, from_state, to_state, at, batch)
+         VALUES ('m', 'nobody', 'queued', 'locked', 1, 'b')",
+        "INSERT INTO work_clears VALUES ('nobody', 'menus', 'noor', 1)",
+    ] {
+        let done = g.conn().execute(bad, []);
+        assert!(
+            broke(&done, ffi::SQLITE_CONSTRAINT_FOREIGNKEY),
+            "{bad}: {done:?}"
+        );
+    }
+}
+
+#[test]
 fn a_row_with_no_id_is_refused() {
     let mut g = graph();
     g.plant("a", "queued");

@@ -1014,12 +1014,19 @@ fn only_the_daemon_grants_a_share() {
 /// skip the door's version check and its batch.
 fn writing_work(files: &[(PathBuf, String)]) -> Vec<String> {
     let writes = |text: &str| {
-        // An escape in a string literal is a space in its SQL.
-        let text = text.replace("\\n", " ").replace("\\t", " ").to_lowercase();
-        let words: Vec<&str> = text
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .filter(|w| !matches!(*w, "" | "main" | "temp" | "store"))
-            .collect();
+        // An escape in a string literal is a space in its SQL, and `{}` stands for a name.
+        let text = text.replace("\\n", " ").replace("\\t", " ");
+        let text = text.replace("{}", "{name}").replace('.', " . ");
+        let text = text.to_lowercase();
+        let mut words: Vec<&str> = Vec::new();
+        for word in text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')) {
+            match word {
+                "" => {}
+                // The word before a dot is the schema of the one after.
+                "." => drop(words.pop()),
+                _ => words.push(word),
+            }
+        }
         words.iter().enumerate().any(|(i, word)| {
             word.starts_with("work_")
                 && matches!(
@@ -1068,6 +1075,9 @@ fn only_the_work_applier_writes_work_tables() {
         "conn.execute_batch(\"DELETE FROM notes;UPDATE work_nodes SET state = 'done'\")",
         "conn.execute(\"UPDATE\\nwork_nodes SET state = 'done'\", [])",
         "conn.execute(\"UPDATE\\twork_nodes SET state = 'done'\", [])",
+        "conn.execute(\"UPDATE cache.work_nodes SET state = 'done'\", [])",
+        "conn.execute(&format!(\"DELETE FROM {schema}.work_nodes\"), [])",
+        "conn.execute(&format!(\"DELETE FROM {}.work_nodes\", schema), [])",
     ] {
         assert_eq!(
             writing_work(&at("crates/brain-work/src/open.rs", planted)).len(),
@@ -1179,8 +1189,9 @@ fn reading_extensions(files: &[(PathBuf, String)]) -> Vec<String> {
             let text = text.to_lowercase();
             let every_column = ["select", "returning"].iter().any(|list| {
                 text.split(list).skip(1).any(|rest| {
-                    // The list ends at `from`, or with its statement or string.
-                    let rest = rest.split(['"', ';']).next().unwrap_or_default();
+                    // A list ends at `from`, but one returned ends with its statement or string.
+                    let end = |c| list == &"returning" && matches!(c, '"' | ';');
+                    let rest = rest.split(end).next().unwrap_or_default();
                     rest.replace("*from", "* from")
                         .split(|c: char| c.is_whitespace() || c == ',')
                         .take_while(|w| *w != "from")
@@ -1226,6 +1237,7 @@ fn no_core_code_reads_extensions() {
             "crates/brain/src/i.rs",
             "DELETE FROM work_nodes RETURNING id,work_nodes.*",
         ),
+        ("crates/brain/src/j.rs", "SELECT \"id\", * FROM work_nodes"),
         (
             "crates/brain/src/returns.rs",
             "\"UPDATE work_nodes SET version = 1 RETURNING id\"; at * 1000",
@@ -1248,7 +1260,8 @@ fn no_core_code_reads_extensions() {
             "crates/brain/src/f.rs",
             "crates/brain/src/g.rs",
             "crates/brain/src/h.rs",
-            "crates/brain/src/i.rs"
+            "crates/brain/src/i.rs",
+            "crates/brain/src/j.rs"
         ]
     );
 }
