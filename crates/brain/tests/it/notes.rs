@@ -603,6 +603,57 @@ fn a_note_swapped_for_a_link_marks_nothing() {
     assert_eq!(mark_after(LATER, linked), None);
 }
 
+/// `old.md` marked by the tool when each of `later`, a path and a day, supersedes it and reads
+/// `text` besides.
+fn mark_by(later: &[(&str, &str, &str)], evicted: &str) -> Option<String> {
+    let mut notes = vec![("old.md".to_owned(), note("2026-11-01", "# Old"))];
+    for (path, day, text) in later {
+        let supersedes = format!("---\ndate: {day}\nsupersedes: old\n---\n{text}\n");
+        notes.push((path.to_string(), supersedes));
+    }
+    let refs: Vec<(&str, &str)> = notes.iter().map(|(p, t)| (&**p, &**t)).collect();
+    let h = indexed(&refs);
+    let mut m = Mcp::start_with(&h, &[("BRAIN_TEST_EVICTED", evicted)]);
+    let (said, _) = asked(&mut m, json!({}));
+    let (_, mark) = line_of(&said, "old.md").split_once(" overtaken_by=\"")?;
+    Some(mark.trim_end_matches("\" />").to_owned())
+}
+
+#[test]
+fn a_post_that_supersedes_a_note_hides_no_other_and_marks_nothing() {
+    let own = ("later.md", "2026-12-01", "later");
+    for post in [
+        "rooms/squads/20261202T080000Z-p.md",
+        "Rooms/squads/20261202T080000Z-p.md",
+    ] {
+        let post = (post, "2026-12-02", "a post");
+        assert_eq!(mark_by(&[own, post], "").as_deref(), Some("later.md"));
+        assert_eq!(mark_by(&[post], ""), None);
+    }
+}
+
+#[test]
+fn of_several_notes_that_supersede_one_the_newest_that_may_be_named_is() {
+    let first = ("first.md", "2026-12-01", "first");
+    let second = ("second.md", "2026-12-02", "second");
+    let tagged = ("tagged.md", "2026-12-03", "#no-ai");
+    let mark = |by: &[_], evicted| mark_by(by, evicted);
+    assert_eq!(
+        mark(&[first, second, tagged], "").as_deref(),
+        Some("second.md")
+    );
+    assert_eq!(
+        mark(&[first, second, tagged], "second.md").as_deref(),
+        Some("first.md"),
+        "the newest cannot be checked and an older one can"
+    );
+    assert_eq!(
+        mark(&[first, tagged], "first.md").as_deref(),
+        Some("a note that could not be checked")
+    );
+    assert_eq!(mark(&[tagged], ""), None);
+}
+
 /// The tag taken off since the index says nothing of whether the note may be spoken of yet.
 #[test]
 fn an_edited_note_marks_nothing_when_the_index_holds_it_as_tagged() {

@@ -265,25 +265,33 @@ fn rank(n: &Named) -> (Option<Date>, (i64, Option<uuid::Uuid>), &str) {
 }
 
 /// Which note each overtaken note is overtaken by, by path: the newest of those that declare it.
-/// Names are resolved over every note, so they mean the same in each view, and a mark stands only
-/// when the view holds both its notes.
 pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
+    every_overtaker(notes)
+        .into_iter()
+        .filter_map(|(target, over)| Some((target, *over.first()?)))
+        .collect()
+}
+
+/// Every note that overtakes each overtaken note, by path, newest first. Names are resolved over
+/// every note, so they mean the same in each view, and a mark stands only when the view holds both
+/// its notes.
+pub(crate) fn every_overtaker(notes: &[Named]) -> HashMap<&str, Vec<&str>> {
     let declared = declarations(notes);
-    let mut marks: HashMap<usize, usize> = HashMap::new();
+    let mut marks: HashMap<usize, Vec<usize>> = HashMap::new();
     for &(over, target) in declared.keys() {
         // A pair naming each other marks neither, and so does a note naming itself.
         let mutual = declared.contains_key(&(target, over));
-        if mutual || !(notes[over].seen && notes[target].seen) {
-            continue;
-        }
-        let held = marks.entry(target).or_insert(over);
-        if rank(&notes[over]) > rank(&notes[*held]) {
-            *held = over;
+        if !mutual && notes[over].seen && notes[target].seen {
+            marks.entry(target).or_default().push(over);
         }
     }
     marks
         .into_iter()
-        .map(|(target, over)| (notes[target].path.as_str(), notes[over].path.as_str()))
+        .map(|(target, mut over)| {
+            over.sort_by(|&a, &b| rank(&notes[b]).cmp(&rank(&notes[a])));
+            let paths = over.into_iter().map(|i| notes[i].path.as_str());
+            (notes[target].path.as_str(), paths.collect())
+        })
         .collect()
 }
 

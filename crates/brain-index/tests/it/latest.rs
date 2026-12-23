@@ -570,6 +570,28 @@ fn the_newest_of_two_overtakers_is_named() {
 }
 
 #[test]
+fn a_listed_note_holds_every_note_that_overtakes_it_newest_first_and_no_post() {
+    let f = Fixture::new();
+    f.put("a.md", "quince\n");
+    for (path, day) in [
+        ("b.md", "2026-11-01"),
+        ("c.md", "2026-11-20"),
+        ("rooms/squads/20261121T080000Z-p.md", "2026-11-21"),
+        ("Rooms/squads/20261122T080000Z-q.md", "2026-11-22"),
+    ] {
+        f.put(
+            path,
+            &format!("---\ndate: {day}\nsupersedes: a\n---\npear\n"),
+        );
+    }
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let listed = idx.listed(TODAY).unwrap();
+    let a = listed.iter().find(|n| n.path == "a.md").unwrap();
+    assert_eq!(a.overtakers, ["c.md", "b.md"]);
+}
+
+#[test]
 fn an_earlier_dated_correction_still_marks() {
     let f = Fixture::new();
     old_note(&f);

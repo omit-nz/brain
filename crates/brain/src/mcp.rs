@@ -815,14 +815,18 @@ fn notes_reply(page: &notes::Page, limit: Option<u32>, notice: Option<String>) -
         .iter()
         .map(|line| line.len() + 1)
         .sum();
-    for n in &page.notes {
+    for notes::Line {
+        note: n,
+        overtaken_by,
+    } in &page.notes
+    {
         let day = match n.said {
             Some(said) => format!("said=\"{said}\""),
             None => format!("first_seen=\"{}\"", n.first_seen),
         };
         let mut attrs = attrs(n.note, &n.path, &n.title, None);
         attrs.push_str(&format!(" {day}"));
-        if let Some(by) = &n.overtaken_by {
+        if let Some(by) = overtaken_by {
             attrs.push_str(&overtaken(by));
         }
         let line = format!("<note{attrs} />");
@@ -2327,20 +2331,26 @@ mod tests {
 
     use super::*;
 
+    fn listed(path: String) -> notes::Line {
+        let day = jiff::civil::date(2026, 12, 1);
+        notes::Line {
+            note: brain_index::Listed {
+                note: uuid::Uuid::nil(),
+                path,
+                title: "t".into(),
+                said: Some(day),
+                first_seen: day,
+                hash: [0; 32],
+                overtakers: Vec::new(),
+            },
+            overtaken_by: None,
+        }
+    }
+
     #[test]
     fn a_list_of_notes_and_its_count_stay_inside_the_reply() {
         for long in 200..=420 {
-            let notes = (0..100)
-                .map(|_| brain_index::Listed {
-                    note: uuid::Uuid::nil(),
-                    path: "p".repeat(long),
-                    title: "t".into(),
-                    said: Some(jiff::civil::date(2026, 12, 1)),
-                    first_seen: jiff::civil::date(2026, 12, 1),
-                    hash: [0; 32],
-                    overtaken_by: None,
-                })
-                .collect();
+            let notes = (0..100).map(|_| listed("p".repeat(long))).collect();
             let page = notes::Page {
                 notes,
                 more: true,
@@ -2355,17 +2365,8 @@ mod tests {
 
     #[test]
     fn a_note_too_long_for_the_list_does_not_hide_the_rest() {
-        let note = |path: String| brain_index::Listed {
-            note: uuid::Uuid::nil(),
-            path,
-            title: "t".into(),
-            said: None,
-            first_seen: jiff::civil::date(2026, 12, 1),
-            hash: [0; 32],
-            overtaken_by: None,
-        };
         let page = notes::Page {
-            notes: vec![note("&".repeat(REPLY_BYTES)), note("next.md".into())],
+            notes: vec![listed("&".repeat(REPLY_BYTES)), listed("next.md".into())],
             more: false,
             unchecked: 0,
             by_day: false,

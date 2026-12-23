@@ -73,8 +73,15 @@ impl fmt::Display for NoFolder {
 
 impl std::error::Error for NoFolder {}
 
+/// A note as the list names it.
+pub struct Line {
+    pub note: Listed,
+    /// What stands for the note that corrects or supersedes this one: its path, or `UNTOLD`.
+    pub overtaken_by: Option<String>,
+}
+
 pub struct Page {
-    pub notes: Vec<Listed>,
+    pub notes: Vec<Line>,
     /// Whether another note that could be named was left out.
     pub more: bool,
     /// Matches looked at whose files are not on this computer or could not be read.
@@ -220,20 +227,24 @@ fn pick_asked<T>(
     (tells || others.iter().any(|row| !judge(row).held())).then_some(picked)
 }
 
-/// What marks a note that `by`, judged as `seen`, corrects or supersedes. A note that is there no
-/// more overtakes nothing, and one tagged `no-ai`, now or when it was indexed, is not spoken of.
-/// One that may be tagged is not named.
-fn mark(
-    by: &Listed,
-    seen: Seen,
-    was_tagged: impl FnOnce(&Listed) -> anyhow::Result<bool>,
+/// What marks a note that the notes of `by`, newest first, correct or supersede: the newest that
+/// may be named, or `UNTOLD` when none may and one may yet be tagged `no-ai`. One that is there no
+/// more overtakes nothing, and one tagged, now or when it was indexed, is not spoken of.
+fn mark<'a>(
+    by: impl Iterator<Item = &'a Listed>,
+    judge: impl Fn(&'a Listed) -> Seen,
+    was_tagged: impl Fn(&Listed) -> anyhow::Result<bool>,
 ) -> anyhow::Result<Option<String>> {
-    Ok(match seen {
-        Seen::Named => Some(by.path.clone()),
-        Seen::Tagged | Seen::Gone => None,
-        Seen::Edited if was_tagged(by)? => None,
-        Seen::Edited | Seen::Unchecked => Some(UNTOLD.to_owned()),
-    })
+    let mut untold = false;
+    for by in by {
+        match judge(by) {
+            Seen::Named => return Ok(Some(by.path.clone())),
+            Seen::Tagged | Seen::Gone => {}
+            Seen::Edited => untold = untold || !was_tagged(by)?,
+            Seen::Unchecked => untold = true,
+        }
+    }
+    Ok(untold.then(|| UNTOLD.to_owned()))
 }
 
 /// The indexed notes `ask` matches, newest first. Only the files of the notes named are read,
@@ -281,14 +292,14 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
             pick(all, limit, |n| judge(n))
         }
     };
-    let mut notes: Vec<Listed> = named.into_iter().cloned().collect();
     let at: HashMap<&str, &Listed> = every.iter().map(|n| (n.path.as_str(), n)).collect();
-    for note in &mut notes {
-        let by = note.overtaken_by.take();
-        note.overtaken_by = match by.as_deref().and_then(|by| at.get(by)) {
-            Some(by) => mark(by, judge(by), |n| index.was_tagged(n.note))?,
-            None => None,
-        };
+    let mut notes = Vec::with_capacity(named.len());
+    for note in named {
+        let by = note.overtakers.iter().filter_map(|by| at.get(by.as_str()));
+        notes.push(Line {
+            overtaken_by: mark(by.copied(), judge, |n| index.was_tagged(n.note))?,
+            note: note.clone(),
+        });
     }
     Ok(Page {
         notes,

@@ -414,7 +414,7 @@ impl Index {
     /// they too newest first by the day brain first saw them. Those of one day go by path.
     pub fn listed(&self, today: jiff::civil::Date) -> anyhow::Result<Vec<Listed>> {
         let named = self.named("notes", today)?;
-        let overtaken = recent::overtakers(&named);
+        let overtaken = recent::every_overtaker(&named);
         let mut st = self
             .conn
             .prepare_cached("SELECT note, path, title, told_said, first_seen, hash FROM known")?;
@@ -422,7 +422,7 @@ impl Index {
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
             let path: String = r.get(1)?;
-            if is_post(Path::new(&path)) || is_post_in_any_case(&path) {
+            if is_post_in_any_case(&path) {
                 continue;
             }
             out.push(Listed {
@@ -431,7 +431,13 @@ impl Index {
                 said: recent::said(r.get::<_, Option<String>>(3)?.as_deref(), today),
                 first_seen: r.get::<_, String>(4)?.parse()?,
                 hash: r.get(5)?,
-                overtaken_by: overtaken.get(path.as_str()).map(|by| by.to_string()),
+                overtakers: overtaken
+                    .get(path.as_str())
+                    .into_iter()
+                    .flatten()
+                    .filter(|by| !is_post_in_any_case(by))
+                    .map(|by| by.to_string())
+                    .collect(),
                 path,
             });
         }
@@ -586,11 +592,14 @@ pub struct Noted {
     pub frontmatter_id: Option<uuid::Uuid>,
 }
 
-/// Whether `path` is `rooms/<room>/<file>` with "rooms" in any ASCII case and a file name brain
-/// gives a post, `<time>-<words>`. On a disk that ignores case, brain's posts land in a `Rooms`
-/// folder the person already has, under its spelling. Only those are left out: any other name in
-/// that folder, at any depth, is the person's own note.
+/// Whether `path` is a room post: anything under `rooms`, or `rooms/<room>/<file>` with "rooms" in
+/// any ASCII case and a file name brain gives a post, `<time>-<words>`. On a disk that ignores
+/// case, brain's posts land in a `Rooms` folder the person already has, under its spelling. Any
+/// other name in that folder, at any depth, is the person's own note.
 fn is_post_in_any_case(path: &str) -> bool {
+    if is_post(Path::new(path)) {
+        return true;
+    }
     let mut parts = path.split('/');
     let (Some(rooms), Some(_), Some(file), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
@@ -613,8 +622,8 @@ pub struct Listed {
     pub first_seen: jiff::civil::Date,
     /// The SHA-256 of the file's text as the index read it.
     pub hash: [u8; 32],
-    /// The path of the note that corrects or supersedes this one.
-    pub overtaken_by: Option<String>,
+    /// The paths of the notes that correct or supersede this one, newest first, room posts left out.
+    pub overtakers: Vec<String>,
 }
 
 impl Listed {

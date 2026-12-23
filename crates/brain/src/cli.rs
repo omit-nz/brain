@@ -2082,7 +2082,11 @@ fn list_notes(
     let vault = Vault::open(&config.vault)?;
     let index = reader(dirs, &config, asking)?;
     let page = notes::list(&index, &vault, clock.today(), ask)?;
-    for n in &page.notes {
+    for notes::Line {
+        note: n,
+        overtaken_by,
+    } in &page.notes
+    {
         let day = match n.said {
             Some(said) => said.to_string(),
             None => format!("first seen {}", n.first_seen),
@@ -2091,7 +2095,7 @@ fn list_notes(
         println!(
             "{}{}",
             terminal(&format!("{day}  {}  {}  {}", n.note, n.path, n.title)),
-            terminal(&overtaken_line(n.overtaken_by.as_deref()))
+            terminal(&overtaken_line(overtaken_by.as_deref()))
         );
     }
     for line in page.after(page.more.then_some(notes::MORE)) {
