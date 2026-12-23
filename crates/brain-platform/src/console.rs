@@ -2,7 +2,7 @@
 
 use std::io::{self, BufRead, IsTerminal, Read};
 
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// One line of standard input, held in a buffer that is zeroed when it is dropped (copies the
 /// system or the terminal made along the way are not). When standard input is a terminal the
@@ -26,6 +26,13 @@ pub fn read_line_hidden() -> io::Result<Zeroizing<String>> {
 
 /// The longest line `take_line` takes, in bytes.
 const LINE_MOST: usize = 4096;
+
+/// Cuts `bytes` to its first `keep`, zeroing the rest: a shorter `Vec` alone leaves them in the
+/// buffer until the line is dropped, however long its caller holds it.
+fn cut(bytes: &mut Vec<u8>, keep: usize) {
+    bytes[keep..].zeroize();
+    bytes.truncate(keep);
+}
 
 /// Bytes up to Enter, read one at a time as a terminal with line editing off sends them. Backspace
 /// takes back one character and Ctrl-U the whole line; Ctrl-C stops the read, and Ctrl-D ends it
@@ -57,13 +64,11 @@ fn take_line(mut from: impl Read) -> io::Result<Zeroizing<String>> {
             0x04 => {}
             0x7f | 0x08 => {
                 // One character, which in UTF-8 is its continuation bytes and the byte before.
-                while bytes.last().is_some_and(|b| b & 0xc0 == 0x80) {
-                    bytes.pop();
-                }
-                bytes.pop();
+                let start = bytes.iter().rposition(|b| b & 0xc0 != 0x80);
+                cut(&mut bytes, start.unwrap_or(0));
             }
             0x15 => {
-                bytes.clear();
+                cut(&mut bytes, 0);
                 over = false;
             }
             _ if over || bytes.len() >= LINE_MOST => over = true,
@@ -226,6 +231,26 @@ mod tests {
         assert_eq!(got.as_str(), "acd");
         let got = take_line(&b"wrong\x15right\n"[..]).unwrap();
         assert_eq!(got.as_str(), "right");
+    }
+
+    #[test]
+    fn what_is_taken_back_is_zeroed_in_the_buffer() {
+        // Each with how many bytes the line held at its longest.
+        for (typed, most) in [
+            (&b"ab-secret\x15ab\n"[..], 9),
+            (b"abcd\xc3\xa9f\x7f\x7f\x08\x7f\n", 7),
+        ] {
+            let mut got = take_line(typed).unwrap();
+            assert_eq!(got.as_str(), "ab");
+            // SAFETY: nothing is written, so the text stays UTF-8.
+            let rest = unsafe { got.as_mut_vec() }.spare_capacity_mut();
+            let left: Vec<u8> = rest[..most - 2]
+                .iter()
+                // SAFETY: `take_line` wrote a byte in each of the first `most` places.
+                .map(|b| unsafe { b.assume_init() })
+                .collect();
+            assert!(left.iter().all(|b| *b == 0), "{left:?}");
+        }
     }
 
     #[test]
