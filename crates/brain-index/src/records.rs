@@ -27,7 +27,9 @@ pub trait Applier {
     /// Refuses what the batch as a whole may not leave behind; asked once, after its last change.
     fn check(&self, tx: &Transaction) -> Result<(), WriteError>;
     /// The change that takes `change` back, to the same record; of a create, one that removes it.
-    /// The door sets the inverse's `expect_version`.
+    /// Its `before` is the change's `after`, and it has an `after` when the change had a `before`:
+    /// what that says is the applier's, which may leave out what must not come back. The door sets
+    /// the inverse's `expect_version`.
     fn invert(&self, change: &Change) -> Change;
 }
 
@@ -281,19 +283,32 @@ pub fn undo(
                 change.record, inverse.record_kind, inverse.record
             )));
         }
+        if inverse.before != change.after || inverse.after.is_some() != change.before.is_some() {
+            return Err(WriteError::Refused(format!(
+                "the inverse of the {} of {} does not turn it round",
+                change.verb, change.record
+            )));
+        }
         // With no record there the batch removed it, and it goes back above the version it had, or
         // a writer still holding that one would write over it.
-        let removed_at = change.expect_version.filter(|_| current.is_none());
+        let gone = current.is_none();
+        let removed_at = change.expect_version.filter(|_| gone);
         inverse.expect_version = current.map(|c| c.version).or(removed_at);
         apply(&tx, applier, &undoing, &inverse)?;
-        if let Some(was) = removed_at
-            && let Some(now) = applier.current(&tx, &change.record_kind, &change.record)?
-            && now.version <= was
-        {
-            return Err(WriteError::Refused(format!(
-                "{} is back at version {}, and it was removed at {was}",
-                change.record, now.version
-            )));
+        if gone {
+            let now = applier.current(&tx, &change.record_kind, &change.record)?;
+            let Some(now) = now else {
+                return Err(WriteError::Refused(format!(
+                    "{} is still gone after its undo",
+                    change.record
+                )));
+            };
+            if let Some(was) = removed_at.filter(|was| now.version <= *was) {
+                return Err(WriteError::Refused(format!(
+                    "{} is back at version {}, and it was removed at {was}",
+                    change.record, now.version
+                )));
+            }
         }
     }
     applier.check(&tx)?;

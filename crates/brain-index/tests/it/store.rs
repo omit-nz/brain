@@ -244,7 +244,8 @@ fn told(path: &Path) -> Vec<Vec<Value>> {
         ),
         (
             "changes",
-            "SELECT id, batch, record_kind, record, verb, before, after FROM changes ORDER BY id",
+            "SELECT id, batch, record_kind, record, verb, version, before, after FROM changes
+             ORDER BY id",
         ),
     ];
     let mut out = Vec::new();
@@ -314,6 +315,13 @@ fn every_released_store_upgrades_with_what_it_was_told() {
         drop(db::open(&data.join(files::BRAIN), &losing, Durability::Full).unwrap())
     });
     assert!(!kept, "a migration that clears owners is caught");
+    let logged = fixtures.iter().find(|f| f.ends_with("7.sql")).unwrap();
+    let kept = keeps_what_it_was_told(logged, |data| {
+        let conn = Connection::open(data.join(files::BRAIN)).unwrap();
+        conn.execute("UPDATE changes SET version = NULL", [])
+            .unwrap();
+    });
+    assert!(!kept, "a migration that clears logged versions is caught");
 }
 
 /// A store the slice before this one made has a `callers` table with no `tool` in it.

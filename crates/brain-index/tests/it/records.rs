@@ -25,6 +25,10 @@ struct Records {
     invert_to: Option<(&'static str, &'static str)>,
     /// The version `apply` puts a removed record back at, in place of one above its last.
     put_back_at: Option<i64>,
+    /// `apply` says it put a removed record back and does not.
+    puts_nothing_back: bool,
+    /// What `invert` gets wrong.
+    invert_wrong: Option<fn(&mut Change)>,
     /// Where `handles` meets another thread, then gives it time to write.
     meet: Option<Arc<Barrier>>,
     applied: Vec<(Batch, Change)>,
@@ -79,6 +83,7 @@ impl Applier for Records {
         let insert = "INSERT INTO fixture_records(id, version, body) VALUES (?1, ?2, ?3)";
         let changed = match (expect_version, after) {
             (None, body) => tx.execute(insert, params![record, 1, body])?,
+            (Some(_), Some(_)) if before.is_none() && self.puts_nothing_back => 1,
             (Some(version), Some(body)) if before.is_none() => {
                 let back = self.put_back_at.unwrap_or(version + 1);
                 tx.execute(insert, params![record, back, body])?
@@ -110,14 +115,18 @@ impl Applier for Records {
             Some((kind, record)) => (kind.into(), record.into()),
             None => (change.record_kind.clone(), change.record.clone()),
         };
-        Change {
+        let mut inverse = Change {
             record_kind,
             record,
             verb: format!("un{}", change.verb),
             before: change.after.clone(),
             after: change.before.clone(),
             ..change.clone()
+        };
+        if let Some(wrong) = self.invert_wrong {
+            wrong(&mut inverse);
         }
+        inverse
     }
 }
 
@@ -846,6 +855,43 @@ fn an_undo_that_puts_a_record_back_at_an_old_version_is_refused() {
     }
     assert_eq!(held(&conn, "a"), None);
     assert_eq!(count(&conn, "batches"), 3);
+}
+
+#[test]
+fn an_undo_that_leaves_a_removed_record_gone_is_refused() {
+    let (_dir, _, mut conn) = fresh();
+    write(&mut conn, vec![create("a", "one")]).unwrap();
+    let removed = write(&mut conn, vec![remove("a", 1, "one")]).unwrap();
+    let mut applier = Records {
+        puts_nothing_back: true,
+        ..Records::default()
+    };
+    let result = records::undo(&mut conn, &mut applier, NOW, &removed, Writer::Person);
+    assert_eq!(refused(result), "a is still gone after its undo");
+    assert_eq!(count(&conn, "batches"), 2);
+}
+
+#[test]
+fn an_inverse_that_does_not_turn_its_change_round_is_refused() {
+    let (_dir, _, mut conn) = fresh();
+    write(&mut conn, vec![create("a", "one")]).unwrap();
+    let batch = write(&mut conn, vec![set("a", 1, "one", "two")]).unwrap();
+    let wrongs: [fn(&mut Change); 3] = [
+        |c| c.before = Some("other".into()),
+        |c| c.before = None,
+        |c| c.after = None,
+    ];
+    for wrong in wrongs {
+        let mut applier = Records {
+            invert_wrong: Some(wrong),
+            ..Records::default()
+        };
+        let result = records::undo(&mut conn, &mut applier, NOW, &batch, Writer::Person);
+        let why = refused(result);
+        assert!(why.contains("does not turn it round"), "{why}");
+        assert!(applier.applied.is_empty());
+    }
+    assert_eq!(held(&conn, "a"), Some((2, "two".into())));
 }
 
 /// Each would make an undo that fails, or that removes a record the change did not make.
