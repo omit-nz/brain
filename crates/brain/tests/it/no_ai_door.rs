@@ -2945,8 +2945,8 @@ fn an_index_is_in_no_brief_while_a_memory_under_its_folder_says_no_ai() {
     }
 }
 
-/// A link under the folder is followed, to a folder or a file, and one that leads nowhere or back
-/// to itself cannot be told. A link to a folder above is walked once.
+/// A link under the folder to a tagged memory, or to a folder of one, leaves the index out, and so
+/// does one that leads back to itself. One to a place under the folder is no more than that place.
 #[cfg(unix)]
 #[test]
 fn an_index_is_in_no_brief_while_a_link_under_its_folder_may_lead_to_no_ai() {
@@ -2954,14 +2954,11 @@ fn an_index_is_in_no_brief_while_a_link_under_its_folder_may_lead_to_no_ai() {
     let away = tempfile::tempdir().unwrap();
     fs::create_dir(away.path().join("held")).unwrap();
     fs::write(away.path().join("held/quokkaheld.md"), "words #no-ai\n").unwrap();
-    fs::create_dir(away.path().join("open")).unwrap();
-    fs::write(away.path().join("open/ok.md"), "words\n").unwrap();
     for (name, to, held) in [
         ("shared", "held", true),
         ("quokkalink.md", "held/quokkaheld.md", true),
         ("quokkagone.md", "nowhere.md", true),
         ("quokkaloop", "LOOP", true),
-        ("shared", "open", false),
         ("again", "UP", false),
     ] {
         let claude = super::brief::Claude::new();
@@ -3024,6 +3021,7 @@ fn pointing(entry: &str) -> (tempfile::TempDir, super::brief::Claude, std::path:
         "---\nname: ok-slug\n---\nwords\n",
     )
     .unwrap();
+    fs::write(folder.join("sub/my note.md"), "words\n").unwrap();
     let entry = entry.replace("AWAY", away.path().to_str().unwrap());
     let index = format!("- the peonyentry\n- {entry}\n");
     fs::write(folder.join("MEMORY.md"), index).unwrap();
@@ -3089,6 +3087,81 @@ fn an_index_that_points_only_under_its_folder_is_given_whole() {
         for brief in briefs(&folder) {
             assert!(brief.contains("peonyentry"), "{entry}: {brief}");
         }
+    }
+}
+
+/// Asserts that the index of a folder that holds the link `name` to `to`, in a folder beside it, is
+/// left out: what a link's own name says of it is not asked.
+#[cfg(unix)]
+fn assert_link_leaves_out(name: &str, to: &str) {
+    let (away, _claude, folder) = pointing("[x](sub/ok_1.md)");
+    fs::create_dir(away.path().join("open")).unwrap();
+    std::os::unix::fs::symlink(away.path().join(to), folder.join(name)).unwrap();
+    assert_left_out(&folder, name);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_index_beside_a_link_to_nothing_is_in_no_brief() {
+    assert_link_leaves_out("quokkagone", "nowhere");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_index_beside_a_link_to_a_file_outside_is_in_no_brief() {
+    assert_link_leaves_out("quokkafile", "held.md");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_index_beside_a_link_to_a_folder_outside_is_in_no_brief() {
+    assert_link_leaves_out("quokkafolder", "open");
+}
+
+/// A path that leads out of the folder may have spaces in its last name too.
+#[test]
+fn an_index_with_a_spaced_path_out_of_its_folder_is_in_no_brief() {
+    for entry in [
+        "see ../quokka/diary notes.md",
+        "see ../quokka/diary sub/ok_1.md",
+        "see /quokka/away/diary notes.md",
+        "see ./quokka/diary notes.md",
+    ] {
+        let (_away, _claude, folder) = pointing(entry);
+        assert_left_out(&folder, entry);
+    }
+}
+
+/// A web address counts in any case, and so does what a tag shows from one.
+#[test]
+fn an_index_with_a_web_address_in_any_case_is_in_no_brief() {
+    for entry in [
+        "HTTPS://EXAMPLE.COM/a",
+        "see WWW.example.com",
+        "<img src='x'>",
+    ] {
+        let (_away, _claude, folder) = pointing(entry);
+        assert_left_out(&folder, entry);
+    }
+}
+
+/// Words with brackets in them define no link, a spaced name in a link is read as one, and plain
+/// words that name a folder are no path to a note. A definition is one wherever its label began.
+#[test]
+fn an_index_that_only_looks_as_if_it_points_outside_is_given_whole() {
+    for entry in [
+        "in arr[0]: first",
+        "[x](<sub/my note.md>) and [y](sub/my%20note.md)",
+        "a folder at ../quokka/diary and /quokka/away",
+    ] {
+        let (_away, _claude, folder) = pointing(entry);
+        for brief in briefs(&folder) {
+            assert!(brief.contains("peonyentry"), "{entry}: {brief}");
+        }
+    }
+    for entry in ["1. [a\nlabel]: AWAY/open.txt", "> [s]: AWAY/open.txt"] {
+        let (_away, _claude, folder) = pointing(entry);
+        assert_left_out(&folder, entry);
     }
 }
 

@@ -320,30 +320,32 @@ fn index_of(folder: &Path, hook: &Value) -> Option<String> {
 /// The most files and folders looked at under one index's folder, since a session waits for them.
 const LOOKED_AT: usize = 20_000;
 
-/// Whether a memory under `folder` says `no-ai`, or may, those in hidden folders and behind links
-/// included, each folder once; or its index `text` points outside them. An error is a folder that
-/// could not be looked at to its end.
+/// Whether a memory under `folder` says `no-ai`, or may, those in hidden folders included; or a
+/// link there or its index `text` points outside it. An error is a folder that could not be looked
+/// at to its end.
 fn speaks_of_no_ai(folder: &Path, text: &str) -> anyhow::Result<bool> {
-    let mut folders = vec![folder.to_path_buf()];
+    let root = folder.canonicalize()?;
+    let mut folders = vec![root.clone()];
     let mut seen = BTreeSet::new();
     let mut memories = Vec::new();
     let mut looked = 0;
     while let Some(at) = folders.pop() {
-        if !seen.insert(at.canonicalize()?) {
-            continue;
-        }
-        for entry in std::fs::read_dir(at)? {
+        for entry in std::fs::read_dir(&at)? {
             looked += 1;
             anyhow::ensure!(looked <= LOOKED_AT, "too many files to look at");
             let path = entry?.path();
-            match std::fs::metadata(&path) {
+            match std::fs::symlink_metadata(&path) {
                 Ok(meta) if meta.is_dir() => {
                     folders.push(path);
                     continue;
                 }
+                // Where it leads is walked as itself when it is under the folder.
+                Ok(meta) if meta.is_symlink() && !path.canonicalize()?.starts_with(&root) => {
+                    return Ok(true);
+                }
                 Ok(_) => {}
-                // Gone since it was listed, or a link to nothing: `file_tagged` tells which.
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                // Gone since it was listed.
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
                 Err(e) => return Err(e.into()),
             }
             if path
@@ -356,6 +358,7 @@ fn speaks_of_no_ai(folder: &Path, text: &str) -> anyhow::Result<bool> {
                 memories.push(path);
             }
         }
+        seen.insert(at);
     }
     Ok(points_outside(folder, text, &seen, &memories))
 }
@@ -370,31 +373,33 @@ fn points_outside(
     memories: &[PathBuf],
 ) -> bool {
     let text = text.replace("\\_", "_");
-    if ["://", "www.", "href="]
+    let lower = text.to_lowercase();
+    if ["://", "www.", "href=", "src="]
         .iter()
-        .any(|web| text.contains(web))
+        .any(|web| lower.contains(web))
     {
         return true;
     }
     let inside = |target: &str| {
-        let at = folder.join(target.split('#').next().unwrap_or_default());
+        let target = target.split('#').next().unwrap_or_default();
+        let at = folder.join(target.replace("%20", " "));
         let known = |at: &Path| at.canonicalize().is_ok_and(|at| seen.contains(&at));
         known(&at) || at.is_file() && at.parent().is_some_and(known)
     };
-    // `[words](target "title")` and `[label]: target`, but not the end of a `[[name]]:`.
-    let defined = text
-        .match_indices("]:")
-        .filter(|(at, _)| !text[..*at].ends_with(']'));
+    // `[words](target "title")` and `[label]: target`, which begins its line but for marks, and
+    // whose label may begin on a line before; not the end of a `[[name]]:`.
+    let defined = text.match_indices("]:").filter(|(at, _)| {
+        let line = text[..*at].rsplit('\n').next().unwrap_or_default();
+        let before = line.split_once('[').map_or("", |(before, _)| before);
+        !line.ends_with(']') && !before.contains(char::is_alphabetic)
+    });
     let linked = text.match_indices("](").chain(defined).any(|(at, mark)| {
         let target = text[at + mark.len()..].trim_start();
-        let ends = |c: char| c.is_whitespace() || c == ')' || c == '>';
-        !inside(
-            target
-                .trim_start_matches('<')
-                .split(ends)
-                .next()
-                .unwrap_or_default(),
-        )
+        let target = match target.strip_prefix('<') {
+            Some(target) => target.split(['>', '\n']).next(),
+            None => target.split(|c: char| c.is_whitespace() || c == ')').next(),
+        };
+        !inside(target.unwrap_or_default())
     });
     let named = |name: &str| {
         let name = fold(name.trim());
@@ -416,15 +421,23 @@ fn points_outside(
     linked
         || wiki
         || text.lines().any(|line| {
-            // A path from a root may have spaces in it, and then a later word is its end.
-            let mut rooted = false;
+            // A path may have spaces in it, and then a later word is its end: `away` once one that
+            // leads out has begun, `rooted` once one has that may stay under the folder.
+            let (mut away, mut rooted) = (false, false);
             line.split(|c: char| c.is_whitespace() || "()[]<>\"'`|,;:*".contains(c))
                 .any(|word| {
                     let word = word.trim_end_matches(['.', '_', '~']);
                     let word = word.trim_start_matches('_').trim_start_matches("~~");
                     let path = word.contains(['/', '\\', '%']);
-                    rooted |= path && word.starts_with(['/', '\\', '~', '$']);
-                    word.to_ascii_lowercase().contains(".md") && (path || rooted) && !inside(word)
+                    let note = word.to_ascii_lowercase().contains(".md");
+                    if away && note || note && (path || rooted) && !inside(word) {
+                        return true;
+                    }
+                    let word = word.replace('\\', "/");
+                    let out = word.starts_with("../") || word.starts_with("~/");
+                    away |= !note && (out || word.starts_with('/') && word[1..].contains('/'));
+                    rooted |= path && word.starts_with(['/', '~', '$', '.']);
+                    false
                 })
         })
 }
