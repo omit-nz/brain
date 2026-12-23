@@ -48,14 +48,15 @@ pub(crate) const NO_AI: (&str, &str) = ("tags", "no-ai");
 
 /// `made`, which brain wrote from the note `from` by adding to its frontmatter, kept from models if
 /// `from` is. Frontmatter put over a note that has none brain can read makes words of what was
-/// doubt, so it then says `no-ai` itself.
+/// doubt, so it then says `no-ai` itself. Tags already there are the person's and are not written
+/// over: that is an error.
 pub(crate) fn still_kept(from: &str, made: String) -> anyhow::Result<String> {
     if !kept_from_ai(&Split::parse(from)) || kept_from_ai(&Split::parse(&made)) {
         return Ok(made);
     }
     let mut split = Split::parse(&made);
     let set = match split.fm.as_mut() {
-        Ok(Some(fm)) => fm.set(NO_AI.0, NO_AI.1).is_ok(),
+        Ok(Some(fm)) => fm.get(NO_AI.0).is_none() && fm.set(NO_AI.0, NO_AI.1).is_ok(),
         _ => false,
     };
     anyhow::ensure!(set, "its frontmatter cannot take the no-ai tag");

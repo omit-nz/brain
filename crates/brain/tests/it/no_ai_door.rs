@@ -3194,3 +3194,31 @@ fn frontmatter_brain_adds_leaves_a_note_kept_from_models_so() {
         assert_kept(&h, rel, SECRET, rel);
     }
 }
+
+/// A confirm that would take off what keeps a note from models, and could say it again only over
+/// tags the person wrote, writes nothing. One that leaves the tag where it is goes on.
+#[test]
+fn a_confirm_takes_no_tag_of_the_persons_to_keep_a_note_from_models() {
+    let h = released();
+    let front = |last: &str| {
+        format!("---\ntitle: Rose order\ntags: [garden, supplier]\n{last}\n---\nthe {SECRET}\n")
+    };
+    for (last, writes) in [
+        ("review: 2026-01-01 # no-ai", false),
+        ("confirmed: 2026-01-01 # no-ai", false),
+        ("status: open # no-ai", true),
+    ] {
+        let before = front(last);
+        h.put(OPEN, &before);
+        h.run(&["index"]);
+        let mut c = h.command();
+        c.args(["confirm", OPEN]);
+        let out = typed(c, "");
+        let now = fs::read_to_string(h.vault.path().join(OPEN)).unwrap();
+        assert!(now.contains("tags: [garden, supplier]"), "{last}: {now}");
+        assert_eq!(out.status.success(), writes, "{last}: {}", said(&out));
+        assert_eq!(now != before, writes, "{last}: {now}");
+        h.run(&["index"]);
+        assert_kept(&h, OPEN, SECRET, last);
+    }
+}
