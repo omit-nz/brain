@@ -4,6 +4,7 @@ GitHub renders it, then the workflow's run step with a stub git: a comment that 
 minimized when its author cannot push, a bug report with a screenshot, a log or a link to this
 repository stays, and a comment that cannot be read is held."""
 
+import itertools
 import json
 import os
 import pathlib
@@ -95,7 +96,9 @@ class Run:
             (state / "response").write_text(response)
             if command == "workflow":
                 text = WORKFLOW.read_text()
-                block = text.split("run: |\n", 1)[1]
+                lines = text.split("run: |\n", 1)[1].splitlines(True)
+                # The step ends where the indent does, so a step added after it is not run.
+                block = "".join(itertools.takewhile(lambda line: line.startswith(" " * 10) or not line.strip(), lines))
                 (state / "run.sh").write_text(block)
                 command = ["sh", "-e", str(state / "run.sh")]
             else:
