@@ -25,7 +25,7 @@ place() {
     return
   fi
   part="$to.part"
-  curl --retry 8 --retry-all-errors --proto '=https' -fsSL -o "$part" \
+  curl --retry 8 --retry-all-errors --connect-timeout 30 --speed-limit 1000 --speed-time 60 --proto '=https' -fsSL -o "$part" \
     "https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/$revision/$remote"
   got=$(sha_of "$part")
   if [ "$got" != "$sha256" ]; then

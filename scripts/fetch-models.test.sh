@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Tests for fetch-models.sh with curl and sha256sum stubbed: a stubbed file "has" the SHA-256 written
+# in it. Runs on Linux and macOS.
+#
+# Usage: fetch-models.test.sh
+# The stubs are written with single quotes on purpose: their dollar signs are the stubs' own.
+# shellcheck disable=SC2016
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+box=$(mktemp -d)
+trap 'rm -rf "$box"' EXIT
+mkdir -p "$box/bin"
+
+model=$(awk '$2 == "onnx/model_quantized.onnx" {print $3}' "$here/fetch-models.sh")
+tokens=$(awk '$2 == "tokenizer.json" {print $3}' "$here/fetch-models.sh")
+dir=$box/models/bge-small-en-v1.5
+
+printf '#!/bin/sh\ncat\n' >"$box/bin/sha256sum"
+cat >"$box/bin/curl" <<STUB
+#!/bin/sh
+box=$box
+echo "\$*" >>"\$box/calls"
+while [ \$# -gt 0 ]; do
+  [ "\$1" != -o ] || out=\$2
+  url=\$1
+  shift
+done
+[ ! -f "\$box/reset" ] || { printf half >"\$out"; exit 18; }
+[ ! -f "\$box/wrong" ] || { printf wrong >"\$out"; exit 0; }
+case \$url in
+  */model_quantized.onnx) printf %s $model >"\$out" ;;
+  *) printf %s $tokens >"\$out" ;;
+esac
+STUB
+chmod +x "$box/bin/curl" "$box/bin/sha256sum"
+
+fetch() { PATH="$box/bin:$PATH" bash "$here/fetch-models.sh" "$box/models" 2>"$box/err"; }
+fail() {
+  echo "FAIL: $1" >&2
+  cat "$box/err" >&2
+  exit 1
+}
+clear_all() { rm -rf "$box/models" "$box/calls" "$box/reset" "$box/wrong"; }
+both() { [ "$(cat "$dir/model_quantized.onnx")" = "$model" ] && [ "$(cat "$dir/tokenizer.json")" = "$tokens" ]; }
+
+clear_all
+fetch || fail "a clean fetch fails"
+both || fail "a clean fetch does not place both files"
+[ "$(wc -l <"$box/calls" | tr -d ' ')" = 2 ] || fail "not one download a file"
+for flag in '--retry 8' --retry-all-errors '--connect-timeout 30' '--speed-limit 1000' '--speed-time 60'; do
+  [ "$(grep -cF -e "$flag" "$box/calls")" = 2 ] || fail "a download without $flag"
+done
+echo "ok: both files are fetched, with retries and a stall limit"
+
+rm "$box/calls"
+fetch || fail "a second run fails"
+[ ! -f "$box/calls" ] || fail "a good file is fetched again"
+echo "ok: a good file is kept"
+
+printf stale >"$dir/tokenizer.json"
+fetch || fail "a stale file is not replaced"
+both || fail "a stale file stays"
+echo "ok: a stale file is replaced"
+
+clear_all
+: >"$box/wrong"
+! fetch || fail "wrong bytes pass"
+[ -z "$(ls "$dir")" ] || fail "wrong bytes are left behind"
+echo "ok: wrong bytes are refused and removed"
+
+clear_all
+: >"$box/reset"
+! fetch || fail "a failed download passes"
+[ ! -e "$dir/model_quantized.onnx" ] || fail "a half download is placed"
+echo "ok: a failed download places nothing"

@@ -1493,6 +1493,14 @@ fn the_test_job_stages_the_model_before_the_tests() {
     );
     assert!(late.contains(FETCH_MODELS), "nothing to plant on");
     assert!(stages_the_model_before_the_tests(&late).is_err());
+    let toolchain = "      - name: Toolchain\n";
+    let early = workflow.replace(&step, "        run: true\n").replacen(
+        toolchain,
+        &format!("      - run: {FETCH_MODELS}\n{toolchain}"),
+        1,
+    );
+    assert!(early.contains(FETCH_MODELS), "nothing to plant on");
+    assert!(stages_the_model_before_the_tests(&early).is_err());
 }
 
 const SHIPPED_CHECK: &str = "cargo test --locked -p brain-repo-rules --test source -- --ignored --exact every_shipped_step_is_released";
