@@ -110,24 +110,37 @@ fn list_item(line: &str) -> Option<&str> {
 }
 
 /// The lines of `text` outside fenced code blocks, where Markdown reads a heading and Claude Code
-/// reads an import. This is no Markdown parser, and three shapes can still hide a line it would
+/// reads an import. This is no Markdown parser, and four shapes can still hide a line it would
 /// read: an indented fence holding a deeper run of its own mark, which closes it here and is
-/// content to CommonMark at top level, a code span across two lines, which `outside_code` pairs
-/// one line at a time, and a fence after a number other than 1 that ends no paragraph, which
-/// opens one here and is prose to CommonMark.
+/// content to CommonMark at top level; a code span across two lines, which `outside_code` pairs
+/// one line at a time; a number other than 1 that ends no paragraph, which starts a list item
+/// here and is prose to CommonMark, as is a fence on its line; and an unclosed fence on a
+/// continuation line of an item not seen here, one whose marker line holds no text or one that a
+/// lazy line, indented less than its text, seemed to end.
 fn prose(text: &str) -> impl Iterator<Item = &str> {
-    // The run of an open fence, its column, and the column of the list item it opened on, or 0.
+    // The run of an open fence, its column, and the column of the list item it opened in, or 0.
     let mut open: Option<(&str, usize, usize)> = None;
+    // The column of the outermost open list item's text, or 0. No fence opens in a deeper item
+    // but on its marker line, since that takes four columns or more.
+    let mut column = 0;
     text.lines().filter(move |line| {
         let unindented = line.trim_start();
         let indent = columns(&line[..line.len() - unindented.len()]);
-        // A fence on the line of a list marker ends with its item, at a line indented less.
+        // A fence in a list item ends with its item, at a line indented less.
         if open.is_some_and(|(.., item)| indent < item && !unindented.is_empty()) {
             open = None;
         }
         let item = list_item(unindented).filter(|_| open.is_none());
         let marked = item.unwrap_or(unindented);
         let at = columns(&line[..line.len() - marked.len()]);
+        if indent < column && !unindented.is_empty() {
+            column = 0;
+        }
+        // Marks and blanks alone are a thematic break or an empty item, and start none here.
+        let bare = |c: char| c.is_whitespace() || c == '-' || c == '*';
+        if column == 0 && item.is_some_and(|text| !text.trim_start_matches(bare).is_empty()) {
+            column = at;
+        }
         let mark = marked.chars().next().unwrap_or_default();
         let (run, rest) = marked.split_at(marked.len() - marked.trim_start_matches(mark).len());
         let fence = matches!(mark, '`' | '~') && run.len() >= 3;
@@ -143,7 +156,7 @@ fn prose(text: &str) -> impl Iterator<Item = &str> {
                 // A backtick in what follows backticks makes the line a code span, not a fence.
                 // Four columns of indent make an indented code block and no fence.
                 let opens = fence && indent <= 3 && !(mark == '`' && rest.contains('`'));
-                open = opens.then_some((run, at, item.map_or(0, |_| at)));
+                open = opens.then_some((run, at, item.map_or(column, |_| at)));
                 open.is_none()
             }
         }
@@ -901,18 +914,9 @@ fn only_a_contract_imports_and_only_a_page_of_processes() {
         ("processes/shared.md", "\"@\"**@../README.md**"),
         ("processes/shared.md", "    ```\n@../README.md"),
         ("processes/shared.md", "\t```\n@../README.md"),
-        (
-            "processes/shared.md",
-            "- a\n\n  ```\n  x\n     ```\n@../README.md",
-        ),
-        (
-            "processes/shared.md",
-            "- a\n\n  ```\n  x\n\t```\n@../README.md",
-        ),
-        (
-            "processes/shared.md",
-            "- a\n\n  ```\n  x\n  \t ```\n@../README.md",
-        ),
+        ("processes/shared.md", "  ```\n  x\n     ```\n@../README.md"),
+        ("processes/shared.md", "  ```\n  x\n\t```\n@../README.md"),
+        ("processes/shared.md", "  ```\n  x\n  \t ```\n@../README.md"),
         ("processes/shared.md", "- ```\n  x\n  ```\n@../README.md"),
         ("processes/shared.md", "1. ~~~\n   x\n   ~~~\n@../README.md"),
         ("processes/shared.md", "- ```\n  x\n@../README.md"),
@@ -921,6 +925,31 @@ fn only_a_contract_imports_and_only_a_page_of_processes() {
         ("processes/shared.md", "+ ```\n  x\n  ```\n@../README.md"),
         ("processes/shared.md", "1) ```\n   x\n   ```\n@../README.md"),
         ("processes/shared.md", "```\n- ```\n```\n@../README.md"),
+        ("processes/shared.md", "- a\n\n  ```\n  x\n@../README.md"),
+        (
+            "processes/shared.md",
+            "- a\n  - b\n\n  ```\n  x\n@../README.md",
+        ),
+        (
+            "processes/shared.md",
+            "- a\n  - ```\n    x\n  @../README.md",
+        ),
+        (
+            "processes/shared.md",
+            "- a\n\nb\n\n  ```\nx\n  ```\n  @../README.md",
+        ),
+        (
+            "processes/shared.md",
+            "- \n\n  ```\nx\n  ```\n  @../README.md",
+        ),
+        (
+            "processes/shared.md",
+            "* * *\n\n  ```\nx\n  ```\n  @../README.md",
+        ),
+        (
+            "processes/shared.md",
+            "- - -\n\n  ```\nx\n  ```\n  @../README.md",
+        ),
         ("ARCHITECTURE.md", "**@README.md**"),
         ("crates/brain-b/CONTEXT.md", "@../../processes/shared.md"),
         (
