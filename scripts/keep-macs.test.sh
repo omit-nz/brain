@@ -249,6 +249,14 @@ check "a run going again since its note keeps it, with no wait: one job may be a
 reset
 queue 0
 noted keep-macs-1
+run 1 completed cancelled
+newest 1
+sed -i.bak 's/2026-01-01/2026-01-03/' "$work/run.1"
+check "a later attempt that ended cancelled is rerun like any other" 0 "" "1" "100" ""
+
+reset
+queue 0
+noted keep-macs-1
 run 1 in_progress ""
 check "a run that does not end keeps its note" 0 "" "" "" ""
 [ "$(wc -l <"$work/slept" | tr -d ' ')" = 10 ] || { echo "FAIL the wait is bounded at ten naps"; failed=1; }
