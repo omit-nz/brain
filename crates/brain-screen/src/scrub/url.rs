@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::{SECRET, scan, starts_word};
+use super::{BLANK, SECRET, scan, starts_word};
 
 /// The top level media types (RFC 6838), which a `data:` page may give without a subtype.
 const MEDIA_TYPES: &[&str] = &[
@@ -224,18 +224,22 @@ fn scheme_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || "+-.".contains(c)
 }
 
-/// Where an address in a title is blanked from: a `://` address from its last scheme word, so a
-/// name glued before it, `password:` in `x/password:https://`, is still read by the scan, whose
-/// span then crosses the address and hides it. A page is blanked whole.
-pub(super) fn blank_from(s: &str, url: &Range<usize>) -> usize {
-    let lower = s[url.clone()].to_ascii_lowercase();
-    match lower.find("://") {
-        Some(i) if !lower.starts_with("data:") && !lower.starts_with("javascript:") => {
-            let sep = url.start + i;
-            s[..sep].trim_end_matches(scheme_char).len().max(url.start)
-        }
-        _ => url.start,
+/// The title with each address blanked, with a byte that is neither a space nor a word so a value
+/// that was an address still ends where the address did. With `from_scheme` a `://` address is
+/// blanked from its last scheme word, so a name glued before it, `password:` in
+/// `x/password:https://`, is still read by the scan, whose span then crosses the address and
+/// hides it; a page shows its head too, but its range is hidden whole. Without it each address
+/// goes whole, so its head cannot push a code's word out of reach.
+pub(super) fn blanked(s: &str, urls: &[Range<usize>], from_scheme: bool) -> String {
+    let mut out = s.to_string();
+    for url in urls {
+        let from = match s[url.clone()].find("://") {
+            Some(i) if from_scheme => s[..url.start + i].trim_end_matches(scheme_char).len(),
+            _ => url.start,
+        };
+        out.replace_range(from..url.end, &BLANK.to_string().repeat(url.end - from));
     }
+    out
 }
 
 pub(super) fn find_urls(s: &str) -> Vec<Range<usize>> {

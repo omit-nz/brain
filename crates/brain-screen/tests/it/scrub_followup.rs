@@ -161,6 +161,8 @@ fn a_word_glued_to_an_address_by_a_colon_still_names_its_value() {
             "abcdefghij",
             "x/Authorization:https://a.example Basic abcdefghij",
         ),
+        ("hunter2", "a/data:password:https://a.example hunter2"),
+        ("hunter2", "a/javascript:token:ssh://localhost hunter2"),
     ] {
         hides(secret, &[], &[t]);
     }
@@ -187,6 +189,16 @@ fn a_name_no_host_could_have_is_userinfo() {
         scrub_url("postgres://u!x:12/ss@db/app"),
         "postgres://db/app"
     );
+}
+
+#[test]
+fn a_scheme_head_does_not_push_a_code_word_out() {
+    for t in [
+        "code for the new admin:pw@jdbc:postgresql://db 482913",
+        "code for the new a/b/jdbc:postgresql://db 482913",
+    ] {
+        hides("482913", &[], &[t]);
+    }
 }
 
 #[test]

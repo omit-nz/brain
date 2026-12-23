@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use codes::codes;
 pub use url::scrub_url;
-use url::{blank_from, find_urls};
+use url::{blanked, find_urls};
 
 const SECRET: &str = "[SECRET]";
 const CARD: &str = "[CARD]";
@@ -66,17 +66,12 @@ const QUOTES: &[(char, char)] = &[('"', '"'), ('\'', '\''), ('“', '”'), ('�
 /// addresses blanked, so a word before an address still names a code after it.
 pub fn scrub_title(s: &str) -> String {
     let urls = find_urls(s);
-    let mut blanked = s.to_string();
-    for url in &urls {
-        // Blanked with a byte that is neither a space nor a word, so a value that was an address
-        // still ends where the address did.
-        let from = blank_from(s, url);
-        blanked.replace_range(from..url.end, &BLANK.to_string().repeat(url.end - from));
-    }
     // The title is scanned as it is too: a key's armour holds a space, so no address holds it,
-    // and a token glued to an address is split by the blanking.
+    // and a token glued to an address is split by the blanking. Both blankings are read, and
+    // what either finds is hidden.
     let mut found = scan(s);
-    scan_text(&blanked, &mut found);
+    scan_text(&blanked(s, &urls, true), &mut found);
+    scan_text(&blanked(s, &urls, false), &mut found);
     let mut spans: Vec<(Range<usize>, String)> = found
         .iter()
         .map(|(r, label)| (r.clone(), label.to_string()))
