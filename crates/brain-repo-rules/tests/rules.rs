@@ -750,9 +750,19 @@ fn nextest_is_seen_however_its_command_is_spaced() {
 #[test]
 fn a_test_that_runs_alone_takes_every_test_thread() {
     let nextest = toml_at(&root().join(".config/nextest.toml"));
-    let taken: Vec<&str> = nextest["profile"]["default"]["overrides"]
+    let overrides = nextest["profile"]["default"]["overrides"]
         .as_array()
-        .unwrap()
+        .unwrap();
+    let room = overrides.iter().find(|o| {
+        o.get("filter")
+            .and_then(|f| f.as_str())
+            .is_some_and(|f| f.contains("a_room_removed_while_it_is_listed_holds_no_posts"))
+    });
+    assert!(
+        room.is_some_and(|o| o.get("threads-required").is_some()),
+        "the room test does not run alone"
+    );
+    let taken: Vec<&str> = overrides
         .iter()
         .filter_map(|o| o.get("threads-required")?.as_str())
         .collect();
