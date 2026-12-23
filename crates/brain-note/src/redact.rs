@@ -506,35 +506,22 @@ fn cards(text: &str, hits: &mut Vec<Hit>) {
                 None => first += 1,
             }
         }
-        // Cards that touch are judged together: what is beside one is beside them all.
-        let mut blocks = found.chunk_by(|a, b| a.end == b.start).peekable();
-        let mut before = 0;
-        while let Some(block) = blocks.next() {
-            let (start, end) = (block[0].start, block[block.len() - 1].end);
-            let after = blocks.peek().map_or(groups.len(), |next| next[0].start);
-            let in_list = listed(text, groups[before..start].iter().rev())
-                || listed(text, groups[end..after].iter());
-            for card in block {
-                let card = &groups[card.clone()];
-                // A list of four digit numbers has no longer group.
-                if !(in_list && card.iter().all(|group| group.len() <= 4)) {
-                    let span = card[0].start..card[card.len() - 1].end;
-                    hits.push(hit(span, SecretKind::Card));
-                }
+        // Two or more four digit numbers that are in no card make the run a list; one alone may
+        // be an order number, a year or a last four.
+        let loose = groups
+            .iter()
+            .enumerate()
+            .filter(|(i, group)| group.len() == 4 && !found.iter().any(|card| card.contains(i)))
+            .count();
+        for card in found {
+            let card = &groups[card];
+            // A list of four digit numbers has no longer group.
+            if !(loose >= 2 && card.iter().all(|group| group.len() <= 4)) {
+                let span = card[0].start..card[card.len() - 1].end;
+                hits.push(hit(span, SecretKind::Card));
             }
-            before = end;
         }
     }
-}
-
-/// Whether the numbers beside a card that are no card, nearest first, make it part of a list: the
-/// nearest has four digits and is not the only year.
-fn listed<'a>(text: &str, mut beside: impl Iterator<Item = &'a Range<usize>>) -> bool {
-    let Some(near) = beside.next().filter(|group| group.len() == 4) else {
-        return false;
-    };
-    let year = text[near.clone()].starts_with("19") || text[near.clone()].starts_with("20");
-    !year || beside.next().is_some_and(|group| group.len() == 4)
 }
 
 /// The last of the leading `groups` that together are a card: the longest that is one, so that a

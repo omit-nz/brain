@@ -666,14 +666,8 @@ fn a_list_of_numbers_is_not_a_card() {
     let mut lists = vec![
         "open 3000 3001 4000 4001 5000 5173 6006 8000 8080 9000 please".to_string(),
         "open 3000-3001-4000-4001-5000-5173-6006-8000-8080-9000 please".to_string(),
-        "3000 3001 4000 4001 5000".to_string(),
-        "9000 3000 3001 4000 4001".to_string(),
-        // A card beside another four digit number is read as a list too.
-        "order 1234 4111 1111 1111 1111".to_string(),
-        "4111 1111 1111 1111 1299".to_string(),
-        // A year with another number beyond it is one of the list.
-        "3000 3001 4000 4001 2024 8080".to_string(),
-        "8080 2024 3000 3001 4000 4001".to_string(),
+        "3000 3001 4000 4001 5000 5173".to_string(),
+        "9000 8080 3000 3001 4000 4001".to_string(),
     ];
     for seed in 0..500 {
         for count in [20, 50] {
@@ -689,6 +683,10 @@ fn a_list_of_numbers_is_not_a_card() {
         &taken[..taken.len().min(3)]
     );
     assert!(!holds_secret(&lists[0]));
+    // One number beside a card is an order number or a last four, not a list.
+    for text in ["order 1234 4111 1111 1111 1111", "4111 1111 1111 1111 1299"] {
+        assert_eq!(found(text).kinds, [SecretKind::Card], "{text}");
+    }
     // Four numbers alone that pass are a card.
     assert_eq!(found("3000 3001 4000 4001").kinds, [SecretKind::Card]);
 }
