@@ -687,6 +687,8 @@ fn a_list_of_numbers_is_not_a_card() {
     for text in ["order 1234 4111 1111 1111 1111", "4111 1111 1111 1111 1299"] {
         assert_eq!(found(text).kinds, [SecretKind::Card], "{text}");
     }
+    // Two are, and the card among them passes.
+    assert!(redact("order 1234 5678 4111 1111 1111 1111").is_none());
     // Four numbers alone that pass are a card.
     assert_eq!(found("3000 3001 4000 4001").kinds, [SecretKind::Card]);
 }
