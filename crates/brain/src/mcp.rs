@@ -87,6 +87,7 @@ pub fn hand_over(
     }
     let exe = install.join(update::exe_name());
     if !exe.is_file() {
+        crate::setup_window::installer_first(dirs);
         eprintln!(
             "brain is not installed on this computer; {}, then run brain setup",
             brain_platform::service::HOW_TO_INSTALL

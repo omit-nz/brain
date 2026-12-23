@@ -16,7 +16,8 @@ const STILL_OPEN: &str = "is still open on their screen";
 const NO: &str = "They did not set brain up, and nothing was written";
 
 /// A stand-in for the windows: it notes each text shown, answers the setup window `setup` and the
-/// counts window `counts` (0 a yes, 1 a no), and with `hold` waits for `release` to be there.
+/// counts window, or any other, `counts` (0 a yes, 1 a no), and with `hold` waits for `release`
+/// to be there before it answers any window.
 struct Windows {
     path: String,
     dir: tempfile::TempDir,
@@ -33,7 +34,7 @@ impl Windows {
         };
         let script = format!(
             "#!/bin/sh\nprintf '%s\\n---\\n' \"$2\" >> '{d}/shown'\n\
-             if [ \"$3\" = 'Set up brain' ]; then {wait}\nexit {setup}; fi\nexit {counts}\n"
+             {wait}\nif [ \"$3\" = 'Set up brain' ]; then exit {setup}; fi\nexit {counts}\n"
         );
         let path = dir.path().join("window");
         fs::write(&path, script).unwrap();
@@ -360,4 +361,96 @@ fn a_person_who_asked_is_not_asked_auto_or_guided() {
     let mut m = Mcp::start(&h);
     assert_eq!(m.init["result"]["instructions"], crate::mcp::INSTRUCTIONS);
     assert_eq!(m.text("due", json!({})).0, crate::mcp::OFFER);
+}
+
+impl Windows {
+    /// The extension's own copy started with no brain installed, as Claude Desktop starts it.
+    fn extension(&self, h: &Home) -> std::process::Child {
+        let open = self.dir.path().join("open");
+        h.command()
+            .args(["mcp", "--door", "claude-desktop", "--hand-over"])
+            .env("BRAIN_TEST_DIALOG", &self.path)
+            .env("BRAIN_OPEN", open)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    fn extension_exits(&self, h: &Home) {
+        let out = self.extension(h).wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            out.stdout.is_empty(),
+            "standard output is the protocol's alone"
+        );
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            said.contains("brain is not installed on this computer"),
+            "{said}"
+        );
+    }
+}
+
+const INSTALLER_FIRST: &str =
+    "brain itself is not on this Mac yet. Open brain.pkg first, then open this file again.";
+
+#[test]
+fn an_extension_without_brain_says_to_open_the_installer() {
+    let h = Home::new();
+    let w = Windows::new(0, 0, false);
+    w.extension_exits(&h);
+    assert_eq!(w.shown(), [INSTALLER_FIRST]);
+    assert_eq!(w.opened().trim(), "https://brain.omit.nz/setup");
+}
+
+#[test]
+fn a_no_opens_nothing() {
+    let h = Home::new();
+    let before = everything(&h);
+    let w = Windows::new(0, 1, false);
+    w.extension_exits(&h);
+    assert_eq!(w.shown(), [INSTALLER_FIRST]);
+    assert_eq!(w.opened(), "");
+    assert_eq!(everything(&h), before, "nothing in brain's own folders");
+}
+
+#[test]
+fn it_asks_once_however_often_it_is_started() {
+    let h = Home::new();
+    let w = Windows::new(0, 1, true);
+    let first = w.extension(&h);
+    let started = Instant::now();
+    while w.shown().is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Started again while the window is open: no second window, and it exits as before.
+    let mut again = w.extension(&h);
+    let started = Instant::now();
+    while again.try_wait().unwrap().is_none() && started.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let waited = again.try_wait().unwrap().is_none();
+    w.release();
+    assert!(!waited, "a second start waited on a second window");
+    assert_eq!(again.wait().unwrap().code(), Some(1));
+    assert_eq!(w.shown().len(), 1);
+    assert_eq!(first.wait_with_output().unwrap().status.code(), Some(1));
+    // Started again after the answer: none for a day.
+    for _ in 0..3 {
+        w.extension_exits(&h);
+    }
+    assert_eq!(w.shown().len(), 1);
+
+    // Where no window can open, it exits as before.
+    let h = Home::new();
+    let out = h
+        .command()
+        .args(["mcp", "--door", "claude-desktop", "--hand-over"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
 }

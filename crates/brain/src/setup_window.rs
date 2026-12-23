@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::Lock;
+use brain_platform::fs::{Lock, Privacy, write_atomic};
 
 use crate::config::Config;
 
@@ -92,9 +92,52 @@ fn chosen(dirs: &Dirs) -> anyhow::Result<(String, PathBuf, bool)> {
     Ok((name, crate::setup::default_folder(&home)?, true))
 }
 
-fn window_lock(dirs: &Dirs) -> PathBuf {
+/// A file of this brain's in the temporary folder, so a window writes nothing in brain's own.
+fn temp_file(dirs: &Dirs, name: &str) -> PathBuf {
     let of = BuildHasherDefault::<DefaultHasher>::default().hash_one(&dirs.data);
-    std::env::temp_dir().join(format!("brain-setup-window-{of:016x}.lock"))
+    std::env::temp_dir().join(format!("brain-{name}-{of:016x}"))
+}
+
+fn window_lock(dirs: &Dirs) -> PathBuf {
+    temp_file(dirs, "setup-window.lock")
+}
+
+/// Fixed, like `READY`: the page these people came from, which names the file to open.
+const SETUP_PAGE: &str = "https://brain.omit.nz/setup";
+
+/// The extension opened before brain.pkg: one window says to open it first. Claude Desktop starts
+/// the extension's server at each start and again after it exits, so it is held to once: none
+/// while one is open, and none for a day after one was answered.
+pub fn installer_first(dirs: &Dirs) {
+    if !dialog::can_ask() {
+        return;
+    }
+    let Ok(Some(_held)) = Lock::try_acquire(&temp_file(dirs, "installer-window.lock")) else {
+        return;
+    };
+    let asked = temp_file(dirs, "installer-window-asked");
+    let day = Duration::from_secs(24 * 60 * 60);
+    let recent = std::fs::metadata(&asked)
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|ago| ago < day));
+    if recent {
+        return;
+    }
+    let answer = dialog::ask(&Ask::Confirm {
+        title: TITLE,
+        text: "brain itself is not on this Mac yet. Open brain.pkg first, then open this file \
+               again.",
+        yes: "Get brain.pkg",
+    });
+    // Written before the lock goes, so a server started meanwhile opens none either.
+    let name = asked
+        .file_name()
+        .map(Path::new)
+        .unwrap_or(Path::new("asked"));
+    let _ = write_atomic(&std::env::temp_dir(), name, b"", Privacy::Private);
+    if matches!(answer, Ok(Answer::Yes)) {
+        open_page(SETUP_PAGE);
+    }
 }
 
 fn ask_and_set_up(name: &str, folder: &Path, new: bool) -> String {
@@ -139,7 +182,7 @@ fn ask_and_set_up(name: &str, folder: &Path, new: bool) -> String {
     }
     let (daemon, index) = settled();
     if daemon && index {
-        open_ready();
+        open_page(READY);
         return format!(
             "brain is set up for {name}, with its notes at {folder}, and its daemon and first \
              index are running. {counted} Tell them in one sentence that brain is ready and they \
@@ -190,15 +233,15 @@ fn settled() -> (bool, bool) {
     }
 }
 
-/// Opens the ready page; one that does not open changes nothing. A debug build runs the program
-/// `BRAIN_OPEN` names instead, so no test opens a browser.
-fn open_ready() {
+/// Opens `page`, a fixed address; one that does not open changes nothing. A debug build runs the
+/// program `BRAIN_OPEN` names instead, so no test opens a browser.
+fn open_page(page: &str) {
     let instead = cfg!(debug_assertions)
         .then(|| std::env::var_os("BRAIN_OPEN"))
         .flatten();
     let program = instead.unwrap_or_else(|| "/usr/bin/open".into());
     let _ = Command::new(program)
-        .arg(READY)
+        .arg(page)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
