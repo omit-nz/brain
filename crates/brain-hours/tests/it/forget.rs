@@ -217,3 +217,16 @@ fn a_cut_keeps_the_later_part_of_a_client_still_listed() {
     forget(&h, at(625), at(635)).unwrap();
     assert_eq!(minutes(&h, "b"), 25);
 }
+
+/// Two spans over the same time, of one source and written together: the sweep picks between
+/// them by key, so a cut that names a later part leaves the same one standing after the range.
+#[test]
+fn a_cut_leaves_the_winner_of_two_spans_written_together() {
+    let (_, h) = hours();
+    h.put_span(&span("k:1", 0, 100, Some("a"), Source::Rules))
+        .unwrap();
+    h.put_span(&span("k:2", 50, 100, Some("b"), Source::Rules))
+        .unwrap();
+    forget(&h, monday() + 40 * MIN, monday() + 60 * MIN).unwrap();
+    assert_eq!((minutes(&h, "a"), minutes(&h, "b")), (40, 40));
+}

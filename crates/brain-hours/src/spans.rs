@@ -430,7 +430,8 @@ impl Hours {
         let mut stmt = self.conn.prepare(
             "SELECT start_ms, end_ms, client_id, out, source, written_at_ms, first_client, app_type
              FROM hour_spans
-             WHERE end_ms > ?1 AND start_ms < ?2",
+             WHERE end_ms > ?1 AND start_ms < ?2
+             ORDER BY key",
         )?;
         let covers: Vec<Cover> = stmt
             .query_map([start, end], |r| {
