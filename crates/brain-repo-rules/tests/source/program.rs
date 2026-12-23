@@ -157,6 +157,10 @@ fn every_reader_of_the_binary_path_uses_program() {
         in_tests("// #[cfg(test)] mod tests;\nmod tests;\n"),
         caught_in_tests
     );
+    assert_eq!(
+        in_tests("#[cfg(test)]\n// the cases\nmod tests;\n"),
+        Vec::<String>::new()
+    );
     let file = "crates/brain-platform/src/screen/windows.rs";
     let top = "crates/brain-platform/src/tests.rs";
     let lib = "crates/brain-platform/src/lib.rs";
@@ -181,6 +185,10 @@ fn every_reader_of_the_binary_path_uses_program() {
     assert_eq!(
         declared(&[(main, gated), (lib, "mod tests;\n")], top),
         [format!("{top}: current_exe")]
+    );
+    assert_eq!(
+        declared(&[(main, "#[cfg(test)]\nmod lib;\n")], lib),
+        [format!("{lib}: current_exe")]
     );
     assert_eq!(
         caught(RUNTIME_RS, "std::env::current_exe()"),
