@@ -61,6 +61,10 @@ expect 1 "a candidate whose status fails fails" no_status
 expect 1 "a candidate that reads the folder anew fails" anew
 grep -q "did not keep the release's record" "$work/out" || { echo "FAIL: the new record is not said"; failures=1; }
 expect 1 "a candidate that loses the note fails" forgets
+candidate staged "[ -f \"\$BRAIN_HOME/data/models/bge-small-en-v1.5/tokenizer.json\" ] || exit 1; echo '$ok'" true "$kept"
+mkdir -p "$work/models/bge-small-en-v1.5"
+: >"$work/models/bge-small-en-v1.5/tokenizer.json"
+LL_MODELS_DIR="$work/models" expect 0 "a staged model is in the home before the candidate runs" staged
 
 [ "$failures" = 0 ] && echo "upgrade-check.test.sh: ok"
 exit "$failures"
