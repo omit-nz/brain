@@ -566,6 +566,7 @@ fn order(name: &str) -> (&str, u64) {
     }
 }
 
+#[derive(Clone)]
 pub struct Message {
     pub id: String,
     pub room: String,
@@ -606,6 +607,7 @@ impl Message {
     }
 }
 
+#[derive(Clone)]
 pub struct Post {
     pub file: String,
     pub rel: String,

@@ -959,49 +959,44 @@ pub(crate) fn poll_follows(
             files: Vec::new(),
             asked: Vec::new(),
         };
-        // The lines of a page that fit after `bytes` of others, the files and asks of the posts
-        // taken, own ones among them, and whether any wait past the page with room for more. Each
-        // post is fenced afresh with those before it, since one left out marks nothing.
-        let page = |page: &room::Page, bytes: usize| {
-            let (mut said, mut lines) = (Vec::new(), Vec::new());
-            let (mut files, mut asked) = (Vec::new(), Vec::new());
-            let mut full = false;
-            for p in &page.posts {
-                if !own(p, reader) {
-                    said.push(p);
-                    let next = said_as(&said);
-                    let size = bytes + next.iter().map(String::len).sum::<usize>();
-                    if (bytes > 0 || said.len() > 1) && size > max_bytes {
-                        full = true;
-                        break;
-                    }
-                    lines = next;
-                }
-                files.push(p.file.clone());
-                asked.extend(slips::asked_of(p, reader));
-            }
-            (lines, files, asked, !full && page.more > 0)
-        };
+        // The posts taken, own ones among them, and the lines of the others. All are fenced afresh
+        // with each page, so a mark stands for what is said together and for nothing left out.
+        let (mut taken, mut lines) = (Vec::<Post>::new(), Vec::new());
+        let page = |page: &room::Page| (page.posts.clone(), page.more);
         let mut read =
             room::read_new_stamped(vault, data, name, reader, clock.now(), stamp, wanted, |p| {
-                (page(p, bytes), 0)
+                (page(p), 0)
             });
         loop {
-            let Ok((lines, files, asked, more)) = read else {
-                break;
-            };
-            bytes += lines.iter().map(String::len).sum::<usize>();
-            said.extend(lines);
-            now.files.extend(files);
-            now.asked.extend(asked);
-            if !more {
+            let Ok((posts, more)) = read else { break };
+            taken.extend(posts);
+            let all = taken.len();
+            // The whole first, then one post fewer at a time until it fits.
+            loop {
+                let others: Vec<&Post> = taken.iter().filter(|p| !own(p, reader)).collect();
+                lines = said_as(&others);
+                let size = bytes + lines.iter().map(String::len).sum::<usize>();
+                let first = bytes == 0 && lines.len() == 1;
+                if size <= max_bytes || first || lines.is_empty() {
+                    break;
+                }
+                taken.pop();
+            }
+            if taken.len() < all || more == 0 {
                 break;
             }
             // More than a page of posts: the rest are peeked at, apart from those taken so far.
-            let taken: std::collections::HashSet<_> = now.files.iter().cloned().collect();
-            read = room::peek_new(vault, data, name, reader, |f| taken.contains(f), wanted)
-                .map(|p| page(&p, bytes));
+            let files: std::collections::HashSet<_> = taken.iter().map(|p| &*p.file).collect();
+            read = room::peek_new(vault, data, name, reader, |f| files.contains(f), wanted)
+                .map(|p| page(&p));
         }
+        bytes += lines.iter().map(String::len).sum::<usize>();
+        said.extend(lines);
+        now.asked = taken
+            .iter()
+            .filter_map(|p| slips::asked_of(p, reader))
+            .collect();
+        now.files = taken.into_iter().map(|p| p.file).collect();
         heard.push(now);
     }
     (said, heard)
@@ -1144,40 +1139,77 @@ mod tests {
         assert_eq!(left, ["two", "three"]);
     }
 
-    /// What a hook says marks a post only when the one that replaced it is said too.
-    #[test]
-    fn a_hook_marks_a_post_only_beside_the_one_that_replaced_it() {
+    /// What a hook says, in `max_bytes`, of a room with `posts`: each its file and its text.
+    fn hooked(posts: &[(String, String)], max_bytes: usize) -> Vec<String> {
         let dir = tempfile::tempdir().unwrap();
         let vault = Vault::open(dir.path()).unwrap();
         let data = tempfile::tempdir().unwrap();
         create_dir_private(&dir.path().join("rooms/r")).unwrap();
-        for (n, author, more, body) in [
-            (1, "ana", "", "one".to_string()),
-            (2, "ana", "", "x".repeat(1_000)),
-            (3, "bo", "supersedes: p1\n", "two".to_string()),
-        ] {
-            let post = format!(
-                "---\nid: p{n}\nauthor: {author}\nposted: 2026-11-26T12:0{n}:00Z\ntitle: t\n{more}---\n{body}\n"
-            );
-            let at = format!("rooms/r/20261126T120{n}00Z-t.md");
-            write_atomic(dir.path(), Path::new(&at), post.as_bytes(), Privacy::Normal).unwrap();
+        for (file, text) in posts {
+            let at = Path::new("rooms/r").join(file);
+            write_atomic(dir.path(), &at, text.as_bytes(), Privacy::Normal).unwrap();
         }
-        let said = |reader: &str, max_bytes: usize| {
-            let mark = room::reader_file("r", reader, "watch");
-            write_atomic(data.path(), &mark, b"m", Privacy::Private).unwrap();
-            let follow = crate::push::Follow::Room {
-                room: "r".into(),
-                reader: reader.into(),
-                named: false,
-            };
-            poll_follows(&vault, data.path(), &SystemClock, &[follow], "m", max_bytes).0
+        let mark = room::reader_file("r", "cy", "watch");
+        write_atomic(data.path(), &mark, b"m", Privacy::Private).unwrap();
+        let follow = crate::push::Follow::Room {
+            room: "r".into(),
+            reader: "cy".into(),
+            named: false,
         };
-        let all = said("cy", 9_000);
+        poll_follows(&vault, data.path(), &SystemClock, &[follow], "m", max_bytes).0
+    }
+
+    /// Post `n` of a minute, with `keys` in its frontmatter.
+    fn nth(n: usize, keys: &str, body: &str) -> (String, String) {
+        (
+            format!("20261126T1200{n:02}Z-t.md"),
+            format!(
+                "---\n{keys}author: ana\nposted: 2026-11-26T12:00:{n:02}Z\ntitle: t\n---\n{body}\n"
+            ),
+        )
+    }
+
+    /// What a hook says marks a post only when the one that replaced it is said too.
+    #[test]
+    fn a_hook_marks_a_post_only_beside_the_one_that_replaced_it() {
+        let posts = [
+            nth(1, "id: p1\n", "one"),
+            nth(2, "id: p2\n", &"x".repeat(1_000)),
+            nth(3, "id: p3\nsupersedes: p1\n", "two"),
+        ];
+        let all = hooked(&posts, 9_000);
         assert_eq!(all.len(), 3);
         assert!(all[0].contains(" overtaken_by=\"p3\""), "{}", all[0]);
-        let cut = said("cy", 500);
+        let cut = hooked(&posts, 500);
         assert_eq!(cut.len(), 1);
         assert!(!cut[0].contains("overtaken_by"), "{}", cut[0]);
+    }
+
+    #[test]
+    fn a_hook_marks_a_post_replaced_on_a_later_page() {
+        let last = room::PAGE + 5;
+        let mut posts: Vec<_> = (1..last)
+            .map(|n| nth(n, &format!("id: p{n}\n"), "words"))
+            .collect();
+        posts.push(nth(last, "id: new\nsupersedes: p1\n", "words"));
+        let all = hooked(&posts, 100_000);
+        assert_eq!(all.len(), last);
+        assert!(all[0].contains(" overtaken_by=\"new\""), "{}", all[0]);
+        assert_eq!(all.concat().matches("overtaken_by").count(), 1);
+    }
+
+    /// The first two alone are longer than all three, whose mark is a short id and not a path.
+    #[test]
+    fn a_hook_says_all_that_fits_together() {
+        let (_, second) = nth(2, "supersedes: p1\n", "two");
+        let posts = [
+            nth(1, "id: p1\n", "one"),
+            (format!("20261126T120002Z-{}.md", "&".repeat(120)), second),
+            nth(3, "id: p3\nsupersedes: p1\n", "three"),
+        ];
+        let all = hooked(&posts, 700);
+        assert_eq!(all.len(), 3, "{all:?}");
+        assert!(hooked(&posts[..2], 700).len() == 1);
     }
 
     fn follow_for(room: &str, reader: &str) -> Follow {

@@ -385,18 +385,17 @@ pub fn fence_posts(posts: &[&Post]) -> Vec<String> {
 }
 
 /// The most posts of `len` that fit in `room` bytes, a line each, fenced: `take` gives the ones to
-/// show when `n` are. One is given however long. Each number is fenced afresh, since what is left
-/// out marks nothing; the bytes that fit keep that short.
+/// show when `n` are. One is given however long. All are tried first, then one fewer at a time,
+/// each number fenced afresh, since what is left out marks nothing.
 fn fence_within<'a>(len: usize, room: usize, take: impl Fn(usize) -> &'a [Post]) -> Vec<String> {
-    let mut fits = Vec::new();
-    for n in 1..=len {
-        let next = fence_posts(&take(n).iter().collect::<Vec<_>>());
-        if n > 1 && next.iter().map(|f| 1 + f.len()).sum::<usize>() > room {
-            break;
+    let mut n = len;
+    loop {
+        let fenced = fence_posts(&take(n).iter().collect::<Vec<_>>());
+        if n <= 1 || fenced.iter().map(|f| 1 + f.len()).sum::<usize>() <= room {
+            return fenced;
         }
-        fits = next;
+        n -= 1;
     }
-    fits
 }
 
 /// A room post, fenced and escaped as a note is, and marked as overtaken by the post `by` names;
@@ -2283,6 +2282,32 @@ mod tests {
         assert_eq!(undeleted(gone), PathBuf::from("/usr/local/bin/brain"));
         let here = PathBuf::from("/usr/local/bin/brain");
         assert_eq!(undeleted(here.clone()), here);
+    }
+
+    /// The first two alone are longer than all three, whose mark is a short id and not a path.
+    #[test]
+    fn a_reply_holds_all_that_fits_together() {
+        let dir = tempfile::tempdir().unwrap();
+        create_dir_private(&dir.path().join("rooms/r")).unwrap();
+        for (file, keys) in [
+            ("20261126T120001Z-a.md".to_string(), "id: p1"),
+            (
+                format!("20261126T120002Z-{}.md", "&".repeat(120)),
+                "supersedes: p1",
+            ),
+            (
+                "20261126T120003Z-c.md".to_string(),
+                "id: p3\nsupersedes: p1",
+            ),
+        ] {
+            let text = format!("---\n{keys}\nposted: 2026-11-26T12:00:00Z\n---\nwords\n");
+            let at = Path::new("rooms/r").join(file);
+            write_atomic(dir.path(), &at, text.as_bytes(), Privacy::Normal).unwrap();
+        }
+        let vault = Vault::open(dir.path()).unwrap();
+        let page = room::read_last(&vault, "r", 3).unwrap();
+        let fits = |len: usize| fence_within(len, 700, |n| &page.posts[..n]).len();
+        assert_eq!((fits(2), fits(3)), (1, 3));
     }
 
     /// Only a path can outgrow the cap, and macOS cannot make one that long, so this is built here.

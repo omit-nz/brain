@@ -2031,8 +2031,12 @@ fn a_post_with_no_id_is_named_by_its_path() {
     put_plan(&h, 26, 0, "one", &format!("id: {ONE}\n"));
     put_plan(&h, 26, 1, "two", &format!("supersedes: {ONE}\n"));
     let shown = room(&h, T, &["read"]);
-    let mark = "  one\n  overtaken by rooms/squads/20261126T120100Z-two.md\n";
-    assert!(shown.contains(mark), "{shown}");
+    let path = "rooms/squads/20261126T120100Z-two.md";
+    let mark = format!("  one\n  overtaken by {path}\n");
+    assert!(shown.contains(&mark), "{shown}");
+    let own = format!("  ana [unstamped]  [path {path}]  two\n");
+    assert!(shown.contains(&own), "{shown}");
+    assert_eq!(shown.matches("[path ").count(), 1, "{shown}");
 }
 
 /// Ordinary posts, one written by hand, as `room read` and `room_read` have always given them.
