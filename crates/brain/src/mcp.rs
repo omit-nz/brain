@@ -826,8 +826,9 @@ fn notes_reply(page: &notes::Page, limit: Option<u32>, notice: Option<String>) -
             attrs.push_str(&overtaken(by));
         }
         let line = format!("<note{attrs} />");
+        // A line too long to fit leaves its own note out, never the ones after it.
         if bytes + line.len() + 1 > REPLY_BYTES - reserve {
-            break;
+            continue;
         }
         bytes += line.len() + 1;
         out.push(line);
@@ -2350,6 +2351,28 @@ mod tests {
             let said = notes_reply(&page, Some(NOTES_MOST), notice);
             assert!(said.len() <= REPLY_BYTES, "{long}: {}", said.len());
         }
+    }
+
+    #[test]
+    fn a_note_too_long_for_the_list_does_not_hide_the_rest() {
+        let note = |path: String| brain_index::Listed {
+            note: uuid::Uuid::nil(),
+            path,
+            title: "t".into(),
+            said: None,
+            first_seen: jiff::civil::date(2026, 12, 1),
+            hash: [0; 32],
+            overtaken_by: None,
+        };
+        let page = notes::Page {
+            notes: vec![note("&".repeat(REPLY_BYTES)), note("next.md".into())],
+            more: false,
+            unchecked: 0,
+            by_day: false,
+        };
+        let said = notes_reply(&page, None, None);
+        assert!(said.contains("path=\"next.md\""), "{said}");
+        assert!(said.ends_with(notes::MORE_THAN_THE_TOOL_NAMES), "{said}");
     }
 
     /// Linux can only be made to say this by replacing a running binary, so the name is built here.
