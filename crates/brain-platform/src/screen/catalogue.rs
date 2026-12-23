@@ -98,7 +98,7 @@ impl AppKind {
 
 /// One app and its ids: the macOS bundle id, the Windows executable or app user model id,
 /// and the Linux desktop id (without `.desktop`) or `WM_CLASS`. An id ending in `*` is a
-/// vendor's family: every id that starts with what comes before it.
+/// family: every id that starts with what comes before it.
 struct App {
     kind: AppKind,
     mac: &'static [&'static str],
@@ -127,21 +127,26 @@ use AppKind::{Editor, Finance, Health, Mail, Other, Password, PersonalChat, Syst
 
 #[rustfmt::skip]
 const APPS: &[App] = &[
-    app(CHROMIUM, &["com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.canary"],
+    app(CHROMIUM, &["com.google.Chrome", "com.google.Chrome.*"],
         &["chrome.exe"], &["google-chrome", "com.google.Chrome"]),
-    app(CHROMIUM, &["org.chromium.Chromium"], &[],
+    app(CHROMIUM, &["org.chromium.Chromium", "org.chromium.Chromium.*"], &[],
         &["chromium", "chromium-browser", "org.chromium.Chromium"]),
-    app(CHROMIUM, &["com.microsoft.edgemac"], &["msedge.exe"],
+    app(CHROMIUM, &["com.microsoft.edgemac", "com.microsoft.edgemac.*"], &["msedge.exe"],
         &["microsoft-edge", "com.microsoft.Edge"]),
-    app(CHROMIUM, &["com.brave.Browser"], &["brave.exe"], &["brave-browser", "com.brave.Browser"]),
+    app(CHROMIUM, &["com.brave.Browser", "com.brave.Browser.*"], &["brave.exe"],
+        &["brave-browser", "com.brave.Browser"]),
     app(CHROMIUM, &["company.thebrowser.Browser", "company.thebrowser.dia"], &["Arc.exe"], &[]),
-    app(CHROMIUM, &["com.operasoftware.Opera"], &["opera.exe"], &["opera", "com.opera.Opera"]),
-    app(CHROMIUM, &["com.vivaldi.Vivaldi"], &["vivaldi.exe"],
+    app(CHROMIUM, &["com.operasoftware.Opera*"], &["opera.exe"], &["opera", "com.opera.Opera"]),
+    app(CHROMIUM, &["com.vivaldi.Vivaldi", "com.vivaldi.Vivaldi.*"], &["vivaldi.exe"],
         &["vivaldi-stable", "com.vivaldi.Vivaldi"]),
-    app(BROWSER, &["com.apple.Safari", "com.kagi.kagimacOS", "com.duckduckgo.macos.browser"], &[],
-        &["org.gnome.Epiphany"]),
-    app(BROWSER, &["org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition"], &["firefox.exe"],
-        &["firefox", "firefox-esr", "org.mozilla.firefox"]),
+    app(BROWSER,
+        &["com.apple.Safari", "com.apple.SafariTechnologyPreview", "com.kagi.kagimacOS",
+          "com.duckduckgo.macos.browser"],
+        &[], &["org.gnome.Epiphany"]),
+    app(BROWSER,
+        &["org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly",
+          "org.torproject.torbrowser"],
+        &["firefox.exe"], &["firefox", "firefox-esr", "org.mozilla.firefox"]),
     app(BROWSER, &["app.zen-browser.zen"], &["zen.exe"], &["zen", "app.zen_browser.zen"]),
 
     app(Editor, &["com.microsoft.VSCode"], &["Code.exe"], &["code", "com.visualstudio.code"]),

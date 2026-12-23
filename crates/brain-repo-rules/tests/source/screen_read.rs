@@ -73,9 +73,16 @@ const READS: &[&str] = &[
     "screencapture",
     "kAXStringForRangeParameterizedAttribute",
     "kAXAttributedStringForRangeParameterizedAttribute",
-    // AppleScript runs a page's own script by this word, and a page's script reads its text.
-    "javascript",
 ];
+
+/// What the platform's screen code, which alone may run AppleScript, must not name either:
+/// AppleScript runs a page's own script by `javascript`, and a page's script reads its text;
+/// `text of` and `source of` a document are a Safari page's text and markup.
+const PLATFORM_READS: &[&str] = &["javascript", "text of", "source of"];
+
+/// What `brain-screen` must not name either: the ways to run AppleScript, which it leaves to
+/// the platform. It names `javascript:` addresses to drop them, so that word is free there.
+const SCREEN_READS: &[&str] = &["osascript", "NSAppleScript"];
 
 /// Whether `text` holds `name` as a whole identifier, not as part of a longer one.
 fn names(text: &str, name: &str) -> bool {
@@ -92,7 +99,12 @@ fn screen_reads(sources: &[Source]) -> Vec<String> {
         }
         // The `windows` crate spells a namespace in lower case and with `::`.
         let text = s.text.replace("::", ".").to_ascii_lowercase();
-        for name in READS {
+        let own = if s.path.starts_with(DIRS[0]) {
+            PLATFORM_READS
+        } else {
+            SCREEN_READS
+        };
+        for name in READS.iter().chain(own) {
             if names(&text, &name.to_ascii_lowercase()) {
                 out.push(format!("{}: {name}", s.path));
             }
@@ -112,6 +124,14 @@ fn no_screen_code_reads_text_or_pixels() {
             let planted = src("any", &format!("{dir}planted.rs"), &format!("x({name});"));
             assert_eq!(screen_reads(&[planted]).len(), 1, "{dir} {name}");
         }
+    }
+    for name in PLATFORM_READS {
+        let planted = src(
+            "any",
+            &format!("{}planted.rs", DIRS[0]),
+            &format!("x({name});"),
+        );
+        assert_eq!(screen_reads(&[planted]).len(), 1, "{name}");
     }
     for harmless in [
         "ContextPattern",
@@ -254,6 +274,8 @@ fn mac_reads_of_text_or_pixels_are_caught() {
         "let name = CFString::from_static_str(kAXStringForRangeParameterizedAttribute);",
         "let name = CFString::from_static_str(kAXAttributedStringForRangeParameterizedAttribute);",
         "self.ask(id, \"execute front window's active tab javascript \\\"document.title\\\"\")",
+        "tell(\"com.apple.Safari\", \"get text of front document\")",
+        "tell(\"com.apple.Safari\", \"get source of front document\")",
     ] {
         let planted = src(
             "brain-platform",
@@ -277,5 +299,41 @@ fn mac_reads_of_text_or_pixels_are_caught() {
             harmless,
         );
         assert_eq!(screen_reads(&[planted]), Vec::<String>::new(), "{harmless}");
+    }
+}
+
+#[test]
+fn a_javascript_address_is_named_freely_outside_the_platform() {
+    // The redaction drops a `javascript:` address by its scheme, and runs no script.
+    let scrub = src(
+        "brain-screen",
+        "crates/brain-screen/src/scrub/url.rs",
+        "for scheme in [\"data:\", \"javascript:\"] {",
+    );
+    assert_eq!(screen_reads(&[scrub]), Vec::<String>::new());
+    // The platform's screen code speaks AppleScript, where the word runs a page's script.
+    let platform = src(
+        "brain-platform",
+        "crates/brain-platform/src/screen/mac/x.rs",
+        "for scheme in [\"data:\", \"javascript:\"] {",
+    );
+    assert_eq!(screen_reads(&[platform]).len(), 1);
+}
+
+#[test]
+fn brain_screen_runs_no_applescript() {
+    let path = "crates/brain-screen/src/capture.rs";
+    for (name, line) in [
+        (
+            "osascript",
+            r#"Command::new("osascript").args(["-e", "tell front window's active tab to execute javascript \"document.body.innerText\""])"#,
+        ),
+        (
+            "NSAppleScript",
+            "let script = NSAppleScript::initWithSource(NSAppleScript::alloc(), &said);",
+        ),
+    ] {
+        let planted = src("brain-screen", path, line);
+        assert_eq!(screen_reads(&[planted]), [format!("{path}: {name}")]);
     }
 }
