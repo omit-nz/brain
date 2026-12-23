@@ -581,3 +581,51 @@ fn a_delete_owes_its_placing_again_once_the_segments_commit() {
     assert_eq!(w.hours.setting("screen_placed_by").unwrap(), None);
     assert_eq!(w.hours.setting("screen_placing").unwrap(), None);
 }
+
+/// A delete that owes a placing, whose second owe after the segments commit fails, as when
+/// another writer holds the hours past the wait: today's copy is cut all the same, and the
+/// delete says it failed.
+#[test]
+fn a_delete_cuts_the_copies_though_owing_again_fails() {
+    let w = World::new();
+    w.closed(
+        seg("test.notes", "Moonbeam", "", monday()),
+        10,
+        Signals::default(),
+    );
+    w.store
+        .open_segment(&seg("test.other", "inbox", "", monday() + 2 * MIN))
+        .unwrap();
+    let copy = w.copy();
+    // A mark is let go only while none is held, so the first owe passes and the second fails.
+    Connection::open(w.dirs.data.join(files::BRAIN))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER held BEFORE DELETE ON settings WHEN OLD.key = 'screen_placed_by'
+             BEGIN SELECT RAISE(ABORT, 'the hours are held'); END;",
+        )
+        .unwrap();
+    let calls = Cell::new(0);
+    let signals = |_| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 {
+            anyhow::bail!("the turns cannot be read");
+        }
+        w.hours
+            .set_setting("screen_placed_by", Some("a run begun meanwhile"))?;
+        Ok(Signals::default())
+    };
+    let to = ToHours {
+        signals: &signals,
+        ..forget_to(&w.hours)
+    };
+    let gone = w
+        .store
+        .forget(monday() + 5 * MIN, monday() + 15 * MIN, &to, now());
+    assert!(gone.is_err());
+    assert_eq!(
+        w.ends(),
+        [Some(monday() + 5 * MIN), Some(monday() + 5 * MIN)]
+    );
+    assert_eq!(minutes(&copy), [(0, 5)]);
+}

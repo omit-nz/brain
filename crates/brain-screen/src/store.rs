@@ -301,13 +301,16 @@ impl Store {
             Ok(owed)
         })?;
         tx.commit()?;
-        if owed {
-            // Again: a run begun since the hours committed read the segments as they were, an
-            // open one not yet closed, and would mark done a placing that missed it.
-            hours::owe(to.hours)?;
-        }
-        // The copies only once both changes have committed, so a failure before leaves them be.
+        // Again, in one change: a run begun since the hours committed read the segments as they
+        // were, an open one not yet closed, and would mark done a placing that missed it.
+        let again = match owed {
+            true => to.hours.transaction(|| hours::owe(to.hours)),
+            false => Ok(()),
+        };
+        // The copies only once both changes have committed, so a failure before leaves them be,
+        // and whether owing again failed or not, so no copy keeps time the record let go.
         to.hours.forget_in_copies(ms.0, ms.1, now_ms)?;
+        again?;
         Ok(gone)
     }
 
