@@ -853,3 +853,42 @@ fn a_folder_where_the_request_goes_is_cleared_and_the_next_request_asks() {
     until("the window to open", || shown(&h).len() == 1, || d.stderr());
     assert_eq!(may_record(&h), DENY);
 }
+
+/// Opens the fence window, makes another window due with `due`, and holds that the other, whose
+/// text starts with `text`, opens only once the fence window is answered.
+#[cfg(unix)]
+fn waits_for_the_fence_window(h: &Home, text: &str, due: impl FnOnce(&Home)) {
+    let (answer, stub) = held_window(h);
+    let d = asking_with(h, &stub, &[("BRAIN_TEST_FOLLOW_EVERY_MS", "100")]);
+    assert!(piped(h, &[("BRAIN_TEST_DIALOG", &stub)]).status.success());
+    until("the window to open", || shown(h).len() == 1, || d.stderr());
+    due(h);
+    a_while();
+    assert_eq!(shown(h).len(), 1, "a window opened over the fence window");
+    fs::write(&answer, "").unwrap();
+    until("the other window", || shown(h).len() == 2, || d.stderr());
+    let other = &shown(h)[1];
+    assert!(other.starts_with(&format!("run|brain|{text}")), "{other}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_memory_trim_question_while_the_fence_window_is_open_waits_for_it() {
+    let claude = super::memory_trim::Claude::new(200);
+    let projects = claude.projects.path().to_str().unwrap();
+    waits_for_the_fence_window(&lost(), "Claude Code only loads", |h| {
+        h.run(&["memory", "follow", projects]);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn an_hours_question_while_the_fence_window_is_open_waits_for_it() {
+    let h = lost();
+    h.run(&["clients"]);
+    waits_for_the_fence_window(
+        &h,
+        "Let brain keep track",
+        super::clients::window::name_a_capture,
+    );
+}
