@@ -823,7 +823,10 @@ struct RoomPostArgs {
     at: Option<String>,
     /// The id of an earlier post in this room that this one replaces: room_read and room_new
     /// then show that post with overtaken_by.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "calls::counted_if_given"
+    )]
     replaces: Option<String>,
 }
 
