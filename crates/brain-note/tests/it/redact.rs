@@ -798,6 +798,7 @@ fn a_port_or_a_slot_in_an_address_is_no_password() {
         "postgres://user:<password>@localhost/db",
         "postgres://user:{{password}}@localhost/db",
         r#"{"cors":["http://localhost:3000"],"owner":"me@example.com"}"#,
+        r#"fetch("http://localhost:3000");import("@scope/pkg")"#,
     ] {
         assert_eq!(redact(text), None, "{text}");
         // Storage still leaves it out, as it did before there was a guard.
@@ -828,6 +829,9 @@ fn a_port_or_a_slot_in_an_address_is_no_password() {
         "2024\"x",
         "123456\",x",
         "pw3000\",x",
+        "123456\")x",
+        "pw3000\")x",
+        "2024\"x)",
     ] {
         stopped(password);
     }
@@ -891,6 +895,39 @@ fn a_key_header_with_no_key_after_it_passes() {
         cat(&["Bear", "er YOUR_ACCESS_TOKEN_HERE"]),
     ] {
         assert_eq!(found(&text).kinds, [SecretKind::Token], "{text}");
+    }
+}
+
+/// The first lines of a public test key, behind `//` with no space, and no END line.
+#[test]
+fn a_key_commented_with_slashes_and_cut_short_is_stopped() {
+    let begin = format!("-----BEGIN {} KEY-----", "PRIVATE");
+    let lines = [
+        "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj",
+        "MzEfYyjiWA4R4BCqzqDrmrYkM0GFsiDRoGXqDGVU2MMnAKoXdQn6D2R3s1NqhQ3p",
+    ];
+    for (lead, mark, end) in [
+        ("", "//", "\n"),
+        ("//", "//", "\n"),
+        ("    //", "    //", "\n"),
+        ("\t//", "\t//", "\r\n"),
+        ("> //", "> //", "\n"),
+    ] {
+        let body: String = lines
+            .iter()
+            .map(|line| format!("{end}{mark}{line}"))
+            .collect();
+        let got = redact(&format!("{lead}{begin}{body}")).map(|found| found.clean);
+        assert_eq!(got, Some(format!("{lead}{GONE}")), "{lead:?} {end:?}");
+    }
+    // A path from the root stays one: after one slash, or after two that do not start a line.
+    let path = "Users/someone/dev/brain/crates/AppleDoubleHandling/SessionParser";
+    for text in [
+        format!("`{begin}` is in\n/{path}"),
+        format!("`{begin}` is in\n    /{path}"),
+        format!("`{begin}` is at file:///{path}"),
+    ] {
+        assert_eq!(redact(&text), None, "{text}");
     }
 }
 

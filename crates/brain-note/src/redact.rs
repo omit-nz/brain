@@ -102,7 +102,7 @@ fn hit(span: Range<usize>, kind: SecretKind) -> Hit {
 /// slot to fill.
 static NO_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
     let slot = r"\$\{[A-Za-z_][\w.-]*\}|<[A-Za-z_][\w.-]*>|\{\{[^{}]*\}\}";
-    let pattern = format!(r#"^(?:[0-9]{{1,5}}["'][,}}\]]|(?:{slot})$)"#);
+    let pattern = format!(r#"^(?:[0-9]{{1,5}}["'][,}}\])]|(?:{slot})$)"#);
     Regex::new(&pattern).expect("no password pattern")
 });
 
@@ -116,9 +116,12 @@ static KEY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
 /// and the first line of a key that is not encrypted holds one and never starts with `/`.
 fn holds_key_text(shape: &str) -> bool {
     KEY_TEXT.find_iter(shape).any(|found| {
-        let run = found.as_str();
-        // JSON may write `/` as `\/`, which is inside a key and starts no path.
-        let from_root = run.starts_with('/') && !shape[..found.start()].ends_with('\\');
+        let (run, before) = (found.as_str(), &shape[..found.start()]);
+        // `//` that opens a line comments a key out, and JSON may write `/` as `\/`, which is
+        // inside a key: neither starts a path.
+        let opens_line = before.trim_end_matches([' ', '\t', '>']).ends_with('\n');
+        let commented = run.starts_with("//") && opens_line;
+        let from_root = run.starts_with('/') && !commented && !before.ends_with('\\');
         !from_root && run.bytes().any(|b| b.is_ascii_uppercase())
     })
 }
