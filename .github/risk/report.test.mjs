@@ -162,6 +162,14 @@ Test.test('a file name cannot add lines to the report', t => {
   assert.equal(r.report(base, head).stdout.trim().split('\n').length, 2)
 })
 
+Test.test('a file name cannot give the runner a command', t => {
+  const r = repo(t)
+  const base = r.commit()
+  r.write('crates/brain-seal/##[error]planted', 'x\n')
+  const head = r.commit()
+  assert.doesNotMatch(r.report(base, head).stdout, /##\[/)
+})
+
 Test.test('a file name cannot close its code span', t => {
   const r = repo(t)
   r.write('test/secret`<!--.test.ts', 'a\nb\n')

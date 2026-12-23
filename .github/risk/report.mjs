@@ -57,8 +57,9 @@ async function main([base, head]) {
       `the report could not be made: ${typeof error?.message === 'string' ? error.message.split('\n')[0] : 'not an Error'}`,
     ],
   }))
-  // A path is the PR author's text: it must not start a line of its own, or be read as Markdown in the summary.
-  const lines = result.reasons.map(r => `- \`${r.replace(/[\x00-\x1f`]/g, '?')}\``)
+  // A path is the PR author's text: it must not start a line of its own, be read as Markdown in the summary, or be
+  // taken by the runner as a command (it looks for "##[" anywhere in a line).
+  const lines = result.reasons.map(r => `- \`${r.replace(/[\x00-\x1f`]/g, '?').replaceAll('##[', '##?')}\``)
   const text = [`risk (report only): ${result.lane}`, ...lines, ''].join('\n')
   process.stdout.write(text)
   try {
