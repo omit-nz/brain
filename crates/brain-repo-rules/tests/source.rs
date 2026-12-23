@@ -1153,7 +1153,8 @@ const HTTP_CLIENTS: [&str; 9] = [
 /// or renamed, in its own manifest or the workspace's table. A client another dependency brings
 /// along (self_update's, in `brain`) is not read here. `hyper` or `hyper-util` with its defaults
 /// off and no client feature, asked for where it is listed, in the workspace's table or by a
-/// feature of the crate's own, is a server only (`brain remote`'s), so it is not a client.
+/// feature of the crate's own, is a server only (`brain remote`'s), so it is not a client. Under
+/// another name it is one: `hyper_clients` would not read what it reaches.
 fn http_clients(workspace: &toml::Table, manifests: &[(String, toml::Table)]) -> Vec<String> {
     /// Whether the feature `asked` of hyper or hyper-util turns a client on: `full` does too.
     fn client(asked: &str) -> bool {
@@ -1189,7 +1190,9 @@ fn http_clients(workspace: &toml::Table, manifests: &[(String, toml::Table)]) ->
                         let (of, feature) = f.split_once('/')?;
                         (of.trim_end_matches('?') == dep).then_some(feature)
                     });
+                    // Not renamed: the scan of the sources reads these two names alone.
                     let server_only = ["hyper", "hyper-util"].contains(&package)
+                        && package == dep
                         && defaults(declared) == Some(false)
                         && defaults(spec) != Some(true)
                         && !asked.chain(forwarded).any(client);
@@ -1258,6 +1261,15 @@ fn only_brain_lists_an_http_client() {
     let elsewhere = [manifest("brain-hours", servers)];
     assert_eq!(http_clients(&workspace, &elsewhere).len(), 3);
     for package in ["hyper", "hyper-util"] {
+        // Under another name its client side would pass the scan of the sources.
+        let renamed = format!(
+            "[dependencies]\nweb = {{ package = \"{package}\", version = \"1\", default-features = false, features = [\"server\"] }}"
+        );
+        assert_eq!(
+            http_clients(&workspace, &[manifest("brain", &renamed)]),
+            [format!("brain: lists the HTTP client {package}")],
+            "{renamed}"
+        );
         for asked in [
             "{ version = \"1\", features = [\"server\"] }",
             "{ version = \"1\", default-features = false, features = [\"server\", \"client\"] }",

@@ -286,6 +286,10 @@ fn the_address_says_where_to_sign_in_and_off_stops_it() {
         .unwrap();
     assert_eq!(server["issuer"], PUBLIC);
     assert_eq!(server["code_challenge_methods_supported"], json!(["S256"]));
+    let openid = s.get("/.well-known/openid-configuration");
+    assert_eq!(openid.headers()["cache-control"], "no-store");
+    assert_eq!(openid.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(openid.json::<Value>().unwrap(), server);
     assert_eq!(
         server["token_endpoint_auth_methods_supported"],
         json!(["none"])
@@ -1110,4 +1114,145 @@ fn a_sign_in_is_answered_with_the_screen_closed() {
     let ended = brain.wait().unwrap();
     assert_eq!(answered.unwrap().status(), 303);
     assert!(ended.success(), "{ended}");
+}
+
+/// The listener is this computer's alone: all of 127/8 is local on Linux, and only .1 is taken.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_listener_is_on_loopback_alone() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let other = TcpStream::connect(("127.0.0.2", s.port)).unwrap_err();
+    assert_eq!(other.kind(), std::io::ErrorKind::ConnectionRefused);
+}
+
+/// What the tunnel forwards to is said, a port the system picked included.
+#[test]
+fn the_port_brain_listens_on_is_said() {
+    let h = gardened();
+    let mut brain = h
+        .command()
+        .args(["remote", "on", "--url", PUBLIC, "--port", "0"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(brain.stdout.take().unwrap());
+    let (mut line, mut said) = (String::new(), String::new());
+    while !line.starts_with(READY) {
+        line.clear();
+        assert!(out.read_line(&mut line).unwrap() > 0, "{said}");
+        said.push_str(&line);
+    }
+    let at = said
+        .lines()
+        .find_map(|l| l.strip_prefix("It listens on http://127.0.0.1:"));
+    let port = at.and_then(|rest| rest.split_once(',')?.0.parse::<u16>().ok());
+    let answered = port.map(|port| {
+        let client = Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://127.0.0.1:{port}/.well-known/oauth-protected-resource");
+        client.get(url).send().unwrap().status()
+    });
+    h.run(&["remote", "off"]);
+    assert!(brain.wait().unwrap().success());
+    assert_eq!(answered.map(|s| s.as_u16()), Some(200), "{said}");
+}
+
+/// A stop left by a server that was killed, or by an `off` that gave up, is not the next one's.
+#[test]
+fn a_stop_left_behind_does_not_stop_the_next_on() {
+    let h = gardened();
+    let data = h.home.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("remote.stop"), "stop\n").unwrap();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    // Several of the server's looks for a stop.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(s.get("/.well-known/oauth-protected-resource").status(), 200);
+}
+
+/// HTTP/1.1 names the host in a header; one that does not is not taken on its request line's word.
+#[test]
+fn a_request_with_no_host_header_is_refused() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    for target in ["", "http://brain.example", "http://localhost"] {
+        let raw = format!(
+            "GET {target}/.well-known/oauth-protected-resource HTTP/1.1\r\nconnection: close\r\n\r\n"
+        );
+        let back = s.raw(&raw, Duration::from_secs(10));
+        assert!(back.starts_with("HTTP/1.1 403"), "{target}: {back}");
+    }
+}
+
+/// Ctrl-C, one of the two stops the command names, ends it in order.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_ends_it_and_says_so() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    // Answered once it serves, which is when it listens for the signal.
+    assert_eq!(s.get("/.well-known/oauth-protected-resource").status(), 200);
+    s.signal("INT");
+    s.wait_for("brain is no longer reachable remotely.");
+    assert!(s.child.wait().unwrap().success());
+}
+
+#[test]
+fn with_nothing_running_off_says_so_and_a_bare_remote_is_status() {
+    let h = gardened();
+    assert_eq!(
+        h.run(&["remote", "off"]).trim(),
+        "brain was not reachable remotely."
+    );
+    assert_eq!(
+        h.run(&["remote"]).trim(),
+        "brain is not reachable remotely."
+    );
+}
+
+/// A server that holds its lock and never lets go is not waited on for ever.
+#[test]
+fn off_gives_up_on_a_server_that_does_not_stop() {
+    let h = gardened();
+    let data = h.home.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let _held = brain_platform::fs::Lock::try_acquire(&data.join("remote.lock"))
+        .unwrap()
+        .unwrap();
+    let started = Instant::now();
+    let out = h.brain().args(["remote", "off"]).output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("did not stop within 10 seconds"), "{err}");
+    assert!(started.elapsed() >= Duration::from_secs(10));
+}
+
+#[test]
+fn a_body_that_is_cut_off_is_a_bad_request() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let back = s.raw(
+        "POST /elsewhere HTTP/1.1\r\nhost: 127.0.0.1\r\ntransfer-encoding: chunked\r\n\r\nnot-a-size\r\n",
+        Duration::from_secs(10),
+    );
+    assert!(back.starts_with("HTTP/1.1 400"), "{back}");
+    assert!(back.contains("the request was cut off"), "{back}");
+}
+
+#[test]
+fn a_port_that_is_taken_is_named() {
+    let h = gardened();
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port().to_string();
+    let out = h
+        .brain()
+        .args(["remote", "on", "--url", PUBLIC, "--port", &port])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains(&format!("listening on 127.0.0.1:{port}")),
+        "{err}"
+    );
 }
