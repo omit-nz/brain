@@ -36,8 +36,7 @@ impl Claude {
         self.dir.path().join("projects")
     }
 
-    /// A project's memory folder holding `index` as its `MEMORY.md`, and a note for each that it
-    /// links to beside it.
+    /// A project's memory folder holding `index` as its `MEMORY.md`.
     pub(crate) fn memory(&self, project: &str, index: &str) -> PathBuf {
         let dir = self
             .dir
@@ -47,12 +46,6 @@ impl Claude {
             .join("memory");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("MEMORY.md"), index).unwrap();
-        for link in index.split("](").skip(1) {
-            let name = link.split(')').next().unwrap();
-            if !name.contains('/') {
-                fs::write(dir.join(name), "words\n").unwrap();
-            }
-        }
         dir
     }
 }

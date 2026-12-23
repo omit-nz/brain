@@ -2890,9 +2890,9 @@ fn a_tagged_conversation_under_a_new_first_day_tags_the_note_of_the_old_one() {
     assert!(person(&h, &["search", SECRET]).contains("ai-history"));
 }
 
-/// The two briefs a tool may be given of the indexes of `folders`: a session's, and a first call's.
-fn briefs(folders: &[&Path]) -> [String; 2] {
-    let h = super::brief::brain(folders);
+/// The two briefs a tool may be given of `folder`'s index: a session's, and a first call's.
+fn briefs(folder: &Path) -> [String; 2] {
+    let h = super::brief::brain(&[folder]);
     let mut m = Mcp::through(&h, "antigravity", &[], &[]);
     [session_start(&h, None), search(&mut m, PLAIN)]
 }
@@ -2902,10 +2902,10 @@ fn briefs(folders: &[&Path]) -> [String; 2] {
 fn assert_left_out(folder: &Path, case: &str) {
     let index = folder.join("MEMORY.md");
     let line = format!(
-        "Memory index ({0}):\n{0} is left out: a memory beside it or one it points to says no-ai, or may.\n",
+        "Memory index ({0}):\n{0} is left out: a memory under its folder says no-ai, or may.\n",
         index.display()
     );
-    for brief in briefs(&[folder]) {
+    for brief in briefs(folder) {
         // JSON writes a line's end as two characters, and a backslash of a path as two.
         let brief = brief.replace("\\n", "\n").replace("\\\\", "\\");
         assert!(brief.contains(&line), "{case}: {brief}");
@@ -2918,10 +2918,17 @@ fn assert_left_out(folder: &Path, case: &str) {
 
 /// One memory under an index's folder that says `no-ai`, or that cannot be read to tell, and the
 /// whole index is out of the brief, which says so in one line that is the same for each: it names
-/// no memory, and gives no title, place or count. Where none does, the index is given whole.
+/// no memory, and gives no title, place or count. Where none does, the index is given whole,
+/// whatever it points to elsewhere.
 #[test]
 fn an_index_is_in_no_brief_while_a_memory_under_its_folder_says_no_ai() {
-    let index = format!("- [{SECRET}](quokkaheld.md): why\n- [b](ok.md): the peonyentry\n");
+    let away = tempfile::tempdir().unwrap();
+    let elsewhere = away.path().join("elsewhere.md");
+    fs::write(&elsewhere, "words #no-ai\n").unwrap();
+    let index = format!(
+        "- [{SECRET}](quokkaheld.md): why\n- [b](<{}>): the peonyentry\n- https://example.com\n",
+        elsewhere.display()
+    );
     let large = "words\n".repeat(400_000);
     for (name, text) in [
         ("quokkaheld.md", "---\ntags: [no-ai]\n---\nwords\n"),
@@ -2934,7 +2941,7 @@ fn an_index_is_in_no_brief_while_a_memory_under_its_folder_says_no_ai() {
         let claude = super::brief::Claude::new();
         let folder = claude.memory("-work", &index);
         fs::write(folder.join("ok.md"), "words\n").unwrap();
-        for brief in briefs(&[&folder]) {
+        for brief in briefs(&folder) {
             assert!(brief.contains("peonyentry"), "{name}: {brief}");
             assert!(brief.contains(SECRET), "{name}: {brief}");
         }
@@ -2945,17 +2952,22 @@ fn an_index_is_in_no_brief_while_a_memory_under_its_folder_says_no_ai() {
     }
 }
 
-/// A link under the folder to a tagged memory, or to a folder of one, leaves the index out, and so
-/// does one that leads back to itself. One to a place under the folder is no more than that place.
+/// A link in the folder that leads out of it, to a file or a folder of any name, leaves the index
+/// out, tagged or not, and so does one that leads nowhere or back to itself. One to a place under
+/// the folder is no more than that place.
 #[cfg(unix)]
 #[test]
-fn an_index_is_in_no_brief_while_a_link_under_its_folder_may_lead_to_no_ai() {
+fn an_index_is_in_no_brief_while_a_link_under_its_folder_leads_out_of_it() {
     use std::os::unix::fs::symlink;
     let away = tempfile::tempdir().unwrap();
     fs::create_dir(away.path().join("held")).unwrap();
     fs::write(away.path().join("held/quokkaheld.md"), "words #no-ai\n").unwrap();
+    fs::create_dir(away.path().join("open")).unwrap();
     for (name, to, held) in [
         ("shared", "held", true),
+        ("shared", "open", true),
+        ("quokkafile", "held/quokkaheld.md", true),
+        ("quokkagone", "nowhere", true),
         ("quokkalink.md", "held/quokkaheld.md", true),
         ("quokkagone.md", "nowhere.md", true),
         ("quokkaloop", "LOOP", true),
@@ -2972,7 +2984,7 @@ fn an_index_is_in_no_brief_while_a_link_under_its_folder_may_lead_to_no_ai() {
         if held {
             assert_left_out(&folder, name);
         } else {
-            for brief in briefs(&[&folder]) {
+            for brief in briefs(&folder) {
                 assert!(brief.contains("peonyentry"), "{name}: {brief}");
             }
         }
@@ -3007,227 +3019,6 @@ fn an_index_is_in_no_brief_while_its_folder_is_too_large_to_walk() {
     assert_left_out(&folder, "large");
 }
 
-/// A folder beside an index's own holding `held.md`, tagged, and `open.md`, and an index whose
-/// one entry says `entry`, with `AWAY` for that folder.
-fn pointing(entry: &str) -> (tempfile::TempDir, super::brief::Claude, std::path::PathBuf) {
-    let away = tempfile::tempdir().unwrap();
-    fs::write(away.path().join("held.md"), "words #no-ai\n").unwrap();
-    fs::write(away.path().join("open.md"), "words\n").unwrap();
-    let claude = super::brief::Claude::new();
-    let folder = claude.memory("-work", "");
-    fs::create_dir(folder.join("sub")).unwrap();
-    fs::write(
-        folder.join("sub/ok_1.md"),
-        "---\nname: ok-slug\n---\nwords\n",
-    )
-    .unwrap();
-    fs::write(folder.join("sub/my note.md"), "words\n").unwrap();
-    let entry = entry.replace("AWAY", away.path().to_str().unwrap());
-    let index = format!("- the peonyentry\n- {entry}\n");
-    fs::write(folder.join("MEMORY.md"), index).unwrap();
-    (away, claude, folder)
-}
-
-#[test]
-fn an_index_that_links_to_a_tagged_file_outside_its_folder_is_in_no_brief() {
-    let (_away, _claude, folder) = pointing("[x](AWAY/held.md)");
-    assert_left_out(&folder, "tagged");
-}
-
-#[test]
-fn an_index_that_links_to_an_untagged_file_outside_its_folder_is_in_no_brief() {
-    let (_away, _claude, folder) = pointing("[x](AWAY/open.md)");
-    assert_left_out(&folder, "untagged");
-}
-
-#[test]
-fn an_index_with_a_link_that_leads_nowhere_is_in_no_brief() {
-    let (_away, _claude, folder) = pointing("[x](nowhere.md)");
-    assert_left_out(&folder, "nowhere");
-}
-
-/// Those of `entries` that both briefs give when an index has them, each in an index of its own.
-fn given_whole<'a>(entries: &[&'a str]) -> Vec<&'a str> {
-    let mut given = Vec::new();
-    // A few to a brief, so that all of them fit in it.
-    for entries in entries.chunks(8) {
-        let folders: Vec<_> = entries.iter().map(|entry| pointing(entry)).collect();
-        let listed: Vec<_> = folders.iter().map(|(_, _, at)| at.as_path()).collect();
-        let briefs = briefs(&listed).map(|b| b.replace("\\n", "\n").replace("\\\\", "\\"));
-        for (entry, at) in entries.iter().zip(&listed) {
-            let index = at.join("MEMORY.md");
-            let head = format!("Memory index ({}):\n", index.display());
-            let whole = format!("{head}- the peonyentry\n");
-            let out = format!("{head}{} is left out", index.display());
-            let [session, first] = [0, 1].map(|n| {
-                let whole = briefs[n].contains(&whole);
-                assert!(whole != briefs[n].contains(&out), "{entry}: {}", briefs[n]);
-                whole
-            });
-            assert_eq!(session, first, "{entry}");
-            given.extend(session.then_some(*entry));
-        }
-    }
-    given
-}
-
-/// Each way an index points outside its folder, or may: a link of any form, an address, and a path
-/// to a note in plain words, whatever its last word names.
-#[test]
-fn an_index_that_points_outside_its_folder_in_any_way_is_in_no_brief() {
-    let given = given_whole(&[
-        "[x][s]\n\n[s]: AWAY/open.md",
-        "words\r\r[s]: AWAY/open.txt",
-        "1. [a\nlabel]: AWAY/open.txt",
-        "> [s]: AWAY/open.txt",
-        "[[quokkagone]]",
-        "[x](<AWAY/open.md> 'title')",
-        "[x](<#../quokka/diary notes.md>)",
-        "[../quokka/diary notes.md](#part)",
-        "https://example.com/a",
-        "HTTPS://EXAMPLE.COM/a",
-        "see www.example.com",
-        "see WWW.example.com",
-        "<file:/quokka/away>",
-        "<mailto:quokka@example.com>",
-        "see file:/quokka/away",
-        "see FILE:\\quokka",
-        "<a href='x'>x</a>",
-        "<A\nhref = 'AWAY'>x</A>",
-        "<img src = x>",
-        "<iframe src = \"x\">",
-        "<video poster=x>",
-        "<source srcset=x>",
-        "<form action=x>",
-        "<area href = x>",
-        "see AWAY/open.md",
-        "see **../quokka/open.md**, then",
-        "see ~/open.md",
-        "see ~/my notes/open.md",
-        "see ~/my open.md",
-        "see ..%2Fopen.md",
-        "see ../quokka/diary notes.md",
-        "see ../quokka/diary sub/ok_1.md",
-        "see /quokka/away/diary notes.md",
-        "see ./quokka/diary notes.md",
-        "see $HOME/other/client MEMORY.md",
-        "see %USERPROFILE%/other/client MEMORY.md",
-        "see ./../Second MEMORY.md",
-        "see sub/../../Second MEMORY.md",
-        "see sub/.. MEMORY.md",
-        "see ..\\other\\client MEMORY.md",
-        "see $HOME/other/client [x](sub/ok_1.md) MEMORY.md",
-        "DIARY=~/quokka/diary MEMORY.md",
-        "see @/quokka/away/diary MEMORY.md",
-        "see {/quokka/away/diary MEMORY.md",
-        "see “/quokka/away/diary MEMORY.md”",
-        "see ‘~/quokka/diary MEMORY.md’",
-        "see «../quokka/diary MEMORY.md»",
-        "see ~quokka/away/diary MEMORY.md",
-        "[~/quokka/diary.md](sub/ok_1.md)",
-        "see [the rest is in ../quokka/diary.md](sub/ok_1.md)",
-        "[x](sub/ok_1.md 'the rest is in ~/quokka/diary.md')",
-        "[../quokka/diary MEMORY.md](MEMORY.md)",
-        "[~/quokka/diary.md]: sub/ok_1.md",
-        "x\n\n[s]: sub/ok_1.md 'in ~/quokka/diary.md'",
-        "x\n\n[s]: sub/ok_1.md\n[s]: ../quokka/diary",
-        "![x](../quokka/diary.png)",
-        "[![x](../quokka/diary.png)](sub/ok_1.md)",
-        "[[ok_1|../quokka/diary.md]]",
-        "<a title=\"<\" href=\"../quokka/diary\">x</a>",
-        "<a title=\"<b>\" href=\"../quokka/diary\">x</a>",
-        "<img alt=\"<\" src=\"//quokka/away.png\">",
-        "see file:~/quokka/diary",
-        "see file:../quokka/diary",
-        "see file:%HOME%/quokka",
-        "see file:$HOME/quokka",
-    ]);
-    assert!(given.is_empty(), "{given:#?}");
-}
-
-/// What stays under the folder is no pointing outside, nor are words that only look like a path or
-/// an address, nor a link to a memory there, whatever is said before it or in it.
-#[test]
-fn an_index_that_points_only_under_its_folder_is_given_whole() {
-    let entries = [
-        "[x](sub/ok_1.md): words",
-        "[x](./sub/ok_1.md#part \"title\")",
-        "[x](sub/ok\\_1.md)",
-        "[x](<sub/my note.md>) and [y](sub/my%20note.md)",
-        "[x](#part) and [y](sub)",
-        "[[ok_1]]: words",
-        "[[ok-slug|words]] and [[sub/ok_1]]",
-        "see sub/ok_1.md.",
-        "see `CLAUDE.md` and/or 24/7, ~20 or /review",
-        "[ ] a task",
-        "in arr[0]: first",
-        "a folder at ../quokka/diary and /quokka/away",
-        "the /quokka/users route, see [ok](sub/ok_1.md)",
-        "in $HOME/bin, see [x](<sub/my note.md>)",
-        "in ~/bin, see [sub/ok_1.md](sub/ok_1.md)",
-        "in ~/bin, see [`ok_1.md`](sub/ok_1.md)",
-        "in ~/bin, see [OK_1.md](sub/ok_1.md)",
-        "in ~/bin, see [the ok_1.md notes](sub/ok_1.md)",
-        "in ~/bin, see [ok](sub/ok_1.md \"about ok_1.md\")",
-        "in ~/bin, see [ok](<sub/my note.md> 'about ok_1.md')",
-        "a profile: words, a file: words",
-        "cite findings as file:line, see [ok](sub/ok_1.md)",
-        "open with File::open, not read_to_string",
-        "return Result<io::Error> from readers",
-        "paths are `Option<std::path::PathBuf>`",
-        "a <b and <key> c",
-        "where n <max, set x = 3",
-        "keep n<max and set retries=3 -> done",
-        "fn all() -> impl Iterator<Item = u8>",
-        "impl Add<Output = Self> for Meters",
-        "bounded by Deref<Target = str>",
-        "<host:port>",
-        "<file:line>",
-        "handles ~req/s, see SETUP.md",
-        "at ~ms/call, see SETUP.md",
-        "[x][s] and ![y](sub/ok_1.md)\n\n[s]: sub/ok_1.md 'about ok_1.md'",
-        "in ~/bin, see [the ok_1.md notes][s]\n\n[s]: sub/ok_1.md",
-        "a <b>bold</b> word",
-    ];
-    assert_eq!(given_whole(&entries), entries);
-}
-
-/// A definition on the first line is one after a byte order mark too.
-#[test]
-fn an_index_that_points_outside_after_a_byte_order_mark_is_in_no_brief() {
-    let (_away, _claude, folder) = pointing("");
-    fs::write(folder.join("MEMORY.md"), "\u{feff}[s]: ../quokka/diary\n").unwrap();
-    assert_left_out(&folder, "mark");
-}
-
-/// Asserts that the index of a folder that holds the link `name` to `to`, in a folder beside it, is
-/// left out: what a link's own name says of it is not asked.
-#[cfg(unix)]
-fn assert_link_leaves_out(name: &str, to: &str) {
-    let (away, _claude, folder) = pointing("[x](sub/ok_1.md)");
-    fs::create_dir(away.path().join("open")).unwrap();
-    std::os::unix::fs::symlink(away.path().join(to), folder.join(name)).unwrap();
-    assert_left_out(&folder, name);
-}
-
-#[cfg(unix)]
-#[test]
-fn an_index_beside_a_link_to_nothing_is_in_no_brief() {
-    assert_link_leaves_out("quokkagone", "nowhere");
-}
-
-#[cfg(unix)]
-#[test]
-fn an_index_beside_a_link_to_a_file_outside_is_in_no_brief() {
-    assert_link_leaves_out("quokkafile", "held.md");
-}
-
-#[cfg(unix)]
-#[test]
-fn an_index_beside_a_link_to_a_folder_outside_is_in_no_brief() {
-    assert_link_leaves_out("quokkafolder", "open");
-}
-
 /// `text` as UTF-16 of either order, with its mark or without.
 fn utf16(text: &str, little: bool, mark: bool) -> Vec<u8> {
     let units = mark.then_some(0xfeff).into_iter();
@@ -3247,12 +3038,13 @@ fn an_index_is_in_no_brief_while_a_memory_is_in_another_encoding() {
     for (little, mark) in ENCODINGS {
         let case = format!("little {little}, mark {mark}");
         let bytes = utf16(&format!("The {SECRET}. #no-ai\n"), little, mark);
-        let (_away, _claude, folder) = pointing("[x](sub/ok_1.md)");
+        let claude = super::brief::Claude::new();
+        let folder = claude.memory("-work", "- the peonyentry\n");
         fs::write(folder.join("quokkaheld.md"), &bytes).unwrap();
         assert_left_out(&folder, &case);
         fs::remove_file(folder.join("quokkaheld.md")).unwrap();
         fs::write(folder.join("MEMORY.md"), &bytes).unwrap();
-        for brief in briefs(&[&folder]) {
+        for brief in briefs(&folder) {
             assert!(!brief.contains("MEMORY.md"), "{case}: {brief}");
         }
     }

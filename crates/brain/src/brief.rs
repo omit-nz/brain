@@ -2,9 +2,7 @@
 //! Claude Code is given it by its session start hook; a tool with no such hook, by the first call
 //! it makes of brain's MCP server. It judges nothing, so it is not a reflex and is not shadowed.
 
-use std::collections::BTreeSet;
 use std::io::ErrorKind;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use brain_index::Index;
@@ -12,12 +10,10 @@ use brain_index::floors::passed_over;
 use brain_index::sessions::project_name;
 use brain_index::store::{Door, Store, Updating};
 use brain_note::floor::{Caller, Floor, caller_satisfies, floors_enabled};
-use brain_note::norm::fold;
 use brain_note::rel_key;
 use brain_platform::fs::is_link;
 use brain_reflex::{Cx, Point, Standing};
 use jiff::civil::Date;
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -282,8 +278,7 @@ fn memory_floor(data: &Path, folder: &Path) -> Floor {
 /// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session, or it cannot
 /// be read or says `no-ai`, each said on stderr: a brief is for a model. An index speaks of the
 /// memories beside it, in words brain cannot tell apart, so where one of them says `no-ai`, or may,
-/// none of it is given, and the brief says that alone. So it is with an index that points outside
-/// its folder, where no file is read.
+/// none of it is given, and the brief says that alone.
 fn index_of(folder: &Path, hook: &Value) -> Option<String> {
     if loaded_already(folder, hook) {
         return None;
@@ -310,8 +305,8 @@ fn index_of(folder: &Path, hook: &Value) -> Option<String> {
             file.display()
         )),
         // One line for them all, which says nothing of which memory it is.
-        Ok(text) if speaks_of_no_ai(folder, &text).unwrap_or(true) => Some(format!(
-            "{} is left out: a memory beside it or one it points to says no-ai, or may.",
+        Ok(_) if may_say_no_ai(folder).unwrap_or(true) => Some(format!(
+            "{} is left out: a memory under its folder says no-ai, or may.",
             file.display()
         )),
         Ok(text) => Some(text),
@@ -322,17 +317,14 @@ fn index_of(folder: &Path, hook: &Value) -> Option<String> {
 /// The most files and folders looked at under one index's folder, since a session waits for them.
 const LOOKED_AT: usize = 20_000;
 
-/// Whether a memory under `folder` says `no-ai`, or may, those in hidden folders included; or a
-/// link there or its index `text` points outside it. An error is a folder that could not be looked
-/// at to its end.
-fn speaks_of_no_ai(folder: &Path, text: &str) -> anyhow::Result<bool> {
+/// Whether a memory under `folder` says `no-ai`, or may, those in hidden folders included, or a link
+/// there leads out of it. An error is a folder that could not be looked at to its end.
+fn may_say_no_ai(folder: &Path) -> anyhow::Result<bool> {
     let root = folder.canonicalize()?;
     let mut folders = vec![root.clone()];
-    let mut seen = BTreeSet::new();
-    let mut memories = Vec::new();
     let mut looked = 0;
     while let Some(at) = folders.pop() {
-        for entry in std::fs::read_dir(&at)? {
+        for entry in std::fs::read_dir(at)? {
             looked += 1;
             anyhow::ensure!(looked <= LOOKED_AT, "too many files to look at");
             let path = entry?.path();
@@ -353,184 +345,13 @@ fn speaks_of_no_ai(folder: &Path, text: &str) -> anyhow::Result<bool> {
             if path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+                && brain_index::file_tagged(&path)
             {
-                if brain_index::file_tagged(&path) {
-                    return Ok(true);
-                }
-                memories.push(path);
+                return Ok(true);
             }
         }
-        seen.insert(at);
     }
-    Ok(points_outside(folder, text, &seen, &memories))
-}
-
-/// `text` with each of `spans` as spaces, its lines where they were.
-fn without(text: &str, spans: &[Range<usize>]) -> String {
-    let mut left = text.as_bytes().to_vec();
-    for at in spans.iter().cloned().flatten() {
-        if left[at] != b'\n' {
-            left[at] = b' ';
-        }
-    }
-    String::from_utf8_lossy(&left).into_owned()
-}
-
-/// The most times one label may be defined in an index and each definition be read.
-const DEFINED: usize = 10;
-
-/// Whether the index `text` of `folder` points at anything but what is in the folders `seen`, or
-/// may: by a link of any form, an address, or a path to a note in its words. No file it leads to
-/// is read. What is in doubt is outside.
-fn points_outside(
-    folder: &Path,
-    text: &str,
-    seen: &BTreeSet<PathBuf>,
-    memories: &[PathBuf],
-) -> bool {
-    let text = text.trim_start_matches('\u{feff}').replace('\r', "\n");
-    let inside = |target: &str| {
-        let target = target.split('#').next().unwrap_or_default();
-        let at = folder.join(target.replace("%20", " "));
-        let known = |at: &Path| at.canonicalize().is_ok_and(|at| seen.contains(&at));
-        known(&at) || at.is_file() && at.parent().is_some_and(known)
-    };
-    let named = |name: &str| {
-        let name = fold(name.trim());
-        memories.iter().any(|memory| {
-            memory
-                .file_stem()
-                .is_some_and(|stem| fold(&stem.to_string_lossy()) == name)
-                || std::fs::read_to_string(memory).is_ok_and(|text| {
-                    let fm = brain_note::Split::parse(&text).fm.ok().flatten();
-                    fm.and_then(|fm| fm.words("name"))
-                        .is_some_and(|own| fold(&own) == name)
-                })
-        })
-    };
-    // What links say, each part a line of its own: it ends no path in the words around them.
-    let mut said = String::new();
-    let part = |target: &str| {
-        target
-            .split_once('#')
-            .map_or("", |(_, part)| part)
-            .to_string()
-    };
-
-    // The parser gives a label's first definition alone, so each is taken out to find the next.
-    let mut words = text.clone();
-    for round in 0.. {
-        let parser = Parser::new_ext(&words, Options::ENABLE_WIKILINKS);
-        let mut spans = Vec::new();
-        for (label, def) in parser.reference_definitions().iter() {
-            if round == DEFINED || !inside(&def.dest) {
-                return true;
-            }
-            let title = def.title.as_deref().unwrap_or_default();
-            said.extend([&part(&def.dest), "\n", label, "\n", title, "\n"]);
-            spans.push(def.span.clone());
-        }
-        if spans.is_empty() {
-            break;
-        }
-        words = without(&words, &spans);
-    }
-
-    let (mut spans, mut depth) = (Vec::new(), 0);
-    for (event, at) in Parser::new_ext(&text, Options::ENABLE_WIKILINKS).into_offset_iter() {
-        match event {
-            Event::Start(
-                Tag::Link {
-                    link_type,
-                    dest_url: to,
-                    title,
-                    ..
-                }
-                | Tag::Image {
-                    link_type,
-                    dest_url: to,
-                    title,
-                    ..
-                },
-            ) => {
-                depth += 1;
-                let out = match link_type {
-                    // Its words are looked at below, where `<file:line>` is no address.
-                    LinkType::Autolink | LinkType::Email => {
-                        to.to_ascii_lowercase().starts_with("mailto:")
-                    }
-                    LinkType::WikiLink { .. } => {
-                        let name = to.split('#').next().unwrap_or_default();
-                        !named(name) && !inside(&format!("{name}.md")) && !inside(name)
-                    }
-                    _ => !inside(&to),
-                };
-                if out {
-                    return true;
-                }
-                if !matches!(link_type, LinkType::Autolink | LinkType::Email) {
-                    said.extend([&part(&to), "\n", &title, "\n"]);
-                    spans.push(at);
-                }
-            }
-            Event::End(TagEnd::Link | TagEnd::Image) => {
-                depth -= 1;
-                said.push('\n');
-            }
-            Event::Html(html) | Event::InlineHtml(html) if html.contains('=') => return true,
-            Event::Text(text) | Event::Code(text) if depth > 0 => said.push_str(&text),
-            Event::SoftBreak | Event::HardBreak if depth > 0 => said.push('\n'),
-            _ => {}
-        }
-    }
-    let words = without(&words, &spans).replace("\\_", "_");
-    words
-        .lines()
-        .chain(said.lines())
-        .any(|line| leads_out(line, inside))
-}
-
-/// Whether `line`, words with no link in them, holds an address or a path to a note that is not
-/// `inside`.
-fn leads_out(line: &str, inside: impl Fn(&str) -> bool) -> bool {
-    let lower = line.to_lowercase();
-    let file = |(_, rest): (&str, &str)| rest.starts_with(['/', '\\', '~', '.', '%', '$']);
-    if lower.contains("://")
-        || lower.contains("www.")
-        || lower
-            .match_indices("file:")
-            .any(|(at, _)| file(lower.split_at(at + 5)))
-    {
-        return true;
-    }
-    // A path may have spaces in it, and then a later word is its end: `away` once one that leads
-    // out has begun, `rooted` once one has that may stay under the folder.
-    let (mut away, mut rooted) = (false, false);
-    line.split(|c: char| c.is_whitespace() || "()[]<>\"'`|,;:*=".contains(c))
-        .any(|word| {
-            // No path begins with any other mark.
-            let starts = |c: char| c.is_alphanumeric() || "/\\~.$%".contains(c);
-            let whole = word.trim_start_matches(|c| !starts(c));
-            let whole = whole.trim_start_matches("~~");
-            let word = whole.trim_end_matches(['.', '_', '~']);
-            let path = word.contains(['/', '\\', '%']);
-            let note = word.to_ascii_lowercase().contains(".md");
-            if away && note || note && (path || rooted) && !inside(word) {
-                return true;
-            }
-            let whole = whole.replace('\\', "/");
-            let parts: Vec<_> = whole.split('/').collect();
-            // One part after a root or a name is `/review` or `~req/s`, which are no paths.
-            let out = match whole.chars().next() {
-                Some('$' | '%') => parts.len() > 1,
-                Some('/') => parts.len() > 2,
-                Some('~') => parts[0] == "~" && parts.len() > 1 || parts.len() > 2,
-                _ => false,
-            };
-            away |= !note && (out || parts.len() > 1 && parts.contains(&".."));
-            rooted |= path && word.starts_with(['/', '.']);
-            false
-        })
+    Ok(false)
 }
 
 /// Whether `folder` is the memory Claude Code keeps for this session's project, which sits beside
