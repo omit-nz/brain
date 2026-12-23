@@ -771,7 +771,8 @@ fn brackets_hold_an_ipv6_address_or_the_url_goes() {
     for (url, want) in [
         ("postgres://[admin:hunter2]/app", "[SECRET]"),
         ("postgres://[admin:pa ss]/x", "[SECRET]"),
-        ("postgres://[user:hunter2]/@db/app", "postgres://db/app"),
+        // A bracket before the `/` reads as a host, so the address goes whole.
+        ("postgres://[user:hunter2]/@db/app", "[SECRET]"),
         ("http://[::1]:/x", "[SECRET]"),
     ] {
         assert_eq!(scrub_url(url), want, "{url}");

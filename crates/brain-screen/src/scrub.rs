@@ -8,8 +8,8 @@ use std::cmp::Reverse;
 use std::ops::Range;
 
 use codes::codes;
-use url::find_urls;
 pub use url::scrub_url;
+use url::{blank_from, find_urls};
 
 const SECRET: &str = "[SECRET]";
 const CARD: &str = "[CARD]";
@@ -70,7 +70,8 @@ pub fn scrub_title(s: &str) -> String {
     for url in &urls {
         // Blanked with a byte that is neither a space nor a word, so a value that was an address
         // still ends where the address did.
-        blanked.replace_range(url.clone(), &BLANK.to_string().repeat(url.len()));
+        let from = blank_from(s, url);
+        blanked.replace_range(from..url.end, &BLANK.to_string().repeat(url.end - from));
     }
     // The title is scanned as it is too: a key's armour holds a space, so no address holds it,
     // and a token glued to an address is split by the blanking.
