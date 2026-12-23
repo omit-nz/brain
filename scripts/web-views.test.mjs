@@ -1,8 +1,11 @@
 // session.js under Node's own test runner, with fetch, the page and sessionStorage replaced.
-import { test } from "node:test";
+import { test as nodeTest } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+
+// Every test has a deadline: one waiting on an answer that is not coming fails, never hangs.
+const test = (name, fn) => nodeTest(name, { timeout: 5000 }, fn);
 
 const SOURCE = readFileSync(new URL("../crates/brain/web/session.js", import.meta.url), "utf8");
 const CODE = "a".repeat(64);
@@ -296,7 +299,9 @@ function heldOld() {
         ? json(200, { token: TOKEN, proof: PROOF })
         : json(200, { token: NEWER, proof: NEWER_PROOF });
     }
-    if (bearer({ options }) === "Bearer " + TOKEN) {
+    // Only the first request on the old token is held; any later one is answered at once, so a
+    // secret sent on it is seen rather than waited for.
+    if (bearer({ options }) === "Bearer " + TOKEN && !out.answer) {
       return new Promise((done) => { out.answer = (status, body) => done(json(status, body)); });
     }
     if (path === "/alive") return json(200, { proof: NEWER_PROOF });
@@ -342,4 +347,48 @@ test("session_js_an_old_proof_does_not_end_the_newer_session_or_send", async () 
     assert.ok(!t.page.asked.some((r) => r.path === "/api/secret"), `a secret went at ${status}`);
     await t.liveOnNewer();
   }
+});
+
+test("session_js_a_page_stopped_while_a_send_proves_itself_sends_nothing", async () => {
+  // The send's /alive is held; a second request on the same session answers 401, or cannot
+  // connect, and stops the page; then /alive answers with the right proof.
+  for (const second of ["401", "no connection"]) {
+    let answerAlive;
+    const page = tab("#c=" + CODE, (path) => {
+      if (path === "/session") return json(200, { token: TOKEN, proof: PROOF });
+      if (path === "/alive") {
+        return new Promise((done) => { answerAlive = () => done(json(200, { proof: PROOF })); });
+      }
+      if (path === "/api/other") {
+        if (second === "401") return json(401, {});
+        throw new TypeError("failed to fetch");
+      }
+      return json(200, {});
+    });
+    assert.equal(await page.brainSession.ready, true);
+    const sent = page.brainSession.send("/api/secret", { method: "POST", body: "key" });
+    await settle();
+    assert.equal(await page.brainSession.request("/api/other"), null);
+    assert.deepEqual(said(page), [STOPPED], second);
+    answerAlive();
+    assert.equal(await sent, null, second);
+    assert.ok(!page.asked.some((r) => r.path === "/api/secret"), `a secret went after ${second}`);
+  }
+});
+
+test("session_js_a_code_pasted_into_a_page_that_stopped_brings_it_to_life", async () => {
+  const page = tab("#c=" + CODE, (path) => {
+    if (path === "/session") return json(200, { token: TOKEN, proof: PROOF });
+    if (path === "/api/other") return json(401, {});
+    return json(200, {});
+  });
+  assert.equal(await page.brainSession.ready, true);
+  assert.equal(await page.brainSession.request("/api/other"), null);
+  assert.deepEqual(said(page), [STOPPED]);
+  page.location.hash = "#c=" + "b".repeat(64);
+  page.heard.hashchange();
+  assert.equal(await page.brainSession.ready, true);
+  assert.deepEqual(said(page), []);
+  const answer = await page.brainSession.request("/api/status");
+  assert.ok(answer && answer.ok);
 });

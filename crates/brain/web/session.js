@@ -16,8 +16,9 @@ const brainSession = (() => {
   // Set once the session has ended: a token storage would not let go of is not used again.
   let ended = false;
   // Which call of `start` is the latest. A session is the start it came from, with its token and
-  // its proof, taken together once per call: an answer for it may keep a session or end one only
-  // while it is still the latest start's. One rule for `start`, `request` and `proven`.
+  // its proof, taken together once per call: an answer for it may keep a session, end one or send
+  // anything only while it is still the latest start's. One rule for `start`, `request` and
+  // `proven`. Ending a session moves `latest` on, so no answer still out for it does any of that.
   let latest = 0;
 
   function still(n) {
@@ -49,6 +50,7 @@ const brainSession = (() => {
   // the page and still says why.
   function stop(line) {
     ended = true;
+    latest += 1;
     for (const field of document.querySelectorAll("input, textarea")) {
       field.value = "";
     }
