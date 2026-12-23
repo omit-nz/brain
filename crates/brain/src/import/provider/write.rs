@@ -170,11 +170,17 @@ fn tag_left_parts(root: &Path, notes: &[Rendered], out: &mut Outcome) -> anyhow:
     Ok(())
 }
 
-/// Whether the file `name` is a part of the conversation whose first part is `<stem>.md`.
+/// Whether the file `name` is a part of the conversation whose first part is `<stem>.md`, or was
+/// under another day: a stem is the conversation's first day and the hash of its id, and the day
+/// moves when an export no longer holds its oldest turns.
 fn is_part_of(name: &str, stem: &str) -> bool {
-    let Some(rest) = name.strip_prefix(stem) else {
+    let Some((day, rest)) = (stem.rsplit_once('-')).and_then(|(_, id)| name.split_once(id)) else {
         return false;
     };
+    let dated = |day: &str| day == "undated" || day.parse::<jiff::civil::Date>().is_ok();
+    if !day.strip_suffix('-').is_some_and(dated) {
+        return false;
+    }
     let Some(rest) = rest.strip_suffix(".md") else {
         return false;
     };

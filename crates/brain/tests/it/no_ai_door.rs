@@ -2860,3 +2860,61 @@ fn an_index_left_out_for_its_tag_is_said_to_be() {
         assert!(told.contains(folder.to_str().unwrap()), "{told}");
     }
 }
+
+/// Pasted memory that says `no-ai` in frontmatter of its own, or an export's, makes a note that
+/// says it: no model finds it or is told of it.
+#[test]
+fn a_memory_tagged_in_its_own_frontmatter_makes_a_tagged_note() {
+    let words = format!("---\ntags: [no-ai]\n---\nthe {SECRET}\n");
+    for exported in [false, true] {
+        let src = tempfile::tempdir().unwrap();
+        let from = src.path().to_str().unwrap().to_string();
+        let pasted = src.path().join("memory.md");
+        let args = if exported {
+            let memory = json!([{"conversations_memory": words}]);
+            fs::write(src.path().join("memories.json"), memory.to_string()).unwrap();
+            fs::write(src.path().join("conversations.json"), "[]").unwrap();
+            vec!["import", "claude", &from]
+        } else {
+            fs::write(&pasted, format!("\n{words}")).unwrap();
+            vec!["import", "claude", "--memory", pasted.to_str().unwrap()]
+        };
+        let h = released();
+        let told = said(&piped(&h, None, &args));
+        assert!(told.contains("0 new"), "{exported}: {told}");
+        let told = said(&piped(&h, None, &["search", SECRET, "--json"]));
+        assert!(!told.contains("ai-history"), "{exported}: {told}");
+        assert!(person(&h, &["search", SECRET]).contains("ai-history"));
+    }
+}
+
+/// A conversation's file is named by its first day, which moves when an export no longer holds its
+/// oldest turns: the note written under the older day is that conversation's all the same.
+#[test]
+fn a_tagged_conversation_under_a_new_first_day_tags_the_note_of_the_old_one() {
+    let src = tempfile::tempdir().unwrap();
+    let export = src.path().join("My Activity.json");
+    let turn = |day: u8, words: &str| {
+        let url = "https://gemini.google.com/app/abc";
+        json!({
+            "header": "Gemini Apps", "title": format!("Prompted {words}"),
+            "time": format!("2026-01-0{day}T00:00:00.000Z"), "products": ["Gemini Apps"],
+            "details": [{"name": url, "url": url}],
+        })
+    };
+    let args = ["import", "gemini", export.to_str().unwrap()];
+    let h = released();
+    let first = json!([turn(2, "the kiln"), turn(1, &format!("the {SECRET}"))]);
+    fs::write(&export, first.to_string()).unwrap();
+    person(&h, &args);
+    assert!(said(&piped(&h, None, &["search", SECRET, "--json"])).contains("ai-history"));
+    fs::write(
+        &export,
+        json!([turn(3, "stop #no-ai"), turn(2, "the kiln")]).to_string(),
+    )
+    .unwrap();
+    person(&h, &args);
+    let told = said(&piped(&h, None, &["search", SECRET, "--json"]));
+    assert!(!told.contains("ai-history"), "{told}");
+    assert!(person(&h, &["search", SECRET]).contains("ai-history"));
+}
