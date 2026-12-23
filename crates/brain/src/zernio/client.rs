@@ -333,8 +333,10 @@ impl<'a> Client<'a> {
                 d.get("quotaExhausted")?
                     .as_bool()?
                     .then(|| match d.get("resetsAt") {
-                        Some(Value::String(s)) => redact(s, self.key),
-                        Some(Value::Null) | None => "an unknown time".to_string(),
+                        Some(Value::String(s)) if !s.trim().is_empty() => redact(s, self.key),
+                        Some(Value::String(_) | Value::Null) | None => {
+                            "an unknown time".to_string()
+                        }
                         Some(other) => redact(&other.to_string(), self.key),
                     })
             });

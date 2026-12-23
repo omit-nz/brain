@@ -362,3 +362,42 @@ fn a_post_that_did_not_go_out_is_placed_by_its_slot() {
         p.rows
     );
 }
+
+#[test]
+fn a_username_of_spaces_or_with_a_space_before_its_at_is_read_trimmed() {
+    let account = |username: &str| -> super::types::Account {
+        serde_json::from_value(serde_json::json!({
+            "_id": "acc_ig", "platform": "instagram",
+            "username": username, "displayName": "Garden Notes"
+        }))
+        .unwrap()
+    };
+    assert_eq!(account("   ").name(), "Garden Notes");
+    assert_eq!(account(" @name").name(), "@name");
+    assert_eq!(account("@ name ").name(), "@name");
+    assert_eq!(account(" @ ").name(), "Garden Notes");
+}
+
+#[test]
+fn an_empty_post_id_hides_no_native_post() {
+    // A booked post with no id, and a native post that names no platform id: neither is an id.
+    let t = booked(
+        r#"{"_id":"","content":"Booked","status":"published","scheduledFor":"2026-12-16T09:00:00.000Z",
+            "platforms":[{"platform":"instagram","status":"published","accountId":"acc_ig"}]}"#,
+    )
+    .on_v2("/accounts/acc_ig/external-posts?limit=100", 200, &native(""));
+    assert_eq!(native_rows(&t), ["n7"]);
+}
+
+#[test]
+fn a_reset_time_that_is_empty_or_spaces_is_an_unknown_time() {
+    for at in [r#""""#, r#""   ""#] {
+        let quota = format!(r#"{{"details":{{"quotaExhausted":true,"resetsAt":{at}}}}}"#);
+        let p = run(&Fake::default().on("/accounts", 429, &quota), &chosen());
+        assert_eq!(
+            p.lines,
+            ["Zernio's quota is used up; try again after an unknown time."],
+            "{at}"
+        );
+    }
+}

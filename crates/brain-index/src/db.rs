@@ -133,10 +133,24 @@ fn open_file(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
 
 /// `result`, an open of `path`, its error naming the file and the system's last error.
 fn opened(result: rusqlite::Result<Connection>, path: &Path) -> anyhow::Result<Connection> {
-    // A failed open leaves no connection to ask, so this is the thread's last error. Closing the
-    // failed handle, or a look by `gone`, may have made a later one: a hint, not SQLite's word.
-    let system = std::io::Error::last_os_error().raw_os_error();
+    let system = last_error();
+    opened_with(result, path, system)
+}
+
+/// `opened`, with the system's error as it was taken right after the open.
+fn opened_with(
+    result: rusqlite::Result<Connection>,
+    path: &Path,
+    system: Option<i32>,
+) -> anyhow::Result<Connection> {
     result.map_err(|e| failed(e.into(), "opening", path, system))
+}
+
+/// The thread's last system error. A failed open leaves no connection to ask, so this is the one
+/// to take, at once: closing the failed handle may have made a later one, so it is a hint, not
+/// SQLite's word.
+fn last_error() -> Option<i32> {
+    std::io::Error::last_os_error().raw_os_error()
 }
 
 /// `result`, what `call` gave on `conn`, its error naming the call, the database at `path` and
@@ -162,8 +176,10 @@ fn failed(e: anyhow::Error, call: &str, path: &Path, system: Option<i32>) -> any
     let code = e
         .downcast_ref::<rusqlite::Error>()
         .and_then(rusqlite::Error::sqlite_error_code);
-    // SQLite keeps the system's error for these two alone; at any other it is an older one.
+    // SQLite keeps the system's error for these two alone; at any other it is an older one. A 0
+    // is no error, and says nothing.
     if let (Some(ErrorCode::SystemIoFailure | ErrorCode::CannotOpen), Some(system)) = (code, system)
+        && system != 0
     {
         said.push_str(&format!(" (system error {system})"));
     }
@@ -199,8 +215,8 @@ fn settle(
         |ctx| Ok(crate::recent::stem(&ctx.get::<String>(0)?)),
     )?;
     let copy = (durability == Durability::Full).then_some(path);
-    if let Err(e) = migrate(&mut conn, migrations, copy) {
-        return Err(failed_on(&conn, path, "migrating", e));
+    if let Err(f) = migrate(&mut conn, migrations, copy) {
+        return Err(failed(f.e, "migrating", path, Some(f.system)));
     }
     if let Some(path) = copy {
         drop_earlier_copies(path)?;
@@ -240,9 +256,12 @@ fn open_never_making(path: &Path) -> anyhow::Result<Option<Connection>> {
     }
     wait_at_gate(GATE);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    match open_file(path, flags) {
+    let result = open_file(path, flags);
+    // Taken before `gone` makes a file call of its own.
+    let system = last_error();
+    match result {
         Err(e) if gone(&e, path) => Ok(None),
-        result => opened(result, path).map(Some),
+        result => opened_with(result, path, system).map(Some),
     }
 }
 
@@ -288,9 +307,12 @@ pub fn open_current(
     current_there(path)?;
     wait_at_gate(GATE);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = match open_file(path, flags) {
+    let result = open_file(path, flags);
+    // Taken before `gone` makes a file call of its own.
+    let system = last_error();
+    let conn = match result {
         Err(e) if gone(&e, path) => return Err(crate::store::Updating.into()),
-        result => opened(result, path)?,
+        result => opened_with(result, path, system)?,
     };
     conn.busy_timeout(busy)?;
     set_pragmas(&conn, path, durability)?;
@@ -719,27 +741,33 @@ fn migrate(
     conn: &mut Connection,
     migrations: &Migrations,
     copy: Option<&Path>,
-) -> anyhow::Result<()> {
+) -> Result<(), Failed> {
     // A database already up to date is only read, so opening it never waits on a writer. A file
     // from before names is written once, to name its steps.
-    let applied = Applied::read(conn, "main", migrations)?;
+    let applied = Applied::read(conn, "main", migrations).map_err(|e| at(conn, e))?;
     if applied.named && !applied.behind() {
         return Ok(());
     }
     // Immediate: the write lock is taken before the steps are read again, so two openers never
     // both read the old state and race to upgrade.
-    let mut tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut applied = Applied::read(&tx, "main", migrations)?;
+    // SAFETY: `conn`'s own handle, open for as long as `conn` is; read only while it is.
+    let handle = unsafe { conn.handle() };
+    let mut tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| at_handle(handle, e))?;
+    let mut applied = Applied::read(&tx, "main", migrations).map_err(|e| at(&tx, e))?;
     if let Some(path) = copy
         && applied.total > 0
         && applied.behind()
     {
         // VACUUM cannot run inside a transaction, so the lock is let go for the copy and taken
         // again; another opener may have migrated meanwhile, which the second read sees.
-        tx.rollback()?;
-        keep_copy(conn, path, applied.total)?;
-        tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        applied = Applied::read(&tx, "main", migrations)?;
+        tx.rollback().map_err(|e| at(conn, e))?;
+        keep_copy(conn, path, applied.total).map_err(|e| at(conn, e))?;
+        tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| at_handle(handle, e))?;
+        applied = Applied::read(&tx, "main", migrations).map_err(|e| at(&tx, e))?;
     }
     if applied.named && !applied.behind() {
         return Ok(());
@@ -752,26 +780,69 @@ fn migrate(
                  applied_at TEXT NOT NULL,
                  PRIMARY KEY (namespace, id)
              )",
-        )?;
+        )
+        .map_err(|e| at(&tx, e))?;
     }
     for ((id, sql), done) in migrations.steps.iter().zip(applied.done) {
         if !done {
-            tx.execute_batch(sql)?;
+            tx.execute_batch(sql).map_err(|e| at(&tx, e))?;
         }
         tx.execute(
             "INSERT OR IGNORE INTO schema_migrations(namespace, id, applied_at)
              VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
             [migrations.namespace, id],
-        )?;
+        )
+        .map_err(|e| at(&tx, e))?;
     }
-    if has_table_in(&tx, "main", "meta")? {
+    if has_table_in(&tx, "main", "meta").map_err(|e| at(&tx, e))? {
         tx.execute(
             "INSERT INTO meta(key, value)
              SELECT 'schema_version', count(*) FROM schema_migrations WHERE true
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             [],
-        )?;
+        )
+        .map_err(|e| at(&tx, e))?;
     }
-    tx.commit()?;
+    // By hand, not `commit`, which rolls back on its way out: a failure's system error is taken
+    // first. Once committed, dropping `tx` does nothing.
+    tx.execute_batch("COMMIT").map_err(|e| at(&tx, e))?;
     Ok(())
+}
+
+/// A failed migration, with the system's error as SQLite kept it at the failing call, taken
+/// before the transaction is dropped, since its rollback can make another or clear it.
+struct Failed {
+    e: anyhow::Error,
+    system: i32,
+}
+
+/// `e`, with the system's error `conn` holds now.
+fn at(conn: &Connection, e: impl Into<anyhow::Error>) -> Failed {
+    // SAFETY: the handle is `conn`'s own, open for as long as `conn` is borrowed.
+    at_handle(unsafe { conn.handle() }, e)
+}
+
+/// `at`, through a connection's handle, for a call that holds the connection itself.
+fn at_handle(handle: *mut ffi::sqlite3, e: impl Into<anyhow::Error>) -> Failed {
+    // SAFETY: the callers' handle is of a connection still open.
+    let system = unsafe { ffi::sqlite3_system_errno(handle) };
+    Failed {
+        e: e.into(),
+        system,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_system_error_of_0_is_never_written() {
+        let io = || rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_IOERR), None);
+        let path = Path::new("/nowhere/stub.db");
+        let said = format!("{:#}", failed(io().into(), "migrating", path, Some(0)));
+        assert!(!said.contains("system error"), "{said}");
+        let said = format!("{:#}", failed(io().into(), "migrating", path, Some(5)));
+        assert!(said.contains("(system error 5)"), "{said}");
+    }
 }

@@ -1018,12 +1018,21 @@ fn reports_within(
         if events.iter().any(|e| e.is_ok() && matters(root, e)) {
             return true;
         }
-        let left = deadline.saturating_duration_since(Instant::now());
+        let Some(left) = left_of(deadline, Instant::now()) else {
+            return false;
+        };
         let Ok(event) = rx.recv_timeout(left) else {
             return false;
         };
         events.push(event);
     }
+}
+
+/// What is left of a wait to `deadline` at `now`, or nothing once the deadline is reached: the wait
+/// is then over, however many events are still coming.
+fn left_of(deadline: Instant, now: Instant) -> Option<Duration> {
+    let left = deadline.saturating_duration_since(now);
+    (!left.is_zero()).then_some(left)
 }
 
 /// Raised when the daemon's loop ends, so the thread that loads Core ML starts nothing more.
@@ -1534,6 +1543,16 @@ mod tests {
         assert!(reports_within(minute, Path::new("/v"), &rx, &mut events));
         assert_eq!(events.len(), 2, "what was read is kept for the loop");
         drop(sending.join().unwrap());
+    }
+
+    /// At its deadline a wait is over, so events that keep coming do not hold it open.
+    #[test]
+    fn a_wait_has_nothing_left_at_its_deadline() {
+        let now = Instant::now();
+        let ms = Duration::from_millis(5);
+        assert_eq!(left_of(now + ms, now), Some(ms));
+        assert_eq!(left_of(now, now), None);
+        assert_eq!(left_of(now, now + ms), None);
     }
 
     #[test]

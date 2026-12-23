@@ -25,6 +25,19 @@ pub fn system_calls() -> Vec<(&'static std::ffi::CStr, SystemCall)> {
     Vec::new()
 }
 
+/// Whether the first `len` units of `name`, a path as Windows gives one, end in `-shm`, in any
+/// case, as Windows names files. A `len` that did not fit in `name` is the size Windows asks for,
+/// not a name.
+#[cfg(any(windows, test))]
+fn names_shared_memory(name: &[u16], len: usize) -> bool {
+    let shm = "-shm".encode_utf16();
+    len < name.len()
+        && len >= 4
+        && name[len - 4..len].iter().zip(shm).all(|(&unit, want)| {
+            u8::try_from(unit).is_ok_and(|b| b.to_ascii_lowercase() as u16 == want)
+        })
+}
+
 #[cfg(windows)]
 mod windows {
     use windows_sys::Win32::Foundation::{
@@ -81,8 +94,7 @@ mod windows {
                 FILE_NAME_NORMALIZED,
             )
         } as usize;
-        name.get(..len)
-            .is_some_and(|name| String::from_utf16_lossy(name).ends_with("-shm"))
+        super::names_shared_memory(&name, len)
     }
 
     /// The first 8 bytes, as SQLite 3.54 zeroes them.
@@ -102,5 +114,31 @@ mod windows {
             )
         };
         ok != 0 && wrote as usize == zeroes.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::names_shared_memory;
+
+    fn named(path: &str, room: usize) -> bool {
+        let mut name: Vec<u16> = path.encode_utf16().collect();
+        let len = name.len();
+        name.resize(room.max(len), 0);
+        names_shared_memory(&name, len)
+    }
+
+    #[test]
+    fn only_a_name_ending_in_shm_in_any_case_is_shared_memory() {
+        assert!(named(r"C:\data\brain.db-shm", 64));
+        assert!(named(r"C:\data\BRAIN.DB-SHM", 64));
+        assert!(named(r"C:\data\brain.db-Shm", 64));
+        assert!(!named(r"C:\data\brain.db", 64));
+        assert!(!named(r"C:\data\brain.db-wal", 64));
+        assert!(!named("shm", 64));
+        // A length that did not fit the buffer is the size Windows asks for, not a name.
+        let name: Vec<u16> = "x-shm".encode_utf16().collect();
+        assert!(!names_shared_memory(&name, name.len()));
+        assert!(!names_shared_memory(&name, name.len() + 9));
     }
 }

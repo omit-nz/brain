@@ -29,7 +29,7 @@ const LINE_MOST: usize = 4096;
 
 /// Bytes up to Enter, read one at a time as a terminal with line editing off sends them. Backspace
 /// takes back one character and Ctrl-U the whole line; Ctrl-C stops the read, and Ctrl-D ends it
-/// only on an empty line. The buffer has room for `LINE_MOST` bytes from the start and a longer
+/// only on an empty line that has not run over. The buffer has room for `LINE_MOST` bytes from the start and a longer
 /// line is refused, so it never grows and leaves no copy that is not zeroed. The refusal waits for
 /// Enter, with the bytes past the room dropped: stopping in the middle would leave the rest of a
 /// paste for the shell once the terminal is put back, shown and run. Ctrl-U clears the overflow
@@ -53,7 +53,7 @@ fn take_line(mut from: impl Read) -> io::Result<Zeroizing<String>> {
                     "stopped with Ctrl-C",
                 ));
             }
-            0x04 if bytes.is_empty() => break,
+            0x04 if bytes.is_empty() && !over => break,
             0x04 => {}
             0x7f | 0x08 => {
                 // One character, which in UTF-8 is its continuation bytes and the byte before.
@@ -185,6 +185,18 @@ mod tests {
         typed.extend_from_slice(b"\x03\n");
         let e = take_line(&typed[..]).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::Interrupted);
+    }
+
+    #[test]
+    fn ctrl_d_on_a_line_that_ran_over_and_was_rubbed_out_is_ignored() {
+        // Over the room, then every byte in the buffer taken back: the line still ran over.
+        let mut typed = vec![b'a'; LINE_MOST + 10];
+        typed.extend(std::iter::repeat_n(0x7f, LINE_MOST));
+        typed.extend_from_slice(b"\x04\nnext");
+        let mut from = &typed[..];
+        let e = take_line(&mut from).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(from, b"next", "the read stopped before its Enter");
     }
 
     #[test]
