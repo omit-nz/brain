@@ -107,7 +107,7 @@ if ! awk '/run: cargo build --locked -p brain$/{b=1} /scripts\/build-pkg.sh "\$r
   echo "brain.pkg is packaged before brain is built again" >&2
   exit 1
 fi
-if ! section jobs test | awk '/--features team-sync$/{t=1} /run: cargo build --locked -p brain$/{exit !t}'; then
+if ! awk '/--features team-sync$/{t=1} /run: cargo build --locked -p brain$/{exit !t}' <<<"$(section jobs test)"; then
   echo "brain is built for the package before team sync's tests replace it" >&2
   exit 1
 fi
@@ -146,6 +146,8 @@ if [ -z "${CI_YML:-}" ]; then
   # A job's section longer than a pipe holds still passes: no check may stop reading early.
   awk '{print} /^    steps:$/{for (i = 0; i < 3000; i++) print "      - name: a line that makes the section long"}' "$ci" >"$planted"
   CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null || { echo "a long job section fails the check" >&2; exit 1; }
+  awk '{print} /run: bash scripts\/sign-macos.test.sh$/{for (i = 0; i < 3000; i++) print "      - name: a line that makes the section long"}' "$ci" >"$planted"
+  CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null || { echo "a job section that goes on after the package fails the check" >&2; exit 1; }
   # shellcheck disable=SC2016  # sed programs naming the workflow's own $BASE
   for skips in 's/^    needs: test$/    needs: wasm/' \
     's/^        name: Build, check and install brain.pkg$/&\
