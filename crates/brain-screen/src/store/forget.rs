@@ -56,8 +56,8 @@ impl Store {
             gone = tx.execute(
                 "DELETE FROM screen_segments WHERE ?1 < ?2 AND started_at < ?2
                  AND (ended_at > ?1 OR started_at >= ?1 OR (ended_at IS NULL
-                      AND (stretch_id IS NULL OR started_at + ?3 > ?1)))",
-                [from, to, LONGEST_SEGMENT],
+                      AND ((stretch_id IS NULL AND ?1 < ?4) OR started_at + ?3 > ?1)))",
+                [from, to, LONGEST_SEGMENT, SystemClock.now().as_second()],
             )?;
             unlink_orphan_marks(tx)?;
             let marks = tx.execute(
@@ -100,8 +100,9 @@ impl Store {
 
     /// Ends every segment a daemon that died left open at the latest it can have run: the longest
     /// a stretch's segment runs after its start, the next segment's start, or now, whichever comes
-    /// first. A gated window's segment has no stretch, so only the next start or now ends it. Too late
-    /// an end deletes a little more when asked; too early a one keeps what a forget asked to go.
+    /// first. A gated window's segment has no stretch, so only the next start or now ends it, which
+    /// can be days on: a forget of any time between then deletes it. Too early an end would keep
+    /// what a forget asked to go, so it errs the other way.
     /// How many. The capture job calls it when it starts, before its first sample.
     pub fn close_left_open(&self) -> rusqlite::Result<usize> {
         self.conn.execute(

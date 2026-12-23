@@ -836,3 +836,39 @@ fn a_mark_left_by_an_expiry_keeps_no_later_stretch_marked() {
     o.store.delete_range(200, 300).unwrap();
     assert_eq!(stretch_marks(&o), [(300, false)]);
 }
+
+/// A span wholly ahead of now holds nothing, so an open gated segment is not in it.
+#[test]
+fn a_forget_ahead_of_now_leaves_a_gated_segment() {
+    let o = open();
+    let now = SystemClock.now().as_second();
+    let mut gated = segment("", "", now - 60);
+    gated.private = true;
+    gated.stretch_id = None;
+    o.store.open_segment(&gated).unwrap();
+    assert_eq!(o.store.delete_range(now + 3_600, now + 7_200).unwrap(), 0);
+    assert_eq!(count(&raw(&o), "SELECT count(*) FROM screen_segments"), 1);
+}
+
+/// A gated segment left open with nothing after it ends at now, not at the longest a stretch's
+/// segment runs.
+#[test]
+fn a_gated_segment_left_open_last_closes_at_now() {
+    let o = open();
+    let started = SystemClock.now().as_second() - 7_200;
+    let mut gated = segment("", "", started);
+    gated.private = true;
+    gated.stretch_id = None;
+    o.store.open_segment(&gated).unwrap();
+    let before = SystemClock.now().as_second();
+    o.store.close_left_open().unwrap();
+    let after = SystemClock.now().as_second();
+    let end: i64 = raw(&o)
+        .query_row("SELECT ended_at FROM screen_segments", [], |r| r.get(0))
+        .unwrap();
+    assert!(
+        (before..=after).contains(&end),
+        "{end} not in {before}..={after}"
+    );
+    assert_ne!(end, started + 910);
+}
