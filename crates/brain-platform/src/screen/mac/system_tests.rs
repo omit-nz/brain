@@ -115,6 +115,39 @@ fn a_bundle_says_which_web_engine_it_carries() {
 }
 
 #[test]
+fn an_uncatalogued_chromium_browser_is_told_from_its_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = |name: &str, file: &str, bytes: &[u8]| {
+        let app = dir.path().join(name);
+        let file = Path::new("Contents").join(file);
+        create_dir_private(app.join(&file).parent().unwrap()).unwrap();
+        write_atomic(&app, &file, bytes, Privacy::Normal).unwrap();
+        app
+    };
+    let browser = Ok(Some(Embedded::Browser));
+    let loader = "Frameworks/Example Framework.framework/Helpers/app_mode_loader";
+    assert_eq!(engine(&app("Example.app", loader, b"")), browser);
+    // An app's own framework of such a name, with no loader in it, is no browser's.
+    let helper = "Frameworks/Writer Framework.framework/Helpers/crash_handler";
+    assert_eq!(engine(&app("Writer.app", helper, b"")), Ok(None));
+
+    // The shim an installed web app runs as carries no framework, and says what it is in its
+    // property list, by either key.
+    for (name, key, want) in [
+        ("Mail Shim.app", "CrAppModeShortcutID", browser),
+        ("Docs Shim.app", "CrBundleIdentifier", browser),
+        ("Notes.app", "CFBundleIdentifier", Ok(None)),
+    ] {
+        let info = format!("<dict><key>{key}</key><string>com.example.app</string></dict>");
+        let shim = app(name, "Info.plist", info.as_bytes());
+        assert_eq!(engine(&shim), want, "{key}");
+    }
+    // A property list that cannot be read, here a folder, may say so too.
+    let odd = app("Odd.app", "Info.plist/inside", b"");
+    assert_eq!(engine(&odd), Err(Unread));
+}
+
+#[test]
 fn an_app_that_cannot_be_found_has_an_unread_engine() {
     // No process has this pid, so there is no app and no bundle to look in.
     assert_eq!(System.embedded_web(i32::MAX), Err(Unread));

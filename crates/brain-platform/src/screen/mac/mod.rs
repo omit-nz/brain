@@ -51,6 +51,8 @@ pub enum Embedded {
     Electron,
     /// Chromium under another name: the Chromium Embedded Framework, nw.js or Qt WebEngine.
     Chromium,
+    /// A whole Chromium browser, or the shim an installed web app of one runs as.
+    Browser,
 }
 
 /// The calls the probe makes to macOS, so a test can answer them.
@@ -232,11 +234,13 @@ impl<M: Mac> Probe for MacProbe<M> {
     }
 
     /// Chromium browsers say whether the front window is incognito; no other browser on
-    /// macOS is known yet to say whether a window is private.
+    /// macOS is known yet to say whether a window is private. A Chromium browser known only
+    /// by its bundle is not asked, so its windows gate until it is catalogued.
     fn privacy(&mut self, app: &Frontmost) -> Privacy {
         match kind(app) {
             Some(AppKind::Browser(Engine::Chromium)) => self.script.mode(&app.bundle_id),
             Some(AppKind::Browser(Engine::Other)) => Privacy::Unknown,
+            _ if self.mac.embedded_web(app.pid) == Ok(Some(Embedded::Browser)) => Privacy::Unknown,
             _ => Privacy::Normal,
         }
     }

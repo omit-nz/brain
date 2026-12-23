@@ -1,6 +1,7 @@
 //! The app in front, and the calls of [`Mac`] on this Mac.
 
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSRunningApplication;
@@ -112,8 +113,13 @@ const CHROMIUM: [&str; 3] = [
     "QtWebEngineCore.framework",
 ];
 
-/// The web engine the app bundle at `bundle` carries among its frameworks, if any; unread when
-/// the bundle is not there or a framework's presence cannot be told.
+/// What the `Info.plist` of an installed web app's shim names, whichever Chromium browser made
+/// it: the web app's own id and its browser's bundle id.
+const SHIM_KEYS: [&str; 2] = ["CrAppModeShortcutID", "CrBundleIdentifier"];
+
+/// The web engine the app bundle at `bundle` carries among its frameworks, if any, or that of
+/// the browser it is a web app of; unread when the bundle is not there or what it holds cannot
+/// be told.
 pub(super) fn engine(bundle: &Path) -> Result<Option<Embedded>, Unread> {
     if !bundle.try_exists().map_err(|_| Unread)? {
         return Err(Unread);
@@ -127,7 +133,43 @@ pub(super) fn engine(bundle: &Path) -> Result<Option<Embedded>, Unread> {
         .try_fold(false, |seen, name| Ok(seen || has(name)?))?
     {
         Some(Embedded::Chromium)
+    } else if carries_browser(&frameworks)? || is_shim(bundle)? {
+        Some(Embedded::Browser)
     } else {
         None
     })
+}
+
+/// What is not there, as `None`, told from what cannot be read.
+fn there<T>(read: io::Result<T>) -> Result<Option<T>, Unread> {
+    match read {
+        Ok(found) => Ok(Some(found)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(Unread),
+    }
+}
+
+/// Whether one of `frameworks` is a Chromium browser's, whatever the browser is called: only a
+/// whole browser carries the loader its installed web apps start from.
+fn carries_browser(frameworks: &Path) -> Result<bool, Unread> {
+    for entry in there(fs::read_dir(frameworks))?.into_iter().flatten() {
+        let entry = entry.map_err(|_| Unread)?;
+        let named = entry
+            .file_name()
+            .to_string_lossy()
+            .ends_with(" Framework.framework");
+        let loader = entry.path().join("Helpers/app_mode_loader");
+        if named && loader.try_exists().map_err(|_| Unread)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `bundle` is the shim of an installed web app. A property list holds its keys as
+/// plain bytes, in its XML and its binary form alike, so it is searched and not parsed.
+fn is_shim(bundle: &Path) -> Result<bool, Unread> {
+    let info = there(fs::read(bundle.join("Contents/Info.plist")))?.unwrap_or_default();
+    let holds = |key: &str| info.windows(key.len()).any(|w| w == key.as_bytes());
+    Ok(SHIM_KEYS.into_iter().any(holds))
 }

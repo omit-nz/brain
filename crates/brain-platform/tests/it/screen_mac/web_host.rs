@@ -328,3 +328,30 @@ fn a_firefox_channel_whose_tree_is_not_built_is_of_unknown_privacy() {
     };
     assert_eq!(probe(mac).privacy(&nightly), Privacy::Unknown);
 }
+
+#[test]
+fn a_chromium_browser_the_catalogue_does_not_name_is_a_web_host_that_gates() {
+    // Its bundle says what it is. Whether its window is private is not known, so it gates even
+    // once its page's tree is built.
+    let a = app("com.example.Browser");
+    let mac = FakeMac {
+        front: Some(a.clone()),
+        nodes: vec![
+            node(&[("AXRole", "AXWindow")], &[1]),
+            node(&[("AXRole", "AXWebArea")], &[2]),
+            node(&[("AXRole", "AXStaticText")], &[]),
+        ],
+        web: Ok(Some(Embedded::Browser)),
+        ..FakeMac::default()
+    };
+    let asks = mac.asks.clone();
+    let mut p = probe(mac);
+    for sample in 0..3 {
+        p.screen_locked();
+        assert_eq!(p.privacy(&a), Privacy::Unknown, "sample {sample}");
+        assert!(p.web_area(&a), "sample {sample}");
+        assert_eq!(p.password_present(&a), sample == 0, "sample {sample}");
+    }
+    // Only Electron is asked to build its tree.
+    assert_eq!(asks.load(Ordering::SeqCst), 0);
+}
