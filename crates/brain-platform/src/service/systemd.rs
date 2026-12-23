@@ -24,6 +24,21 @@ fn name(item: Item) -> &'static str {
     }
 }
 
+/// Where systems keep `systemctl`: usr-merged ones, those that are not, and NixOS.
+const SYSTEMCTL: [&str; 3] = [
+    "/usr/bin/systemctl",
+    "/bin/systemctl",
+    "/run/current-system/sw/bin/systemctl",
+];
+
+/// By full path, so no `systemctl` on `PATH` runs in its place: the first that `exists`, or the
+/// usual one, whose absence is then what gets said.
+pub(super) fn systemctl(exists: impl Fn(&Path) -> bool) -> PathBuf {
+    let places = SYSTEMCTL.map(Path::new);
+    let found = places.into_iter().find(|place| exists(place));
+    found.unwrap_or(places[0]).into()
+}
+
 pub(super) fn rel(item: Item) -> PathBuf {
     Path::new("systemd/user").join(name(item))
 }
@@ -114,4 +129,25 @@ pub(super) fn restart(service: &Service, item: Item) -> io::Result<bool> {
     service.run(&["--user", "daemon-reload"])?;
     service.run(&["--user", "restart", name(item)])?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::systemctl;
+
+    /// A usr-merged system, one that is not, and NixOS.
+    #[test]
+    fn systemctl_is_taken_from_where_the_system_keeps_it() {
+        for kept in [
+            "/usr/bin/systemctl",
+            "/bin/systemctl",
+            "/run/current-system/sw/bin/systemctl",
+        ] {
+            assert_eq!(systemctl(|p| p == Path::new(kept)), Path::new(kept));
+        }
+        // With none there the usual one is named, and its absence is what gets said.
+        assert_eq!(systemctl(|_| false), Path::new("/usr/bin/systemctl"));
+    }
 }

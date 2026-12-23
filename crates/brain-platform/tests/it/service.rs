@@ -244,6 +244,15 @@ mod unix {
         }
     }
 
+    /// Wherever this system keeps it, the `systemctl` named is one that is there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_systemctl_named_is_one_that_is_there() {
+        if Path::new("/usr/bin/systemctl").is_file() {
+            assert!(brain_platform::service::tool().is_file());
+        }
+    }
+
     /// No command starts the tray, so what is said of one names none.
     #[test]
     fn what_is_said_of_the_tray_names_no_command() {

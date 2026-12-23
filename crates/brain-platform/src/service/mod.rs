@@ -85,7 +85,7 @@ pub fn tool() -> PathBuf {
             if let Some(stub) = std::env::var_os("BRAIN_SYSTEMCTL") {
                 return stub.into();
             }
-            "/usr/bin/systemctl".into()
+            systemd::systemctl(Path::is_file)
         }
     }
 }
