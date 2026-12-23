@@ -1,4 +1,4 @@
-use brain_index::{Found, Hit, Index, Query, Scope, Scores, is_gap};
+use brain_index::{Found, Hit, Index, NEAR_FLOOR, Query, RERANK_FLOOR, Scope, Scores, is_gap};
 use brain_note::{Kind, Place};
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
 
@@ -555,14 +555,14 @@ fn orchard() -> (Fixture, Index) {
     );
     f.put(
         "dentist.md",
-        "Book the dentist and write the date in my diary.\n",
+        "Book the dentist and buy apples on the way home.\n",
     );
     let mut idx = f.index();
     f.pass(&mut idx);
     (f, idx)
 }
 
-const BARELY: &str = "orchard pruning frost spray diary harvest";
+const BARELY: &str = "which apple varieties grow best in an orchard";
 
 /// A search the floor leaves empty is still a gap, and says which notes came closest, apart from
 /// the hits, so nothing reads them as an answer.
@@ -573,6 +573,13 @@ fn a_gap_names_the_closest_notes_apart_from_the_hits() {
     assert_eq!(paths(&found.hits), Vec::<&str>::new());
     assert!(is_gap(&found));
     assert_eq!(paths(&found.near), vec!["pruning.md"]);
+    // The margin, not only the side: 2 under the floor and 2 over the near floor.
+    let best = found.near[0].score;
+    assert!(best <= RERANK_FLOOR - 2.0, "best score {best:.2}");
+    assert!(best >= NEAR_FLOOR + 2.0, "best score {best:.2}");
+    // The unrelated note matches too, so it is the near floor that leaves it out.
+    let matched = idx.search(&query(BARELY), None, None).unwrap().hits;
+    assert!(paths(&matched).contains(&"dentist.md"), "{matched:?}");
 }
 
 #[test]
@@ -613,7 +620,7 @@ fn a_shared_search_names_no_private_note_as_close() {
     let (f, mut idx) = orchard();
     f.put(
         "mine.md",
-        "---\nvisibility: private\n---\n# Orchard pruning\n\nPrune the pear trees in July.\n",
+        "---\nvisibility: private\n---\n# Orchard pruning\n\nPrune the apple trees in August.\n",
     );
     f.put(
         "fix.md",
@@ -621,6 +628,9 @@ fn a_shared_search_names_no_private_note_as_close() {
     );
     f.pass(&mut idx);
     f.share_all();
+    // A search of everything names the private note, so only the scope keeps it out below.
+    let mine = judged(&idx, BARELY).near;
+    assert!(paths(&mine).contains(&"mine.md"), "{:?}", paths(&mine));
     let mut q = query(BARELY);
     q.rerank = true;
     q.scope = Scope::SharedOnly;

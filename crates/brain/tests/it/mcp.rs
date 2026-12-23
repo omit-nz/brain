@@ -11,6 +11,7 @@ use brain_platform::clock::{Clock, SystemClock};
 use serde_json::{Value, json};
 
 use super::brief::{Claude, brain as brain_showing, note};
+use super::gaps::{PRUNING, UNANSWERED};
 use super::sessions::{ago, session, turn};
 use super::{Home, modelled};
 
@@ -1064,20 +1065,14 @@ fn search_with_the_runtime_offers_only_what_answers() {
 }
 
 /// With ONNX Runtime a gap lists the notes on its subject, under the line saying they may not
-/// answer.
+/// answer. `gaps::a_gap_names_the_closest_notes` holds this pair's margin from the floors.
 #[test]
 fn a_reranked_gap_lists_the_closest_notes() {
     let ort = std::env::var("ORT_DYLIB_PATH")
         .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
-    let h = indexed(&[(
-        "pruning.md",
-        "# Orchard pruning\n\nPrune the apple trees in July while they are dormant.\n",
-    )]);
+    let h = indexed(&[("pruning.md", PRUNING)]);
     let mut m = Mcp::start_with(&h, &[("ORT_DYLIB_PATH", &ort)]);
-    let (text, err) = m.text(
-        "search_my_brain",
-        json!({"query": "orchard pruning frost spray diary harvest"}),
-    );
+    let (text, err) = m.text("search_my_brain", json!({"query": UNANSWERED}));
     assert!(!err, "{text}");
     let listed = "Nothing in your brain answers this yet; it is logged as a gap.\n\
                   Closest notes, which may not answer it:\n<note ";

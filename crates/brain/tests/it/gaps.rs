@@ -109,40 +109,49 @@ fn a_search_with_nothing_above_the_floor_logs_a_gap() {
     assert_eq!(gaps[0]["door"], "cli");
 }
 
+pub(crate) const PRUNING: &str =
+    "# Orchard pruning\n\nPrune the apple trees in July while they are dormant.\n";
+
+/// About the orchard, and not answered by `PRUNING`.
+pub(crate) const UNANSWERED: &str = "which apple varieties grow best in an orchard";
+
 /// A gap still names the notes on its subject, apart from the hits, at the terminal and in JSON.
-/// The question is about the orchard but not answered by the note. The reranker scores the note
-/// near the middle of the margin (about -3.35 on linux, margin -5.0 to -2.0), and the margin is a
-/// tripwire: a score outside it fails with its numbers before it can flip the gap.
+/// The reranker must score `PRUNING` for `UNANSWERED` at least 2.0 under the floor and at least
+/// 2.0 over the near floor: a score outside that fails with its numbers before it can flip the gap.
 #[test]
 fn a_gap_names_the_closest_notes() {
     let ort = std::env::var("ORT_DYLIB_PATH")
         .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
     let h = Home::new();
     h.init();
-    h.put(
-        "garden/pruning.md",
-        "# Orchard pruning\n\nPrune the apple trees in July while they are dormant.\n",
-    );
+    h.put("garden/pruning.md", PRUNING);
     h.run(&["index"]);
     let run = |args: &[&str]| modelled(h.brain_with_runtime(&ort).args(args).output().unwrap());
-    let words = "which apple varieties grow best in an orchard";
-    let out = run(&["search", "--json", words]);
+    let out = run(&["search", "--json", UNANSWERED]);
     let found: Value = serde_json::from_str(&out).unwrap();
     let best = ["hits", "near"]
         .iter()
-        .flat_map(|k| found[*k].as_array().unwrap())
-        .map(|hit| hit["score"].as_f64().unwrap())
+        .flat_map(|k| {
+            found[*k]
+                .as_array()
+                .unwrap_or_else(|| panic!("no {k} list in {found}"))
+        })
+        .map(|hit| {
+            hit["score"]
+                .as_f64()
+                .unwrap_or_else(|| panic!("a hit with no score in {found}"))
+        })
         .fold(f64::NEG_INFINITY, f64::max);
     let said = format!(
         "best score {best:.2}, floor {RERANK_FLOOR:.1}, near floor {NEAR_FLOOR:.1}, in {found}"
     );
     assert_eq!(found["gap"], true, "{said}");
-    assert_eq!(found["hits"], serde_json::json!([]), "{said}");
+    assert_eq!(found["hits"], json!([]), "{said}");
     assert_eq!(found["near"][0]["path"], "garden/pruning.md", "{said}");
     // The margin, not only the side: 2 under the floor and 2 over the near floor.
     assert!(best <= RERANK_FLOOR - 2.0, "{said}");
     assert!(best >= NEAR_FLOOR + 2.0, "{said}");
-    let out = run(&["search", words]);
+    let out = run(&["search", UNANSWERED]);
     assert!(
         out.starts_with(
             "no note answers this; logged as a gap\nclosest notes, which may not answer it:\n"

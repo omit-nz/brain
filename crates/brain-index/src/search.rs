@@ -102,12 +102,13 @@ const GROUP_SHARE: f64 = 0.02;
 /// dropped 8 of 9 the vault cannot answer.
 pub const RERANK_FLOOR: f64 = 0.0;
 
-/// With no hit, the lowest score still named as close, and how many. Sessions search by lists of
+/// With no hit, the lowest score still named as close. Sessions search by lists of
 /// keywords, which the cross-encoder scores low though the note is on the subject: on 26 such
 /// searches that found nothing the best note scored -6.4 or more, and on 11 about subjects the
 /// vault does not hold, -9.3 or less. It says what is on the subject, never what
 /// answers: a note near an absent fact scores as high as an answer.
 pub const NEAR_FLOOR: f64 = -7.0;
+/// With no hit, how many close notes are named.
 const NEAR: usize = 3;
 
 /// A search of this many words or fewer is read as a topic, not a question. The cross-encoder
