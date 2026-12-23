@@ -711,13 +711,25 @@ fn an_update_waits_for_one_already_running() {
     assert_eq!(installed(root.path()).0, format!("binary {NEW}"));
 }
 
-/// An install whose update is checked against `code`, offered a release of `exe` and `runtime`
-/// signed by the trusted key.
+/// The tray's file name inside a release folder.
 #[cfg(target_os = "macos")]
-fn update_to(exe: &[u8], runtime: &[u8], code: update::Code) -> (tempfile::TempDir, String) {
+const TRAY: &str = "brain-tray";
+
+/// An install whose update is checked against `code`, offered a release of `exe`, `tray` and
+/// `runtime` signed by the trusted key.
+#[cfg(target_os = "macos")]
+fn update_to([exe, tray, runtime]: [&[u8]; 3], code: update::Code) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
     let k = key(1);
-    let a = archive_of(dir.path(), NEW, std::slice::from_ref(&k), exe, runtime);
+    let entries = [
+        (update::exe_name(), Entry::File(exe)),
+        (TRAY.to_string(), Entry::File(tray)),
+        (
+            format!("lib/{}", update::runtime_name()),
+            Entry::File(runtime),
+        ),
+    ];
+    let a = archive_with(dir.path(), NEW, std::slice::from_ref(&k), &entries);
     let (root, r) = install_and_update_with(
         &a,
         &update::Trust {
@@ -742,11 +754,12 @@ fn shipped_code() -> update::Code {
     update::shipped_trust().code.unwrap()
 }
 
-/// `requirement` asked of both files.
+/// `requirement` asked of every file.
 #[cfg(target_os = "macos")]
-fn both(requirement: &str) -> update::Code {
+fn every(requirement: &str) -> update::Code {
     update::Code {
         brain: requirement.to_string(),
+        tray: requirement.to_string(),
         runtime: requirement.to_string(),
     }
 }
@@ -767,6 +780,10 @@ fn the_shipped_trust_on_macos_asks_for_brains_developer_id() {
         code.brain,
         format!(r#"identifier "nz.omit.brain" and {DEVELOPER_ID}"#)
     );
+    assert_eq!(
+        code.tray,
+        format!(r#"identifier "nz.omit.brain.tray" and {DEVELOPER_ID}"#)
+    );
     assert_eq!(code.runtime, DEVELOPER_ID);
 }
 
@@ -779,7 +796,10 @@ fn the_shipped_trust_elsewhere_asks_for_no_code_signature() {
 #[cfg(target_os = "macos")]
 #[test]
 fn an_unsigned_update_is_refused_on_macos() {
-    let (root, err) = update_to(b"binary 9.9.9", b"runtime 9.9.9", shipped_code());
+    let (root, err) = update_to(
+        [b"binary 9.9.9", b"tray 9.9.9", b"runtime 9.9.9"],
+        shipped_code(),
+    );
     assert!(
         err.contains("does not carry brain's Developer ID signature"),
         "{err:?}"
@@ -793,7 +813,7 @@ fn an_unsigned_update_is_refused_on_macos() {
 #[cfg(target_os = "macos")]
 #[test]
 fn an_update_signed_by_another_team_is_refused() {
-    let (root, err) = update_to(&apple_signed(), &apple_signed(), shipped_code());
+    let (root, err) = update_to([&apple_signed()[..]; 3], shipped_code());
     assert!(
         err.contains("does not carry brain's Developer ID signature"),
         "{err:?}"
@@ -808,7 +828,7 @@ fn an_update_signed_by_another_team_is_refused() {
 #[cfg(target_os = "macos")]
 #[test]
 fn an_update_whose_brain_and_runtime_meet_the_requirement_is_installed() {
-    let (root, err) = update_to(&apple_signed(), &apple_signed(), both("anchor apple"));
+    let (root, err) = update_to([&apple_signed()[..]; 3], every("anchor apple"));
     assert_eq!(err, "");
     let current = root.path().join("brain-current");
     assert_eq!(
@@ -824,11 +844,11 @@ fn an_update_whose_brain_and_runtime_meet_the_requirement_is_installed() {
 #[cfg(target_os = "macos")]
 #[test]
 fn an_update_with_one_unsigned_file_is_refused() {
-    for (exe, runtime) in [
-        (apple_signed(), b"runtime 9.9.9".to_vec()),
-        (b"binary 9.9.9".to_vec(), apple_signed()),
-    ] {
-        let (root, err) = update_to(&exe, &runtime, both("anchor apple"));
+    let ls = apple_signed();
+    for unsigned in 0..3 {
+        let mut files = [&ls[..]; 3];
+        files[unsigned] = b"unsigned 9.9.9";
+        let (root, err) = update_to(files, every("anchor apple"));
         assert!(
             err.contains("does not carry brain's Developer ID signature"),
             "{err:?}"
@@ -840,7 +860,7 @@ fn an_update_with_one_unsigned_file_is_refused() {
     }
 }
 
-/// A release whose brain, runtime library or `lib` folder is a link is refused, though what the
+/// A release whose brain, tray, runtime library or `lib` folder is a link is refused, though what the
 /// link points at meets the requirement: the install would hold the link, not the signed file.
 #[cfg(target_os = "macos")]
 #[test]
@@ -850,17 +870,26 @@ fn a_release_holding_a_link_is_refused() {
     fs::write(&file, apple_signed()).unwrap();
     let lib = format!("lib/{}", update::runtime_name());
     let ls = apple_signed();
-    let cases: [Vec<(String, Entry)>; 3] = [
+    let tray = || (TRAY.to_string(), Entry::File(&ls));
+    let cases: [Vec<(String, Entry)>; 4] = [
         vec![
             (update::exe_name(), Entry::Link(&file)),
+            tray(),
             (lib.clone(), Entry::File(&ls)),
         ],
         vec![
             (update::exe_name(), Entry::File(&ls)),
+            (TRAY.to_string(), Entry::Link(&file)),
+            (lib.clone(), Entry::File(&ls)),
+        ],
+        vec![
+            (update::exe_name(), Entry::File(&ls)),
+            tray(),
             (lib.clone(), Entry::Link(&file)),
         ],
         vec![
             (update::exe_name(), Entry::File(&ls)),
+            tray(),
             ("lib".to_string(), Entry::Link(signed.path())),
         ],
     ];
@@ -872,7 +901,7 @@ fn a_release_holding_a_link_is_refused() {
             &a,
             &update::Trust {
                 keys: vec![public(&k)],
-                code: Some(both("anchor apple")),
+                code: Some(every("anchor apple")),
             },
         );
         let err = format!(
@@ -897,11 +926,11 @@ fn a_brain_with_another_identifier_is_refused() {
     let other = fs::read("/bin/cat").unwrap();
     let code = |brain: &str| update::Code {
         brain: brain.to_string(),
+        tray: "anchor apple".to_string(),
         runtime: "anchor apple".to_string(),
     };
     let (root, err) = update_to(
-        &apple_signed(),
-        &other,
+        [&apple_signed(), &other, &other],
         code(r#"identifier "nz.omit.brain" and anchor apple"#),
     );
     assert!(
@@ -913,8 +942,7 @@ fn a_brain_with_another_identifier_is_refused() {
         ("binary old".into(), "runtime old".into())
     );
     let (_, err) = update_to(
-        &apple_signed(),
-        &other,
+        [&apple_signed(), &other, &other],
         code(r#"identifier "com.apple.ls" and anchor apple"#),
     );
     assert_eq!(err, "");
