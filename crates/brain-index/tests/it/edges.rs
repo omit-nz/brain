@@ -57,12 +57,6 @@ fn a_database_briefly_held_against_writing_is_not_opened_read_only() {
     let copy = while_held(&db, || db::open_copy(&db)).unwrap();
     copy.execute(WRITE, []).unwrap();
     drop(copy);
-    let scrub = while_held(&db, || db::open_plain_for_scrub(&db)).unwrap();
-    let db::PlainTarget::Open(scrub) = scrub else {
-        panic!("the database was not opened");
-    };
-    scrub.execute(WRITE, []).unwrap();
-    drop(scrub);
     let other = f.db().with_file_name("other.db");
     let other = db::open(&other, steps, normal).unwrap();
     let other = while_held(&db, || {
@@ -114,37 +108,66 @@ fn a_database_that_turns_writable_is_opened_writable() {
     .unwrap();
 }
 
+/// SQLite refuses the `ATTACH` itself when there is a journal to roll back in a database it
+/// cannot write, and that is asked again too.
 #[cfg(unix)]
 #[test]
-fn a_scrub_open_of_a_database_that_turns_writable_is_writable() {
+fn an_attach_refused_as_read_only_is_asked_again() {
+    use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
     let Some(db) = with_mode(&f, 0o400) else {
         return;
     };
-    let target = once_writable(&db, || db::open_plain_for_scrub(&db)).unwrap();
-    let db::PlainTarget::Open(conn) = target else {
-        panic!("the database was not opened");
-    };
-    conn.execute(
-        "UPDATE meta SET value = value WHERE key = 'schema_version'",
-        [],
+    let mode =
+        |of: &std::path::Path, m| fs::set_permissions(of, fs::Permissions::from_mode(m)).unwrap();
+    mode(&db, 0o600);
+    let writer = rusqlite::Connection::open(&db).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode = DELETE; PRAGMA cache_size = 1;
+             CREATE TABLE bulk(x); INSERT INTO bulk VALUES (zeroblob(100000));
+             BEGIN; UPDATE bulk SET x = zeroblob(100001);",
+        )
+        .unwrap();
+    // What a writer cut here leaves.
+    let cut = db.with_file_name("cut.db");
+    fs::copy(&db, &cut).unwrap();
+    fs::copy(
+        format!("{}-journal", db.display()),
+        format!("{}-journal", cut.display()),
     )
     .unwrap();
-}
+    drop(writer);
 
-/// A scrub that had nothing to change there still says it could not have.
-#[cfg(unix)]
-#[test]
-fn a_scrub_open_of_a_database_that_stays_read_only_fails() {
-    let f = Fixture::new();
-    let Some(db) = with_mode(&f, 0o400) else {
-        return;
-    };
-    let Err(e) = db::open_plain_for_scrub(&db) else {
-        panic!("a read only database was opened for a scrub");
-    };
-    let said = format!("{e:#}");
-    assert!(said.contains("cannot be opened for writing"), "{said}");
+    let gates = tempfile::tempdir().unwrap();
+    let looked = gates.path().join("looked");
+    fs::write(&looked, "").unwrap();
+    let conn = at_gate(
+        READ_ONLY_GATE,
+        || {
+            let _gated =
+                brain_platform::fs::gate_this_thread("BRAIN_TEST_OPEN_EXISTING_GATE", &looked);
+            let conn = db::open_memory().unwrap();
+            std::thread::scope(|scope| {
+                // Read only once `attach` has looked at it, which makes it owner-only.
+                scope.spawn(|| {
+                    let waiting = looked.with_extension("waiting");
+                    while !waiting.exists() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    mode(&cut, 0o400);
+                    fs::remove_file(&waiting).unwrap();
+                });
+                db::attach(&conn, &cut, "cut", db::INDEX_MIGRATIONS).unwrap();
+            });
+            conn
+        },
+        || mode(&cut, 0o600),
+    );
+    let held: i64 = conn
+        .query_row("SELECT length(x) FROM cut.bulk", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(held, 100_000, "the journal was not rolled back");
 }
 
 #[cfg(unix)]

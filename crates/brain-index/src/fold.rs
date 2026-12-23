@@ -311,8 +311,13 @@ fn fold(
     if cache.exists() {
         sessions::owe_mirror(data);
     }
-    // A read only cache is waited on for `open_copy`'s five seconds before it is skipped.
-    if let Ok(cache) = db::open_copy(&cache) {
+    // Waited on briefly, since `brain.db` is held: one skipped is covered by the note above.
+    if let Ok(cache) = db::open_current(
+        &cache,
+        sessions::CACHE_SESSIONS_MIGRATIONS,
+        Durability::Normal,
+        std::time::Duration::from_millis(100),
+    ) {
         let _ = sessions::unmark(&cache);
     }
     abort_at("fold-before-commit");
@@ -528,12 +533,13 @@ fn set_aside(data: &Path, file: &str, now: Timestamp) -> anyhow::Result<()> {
         return db::clear(&data.join(file));
     }
     // Said before it is moved: a cut between the two finds the file again, and says it once.
-    // Without a `brain.db` there is nowhere a door would read it. A read only one is waited on
-    // for `open_copy`'s five seconds before it is passed over.
-    if let Ok(brain) = db::open_copy(&data.join(files::BRAIN))
-        && db::has_table(&brain, "meta")?
-    {
-        say_unreadable(&brain, file)?;
+    // Without a `brain.db` there is nowhere a door would read it.
+    let brain_db = data.join(files::BRAIN);
+    if brain_db.exists() {
+        let brain = db::open_copy(&brain_db)?;
+        if db::has_table(&brain, "meta")? {
+            say_unreadable(&brain, file)?;
+        }
     }
     copies::move_aside_existing(data, file, now)?;
     eprintln!("brain: {file} cannot be read; it is kept beside the other files");

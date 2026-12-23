@@ -243,7 +243,7 @@ fn writable<T, E: From<rusqlite::Error>>(
             .into());
         }
         wait_at_gate(READ_ONLY_GATE);
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(10).min(wait.saturating_sub(started.elapsed())));
     }
 }
 
@@ -400,7 +400,11 @@ pub fn attach(
     current_there(path)?;
     wait_at_gate(GATE);
     let attached = writable(BUSY, || {
-        conn.execute("ATTACH DATABASE ?1 AS ?2", [uri(path), schema.to_string()])?;
+        match conn.execute("ATTACH DATABASE ?1 AS ?2", [uri(path), schema.to_string()]) {
+            // With a journal to roll back, one that opens read only is refused outright.
+            Err(e) if e.sqlite_error_code() == Some(ErrorCode::ReadOnly) => return Ok(None),
+            result => result?,
+        };
         if !conn.is_readonly(schema)? {
             return Ok::<_, rusqlite::Error>(Some(()));
         }
@@ -495,8 +499,7 @@ pub fn open_read_only(path: &Path) -> anyhow::Result<Option<Connection>> {
 /// A daily copy opened to change in place, as it is: never made, migrated or switched to WAL,
 /// with deletes overwritten and a removed row's children removed with it. A copy another holds
 /// is waited for as long as rusqlite waits on any open, five seconds, and so is one that opens
-/// only read only: a caller that skips a copy it cannot open waits that long on a read only one
-/// before it skips it.
+/// only read only.
 pub fn open_copy(path: &Path) -> rusqlite::Result<Connection> {
     let conn = open_writable(path, COPY_FLAGS, BUSY)?;
     conn.execute_batch(COPY_PRAGMAS)?;
@@ -517,8 +520,8 @@ pub enum PlainTarget {
 }
 
 /// Opens a copy or archived store at `path` as `open_copy` does, for a scrub after a change has
-/// committed: never made, migrated or switched to WAL. One that stays read only is an error, even
-/// when it holds nothing to take out.
+/// committed: never made, migrated or switched to WAL. A read only one opens at once, since what
+/// it holds is still read.
 pub fn open_plain_for_scrub(path: &Path) -> anyhow::Result<PlainTarget> {
     let head = std::fs::symlink_metadata(path).and_then(|m| {
         if !m.is_file() {
@@ -536,7 +539,7 @@ pub fn open_plain_for_scrub(path: &Path) -> anyhow::Result<PlainTarget> {
         Ok(Some(_)) => {}
     }
     wait_at_gate(GATE);
-    let conn = match open_writable(path, COPY_FLAGS, BUSY) {
+    let conn = match open_file(path, COPY_FLAGS) {
         Err(e) if gone(&e.error, path) => return Ok(PlainTarget::Skip),
         result => opened(result, path)?,
     };
@@ -886,7 +889,23 @@ mod tests {
         );
         // Said once the wait asked for has passed, not the five seconds `open_copy` gives.
         let took = asked.elapsed();
+        assert!(took >= wait, "gave up after {took:?}");
         assert!(took < Duration::from_secs(2), "said after {took:?}");
+    }
+
+    #[test]
+    fn a_wait_shorter_than_the_pause_is_not_stretched_to_it() {
+        let wait = Duration::from_millis(1);
+        // The shortest of many, so one stalled thread says nothing.
+        let shortest = (0..20)
+            .map(|_| {
+                let asked = Instant::now();
+                assert!(writable(wait, || Ok::<_, rusqlite::Error>(None::<()>)).is_err());
+                asked.elapsed()
+            })
+            .min()
+            .unwrap();
+        assert!(shortest < Duration::from_millis(10), "{shortest:?}");
     }
 
     #[test]

@@ -992,6 +992,24 @@ fn cut_delete_over_a_set_aside_store() -> Store {
     t
 }
 
+/// A kept store that cannot be written is still read for what a deleted session held there.
+#[cfg(unix)]
+#[test]
+fn a_delete_refuses_the_records_of_a_read_only_kept_store() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let aside = t.path().join(ASIDE);
+    t.s.set_aside(&aside).unwrap();
+    t.s.set_switch(Switch::On).unwrap();
+    fs::set_permissions(&aside, fs::Permissions::from_mode(0o400)).unwrap();
+    t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+        .unwrap();
+    // A fork carries the record under another session id.
+    t.take("b.jsonl", vec![ex("u1", "s2", 20, "glaze shelf")]);
+    assert!(t.find("glaze").is_empty());
+}
+
 fn decline(data: &Path) -> anyhow::Result<()> {
     let held = store::Store::open(data)?;
     let name = Name::new("Sam Potter").unwrap();
