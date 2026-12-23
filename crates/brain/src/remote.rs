@@ -476,7 +476,9 @@ fn origin_of(url: &str) -> Option<String> {
 /// among them, and the sign-in could not come back.
 fn redirect_allowed(url: &str) -> bool {
     let host = |b: u8| b.is_ascii_alphanumeric() || b".-".contains(&b);
-    let port = |p: &str| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok();
+    let port = |p: &str| {
+        p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<std::num::NonZeroU16>().is_ok()
+    };
     origin_of(url).is_some_and(|o| {
         let named = &o["https://".len()..];
         let (name, at) = match named.split_once(':') {
@@ -925,6 +927,7 @@ mod tests {
             "https://app.example:bar/cb",
             "https://app.example:+80/cb",
             "https://app.example:65536/cb",
+            "https://app.example:0/cb",
             "https://u@app.example/cb",
             "https://u:p@app.example/cb",
             "https://app.example/cb?x=1",
