@@ -5,7 +5,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::json;
 
@@ -186,11 +186,33 @@ fn everything(h: &Home) -> Vec<(PathBuf, Option<Vec<u8>>)> {
         .collect()
 }
 
+/// The time now, as the file system gives it to a file written now.
+fn now() -> SystemTime {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    file.as_file().metadata().unwrap().modified().unwrap()
+}
+
+/// Sets `path` as written `ago` before now.
 fn set_age(path: &Path, ago: Duration) {
-    // From its own time, which a window process set a moment ago.
-    let at = fs::metadata(path).unwrap().modified().unwrap();
+    set_time(path, now() - ago);
+}
+
+fn set_time(path: &Path, at: SystemTime) {
     let file = fs::File::options().write(true).open(path).unwrap();
-    file.set_modified(at - ago).unwrap();
+    file.set_modified(at).unwrap();
+}
+
+/// The file a window process left in the temporary folder whose name starts `prefix`, once it
+/// is there.
+fn left(w: &Windows, prefix: &str) -> PathBuf {
+    let started = Instant::now();
+    loop {
+        if let Some(path) = w.temp(prefix) {
+            return path;
+        }
+        assert!(started.elapsed() < Duration::from_secs(30), "no {prefix}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
@@ -250,6 +272,15 @@ fn setup_gets_the_name_and_folder_shown() {
 #[test]
 fn a_yes_reads_no_sessions_and_follows_no_memory() {
     let h = Home::new();
+    // Claude Code's own folder, with a session and an auto-memory, so a yes to either would show.
+    let project = h.user.path().join(".claude/projects/-home-someone-work");
+    fs::create_dir_all(project.join("memory")).unwrap();
+    fs::write(project.join("memory/MEMORY.md"), "- an invented memory\n").unwrap();
+    fs::write(
+        project.join("00000000-0000-0000-0000-000000000000.jsonl"),
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"an invented question\"}}\n",
+    )
+    .unwrap();
     let w = Windows::new(0, 1, "");
     let mut m = w.server(&h, "1000");
     m.text("setup", json!({}));
@@ -257,6 +288,11 @@ fn a_yes_reads_no_sessions_and_follows_no_memory() {
     let config = config(&h).unwrap();
     let memory = config.get("memory");
     assert!(memory.and_then(|m| m.get("projects")).is_none(), "{config}");
+    assert_eq!(
+        memory.and_then(|m| m.get("off")).and_then(|o| o.as_bool()),
+        Some(true),
+        "{config}"
+    );
     let status = h.run(&["status", "--json"]);
     let status: serde_json::Value = serde_json::from_str(&status).unwrap();
     assert_eq!(status["sessions"]["reading"], "off", "{status}");
@@ -285,22 +321,6 @@ fn counts_are_off_without_their_own_yes() {
             "{said}"
         );
     }
-}
-
-#[test]
-fn a_time_out_writes_nothing() {
-    let h = Home::new();
-    let w = Windows::new(1, 0, "*");
-    let mut m = w.server(&h, "1000");
-    let before = everything(&h);
-    let asked = Instant::now();
-    assert!(m.text("setup", json!({})).0.starts_with(OPENED));
-    // The call answers at once, however long the window waits.
-    assert!(m.text("setup", json!({})).0.contains(STILL_OPEN));
-    assert!(asked.elapsed() < Duration::from_secs(10));
-    w.release();
-    assert!(outcome(&mut m).starts_with(NO));
-    assert_eq!(everything(&h), before);
 }
 
 #[test]
@@ -383,9 +403,17 @@ fn one_window_after_a_server_restart() {
     let mut m = w.server(&h, "1000");
     assert!(m.text("setup", json!({})).0.starts_with(OPENED));
     w.until_shown(1);
+    // Past the time a starting process is given: the lock alone says the window is open.
+    set_age(
+        &left(&w, "brain-setup-window.state-"),
+        Duration::from_secs(60),
+    );
+    assert!(m.text("setup", json!({})).0.contains(STILL_OPEN));
     drop(m);
     let mut again = w.server(&h, "1000");
     assert!(again.text("setup", json!({})).0.contains(STILL_OPEN));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(w.shown().len(), 1);
     w.release();
     assert!(outcome(&mut again).starts_with(NO));
     assert_eq!(w.shown().len(), 1);
@@ -733,7 +761,13 @@ fn it_asks_once_however_often_it_is_started() {
     let w = Windows::new(0, 1, "*");
     w.extension_exits(&h);
     w.until_shown(1);
-    // Started again while the window is open: no second window.
+    // Started again while the window is open: no second window, even with its marker two days
+    // old, as the lock alone holds it.
+    w.extension_exits(&h);
+    set_age(
+        &left(&w, "brain-installer-window-asked-"),
+        Duration::from_secs(48 * 60 * 60),
+    );
     w.extension_exits(&h);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(w.shown().len(), 1);
@@ -762,14 +796,7 @@ fn it_asks_again_after_a_day() {
     let w = Windows::new(0, 1, "");
     w.extension_exits(&h);
     w.until_shown(1);
-    let started = Instant::now();
-    let asked = loop {
-        if let Some(path) = w.temp("brain-installer-window-asked-") {
-            break path;
-        }
-        assert!(started.elapsed() < Duration::from_secs(30));
-        std::thread::sleep(Duration::from_millis(50));
-    };
+    let asked = left(&w, "brain-installer-window-asked-");
     // Its process is gone before the next start reads the marker.
     std::thread::sleep(Duration::from_millis(500));
     set_age(&asked, Duration::from_secs(23 * 60 * 60));
@@ -847,4 +874,78 @@ fn a_long_failure_is_cut() {
     assert!(said.len() <= 2_000, "{}", said.len());
     assert!(said.starts_with("brain setup did not finish: "), "{said}");
     assert!(!said.contains("<x>"), "cleaned as any failure is: {said}");
+}
+
+/// Setup stores its folder resolved and the window keeps the path it showed; one folder either
+/// way, so the outcome is still said.
+#[test]
+fn a_home_behind_a_link_still_hears_the_outcome() {
+    let h = Home::new();
+    let w = Windows::new(0, 1, "");
+    let link = w.dir.path().join("home");
+    std::os::unix::fs::symlink(h.user.path(), &link).unwrap();
+    let mut m = w.server_on(
+        &h,
+        "claude-desktop",
+        "1000",
+        &[("HOME", link.to_str().unwrap())],
+    );
+    assert!(m.text("setup", json!({})).0.starts_with(OPENED));
+    let said = outcome(&mut m);
+    assert!(said.contains("brain is set up for Test Person"), "{said}");
+    assert!(w.shown()[0].contains(&link.join("brain").display().to_string()));
+}
+
+/// The name set up is the one the window showed, whatever the computer says by the time of the
+/// yes.
+#[test]
+fn the_name_shown_is_the_name_set_up() {
+    let h = Home::new();
+    let w = Windows::new(0, 1, "Set up brain");
+    let mut m = w.server(&h, "1000");
+    m.text("setup", json!({}));
+    w.until_shown(1);
+    fs::write(
+        h.user.path().join(".gitconfig"),
+        "[user]\nname = Someone Else\n",
+    )
+    .unwrap();
+    w.release();
+    let said = outcome(&mut m);
+    assert!(w.shown()[0].contains("for Test Person,"), "{:?}", w.shown());
+    assert!(said.contains("brain is set up for Test Person"), "{said}");
+    assert_eq!(config(&h).unwrap()["me"].as_str(), Some("Test Person"));
+}
+
+/// A file time in the future is not fresh: a clock set back holds no window up.
+#[test]
+fn a_clock_set_back_holds_nothing_up() {
+    let h = Home::new();
+    let w = Windows::new(0, 1, "");
+    w.extension_exits(&h);
+    w.until_shown(1);
+    let asked = left(&w, "brain-installer-window-asked-");
+    std::thread::sleep(Duration::from_millis(500));
+    set_time(&asked, now() + Duration::from_secs(60 * 60));
+    w.extension_exits(&h);
+    w.until_shown(2);
+
+    // The setup window's state, written ahead of the clock, is not a window starting.
+    let h = Home::new();
+    let w = Windows::new(1, 0, "");
+    let mut m = w.server(&h, "1000");
+    m.text("setup", json!({}));
+    assert!(outcome(&mut m).starts_with(NO));
+    let tmp = w.dir.path().join("tmp");
+    let state = tmp.join(
+        left(&w, "brain-setup-window.lock-")
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .replace(".lock-", ".state-"),
+    );
+    fs::write(&state, "starting").unwrap();
+    set_time(&state, now() + Duration::from_secs(60 * 60));
+    assert!(m.text("setup", json!({})).0.starts_with(OPENED));
+    w.until_shown(2);
 }

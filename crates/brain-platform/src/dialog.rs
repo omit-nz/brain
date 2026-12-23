@@ -241,3 +241,44 @@ pub fn zenity_window(ask: &Ask<'_>) -> Window {
     let _ = ask;
     todo!("Task 9b")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A window left unanswered gives up after 300 seconds; osascript then says -128, as for a
+    /// close, and that is a no, never a yes or an error.
+    #[cfg(unix)]
+    #[test]
+    fn a_window_that_gives_up_is_a_no() {
+        for ask in [
+            Ask::Confirm {
+                title: "t",
+                text: "x",
+                yes: "y",
+            },
+            Ask::ConfirmYesDefault {
+                title: "t",
+                text: "x",
+                yes: "y",
+                no: "n",
+            },
+        ] {
+            let args = osascript_args(&ask).unwrap();
+            assert!(args[1].contains("giving up after 300"), "{}", args[1]);
+            assert!(
+                args[1].contains("if gave up of the result then error number -128"),
+                "{}",
+                args[1]
+            );
+        }
+        let gave_up = [
+            "-c".to_string(),
+            "echo 'execution error: User canceled. (-128)' >&2; exit 1".to_string(),
+        ];
+        assert!(matches!(
+            run(Path::new("/bin/sh"), &gave_up, false),
+            Ok(Answer::No)
+        ));
+    }
+}

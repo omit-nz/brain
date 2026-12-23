@@ -68,3 +68,27 @@ pub fn open_page(instead: Option<&Path>, page: &str) -> io::Result<()> {
         )))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only a fixed https address opens: never a file, an app or another scheme.
+    #[cfg(unix)]
+    #[test]
+    fn a_page_that_is_not_https_is_refused() {
+        let program = Path::new("/bin/true");
+        for page in [
+            "http://brain.omit.nz/setup",
+            "file:///etc/passwd",
+            "/Applications/Terminal.app",
+            "-a Terminal",
+            "https://brain.omit.nz/setup extra",
+            "https://brain.omit.nz/\nsetup",
+        ] {
+            let e = open_page(Some(program), page).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{page}");
+        }
+        open_page(Some(program), "https://brain.omit.nz/setup#ready").unwrap();
+    }
+}

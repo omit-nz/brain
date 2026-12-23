@@ -5,6 +5,23 @@ use std::io;
 use std::path::Path;
 use std::process::Command;
 
+/// Starts `program` with `args` in a process group of its own, its standard streams on nothing,
+/// so it outlives the process that started it and holds no pipe of it. It keeps the user, the
+/// login session, the environment and the working folder. A thread reaps it while this process
+/// lives; once this process is gone, the system does.
+pub fn detach(program: &Path, args: &[&OsStr]) -> io::Result<()> {
+    let mut c = Command::new(program);
+    c.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    let mut child = c.spawn()?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
 /// Runs `program` with `args` in place of this process, so whoever started this one (an AI app
 /// speaking MCP over stdin and stdout) talks to `program` directly. On Unix the process image is
 /// replaced; elsewhere `program` runs as a child and this process exits with its code. Returns

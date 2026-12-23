@@ -44,12 +44,14 @@ const SETTING_UP: &str = "They said yes in the window, and brain is setting itse
 const NO: &str = "They did not set brain up, and nothing was written. Do not open the window again unless they ask.";
 const MEANWHILE: &str = "brain was set up another way while the window was open, so the window set nothing up. Say so in one sentence.";
 const NO_NAME: &str = "brain found no name on this computer that a window can show plainly, so no window opened and nothing was written. Tell them in one sentence that brain sets itself up under the full name of their Mac account, set in System Settings under Users & Groups, and to ask again once it is there.";
-const NO_FOLDER: &str = "The folders brain and brain-notes in their home folder already hold other things, or their home folder's path cannot be shown plainly, so brain cannot choose a notes folder by itself. No window opened and nothing was written. Say so plainly.";
+const NO_FOLDER: &str = "The folders brain and brain-notes in their home folder already hold other things, or their home folder's path cannot be shown plainly, so brain cannot choose a notes folder by itself. No window opened and nothing was written. Say so plainly. If they rename or move one of those two folders, ask again.";
 
 /// A starting window process is taken as open for this long before it holds the lock.
 const STARTING: Duration = Duration::from_secs(10);
 /// What to say is dropped once it is older than this.
 const KEPT: Duration = Duration::from_secs(10 * 60);
+/// The end of what a failed setup says.
+const ASK_AGAIN: &str = "They can ask again, or write to us at hello@omit.nz with these words.";
 /// Marks what a window process left as a failure.
 const FAILED: &str = "failed\n";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -70,9 +72,11 @@ fn write_temp(path: &Path, text: &str) -> std::io::Result<()> {
     )
 }
 
+/// How long ago `path` was written; `None` for a time in the future, which is not fresh, so a
+/// clock set back holds nothing up.
 fn age(path: &Path) -> Option<Duration> {
     let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
-    Some(modified.elapsed().unwrap_or_default())
+    modified.elapsed().ok()
 }
 
 /// The setup tool before anything else is read: `None` on any door but Claude Desktop's, where no
@@ -94,18 +98,10 @@ fn said(dirs: &Dirs, desktop: bool) -> Option<String> {
         temp_file(dirs, "setup-window.state"),
         temp_file(dirs, "setup-window.outcome"),
     );
-    match Lock::try_acquire(&lock) {
-        Err(e) => {
-            return Some(format!(
-                "brain could not tell whether its setup window is open ({e}), so nothing was set up. Say so plainly."
-            ));
-        }
-        Ok(None) => return Some(said_while_open(&state)),
-        // Its process is starting and does not hold the lock yet.
-        Ok(Some(_)) if age(&state).is_some_and(|ago| ago < STARTING) => {
-            return Some(said_while_open(&state));
-        }
-        Ok(Some(_)) => {}
+    // Looked at and never taken, so a window process starting now does not find it held. One
+    // starting and not yet holding it is seen by its state.
+    if Lock::is_held(&lock) || age(&state).is_some_and(|ago| ago < STARTING) {
+        return Some(said_while_open(&state));
     }
     let config = Config::find(dirs).ok()?;
     if let Some(said) = outcome_for(&outcome, config.as_ref()) {
@@ -114,20 +110,13 @@ fn said(dirs: &Dirs, desktop: bool) -> Option<String> {
     if config.is_some() {
         return None;
     }
-    let (name, folder) = match chosen() {
-        Ok(chosen) => chosen,
-        Err(said) => return Some(said.to_string()),
-    };
-    // The name as one argument, so one that starts with a dash is not read as a flag, and the
-    // folder as the path it is.
-    let me = format!("--me={name}");
-    let args = [
-        OsStr::new("setup-window"),
-        OsStr::new(&me),
-        OsStr::new("--vault"),
-        folder.as_os_str(),
-    ];
-    let started = write_temp(&state, "starting").and_then(|()| detach(&args));
+    // Chosen here only to say why no window opens; the window process chooses again for itself,
+    // so nothing a caller gives reaches its window.
+    if let Err(said) = chosen() {
+        return Some(said.to_string());
+    }
+    let started =
+        write_temp(&state, "starting").and_then(|()| detach(&[OsStr::new("setup-window")]));
     Some(match started {
         Ok(()) => OPENED.to_string(),
         Err(e) => format!(
@@ -150,7 +139,10 @@ fn outcome_for(path: &Path, config: Option<&Config>) -> Option<String> {
     let (of, said) = text?
         .split_once('\n')
         .map(|(a, b)| (a.to_string(), b.to_string()))?;
-    let speaks = config.is_none_or(|config| config.vault.to_string_lossy() == of);
+    // As folders: setup keeps the path resolved, and the window the path it showed.
+    let speaks = config.is_none_or(|config| {
+        crate::setup::resolved(&config.vault) == crate::setup::resolved(Path::new(&of))
+    });
     (fresh && speaks).then_some(said)
 }
 
@@ -172,37 +164,47 @@ fn chosen() -> Result<(String, PathBuf), &'static str> {
     Ok((name, folder))
 }
 
-/// Starts this brain with `args` in a process group of its own, its standard streams on nothing,
-/// so it outlives the process that started it and holds no pipe of it.
+/// This brain, started with `args` and detached from this process.
 fn detach(args: &[&OsStr]) -> std::io::Result<()> {
-    let mut c = Command::new(std::env::current_exe()?);
-    c.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut c, 0);
-    let mut child = c.spawn()?;
-    // Reaped here while this process lives; once it is gone, the system reaps it.
-    std::thread::spawn(move || child.wait());
-    Ok(())
+    brain_platform::process::detach(&std::env::current_exe()?, args)
 }
 
-/// `brain setup-window --me <name> --vault <folder>`: the window, and setup on its yes.
-pub fn run(dirs: &Dirs, name: &str, folder: &Path) -> anyhow::Result<()> {
+/// `brain setup-window`: the window, under the name and folder it chooses itself, and setup on
+/// its yes.
+pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
     let (state, outcome) = (
         temp_file(dirs, "setup-window.state"),
         temp_file(dirs, "setup-window.outcome"),
     );
-    let Some(_held) = Lock::try_acquire(&temp_file(dirs, "setup-window.lock"))? else {
-        return Ok(());
+    let _held = match Lock::try_acquire(&temp_file(dirs, "setup-window.lock")) {
+        // Held until what to say is written and the state is gone.
+        Ok(Some(held)) => held,
+        Ok(None) => return Ok(()),
+        Err(e) => {
+            let _ = brain_platform::fs::remove(&state);
+            write_temp(
+                &outcome,
+                &format!(
+                    "\nbrain could not open its setup window ({e}), so nothing was written. Say so plainly."
+                ),
+            )?;
+            return Ok(());
+        }
     };
     if Config::find(dirs)?.is_some() || age(&outcome).is_some_and(|ago| ago < KEPT) {
         let _ = brain_platform::fs::remove(&state);
         return Ok(());
     }
+    let (name, folder) = match chosen() {
+        Ok(chosen) => chosen,
+        Err(said) => {
+            let _ = brain_platform::fs::remove(&state);
+            write_temp(&outcome, &format!("\n{said}"))?;
+            return Ok(());
+        }
+    };
     write_temp(&state, "open")?;
-    let (of, said) = ask_and_set_up(dirs, name, folder, &state);
+    let (of, said) = ask_and_set_up(dirs, &name, &folder, &state);
     write_temp(&outcome, &format!("{of}\n{said}"))?;
     let _ = brain_platform::fs::remove(&state);
     Ok(())
@@ -259,7 +261,7 @@ fn ask_and_set_up(dirs: &Dirs, name: &str, folder: &Path, state: &Path) -> (Stri
             return (
                 folder,
                 format!(
-                    "{FAILED}brain setup did not finish: {}. Say so plainly.",
+                    "{FAILED}brain setup did not finish: {}. Say so plainly. {ASK_AGAIN}",
                     said.trim()
                 ),
             );
@@ -267,7 +269,7 @@ fn ask_and_set_up(dirs: &Dirs, name: &str, folder: &Path, state: &Path) -> (Stri
         Err(e) => {
             return (
                 folder,
-                format!("{FAILED}brain setup did not start: {e}. Say so plainly."),
+                format!("{FAILED}brain setup did not start: {e}. Say so plainly. {ASK_AGAIN}"),
             );
         }
     }
