@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use brain_platform::dirs::Dirs;
 
 use crate::config::Config;
-use crate::import::provider::{self, Provider};
+use crate::import::provider::{self, NotIndexed, Provider};
 use crate::out::terminal;
 
 /// One screen: what to do, and what to answer with.
@@ -43,7 +43,7 @@ const STEPS: &[Step] = &[
                 PLAIN_TEXT,
                 DROP,
             ],
-            asks: "The text file (Enter if not yet, skip to leave ChatGPT out)",
+            asks: "The text file (Enter if not yet, none if it remembers nothing, skip to leave ChatGPT out)",
         }),
         export: Screen {
             title: "ChatGPT, step 2 of 2: your conversations",
@@ -81,7 +81,7 @@ const STEPS: &[Step] = &[
                 PLAIN_TEXT,
                 DROP,
             ],
-            asks: "The text file (Enter if not yet, skip if you do not use Gemini)",
+            asks: "The text file (Enter if not yet, none if nothing is saved, skip if you do not use Gemini)",
         }),
         export: Screen {
             title: "Gemini, step 2 of 2: your conversations",
@@ -105,6 +105,8 @@ const CHATGPT_APP: &str = "ChatGPT's own app can search brain too, on a plan tha
 #[derive(Debug, PartialEq)]
 enum Answer {
     Skip,
+    /// There is nothing to bring in here, now or later.
+    Nothing,
     NotYet,
     /// They named a file that is not there.
     Missing(PathBuf),
@@ -118,7 +120,7 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
         return Ok(());
     }
     // The notes folder comes first: without it there is nowhere to import into.
-    Config::load(dirs)?;
+    let vault = Config::load(dirs)?.vault;
     let home = std::env::home_dir();
     let mut input = std::io::stdin().lock();
     let mut waiting = false;
@@ -127,8 +129,9 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
          zip, which can take from minutes to a day; press Enter at any question to do it later."
     );
     for step in STEPS {
+        let (memory_in, export_in) = provider::already_in(&vault, step.provider);
         let pasted = match &step.memory {
-            Some(screen) => match ask(&mut input, screen, home.as_deref())? {
+            Some(screen) => match ask(&mut input, screen, memory_in, home.as_deref())? {
                 Answer::Skip => {
                     println!("{}: left out.", step.provider);
                     continue;
@@ -137,8 +140,11 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
             },
             None => None,
         };
-        let export = ask(&mut input, &step.export, home.as_deref())?;
-        if pasted.is_none() && export == Answer::Skip {
+        let export = match ask(&mut input, &step.export, export_in, home.as_deref())? {
+            Answer::Nothing => Answer::Skip,
+            answer => answer,
+        };
+        if matches!(pasted, None | Some(Answer::Nothing)) && export == Answer::Skip {
             println!("{}: left out.", step.provider);
             continue;
         }
@@ -155,21 +161,30 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
                 pasted_file.as_deref(),
             );
             if let Err(e) = imported {
-                let line = format!("{}: not brought in: {e:#}", step.provider);
+                // Notes that are written are in, whatever the index made of them.
+                let written = e.is::<NotIndexed>();
+                let line = match written {
+                    true => format!("{}: {e:#}", step.provider),
+                    false => format!("{}: not brought in: {e:#}", step.provider),
+                };
                 println!("{}", terminal(&line));
-                waiting = true;
-                continue;
+                if !written {
+                    waiting = true;
+                    continue;
+                }
             }
         }
         let parts = [
-            (pasted.as_ref(), "the memories"),
-            (Some(&export), "the export"),
+            (pasted.as_ref(), memory_in, "the memories"),
+            (Some(&export), export_in, "the export"),
         ];
-        let asked = parts.iter().filter(|(a, _)| a.is_some()).count();
+        let asked = parts.iter().filter(|(a, ..)| a.is_some()).count();
         let mut later = Vec::new();
+        let mut kept = Vec::new();
         let mut missing = String::new();
-        for (answer, what) in parts {
+        for (answer, already, what) in parts {
             match answer {
+                Some(Answer::NotYet) if already => kept.push(what),
                 Some(Answer::NotYet) => later.push(what),
                 Some(Answer::Missing(p)) => {
                     later.push(what);
@@ -182,6 +197,10 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
             // A skip at the export, after a memory file, leaves the rest out as any skip does.
             if export == Answer::Skip {
                 println!("{}: left out.", step.provider);
+            } else if kept.len() == asked {
+                println!("{}: already in.", step.provider);
+            } else if !kept.is_empty() {
+                println!("{}: {} already in.", step.provider, kept.join(" and "));
             }
             continue;
         }
@@ -189,9 +208,13 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
         let line = match later.len() == asked {
             true => format!("{}: not yet{missing}.", step.provider),
             false => format!(
-                "{}: {} not yet{missing}.",
+                "{}: {} not yet{missing}{}.",
                 step.provider,
-                later.join(" and ")
+                later.join(" and "),
+                match kept.is_empty() {
+                    true => String::new(),
+                    false => format!("; {} already in", kept.join(" and ")),
+                }
             ),
         };
         println!("{}", terminal(&line));
@@ -222,10 +245,18 @@ fn unshipped(target: anyhow::Result<&str>) -> Option<String> {
 
 /// Shows `screen` and reads one answer; no more input is not yet. A line that is not UTF-8 (a
 /// Windows console on an older code page) is read as near as it can be, never as an error.
-fn ask(input: &mut impl BufRead, screen: &Screen, home: Option<&Path>) -> anyhow::Result<Answer> {
+fn ask(
+    input: &mut impl BufRead,
+    screen: &Screen,
+    already: bool,
+    home: Option<&Path>,
+) -> anyhow::Result<Answer> {
     println!("\n{}", screen.title);
     for line in screen.lines {
         println!("  {line}");
+    }
+    if already {
+        println!("  Already in brain: Enter keeps it as it is, or give a newer file.");
     }
     print!("{}: ", screen.asks);
     std::io::stdout().flush()?;
@@ -234,7 +265,7 @@ fn ask(input: &mut impl BufRead, screen: &Screen, home: Option<&Path>) -> anyhow
     Ok(answer(&String::from_utf8_lossy(&line), home, windows()))
 }
 
-/// What a typed line comes to: skip, not yet, or a path.
+/// What a typed line comes to: skip, none, not yet, or a path.
 fn answer(line: &str, home: Option<&Path>, windows: bool) -> Answer {
     let typed = line.trim();
     if typed.is_empty() {
@@ -242,6 +273,9 @@ fn answer(line: &str, home: Option<&Path>, windows: bool) -> Answer {
     }
     if typed.eq_ignore_ascii_case("skip") {
         return Answer::Skip;
+    }
+    if typed.eq_ignore_ascii_case("none") {
+        return Answer::Nothing;
     }
     let paths = typed_paths(typed, windows);
     let at = |p: &String| match home {
@@ -256,7 +290,7 @@ fn answer(line: &str, home: Option<&Path>, windows: bool) -> Answer {
 
 /// The spellings a pasted path may stand for, most likely first. Windows' Copy as path and a
 /// file dropped into PowerShell come in quotes; a file dropped into a Unix terminal comes with
-/// each space behind a backslash, which on Windows separates folders.
+/// each space behind a backslash, which on Windows separates folders, or as its shell quotes it.
 fn typed_paths(typed: &str, windows: bool) -> Vec<String> {
     let unquoted = ['"', '\'']
         .iter()
@@ -269,7 +303,12 @@ fn typed_paths(typed: &str, windows: bool) -> Vec<String> {
         .unwrap_or(typed)
         .to_string();
     let mut paths = vec![unquoted.clone()];
-    if !windows && unquoted.contains('\\') {
+    if !windows
+        && let Some(word) = shell_word(typed)
+        && !paths.contains(&word)
+    {
+        paths.push(word);
+    } else if !windows && unquoted.contains('\\') {
         let mut plain = String::new();
         let mut chars = unquoted.chars();
         while let Some(c) = chars.next() {
@@ -281,6 +320,28 @@ fn typed_paths(typed: &str, windows: bool) -> Vec<String> {
         paths.push(plain);
     }
     paths
+}
+
+/// `typed` as a Unix shell reads one word: nothing is special in single quotes, a backslash in
+/// double quotes only before what is special there, and outside them it keeps the next character.
+/// `None` when a quote is left open. A space outside quotes stays, since a typed path may hold one.
+fn shell_word(typed: &str) -> Option<String> {
+    let mut word = String::new();
+    let mut quote = None;
+    let mut chars = typed.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '\\') => word.extend(chars.next()),
+            (Some('"'), '\\') => match chars.next_if(|n| "\\\"$`".contains(*n)) {
+                Some(special) => word.push(special),
+                None => word.push('\\'),
+            },
+            (_, c) => word.push(c),
+        }
+    }
+    quote.is_none().then_some(word)
 }
 
 /// Whether paths and commands are Windows' own.
@@ -335,6 +396,28 @@ mod tests {
             typed_paths(r"/Users/ann/My\ Export.zip", false),
             [r"/Users/ann/My\ Export.zip", "/Users/ann/My Export.zip"]
         );
+    }
+
+    #[test]
+    fn a_path_a_unix_terminal_quoted_is_read_as_its_shell_would() {
+        let last = |typed| typed_paths(typed, false).pop().unwrap();
+        for (typed, path) in [
+            (r"'/home/a/Ann'\''s/export.zip'", "/home/a/Ann's/export.zip"),
+            (
+                r"'/home/a/Ann'\''s My Files/x.zip'",
+                "/home/a/Ann's My Files/x.zip",
+            ),
+            (
+                r#"'/home/a/Ann'"'"'s/export.zip'"#,
+                "/home/a/Ann's/export.zip",
+            ),
+            (r"/home/a/Ann\'s\ zips/x.zip", "/home/a/Ann's zips/x.zip"),
+            (r#""/home/a/Ann's \$1/x.zip""#, "/home/a/Ann's $1/x.zip"),
+            (r"/home/a/Ann's\ zips/x.zip", "/home/a/Ann's zips/x.zip"),
+            ("/home/a/Ann's/x.zip", "/home/a/Ann's/x.zip"),
+        ] {
+            assert_eq!(last(typed), path, "{typed}");
+        }
     }
 
     #[test]

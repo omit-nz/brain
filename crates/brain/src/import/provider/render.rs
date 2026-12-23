@@ -1,7 +1,7 @@
 //! The note a conversation or a memory list becomes. Pure: the text and the path depend on the
 //! input alone, never on the clock, the time zone or the machine.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use brain_note::{Frontmatter, Kind, Split};
 use sha2::{Digest, Sha256};
@@ -173,6 +173,28 @@ fn conversation_in_parts(
         .collect()
 }
 
+/// Where a provider's notes are kept in the vault.
+fn folder(provider: Provider) -> PathBuf {
+    PathBuf::from("ai-history").join(provider.slug())
+}
+
+fn memory_rel(provider: Provider) -> PathBuf {
+    folder(provider).join(format!("{}-memory.md", provider.slug()))
+}
+
+/// What an earlier import left in the vault: whether the memory note is there, and whether any
+/// conversation is.
+pub fn already_in(root: &Path, provider: Provider) -> (bool, bool) {
+    let memory = root.join(memory_rel(provider));
+    let conversations = std::fs::read_dir(root.join(folder(provider)))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .any(|p| p != memory && p.extension().is_some_and(|x| x == "md"));
+    (memory.is_file(), conversations)
+}
+
 /// The note for the memories and custom instructions a person copied from `provider`'s settings,
 /// as they pasted them.
 pub fn memory(provider: Provider, pasted: &str, me: &str) -> anyhow::Result<Rendered> {
@@ -184,9 +206,7 @@ pub fn memory(provider: Provider, pasted: &str, me: &str) -> anyhow::Result<Rend
     );
     let id = id_of(&format!("{}\0memory", provider.slug()));
     Ok(Rendered {
-        rel: PathBuf::from("ai-history")
-            .join(provider.slug())
-            .join(format!("{}-memory.md", provider.slug())),
+        rel: memory_rel(provider),
         text: note(
             &id,
             &[

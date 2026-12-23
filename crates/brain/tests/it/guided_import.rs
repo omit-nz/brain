@@ -257,3 +257,117 @@ fn skip_at_the_export_after_a_memory_file_says_left_out() {
     assert!(said.contains("ChatGPT: left out."), "{said}");
     assert!(!said.contains("ChatGPT: the export not yet"), "{said}");
 }
+
+/// The second run, once the email came: what the first brought in is said to be in, never "not
+/// yet", and nothing is left to run again for.
+#[test]
+fn a_second_run_says_what_is_already_in() {
+    let h = Home::new();
+    h.init();
+    let x = exports();
+    let first = format!(
+        "{}\n\n{}\nskip\n",
+        x.join("chatgpt-memories.txt").display(),
+        x.join("claude").display()
+    );
+    let first = said(&guided(&h, &first));
+    assert!(first.contains("ChatGPT: the export not yet."), "{first}");
+
+    let waiting = said(&guided(&h, "\n\n\nskip\n"));
+    assert!(
+        waiting.contains("ChatGPT: the export not yet; the memories already in."),
+        "{waiting}"
+    );
+    assert!(waiting.contains(&run_again()), "{waiting}");
+
+    let typed = format!("\n{}\n\nskip\n", x.join("chatgpt").display());
+    let second = said(&guided(&h, &typed));
+    assert!(
+        second.contains("ChatGPT: the memories already in."),
+        "{second}"
+    );
+    assert!(second.contains("Claude: already in."), "{second}");
+    assert!(
+        second.contains("Already in brain: Enter keeps it"),
+        "{second}"
+    );
+    assert!(!second.contains("not yet."), "{second}");
+    assert!(!second.contains(&run_again()), "{second}");
+}
+
+/// Someone the provider remembers nothing about has an answer that is not "later", and still
+/// brings in their conversations.
+#[test]
+fn none_at_the_memories_leaves_only_the_export_to_come() {
+    let h = Home::new();
+    h.init();
+    let typed = format!(
+        "none\n{}\nskip\nskip\n",
+        exports().join("chatgpt").display()
+    );
+    let done = said(&guided(&h, &typed));
+    assert!(
+        done.contains("ChatGPT: 1 conversation read; 1 new"),
+        "{done}"
+    );
+    assert!(!done.contains("not yet."), "{done}");
+    assert!(!done.contains(&run_again()), "{done}");
+
+    let h = Home::new();
+    h.init();
+    let waiting = said(&guided(&h, "none\n\nskip\nskip\n"));
+    assert!(
+        waiting.contains("ChatGPT: the export not yet."),
+        "{waiting}"
+    );
+}
+
+/// Notes that are written and only not indexed are in: the summary is not taken back.
+#[test]
+fn an_index_that_fails_after_the_notes_are_written_is_not_said_to_be_no_import() {
+    let h = Home::new();
+    h.init();
+    // A folder where the index goes, so it cannot be opened.
+    let index = h.home.path().join("data").join(brain_index::files::BRAIN);
+    for end in ["", "-wal", "-shm"] {
+        let mut name = index.as_os_str().to_owned();
+        name.push(end);
+        let _ = std::fs::remove_file(name);
+    }
+    std::fs::create_dir(&index).unwrap();
+    let x = exports();
+    let typed = format!(
+        "{}\n{}\nskip\nskip\n",
+        x.join("chatgpt-memories.txt").display(),
+        x.join("chatgpt").display()
+    );
+    let said = said(&guided(&h, &typed));
+    assert!(
+        said.contains("ChatGPT: 1 conversation read; 2 new"),
+        "{said}"
+    );
+    assert!(
+        said.contains("ChatGPT: the notes are written, but not searchable until `brain index`"),
+        "{said}"
+    );
+    assert!(!said.contains("not brought in"), "{said}");
+    assert!(!said.contains(&run_again()), "{said}");
+}
+
+/// A terminal that quotes a dropped path as its shell does, an apostrophe in it.
+#[cfg(unix)]
+#[test]
+fn a_dropped_path_with_an_apostrophe_is_found() {
+    let h = Home::new();
+    h.init();
+    let dir = h.user.path().join("Ann's files");
+    std::fs::create_dir_all(&dir).unwrap();
+    let memories = dir.join("memories.txt");
+    std::fs::copy(exports().join("chatgpt-memories.txt"), &memories).unwrap();
+    let quoted = memories.display().to_string().replace('\'', r"'\''");
+    let said = said(&guided(&h, &format!("'{quoted}'\n")));
+    assert!(
+        said.contains("ChatGPT: 0 conversations read; 1 new"),
+        "{said}"
+    );
+}

@@ -128,6 +128,17 @@ pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
     lines.join("\n")
 }
 
+/// The notes are in the vault, and only the index has not read them.
+#[derive(Debug)]
+pub struct NotIndexed;
+
+impl std::fmt::Display for NotIndexed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the notes are written, but not searchable until `brain index` reads them")
+    }
+}
+
+/// An error that is `NotIndexed` comes after the notes were written; any other, before.
 pub fn run(
     dirs: &Dirs,
     provider: Provider,
@@ -144,7 +155,8 @@ pub fn run(
     match lock {
         Some(_) => {
             let r = daemon::writer_index(dirs, &vault, now)
-                .and_then(|mut ix| ix.reindex(&vault, now))?;
+                .and_then(|mut ix| ix.reindex(&vault, now))
+                .context(NotIndexed)?;
             daemon::forget(dirs, &r, now);
         }
         None => println!("brain's daemon will index them"),
