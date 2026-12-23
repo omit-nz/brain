@@ -347,12 +347,15 @@ struct Ear {
     opened: Instant,
     last: Option<LastReport>,
     deaf: Option<Instant>,
+    /// Set by a miss until a new watch is opened: what comes meanwhile was queued by the watch that
+    /// missed, and is no word of the one to replace it.
+    closed: bool,
 }
 
 struct LastReport {
     at: Instant,
     events: usize,
-    /// Each kind once. None when what came was an error of the watcher's own.
+    /// Each kind once. Empty when what came was an error of the watcher's own.
     kinds: Vec<EventKind>,
 }
 
@@ -362,6 +365,7 @@ impl Ear {
             opened: now,
             last: None,
             deaf: None,
+            closed: false,
         }
     }
 
@@ -370,19 +374,21 @@ impl Ear {
         &mut self,
         watch: &mut Held<W>,
         open: impl FnOnce() -> Result<W, E>,
+        now: Instant,
     ) -> bool {
-        let mut opened = false;
+        let mut tried = false;
         let up = watch
             .ensure(|| {
-                opened = true;
+                tried = true;
                 open()
             })
             .is_some();
-        if opened {
-            self.opened = Instant::now();
+        if up && tried {
+            self.opened = now;
             self.last = None;
+            self.closed = false;
         }
-        up && !opened
+        up && !tried
     }
 
     /// Whether `result` asks for a pass. An error asks for one, and so does a notice to look again
@@ -403,10 +409,10 @@ impl Ear {
         });
         let floors = brain_note::floor::floors_enabled();
         let mut reports = result.iter().flatten().filter(|event| !event.need_rescan());
-        if reports.any(|event| event_matters(floors, root, event)) {
+        if !self.closed && reports.any(|event| event_matters(floors, root, event)) {
             self.deaf = None;
         }
-        matters(root, result)
+        matters_with(floors, root, result)
     }
 
     fn was_deaf_lately(&self, now: Instant) -> bool {
@@ -444,6 +450,7 @@ impl Ear {
             self.take_in(root, event, now);
         }
         self.deaf = Some(now);
+        self.closed = true;
         let since = |at| now.saturating_duration_since(at).as_secs();
         let last = match &self.last {
             None => format!(
@@ -831,7 +838,12 @@ fn serve(
             // The watch first, then the pass: what was saved before is found by the pass, what
             // comes after is heard by the watch.
             // Not while the folder is away: there is nothing to watch, and nothing to say of it.
-            let was_open = !away && ear.ensure(&mut watch, || open_watch(&vault.root, tx.clone()));
+            let was_open = !away
+                && ear.ensure(
+                    &mut watch,
+                    || open_watch(&vault.root, tx.clone()),
+                    Instant::now(),
+                );
             let led_by_event = std::mem::take(&mut heard);
             let started = Instant::now();
             if routine {
@@ -2103,23 +2115,62 @@ mod tests {
     fn a_new_watch_has_received_nothing() {
         let root = Path::new("/v");
         let start = Instant::now();
+        let after = |s| start + Duration::from_secs(s);
+        let r = Reindexed::default();
         let mut ear = Ear::new(start);
         let mut watch = Held::new();
         let open = || Ok::<_, notify::Error>(());
-        assert!(!ear.ensure(&mut watch, open));
-        ear.take_in(root, &made("/v/a.md", start), start);
-        assert!(ear.ensure(&mut watch, open));
-        let r = Reindexed::default();
-        let said = ear.miss(root, &[], &r, start);
-        assert!(said.contains("last received a report"), "{said}");
-        // A time still to come, so the reopening shows as an earlier one.
-        let later = start + Duration::from_secs(30);
-        ear.opened = later;
+        assert!(!ear.ensure(&mut watch, open, after(10)));
+        let said = ear.miss(root, &[], &r, after(12));
+        assert!(said.contains("nothing in the 2 s since"), "{said}");
+        ear.take_in(root, &made("/v/a.md", after(13)), after(13));
+        assert!(ear.ensure(&mut watch, open, after(20)));
+        let said = ear.miss(root, &[], &r, after(23));
+        assert!(said.contains("received a report 10 s before"), "{said}");
         watch.close();
-        assert!(!ear.ensure(&mut watch, open));
-        assert!(ear.opened < later, "opened when the new watch was");
-        let said = ear.miss(root, &[], &r, start);
-        assert!(said.contains("had received nothing in the"), "{said}");
+        assert!(!ear.ensure(&mut watch, open, after(30)));
+        let said = ear.miss(root, &[], &r, after(34));
+        assert!(said.contains("nothing in the 4 s since"), "{said}");
+    }
+
+    /// There is no new watch to say anything of.
+    #[test]
+    fn a_watch_that_does_not_open_resets_nothing() {
+        let root = Path::new("/v");
+        let start = Instant::now();
+        let after = |s| start + Duration::from_secs(s);
+        let mut ear = Ear::new(start);
+        let mut watch = Held::<()>::new();
+        let fails = || Err(notify::Error::generic("a watcher that cannot be made"));
+        ear.take_in(root, &made("/v/a.md", after(5)), after(5));
+        ear.miss(root, &[], &Reindexed::default(), after(6));
+        assert!(!ear.ensure(&mut watch, fails, after(10)));
+        assert_eq!(ear.opened, start);
+        assert_eq!(ear.last.as_ref().map(|last| last.at), Some(after(5)));
+        // Nor does it hear: what comes is still of the watch that missed.
+        assert!(ear.take_in(root, &made("/v/b.md", after(11)), after(11)));
+        assert!(ear.was_deaf_lately(after(11)));
+    }
+
+    /// What was still queued from the watch that missed asks for a pass and is no word of the one
+    /// that replaces it.
+    #[test]
+    fn a_late_report_of_a_missed_watch_does_not_say_the_next_one_hears() {
+        let root = Path::new("/v");
+        let start = Instant::now();
+        let mut ear = Ear::new(start);
+        let mut watch = Held::new();
+        let open = || Ok::<_, notify::Error>(());
+        ear.ensure(&mut watch, open, start);
+        ear.miss(root, &[], &Reindexed::default(), start);
+        watch.close();
+        let report = made("/v/a.md", start);
+        assert!(ear.take_in(root, &report, start), "it asks for a pass");
+        assert!(ear.was_deaf_lately(start), "the closed watch's report");
+        ear.ensure(&mut watch, open, start);
+        assert!(ear.was_deaf_lately(start), "opened, and not heard yet");
+        assert!(ear.take_in(root, &report, start));
+        assert!(!ear.was_deaf_lately(start), "the new watch's report");
     }
 
     #[test]
