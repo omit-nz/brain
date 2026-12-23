@@ -1119,7 +1119,9 @@ fn release_reads(sources: &[(PathBuf, String)]) -> Vec<String> {
         let lines: Vec<&str> = text.lines().collect();
         for (i, line) in lines.iter().enumerate() {
             let named = line.split('"').filter(|s| {
-                s.starts_with("BRAIN_") && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+                s.starts_with("BRAIN_")
+                    && s.bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
             });
             for name in named {
                 if name.starts_with("BRAIN_TEST_") || RELEASE_NAMES.contains(&name) {
@@ -1175,6 +1177,10 @@ fn new_tool_stubs_are_debug_only() {
     // A stub no test helper has been told of yet.
     let unlisted = "std::env::var_os(\"BRAIN_GIT\");";
     assert_eq!(planted(unlisted), ["a.rs:2: BRAIN_GIT"]);
+    for name in ["BRAIN_GIT2", "BRAIN_E2E_TOOL"] {
+        let read = format!("std::env::var_os(\"{name}\");");
+        assert_eq!(planted(&read), [format!("a.rs:2: {name}")]);
+    }
 }
 
 /// The pages under `root` beyond the crates' sources: every Markdown file under `docs` at any
