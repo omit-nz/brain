@@ -6,8 +6,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
-use brain_index::people::acknowledge_loss;
-use brain_index::store::Store;
 use brain_index::{CORRECTION_LABEL, Index, Noted};
 use brain_note::{Frontmatter, Kind, MAX_NOTE_BYTES, Note, Place, Split, Vault, owner, rel_key};
 use brain_platform::dirs::Dirs;
@@ -213,7 +211,7 @@ pub fn confirm(
 /// The person's yes to the `fence_loss` notice, which is confirmed under that name.
 pub fn accept_fence_loss(data: &Path) -> anyhow::Result<&'static str> {
     ensure!(
-        acknowledge_loss(&Store::open(data)?)?,
+        crate::fence_loss::take_yes(data)?,
         crate::fence_loss::NONE_WAITING
     );
     Ok(

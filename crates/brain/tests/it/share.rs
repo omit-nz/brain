@@ -328,9 +328,15 @@ pub(crate) fn window(h: &Home, then: &str) -> String {
 /// A window that says yes once the file returned is there, and waits half a minute for it at most.
 #[cfg(unix)]
 pub(crate) fn held_window(h: &Home) -> (std::path::PathBuf, String) {
+    held(h, 0)
+}
+
+/// As `held_window`, ending with `code`.
+#[cfg(unix)]
+pub(crate) fn held(h: &Home, code: u8) -> (std::path::PathBuf, String) {
     let gate = h.home.path().join("answer");
     let then = format!(
-        "n=0; while [ ! -f '{}' ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done; exit 0",
+        "n=0; while [ ! -f '{}' ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done; exit {code}",
         gate.display()
     );
     (gate, window(h, &then))

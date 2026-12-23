@@ -881,7 +881,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let said = if callers::person_typing(asking) {
                 capture::accept_fence_loss(&dirs.data)?.to_string()
             } else {
-                fence_loss::ask(dirs, || fence_loss::NO_DAEMON.to_string())?
+                let no_window = if callers::at_terminal() {
+                    fence_loss::NOT_THEIR_TERMINAL
+                } else {
+                    fence_loss::NO_WINDOW
+                };
+                fence_loss::ask(dirs, no_window, || fence_loss::NO_DAEMON.to_string())?
             };
             println!("{said}");
             Ok(())

@@ -1308,7 +1308,9 @@ impl Server {
         self.blocking("confirm", a, |s, a| {
             // Never the yes itself: the daemon's window asks the person, and only their click is.
             if a.target == FENCE_LOSS {
-                return fence_loss::ask(&s.dirs, || left_stopped(&s.dirs, fence_loss::NO_DAEMON));
+                return fence_loss::ask(&s.dirs, fence_loss::NO_WINDOW, || {
+                    left_stopped(&s.dirs, fence_loss::NO_DAEMON)
+                });
             }
             let config = Config::load(&s.dirs)?;
             let vault = Vault::open(&config.vault)?;
