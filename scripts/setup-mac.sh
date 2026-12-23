@@ -173,8 +173,9 @@ field() {
   printf '%s\n' "$status_json" | sed -n "s/^  \"$1\": //p" | sed 's/,$//; s/^"//; s/"$//'
 }
 
-# The notices in `brain status --json`, one a line, each said once by brain, so a poll that takes
-# them is the only one to see them. Read as JSON, with every control character made a space.
+# The notices in `brain status --json`, one a line. brain gives most in one answer only, so every
+# poll is read, and some, as the fence that lost notes, in every answer until the person answers
+# them, so each line is printed once. Read as JSON, with every control character made a space.
 notices_of() {
   case "$1" in *'"notices": []'*) return 0 ;; *'"notices": ['*) ;; *) return 0 ;; esac
   local js='function run(argv) {
@@ -353,7 +354,8 @@ main() {
     say "$line"
     case "$line" in FAIL*) failed=1 ;; esac
   done
-  [ -z "$notices" ] || printf '%s' "$notices"
+  # Each once, in the order first seen.
+  [ -z "$notices" ] || printf '%s' "$notices" | awk '!seen[$0]++'
   if [ "$(field daemon)" != true ] || [ "$started" != 1 ]; then
     say "What brain said as it $did:"
     sed 's/^/  /' "$said"

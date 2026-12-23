@@ -167,9 +167,10 @@ case "$1" in
     [ ! -f "$HOME/.daemon-started" ] || daemon=true
     # The folder as the config spells it, as brain says it.
     vault=$(sed -n 's/^vault = "\(.*\)"$/\1/p' "$config")
-    # NOTICE, as JSON spells it, is in the first answer only: brain says a notice once.
+    # NOTICE, as JSON spells it, is in the first answer only, as brain says most notices, or in
+    # every answer with NOTICE_EVERY=1, as brain says one until the person answers it.
     notices='[]'
-    if [ -n "$NOTICE" ] && [ ! -f "$HOME/.notice-said" ]; then
+    if [ -n "$NOTICE" ] && { [ "$NOTICE_EVERY" = 1 ] || [ ! -f "$HOME/.notice-said" ]; }; then
       touch "$HOME/.notice-said"
       notices="[
     \"$NOTICE\"
@@ -242,7 +243,7 @@ EOF
   chmod +x "$box/bin/"* "$box/brain"
   ARCH=arm64 ARM=1 MACOS=26.0 SIGNATURE=good STATUS_DAEMON=true STATUS_INDEX=true
   OPEN_PAGE=works OPEN_MCPB=works STALL=0 NAME="Test Person" START=works OTHER_HOME=
-  SPCTL=accepts REAL_OSASCRIPT='' INSTALLER=works INSTALLS='' SETUP=works NOTICE=''
+  SPCTL=accepts REAL_OSASCRIPT='' INSTALLER=works INSTALLS='' SETUP=works NOTICE='' NOTICE_EVERY=''
   : >"$box/tty"
 }
 
@@ -292,7 +293,7 @@ run_setup() {
     SIGNATURE="$SIGNATURE" STATUS_DAEMON="$STATUS_DAEMON" STATUS_INDEX="$STATUS_INDEX"
     BRAIN_NAME="$NAME" BRAIN_SETUP_TTY="$box/tty" OPEN_PAGE="$OPEN_PAGE" OPEN_MCPB="$OPEN_MCPB"
     STALL="$STALL" START="$START" SPCTL="$SPCTL" REAL_OSASCRIPT="$REAL_OSASCRIPT"
-    INSTALLER="$INSTALLER" INSTALLS="$INSTALLS" SETUP="$SETUP" NOTICE="$NOTICE"
+    INSTALLER="$INSTALLER" INSTALLS="$INSTALLS" SETUP="$SETUP" NOTICE="$NOTICE" NOTICE_EVERY="$NOTICE_EVERY"
     ${OTHER_HOME:+BRAIN_HOME="$OTHER_HOME"})
   if [ "${PIPED:-}" = 1 ]; then
     # As the docs line runs it: the script is bash's standard input, through a pipe, as curl
@@ -1191,6 +1192,31 @@ a_package_of_another_version_is_not_run() {
   check "$t" "! grep -q '^ran brain setup\\|^ran brain start\\|^ran open' '$box/all'"
 }
 
+# The same over a brain already set up at ~/brain, which would otherwise only be started.
+a_package_of_another_version_is_not_started_over_a_set_up_brain() {
+  local t=${FUNCNAME[0]}
+  setup
+  installed "$version" "$box/home/brain"
+  mkdir -p "$box/home/brain"
+  INSTALLS=0.13.0
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -q '^ran installer' '$box/all'"
+  check "$t" "grep -qx 'brain.pkg installed a brain that does not say it is $version, so setup stopped before setting brain up or starting it.' '$box/all'"
+  check "$t" "! grep -q '^ran brain setup\\|^ran brain start\\|^ran open' '$box/all'"
+}
+
+# A notice brain gives in every answer, until the person answers it, is shown once however often
+# status is read.
+a_notice_in_every_answer_is_shown_once() {
+  local t=${FUNCNAME[0]}
+  setup
+  NOTICE='an invented notice that stays until it is answered' NOTICE_EVERY=1 STATUS_INDEX=false
+  run_setup "$version"
+  check "$t" "[ \"\$(grep -c '^ran brain status' '$box/all')\" -gt 1 ]"
+  check "$t" "[ \"\$(grep -c 'an invented notice' '$box/all')\" = 1 ]"
+}
+
 # The program brain.pkg overwrites is the one read, link or no link.
 a_newer_program_without_its_link_is_left_as_it_is() {
   local t=${FUNCNAME[0]}
@@ -1331,7 +1357,9 @@ for t in sets_up_a_new_mac refuses_without_a_version refuses_intel_mac refuses_a
   a_notice_is_shown_once_and_plainly no_window_says_what_to_do \
   an_extension_with_the_release_lines_lists_is_taken an_extension_with_one_list_is_refused \
   an_installer_that_fails_says_what_macos_said a_setup_that_fails_says_what_brain_said \
-  no_brain_after_the_install_is_said a_config_that_links_nowhere_is_left_as_it_is; do
+  no_brain_after_the_install_is_said a_config_that_links_nowhere_is_left_as_it_is \
+  a_package_of_another_version_is_not_started_over_a_set_up_brain \
+  a_notice_in_every_answer_is_shown_once; do
   this_failed=0
   "$t"
   [ "$this_failed" = 0 ] && echo "ok $t"
