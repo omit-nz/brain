@@ -4,10 +4,10 @@ Get brain onto your computer, then connect Claude.
 
 ## Install
 
-On a Mac (Apple silicon): download `brain.pkg` from the [releases page](https://github.com/omit-nz/brain/releases) and open it. It installs for you alone, with no admin password, and macOS checks its Developer ID signature and notarisation before it runs ([Apple says how](https://support.apple.com/en-us/102445), and `pkgutil --check-signature brain.pkg` shows both). macOS names the signer as Robin Lange (team 5BCNYRT23U), the Apple developer account omit releases under. From the next release the installer also adds `~/.local/bin` to the PATH in `~/.zprofile`, so a new Terminal window finds brain. Then:
+On a Mac (Apple silicon): download `brain.pkg` from the [releases page](https://github.com/omit-nz/brain/releases) and open it. It installs for you alone, with no admin password, and macOS checks its Developer ID signature and notarisation before it runs ([Apple says how](https://support.apple.com/en-us/102445), and `pkgutil --check-signature brain.pkg` shows both). macOS names the signer as Robin Lange (team 5BCNYRT23U), the Apple developer account omit releases under. The installer also adds `~/.local/bin` to the PATH in `~/.zprofile`, so a new Terminal window finds brain. Then:
 
 1. Run `brain setup`, which makes your notes folder and starts the daemon. Until a later release points brain at notes you already keep, `brain setup` and `brain init` refuse a folder, other than the one already set up, that holds notes brain did not make, or an Obsidian folder with no notes yet.
-2. For each learning-loop vault to bring in, run `brain import learning-loop --from <vault> --no-ll-config` (or `--ll-config <folder>` to keep its visibility rules). From the next release, add `--into <folder>` to give each vault its own folder, and use the same one every time; a different one copies the vault again.
+2. For each learning-loop vault to bring in, run `brain import learning-loop --from <vault> --no-ll-config` (or `--ll-config <folder>` to keep its visibility rules).
 3. Connect your AI app (below), then start a new session.
 4. Run `brain status` (daemon up, index built, plugin written, note counts) and ask your AI a question your notes answer.
 
