@@ -56,6 +56,18 @@ fn a_menu_id_gives_back_its_command() {
     assert_eq!(args_from_id(""), None);
 }
 
+/// A single `&` in a native label marks a shortcut letter and is not shown.
+#[test]
+fn a_label_is_shown_as_it_was_written() {
+    assert_eq!(brain_platform::gui::menu_label("R&D"), "R&&D");
+    // A native menu needs a display, so the source is read for each kind of line with a label.
+    let source = include_str!("../../src/gui/tray.rs");
+    let item = source.split_once("\nfn item(").unwrap().1;
+    let item = item.split_once("\n}").unwrap().0;
+    assert_eq!(item.matches("::with_id(").count(), 4);
+    assert_eq!(item.matches("menu_label(").count(), 4);
+}
+
 #[test]
 fn create_new_never_replaces_a_file() {
     let root = tempfile::tempdir().unwrap();

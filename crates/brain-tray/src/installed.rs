@@ -56,15 +56,12 @@ impl Brain for Installed {
         let (say, said) = mpsc::channel();
         std::thread::spawn(move || {
             let mut chunk = [0; 4096];
-            let (mut say, mut sent) = (Some(say), 0);
+            let mut sent = 0;
             // Read to the end even once nobody listens: what still holds the output may write.
             while let Ok(read @ 1..) = stdout.read(&mut chunk) {
-                if let Some(to) = &say {
-                    let _ = to.send(chunk[..read].to_vec());
+                if sent < MOST {
                     sent += read;
-                    if sent >= MOST {
-                        say = None;
-                    }
+                    let _ = say.send(chunk[..read].to_vec());
                 }
             }
         });
