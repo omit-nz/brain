@@ -1168,3 +1168,115 @@ fn a_window_process_over_a_config_shows_nothing() {
     assert!(out.status.success(), "{out:?}");
     assert!(w.shown().is_empty());
 }
+
+/// `from` copied whole to `to`.
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let there = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &there);
+        } else {
+            fs::copy(entry.path(), &there).unwrap();
+        }
+    }
+}
+
+/// A brain set up once, with its config gone: its record stays in the store.
+fn on_record_without_config(h: &Home, vault: &Path) {
+    h.init_at(vault);
+    fs::remove_file(h.home.path().join("config/config.toml")).unwrap();
+}
+
+/// ~/brain a copy of a folder on record, its mark and all, while the recorded folder is itself a
+/// copy put back, as a restore leaves it: only the person can say which is theirs. The server
+/// neither asks it on the protocol nor opens a window, and goes on answering.
+#[test]
+fn a_folder_in_doubt_is_refused_and_never_asked() {
+    let h = Home::new();
+    on_record_without_config(&h, h.vault.path());
+    let copy = h.user.path().join("brain");
+    copy_tree(h.vault.path(), &copy);
+    let away = h.user.path().join("away");
+    fs::rename(h.vault.path(), &away).unwrap();
+    copy_tree(&away, h.vault.path());
+    let w = Windows::new(0, 1, "");
+    let mut m = w.server(&h, "1000");
+    let before = everything(&h);
+    let refusal = format!(
+        "The folder {} already holds notes brain did not make, so brain cannot set itself up \
+         there. No window opened and nothing was written. Say so plainly. If they rename or move \
+         that folder, ask again.",
+        copy.display()
+    );
+    assert_eq!(m.text("setup", json!({})).0, refusal);
+    assert_eq!(m.text("setup", json!({})).0, refusal);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(w.shown().is_empty());
+    assert_eq!(everything(&h), before);
+}
+
+/// ~/brain the folder on record itself is brain's, whatever note was written into it by hand.
+#[test]
+fn the_folder_on_record_opens_the_window() {
+    let h = Home::new();
+    let vault = h.user.path().join("brain");
+    on_record_without_config(&h, &vault);
+    fs::write(vault.join("0-inbox/mine.md"), "their own words\n").unwrap();
+    let w = Windows::new(1, 0, "");
+    let mut m = w.server(&h, "1000");
+    assert!(m.text("setup", json!({})).0.starts_with(OPENED));
+    assert!(outcome(&mut m).starts_with(NO));
+    assert_eq!(w.shown().len(), 1);
+}
+
+/// A store that is behind is not brought up to date to look at it: its bytes stay as they are
+/// until a yes, and the window opens.
+#[test]
+fn a_store_behind_keeps_its_bytes_until_the_yes() {
+    use brain_index::db::{self, Durability};
+    use brain_index::files;
+    use brain_index::store::MIGRATIONS;
+    let h = Home::new();
+    let store = h.home.path().join("data").join(files::BRAIN);
+    fs::create_dir_all(store.parent().unwrap()).unwrap();
+    drop(db::open(&store, &MIGRATIONS.first(2), Durability::Full).unwrap());
+    fs::write(store.with_file_name(files::BRAIN_MADE), "").unwrap();
+    // A ~/brain to look up, so the store is opened.
+    fs::create_dir_all(h.user.path().join("brain/0-inbox")).unwrap();
+    fs::create_dir_all(h.user.path().join("brain/working-memory")).unwrap();
+    let before = fs::read(&store).unwrap();
+    let w = Windows::new(1, 0, "");
+    let mut m = w.server(&h, "1000");
+    assert!(m.text("setup", json!({})).0.starts_with(OPENED));
+    assert!(outcome(&mut m).starts_with(NO));
+    assert_eq!(fs::read(&store).unwrap(), before);
+}
+
+/// With a config, a failure is kept no longer than any other outcome: one that failed before
+/// they set brain up another way is not said hours later.
+#[test]
+fn a_failed_outcome_goes_with_a_config_after_ten_minutes() {
+    let h = Home::new();
+    let w = Windows::new(1, 0, "");
+    let mut m = w.server(&h, "1000");
+    m.text("setup", json!({}));
+    let left = left(&w, "brain-setup-window.outcome-");
+    let started = Instant::now();
+    while w.temp("brain-setup-window.state-").is_some() {
+        assert!(started.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    h.init_without_setup();
+    fs::write(
+        &left,
+        format!(
+            "{}\nfailed\nbrain setup did not finish: an invented reason. Say so plainly.",
+            h.vault.path().display()
+        ),
+    )
+    .unwrap();
+    set_age(&left, Duration::from_secs(11 * 60));
+    assert_eq!(m.text("setup", json!({})).0, crate::mcp::OFFER);
+}

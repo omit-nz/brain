@@ -537,7 +537,9 @@ pub fn check_reach(root: &Path, named: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What brain's record says of `root`, once it is a folder brain may take, writing nothing.
+/// What brain's record says of `root`, once it is a folder brain may take, for `brain setup` and
+/// `brain init`: the store is opened as setup opens it, which can bring it up to date, and a
+/// folder in doubt is asked about at the terminal. Nothing of the folder is written.
 pub(crate) fn take_folder(
     dirs: &Dirs,
     root: &Path,
@@ -609,6 +611,75 @@ pub(crate) enum Recorded {
     Fresh,
 }
 
+/// What brain's record holds of a folder, by looking alone.
+pub(crate) enum OnRecord {
+    /// Nothing, or a record of its own still to be made.
+    No,
+    /// `Recorded::Here` or `Recorded::Moved`.
+    Ours(Recorded),
+    /// Only the person can say: the vault a yes keeps, the question, and whether a no starts a
+    /// record of its own.
+    Doubt {
+        vault: String,
+        question: String,
+        moved: bool,
+    },
+}
+
+/// What `store` has on record of the folder `root`, resolved: it asks nothing, prints nothing and
+/// writes nothing.
+pub(crate) fn look(store: &Store, root: &Path) -> anyhow::Result<OnRecord> {
+    Ok(match store.recognise(root)? {
+        Recognised::Known(vault) => OnRecord::Ours(Recorded::Here(vault)),
+        Recognised::Rebind(vault) => OnRecord::Ours(Recorded::Moved(vault)),
+        Recognised::New { .. } => OnRecord::No,
+        Recognised::Ask(Doubt::Overlap { vault, path }) => OnRecord::Doubt {
+            vault,
+            question: format!(
+                "brain last had your notes at {path}. Is this your notes folder, moved? (yes, \
+                 or no to start a new record)"
+            ),
+            moved: true,
+        },
+        Recognised::Ask(Doubt::TwoFolders { recorded }) => OnRecord::Doubt {
+            vault: mark::read(root)?
+                .context("the folder's .brain is gone")?
+                .id
+                .to_string(),
+            question: format!(
+                "{recorded} and {} hold your notes: is this the one? (yes or no)",
+                root.display()
+            ),
+            moved: false,
+        },
+    })
+}
+
+/// Whether a setup with nobody to ask, as the setup window runs it, would take `root` for a brain
+/// with no config: what `take_folder` checks, with a folder in doubt refused. The store is opened
+/// as it is, waiting at most a moment, and never made or brought up to date before a yes; one
+/// that is behind, locked or cannot be read refuses nothing here, and setup itself says what is
+/// wrong with it. Nothing is asked, printed or written.
+pub(crate) fn would_take(dirs: &Dirs, root: &Path) -> anyhow::Result<()> {
+    check_reach(root, true)?;
+    let Ok(resolved) = root.canonicalize() else {
+        return check_vault(root, None);
+    };
+    let on_record = match Store::open_current(&dirs.data, std::time::Duration::from_millis(500)) {
+        Ok(store) => look(&store, &resolved)?,
+        Err(_) if !dirs.data.join(brain_index::files::BRAIN_MADE).exists() => OnRecord::No,
+        Err(_) => return Ok(()),
+    };
+    match on_record {
+        OnRecord::No => check_vault(root, None),
+        OnRecord::Ours(_) => Ok(()),
+        OnRecord::Doubt { .. } => bail!(
+            "only the person can say whether {} is theirs",
+            root.display()
+        ),
+    }
+}
+
 /// What brain has on record of the folder `root`, asking the person when only they can say. A
 /// store that cannot be read has nothing on record; its writer says what is wrong with it.
 pub(crate) fn recorded(dirs: &Dirs, root: &Path) -> anyhow::Result<Recorded> {
@@ -623,29 +694,14 @@ pub(crate) fn recorded(dirs: &Dirs, root: &Path) -> anyhow::Result<Recorded> {
             return Ok(Recorded::No);
         }
     };
-    let (vault, question, moved) = match store.recognise(&root)? {
-        Recognised::Known(vault) => return Ok(Recorded::Here(vault)),
-        Recognised::Rebind(vault) => return Ok(Recorded::Moved(vault)),
-        Recognised::New { .. } => return Ok(Recorded::No),
-        Recognised::Ask(Doubt::Overlap { vault, path }) => (
+    let (vault, question, moved) = match look(&store, &root)? {
+        OnRecord::No => return Ok(Recorded::No),
+        OnRecord::Ours(recorded) => return Ok(recorded),
+        OnRecord::Doubt {
             vault,
-            format!(
-                "brain last had your notes at {path}. Is this your notes folder, moved? (yes, \
-                 or no to start a new record)"
-            ),
-            true,
-        ),
-        Recognised::Ask(Doubt::TwoFolders { recorded }) => (
-            mark::read(&root)?
-                .context("the folder's .brain is gone")?
-                .id
-                .to_string(),
-            format!(
-                "{recorded} and {} hold your notes: is this the one? (yes or no)",
-                root.display()
-            ),
-            false,
-        ),
+            question,
+            moved,
+        } => (vault, question, moved),
     };
     let said = ask(&question, "leave it")?.map(|s| s.to_ascii_lowercase());
     match said.as_deref() {

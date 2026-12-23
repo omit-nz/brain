@@ -144,7 +144,12 @@ fn outcome_for(path: &Path, config: Option<&Config>) -> Option<String> {
     let (of, said) = text?
         .split_once('\n')
         .map(|(a, b)| (a.to_string(), b.to_string()))?;
-    let kept = if said.starts_with(FAILED) { DAY } else { KEPT };
+    // A failure is kept for a day only while nothing else has set brain up.
+    let kept = if said.starts_with(FAILED) && config.is_none() {
+        DAY
+    } else {
+        KEPT
+    };
     let fresh = ago.is_some_and(|ago| ago < kept);
     // As folders: setup keeps the path resolved, and the window the path it showed.
     let speaks = config.is_none_or(|config| {
@@ -153,9 +158,10 @@ fn outcome_for(path: &Path, config: Option<&Config>) -> Option<String> {
     (fresh && speaks).then_some(said)
 }
 
-/// The account's name and brain's default folder, each one a window shows plainly, and the
-/// folder one setup takes: asked the same way setup asks, reading only, so a window is never
-/// answered for a setup that would then refuse it.
+/// The account's name and brain's default folder, each one a window shows plainly, and a folder
+/// the window's setup, with nobody to ask, would take: looked at with `setup::would_take`, which
+/// opens the store as it is and asks, prints and writes nothing, so a window is never answered
+/// for a setup that would then refuse it.
 fn chosen(dirs: &Dirs) -> Result<(String, PathBuf), String> {
     let name = [
         brain_platform::account::name(),
@@ -170,7 +176,7 @@ fn chosen(dirs: &Dirs) -> Result<(String, PathBuf), String> {
     if !crate::room::shown_plainly(&folder.to_string_lossy()) {
         return Err(NO_FOLDER.into());
     }
-    if crate::setup::take_folder(dirs, &folder, true, None).is_err() {
+    if crate::setup::would_take(dirs, &folder).is_err() {
         return Err(format!(
             "The folder {} already holds notes brain did not make, so brain cannot set itself up there. No window opened and nothing was written. Say so plainly. If they rename or move that folder, ask again.",
             folder.display()
