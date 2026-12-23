@@ -294,9 +294,35 @@ pub(crate) fn seed_models(home: &Path, shared: Option<&Path>) {
         }
         fs::create_dir_all(&to).unwrap();
         if fs::hard_link(&src, &dst).is_err() {
-            let _ = fs::copy(&src, &dst);
+            let _ = copy_in(&src, &dst);
         }
     }
+}
+
+/// Copies `src` to `dst` by a file of its own, moved into place whole. Another process seeding the
+/// same home may have linked `dst` to `src` meanwhile, and a copy written into that link would empty
+/// the shared file.
+fn copy_in(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let own = tempfile::NamedTempFile::new_in(dst.parent().unwrap())?;
+    fs::copy(src, own.path())?;
+    own.persist(dst)?;
+    Ok(())
+}
+
+#[test]
+fn a_copy_over_a_link_to_the_shared_model_leaves_it_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, home) = (dir.path().join("shared"), dir.path().join("home"));
+    fs::create_dir_all(&home).unwrap();
+    fs::write(&shared, "model").unwrap();
+    let dst = home.join("model");
+    fs::hard_link(&shared, &dst).unwrap();
+    copy_in(&shared, &dst).unwrap();
+    assert_eq!(fs::read(&shared).unwrap(), b"model");
+    assert_eq!(fs::read(&dst).unwrap(), b"model");
+    fs::write(&dst, "other").unwrap();
+    assert_eq!(fs::read(&shared).unwrap(), b"model");
+    assert_eq!(fs::read_dir(&home).unwrap().count(), 1);
 }
 
 /// `seed_models` from the folder this test run was given.

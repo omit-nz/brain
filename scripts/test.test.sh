@@ -14,16 +14,24 @@ failed=0
 mkdir -p "$box/bin" "$box/repo/scripts" "$box/repo/.githooks" "$box/home" "$box/elsewhere"
 cp "$here/test.sh" "$box/repo/scripts/"
 cp "$here/../.githooks/pre-commit" "$box/repo/.githooks/"
+cat >"$box/repo/scripts/fetch-models.sh" <<'EOF'
+#!/bin/sh
+echo "$*" >>"$FETCH_LOG"
+exit "${FETCH_FAIL:-0}"
+EOF
+chmod +x "$box/repo/scripts/fetch-models.sh"
 
 # Each call is a line of where it ran, the runtime it was given and its arguments.
 cat >"$box/bin/cargo" <<'EOF'
 #!/bin/sh
 printf '%s|%s|%s\n' "$(pwd -P)" "${ORT_DYLIB_PATH:-}" "$*" >>"$CARGO_LOG"
+echo "${LL_MODELS_DIR:-}" >"$MODELS_LOG"
 if [ "$1" = "${CARGO_FAIL:-}" ]; then exit 3; fi
 EOF
 chmod +x "$box/bin/cargo"
 export PATH="$box/bin:$PATH" CARGO_LOG="$box/cargo.log" HOME="$box/home"
-unset ORT_DYLIB_PATH
+export FETCH_LOG="$box/fetch.log" MODELS_LOG="$box/models.log"
+unset ORT_DYLIB_PATH LL_MODELS_DIR
 
 # check <what> <wanted> <got>
 check() {
@@ -43,6 +51,14 @@ ran() {
 (cd "$box/elsewhere" && sh "$box/repo/scripts/test.sh" -E 'test(a b)')
 check "tests its own checkout, passing arguments on" \
   "$box/repo||nextest run -E test(a b)" "$(ran)"
+check "stages the embedding model" "$box/repo/target/test-models" "$(cat "$FETCH_LOG")"
+check "and names its folder to the tests" "$box/repo/target/test-models" "$(cat "$MODELS_LOG")"
+FETCH_FAIL=1 sh "$box/repo/scripts/test.sh" 2>/dev/null
+check "runs the tests when the model cannot be fetched" "$box/repo||nextest run" "$(ran)"
+rm "$FETCH_LOG"
+LL_MODELS_DIR=/models sh "$box/repo/scripts/test.sh"
+check "keeps a models folder already named" "$box/repo||nextest run /models" "$(ran) $(cat "$MODELS_LOG")"
+check "and fetches nothing into it" "" "$(cat "$FETCH_LOG" 2>/dev/null || true)"
 
 lib="$HOME/Library/Application Support/nz.omit.brain/bin/brain-current/lib"
 mkdir -p "$lib"
