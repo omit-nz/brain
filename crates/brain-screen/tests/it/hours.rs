@@ -200,10 +200,15 @@ impl World {
         all.next().unwrap().unwrap().path()
     }
 
+    /// The screen store, opened under the test's key beside the store's own connection.
+    pub(crate) fn screen(&self) -> Connection {
+        let path = self.dirs.data.join(files::SCREEN_DIR).join("screen.db");
+        db::open_keyed(&path, MIGRATIONS, &KEY).unwrap()
+    }
+
     /// Each segment's end, in the order they were opened, read under the test's key.
     pub(crate) fn ends(&self) -> Vec<Option<i64>> {
-        let path = self.dirs.data.join(files::SCREEN_DIR).join("screen.db");
-        let conn = db::open_keyed(&path, MIGRATIONS, &KEY).unwrap();
+        let conn = self.screen();
         let mut stmt = conn
             .prepare("SELECT ended_at FROM screen_segments ORDER BY id")
             .unwrap();

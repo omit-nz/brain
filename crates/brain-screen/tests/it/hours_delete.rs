@@ -546,48 +546,13 @@ fn a_delete_whose_turn_cannot_be_read_keeps_no_takeover_for_a_moved_row() {
     assert_eq!(w.hours.setting("screen_since").unwrap(), None);
 }
 
-/// A delete that owes a placing, and a mark written after it owed, as a run begun between the
-/// delete's two commits writes one: the placing is still owed once the delete is done.
-#[test]
-fn a_delete_owes_its_placing_again_once_the_segments_commit() {
-    let w = World::new();
-    w.closed(
-        seg("test.notes", "Moonbeam", "", monday()),
-        10,
-        Signals::default(),
-    );
-    w.store
-        .open_segment(&seg("test.other", "inbox", "", monday() + 2 * MIN))
-        .unwrap();
-    let calls = Cell::new(0);
-    let signals = |_| {
-        calls.set(calls.get() + 1);
-        if calls.get() == 1 {
-            anyhow::bail!("the turns cannot be read");
-        }
-        w.hours
-            .set_setting("screen_placed_by", Some("a run begun meanwhile"))?;
-        w.hours.set_setting("screen_placing", Some("1"))?;
-        Ok(Signals::default())
-    };
-    let to = ToHours {
-        signals: &signals,
-        ..forget_to(&w.hours)
-    };
-    w.store
-        .forget(monday() + 5 * MIN, monday() + 15 * MIN, &to, now())
-        .unwrap();
-    assert!(calls.get() > 1);
-    assert_eq!(w.hours.setting("screen_placed_by").unwrap(), None);
-    assert_eq!(w.hours.setting("screen_placing").unwrap(), None);
-}
+/// What a run begun between a delete's two commits writes: its mark and its run token.
+const MEANWHILE: &str = "a run begun meanwhile";
 
-/// A delete that owes a placing, whose second owe after the segments commit fails, as when
-/// another writer holds the hours past the wait: today's copy is cut all the same, and the
-/// delete says it failed.
-#[test]
-fn a_delete_cuts_the_copies_though_owing_again_fails() {
-    let w = World::new();
+/// A closed segment 0 to 10 minutes and one still open from 2, then `then`, then a delete of
+/// minutes 5 to 15 whose first reading of the turns fails, so it owes a placing, and whose
+/// later ones write what a run begun meanwhile writes. What the delete gave, and what `then` did.
+fn owing<T>(w: &World, then: impl FnOnce() -> T) -> (anyhow::Result<usize>, T) {
     w.closed(
         seg("test.notes", "Moonbeam", "", monday()),
         10,
@@ -596,23 +561,15 @@ fn a_delete_cuts_the_copies_though_owing_again_fails() {
     w.store
         .open_segment(&seg("test.other", "inbox", "", monday() + 2 * MIN))
         .unwrap();
-    let copy = w.copy();
-    // A mark is let go only while none is held, so the first owe passes and the second fails.
-    Connection::open(w.dirs.data.join(files::BRAIN))
-        .unwrap()
-        .execute_batch(
-            "CREATE TRIGGER held BEFORE DELETE ON settings WHEN OLD.key = 'screen_placed_by'
-             BEGIN SELECT RAISE(ABORT, 'the hours are held'); END;",
-        )
-        .unwrap();
+    let made = then();
     let calls = Cell::new(0);
     let signals = |_| {
         calls.set(calls.get() + 1);
         if calls.get() == 1 {
             anyhow::bail!("the turns cannot be read");
         }
-        w.hours
-            .set_setting("screen_placed_by", Some("a run begun meanwhile"))?;
+        w.hours.set_setting("screen_placed_by", Some(MEANWHILE))?;
+        w.hours.set_setting("screen_placing", Some("1"))?;
         Ok(Signals::default())
     };
     let to = ToHours {
@@ -622,6 +579,46 @@ fn a_delete_cuts_the_copies_though_owing_again_fails() {
     let gone = w
         .store
         .forget(monday() + 5 * MIN, monday() + 15 * MIN, &to, now());
+    assert!(calls.get() > 1);
+    (gone, made)
+}
+
+/// The marks a run writes, as the hours hold them.
+fn marks(w: &World) -> (Option<String>, Option<String>) {
+    let by = w.hours.setting("screen_placed_by").unwrap();
+    (by, w.hours.setting("screen_placing").unwrap())
+}
+
+/// A refusal in `brain.db` to let go of the setting `key` while one is held.
+fn held(w: &World, key: &str) {
+    let refuse = format!(
+        "CREATE TRIGGER held BEFORE DELETE ON settings WHEN OLD.key = '{key}'
+         BEGIN SELECT RAISE(ABORT, 'the hours are held'); END;"
+    );
+    let record = Connection::open(w.dirs.data.join(files::BRAIN)).unwrap();
+    record.execute_batch(&refuse).unwrap();
+}
+
+/// The marks a run begun between the two commits writes are let go once the segments commit,
+/// so the placing the delete owes is still owed when it is done.
+#[test]
+fn a_delete_owes_its_placing_again_once_the_segments_commit() {
+    let w = World::new();
+    let (gone, ()) = owing(&w, || ());
+    gone.unwrap();
+    assert_eq!(marks(&w), (None, None));
+}
+
+/// The second owe fails on the mark, as when another writer holds the hours past the wait:
+/// today's copy is cut all the same, and the delete says it failed. The first owe passes, since
+/// no mark is held then.
+#[test]
+fn a_delete_cuts_the_copies_though_owing_again_fails() {
+    let w = World::new();
+    let (gone, copy) = owing(&w, || {
+        held(&w, "screen_placed_by");
+        w.copy()
+    });
     assert!(gone.is_err());
     assert_eq!(
         w.ends(),
@@ -630,47 +627,37 @@ fn a_delete_cuts_the_copies_though_owing_again_fails() {
     assert_eq!(minutes(&copy), [(0, 5)]);
 }
 
-/// As above, the second owe failing on the run token rather than on the mark: it lets go of
-/// neither, so the mark stays as one change of the hours left it.
+/// The second owe fails on the run token rather than on the mark: it lets go of neither, so the
+/// mark stays as one change of the hours left it.
 #[test]
 fn a_delete_that_cannot_let_go_of_the_run_token_keeps_the_mark_too() {
     let w = World::new();
-    w.closed(
-        seg("test.notes", "Moonbeam", "", monday()),
-        10,
-        Signals::default(),
-    );
-    w.store
-        .open_segment(&seg("test.other", "inbox", "", monday() + 2 * MIN))
-        .unwrap();
-    let copy = w.copy();
-    Connection::open(w.dirs.data.join(files::BRAIN))
-        .unwrap()
-        .execute_batch(
-            "CREATE TRIGGER held BEFORE DELETE ON settings WHEN OLD.key = 'screen_placing'
-             BEGIN SELECT RAISE(ABORT, 'the hours are held'); END;",
-        )
-        .unwrap();
-    let calls = Cell::new(0);
-    let signals = |_| {
-        calls.set(calls.get() + 1);
-        if calls.get() == 1 {
-            anyhow::bail!("the turns cannot be read");
-        }
-        w.hours
-            .set_setting("screen_placed_by", Some("a run begun meanwhile"))?;
-        w.hours.set_setting("screen_placing", Some("1"))?;
-        Ok(Signals::default())
-    };
-    let to = ToHours {
-        signals: &signals,
-        ..forget_to(&w.hours)
-    };
-    let gone = w
-        .store
-        .forget(monday() + 5 * MIN, monday() + 15 * MIN, &to, now());
+    let (gone, copy) = owing(&w, || {
+        held(&w, "screen_placing");
+        w.copy()
+    });
     assert!(gone.is_err());
     assert_eq!(minutes(&copy), [(0, 5)]);
-    let mark = w.hours.setting("screen_placed_by").unwrap();
-    assert_eq!(mark.as_deref(), Some("a run begun meanwhile"));
+    assert_eq!(marks(&w).0.as_deref(), Some(MEANWHILE));
+}
+
+/// The segments' change does not commit, here on a deferred key it breaks: the second owe,
+/// which follows that commit, does not run, so what the hours hold is as the first change left
+/// it. The trigger is on an update, since this delete ends rows and removes none.
+#[test]
+fn a_delete_whose_segments_do_not_commit_owes_no_second_time() {
+    let w = World::new();
+    let (gone, ()) = owing(&w, || {
+        w.screen()
+            .execute_batch(
+                "CREATE TABLE p(id INTEGER PRIMARY KEY);
+                 CREATE TABLE c(p REFERENCES p DEFERRABLE INITIALLY DEFERRED);
+                 CREATE TRIGGER orphan AFTER UPDATE ON screen_segments
+                 BEGIN INSERT INTO c VALUES (1); END;",
+            )
+            .unwrap();
+    });
+    assert!(gone.is_err());
+    let meanwhile = (Some(MEANWHILE.to_string()), Some("1".to_string()));
+    assert_eq!(marks(&w), meanwhile);
 }
