@@ -2406,6 +2406,93 @@ fn an_empty_daily_copy_is_passed_over_for_an_older_whole_one() {
     assert_eq!(brain_column(&f, "SELECT name FROM clients"), ["Client One"]);
 }
 
+/// Going back and forward again, as `docs/going-back.md` does, with `cache.db` kept: what past
+/// sessions said under the new release is there alone, and stays beside what the earlier release
+/// recorded meanwhile, but for a session that release deleted.
+#[test]
+fn coming_forward_keeps_the_words_said_since_the_upgrade() {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    start(&f);
+    Connection::open(f.db())
+        .unwrap()
+        .execute(
+            "INSERT INTO session_exchanges(uuid, session, at, until, agent, typed, text)
+             VALUES ('since', 's2', 2, 2, 0, 0, 'the wombat said since'),
+                    ('gone', 's3', 3, 3, 0, 0, 'the dingo said since')",
+            [],
+        )
+        .unwrap();
+    // Going back: each stub's newest copy in its place.
+    let archive = data_file(&f, files::LEGACY_ARCHIVE);
+    let kept = names_in(&archive);
+    for name in [
+        files::STORE,
+        files::HOURS,
+        files::TRANSCRIPTS,
+        files::ACTIVITY,
+        files::VERDICTS,
+        files::INDEX_2,
+    ] {
+        for end in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(data_file(&f, &format!("{name}{end}")));
+        }
+        let newest = kept
+            .iter()
+            .filter_map(|k| match k.strip_prefix(name) {
+                Some("") => Some((0, k)),
+                Some(n) => n.strip_prefix('.')?.parse::<u64>().ok().map(|n| (n, k)),
+                None => None,
+            })
+            .max();
+        if let Some((_, copy)) = newest {
+            fs::copy(archive.join(copy), data_file(&f, name)).unwrap();
+        }
+    }
+    // The earlier release records a session meanwhile.
+    let back = Connection::open(data_file(&f, files::TRANSCRIPTS)).unwrap();
+    fold::said(&back, "back", "s9", "/work/b", "the numbat said back");
+    // And a session said since the upgrade is deleted there: it stays deleted.
+    back.execute(
+        "INSERT INTO tombstones(kind, value, made) VALUES ('session', 's3', 1)",
+        [],
+    )
+    .unwrap();
+    drop(back);
+    // Coming forward: the record set aside, its copies in the archive, `cache.db` kept.
+    let copies = data_file(&f, files::BRAIN_COPIES);
+    if copies.exists() {
+        fs::rename(&copies, archive.join("brain-copies.1700000000")).unwrap();
+    }
+    fs::remove_file(data_file(&f, files::BRAIN_MADE)).unwrap();
+    for end in ["-shm", "-wal", ""] {
+        let from = data_file(&f, &format!("{}{end}", files::BRAIN));
+        if from.exists() {
+            let to = format!("{}.unreadable-1700000000{end}", files::BRAIN);
+            fs::rename(from, data_file(&f, &to)).unwrap();
+        }
+    }
+
+    start(&f);
+
+    let words = cache_column(&f, "SELECT text FROM session_exchanges ORDER BY text");
+    assert_eq!(
+        words,
+        [
+            "the numbat said back",
+            "the quokka said once",
+            "the wombat said since"
+        ]
+    );
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
 /// The copy is in place and nothing has read it: the next start still knows it was one.
 #[test]
 fn a_restore_cut_before_the_fold_still_fails_closed() {

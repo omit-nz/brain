@@ -337,6 +337,12 @@ fn fold(
     }
     if let Ok(cache) = db::open_copy(&cache) {
         let _ = sessions::unmark(&cache);
+        // The copies made here are not in it: it takes them beside what it holds, words past
+        // sessions said since an upgrade before this one too. Before the commit, so a cut fold,
+        // done again, still leaves it to take them.
+        if !sources.is_empty() {
+            untake(&cache).context("telling cache.db it lacks the copies made now")?;
+        }
     }
     abort_at("fold-before-commit");
     tx.commit()?;
@@ -682,6 +688,14 @@ const TAKEN_COPIES: &str = "legacy_taken";
 
 pub(crate) fn has_taken(cache: &Connection) -> rusqlite::Result<bool> {
     Ok(db::has_table(cache, "meta")? && meta(cache, TAKEN_COPIES)?.is_some())
+}
+
+/// Takes away the mark that `cache` holds what the copies of the old files gave.
+fn untake(cache: &Connection) -> rusqlite::Result<()> {
+    if db::has_table(cache, "meta")? {
+        cache.execute("DELETE FROM meta WHERE key = ?1", [TAKEN_COPIES])?;
+    }
+    Ok(())
 }
 
 pub(crate) fn mark_taken(cache: &Connection) -> rusqlite::Result<()> {
