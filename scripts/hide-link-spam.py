@@ -33,7 +33,8 @@ PAGES = ("issues", "pull", "discussions", "actions", "releases", "assets")
 # Attachments hidden by their name: an archive or a program sent as "the fix" carries malware.
 PROGRAMS = (".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst", ".exe", ".msi",
             ".msix", ".dll", ".scr", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".jar", ".sh", ".dmg",
-            ".pkg", ".iso", ".img", ".apk", ".ipa", ".deb", ".rpm", ".appimage", ".cab")
+            ".pkg", ".iso", ".img", ".apk", ".ipa", ".deb", ".rpm", ".appimage", ".cab", ".py", ".hta",
+            ".com", ".lnk", ".jse", ".wsf", ".reg", ".command", ".tbz2", ".lzma", ".whl")
 # What a browser takes off both ends of an address: the space and the control characters below it.
 ENDS = "".join(map(chr, range(33)))
 
@@ -85,7 +86,9 @@ def ours(path, repo):
         return False
     lower = [part.lower() for part in path]
     if lower[:1] == ["user-attachments"]:
-        return len(lower) > 1 and not unquote(lower[-1]).endswith(PROGRAMS)
+        # The name as a server may read it: decoded, and without what can trail it.
+        named = unquote("/".join(lower)).lower().replace("\\", "/").rstrip("/. \0")
+        return len(lower) > 1 and not named.endswith(PROGRAMS)
     owner, name = repo.lower().split("/")
     if len(lower) < 2 or lower[0] != owner:
         return False
