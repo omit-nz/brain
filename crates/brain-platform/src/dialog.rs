@@ -242,13 +242,12 @@ pub fn zenity_window(ask: &Ask<'_>) -> Window {
     todo!("Task 9b")
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
     /// A window left unanswered gives up after 300 seconds; osascript then says -128, as for a
     /// close, and that is a no, never a yes or an error.
-    #[cfg(unix)]
     #[test]
     fn a_window_that_gives_up_is_a_no() {
         for ask in [

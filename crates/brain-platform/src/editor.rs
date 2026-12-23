@@ -69,12 +69,11 @@ pub fn open_page(instead: Option<&Path>, page: &str) -> io::Result<()> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
     /// Only a fixed https address opens: never a file, an app or another scheme.
-    #[cfg(unix)]
     #[test]
     fn a_page_that_is_not_https_is_refused() {
         let program = Path::new("/bin/true");
