@@ -14,7 +14,7 @@ const TITLE: &str = "brain";
 const QUESTION: &str =
     "Let brain keep the transactions from the bank exports you give it, on this computer only?";
 const YES: &str = "Keep my money records";
-const ASSISTANT_QUESTION: &str = "Let your AI assistant read the totals of your money records: money in and out by month and category, never a transaction? What it reads goes to the company behind that assistant.";
+const ASSISTANT_QUESTION: &str = "Let your AI assistant read the totals of your money records: money in and out by month and category, never the lines of your bank export? What it reads goes to the company behind that assistant.";
 const ASSISTANT_YES: &str = "Let my assistant read totals";
 /// Said whenever money is on and the assistant is not yet.
 const NOT_YET: &str = "Your assistant cannot read money totals until you say yes to that too (brain money assistant on); a session already open may need a restart to see the money tool.";
@@ -199,6 +199,17 @@ pub fn import(
         let lines: Vec<String> = done.refused.iter().map(u64::to_string).collect();
         said.push_str(&format!(" (lines {})", lines.join(", ")));
     }
+    if done.negative_side > 0 {
+        let (rows, have) = match done.negative_side {
+            1 => ("1 refused row".to_string(), "has"),
+            n => (format!("{n} refused rows"), "have"),
+        };
+        said.push_str(&format!(
+            "\n{rows} {have} a negative figure in the debit or the credit column. brain reads \
+             each of those columns as a positive figure and does not guess what a negative one \
+             means, so the totals are missing these rows."
+        ));
+    }
     if done.both_ways {
         said.push_str(&format!(
             "\nEvery date in this file would also read with the month first, which the file \
@@ -244,8 +255,9 @@ pub fn remove(dirs: &Dirs, account: Option<&str>, all: bool) -> anyhow::Result<S
     Ok(said)
 }
 
-/// The `money` tool: totals and counts by whole month, currency and category, folded so no
-/// figure stands for fewer than `FEWEST` transactions; never a line, a description or an account.
+/// The `money` tool: totals and counts by whole month, currency and category, folded so every
+/// figure is counted over `FEWEST` transactions or more, though one can equal fewer where others
+/// in its bucket cancel; never a line, a description or an account.
 /// Nothing while money is off.
 pub fn tool(dirs: &Dirs, from: Option<&str>, to: Option<&str>) -> anyhow::Result<String> {
     let money = Money::open(&dirs.data)?;

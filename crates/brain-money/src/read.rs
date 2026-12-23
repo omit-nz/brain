@@ -127,6 +127,9 @@ pub struct Imported {
     pub pending: usize,
     /// The file's line numbers of rows that could not be read.
     pub refused: Vec<u64>,
+    /// How many of `refused` hold a negative figure in the debit or the credit column of a
+    /// layout read by both, which brain does not guess the meaning of.
+    pub negative_side: usize,
     /// A day first layout whose every date in this file would also read month first, which the
     /// file cannot tell: the person checks one against their bank. Said once for a layout, with
     /// the first file it can be about, again after a removal of its records, never once that
@@ -370,6 +373,19 @@ impl Columns {
                     id,
                 })
             }))
+    }
+
+    /// Whether a layout read by debit and credit columns has a negative figure in either here.
+    fn negative_side(&self, cells: &[String], decimals: u32) -> bool {
+        let (credit, Some(debit), _) = self.amount else {
+            return false;
+        };
+        [credit, debit].iter().any(|&i| {
+            cells
+                .get(i)
+                .and_then(|cell| minor_units(cell, decimals))
+                .is_some_and(|f| f < 0)
+        })
     }
 
     /// The row's signed amount, description and id, or `None` for a row that cannot be read.
@@ -679,7 +695,12 @@ impl Money {
             match columns.row(*line, cells, &kept, decimals, trailing)? {
                 Read::Row(row) => rows.push(row),
                 Read::Pending => done.pending += 1,
-                Read::Refused => done.refused.push(*line),
+                Read::Refused => {
+                    done.refused.push(*line);
+                    if columns.negative_side(cells, decimals) {
+                        done.negative_side += 1;
+                    }
+                }
             }
         }
         if rows.is_empty() && !done.refused.is_empty() {
@@ -737,7 +758,10 @@ impl Money {
                 "{quoted} already holds records read by another mapping of this layout, so these \
                  would sit beside them; nothing was kept. To read them again another way, remove \
                  that account first (brain money remove --account {quoted}), which removes \
-                 everything it holds, and import its files again"
+                 everything it holds, and import its files again. Or import this file under \
+                 another account label, with --account and a name of your own, but only if none \
+                 of its days are already held under {quoted}: brain does not match rows across \
+                 accounts, so a day held under both would be counted twice"
             );
         }
         // A row read by another layout may differ in its words, sign or id from the same

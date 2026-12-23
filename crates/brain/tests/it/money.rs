@@ -995,3 +995,94 @@ fn no_window_is_asked_for_in_a_synced_folder() {
     assert!(!out.status.success() && said.contains("Dropbox"), "{said}");
     assert_eq!(shown(&h), Vec::<String>::new());
 }
+
+/// One account holds one mapping of a layout, so d/m/y and d/m/yy under one header cannot share
+/// it: the refusal names the other way out, another account label over days not held, and that
+/// way imports.
+#[test]
+fn a_second_date_format_is_sent_to_another_label() {
+    let h = on();
+    let import = |file: &Path, account: &str, format: &str| {
+        h.brain()
+            .args(["money", "import"])
+            .arg(file)
+            .args(["--account", account, "--date", "Posted"])
+            .args(["--date-format", format, "--amount", "Amount"])
+            .args(["--description", "Payee", "--currency", "NZD"])
+            .output()
+            .unwrap()
+    };
+    let first = h.home.path().join("first.csv");
+    fs::write(
+        &first,
+        "Posted,Payee,Amount\n03/11/2026,FUEL,-1.00\n04/11/2026,FUEL,-2.00\n",
+    )
+    .unwrap();
+    let out = import(&first, "cheque", "d/m/y");
+    assert!(out.status.success(), "{out:?}");
+    let second = h.home.path().join("second.csv");
+    fs::write(&second, "Posted,Payee,Amount\n03/12/26,FUEL,-3.00\n").unwrap();
+    let out = import(&second, "cheque", "d/m/yy");
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains(
+            "Or import this file under another account label, with --account and a name of your \
+             own, but only if none of its days are already held under \"cheque\": brain does not \
+             match rows across accounts, so a day held under both would be counted twice"
+        ),
+        "{err}"
+    );
+    let out = import(&second, "cheque since december", "d/m/yy");
+    assert!(out.status.success(), "{out:?}");
+}
+
+/// A debit printed negative is refused, as a reversal brain does not guess at, and the reply says
+/// so with the count, since the totals then show income with no spending. No figure and no
+/// description is in it, and an ordinary refused row says nothing of it.
+#[test]
+fn a_negative_side_is_said_with_its_count() {
+    let h = on();
+    let said = "1 refused row has a negative figure in the debit or the credit column. brain reads \
+                each of those columns as a positive figure and does not guess what a negative one \
+                means, so the totals are missing these rows.";
+    let import = |name: &str, body: &str| {
+        let file = h.home.path().join(name);
+        fs::write(&file, body).unwrap();
+        let out = h
+            .brain()
+            .args(["money", "import"])
+            .arg(&file)
+            .args(["--account", "business", "--date", "Day"])
+            .args([
+                "--date-format",
+                "y-m-d",
+                "--debit",
+                "Debit",
+                "--credit",
+                "Credit",
+            ])
+            .args(["--description", "Payee", "--currency", "NZD"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let out = import(
+        "negative.csv",
+        "Day,Payee,Debit,Credit\n2026-11-02,COFFEE,-5.50,\n2026-11-03,EXAMPLE,,100.00\n",
+    );
+    assert!(out.contains("1 refused (lines 2)"), "{out}");
+    assert!(out.contains(said), "{out}");
+    let sentence = &out[out.find("1 refused row").unwrap()..];
+    assert!(
+        !sentence.contains("5.50") && !sentence.contains("COFFEE"),
+        "{out}"
+    );
+    let out = import(
+        "ordinary.csv",
+        "Day,Payee,Debit,Credit\n2026-11-04,TEA,abc,\n2026-11-05,EXAMPLE,,100.00\n",
+    );
+    assert!(out.contains("1 refused (lines 2)"), "{out}");
+    assert!(!out.contains("negative"), "{out}");
+}

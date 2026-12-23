@@ -121,12 +121,14 @@ pub struct Totals {
 }
 
 impl Totals {
-    /// As an assistant may see it, so that no figure it is shown, and no difference of them,
-    /// stands for fewer than `FEWEST` transactions: `None` when the period holds fewer. A
+    /// As an assistant may see it, so that every figure it is shown, and every difference of
+    /// them, is counted over `FEWEST` transactions or more: `None` when the period holds fewer. A
     /// category of fewer is folded into `other`, and while `other` holds fewer the next smallest
     /// joins it. Where a side of the period or of any bucket that is not zero stands for fewer,
     /// the period and every bucket give the net alone, since a side shown anywhere else would
-    /// give that one by subtraction.
+    /// give that one by subtraction. Stated limit: a figure counted over `FEWEST` can still equal
+    /// fewer of them, where others in its bucket cancel, as two transfers between the person's
+    /// own accounts and one payment give a net that is that payment.
     pub fn folded(self) -> Option<Folded> {
         if self.flow.count < FEWEST {
             return None;
