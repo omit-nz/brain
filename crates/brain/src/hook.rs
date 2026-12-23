@@ -118,16 +118,20 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         point: word,
         caller,
     } = parse(args);
-    if let Ok(dirs) = Dirs::resolve() {
-        callers::say_if_unknown(&dirs.data, caller.as_deref(), "hook");
-    }
     match (format, word.as_deref()) {
         (Format::Antigravity, Some(w @ ("session-start" | "prompt"))) => {
             let point = Point::parse(w).expect("a point");
-            within(w, format, move || antigravity(point))
+            within(w, format, move || {
+                say_caller(caller.as_deref());
+                antigravity(point)
+            })
         }
-        (Format::Antigravity, Some("stop")) => within("stop", format, antigravity_stop),
-        (Format::Antigravity, Some("post-write")) => within("post-write", format, || {
+        (Format::Antigravity, Some("stop")) => within("stop", format, move || {
+            say_caller(caller.as_deref());
+            antigravity_stop()
+        }),
+        (Format::Antigravity, Some("post-write")) => within("post-write", format, move || {
+            say_caller(caller.as_deref());
             post_write::stage_antigravity(&Dirs::resolve()?, &payload()?)?;
             Ok((None, None))
         }),
@@ -135,18 +139,29 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         (Format::Antigravity, _) => within("unknown", format, || Ok((None, None))),
         // Not a point of the reflex engine: it records nothing.
         (Format::ClaudeCode | Format::Codex, Some("post-write")) => {
-            within("post-write", format, || Ok((post_write()?, None)))
+            within("post-write", format, move || {
+                say_caller(caller.as_deref());
+                Ok((post_write()?, None))
+            })
         }
         (Format::ClaudeCode | Format::Codex, word) => match word.and_then(Point::parse) {
             Some(point) => {
                 // What `within` allows, counted from where it starts.
                 let end = Instant::now() + budget();
                 within(point.as_str(), format, move || {
-                    Ok((run(point, format, end)?, None))
+                    Ok((run(point, format, caller.as_deref(), end)?, None))
                 })
             }
             None => ExitCode::SUCCESS,
         },
+    }
+}
+
+/// Says that the hook's caller is none brain knows. It opens the store, so it runs inside the
+/// budget, and on a prompt after the guard.
+fn say_caller(caller: Option<&str>) {
+    if let Ok(dirs) = Dirs::resolve() {
+        callers::say_if_unknown(&dirs.data, caller, "hook");
     }
 }
 
@@ -202,7 +217,12 @@ fn post_write() -> anyhow::Result<Option<String>> {
     post_write::say(&dirs, &payload()?)
 }
 
-fn run(point: Point, format: Format, end: Instant) -> anyhow::Result<Option<String>> {
+fn run(
+    point: Point,
+    format: Format,
+    caller: Option<&str>,
+    end: Instant,
+) -> anyhow::Result<Option<String>> {
     // Read first: `brain connect` probes with no payload, and that must write nothing.
     let raw = payload()?;
     let payload: Value = serde_json::from_str(&raw)
@@ -218,6 +238,7 @@ fn run(point: Point, format: Format, end: Instant) -> anyhow::Result<Option<Stri
     {
         return Ok(Some(block));
     }
+    say_caller(caller);
     let dirs = Dirs::resolve()?;
     let Some(config) = Config::find(&dirs)? else {
         return offer::before_setup(&dirs.data, &SystemClock, point);

@@ -98,13 +98,53 @@ fn hit(span: Range<usize>, kind: SecretKind) -> Hit {
     }
 }
 
-/// An address's password that is none: a port, cut off by the quote that ends its string, or a
-/// slot to fill.
-static NO_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
-    let slot = r"\$\{[A-Za-z_][\w.-]*\}|<[A-Za-z_][\w.-]*>|\{\{[^{}]*\}\}";
-    let pattern = format!(r#"^(?:[0-9]{{1,5}}["'][,}}\])]|(?:{slot})$)"#);
-    Regex::new(&pattern).expect("no password pattern")
+/// A slot to fill where an address's password goes.
+static SLOT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:\$\{[A-Za-z_][\w.-]*\}|<[A-Za-z_][\w.-]*>|\{\{[^{}]*\}\})$")
+        .expect("slot pattern")
 });
+
+/// The host that ends an address's password, where a query follows it.
+static HOST_AND_QUERY: LazyLock<Regex> = LazyLock::new(|| {
+    let host = r"(?:localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?::[0-9]{1,5})?";
+    Regex::new(&format!(r"@{host}\?[\w-]+=")).expect("host and query pattern")
+});
+
+/// The quote that opened the string whose address has its scheme at `at`, past what else stands
+/// before the scheme, as `jdbc:` does.
+fn opening_quote(text: &str, at: usize) -> Option<char> {
+    text[..at]
+        .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || "+.-:".contains(c))
+        .chars()
+        .next_back()
+        .filter(|c| matches!(c, '"' | '\'' | '`'))
+}
+
+/// The password within `span`, which the address shape took from the address at `at`, if there is
+/// one. The shape runs on to the last `@` before a space or a `/`, which can be past the end of
+/// the address: the quote that opened it closes it, and a query ends its password.
+fn password(text: &str, at: usize, span: Range<usize>) -> Option<Range<usize>> {
+    let run = &text[span.clone()];
+    let mut end = run.len();
+    let closed = opening_quote(text, at).and_then(|quote| {
+        run.match_indices(quote).map(|(i, _)| i).find(|&i| {
+            !run[..i].ends_with('\\') && run[i + 1..].starts_with(|c| ",;:+)}]".contains(c))
+        })
+    });
+    if let Some(close) = closed {
+        let head = &run[..close];
+        match head.rfind('@') {
+            Some(host) => end = host,
+            // A host and its port, and no password at all.
+            None if head.len() <= 5 && head.bytes().all(|b| b.is_ascii_digit()) => return None,
+            None => {}
+        }
+    }
+    if let Some(found) = HOST_AND_QUERY.find(&run[..end]) {
+        end = found.start();
+    }
+    (!SLOT.is_match(&run[..end])).then(|| span.start..span.start + end)
+}
 
 /// An END line, or a long run of base64.
 static KEY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
@@ -117,9 +157,11 @@ static KEY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
 fn holds_key_text(shape: &str) -> bool {
     KEY_TEXT.find_iter(shape).any(|found| {
         let (run, before) = (found.as_str(), &shape[..found.start()]);
-        // `//` that opens a line comments a key out, and JSON may write `/` as `\/`, which is
-        // inside a key: neither starts a path.
-        let opens_line = before.trim_end_matches([' ', '\t', '>']).ends_with('\n');
+        // `//` that opens a line, past a quotation's or a diff's marks, comments a key out, and
+        // JSON may write `/` as `\/`, which is inside a key: neither starts a path.
+        let opens_line = before
+            .trim_end_matches([' ', '\t', '>', '-'])
+            .ends_with('\n');
         let commented = run.starts_with("//") && opens_line;
         let from_root = run.starts_with('/') && !commented && !before.ends_with('\\');
         !from_root && run.bytes().any(|b| b.is_ascii_uppercase())
@@ -133,13 +175,15 @@ fn shapes(text: &str, hits: &mut Vec<Hit>) {
         let Some(kind) = *kind else { continue };
         for found in re.captures_iter(text) {
             let span = found.name("secret").unwrap_or_else(|| found.get_match());
-            let looks_alike = match kind {
-                SecretKind::AddressPassword => NO_PASSWORD.is_match(span.as_str()),
-                SecretKind::PrivateKey => !holds_key_text(span.as_str()),
-                _ => false,
+            let secret = match kind {
+                SecretKind::AddressPassword => {
+                    password(text, found.get_match().start(), span.range())
+                }
+                SecretKind::PrivateKey => holds_key_text(span.as_str()).then(|| span.range()),
+                _ => Some(span.range()),
             };
-            if !looks_alike {
-                hits.push(hit(span.range(), kind));
+            if let Some(secret) = secret {
+                hits.push(hit(secret, kind));
             }
         }
     }
@@ -161,14 +205,14 @@ fn marked(text: &str, hits: &mut Vec<Hit>) {
         let (kind, end) = match found[1].to_ascii_lowercase().as_str() {
             "kit" => (SecretKind::RecoveryKit, marked_kit(text, at)),
             "invite" => (SecretKind::Invite, invite_end(text, at)),
-            _ => (SecretKind::Ticket, token_run(text, at)),
+            // A whole ticket is counted out however it wraps, and a longer one is read on.
+            _ => {
+                let run = token_run(text, at);
+                let end = ticket_end(text, at).map_or(run, |whole| whole.max(run));
+                (SecretKind::Ticket, end)
+            }
         };
-        if text[at..end]
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .count()
-            >= PAYLOAD
-        {
+        if alphanumerics(&text[at..end]) >= PAYLOAD {
             hits.push(Hit {
                 span: found.get_match().start()..end,
                 kind,
@@ -176,6 +220,10 @@ fn marked(text: &str, hits: &mut Vec<Hit>) {
             });
         }
     }
+}
+
+fn alphanumerics(text: &str) -> usize {
+    text.bytes().filter(u8::is_ascii_alphanumeric).count()
 }
 
 /// How many bytes from `at` are of `wanted`.
@@ -262,7 +310,10 @@ fn dashed_kit(text: &str, at: usize) -> usize {
         dashed |= text[end..start].contains('-');
         // Only a kit typed without dashes wraps into long runs.
         let word = dashed && len > 4 && text[end..start].contains('\n');
-        if len == 0 || word || (broken && !carries_on(text, start + len)) {
+        // Where the marker's line left too little to be a secret, a long run under it is the
+        // rest, whatever follows.
+        let rest = len >= PAYLOAD && end - at < PAYLOAD;
+        if len == 0 || word || (broken && !rest && !carries_on(text, start + len)) {
             break;
         }
         end = start + len;
@@ -274,8 +325,8 @@ fn dashed_kit(text: &str, at: usize) -> usize {
 const SPACED: usize = 8;
 
 /// Where the groups of four from `at` end, when spaces part some and there are [`SPACED`] or
-/// more; else `at`. A later line that no dash leads to is taken only when it holds nothing but
-/// groups, and never by a kit typed with dashes alone.
+/// more; else `at`. A later line that no dash leads to is never taken by a kit typed with dashes
+/// alone, and once there are [`SPACED`] groups only when it holds nothing but groups.
 fn spaced_kit(text: &str, at: usize) -> usize {
     let typed = |b: u8| b.is_ascii_alphanumeric();
     let Some(mut end) = four(text, at, typed) else {
@@ -285,7 +336,7 @@ fn spaced_kit(text: &str, at: usize) -> usize {
     loop {
         let (start, broken) =
             next_group(text, end).unwrap_or_else(|| (end + blanks(text, end), false));
-        if broken && ((dashed && !spaced) || !only_groups(text, start)) {
+        if broken && ((dashed && !spaced) || (groups >= SPACED && !only_groups(text, start))) {
             break;
         }
         let Some(next) = four(text, start, typed) else {
@@ -387,16 +438,19 @@ fn token_byte(b: u8) -> bool {
 /// line that is one token of 8 or more characters that no word is.
 fn token_run(text: &str, at: usize) -> usize {
     let mut end = at + span_of(text, at, token_byte);
+    let short = alphanumerics(&text[at..end]) < PAYLOAD;
     while end > at {
         let Some(start) = wrapped(text, end + blanks(text, end)) else {
             break;
         };
         let len = span_of(text, start, token_byte);
-        let alone = ends_line(text, start + len);
+        // As for a kit: a long run under a first line too short to be a secret is its rest.
+        let rest = short && len >= PAYLOAD;
+        let alone = len >= 8 && ends_line(text, start + len);
         let coded = text[start..start + len]
             .bytes()
             .any(|b| b.is_ascii_digit() || b"_.-".contains(&b));
-        if !(alone && len >= 8 && coded) {
+        if !(coded && (alone || rest)) {
             break;
         }
         end = start + len;
@@ -415,21 +469,46 @@ static INVITE_PARTS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"^(?:{part}){{4}}[A-Za-z0-9_-]")).expect("invite parts")
 });
 
+/// The fewest hex digits of a part: a relay, an id or a hash has more, and a made up word such
+/// as `add-bad-cab-fed` has fewer.
+const PART: usize = 8;
+
+/// How long the four parts at `at` and the ticket's first character are, when they stand there.
+fn invite_parts(text: &str, at: usize) -> Option<usize> {
+    let found = INVITE_PARTS.find(&text[at..])?;
+    let whole = |part: &str| part.bytes().filter(u8::is_ascii_hexdigit).count() >= PART;
+    found
+        .as_str()
+        .split('-')
+        .take(4)
+        .all(whole)
+        .then_some(found.end())
+}
+
 /// Where the invite whose parts start at `at` ends. A whole ticket is counted out, so that what
 /// stands after it on its last line does not keep that line in.
 fn invite_end(text: &str, at: usize) -> usize {
-    INVITE_PARTS
-        .find(&text[at..])
-        .and_then(|parts| ticket_end(text, at + parts.end() - 1))
+    invite_parts(text, at)
+        .and_then(|parts| ticket_end(text, at + parts - 1))
         .unwrap_or_else(|| token_run(text, at))
 }
 
 fn invites(text: &str, hits: &mut Vec<Hit>) {
+    // Where the last run read ends. A start inside it ends there too, and reading it again from
+    // each such start would take the square of the paste's length.
+    let mut run = 0;
     for found in INVITE.find_iter(text) {
-        if INVITE_PARTS.is_match(&text[found.end()..]) {
-            let span = found.start()..invite_end(text, found.end());
-            hits.push(hit(span, SecretKind::Invite));
-        }
+        let at = found.end();
+        let Some(parts) = invite_parts(text, at) else {
+            continue;
+        };
+        let end = ticket_end(text, at + parts - 1).unwrap_or_else(|| {
+            if at >= run {
+                run = token_run(text, at);
+            }
+            run
+        });
+        hits.push(hit(found.start()..end, SecretKind::Invite));
     }
 }
 

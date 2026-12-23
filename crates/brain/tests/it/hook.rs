@@ -985,3 +985,38 @@ fn a_clipboard_that_reads_nothing_did_not_take_the_text() {
     let (out, _) = guard(&h, &["prompt"], &prompt, Stub::Deaf);
     assert_eq!(blocked(&out), not_copied("API key or token") + ANYWAY);
 }
+
+/// Looking a caller up opens the store, which waits for nothing ahead of the guard.
+#[test]
+fn a_stopped_prompt_looks_no_caller_up() {
+    let h = Home::with_floors();
+    h.init();
+    let args = ["--caller", "abababababababababababababababab", "prompt"];
+    let unknown =
+        |out: &Output| String::from_utf8_lossy(&out.stderr).contains("not a caller brain knows");
+    let (out, _) = guard(&h, &args, &format!("use {}", key()), Stub::Takes);
+    blocked(&out);
+    assert!(!unknown(&out), "{out:?}");
+    // A prompt that goes on is still told of it.
+    let (out, _) = guard(&h, &args, "hello", Stub::Takes);
+    assert!(unknown(&out), "{out:?}");
+}
+
+#[test]
+fn each_other_hook_says_a_caller_brain_does_not_know() {
+    let h = Home::with_floors();
+    h.init();
+    let caller = "abababababababababababababababab";
+    for args in [
+        &["session-start"][..],
+        &["post-write"],
+        &["--door", "antigravity", "session-start"],
+        &["--door", "antigravity", "stop"],
+        &["--door", "antigravity", "post-write"],
+    ] {
+        let args = [args, &["--caller", caller]].concat();
+        let out = hook(&h, &args, r#"{"session_id":"s-1"}"#);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("not a caller brain knows"), "{args:?} {said}");
+    }
+}

@@ -265,3 +265,79 @@ fn one_folder_under_two_names_is_one_line() {
     called_on(&h, link.to_str().unwrap());
     assert_eq!(guarded(&h), [GUARDED]);
 }
+
+#[test]
+fn a_marketplace_record_brain_cannot_read_is_not_said_to_lack_a_guard() {
+    let market = ".claude/plugins/known_marketplaces.json";
+    let h = Home::new();
+    h.init();
+    put(&h, market, "{ brain");
+    assert_eq!(guarded(&h), [CANNOT_TELL]);
+    // Either other record that holds brain says the folder has it.
+    for (file, text) in [
+        (".claude/settings.json", ENABLED),
+        (".claude/plugins/installed_plugins.json", INSTALLED),
+    ] {
+        let h = Home::new();
+        h.init();
+        put(&h, market, "{ brain");
+        put(&h, file, text);
+        assert_eq!(guarded(&h), [NOT_GUARDED], "{file}");
+    }
+    put(&h, ".claude/settings.json", ENABLED);
+    put(&h, ".claude/plugins/installed_plugins.json", INSTALLED);
+    assert_eq!(guarded(&h), [GUARDED]);
+}
+
+#[test]
+fn another_extensions_broken_manifest_does_not_hide_brains() {
+    let extensions = "Library/Application Support/Claude/Claude Extensions";
+    let h = Home::new();
+    h.init();
+    put(&h, &format!("{extensions}/other/manifest.json"), "{ brain");
+    put(
+        &h,
+        &format!("{extensions}/x/manifest.json"),
+        r#"{"name":"brain","author":{"name":"omit"}}"#,
+    );
+    assert_eq!(
+        guarded(&h),
+        ["Claude Desktop: pasted secrets are not guarded"]
+    );
+}
+
+/// `brain connect` leaves the server in place when the hooks or the plugin cannot be added.
+#[test]
+fn an_app_with_only_brains_server_is_not_guarded() {
+    for (app, file, server, broken, none) in [
+        (
+            "Codex",
+            ".codex/config.toml",
+            "[mcp_servers.brain]\ncommand = \"brain\"\n",
+            "[mcp_servers.brain\n",
+            "model = \"brain\"\n[mcp_servers.other]\ncommand = \"x\"\n",
+        ),
+        (
+            "Antigravity",
+            ".gemini/config/mcp_config.json",
+            r#"{"mcpServers":{"brain":{"command":"brain"}}}"#,
+            "{ brain",
+            r#"{"mcpServers":{"other":{"command":"brain"}}}"#,
+        ),
+    ] {
+        let h = Home::new();
+        h.init();
+        for (text, said) in [
+            (server, Some("pasted secrets are not guarded")),
+            (
+                broken,
+                Some("brain cannot tell whether pasted secrets are guarded"),
+            ),
+            (none, None),
+        ] {
+            put(&h, file, text);
+            let expected: Vec<String> = said.iter().map(|s| format!("{app}: {s}")).collect();
+            assert_eq!(guarded(&h), expected, "{app} {text}");
+        }
+    }
+}

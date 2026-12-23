@@ -615,18 +615,48 @@ enum Found {
     Uncalled,
 }
 
-/// `file` as `says` reads it: nothing where there is no file. A file brain cannot read, or cannot
-/// parse though it names brain, is an error, never taken for a pinned tool.
+/// `file`, as JSON or by its name TOML, as `says` reads it: nothing where there is no file. A file
+/// brain cannot read, or cannot parse though it names brain, is an error, never taken for a pinned
+/// tool.
 fn recorded<T: Default>(file: &Path, says: impl FnOnce(&Value) -> T) -> Result<T, ()> {
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
         Err(_) => return Err(()),
     };
-    match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
-        Ok(value) => Ok(says(&value)),
-        Err(_) if text.contains("brain") => Err(()),
-        Err(_) => Ok(T::default()),
+    let body = text.trim_start_matches('\u{feff}');
+    let value: Option<Value> = if file.extension().is_some_and(|e| e == "toml") {
+        toml::from_str(body).ok()
+    } else {
+        serde_json::from_str(body).ok()
+    };
+    match value {
+        Some(value) => Ok(says(&value)),
+        None if text.contains("brain") => Err(()),
+        None => Ok(T::default()),
+    }
+}
+
+/// What an app's records say together: the first that holds brain, and else that one could not be
+/// read, which matters only while no other holds it.
+fn any_record(records: impl IntoIterator<Item = Result<Found, ()>>) -> Result<Found, ()> {
+    let mut said = Ok(Found::Nothing);
+    for record in records {
+        match record {
+            Ok(Found::Nothing) => {}
+            Ok(found) => return Ok(found),
+            Err(()) => said = Err(()),
+        }
+    }
+    said
+}
+
+/// Whether a table of MCP servers holds brain's.
+fn server_says(servers: &Value) -> Found {
+    if servers["brain"].is_object() {
+        Found::Uncalled
+    } else {
+        Found::Nothing
     }
 }
 
@@ -746,6 +776,11 @@ fn antigravity_hooks(home: &Path) -> PathBuf {
     plugin::agy_installed(home).join("hooks.json")
 }
 
+/// Where `agy mcp add` writes the servers Antigravity runs.
+pub(crate) fn antigravity_servers(home: &Path) -> PathBuf {
+    home.join(".gemini/config/mcp_config.json")
+}
+
 fn gemini_settings(home: &Path) -> PathBuf {
     home.join(".gemini/settings.json")
 }
@@ -809,9 +844,11 @@ fn claude_folder_guard(folder: &Path) -> Option<Guard> {
     if !has_brain {
         return None;
     }
+    // With the marketplace record unread, a folder whose other records do not hold brain may or
+    // may not have it.
     Some(match (settings, installed) {
         (Ok((Some(true), false)), Ok(Some(true))) => Guard::Stops,
-        (Ok(_), Ok(_)) => Guard::No,
+        (Ok((on, _)), Ok(user)) if market.is_ok() || on.is_some() || user.is_some() => Guard::No,
         _ => Guard::CannotTell,
     })
 }
@@ -874,18 +911,27 @@ pub fn guarded_lines(dirs: &Dirs) -> Vec<String> {
         .unwrap_or_default();
     rows.retain(|row| !row.revoked);
     let mut lines = claude_guarded(dirs, &home, &rows);
-    let codex = crate::codex_agents::home()
-        .ok()
-        .map(|codex| recorded(&codex.join("hooks.json"), codex_hooks_say));
+    // A connect keeps brain's server where its hooks cannot be added, so each is looked for.
+    let codex = crate::codex_agents::home().ok().map(|codex| {
+        any_record([
+            recorded(&codex.join("hooks.json"), codex_hooks_say),
+            recorded(&codex.join("config.toml"), |v| {
+                server_says(&v["mcp_servers"])
+            }),
+        ])
+    });
+    let antigravity = any_record([
+        recorded(&antigravity_hooks(&home), antigravity_says),
+        recorded(&antigravity_servers(&home), |v| {
+            server_says(&v["mcpServers"])
+        }),
+    ]);
     let desktop = desktop_manifests(&home).and_then(|manifests| {
-        let said: Result<Vec<Found>, ()> = manifests
-            .iter()
-            .map(|manifest| recorded(manifest, desktop_says))
-            .collect();
-        Ok(said?
-            .into_iter()
-            .find(|found| *found != Found::Nothing)
-            .unwrap_or_default())
+        any_record(
+            manifests
+                .iter()
+                .map(|manifest| recorded(manifest, desktop_says)),
+        )
     });
     let others = [
         ("Codex", "codex", codex),
@@ -894,11 +940,7 @@ pub fn guarded_lines(dirs: &Dirs) -> Vec<String> {
             "gemini",
             Some(recorded(&gemini_settings(&home), gemini_says)),
         ),
-        (
-            "Antigravity",
-            "antigravity",
-            Some(recorded(&antigravity_hooks(&home), antigravity_says)),
-        ),
+        ("Antigravity", "antigravity", Some(antigravity)),
         ("Claude Desktop", "claude-desktop", Some(desktop)),
     ];
     for (app, tool, says) in others {

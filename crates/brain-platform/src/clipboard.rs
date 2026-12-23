@@ -16,7 +16,7 @@ pub fn copy(text: &str, within: Duration) -> bool {
         program(
             std::env::var_os("BRAIN_CLIPBOARD"),
             std::env::consts::OS,
-            std::env::var_os("WAYLAND_DISPLAY").is_some(),
+            std::env::var_os("WAYLAND_DISPLAY"),
             text,
         )
     })
@@ -62,7 +62,14 @@ fn give(within: Duration, program: impl FnOnce() -> (Command, Vec<u8>)) -> bool 
 }
 
 /// The program to run and the bytes it reads.
-fn program(named: Option<OsString>, os: &str, wayland: bool, text: &str) -> (Command, Vec<u8>) {
+fn program(
+    named: Option<OsString>,
+    os: &str,
+    wayland: Option<OsString>,
+    text: &str,
+) -> (Command, Vec<u8>) {
+    let set = |value: Option<OsString>| value.filter(|value| !value.is_empty());
+    let (named, wayland) = (set(named), set(wayland).is_some());
     let utf8 = || text.as_bytes().to_vec();
     if let Some(named) = named {
         return (Command::new(named), utf8());
@@ -98,6 +105,7 @@ mod tests {
     /// The program's name, its arguments, what it adds to the environment, and its input. Nothing
     /// here is ever run.
     fn chosen(os: &str, wayland: bool) -> (String, Vec<String>, Vec<String>, Vec<u8>) {
+        let wayland = wayland.then(|| "wayland-0".into());
         let (command, bytes) = program(None, os, wayland, "é");
         let shown = |s: &std::ffi::OsStr| s.to_string_lossy().into_owned();
         (
@@ -136,6 +144,15 @@ mod tests {
             chosen("linux", false),
             ("xclip".into(), xclip, vec![], utf8)
         );
+    }
+
+    #[test]
+    fn a_variable_set_to_nothing_is_not_set() {
+        let empty = || Some(OsString::new());
+        let (command, _) = program(empty(), "macos", None, "é");
+        assert_eq!(command.get_program(), "pbcopy");
+        let (command, _) = program(None, "linux", empty(), "é");
+        assert_eq!(command.get_program(), "xclip");
     }
 
     #[test]

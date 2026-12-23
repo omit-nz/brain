@@ -431,6 +431,14 @@ fn what_follows_a_secret_on_the_next_line_stays() {
         (cat(&["brain-invite1:", &run("a1", 20)]), "v2.1"),
         (cat(&["brain-invite1:", &run("a1", 20)]), "wonderful"),
         (cat(&["brain-invite1:", &run("a1", 20)]), "version-2 of it"),
+        (
+            cat(&["brain-invite1:", &run("a1", 20)]),
+            "version-2-of-the-notes is out",
+        ),
+        (
+            cat(&["brain-kit1:", &groups(8).concat()]),
+            "Internationalisation matters",
+        ),
     ] {
         let text = format!("{secret}\n{after}");
         assert_eq!(found(&text).clean, format!("{GONE}\n{after}"), "{after}");
@@ -912,6 +920,9 @@ fn a_key_commented_with_slashes_and_cut_short_is_stopped() {
         ("    //", "    //", "\n"),
         ("\t//", "\t//", "\r\n"),
         ("> //", "> //", "\n"),
+        // A line of a diff.
+        ("-//", "-//", "\n"),
+        ("+//", "+//", "\n"),
     ] {
         let body: String = lines
             .iter()
@@ -969,4 +980,277 @@ fn markup_between_a_marker_and_its_secret_still_marks() {
             assert!(holds_secret(&text), "{text}");
         }
     }
+}
+
+/// A made-up id in a UUID's shape.
+fn guid() -> String {
+    [
+        run("a1", 4),
+        run("b2", 2),
+        run("c3", 2),
+        run("d4", 2),
+        run("e5", 6),
+    ]
+    .join("-")
+}
+
+#[test]
+fn a_teams_webhook_is_taken_whole() {
+    let tail = |at: &str| {
+        cat(&[
+            &guid(),
+            at,
+            &guid(),
+            "/IncomingWebhook/",
+            &run("a1", 16),
+            "/",
+            &guid(),
+        ])
+    };
+    for (host, secret) in [
+        (
+            "https://contoso.",
+            cat(&["webhook.office.com/", "webhookb2/", &tail("@")]),
+        ),
+        (
+            "https://contoso.",
+            cat(&[
+                "webhook.office.com/",
+                "webhookb2/",
+                &tail("@"),
+                "/V2",
+                &run("Ab1_~", 6),
+            ]),
+        ),
+        (
+            "https://",
+            cat(&["outlook.office.com/", "webhook/", &tail("@")]),
+        ),
+        (
+            "https://",
+            cat(&["outlook.office365.com/", "webhook/", &tail("%40")]),
+        ),
+    ] {
+        let got = found(&format!("post to {host}{secret}."));
+        assert_eq!(got.clean, format!("post to {host}{GONE}."), "{secret}");
+    }
+}
+
+#[test]
+fn a_marked_secret_wrapped_near_its_marker_is_still_marked() {
+    let ticket = ticket();
+    let code = run("aB3_", 14);
+    let dashless = groups(14).concat();
+    let spaced = groups(14).join(" ");
+    let mut cases = Vec::new();
+    for head in 1..16 {
+        for (marker, body) in [("ticket", &ticket), ("ticket", &code), ("invite", &code)] {
+            cases.push(cat(&[
+                "brain-",
+                marker,
+                "1:",
+                &body[..head],
+                "\n",
+                &body[head..],
+            ]));
+        }
+        cases.push(cat(&[
+            "brain-kit1:",
+            &dashless[..head],
+            "\n",
+            &dashless[head..],
+        ]));
+    }
+    // Spaces leave fewer than 8 groups on the marker's line.
+    for head in 1..8 {
+        cases.push(cat(&[
+            "brain-kit1: ",
+            &spaced[..head * 5 - 1],
+            "\n",
+            &spaced[head * 5..],
+        ]));
+    }
+    let left: Vec<String> = cases
+        .into_iter()
+        .filter(|secret| {
+            let text = format!("here {secret} (expires Friday)");
+            !redact(&text).is_some_and(|got| {
+                !got.may_send && got.clean == format!("here {GONE} (expires Friday)")
+            })
+        })
+        .collect();
+    assert!(
+        left.is_empty(),
+        "{} such as {:#?}",
+        left.len(),
+        &left[..left.len().min(3)]
+    );
+    // A marker named in prose before a line break is still none.
+    for prose in [
+        "brain-kit1: and\nthen keep it safe",
+        "brain-kit1: authentication\nis broken",
+        "brain-ticket1: see\nthe notes",
+        "brain-invite1: version_2\nexplained-in.1 the docs",
+    ] {
+        assert_eq!(redact(prose), None, "{prose}");
+    }
+    // Wrapped as narrowly as a marker-less ticket may be, one still carries its marker.
+    for width in 1..8 {
+        let text = cat(&["brain-ticket1:", &chunked(&ticket, width, "\n"), " now"]);
+        let got = found(&text);
+        assert!(!got.may_send, "{width}");
+        assert_eq!(got.clean, format!("{GONE} now"), "{width}");
+    }
+    // A marked ticket longer than a whole one is still read to its end.
+    let text = cat(&["brain-ticket1:", &ticket, "Zq9-x now"]);
+    assert_eq!(found(&text).clean, format!("{GONE} now"));
+}
+
+/// Each unit starts an invite that is not whole, so each was read to the end of the text.
+#[test]
+fn a_large_paste_of_broken_invites_is_read_in_one_pass() {
+    let unit = "brain1-00000000-00000000-00000000-00000000-";
+    let text = unit.repeat(200_000 / unit.len());
+    let started = std::time::Instant::now();
+    assert_eq!(found(&text).clean, GONE);
+    let took = started.elapsed();
+    assert!(took.as_secs() < 2, "{took:?}");
+}
+
+#[test]
+fn a_port_before_a_closing_quote_is_no_password_and_what_follows_stays() {
+    for text in [
+        r#"{"dsn":"postgres://user:${DB_PASSWORD}@localhost:5432","owner":"me@example.com"}"#,
+        r#"{"url":"jdbc:postgresql://localhost:5432","owner":"me@example.com"}"#,
+        r#""http://localhost:3000";x="a@b""#,
+        r#"{"http://localhost:3000":"me@example.com"}"#,
+        r#"url = "http://localhost:3000"+"@me""#,
+        "const api = `http://localhost:3000`,to=a@b",
+    ] {
+        assert_eq!(redact(text), None, "{text}");
+    }
+    for (before, password, after) in [
+        (
+            r#"{"redis":"redis://:"#,
+            "mysecret",
+            r#"@redis.internal:6379","alert":"ops@example.com"}"#,
+        ),
+        (
+            "{'db':'postgres://app:",
+            "pa55@w0rd",
+            "@db:5432','to':'ops@example.com'}",
+        ),
+        (
+            "postgres://app:",
+            "mysecret",
+            "@db.example.com?user=me@example.com",
+        ),
+        (
+            "postgres://app:",
+            "pa55@w0rd",
+            "@localhost:5432?sslcert=a@b",
+        ),
+        // Digits, a quote and a comma are a password where no quote opened the address.
+        ("postgres://app:", "2024\",Sommar", "@db.example.com/main"),
+        ("postgres://app:", "1\"}x", "@db.example.com/main"),
+        ("\"postgres://app:", "2024\\\",x", "@db.example.com/main\""),
+        ("\"postgres://app:", "pa\",ss", "@db.example.com/main\""),
+        ("'postgres://app:", "2024\",x", "@db.example.com/main'"),
+        ("\"postgres://app:", "what?x=1", "@db.example.com/main\""),
+        // No port has six digits, and none holds a letter.
+        ("\"postgres://app:", "123456\",x", "@db.example.com/main\""),
+        ("\"postgres://app:", "pw30\",x", "@db.example.com/main\""),
+        // Only a quote opens a string.
+        ("url=postgres://app:", "12=,x", "@db.example.com/main"),
+        // A quote the string holds does not close it: escaped, or with a letter after it.
+        ("\"postgres://app:", "pa@ss\\\",x", "@db.example.com/main\""),
+        ("\"postgres://app:", "pa@ss\"word", "@db.example.com/main\""),
+        // A query ends a password only after a host's name.
+        ("postgres://app:", "pa@ss?x=1", "@db.example.com/main"),
+    ] {
+        let got = found(&cat(&[before, password, after]));
+        assert_eq!(got.clean, cat(&[before, GONE, after]), "{password}");
+    }
+}
+
+#[test]
+fn a_base64_signing_secret_is_taken_whole() {
+    for secret in [
+        cat(&["whsec_", "MfKQ9r8G+qrTwjUD8ILPZIo2"]),
+        cat(&["whsec_", &run("a1", 6), "/", &run("b2", 6)]),
+        cat(&["whsec_", &run("a1", 16), "+", &run("b2", 8), "/c3=="]),
+        cat(&["Bear", "er ", &run("a1", 12), "~", &run("b2", 8)]),
+    ] {
+        let got = found(&format!("use {secret} now"));
+        assert_eq!(got.clean, format!("use {GONE} now"), "{secret}");
+    }
+}
+
+/// A key longer than its shape says leaves none of itself behind.
+#[test]
+fn a_key_longer_than_its_shape_is_taken_whole() {
+    let sendgrid = cat(&["SG.", &run("a1", 11), ".", &run("b2", 30)]);
+    for secret in [
+        sendgrid.clone(),
+        cat(&["AKIA", &run("Q7", 10)]),
+        cat(&["AIza", &run("a", 41)]),
+        cat(&["npm_", &run("a1", 21)]),
+        cat(&["shpat_", &run("a1", 19)]),
+        cat(&["shpca_", &run("a1", 19)]),
+        cat(&["shppa_", &run("a1", 19)]),
+        cat(&["shpss_", &run("a1", 19)]),
+        cat(&["pypi-", "AgEIcHlwaS5vcmc", &run("a1", 700)]),
+        cat(&["dop_v1_", &run("a1", 35)]),
+        cat(&["lin_api_", &run("a1", 23)]),
+        cat(&["PMAK-", &run("a1", 12), "-", &run("b2", 20)]),
+    ] {
+        let got = found(&format!("use {secret} now"));
+        assert_eq!(got.clean, format!("use {GONE} now"), "{secret}");
+    }
+    // The stop that ends a sentence is not the key's.
+    let got = found(&format!("use {sendgrid}."));
+    assert_eq!(got.clean, format!("use {GONE}."));
+}
+
+#[test]
+fn an_invite_has_more_than_a_character_in_each_part() {
+    for text in [
+        "brain1-a-b-c-d-foo",
+        "brain1-0-0-0-0-x",
+        "brain1-add-bad-cab-fed-up",
+    ] {
+        assert_eq!(redact(text), None, "{text}");
+    }
+    // A wrap anywhere in a part still counts the part whole.
+    let parts = cat(&[
+        "brain1-",
+        &run("68", 4),
+        "-0a0a\n0a0a-1b1b1b1b-2c2c2c2c-",
+        "x (soon)",
+    ]);
+    assert_eq!(found(&parts).kinds, [SecretKind::Invite], "{parts}");
+}
+
+/// Copied out of JSON, a line break is written `\n`, and its `n` stands against the key.
+#[test]
+fn a_key_with_a_letter_against_it_is_still_found() {
+    let secret = cat(&["SG.", &run("a1", 11), ".", &run("b2", 22)]);
+    let got = found(&format!(r"KEY:\n{secret} now"));
+    assert_eq!(got.clean, format!(r"KEY:\n{GONE} now"));
+}
+
+/// A limit: with no dash to say that an unmarked kit goes on, a group alone on a line may be any
+/// word.
+#[test]
+fn a_dashless_wrap_can_leave_a_group_of_an_unmarked_kit() {
+    let all = groups(20);
+    let (first, rest) = (&all[0], all[1..].join("-"));
+    assert_eq!(
+        found(&format!("{first}\n{rest}")).clean,
+        format!("{first}\n{GONE}")
+    );
+    assert_eq!(
+        found(&format!("{}\nQR", kit(20))).clean,
+        format!("{GONE}\nQR")
+    );
 }
