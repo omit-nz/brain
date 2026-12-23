@@ -7,7 +7,7 @@ use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -158,20 +158,61 @@ impl Records {
 /// How long a process on its way out waits for a line it says to be written.
 pub const SAID_WAIT: Duration = Duration::from_secs(1);
 
-/// Writes `line` to stderr on a thread of its own, waiting at most `wait` for it. Stderr can be a
+/// Writes `line` to stderr on the saying thread, waiting at most `wait` for it. Stderr can be a
 /// pipe that another process holds and nothing drains, and a write that never returns must not
-/// keep a process from ending.
+/// keep a process from ending. One thread says every line, so a stderr that never drains holds
+/// that one alone, and while a line it was given has outlasted its wait nothing more is given it:
+/// it is said nothing, at once.
 pub fn say_unheld(line: String, wait: Duration) {
-    let (said, written) = std::sync::mpsc::channel();
-    let spawned = std::thread::Builder::new()
-        .name("saying".into())
-        .spawn(move || {
-            let _ = writeln!(std::io::stderr(), "{line}");
-            let _ = said.send(());
-        });
-    if spawned.is_ok() {
-        let _ = written.recv_timeout(wait);
+    let Some(sayer) = sayer() else { return };
+    let mut stuck = sayer.stuck.lock().unwrap_or_else(PoisonError::into_inner);
+    if *stuck {
+        return;
     }
+    let (said, written) = mpsc::channel();
+    if sayer.lines.send((line, said)).is_err() {
+        return;
+    }
+    drop(stuck);
+    if written.recv_timeout(wait).is_err() {
+        stuck = sayer.stuck.lock().unwrap_or_else(PoisonError::into_inner);
+        // Written in the meantime, as the thread says under the lock, it is not stuck.
+        *stuck = written.try_recv().is_err();
+    }
+}
+
+/// The thread that writes what `say_unheld` is given, and whether it is held by a line.
+struct Sayer {
+    lines: mpsc::Sender<(String, mpsc::Sender<()>)>,
+    stuck: Arc<Mutex<bool>>,
+}
+
+fn sayer() -> Option<&'static Sayer> {
+    static SAYER: OnceLock<Option<Sayer>> = OnceLock::new();
+    SAYER
+        .get_or_init(|| {
+            let (lines, given) = mpsc::channel::<(String, mpsc::Sender<()>)>();
+            let stuck = Arc::new(Mutex::new(false));
+            let freed = Arc::clone(&stuck);
+            let pause = crate::daemon::test_ms("BRAIN_TEST_SAYING_PAUSE_MS");
+            thread::Builder::new()
+                .name("saying".into())
+                .spawn(move || {
+                    for (line, said) in given {
+                        if let Some(pause) = pause {
+                            thread::sleep(pause);
+                        }
+                        let _ = writeln!(std::io::stderr(), "{line}");
+                        let mut stuck = freed.lock().unwrap_or_else(PoisonError::into_inner);
+                        *stuck = false;
+                        let _ = said.send(());
+                        drop(stuck);
+                    }
+                })
+                .ok()?;
+            Some(Sayer { lines, stuck })
+        })
+        .as_ref()
 }
 
 /// The notes, posts and past sessions a reply named, as a purge knows them. Their own text is

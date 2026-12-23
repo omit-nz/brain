@@ -524,12 +524,14 @@ fn a_call_arriving_after_the_parent_is_gone_is_not_begun() {
 }
 
 /// An idle server whose parent goes says it is closing before it exits, though nothing is left
-/// to wait for.
+/// to wait for. Its lines are slowed so that an exit that did not wait for one would come first.
 #[test]
 fn an_idle_server_says_it_is_closing_before_it_exits() {
     let h = indexed(&[]);
+    // Less than the 1 s a closing server waits for its line, more than its idle exit takes.
+    let env = [("BRAIN_TEST_SAYING_PAUSE_MS", "300")];
     let (command, err, modelled) =
-        Mcp::command(&crate::built(), &h, "claude-code", &[], &[], "mcp.err");
+        Mcp::command(&crate::built(), &h, "claude-code", &env, &[], "mcp.err");
     let (mut orphan, _m) = Orphan::speaking(&command, &err, modelled);
     orphan.lose_parent();
     assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
@@ -551,16 +553,7 @@ fn calls_arriving_once_closing_take_no_thread() {
     noted(&h);
     orphan.lose_parent();
     closing(&err);
-    let threads = || {
-        let status = fs::read_to_string(format!("/proc/{}/status", orphan.pid)).unwrap();
-        status
-            .lines()
-            .find_map(|l| l.strip_prefix("Threads:"))
-            .unwrap()
-            .trim()
-            .parse::<usize>()
-            .unwrap()
-    };
+    let threads = || threads_of(orphan.pid);
     let before = threads();
     for _ in 0..LATE_CALLS {
         m.send_call_if_open("due", json!({"within_days": 7}));
@@ -879,6 +872,49 @@ fn a_server_whose_input_ends_with_its_stderr_full_and_a_record_unwritten_still_e
 enum End {
     ParentGoes,
     InputEnds,
+}
+
+/// Records left unwritten while stderr is full, each said, hold one thread between them, not one
+/// each.
+#[cfg(target_os = "linux")]
+#[test]
+fn records_left_unwritten_with_stderr_full_hold_one_thread() {
+    let h = one_note();
+    let err = FullErr::new(&h);
+    let (command, _, modelled) =
+        Mcp::command(&crate::built(), &h, "claude-code", &[], &[], "mcp.err");
+    let (orphan, mut m) = Orphan::speaking_to(&command, err.stderr(), modelled);
+    err.fill();
+    // A store that will not open records nothing, and says so.
+    fs::create_dir_all(h.home.path().join("data").join(brain_reflex::TRACES)).unwrap();
+    let threads = || threads_of(orphan.pid);
+    m.text("room_list", json!({}));
+    let before = threads();
+    for _ in 0..UNWRITTEN {
+        m.text("room_list", json!({}));
+    }
+    let after = threads();
+    assert!(
+        after < before + UNWRITTEN / 2,
+        "{before} threads before {UNWRITTEN} records left unwritten, {after} after"
+    );
+}
+
+/// Calls whose records are left unwritten.
+#[cfg(target_os = "linux")]
+const UNWRITTEN: usize = 10;
+
+/// How many threads the process `pid` runs.
+#[cfg(target_os = "linux")]
+fn threads_of(pid: u32) -> usize {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("Threads:"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
 }
 
 /// A FIFO for a server's stderr, held open by a reader that never reads, so it fills.
