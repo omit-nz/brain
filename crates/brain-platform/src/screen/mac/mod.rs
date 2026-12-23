@@ -16,11 +16,9 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Instant;
 
-pub use self::ax::document_path;
-pub use self::browser::Osascript;
+pub use self::{ax::document_path, browser::Osascript};
 
 use self::ax::{BUDGET, Found, WALK, find};
-use self::front::System;
 
 use super::{AppKind, Engine, Frontmost, Os, Privacy, Probe, app_kind};
 
@@ -92,12 +90,12 @@ pub struct MacProbe<M: Mac> {
     asked: Option<(u64, u64)>,
 }
 
-impl MacProbe<System> {
+impl MacProbe<front::System> {
     /// The probe for this Mac, or why there can be none.
     pub fn open() -> Result<MacProbe<impl Mac>, Unavailable> {
         ax::bound_reads();
         let var = |name: &str| std::env::var_os(name);
-        MacProbe::with(System, Osascript::from_var(var))
+        MacProbe::with(front::System, Osascript::from_var(var))
     }
 }
 

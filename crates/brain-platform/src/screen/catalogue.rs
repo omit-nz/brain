@@ -98,7 +98,7 @@ impl AppKind {
 
 /// One app and its ids: the macOS bundle id, the Windows executable or app user model id,
 /// and the Linux desktop id (without `.desktop`) or `WM_CLASS`. An id ending in `*` is a
-/// vendor's family: every id that starts with what comes before it.
+/// family: every id that starts with what comes before it.
 struct App {
     kind: AppKind,
     mac: &'static [&'static str],
@@ -133,8 +133,7 @@ const APPS: &[App] = &[
         &["chromium", "chromium-browser", "org.chromium.Chromium"]),
     app(CHROMIUM, &["com.microsoft.edgemac", "com.microsoft.edgemac.*"], &["msedge.exe"],
         &["microsoft-edge", "com.microsoft.Edge"]),
-    app(CHROMIUM, &["com.brave.Browser", "com.brave.Browser.*"], &["brave.exe"],
-        &["brave-browser", "com.brave.Browser"]),
+    app(CHROMIUM, &["com.brave.Browser", "com.brave.Browser.*"], &["brave.exe"], &["brave-browser", "com.brave.Browser"]),
     app(CHROMIUM, &["company.thebrowser.Browser", "company.thebrowser.dia"], &["Arc.exe"], &[]),
     app(CHROMIUM, &["com.operasoftware.Opera*"], &["opera.exe"], &["opera", "com.opera.Opera"]),
     app(CHROMIUM, &["com.vivaldi.Vivaldi", "com.vivaldi.Vivaldi.*"], &["vivaldi.exe"],

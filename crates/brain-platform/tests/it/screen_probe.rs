@@ -149,6 +149,11 @@ fn the_catalogue_turns_every_sensitive_kind_off() {
     let chromium = Some(AppKind::Browser(Engine::Chromium));
     for id in [
         "com.google.Chrome",
+        "org.chromium.Chromium",
+        "com.microsoft.edgemac",
+        "com.brave.Browser",
+        "com.vivaldi.Vivaldi",
+        "com.operasoftware.Opera",
         "com.google.Chrome.dev",
         "com.google.Chrome.app.abcdefghijklmnop",
         "org.chromium.Chromium.app.abcdefghijklmnop",

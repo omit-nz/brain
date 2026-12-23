@@ -7,8 +7,7 @@ use objc2_app_kit::NSRunningApplication;
 use objc2_application_services::AXUIElement;
 use objc2_core_foundation::CFRetained;
 
-use super::{Embedded, Mac, Unread, ax, input};
-use crate::screen::Frontmost;
+use super::{Embedded, Frontmost, Mac, Unread, ax, input};
 
 /// macOS itself.
 pub(super) struct System;
