@@ -118,13 +118,13 @@ pub fn model_config() -> ModelConfig {
 /// others does not take the whole machine.
 const THREADS: usize = 4;
 
-/// Sets this process's ONNX Runtime environment, which counts only before the first model loads.
-/// It asks for no telemetry. A release ships no build that has it (scripts/build-ort.sh), but
+/// Sets this process's ONNX Runtime environment, which counts only before the first model loads. It
+/// asks for no telemetry. A release ships no build that has it (scripts/build-ort.sh), but
 /// `ORT_DYLIB_PATH` can name one of Microsoft's own for Windows, which report unless asked not to.
 /// There it is only a request: a start event may still be logged, and a Windows trace session that
-/// enables or updates the provider switches reporting back on. It also gives the process one pool of `THREADS`, whose idle threads sleep. Left to
-/// itself a model gets a thread a core, spinning between pieces of work, which cost a search
-/// several times the CPU and made it no quicker.
+/// enables or updates the provider switches reporting back on. It also gives the process one pool
+/// of `THREADS`, whose idle threads sleep. Left to itself a model gets a thread a core, spinning
+/// between pieces of work, which cost a search several times the CPU and made it no quicker.
 fn set_environment() -> anyhow::Result<()> {
     let pool = GlobalThreadPoolOptions::default()
         .with_intra_threads(THREADS)?
