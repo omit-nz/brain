@@ -107,6 +107,13 @@ pub(super) fn enabled(service: &Service, item: Item) -> bool {
 /// Unlinks and stops a unit that could not be loaded, while its file says where it is linked.
 pub(super) fn disable(service: &Service, item: Item) {
     let _ = service.run(&["--user", "disable", "--now", name(item)]);
+    reset_failed(service, item);
+}
+
+/// A unit that had failed stays `failed` through a stop, which `restart` takes for one that is
+/// still wanted. Refused where there is nothing to reset.
+fn reset_failed(service: &Service, item: Item) {
+    let _ = service.run(&["--user", "reset-failed", name(item)]);
 }
 
 pub(super) fn load(service: &Service, item: Item) -> io::Result<()> {
@@ -128,9 +135,7 @@ pub(super) fn unload(service: &Service, item: Item) -> io::Result<()> {
         // that works shows there was something to stop.
         service.run(&["--user", "stop", name(item)])?;
     }
-    // A daemon that had failed stays `failed` through a stop, which `restart` takes for one that
-    // is still wanted. Refused where there is nothing to reset.
-    let _ = service.run(&["--user", "reset-failed", name(item)]);
+    reset_failed(service, item);
     service.run(&["--user", "daemon-reload"])
 }
 

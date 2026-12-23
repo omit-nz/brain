@@ -186,6 +186,7 @@ mod unix {
                 let undone = [
                     format!("--user disable --now {name}"),
                     name.to_string(),
+                    format!("--user reset-failed {name}"),
                     "--user daemon-reload".to_string(),
                 ];
                 assert!(calls.ends_with(&undone), "{calls:?}");
@@ -236,9 +237,28 @@ mod unix {
         stub.calls();
         stub.start(Item::Daemon).unwrap_err();
         let calls = stub.calls();
-        let undone = ["--user disable --now brain.service", "--user daemon-reload"];
+        let undone = [
+            "--user disable --now brain.service",
+            "--user reset-failed brain.service",
+            "--user daemon-reload",
+        ];
         assert!(calls.ends_with(&undone.map(String::from)), "{calls:?}");
         assert!(item_file(&stub, Item::Daemon).exists());
+    }
+
+    /// The failed load itself can leave the unit `failed`, which an update would take for a
+    /// daemon that is still wanted.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_start_that_cannot_load_a_stopped_item_leaves_it_not_failed() {
+        let stub = Stub::new("exit 0");
+        stub.start(Item::Daemon).unwrap();
+        stub.answers(
+            "case \"$2\" in\nis-enabled) exit 1 ;;\nrestart) : > failed; exit 5 ;;\nreset-failed) rm -f failed ;;\nis-active) if [ -e failed ]; then echo failed; else echo inactive; fi; exit 3 ;;\nesac",
+        );
+        stub.start(Item::Daemon).unwrap_err();
+        let asked = stub.items().restart_if_loaded(Item::Daemon);
+        assert!(matches!(asked, Ok(false)), "{asked:?}");
     }
 
     /// A stop leaves a unit that had failed as `failed`, which an update takes for a daemon
