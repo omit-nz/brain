@@ -5,7 +5,7 @@
 
 use std::cell::Cell;
 
-use brain_hours::Signals;
+use brain_hours::{AppType, Signals, Source, Span};
 use brain_index::files;
 use brain_screen::ToHours;
 use rusqlite::Connection;
@@ -546,6 +546,11 @@ fn a_delete_whose_turn_cannot_be_read_keeps_no_takeover_for_a_moved_row() {
     assert_eq!(w.hours.setting("screen_since").unwrap(), None);
 }
 
+/// Makes a delete's segments fail to commit: each row it ends breaks a deferred key.
+const ORPHAN: &str = "CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(p REFERENCES p DEFERRABLE INITIALLY DEFERRED);
+    CREATE TRIGGER orphan AFTER UPDATE ON screen_segments BEGIN INSERT INTO c VALUES (1); END;";
+
 /// What a run begun between a delete's two commits writes: its mark and its run token.
 const MEANWHILE: &str = "a run begun meanwhile";
 
@@ -648,16 +653,91 @@ fn a_delete_that_cannot_let_go_of_the_run_token_keeps_the_mark_too() {
 fn a_delete_whose_segments_do_not_commit_owes_no_second_time() {
     let w = World::new();
     let (gone, ()) = owing(&w, || {
-        w.screen()
-            .execute_batch(
-                "CREATE TABLE p(id INTEGER PRIMARY KEY);
-                 CREATE TABLE c(p REFERENCES p DEFERRABLE INITIALLY DEFERRED);
-                 CREATE TRIGGER orphan AFTER UPDATE ON screen_segments
-                 BEGIN INSERT INTO c VALUES (1); END;",
-            )
-            .unwrap();
+        w.screen().execute_batch(ORPHAN).unwrap();
     });
     assert!(gone.is_err());
     let meanwhile = (Some(MEANWHILE.to_string()), Some("1".to_string()));
     assert_eq!(marks(&w), meanwhile);
+}
+
+/// A full placing marked, then a delete that cannot read the turns and is stopped before its
+/// segments commit: the placing it owes is still owed, so the time before its range is read.
+#[test]
+fn a_delete_stopped_before_its_segments_commit_still_owes_its_placing() {
+    let w = World::new();
+    w.closed(
+        seg("test.notes", "Moonbeam", "", monday()),
+        10,
+        Signals::default(),
+    );
+    w.store.place_again(&forget_to(&w.hours), now()).unwrap();
+    assert!(marks(&w).0.is_some());
+    w.screen().execute_batch(ORPHAN).unwrap();
+    let fail = |_| anyhow::bail!("the turns cannot be read");
+    let failing = ToHours {
+        signals: &fail,
+        ..forget_to(&w.hours)
+    };
+    let gone = w
+        .store
+        .forget(monday() + 5 * MIN, monday() + 15 * MIN, &failing, now());
+    assert!(gone.is_err());
+    assert_eq!(marks(&w), (None, None));
+}
+
+/// A delete that reads the turns owes nothing, so the next run is not made to read all of it.
+#[test]
+fn a_delete_that_reads_the_turns_owes_nothing() {
+    let w = World::new();
+    w.closed(
+        seg("test.notes", "Moonbeam", "", monday()),
+        10,
+        Signals::default(),
+    );
+    w.store.place_again(&forget_to(&w.hours), now()).unwrap();
+    let before = marks(&w);
+    assert!(before.0.is_some());
+    let to = forget_to(&w.hours);
+    w.store
+        .forget(monday() + 5 * MIN, monday() + 15 * MIN, &to, now())
+        .unwrap();
+    assert_eq!(marks(&w), before);
+}
+
+/// A span of a row dated after now placed again after the delete's cut, as a run's batch that
+/// read the segment before the segments committed does: the delete takes it out once more.
+#[test]
+fn a_delete_takes_again_what_is_still_to_come_placed_meanwhile() {
+    let w = World::new();
+    let noon = now() / 1000;
+    w.closed(
+        seg("test.notes", "Moonbeam", "", noon - 9 * HOUR),
+        120,
+        Signals::default(),
+    );
+    let ahead = (noon + HOUR) * 1000;
+    let signals = |_| {
+        let again = Span {
+            key: "seg:screen:9:ahead".into(),
+            start_ms: ahead,
+            end_ms: ahead + 5 * MIN * 1000,
+            client_id: Some("c1".into()),
+            project_id: None,
+            out: false,
+            app_type: AppType::Other,
+            source: Source::Rules,
+            rule: None,
+            written_at_ms: now(),
+        };
+        w.hours.put_span(&again)?;
+        Ok(Signals::default())
+    };
+    let to = ToHours {
+        signals: &signals,
+        ..forget_to(&w.hours)
+    };
+    w.store
+        .forget(noon - 8 * HOUR, noon + 16 * HOUR, &to, now())
+        .unwrap();
+    assert!(spans(&w).iter().all(|s| s.1 <= noon - 8 * HOUR));
 }

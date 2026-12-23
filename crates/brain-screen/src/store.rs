@@ -247,8 +247,9 @@ impl Store {
     /// Time after the range of a segment that reaches past it is lost from the store, as is a
     /// still open one's up to its next close. The store is held first, so a close placing
     /// meanwhile is waited for and its spans are found, and a failure in the record leaves the
-    /// segments and the copies; one in a copy is returned once the record and the segments are
-    /// done. How many segments went.
+    /// segments and the copies. One in a copy, in cutting again what is still to come or in
+    /// owing again is returned once the record, the segments and the copies are done, so an
+    /// error then still means deleted. How many segments went.
     pub fn forget(&self, start: i64, end: i64, to: &ToHours, now_ms: i64) -> anyhow::Result<usize> {
         let now = now_ms.div_euclid(1000);
         if start >= end {
@@ -301,16 +302,19 @@ impl Store {
             Ok(owed)
         })?;
         tx.commit()?;
-        // Again, in one change: a run begun since the hours committed read the segments as they
-        // were, an open one not yet closed, and would mark done a placing that missed it.
+        // The copies only once both changes have committed, so a failure before leaves them be,
+        // and before the waits below, so a stop in one costs at most a mark.
+        let copies = to.hours.forget_in_copies(ms.0, ms.1, now_ms);
+        // Again, each in one change: a run's batch between the two commits read the segments as
+        // they were, and may have placed a span still to come again, kept as taken back by no
+        // range; and a run begun then read an open row not yet closed, and would mark done a
+        // placing that missed it.
+        let later = to.hours.forget_here(ms.0.max(now_ms), ms.1, now_ms);
         let again = match owed {
             true => to.hours.transaction(|| hours::owe(to.hours)),
             false => Ok(()),
         };
-        // The copies only once both changes have committed, so a failure before leaves them be,
-        // and whether owing again failed or not, so no copy keeps time the record let go.
-        to.hours.forget_in_copies(ms.0, ms.1, now_ms)?;
-        again?;
+        copies.and(later).and(again)?;
         Ok(gone)
     }
 
