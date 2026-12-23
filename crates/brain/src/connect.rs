@@ -464,11 +464,33 @@ fn codex_hooks_merged(
     }
 }
 
-/// Why a connect would leave Codex's `hooks.json` alone, or `None` where it would not. Which
-/// commands it would write makes no difference to that.
+/// What to tell the person of a Codex `hooks.json` a connect would leave alone, or `None` where
+/// there is nothing to: it would not, or the file is reached through a link and Codex finds both
+/// of brain's hooks there all the same.
 pub fn codex_hooks_left_alone() -> Option<String> {
     let home = crate::codex_agents::home().ok()?;
-    codex_hooks_merged(&home, "", "").err()
+    let windows = std::env::consts::FAMILY == "windows";
+    let [start, prompt] =
+        ["session-start", "prompt"].map(|point| hook_command("brain", point, windows, None));
+    let said = codex_hooks_merged(&home, &start, &prompt).err()?;
+    let file = home.join("hooks.json");
+    if !is_link(&home) && !is_link(&file) {
+        return Some(said);
+    }
+    let held = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok())
+        .map(|root| brains_codex_hooks(&root, &start, &prompt))
+        .unwrap_or_default();
+    let both = ["SessionStart", "UserPromptSubmit"]
+        .iter()
+        .all(|event| held.iter().any(|(on, ..)| on == event));
+    (!both).then(|| {
+        format!(
+            "{} does not hold both of brain's hooks, and brain adds none through a link.",
+            file.display()
+        )
+    })
 }
 
 /// Brain's own hooks in `root`, each with its event and the matcher it runs under.
@@ -648,11 +670,13 @@ pub fn disconnect_codex(dirs: &Dirs) -> anyhow::Result<()> {
 }
 
 fn remove_codex_server() -> anyhow::Result<()> {
-    let why = match process::tool(codex_program())
-        .args(["mcp", "remove", "brain"])
-        .stdout(Stdio::null())
-        .output()
-    {
+    let removed = process::tool(codex_program()).and_then(|mut codex| {
+        codex
+            .args(["mcp", "remove", "brain"])
+            .stdout(Stdio::null())
+            .output()
+    });
+    let why = match removed {
         Ok(out) if out.status.success() => return Ok(()),
         Ok(out) => format!(
             "{}: {}",
@@ -985,11 +1009,13 @@ fn gemini_config() -> anyhow::Result<PathBuf> {
 /// `brain connect gemini --remove`, offered with floors on: the server out of Gemini CLI, and
 /// its seat revoked.
 pub fn disconnect_gemini(dirs: &Dirs) -> anyhow::Result<()> {
-    let _ = process::tool("gemini")
-        .args(["mcp", "remove", "--scope", "user", "brain"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let _ = process::tool("gemini").and_then(|mut gemini| {
+        gemini
+            .args(["mcp", "remove", "--scope", "user", "brain"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+    });
     callers::revoke_seat(dirs, &gemini_config()?)?;
     println!("Gemini CLI no longer runs brain.");
     Ok(())
@@ -1142,16 +1168,17 @@ fn register(
     entry: impl FnOnce(&mut Command),
 ) -> std::io::Result<ExitStatus> {
     let mcp = |verb| {
-        let mut command = process::tool(program.as_ref());
-        command.args(["mcp", verb]).args(scope);
-        command
+        process::tool(program.as_ref()).map(|mut command| {
+            command.args(["mcp", verb]).args(scope);
+            command
+        })
     };
-    let _ = mcp("remove")
+    let _ = mcp("remove")?
         .arg("brain")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-    let mut add = mcp("add");
+    let mut add = mcp("add")?;
     entry(&mut add);
     // With no id there is nothing to leave out, and the tool speaks for itself.
     let Some(id) = secret else {
@@ -1198,14 +1225,15 @@ fn hooks(dirs: &Dirs, exe: &Path, caller: Option<&str>) -> anyhow::Result<()> {
     plugin::quotable(exe)?;
     knows_hooks(exe)?;
     let folder = plugin::write(dirs, exe, caller)?;
-    let _ = process::tool("claude")
+    let tool = || process::tool("claude").context("running claude");
+    let _ = tool()?
         .args(["plugin", "marketplace", "remove", "brain"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
     let add = ["plugin", "marketplace", "add"];
-    claude(process::tool("claude").args(add).arg(folder))?;
-    claude(process::tool("claude").args(["plugin", "install", "brain@brain"]))
+    claude(tool()?.args(add).arg(folder))?;
+    claude(tool()?.args(["plugin", "install", "brain@brain"]))
 }
 
 /// An installed brain from before `hook` exits 2 on it, which blocks every prompt.

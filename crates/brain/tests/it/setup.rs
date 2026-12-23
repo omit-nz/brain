@@ -2113,3 +2113,81 @@ fn a_codex_someone_else_may_run_does_not_hide_one_that_runs() {
     let calls = super::connect::calls(later.path());
     assert!(calls.iter().any(|c| c.starts_with("mcp add")), "{calls:?}");
 }
+
+/// Hooks kept in a dotfiles folder and linked back are hooks Codex reads, so nothing is said of
+/// them; a linked file short of one of brain's is told so.
+#[cfg(unix)]
+#[test]
+fn a_connected_codex_with_its_hooks_behind_a_link_is_told_only_what_is_missing() {
+    use std::os::unix::fs::symlink;
+    for linked in ["hooks.json", ""] {
+        let h = Home::new();
+        let codex = codex_connected(&h, &[]);
+        let link = match linked {
+            "" => h.user.path().join(".codex"),
+            name => h.user.path().join(".codex").join(name),
+        };
+        let kept = h.user.path().join("dotfiles");
+        fs::rename(&link, &kept).unwrap();
+        symlink(&kept, &link).unwrap();
+        let (said, calls) = bare_setup_with_codex(&h, &codex, ENTERS);
+        assert!(
+            said.contains("Codex is already connected to brain."),
+            "{linked}: {said}"
+        );
+        for told in ["is a link", "through a link"] {
+            assert!(!said.contains(told), "{linked}: {said}");
+        }
+        assert_eq!(calls, Vec::<String>::new(), "{linked}: {said}");
+
+        let file = h.user.path().join(".codex/hooks.json");
+        let mut held: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        held["hooks"]
+            .as_object_mut()
+            .unwrap()
+            .remove("UserPromptSubmit");
+        fs::write(&file, held.to_string()).unwrap();
+        let (said, _) = bare_setup_with_codex(&h, &codex, ENTERS);
+        let line = format!(
+            "{} does not hold both of brain's hooks, and brain adds none through a link.",
+            file.display()
+        );
+        assert!(said.contains(&line), "{linked}: {said}");
+    }
+}
+
+/// A blank entry of PATH, which the system reads as the folder brain is run in, runs no tool that
+/// happens to be there.
+#[cfg(unix)]
+#[test]
+fn a_tool_in_the_folder_brain_is_run_in_is_not_run() {
+    let h = Home::new();
+    super::connect::install(&h);
+    let empty = tempfile::tempdir().unwrap();
+    let path = std::env::join_paths([Path::new(""), empty.path()]).unwrap();
+    for (program, args) in [
+        ("codex", &["connect", "codex"][..]),
+        ("codex", &["connect", "codex", "--remove"]),
+        ("gemini", &["connect", "gemini"]),
+        ("claude", &["connect", "claude-code"]),
+    ] {
+        let here = super::connect::stub(program);
+        let out = h
+            .command()
+            .env("PATH", &path)
+            .env_remove("BRAIN_CODEX")
+            .current_dir(here.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{args:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains(&format!("no {program} to run")),
+            "{args:?}: {err}"
+        );
+        let calls = super::connect::calls(here.path());
+        assert_eq!(calls, Vec::<String>::new(), "{args:?}");
+    }
+}

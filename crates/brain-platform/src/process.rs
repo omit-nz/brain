@@ -78,10 +78,15 @@ pub fn orphaned(_: i32) -> bool {
 }
 
 /// A command for an AI tool found on PATH. Rust looks for `name.exe` alone on Windows, so a tool
-/// npm installs as `name.cmd` (Codex, Gemini CLI) is found here.
-pub fn tool(program: impl AsRef<OsStr>) -> Command {
+/// npm installs as `name.cmd` (Codex, Gemini CLI) is found here. One `found` does not find is an
+/// error here: handed its bare name, the system would look again, and in the folder brain is in
+/// where PATH has a blank entry.
+pub fn tool(program: impl AsRef<OsStr>) -> std::io::Result<Command> {
     let program = program.as_ref();
-    Command::new(found(program).map_or_else(|| program.to_os_string(), PathBuf::into_os_string))
+    found(program).map(Command::new).ok_or_else(|| {
+        let said = format!("no {} to run", Path::new(program).display());
+        std::io::Error::new(std::io::ErrorKind::NotFound, said)
+    })
 }
 
 /// Where `program` is on PATH, as `tool` runs it, or `None` when it is not there. One named with
@@ -264,6 +269,7 @@ mod tool_tests {
             &format!("@echo %* >> \"{}\"\r\n", said.display()),
         );
         let status = tool(dir.path().join("codex"))
+            .unwrap()
             .args(["mcp", "add"])
             .status()
             .unwrap();
