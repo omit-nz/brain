@@ -1,6 +1,7 @@
 //! Notes listed by date or folder, as `brain notes` and the `list_notes` tool both give them.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::path::Path;
 
 use anyhow::Context;
@@ -53,6 +54,18 @@ pub struct Ask {
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     pub limit: Option<u32>,
 }
+
+/// A folder asked for that holds nothing to list, whatever the reason.
+#[derive(Debug)]
+pub struct NoFolder(String);
+
+impl fmt::Display for NoFolder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "no folder {} holds a note brain can list", self.0)
+    }
+}
+
+impl std::error::Error for NoFolder {}
 
 pub struct Page {
     pub notes: Vec<Listed>,
@@ -245,7 +258,7 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
     let limit = ask.limit.unwrap_or(DEFAULT_LIMIT) as usize;
     let (named, more, unchecked) = match &ask.folder {
         Some(folder) => pick_asked(all, |n| asked(n), limit, |n| judge(n))
-            .with_context(|| format!("no folder {folder} holds a note brain can list"))?,
+            .ok_or_else(|| NoFolder(folder.clone()))?,
         None => {
             all.retain(|n| asked(n));
             pick(all, limit, |n| judge(n))

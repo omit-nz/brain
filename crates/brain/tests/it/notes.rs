@@ -45,7 +45,21 @@ fn listed(h: &Home, args: &[&str]) -> Vec<String> {
 }
 
 fn tool(h: &Home, args: Value) -> (String, bool) {
-    Mcp::start(h).text("list_notes", args)
+    asked(&mut Mcp::start(h), args)
+}
+
+/// The tool's reply without the line that opens it while no daemon runs, as none does here.
+fn asked(m: &mut Mcp, args: Value) -> (String, bool) {
+    let (said, err) = m.text("list_notes", args);
+    let said = match said.split_once('\n') {
+        Some((notice, rest))
+            if notice.starts_with("brain's background updating is not running") =>
+        {
+            rest.to_owned()
+        }
+        _ => said,
+    };
+    (said, err)
 }
 
 fn refused(h: &Home, args: &[&str]) -> String {
@@ -461,7 +475,7 @@ fn a_note_that_supersedes_one_and_cannot_be_checked_is_marked_without_its_name()
     let november = json!({"month": "2026-11"});
     let marked = |h: &Home, evicted: &str| {
         let mut m = Mcp::start_with(h, &[("BRAIN_TEST_EVICTED", evicted)]);
-        let (said, err) = m.text("list_notes", november.clone());
+        let (said, err) = asked(&mut m, november.clone());
         assert!(!err, "{said}");
         assert!(
             !said.contains("later.md") && !said.contains("Quince"),
@@ -613,7 +627,7 @@ fn an_evicted_note_is_left_out_and_said_to_be_unchecked() {
     assert!(!said.contains("clay"), "{said}");
     assert_eq!(said.lines().last(), Some(UNCHECKED), "{said}");
     let mut m = Mcp::start_with(&h, &[("BRAIN_TEST_EVICTED", "clay.md")]);
-    let (said, err) = m.text("list_notes", json!({"folder": "studio"}));
+    let (said, err) = asked(&mut m, json!({"folder": "studio"}));
     assert!(!err, "{said}");
     assert!(said.contains("path=\"studio/glaze.md\""), "{said}");
     assert!(!said.contains("clay"), "{said}");
@@ -624,7 +638,7 @@ fn an_evicted_note_is_left_out_and_said_to_be_unchecked() {
 fn an_empty_evicted_name_evicts_nothing() {
     let h = kept();
     let mut m = Mcp::start_with(&h, &[("BRAIN_TEST_EVICTED", "")]);
-    let (said, _) = m.text("list_notes", json!({}));
+    let (said, _) = asked(&mut m, json!({}));
     assert_eq!(said.lines().count(), 4, "{said}");
     assert!(!said.contains("not checked"), "{said}");
 }
@@ -633,7 +647,7 @@ fn an_empty_evicted_name_evicts_nothing() {
 fn a_folder_of_evicted_notes_is_not_refused() {
     let h = kept();
     let mut m = Mcp::start_with(&h, &[("BRAIN_TEST_EVICTED", "wheel.md")]);
-    let (said, err) = m.text("list_notes", json!({"folder": "studio-old"}));
+    let (said, err) = asked(&mut m, json!({"folder": "studio-old"}));
     assert!(!err, "{said}");
     assert_eq!(said, UNCHECKED);
 }
@@ -687,7 +701,7 @@ fn a_note_behind_a_link_is_held_and_not_said_to_be_unchecked() {
     fs::rename(h.vault.path().join("studio"), &away).unwrap();
     std::os::unix::fs::symlink(&away, h.vault.path().join("studio")).unwrap();
     let mut m = Mcp::start_with(&h, &[("BRAIN_TEST_EVICTED", "clay.md")]);
-    let (said, err) = m.text("list_notes", json!({}));
+    let (said, err) = asked(&mut m, json!({}));
     assert!(!err, "{said}");
     assert_eq!(said.lines().count(), 2, "{said}");
     assert!(!said.contains("not checked"), "{said}");

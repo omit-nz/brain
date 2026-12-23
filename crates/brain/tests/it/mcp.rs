@@ -1265,6 +1265,38 @@ fn a_punctuation_query_answers_without_an_error() {
     assert!(!err);
 }
 
+/// A note edited since the index is held and a new one is not there, which only a pass mends.
+#[test]
+fn a_list_without_the_daemon_says_the_index_may_be_behind() {
+    let day = "---\ndate: 2026-12-01\n---\n";
+    let h = indexed(&[("studio/a.md", &format!("{day}one\n"))]);
+    h.install();
+    h.put("studio/a.md", &format!("{day}one, edited\n"));
+    let mut m = Mcp::start(&h);
+    let (text, err) = m.text("list_notes", json!({"month": "2026-12"}));
+    assert!(!err, "{text}");
+    let rest = text.strip_prefix(NO_DAEMON).expect(&text);
+    assert!(
+        rest.starts_with("\nNo note brain indexes matches.\n"),
+        "{text}"
+    );
+    let studio = json!({"folder": "studio"});
+    let (text, err) = m.text("list_notes", studio.clone());
+    assert!(err, "{text}");
+    let refused = "no folder studio holds a note brain can list";
+    assert_eq!(text, format!("{NO_DAEMON}\n{refused}"));
+    let (text, err) = m.text("list_notes", json!({"month": "never"}));
+    assert!(err && !text.contains(NO_DAEMON), "{text}");
+    let daemon = super::daemon::Daemon::start_with(&h, &[]);
+    daemon.wait_for_passes(1);
+    let (text, err) = m.text("list_notes", studio);
+    assert!(!err, "{text}");
+    assert!(text.starts_with("<note "), "{text}");
+    let (text, err) = m.text("list_notes", json!({"folder": "garden"}));
+    assert!(err, "{text}");
+    assert_eq!(text, "no folder garden holds a note brain can list");
+}
+
 #[test]
 fn a_search_without_the_daemon_says_the_index_may_be_behind() {
     let notice = NO_DAEMON;

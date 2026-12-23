@@ -804,10 +804,11 @@ struct TutorialArgs {
 /// The most notes one list reply names, whatever is asked.
 const NOTES_MOST: u32 = 100;
 
-/// The reply that lists `page`, asked for `limit` notes.
-fn notes_reply(page: &notes::Page, limit: Option<u32>) -> String {
-    let mut out = Vec::new();
-    let mut bytes = 0;
+/// The reply that lists `page`, asked for `limit` notes, under `notice` when there is one.
+fn notes_reply(page: &notes::Page, limit: Option<u32>, notice: Option<String>) -> String {
+    let mut out: Vec<String> = notice.into_iter().collect();
+    let opening = out.len();
+    let mut bytes: usize = out.iter().map(|line| line.len() + 1).sum();
     // The lines after the notes, at their longest.
     let reserve: usize = page
         .after(Some(notes::MORE_THAN_THE_TOOL_NAMES))
@@ -831,7 +832,7 @@ fn notes_reply(page: &notes::Page, limit: Option<u32>) -> String {
         bytes += line.len() + 1;
         out.push(line);
     }
-    let cut = out.len() < page.notes.len();
+    let cut = out.len() - opening < page.notes.len();
     let more = if cut || limit == Some(NOTES_MOST) {
         notes::MORE_THAN_THE_TOOL_NAMES
     } else {
@@ -1452,8 +1453,16 @@ impl Server {
             a.limit = a.limit.map(|limit| limit.clamp(1, NOTES_MOST));
             let (vault, _) = s.current()?;
             let index = s.index_of(&vault)?;
-            let page = notes::list(&index, &vault, s.clock.today(), &a)?;
-            Ok(notes_reply(&page, a.limit))
+            let stopped = (!daemon::running(&s.dirs)).then(|| left_stopped(&s.dirs, NO_DAEMON));
+            match notes::list(&index, &vault, s.clock.today(), &a) {
+                Ok(page) => Ok(notes_reply(&page, a.limit, stopped)),
+                // The folder may hold notes that wait for an index pass.
+                Err(e) if e.is::<notes::NoFolder>() => match stopped {
+                    Some(stopped) => anyhow::bail!("{stopped}\n{e}"),
+                    None => Err(e),
+                },
+                Err(e) => Err(e),
+            }
         })
         .await
     }
@@ -2334,7 +2343,8 @@ mod tests {
                 unchecked: 3,
                 by_day: true,
             };
-            let said = notes_reply(&page, Some(NOTES_MOST));
+            let notice = Some("n".repeat(600));
+            let said = notes_reply(&page, Some(NOTES_MOST), notice);
             assert!(said.len() <= REPLY_BYTES, "{long}: {}", said.len());
         }
     }
