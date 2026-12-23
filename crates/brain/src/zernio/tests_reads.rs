@@ -10,7 +10,7 @@ use jiff::tz::{TimeZone, offset};
 use super::Key;
 use super::client::{Client, Error};
 use super::note::Saved;
-use super::pull::{Ask, Got, Origin, Pulled, Week, pull};
+use super::pull::{Ask, Got, Origin, Pulled, Week, posts_in, pull};
 use super::tests::{
     ACCOUNTS, API, Fake, FakeSecrets, NATIVE_IG, NONE_V2, P1_NUMBERS, chosen, fake, note_text, run,
     save, test_key,
@@ -416,9 +416,15 @@ fn two_posts_with_an_empty_id_are_both_shown() {
         post("First", "2026-12-16T09:00:00.000Z"),
         post("Second", "2026-12-17T09:00:00.000Z")
     );
-    let p = run(&booked(&two_booked), &chosen());
+    let t = booked(&two_booked);
+    let p = run(&t, &chosen());
     let booked_rows = p.rows.iter().filter(|r| r.origin == Origin::Booked).count();
     assert_eq!(booked_rows, 2, "{:?}", p.rows);
+    assert_eq!(
+        posts_in(p.rows.iter().filter(|r| r.origin == Origin::Booked)),
+        2
+    );
+    asks_no_numbers_for_an_empty_id(&t, &p);
 
     let native = |content: &str, at: &str| {
         format!(r#"{{"id":"","platform":"instagram","content":"{content}","publishedAt":"{at}"}}"#)
@@ -436,4 +442,21 @@ fn two_posts_with_an_empty_id_are_both_shown() {
     let p = run(&t, &["acc_ig".into(), "acc_yt".into(), "acc_other".into()]);
     let native_rows = p.rows.iter().filter(|r| r.origin == Origin::Native).count();
     assert_eq!(native_rows, 2, "{:?}", p.rows);
+    assert_eq!(
+        posts_in(p.rows.iter().filter(|r| r.origin == Origin::Native)),
+        2
+    );
+    asks_no_numbers_for_an_empty_id(&t, &p);
+}
+
+/// An empty id names no post: Zernio is never asked for its numbers, and its rows are no data.
+fn asks_no_numbers_for_an_empty_id(t: &Fake, p: &Pulled) {
+    let asked: Vec<String> = t.calls.borrow().iter().map(|c| c.0.clone()).collect();
+    assert!(
+        !asked.iter().any(|url| url.ends_with("/analytics?postId=")),
+        "{asked:?}"
+    );
+    for r in p.rows.iter().filter(|r| r.post.is_empty()) {
+        assert!(matches!(r.got, Got::NoData(None)), "{r:?}");
+    }
 }
