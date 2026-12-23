@@ -110,13 +110,14 @@ fn list_item(line: &str) -> Option<&str> {
 }
 
 /// The lines of `text` outside fenced code blocks, where Markdown reads a heading and Claude Code
-/// reads an import. This is no Markdown parser, and four shapes can still hide a line it would
-/// read: an indented fence holding a deeper run of its own mark, which closes it here and is
+/// reads an import. This is no Markdown parser, and some shapes can still hide a line it would
+/// read, among them: an indented fence holding a deeper run of its own mark, which closes it here and is
 /// content to CommonMark at top level; a code span across two lines, which `outside_code` pairs
 /// one line at a time; a number other than 1 that ends no paragraph, which starts a list item
-/// here and is prose to CommonMark, as is a fence on its line; and an unclosed fence on a
-/// continuation line of an item not seen here, one whose marker line holds no text or one that a
-/// lazy line, indented less than its text, seemed to end.
+/// here and is prose to CommonMark, as is a fence on its line; an unclosed fence on a
+/// continuation line of an item not seen here, one whose marker line holds no text, one that a
+/// lazy line, indented less than its text, seemed to end, or one whose marker has five or more
+/// spaces after it; and a run of backticks inside an HTML comment, which opens a fence here.
 fn prose(text: &str) -> impl Iterator<Item = &str> {
     // The run of an open fence, its column, and the column of the list item it opened in, or 0.
     let mut open: Option<(&str, usize, usize)> = None;
@@ -973,6 +974,7 @@ fn only_a_contract_imports_and_only_a_page_of_processes() {
             "The \"@\" sign (@).",
             "  ```\n@../README.md\n  ```",
             "-```\n ```\n@../README.md\n ```",
+            "- a\n\n  ```\n\n  @../README.md\n  ```",
         ] {
             faults.extend(planted(file, line));
         }
