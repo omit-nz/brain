@@ -1849,6 +1849,7 @@ fn a_file_reading_others_words_never_says_it_reads_none() {
 const SOURCES: &[(&str, Kind)] = &[
     ("crates/brain-index/src/activity.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-index/src/db.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-index/src/db/keyed.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-index/src/embed.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-index/src/files.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-index/src/identity.rs", Not(BRAIN_INTERNAL)),
@@ -1939,6 +1940,7 @@ const SOURCES: &[(&str, Kind)] = &[
     ("crates/brain/src/plugin.rs", Not(NO_PEOPLE)),
     ("crates/brain/src/post_write.rs", Not(OWN_WORDS)),
     ("crates/brain/src/room.rs", Not(OWN_WORDS)),
+    ("crates/brain/src/scheduled.rs", Not(OWN_WORDS)),
     ("crates/brain/src/runtime.rs", Not(NO_PEOPLE)),
     ("crates/brain/src/sessions/mod.rs", Not(NO_PEOPLE)),
     ("crates/brain/src/sessions/parse.rs", Not(NO_PEOPLE)),
@@ -2173,6 +2175,34 @@ const SOURCES: &[(&str, Kind)] = &[
         Not(BRAIN_INTERNAL),
     ),
     ("crates/brain-platform/src/secret.rs", Not(BRAIN_INTERNAL)),
+    (
+        "crates/brain-platform/src/shared_memory.rs",
+        Not(BRAIN_INTERNAL),
+    ),
+    (
+        "crates/brain-platform/src/screen/linux/wayland.rs",
+        Not(BRAIN_INTERNAL),
+    ),
+    (
+        "crates/brain-platform/src/screen/windows/mod.rs",
+        Not(BRAIN_INTERNAL),
+    ),
+    (
+        "crates/brain-platform/src/screen/windows/front.rs",
+        Not(BRAIN_INTERNAL),
+    ),
+    (
+        "crates/brain-platform/src/screen/windows/uia.rs",
+        Not(BRAIN_INTERNAL),
+    ),
+    (
+        "crates/brain-platform/src/screen/windows/input.rs",
+        Not(BRAIN_INTERNAL),
+    ),
+    (
+        "crates/brain-platform/src/screen/windows/tests.rs",
+        Not(BRAIN_INTERNAL),
+    ),
     (
         "plugins/meet/Sources/MeetCore/Fallback.swift",
         Not(GATED_BY_CALLER),
