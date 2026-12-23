@@ -163,7 +163,12 @@ fn a_client_is_gated_by_domain_name_or_contact_in_the_title() {
 #[test]
 fn a_one_letter_name_with_symbols_is_held_as_written() {
     let rules = rules(&Rows {
-        never: vec![never(Kind::Folder, "C++"), client("plus", &["A+"])],
+        never: vec![
+            never(Kind::Folder, "C++"),
+            never(Kind::Folder, "C*"),
+            never(Kind::Folder, "Q"),
+            client("plus", &["A+"]),
+        ],
         ..Rows::default()
     });
     for (title, gated) in [
@@ -171,6 +176,9 @@ fn a_one_letter_name_with_symbols_is_held_as_written() {
         ("Write a plan - Docs", None),
         ("~/C++/a.txt", Some(Gated::Folder)),
         ("A+ - quote.md", Some(Gated::Client)),
+        // A letter alone is the whole name, found as a word.
+        ("Q - quote.md", Some(Gated::Folder)),
+        ("quick.md - Editor", None),
     ] {
         let mut p = probe(editor());
         p.window_title = [Some(title.into()), Some(title.into())].into();
@@ -383,6 +391,22 @@ fn a_private_folder_given_as_a_path_is_gated_by_its_name() {
     let mut p = probe(editor());
     p.document = [Some(root.join("x.txt"))].into();
     assert!(read(&mut p, &on(), &rules).is_ok());
+
+    // macOS keeps /tmp, /var and /etc under /private, which is no private folder of the person's;
+    // /private itself is named for one.
+    if cfg!(unix) {
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        std::fs::write(temp.path().join("x.txt"), "Plan.\n").unwrap();
+        for (doc, gated) in [
+            (temp.path().join("x.txt"), None),
+            ("/etc/hosts".into(), None),
+            ("/private".into(), Some(Gated::Folder)),
+        ] {
+            let mut p = probe(editor());
+            p.document = [Some(doc.clone())].into();
+            assert_eq!(read(&mut p, &on(), &rules).err(), gated, "{doc:?}");
+        }
+    }
 
     // The root folder holds every document.
     if cfg!(unix) {

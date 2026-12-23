@@ -212,12 +212,12 @@ impl Rules {
     }
 }
 
-/// `path` without the `/private` that resolving macOS's own links puts before `tmp`, `var` and
-/// `etc`: no part of a name the person gave.
+/// `path` without the `/private` that macOS keeps `tmp`, `var` and `etc` under: resolving its
+/// links adds it, and it is no part of a name the person gave.
 fn own_parts(path: &Path) -> &Path {
     let system = |rest: &&Path| ["tmp", "var", "etc"].iter().any(|d| rest.starts_with(d));
     let linked = path.strip_prefix("/private").ok().filter(system);
-    linked.filter(|_| cfg!(target_os = "macos")).unwrap_or(path)
+    linked.unwrap_or(path)
 }
 
 /// Whether a note is held back: tagged no-ai, too large to read, or unreadable. A large one is
@@ -233,9 +233,8 @@ fn no_ai(doc: &Path) -> bool {
 /// so a root stays one.
 fn unstarred(mut key: &str) -> &str {
     loop {
-        let cut = key.trim_end_matches(['/', '\\']);
-        let bare = cut.trim_end_matches('*');
-        if bare.len() == cut.len() || !bare.ends_with(['/', '\\']) {
+        let bare = key.trim_end_matches(['/', '\\']).trim_end_matches('*');
+        if !bare.ends_with(['/', '\\']) {
             return key;
         }
         key = bare;

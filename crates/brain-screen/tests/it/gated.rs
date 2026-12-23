@@ -174,6 +174,7 @@ const ROWS: &[(&str, W, &[N], Gated)] = &[
     ("r12 I1", Title("Moa Signs™ - quote.md"), &[("client", "tm", &["Moa SignsTM"])], G),
     ("r12 I3", Title("Kea Joinery의 견적"), &[("client", "kea", &[])], G),
     ("r12 I3", Title("견적Kea Joinery"), &[("client", "kea", &[])], G),
+    ("r12 I3", Title("見積 Kea Joinery"), &[("client", "kea", &[])], G),
     // A private folder given through a link holds by where it leads, and a domain typed in
     // letters is found by its ASCII host.
     ("r12 I4", UnixDoc("vault/x.txt"), &[("folder", "<root>/alias", &[])], F),
@@ -181,7 +182,8 @@ const ROWS: &[(&str, W, &[N], Gated)] = &[
     // A folder path that ends in a wildcard holds what is under it; one with no comparable form
     // cannot be held, so the never list is unreadable.
     ("r12 M1", Doc("Archive/x.txt"), &[("folder", "<root>/Archive/*", &[])], F),
-    ("r12 M1", UnixDoc("vault/x.txt"), &[("folder", "<root>/alias/**", &[])], F),
+    ("r12 M1", UnixDoc("vault/x.txt"), &[("folder", "<root>/alias/**/", &[])], F),
+    ("r12 M1", Title("x - sealed - Editor"), &[("folder", "jobs\\sealed\\*", &[])], F),
     ("r12 M1", UnixDoc("x.txt"), &[("folder", "/*", &[])], F),
     ("r12 M1", UnixDoc("x.txt"), &[("folder", "<root>/Gone/..", &[])], Gated::Unreadable),
     // Characters that show as nothing: inside a word, between two, in a name, and the selectors
