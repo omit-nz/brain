@@ -42,6 +42,13 @@ while [ $# -gt 1 ]; do
   case "$1" in -o) out=$2; shift ;; esac
   shift
 done
+# A connection never answered: curl gives up only where it is told how long to wait for one.
+if [ "$CONNECT_HANG" = 1 ]; then
+  case "$all" in
+    *" --connect-timeout "*) exit 28 ;;
+    *) echo "ran curl that would wait for ever to connect" >>"$LOG"; exit 99 ;;
+  esac
+fi
 # A stalled transfer: curl gives up only where it is told how long a stall may last.
 # A retry starts the transfer again, so --retry with no --retry-max-time waits a minute each time.
 if [ "$STALL" = 1 ]; then
@@ -56,6 +63,15 @@ if [ "$STALL" = 1 ]; then
   exit 28
 fi
 src="$RELEASE/${1##*/}"
+# The tag's manifest by its tag ref alone, so a branch of the same name is never read.
+case "$1" in
+  https://raw.githubusercontent.com/*)
+    case "$1" in
+      https://raw.githubusercontent.com/omit-nz/brain/refs/tags/v*/mcpb/manifest.json) ;;
+      *) echo "ran curl for a manifest by no tag ref" >>"$LOG"; exit 22 ;;
+    esac
+    ;;
+esac
 [ -f "$src" ] || exit 22
 cp "$src" "$out"
 EOF
@@ -176,11 +192,15 @@ case "$1" in
     \"$NOTICE\"
   ]"
     fi
+    # INDEX, as JSON spells it: why brain cannot use its index, as cli.rs gives it.
+    index=
+    [ -z "$INDEX" ] || index="
+  \"index\": \"$INDEX\","
     cat <<JSON
 {
   "daemon": $daemon,
   "notes": 0,
-  "notices": $notices,
+  "notices": $notices,$index
   "search_indexes_built": $STATUS_INDEX,
   "vault": "$vault",
   "version": "$version_said"
@@ -243,7 +263,7 @@ EOF
   chmod +x "$box/bin/"* "$box/brain"
   ARCH=arm64 ARM=1 MACOS=26.0 SIGNATURE=good STATUS_DAEMON=true STATUS_INDEX=true
   OPEN_PAGE=works OPEN_MCPB=works STALL=0 NAME="Test Person" START=works OTHER_HOME=
-  SPCTL=accepts REAL_OSASCRIPT='' INSTALLER=works INSTALLS='' SETUP=works NOTICE='' NOTICE_EVERY=''
+  SPCTL=accepts REAL_OSASCRIPT='' INSTALLER=works INSTALLS='' SETUP=works NOTICE='' NOTICE_EVERY='' INDEX='' CONNECT_HANG=''
   : >"$box/tty"
 }
 
@@ -293,7 +313,8 @@ run_setup() {
     SIGNATURE="$SIGNATURE" STATUS_DAEMON="$STATUS_DAEMON" STATUS_INDEX="$STATUS_INDEX"
     BRAIN_NAME="$NAME" BRAIN_SETUP_TTY="$box/tty" OPEN_PAGE="$OPEN_PAGE" OPEN_MCPB="$OPEN_MCPB"
     STALL="$STALL" START="$START" SPCTL="$SPCTL" REAL_OSASCRIPT="$REAL_OSASCRIPT"
-    INSTALLER="$INSTALLER" INSTALLS="$INSTALLS" SETUP="$SETUP" NOTICE="$NOTICE" NOTICE_EVERY="$NOTICE_EVERY"
+    INSTALLER="$INSTALLER" INSTALLS="$INSTALLS" SETUP="$SETUP" NOTICE="$NOTICE" NOTICE_EVERY="$NOTICE_EVERY" INDEX="$INDEX"
+    CONNECT_HANG="$CONNECT_HANG"
     ${OTHER_HOME:+BRAIN_HOME="$OTHER_HOME"})
   if [ "${PIPED:-}" = 1 ]; then
     # As the docs line runs it: the script is bash's standard input, through a pipe, as curl
@@ -1330,6 +1351,60 @@ a_config_that_links_nowhere_is_left_as_it_is() {
   check "$t" "[ ! -e '$box/home/brain' ]"
 }
 
+# An index brain cannot use is said in its own key, with search_indexes_built still true: it is no
+# PASS, in the wait as in the check, and why is said as text.
+an_index_brain_cannot_use_is_no_pass() {
+  local t=${FUNCNAME[0]}
+  setup
+  INDEX='the index was built for another notes folder\u001b[2J'
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -qx 'FAIL index built' '$box/all'"
+  check "$t" "[ \"\$(grep -c '^ran brain status' '$box/all')\" -gt 1 ]"
+  check "$t" "grep -qxF 'brain says of its index: the index was built for another notes folder\\u001b[2J' '$box/all'"
+  check "$t" "! grep -q \$'\\x1b' '$box/all'"
+  check "$t" "! grep -q '^ran open -g' '$box/all'"
+}
+
+# A config that names ~/brain another way, with a trailing slash or as ~/Brain (a link here, as
+# a Mac's disk makes it the same place), over a file at ~/brain: the folder test holds for it.
+a_config_that_spells_a_file_another_way_is_left() {
+  local t=${FUNCNAME[0]} spelling config
+  for spelling in "brain/" Brain; do
+    setup
+    config="$box/home/Library/Application Support/nz.omit.brain/config.toml"
+    installed "$version" "$box/home/$spelling"
+    echo "not a folder" >"$box/home/brain"
+    [ "$spelling" = brain/ ] || ln -s "$box/home/brain" "$box/home/Brain"
+    run_setup "$version"
+    check "$t" '[ "$status" != 0 ]'
+    check "$t" "grep -q 'with its notes at $box/home/brain, but there is no folder there now' '$box/all'"
+    check "$t" "! grep -q '^ran curl\\|^ran installer' '$box/all'"
+    [ "$spelling" = Brain ] || rm -rf "$box"
+  done
+}
+
+a_connection_never_answered_gives_up() {
+  local t=${FUNCNAME[0]}
+  setup
+  CONNECT_HANG=1
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "! grep -q 'would wait for ever to connect' '$box/all'"
+  check "$t" "grep -q 'could not be downloaded; check this Mac is online' '$box/all'"
+  nothing_installed "$t"
+}
+
+# A newer prerelease is suggested by its three numbers, as a version the script reads.
+a_newer_prerelease_names_a_version_that_reads() {
+  local t=${FUNCNAME[0]}
+  setup
+  installed 0.15.0-rc.1 "$box/home/brain"
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -q 'brain 0.15.0-rc.1 is already on this Mac, newer than $version, .* with 0.15.0 or a later version.' '$box/all'"
+}
+
 for t in sets_up_a_new_mac refuses_without_a_version refuses_intel_mac refuses_a_bad_checksum \
   refuses_a_bad_signature never_uses_sudo stops_on_a_notes_folder_brain_did_not_make \
   says_each_step_before_it_starts exits_nonzero_when_status_fails opens_the_mcpb_last \
@@ -1359,7 +1434,9 @@ for t in sets_up_a_new_mac refuses_without_a_version refuses_intel_mac refuses_a
   an_installer_that_fails_says_what_macos_said a_setup_that_fails_says_what_brain_said \
   no_brain_after_the_install_is_said a_config_that_links_nowhere_is_left_as_it_is \
   a_package_of_another_version_is_not_started_over_a_set_up_brain \
-  a_notice_in_every_answer_is_shown_once; do
+  a_notice_in_every_answer_is_shown_once an_index_brain_cannot_use_is_no_pass \
+  a_config_that_spells_a_file_another_way_is_left a_connection_never_answered_gives_up \
+  a_newer_prerelease_names_a_version_that_reads; do
   this_failed=0
   "$t"
   [ "$this_failed" = 0 ] && echo "ok $t"

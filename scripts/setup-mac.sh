@@ -59,11 +59,12 @@ stop() {
   printf '%s\n' "$*" >&2
   exit 1
 }
-# A transfer slower than 1 kB a second for a minute, as when the Wi-Fi drops, is given up, and
-# not tried again: a retry starts only in the first 30 seconds.
+# A connection not answered in 30 seconds, or a transfer slower than 1 kB a second for a minute,
+# as when the Wi-Fi drops, is given up, and not tried again: a retry starts only in the first 30
+# seconds.
 fetch() {
-  curl --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 --retry-max-time 30 \
-    --speed-limit 1000 --speed-time 60 -fsSL "$@" </dev/null
+  curl --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 30 --retry 3 \
+    --retry-max-time 30 --speed-limit 1000 --speed-time 60 -fsSL "$@" </dev/null
 }
 sha256() {
   if command -v shasum >/dev/null; then shasum -a 256 "$1"; else sha256sum "$1"; fi | cut -d' ' -f1
@@ -160,12 +161,18 @@ check_extension() {
     why="its program is not the brain just installed"
   else
     unzip -p "$1" manifest.json >"$work/packed.json" 2>/dev/null </dev/null || true
-    fetch -o "$work/tagged.json" "https://raw.githubusercontent.com/$repo/v$version/mcpb/manifest.json" ||
+    fetch -o "$work/tagged.json" "https://raw.githubusercontent.com/$repo/refs/tags/v$version/mcpb/manifest.json" ||
       stop "The manifest of brain $version could not be downloaded to check the extension; check this Mac is online, then $again."
     same_manifest "$work/packed.json" "$work/tagged.json" "$version" ||
       why="its manifest is not the one brain $version was tagged with"
   fi
   [ -z "$why" ] || stop "${1##*/} is not the extension brain $version releases, as $why, so it was not opened; $again."
+}
+
+# Whether brain's index is built and can be used: an index brain cannot use is said in an
+# "index" key, with search_indexes_built perhaps still true.
+index_ready() {
+  [ "$(field search_indexes_built)" = true ] && [ -z "$(field index)" ]
 }
 
 # The value of a top-level key in `brain status --json`, which prints one key a line.
@@ -215,7 +222,7 @@ main() {
     local had
     had=$("$current" --version 2>/dev/null </dev/null | awk '{ print $2 }' || true)
     if plain "${had%%[-+]*}" && newer "${had%%[-+]*}" "$version"; then
-      stop "brain $had is already on this Mac, newer than $version, so setup stopped without changing it; $again with $had or a later version."
+      stop "brain $had is already on this Mac, newer than $version, so setup stopped without changing it; $again with ${had%%[-+]*} or a later version."
     fi
   fi
   # Its config is the one source of where its notes are: none is a new setup, one at $vault the
@@ -227,11 +234,13 @@ main() {
     named_in=$(configured "$config" 2>/dev/null || true)
     [ -n "$named_in" ] ||
       stop "brain is already set up on this Mac, but its config at $config could not be read, so setup stopped without changing it."
-    if [ "$named_in" = "$vault" ] && [ ! -d "$vault" ]; then
-      stop "brain is already set up on this Mac with its notes at $vault, but there is no folder there now, so setup stopped without changing anything; put that folder back, then $again."
-    fi
+    # Trailing slashes aside, so ~/brain/ is ~/brain; the folder test then holds for whichever
+    # spelling is the same place, ~/Brain on a Mac's disk too.
+    named_in=${named_in%"${named_in##*[!/]}"}
     same_folder "$named_in" "$vault" ||
       stop "brain is already set up on this Mac with its notes at $named_in, so setup stopped without changing it."
+    [ -d "$vault" ] ||
+      stop "brain is already set up on this Mac with its notes at $vault, but there is no folder there now, so setup stopped without changing anything; put that folder back, then $again."
     set_up=1
   elif [ -e "$vault" ] || [ -L "$vault" ]; then
     # brain's own: marked as made by brain, or holding no file but Finder's .DS_Store, as a setup
@@ -339,7 +348,7 @@ main() {
     new=$(notices_of "$status_json")
     [ -z "$new" ] || notices="$notices$new
 "
-    [ "$(field daemon)" = true ] && [ "$(field search_indexes_built)" = true ] && break
+    [ "$(field daemon)" = true ] && index_ready && break
     tries=$((tries + 1))
     [ "$tries" -lt 15 ] || break
     sleep 2
@@ -347,13 +356,16 @@ main() {
   local failed=0 line
   for line in \
     "$([ "$(field daemon)" = true ] && [ "$started" = 1 ] && echo PASS || echo FAIL) daemon running" \
-    "$([ "$(field search_indexes_built)" = true ] && echo PASS || echo FAIL) index built" \
+    "$(index_ready && echo PASS || echo FAIL) index built" \
     "$(same_folder "$(field vault)" "$vault" && echo PASS || echo FAIL) notes folder $vault" \
     "$([ "$(field version)" = "$version" ] && echo PASS || echo FAIL) brain $version" \
     "$opened Claude Desktop opened the extension"; do
     say "$line"
     case "$line" in FAIL*) failed=1 ;; esac
   done
+  # Why the index cannot be used, as brain said it, with no control character.
+  [ -z "$(field index)" ] ||
+    say "brain says of its index: $(field index | LC_ALL=C tr -d '\000-\037\177')"
   # Each once, in the order first seen.
   [ -z "$notices" ] || printf '%s' "$notices" | awk '!seen[$0]++'
   if [ "$(field daemon)" != true ] || [ "$started" != 1 ]; then
