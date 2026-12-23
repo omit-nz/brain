@@ -68,6 +68,18 @@ fn checked(root: &Path, rel: &Path) -> io::Result<PathBuf> {
     Ok(at)
 }
 
+/// Whether the file at `rel` is itself a link, asked only once no folder on the way is one, so a
+/// linked folder is an error here as it is in `read_in`, and nothing is looked at through it.
+pub fn is_link_in(root: &Path, rel: &Path) -> io::Result<bool> {
+    let (Some(parent), Some(name)) = (rel.parent(), rel.file_name()) else {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("{} names no file under its root", rel.display()),
+        ));
+    };
+    Ok(is_link(&checked(root, parent)?.join(name)))
+}
+
 /// The folder `path` goes in, made a level at a time below `root`. `root` itself is never made: a
 /// notes folder moved away a moment ago must stay away, not come back empty.
 fn parent_dirs<'a>(root: &Path, path: &'a Path) -> io::Result<&'a Path> {

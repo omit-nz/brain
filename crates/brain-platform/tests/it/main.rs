@@ -301,6 +301,16 @@ fn a_write_through_a_linked_folder_is_refused() {
 }
 
 #[test]
+fn a_path_that_leaves_its_root_or_names_no_file_is_never_asked_whether_it_is_a_link() {
+    let root = tempfile::tempdir().unwrap();
+    for rel in ["../x", "a/../x", "a/..", "/x", ""] {
+        let asked = brain_platform::fs::is_link_in(root.path(), Path::new(rel));
+        assert_eq!(asked.unwrap_err().kind(), ErrorKind::InvalidInput, "{rel}");
+    }
+    assert!(!brain_platform::fs::is_link_in(root.path(), Path::new("a/x")).unwrap());
+}
+
+#[test]
 fn a_write_to_a_linked_final_component_is_refused() {
     let root = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();

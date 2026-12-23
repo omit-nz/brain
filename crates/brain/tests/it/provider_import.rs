@@ -314,3 +314,37 @@ fn a_linked_provider_folder_stops_the_import_and_reads_nothing_through_it() {
     assert!(err.contains("ai-history/chatgpt is a link"), "{err}");
     assert_eq!(snapshot(&away), before);
 }
+
+/// The folders on the way are asked before the note: behind a linked one, notes that are links
+/// themselves were counted as the person's, and the import went on.
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_stops_the_import_where_the_notes_behind_it_are_links_too() {
+    for linked in ["ai-history", "ai-history/chatgpt"] {
+        let h = Home::new();
+        h.init();
+        let src = tempfile::tempdir().unwrap();
+        let export = two_conversations(src.path(), None);
+        let out = h.run(&["import", "chatgpt", export.to_str().unwrap()]);
+        assert!(out.contains("2 new"), "{out}");
+        let outside = tempfile::tempdir().unwrap();
+        let notes = h.vault.path().join("ai-history/chatgpt");
+        for name in snapshot(&notes).into_keys() {
+            let away = outside.path().join(&name);
+            fs::rename(notes.join(&name), &away).unwrap();
+            std::os::unix::fs::symlink(&away, notes.join(&name)).unwrap();
+        }
+        let folder = h.vault.path().join(linked);
+        let away = outside.path().join("folder");
+        fs::rename(&folder, &away).unwrap();
+        std::os::unix::fs::symlink(&away, &folder).unwrap();
+        let out = h
+            .brain()
+            .args(["import", "chatgpt", export.to_str().unwrap()])
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "it went on: {out:?}");
+        assert!(err.contains(&format!("{linked} is a link")), "{err}");
+    }
+}
