@@ -271,16 +271,21 @@ fn restore_legacy(data: &Path, record: &fold::Legacy<'_>, now: Timestamp) -> any
         }
         None => Restored::Fresh,
     };
-    match restored {
+    // The mark says what came back, so the fold tells it.
+    let said = match restored {
         Restored::FromCopy(day) => {
-            eprintln!("brain restored {} from its copy of {day}", record.file)
+            eprintln!("brain restored {} from its copy of {day}", record.file);
+            format!("{}{day}", fold::RESTORED_FROM)
         }
-        Restored::Fresh => eprintln!(
-            "brain could not bring back {}, which an earlier release wrote",
-            record.file
-        ),
-    }
-    marked(b"restored")?;
+        Restored::Fresh => {
+            eprintln!(
+                "brain could not bring back {}, which an earlier release wrote",
+                record.file
+            );
+            fold::RESTORED_NONE.to_owned()
+        }
+    };
+    marked(said.as_bytes())?;
     abort_at("legacy-restored");
     Ok(())
 }
@@ -572,9 +577,11 @@ pub(crate) fn build_index(
     }
     idx.reindex(vault, now)?;
     let mut model = None;
-    if let Some(from) = db::open_read_only(&data.join(files::CACHE))? {
+    let cache = data.join(files::CACHE);
+    if let Some(from) = db::open_read_only(&cache)? {
         // A file only other namespaces wrote holds no index tables.
-        if db::has_table(&from, "vectors")? {
+        let vectors = db::has_table(&from, "vectors");
+        if db::named(&from, &cache, "reading the tables of", vectors)? {
             model = from
                 .query_row("SELECT value FROM meta WHERE key = 'model'", [], |r| {
                     r.get::<_, String>(0)
@@ -587,11 +594,11 @@ pub(crate) fn build_index(
         if db::has_table(&from, "session_exchanges")? {
             // A step added since the old file was written is run on it first.
             drop(db::open(
-                &data.join(files::CACHE),
+                &cache,
                 sessions::CACHE_SESSIONS_MIGRATIONS,
                 Durability::Normal,
             )?);
-            sessions::carry(&idx.conn, &data.join(files::CACHE))?;
+            sessions::carry(&idx.conn, &cache)?;
         }
         // A rebuild holds what the old file took from an earlier release's copies.
         if fold::has_taken(&from)? {
@@ -618,12 +625,14 @@ pub(crate) fn build_index(
     )?;
     abort_at("index-built");
     let built = data.join(files::building(files::CACHE));
-    db::seal(idx.conn, &built, &data.join(files::CACHE))?;
+    db::seal(idx.conn, &built, &cache)?;
     Ok(kept)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn a_computer_with_no_window_is_offered_none() {
         let said = super::silent_shared(1, false);
@@ -631,5 +640,30 @@ mod tests {
             !said.contains("window") && said.contains("macOS only"),
             "{said}"
         );
+    }
+
+    /// A whole start clears an old cache like this one, or stops at its first look, before the
+    /// rebuild reads it, so only a cache damaged in between gets here. Asked of the rebuild itself.
+    #[test]
+    fn a_rebuild_names_the_old_cache_it_cannot_read() {
+        let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (data, vault) = (data.path(), Vault::open(root.path()).unwrap());
+        ready(data, &vault, Timestamp::UNIX_EPOCH).unwrap();
+        let cache = data.join(files::CACHE);
+        db::clear(&cache).unwrap();
+        let junk = "not a database ".repeat(400);
+        write_atomic(
+            data,
+            Path::new(files::CACHE),
+            junk.as_bytes(),
+            Privacy::Private,
+        )
+        .unwrap();
+
+        let migrations = [sessions::CACHE_SESSIONS_MIGRATIONS];
+        let now = Timestamp::UNIX_EPOCH;
+        let e = build_index(data, &vault, now, &migrations, &[], |_| Ok(())).unwrap_err();
+        let reading = format!("reading the tables of {}: ", cache.display());
+        assert!(format!("{e:#}").starts_with(&reading), "{e:#}");
     }
 }

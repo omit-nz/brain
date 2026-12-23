@@ -1315,6 +1315,40 @@ fn a_fold_that_fails_is_retried_without_exiting() {
     );
 }
 
+/// A daemon whose start fails serves nothing, so between its tries it holds no writer lock and
+/// reads as not running: `brain index` takes the start and says why it fails, and nothing that
+/// asks whether a daemon serves is told one does.
+#[test]
+fn a_daemon_whose_start_fails_lets_others_write_and_reads_as_not_running() {
+    let h = Home::new();
+    h.init();
+    fs::remove_dir_all(h.home.path().join("data")).unwrap();
+    stage_a::hours(&stage_a::data(&h).join(files::HOURS));
+    block_the_fold(&h);
+    let mut d = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "60000")]);
+    until(
+        "the failed start",
+        || d.stderr().contains(NOT_STARTED),
+        || d.stderr(),
+    );
+
+    let out = h.brain().arg("index").output().unwrap();
+    let said =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(!said.contains("keeps the index up to date"), "{said}");
+    // The reason the daemon gives too.
+    let why = said.trim().trim_start_matches("brain: ");
+    assert!(!why.is_empty() && d.stderr().contains(why), "{said}");
+    // What share, search, held posts, status and the model host ask of a daemon.
+    assert!(
+        !brain_platform::fs::Lock::is_held(&stage_a::data(&h).join(files::DAEMON_LOCK)),
+        "{}",
+        d.stderr()
+    );
+    assert!(d.child.try_wait().unwrap().is_none(), "{}", d.stderr());
+}
+
 /// Holds the daemon's next start at the gate, and lets the one held there go.
 fn next_start(h: &Home) {
     let gate = start_gate(h);

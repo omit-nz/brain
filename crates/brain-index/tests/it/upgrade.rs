@@ -2493,6 +2493,35 @@ fn names_in(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// A record lost and brought back is said, with the day of the copy it came from, or that none
+/// read: the fold that fails closed for it speaks of sessions and recording, not of what it held.
+#[test]
+fn a_lost_record_is_said_with_what_brought_it_back() {
+    for copied in [true, false] {
+        let f = Fixture::new();
+        released(&f, "0.9.0");
+        let day = copied.then(|| daily_copy(&f, files::HOURS, files::HOURS_COPIES, 3));
+        fs::write(data_file(&f, files::HOURS_MADE), "").unwrap();
+        lose(&f, files::HOURS);
+
+        start(&f);
+
+        let said = brain_column(
+            &f,
+            &format!(
+                "SELECT value FROM meta WHERE key = 'notice.{}'",
+                store::HOURS_RESTORED
+            ),
+        );
+        let said = said.first().cloned().unwrap_or_default();
+        assert!(said.contains(files::HOURS), "{copied}: {said:?}");
+        match day {
+            Some(day) => assert!(said.contains(&day), "{said}"),
+            None => assert!(said.contains("no copy"), "{said}"),
+        }
+    }
+}
+
 /// The copy is in place and nothing has read it: the next start still knows it was one.
 #[test]
 fn a_restore_cut_before_the_fold_still_fails_closed() {

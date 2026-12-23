@@ -33,7 +33,8 @@ pub const MOVED: &str = "moved";
 /// The notice that a pass cannot tell which folder is the vault, so no note is read until a
 /// person says.
 pub const DOUBT: &str = "doubt";
-/// The notice that brain lost its record of hours and brought it back from a copy or anew.
+/// The notice that brain lost a record of an earlier release, and what it brought back: a daily
+/// copy of a day it names, or nothing.
 pub const HOURS_RESTORED: &str = "hours_restored";
 /// The notice that the upgrade could not read a file of an earlier release and set it aside.
 pub const LEGACY_UNREADABLE: &str = "legacy_unreadable";
