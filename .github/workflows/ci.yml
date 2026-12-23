@@ -5,7 +5,9 @@ on:
   # merge_group run; a push run on the branch too would be the same matrix twice.
   push:
     branches: [main]
+  # A draft runs Linux alone. Marking it ready runs everything again, macOS and Windows with it.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   # The merge queue runs the same checks on the pull request merged into the queue's tip.
   merge_group:
 
@@ -27,6 +29,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15, ubuntu-24.04, windows-2025]
+        # Left out, not skipped: GitHub counts a skipped required check as passed, and one that
+        # never reports keeps the pull request from merging.
+        exclude: ${{ fromJSON(github.event.pull_request.draft && '[{"os":"macos-15"},{"os":"windows-2025"}]' || '[]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -158,10 +163,11 @@ jobs:
   # brain.pkg, unsigned, built from pkg/ and installed the way a person installs it: into the
   # runner's own home, with no admin password.
   # A required check, so it skips on a pull request alone: the queue's run always builds it, which is
-  # also where a change to brain's own code that breaks the install shows.
+  # also where a change to brain's own code that breaks the install shows. A draft's skip reads as
+  # passed, and the test matrix's missing checks are what keep that draft out.
   pkg:
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -218,7 +224,7 @@ jobs:
   # system audio tap, the transcriber and the speaker splitter on real audio are never run here.
   meet:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.meet != 'false' }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.meet != 'false' }}
     runs-on: macos-26
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -277,6 +283,7 @@ jobs:
           test "${{ github.event.repository.private }}" = "false"
 
   install-windows:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
