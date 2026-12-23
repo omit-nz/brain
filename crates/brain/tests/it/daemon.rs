@@ -810,13 +810,16 @@ fn a_save_during_a_routine_pass_is_no_deaf_watch() {
 }
 
 /// An error of the watcher's own, waiting when a routine pass finds a save, is no word that the
-/// watch hears.
+/// watch hears. It is counted once, though the watch that sent it is closed.
 #[test]
 fn a_watch_error_does_not_stand_for_a_heard_save() {
     let h = Home::new();
     h.init();
-    let d = Daemon::start_with(
+    // One time for the daemon and for the count of the day, so no midnight comes between them.
+    let now = "2026-11-25T03:00:00Z";
+    let d = Daemon::start_at(
         &h,
+        now,
         &[
             ("BRAIN_TEST_DEAF_WATCH", "1"),
             ("BRAIN_TEST_WATCH_ERROR", "1"),
@@ -824,13 +827,28 @@ fn a_watch_error_does_not_stand_for_a_heard_save() {
         ],
     );
     d.wait_for_passes(1);
-    h.put("n.md", &note_with_id(1, "a note about pelicans"));
+    // A pass that caught the note created and not yet written would be a miss of its own, with an
+    // error of its own.
+    put_whole(&h, "n.md", note_with_id(1, "a note about pelicans"));
     wait_for_notes(&h, &d, 1);
     until(
         "the watch to be opened again",
         || d.stderr().contains("watching the notes folder again"),
         || d.stderr(),
     );
+    // By then the turn that closed the watch is over.
+    until(
+        "the pass after the new watch",
+        || d.passes() >= 3,
+        || d.stderr(),
+    );
+    let usage = h.run(&["--now", now, "usage"]);
+    let counted: Vec<_> = usage
+        .lines()
+        .filter(|l| l.contains("error_watch"))
+        .collect();
+    assert_eq!(counted.len(), 1, "{usage}");
+    assert_eq!(counted[0].split_whitespace().last(), Some("1"), "{usage}");
 }
 
 /// A watch the system dropped (its event service restarted) reports nothing, and only the routine
@@ -873,6 +891,54 @@ fn a_watch_that_reports_one_save_to_no_one_is_opened_again_once() {
         "{}",
         d.stderr()
     );
+}
+
+/// Once a watch has missed a save, the new one may be as deaf, so the next save is found in
+/// seconds: well before the 60 s that is the soonest routine pass while no save was missed, and
+/// here the usual one is ten minutes away. The bound is wide, since the wait grows with what a
+/// pass costs. The line said at the miss names no note.
+#[test]
+fn a_save_after_a_missed_one_is_found_in_seconds() {
+    let h = Home::new();
+    h.init();
+    fs::create_dir(h.vault.path().join("birds")).unwrap();
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "600000"),
+        ],
+    );
+    d.wait_for_passes(1);
+    put_whole(&h, "birds/n.md", note_with_id(1, "a note about pelicans"));
+    // A share request gets a pass at once, which finds the note no event reported. This one says
+    // nothing, so it opens no window.
+    let requests = h.home.path().join("data/requests");
+    fs::create_dir_all(&requests).unwrap();
+    fs::write(requests.join("share.json"), "{}").unwrap();
+    let missed = || {
+        d.stderr()
+            .lines()
+            .find(|l| l.contains("watching the notes folder again"))
+            .map(str::to_owned)
+    };
+    until("the first miss", || missed().is_some(), || d.stderr());
+    // The pass after the new watch, so the second save is left to a routine one.
+    until("the pass after it", || d.passes() >= 3, || d.stderr());
+    put_whole(&h, "m.md", note_with_id(2, "a note about herons"));
+    let saved = Instant::now();
+    while notes(&h) < 2 {
+        assert!(
+            saved.elapsed() < Duration::from_secs(50),
+            "the second save was not found:\n{}",
+            d.stderr()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let line = missed().unwrap();
+    assert!(line.contains("0 in the root, 1 in a subfolder"), "{line}");
+    assert!(line.contains("had received nothing in the"), "{line}");
+    assert!(!line.contains("birds") && !line.contains(".md"), "{line}");
 }
 
 /// The pass that first indexes the notes finds them with no event, and no watch had been open
