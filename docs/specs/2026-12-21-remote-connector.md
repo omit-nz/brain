@@ -125,7 +125,7 @@ How it is undone: `brain inbox skip <id or path>` archives the new note and dele
 ### Limits
 
 - 120 MCP requests a minute per token; 20 a minute for each sign-in step (register, authorize, token) in all, not counting a `/token` request that carries a live refresh token, so junk requests cannot use up a signed-in app's refresh budget. Those are counted per sign-in instead, 20 a minute, so one app cannot churn the token store. 429 with `Retry-After` past any of them.
-- 64 unused refresh tokens and 256 used ones are kept in all, not per app. A refresh replaces its own token, so only new sign-ins can push out an idle app's unused one, and that app signs in again. Many refreshes can push out another app's used token: showing it again is then refused with `invalid_grant` but revokes nothing.
+- 64 sign-ins can refresh at once, in all, not per app. A refresh replaces its own token, so only a new sign-in can push one out: the one gone longest without a refresh goes, its access tokens with it, and that app signs in again.
 - 256 KiB per MCP request body, 16 KiB per sign-in body; 32 connections at once; 10 seconds to send headers, and 10 more for the body.
 - A browser's `Origin`, when sent, must be brain's own address or an allowed app's; `Host` must be the public name or loopback.
 
@@ -179,7 +179,7 @@ Each line has a test in the pull request that brings it.
 - `--tailscale` refuses when a Serve or Funnel config exists, a foreground session included.
 - The sign-in page's `Content-Security-Policy` names each allowed callback in `form-action`.
 - A one-time code lasts 1 minute and is used once. The pairing code lasts 10 minutes, then a new one is printed.
-- An access token lasts an hour. A refresh token is used once and lasts no longer than the serving process. The newest 64 unused ones are kept, and apart from them up to 256 used ones, to know a second use; a second use revokes its family, every access and refresh token of that sign-in.
+- An access token lasts an hour. A refresh token is used once and lasts no longer than the serving process. It names its sign-in, so a second use of any of them, however long ago it was traded, revokes its family, every access and refresh token of that sign-in. The newest 64 sign-ins are kept.
 
 Accepted for the first version, from someone who knows the address. For as long as they keep at it, they can delay a new sign-in, by using up a 20 a minute limit, replacing the pairing code with five wrong tries, or registering apps until a waiting one is pushed out. They can stop every request, signed-in apps included, for as long as they hold all 32 connections open. They cannot get in.
 
