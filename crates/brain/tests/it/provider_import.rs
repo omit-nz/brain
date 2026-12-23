@@ -249,6 +249,59 @@ fn a_folder_named_as_a_later_part_does_not_stop_the_import() {
     }
 }
 
+/// What a link leads to is not read: a copy of the very note there is neither "unchanged" nor newer.
+#[cfg(unix)]
+#[test]
+fn a_link_where_a_note_goes_is_kept_unread() {
+    let h = Home::new();
+    h.init();
+    let src = tempfile::tempdir().unwrap();
+    let zip = chatgpt_zip(src.path());
+    h.run(&["import", "chatgpt", zip.to_str().unwrap()]);
+    let folder = h.vault.path().join("ai-history/chatgpt");
+    let note = folder.join(snapshot(&folder).into_keys().next().unwrap());
+    let outside = src.path().join("outside.md");
+    fs::copy(&note, &outside).unwrap();
+    for there in [true, false] {
+        fs::remove_file(&note).unwrap();
+        if !there {
+            fs::remove_file(&outside).unwrap();
+        }
+        std::os::unix::fs::symlink(&outside, &note).unwrap();
+        let out = h.run(&["import", "chatgpt", zip.to_str().unwrap()]);
+        assert!(out.contains("0 new, 0 updated, 0 unchanged"), "{out}");
+        assert!(out.contains("left as you changed them:"), "{out}");
+        assert!(fs::symlink_metadata(&note).unwrap().is_symlink());
+        assert_eq!(outside.exists(), there);
+    }
+}
+
+/// The notes in a folder a link leads to are not the vault's, even when they are the same notes.
+#[test]
+fn a_linked_folder_on_the_way_is_refused_before_it_is_read() {
+    for linked in ["ai-history", "ai-history/chatgpt"] {
+        let h = Home::new();
+        h.init();
+        let src = tempfile::tempdir().unwrap();
+        let zip = chatgpt_zip(src.path());
+        h.run(&["import", "chatgpt", zip.to_str().unwrap()]);
+        let folder = h.vault.path().join(linked);
+        let outside = src.path().join("outside");
+        fs::rename(&folder, &outside).unwrap();
+        link_dir(&outside, &folder);
+        let before = snapshot(&outside);
+        let out = h
+            .command()
+            .args(["import", "chatgpt", zip.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("is a link"), "{said}");
+        assert_eq!(snapshot(&outside), before);
+    }
+}
+
 /// A link may lead out of the vault, so what it leads to says nothing of the conversation.
 #[cfg(unix)]
 #[test]

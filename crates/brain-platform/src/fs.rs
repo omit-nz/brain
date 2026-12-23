@@ -45,8 +45,8 @@ pub fn entries_but_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 /// Refuses a relative path that leaves `root` or passes through a link on the way, so a vault
-/// another app can write cannot redirect a write elsewhere.
-fn checked(root: &Path, rel: &Path) -> io::Result<PathBuf> {
+/// another app can write cannot redirect a read or a write elsewhere.
+pub fn checked(root: &Path, rel: &Path) -> io::Result<PathBuf> {
     let mut at = root.to_path_buf();
     for c in rel.components() {
         match c {

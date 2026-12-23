@@ -2,12 +2,13 @@
 //! person has written in since, or a file brain did not write, is left as it is.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::FileType;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_note::{Split, holds_secret, rel_key, text_of};
-use brain_platform::fs::{Privacy, replace_unchanged};
+use brain_platform::fs::{Privacy, checked, is_link, replace_unchanged};
 
 use super::render::{MADE, Rendered, first_of, sha};
 
@@ -44,8 +45,18 @@ struct There {
 }
 
 impl There {
+    /// The file at `rel`, in a folder `parts_there` has checked. A link there is not brain's, and
+    /// may lead out of the vault, so it is not read.
     fn read(root: &Path, rel: &Path) -> anyhow::Result<Option<There>> {
-        let bytes = match std::fs::read(root.join(rel)) {
+        let path = root.join(rel);
+        if is_link(&path) {
+            return Ok(Some(There {
+                bytes: Vec::new(),
+                ours: false,
+                modified: None,
+            }));
+        }
+        let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e).with_context(|| format!("reading {}", rel_key(rel))),
@@ -86,22 +97,33 @@ fn as_made(existing: &str) -> Option<Option<String>> {
     (made == sha(split.render().as_bytes())).then_some(modified)
 }
 
+/// Whether an entry of a folder is a plain file. One gone since the folder was listed is not.
+fn is_plain(kind: std::io::Result<FileType>, rel: &Path) -> anyhow::Result<bool> {
+    match kind {
+        Ok(kind) => Ok(kind.is_file()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("reading {}", rel_key(rel))),
+    }
+}
+
 /// The later parts in the folders `notes` go to, in order, by the first note of their conversation.
+/// A link on the way to a folder is refused.
 fn parts_there(root: &Path, notes: &[Rendered]) -> anyhow::Result<HashMap<PathBuf, Vec<PathBuf>>> {
     let folders: BTreeSet<&Path> = notes.iter().filter_map(|n| n.rel.parent()).collect();
     let mut parts: HashMap<PathBuf, BTreeMap<usize, PathBuf>> = HashMap::new();
     for folder in folders {
-        let entries = match std::fs::read_dir(root.join(folder)) {
+        let dir = checked(root, folder).with_context(|| format!("reading {}", rel_key(folder)))?;
+        let entries = match std::fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
             Err(e) => return Err(e).with_context(|| format!("reading {}", rel_key(folder))),
         };
         for entry in entries {
-            let entry = entry?;
+            let entry = entry.with_context(|| format!("reading {}", rel_key(folder)))?;
             let rel = folder.join(entry.file_name());
             // A folder is no note, and a link may lead out of the vault.
             if let Some((first, n)) = first_of(&rel)
-                && entry.file_type()?.is_file()
+                && is_plain(entry.file_type(), &rel)?
             {
                 parts.entry(first).or_default().insert(n, rel);
             }
@@ -142,20 +164,21 @@ pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
         for (n, existing) in group.iter().zip(existing) {
             let shown = rel_key(&n.rel);
             // Before the key: what the person needs to know is that their note is the newer.
-            if leave
-                && existing
-                    .as_ref()
-                    .is_some_and(|t| t.ours && t.bytes != n.text.as_bytes())
-            {
-                left.push(shown);
-                continue;
+            if leave {
+                match &existing {
+                    None => continue,
+                    Some(t) if t.ours && t.bytes != n.text.as_bytes() => {
+                        left.push(shown);
+                        continue;
+                    }
+                    Some(_) => {}
+                }
             }
             if holds_secret(&n.text) {
                 out.withheld.push(shown);
                 continue;
             }
             match &existing {
-                None if leave => continue,
                 None => out.new.push(shown.clone()),
                 Some(t) if t.bytes == n.text.as_bytes() => {
                     out.unchanged += 1;
@@ -564,5 +587,25 @@ mod tests {
         let out = write(dir.path(), &long).unwrap();
         assert_eq!(out.newer, [rel_key(&long[0].rel)], "{out:?}");
         assert_eq!(out.unchanged, long.len() - 1, "{out:?}");
+    }
+
+    #[test]
+    fn an_older_exports_unwritten_part_is_not_said_to_hold_a_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let newer = in_parts("later", 1, JAN_3);
+        write(dir.path(), &newer).unwrap();
+        let older = in_parts(&format!("sk-{}", "a1B2c3D4e5".repeat(5)), 3, JAN_2);
+        assert!(older[1..].iter().any(|n| holds_secret(&n.text)));
+        let out = write(dir.path(), &older).unwrap();
+        assert_eq!(out.newer, [rel_key(&newer[0].rel)], "{out:?}");
+        assert!(out.withheld.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn a_file_gone_while_its_folder_is_read_is_passed_over() {
+        let rel = Path::new("ai-history/chatgpt/a-2.md");
+        assert!(!is_plain(Err(ErrorKind::NotFound.into()), rel).unwrap());
+        let said = is_plain(Err(ErrorKind::PermissionDenied.into()), rel).unwrap_err();
+        assert!(said.to_string().contains("a-2.md"), "{said}");
     }
 }
