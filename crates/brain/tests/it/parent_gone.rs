@@ -388,7 +388,10 @@ fn a_listener_whose_apps_launcher_has_gone_listens_until_the_app_goes() {
 /// A helper whose parent ended before the helper first looked at it, while the process that
 /// started that parent still holds it: Windows still opens a process that has ended while it is
 /// held, and took that for a parent that had just gone, so the helper ended as it began. Unix has
-/// handed the helper on by then. Its parent being gone already, it is never said gone.
+/// handed the helper on by then. Its parent being gone already, it is never said gone. On Unix
+/// the shape waits until the helper's parent has changed; on Windows nothing makes the helper
+/// look only after cmd has ended, so there the order is likely, not forced, and the unit test
+/// `an_ended_parent_still_held_is_not_watched` in brain-platform pins it.
 #[test]
 fn a_helper_whose_parent_had_gone_before_it_looked_keeps_running() {
     let h = Home::new();

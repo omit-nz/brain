@@ -323,16 +323,38 @@ mod sys {
         /// A process started after the one asking cannot be its parent: its id was taken since.
         #[test]
         fn a_parent_that_looks_newer_than_its_child_is_not_watched() {
-            let mut newer = std::process::Command::new("cmd")
-                .args(["/d", "/c", "ping", "-n", "30", "127.0.0.1"])
-                .stdout(std::process::Stdio::null())
-                .spawn()
-                .unwrap();
+            let mut newer = lasting();
             // SAFETY: the pseudo handle of this process needs no closing.
             let held = hold(newer.id(), unsafe { GetCurrentProcess() });
             let _ = newer.kill();
             let _ = newer.wait();
             assert!(held.is_none());
+        }
+
+        /// A parent that has ended is gone already, though its id still opens while the process
+        /// that started it holds it, as this test does by keeping `ended`.
+        #[test]
+        fn an_ended_parent_still_held_is_not_watched() {
+            let mut ended = std::process::Command::new("cmd")
+                .args(["/d", "/c", "exit", "0"])
+                .spawn()
+                .unwrap();
+            ended.wait().unwrap();
+            let mut later = lasting();
+            let held = hold(ended.id(), later.as_raw_handle());
+            let _ = later.kill();
+            let _ = later.wait();
+            assert!(held.is_none());
+        }
+
+        /// A process that runs for up to 30 s, alone: killing it leaves nothing running.
+        fn lasting() -> std::process::Child {
+            std::process::Command::new("ping")
+                .args(["-n", "30", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
         }
     }
 }
