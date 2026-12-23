@@ -1,5 +1,6 @@
 -- The work graph. Not a cache: who owes what, and when it moved, cannot be rebuilt from anything.
 -- Times are milliseconds since 1970, but for `work_clears.since`. Every row's id is a uuid v7.
+-- STRICT refuses a value of another type, and a key that is NULL.
 
 CREATE TABLE work_pools(
     id   TEXT PRIMARY KEY,
@@ -7,7 +8,7 @@ CREATE TABLE work_pools(
     kind TEXT NOT NULL CHECK (kind IN ('agent', 'human', 'external')),
     -- Nodes active at once. An external pool has no cap, written 0.
     cap  INTEGER NOT NULL CHECK (cap >= 0)
-);
+) STRICT;
 
 CREATE TABLE work_nodes(
     id             TEXT PRIMARY KEY,
@@ -53,7 +54,7 @@ CREATE TABLE work_nodes(
     CHECK (state = 'blocked'
            OR (blocker_class IS NULL AND blocker_ref = '' AND follow_up_at IS NULL
                AND follow_up_post = ''))
-);
+) STRICT;
 
 -- `serves`: `from_node` is part of `to_node`. `blocks`: `from_node` finishes before `to_node`
 -- starts.
@@ -64,7 +65,7 @@ CREATE TABLE work_edges(
     kind      TEXT NOT NULL CHECK (kind IN ('serves', 'blocks')),
     UNIQUE (from_node, to_node, kind),
     CHECK (from_node <> to_node)
-);
+) STRICT;
 CREATE INDEX work_edges_to ON work_edges(to_node);
 
 -- Every change of state, the source of every duration. Append only, but that the undo of a batch
@@ -77,12 +78,13 @@ CREATE TABLE work_moves(
     to_state      TEXT NOT NULL
                   CHECK (to_state IN ('queued', 'locked', 'active', 'blocked', 'done', 'dropped')),
     -- The class in force on the side being left.
-    blocker_class TEXT,
+    blocker_class TEXT CHECK (blocker_class IN ('owner_decision', 'external_wait', 'dependency',
+                                                'missing_ruling', 'tooling_ci', 'tooling_access')),
     at            INTEGER NOT NULL,
     -- What closed it: a room post, an adapter's reference, or who did it by hand.
     evidence      TEXT NOT NULL DEFAULT '',
     batch         TEXT NOT NULL
-);
+) STRICT;
 CREATE INDEX work_moves_node ON work_moves(node, at);
 
 -- A node that closes itself when `author` answers in `room` after `since`, in whole seconds as a
@@ -92,4 +94,4 @@ CREATE TABLE work_clears(
     room   TEXT NOT NULL,
     author TEXT NOT NULL,
     since  INTEGER NOT NULL
-);
+) STRICT;

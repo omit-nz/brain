@@ -9,22 +9,32 @@ use brain_index::files;
 use brain_index::store::Updating;
 use brain_work::open::{NodeView, OpenNode, WaitsOn, open_for, show};
 use brain_work::{BRAIN_WORK_MIGRATIONS, Work};
+use rusqlite::functions::FunctionFlags;
 use rusqlite::types::Value;
 use rusqlite::{Connection, ErrorCode, ffi, params};
 use tempfile::TempDir;
 
 const NOW: i64 = 1_800_000_000_000;
 
+/// Text that is there and says nothing.
+const BLANK: [&str; 5] = [
+    "'  '",
+    "char(9)",
+    "char(10)",
+    "char(13)",
+    "' ' || char(13) || char(10)",
+];
+
 struct Graph {
     work: Work,
-    _data: TempDir,
+    data: TempDir,
 }
 
 fn graph() -> Graph {
     let data = crate::data();
     Graph {
         work: Work::open_in(data.path()).unwrap(),
-        _data: data,
+        data,
     }
 }
 
@@ -95,10 +105,13 @@ impl Graph {
     }
 }
 
-fn is_check(done: &rusqlite::Result<usize>) -> bool {
+fn broke(done: &rusqlite::Result<usize>, constraint: i32) -> bool {
     matches!(done, Err(rusqlite::Error::SqliteFailure(e, _))
-        if e.code == ErrorCode::ConstraintViolation
-            && e.extended_code == ffi::SQLITE_CONSTRAINT_CHECK)
+        if e.code == ErrorCode::ConstraintViolation && e.extended_code == constraint)
+}
+
+fn is_check(done: &rusqlite::Result<usize>) -> bool {
+    broke(done, ffi::SQLITE_CONSTRAINT_CHECK)
 }
 
 fn ids(nodes: &[OpenNode]) -> Vec<&str> {
@@ -141,7 +154,7 @@ fn active_without_done_check_is_refused() {
 fn whitespace_done_check_is_refused() {
     let mut g = graph();
     g.plant("n", "locked");
-    for blank in ["' '", "char(9)", "char(10)", "' ' || char(13) || char(10)"] {
+    for blank in BLANK {
         g.refused("n", &format!("done_check = {blank}"));
     }
 }
@@ -151,7 +164,7 @@ fn whitespace_owner_target_or_blocker_ref_is_refused() {
     let mut g = graph();
     g.plant("n", "blocked");
     for field in ["owner", "target", "blocker_ref"] {
-        for blank in ["'  '", "char(9)", "char(10)"] {
+        for blank in BLANK {
             g.refused("n", &format!("{field} = {blank}"));
         }
     }
@@ -193,6 +206,108 @@ fn self_edge_is_refused() {
         [],
     );
     assert!(is_check(&done), "{done:?}");
+}
+
+#[test]
+fn a_value_outside_its_list_is_refused() {
+    let mut g = graph();
+    g.plant("n", "queued");
+    g.plant("m", "queued");
+    g.plant("stuck", "blocked");
+    g.edge("n", "serves", "m");
+    g.moved("n", 1);
+    g.conn()
+        .execute(
+            "INSERT INTO work_pools VALUES ('p', 'reviewers', 'external', 0)",
+            [],
+        )
+        .unwrap();
+    for bad in [
+        "work_pools SET kind = 'robot'",
+        "work_pools SET cap = -1",
+        "work_nodes SET tier = 'huge' WHERE id = 'n'",
+        "work_nodes SET state = 'paused' WHERE id = 'n'",
+        "work_nodes SET blocker_class = 'weather' WHERE id = 'stuck'",
+        "work_nodes SET extensions = 'x' WHERE id = 'n'",
+        "work_edges SET kind = 'likes'",
+        "work_moves SET from_state = 'paused'",
+        "work_moves SET to_state = 'paused'",
+        "work_moves SET blocker_class = 'weather'",
+    ] {
+        let done = g.conn().execute(&format!("UPDATE {bad}"), []);
+        assert!(is_check(&done), "{bad}: {done:?}");
+    }
+}
+
+#[test]
+fn a_doubled_or_dangling_edge_is_refused() {
+    let mut g = graph();
+    g.plant("a", "queued");
+    g.plant("b", "queued");
+    g.edge("a", "blocks", "b");
+    g.edge("a", "serves", "b");
+    for (from, to, broken) in [
+        ("a", "b", ffi::SQLITE_CONSTRAINT_UNIQUE),
+        ("a", "nobody", ffi::SQLITE_CONSTRAINT_FOREIGNKEY),
+        ("nobody", "b", ffi::SQLITE_CONSTRAINT_FOREIGNKEY),
+    ] {
+        let done = g.conn().execute(
+            "INSERT INTO work_edges(id, from_node, to_node, kind) VALUES ('e', ?1, ?2, 'blocks')",
+            [from, to],
+        );
+        assert!(broke(&done, broken), "{from} to {to}: {done:?}");
+    }
+}
+
+#[test]
+fn a_row_with_no_id_is_refused() {
+    let mut g = graph();
+    g.plant("a", "queued");
+    g.plant("b", "queued");
+    for row in [
+        "work_pools VALUES (NULL, 'reviewers', 'human', 3)",
+        "work_nodes(id, title, created_at) VALUES (NULL, 'the menu', 1)",
+        "work_edges VALUES (NULL, 'a', 'b', 'blocks')",
+        "work_moves(id, node, from_state, to_state, at, batch)
+         VALUES (NULL, 'a', 'queued', 'locked', 1, 'b')",
+        "work_clears VALUES (NULL, 'menus', 'noor', 1)",
+    ] {
+        let done = g.conn().execute(&format!("INSERT INTO {row}"), []);
+        assert!(
+            broke(&done, ffi::SQLITE_CONSTRAINT_NOTNULL),
+            "{row}: {done:?}"
+        );
+    }
+}
+
+#[test]
+fn a_value_of_another_type_is_refused() {
+    let mut g = graph();
+    g.plant("n", "active");
+    g.moved("n", 1);
+    g.conn()
+        .execute_batch(
+            "INSERT INTO work_pools VALUES ('p', 'reviewers', 'human', 3);
+             INSERT INTO work_clears VALUES ('n', 'menus', 'noor', 1);
+             INSERT INTO work_nodes(id, title, created_at) VALUES ('m', 'the menu', 1);
+             INSERT INTO work_edges VALUES ('e', 'n', 'm', 'serves');",
+        )
+        .unwrap();
+    for bad in [
+        "work_nodes SET target_date = 'soon'",
+        "work_nodes SET due = 'soon'",
+        "work_nodes SET created_at = 'soon'",
+        "work_moves SET at = 'soon'",
+        "work_clears SET since = 'soon'",
+        "work_pools SET cap = 'some'",
+        "work_edges SET id = x'00'",
+    ] {
+        let done = g.conn().execute(&format!("UPDATE {bad}"), []);
+        assert!(
+            broke(&done, ffi::SQLITE_CONSTRAINT_DATATYPE),
+            "{bad}: {done:?}"
+        );
+    }
 }
 
 #[test]
@@ -264,13 +379,65 @@ fn show_follows_the_serves_chain_two_steps_up() {
 }
 
 #[test]
+fn a_serves_cycle_does_not_list_the_node_itself() {
+    let mut g = graph();
+    g.plant("a", "queued");
+    g.plant("b", "queued");
+    g.edge("a", "serves", "b");
+    g.edge("b", "serves", "a");
+    let chain: Vec<String> = g.view("a").chain.into_iter().map(|n| n.id).collect();
+    assert_eq!(chain, ["b"]);
+}
+
+/// A change another connection makes while `show` reads the edges is in none of what it returns.
+#[test]
+fn show_reads_one_moment() {
+    let mut g = graph();
+    g.plant("menu", "queued");
+    g.plant("opening", "queued");
+    g.edge("menu", "serves", "opening");
+    let other = Work::open_in(g.data.path()).unwrap();
+    let other = std::sync::Mutex::new(other);
+    let conn = g.conn();
+    conn.create_scalar_function("meanwhile", 0, FunctionFlags::SQLITE_UTF8, move |_| {
+        let sql = "UPDATE work_nodes SET title = 'moved' WHERE id = 'opening'";
+        let changed = other.lock().unwrap().conn().execute(sql, [])?;
+        Ok(changed as i64)
+    })
+    .unwrap();
+    // Stands in front of the table for this connection alone.
+    conn.execute_batch(
+        "CREATE TEMP VIEW work_edges AS SELECT * FROM main.work_edges WHERE meanwhile() = 1",
+    )
+    .unwrap();
+    let view = show(conn, "menu", NOW).unwrap().unwrap();
+    assert_eq!(view.edges[0].title, "the opening");
+    assert_eq!(view.chain[0].title, "the opening");
+    // The change was made, and the read holds nothing open after it.
+    let view = show(conn, "opening", NOW).unwrap().unwrap();
+    assert_eq!(view.node.title, "moved");
+}
+
+#[test]
+fn show_reads_inside_a_callers_transaction() {
+    let mut g = graph();
+    g.plant("n", "queued");
+    let tx = g.work.conn().transaction().unwrap();
+    tx.execute("UPDATE work_nodes SET title = 'mine'", [])
+        .unwrap();
+    assert_eq!(show(&tx, "n", NOW).unwrap().unwrap().node.title, "mine");
+    tx.commit().unwrap();
+    assert_eq!(g.view("n").node.title, "mine");
+}
+
+#[test]
 fn open_for_returns_current_open_rows_only() {
     let mut g = graph();
     for state in ["queued", "locked", "active", "blocked", "done", "dropped"] {
         g.plant(state, state);
     }
-    g.plant("robins", "active");
-    g.set("robins", "owner = 'robin'").unwrap();
+    g.plant("noors", "active");
+    g.set("noors", "owner = 'noor'").unwrap();
     let mut open = g.open(Some("sam"));
     open.sort_by(|a, b| a.id.cmp(&b.id));
     assert_eq!(ids(&open), ["active", "blocked", "locked", "queued"]);
@@ -283,9 +450,9 @@ fn open_with_no_owner_lists_every_owners_nodes() {
     let mut g = graph();
     g.plant("a", "active");
     g.plant("b", "active");
-    g.set("b", "owner = 'robin'").unwrap();
+    g.set("b", "owner = 'noor'").unwrap();
     let owners: Vec<String> = g.open(None).into_iter().map(|n| n.owner).collect();
-    assert_eq!(owners, ["sam", "robin"]);
+    assert_eq!(owners, ["sam", "noor"]);
 }
 
 #[test]
@@ -340,6 +507,22 @@ fn open_shows_a_dropped_blocker() {
 }
 
 #[test]
+fn every_node_class_reads_its_blockers_state() {
+    let mut g = graph();
+    g.plant("choice", "locked");
+    g.plant("menu", "blocked");
+    for class in ["owner_decision", "external_wait", "dependency"] {
+        g.set(
+            "menu",
+            &format!("blocker_class = '{class}', blocker_ref = 'choice'"),
+        )
+        .unwrap();
+        let state = g.view("menu").node.blocker_state;
+        assert_eq!(state.as_deref(), Some("locked"), "{class}");
+    }
+}
+
+#[test]
 fn open_and_show_say_who_an_armed_node_waits_on() {
     let mut g = graph();
     g.plant("armed", "active");
@@ -347,21 +530,21 @@ fn open_and_show_say_who_an_armed_node_waits_on() {
     g.conn()
         .execute(
             "INSERT INTO work_clears(node, room, author, since)
-             VALUES ('armed', 'menus', 'robin', 1)",
+             VALUES ('armed', 'menus', 'noor', 1)",
             [],
         )
         .unwrap();
-    let robin = WaitsOn {
+    let noor = WaitsOn {
         room: "menus".into(),
-        author: "robin".into(),
+        author: "noor".into(),
     };
     let waits: Vec<Option<WaitsOn>> = g
         .open(Some("sam"))
         .into_iter()
         .map(|n| n.waits_on)
         .collect();
-    assert_eq!(waits, [Some(robin.clone()), None]);
-    assert_eq!(g.view("armed").node.waits_on, Some(robin));
+    assert_eq!(waits, [Some(noor.clone()), None]);
+    assert_eq!(g.view("armed").node.waits_on, Some(noor));
     assert_eq!(g.view("bare").node.waits_on, None);
 }
 
@@ -417,19 +600,37 @@ fn the_work_store_is_never_made_by_opening_it() {
     assert!(!data.path().join(files::BRAIN).exists());
 }
 
-/// Every row of the five tables, whole.
-fn told(path: &Path) -> Vec<Vec<Value>> {
-    let conn = Connection::open(path).unwrap();
+const TABLES: [&str; 5] = [
+    "work_pools",
+    "work_nodes",
+    "work_edges",
+    "work_moves",
+    "work_clears",
+];
+
+/// The columns of each table as `conn` holds them now.
+fn columns(conn: &Connection) -> Vec<(&'static str, String)> {
+    TABLES
+        .iter()
+        .map(|table| {
+            let names: String = conn
+                .query_row(
+                    "SELECT group_concat(name, ', ') FROM pragma_table_info(?1)",
+                    [table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            (*table, names)
+        })
+        .collect()
+}
+
+/// Every row of `columns`, table by table.
+fn told(conn: &Connection, columns: &[(&str, String)]) -> Vec<Vec<Value>> {
     let mut out = Vec::new();
-    for table in [
-        "work_pools",
-        "work_nodes",
-        "work_edges",
-        "work_moves",
-        "work_clears",
-    ] {
+    for (table, names) in columns {
         let mut st = conn
-            .prepare(&format!("SELECT * FROM {table} ORDER BY 1"))
+            .prepare(&format!("SELECT {names} FROM {table} ORDER BY 1"))
             .unwrap();
         let n = st.column_count();
         let rows: Vec<Vec<Value>> = st
@@ -443,39 +644,46 @@ fn told(path: &Path) -> Vec<Vec<Value>> {
     out
 }
 
-/// Whether what `fixture` was told is still as it was once `migrations` have run.
-fn keeps_what_it_was_told(fixture: &Path, migrations: &Migrations) -> bool {
+/// Whether what `fixture` was told is still as it was once this crate's steps and `later` have
+/// run. A column `later` adds was told nothing.
+fn keeps_what_it_was_told(fixture: &Path, later: &[(&str, &str)]) -> bool {
     let data = TempDir::new().unwrap();
     let path = data.path().join(files::BRAIN);
-    Connection::open(&path)
-        .unwrap()
-        .execute_batch(&fs::read_to_string(fixture).unwrap())
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(&fs::read_to_string(fixture).unwrap())
         .unwrap();
-    let before = told(&path);
-    drop(db::open(&path, migrations, Durability::Full).unwrap());
-    told(&path) == before
+    let columns = columns(&conn);
+    let before = told(&conn, &columns);
+    drop(conn);
+    let steps = [BRAIN_WORK_MIGRATIONS.steps, later].concat();
+    let migrations = Migrations {
+        namespace: BRAIN_WORK_MIGRATIONS.namespace,
+        steps: &steps,
+    };
+    let conn = db::open(&path, &migrations, Durability::Full).unwrap();
+    told(&conn, &columns) == before
 }
 
 #[test]
 fn every_work_schema_upgrades_with_what_it_was_told() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/work");
-    let steps = BRAIN_WORK_MIGRATIONS.steps;
-    let fixtures: Vec<PathBuf> = (1..=steps.len())
+    let fixtures: Vec<PathBuf> = (1..=BRAIN_WORK_MIGRATIONS.steps.len())
         .map(|n| dir.join(format!("{n}.sql")))
         .collect();
+    let adds = (
+        "9998_note",
+        "ALTER TABLE work_nodes ADD COLUMN note TEXT NOT NULL DEFAULT '';",
+    );
     for fixture in &fixtures {
-        assert!(
-            keeps_what_it_was_told(fixture, BRAIN_WORK_MIGRATIONS),
-            "{} lost what it was told",
-            fixture.display()
-        );
+        for later in [&[][..], &[adds]] {
+            assert!(
+                keeps_what_it_was_told(fixture, later),
+                "{} lost what it was told, with {later:?} after",
+                fixture.display()
+            );
+        }
     }
     // The check goes red when a migration loses what was told.
-    let mut losing = steps.to_vec();
-    losing.push(("9999_lose_owners", "UPDATE work_nodes SET title = '';"));
-    let losing = Migrations {
-        namespace: BRAIN_WORK_MIGRATIONS.namespace,
-        steps: &losing,
-    };
-    assert!(!keeps_what_it_was_told(&fixtures[0], &losing));
+    let loses = ("9999_lose_titles", "UPDATE work_nodes SET title = '';");
+    assert!(!keeps_what_it_was_told(&fixtures[0], &[adds, loses]));
 }
