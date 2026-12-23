@@ -13,6 +13,7 @@ mod totals;
 pub use currency::decimals;
 pub use read::{
     Amount, DATE_FORMATS, Imported, Mapping, Pending, Unknown, Unreadable, minor_units,
+    negative_sides,
 };
 pub use rules::Rule;
 pub use store::{BRAIN_MONEY_MIGRATIONS, Money, Off, Removed, Switch, account_label};

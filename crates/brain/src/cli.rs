@@ -571,7 +571,7 @@ struct MoneyImport {
     /// The date's column, by its header.
     #[arg(long)]
     date: Option<String>,
-    /// d/m/y, d/m/yy, d-m-y, y-m-d or y/m/d.
+    /// d/m/y, d-m-y, y-m-d or y/m/d; a year last may have two digits.
     #[arg(long)]
     date_format: Option<String>,
     /// The signed amount's column, money in positive.

@@ -17,7 +17,7 @@ use crate::store::{Money, account_label};
 const HEADER_WITHIN: usize = 20;
 
 /// The date formats a mapping may name.
-pub const DATE_FORMATS: [&str; 5] = ["d/m/y", "d/m/yy", "d-m-y", "y-m-d", "y/m/d"];
+pub const DATE_FORMATS: [&str; 4] = ["d/m/y", "d-m-y", "y-m-d", "y/m/d"];
 
 /// Which columns of a layout hold what, named by their header text. It is kept for one header
 /// row and one account together, so another account with the same header is never read by it.
@@ -73,9 +73,11 @@ pub(crate) fn day(format: &str, cell: &str) -> Option<Date> {
         let digits = (1..=len).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
         digits.then(|| s.parse::<i16>().ok()).flatten()
     };
-    let year = match (format.ends_with("yy"), year.len()) {
-        (true, 2) => 2000 + number(year, 2)?,
-        (false, 4) => number(year, 4)?,
+    // Last in a day first format, a year of two digits (20yy) or four is never taken for the day
+    // or month; first, it wants four.
+    let year = match (format.starts_with('y'), year.len()) {
+        (false, 2) => 2000 + number(year, 2)?,
+        (_, 4) => number(year, 4)?,
         _ => return None,
     };
     let (month, day) = (number(month, 2)?, number(day, 2)?);
@@ -246,6 +248,20 @@ enum Read {
     Row(Row),
     Pending,
     Refused,
+    /// Refused for a negative figure in the debit or the credit column, which is said.
+    NegativeSide,
+}
+
+/// What the person is told of the refused rows that hold a negative figure in the debit or the
+/// credit column, `None` when there are none: never a figure or a description.
+pub fn negative_sides(count: usize) -> Option<String> {
+    (count > 0).then(|| {
+        format!(
+            "Rows refused for a negative figure in the debit or the credit column: {count}. brain \
+             reads each of those columns as a positive figure and does not guess what a negative \
+             one means, so the totals leave out every such row."
+        )
+    })
 }
 
 /// A row with a date in another format than its mapping's: the whole file is refused.
@@ -362,47 +378,40 @@ impl Columns {
                  account is removed"
             );
         }
-        Ok(self
-            .figures(cells, decimals)
-            .map_or(Read::Refused, |(amount, description, id)| {
-                Read::Row(Row {
-                    line,
-                    day,
-                    amount,
-                    description,
-                    id,
-                })
-            }))
-    }
-
-    /// Whether a layout read by debit and credit columns has a negative figure in either here.
-    fn negative_side(&self, cells: &[String], decimals: u32) -> bool {
-        let (credit, Some(debit), _) = self.amount else {
-            return false;
-        };
-        [credit, debit].iter().any(|&i| {
-            cells
-                .get(i)
-                .and_then(|cell| minor_units(cell, decimals))
-                .is_some_and(|f| f < 0)
+        Ok(match self.figures(cells, decimals) {
+            Ok((amount, description, id)) => Read::Row(Row {
+                line,
+                day,
+                amount,
+                description,
+                id,
+            }),
+            Err(refused) => refused,
         })
     }
 
-    /// The row's signed amount, description and id, or `None` for a row that cannot be read.
-    fn figures(&self, cells: &[String], decimals: u32) -> Option<(i64, String, Option<String>)> {
-        let cell = |i: usize| cells.get(i).map(String::as_str);
-        let figure = |i: usize| minor_units(cell(i)?, decimals);
+    /// The row's signed amount, description and id, or why it cannot be read.
+    fn figures(
+        &self,
+        cells: &[String],
+        decimals: u32,
+    ) -> Result<(i64, String, Option<String>), Read> {
+        let cell = |i: usize| cells.get(i).map(String::as_str).ok_or(Read::Refused);
+        let figure = |i: usize| minor_units(cell(i)?, decimals).ok_or(Read::Refused);
         let amount = match self.amount {
             (at, None, spend) => figure(at)? * if spend { -1 } else { 1 },
             // An empty side is none; both empty is no figure at all. A side is a positive
             // figure: a negative debit is a reversal brain does not guess the meaning of.
             (credit, Some(debit), _) => {
                 let side = |i| match cell(i)? {
-                    "" => Some(None),
-                    _ => figure(i).filter(|f| *f >= 0).map(Some),
+                    "" => Ok(None),
+                    _ => match figure(i)? {
+                        f if f < 0 => Err(Read::NegativeSide),
+                        f => Ok(Some(f)),
+                    },
                 };
                 match (side(credit)?, side(debit)?) {
-                    (None, None) => return None,
+                    (None, None) => return Err(Read::Refused),
                     (c, d) => c.unwrap_or(0) - d.unwrap_or(0),
                 }
             }
@@ -415,7 +424,7 @@ impl Columns {
             Some(i) => Some(cell(i)?.to_string()),
             None => None,
         };
-        Some((amount, words.join(" "), id))
+        Ok((amount, words.join(" "), id))
     }
 }
 
@@ -695,11 +704,10 @@ impl Money {
             match columns.row(*line, cells, &kept, decimals, trailing)? {
                 Read::Row(row) => rows.push(row),
                 Read::Pending => done.pending += 1,
-                Read::Refused => {
+                Read::Refused => done.refused.push(*line),
+                Read::NegativeSide => {
                     done.refused.push(*line);
-                    if columns.negative_side(cells, decimals) {
-                        done.negative_side += 1;
-                    }
+                    done.negative_side += 1;
                 }
             }
         }
@@ -718,8 +726,10 @@ impl Money {
                     w[1].0, w[0].0
                 )
             });
+            let negative =
+                negative_sides(done.negative_side).map_or(String::new(), |s| format!(" {s}"));
             bail!(
-                "no row could be read by this mapping; nothing was kept, the mapping neither.{because}"
+                "no row could be read by this mapping; nothing was kept, the mapping neither.{because}{negative}"
             );
         }
         // One id is one transaction, so an id twice in one file is no id.
@@ -758,10 +768,7 @@ impl Money {
                 "{quoted} already holds records read by another mapping of this layout, so these \
                  would sit beside them; nothing was kept. To read them again another way, remove \
                  that account first (brain money remove --account {quoted}), which removes \
-                 everything it holds, and import its files again. Or import this file under \
-                 another account label, with --account and a name of your own, but only if none \
-                 of its days are already held under {quoted}: brain does not match rows across \
-                 accounts, so a day held under both would be counted twice"
+                 everything it holds, and import its files again"
             );
         }
         // A row read by another layout may differ in its words, sign or id from the same

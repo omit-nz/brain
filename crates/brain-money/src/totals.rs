@@ -12,7 +12,8 @@ use serde::Serialize;
 use crate::rules::Placed;
 use crate::store::Money;
 
-/// The fewest transactions a figure an assistant is shown may stand for.
+/// The fewest transactions a bucket or a side may hold to be shown to an assistant on its own;
+/// what that does not stop is listed under the floor of 3 in the money spec.
 pub const FEWEST: i64 = 3;
 
 /// Money in and out, both positive, in minor units, how many transactions, and how many of them
@@ -121,14 +122,13 @@ pub struct Totals {
 }
 
 impl Totals {
-    /// As an assistant may see it, so that every figure it is shown, and every difference of
-    /// them, is counted over `FEWEST` transactions or more: `None` when the period holds fewer. A
+    /// As an assistant may see it: a bucket or a side of fewer than `FEWEST` transactions is not
+    /// shown on its own, and `None` when the period holds fewer. A
     /// category of fewer is folded into `other`, and while `other` holds fewer the next smallest
     /// joins it. Where a side of the period or of any bucket that is not zero stands for fewer,
     /// the period and every bucket give the net alone, since a side shown anywhere else would
-    /// give that one by subtraction. Stated limit: a figure counted over `FEWEST` can still equal
-    /// fewer of them, where others in its bucket cancel, as two transfers between the person's
-    /// own accounts and one payment give a net that is that payment.
+    /// give that one by subtraction. What this does not stop is listed under the floor of 3 in
+    /// the money spec.
     pub fn folded(self) -> Option<Folded> {
         if self.flow.count < FEWEST {
             return None;

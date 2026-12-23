@@ -199,16 +199,8 @@ pub fn import(
         let lines: Vec<String> = done.refused.iter().map(u64::to_string).collect();
         said.push_str(&format!(" (lines {})", lines.join(", ")));
     }
-    if done.negative_side > 0 {
-        let (rows, have) = match done.negative_side {
-            1 => ("1 refused row".to_string(), "has"),
-            n => (format!("{n} refused rows"), "have"),
-        };
-        said.push_str(&format!(
-            "\n{rows} {have} a negative figure in the debit or the credit column. brain reads \
-             each of those columns as a positive figure and does not guess what a negative one \
-             means, so the totals are missing these rows."
-        ));
+    if let Some(negative) = brain_money::negative_sides(done.negative_side) {
+        said.push_str(&format!("\n{negative}"));
     }
     if done.both_ways {
         said.push_str(&format!(
@@ -255,9 +247,9 @@ pub fn remove(dirs: &Dirs, account: Option<&str>, all: bool) -> anyhow::Result<S
     Ok(said)
 }
 
-/// The `money` tool: totals and counts by whole month, currency and category, folded so every
-/// figure is counted over `FEWEST` transactions or more, though one can equal fewer where others
-/// in its bucket cancel; never a line, a description or an account.
+/// The `money` tool: totals and counts by whole month, currency and category, folded so a bucket
+/// or a side of fewer than `FEWEST` transactions is not shown on its own (what that does not stop
+/// is listed under the floor of 3 in the money spec); never a line, a description or an account.
 /// Nothing while money is off.
 pub fn tool(dirs: &Dirs, from: Option<&str>, to: Option<&str>) -> anyhow::Result<String> {
     let money = Money::open(&dirs.data)?;

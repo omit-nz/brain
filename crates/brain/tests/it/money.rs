@@ -996,64 +996,27 @@ fn no_window_is_asked_for_in_a_synced_folder() {
     assert_eq!(shown(&h), Vec::<String>::new());
 }
 
-/// One account holds one mapping of a layout, so d/m/y and d/m/yy under one header cannot share
-/// it: the refusal names the other way out, another account label over days not held, and that
-/// way imports.
-#[test]
-fn a_second_date_format_is_sent_to_another_label() {
-    let h = on();
-    let import = |file: &Path, account: &str, format: &str| {
-        h.brain()
-            .args(["money", "import"])
-            .arg(file)
-            .args(["--account", account, "--date", "Posted"])
-            .args(["--date-format", format, "--amount", "Amount"])
-            .args(["--description", "Payee", "--currency", "NZD"])
-            .output()
-            .unwrap()
-    };
-    let first = h.home.path().join("first.csv");
-    fs::write(
-        &first,
-        "Posted,Payee,Amount\n03/11/2026,FUEL,-1.00\n04/11/2026,FUEL,-2.00\n",
-    )
-    .unwrap();
-    let out = import(&first, "cheque", "d/m/y");
-    assert!(out.status.success(), "{out:?}");
-    let second = h.home.path().join("second.csv");
-    fs::write(&second, "Posted,Payee,Amount\n03/12/26,FUEL,-3.00\n").unwrap();
-    let out = import(&second, "cheque", "d/m/yy");
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        err.contains(
-            "Or import this file under another account label, with --account and a name of your \
-             own, but only if none of its days are already held under \"cheque\": brain does not \
-             match rows across accounts, so a day held under both would be counted twice"
-        ),
-        "{err}"
-    );
-    let out = import(&second, "cheque since december", "d/m/yy");
-    assert!(out.status.success(), "{out:?}");
-}
-
 /// A debit printed negative is refused, as a reversal brain does not guess at, and the reply says
-/// so with the count, since the totals then show income with no spending. No figure and no
-/// description is in it, and an ordinary refused row says nothing of it.
+/// how many, since the totals then show income with no spending. No figure and no description is
+/// in it, and a row refused for another cause is not counted: a summary line with figures, a
+/// shifted row, and a row in another currency.
 #[test]
 fn a_negative_side_is_said_with_its_count() {
     let h = on();
-    let said = "1 refused row has a negative figure in the debit or the credit column. brain reads \
-                each of those columns as a positive figure and does not guess what a negative one \
-                means, so the totals are missing these rows.";
+    let said = |n: usize| {
+        format!(
+            "Rows refused for a negative figure in the debit or the credit column: {n}. brain \
+             reads each of those columns as a positive figure and does not guess what a negative \
+             one means, so the totals leave out every such row."
+        )
+    };
     let import = |name: &str, body: &str| {
         let file = h.home.path().join(name);
         fs::write(&file, body).unwrap();
-        let out = h
-            .brain()
+        h.brain()
             .args(["money", "import"])
             .arg(&file)
-            .args(["--account", "business", "--date", "Day"])
+            .args(["--account", name, "--date", "Day"])
             .args([
                 "--date-format",
                 "y-m-d",
@@ -1064,25 +1027,145 @@ fn a_negative_side_is_said_with_its_count() {
             ])
             .args(["--description", "Payee", "--currency", "NZD"])
             .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        String::from_utf8_lossy(&out.stdout).into_owned()
+            .unwrap()
     };
     let out = import(
         "negative.csv",
-        "Day,Payee,Debit,Credit\n2026-11-02,COFFEE,-5.50,\n2026-11-03,EXAMPLE,,100.00\n",
+        "Day,Payee,Debit,Credit,Currency\n\
+         2026-11-02,COFFEE,-5.50,,NZD\n\
+         2026-11-03,EXAMPLE,,100.00,NZD\n\
+         Total,,-5.50,100.00,\n\
+         2026-11-04,TEA,1.00,,NZD,MORE\n\
+         2026-11-05,TEA,1.00,,AUD\n",
     );
-    assert!(out.contains("1 refused (lines 2)"), "{out}");
-    assert!(out.contains(said), "{out}");
-    let sentence = &out[out.find("1 refused row").unwrap()..];
+    let reply = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{out:?}");
+    assert!(reply.contains("4 refused (lines 2, 4, 5, 6)"), "{reply}");
+    assert!(reply.contains(&said(1)), "{reply}");
+    let sentence = &reply[reply.find("Rows refused").unwrap()..];
     assert!(
         !sentence.contains("5.50") && !sentence.contains("COFFEE"),
-        "{out}"
+        "{reply}"
     );
+    // Two negative credits.
+    let out = import(
+        "credits.csv",
+        "Day,Payee,Debit,Credit\n\
+         2026-11-02,REFUND,,-1.00\n\
+         2026-11-03,REFUND,,-2.00\n\
+         2026-11-04,EXAMPLE,,100.00\n",
+    );
+    let reply = String::from_utf8_lossy(&out.stdout);
+    assert!(reply.contains(&said(2)), "{reply}");
+    // An ordinary refused row says nothing of it.
     let out = import(
         "ordinary.csv",
         "Day,Payee,Debit,Credit\n2026-11-04,TEA,abc,\n2026-11-05,EXAMPLE,,100.00\n",
     );
-    assert!(out.contains("1 refused (lines 2)"), "{out}");
-    assert!(!out.contains("negative"), "{out}");
+    let reply = String::from_utf8_lossy(&out.stdout);
+    assert!(reply.contains("1 refused (lines 2)"), "{reply}");
+    assert!(!reply.contains("negative"), "{reply}");
+    // Every row refused, all of them purchases printed negative: the refusal says why.
+    let out = import(
+        "purchases.csv",
+        "Day,Payee,Debit,Credit\n\
+         2026-11-02,COFFEE,-5.50,\n\
+         2026-11-03,TEA,-4.00,\n\
+         2026-11-04,FUEL,-60.00,\n",
+    );
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("no row could be read by this mapping") && err.contains(&said(3)),
+        "{err}"
+    );
+}
+
+/// d/m/y reads a year of two digits as well as four, so a bank that changes how it prints the
+/// year keeps one mapping: a later file needs no flags.
+#[test]
+fn a_two_digit_year_reads_in_the_same_mapping() {
+    let h = on();
+    let import = |name: &str, body: &str, flags: &[&str]| {
+        let file = h.home.path().join(name);
+        fs::write(&file, body).unwrap();
+        h.brain()
+            .args(["money", "import"])
+            .arg(&file)
+            .args(["--account", "cheque"])
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    let out = import(
+        "first.csv",
+        "Posted,Payee,Amount\n03/11/2026,FUEL,-1.00\n04/11/2026,FUEL,-2.00\n",
+        &[
+            "--date",
+            "Posted",
+            "--date-format",
+            "d/m/y",
+            "--amount",
+            "Amount",
+            "--description",
+            "Payee",
+            "--currency",
+            "NZD",
+        ],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let out = import(
+        "second.csv",
+        "Posted,Payee,Amount\n03/12/26,FUEL,-3.00\n",
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("1 added"),
+        "{out:?}"
+    );
+    let conn = rusqlite::Connection::open(h.store_db()).unwrap();
+    let mut st = conn
+        .prepare("SELECT day FROM money_transactions ORDER BY day")
+        .unwrap();
+    let days: Vec<String> = st
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(days, ["2026-11-03", "2026-11-04", "2026-12-03"]);
+    // The month first warning reads a two digit year too, in an account that holds no day past
+    // the 12th to settle it.
+    let file = h.home.path().join("ambiguous.csv");
+    fs::write(
+        &file,
+        "Posted,Payee,Amount\n05/01/27,FUEL,-1.00\n06/01/27,FUEL,-2.00\n",
+    )
+    .unwrap();
+    let out = h
+        .brain()
+        .args(["money", "import"])
+        .arg(&file)
+        .args([
+            "--account",
+            "savings",
+            "--date",
+            "Posted",
+            "--date-format",
+            "d/m/y",
+        ])
+        .args([
+            "--amount",
+            "Amount",
+            "--description",
+            "Payee",
+            "--currency",
+            "NZD",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("would also read with the month first"),
+        "{out:?}"
+    );
 }

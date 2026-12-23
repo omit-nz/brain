@@ -151,13 +151,15 @@ fn a_day_is_read_in_its_named_format_only() {
     for (format, cell, read) in [
         ("d/m/y", "02/11/2026", Some("2026-11-02")),
         ("d/m/y", "2/1/2026", Some("2026-01-02")),
-        ("d/m/y", "02/11/26", None),
+        ("d/m/y", "02/11/26", Some("2026-11-02")),
+        ("d/m/y", "02/11/6", None),
+        ("d/m/y", "02/11/026", None),
+        ("d-m-y", "02-11-26", Some("2026-11-02")),
         ("d/m/y", "02/257/2026", None),
         ("d/m/y", "31/02/2026", None),
         ("d/m/y", "2026-11-02", None),
-        ("d/m/yy", "02/11/26", Some("2026-11-02")),
-        ("d/m/yy", "02/11/2026", None),
         ("y-m-d", "2026-11-02", Some("2026-11-02")),
+        ("y-m-d", "26-11-02", None),
     ] {
         let file = format!("Date,Description,Amount\n{cell},A,1\n");
         let done = money.import(file.as_bytes(), Some(named(format)), format, NOW);
