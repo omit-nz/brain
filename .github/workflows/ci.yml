@@ -55,13 +55,19 @@ jobs:
         with:
           path: .model-cache
           key: ll-core-models-0.2.3-bge-small
-      # On Windows build-ort.sh builds the library, which takes long, so the build is kept.
+      # On Windows build-ort.sh builds the library, which takes long, so the build is kept, under a
+      # name that has the toolset too: a runner that lost it fails here, not on the release's tag.
+      - if: runner.os == 'Windows'
+        id: toolset
+        run: |
+          version=$(scripts/build-ort.sh toolset)
+          echo "version=$version" >>"$GITHUB_OUTPUT"
       - if: runner.os == 'Windows'
         id: ort
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .ort-built
-          key: ort-windows-${{ hashFiles('scripts/build-ort.sh', 'scripts/fetch-ort.sh') }}
+          key: ort-${{ matrix.os }}-${{ steps.toolset.outputs.version }}-${{ hashFiles('scripts/build-ort.sh', 'scripts/fetch-ort.sh') }}
       - name: ONNX Runtime
         run: |
           case "${{ matrix.os }}" in
@@ -76,7 +82,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .ort-built
-          key: ort-windows-${{ hashFiles('scripts/build-ort.sh', 'scripts/fetch-ort.sh') }}
+          key: ort-${{ matrix.os }}-${{ steps.toolset.outputs.version }}-${{ hashFiles('scripts/build-ort.sh', 'scripts/fetch-ort.sh') }}
       # The tests make their homes in the temporary folder, and a flushed save costs far more on
       # the runner's C: than on its D:.
       - name: Temporary files on D

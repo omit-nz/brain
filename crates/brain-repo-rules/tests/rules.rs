@@ -1506,7 +1506,7 @@ fn ships_what_it_may(workflow: &str) -> Result<(), String> {
         .filter(|s| s["if"].is_badvalue() && s["continue-on-error"].is_badvalue())
         .filter_map(|s| s["run"].as_str())
         .collect();
-    if !job["if"].is_badvalue() {
+    if !(job["if"].is_badvalue() && job["continue-on-error"].is_badvalue()) {
         return Err("the verify job can be passed over".into());
     }
     for check in [
@@ -1514,7 +1514,11 @@ fn ships_what_it_may(workflow: &str) -> Result<(), String> {
         "python3 -I ../scripts/check-notices.py files ./*.tar.gz ./*.mcpb \\\n  \"pkg/brain-component.pkg/Payload/Library/Application Support/nz.omit.brain/bin/brain-current\"\n",
         "tar -xzf \"brain-$version-x86_64-pc-windows-msvc.tar.gz\" -C windows\npython3 -I ../scripts/windows-runtime.py \"windows/brain-$version\"\n",
     ] {
-        if !runs.iter().any(|run| run.contains(check)) {
+        // At the start of a line, so one behind a `#` or another command is not taken for it.
+        if !runs
+            .iter()
+            .any(|run| format!("\n{run}").contains(&format!("\n{check}")))
+        {
             return Err(format!("verify does not run {check}"));
         }
     }
@@ -1543,6 +1547,19 @@ fn a_release_that_skips_a_check_of_what_ships_is_found() {
         ),
         ("brain-$version-x86_64-pc-windows-msvc.tar.gz", "old.tar.gz"),
         ("  verify:\n", "  verify:\n    if: false\n"),
+        ("  verify:\n", "  verify:\n    continue-on-error: true\n"),
+        (
+            "python3 -I ../scripts/check-notices.py crates\n",
+            "# python3 -I ../scripts/check-notices.py crates\n",
+        ),
+        (
+            "python3 -I ../scripts/check-notices.py files",
+            "true || python3 -I ../scripts/check-notices.py files",
+        ),
+        (
+            "tar -xzf \"brain-$version-x86_64-pc-windows-msvc.tar.gz\"",
+            "# tar -xzf \"brain-$version-x86_64-pc-windows-msvc.tar.gz\"",
+        ),
     ] {
         assert!(workflow.contains(from), "nothing to plant on: {from}");
         let planted = workflow.replace(from, to);
@@ -1551,7 +1568,8 @@ fn a_release_that_skips_a_check_of_what_ships_is_found() {
 }
 
 /// ci.yml packs a brain with the features that ship. Its tests build others over the same path, so
-/// each step that packs one builds it first, as release.yml does, or follows a step that only does.
+/// the last thing cargo is asked before one is packed is the build release.yml makes, in the same
+/// step or in the one before it.
 fn packs_what_ships(workflow: &str) -> Result<(), String> {
     const BUILD: &str = "cargo build --locked -p brain";
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
@@ -1561,10 +1579,16 @@ fn packs_what_ships(workflow: &str) -> Result<(), String> {
         let mut before = "";
         for step in job["steps"].as_vec().into_iter().flatten() {
             let run = step["run"].as_str().unwrap_or("");
-            if let Some((above, _)) = run.split_once("scripts/pack-release.sh ") {
-                packed += 1;
-                if before != BUILD && !above.lines().any(|line| line.trim() == BUILD) {
-                    return Err(format!("{name:?} packs what an earlier step left"));
+            let mut built = before == BUILD;
+            for line in run.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
+                if line.contains("scripts/pack-release.sh ") {
+                    packed += 1;
+                    if !built {
+                        return Err(format!("{name:?} packs what something else built"));
+                    }
+                }
+                if line.contains("cargo ") {
+                    built = line == BUILD;
                 }
             }
             before = run.trim();
@@ -1591,6 +1615,14 @@ fn a_packed_brain_of_other_features_is_found() {
         (
             "          cargo build --locked -p brain\n",
             "          cargo build --locked -p brain --features team-sync\n",
+        ),
+        (
+            "          cargo build --locked -p brain\n",
+            "          cargo build --locked -p brain\n          cargo build --locked -p brain --features team-sync\n",
+        ),
+        (
+            "          cargo build --locked -p brain\n",
+            "          cargo build --locked -p brain\n          cargo test -p brain --features team-sync\n",
         ),
         ("scripts/pack-release.sh ", "scripts/other.sh "),
     ] {
@@ -1647,7 +1679,8 @@ fn a_release_that_takes_its_runtime_from_a_cache_is_found() {
 
 /// CI keeps the ONNX Runtime that build-ort.sh builds for Windows. The version it builds is in
 /// fetch-ort.sh, and a cache is saved under a name once, so a name that leaves either script out
-/// brings back a build that is not used and builds it again on every run.
+/// brings back a build that is not used and builds it again on every run. One that leaves out the
+/// runner or its toolset keeps CI green with a build the release can no longer make.
 fn keeps_the_runtime_by_both_scripts(workflow: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
     let keys: Vec<&str> = docs[0]["jobs"]["test"]["steps"]
@@ -1665,10 +1698,26 @@ fn keeps_the_runtime_by_both_scripts(workflow: &str) -> Result<(), String> {
             "it is saved as {saved} and looked for as {restored}"
         ));
     }
-    for script in ["'scripts/build-ort.sh'", "'scripts/fetch-ort.sh'"] {
-        if !restored.contains(script) {
-            return Err(format!("{restored} leaves out {script}"));
+    for part in [
+        "'scripts/build-ort.sh'",
+        "'scripts/fetch-ort.sh'",
+        "${{ matrix.os }}",
+        "${{ steps.toolset.outputs.version }}",
+    ] {
+        if !restored.contains(part) {
+            return Err(format!("{restored} leaves out {part}"));
         }
+    }
+    let steps = docs[0]["jobs"]["test"]["steps"].as_vec();
+    let names_it = |s: &Yaml| {
+        s["id"].as_str() == Some("toolset")
+            && s["continue-on-error"].is_badvalue()
+            && s["run"]
+                .as_str()
+                .is_some_and(|run| run.starts_with("version=$(scripts/build-ort.sh toolset)\n"))
+    };
+    if !steps.into_iter().flatten().any(names_it) {
+        return Err("no step names the toolset, or it can fail unseen".into());
     }
     Ok(())
 }
@@ -1689,6 +1738,22 @@ fn a_kept_runtime_named_by_one_script_is_found() {
         assert!(keeps_the_runtime_by_both_scripts(&planted).is_err());
         let planted = workflow.replacen(both, one, 1);
         assert!(keeps_the_runtime_by_both_scripts(&planted).is_err());
+    }
+    for (from, to) in [
+        ("ort-${{ matrix.os }}-", "ort-windows-"),
+        ("-${{ steps.toolset.outputs.version }}-", "-"),
+        ("$(scripts/build-ort.sh toolset)", "14.44"),
+        (
+            "        id: toolset\n",
+            "        id: toolset\n        continue-on-error: true\n",
+        ),
+    ] {
+        assert!(workflow.contains(from), "nothing to plant on: {from}");
+        let planted = workflow.replace(from, to);
+        assert!(
+            keeps_the_runtime_by_both_scripts(&planted).is_err(),
+            "{to:?} passed"
+        );
     }
 }
 

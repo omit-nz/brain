@@ -39,6 +39,7 @@ printf '#!/bin/sh\necho "$2"\n' >"$box/bin/cygpath"
 printf '#!/bin/sh\necho "curl $*" >>"$BOX/calls"\nexit 1\n' >"$box/bin/curl"
 printf '#!/bin/sh\nprintf "C:\\\\\\\\VS\\r\\n"\n' >"$installer/vswhere.exe"
 chmod +x "$box/bin/"* "$installer/vswhere.exe"
+mkdir -p "$box/C:\VS/VC/Tools/MSVC/14.39.33519"
 
 fail() {
   echo "FAIL: $*" >&2
@@ -94,6 +95,14 @@ for again in e f; do
   grep -q '^git' "$box/calls" || fail "with no ORT_BUILT it does not build from source"
 done
 echo "ok: with no ORT_BUILT it builds from source each time"
+
+# CI names the build it keeps by the toolset, so a runner without it cannot go on with a kept one.
+toolset() { (cd "$box" && PATH="$box/bin:$PATH" "$here/build-ort.sh" toolset 2>"$box/said"); }
+if toolset >/dev/null; then fail "a Visual Studio with no 14.44 toolset passes"; fi
+grep -q 'no MSVC 14.44 toolset' "$box/said" || fail "it does not say why: $(cat "$box/said")"
+mkdir -p "$box/C:\VS/VC/Tools/MSVC/14.44.35207" "$box/C:\VS/VC/Tools/MSVC/14.50.35717"
+[ "$(toolset)" = 14.44.35207 ] || fail "it names the toolset '$(toolset)'"
+echo "ok: the toolset is named, and one that is missing is refused"
 
 rm -rf "$box/built"
 echo 0.0.1 >"$box/version"
