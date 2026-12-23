@@ -315,9 +315,12 @@ fn a_connection_that_cannot_be_taken_does_not_end_the_server() {
     let h = gardened();
     let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
     let pid = s.child.id().to_string();
-    let open = std::fs::read_dir(format!("/proc/{pid}/fd"))
+    let open: Vec<usize> = std::fs::read_dir(format!("/proc/{pid}/fd"))
         .unwrap()
-        .count();
+        .map(|fd| fd.unwrap().file_name().to_str().unwrap().parse().unwrap())
+        .collect();
+    // The limit bounds a descriptor's number, not how many are open: a gap below it is handed out.
+    let free = (0..).find(|n| !open.contains(n)).unwrap();
     let limit = |soft: &str| {
         let out = std::process::Command::new("prlimit")
             .args(["--pid", &pid, &format!("--nofile={soft}:")])
@@ -325,7 +328,7 @@ fn a_connection_that_cannot_be_taken_does_not_end_the_server() {
             .unwrap();
         assert!(out.status.success(), "{out:?}");
     };
-    limit(&open.to_string());
+    limit(&free.to_string());
     let waiting = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
     std::thread::sleep(Duration::from_millis(500));
     assert!(s.child.try_wait().unwrap().is_none(), "{}", s.stderr());
