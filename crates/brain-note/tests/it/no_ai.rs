@@ -224,3 +224,80 @@ fn frontmatter_that_opens_another_way_is_kept_back() {
         assert!(!kept(text), "{text:?}");
     }
 }
+
+/// Those of `texts` that are kept, so a failure names each that was not read as meant.
+fn kept_of<'a>(texts: &[&'a str]) -> Vec<&'a str> {
+    texts.iter().copied().filter(|t| kept(t)).collect()
+}
+
+/// A comment is words, so punctuation and emphasis beside the tag are no part of it.
+#[test]
+fn a_tag_in_a_comment_is_read_among_any_marks() {
+    let held = [
+        "---\ntitle: t\n# no-ai: client call\n---\nx\n",
+        "---\ntitle: t\ntags: [client] # no-ai.\n---\nx\n",
+        "---\ntitle: t\ntags: #no-ai; private\n---\nx\n",
+        "---\ntitle: t\n# **#no-ai**\n---\nx\n",
+        "---\ntitle: t\n# (#no-ai)\n---\nx\n",
+        "---\ntitle: t\n# _#no-ai_\n---\nx\n",
+        "---\ntitle: t\n# client/no-ai!\n---\nx\n",
+    ];
+    assert_eq!(kept_of(&held), held);
+    let open = [
+        "---\ntitle: t\n# no-airline.\n---\nx\n",
+        "---\ntitle: t\n# _#no-airline_\n---\nx\n",
+        "---\ntitle: t\n# (no-ai-policy)\n---\nx\n",
+        "---\ntitle: t\n# no ai: words\n---\nx\n",
+    ];
+    assert_eq!(kept_of(&open), [""; 0]);
+}
+
+/// Emphasis, a dash or another word with a slash before the mark is no part of the tag either.
+#[test]
+fn a_tag_in_the_body_is_read_whatever_is_joined_before_it() {
+    let held = [
+        "-#no-ai\n",
+        "private/#no-ai\n",
+        "_urgent_/_#no-ai_\n",
+        "some _#no-ai_ words\n",
+        "some __#no-ai__ words\n",
+        "some #no-ai_ words\n",
+        "_#no-ai_/private\n",
+        "_#urgent_/_#no-ai_\n",
+        "#urgent/_no-ai_\n",
+    ];
+    assert_eq!(kept_of(&held), held);
+    let open = [
+        "some #no-airline words\n",
+        "some _#no-airline_ words\n",
+        "some #no-ai_r words\n",
+        "#urgent/#no-ai_r\n",
+        "-#no-airline\n",
+        "private/no-ai\n",
+        "_no-ai_ and -no-ai\n",
+        "no-ai/#other\n",
+    ];
+    assert_eq!(kept_of(&open), [""; 0]);
+}
+
+/// A tag key with no space after its colon is no key to YAML, which reads the line as a string.
+#[test]
+fn a_tag_key_with_no_space_after_it_is_doubt() {
+    let held = [
+        "---\ntags:no-ai\n---\nx\n",
+        "---\ntags:[no-ai]\n---\nx\n",
+        "---\nTags:no-ai\n---\nx\n",
+        "---\ntag:no-ai\n---\nx\n",
+        "---\n# mine\ntags:no-ai\n---\nx\n",
+        "---\ntitle: t\ntags:no-ai\n---\nx\n",
+        "---\ntags:no-ai\ntitle: t\n---\nx\n",
+    ];
+    assert_eq!(kept_of(&held), held);
+    let open = [
+        "---\ntitle:no-ai\n---\nx\n",
+        "---\na line of words\n---\nx\n",
+        "---\ntagged:no-ai\n---\nx\n",
+        "---\n- tags\n- no-ai\n---\nx\n",
+    ];
+    assert_eq!(kept_of(&open), [""; 0]);
+}
