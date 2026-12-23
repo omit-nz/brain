@@ -80,17 +80,28 @@ pub fn supported() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// The program a debug build with `BRAIN_TEST_DIALOG=<program>` runs in the window's place.
-fn stand_in() -> Option<PathBuf> {
+/// What a debug build's `BRAIN_TEST_DIALOG` says: unset, empty (no window can open), or the
+/// program run in the window's place.
+fn test_dialog() -> Option<PathBuf> {
     cfg!(debug_assertions)
         .then(|| std::env::var_os("BRAIN_TEST_DIALOG"))
         .flatten()
         .map(PathBuf::from)
 }
 
+/// The program a debug build with `BRAIN_TEST_DIALOG=<program>` runs in the window's place.
+fn stand_in() -> Option<PathBuf> {
+    test_dialog().filter(|program| !program.as_os_str().is_empty())
+}
+
+/// A debug build with `BRAIN_TEST_DIALOG` empty, as every test of brain runs it: no real window.
+fn none_in_tests() -> bool {
+    test_dialog().is_some_and(|program| program.as_os_str().is_empty())
+}
+
 /// Whether `ask` has anything to open: a window, or the program in its place.
 pub fn can_ask() -> bool {
-    supported() || stand_in().is_some()
+    !none_in_tests() && (supported() || stand_in().is_some())
 }
 
 /// A window of words is not the file builder's: the recovery kit and a code are in no file and no
@@ -111,7 +122,7 @@ pub fn ask(ask: &Ask<'_>) -> io::Result<Answer> {
     if let Some(stub) = stand_in() {
         return run(&stub, &args[2..], true);
     }
-    if !supported() {
+    if !supported() || none_in_tests() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "windows are macOS only at first",

@@ -1,14 +1,18 @@
-//! The setup tool's window: the person's yes, on their own screen, sets brain up under the
-//! account's name and the default notes folder. The agent only asks for the window; it cannot
-//! answer it, name the folder or change a choice.
+//! The setup window of Claude Desktop's extension, on a computer with no brain config yet: the
+//! person's yes, on their own screen, sets brain up under the account's name and the default notes
+//! folder. The agent only asks for the window; it cannot answer it, name the folder or change a
+//! choice.
 //!
-//! A window waits up to 300 seconds, as long as an AI app waits for a tool, so the call that opens
-//! it answers at once and the next call reads what came of it.
+//! The window lives in a process of its own (`brain setup-window`), detached from the server, so
+//! a server Claude Desktop ends takes nothing with it. That process holds a lock while it runs,
+//! says how far it is in a file beside it, and leaves what to say in a third. The server keeps no
+//! state: each call reads those files. All three are in the temporary folder, private, so a no
+//! writes nothing in brain's own folders.
 
+use std::ffi::OsStr;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use brain_platform::dialog::{self, Answer, Ask};
@@ -30,126 +34,185 @@ const COUNTS: Ask<'static> = Ask::ConfirmYesDefault {
     no: "Turn off",
 };
 /// Fixed: nothing of this computer is in it, and what follows `#` stays in the browser.
-pub const READY: &str = "https://brain.omit.nz/setup#ready";
+const READY: &str = "https://brain.omit.nz/setup#ready";
+/// Fixed, like `READY`: the page these people came from, which names the file to open.
+const SETUP_PAGE: &str = "https://brain.omit.nz/setup";
 
-pub const OPENED: &str = "A window on their screen asks whether to set up brain. Tell them to answer it there, then call setup again to learn what came of it.";
-pub const STILL_OPEN: &str = "The window asking them to set up brain is still open on their screen. Tell them to answer it, then call setup again.";
-pub const NO: &str = "They did not set brain up, and nothing was written; do not open the window again unless they ask.";
+const OPENED: &str = "A window on their screen asks whether to set up brain. Tell them to answer it there, then call setup again to learn what came of it.";
+const STILL_OPEN: &str = "The window asking them to set up brain is still open on their screen. Tell them to answer it, then call setup again.";
+const SETTING_UP: &str = "They said yes in the window, and brain is setting itself up now. Call setup again in a moment to learn how it went.";
+const NO: &str = "They did not set brain up, and nothing was written. Do not open the window again unless they ask.";
+const MEANWHILE: &str = "brain was set up another way while the window was open, so the window set nothing up. Say so in one sentence.";
+const NO_NAME: &str = "brain found no name on this computer that a window can show plainly, so no window opened and nothing was written. Tell them in one sentence that brain sets itself up under the full name of their Mac account, set in System Settings under Users & Groups, and to ask again once it is there.";
+const NO_FOLDER: &str = "The folders brain and brain-notes in their home folder already hold other things, or their home folder's path cannot be shown plainly, so brain cannot choose a notes folder by itself. No window opened and nothing was written. Say so plainly.";
 
-/// What the window is doing in this process: nothing, open, or answered with what to say.
-enum Job {
-    Idle,
-    Open,
-    Done(String),
-}
+/// A starting window process is taken as open for this long before it holds the lock.
+const STARTING: Duration = Duration::from_secs(10);
+/// What to say is dropped once it is older than this.
+const KEPT: Duration = Duration::from_secs(10 * 60);
+/// Marks what a window process left as a failure.
+const FAILED: &str = "failed\n";
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-static JOB: Mutex<Job> = Mutex::new(Job::Idle);
-
-/// The setup tool: what came of a window this process opened, or that it is still open, else
-/// before setup has run a window opened now. `None` where no window can open, or once setup has
-/// run, so the tool answers as before.
-pub fn call(dirs: &Dirs, ran: bool) -> Option<String> {
-    if !dialog::can_ask() {
-        return None;
-    }
-    let mut job = JOB.lock().unwrap_or_else(|e| e.into_inner());
-    match std::mem::replace(&mut *job, Job::Idle) {
-        Job::Done(said) => return Some(said),
-        Job::Open => {
-            *job = Job::Open;
-            return Some(STILL_OPEN.into());
-        }
-        Job::Idle if ran => return None,
-        Job::Idle => {}
-    }
-    let (name, folder, new) = match chosen(dirs) {
-        Ok(chosen) => chosen,
-        Err(e) => return Some(format!("brain could not be set up from a window: {e:#}.")),
-    };
-    // Held while the window is open, so a second app's brain does not open another; in the
-    // temporary folder, so a no leaves nothing in brain's own.
-    let Ok(Some(held)) = Lock::try_acquire(&window_lock(dirs)) else {
-        return Some(STILL_OPEN.into());
-    };
-    *job = Job::Open;
-    std::thread::spawn(move || {
-        let said = ask_and_set_up(&name, &folder, new);
-        drop(held);
-        *JOB.lock().unwrap_or_else(|e| e.into_inner()) = Job::Done(said);
-    });
-    Some(OPENED.into())
-}
-
-/// The name and folder setup would choose by itself: those of a config made before, else the
-/// account's own name and brain's default folder.
-fn chosen(dirs: &Dirs) -> anyhow::Result<(String, PathBuf, bool)> {
-    if let Some(config) = Config::find(dirs)? {
-        return Ok((config.me, config.vault, false));
-    }
-    let home = std::env::home_dir().ok_or_else(|| anyhow::anyhow!("no home folder"))?;
-    let name = brain_platform::account::name()
-        .ok_or_else(|| anyhow::anyhow!("this computer holds no name for you"))?;
-    Ok((name, crate::setup::default_folder(&home)?, true))
-}
-
-/// A file of this brain's in the temporary folder, so a window writes nothing in brain's own.
+/// A file of this brain's in the temporary folder.
 fn temp_file(dirs: &Dirs, name: &str) -> PathBuf {
     let of = BuildHasherDefault::<DefaultHasher>::default().hash_one(&dirs.data);
     std::env::temp_dir().join(format!("brain-{name}-{of:016x}"))
 }
 
-fn window_lock(dirs: &Dirs) -> PathBuf {
-    temp_file(dirs, "setup-window.lock")
+fn write_temp(path: &Path, text: &str) -> std::io::Result<()> {
+    let name = path.file_name().map_or(Path::new("brain"), Path::new);
+    write_atomic(
+        &std::env::temp_dir(),
+        name,
+        text.as_bytes(),
+        Privacy::Private,
+    )
 }
 
-/// Fixed, like `READY`: the page these people came from, which names the file to open.
-const SETUP_PAGE: &str = "https://brain.omit.nz/setup";
-
-/// The extension opened before brain.pkg: one window says to open it first. Claude Desktop starts
-/// the extension's server at each start and again after it exits, so it is held to once: none
-/// while one is open, and none for a day after one opened.
-pub fn installer_first(dirs: &Dirs) {
-    if !dialog::can_ask() {
-        return;
-    }
-    let Ok(Some(_held)) = Lock::try_acquire(&temp_file(dirs, "installer-window.lock")) else {
-        return;
-    };
-    let asked = temp_file(dirs, "installer-window-asked");
-    let day = Duration::from_secs(24 * 60 * 60);
-    let recent = std::fs::metadata(&asked)
-        .and_then(|m| m.modified())
-        .is_ok_and(|at| at.elapsed().is_ok_and(|ago| ago < day));
-    if recent {
-        return;
-    }
-    // Written as the window opens: Claude Desktop may stop a server that waits, which lets the
-    // lock go while the window stays open, and a server started then must open none either.
-    let name = asked
-        .file_name()
-        .map(Path::new)
-        .unwrap_or(Path::new("asked"));
-    let _ = write_atomic(&std::env::temp_dir(), name, b"", Privacy::Private);
-    let answer = dialog::ask(&Ask::Confirm {
-        title: TITLE,
-        text: "brain itself is not on this Mac yet. Open brain.pkg first, then open this file \
-               again.",
-        yes: "Get brain.pkg",
-    });
-    if matches!(answer, Ok(Answer::Yes)) {
-        open_page(SETUP_PAGE);
-    }
+fn age(path: &Path) -> Option<Duration> {
+    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    Some(modified.elapsed().unwrap_or_default())
 }
 
-fn ask_and_set_up(name: &str, folder: &Path, new: bool) -> String {
-    let notes = if new {
-        "a new notes folder"
-    } else {
-        "its notes"
+/// The setup tool before anything else is read: `None` on any door but Claude Desktop's, where no
+/// window can open, or once brain has a config with nothing from a window to say about it, so
+/// the tool answers as before. A failure of setup itself is an `Err`.
+pub fn call(dirs: &Dirs, desktop: bool) -> Option<Result<String, String>> {
+    said(dirs, desktop).map(|said| match said.strip_prefix(FAILED) {
+        Some(failed) => Err(failed.to_string()),
+        None => Ok(said),
+    })
+}
+
+fn said(dirs: &Dirs, desktop: bool) -> Option<String> {
+    if !(desktop && dialog::can_ask()) {
+        return None;
+    }
+    let (lock, state, outcome) = (
+        temp_file(dirs, "setup-window.lock"),
+        temp_file(dirs, "setup-window.state"),
+        temp_file(dirs, "setup-window.outcome"),
+    );
+    match Lock::try_acquire(&lock) {
+        Err(e) => {
+            return Some(format!(
+                "brain could not tell whether its setup window is open ({e}), so nothing was set up. Say so plainly."
+            ));
+        }
+        Ok(None) => return Some(said_while_open(&state)),
+        // Its process is starting and does not hold the lock yet.
+        Ok(Some(_)) if age(&state).is_some_and(|ago| ago < STARTING) => {
+            return Some(said_while_open(&state));
+        }
+        Ok(Some(_)) => {}
+    }
+    let config = Config::find(dirs).ok()?;
+    if let Some(said) = outcome_for(&outcome, config.as_ref()) {
+        return Some(said);
+    }
+    if config.is_some() {
+        return None;
+    }
+    let (name, folder) = match chosen() {
+        Ok(chosen) => chosen,
+        Err(said) => return Some(said.to_string()),
     };
+    // The name as one argument, so one that starts with a dash is not read as a flag, and the
+    // folder as the path it is.
+    let me = format!("--me={name}");
+    let args = [
+        OsStr::new("setup-window"),
+        OsStr::new(&me),
+        OsStr::new("--vault"),
+        folder.as_os_str(),
+    ];
+    let started = write_temp(&state, "starting").and_then(|()| detach(&args));
+    Some(match started {
+        Ok(()) => OPENED.to_string(),
+        Err(e) => format!(
+            "brain could not open its setup window ({e}), so nothing was written. Say so plainly."
+        ),
+    })
+}
+
+fn said_while_open(state: &Path) -> String {
+    let setting_up = std::fs::read_to_string(state).is_ok_and(|s| s == "setting up");
+    if setting_up { SETTING_UP } else { STILL_OPEN }.to_string()
+}
+
+/// What a window process left to say, once, unless it is old or a config is there now that it
+/// does not speak of. Its first line is the notes folder it speaks of, if any.
+fn outcome_for(path: &Path, config: Option<&Config>) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok();
+    let fresh = age(path).is_some_and(|ago| ago < KEPT);
+    let _ = brain_platform::fs::remove(path);
+    let (of, said) = text?
+        .split_once('\n')
+        .map(|(a, b)| (a.to_string(), b.to_string()))?;
+    let speaks = config.is_none_or(|config| config.vault.to_string_lossy() == of);
+    (fresh && speaks).then_some(said)
+}
+
+/// The account's name and brain's default folder, each one a window shows plainly.
+fn chosen() -> Result<(String, PathBuf), &'static str> {
+    let name = [
+        brain_platform::account::name(),
+        brain_platform::account::full_name(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|name| crate::room::check_name(name).is_ok())
+    .ok_or(NO_NAME)?;
+    let home = std::env::home_dir().ok_or(NO_FOLDER)?;
+    let folder = crate::setup::default_folder(&home).map_err(|_| NO_FOLDER)?;
+    if !crate::room::shown_plainly(&folder.to_string_lossy()) {
+        return Err(NO_FOLDER);
+    }
+    Ok((name, folder))
+}
+
+/// Starts this brain with `args` in a process group of its own, its standard streams on nothing,
+/// so it outlives the process that started it and holds no pipe of it.
+fn detach(args: &[&OsStr]) -> std::io::Result<()> {
+    let mut c = Command::new(std::env::current_exe()?);
+    c.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    let mut child = c.spawn()?;
+    // Reaped here while this process lives; once it is gone, the system reaps it.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// `brain setup-window --me <name> --vault <folder>`: the window, and setup on its yes.
+pub fn run(dirs: &Dirs, name: &str, folder: &Path) -> anyhow::Result<()> {
+    let (state, outcome) = (
+        temp_file(dirs, "setup-window.state"),
+        temp_file(dirs, "setup-window.outcome"),
+    );
+    let Some(_held) = Lock::try_acquire(&temp_file(dirs, "setup-window.lock"))? else {
+        return Ok(());
+    };
+    if Config::find(dirs)?.is_some() || age(&outcome).is_some_and(|ago| ago < KEPT) {
+        let _ = brain_platform::fs::remove(&state);
+        return Ok(());
+    }
+    write_temp(&state, "open")?;
+    let (of, said) = ask_and_set_up(dirs, name, folder, &state);
+    write_temp(&outcome, &format!("{of}\n{said}"))?;
+    let _ = brain_platform::fs::remove(&state);
+    Ok(())
+}
+
+/// What came of the windows: the notes folder it speaks of, if any, and what to say.
+fn ask_and_set_up(dirs: &Dirs, name: &str, folder: &Path, state: &Path) -> (String, String) {
     let text = format!(
-        "brain will be set up for {name}, with {notes} at {}, and runs in the background from \
-         then on.",
+        "brain will be set up for {name}, with a new notes folder at {}, and runs in the \
+         background from then on.",
         folder.display()
     );
     match dialog::ask(&Ask::Confirm {
@@ -158,8 +221,15 @@ fn ask_and_set_up(name: &str, folder: &Path, new: bool) -> String {
         yes: YES,
     }) {
         Ok(Answer::Yes) => {}
-        Ok(Answer::No) => return NO.into(),
-        Err(e) => return format!("The window did not open ({e}), so nothing was written."),
+        Ok(Answer::No) => return (String::new(), NO.into()),
+        Err(e) => {
+            return (
+                String::new(),
+                format!(
+                    "brain could not show its window on their screen ({e}), so nothing was written. Say so plainly."
+                ),
+            );
+        }
     }
     // Nobody who has not answered is counted: a close, a time out or a failed window is off.
     let usage = if matches!(dialog::ask(&COUNTS), Ok(Answer::Yes)) {
@@ -167,42 +237,66 @@ fn ask_and_set_up(name: &str, folder: &Path, new: bool) -> String {
     } else {
         "off"
     };
-    let folder = folder.to_string_lossy();
-    let ran = brain(&["setup", "--me", name, "--vault", &folder, "--usage", usage])
-        .args(["--sessions", "off", "--memory", "off"])
+    let _ = write_temp(state, "setting up");
+    if let Ok(Some(config)) = Config::find(dirs) {
+        return (
+            config.vault.to_string_lossy().into_owned(),
+            MEANWHILE.into(),
+        );
+    }
+    let ran = brain(&["setup"])
+        .arg(format!("--me={name}"))
+        .arg("--vault")
+        .arg(folder)
+        .args(["--usage", usage, "--sessions", "off", "--memory", "off"])
         .output();
-    let counted =
-        format!("Usage counts are {usage}; `brain usage off` or `brain usage on` changes that.");
+    let folder = folder.to_string_lossy().into_owned();
+    // A failure is marked so, and the server says it as it says any tool's failure.
     match ran {
         Ok(out) if out.status.success() => {}
         Ok(out) => {
             let said = String::from_utf8_lossy(&out.stderr);
-            return format!("brain setup did not finish: {}", said.trim());
+            return (
+                folder,
+                format!(
+                    "{FAILED}brain setup did not finish: {}. Say so plainly.",
+                    said.trim()
+                ),
+            );
         }
-        Err(e) => return format!("brain setup did not start: {e}"),
+        Err(e) => {
+            return (
+                folder,
+                format!("{FAILED}brain setup did not start: {e}. Say so plainly."),
+            );
+        }
     }
-    let (daemon, index) = settled();
-    if daemon && index {
-        open_page(READY);
-        return format!(
-            "brain is set up for {name}, with its notes at {folder}, and its daemon and first \
-             index are running. {counted} Tell them in one sentence that brain is ready and they \
-             can save a first note."
-        );
-    }
-    let missing = match (daemon, index) {
-        (false, false) => "its daemon and its first index",
-        (false, true) => "its daemon",
-        _ => "its first index",
+    let counted = format!("Usage counts are {usage}.");
+    let said = match settled() {
+        (true, true) => {
+            open_page(READY);
+            format!(
+                "brain is set up for {name}, with its notes at {folder}, and its daemon and first \
+                 index are running. {counted} Tell them in one sentence that brain is ready and \
+                 they can save a first note."
+            )
+        }
+        (true, false) => format!(
+            "brain is set up for {name}, with its notes at {folder}, and its background updating \
+             runs, but its first index was not built within 30 seconds; it goes on building. \
+             {counted} Say so plainly: answers from their notes may take a few minutes."
+        ),
+        (false, _) => format!(
+            "brain is set up for {name}, with its notes at {folder}, but its background updating \
+             did not start within 30 seconds. {counted} Say so plainly and give no command. Ask \
+             them once, in plain words, whether brain should turn it on: on their yes call \
+             turn_updating_on with agreed true."
+        ),
     };
-    format!(
-        "brain is set up for {name}, with its notes at {folder}, but {missing} did not pass \
-         within 30 seconds; say so plainly, and that `brain status` says more. {counted}"
-    )
+    (folder, said)
 }
 
-/// The installed brain, never this process: setup prints, and this process's standard output is
-/// the MCP connection.
+/// The installed brain, never this process: setup prints, and its output is read here.
 fn brain(args: &[&str]) -> Command {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("brain"));
     let mut c = Command::new(exe);
@@ -234,19 +328,48 @@ fn settled() -> (bool, bool) {
     }
 }
 
+/// The extension opened before brain.pkg: a window, in a process of its own so the extension
+/// exits at once, says to open it first. Claude Desktop starts the extension's server at each
+/// start and again after it exits, so it is held to once: none while one is open, and none for a
+/// day after one opened.
+pub fn installer_first() {
+    if dialog::can_ask() {
+        let _ = detach(&[OsStr::new("setup-window"), OsStr::new("--installer")]);
+    }
+}
+
+/// `brain setup-window --installer`.
+pub fn run_installer(dirs: &Dirs) -> anyhow::Result<()> {
+    let Some(_held) = Lock::try_acquire(&temp_file(dirs, "installer-window.lock"))? else {
+        return Ok(());
+    };
+    let asked = temp_file(dirs, "installer-window-asked");
+    if age(&asked).is_some_and(|ago| ago < DAY) {
+        return Ok(());
+    }
+    // Written as the window opens, so a server started while it is open, or after the process
+    // that holds the lock is gone with the window still up, opens none either.
+    write_temp(&asked, "")?;
+    let answer = dialog::ask(&Ask::Confirm {
+        title: TITLE,
+        text: "brain itself is not on this Mac yet. Open brain.pkg first, then open this file \
+               again.",
+        yes: "Get brain.pkg",
+    });
+    if matches!(answer, Ok(Answer::Yes)) {
+        open_page(SETUP_PAGE);
+    }
+    Ok(())
+}
+
 /// Opens `page`, a fixed address; one that does not open changes nothing. A debug build runs the
 /// program `BRAIN_OPEN` names instead, so no test opens a browser.
 fn open_page(page: &str) {
     let instead = cfg!(debug_assertions)
         .then(|| std::env::var_os("BRAIN_OPEN"))
-        .flatten();
-    let program = instead.unwrap_or_else(|| "/usr/bin/open".into());
-    let _ = Command::new(program)
-        .arg(page)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+        .flatten()
+        .map(PathBuf::from);
+    let _ = brain_platform::editor::open_page(instead.as_deref(), page);
 }
 
 #[cfg(test)]

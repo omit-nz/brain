@@ -32,3 +32,39 @@ pub fn open_text(instead: Option<&Path>, file: &Path) -> io::Result<()> {
         )))
     }
 }
+
+/// Opens `page`, a fixed `https://` address brain names, in the person's browser. Anything else is
+/// refused, so no caller can open a file or an app this way. `instead` is run in place of macOS's
+/// `open`.
+pub fn open_page(instead: Option<&Path>, page: &str) -> io::Result<()> {
+    if !page.starts_with("https://") || page.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "brain opens only an https address",
+        ));
+    }
+    let program = match instead {
+        Some(program) => program,
+        None if cfg!(target_os = "macos") => Path::new(OPEN),
+        None => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "brain opens pages on macOS only",
+            ));
+        }
+    };
+    let status = Command::new(program)
+        .arg(page)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "{} failed ({status})",
+            program.display()
+        )))
+    }
+}

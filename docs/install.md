@@ -31,7 +31,7 @@ Then `brain update` moves you to each new release once its signature checks. [do
 
 ## Connect your AI
 
-Install and set up brain first (above), then pick your app. On a Mac, if Terminal says `command not found`, type `~/.local/bin/brain` where a card says `brain`.
+Install and set up brain first (above), then pick your app; from the next release, Claude Desktop can set brain up itself, as its card says. On a Mac, if Terminal says `command not found`, type `~/.local/bin/brain` where a card says `brain`.
 
 ### Claude Desktop
 

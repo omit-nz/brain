@@ -21,17 +21,15 @@ pub const LOCK: &str = "setup.lock";
 
 /// The offer, while it is due.
 pub const OFFER: &str = "brain's setup has not run on this computer. Ask the person whether to run it now: auto (recommended) or guided. In Claude Code, /brain:setup starts it; elsewhere they run `brain setup` in a terminal. If they want no more reminders, run `brain setup reminders off`. If the shell does not find brain, it is in ~/.local/bin.";
-/// The offer where a window can open: the setup tool asks on their screen.
-pub const OFFER_WINDOW: &str = "brain's setup has not run on this computer. If the person asked to set brain up, call the setup tool now; otherwise ask them once whether to set brain up now, and call it if they agree. It asks them in a window on their screen. In Claude Code, /brain:setup starts it, auto (recommended) or guided. If they want no more reminders, run `brain setup reminders off`.";
+/// The offer on Claude Desktop's door where a window can open: the setup tool asks on their
+/// screen, so it gives no command.
+pub const OFFER_WINDOW: &str = "brain's setup has not run on this computer. If the person asked to set brain up, call the setup tool now; otherwise ask them once whether to set brain up now, and call it if they agree. It asks them in a window on their screen.";
 
-/// The offer a tool makes: `OFFER_WINDOW` where the setup tool can open a window.
-pub fn offer() -> &'static str {
-    if brain_platform::dialog::can_ask() {
-        OFFER_WINDOW
-    } else {
-        OFFER
-    }
+/// The offer a tool makes: `OFFER_WINDOW` where the setup tool opens a window.
+pub fn offer(window: bool) -> &'static str {
+    if window { OFFER_WINDOW } else { OFFER }
 }
+
 /// What a tool says before setup once the offer is snoozed or switched off.
 pub const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup` starts it.";
 pub const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";

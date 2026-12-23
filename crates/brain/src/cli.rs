@@ -189,6 +189,17 @@ enum Command {
         #[command(subcommand)]
         action: Option<SetupAction>,
     },
+    /// The setup window of Claude Desktop's extension, in a process of its own: the setup tool
+    /// starts it with the name and folder it shows, the extension's copy with `--installer`.
+    #[command(hide = true)]
+    SetupWindow {
+        #[arg(long)]
+        me: Option<String>,
+        #[arg(long)]
+        vault: Option<PathBuf>,
+        #[arg(long)]
+        installer: bool,
+    },
     /// Serve brain to an AI tool over MCP on stdin and stdout.
     Mcp {
         /// The AI tool this server answers, as its counts name it.
@@ -831,6 +842,15 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     let asking = asking.as_deref();
     match cli.command {
         Command::Init { me, vault } => init(dirs, me, vault),
+        Command::SetupWindow {
+            me,
+            vault,
+            installer,
+        } => match (installer, me, vault) {
+            (true, _, _) => crate::setup_window::run_installer(dirs),
+            (false, Some(me), Some(vault)) => crate::setup_window::run(dirs, &me, &vault),
+            _ => anyhow::bail!("setup-window takes --me and --vault, or --installer"),
+        },
         Command::Index => reindex(dirs, &*clock),
         Command::Hook { .. } => anyhow::bail!("`brain hook` takes no option before it"),
         Command::Daemon { from_dir } => daemon::run(dirs, clock.into(), from_dir.as_deref()),

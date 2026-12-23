@@ -110,10 +110,16 @@ fn seen_as(name: &str) -> String {
 
 /// A reader's or author's name: 1 to 60 characters on one line, with no control or invisible
 /// character.
+/// Whether `text` holds no line break, control or character that changes how text around it
+/// reads, such as a bidi override, so a window shows it as it is.
+pub fn shown_plainly(text: &str) -> bool {
+    !text.chars().any(char::is_control) && !REFUSED.is_match(text)
+}
+
 pub fn check_name(name: &str) -> anyhow::Result<()> {
     let n = name.chars().count();
     anyhow::ensure!(
-        (1..=60).contains(&n) && !name.chars().any(char::is_control) && !REFUSED.is_match(name),
+        (1..=60).contains(&n) && shown_plainly(name),
         "a name is 1 to 60 characters on one line"
     );
     Ok(())

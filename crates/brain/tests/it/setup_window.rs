@@ -1,4 +1,6 @@
-//! The setup tool's window: a person's yes on their own screen sets brain up; nothing else does.
+//! The setup tool's window, on Claude Desktop's door before any config: a person's yes on their
+//! own screen sets brain up; nothing else does. The window runs in a process of its own, so these
+//! tests read what it leaves rather than wait on the server.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -13,28 +15,31 @@ use crate::mcp::{Mcp, snapshot};
 
 const OPENED: &str = "A window on their screen asks whether to set up brain.";
 const STILL_OPEN: &str = "is still open on their screen";
+const SETTING_UP: &str = "They said yes in the window, and brain is setting itself up now.";
 const NO: &str = "They did not set brain up, and nothing was written";
+const INSTALLER_FIRST: &str =
+    "brain itself is not on this Mac yet. Open brain.pkg first, then open this file again.";
 
-/// A stand-in for the windows: it notes each text shown, answers the setup window `setup` and the
-/// counts window, or any other, `counts` (0 a yes, 1 a no), and with `hold` waits for `release`
-/// to be there before it answers any window.
+/// Stand-ins for the windows: each notes the text it shows, answers the setup window `setup` and
+/// any other `counts` (0 a yes, 1 a no, 2 a window that failed), and waits for `release` before
+/// it answers a window whose button is `hold` (`*` for all). It gives up waiting once the test is
+/// gone, so no window is left behind. The window processes keep their files in a temporary
+/// folder of the test's own.
 struct Windows {
     path: String,
     dir: tempfile::TempDir,
 }
 
 impl Windows {
-    fn new(setup: u8, counts: u8, hold: bool) -> Windows {
+    fn new(setup: u8, counts: u8, hold: &str) -> Windows {
         let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("tmp")).unwrap();
         let d = dir.path().display();
-        let wait = if hold {
-            format!("until [ -e '{d}/release' ]; do sleep 0.1; done")
-        } else {
-            String::new()
-        };
         let script = format!(
             "#!/bin/sh\nprintf '%s\\n---\\n' \"$2\" >> '{d}/shown'\n\
-             {wait}\nif [ \"$3\" = 'Set up brain' ]; then exit {setup}; fi\nexit {counts}\n"
+             if [ '{hold}' = '*' ] || [ '{hold}' = \"$3\" ]; then\n\
+             until [ -e '{d}/release' ] || [ ! -d '{d}/tmp' ]; do sleep 0.1; done; fi\n\
+             if [ \"$3\" = 'Set up brain' ]; then exit {setup}; fi\nexit {counts}\n"
         );
         let path = dir.path().join("window");
         fs::write(&path, script).unwrap();
@@ -65,20 +70,84 @@ impl Windows {
         fs::write(self.dir.path().join("release"), "").unwrap();
     }
 
-    fn server(&self, h: &Home, wait_ms: &str) -> Mcp {
+    fn until_shown(&self, n: usize) {
+        let started = Instant::now();
+        while self.shown().len() < n {
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "{:?}",
+                self.shown()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// The file a window process left in the temporary folder whose name starts `prefix`.
+    fn temp(&self, prefix: &str) -> Option<PathBuf> {
+        fs::read_dir(self.dir.path().join("tmp"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.file_name().unwrap().to_string_lossy().starts_with(prefix))
+    }
+
+    fn env(&self, h: &Home, wait_ms: &str) -> Vec<(String, String)> {
         let git = h.user.path().join(".gitconfig");
-        fs::write(&git, "[user]\nname = Test Person\n").unwrap();
-        let open = self.dir.path().join("open");
-        Mcp::start_with(
-            h,
-            &[
-                ("BRAIN_TEST_DIALOG", &self.path),
-                ("BRAIN_OPEN", open.to_str().unwrap()),
-                ("GIT_CONFIG_GLOBAL", git.to_str().unwrap()),
-                ("GIT_CONFIG_NOSYSTEM", "1"),
-                ("BRAIN_TEST_SETUP_WAIT_MS", wait_ms),
-            ],
-        )
+        if !git.exists() {
+            fs::write(&git, "[user]\nname = Test Person\n").unwrap();
+        }
+        let s = |p: &Path| p.to_str().unwrap().to_string();
+        vec![
+            ("BRAIN_TEST_DIALOG".into(), self.path.clone()),
+            ("BRAIN_OPEN".into(), s(&self.dir.path().join("open"))),
+            ("GIT_CONFIG_GLOBAL".into(), s(&git)),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            ("BRAIN_TEST_SETUP_WAIT_MS".into(), wait_ms.into()),
+            ("TMPDIR".into(), s(&self.dir.path().join("tmp"))),
+        ]
+    }
+
+    fn server_on(&self, h: &Home, door: &str, wait_ms: &str, more: &[(&str, &str)]) -> Mcp {
+        let env = self.env(h, wait_ms);
+        let mut all: Vec<(&str, &str)> = env.iter().map(|(k, v)| (&**k, &**v)).collect();
+        all.extend_from_slice(more);
+        Mcp::through(h, door, &all, &[])
+    }
+
+    fn server(&self, h: &Home, wait_ms: &str) -> Mcp {
+        self.server_on(h, "claude-desktop", wait_ms, &[])
+    }
+
+    /// The extension's own copy started with no brain installed, as Claude Desktop starts it.
+    fn extension(&self, h: &Home) -> std::process::Child {
+        h.command()
+            .args(["mcp", "--door", "claude-desktop", "--hand-over"])
+            .envs(self.env(h, "1000"))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    /// Started and exited at once, as before, with nothing on standard output.
+    fn extension_exits(&self, h: &Home) {
+        let started = Instant::now();
+        let out = self.extension(h).wait_with_output().unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "it waited on its window"
+        );
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            out.stdout.is_empty(),
+            "standard output is the protocol's alone"
+        );
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            said.contains("brain is not installed on this computer"),
+            "{said}"
+        );
     }
 }
 
@@ -87,7 +156,8 @@ fn outcome(m: &mut Mcp) -> String {
     let started = Instant::now();
     loop {
         let (said, _) = m.text("setup", json!({}));
-        if !said.starts_with(OPENED) && !said.contains(STILL_OPEN) {
+        if !said.starts_with(OPENED) && !said.contains(STILL_OPEN) && !said.starts_with(SETTING_UP)
+        {
             return said;
         }
         assert!(started.elapsed() < Duration::from_secs(120), "{said}");
@@ -116,47 +186,80 @@ fn everything(h: &Home) -> Vec<(PathBuf, Option<Vec<u8>>)> {
         .collect()
 }
 
+fn set_age(path: &Path, ago: Duration) {
+    // From its own time, which a window process set a moment ago.
+    let at = fs::metadata(path).unwrap().modified().unwrap();
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(at - ago).unwrap();
+}
+
 #[test]
 fn a_no_writes_nothing() {
     let h = Home::new();
-    let w = Windows::new(1, 0, false);
+    let w = Windows::new(1, 0, "");
     let mut m = w.server(&h, "1000");
     let before = everything(&h);
     assert!(m.text("setup", json!({})).0.starts_with(OPENED));
     assert!(outcome(&mut m).starts_with(NO));
     assert_eq!(everything(&h), before);
     assert_eq!(w.shown().len(), 1, "no counts window after a no");
-    // Answered once: the next call does not open the window again by itself to say it.
+    // The no is said once, and nothing holds it: asked again, the tool opens the window again, as
+    // the setup page tells a person who clicked Not now to say "set up brain" again.
     assert!(m.text("setup", json!({})).0.starts_with(OPENED));
 }
 
 #[test]
 fn a_yes_runs_setup() {
     let h = Home::new();
-    let w = Windows::new(0, 1, false);
+    let w = Windows::new(0, 1, "");
     let mut m = w.server(&h, "1000");
     m.text("setup", json!({}));
     let said = outcome(&mut m);
     let vault = h.user.path().join("brain");
     assert!(said.contains("brain is set up for Test Person"), "{said}");
-    assert!(said.contains("did not pass within 30 seconds"), "{said}");
-    let shown = w.shown();
-    assert!(
-        shown[0].contains(&format!(
-            "brain will be set up for Test Person, with a new notes folder at {}",
-            vault.display()
-        )),
-        "{shown:?}"
-    );
-    assert!(
-        shown[0].contains("runs in the background from then on"),
-        "{shown:?}"
-    );
     let config = config(&h).unwrap();
     assert_eq!(config["me"].as_str(), Some("Test Person"));
     assert!(config["setup"].get("ran").is_some(), "{config}");
     assert!(vault.join("0-inbox").is_dir());
     assert_eq!(m.text("setup", json!({})).0, crate::mcp::SET_UP);
+}
+
+#[test]
+fn setup_gets_the_name_and_folder_shown() {
+    let h = Home::new();
+    let w = Windows::new(0, 1, "");
+    let mut m = w.server(&h, "1000");
+    m.text("setup", json!({}));
+    outcome(&mut m);
+    let vault = h.user.path().join("brain");
+    let shown = &w.shown()[0];
+    assert_eq!(
+        shown,
+        &format!(
+            "brain will be set up for Test Person, with a new notes folder at {}, and runs in \
+             the background from then on.",
+            vault.display()
+        )
+    );
+    let config = config(&h).unwrap();
+    assert_eq!(config["me"].as_str(), Some("Test Person"));
+    let set = PathBuf::from(config["vault"].as_str().unwrap());
+    assert_eq!(set.canonicalize().unwrap(), vault.canonicalize().unwrap());
+}
+
+#[test]
+fn a_yes_reads_no_sessions_and_follows_no_memory() {
+    let h = Home::new();
+    let w = Windows::new(0, 1, "");
+    let mut m = w.server(&h, "1000");
+    m.text("setup", json!({}));
+    outcome(&mut m);
+    let config = config(&h).unwrap();
+    let memory = config.get("memory");
+    assert!(memory.and_then(|m| m.get("projects")).is_none(), "{config}");
+    let status = h.run(&["status", "--json"]);
+    let status: serde_json::Value = serde_json::from_str(&status).unwrap();
+    assert_eq!(status["sessions"]["reading"], "off", "{status}");
 }
 
 /// The stand-in answers 1 for "Turn off", a close and a time out alike, as `osascript` does with
@@ -165,7 +268,7 @@ fn a_yes_runs_setup() {
 fn counts_are_off_without_their_own_yes() {
     for (counts, on) in [(1, false), (2, false), (0, true)] {
         let h = Home::new();
-        let w = Windows::new(0, counts, false);
+        let w = Windows::new(0, counts, "");
         let mut m = w.server(&h, "1000");
         m.text("setup", json!({}));
         let said = outcome(&mut m);
@@ -175,21 +278,19 @@ fn counts_are_off_without_their_own_yes() {
             shown[1].contains("never sends note text, titles, questions or paths"),
             "{shown:?}"
         );
-        assert!(shown[1].contains("`brain usage off`"), "{shown:?}");
         assert_eq!(usage_on(&h), on, "counts window answered {counts}");
         let state = if on { "on" } else { "off" };
         assert!(
-            said.contains(&format!("Usage counts are {state}")),
+            said.contains(&format!("Usage counts are {state}.")),
             "{said}"
         );
-        assert!(config(&h).unwrap()["setup"].get("ran").is_some());
     }
 }
 
 #[test]
 fn a_time_out_writes_nothing() {
     let h = Home::new();
-    let w = Windows::new(1, 0, true);
+    let w = Windows::new(1, 0, "*");
     let mut m = w.server(&h, "1000");
     let before = everything(&h);
     let asked = Instant::now();
@@ -203,9 +304,38 @@ fn a_time_out_writes_nothing() {
 }
 
 #[test]
+fn it_says_setting_up_after_the_last_answer() {
+    let h = Home::new();
+    let w = Windows::new(0, 1, "Keep on");
+    let mut m = w.server(&h, "4000");
+    m.text("setup", json!({}));
+    w.until_shown(2);
+    assert!(m.text("setup", json!({})).0.contains(STILL_OPEN));
+    w.release();
+    let mut seen = Vec::new();
+    let said = loop {
+        let (said, _) = m.text("setup", json!({}));
+        if !said.contains(STILL_OPEN) && !said.starts_with(SETTING_UP) {
+            break said;
+        }
+        seen.push(said);
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let first = seen.iter().position(|s| s.starts_with(SETTING_UP));
+    assert!(first.is_some(), "{seen:?}");
+    assert!(
+        seen[first.unwrap()..]
+            .iter()
+            .all(|s| s.starts_with(SETTING_UP)),
+        "{seen:?}"
+    );
+    assert!(said.contains("brain is set up"), "{said}");
+}
+
+#[test]
 fn the_agent_cannot_name_the_folder() {
     let h = Home::new();
-    let w = Windows::new(0, 0, false);
+    let w = Windows::new(0, 0, "");
     let mut m = w.server(&h, "1000");
     for args in [
         json!({"vault": "/tmp/elsewhere"}),
@@ -233,15 +363,174 @@ fn the_agent_cannot_name_the_folder() {
 #[test]
 fn two_calls_open_one_window() {
     let h = Home::new();
-    let w = Windows::new(1, 0, true);
+    let w = Windows::new(1, 0, "*");
     let mut one = w.server(&h, "1000");
     let mut two = w.server(&h, "1000");
     assert!(one.text("setup", json!({})).0.starts_with(OPENED));
     assert!(one.text("setup", json!({})).0.contains(STILL_OPEN));
     assert!(two.text("setup", json!({})).0.contains(STILL_OPEN));
+    w.until_shown(1);
+    assert!(two.text("setup", json!({})).0.contains(STILL_OPEN));
     w.release();
     assert!(outcome(&mut one).starts_with(NO));
     assert_eq!(w.shown().len(), 1);
+}
+
+#[test]
+fn one_window_after_a_server_restart() {
+    let h = Home::new();
+    let w = Windows::new(1, 0, "*");
+    let mut m = w.server(&h, "1000");
+    assert!(m.text("setup", json!({})).0.starts_with(OPENED));
+    w.until_shown(1);
+    drop(m);
+    let mut again = w.server(&h, "1000");
+    assert!(again.text("setup", json!({})).0.contains(STILL_OPEN));
+    w.release();
+    assert!(outcome(&mut again).starts_with(NO));
+    assert_eq!(w.shown().len(), 1);
+}
+
+#[test]
+fn a_yes_counts_after_the_server_ended() {
+    let h = Home::new();
+    let w = Windows::new(0, 1, "Set up brain");
+    let mut m = w.server(&h, "1000");
+    m.text("setup", json!({}));
+    w.until_shown(1);
+    drop(m);
+    w.release();
+    let started = Instant::now();
+    while !config(&h).is_some_and(|c| c.get("setup").is_some_and(|s| s.get("ran").is_some())) {
+        assert!(started.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let mut again = w.server(&h, "1000");
+    let said = outcome(&mut again);
+    assert!(said.contains("brain is set up for Test Person"), "{said}");
+}
+
+#[test]
+fn a_setup_made_meanwhile_is_left_alone() {
+    let h = Home::new();
+    let w = Windows::new(0, 1, "Keep on");
+    let mut m = w.server(&h, "1000");
+    m.text("setup", json!({}));
+    w.until_shown(2);
+    h.init_without_setup();
+    let before = fs::read_to_string(h.home.path().join("config/config.toml")).unwrap();
+    w.release();
+    let said = outcome(&mut m);
+    assert!(
+        said.contains("set up another way while the window was open"),
+        "{said}"
+    );
+    let after = fs::read_to_string(h.home.path().join("config/config.toml")).unwrap();
+    assert_eq!(after, before, "setup did not run over it");
+    assert!(!h.user.path().join("brain").exists());
+}
+
+#[test]
+fn a_setup_that_fails_says_so() {
+    let h = Home::new();
+    let w = Windows::new(0, 1, "Set up brain");
+    let mut m = w.server(&h, "1000");
+    m.text("setup", json!({}));
+    w.until_shown(1);
+    // The folder the window names gets a note of the person's before they answer.
+    let vault = h.user.path().join("brain");
+    fs::create_dir(&vault).unwrap();
+    fs::write(vault.join("theirs.md"), "their own words\n").unwrap();
+    w.release();
+    let said = outcome(&mut m);
+    assert!(said.starts_with("brain setup did not finish: "), "{said}");
+    assert!(config(&h).is_none());
+}
+
+#[test]
+fn a_window_that_fails_says_so() {
+    let h = Home::new();
+    let w = Windows::new(2, 0, "");
+    let mut m = w.server(&h, "1000");
+    let before = everything(&h);
+    m.text("setup", json!({}));
+    let said = outcome(&mut m);
+    assert!(
+        said.starts_with("brain could not show its window on their screen ("),
+        "{said}"
+    );
+    assert!(said.contains("so nothing was written"), "{said}");
+    assert_eq!(everything(&h), before);
+}
+
+#[test]
+fn an_old_outcome_is_dropped() {
+    let h = Home::new();
+    let w = Windows::new(1, 0, "");
+    let mut m = w.server(&h, "1000");
+    m.text("setup", json!({}));
+    let started = Instant::now();
+    let left = loop {
+        if let Some(path) = w.temp("brain-setup-window.outcome-") {
+            break path;
+        }
+        assert!(started.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    set_age(&left, Duration::from_secs(11 * 60));
+    // Not said: a new window opens instead.
+    assert!(m.text("setup", json!({})).0.starts_with(OPENED));
+    w.until_shown(2);
+}
+
+#[test]
+fn a_daemon_that_did_not_start_names_no_command() {
+    let h = Home::new();
+    let w = Windows::new(0, 1, "");
+    let mut m = w.server(&h, "500");
+    m.text("setup", json!({}));
+    let said = outcome(&mut m);
+    assert!(said.contains("background updating did not start"), "{said}");
+    assert!(said.contains("turn_updating_on with agreed true"), "{said}");
+    assert!(!said.contains("`brain"), "{said}");
+    assert!(!said.contains("Terminal"), "{said}");
+    assert_eq!(w.opened(), "");
+}
+
+#[test]
+fn an_unusable_name_is_not_shown() {
+    let bad = "Test\u{202e}Person";
+    let h = Home::new();
+    fs::write(
+        h.user.path().join(".gitconfig"),
+        format!("[user]\nname = {bad}\n"),
+    )
+    .unwrap();
+    let w = Windows::new(0, 1, "");
+    let mut m = w.server_on(&h, "claude-desktop", "1000", &[("USER", "no-such-account")]);
+    let (said, _) = m.text("setup", json!({}));
+    // The account's full name stands in where it has one; this one has none.
+    if said.starts_with(OPENED) {
+        outcome(&mut m);
+        assert!(!w.shown()[0].contains('\u{202e}'), "{:?}", w.shown());
+    } else {
+        assert!(said.contains("found no name on this computer"), "{said}");
+        assert!(w.shown().is_empty());
+    }
+    // A home folder whose path holds one is refused the same way.
+    let h = Home::new();
+    let home = h.user.path().join("a\u{202e}b");
+    fs::create_dir(&home).unwrap();
+    let w = Windows::new(0, 1, "");
+    let mut m = w.server_on(
+        &h,
+        "claude-desktop",
+        "1000",
+        &[("HOME", home.to_str().unwrap())],
+    );
+    let (said, _) = m.text("setup", json!({}));
+    assert!(said.contains("cannot choose a notes folder"), "{said}");
+    assert!(w.shown().is_empty());
 }
 
 #[test]
@@ -250,7 +539,7 @@ fn a_folder_brain_did_not_make_is_left_alone() {
     let theirs = h.user.path().join("brain");
     fs::create_dir(&theirs).unwrap();
     fs::write(theirs.join("theirs.txt"), "kept").unwrap();
-    let w = Windows::new(0, 1, false);
+    let w = Windows::new(0, 1, "");
     let mut m = w.server(&h, "1000");
     m.text("setup", json!({}));
     outcome(&mut m);
@@ -269,15 +558,15 @@ fn a_folder_brain_did_not_make_is_left_alone() {
 fn the_ready_page_opens_only_when_everything_passed() {
     // No daemon: setup is said to be short of it, and no page opens.
     let h = Home::new();
-    let w = Windows::new(0, 1, false);
+    let w = Windows::new(0, 1, "");
     let mut m = w.server(&h, "500");
     m.text("setup", json!({}));
-    assert!(outcome(&mut m).contains("did not pass"));
+    assert!(outcome(&mut m).contains("did not start"));
     assert_eq!(w.opened(), "");
 
     // A daemon and its first index: the fixed page opens, and the reply says what to say.
     let h = Home::new();
-    let w = Windows::new(0, 1, false);
+    let w = Windows::new(0, 1, "");
     let mut m = w.server(&h, "60000");
     m.text("setup", json!({}));
     let config = h.home.path().join("config/config.toml");
@@ -295,11 +584,42 @@ fn the_ready_page_opens_only_when_everything_passed() {
     assert_eq!(w.opened().trim(), "https://brain.omit.nz/setup#ready");
 }
 
+/// Claude Code's door and the default one, on a computer that can open a window: as on main.
+#[test]
+fn another_door_opens_no_window() {
+    for door in ["claude-code", "other"] {
+        let h = Home::new();
+        let w = Windows::new(0, 0, "");
+        let mut m = w.server_on(&h, door, "1000", &[]);
+        assert_eq!(m.text("setup", json!({})).0, crate::mcp::OFFER, "{door}");
+        assert_eq!(m.text("due", json!({})).0, crate::mcp::OFFER, "{door}");
+        assert_eq!(
+            m.init["result"]["instructions"],
+            crate::mcp::INSTRUCTIONS,
+            "{door}"
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(w.shown().is_empty(), "{door}");
+    }
+}
+
+#[test]
+fn a_config_opens_no_window() {
+    let h = Home::new();
+    h.init_without_setup();
+    let w = Windows::new(0, 0, "");
+    let mut m = w.server(&h, "1000");
+    assert_eq!(m.text("setup", json!({})).0, crate::mcp::OFFER);
+    assert_eq!(m.init["result"]["instructions"], crate::mcp::INSTRUCTIONS);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(w.shown().is_empty());
+}
+
 #[test]
 fn no_window_answers_as_before() {
     let h = Home::new();
     let before = everything(&h);
-    let mut m = Mcp::start(&h);
+    let mut m = Mcp::through(&h, "claude-desktop", &[], &[]);
     assert_eq!(m.text("setup", json!({})).0, crate::mcp::OFFER);
     assert_eq!(m.text("due", json!({})).0, crate::mcp::OFFER);
     assert_eq!(everything(&h), before);
@@ -309,7 +629,7 @@ fn no_window_answers_as_before() {
 fn setup_already_run_opens_nothing() {
     let h = Home::new();
     h.init();
-    let w = Windows::new(0, 0, false);
+    let w = Windows::new(0, 0, "");
     let mut m = w.server(&h, "1000");
     assert_eq!(m.text("setup", json!({})).0, crate::mcp::SET_UP);
     assert!(w.shown().is_empty());
@@ -318,7 +638,7 @@ fn setup_already_run_opens_nothing() {
 #[test]
 fn nothing_but_the_protocol_is_written_to_stdout() {
     let h = Home::new();
-    let w = Windows::new(0, 0, false);
+    let w = Windows::new(0, 0, "");
     let mut m = w.server(&h, "1000");
     m.text("setup", json!({}));
     // Each line the server writes is read as JSON-RPC; a line setup printed would fail here.
@@ -332,7 +652,7 @@ fn nothing_but_the_protocol_is_written_to_stdout() {
 #[test]
 fn a_person_who_asked_is_not_asked_auto_or_guided() {
     let h = Home::new();
-    let w = Windows::new(0, 0, false);
+    let w = Windows::new(0, 0, "");
     let mut m = w.server(&h, "1000");
     let told = m.init["result"]["instructions"]
         .as_str()
@@ -348,60 +668,49 @@ fn a_person_who_asked_is_not_asked_auto_or_guided() {
         "{told}"
     );
     let (offer, _) = m.text("due", json!({}));
-    assert!(!offer.contains("whether to run it now: auto"), "{offer}");
+    assert!(!offer.contains("auto (recommended) or guided"), "{offer}");
     assert!(
         offer.contains("If the person asked to set brain up, call the setup tool now"),
         "{offer}"
     );
-    assert!(offer.contains("In Claude Code, /brain:setup starts it, auto (recommended) or guided"));
+    assert!(!offer.contains('`'), "no command on this door: {offer}");
     assert!(w.shown().is_empty(), "only the setup tool opens the window");
 
-    // Where no window can open, both stay as they were.
+    // Claude Code keeps its own choice of auto or guided.
     let h = Home::new();
-    let mut m = Mcp::start(&h);
+    let mut m = w.server_on(&h, "claude-code", "1000", &[]);
     assert_eq!(m.init["result"]["instructions"], crate::mcp::INSTRUCTIONS);
     assert_eq!(m.text("due", json!({})).0, crate::mcp::OFFER);
 }
 
-impl Windows {
-    /// The extension's own copy started with no brain installed, as Claude Desktop starts it.
-    fn extension(&self, h: &Home) -> std::process::Child {
-        let open = self.dir.path().join("open");
-        h.command()
-            .args(["mcp", "--door", "claude-desktop", "--hand-over"])
-            .env("BRAIN_TEST_DIALOG", &self.path)
-            .env("BRAIN_OPEN", open)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap()
-    }
-
-    fn extension_exits(&self, h: &Home) {
-        let out = self.extension(h).wait_with_output().unwrap();
-        assert_eq!(out.status.code(), Some(1));
-        assert!(
-            out.stdout.is_empty(),
-            "standard output is the protocol's alone"
-        );
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            said.contains("brain is not installed on this computer"),
-            "{said}"
-        );
-    }
-}
-
-const INSTALLER_FIRST: &str =
-    "brain itself is not on this Mac yet. Open brain.pkg first, then open this file again.";
-
 #[test]
 fn an_extension_without_brain_says_to_open_the_installer() {
     let h = Home::new();
-    let w = Windows::new(0, 0, false);
+    let w = Windows::new(0, 0, "");
     w.extension_exits(&h);
+    w.until_shown(1);
     assert_eq!(w.shown(), [INSTALLER_FIRST]);
+    let started = Instant::now();
+    while w.opened().is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(w.opened().trim(), "https://brain.omit.nz/setup");
+}
+
+#[test]
+fn the_extension_exits_while_its_window_is_open() {
+    let h = Home::new();
+    let w = Windows::new(0, 0, "*");
+    w.extension_exits(&h);
+    w.until_shown(1);
+    // The extension is gone and the window still up: its yes still opens the page.
+    w.release();
+    let started = Instant::now();
+    while w.opened().is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert_eq!(w.opened().trim(), "https://brain.omit.nz/setup");
 }
 
@@ -409,8 +718,10 @@ fn an_extension_without_brain_says_to_open_the_installer() {
 fn a_no_opens_nothing() {
     let h = Home::new();
     let before = everything(&h);
-    let w = Windows::new(0, 1, false);
+    let w = Windows::new(0, 1, "");
     w.extension_exits(&h);
+    w.until_shown(1);
+    std::thread::sleep(Duration::from_millis(500));
     assert_eq!(w.shown(), [INSTALLER_FIRST]);
     assert_eq!(w.opened(), "");
     assert_eq!(everything(&h), before, "nothing in brain's own folders");
@@ -419,44 +730,19 @@ fn a_no_opens_nothing() {
 #[test]
 fn it_asks_once_however_often_it_is_started() {
     let h = Home::new();
-    let w = Windows::new(0, 1, true);
-    let first = w.extension(&h);
-    let started = Instant::now();
-    while w.shown().is_empty() {
-        assert!(started.elapsed() < Duration::from_secs(30));
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    // Started again while the window is open: no second window, and it exits as before.
-    let mut again = w.extension(&h);
-    let started = Instant::now();
-    while again.try_wait().unwrap().is_none() && started.elapsed() < Duration::from_secs(10) {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let waited = again.try_wait().unwrap().is_none();
-    if waited {
-        w.release();
-    }
-    assert!(!waited, "a second start waited on a second window");
-    assert_eq!(again.wait().unwrap().code(), Some(1));
-    // Claude Desktop stops the first while its window is still open: the lock goes with it, the
-    // window does not, and a server started then opens none.
-    let mut first = first;
-    first.kill().unwrap();
-    first.wait().unwrap();
-    let mut third = w.extension(&h);
-    let started = Instant::now();
-    while third.try_wait().unwrap().is_none() && started.elapsed() < Duration::from_secs(10) {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let waited = third.try_wait().unwrap().is_none();
-    w.release();
-    assert!(!waited, "a start after a stop waited on a second window");
-    assert_eq!(third.wait().unwrap().code(), Some(1));
+    let w = Windows::new(0, 1, "*");
+    w.extension_exits(&h);
+    w.until_shown(1);
+    // Started again while the window is open: no second window.
+    w.extension_exits(&h);
+    std::thread::sleep(Duration::from_millis(500));
     assert_eq!(w.shown().len(), 1);
+    w.release();
     // Started again after the answer: none for a day.
     for _ in 0..3 {
         w.extension_exits(&h);
     }
+    std::thread::sleep(Duration::from_millis(500));
     assert_eq!(w.shown().len(), 1);
 
     // Where no window can open, it exits as before.
@@ -468,4 +754,97 @@ fn it_asks_once_however_often_it_is_started() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn it_asks_again_after_a_day() {
+    let h = Home::new();
+    let w = Windows::new(0, 1, "");
+    w.extension_exits(&h);
+    w.until_shown(1);
+    let started = Instant::now();
+    let asked = loop {
+        if let Some(path) = w.temp("brain-installer-window-asked-") {
+            break path;
+        }
+        assert!(started.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    // Its process is gone before the next start reads the marker.
+    std::thread::sleep(Duration::from_millis(500));
+    set_age(&asked, Duration::from_secs(23 * 60 * 60));
+    w.extension_exits(&h);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(w.shown().len(), 1, "within the day");
+    set_age(&asked, Duration::from_secs(25 * 60 * 60));
+    w.extension_exits(&h);
+    w.until_shown(2);
+}
+
+/// While brain makes its record every other tool answers that it is updating; setup needs none,
+/// so it answers as it does on main, on every door.
+#[test]
+fn setup_answers_while_the_index_is_made() {
+    let h = crate::mcp::indexed(&[("a.md", "orchard pruning plan\n")]);
+    fs::remove_file(
+        h.home
+            .path()
+            .join("data")
+            .join(brain_index::files::BRAIN_MADE),
+    )
+    .unwrap();
+    let w = Windows::new(0, 0, "");
+    for door in ["claude-code", "claude-desktop"] {
+        let mut m = w.server_on(&h, door, "1000", &[]);
+        let (read, _) = m.text("search_my_brain", json!({"query": "orchard"}));
+        let (said, failed) = m.text("setup", json!({}));
+        assert!(!failed, "{said}");
+        assert_ne!(said, read, "{door}");
+        assert!(
+            said == crate::mcp::SET_UP || said == crate::mcp::OFFER,
+            "{door}: {said}"
+        );
+    }
+    assert!(w.shown().is_empty());
+}
+
+#[test]
+fn a_name_with_a_dash_reaches_setup() {
+    let h = Home::new();
+    fs::write(
+        h.user.path().join(".gitconfig"),
+        "[user]\nname = -Test Person\n",
+    )
+    .unwrap();
+    let w = Windows::new(0, 1, "");
+    let mut m = w.server(&h, "1000");
+    m.text("setup", json!({}));
+    let said = outcome(&mut m);
+    assert!(said.contains("brain is set up for -Test Person"), "{said}");
+    assert_eq!(config(&h).unwrap()["me"].as_str(), Some("-Test Person"));
+}
+
+/// What a failed setup said reaches the reply as any tool's failure does: marked a failure, and
+/// cut to the same length.
+#[test]
+fn a_long_failure_is_cut() {
+    let h = Home::new();
+    let w = Windows::new(1, 0, "");
+    let mut m = w.server(&h, "1000");
+    m.text("setup", json!({}));
+    let started = Instant::now();
+    let left = loop {
+        if let Some(path) = w.temp("brain-setup-window.outcome-") {
+            break path;
+        }
+        assert!(started.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let long = format!("brain setup did not finish: {}", "<x> ".repeat(5_000));
+    fs::write(&left, format!("\nfailed\n{long}")).unwrap();
+    let (said, failed) = m.text("setup", json!({}));
+    assert!(failed, "{said}");
+    assert!(said.len() <= 2_000, "{}", said.len());
+    assert!(said.starts_with("brain setup did not finish: "), "{said}");
+    assert!(!said.contains("<x>"), "cleaned as any failure is: {said}");
 }
