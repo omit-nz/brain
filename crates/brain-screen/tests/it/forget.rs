@@ -846,6 +846,7 @@ fn a_forget_ahead_of_now_leaves_a_gated_segment() {
     gated.private = true;
     gated.stretch_id = None;
     o.store.open_segment(&gated).unwrap();
+    assert_eq!(o.store.delete_range(now + 10, now + 20).unwrap(), 0);
     assert_eq!(o.store.delete_range(now + 3_600, now + 7_200).unwrap(), 0);
     assert_eq!(count(&raw(&o), "SELECT count(*) FROM screen_segments"), 1);
 }

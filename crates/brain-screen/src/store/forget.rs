@@ -56,7 +56,8 @@ impl Store {
             gone = tx.execute(
                 "DELETE FROM screen_segments WHERE ?1 < ?2 AND started_at < ?2
                  AND (ended_at > ?1 OR started_at >= ?1 OR (ended_at IS NULL
-                      AND ((stretch_id IS NULL AND ?1 < ?4) OR started_at + ?3 > ?1)))",
+                      AND CASE WHEN stretch_id IS NULL THEN ?1 < ?4
+                               ELSE started_at + ?3 > ?1 END))",
                 [from, to, LONGEST_SEGMENT, SystemClock.now().as_second()],
             )?;
             unlink_orphan_marks(tx)?;
