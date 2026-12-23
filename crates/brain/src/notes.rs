@@ -158,23 +158,20 @@ impl Seen {
     }
 }
 
-/// Whether a note may be named to an AI. A file that is not on disk is not opened, since opening
-/// it would fetch it. One that is there and cannot be read cannot be judged, so it is left out and
+/// Whether a note may be named to an AI. `read` gives no text for a file that is not on disk, which
+/// is not opened, since opening it would fetch it. One that is there and cannot be read cannot be judged, so it is left out and
 /// said to be; `gone` tells it from one that is not there any more. Text that is not the `indexed`
 /// one says nothing of the row, whose title may be a tagged note's, so that is held too.
 fn seen(
-    on_disk: impl FnOnce() -> bool,
-    read: impl FnOnce() -> Result<String, Skip>,
+    read: impl FnOnce() -> Result<Option<String>, Skip>,
     gone: impl FnOnce() -> bool,
     indexed: impl FnOnce(&str) -> bool,
 ) -> Seen {
-    if !on_disk() {
-        return Seen::Unchecked;
-    }
     match read() {
-        Ok(text) if kept_from_ai(&Split::parse(&text)) => Seen::Tagged,
-        Ok(text) if !indexed(&text) => Seen::Stale,
-        Ok(_) => Seen::Named,
+        Ok(None) => Seen::Unchecked,
+        Ok(Some(text)) if kept_from_ai(&Split::parse(&text)) => Seen::Tagged,
+        Ok(Some(text)) if !indexed(&text) => Seen::Stale,
+        Ok(Some(_)) => Seen::Named,
         Err(Skip::Link) => Seen::Stale,
         Err(_) if gone() => Seen::Stale,
         Err(_) => Seen::Unchecked,
@@ -182,15 +179,12 @@ fn seen(
 }
 
 /// `on_disk`, or in a debug build no for the file a test names as evicted, which no test can
-/// make one on macOS. A path through a link is not followed to see: the read refuses it unopened.
-fn here(vault: &Vault, path: &Path) -> bool {
-    let Ok(path) = vault.unlinked(path) else {
-        return true;
-    };
+/// make one on macOS.
+fn here(path: &Path) -> bool {
     let faked = cfg!(debug_assertions)
         && std::env::var_os("BRAIN_TEST_EVICTED")
             .is_some_and(|name| !name.is_empty() && path.ends_with(name));
-    !faked && on_disk(&path)
+    !faked && on_disk(path)
 }
 
 /// The first `limit` of `rows` that may be named, whether one more may, and how many on the way
@@ -234,8 +228,7 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
     let judge = |n: &Listed| {
         let path = Path::new(&n.path);
         seen(
-            || here(vault, path),
-            || vault.read(path),
+            || vault.read_if(path, here),
             || gone(vault, path),
             |text| n.is_of(text),
         )
@@ -297,20 +290,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_file_that_is_not_on_disk_is_never_read() {
-        let read = || panic!("an evicted file was opened");
-        let seen = seen(|| false, read, || false, |_| true);
-        assert_eq!(seen, Seen::Unchecked);
-    }
-
-    #[test]
     fn a_file_that_is_there_and_cannot_be_read_is_unchecked() {
         let locked = || Err(Skip::Unreadable("locked".into()));
-        let judged = |gone| seen(|| true, locked, || gone, |_| true);
+        let judged = |gone| seen(locked, || gone, |_| true);
         assert_eq!(judged(false), Seen::Unchecked);
         assert_eq!(judged(true), Seen::Stale);
         assert_eq!(
-            seen(|| true, || Err(Skip::Link), || false, |_| true),
+            seen(|| Err(Skip::Link), || false, |_| true),
             Seen::Stale,
             "a link"
         );

@@ -219,7 +219,7 @@ impl Vault {
 
     /// Where the note at `rel` is on disk, refusing a path that leaves the vault or passes through
     /// a link.
-    pub fn unlinked(&self, rel: &Path) -> Result<PathBuf, Skip> {
+    fn unlinked(&self, rel: &Path) -> Result<PathBuf, Skip> {
         let mut at = self.root.clone();
         for c in rel.components() {
             let Component::Normal(part) = c else {
@@ -239,18 +239,36 @@ impl Vault {
     /// The note's text, refusing what `unlinked` does, a file over `MAX_NOTE_BYTES`, and bytes
     /// that are not UTF-8.
     pub fn read(&self, rel: &Path) -> Result<String, Skip> {
-        let at = self.unlinked(rel)?;
-        let unreadable = |e: std::io::Error| Skip::Unreadable(e.to_string());
-        let len = fs::metadata(&at).map_err(unreadable)?.len();
-        if len > MAX_NOTE_BYTES {
-            return Err(Skip::TooLarge(len));
-        }
-        let bytes = fs::read(&at).map_err(unreadable)?;
-        if bytes.len() as u64 > MAX_NOTE_BYTES {
-            return Err(Skip::TooLarge(bytes.len() as u64));
-        }
-        String::from_utf8(bytes).map_err(|_| Skip::NotUtf8)
+        text_at(&self.unlinked(rel)?)
     }
+
+    /// What `read` gives, or `None` with the file not opened when `open` says no to where it is.
+    /// A path through a link is refused before `open` is asked.
+    pub fn read_if(
+        &self,
+        rel: &Path,
+        open: impl FnOnce(&Path) -> bool,
+    ) -> Result<Option<String>, Skip> {
+        let at = self.unlinked(rel)?;
+        if !open(&at) {
+            return Ok(None);
+        }
+        text_at(&at).map(Some)
+    }
+}
+
+/// The text of the file at `at`, which `Vault::unlinked` gave.
+fn text_at(at: &Path) -> Result<String, Skip> {
+    let unreadable = |e: std::io::Error| Skip::Unreadable(e.to_string());
+    let len = fs::metadata(at).map_err(unreadable)?.len();
+    if len > MAX_NOTE_BYTES {
+        return Err(Skip::TooLarge(len));
+    }
+    let bytes = fs::read(at).map_err(unreadable)?;
+    if bytes.len() as u64 > MAX_NOTE_BYTES {
+        return Err(Skip::TooLarge(bytes.len() as u64));
+    }
+    String::from_utf8(bytes).map_err(|_| Skip::NotUtf8)
 }
 
 pub struct Walk<'v> {
