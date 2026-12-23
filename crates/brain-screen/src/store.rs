@@ -234,21 +234,21 @@ impl Store {
         hours::again(to, now_ms, list, one)
     }
 
-    /// Deletes every segment that holds time in `start..end`, up to now, one still open included,
-    /// and takes that time out of every span of weeks still open, in the hours record and its
-    /// daily copies, the person's own moves and imports too; a reviewed week keeps what the
-    /// person said was right. The time is kept as taken back, so no reading places in it again.
-    /// A segment from before the range that reaches into it is ended at its start, after the cut,
-    /// and placed, so its time before the range stays counted even if undecided; one still open
-    /// ends earlier at brain's own next segment or `OPEN_LONGEST_S` after its start, and a moved
-    /// row `countable` refuses by its own end goes. Time after the range of a segment that
-    /// reaches past it is lost from the store, as is a still open one's up to its next close. The
-    /// store is held first, so a close placing meanwhile is waited for and its spans are found,
-    /// and a failure in the record, the placing included, leaves the segments and the copies; one
-    /// in a copy is returned once the record and the segments are done. How many segments went.
+    /// Deletes every segment that holds time in `start..end`, one dated after now included, and
+    /// takes that time out of every span of weeks still open, in the hours record and its daily
+    /// copies, the person's own moves and imports too; a reviewed week keeps what the person said
+    /// was right. The time up to now is kept as taken back, so no reading places in it again,
+    /// and time still to come is read as it happens. A segment from before the range that reaches
+    /// into it is ended at its start, after the cut, and placed, so its time before the range
+    /// stays counted even if undecided; one still open ends earlier at brain's own next segment or `OPEN_LONGEST_S` after its
+    /// start, and is left when the range has not begun; a moved row `countable` refuses goes.
+    /// Time after the range of a segment that reaches past it is lost from the store, as is a
+    /// still open one's up to its next close. The store is held first, so a close placing
+    /// meanwhile is waited for and its spans are found, and a failure in the record leaves the
+    /// segments and the copies; one in a copy is returned once the record and the segments are
+    /// done. How many segments went.
     pub fn forget(&self, start: i64, end: i64, to: &ToHours, now_ms: i64) -> anyhow::Result<usize> {
         let now = now_ms.div_euclid(1000);
-        let end = end.min(now);
         if start >= end {
             return Ok(0);
         }
@@ -271,25 +271,26 @@ impl Store {
         let mut kept = Vec::new();
         for (id, began, ended, moved, next) in across {
             let at = match ended {
+                Some(ended) if moved && !countable(began, ended, now) => continue,
                 Some(_) => start,
+                // An open row's end is not known yet when the range has not begun.
+                None if start >= now => continue,
                 None => start.min(next.unwrap_or(start)).min(began + OPEN_LONGEST_S),
             };
-            if !moved || countable(began, ended.unwrap_or(at), now) {
-                tx.execute(
-                    "UPDATE screen_segments SET ended_at = ?2 WHERE id = ?1",
-                    [id, at],
-                )?;
-                kept.push(id);
-            }
+            tx.execute(
+                "UPDATE screen_segments SET ended_at = ?2 WHERE id = ?1",
+                [id, at],
+            )?;
+            kept.push(id);
         }
         let gone = tx.execute(
             "DELETE FROM screen_segments
-             WHERE started_at < ?2 AND (ended_at IS NULL OR ended_at > ?1 OR started_at >= ?1)",
+             WHERE started_at < ?2 AND (ended_at > ?1 OR started_at >= ?1)",
             [start, end],
         )?;
-        let ms = (start.saturating_mul(1000), end * 1000);
+        let ms = (start.saturating_mul(1000), end.saturating_mul(1000));
         to.hours.transaction(|| {
-            to.hours.forget_here(ms.0, ms.1)?;
+            to.hours.forget_here(ms.0, ms.1, now_ms)?;
             for &id in &kept {
                 let seg = self.closed(id)?.context("the segment just ended")?;
                 hours::placed(to, id, &seg, now_ms)?;
@@ -298,7 +299,7 @@ impl Store {
         })?;
         tx.commit()?;
         // The copies only once both changes have committed, so a failure before leaves them be.
-        to.hours.forget_in_copies(ms.0, ms.1)?;
+        to.hours.forget_in_copies(ms.0, ms.1, now_ms)?;
         Ok(gone)
     }
 

@@ -210,16 +210,13 @@ fn a_screen_delete_reaches_the_daily_copies() {
         4,
         Signals::default(),
     );
-    let today = "2027-01-06".parse().unwrap();
-    assert!(brain_index::store::copy_today(&w.dirs.data, today).unwrap());
+    let copy = w.copy();
     let to = forget_to(&w.hours);
     w.store
         .forget(monday(), monday() + 5 * MIN, &to, now())
         .unwrap();
 
-    let copies = w.dirs.data.join(files::BRAIN_COPIES);
-    let copy = std::fs::read_dir(copies).unwrap().next().unwrap().unwrap();
-    let conn = Connection::open(copy.path()).unwrap();
+    let conn = Connection::open(&copy).unwrap();
     let held: i64 = conn
         .query_row("SELECT count(*) FROM hour_spans", [], |r| r.get(0))
         .unwrap();

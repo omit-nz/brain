@@ -128,15 +128,7 @@ fn a_delete_reaches_a_record_from_before_the_forgotten_table() {
         4,
         Signals::default(),
     );
-    let today = "2027-01-06".parse().unwrap();
-    assert!(brain_index::store::copy_today(&w.dirs.data, today).unwrap());
-    let copies = w.dirs.data.join(files::BRAIN_COPIES);
-    let copy = std::fs::read_dir(copies)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let copy = w.copy();
     Connection::open(&copy)
         .unwrap()
         .execute_batch("DROP TABLE forgotten")
@@ -289,8 +281,8 @@ fn minutes(path: &std::path::Path) -> Vec<(i64, i64)> {
         .collect()
 }
 
-/// A delete whose placing fails, as when the turn cannot be read: the record, today's copy and
-/// the segment are as they were.
+/// A delete whose hours store fails while it places: the record, today's copy and the segment
+/// are as they were.
 #[test]
 fn a_delete_whose_placing_fails_changes_nothing() {
     let w = World::new();
@@ -299,29 +291,52 @@ fn a_delete_whose_placing_fails_changes_nothing() {
         10,
         Signals::default(),
     );
-    let today = "2027-01-06".parse().unwrap();
-    assert!(brain_index::store::copy_today(&w.dirs.data, today).unwrap());
-    let copies = w.dirs.data.join(files::BRAIN_COPIES);
-    let copy = std::fs::read_dir(copies)
+    let copy = w.copy();
+    let at = now() + 1;
+    let full = format!(
+        "CREATE TRIGGER full BEFORE INSERT ON hour_spans WHEN NEW.written_at_ms = {at}
+         BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;
+         CREATE TRIGGER full_again BEFORE UPDATE ON hour_spans WHEN NEW.written_at_ms = {at}
+         BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;"
+    );
+    let record = w.dirs.data.join(files::BRAIN);
+    Connection::open(&record)
         .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+        .execute_batch(&full)
+        .unwrap();
 
-    let fail = |_| anyhow::bail!("the turn cannot be read");
-    let to = ToHours {
-        signals: &fail,
-        ..forget_to(&w.hours)
-    };
+    let to = forget_to(&w.hours);
     assert!(
         w.store
-            .forget(monday() + MIN, monday() + 2 * MIN, &to, now())
+            .forget(monday() + MIN, monday() + 2 * MIN, &to, at)
             .is_err()
     );
-    assert_eq!(minutes(&w.dirs.data.join(files::BRAIN)), [(0, 5), (5, 10)]);
+    assert_eq!(minutes(&record), [(0, 5), (5, 10)]);
     assert_eq!(minutes(&copy), [(0, 5), (5, 10)]);
     assert_eq!(w.ends(), [Some(monday() + 10 * MIN)]);
+}
+
+/// A segment dated after now, as a clock run ahead and set back leaves, goes with a delete
+/// that names its time, spans and all.
+#[test]
+fn a_delete_to_the_end_of_the_day_takes_a_row_dated_after_now() {
+    let w = World::new();
+    let noon = now() / 1000;
+    w.closed(
+        seg("test.notes", "Moonbeam", "", noon + HOUR),
+        10,
+        Signals::default(),
+    );
+    assert!(!spans(&w).is_empty());
+    let to = forget_to(&w.hours);
+    assert_eq!(
+        w.store
+            .forget(noon - 8 * HOUR, noon + 16 * HOUR, &to, now())
+            .unwrap(),
+        1
+    );
+    assert_eq!(w.ends(), []);
+    assert_eq!(spans(&w), []);
 }
 
 /// Brain's own row closed past now, as when the clock was set back: the delete keeps its time
@@ -350,15 +365,7 @@ fn a_delete_with_a_copy_it_cannot_write_still_deletes() {
         4,
         Signals::default(),
     );
-    let today = "2027-01-06".parse().unwrap();
-    assert!(brain_index::store::copy_today(&w.dirs.data, today).unwrap());
-    let copies = w.dirs.data.join(files::BRAIN_COPIES);
-    let copy = std::fs::read_dir(copies)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let copy = w.copy();
     let holder = Connection::open(&copy).unwrap();
     holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
 
@@ -370,4 +377,19 @@ fn a_delete_with_a_copy_it_cannot_write_still_deletes() {
     );
     assert_eq!(w.ends(), []);
     assert_eq!(minutes(&w.dirs.data.join(files::BRAIN)), []);
+}
+
+/// A range that holds no time takes none, from a segment across it either.
+#[test]
+fn an_empty_range_takes_nothing() {
+    let w = World::new();
+    w.closed(
+        seg("test.notes", "Moonbeam", "", monday()),
+        10,
+        Signals::default(),
+    );
+    let to = forget_to(&w.hours);
+    let at = monday() + 5 * MIN;
+    assert_eq!(w.store.forget(at, at, &to, now()).unwrap(), 0);
+    assert_eq!(w.ends(), [Some(monday() + 10 * MIN)]);
 }

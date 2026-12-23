@@ -10,13 +10,13 @@ impl Hours {
     /// Takes `start..end` out of every span of weeks still open in the record, whoever placed it:
     /// a span inside goes, one across an edge is cut back to it, and one around the range keeps
     /// both sides, the later under the first free name of its family; one whose deleted part holds
-    /// a whole reviewed week keeps all of it, the open weeks beside included. The range is kept in
-    /// the same change, which nests in a caller's own when it has one. `forget_in_copies` follows
-    /// once that change has committed.
-    pub fn forget_here(&self, start: i64, end: i64) -> anyhow::Result<()> {
+    /// a whole reviewed week keeps all of it, the open weeks beside included. The range up to
+    /// `now` is kept in the same change, which nests in a caller's own when it has one, so time
+    /// still to come is read as it happens. `forget_in_copies` follows once it has committed.
+    pub fn forget_here(&self, start: i64, end: i64, now: i64) -> anyhow::Result<()> {
         self.transaction(|| {
             self.cut(&self.conn, start, end)?;
-            keep(&self.conn, start, end)?;
+            keep(&self.conn, start, end.min(now))?;
             Ok(())
         })
     }
@@ -26,10 +26,10 @@ impl Hours {
     /// cannot be written undoes nothing. A copy made while a week was reviewed keeps that week's
     /// spans, so one brought back after the week was opened again and its time deleted still
     /// holds that time. A record from before the range was kept is cut and keeps no range.
-    pub fn forget_in_copies(&self, start: i64, end: i64) -> anyhow::Result<()> {
+    pub fn forget_in_copies(&self, start: i64, end: i64, now: i64) -> anyhow::Result<()> {
         self.in_every_copy("hour_spans", |copy| {
             let kept = match brain_index::db::has_table(copy, "forgotten")? {
-                true => keep(copy, start, end)?,
+                true => keep(copy, start, end.min(now))?,
                 false => 0,
             };
             Ok(kept + self.cut(copy, start, end)?)
@@ -182,6 +182,9 @@ fn free(key: &str, taken: impl Fn(&str) -> bool) -> String {
 
 /// Keeps `start..end` as time taken back.
 fn keep(conn: &Connection, start: i64, end: i64) -> rusqlite::Result<usize> {
+    if start >= end {
+        return Ok(0);
+    }
     conn.execute(
         "INSERT INTO forgotten(start_ms, end_ms) VALUES (?1, ?2)",
         [start, end],

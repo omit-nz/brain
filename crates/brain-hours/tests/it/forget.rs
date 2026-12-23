@@ -7,8 +7,8 @@ use crate::spans::{MIN, hours, minutes, monday, span};
 
 /// A delete in the record, then in its copies, as the screen store's does it.
 pub(crate) fn forget(h: &Hours, start: i64, end: i64) -> anyhow::Result<()> {
-    h.forget_here(start, end)?;
-    h.forget_in_copies(start, end)
+    h.forget_here(start, end, i64::MAX)?;
+    h.forget_in_copies(start, end, i64::MAX)
 }
 
 /// Each span of the record in `d`: its key, start and end in minutes from Monday.
@@ -98,4 +98,41 @@ fn a_delete_in_the_open_week_cuts_a_span_across_the_edge() {
     h.lock_week(monday() - 7 * DAY, monday()).unwrap();
     forget(&h, monday() + 60 * MIN, monday() + 120 * MIN).unwrap();
     assert_eq!(parts(&d), [(-120, 60)]);
+}
+
+/// The person's move across the edge of a reviewed week, a delete across that edge too: only
+/// the open week's part of the delete goes, whichever side was reviewed.
+#[test]
+fn a_delete_across_the_edge_takes_only_the_open_week() {
+    for (reviewed, left) in [
+        (-7 * DAY, [(-120, 0), (60, 120)]),
+        (0, [(-120, -60), (0, 120)]),
+    ] {
+        let (d, h) = hours();
+        h.put_span(&span("move", -120, 120, Some("a"), Source::Person))
+            .unwrap();
+        h.lock_week(monday() + reviewed, monday() + 8 * DAY)
+            .unwrap();
+        forget(&h, monday() - 60 * MIN, monday() + 60 * MIN).unwrap();
+        assert_eq!(parts(&d), left, "reviewed {reviewed}");
+    }
+}
+
+/// A move from one week to the week after next, the week between reviewed: a delete over the
+/// whole move leaves it, since what the person said of that week stays.
+#[test]
+fn a_delete_over_a_reviewed_week_keeps_the_span_around_it() {
+    let (d, h) = hours();
+    let week = 7 * 24 * 60;
+    h.put_span(&span(
+        "move",
+        60 - week,
+        60 + week,
+        Some("a"),
+        Source::Person,
+    ))
+    .unwrap();
+    h.lock_week(monday(), monday() + 8 * DAY).unwrap();
+    forget(&h, monday() - 7 * DAY, monday() + 14 * DAY).unwrap();
+    assert_eq!(parts(&d), [(60 - week, 60 + week)]);
 }
