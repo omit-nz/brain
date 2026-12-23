@@ -43,6 +43,20 @@ pub(super) fn rel(item: Item) -> PathBuf {
     Path::new("systemd/user").join(name(item))
 }
 
+fn wanted_by(item: Item) -> &'static str {
+    match item {
+        Item::Daemon => "default.target",
+        Item::Tray => "graphical-session.target",
+    }
+}
+
+/// Whether the link `enable` makes to the unit is there. Read from disk, so it needs no user bus.
+fn linked(service: &Service, item: Item) -> io::Result<bool> {
+    let wants = format!("{}.wants", wanted_by(item));
+    let link = service.file(item).with_file_name(wants).join(name(item));
+    link.try_exists()
+}
+
 /// The unit: starts at login, the tray with the graphical session, and again after a crash.
 /// Refuses a path a unit file cannot hold.
 pub fn unit(
@@ -71,15 +85,15 @@ pub fn unit(
         let value = held(Path::new(value))?;
         env.push_str(&format!("Environment=\"{key}={value}\"\n"));
     }
-    let (about, args, part_of, wanted_by) = match item {
-        Item::Daemon => ("brain's daemon", " daemon", "", "default.target"),
+    let (about, args, part_of) = match item {
+        Item::Daemon => ("brain's daemon", " daemon", ""),
         Item::Tray => (
             "brain's screen indicator",
             "",
             "PartOf=graphical-session.target\nAfter=graphical-session.target\n",
-            "graphical-session.target",
         ),
     };
+    let wanted_by = wanted_by(item);
     Ok(format!(
         "[Unit]\nDescription={about}\n{part_of}\n[Service]\nExecStart=\"{exe}\"{args}\n{env}Restart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy={wanted_by}\n"
     ))
@@ -151,7 +165,12 @@ pub(super) fn restart(service: &Service, item: Item) -> io::Result<bool> {
         if !(crashed && item == Item::Daemon) {
             return Ok(false);
         }
-    } else {
+    } else if !asked.status.success() {
+        // No answer, as with no user bus. A unit that `stop` disabled is linked nowhere, so
+        // there is nothing to say of it.
+        if !linked(service, item)? {
+            return Ok(false);
+        }
         service.checked(&args, asked)?;
     }
     service.run(&["--user", "daemon-reload"])?;

@@ -130,23 +130,53 @@ mod unix {
         }
     }
 
+    /// Links and unlinks a unit in the `.wants` folder of the target its `[Install]` names, as
+    /// systemd's `enable` and `disable` do.
+    #[cfg(target_os = "linux")]
+    const LINKS: &str = "units=home/.config/systemd/user\ncase \"$2\" in\nenable)\nwants=$units/$(sed -n 's/^WantedBy=//p' \"$units/$3\").wants\nmkdir -p \"$wants\" && ln -sf \"../$3\" \"$wants/$3\" ;;\ndisable) rm -f \"$units\"/*.wants/\"$4\" ;;\nesac";
+
+    /// As in a shell with no user bus, such as cron's.
+    #[cfg(target_os = "linux")]
+    const NO_BUS: &str = "echo 'Failed to connect to bus' >&2\nexit 1";
+
     /// `is-active` exits 3 for a unit that is not active and 4 for one that is not there. Any
     /// other failure is not an answer.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_unit_that_cannot_be_asked_after_is_said() {
-        let stub = Stub::new("exit 0");
-        stub.start(Item::Daemon).unwrap();
-        stub.calls();
-        for code in [3, 4] {
-            stub.answers(&format!("[ \"$2\" != is-active ] || exit {code}"));
-            assert!(!stub.items().restart_if_loaded(Item::Daemon).unwrap());
-            assert_eq!(stub.calls().len(), 1, "{code}");
+        for item in [Item::Daemon, Item::Tray] {
+            let stub = Stub::new(LINKS);
+            stub.start(item).unwrap();
+            stub.calls();
+            for code in [3, 4] {
+                stub.answers(&format!("[ \"$2\" != is-active ] || exit {code}"));
+                assert!(!stub.items().restart_if_loaded(item).unwrap());
+                assert_eq!(stub.calls().len(), 1, "{code}");
+            }
+            stub.answers(NO_BUS);
+            let failed = stub.items().restart_if_loaded(item);
+            let said = failed.unwrap_err().to_string();
+            assert!(said.contains("Failed to connect to bus"), "{said}");
+            // Nothing more is tried on a unit that could not be asked after.
+            assert_eq!(stub.calls().len(), 1);
         }
-        stub.answers("echo 'Failed to connect to bus' >&2\nexit 1");
-        let failed = stub.items().restart_if_loaded(Item::Daemon);
-        let said = failed.unwrap_err().to_string();
-        assert!(said.contains("Failed to connect to bus"), "{said}");
+    }
+
+    /// `stop` keeps the unit file, so an update can find one it cannot ask after. Disabled, it is
+    /// linked nowhere: the person stopped it, and there is nothing to say.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stopped_unit_that_cannot_be_asked_after_is_left_quietly() {
+        for item in [Item::Daemon, Item::Tray] {
+            let stub = Stub::new(LINKS);
+            stub.start(item).unwrap();
+            stub.items().stop(item).unwrap();
+            stub.answers(NO_BUS);
+            stub.calls();
+            let asked = stub.items().restart_if_loaded(item);
+            assert!(matches!(asked, Ok(false)), "{item:?} {asked:?}");
+            assert_eq!(stub.calls().len(), 1);
+        }
     }
 
     /// Where this system keeps `item` under the stub's home.
