@@ -1193,6 +1193,15 @@ fn a_mapped_shared_memory_file_has_its_header_zeroed() {
     assert_eq!(left, [[0u8; 8], [7u8; 8]].concat());
 }
 
+/// Windows names are the same file in any case, and the name it gives back is the one on disk.
+#[cfg(windows)]
+#[test]
+fn a_mapped_shared_memory_file_is_known_in_any_case() {
+    let (answer, _, left) = cut_while_mapped("BRAIN.DB-SHM", 0);
+    assert_eq!(answer, 1);
+    assert_eq!(left, [[0u8; 8], [7u8; 8]].concat());
+}
+
 /// Zeroes over a file that is not built again would be a loss, so the refusal stands.
 #[cfg(windows)]
 #[test]

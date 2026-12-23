@@ -3,7 +3,7 @@
 
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, bail};
@@ -102,55 +102,60 @@ fn connect(path: &Path) -> anyhow::Result<Connection> {
 /// Has SQLite make brain's system calls (`brain_platform::shared_memory`), once a process. They
 /// hold for every connection, one another crate opens too, as `traces.db` is.
 ///
-/// SQLite writes its table of calls with no lock, so no other thread should be inside SQLite
-/// meanwhile. `brain`'s `main` calls this before it starts a thread or opens a database. A test has
-/// no such `main` and gets it at its first open through `db`: a thread that opened a database some
-/// other way could then read the old call or the new one.
+/// SQLite writes its table of calls with no lock, so another thread inside SQLite meanwhile is a
+/// data race. `brain`'s `main` calls this before it starts a thread or opens a database, so there is
+/// none. A test binary has no such `main` and gets it at its first use of `db`: where its tests share
+/// a process, one that opens a database some other way at that moment does race with it.
 pub fn install_system_calls() {
-    static SYSTEM_CALLS: LazyLock<()> = LazyLock::new(|| {
-        for (name, call) in system_calls() {
-            // SAFETY: a VFS SQLite returns lives as long as the process, and `name` is SQLite's
-            // own name for a call of that shape. In `brain` no other thread is inside SQLite yet.
-            let set = unsafe {
-                let vfs = ffi::sqlite3_vfs_find(std::ptr::null());
-                // No VFS: SQLite could not start, and the open that follows meets that itself.
-                let Some(methods) = vfs.as_ref() else { return };
-                methods
-                    .xSetSystemCall
-                    .map(|set| set(vfs, name.as_ptr(), Some(call)))
-            };
-            assert_eq!(set, Some(ffi::SQLITE_OK), "SQLite has no call {name:?}");
-        }
-    });
-    LazyLock::force(&SYSTEM_CALLS);
+    static INSTALLED: Mutex<bool> = Mutex::new(false);
+    let mut installed = INSTALLED.lock().unwrap_or_else(PoisonError::into_inner);
+    if *installed {
+        return;
+    }
+    for (name, call) in system_calls() {
+        // SAFETY: a VFS SQLite returns lives as long as the process, and `name` is SQLite's own
+        // name for a call of that shape. In `brain` no other thread is inside SQLite yet.
+        let set = unsafe {
+            let vfs = ffi::sqlite3_vfs_find(std::ptr::null());
+            // No VFS: SQLite could not start. Nothing is recorded, so the next open tries again.
+            let Some(methods) = vfs.as_ref() else { return };
+            methods
+                .xSetSystemCall
+                .map(|set| set(vfs, name.as_ptr(), Some(call)))
+        };
+        assert_eq!(set, Some(ffi::SQLITE_OK), "SQLite has no call {name:?}");
+    }
+    *installed = true;
+}
+
+/// An open SQLite refused, with the thread's last error as it was straight after. SQLite's own
+/// number for it went with the connection. This may be a later one, made by closing that, or an older
+/// one, when no system call of the open failed: a hint.
+struct Refused {
+    error: rusqlite::Error,
+    system: Option<i32>,
+}
+
+impl From<Refused> for rusqlite::Error {
+    fn from(refused: Refused) -> Self {
+        refused.error
+    }
 }
 
 /// SQLite's own open of the file at `path`, once it makes the system calls brain answers for it.
-fn open_file(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
+fn open_file(path: &Path, flags: OpenFlags) -> Result<Connection, Refused> {
     install_system_calls();
-    Connection::open_with_flags(path, flags)
+    Connection::open_with_flags(path, flags).map_err(|error| Refused {
+        system: std::io::Error::last_os_error().raw_os_error(),
+        error,
+    })
 }
 
-/// `result`, an open of `path`, its error naming the file and the system's last error.
-fn opened(result: rusqlite::Result<Connection>, path: &Path) -> anyhow::Result<Connection> {
-    let system = last_error();
-    opened_with(result, path, system)
-}
-
-/// `opened`, with the system's error as it was taken right after the open.
-fn opened_with(
-    result: rusqlite::Result<Connection>,
-    path: &Path,
-    system: Option<i32>,
-) -> anyhow::Result<Connection> {
-    result.map_err(|e| failed(e.into(), "opening", path, system))
-}
-
-/// The thread's last system error. A failed open leaves no connection to ask, so this is the one
-/// to take, at once: closing the failed handle may have made a later one, so it is a hint, not
-/// SQLite's word.
-fn last_error() -> Option<i32> {
-    std::io::Error::last_os_error().raw_os_error()
+/// `result`, an open of `path`, its error naming the file and the thread's last error.
+fn opened(result: Result<Connection, Refused>, path: &Path) -> anyhow::Result<Connection> {
+    result.map_err(|Refused { error, system }| {
+        failed(error.into(), "opening", path, "last system error", system)
+    })
 }
 
 /// `result`, what `call` gave on `conn`, its error naming the call, the database at `path` and
@@ -168,20 +173,26 @@ pub(crate) fn named<T>(
 fn failed_on(conn: &Connection, path: &Path, call: &str, e: anyhow::Error) -> anyhow::Error {
     // SAFETY: the handle is `conn`'s own, open for as long as `conn` is borrowed.
     let system = unsafe { ffi::sqlite3_system_errno(conn.handle()) };
-    failed(e, call, path, Some(system))
+    failed(e, call, path, "system error", Some(system))
 }
 
-fn failed(e: anyhow::Error, call: &str, path: &Path, system: Option<i32>) -> anyhow::Error {
+/// `e` under what failed on which file, and `system`, called `kind`, when there is one: 0 is none.
+fn failed(
+    e: anyhow::Error,
+    call: &str,
+    path: &Path,
+    kind: &str,
+    system: Option<i32>,
+) -> anyhow::Error {
     let mut said = format!("{call} {}", path.display());
     let code = e
         .downcast_ref::<rusqlite::Error>()
         .and_then(rusqlite::Error::sqlite_error_code);
-    // SQLite keeps the system's error for these two alone; at any other it is an older one. A 0
-    // is no error, and says nothing.
+    // SQLite keeps the system's error for these two alone; at any other it is an older one.
+    let system = system.filter(|n| *n != 0);
     if let (Some(ErrorCode::SystemIoFailure | ErrorCode::CannotOpen), Some(system)) = (code, system)
-        && system != 0
     {
-        said.push_str(&format!(" (system error {system})"));
+        said.push_str(&format!(" ({kind} {system})"));
     }
     e.context(said)
 }
@@ -215,8 +226,8 @@ fn settle(
         |ctx| Ok(crate::recent::stem(&ctx.get::<String>(0)?)),
     )?;
     let copy = (durability == Durability::Full).then_some(path);
-    if let Err(f) = migrate(&mut conn, migrations, copy) {
-        return Err(failed(f.e, "migrating", path, Some(f.system)));
+    if let Err(e) = migrate(&mut conn, migrations, copy) {
+        return Err(failed_on(&conn, path, "migrating", e));
     }
     if let Some(path) = copy {
         drop_earlier_copies(path)?;
@@ -256,12 +267,9 @@ fn open_never_making(path: &Path) -> anyhow::Result<Option<Connection>> {
     }
     wait_at_gate(GATE);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let result = open_file(path, flags);
-    // Taken before `gone` makes a file call of its own.
-    let system = last_error();
-    match result {
-        Err(e) if gone(&e, path) => Ok(None),
-        result => opened_with(result, path, system).map(Some),
+    match open_file(path, flags) {
+        Err(e) if gone(&e.error, path) => Ok(None),
+        result => opened(result, path).map(Some),
     }
 }
 
@@ -307,12 +315,9 @@ pub fn open_current(
     current_there(path)?;
     wait_at_gate(GATE);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let result = open_file(path, flags);
-    // Taken before `gone` makes a file call of its own.
-    let system = last_error();
-    let conn = match result {
-        Err(e) if gone(&e, path) => return Err(crate::store::Updating.into()),
-        result => opened_with(result, path, system)?,
+    let conn = match open_file(path, flags) {
+        Err(e) if gone(&e.error, path) => return Err(crate::store::Updating.into()),
+        result => opened(result, path)?,
     };
     conn.busy_timeout(busy)?;
     set_pragmas(&conn, path, durability)?;
@@ -437,11 +442,14 @@ pub fn open_read_only(path: &Path) -> anyhow::Result<Option<Connection>> {
 /// with deletes overwritten and a removed row's children removed with it. A copy another holds
 /// is waited for as long as rusqlite waits on any open, five seconds.
 pub fn open_copy(path: &Path) -> rusqlite::Result<Connection> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = open_file(path, flags)?;
-    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
+    let conn = open_file(path, COPY_FLAGS)?;
+    conn.execute_batch(COPY_PRAGMAS)?;
     Ok(conn)
 }
+
+const COPY_FLAGS: OpenFlags =
+    OpenFlags::SQLITE_OPEN_READ_WRITE.union(OpenFlags::SQLITE_OPEN_NO_MUTEX);
+const COPY_PRAGMAS: &str = "PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;";
 
 /// A file a scrub found where it looks for copies, as it can be scrubbed.
 pub enum PlainTarget {
@@ -471,15 +479,19 @@ pub fn open_plain_for_scrub(path: &Path) -> anyhow::Result<PlainTarget> {
         Ok(Some(_)) => {}
     }
     wait_at_gate(GATE);
-    match open_copy(path) {
-        Ok(conn) => Ok(PlainTarget::Open(conn)),
-        Err(e) if gone(&e, path) => Ok(PlainTarget::Skip),
-        Err(e) => Err(e).with_context(|| format!("opening {}", path.display())),
-    }
+    let conn = match open_file(path, COPY_FLAGS) {
+        Err(e) if gone(&e.error, path) => return Ok(PlainTarget::Skip),
+        result => opened(result, path)?,
+    };
+    let set = conn.execute_batch(COPY_PRAGMAS);
+    named(&conn, path, "setting the pragmas of", set)?;
+    Ok(PlainTarget::Open(conn))
 }
 
-/// A connection to no file, for a database to be attached to.
+/// A connection to no file, for a database to be attached to, which SQLite opens with the same
+/// system calls.
 pub fn open_memory() -> anyhow::Result<Connection> {
+    install_system_calls();
     Ok(Connection::open_in_memory()?)
 }
 
@@ -741,33 +753,27 @@ fn migrate(
     conn: &mut Connection,
     migrations: &Migrations,
     copy: Option<&Path>,
-) -> Result<(), Failed> {
+) -> anyhow::Result<()> {
     // A database already up to date is only read, so opening it never waits on a writer. A file
     // from before names is written once, to name its steps.
-    let applied = Applied::read(conn, "main", migrations).map_err(|e| at(conn, e))?;
+    let applied = Applied::read(conn, "main", migrations)?;
     if applied.named && !applied.behind() {
         return Ok(());
     }
     // Immediate: the write lock is taken before the steps are read again, so two openers never
     // both read the old state and race to upgrade.
-    // SAFETY: `conn`'s own handle, open for as long as `conn` is; read only while it is.
-    let handle = unsafe { conn.handle() };
-    let mut tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| at_handle(handle, e))?;
-    let mut applied = Applied::read(&tx, "main", migrations).map_err(|e| at(&tx, e))?;
+    let mut tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut applied = Applied::read(&tx, "main", migrations)?;
     if let Some(path) = copy
         && applied.total > 0
         && applied.behind()
     {
         // VACUUM cannot run inside a transaction, so the lock is let go for the copy and taken
         // again; another opener may have migrated meanwhile, which the second read sees.
-        tx.rollback().map_err(|e| at(conn, e))?;
-        keep_copy(conn, path, applied.total).map_err(|e| at(conn, e))?;
-        tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| at_handle(handle, e))?;
-        applied = Applied::read(&tx, "main", migrations).map_err(|e| at(&tx, e))?;
+        tx.rollback()?;
+        keep_copy(conn, path, applied.total)?;
+        tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        applied = Applied::read(&tx, "main", migrations)?;
     }
     if applied.named && !applied.behind() {
         return Ok(());
@@ -780,56 +786,28 @@ fn migrate(
                  applied_at TEXT NOT NULL,
                  PRIMARY KEY (namespace, id)
              )",
-        )
-        .map_err(|e| at(&tx, e))?;
+        )?;
     }
     for ((id, sql), done) in migrations.steps.iter().zip(applied.done) {
         if !done {
-            tx.execute_batch(sql).map_err(|e| at(&tx, e))?;
+            tx.execute_batch(sql)?;
         }
         tx.execute(
             "INSERT OR IGNORE INTO schema_migrations(namespace, id, applied_at)
              VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
             [migrations.namespace, id],
-        )
-        .map_err(|e| at(&tx, e))?;
+        )?;
     }
-    if has_table_in(&tx, "main", "meta").map_err(|e| at(&tx, e))? {
+    if has_table_in(&tx, "main", "meta")? {
         tx.execute(
             "INSERT INTO meta(key, value)
              SELECT 'schema_version', count(*) FROM schema_migrations WHERE true
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             [],
-        )
-        .map_err(|e| at(&tx, e))?;
+        )?;
     }
-    // By hand, not `commit`, which rolls back on its way out: a failure's system error is taken
-    // first. Once committed, dropping `tx` does nothing.
-    tx.execute_batch("COMMIT").map_err(|e| at(&tx, e))?;
+    tx.commit()?;
     Ok(())
-}
-
-/// A failed migration, with the system's error as SQLite kept it at the failing call, taken
-/// before the transaction is dropped, since its rollback can make another or clear it.
-struct Failed {
-    e: anyhow::Error,
-    system: i32,
-}
-
-/// `e`, with the system's error `conn` holds now.
-fn at(conn: &Connection, e: impl Into<anyhow::Error>) -> Failed {
-    // SAFETY: the handle is `conn`'s own, open for as long as `conn` is borrowed.
-    at_handle(unsafe { conn.handle() }, e)
-}
-
-/// `at`, through a connection's handle, for a call that holds the connection itself.
-fn at_handle(handle: *mut ffi::sqlite3, e: impl Into<anyhow::Error>) -> Failed {
-    // SAFETY: the callers' handle is of a connection still open.
-    let system = unsafe { ffi::sqlite3_system_errno(handle) };
-    Failed {
-        e: e.into(),
-        system,
-    }
 }
 
 #[cfg(test)]
@@ -837,12 +815,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_system_error_of_0_is_never_written() {
-        let io = || rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_IOERR), None);
-        let path = Path::new("/nowhere/stub.db");
-        let said = format!("{:#}", failed(io().into(), "migrating", path, Some(0)));
-        assert!(!said.contains("system error"), "{said}");
-        let said = format!("{:#}", failed(io().into(), "migrating", path, Some(5)));
-        assert!(said.contains("(system error 5)"), "{said}");
+    fn a_system_error_of_none_is_not_said() {
+        let refused =
+            || rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_CANTOPEN), None);
+        let said = |system| {
+            let e = refused().into();
+            failed(e, "opening", Path::new("t.db"), "system error", system)
+        };
+        assert_eq!(said(Some(0)).to_string(), "opening t.db");
+        assert_eq!(said(Some(5)).to_string(), "opening t.db (system error 5)");
     }
 }

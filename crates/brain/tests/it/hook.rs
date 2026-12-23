@@ -61,9 +61,6 @@ fn a_hook_drops_runs_past_their_age() {
 /// mapped for a moment after its locks have gone, and only there is anything needed.
 #[test]
 fn a_hook_is_traced_while_the_trace_files_shared_memory_is_mapped() {
-    // This test opens SQLite itself, so brain's system calls are put in first: never while
-    // another test of this binary is inside SQLite.
-    brain_index::db::install_system_calls();
     let h = Home::new();
     h.init();
     let said = || {
@@ -93,7 +90,8 @@ fn a_hook_is_traced_while_the_trace_files_shared_memory_is_mapped() {
     let mapped = unsafe { memmap2::MmapMut::map_mut(&file) }.unwrap();
 
     said();
-    // This test's own SQLite makes Windows' calls, so it looks once the mapping has gone.
+    // This test's own SQLite makes brain's calls only once a test in the same process has opened a
+    // database through `db`, so it looks once the mapping has gone.
     drop(mapped);
     assert_eq!(traces(&h).runs().unwrap().len(), 2);
 }

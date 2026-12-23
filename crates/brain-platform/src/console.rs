@@ -29,11 +29,11 @@ const LINE_MOST: usize = 4096;
 
 /// Bytes up to Enter, read one at a time as a terminal with line editing off sends them. Backspace
 /// takes back one character and Ctrl-U the whole line; Ctrl-C stops the read, and Ctrl-D ends it
-/// only on an empty line that has not run over. The buffer has room for `LINE_MOST` bytes from the start and a longer
-/// line is refused, so it never grows and leaves no copy that is not zeroed. The refusal waits for
-/// Enter, with the bytes past the room dropped: stopping in the middle would leave the rest of a
-/// paste for the shell once the terminal is put back, shown and run. Ctrl-U clears the overflow
-/// with the line.
+/// only on an empty line that has not run over. The buffer has room for `LINE_MOST` bytes from the
+/// start and a longer line is refused, so it never grows and leaves no copy that is not zeroed. The
+/// refusal waits for Enter, with the bytes past the room dropped: stopping in the middle would
+/// leave the rest of a paste for the shell once the terminal is put back, shown and run. Ctrl-U
+/// clears the overflow with the line.
 fn take_line(mut from: impl Read) -> io::Result<Zeroizing<String>> {
     let mut bytes = Zeroizing::new(Vec::with_capacity(LINE_MOST));
     let mut over = false;
