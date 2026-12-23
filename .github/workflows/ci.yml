@@ -144,26 +144,13 @@ jobs:
           cp target/debug/brain.exe "$dir/"
           cp "$ORT_DYLIB_PATH" "$dir/lib/"
           python3 -I scripts/windows-runtime.py "$dir"
-
-  # brain.pkg, unsigned, built from pkg/ and installed the way a person installs it: into the
-  # runner's own home, with no admin password.
-  # A required check, so it skips on a pull request alone: the queue's run always builds it, which is
-  # also where a change to brain's own code that breaks the install shows. A draft's skip reads as
-  # passed, and the test matrix's missing checks are what keep that draft out.
-  pkg:
-    needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - name: Toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      # Only main saves: a branch's copy would evict the one every pull request and the queue read.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo build --locked -p brain
-      - name: Build, check and install
+      # brain.pkg, unsigned, built from pkg/ and installed the way a person installs it: into the
+      # runner's own home, with no admin password. Last, so the install is in no test's way, and
+      # built again because team sync's tests left their own brain in target/.
+      - if: matrix.os == 'macos-15'
+        run: cargo build --locked -p brain
+      - if: matrix.os == 'macos-15'
+        name: Build, check and install brain.pkg
         run: |
           set -euo pipefail
           release="$RUNNER_TEMP/brain-0.0.1"
@@ -180,15 +167,25 @@ jobs:
           "$HOME/.local/bin/brain" --version
           test "$("$HOME/.local/bin/brain" install-dir)" = "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"
       # The release's signing script, against stub Apple tools; it needs macOS's packaging tools.
-      - run: bash scripts/sign-macos.test.sh
+      - if: matrix.os == 'macos-15'
+        run: bash scripts/sign-macos.test.sh
 
-  # Whether the meet and pkg jobs have anything to do. GitHub's macOS runners are scarce, and a pull
-  # request that leaves those alone should not wait for one.
+  # The required check "pkg". The macOS test entry builds, installs and checks brain.pkg, so a run asks
+  # for one Mac, not two; this reports how the test matrix ended. It runs when the matrix failed, so it
+  # never passes by being skipped.
+  pkg:
+    needs: test
+    if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.test.result }}" = success
+
+  # Whether the meet job has anything to do. GitHub's macOS runners are scarce, and a pull request
+  # that leaves it alone should not wait for one.
   changes:
     runs-on: ubuntu-24.04
     outputs:
       meet: ${{ steps.diff.outputs.meet }}
-      pkg: ${{ steps.diff.outputs.pkg }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -199,7 +196,6 @@ jobs:
         run: |
           {
             echo "meet=$(sh scripts/changed.sh "$BASE" meet)"
-            echo "pkg=$(sh scripts/changed.sh "$BASE" pkg)"
           } >>"$GITHUB_OUTPUT"
 
   # brain-meet, the Swift extension. This builds it and tests its logic only: the microphone, the

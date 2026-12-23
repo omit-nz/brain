@@ -62,6 +62,7 @@ job() {
     3) echo '{"id":3,"conclusion":"failure","runner_name":"r"}' ;;
     4) echo '{"id":4,"conclusion":"cancelled","runner_name":""}' ;;
     5) echo '{"id":5,"conclusion":"failure","runner_name":"r"}' ;;
+    6) echo '{"id":6,"name":"pkg","conclusion":"failure","runner_name":"r"}' ;;
   esac
 }
 echo '{"event":"pull_request","head_branch":"b","head_repository":{"full_name":"o/r"}}' >"$work/run.json"
@@ -101,6 +102,10 @@ check "a real failure first" 1 leave 3 1
 check "a job cancelled with nothing said" 1 leave 1 4
 check "a job that ran and quotes the lost words" 1 leave 5
 check "a green run" 1 leave
+# pkg only reports how the test matrix ended, so it goes red with a test job that lost its runner.
+check "a lost job and the pkg report it turned red" 1 rerun 1 6
+check "a real failure and its pkg report" 1 leave 3 6
+check "the pkg report alone" 1 leave 6
 newest 90 o/r 77 o/r
 check "a newer run of the branch, which a rerun would cancel" 1 leave 1
 newest 90 fork/r 77 o/r

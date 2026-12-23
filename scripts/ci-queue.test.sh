@@ -30,12 +30,12 @@ draft_exclude='        exclude: ${{ fromJSON(github.event.pull_request.draft && 
 
 # Job-level conditions sit at four spaces; step-level ones (the title check) are deeper. Three jobs may
 # have one, and each skips on a draft. meet is no required check and otherwise skips on a plain "false".
-# pkg is one, so besides a draft it can skip on a pull request alone and always runs for the queue. Both
-# run when the changes job fails or gives no answer.
+# pkg is one, so it skips on a draft alone: it reports how the test matrix ended, and the macOS entry is
+# what builds and installs brain.pkg. meet runs when the changes job fails or gives no answer.
 # shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
 meet_if="    if: \${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.meet != 'false' }}"
 # shellcheck disable=SC2016
-pkg_if="    if: \${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}"
+pkg_if="    if: \${{ !cancelled() && !github.event.pull_request.draft }}"
 # shellcheck disable=SC2016
 windows_if="    if: \${{ !github.event.pull_request.draft }}"
 # holds <job> <line>: the job carries exactly that condition.
@@ -82,18 +82,31 @@ waits=$(awk -v exclude="$draft_exclude" -v on_matrix='    runs-on: ${{ matrix.os
 needing=$(awk '/^ ? ?[^ #]/{job=$1} /^    ["\047]?needs["\047]? *:/{print job}' "$ci" | tr -d '\n')
 [ "$needing" = "pkg:meet:" ] || { echo "a job other than pkg and meet needs another: $needing" >&2; exit 1; }
 if section jobs pkg | grep -vxF "$pkg_if" | grep -E "^ {4,}(- )?[\"']?if[\"']? *:"; then
-  echo "a pkg step has a condition: pkg would pass the queue without building" >&2
+  echo "a pkg step has a condition: pkg would pass the queue without asking how the tests ended" >&2
   exit 1
 fi
-# The answers reach the conditions unchanged.
-for job in meet pkg; do
-  # shellcheck disable=SC2016
-  if ! grep -qxF "      $job: \${{ steps.diff.outputs.$job }}" "$ci" ||
-    ! grep -qF "echo \"$job=\$(sh scripts/changed.sh \"\$BASE\" $job)\"" "$ci"; then
-    echo "the changes job does not pass on changed.sh's answer for $job" >&2
-    exit 1
-  fi
+# shellcheck disable=SC2016
+for line in '    needs: test' '      - run: test "${{ needs.test.result }}" = success'; do
+  grep -qxF "$line" <<<"$(section jobs pkg)" || { echo "pkg does not report the test matrix: $line" >&2; exit 1; }
 done
+# The package is built and installed by the macOS test entry, on every run of it: each of these steps,
+# and nothing else about them, is conditioned on that system alone.
+# shellcheck disable=SC2016
+built=$(section jobs test | awk '/^      - /{on=0} $0 == "      - if: matrix.os == \047macos-15\047"{on=1} on')
+# shellcheck disable=SC2016
+for line in '        run: cargo build --locked -p brain' \
+  '          scripts/build-pkg.sh "$release" 0.0.1 "$RUNNER_TEMP/brain.pkg"' \
+  '          installer -pkg "$RUNNER_TEMP/brain.pkg" -target CurrentUserHomeDirectory' \
+  '        run: bash scripts/sign-macos.test.sh'; do
+  grep -qxF "$line" <<<"$built" || { echo "the macOS test entry does not run: $line" >&2; exit 1; }
+done
+# The answer reaches the condition unchanged.
+# shellcheck disable=SC2016
+if ! grep -qxF '      meet: ${{ steps.diff.outputs.meet }}' "$ci" ||
+  ! grep -qF 'echo "meet=$(sh scripts/changed.sh "$BASE" meet)"' "$ci"; then
+  echo "the changes job does not pass on changed.sh's answer for meet" >&2
+  exit 1
+fi
 if [ "$(grep -cE "^    [\"']?if[\"']? *:" "$ci")" != 3 ]; then
   echo "a ci job has a job-level condition: skipped on merge_group, its check never reports" >&2
   exit 1
@@ -119,21 +132,21 @@ if [ -z "${CI_YML:-}" ]; then
   awk '{print} /^    steps:$/{for (i = 0; i < 3000; i++) print "      - name: a line that makes the section long"}' "$ci" >"$planted"
   CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null || { echo "a long job section fails the check" >&2; exit 1; }
   # shellcheck disable=SC2016  # sed programs naming the workflow's own $BASE
-  for skips in "s/(github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false')/needs.changes.outputs.pkg == 'true'/" \
-    "s/github.event_name != 'pull_request'/github.event_name == 'push'/" \
+  for skips in 's/^    needs: test$/    needs: wasm/' \
+    's/= success$/!= failure/' \
+    '/scripts\/build-pkg.sh/d' \
+    "s/^      - if: matrix.os == 'macos-15'\$/      - if: matrix.os == 'macos-15' \&\& github.event_name == 'pull_request'/" \
     's/^  wasm:$/  wasm:\
     needs: meet/' \
-    's/^      - run: cargo build --locked -p brain$/      - if: github.event_name == '"'"'pull_request'"'"'\
-        run: cargo build --locked -p brain/' \
-    's/^      pkg: .*/      pkg: false/' \
-    's/changed.sh "$BASE" pkg/changed.sh "$BASE" meet/' \
+    's/^      meet: .*/      meet: false/' \
+    's/changed.sh "$BASE" meet/changed.sh "$BASE" pkg/' \
     's/, ready_for_review\]/]/' \
     '/^        exclude: /d' \
     's/{"os":"macos-15"},//' \
     's/{"os":"windows-2025"}/{"os":"ubuntu-24.04"}/' \
     "s/github.event.pull_request.draft \&\& '/github.event.pull_request.merged \&\& '/" \
     's/!github.event.pull_request.draft \&\& needs.changes.outputs.meet/needs.changes.outputs.meet/' \
-    's/!github.event.pull_request.draft \&\& (/(/' \
+    's/^    if: ${{ !cancelled() \&\& !github.event.pull_request.draft }}$/    if: ${{ !cancelled() }}/' \
     '/^    if: ${{ !github.event.pull_request.draft }}$/d' \
     's/^  wasm:$/  extra:\
     runs-on: macos-15\
@@ -162,10 +175,10 @@ if [ -z "${CI_YML:-}" ]; then
     needs: changes\
   wasm:/' \
     's/^    runs-on: ${{ matrix.os }}$/    runs-on: macos-15/' \
-    's/^      - run: cargo build --locked -p brain$/    - if: false\
-      run: cargo build --locked -p brain/' \
-    's/^      - run: cargo build --locked -p brain$/      - "if": false\
-        run: cargo build --locked -p brain/' \
+    's/^      - run: test "/    - if: false\
+      run: test "/' \
+    's/^      - run: test "/      - "if": false\
+        run: test "/' \
     's/^  wasm:$/  extra:\
     runs-on: macOS-latest\
   wasm:/' \

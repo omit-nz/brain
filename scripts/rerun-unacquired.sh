@@ -9,9 +9,10 @@ run=$1 attempt=$2
 
 repo=repos/$GITHUB_REPOSITORY
 
-# A job that had a runner ran its steps, whatever it says.
+# A job that had a runner ran its steps, whatever it says. pkg is left out: it only reports how the test
+# matrix ended, and is rerun with it.
 jobs=$(gh api "$repo/actions/runs/$run/jobs?per_page=100" \
-  -q '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | if .runner_name == "" then .id else "ran" end')
+  -q '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped" and .name != "pkg") | if .runner_name == "" then .id else "ran" end')
 [ -n "$jobs" ] || exit 0
 
 for job in $jobs; do
