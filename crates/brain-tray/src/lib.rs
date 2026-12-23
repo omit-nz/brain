@@ -15,7 +15,7 @@ use brain_platform::gui::{App, Entry, Face, KEYS, Shortcut, Step};
 
 use menu::{MARK, marks, words};
 
-pub use installed::{Installed, LIMIT, trailing};
+pub use installed::{Installed, LIMIT, pass_on, trailing};
 pub use menu::{Clicked, Controller};
 
 /// How often the menu is read again when nobody clicked.
