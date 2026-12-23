@@ -3,6 +3,8 @@
 //! the range was. Every client,
 //! app and title here is made up.
 
+use std::cell::Cell;
+
 use brain_hours::Signals;
 use brain_index::files;
 use brain_screen::ToHours;
@@ -542,4 +544,40 @@ fn a_delete_whose_turn_cannot_be_read_keeps_no_takeover_for_a_moved_row() {
         .unwrap();
     assert_eq!(w.ends(), [Some(monday() + 5 * MIN)]);
     assert_eq!(w.hours.setting("screen_since").unwrap(), None);
+}
+
+/// A delete that owes a placing, and a mark written after it owed, as a run begun between the
+/// delete's two commits writes one: the placing is still owed once the delete is done.
+#[test]
+fn a_delete_owes_its_placing_again_once_the_segments_commit() {
+    let w = World::new();
+    w.closed(
+        seg("test.notes", "Moonbeam", "", monday()),
+        10,
+        Signals::default(),
+    );
+    w.store
+        .open_segment(&seg("test.other", "inbox", "", monday() + 2 * MIN))
+        .unwrap();
+    let calls = Cell::new(0);
+    let signals = |_| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 {
+            anyhow::bail!("the turns cannot be read");
+        }
+        w.hours
+            .set_setting("screen_placed_by", Some("a run begun meanwhile"))?;
+        w.hours.set_setting("screen_placing", Some("1"))?;
+        Ok(Signals::default())
+    };
+    let to = ToHours {
+        signals: &signals,
+        ..forget_to(&w.hours)
+    };
+    w.store
+        .forget(monday() + 5 * MIN, monday() + 15 * MIN, &to, now())
+        .unwrap();
+    assert!(calls.get() > 1);
+    assert_eq!(w.hours.setting("screen_placed_by").unwrap(), None);
+    assert_eq!(w.hours.setting("screen_placing").unwrap(), None);
 }

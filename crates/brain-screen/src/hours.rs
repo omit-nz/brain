@@ -89,7 +89,7 @@ fn on(hours: &Hours) -> anyhow::Result<bool> {
 }
 
 /// Owes a full placing: the mark goes, and a placing under way keeps none of its own.
-fn owe(hours: &Hours) -> anyhow::Result<()> {
+pub(crate) fn owe(hours: &Hours) -> anyhow::Result<()> {
     hours.set_setting(PLACED_BY, None)?;
     hours.set_setting(PLACING, None)
 }
@@ -208,14 +208,14 @@ fn place(to: &ToHours, prefix: &str, seg: &Segment, now_ms: i64) -> anyhow::Resu
 
 /// `placed` for a delete, which needs nothing the rules read: a segment whose signals cannot be
 /// read is left unplaced, its spans before the range as the cut left them, and a full placing is
-/// owed, so a later one places it; brain's own still keeps when brain's capture took over. A
-/// failure of the hours store is returned.
+/// owed, so a later one places it; brain's own still keeps when brain's capture took over.
+/// Whether it was owed; a failure of the hours store is returned.
 pub(crate) fn placed_or_owed(
     to: &ToHours,
     id: i64,
     seg: &Closed,
     now_ms: i64,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let unread = Cell::new(false);
     let signals = |ms| (to.signals)(ms).inspect_err(|_| unread.set(true));
     let read = ToHours {
@@ -227,9 +227,10 @@ pub(crate) fn placed_or_owed(
             if seg.moved_uid.is_none() {
                 took_over_at(to.hours, seg.started_at * 1000)?;
             }
-            owe(to.hours)
+            owe(to.hours)?;
+            Ok(true)
         }
-        placed => placed.map(drop),
+        placed => placed.map(|_| false),
     }
 }
 

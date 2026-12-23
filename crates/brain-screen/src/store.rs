@@ -291,15 +291,21 @@ impl Store {
             [start, end],
         )?;
         let ms = (start.saturating_mul(1000), end.saturating_mul(1000));
-        to.hours.transaction(|| {
+        let owed = to.hours.transaction(|| {
             to.hours.forget_here(ms.0, ms.1, now_ms)?;
+            let mut owed = false;
             for &id in &kept {
                 let seg = self.closed(id)?.context("the segment just ended")?;
-                hours::placed_or_owed(to, id, &seg, now_ms)?;
+                owed |= hours::placed_or_owed(to, id, &seg, now_ms)?;
             }
-            Ok(())
+            Ok(owed)
         })?;
         tx.commit()?;
+        if owed {
+            // Again: a run begun since the hours committed read the segments as they were, an
+            // open one not yet closed, and would mark done a placing that missed it.
+            hours::owe(to.hours)?;
+        }
         // The copies only once both changes have committed, so a failure before leaves them be.
         to.hours.forget_in_copies(ms.0, ms.1, now_ms)?;
         Ok(gone)
