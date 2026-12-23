@@ -3165,6 +3165,79 @@ fn an_index_that_only_looks_as_if_it_points_outside_is_given_whole() {
     }
 }
 
+/// A link in HTML counts however it is spelled.
+#[test]
+fn an_index_with_an_html_link_is_in_no_brief() {
+    for entry in [
+        "<a href = \"AWAY\">x</a>",
+        "<A\nhref = 'AWAY'>x</A>",
+        "<img srcset = x>",
+        "<link rel = x>",
+        "<object data = x>",
+        "<img/src = x>",
+    ] {
+        let (_away, _claude, folder) = pointing(entry);
+        assert_left_out(&folder, entry);
+    }
+}
+
+/// An address in angle brackets counts whatever its scheme, and one of a file without them.
+#[test]
+fn an_index_with_an_address_of_any_scheme_is_in_no_brief() {
+    for entry in [
+        "<file:/quokka/away>",
+        "<mailto:quokka@example.com>",
+        "see file:/quokka/away",
+        "see FILE:quokka",
+    ] {
+        let (_away, _claude, folder) = pointing(entry);
+        assert_left_out(&folder, entry);
+    }
+}
+
+/// A path that leads out by a step up inside it, or from a variable, may end in a later word that
+/// alone names a file in the folder.
+#[test]
+fn an_index_with_a_spaced_path_out_that_ends_in_a_name_inside_is_in_no_brief() {
+    for entry in [
+        "see $HOME/other/client MEMORY.md",
+        "see %USERPROFILE%/other/client MEMORY.md",
+        "see ./../Second MEMORY.md",
+        "see sub/../../Second MEMORY.md",
+        "see sub/.. MEMORY.md",
+        "see ..\\other\\client MEMORY.md",
+        "see $HOME/other/client [x](sub/ok_1.md) MEMORY.md",
+    ] {
+        let (_away, _claude, folder) = pointing(entry);
+        assert_left_out(&folder, entry);
+    }
+}
+
+/// A definition begins its line whichever line end is before it.
+#[test]
+fn an_index_with_a_definition_after_a_lone_return_is_in_no_brief() {
+    let entry = "words\r[s]: AWAY/open.txt";
+    let (_away, _claude, folder) = pointing(entry);
+    assert_left_out(&folder, entry);
+}
+
+/// A link to a memory in the folder is no end of a path named before it, and words are no address.
+#[test]
+fn an_index_that_names_a_folder_before_a_link_inside_is_given_whole() {
+    for entry in [
+        "the /quokka/users route, see [ok](sub/ok_1.md)",
+        "scripts are in ~/bin, notes in [sub/ok_1.md](sub/ok_1.md)",
+        "in $HOME/bin, see [x](<sub/my note.md>)",
+        "a profile: words, a file: words",
+        "a <b and <key> c",
+    ] {
+        let (_away, _claude, folder) = pointing(entry);
+        for brief in briefs(&folder) {
+            assert!(brief.contains("peonyentry"), "{entry}: {brief}");
+        }
+    }
+}
+
 /// `text` as UTF-16 of either order, with its mark or without.
 fn utf16(text: &str, little: bool, mark: bool) -> Vec<u8> {
     let units = mark.then_some(0xfeff).into_iter();

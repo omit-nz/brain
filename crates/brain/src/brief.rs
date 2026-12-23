@@ -363,6 +363,34 @@ fn speaks_of_no_ai(folder: &Path, text: &str) -> anyhow::Result<bool> {
     Ok(points_outside(folder, text, &seen, &memories))
 }
 
+/// The target a link's text ends in, `after` its `](` or `]:`, and what follows it.
+fn link_target(after: &str) -> (&str, &str) {
+    let after = after.trim_start();
+    let (after, end) = match after.strip_prefix('<') {
+        Some(after) => (after, after.find(['>', '\n'])),
+        None => (after, after.find(|c: char| c.is_whitespace() || c == ')')),
+    };
+    after.split_at(end.unwrap_or(after.len()))
+}
+
+/// Whether the `lower` case text of an index holds an address or an HTML link. A tag that links is
+/// one whatever it says, and so is `<` before a scheme, which two letters or more make.
+fn addressed(lower: &str) -> bool {
+    let file = lower.match_indices("file:").any(|(at, mark)| {
+        !lower[..at].ends_with(char::is_alphanumeric)
+            && !lower[at + mark.len()..].starts_with(char::is_whitespace)
+    });
+    let tagged = lower.split('<').skip(1).any(|tag| {
+        let end = tag.find(|c: char| !(c.is_ascii_alphanumeric() || "+.-".contains(c)));
+        let (name, after) = tag.split_at(end.unwrap_or(tag.len()));
+        name.len() > 1 && after.starts_with(':')
+            || ["a", "img", "link", "object"].contains(&name)
+                && after.starts_with(|c: char| c.is_whitespace() || c == '/')
+    });
+    let marks = ["://", "www.", "href=", "src="];
+    file || tagged || marks.iter().any(|mark| lower.contains(mark))
+}
+
 /// Whether the index `text` of `folder` points at anything but what is in the folders `seen`, or
 /// may: by a link of any form, a web address, or a path to a note in its words. No file it
 /// leads to is read. What is in doubt is outside.
@@ -372,12 +400,8 @@ fn points_outside(
     seen: &BTreeSet<PathBuf>,
     memories: &[PathBuf],
 ) -> bool {
-    let text = text.replace("\\_", "_");
-    let lower = text.to_lowercase();
-    if ["://", "www.", "href=", "src="]
-        .iter()
-        .any(|web| lower.contains(web))
-    {
+    let text = text.replace("\\_", "_").replace('\r', "\n");
+    if addressed(&text.to_lowercase()) {
         return true;
     }
     let inside = |target: &str| {
@@ -393,14 +417,10 @@ fn points_outside(
         let before = line.split_once('[').map_or("", |(before, _)| before);
         !line.ends_with(']') && !before.contains(char::is_alphabetic)
     });
-    let linked = text.match_indices("](").chain(defined).any(|(at, mark)| {
-        let target = text[at + mark.len()..].trim_start();
-        let target = match target.strip_prefix('<') {
-            Some(target) => target.split(['>', '\n']).next(),
-            None => target.split(|c: char| c.is_whitespace() || c == ')').next(),
-        };
-        !inside(target.unwrap_or_default())
-    });
+    let linked = text
+        .match_indices("](")
+        .chain(defined)
+        .any(|(at, mark)| !inside(link_target(&text[at + mark.len()..]).0));
     let named = |name: &str| {
         let name = fold(name.trim());
         memories.iter().any(|memory| {
@@ -418,24 +438,41 @@ fn points_outside(
         let name = link.split(['|', '#', ']']).next().unwrap_or_default();
         !named(name) && !inside(&format!("{name}.md")) && !inside(name)
     });
+    // The targets of links are looked at above, so they end no path in the words before them, and
+    // nor does a link's text that is its target again.
+    let mut pieces = text.split("](");
+    let mut plain = pieces.next().unwrap_or_default().to_string();
+    for piece in pieces {
+        let (target, after) = link_target(piece);
+        let label = plain.strip_suffix(target).filter(|w| w.ends_with('['));
+        if let Some(cut) = label.map(str::len) {
+            plain.truncate(cut);
+        }
+        plain.push(' ');
+        plain.push_str(after);
+    }
     linked
         || wiki
-        || text.lines().any(|line| {
+        || plain.lines().any(|line| {
             // A path may have spaces in it, and then a later word is its end: `away` once one that
             // leads out has begun, `rooted` once one has that may stay under the folder.
             let (mut away, mut rooted) = (false, false);
             line.split(|c: char| c.is_whitespace() || "()[]<>\"'`|,;:*".contains(c))
                 .any(|word| {
-                    let word = word.trim_end_matches(['.', '_', '~']);
-                    let word = word.trim_start_matches('_').trim_start_matches("~~");
+                    let whole = word.trim_start_matches('_').trim_start_matches("~~");
+                    let word = whole.trim_end_matches(['.', '_', '~']);
                     let path = word.contains(['/', '\\', '%']);
                     let note = word.to_ascii_lowercase().contains(".md");
                     if away && note || note && (path || rooted) && !inside(word) {
                         return true;
                     }
-                    let word = word.replace('\\', "/");
-                    let out = word.starts_with("../") || word.starts_with("~/");
-                    away |= !note && (out || word.starts_with('/') && word[1..].contains('/'));
+                    let whole = whole.replace('\\', "/");
+                    let out = whole.contains('/')
+                        && (whole.starts_with(['$', '%'])
+                            || whole.starts_with("~/")
+                            || whole.split('/').any(|p| p == ".."))
+                        || whole.starts_with('/') && whole[1..].contains('/');
+                    away |= !note && out;
                     rooted |= path && word.starts_with(['/', '~', '$', '.']);
                     false
                 })
