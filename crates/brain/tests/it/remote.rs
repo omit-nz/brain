@@ -25,16 +25,11 @@ pub(crate) struct Serving {
 }
 
 impl Serving {
-    /// Started with `args` after `remote on --port <a free port>`, waiting for `ready`.
+    /// Started with `args` after `remote on --port 0`, waiting for `ready`.
     pub(crate) fn start(h: &Home, args: &[&str], env: &[(&str, &str)], ready: &str) -> Serving {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
         let mut child = h
             .command()
-            .args(["remote", "on", "--port", &port.to_string()])
+            .args(["remote", "on", "--port", "0"])
             .args(args)
             .envs(env.iter().copied())
             .stdout(Stdio::piped())
@@ -54,8 +49,8 @@ impl Serving {
             child,
             lines,
             said: Vec::new(),
-            port,
-            local: format!("http://127.0.0.1:{port}"),
+            port: 0,
+            local: String::new(),
             http: Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -64,6 +59,13 @@ impl Serving {
                 .unwrap(),
         };
         s.wait_for(ready);
+        // The one the system picked, as brain says it: one picked here could be taken before
+        // the child binds it.
+        s.port = (s.said.iter())
+            .find_map(|l| l.strip_prefix("It listens on http://127.0.0.1:"))
+            .and_then(|rest| rest.split_once(',')?.0.parse().ok())
+            .unwrap_or_else(|| panic!("no port in {:?}", s.said));
+        s.local = format!("http://127.0.0.1:{}", s.port);
         s
     }
 
@@ -159,7 +161,7 @@ fn the_address_says_where_to_sign_in_and_off_stops_it() {
     assert!(
         s.said
             .iter()
-            .any(|l| l == "brain is reachable at https://brain.example/mcp"),
+            .any(|l| l == "brain's address is https://brain.example/mcp"),
         "{:?}",
         s.said
     );
@@ -296,6 +298,44 @@ fn stalled_bodies_hold_their_connections_only_for_the_read_time() {
         let back = s.raw(sent, Duration::from_secs(10));
         assert!(!back.contains("200"), "{back}");
         assert!(started.elapsed() < Duration::from_secs(5), "{sent:?}");
+    }
+}
+
+/// A connection does not last for ever, however busy: what is in flight is answered and it is
+/// closed.
+#[test]
+fn a_connection_gives_its_place_back_after_its_life() {
+    let h = gardened();
+    let s = Serving::start(
+        &h,
+        &["--url", PUBLIC],
+        &[
+            ("BRAIN_TEST_REMOTE_LIFE_MS", "1000"),
+            ("BRAIN_TEST_REMOTE_READ_MS", "3000"),
+        ],
+        READY,
+    );
+    let connect = || {
+        let c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        c
+    };
+    let mut slow = connect();
+    let head = "POST /elsewhere HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-length: 2\r\n\r\n";
+    slow.write_all(head.as_bytes()).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    slow.write_all(b"ab").unwrap();
+    let mut back = String::new();
+    let _ = slow.read_to_string(&mut back);
+    assert!(back.starts_with("HTTP/1.1 404"), "{back}");
+
+    let get = "GET /.well-known/oauth-protected-resource HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n";
+    let mut busy = connect();
+    let started = Instant::now();
+    let mut answer = [0; 4096];
+    while busy.write_all(get.as_bytes()).is_ok() && busy.read(&mut answer).is_ok_and(|n| n > 0) {
+        assert!(started.elapsed() < Duration::from_secs(3), "still served");
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -467,6 +507,31 @@ fn off_gives_up_on_a_server_that_does_not_stop() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("did not stop within 10 seconds"), "{err}");
     assert!(started.elapsed() >= Duration::from_secs(10));
+}
+
+/// An `on` that has just taken the lock removes a stop it finds, so `off` says it again.
+#[test]
+fn off_asks_again_where_its_stop_was_removed() {
+    let h = gardened();
+    let data = h.home.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let held = brain_platform::fs::Lock::try_acquire(&data.join("remote.lock"))
+        .unwrap()
+        .unwrap();
+    let mut off = h.command().args(["remote", "off"]).spawn().unwrap();
+    let stop = data.join("remote.stop");
+    let written = || {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !stop.is_file() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        stop.is_file()
+    };
+    assert!(written());
+    std::fs::remove_file(&stop).unwrap();
+    assert!(written(), "not asked again");
+    drop(held);
+    assert!(off.wait().unwrap().success());
 }
 
 #[test]
