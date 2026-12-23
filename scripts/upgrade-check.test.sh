@@ -2,6 +2,8 @@
 # upgrade-check.sh with stub brains: it passes only when the candidate indexes, reports and finds
 # the note on the folder the release made.
 set -euo pipefail
+# The cases set it themselves; one inherited would stage a real model in every one.
+unset LL_MODELS_DIR
 
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
@@ -37,9 +39,10 @@ search) [ -f \"\$BRAIN_HOME/indexed\" ] && echo '$4' ;;
 esac"
 }
 
+model=data/models/bge-small-en-v1.5/tokenizer.json
 # shellcheck disable=SC2016
 brain released 'case $1 in
-index) touch "$BRAIN_HOME/made"; echo "${HAD:-1 embedded, 0 failed, 0 pending}" ;;
+index) [ -z "${NEEDS_MODEL:-}" ] || [ -f "$BRAIN_HOME/$NEEDS_MODEL" ] || exit 1; touch "$BRAIN_HOME/made"; echo "${HAD:-1 embedded, 0 failed, 0 pending}" ;;
 search) echo "  \"id\": \"a1\"," ;;
 esac'
 candidate good "echo '$ok'" true "$kept"
@@ -61,10 +64,12 @@ expect 1 "a candidate whose status fails fails" no_status
 expect 1 "a candidate that reads the folder anew fails" anew
 grep -q "did not keep the release's record" "$work/out" || { echo "FAIL: the new record is not said"; failures=1; }
 expect 1 "a candidate that loses the note fails" forgets
-candidate staged "[ -f \"\$BRAIN_HOME/data/models/bge-small-en-v1.5/tokenizer.json\" ] || exit 1; echo '$ok'" true "$kept"
+candidate staged "[ -f \"\$BRAIN_HOME/$model\" ] || exit 1; echo '$ok'" true "$kept"
 mkdir -p "$work/models/bge-small-en-v1.5"
 : >"$work/models/bge-small-en-v1.5/tokenizer.json"
-LL_MODELS_DIR="$work/models" expect 0 "a staged model is in the home before the candidate runs" staged
+expect 1 "with nothing staged the home has no model" staged
+LL_MODELS_DIR="$work/models" NEEDS_MODEL="$model" expect 0 "a staged model is in the home before both brains run" staged
+LL_MODELS_DIR="$work/nowhere" expect 0 "a models folder that is not there yet is passed over" good
 
 [ "$failures" = 0 ] && echo "upgrade-check.test.sh: ok"
 exit "$failures"

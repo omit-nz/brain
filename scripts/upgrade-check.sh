@@ -14,7 +14,7 @@ printf 'vault = "%s"\nme = "ci"\n' "$work/vault" >"$work/brain/config/config.tom
 printf -- '---\ndate: 2026-01-01\n---\nThe spare key is under the blue pot.\n' >"$work/vault/spare-key.md"
 
 # Both brains read their models from the home: one already staged is put there, so neither fetches it.
-if [ -n "${LL_MODELS_DIR:-}" ]; then
+if [ -d "${LL_MODELS_DIR:-}" ]; then
   mkdir -p "$work/brain/data/models"
   cp -R "$LL_MODELS_DIR/." "$work/brain/data/models"
 fi

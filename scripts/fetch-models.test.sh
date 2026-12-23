@@ -89,7 +89,11 @@ clear_all
 mkdir "$box/bare"
 for tool in bash sh cat cut basename mkdir mv rm; do ln -s "$(command -v "$tool")" "$box/bare/$tool"; done
 ln -s "$box/bin/curl" "$box/bare/curl"
-printf '#!/bin/sh\ncat\n' >"$box/bare/shasum"
+cat >"$box/bare/shasum" <<'STUB'
+#!/bin/sh
+[ "$*" = "-a 256" ] || exit 1
+cat
+STUB
 chmod +x "$box/bare/shasum"
 PATH="$box/bare" bash "$here/fetch-models.sh" "$box/models" 2>"$box/err" || fail "a fetch with only shasum fails"
 both || fail "a fetch with only shasum does not place both files"
