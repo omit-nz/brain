@@ -447,11 +447,16 @@ impl Tailscale {
 cd 'DIR'
 echo "$*" >> asked
 case "$*" in
-  'status --json') echo '{"Self":{"DNSName":"desk.tail1.ts.net."}}' ;;
+  'status --json') echo '{"BackendState":"Running","Self":{"DNSName":"desk.tail1.ts.net."}}' ;;
   'funnel status --json')
     if [ -f client ] && kill -0 "$(cat client)" 2>/dev/null; then
       echo '{"Foreground":{"s":{"Web":{"desk.tail1.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:'"$(cat port)"'"}}}}}}}'
     else
+      if [ -f hold ]; then
+        : > holding
+        n=0
+        while [ -f hold ] && [ $n -lt 60 ]; do sleep 0.05; n=$((n + 1)); done
+      fi
       echo 'HELD'
     fi ;;
   'funnel '*)
@@ -596,6 +601,84 @@ fn every_stop_ends_the_funnel_client() {
         assert!(!runs(&client), "{signal}");
         assert!(ended.success(), "{signal}: {ended}");
     }
+}
+
+/// A stopped or signed out Tailscale still names this computer, and its client would end at once,
+/// so it is said before any address is.
+#[cfg(unix)]
+#[test]
+fn a_tailscale_that_is_not_running_is_said_before_any_address() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, "exit 1", "{}");
+    let script = std::fs::read_to_string(&ts.bin).unwrap();
+    std::fs::write(&ts.bin, script.replace("\"Running\"", "\"Stopped\"")).unwrap();
+    let out = h
+        .brain()
+        .args(["remote", "on", "--tailscale"])
+        .env("BRAIN_TAILSCALE", &ts.bin)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("Tailscale is not running"), "{said}");
+    assert!(out.stdout.is_empty(), "no address is announced");
+    assert_eq!(ts.asked(), "status --json\n");
+}
+
+/// A `tailscale` that does not answer is given up on, whether it hangs or leaves something it
+/// started holding its output, so brain never waits on it while the stop signals are its own.
+#[cfg(unix)]
+#[test]
+fn a_tailscale_that_does_not_answer_is_given_up_on() {
+    let h = gardened();
+    for stuck in ["exec sleep 8", "sleep 8 & exit 0"] {
+        let ts = Tailscale::fake(&h, "exit 1", "{}");
+        let script = std::fs::read_to_string(&ts.bin).unwrap();
+        let script = script.replace(
+            "'status --json') ",
+            &format!("'status --json') {stuck} ;;\n  'never') "),
+        );
+        std::fs::write(&ts.bin, script).unwrap();
+        let started = Instant::now();
+        let out = h
+            .brain()
+            .args(["remote", "on", "--tailscale"])
+            .env("BRAIN_TAILSCALE", &ts.bin)
+            .env("BRAIN_TEST_TAILSCALE_MS", "1000")
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{stuck}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            said.contains("tailscale status --json did not answer within 1s"),
+            "{stuck}: {said}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(6), "{stuck}");
+    }
+}
+
+/// Until the Funnel is down the port is brain's, so nothing else on this computer can take it and
+/// be served at the public address.
+#[cfg(unix)]
+#[test]
+fn the_port_is_held_until_the_funnel_is_down() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    let mut s = ts.serve(&h);
+    ts.client();
+    let hold = ts.dir.join("hold");
+    std::fs::write(&hold, "").unwrap();
+    s.signal("TERM");
+    // Asked once the client has ended, to see that the Funnel went with it.
+    let until = Instant::now() + Duration::from_secs(10);
+    while !ts.dir.join("holding").is_file() {
+        assert!(Instant::now() < until, "{}", ts.asked());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let taken = TcpListener::bind(("127.0.0.1", s.port));
+    std::fs::remove_file(&hold).unwrap();
+    assert!(taken.is_err(), "the port was let go first");
+    assert!(s.child.wait().unwrap().success());
 }
 
 /// With no client there is no Funnel, so brain says so and ends.
