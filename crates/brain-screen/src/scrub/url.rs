@@ -70,7 +70,7 @@ pub fn scrub_url(url: &str) -> String {
     let checked = !scheme.is_empty() && (userinfo.is_some() || !authority.is_empty());
     // Behind a scheme the digits after the last `:` are a port, not a value the host's name assigns.
     let named = match host.rsplit_once(':') {
-        Some((name, port)) if !scheme.is_empty() && port.parse::<u16>().is_ok() => name,
+        Some((name, port)) if checked && port.len() <= 5 && port.parse::<u16>().is_ok() => name,
         _ => host,
     };
     if (checked && !clean_host(host)) || !scan(named).is_empty() {
