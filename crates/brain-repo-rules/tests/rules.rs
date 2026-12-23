@@ -1010,17 +1010,52 @@ fn only_the_daemon_grants_a_share() {
     assert_eq!(granting(&planted).len(), 4);
 }
 
+/// The work tables, read from the migrations that make them.
+fn work_tables() -> Vec<String> {
+    let mut files = Vec::new();
+    sql_files(&root().join("crates/brain-work/migrations"), &mut files);
+    let mut tables = Vec::new();
+    for (_, text) in files {
+        let text = text.to_lowercase();
+        let words: Vec<&str> = text
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|w| !w.is_empty())
+            .collect();
+        for pair in words.windows(2) {
+            // The second is the name in `CREATE TABLE IF NOT EXISTS name`.
+            if matches!(pair[0], "table" | "exists") && pair[1].starts_with("work_") {
+                tables.push(pair[1].to_string());
+            }
+        }
+    }
+    tables
+}
+
 /// The files that write a `work_*` table, all but the one that may: a write anywhere else would
 /// skip the door's version check and its batch.
 fn writing_work(files: &[(PathBuf, String)]) -> Vec<String> {
+    let tables = work_tables();
     let writes = |text: &str| {
-        // A quote or a line's trailing backslash ends no SQL word.
-        let text = text.to_lowercase().replace(['"', '`', '\\'], " ");
-        let words: Vec<&str> = text.split_whitespace().collect();
+        // An escape in a string literal is a space in its SQL, and `{}`, `{:}` or `{:?}` stands
+        // for a name.
+        let text = text.replace("\\n", " ").replace("\\t", " ");
+        let text = text.replace("{}", "{name}").replace("{:}", "{name}");
+        let text = text.replace("{:?}", "{name}").replace('.', " . ");
+        let text = text.to_lowercase();
+        let words: Vec<&str> = text
+            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+            .filter(|w| !w.is_empty())
+            .collect();
         words.iter().enumerate().any(|(i, word)| {
-            (word.starts_with("work_") || word.contains(".work_"))
+            let mut before = &words[..i];
+            // The word before a dot is the schema of the table after it.
+            if let [head @ .., _, "."] = before {
+                before = head;
+            }
+            // `work_` alone is a name with its end filled in: `work_{}`.
+            (*word == "work_" || tables.iter().any(|t| t == word))
                 && matches!(
-                    &words[..i],
+                    before,
                     [.., "insert" | "replace", "into"]
                         | [.., "insert", "or", _, "into"]
                         | [.., "update"]
@@ -1048,6 +1083,10 @@ fn only_the_work_applier_writes_work_tables() {
     }
     assert!(files.len() > 20);
     assert_eq!(writing_work(&files), Vec::<String>::new());
+    let tables = work_tables();
+    for table in ["pools", "nodes", "edges", "moves", "clears"] {
+        assert!(tables.contains(&format!("work_{table}")), "{table}");
+    }
     let at = |path: &str, text: &str| [(PathBuf::from(path), text.to_string())];
     for planted in [
         "conn.execute(\"INSERT INTO work_nodes(id) VALUES (?1)\", [id])",
@@ -1058,6 +1097,21 @@ fn only_the_work_applier_writes_work_tables() {
         "conn.execute(\"DELETE FROM work_nodes\", [])",
         "conn.execute(\"DELETE FROM \\\n    work_clears WHERE node = ?1\", [id])",
         "conn.execute(r#\"UPDATE \"work_nodes\" SET state = 'done'\"#, [])",
+        "conn.execute(\"UPDATE [work_nodes] SET state = 'done'\", [])",
+        "conn.execute(\"UPDATE 'work_nodes' SET state = 'done'\", [])",
+        "conn.execute(r#\"UPDATE \"store\".\"work_nodes\" SET state = 'done'\"#, [])",
+        "conn.execute(\"UPDATE \\\"main\\\".\\\"work_nodes\\\" SET state = 'done'\", [])",
+        "conn.execute_batch(\"DELETE FROM notes;UPDATE work_nodes SET state = 'done'\")",
+        "conn.execute(\"UPDATE\\nwork_nodes SET state = 'done'\", [])",
+        "conn.execute(\"UPDATE\\twork_nodes SET state = 'done'\", [])",
+        "conn.execute(\"UPDATE cache.work_nodes SET state = 'done'\", [])",
+        "conn.execute(&format!(\"DELETE FROM {schema}.work_nodes\"), [])",
+        "conn.execute(&format!(\"DELETE FROM {}.work_nodes\", schema), [])",
+        "conn.execute(&format!(\"DELETE FROM {:?}.work_nodes\", schema), [])",
+        "conn.execute(&format!(\"DELETE FROM {:}.work_nodes\", schema), [])",
+        "conn.execute(\"DELETE FROM work_nodes\", []).unwrap();",
+        "let sql = \"UPDATE work_nodes\".to_owned();",
+        "conn.execute(&format!(\"DELETE FROM work_{}\", kind), [])",
     ] {
         assert_eq!(
             writing_work(&at("crates/brain-work/src/open.rs", planted)).len(),
@@ -1070,6 +1124,7 @@ fn only_the_work_applier_writes_work_tables() {
     for fine in [
         "conn.prepare(\"SELECT id FROM work_nodes WHERE owner = ?1\")",
         "conn.execute(\"UPDATE notes SET size = 0\", [])",
+        "hasher.update(work_id); fn update(work_dir: &Path) {}",
     ] {
         let read = at("crates/brain-work/src/open.rs", fine);
         assert_eq!(writing_work(&read), Vec::<String>::new(), "{fine}");
@@ -1156,6 +1211,26 @@ fn work_core_has_no_software_vocabulary() {
     );
 }
 
+/// `text` with the quotes taken off each single name, so `"id", *` is `id, *`.
+fn unquoted_names(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('"') {
+        out.push_str(before);
+        let end = after
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(after.len());
+        if end > 0 && after[end..].starts_with('"') {
+            out.push_str(&after[..end]);
+            rest = &after[end + 1..];
+        } else {
+            out.push('"');
+            rest = after;
+        }
+    }
+    out + rest
+}
+
 /// The files of `brain-work`, and any other that names its nodes, that could read what an adapter
 /// keeps in `extensions`: by the column's name, or by taking every column.
 fn reading_extensions(files: &[(PathBuf, String)]) -> Vec<String> {
@@ -1167,12 +1242,15 @@ fn reading_extensions(files: &[(PathBuf, String)]) -> Vec<String> {
         })
         .filter(|(_, text)| {
             let text = text.to_lowercase();
+            let text = text.replace("\\n", " ").replace("\\t", " ");
+            let text = unquoted_names(&text.replace("\\\"", "\""));
             let every_column = ["select", "returning"].iter().any(|list| {
                 text.split(list).skip(1).any(|rest| {
-                    // The list ends at `from`, or with its statement or string.
-                    let rest = rest.split(['"', ';']).next().unwrap_or_default();
+                    // A list ends at `from`, but one returned ends with its statement or string.
+                    let end = |c| list == &"returning" && matches!(c, '"' | ';');
+                    let rest = rest.split(end).next().unwrap_or_default();
                     rest.replace("*from", "* from")
-                        .split(|c: char| c.is_whitespace() || c == ',')
+                        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '"' | ';' | '\\'))
                         .take_while(|w| *w != "from")
                         .any(|w| w == "*" || w.ends_with(".*"))
                 })
@@ -1216,9 +1294,42 @@ fn no_core_code_reads_extensions() {
             "crates/brain/src/i.rs",
             "DELETE FROM work_nodes RETURNING id,work_nodes.*",
         ),
+        ("crates/brain/src/j.rs", "SELECT \"id\", * FROM work_nodes"),
+        (
+            "crates/brain/src/k.rs",
+            "concat!(\"SELECT *\", \" FROM work_nodes\")",
+        ),
+        (
+            "crates/brain/src/l.rs",
+            "r#\"DELETE FROM work_nodes RETURNING \"id\", *\"#",
+        ),
+        (
+            "crates/brain/src/m.rs",
+            "\"DELETE FROM work_nodes RETURNING \\\"id\\\", *\"",
+        ),
+        (
+            "crates/brain/src/n.rs",
+            "\"DELETE FROM work_nodes; SELECT *;\"",
+        ),
+        (
+            "crates/brain/src/o.rs",
+            "\"SELECT *\\\n     FROM work_nodes\"",
+        ),
+        (
+            "crates/brain/src/p.rs",
+            "\"SELECT id,\\n* FROM work_nodes\"",
+        ),
+        (
+            "crates/brain/src/q.rs",
+            "\"SELECT id,\\t* FROM work_nodes\"",
+        ),
         (
             "crates/brain/src/returns.rs",
             "\"UPDATE work_nodes SET version = 1 RETURNING id\"; at * 1000",
+        ),
+        (
+            "crates/brain/src/returns_quoted.rs",
+            "r#\"DELETE FROM work_nodes RETURNING \"id\"\"#; at * 1000",
         ),
         (
             "crates/brain-work/src/fine.rs",
@@ -1238,7 +1349,15 @@ fn no_core_code_reads_extensions() {
             "crates/brain/src/f.rs",
             "crates/brain/src/g.rs",
             "crates/brain/src/h.rs",
-            "crates/brain/src/i.rs"
+            "crates/brain/src/i.rs",
+            "crates/brain/src/j.rs",
+            "crates/brain/src/k.rs",
+            "crates/brain/src/l.rs",
+            "crates/brain/src/m.rs",
+            "crates/brain/src/n.rs",
+            "crates/brain/src/o.rs",
+            "crates/brain/src/p.rs",
+            "crates/brain/src/q.rs"
         ]
     );
 }
@@ -2195,13 +2314,13 @@ const TOLD: &[&str] = &[
     "misses",
     "slips",
     "room_shown",
+    "batches",
+    "changes",
     "work_pools",
     "work_nodes",
     "work_edges",
     "work_moves",
     "work_clears",
-    "batches",
-    "changes",
 ];
 
 /// Whether a store migration does anything but add: a statement may only create, add a column,
@@ -2370,13 +2489,13 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "misses",
         "slips",
         "room_shown",
+        "batches",
+        "changes",
         "work_pools",
         "work_nodes",
         "work_edges",
         "work_moves",
         "work_clears",
-        "batches",
-        "changes",
     ] {
         let planted = format!("UPDATE {table} SET x = 0;");
         assert!(removes_told(&planted), "{planted}");

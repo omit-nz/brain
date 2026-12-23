@@ -2,7 +2,7 @@
 //! takes back.
 
 use std::path::{Path, PathBuf};
-use std::sync::Barrier;
+use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::Duration;
 
@@ -21,11 +21,17 @@ const NOW: i64 = 1_790_000_000_000;
 struct Records {
     refuse_apply_of: Option<&'static str>,
     refuse_check: bool,
+    /// Where `handles` meets another thread, then gives it time to write.
+    meet: Option<Arc<Barrier>>,
     applied: Vec<(Batch, Change)>,
 }
 
 impl Applier for Records {
     fn handles(&self, record_kind: &str) -> bool {
+        if let Some(meet) = &self.meet {
+            meet.wait();
+            thread::sleep(Duration::from_millis(100));
+        }
         record_kind == "fixture"
     }
 
@@ -353,6 +359,13 @@ fn two_connections_racing_one_record_give_one_winner() {
 }
 
 #[test]
+fn an_empty_write_is_refused() {
+    let (_dir, _, mut conn) = fresh();
+    refused(write(&mut conn, Vec::new()));
+    assert_eq!(count(&conn, "batches"), 0);
+}
+
+#[test]
 fn write_of_another_kinds_record_is_refused() {
     let (_dir, _, mut conn) = fresh();
     let other = Change {
@@ -481,6 +494,55 @@ fn undo_is_refused_when_a_later_batch_touched_the_record() {
     // An undo is itself a later batch, so nothing is undone twice.
     let again = undo(&mut conn, &elsewhere, Writer::Person).unwrap_err();
     assert!(matches!(again, WriteError::LaterBatchTouched { .. }));
+}
+
+#[test]
+fn a_later_batch_on_another_kinds_record_of_the_same_id_does_not_refuse_undo() {
+    let (_dir, _, mut conn) = fresh();
+    let batch = write(&mut conn, vec![create("a", "one")]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO batches(id, seq, writer_kind, writer, at, label)
+         VALUES ('later', 2, 'person', '', 0, 'x');
+         INSERT INTO changes(batch, record_kind, record, verb)
+         VALUES ('later', 'other', 'a', 'add');",
+    )
+    .unwrap();
+    undo(&mut conn, &batch, Writer::Person).unwrap();
+    assert_eq!(held(&conn, "a"), None);
+}
+
+#[test]
+fn an_undo_racing_a_write_holds_the_lock() {
+    let (_dir, path, mut conn) = fresh();
+    let batch = write(&mut conn, vec![create("a", "one")]).unwrap();
+    let meet = Arc::new(Barrier::new(2));
+    let mut applier = Records {
+        meet: Some(meet.clone()),
+        ..Records::default()
+    };
+    let (undone, written) = thread::scope(|s| {
+        let writer = s.spawn(|| {
+            let mut conn = open(&path);
+            meet.wait();
+            write(&mut conn, vec![set("a", 1, "one", "two")])
+        });
+        let undone = records::undo(&mut conn, &mut applier, NOW, &batch, Writer::Person);
+        (undone, writer.join().unwrap())
+    });
+    assert!(undone.is_ok(), "{undone:?}");
+    assert!(
+        matches!(written, Err(WriteError::Stale { current: None, .. })),
+        "{written:?}"
+    );
+}
+
+#[test]
+fn undo_of_an_unknown_batch_is_refused() {
+    let (_dir, _, mut conn) = fresh();
+    let none = BatchId("none".into());
+    let why = refused(undo(&mut conn, &none, Writer::Person));
+    assert_eq!(why, "there is no batch none");
+    assert_eq!(count(&conn, "batches"), 0);
 }
 
 /// `write` stamps every batch with the same time here; the clock going back is worse.

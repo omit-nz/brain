@@ -13,7 +13,8 @@ pub trait Applier {
     /// The record as it is now, or none when there is no such record.
     fn current(&self, tx: &Transaction, record: &str) -> Result<Option<RecordState>, WriteError>;
     /// Makes `change`. A record it keeps is left one version higher, by an inverse too: a version
-    /// is never restored.
+    /// is never restored. It raises the version of no record but `change.record`: each record a
+    /// write raises needs a change of its own, or the log and an undo would miss it.
     fn apply(&mut self, tx: &Transaction, batch: &Batch, change: &Change)
     -> Result<(), WriteError>;
     /// Refuses what the batch as a whole may not leave behind; asked once, after its last change.
@@ -129,7 +130,7 @@ impl From<rusqlite::Error> for WriteError {
 }
 
 /// Writes what `changes` gives as one batch, or nothing. `changes` runs inside the write's
-/// transaction, so what it reads there cannot move before it is written.
+/// transaction, so what it reads there cannot move before it is written. An empty list is refused.
 pub fn write(
     conn: &mut Connection,
     applier: &mut dyn Applier,
@@ -140,6 +141,9 @@ pub fn write(
 ) -> Result<BatchId, WriteError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let changes = changes(&tx)?;
+    if changes.is_empty() {
+        return Err(WriteError::Refused("a write needs a change".into()));
+    }
     refuse_unhandled(applier, &changes)?;
     let batch = open_batch(&tx, now_ms, &writer, label, None)?;
     for change in &changes {
