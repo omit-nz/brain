@@ -213,12 +213,12 @@ fn a_mark_names_a_held_note_only_to_the_person() {
         ("later.md", "---\nsupersedes: old\n---\non the no-ai tag\n"),
     ]);
     let (said, _) = tool(&h, json!({}));
-    let untold = " overtaken_by=\"a note that could not be checked\" />";
-    assert!(line_of(&said, "old.md").ends_with(untold), "{said}");
+    let held = " overtaken_by=\"a newer note held from AI\" />";
+    assert!(line_of(&said, "old.md").ends_with(held), "{said}");
     assert!(!said.contains("later"), "{said}");
     let said = h.run(&["notes"]);
     assert!(
-        said.contains("a note that could not be checked") && !said.contains("later"),
+        said.contains("a newer note held from AI") && !said.contains("later"),
         "{said}"
     );
     let said = seen(&h, &[]);
@@ -253,8 +253,8 @@ fn a_newer_note_held_for_the_word_alone_lets_no_older_one_make_the_mark() {
             by_command(seen(&h, &[])),
         ]
     };
-    let untold = "a note that could not be checked";
-    assert_eq!(marks(PROSE), [untold, untold, "second.md"]);
+    let held = "a newer note held from AI";
+    assert_eq!(marks(PROSE), [held, held, "second.md"]);
     assert_eq!(marks("#no-ai"), ["first.md", "first.md", "second.md"]);
 }
 
@@ -350,6 +350,28 @@ fn a_limit_says_that_it_left_some_out() {
     assert_eq!(said.lines().count(), 4, "{said}");
     assert_eq!(said.lines().last().unwrap(), MORE);
     assert!(!h.run(&["notes", "--limit", "4"]).contains(MORE));
+}
+
+#[test]
+fn the_command_says_when_background_updating_is_not_running() {
+    let behind = "brain's background updating is not running, so notes added or changed since the \
+                  last index may be missing or out of date here.\n";
+    let h = kept();
+    let said = |args: &[&str]| {
+        let out = h.brain().arg("notes").args(args).output().unwrap();
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert_eq!(said(&[]), behind);
+    let garden = said(&["--folder", "garden"]);
+    assert!(garden.starts_with(behind), "{garden}");
+    assert!(garden.contains("no folder garden"), "{garden}");
+    let never = said(&["--month", "never"]);
+    assert!(!never.contains("updating"), "no index was asked: {never}");
+    let daemon = crate::daemon::Daemon::start_with(&h, &[]);
+    daemon.wait_for_passes(1);
+    assert_eq!(said(&[]), "");
+    let garden = said(&["--folder", "garden"]);
+    assert!(!garden.contains("updating"), "{garden}");
 }
 
 #[test]
@@ -1066,6 +1088,22 @@ fn an_evicted_note_is_left_out_and_said_to_be_unchecked() {
     assert!(said.contains("path=\"studio/glaze.md\""), "{said}");
     assert!(!said.contains("clay"), "{said}");
     assert_eq!(said.lines().last(), Some(UNCHECKED), "{said}");
+}
+
+/// Only Windows lets a program mark a file as a sync service that evicts it does.
+#[cfg(windows)]
+#[test]
+fn a_file_marked_offline_is_left_out_and_said_to_be_unchecked() {
+    let h = kept();
+    let folder = ["notes", "--folder", "studio-old"];
+    assert!(h.run(&folder).contains("wheel.md"));
+    let set = std::process::Command::new("attrib")
+        .arg("+O")
+        .arg(h.vault.path().join("studio-old/wheel.md"))
+        .status()
+        .unwrap();
+    assert!(set.success());
+    assert_eq!(h.run(&folder).trim_end(), UNCHECKED);
 }
 
 #[test]

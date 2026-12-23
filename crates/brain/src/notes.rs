@@ -41,6 +41,9 @@ const HOLDS: &str = "no-ai";
 /// What stands in a mark for the name of a note that may be held.
 const UNTOLD: &str = "a note that could not be checked";
 
+/// What stands in its place for one that is held for the word alone.
+const UNNAMED: &str = "a newer note held from AI";
+
 const DEFAULT_LIMIT: u32 = 20;
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
@@ -111,7 +114,8 @@ pub struct Line {
     pub note: Listed,
     /// Whether it is held from any model or program, so the person sees it marked.
     pub held: bool,
-    /// What stands for the note that corrects or supersedes this one: its path, or `UNTOLD`.
+    /// What stands for the note that corrects or supersedes this one: its path, `UNTOLD` or
+    /// `UNNAMED`.
     pub overtaken_by: Option<String>,
 }
 
@@ -328,8 +332,8 @@ fn pick_asked<T>(
 }
 
 /// What marks a note that the notes of `by`, newest first, correct or supersede: the newest, or
-/// `UNTOLD` when that one may yet be held, or is for the word alone, since an older one named in its
-/// place would read as current. One that is there no more overtakes nothing, and one whose tags
+/// `UNTOLD` when that one may yet be held, or `UNNAMED` when it is for the word alone, since an
+/// older one named in its place would read as current. One that is there no more overtakes nothing, and one whose tags
 /// hold it from the reader is not spoken of, so both are passed over.
 fn mark<'a>(
     by: impl Iterator<Item = &'a Listed>,
@@ -339,7 +343,8 @@ fn mark<'a>(
         match judge(by)? {
             Seen::Named | Seen::Marked => return Ok(Some(by.path.clone())),
             Seen::Held | Seen::Tagged | Seen::Gone => {}
-            Seen::Worded | Seen::Edited | Seen::Unchecked => return Ok(Some(UNTOLD.to_owned())),
+            Seen::Worded => return Ok(Some(UNNAMED.to_owned())),
+            Seen::Edited | Seen::Unchecked => return Ok(Some(UNTOLD.to_owned())),
         }
     }
     Ok(None)

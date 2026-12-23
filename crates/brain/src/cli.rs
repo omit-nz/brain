@@ -2082,7 +2082,17 @@ fn list_notes(
     let vault = Vault::open(&config.vault)?;
     let index = reader(dirs, &config, asking)?;
     let reader = notes::Reader::at_the_command(asking);
-    let page = notes::list(&index, &vault, clock.today(), ask, reader)?;
+    let page = notes::list(&index, &vault, clock.today(), ask, reader);
+    // A folder that holds nothing may hold notes that wait for an index pass. What is asked wrongly
+    // waits for nothing.
+    let answered = match &page {
+        Ok(_) => true,
+        Err(e) => e.is::<notes::NoFolder>(),
+    };
+    if answered && !daemon::running(dirs) {
+        eprintln!("{}", daemon::BEHIND);
+    }
+    let page = page?;
     for notes::Line {
         note: n,
         held,
