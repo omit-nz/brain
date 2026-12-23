@@ -2,7 +2,7 @@
 """The release gate over search: asks every case of the last release and of the candidate, each over
 its own copy of one vault and its index, and exits 1 when the release is blocked.
 
-    scripts/eval-search.py <cases.jsonl> --candidate target/release/brain --last 0.2.5
+    scripts/eval-search.py <cases.jsonl> --vault <vault> --candidate target/release/brain --last 0.2.5
 
 With --check-ranking-parity it also compares, in memory, what each release ranked for every measured
 case: the path, score, overtaken_by and older_than of each hit and close note, whether the reply was
@@ -301,7 +301,7 @@ def main():
     args.add_argument("cases", type=pathlib.Path)
     args.add_argument("--candidate", required=True, help="the binary to be released")
     args.add_argument("--last", required=True, help="the last release's version, or its binary")
-    args.add_argument("--vault", type=pathlib.Path, default=HOME / "omit-brain")
+    args.add_argument("--vault", type=pathlib.Path, required=True)
     args.add_argument("--data", type=pathlib.Path, default=data)
     args.add_argument("--check-ranking-parity", action="store_true",
                       help="also block on any difference in what the two releases ranked")
