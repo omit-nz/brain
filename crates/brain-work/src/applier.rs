@@ -69,14 +69,10 @@ pub(crate) fn move_to(node: &mut Value, state: &str) {
         node["blocker_ref"] = "".into();
         node["follow_up_at"] = Value::Null;
     }
-    if !may_wait(node) {
+    // An answer can close a node from these two alone.
+    if state != "locked" && state != "active" {
         node["waits_on"] = Value::Null;
     }
-}
-
-/// Whether `node` is in a state an answer can close it from.
-fn may_wait(node: &Value) -> bool {
-    node["state"] == "locked" || node["state"] == "active"
 }
 
 /// The edges of `node` that `than` does not have.
@@ -202,7 +198,7 @@ impl Applier for WorkApplier {
         }
 
         // What hangs off the node goes before the node can.
-        if !may_wait(&after) || after["waits_on"].is_null() {
+        if after["waits_on"].is_null() {
             tx.execute("DELETE FROM work_clears WHERE node = ?1", [id])?;
         }
         for edge in edges_beyond(&before, &after) {
@@ -404,4 +400,49 @@ pub fn set_follow_up_post(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use brain_index::db::{self, Durability};
+
+    use super::*;
+    use crate::BRAIN_WORK_MIGRATIONS;
+
+    /// The door compares versions before it calls `apply`, so only a direct call reaches these.
+    #[test]
+    fn apply_from_an_old_version_is_stale_and_writes_nothing() {
+        let data = tempfile::tempdir().unwrap();
+        let brain = data.path().join("brain.db");
+        let mut conn = db::open(&brain, BRAIN_WORK_MIGRATIONS, Durability::Full).unwrap();
+        conn.execute(
+            "INSERT INTO work_nodes(id, title, version, created_at) VALUES ('n', 'a node', 1, 1)",
+            [],
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        let now = read(&tx, "n").unwrap().unwrap();
+        let batch = Batch {
+            id: BatchId("b".into()),
+            undoes: None,
+        };
+        for after in [Some(now.body.clone()), None] {
+            let change = Change {
+                record_kind: KIND.into(),
+                record: "n".into(),
+                verb: "edit".into(),
+                expect_version: Some(0),
+                before: Some(now.body.clone()),
+                after,
+            };
+            let mut applier = WorkApplier::default();
+            let done = applier.apply(&tx, &batch, &change);
+            let Err(WriteError::Stale { record, current }) = done else {
+                panic!("{:?}: {done:?}", change.after);
+            };
+            assert_eq!((record.as_str(), current.as_ref()), ("n", Some(&now)));
+            assert_eq!(read(&tx, "n").unwrap().as_ref(), Some(&now));
+            assert_eq!(applier.left, []);
+        }
+    }
 }

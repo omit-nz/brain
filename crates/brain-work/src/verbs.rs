@@ -1,5 +1,6 @@
 //! What a caller may do to the graph. Each verb is one write through the door, against the
-//! version of the node its caller read, and can be undone as one.
+//! version of the node its caller read, and can be undone as one. The words a caller gives are
+//! stored trimmed.
 
 use brain_index::records::{self, BatchId, Change, RecordState, WriteError, Writer};
 use rusqlite::{Connection, Transaction};
@@ -62,6 +63,10 @@ pub fn add(
     due: Option<i64>,
     claim: Claim,
 ) -> Result<Outcome, WriteError> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(WriteError::Refused("a node has a title".into()));
+    }
     let mut node = json!({
         "title": title,
         "tier": tier.unwrap_or("brief"),
@@ -161,6 +166,10 @@ pub fn block(
             "a follow-up is set for a time still to come".into(),
         ));
     }
+    let on = Blocker {
+        by: on.by.trim(),
+        ..on
+    };
     let by_node = NODE_CLASSES.contains(&on.class);
     let applier = WorkApplier {
         other: by_node.then(|| on.by.to_string()),
@@ -238,6 +247,12 @@ pub fn wait_for(
     room: &str,
     author: &str,
 ) -> Result<Outcome, WriteError> {
+    let (room, author) = (room.trim(), author.trim());
+    if room.is_empty() || author.is_empty() {
+        return Err(WriteError::Refused(
+            "a node waits on a room and an author".into(),
+        ));
+    }
     set(conn, writer, now_ms, "await", id, expect_version, |node| {
         node["waits_on"] = json!({"room": room, "author": author, "since": now_ms / 1000});
     })
@@ -359,10 +374,10 @@ pub fn undo(
 impl Claim<'_> {
     fn put(&self, node: &mut Value) {
         if let Some(owner) = self.owner {
-            node["owner"] = owner.into();
+            node["owner"] = owner.trim().into();
         }
         if let Some(target) = self.target {
-            node["target"] = target.into();
+            node["target"] = target.trim().into();
         }
         if let Some(date) = self.target_date {
             node["target_date"] = date.into();

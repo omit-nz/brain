@@ -106,7 +106,7 @@ impl Graph {
 
     fn wait(&mut self, id: &str) -> Written {
         let version = self.version(id);
-        verbs::wait_for(self.conn(), me(), NOW, id, version, "bakery", "robin")
+        verbs::wait_for(self.conn(), me(), NOW, id, version, "bakery", "noor")
     }
 
     fn done(&mut self, id: &str) -> Written {
@@ -262,7 +262,7 @@ fn me() -> Writer {
     Writer::Agent(Some("s1".into()))
 }
 
-/// Sam's step blocked on Robin's decision, and the block.
+/// Sam's step blocked on Noor's decision, and the block.
 fn blocked_on_a_decision(g: &mut Graph) -> (String, String, Outcome) {
     let step = g.node_in("active");
     let decision = g.node_in("locked");
@@ -292,7 +292,7 @@ fn stale_version_write_is_refused_with_current_row() {
         verbs::start(c, me(), NOW, &id, read, KEPT),
         verbs::block(c, me(), NOW, &id, read, on, ASK_AGAIN),
         verbs::unblock(c, me(), NOW, &id, read),
-        verbs::wait_for(c, me(), NOW, &id, read, "bakery", "robin"),
+        verbs::wait_for(c, me(), NOW, &id, read, "bakery", "noor"),
         verbs::done(c, me(), NOW, &id, read, HAND),
         verbs::drop_node(c, me(), NOW, &id, read),
         verbs::link(c, me(), NOW, &id, read, "blocks", "nobody"),
@@ -339,14 +339,14 @@ fn start_from_locked_goes_to_active() {
         &id,
         version,
         Claim {
-            owner: Some("robin"),
+            owner: Some("noor"),
             ..KEPT
         },
     )
     .unwrap();
     assert_eq!(started.version, Some(version + 1));
     assert_eq!(g.moves(&id), ["queued locked", "locked active"]);
-    assert_eq!(g.text(&id, "owner").as_deref(), Some("robin"));
+    assert_eq!(g.text(&id, "owner").as_deref(), Some("noor"));
     assert_eq!(g.text(&id, "target").as_deref(), WHOLE.target);
 }
 
@@ -372,6 +372,19 @@ fn start_behind_an_open_blocker_is_refused() {
     g.lock(&far).unwrap();
     g.done(&far).unwrap();
     g.start(&step).unwrap();
+}
+
+#[test]
+fn a_part_of_a_blocker_does_not_hold_back_a_start() {
+    let mut g = graph();
+    let part = g.add("draw the cover");
+    let x = g.add("choose the paper");
+    let step = g.add("print the menu");
+    g.link(&part, "serves", &x).unwrap();
+    g.link(&x, "blocks", &step).unwrap();
+    g.drop(&x).unwrap();
+    g.start(&step).unwrap();
+    assert_eq!(g.state(&step), "active");
 }
 
 #[test]
@@ -1055,6 +1068,80 @@ fn add_stores_tier_due_and_claim_fields() {
 }
 
 #[test]
+fn what_a_verb_stores_is_trimmed() {
+    let mut g = graph();
+    let claim = Claim {
+        owner: Some(" sam\t"),
+        target: Some("\n the bakery menu "),
+        ..WHOLE
+    };
+    let id = verbs::add(g.conn(), me(), NOW, " print the menu\n", None, None, claim)
+        .unwrap()
+        .node;
+    assert_eq!(g.text(&id, "title").as_deref(), Some("print the menu"));
+    assert_eq!(g.text(&id, "owner").as_deref(), Some("sam"));
+    assert_eq!(g.text(&id, "target").as_deref(), WHOLE.target);
+    g.start(&id).unwrap();
+    let version = g.version(&id);
+    verbs::wait_for(g.conn(), me(), NOW, &id, version, " bakery ", "noor\n").unwrap();
+    assert_eq!(g.waits(&id), ["bakery noor 1800000000"]);
+    g.block(&id, "tooling_access", " no key to the oven\n")
+        .unwrap();
+    assert_eq!(
+        g.text(&id, "blocker_ref").as_deref(),
+        Some("no key to the oven")
+    );
+}
+
+/// Text that is there and says nothing. The tables' own checks do not know the last for a space.
+const BLANK: [&str; 4] = ["", "  ", " \t\r\n", "\u{a0}"];
+
+#[test]
+fn a_blank_title_is_refused() {
+    let mut g = graph();
+    for blank in BLANK {
+        let said = g.refuses(|g| verbs::add(g.conn(), me(), NOW, blank, None, None, WHOLE));
+        assert!(said.contains("title"), "{blank:?}: {said}");
+    }
+}
+
+#[test]
+fn a_blank_owner_or_target_claims_nothing() {
+    let mut g = graph();
+    let id = g.add("print the menu");
+    let version = g.version(&id);
+    for blank in BLANK {
+        for claim in [
+            Claim {
+                owner: Some(blank),
+                ..KEPT
+            },
+            Claim {
+                target: Some(blank),
+                ..KEPT
+            },
+        ] {
+            let said = g.refuses(|g| verbs::lock(g.conn(), me(), NOW, &id, version, claim));
+            assert!(said.contains("an owner, a target"), "{blank:?}: {said}");
+        }
+    }
+}
+
+#[test]
+fn a_wait_on_a_blank_room_or_author_is_refused() {
+    let mut g = graph();
+    let id = g.node_in("locked");
+    let version = g.version(&id);
+    for blank in BLANK {
+        for (room, author) in [("bakery", blank), (blank, "noor")] {
+            let said =
+                g.refuses(|g| verbs::wait_for(g.conn(), me(), NOW, &id, version, room, author));
+            assert!(said.contains("a room and an author"), "{blank:?}: {said}");
+        }
+    }
+}
+
+#[test]
 fn undo_of_add_removes_the_node() {
     let mut g = graph();
     let added = verbs::add(g.conn(), me(), NOW, "print the menu", None, None, WHOLE).unwrap();
@@ -1073,13 +1160,37 @@ fn undo_of_add_removes_the_node() {
 }
 
 #[test]
+fn undo_of_another_kinds_batch_is_refused() {
+    let mut g = graph();
+    let id = g.add("print the menu");
+    let locked = g.lock(&id).unwrap();
+    // Its change is one this crate could take back, but for its kind.
+    let c = g.conn();
+    c.execute(
+        "INSERT INTO batches(id, seq, writer_kind, writer, at, label)
+         SELECT 'theirs', max(seq) + 1, 'person', '', 1, 'lock' FROM batches",
+        [],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO changes(batch, record_kind, record, verb, before, after)
+         SELECT 'theirs', 'other', record, verb, before, after FROM changes WHERE batch = ?1",
+        [&locked.batch.0],
+    )
+    .unwrap();
+    let theirs = BatchId("theirs".into());
+    let said = g.refuses(|g| verbs::undo(g.conn(), Writer::Person, NOW, &theirs));
+    assert!(said.contains("other record"), "{said}");
+}
+
+#[test]
 fn undo_restores_node_and_removes_its_move() {
     type Verb = fn(&mut Graph, &str) -> Written;
     let verbs: [(&str, Verb); 8] = [
         ("queued", |g, id| {
             let version = g.version(id);
             let claim = Claim {
-                owner: Some("robin"),
+                owner: Some("noor"),
                 ..KEPT
             };
             verbs::lock(g.conn(), me(), NOW, id, version, claim)
@@ -1189,7 +1300,7 @@ fn await_stores_since_in_whole_seconds() {
     let mut g = graph();
     let id = g.node_in("locked");
     g.wait(&id).unwrap();
-    assert_eq!(g.waits(&id), ["bakery robin 1800000000"]);
+    assert_eq!(g.waits(&id), ["bakery noor 1800000000"]);
     assert_eq!(verbs::answer_line(&id), format!("answered work:{id}"));
 }
 
@@ -1217,7 +1328,7 @@ fn second_await_on_a_node_is_refused() {
     let version = g.version(&id);
     let said = g.refuses(|g| verbs::wait_for(g.conn(), me(), NOW, &id, version, "ovens", "alex"));
     assert!(said.contains("already"), "{said}");
-    assert_eq!(g.waits(&id), ["bakery robin 1800000000"]);
+    assert_eq!(g.waits(&id), ["bakery noor 1800000000"]);
 }
 
 #[test]
@@ -1257,7 +1368,7 @@ fn every_move_out_of_locked_or_active_removes_the_clears_row() {
     let locked = g.lock(&id).unwrap();
     g.conn()
         .execute(
-            "INSERT INTO work_clears(node, room, author, since) VALUES (?1, 'bakery', 'robin', 1)",
+            "INSERT INTO work_clears(node, room, author, since) VALUES (?1, 'bakery', 'noor', 1)",
             [&id],
         )
         .unwrap();
