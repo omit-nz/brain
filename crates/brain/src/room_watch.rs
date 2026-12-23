@@ -1150,7 +1150,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let vault = Vault::open(dir.path()).unwrap();
         let data = tempfile::tempdir().unwrap();
-        fs::create_dir_all(dir.path().join("rooms/r")).unwrap();
+        create_dir_private(&dir.path().join("rooms/r")).unwrap();
         for (n, author, more, body) in [
             (1, "ana", "", "one".to_string()),
             (2, "ana", "", "x".repeat(1_000)),
@@ -1160,12 +1160,11 @@ mod tests {
                 "---\nid: p{n}\nauthor: {author}\nposted: 2026-11-26T12:0{n}:00Z\ntitle: t\n{more}---\n{body}\n"
             );
             let at = format!("rooms/r/20261126T120{n}00Z-t.md");
-            fs::write(dir.path().join(at), post).unwrap();
+            write_atomic(dir.path(), Path::new(&at), post.as_bytes(), Privacy::Normal).unwrap();
         }
         let said = |reader: &str, max_bytes: usize| {
-            let mark = data.path().join(room::reader_file("r", reader, "watch"));
-            fs::create_dir_all(mark.parent().unwrap()).unwrap();
-            fs::write(mark, "m").unwrap();
+            let mark = room::reader_file("r", reader, "watch");
+            write_atomic(data.path(), &mark, b"m", Privacy::Private).unwrap();
             let follow = crate::push::Follow::Room {
                 room: "r".into(),
                 reader: reader.into(),
