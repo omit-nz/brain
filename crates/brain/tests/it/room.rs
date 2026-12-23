@@ -1855,6 +1855,23 @@ fn a_post_and_its_replacement_new_together_are_marked_as_read_marks_them() {
     let mark = format!(" title=\"plan one\" overtaken_by=\"{b}\">plan one</post>");
     assert!(text.contains(&mark), "{text}");
     assert_eq!(text.matches("overtaken_by").count(), 1, "{text}");
+    let (text, err) = m.text(
+        "room_join",
+        serde_json::json!({"room": "squads", "as": "dee"}),
+    );
+    assert!(!err, "{text}");
+    assert!(text.contains(&mark), "{text}");
+    assert_eq!(text.matches("overtaken_by").count(), 1, "{text}");
+    let watch = h
+        .brain()
+        .args(["--now", T1, "room", "watch", "--once", "--as", "eli"])
+        .timeout(std::time::Duration::from_secs(20))
+        .output()
+        .unwrap();
+    assert!(watch.status.success(), "{watch:?}");
+    let heard = String::from_utf8_lossy(&watch.stdout);
+    assert!(heard.contains(&mark), "{heard}");
+    assert_eq!(heard.matches("overtaken_by").count(), 1, "{heard}");
     // Shown the first post before there was a second, a reader is given the second unmarked.
     let later = room(&h, T1, &["new", "--as", "early"]);
     assert!(

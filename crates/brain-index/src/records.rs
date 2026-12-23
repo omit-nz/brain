@@ -78,6 +78,7 @@ pub struct Change {
     /// The version the change was made from; none only for a create.
     pub expect_version: Option<i64>,
     pub before: Option<String>,
+    /// The record as the change leaves it; none only when the change removes the record.
     pub after: Option<String>,
 }
 
