@@ -1,29 +1,23 @@
-//! What the commands do when the system's service tool refuses a call, on each system.
+//! What the commands do when the system's service tool refuses a call.
 
 use brain_platform::service::Item;
 
 use super::items::{item_file, register};
 use super::{Setup, newer_release, update_from};
 
-/// The call each system starts, restarts and removes an item with.
+/// The call macOS and Linux each start, restart and remove an item with.
 const START: &str = if cfg!(target_os = "macos") {
     "bootstrap"
-} else if cfg!(windows) {
-    "/create"
 } else {
     "enable"
 };
 const RESTART: &str = if cfg!(target_os = "macos") {
     "kickstart"
-} else if cfg!(windows) {
-    "/run"
 } else {
     "restart"
 };
 const REMOVE: &str = if cfg!(target_os = "macos") {
     "bootout"
-} else if cfg!(windows) {
-    "/delete"
 } else {
     "disable"
 };
@@ -68,5 +62,6 @@ fn a_refused_restart_is_said_and_the_update_stands() {
     assert!(said.contains("daemon did not restart"), "{said}");
     assert!(said.contains("refused"), "{said}");
     assert!(said.contains("`brain start` tries again"), "{said}");
-    assert!(!said.contains("restarted the daemon"), "{said}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("restarted the daemon"), "{stdout}");
 }

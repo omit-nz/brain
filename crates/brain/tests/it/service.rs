@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
 use brain_platform::service::Item;
 
 use super::Home;
@@ -11,25 +12,22 @@ use super::Home;
 use super::update::archive_of;
 use super::update::{archive, key, public};
 
+#[cfg(unix)]
 mod items;
+#[cfg(unix)]
 mod refused;
-#[cfg(windows)]
-mod start;
-mod swap;
+#[cfg(unix)]
 use items::{loaded_call, restart_call};
 
 /// The variable that names this system's stub.
 pub(crate) const TOOL: &str = if cfg!(target_os = "macos") {
     "BRAIN_LAUNCHCTL"
-} else if cfg!(windows) {
-    "BRAIN_SCHTASKS"
 } else {
     "BRAIN_SYSTEMCTL"
 };
 
-/// A stub in its own folder: appends each call's arguments as one line to `calls`. The unix one
-/// answers `print` as loaded until a `bootout` with no `bootstrap` after it, the Windows one says a
-/// task runs from its `/run` to its `/end`.
+/// A stub in its own folder: appends each call's arguments as one line to `calls`, and answers
+/// `print` as loaded until a `bootout` with no `bootstrap` after it.
 pub(crate) struct Stub {
     dir: tempfile::TempDir,
 }
@@ -37,18 +35,7 @@ pub(crate) struct Stub {
 impl Stub {
     pub(crate) fn new() -> Stub {
         let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join(Stub::NAME);
-        #[cfg(windows)]
-        fs::write(
-            &script,
-            "@cd /d \"%~dp0\"\r\n@>>calls echo %*\r\n\
-             @if \"%1\"==\"/run\" echo x>\"up %~3\"\r\n\
-             @if \"%1\"==\"/end\" del \"up %~3\" 2>nul\r\n\
-             @if \"%1\"==\"/state\" if exist \"up %~3\" echo 4\r\n\
-             @exit /b 0\r\n",
-        )
-        .unwrap();
-        #[cfg(unix)]
+        let script = dir.path().join("stub");
         fs::write(
             &script,
             format!(
@@ -71,21 +58,19 @@ impl Stub {
     }
 
     /// Has every call that holds `verb` refused from now on.
+    #[cfg(unix)]
     fn refuse(&self, verb: &str) {
         let script = fs::read_to_string(self.path()).unwrap();
-        let script = if cfg!(windows) {
-            format!("@if \"%1\"==\"{verb}\" (echo refused>&2& exit /b 5)\r\n{script}")
-        } else {
-            let refused = format!("case \"$*\" in *{verb}*) echo refused >&2; exit 5 ;; esac");
-            script.replacen('\n', &format!("\n{refused}\n"), 1)
-        };
-        fs::write(self.path(), script).unwrap();
+        let refused = format!("case \"$*\" in *{verb}*) echo refused >&2; exit 5 ;; esac");
+        fs::write(
+            self.path(),
+            script.replacen('\n', &format!("\n{refused}\n"), 1),
+        )
+        .unwrap();
     }
 
-    const NAME: &str = if cfg!(windows) { "stub.cmd" } else { "stub" };
-
     pub(crate) fn path(&self) -> PathBuf {
-        self.dir.path().join(Stub::NAME)
+        self.dir.path().join("stub")
     }
 
     pub(crate) fn calls(&self) -> Vec<String> {
@@ -95,18 +80,6 @@ impl Stub {
             .map(str::to_string)
             .collect()
     }
-}
-
-/// `echo 2>>calls` would send errors to `calls`, not the digit.
-#[cfg(windows)]
-#[test]
-fn a_call_that_ends_in_a_digit_is_recorded() {
-    let stub = Stub::new();
-    std::process::Command::new(stub.path())
-        .args(["/x", "2"])
-        .status()
-        .unwrap();
-    assert_eq!(stub.calls(), ["/x 2"]);
 }
 
 /// A brain home with a fake HOME, an install in `bin/brain-current`, a vault and an index.
@@ -135,8 +108,6 @@ impl Setup {
         self.h
             .brain()
             .env("HOME", self.user.path())
-            // The home folder Windows reads.
-            .env("USERPROFILE", self.user.path())
             .env(TOOL, self.stub.path())
             .args(args)
             .output()
@@ -318,6 +289,7 @@ fn a_scratch_brain_leaves_the_persons_login_item_alone() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_brain_replaces_and_stops_its_own_login_item() {
     let s = Setup::new(true);
@@ -445,6 +417,52 @@ fn a_refused_bootstrap_says_where_to_run_it_from() {
     assert!(said.contains("new Terminal window"), "{said}");
 }
 
+/// Each names what is run on its own system.
+#[test]
+fn how_to_install_names_this_systems_installer() {
+    let installer = if cfg!(target_os = "macos") {
+        "brain.pkg"
+    } else if cfg!(windows) {
+        "scripts/install.ps1"
+    } else {
+        "scripts/install.sh"
+    };
+    let said = brain_platform::service::HOW_TO_INSTALL;
+    assert!(said.ends_with(installer), "{said}");
+}
+
+/// Windows has no login item yet: each command that would use one says so.
+#[cfg(windows)]
+#[test]
+fn start_and_stop_on_windows_say_so() {
+    let s = Setup::new(true);
+    s.h.init();
+    for command in ["start", "stop"] {
+        let out = s.brain(&[command]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{command}: {said}");
+        assert!(said.contains("macOS and Linux only"), "{said}");
+    }
+    assert!(s.stub.calls().is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn an_update_on_windows_restarts_nothing_and_succeeds() {
+    let s = Setup::new(true);
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_release(releases.path());
+    let out = update_from(&s, releases.path(), &hex);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("9.9.9 installed"), "{stdout}");
+    assert!(!stdout.contains("restarted"), "{stdout}");
+}
+
 /// A newer release, signed with a test key the debug build is told to trust.
 fn newer_release(dir: &Path) -> String {
     let k = key(7);
@@ -538,7 +556,6 @@ fn plugin_refresh_writes_only_a_plugin_that_was_there() {
 fn update_from(s: &Setup, releases: &Path, hex: &str) -> std::process::Output {
     s.h.brain()
         .env("HOME", s.user.path())
-        .env("USERPROFILE", s.user.path())
         .env(TOOL, s.stub.path())
         .env("BRAIN_TEST_RELEASE_KEY", hex)
         .args(["update", "--from-dir", releases.to_str().unwrap()])
@@ -556,8 +573,7 @@ fn an_update_in_a_home_with_no_login_item_restarts_no_daemon() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{stdout}");
     assert!(stdout.contains("9.9.9 installed"), "{stdout}");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!stderr.contains("restarted the daemon"), "{stderr}");
+    assert!(!stdout.contains("restarted the daemon"), "{stdout}");
     assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
 }
 
@@ -570,10 +586,13 @@ fn update_restarts_a_loaded_daemon() {
     let hex = newer_release(releases.path());
     let out = update_from(&s, releases.path(), &hex);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{stderr}");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(stdout.contains("9.9.9 installed"), "{stdout}");
-    assert!(stderr.contains("restarted the daemon"), "{stderr}");
+    assert!(stdout.contains("restarted the daemon"), "{stdout}");
     let uid = uid();
     assert_eq!(
         s.stub.calls(),
@@ -610,6 +629,7 @@ fn an_unsigned_local_release_is_refused() {
     assert!(s.stub.calls().is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn init_starts_the_daemon_when_installed() {
     let s = Setup::new(true);
@@ -667,6 +687,7 @@ fn init_from_a_build_outside_the_install_starts_nothing() {
 }
 
 /// The installed brain, so that `init` and `setup` run as they do for a person.
+#[cfg(unix)]
 fn installed(s: &Setup, args: &[&str]) -> String {
     let exe =
         s.h.home
@@ -692,6 +713,7 @@ fn installed(s: &Setup, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+#[cfg(unix)]
 #[test]
 fn setup_starts_the_daemon_on_a_new_brain_and_restarts_a_running_one() {
     let s = Setup::new(true);

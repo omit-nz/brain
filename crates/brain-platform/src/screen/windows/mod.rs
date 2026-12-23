@@ -2,7 +2,7 @@
 //! a password box or web content in it from UI Automation, idle from the last input and lock
 //! from the session. Every read that fails answers so the window is gated.
 
-pub(crate) mod front;
+mod front;
 mod input;
 #[cfg(test)]
 mod tests;

@@ -164,8 +164,7 @@ pub fn check(source: impl Source, version: &str) -> anyhow::Result<Option<String
         keys: Vec::new(),
         code: None,
     };
-    let newer =
-        configure(source, &nothing, Path::new("."), version, || ())?.is_update_available()?;
+    let newer = configure(source, &nothing, Path::new("."), version)?.is_update_available()?;
     Ok(newer.map(|r| r.version().to_string()))
 }
 
@@ -175,26 +174,23 @@ pub fn newer<S: Source>(
     trust: &Trust,
     current: &Path,
     version: &str,
-    before: impl Fn() + Send + Sync + 'static,
 ) -> anyhow::Result<Option<String>> {
     // A build that can check nothing says so before it asks anyone anything.
     require(&trust.keys)?;
     if check(source(), version)?.is_none() {
         return Ok(None);
     }
-    let v = run(source(), trust, current, version, before)?;
+    let v = run(source(), trust, current, version)?;
     Ok((v != version).then_some(v))
 }
 
 /// Installs the release `check` names over `current`, the install's `brain-current`
-/// folder, once it meets `trust`. Returns the version now installed. `before` runs just ahead of
-/// the swap, with every check passed.
+/// folder, once it meets `trust`. Returns the version now installed.
 pub fn run(
     source: impl Source,
     trust: &Trust,
     current: &Path,
     version: &str,
-    before: impl Fn() + Send + Sync + 'static,
 ) -> anyhow::Result<String> {
     require(&trust.keys)?;
     let install = current
@@ -211,7 +207,7 @@ pub fn run(
     };
     // Said once the lock is held, so a wait is never called a download.
     eprintln!("Downloading the newer release and checking it...");
-    let status = configure(source, trust, current, version, before)?.update()?;
+    let status = configure(source, trust, current, version)?.update()?;
     Ok(status.version().to_string())
 }
 
@@ -252,21 +248,14 @@ fn configure(
     trust: &Trust,
     current: &Path,
     version: &str,
-    before: impl Fn() + Send + Sync + 'static,
 ) -> anyhow::Result<self_update::backends::custom::Update> {
     let mut b = self_update::backends::custom::Update::configure();
     if let Some(client) = source.client() {
         b.http_client(client);
     }
-    let code = trust.code.clone();
-    // The last step before the swap, after the archive's signature is checked.
-    b.verify_binary(move |release| {
-        if let Some(code) = &code {
-            meets(release, code)?;
-        }
-        before();
-        Ok(())
-    });
+    if let Some(code) = trust.code.clone() {
+        b.verify_binary(move |release| meets(release, &code));
+    }
     b.timeout(source.timeout());
     Ok(b.source(Offered {
         source,

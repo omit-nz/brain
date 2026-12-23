@@ -484,23 +484,22 @@ fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Optio
         return None;
     }
     let version = env!("CARGO_PKG_VERSION");
-    let trust = update::release_trust();
-    // The daemon replaces itself; the tray is another process, running the old release.
-    let (before, ended) = login::end_for_update(&[Item::Tray]);
     let installed = match from_dir {
         Some(dir) => {
             let source = || update::LocalDir(dir.to_path_buf());
-            update::newer(source, &trust, &current, version, before)
+            update::newer(source, &update::release_trust(), &current, version)
         }
-        None => update::newer(|| update::GitHub, &trust, &current, version, before),
+        None => update::newer(
+            || update::GitHub,
+            &update::release_trust(),
+            &current,
+            version,
+        ),
     };
-    let ended: Vec<Item> = ended.try_iter().collect();
-    let again: &[Item] = if matches!(installed, Ok(Some(_))) {
-        &[Item::Tray]
-    } else {
-        &ended
-    };
-    login::restart_after_update(again, &ended);
+    // The daemon replaces itself; the tray is another process, still running the old release.
+    if matches!(installed, Ok(Some(_))) {
+        login::restart_after_update(&[Item::Tray]);
+    }
     installed
         .map_err(|e| {
             eprintln!("{}", terminal(&format!("update failed: {e:#}")));

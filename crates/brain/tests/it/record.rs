@@ -16,9 +16,14 @@ const ID: &str = "0195f2e0-0000-7000-8000-0000000000c1";
 /// What every reply that finds no daemon ends with: the offer where brain can start one, and the
 /// command for a person who asks where it cannot.
 pub(crate) fn stopped_tail() -> &'static str {
-    "Do not start it yourself, and give no command. Ask the person once, in plain words, \
-     whether brain should turn it back on: on their yes call turn_updating_on with agreed \
-     true, on their no call it with agreed false, and do not ask again."
+    if brain_platform::service::SUPPORTED {
+        "Do not start it yourself, and give no command. Ask the person once, in plain words, \
+         whether brain should turn it back on: on their yes call turn_updating_on with agreed \
+         true, on their no call it with agreed false, and do not ask again."
+    } else {
+        "Do not start it yourself, and give no command unless the person asks how to turn it \
+         back on; then they can run brain daemon in a terminal."
+    }
 }
 
 /// A home as a release before the store left it: notes, and an `index.db` that holds their ids.
@@ -107,7 +112,12 @@ fn with_no_writer_running_brain_says_how_to_update() {
     }
     let out = h.run(&["search", "x"]);
     assert!(out.contains("run `brain index`"), "{out}");
-    assert!(out.contains("`brain start`"), "{out}");
+    // `brain start` is offered only where it runs.
+    assert_eq!(
+        out.contains("brain start"),
+        brain_platform::service::SUPPORTED,
+        "{out}"
+    );
     // A writer at work is waited for, not started again.
     let _writer = brain_platform::fs::Lock::acquire(&data.join(files::WRITER_LOCK)).unwrap();
     let out = h.run(&["search", "x"]);

@@ -1162,23 +1162,6 @@ fn a_unit_keeps_a_path_with_specifier_characters() {
 }
 
 #[test]
-fn a_task_keeps_a_path_with_special_characters() {
-    let task = brain_platform::service::task_xml(
-        Item::Daemon,
-        Path::new("C:\\a & b\\<x>\\brain.exe"),
-        "d\\u & v",
-        Some(Path::new("C:\\h &\\")),
-    );
-    assert!(
-        task.contains("\"C:\\a &amp; b\\&lt;x&gt;\\brain.exe\" daemon"),
-        "{task}"
-    );
-    // The trailing backslash is doubled, or it would escape the closing quote.
-    assert!(task.contains("--brain-home \"C:\\h &amp;\\\\\""), "{task}");
-    assert!(task.contains("<UserId>d\\u &amp; v</UserId>"), "{task}");
-}
-
-#[test]
 fn a_unit_escapes_backslash_and_quote_and_refuses_a_newline() {
     let unit = |exe| brain_platform::service::unit(Item::Daemon, Path::new(exe), None);
     let kept = unit("/a\\b\"c/brain").unwrap();
@@ -1190,21 +1173,6 @@ fn a_unit_escapes_backslash_and_quote_and_refuses_a_newline() {
         unit("/a\nb/brain").unwrap_err().kind(),
         std::io::ErrorKind::InvalidInput
     );
-}
-
-/// A task carries no environment, so either item names the home it was registered for, which is
-/// also how a scratch brain knows its own tray task.
-#[test]
-fn each_task_names_its_brain_home() {
-    for item in [Item::Daemon, Item::Tray] {
-        let task = brain_platform::service::task_xml(
-            item,
-            Path::new("C:\\brain.exe"),
-            "u",
-            Some(Path::new("C:\\h")),
-        );
-        assert!(task.contains("--brain-home \"C:\\h\""), "{task}");
-    }
 }
 
 /// What cutting a mapped file called `name` at `at` bytes answers, through the call brain gives

@@ -1071,7 +1071,6 @@ fn confined_isolates_external_binaries() {
     let body = confined.split("\n}\n").next().unwrap();
     for var in [
         "BRAIN_LAUNCHCTL",
-        "BRAIN_SCHTASKS",
         "BRAIN_SYSTEMCTL",
         "BRAIN_OPEN",
         "BRAIN_AGY",
@@ -1121,7 +1120,7 @@ fn release_reads(sources: &[(PathBuf, String)], names: &[String]) -> Vec<String>
 fn new_tool_stubs_are_debug_only() {
     let main = fs::read_to_string(root().join("crates/brain/tests/it/main.rs")).unwrap();
     let names = stub_names(&main);
-    assert!(names.iter().any(|n| n == "BRAIN_SCHTASKS"), "{names:?}");
+    assert!(names.iter().any(|n| n == "BRAIN_SYSTEMCTL"), "{names:?}");
     let mut files = Vec::new();
     for krate in fs::read_dir(root().join("crates")).unwrap() {
         let src = krate.unwrap().path().join("src");
@@ -1137,11 +1136,11 @@ fn new_tool_stubs_are_debug_only() {
         "#[cfg(not(debug_assertions))]",
         "#[cfg(any(debug_assertions, windows))]",
     ] {
-        let read = format!("fn tool() {{\n{guard}\nstd::env::var_os(\"BRAIN_SCHTASKS\");\n}}\n");
+        let read = format!("fn tool() {{\n{guard}\nstd::env::var_os(\"BRAIN_SYSTEMCTL\");\n}}\n");
         let planted = [(PathBuf::from("crates/x/src/a.rs"), read)];
         assert_eq!(
             release_reads(&planted, &names),
-            ["crates/x/src/a.rs:3: BRAIN_SCHTASKS"],
+            ["crates/x/src/a.rs:3: BRAIN_SYSTEMCTL"],
             "{guard}"
         );
     }

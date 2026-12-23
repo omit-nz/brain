@@ -76,10 +76,6 @@ fn main() -> ExitCode {
         Some(a) if a == "people" => return people::main(args.collect()),
         _ => {}
     }
-    if let Some(home) = cli::brain_home() {
-        // SAFETY: no other thread is running yet.
-        unsafe { std::env::set_var("BRAIN_HOME", home) };
-    }
     let result = Dirs::resolve().and_then(|dirs| {
         runtime::prepare(&dirs);
         // An extension takes its own arguments, so it is looked for before they are parsed.

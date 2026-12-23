@@ -1483,26 +1483,33 @@ fn newer_schema_outside_managed_install_reports_actionable_reload_message() {
     assert!(text.contains(reload), "{text}");
 }
 
-/// The offer is for a person, once: on every system `brain start` can take their yes.
+/// The offer is for a person, once, and runs where `brain start` can take their yes.
+#[cfg(not(windows))]
 const NO_DAEMON: &str = "brain's background updating is not running, so notes added or changed since the last index may be missing or out of date here. Say so in plain words if it could affect your answer. Do not start it yourself, and give no command. Ask the person once, in plain words, whether brain should turn it back on: on their yes call turn_updating_on with agreed true, on their no call it with agreed false, and do not ask again.";
+#[cfg(windows)]
+const NO_DAEMON: &str = "brain's background updating is not running, so notes added or changed since the last index may be missing or out of date here. Say so in plain words if it could affect your answer. Do not start it yourself, and give no command unless the person asks how to turn it back on; then they can run brain daemon in a terminal.";
 
 /// A brain home whose install is in place, and a stub of this system's service tool, so a server
 /// can turn updating on without reaching the real one.
+#[cfg(unix)]
 fn installed(notes: &[(&str, &str)]) -> (Home, super::service::Stub) {
     let h = indexed(notes);
     h.install();
     (h, super::service::Stub::new())
 }
 
+#[cfg(unix)]
 fn with_stub(stub: &super::service::Stub) -> Vec<(&'static str, String)> {
     vec![(super::service::TOOL, stub.path().display().to_string())]
 }
 
+#[cfg(unix)]
 fn server(h: &Home, env: &[(&'static str, String)]) -> Mcp {
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     Mcp::start_with(h, &env)
 }
 
+#[cfg(unix)]
 #[test]
 fn a_yes_turns_updating_back_on() {
     let (h, stub) = installed(&[("a.md", "mailbox\n")]);
@@ -1514,8 +1521,6 @@ fn a_yes_turns_updating_back_on() {
     assert!(!text.contains("daemon"), "{text}");
     let load = if cfg!(target_os = "macos") {
         "bootstrap "
-    } else if cfg!(windows) {
-        "/run /tn brain"
     } else {
         "--user restart brain.service"
     };
@@ -1526,6 +1531,7 @@ fn a_yes_turns_updating_back_on() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_no_is_kept_and_the_offer_is_not_made_again() {
     let (h, stub) = installed(&[("a.md", "mailbox\n")]);

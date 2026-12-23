@@ -3,8 +3,6 @@
 pub mod account;
 pub mod clock;
 pub mod codesign;
-#[cfg(windows)]
-mod com;
 pub mod dialog;
 pub mod dirs;
 pub mod editor;

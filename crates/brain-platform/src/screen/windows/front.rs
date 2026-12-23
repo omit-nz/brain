@@ -164,7 +164,7 @@ impl Drop for Process {
 }
 
 /// The full path of the process's executable.
-pub(crate) fn exe(pid: u32) -> Option<PathBuf> {
+fn exe(pid: u32) -> Option<PathBuf> {
     let process = Process::open(pid)?;
     let mut buf = vec![0u16; 1024];
     let mut len = buf.len() as u32;

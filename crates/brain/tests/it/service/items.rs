@@ -1,4 +1,4 @@
-//! The login item on each system: what is written, what is called, and whose item it is.
+//! The login item on macOS and Linux: what is written, what is called, and whose item it is.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,8 +13,6 @@ use super::{Setup, TOOL, newer_release, update_from};
 pub(super) fn loaded_call() -> String {
     if cfg!(target_os = "macos") {
         "enable gui/".into()
-    } else if cfg!(windows) {
-        "/create /tn brain /xml".into()
     } else {
         "--user enable brain.service".into()
     }
@@ -27,12 +25,7 @@ pub(super) fn restart_call(item: Item) -> String {
         let tray = if item == Item::Tray { ".tray" } else { "" };
         format!("kickstart -k gui/{}/nz.omit.brain{tray}", uid())
     };
-    #[cfg(windows)]
-    let call = match item {
-        Item::Daemon => "/run /tn brain".to_string(),
-        Item::Tray => "/run /tn \"brain tray\"".to_string(),
-    };
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     let call = match item {
         Item::Daemon => "--user restart brain.service".to_string(),
         Item::Tray => "--user restart brain-tray.service".to_string(),
@@ -43,32 +36,17 @@ pub(super) fn restart_call(item: Item) -> String {
 /// Where this system keeps `item` under the home folder `user`.
 pub(super) fn item_file(user: &Path, item: Item) -> PathBuf {
     let tray = item == Item::Tray;
-    let rel = if cfg!(target_os = "macos") {
+    user.join(if cfg!(target_os = "macos") {
         let tray = if tray { ".tray" } else { "" };
         format!("Library/LaunchAgents/nz.omit.brain{tray}.plist")
-    } else if cfg!(windows) {
-        let tray = if tray { " tray" } else { "" };
-        format!(".brain/tasks/brain{tray}.xml")
     } else {
         let tray = if tray { "-tray" } else { "" };
         format!(".config/systemd/user/brain{tray}.service")
-    };
-    // A part at a time, so the separators are this system's, as brain's are.
-    rel.split('/')
-        .fold(user.to_path_buf(), |path, part| path.join(part))
+    })
 }
 
-/// An item's text, which Windows keeps as UTF-16.
 fn item_text(user: &Path, item: Item) -> String {
-    let bytes = fs::read(item_file(user, item)).unwrap();
-    match bytes.strip_prefix(&[0xff, 0xfe]) {
-        Some(wide) => {
-            let (units, _) = wide.as_chunks();
-            let units: Vec<_> = units.iter().map(|&unit| u16::from_le_bytes(unit)).collect();
-            String::from_utf16_lossy(&units)
-        }
-        None => String::from_utf8(bytes).unwrap(),
-    }
+    fs::read_to_string(item_file(user, item)).unwrap()
 }
 
 /// The login items of the brain run under `brain_home`, or of the person's own with none.
@@ -92,56 +70,6 @@ fn ok(out: &std::process::Output) {
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-/// Each names what is run on its own system.
-#[test]
-fn how_to_install_names_this_systems_installer() {
-    let installer = if cfg!(target_os = "macos") {
-        "brain.pkg"
-    } else if cfg!(windows) {
-        "scripts/install.ps1"
-    } else {
-        "scripts/install.sh"
-    };
-    assert!(
-        service::HOW_TO_INSTALL.ends_with(installer),
-        "{}",
-        service::HOW_TO_INSTALL
-    );
-}
-
-#[cfg(windows)]
-#[test]
-fn start_on_windows_registers_a_logon_task() {
-    let s = Setup::new(true);
-    s.h.init();
-    ok(&s.brain(&["start"]));
-    let calls = s.stub.calls();
-    assert!(calls[0].starts_with("/create /tn brain /xml"), "{calls:?}");
-    assert_eq!(calls.last().unwrap(), "/run /tn brain", "{calls:?}");
-    let task = item_text(s.user.path(), Item::Daemon);
-    let exe =
-        s.h.home
-            .path()
-            .join("data")
-            .join("bin")
-            .join("brain-current")
-            .join(brain::update::exe_name());
-    assert!(task.contains("<LogonTrigger>"), "{task}");
-    assert!(
-        task.contains("<RunLevel>LeastPrivilege</RunLevel>"),
-        "{task}"
-    );
-    assert!(task.contains("conhost.exe</Command>"), "{task}");
-    assert!(
-        task.contains(&format!(
-            "--headless \"{}\" daemon --brain-home \"{}\"",
-            exe.display(),
-            s.h.home.path().display()
-        )),
-        "{task}"
     );
 }
 
@@ -189,16 +117,6 @@ fn stop_removes_the_item_on_each_os() {
     let calls = s.stub.calls().split_off(before);
     #[cfg(target_os = "macos")]
     assert!(calls[0].starts_with("bootout ") && calls[1].starts_with("disable "));
-    #[cfg(windows)]
-    assert_eq!(
-        calls,
-        [
-            "/state /tn brain",
-            "/end /tn brain",
-            "/state /tn brain",
-            "/delete /tn brain /f"
-        ]
-    );
     #[cfg(target_os = "linux")]
     assert_eq!(
         calls,
@@ -221,9 +139,9 @@ fn an_update_restarts_the_daemon_on_each_os() {
     let hex = newer_release(releases.path());
     let out = update_from(&s, releases.path(), &hex);
     ok(&out);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("restarted the daemon"), "{stderr}");
-    assert!(!stderr.contains("restarted the tray"), "{stderr}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("restarted the daemon"), "{stdout}");
+    assert!(!stdout.contains("restarted the tray"), "{stdout}");
     let calls = s.stub.calls().split_off(before);
     assert!(calls.contains(&restart_call(Item::Daemon)), "{calls:?}");
 }
@@ -238,19 +156,10 @@ fn an_update_restarts_the_tray() {
     let hex = newer_release(releases.path());
     let out = update_from(&s, releases.path(), &hex);
     ok(&out);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("restarted the tray"), "{stderr}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("restarted the tray"), "{stdout}");
     let calls = s.stub.calls().split_off(before);
     assert!(calls.contains(&restart_call(Item::Tray)), "{calls:?}");
-    // Both are ended before the swap, which a running program would block.
-    #[cfg(windows)]
-    {
-        let first_run = calls.iter().position(|c| c.starts_with("/run")).unwrap();
-        for ended in ["/end /tn \"brain tray\"", "/end /tn brain"] {
-            let at = calls.iter().position(|c| c == ended).unwrap();
-            assert!(at < first_run, "{calls:?}");
-        }
-    }
 }
 
 #[test]
@@ -262,14 +171,6 @@ fn each_item_restarts_after_a_crash() {
         assert!(
             flat.contains("<key>KeepAlive</key> <dict> <key>SuccessfulExit</key> <false/>"),
             "{plist}"
-        );
-        let task = service::task_xml(item, exe, "sam", None);
-        assert!(task.contains("<RestartOnFailure>"), "{task}");
-        // A quit tray stays quit until the next logon; a dead daemon is started again.
-        assert_eq!(
-            task.contains("<Repetition>"),
-            item == Item::Daemon,
-            "{task}"
         );
         let unit = service::unit(item, exe, None).unwrap();
         assert!(unit.contains("\nRestart=on-failure\n"), "{unit}");
@@ -311,7 +212,7 @@ fn a_scratch_home_never_replaces_the_real_item() {
     }
     let scratch = items(&s, Some(s.h.home.path()));
     for item in [Item::Daemon, Item::Tray] {
-        assert!(scratch.restart_if_loaded(item, false).is_err());
+        assert!(scratch.restart_if_loaded(item).is_err());
         assert!(scratch.stop(item).is_err());
     }
     assert_eq!(
@@ -338,14 +239,6 @@ fn the_tray_item_is_a_second_item() {
         tray.contains("<string>nz.omit.brain.tray</string>"),
         "{tray}"
     );
-    #[cfg(windows)]
-    assert!(
-        s.stub
-            .calls()
-            .contains(&"/run /tn \"brain tray\"".to_string()),
-        "{:?}",
-        s.stub.calls()
-    );
     let exe = Path::new("/opt/brain-tray");
     let unit = service::unit(Item::Tray, exe, None).unwrap();
     assert!(unit.contains("PartOf=graphical-session.target\n"), "{unit}");
@@ -359,30 +252,6 @@ fn the_tray_item_is_a_second_item() {
 }
 
 #[test]
-fn a_daemon_takes_its_home_as_an_argument() {
-    let s = Setup::new(true);
-    s.h.init();
-    let empty = tempfile::tempdir().unwrap();
-    let home = empty.path().to_str().unwrap();
-    let joined = format!("--brain-home={home}");
-    // Under the home it is given there is no config; under the one it inherited it would run.
-    for args in [
-        &["daemon", "--brain-home", home][..],
-        &["daemon", &joined],
-        &["daemon", "--from-dir", home, "--brain-home", home],
-        &["--caller=", "daemon", &joined],
-    ] {
-        let mut brain = s.h.brain();
-        let brain = brain.args(args);
-        let out = brain.timeout(std::time::Duration::from_secs(30)).output();
-        let out = out.unwrap();
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{args:?}: {said}");
-        assert!(said.contains("brain is not set up yet"), "{args:?}: {said}");
-    }
-}
-
-#[test]
 fn a_brain_home_spelled_another_way_is_still_its_own() {
     let s = Setup::new(true);
     s.h.init();
@@ -391,7 +260,6 @@ fn a_brain_home_spelled_another_way_is_still_its_own() {
         s.h.brain()
             .env("BRAIN_HOME", format!("{}/./", s.h.home.path().display()))
             .env("HOME", s.user.path())
-            .env("USERPROFILE", s.user.path())
             .env(TOOL, s.stub.path())
             .arg("stop")
             .output()
@@ -427,6 +295,26 @@ fn a_scratch_brains_update_restarts_no_one_elses_daemon() {
     ok(&out);
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("belongs to another brain"), "{said}");
+    assert_eq!(s.stub.calls().len(), before, "{:?}", s.stub.calls());
+}
+
+#[test]
+fn an_update_that_fails_its_check_touches_neither_item() {
+    let s = Setup::new(true);
+    for item in [Item::Daemon, Item::Tray] {
+        register(&s, Some(s.h.home.path()), item);
+    }
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_release(releases.path());
+    let name = format!(
+        "brain-9.9.9-{}.tar.gz",
+        brain::update::host_target().unwrap()
+    );
+    let unsigned = releases.path().join(format!("unsigned-{name}"));
+    fs::rename(&unsigned, releases.path().join(&name)).unwrap();
+    let before = s.stub.calls().len();
+    let out = update_from(&s, releases.path(), &hex);
+    assert_eq!(out.status.code(), Some(1));
     assert_eq!(s.stub.calls().len(), before, "{:?}", s.stub.calls());
 }
 

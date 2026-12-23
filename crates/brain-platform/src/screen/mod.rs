@@ -6,7 +6,7 @@ mod catalogue;
 pub mod linux;
 mod probe;
 #[cfg(windows)]
-pub(crate) mod windows;
+mod windows;
 
 #[cfg(windows)]
 pub use self::windows::WindowsProbe;

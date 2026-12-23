@@ -88,10 +88,6 @@ enum Command {
         /// Read releases from this folder instead of GitHub (for tests).
         #[arg(long, hide = true)]
         from_dir: Option<PathBuf>,
-        /// The `BRAIN_HOME` to run under, for a Windows task, which carries no environment.
-        /// `main` reads it before anything looks for brain's folders.
-        #[arg(long, hide = true)]
-        brain_home: Option<PathBuf>,
     },
     /// Search your notes.
     Search {
@@ -811,15 +807,6 @@ pub fn is_command(name: &str) -> bool {
     name == "help" || Cli::command().find_subcommand(name).is_some()
 }
 
-/// The `--brain-home` this brain was started with, as the parser reads it. Arguments it refuses
-/// are said when they are parsed to be run.
-pub(crate) fn brain_home() -> Option<PathBuf> {
-    match Cli::try_parse().ok()?.command {
-        Command::Daemon { brain_home, .. } => brain_home,
-        _ => None,
-    }
-}
-
 pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     match command(cli, dirs) {
         // Not a failure: brain answers once a writer has made its record.
@@ -847,7 +834,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Init { me, vault } => init(dirs, me, vault),
         Command::Index => reindex(dirs, &*clock),
         Command::Hook { .. } => anyhow::bail!("`brain hook` takes no option before it"),
-        Command::Daemon { from_dir, .. } => daemon::run(dirs, clock.into(), from_dir.as_deref()),
+        Command::Daemon { from_dir } => daemon::run(dirs, clock.into(), from_dir.as_deref()),
         Command::Search { text, s } => search(dirs, &*clock, &text.join(" "), s, asking),
         Command::Gaps { json } => list_gaps(dirs, &*clock, json),
         Command::Calls { last, json } => list_calls(dirs, last, json),
@@ -2143,14 +2130,7 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
     );
     looking();
     let trust = update::release_trust();
-    let (before, ended) = login::end_for_update(&[Item::Daemon, Item::Tray]);
-    let newer = update::newer(|| source.clone(), &trust, &current, version, before);
-    let ended: Vec<Item> = ended.try_iter().collect();
-    // A swap that did not happen leaves what was ended to be started again.
-    if !matches!(newer, Ok(Some(_))) {
-        login::restart_after_update(&ended, &ended);
-    }
-    let newer = newer?;
+    let newer = update::newer(|| source.clone(), &trust, &current, version)?;
     let installed = newer.unwrap_or_else(|| version.to_string());
     if installed == version {
         println!("brain {version} is the newest release.");
@@ -2165,7 +2145,7 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
             );
         }
         // The new release is in place either way, so an item left as it was is only said.
-        login::restart_after_update(&[Item::Daemon, Item::Tray], &ended);
+        login::restart_after_update(&[Item::Daemon, Item::Tray]);
     }
     Ok(())
 }
