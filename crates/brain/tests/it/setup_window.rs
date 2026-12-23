@@ -153,12 +153,17 @@ impl Windows {
 
 /// Calls setup until it says what came of the window.
 fn outcome(m: &mut Mcp) -> String {
+    outcome_marked(m).0
+}
+
+/// `outcome`, with whether it came back as a failure of the tool.
+fn outcome_marked(m: &mut Mcp) -> (String, bool) {
     let started = Instant::now();
     loop {
-        let (said, _) = m.text("setup", json!({}));
+        let (said, failed) = m.text("setup", json!({}));
         if !said.starts_with(OPENED) && !said.contains(STILL_OPEN) && !said.starts_with(SETTING_UP)
         {
-            return said;
+            return (said, failed);
         }
         assert!(started.elapsed() < Duration::from_secs(120), "{said}");
         std::thread::sleep(Duration::from_millis(100));
@@ -482,13 +487,61 @@ fn a_window_that_fails_says_so() {
     let mut m = w.server(&h, "1000");
     let before = everything(&h);
     m.text("setup", json!({}));
-    let said = outcome(&mut m);
+    let (said, failed) = outcome_marked(&mut m);
+    assert!(failed, "a failure of the tool: {said}");
     assert!(
         said.starts_with("brain could not show its window on their screen ("),
         "{said}"
     );
     assert!(said.contains("so nothing was written"), "{said}");
     assert_eq!(everything(&h), before);
+
+    // What the window said is cut and cleaned as any failure is.
+    let h = Home::new();
+    let w = Windows::new(2, 0, "");
+    fs::write(
+        &w.path,
+        format!(
+            "#!/bin/sh\nprintf '%s' '{}' >&2\nexit 2\n",
+            "<x> ".repeat(5_000)
+        ),
+    )
+    .unwrap();
+    let mut m = w.server(&h, "1000");
+    m.text("setup", json!({}));
+    let (said, failed) = outcome_marked(&mut m);
+    assert!(failed, "{said}");
+    assert!(said.len() <= 2_000, "{}", said.len());
+    assert!(
+        said.starts_with("brain could not show its window on their screen ("),
+        "{said}"
+    );
+    assert!(!said.contains("<x>"), "{said}");
+}
+
+/// A window process that cannot start leaves no state saying one is starting, so the next call
+/// tries again and does not say a window is open.
+#[test]
+fn a_window_that_cannot_start_is_said_and_not_held() {
+    let h = Home::new();
+    let w = Windows::new(1, 0, "");
+    let copy = w.dir.path().join("brain-copy");
+    fs::copy(crate::built(), &copy).unwrap();
+    let env = w.env(&h, "1000");
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (&**k, &**v)).collect();
+    let mut m = Mcp::from_exe(&copy, &h, "claude-desktop", &env, &[]);
+    // Gone from under the server, so it cannot start itself again.
+    fs::remove_file(&copy).unwrap();
+    for _ in 0..2 {
+        let (said, failed) = m.text("setup", json!({}));
+        assert!(failed, "{said}");
+        assert!(
+            said.starts_with("brain could not open its setup window ("),
+            "{said}"
+        );
+    }
+    assert!(w.temp("brain-setup-window.state-").is_none());
+    assert!(w.shown().is_empty());
 }
 
 #[test]
@@ -519,7 +572,13 @@ fn a_daemon_that_did_not_start_names_no_command() {
     m.text("setup", json!({}));
     let said = outcome(&mut m);
     assert!(said.contains("background updating did not start"), "{said}");
-    assert!(said.contains("turn_updating_on with agreed true"), "{said}");
+    assert!(
+        said.contains(
+            "on their yes call turn_updating_on with agreed true, on their no call it with \
+             agreed false, and do not ask again."
+        ),
+        "{said}"
+    );
     assert!(!said.contains("`brain"), "{said}");
     assert!(!said.contains("Terminal"), "{said}");
     assert_eq!(w.opened(), "");
@@ -947,5 +1006,26 @@ fn a_clock_set_back_holds_nothing_up() {
     fs::write(&state, "starting").unwrap();
     set_time(&state, now() + Duration::from_secs(60 * 60));
     assert!(m.text("setup", json!({})).0.starts_with(OPENED));
+    w.until_shown(2);
+}
+
+/// An installer window that could not be shown has asked nobody, so the next start tries again;
+/// a no keeps it quiet for the day.
+#[test]
+fn an_installer_window_that_failed_is_asked_again() {
+    let h = Home::new();
+    let w = Windows::new(0, 2, "");
+    w.extension_exits(&h);
+    w.until_shown(1);
+    let started = Instant::now();
+    while w.temp("brain-installer-window-asked-").is_some() {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the marker stayed"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    w.extension_exits(&h);
     w.until_shown(2);
 }

@@ -119,9 +119,13 @@ fn said(dirs: &Dirs, desktop: bool) -> Option<String> {
         write_temp(&state, "starting").and_then(|()| detach(&[OsStr::new("setup-window")]));
     Some(match started {
         Ok(()) => OPENED.to_string(),
-        Err(e) => format!(
-            "brain could not open its setup window ({e}), so nothing was written. Say so plainly."
-        ),
+        Err(e) => {
+            // No process is starting, so no call is told one is.
+            let _ = brain_platform::fs::remove(&state);
+            format!(
+                "{FAILED}brain could not open its setup window ({e}), so nothing was written. Say so plainly."
+            )
+        }
     })
 }
 
@@ -185,7 +189,7 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
             write_temp(
                 &outcome,
                 &format!(
-                    "\nbrain could not open its setup window ({e}), so nothing was written. Say so plainly."
+                    "\n{FAILED}brain could not open its setup window ({e}), so nothing was written. Say so plainly."
                 ),
             )?;
             return Ok(());
@@ -228,7 +232,7 @@ fn ask_and_set_up(dirs: &Dirs, name: &str, folder: &Path, state: &Path) -> (Stri
             return (
                 String::new(),
                 format!(
-                    "brain could not show its window on their screen ({e}), so nothing was written. Say so plainly."
+                    "{FAILED}brain could not show its window on their screen ({e}), so nothing was written. Say so plainly."
                 ),
             );
         }
@@ -292,7 +296,8 @@ fn ask_and_set_up(dirs: &Dirs, name: &str, folder: &Path, state: &Path) -> (Stri
             "brain is set up for {name}, with its notes at {folder}, but its background updating \
              did not start within 30 seconds. {counted} Say so plainly and give no command. Ask \
              them once, in plain words, whether brain should turn it on: on their yes call \
-             turn_updating_on with agreed true."
+             turn_updating_on with agreed true, on their no call it with agreed false, and do not \
+             ask again."
         ),
     };
     (folder, said)
@@ -358,8 +363,13 @@ pub fn run_installer(dirs: &Dirs) -> anyhow::Result<()> {
                again.",
         yes: "Get brain.pkg",
     });
-    if matches!(answer, Ok(Answer::Yes)) {
-        open_page(SETUP_PAGE);
+    match answer {
+        Ok(Answer::Yes) => open_page(SETUP_PAGE),
+        Ok(Answer::No) => {}
+        // Not shown, so not asked: the next start may try again.
+        Err(_) => {
+            let _ = brain_platform::fs::remove(&asked);
+        }
     }
     Ok(())
 }

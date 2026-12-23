@@ -1062,14 +1062,19 @@ fn only_main_rs_names_cargo_bin() {
     assert_eq!(names(&stray), ["crates/brain/tests/it/x.rs"]);
 }
 
-/// No test runs the tools of whoever runs it: the helper that starts brain points each at a
-/// name that is not there.
+/// No test runs the tools of whoever runs it, or opens a window on their screen: the helper that
+/// starts brain points each at a name that is not there, and sets no window to stand in.
 #[test]
 fn confined_isolates_external_binaries() {
     let main = fs::read_to_string(root().join("crates/brain/tests/it/main.rs")).unwrap();
     let confined = main.split("fn confined").nth(1).expect("fn confined");
     let body = confined.split("\n}\n").next().unwrap();
-    for var in ["BRAIN_LAUNCHCTL", "BRAIN_OPEN", "BRAIN_AGY"] {
+    for var in [
+        "BRAIN_LAUNCHCTL",
+        "BRAIN_OPEN",
+        "BRAIN_AGY",
+        "BRAIN_TEST_DIALOG",
+    ] {
         assert!(body.contains(&format!("\"{var}\"")), "{var}");
     }
 }
