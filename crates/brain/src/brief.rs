@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use brain_index::Index;
@@ -16,6 +17,7 @@ use brain_note::rel_key;
 use brain_platform::fs::is_link;
 use brain_reflex::{Cx, Point, Standing};
 use jiff::civil::Date;
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -363,82 +365,36 @@ fn speaks_of_no_ai(folder: &Path, text: &str) -> anyhow::Result<bool> {
     Ok(points_outside(folder, text, &seen, &memories))
 }
 
-/// The target a link's text ends in, `after` its `](` or `]:`, and what follows it.
-fn link_target(after: &str) -> (&str, &str) {
-    let after = after.trim_start();
-    let (after, end) = match after.strip_prefix('<') {
-        Some(after) => (after, after.find(['>', '\n'])),
-        None => (after, after.find(|c: char| c.is_whitespace() || c == ')')),
-    };
-    after.split_at(end.unwrap_or(after.len()))
-}
-
-/// What follows a link's title, which is on the line of its target and ends the link; `after` as it
-/// is where there is none.
-fn past_title(after: &str) -> &str {
-    let title = after
-        .trim_start_matches('>')
-        .trim_start_matches([' ', '\t']);
-    let Some(quote) = title.chars().next().filter(|c| "\"'".contains(*c)) else {
-        return after;
-    };
-    match title[1..].split_once(quote) {
-        Some((words, rest)) if !words.contains('\n') && rest.trim_start().starts_with(')') => rest,
-        _ => after,
+/// `text` with each of `spans` as spaces, its lines where they were.
+fn without(text: &str, spans: &[Range<usize>]) -> String {
+    let mut left = text.as_bytes().to_vec();
+    for at in spans.iter().cloned().flatten() {
+        if left[at] != b'\n' {
+            left[at] = b' ';
+        }
     }
+    String::from_utf8_lossy(&left).into_owned()
 }
 
-/// Whether the `lower` case text of an index holds an address or an HTML link: a tag that says
-/// anything of itself may link. An address in angle brackets has a scheme of two letters or more
-/// before its colon, and what follows is no second colon, as in the paths of code, or space.
-fn addressed(lower: &str) -> bool {
-    let tagged = lower.split('<').skip(1).any(|tag| {
-        let Some((tag, _)) = tag.split_once('>') else {
-            return false;
-        };
-        let scheme = tag.split_once(':').is_some_and(|(scheme, after)| {
-            scheme.len() > 1
-                && scheme
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
-                && !after.starts_with(|c: char| c == ':' || c.is_whitespace())
-        });
-        tag.starts_with(|c: char| c.is_ascii_alphabetic()) && (scheme || tag.contains('='))
-    });
-    let marks = ["://", "www.", "file:/", "file:\\"];
-    tagged || marks.iter().any(|mark| lower.contains(mark))
-}
+/// The most times one label may be defined in an index and each definition be read.
+const DEFINED: usize = 10;
 
 /// Whether the index `text` of `folder` points at anything but what is in the folders `seen`, or
-/// may: by a link of any form, a web address, or a path to a note in its words. No file it
-/// leads to is read. What is in doubt is outside.
+/// may: by a link of any form, an address, or a path to a note in its words. No file it leads to
+/// is read. What is in doubt is outside.
 fn points_outside(
     folder: &Path,
     text: &str,
     seen: &BTreeSet<PathBuf>,
     memories: &[PathBuf],
 ) -> bool {
-    let text = text.replace("\\_", "_").replace('\r', "\n");
-    if addressed(&text.to_lowercase()) {
-        return true;
-    }
+    let text = text.trim_start_matches('\u{feff}').replace('\r', "\n");
     let inside = |target: &str| {
         let target = target.split('#').next().unwrap_or_default();
         let at = folder.join(target.replace("%20", " "));
         let known = |at: &Path| at.canonicalize().is_ok_and(|at| seen.contains(&at));
         known(&at) || at.is_file() && at.parent().is_some_and(known)
     };
-    // `[words](target "title")` and `[label]: target`, which begins its line but for marks, and
-    // whose label may begin on a line before; not the end of a `[[name]]:`.
-    let defined = text.match_indices("]:").filter(|(at, _)| {
-        let line = text[..*at].rsplit('\n').next().unwrap_or_default();
-        let before = line.split_once('[').map_or("", |(before, _)| before);
-        !line.ends_with(']') && !before.contains(char::is_alphabetic)
-    });
-    let linked = text
-        .match_indices("](")
-        .chain(defined)
-        .any(|(at, mark)| !inside(link_target(&text[at + mark.len()..]).0));
     let named = |name: &str| {
         let name = fold(name.trim());
         memories.iter().any(|memory| {
@@ -452,58 +408,128 @@ fn points_outside(
                 })
         })
     };
-    let wiki = text.split("[[").skip(1).any(|link| {
-        let name = link.split(['|', '#', ']']).next().unwrap_or_default();
-        !named(name) && !inside(&format!("{name}.md")) && !inside(name)
-    });
-    // A link to a file in the folder ends no path in the words before it, whatever its text and
-    // title say. What a target says past its `#` is words.
-    let mut pieces = text.split("](");
-    let mut plain = pieces.next().unwrap_or_default().to_string();
-    for piece in pieces {
-        let (target, mut after) = link_target(piece);
-        let (file, part) = target.split_at(target.find('#').unwrap_or(target.len()));
-        if !file.is_empty() && folder.join(file.replace("%20", " ")).is_file() {
-            let text = plain
-                .rfind('[')
-                .filter(|at| !plain[*at..].contains([']', '\n']));
-            plain.truncate(text.unwrap_or(plain.len()));
-            after = past_title(after);
+    // What links say, each part a line of its own: it ends no path in the words around them.
+    let mut said = String::new();
+    let part = |target: &str| {
+        target
+            .split_once('#')
+            .map_or("", |(_, part)| part)
+            .to_string()
+    };
+
+    // The parser gives a label's first definition alone, so each is taken out to find the next.
+    let mut words = text.clone();
+    for round in 0.. {
+        let parser = Parser::new_ext(&words, Options::ENABLE_WIKILINKS);
+        let mut spans = Vec::new();
+        for (label, def) in parser.reference_definitions().iter() {
+            if round == DEFINED || !inside(&def.dest) {
+                return true;
+            }
+            let title = def.title.as_deref().unwrap_or_default();
+            said.extend([&part(&def.dest), "\n", label, "\n", title, "\n"]);
+            spans.push(def.span.clone());
         }
-        plain.extend([" ", part.trim_start_matches('#'), after]);
+        if spans.is_empty() {
+            break;
+        }
+        words = without(&words, &spans);
     }
-    linked
-        || wiki
-        || plain.lines().any(|line| {
-            // A path may have spaces in it, and then a later word is its end: `away` once one that
-            // leads out has begun, `rooted` once one has that may stay under the folder.
-            let (mut away, mut rooted) = (false, false);
-            line.split(|c: char| c.is_whitespace() || "()[]<>\"'`|,;:*=".contains(c))
-                .any(|word| {
-                    // No path begins with any other mark.
-                    let starts = |c: char| c.is_alphanumeric() || "/\\~.$%".contains(c);
-                    let whole = word.trim_start_matches(|c| !starts(c));
-                    let whole = whole.trim_start_matches("~~");
-                    let word = whole.trim_end_matches(['.', '_', '~']);
-                    let path = word.contains(['/', '\\', '%']);
-                    let note = word.to_ascii_lowercase().contains(".md");
-                    if away && note || note && (path || rooted) && !inside(word) {
-                        return true;
+
+    let (mut spans, mut depth) = (Vec::new(), 0);
+    for (event, at) in Parser::new_ext(&text, Options::ENABLE_WIKILINKS).into_offset_iter() {
+        match event {
+            Event::Start(
+                Tag::Link {
+                    link_type,
+                    dest_url: to,
+                    title,
+                    ..
+                }
+                | Tag::Image {
+                    link_type,
+                    dest_url: to,
+                    title,
+                    ..
+                },
+            ) => {
+                depth += 1;
+                let out = match link_type {
+                    // Its words are looked at below, where `<file:line>` is no address.
+                    LinkType::Autolink | LinkType::Email => {
+                        to.to_ascii_lowercase().starts_with("mailto:")
                     }
-                    let whole = whole.replace('\\', "/");
-                    // A home is `~/` or `~name/`, but `~20/day` is an amount.
-                    let home = |c: char| c == '/' || c.is_alphabetic();
-                    let out = whole.contains('/')
-                        && (whole.starts_with(['$', '%'])
-                            || whole
-                                .strip_prefix('~')
-                                .is_some_and(|at| at.starts_with(home))
-                            || whole.split('/').any(|p| p == ".."))
-                        || whole.starts_with('/') && whole[1..].contains('/');
-                    away |= !note && out;
-                    rooted |= path && word.starts_with(['/', '~', '$', '.']);
-                    false
-                })
+                    LinkType::WikiLink { .. } => {
+                        let name = to.split('#').next().unwrap_or_default();
+                        !named(name) && !inside(&format!("{name}.md")) && !inside(name)
+                    }
+                    _ => !inside(&to),
+                };
+                if out {
+                    return true;
+                }
+                if !matches!(link_type, LinkType::Autolink | LinkType::Email) {
+                    said.extend([&part(&to), "\n", &title, "\n"]);
+                    spans.push(at);
+                }
+            }
+            Event::End(TagEnd::Link | TagEnd::Image) => {
+                depth -= 1;
+                said.push('\n');
+            }
+            Event::Html(html) | Event::InlineHtml(html) if html.contains('=') => return true,
+            Event::Text(text) | Event::Code(text) if depth > 0 => said.push_str(&text),
+            Event::SoftBreak | Event::HardBreak if depth > 0 => said.push('\n'),
+            _ => {}
+        }
+    }
+    let words = without(&words, &spans).replace("\\_", "_");
+    words
+        .lines()
+        .chain(said.lines())
+        .any(|line| leads_out(line, inside))
+}
+
+/// Whether `line`, words with no link in them, holds an address or a path to a note that is not
+/// `inside`.
+fn leads_out(line: &str, inside: impl Fn(&str) -> bool) -> bool {
+    let lower = line.to_lowercase();
+    let file = |(_, rest): (&str, &str)| rest.starts_with(['/', '\\', '~', '.', '%', '$']);
+    if lower.contains("://")
+        || lower.contains("www.")
+        || lower
+            .match_indices("file:")
+            .any(|(at, _)| file(lower.split_at(at + 5)))
+    {
+        return true;
+    }
+    // A path may have spaces in it, and then a later word is its end: `away` once one that leads
+    // out has begun, `rooted` once one has that may stay under the folder.
+    let (mut away, mut rooted) = (false, false);
+    line.split(|c: char| c.is_whitespace() || "()[]<>\"'`|,;:*=".contains(c))
+        .any(|word| {
+            // No path begins with any other mark.
+            let starts = |c: char| c.is_alphanumeric() || "/\\~.$%".contains(c);
+            let whole = word.trim_start_matches(|c| !starts(c));
+            let whole = whole.trim_start_matches("~~");
+            let word = whole.trim_end_matches(['.', '_', '~']);
+            let path = word.contains(['/', '\\', '%']);
+            let note = word.to_ascii_lowercase().contains(".md");
+            if away && note || note && (path || rooted) && !inside(word) {
+                return true;
+            }
+            let whole = whole.replace('\\', "/");
+            let parts: Vec<_> = whole.split('/').collect();
+            // One part after a root or a name is `/review` or `~req/s`, which are no paths.
+            let out = match whole.chars().next() {
+                Some('$' | '%') => parts.len() > 1,
+                Some('/') => parts.len() > 2,
+                Some('~') => parts[0] == "~" && parts.len() > 1 || parts.len() > 2,
+                _ => false,
+            };
+            away |= !note && (out || parts.len() > 1 && parts.contains(&".."));
+            rooted |= path && word.starts_with(['/', '.']);
+            false
         })
 }
 

@@ -3077,7 +3077,7 @@ fn given_whole<'a>(entries: &[&'a str]) -> Vec<&'a str> {
 fn an_index_that_points_outside_its_folder_in_any_way_is_in_no_brief() {
     let given = given_whole(&[
         "[x][s]\n\n[s]: AWAY/open.md",
-        "words\r[s]: AWAY/open.txt",
+        "words\r\r[s]: AWAY/open.txt",
         "1. [a\nlabel]: AWAY/open.txt",
         "> [s]: AWAY/open.txt",
         "[[quokkagone]]",
@@ -3094,7 +3094,7 @@ fn an_index_that_points_outside_its_folder_in_any_way_is_in_no_brief() {
         "see FILE:\\quokka",
         "<a href='x'>x</a>",
         "<A\nhref = 'AWAY'>x</A>",
-        "<img/src = x>",
+        "<img src = x>",
         "<iframe src = \"x\">",
         "<video poster=x>",
         "<source srcset=x>",
@@ -3124,6 +3124,23 @@ fn an_index_that_points_outside_its_folder_in_any_way_is_in_no_brief() {
         "see ‘~/quokka/diary MEMORY.md’",
         "see «../quokka/diary MEMORY.md»",
         "see ~quokka/away/diary MEMORY.md",
+        "[~/quokka/diary.md](sub/ok_1.md)",
+        "see [the rest is in ../quokka/diary.md](sub/ok_1.md)",
+        "[x](sub/ok_1.md 'the rest is in ~/quokka/diary.md')",
+        "[../quokka/diary MEMORY.md](MEMORY.md)",
+        "[~/quokka/diary.md]: sub/ok_1.md",
+        "x\n\n[s]: sub/ok_1.md 'in ~/quokka/diary.md'",
+        "x\n\n[s]: sub/ok_1.md\n[s]: ../quokka/diary",
+        "![x](../quokka/diary.png)",
+        "[![x](../quokka/diary.png)](sub/ok_1.md)",
+        "[[ok_1|../quokka/diary.md]]",
+        "<a title=\"<\" href=\"../quokka/diary\">x</a>",
+        "<a title=\"<b>\" href=\"../quokka/diary\">x</a>",
+        "<img alt=\"<\" src=\"//quokka/away.png\">",
+        "see file:~/quokka/diary",
+        "see file:../quokka/diary",
+        "see file:%HOME%/quokka",
+        "see file:$HOME/quokka",
     ]);
     assert!(given.is_empty(), "{given:#?}");
 }
@@ -3160,8 +3177,27 @@ fn an_index_that_points_only_under_its_folder_is_given_whole() {
         "paths are `Option<std::path::PathBuf>`",
         "a <b and <key> c",
         "where n <max, set x = 3",
+        "keep n<max and set retries=3 -> done",
+        "fn all() -> impl Iterator<Item = u8>",
+        "impl Add<Output = Self> for Meters",
+        "bounded by Deref<Target = str>",
+        "<host:port>",
+        "<file:line>",
+        "handles ~req/s, see SETUP.md",
+        "at ~ms/call, see SETUP.md",
+        "[x][s] and ![y](sub/ok_1.md)\n\n[s]: sub/ok_1.md 'about ok_1.md'",
+        "in ~/bin, see [the ok_1.md notes][s]\n\n[s]: sub/ok_1.md",
+        "a <b>bold</b> word",
     ];
     assert_eq!(given_whole(&entries), entries);
+}
+
+/// A definition on the first line is one after a byte order mark too.
+#[test]
+fn an_index_that_points_outside_after_a_byte_order_mark_is_in_no_brief() {
+    let (_away, _claude, folder) = pointing("");
+    fs::write(folder.join("MEMORY.md"), "\u{feff}[s]: ../quokka/diary\n").unwrap();
+    assert_left_out(&folder, "mark");
 }
 
 /// Asserts that the index of a folder that holds the link `name` to `to`, in a folder beside it, is
