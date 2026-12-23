@@ -18,7 +18,7 @@ fn without_fn(text: &str, name: &str) -> String {
     format!("{}{}", &text[..start], &text[end..])
 }
 
-/// Whether the file at `path` is a module only tests build: its parent declares it as
+/// Whether the file at `path` is a module only tests build: every declaration of it by a parent is
 /// `#[cfg(test)] mod <name>;`. A test binary's own path is not brain's binary.
 fn test_only(sources: &[Source], path: &str) -> bool {
     let Some((dir, file)) = path.rsplit_once('/') else {
@@ -30,20 +30,26 @@ fn test_only(sources: &[Source], path: &str) -> bool {
     if ["mod", "lib", "main"].contains(&name) {
         return false;
     }
-    let declared = format!("#[cfg(test)]mod{name};");
+    let declared = format!("mod{name};");
+    let gated = format!("#[cfg(test)]{declared}");
     let parents = [
         format!("{dir}/mod.rs"),
         format!("{dir}.rs"),
         format!("{dir}/lib.rs"),
         format!("{dir}/main.rs"),
     ];
-    sources
-        .iter()
-        .filter(|s| parents.contains(&s.path))
-        .any(|s| {
-            let squashed: String = s.text.split_whitespace().collect();
-            squashed.contains(&declared)
-        })
+    let (mut all, mut tests) = (0, 0);
+    for s in sources.iter().filter(|s| parents.contains(&s.path)) {
+        let code: String = s
+            .text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(str::split_whitespace)
+            .collect();
+        all += code.matches(&declared).count();
+        tests += code.matches(&gated).count();
+    }
+    all > 0 && all == tests
 }
 
 /// Every naming of the binary's file name or of this process's path, however it is written: a
@@ -146,6 +152,35 @@ fn every_reader_of_the_binary_path_uses_program() {
     assert_eq!(
         in_tests("#[cfg(test)]\nmod front;\nmod tests;\n"),
         caught_in_tests
+    );
+    assert_eq!(
+        in_tests("// #[cfg(test)] mod tests;\nmod tests;\n"),
+        caught_in_tests
+    );
+    let file = "crates/brain-platform/src/screen/windows.rs";
+    let top = "crates/brain-platform/src/tests.rs";
+    let lib = "crates/brain-platform/src/lib.rs";
+    let main = "crates/brain-platform/src/main.rs";
+    let declared = |parents: &[(&str, &str)], child: &str| {
+        let mut sources = vec![src("brain-platform", child, "current_exe();\n")];
+        sources.extend(
+            parents
+                .iter()
+                .map(|(path, text)| src("brain-platform", path, text)),
+        );
+        path_readers(&sources)
+    };
+    let gated = "#[cfg(test)]\nmod tests;\n";
+    for (parent, child) in [(file, tests), (lib, top), (main, top)] {
+        assert_eq!(
+            declared(&[(parent, gated)], child),
+            Vec::<String>::new(),
+            "{parent}"
+        );
+    }
+    assert_eq!(
+        declared(&[(main, gated), (lib, "mod tests;\n")], top),
+        [format!("{top}: current_exe")]
     );
     assert_eq!(
         caught(RUNTIME_RS, "std::env::current_exe()"),
