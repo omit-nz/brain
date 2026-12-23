@@ -264,20 +264,21 @@ fn host(name: &str) -> Option<String> {
     host.contains('.').then(|| host.to_string())
 }
 
-/// Folded text with a space wherever a script written without spaces meets another, so a name
-/// written against kana or Han (`Kea Joineryの見積`) ends at a word as it would at a space, and
-/// none between two letters of such a script, which are written with a space or without.
+/// Folded text with a space wherever scripts written without spaces, Hangul and the rest meet, so
+/// a name written against kana, Han or a Korean particle (`Kea Joineryの見積`) ends at a word as
+/// it would at a space, and none between two letters of a script written without spaces, which
+/// are written with a space or without.
 fn scripts_apart(folded: &str) -> String {
     let mut out = String::with_capacity(folded.len());
-    let mut was: Option<bool> = None;
+    let mut was: Option<(bool, bool)> = None;
     let mut gap = false;
     for c in folded.chars() {
         if c == ' ' {
             gap = true;
             continue;
         }
-        let now = written_unspaced(c);
-        let kept = gap && !(was == Some(true) && now);
+        let now = (written_unspaced(c), hangul(c));
+        let kept = gap && !(was.is_some_and(|w| w.0) && now.0);
         if kept || (!gap && was.is_some_and(|w| w != now)) {
             out.push(' ');
         }

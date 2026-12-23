@@ -169,6 +169,8 @@ const ROWS: &[(&str, W, &[N], Gated)] = &[
     ("r12 I1", Title("1\u{FE0F}\u{20E3}Tui Glassworks - Notes"), &[TUI], G),
     ("r12 I1", Title("1\u{FE0F}\u{20E3}Private Letters"), &[LETTERS], F),
     ("r12 I1", Title("Moa Signs™ - quote.md"), &[("client", "tm", &["Moa SignsTM"])], G),
+    ("r12 I3", Title("Kea Joinery의 견적"), &[("client", "kea", &[])], G),
+    ("r12 I3", Title("견적Kea Joinery"), &[("client", "kea", &[])], G),
 ];
 
 #[test]
