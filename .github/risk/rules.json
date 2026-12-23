@@ -1,0 +1,62 @@
+{
+  "maxLines": 800,
+  "guardTest": "guard|floor|fence|privacy|share|secret|disclos|caller|wall|blocklist|leak|seal|sync|upgrade|repo-rules",
+  "strongerTest": null,
+  "strongerPaths": [
+    "^plugin(-agy)?/",
+    "^crates/brain/src/(connect|plugin|hook|codex_agents|setup)\\.rs",
+    "^crates/brain-platform/src/(service|process)\\.rs",
+    "^crates/brain-index/build\\.rs",
+    "(^|/)Cargo\\.(toml|lock)$",
+    "(^|/)package(-lock)?\\.json$",
+    "(^|/)Package\\.(swift|resolved)$"
+  ],
+  "strongerDocs": true,
+  "guarded": null,
+  "lists": [
+    {
+      "name": "decider",
+      "docs": false,
+      "paths": ["^\\.github/", "^\\.githooks/", "^lefthook\\.yml$", "^scripts/changed\\.sh$", "^crates/brain-repo-rules/"]
+    },
+    {
+      "name": "public release",
+      "docs": false,
+      "paths": [
+        "^scripts/(install|sign-|release-|semver\\.sh|build-pkg\\.sh|verify-mcpb\\.sh|fetch-ort\\.sh)",
+        "^(pkg|mcpb)/",
+        "^crates/brain/src/(update\\.rs|keys/)",
+        "^crates/brain-platform/src/codesign\\.rs"
+      ]
+    },
+    {
+      "name": "leaves the computer",
+      "docs": false,
+      "paths": [
+        "^crates/(brain-seal|brain-wire|brain-relay|brain-sync)/",
+        "^crates/brain/src/(sync|sync_actor|sync_http|sync_verify)\\.rs",
+        "^crates/brain-platform/src/(secret|ipc)\\.rs"
+      ]
+    },
+    {
+      "name": "who may read",
+      "docs": false,
+      "paths": [
+        "^crates/brain-note/src/(disclosure|floor|no_ai|sharing|frontmatter)\\.rs",
+        "^crates/brain-index/src/(caller_view|floors|sharing|scrub)\\.rs",
+        "^crates/brain-index/src/people/",
+        "^crates/brain/src/(callers|fence|room_guard|share|floor_cmd)\\.rs",
+        "^crates/brain/src/import/blocklist\\.rs"
+      ]
+    },
+    {
+      "name": "stored data",
+      "docs": false,
+      "paths": [
+        "^crates/(brain-index|brain-hours|brain-reflex)/migrations/",
+        "^crates/brain-index/src/(store/|upgrade\\.rs)",
+        "^crates/brain-platform/src/fs\\.rs"
+      ]
+    }
+  ]
+}

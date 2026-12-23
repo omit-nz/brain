@@ -239,6 +239,15 @@ jobs:
         with:
           fetch-depth: 0
       - run: bash scripts/semver.test.sh
+      # The risk decider, on trial: the summary says each PR's lane and nothing is enforced (.github/risk/README.md).
+      - name: Risk decider tests
+        run: node --test .github/risk/*.test.mjs
+      - name: Risk lane (report only)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: node .github/risk/report.mjs "$BASE" "$HEAD"
       - name: A version not yet tagged is the next one
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
