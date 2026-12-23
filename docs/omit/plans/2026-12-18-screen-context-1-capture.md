@@ -362,7 +362,7 @@ Split out of T6a (walked 18 Dec) so the OS probes start before the store: `crate
 
 Added 23 Dec (read of T13): the job calls `Store::place_again` hourly, or the hours' second reading never runs. Test: `the_job_places_closed_segments_again`. It goes in whichever of T6b and T13 lands second.
 
-Added 24 Dec (read of the scrub): capture does not land before the scrub follow up. Test: `capture_waits_for_the_scrub_follow_up` in `crates/brain-screen/tests/it/`, on the T6b PR: it runs the follow up's leak cases through `scrub_url` and `scrub_title` and expects no secret in the output, so CI is red until the follow up is on main.
+Added 24 Dec (read of the scrub): capture does not land before the scrub follow up. The T6b PR is based on `screen-t5c-scrub-followup`, so it cannot merge before the fixes, and its body says so. Each fixed finding has a test on that branch that fails on the code before it.
 
 - [ ] Step 1 to 3 as T1a.
 
