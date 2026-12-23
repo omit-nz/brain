@@ -125,8 +125,11 @@ impl Hidden {
         let at = root.join(path);
         // A row whose file is gone or cannot be looked at, or is a folder or a link now, is in
         // doubt: it may have been tagged before it went.
-        let plain = std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_file());
-        let Some(now) = plain.then(|| crate::reindex::stat(&at).ok()).flatten() else {
+        // Looked at once: every untagged row a query meets comes here.
+        let now = (std::fs::symlink_metadata(&at).ok())
+            .filter(|m| m.is_file())
+            .and_then(|m| crate::reindex::stat_of(&m).ok());
+        let Some(now) = now else {
             return true;
         };
         if self.rules_now && made == (Some(now.0), Some(now.1)) {

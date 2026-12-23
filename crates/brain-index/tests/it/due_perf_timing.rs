@@ -90,3 +90,65 @@ fn due_and_written_since_over_10k_notes_beat_the_same_store_without_the_indexes(
     assert!(due_with * 2 < due_without);
     assert!(written_with * 2 < written_without);
 }
+
+/// What a model's sight costs over 4,000 notes against the person's, whose rows are not checked by
+/// their files: with every row current, with every file's time changed since the pass, and with an
+/// index made under older rules. It prints the numbers and holds only that the answers agree.
+#[test]
+#[ignore = "4k timing: needs a release build and BRAIN_PERF_QUIET=1"]
+fn a_models_sight_over_4k_notes_against_the_persons() {
+    if cfg!(debug_assertions) {
+        panic!("run with --release");
+    }
+    assert_eq!(std::env::var("BRAIN_PERF_QUIET").as_deref(), Ok("1"));
+    let f = Fixture::new();
+    let name = |i: usize| format!("suppliers/n{i:05}.md");
+    let words = "The florist's order goes out on Monday.\n".repeat(60);
+    for i in 0..4_000 {
+        let review = if i < 5 { "review: 2026-11-01\n" } else { "" };
+        let date = if i < 15 { "2026-11-10" } else { "2025-03-04" };
+        let head = format!("---\nowner: bench\ndate: {date}\n{review}---\n");
+        f.put(&name(i), &format!("{head}note {i}\n{words}"));
+    }
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    drop(idx);
+    brain_index::upgrade::ready(f.data.path(), &f.vault(), crate::now()).unwrap();
+    let day = jiff::civil::date(2026, 12, 12);
+    let since = jiff::civil::date(2026, 11, 1);
+    let measure = |state: &str| {
+        for model in [false, true] {
+            let idx = Index::open(f.data.path()).unwrap();
+            if model {
+                idx.as_model();
+            } else {
+                idx.as_person();
+            }
+            assert_eq!(idx.note_count().unwrap(), 4_000);
+            assert_eq!(idx.due("bench", day).unwrap().len(), 5);
+            assert_eq!(idx.written_since("bench", since, day).unwrap().len(), 15);
+            let count = median(|| assert!(idx.note_count().is_ok()));
+            let due = median(|| drop(idx.due("bench", day).unwrap()));
+            let written = median(|| drop(idx.written_since("bench", since, day).unwrap()));
+            let who = if model { "model" } else { "person" };
+            println!("{state}, {who}: count {count:?}, due {due:?}, written_since {written:?}");
+        }
+    };
+    measure("current");
+    f.sql()
+        .execute("UPDATE meta SET value = '0' WHERE key = 'rules'", [])
+        .unwrap();
+    measure("older rules");
+    let now = brain_note::RULES.to_string();
+    f.sql()
+        .execute("UPDATE meta SET value = ?1 WHERE key = 'rules'", [now])
+        .unwrap();
+    for i in 0..4_000 {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(f.vault.path().join(name(i)));
+        let past = std::time::SystemTime::from(crate::now()) - Duration::from_secs(60);
+        file.unwrap().set_modified(past).unwrap();
+    }
+    measure("times changed");
+}

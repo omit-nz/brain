@@ -94,7 +94,11 @@ enum Found {
 }
 
 pub(crate) fn stat(path: &Path) -> std::io::Result<(i64, i64)> {
-    let m = fs::metadata(path)?;
+    stat_of(&fs::metadata(path)?)
+}
+
+/// The size and time a row holds of the file `m` is of.
+pub(crate) fn stat_of(m: &fs::Metadata) -> std::io::Result<(i64, i64)> {
     let mtime = m
         .modified()?
         .duration_since(UNIX_EPOCH)
