@@ -396,7 +396,9 @@ fn found_by(name: &str, words_of: &mut Vec<String>, marks: &mut Vec<String>) {
         .partition(lone);
     let mark = if dropped.is_empty() { &written } else { bare };
     if (!dropped.is_empty() || found.is_empty()) && !mark.is_empty() {
-        marks.extend(written_ways(mark));
+        // Kept as it is: folded again, a letter and its accent could compose.
+        let [_, plain] = written_ways(mark);
+        marks.extend([mark.to_string(), plain]);
     }
     words_of.extend(found);
 }

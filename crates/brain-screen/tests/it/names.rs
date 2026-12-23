@@ -271,6 +271,8 @@ fn a_mark_is_found_in_any_compatibility_form() {
         ("Z\u{ff0b}", "Z+ - Files"),
         // And still as written: read plain, the kana voiced mark moves inside the accent.
         ("Z\u{b4}", "Z\u{b4}\u{ff9e} - Files"),
+        // A hidden character between a letter and its accent: the mark is not folded again.
+        ("e\u{200b}\u{301}!", "e\u{200b}\u{301}! - Files"),
     ];
     let missed: Vec<_> = (found.into_iter())
         .filter(|(name, title)| {
