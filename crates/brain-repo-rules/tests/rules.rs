@@ -1607,6 +1607,29 @@ fn the_release_checks_what_an_update_checks() {
             text.contains(r#"-R=identifier \"nz.omit.brain\" and $developer_id"#),
             "{file} does not ask for brain's identifier"
         );
+        assert!(
+            text.contains(
+                r#"codesign --verify --strict --deep "-R=identifier \"nz.omit.brain\" and $developer_id""#
+            ),
+            "{file} does not check the bundle as an update does"
+        );
+    }
+    let checks = |file: &str, id: &str| {
+        fs::read_to_string(root().join(file))
+            .unwrap()
+            .contains(&format!(
+                r#"-R=identifier \"nz.omit.brain.{id}\" and $developer_id"#
+            ))
+    };
+    for (file, id) in [
+        ("scripts/sign-macos.sh", "tray"),
+        ("scripts/sign-macos.sh", "runtime"),
+        (".github/workflows/release.yml", "tray"),
+    ] {
+        assert!(
+            checks(file, id),
+            "{file} does not check the bundle's {id} as an update does"
+        );
     }
 }
 

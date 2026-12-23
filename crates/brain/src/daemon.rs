@@ -520,7 +520,7 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
         }
     };
     eprintln!("installed brain {v}; starting it");
-    let exe = update::install_dir(&dirs.bin).join(update::exe_name());
+    let exe = update::program(&dirs.bin);
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     Err(anyhow::Error::new(process::replace(&exe, &args))
         .context(format!("starting {}", exe.display())))

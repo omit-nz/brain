@@ -65,6 +65,8 @@ fn main() -> ExitCode {
     // First of all, while this is the only thread and no database is open: a hook opens the trace
     // store before any of brain's own, and not through `db`.
     brain_index::db::install_system_calls();
+    // Then, before anything else: a root binary beside Brain.app is only the way into it.
+    brain::update::enter_bundle();
     // A hook, and the call recorder's questions about people, are taken before anything that
     // could exit another way or load a model.
     let mut args = std::env::args_os().skip(1);

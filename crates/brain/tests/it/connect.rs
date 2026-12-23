@@ -101,6 +101,26 @@ fn connect_registers_the_installed_brain_for_claude_code() {
     );
 }
 
+#[test]
+fn installed_names_the_bundle_binary() {
+    let h = Home::new();
+    install(&h);
+    let inside = h
+        .home
+        .path()
+        .join("data/bin/brain-current/Brain.app/Contents/MacOS/brain");
+    script(&inside, "exit 0");
+    let stub = stub("claude");
+    let home = tempfile::tempdir().unwrap();
+    connect(&h, stub.path(), home.path());
+    let calls = fs::read_to_string(stub.path().join("calls")).unwrap();
+    let added = format!(
+        "mcp add --scope user brain -- {} mcp --door claude-code",
+        inside.display()
+    );
+    assert!(calls.lines().any(|line| line == added), "{calls}");
+}
+
 /// The plugin `connect` staged: the shared folder of a brain not yet set up, else the one folder
 /// of the caller it pinned.
 fn plugin(h: &Home) -> PathBuf {

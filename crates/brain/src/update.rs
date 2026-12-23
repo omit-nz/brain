@@ -20,6 +20,14 @@ use self_update::http_client::{HttpClient, HttpResponse};
 use self_update::version::{bump_is_compatible, bump_is_greater, cmp_versions};
 use self_update::{Release, ReleaseAsset, ReleaseSource};
 
+mod bridge;
+mod bundle;
+
+pub use bridge::enter_bundle;
+
+/// The macOS app bundle a release folder may hold.
+const BUNDLE: &str = "Brain.app";
+
 /// The protocol a release speaks; it changes when two brains of different releases can no longer
 /// work together, never with an ordinary version bump.
 pub const PROTOCOL: u32 = 1;
@@ -58,6 +66,30 @@ pub fn install_dir(bin: &Path) -> PathBuf {
     bin.join("brain-current")
 }
 
+/// The installed brain: the app bundle's binary when the install holds one, else the one at its
+/// root. Every path brain writes or runs for itself comes from here.
+pub fn program(bin: &Path) -> PathBuf {
+    installed_binary(bin, exe_name())
+}
+
+/// The app bundle of the release folder `release`, when it holds one. A `Brain.app` that is a
+/// link is not the release's bundle: a swap replaces the folder whole, never a link in it.
+fn bundle_in(release: &Path) -> Option<PathBuf> {
+    let bundle = release.join(BUNDLE);
+    std::fs::symlink_metadata(&bundle)
+        .is_ok_and(|m| m.is_dir())
+        .then_some(bundle)
+}
+
+/// A binary of the install, inside its app bundle when it holds one, else at its root.
+fn installed_binary(bin: &Path, name: String) -> PathBuf {
+    let install = install_dir(bin);
+    match bundle_in(&install) {
+        Some(bundle) => bundle.join("Contents/MacOS").join(name),
+        None => install.join(name),
+    }
+}
+
 /// Whether this process runs the brain inside `install`. Both paths are canonicalized, so a link
 /// into the install (install.sh's `~/.local/bin/brain`) counts; a path that cannot be resolved
 /// does not.
@@ -92,6 +124,9 @@ pub struct Trust {
 pub struct Code {
     pub brain: String,
     pub runtime: String,
+    /// The two files of code an app bundle holds beside `brain`.
+    pub tray: String,
+    pub library: String,
 }
 
 /// The trust this build checks releases against: the shipped trust, or a test's key alone.
@@ -118,8 +153,11 @@ pub fn shipped_trust() -> Trust {
         },
         code: brain_platform::codesign::CHECKS_RELEASES.then(|| {
             let team = brain_platform::codesign::developer_id(TEAM_ID);
+            let named = |id: &str| format!(r#"identifier "{id}" and {team}"#);
             Code {
-                brain: format!(r#"identifier "{IDENTIFIER}" and {team}"#),
+                brain: named(IDENTIFIER),
+                tray: named(&format!("{IDENTIFIER}.tray")),
+                library: named(&format!("{IDENTIFIER}.runtime")),
                 runtime: team,
             }
         }),
@@ -212,16 +250,26 @@ pub fn run(
 }
 
 /// Whether the binary and the runtime library in the release folder `release`, unpacked and not
-/// yet installed, are signed as `requirement` asks. Each must be a plain file along a path of plain
-/// folders: codesign follows a link, but the swap installs the link itself.
+/// yet installed, and the tray and app bundle when there are any, are signed as `code` asks.
+/// Each must be a plain file along a path of plain folders: codesign follows a link, but the swap
+/// installs the link itself.
 fn meets(release: &Path, code: &Code) -> self_update::errors::Result<()> {
     let plain = |inside: &Path| {
         std::fs::symlink_metadata(release.join(inside)).is_ok_and(|m| !m.file_type().is_symlink())
     };
+    let tray = PathBuf::from("brain-tray");
+    let tray = release
+        .join(&tray)
+        .symlink_metadata()
+        .is_ok()
+        .then_some((tray, &code.tray));
     for (inside, requirement) in [
         (PathBuf::from(exe_name()), &code.brain),
         (Path::new("lib").join(runtime_name()), &code.runtime),
-    ] {
+    ]
+    .into_iter()
+    .chain(tray)
+    {
         let file = release.join(&inside);
         if !inside
             .ancestors()
@@ -233,14 +281,23 @@ fn meets(release: &Path, code: &Code) -> self_update::errors::Result<()> {
                 file.display()
             )));
         }
-        brain_platform::codesign::check(&file, requirement).map_err(|why| {
-            self_update::errors::Error::verification_rejected(format!(
-                "{} does not carry brain's Developer ID signature (team {TEAM_ID}): {why}",
-                file.display()
-            ))
-        })?;
+        signed(&file, requirement)?;
+    }
+    for (file, requirement) in bundle::signed(release, code, &exe_name(), &runtime_name())
+        .map_err(self_update::errors::Error::verification_rejected)?
+    {
+        signed(&file, requirement)?;
     }
     Ok(())
+}
+
+fn signed(file: &Path, requirement: &str) -> self_update::errors::Result<()> {
+    brain_platform::codesign::check(file, requirement).map_err(|why| {
+        self_update::errors::Error::verification_rejected(format!(
+            "{} does not carry brain's Developer ID signature (team {TEAM_ID}): {why}",
+            file.display()
+        ))
+    })
 }
 
 fn configure(

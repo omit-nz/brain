@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds brain.pkg, unsigned, from a release folder (brain and lib/, as in a release archive).
+# Builds brain.pkg, unsigned, from a release folder (brain, lib/ and Brain.app, as in a macOS
+# release archive).
 # The package installs into the current person's home: the folder becomes brain-current in brain's
 # data folder, and pkg/scripts/postinstall links ~/.local/bin/brain to it and puts ~/.local/bin on
 # the PATH in ~/.zprofile (scripts/postinstall.test.sh). scripts/sign-macos.sh
@@ -20,6 +21,7 @@ case $version in
   *) echo "a version looks like 1.2.3, got $version" >&2; exit 2 ;;
 esac
 test -x "$release/brain"
+test -d "$release/Brain.app" || { echo "$release holds no Brain.app; run scripts/bundle-macos.sh first" >&2; exit 2; }
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/brain-pkg.XXXXXX")
@@ -33,7 +35,11 @@ ditto --noextattr --noqtn "$release" "$payload"
 export COPYFILE_DISABLE=1
 chmod 755 "$here/pkg/scripts/postinstall"
 
-pkgbuild --quiet --root "$work/payload" --identifier nz.omit.brain --version "$version" \
+# Installer moves a bundle to wherever it finds another copy of it unless it is told not to.
+pkgbuild --analyze --root "$work/payload" "$work/components.plist" >/dev/null
+plutil -replace 0.BundleIsRelocatable -bool NO "$work/components.plist"
+pkgbuild --quiet --root "$work/payload" --component-plist "$work/components.plist" \
+  --identifier nz.omit.brain --version "$version" \
   --install-location / --scripts "$here/pkg/scripts" "$work/brain-component.pkg"
 sed "s/version=\"0.0.0\"/version=\"$version\"/" "$here/pkg/distribution.xml" >"$work/distribution.xml"
 productbuild --quiet --distribution "$work/distribution.xml" --package-path "$work" "$out"

@@ -21,6 +21,8 @@ Each crate depends only on the crates below it.
 
 An extension is a program a person installs at `plugins/<name>/brain-<name>` in brain's data folder, which `brain <name>` runs in brain's place (`crates/brain/src/extension.rs`). It is given `BRAIN_NOTES` (where finished notes go, which is brain's choice and decides who may read them), `BRAIN_WORK` (its own folder) and `BRAIN_ME`. It runs as the person, so this is not a sandbox. It lives in the data folder because an update replaces the whole install folder. brain's own commands always win.
 
+A macOS install holds `Brain.app` beside a root `brain` kept for updaters and doors that know no bundle: `main` hands that root binary over to the bundle first (`update::enter_bundle`), moving `~/.local/bin/brain` and the login item there.
+
 `brain-repo-rules` holds no code. Its tests read the repository itself and fail when a repo rule breaks.
 
 ## Processes
