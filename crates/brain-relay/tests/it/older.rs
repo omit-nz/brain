@@ -62,7 +62,7 @@ const STRICT: [&str; 4] = [
 
 const READERS_KEY: &str = "CREATE INDEX readers_key ON readers(key)";
 
-/// Kept by a relay that never got the join routes.
+/// Made before the join routes by one older relay, and by no other.
 const RECEIPTS: &str =
     "CREATE TABLE receipts(key BLOB PRIMARY KEY, arrived INTEGER NOT NULL, body BLOB NOT NULL)";
 
@@ -122,7 +122,7 @@ fn made_in(shape: &[&str], from: &Log) -> Log {
     }
     for (table, _) in schema(&old.conn) {
         let (names, _) = rows(&old.conn, &table);
-        // Neither an index nor a table of the older relay's alone.
+        // An index has no rows, and `team` holds no receipt.
         if names.is_empty() || table == "receipts" {
             continue;
         }
@@ -174,10 +174,12 @@ fn all(conn: &Connection) -> Vec<(String, String, Vec<Row>)> {
     schema(conn).into_iter().map(each).collect()
 }
 
-/// Without the table only an older relay kept, and what each key sent today, which none counted.
+/// Without what each key sent today, which no older relay counted.
 fn current(log: &Log) -> Vec<(String, String, Vec<Row>)> {
     let mut all = all(&log.conn);
-    all.retain(|(name, ..)| name != "receipts" && name != "spent");
+    all.iter_mut()
+        .filter(|(name, ..)| name == "spent")
+        .for_each(|(_, _, held)| held.clear());
     all
 }
 
@@ -219,8 +221,10 @@ fn an_older_object_becomes_what_a_new_one_is_once_and_keeps_every_row() {
         // A read that writes nothing of its own is enough.
         log.atomically(pending).unwrap();
 
+        // Kept, and counted among what the object holds.
+        let gone = log.conn.execute("DELETE FROM receipts", []).unwrap();
+        assert_eq!(gone, usize::from(shape == "receipts"));
         assert_eq!(current(&log), current(&team), "{shape}");
-        assert_eq!(log.count("receipts"), i64::from(shape == "receipts"));
         let version = |log: &Log| -> i64 {
             let sql = "PRAGMA schema_version";
             log.conn.query_row(sql, [], |r| r.get(0)).unwrap()

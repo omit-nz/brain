@@ -87,6 +87,13 @@ impl State {
         Ok(out)
     }
 
+    /// The folder `sync.db` is in: brain's data folder.
+    pub fn data_dir(&self) -> Result<PathBuf> {
+        let path = self.conn.path().filter(|p| !p.is_empty());
+        let parent = path.and_then(|p| Path::new(p).parent());
+        Ok(parent.context("sync.db is not a file")?.to_path_buf())
+    }
+
     /// The highest head seen of `log`.
     pub fn high_water(&self, log: Id) -> Result<Option<Head>> {
         let row: Option<(Option<i64>, Option<Vec<u8>>)> = self
@@ -229,6 +236,17 @@ impl State {
         self.conn
             .execute("DELETE FROM folders WHERE log = ?1", [log.hex()])?;
         Ok(())
+    }
+
+    /// Drops every file row of `log`, merge bases and all, and its folder: the end of a wipe,
+    /// which keeps the control entries its receipt is sealed with.
+    pub fn forget_files(&self, log: Id) -> Result<()> {
+        self.write(|tx| {
+            for table in ["files", "folders"] {
+                tx.execute(&format!("DELETE FROM {table} WHERE log = ?1"), [log.hex()])?;
+            }
+            Ok(())
+        })
     }
 
     /// Folds the write-ahead log into the file and empties it, so a cleared merge base or a

@@ -20,6 +20,7 @@ use super::names::{
 };
 use super::{Arrived, Excluded, FolderError, Here, LeftOut, Why, excluded, safe_path};
 use crate::log::{Applied, Pulled};
+use crate::merge::merge;
 use crate::state::{FileRow, Intent, Origin, State};
 
 /// The last word of a pull on one file.
@@ -40,6 +41,26 @@ struct Last {
 struct Write {
     intent: Intent,
     rel: PathBuf,
+    merged: Option<Merged>,
+}
+
+/// A merge of the person's edit and the arriving version, written in place of that version.
+struct Merged {
+    text: Vec<u8>,
+    /// What the file must still hold for it to be written.
+    edit: [u8; 32],
+    /// The arriving version, which the row keeps as its merge base once the text is written.
+    arrived: Vec<u8>,
+}
+
+impl Write {
+    /// What the file must hold for this write: none when there is to be no file.
+    fn before(&self) -> Option<[u8; 32]> {
+        match &self.merged {
+            Some(merged) => Some(merged.edit),
+            None => self.intent.replaces_hash,
+        }
+    }
 }
 
 /// Writes a pull in three steps: `State::intend` records every row, `replace_unchanged_batch`
@@ -62,6 +83,10 @@ pub fn apply(
     if mapped.as_ref() != Some(&shared.at) {
         return Err(anyhow::anyhow!("the folder is not the one this log is").into());
     }
+    // A later grant waits for the wipe of the removal before it, which would delete what it brings.
+    if state.wipe(log)?.is_some() {
+        return Err(anyhow::anyhow!("a wipe of this folder has not finished").into());
+    }
     if pulled.held {
         return Ok(Arrived {
             conflicts: Vec::new(),
@@ -83,6 +108,7 @@ pub fn apply(
         renamed: HashMap::new(),
         writes: Vec::new(),
         settled: Vec::new(),
+        held_merges: Vec::new(),
         conflicts: Vec::new(),
         left_out: Vec::new(),
         held: false,
@@ -209,6 +235,9 @@ struct Run<'a> {
     writes: Vec<Write>,
     /// Rows whose file already holds what they say.
     settled: Vec<Intent>,
+    /// Rows whose file already holds their merge. They are recorded only as they are marked
+    /// written, so a death leaves the row that was there and the merge is made again.
+    held_merges: Vec<Intent>,
     conflicts: Vec<Conflict>,
     left_out: Vec<LeftOut>,
     /// A file could not be handled, so the cursor stays and the pull is read again.
@@ -225,11 +254,35 @@ fn read(at: &Path) -> std::io::Result<Option<Vec<u8>>> {
     }
 }
 
+/// Whether `row` was recorded for a merge that is not marked written: it still holds the base the
+/// person's edit was made on, so its body is not what `body_hash` names, and `replaces_hash` names
+/// the merged text.
+fn merging(row: &FileRow) -> bool {
+    !row.written && row.body.as_deref().is_some_and(|b| sha(b) != row.body_hash)
+}
+
+/// The person's unsent edit `now` and the arriving `body` merged over the row's merge base, the
+/// version the log took first going first. Only a row that holds the base the edit was made on
+/// merges, and only text. The merge is the person's new edit: the next pass sends it as a `Put` on
+/// the arriving version, and only this computer, whose edit the log did not take, makes it.
+fn merged(row: &FileRow, body: &[u8], now: &[u8]) -> Option<Vec<u8>> {
+    let died = merging(row);
+    if died && row.replaces_hash == Some(sha(now)) {
+        return (sha(body) == row.body_hash).then(|| now.to_vec());
+    }
+    let base = row.body.as_deref().filter(|_| row.written || died)?;
+    let text = |bytes| std::str::from_utf8(bytes).ok();
+    let made = merge(text(base)?, text(body)?, text(now)?)?.into_bytes();
+    // After a death the file must still be the edit that merge was made of.
+    (row.written || row.replaces_hash == Some(sha(&made))).then_some(made)
+}
+
 /// Whether the file of `row` still holds what sync put there: an unwritten row's file may hold
 /// what it held before, or nothing after a power cut, and neither is an edit of the person's.
 fn left_by_sync(row: &FileRow, now: &[u8]) -> bool {
     let held = sha(now);
-    held == row.body_hash || (!row.written && (now.is_empty() || Some(held) == row.replaces_hash))
+    held == row.body_hash
+        || (!row.written && (now.is_empty() || (!merging(row) && Some(held) == row.replaces_hash)))
 }
 
 /// The hidden name a file has between the two steps of a rename of its case.
@@ -712,14 +765,29 @@ impl Run<'_> {
                 || sha(now) == new_hash
                 || row.as_ref().is_some_and(|row| {
                     sha(now) == row.body_hash
-                        || (!row.written && Some(sha(now)) == row.replaces_hash)
+                        || (!row.written && !merging(row) && Some(sha(now)) == row.replaces_hash)
                 })
         };
-        if let Some(now) = now.as_deref().filter(|now| !ours(now)) {
+        let edited = now.as_deref().filter(|now| !ours(now));
+        let merged = match (edited, &row, &last.body) {
+            (Some(now), Some(row), Some(_)) if old.is_none() || merging(row) => {
+                merged(row, &body, now)
+            }
+            _ => None,
+        };
+        if let (Some(now), None) = (edited, &merged) {
             self.keep_copy(file, &at, now, last.at_ms)?;
         }
+        // A merge that adds to the arriving version holds this computer's text.
+        let origin = match (&merged, &row) {
+            (Some(text), Some(row)) if *text != body => match row.origin {
+                Origin::Received => Origin::Edited,
+                kept => kept,
+            },
+            _ => origin,
+        };
         self.promise(file, &path);
-        let intent = Intent {
+        let mut intent = Intent {
             file,
             path,
             version: last.seq,
@@ -728,10 +796,38 @@ impl Run<'_> {
             body: Some(body),
             origin,
         };
-        if now.as_deref().map(sha) == Some(new_hash) {
+        if merged.is_some() && merged == now {
+            intent.replaces_hash = None;
+            self.held_merges.push(intent);
+            return Ok(());
+        }
+        let merged = merged
+            .zip(now.as_deref())
+            .zip(row)
+            .map(|((text, now), row)| {
+                // The agent that wrote the edit is still the writer of what it became.
+                let mark = key(&rel);
+                if self.state.is_agent_write(&mark, sha(now))? {
+                    self.state.record_agent_write(&mark, sha(&text))?;
+                }
+                let arrived = intent.body.take().unwrap_or_default();
+                intent.replaces_hash = Some(sha(&text));
+                intent.body = row.body;
+                Ok::<_, FolderError>(Merged {
+                    text,
+                    edit: sha(now),
+                    arrived,
+                })
+            })
+            .transpose()?;
+        if merged.is_none() && now.as_deref().map(sha) == Some(new_hash) {
             self.settled.push(intent);
         } else {
-            self.writes.push(Write { intent, rel });
+            self.writes.push(Write {
+                intent,
+                rel,
+                merged,
+            });
         }
         Ok(())
     }
@@ -846,7 +942,7 @@ impl Run<'_> {
             .writes
             .iter()
             .map(|w| {
-                let before = w.intent.replaces_hash;
+                let before = w.before();
                 move |now: Option<&[u8]>| now.map(sha) == before
             })
             .collect();
@@ -857,7 +953,10 @@ impl Run<'_> {
             .map(|(w, unchanged)| BatchWrite {
                 rel: &w.rel,
                 unchanged,
-                bytes: w.intent.body.as_deref().unwrap_or_default(),
+                bytes: match &w.merged {
+                    Some(merged) => &merged.text,
+                    None => w.intent.body.as_deref().unwrap_or_default(),
+                },
             })
             .collect();
         let results = replace_unchanged_batch(&self.vault.root, &batch, Privacy::Normal);
@@ -872,8 +971,7 @@ impl Run<'_> {
                     refused = true;
                     // A file saved under the batch is copied by the next pass and is not named.
                     let now = read(&self.vault.root.join(&write.rel));
-                    let saved =
-                        now.is_ok_and(|n| n.as_deref().map(sha) != write.intent.replaces_hash);
+                    let saved = now.is_ok_and(|n| n.as_deref().map(sha) != write.before());
                     if !saved {
                         left_out.push(LeftOut {
                             path: write.intent.path.clone().into(),
@@ -883,8 +981,24 @@ impl Run<'_> {
                 }
             }
         }
+        // A merged row takes the arriving version as its base before it is marked written.
+        done.extend(self.held_merges.iter().map(|i| i.file));
+        let mut arrived: Vec<Intent> = self
+            .writes
+            .iter()
+            .filter(|w| done.contains(&w.intent.file))
+            .filter_map(|w| {
+                let merged = w.merged.as_ref()?;
+                Some(Intent {
+                    replaces_hash: None,
+                    body: Some(merged.arrived.clone()),
+                    ..w.intent.clone()
+                })
+            })
+            .collect();
+        arrived.extend(self.held_merges);
         let cursor = (!refused && !self.held).then_some(cursor);
-        self.state.written(self.log, &done, cursor)?;
+        self.state.written_with(self.log, &arrived, &done, cursor)?;
         Ok(Arrived {
             conflicts: self.conflicts,
             left_out,
@@ -973,5 +1087,67 @@ mod tests {
         assert_eq!(fs::read_to_string(at).unwrap(), "mine\n");
         assert!(!state.file(log, file).unwrap().unwrap().written);
         assert_eq!(state.cursor(log).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_file_typed_in_under_a_merge_keeps_the_typing_and_is_copied_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = Path::new("vault/team/.keep");
+        create_new(dir.path(), place, b"", Privacy::Normal).unwrap();
+        let vault = Vault::open(&dir.path().join("vault")).unwrap();
+        let state = State::open(&dir.path().join("sync.db")).unwrap();
+        let folder = vault.root.join("team");
+        let (log, file) = (Id([1; 16]), Id([2; 16]));
+        state.set_folder(log, &folder).unwrap();
+        let here = Here {
+            save: "team/saved".into(),
+            computer: "Desk".into(),
+        };
+        let arrive = |seq: u64, body: &str| {
+            state
+                .raise_high_water(log, Head { seq, hash: [1; 32] })
+                .unwrap();
+            let pulled = Pulled {
+                applied: vec![Applied {
+                    seq,
+                    device: Id([3; 16]),
+                    at_ms: 0,
+                    change: Change {
+                        actor: ActorKind::Unrecorded,
+                        act: Act::Put {
+                            file: file.0,
+                            base: None,
+                            blob: [0; 32],
+                            path: "a.md".into(),
+                        },
+                    },
+                    body: Some(body.into()),
+                }],
+                cursor: seq,
+                skipped: vec![],
+                held: false,
+            };
+            apply(&state, &vault, &folder, log, &pulled, &here).unwrap()
+        };
+        let save = |text: &'static str| {
+            write_atomic(&folder, Path::new("a.md"), text.as_bytes(), Privacy::Normal).unwrap();
+        };
+        arrive(1, "- a\n");
+        save("- a\n- mine\n");
+        let under = folder.clone();
+        EDIT.set(Some(Box::new(move || {
+            let typed = b"- a\n- mine\n- typed\n";
+            write_atomic(&under, Path::new("a.md"), typed, Privacy::Normal).unwrap();
+        })));
+
+        arrive(2, "- a\n- theirs\n");
+        let at = folder.join("a.md");
+        assert_eq!(fs::read_to_string(&at).unwrap(), "- a\n- mine\n- typed\n");
+        assert_eq!(state.cursor(log).unwrap(), 1);
+
+        let got = arrive(2, "- a\n- theirs\n");
+        let copy = folder.join(&got.conflicts[0].copy);
+        assert_eq!(fs::read_to_string(copy).unwrap(), "- a\n- mine\n- typed\n");
+        assert_eq!(fs::read_to_string(at).unwrap(), "- a\n- theirs\n");
     }
 }

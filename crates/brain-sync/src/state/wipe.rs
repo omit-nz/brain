@@ -131,6 +131,40 @@ impl State {
             .collect()
     }
 
+    /// One file a wipe has dealt with, in one transaction: a deleted one is counted with its path,
+    /// and either way its row and merge base are dropped, so a wipe cut short never counts a file
+    /// twice.
+    pub fn wiped_file(&self, log: Id, file: Id, deleted: Option<&str>) -> Result<()> {
+        self.write(|tx| {
+            if let Some(path) = deleted {
+                let counted = tx.execute(
+                    "UPDATE wipes SET deleted = deleted + 1 WHERE log = ?1 AND phase = 'Running'",
+                    [log.hex()],
+                )?;
+                ensure!(counted == 1, "no wipe of this log runs to count");
+                tx.execute(
+                    "INSERT OR IGNORE INTO wiped_paths(log, path) VALUES (?1, ?2)",
+                    params![log.hex(), path],
+                )?;
+            }
+            tx.execute(
+                "DELETE FROM files WHERE log = ?1 AND file = ?2",
+                [log.hex(), file.hex()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Sets what a wipe left and what waits on a folder that is away, as the pass found them.
+    pub fn wipe_counts(&self, log: Id, left: u32, waiting: u32) -> Result<()> {
+        let set = self.conn.execute(
+            "UPDATE wipes SET \"left\" = ?2, waiting = ?3 WHERE log = ?1 AND phase = 'Running'",
+            params![log.hex(), left, waiting],
+        )?;
+        ensure!(set == 1, "no wipe of this log runs to count");
+        Ok(())
+    }
+
     /// Finishes the running wipe of `removal_seq`, once the relay has taken its receipt: its paths
     /// are dropped, and its row stays so that the removal cannot start again. Refused when that
     /// wipe is not running.

@@ -10,7 +10,7 @@ use brain_platform::clock::{Clock, SystemClock};
 use brain_relay::sql::Sql;
 use brain_relay::testing::{MemoryBlobs, SqliteSql};
 use brain_relay::{
-    Then, acked, handle, new_folder, pending, record_blobs, route, take_order, take_report,
+    Then, What, acked, handle, new_folder, pending, record_blobs, route, take_order, take_report,
 };
 use brain_seal::{
     Act, ActorKind, Anchor, Canonical, Change, Changes, Clear, Device, DeviceSeed, EpochKey,
@@ -23,8 +23,8 @@ use brain_sync::{
 };
 use brain_wire::{
     AccessState, AccessWrite, Code, Commit, Entry, Got, Head, Id, Listed, MOST_BLOB_BYTES, Method,
-    Page, Report, Request, Response, Right, SIGNATURE_HEADER, SUITE, Stored, TICKET_HEADER, Want,
-    Wire, sign_request, verify_request,
+    Page, Report, Request, Response, Right, SIGNATURE_HEADER, SUITE, Stored, TICKET_HEADER,
+    TeamKeys, Want, Wire, sign_request, verify_request,
 };
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -102,16 +102,7 @@ impl Transport for Relay {
             logs.entry(log)
                 .or_insert_with(|| Connection::open_in_memory().unwrap());
         }
-        // The team object is asked before a folder's first commit alone.
-        let folder = route.log != ORG && req.path.ends_with("/entries") && !made(&logs[&route.log]);
-        let team = verify_request(&req, now)
-            .ok()
-            .filter(|_| folder)
-            .and_then(|(key, _)| {
-                new_folder(&SqliteSql(&logs[&ORG]), now, &key, route.log)
-                    .unwrap()
-                    .ok()
-            });
+        let team = asked(&logs, now, &req);
         let conn = &logs[&route.log];
         let db: &dyn Sql = &SqliteSql(conn);
         conn.execute_batch("BEGIN").unwrap();
@@ -144,7 +135,7 @@ impl Transport for Relay {
             Then::Socket => unreachable!("no socket is opened here"),
         };
         conn.execute_batch("COMMIT").unwrap();
-        deliver(&mut logs, now);
+        deliver(&mut logs, now, None);
         let claimed = self.claims_epoch.load(Ordering::SeqCst);
         if claimed != 0 && req.method == Method::Get && req.path.ends_with("/access") {
             let mut state = AccessState::from_bytes(&answer.body).unwrap();
@@ -155,17 +146,25 @@ impl Transport for Relay {
     }
 }
 
-fn made(log: &Connection) -> bool {
+/// What the shell asks the team object before a folder's first commit, and only then.
+pub(crate) fn asked(logs: &HashMap<Id, Connection>, now: u64, req: &Request) -> Option<TeamKeys> {
+    let route = route(req).ok()?;
     let sql = "SELECT count(*) FROM sqlite_master WHERE name = 'log'";
-    let tables: i64 = log.query_row(sql, [], |r| r.get(0)).unwrap();
-    tables > 0
+    let made = logs[&route.log].query_row(sql, [], |r| r.get(0));
+    if route.log == route.org || route.what != What::PostEntries || made != Ok(0) {
+        return None;
+    }
+    let (key, _) = verify_request(req, now).ok()?;
+    let rows = new_folder(&SqliteSql(&logs[&route.org]), now, &key, route.log);
+    rows.unwrap().ok()
 }
 
-/// Everything the objects owe each other, taken at once.
-fn deliver(logs: &mut HashMap<Id, Connection>, now: u64) {
+/// Everything the objects owe each other, taken at once, but what is for the log that is `down`.
+pub(crate) fn deliver(logs: &mut HashMap<Id, Connection>, now: u64, down: Option<Id>) {
     loop {
         let owed = logs.iter().find_map(|(from, conn)| {
-            let first = pending(&SqliteSql(conn)).unwrap().into_iter().next();
+            let mut owed = pending(&SqliteSql(conn)).unwrap().into_iter();
+            let first = owed.find(|(_, dest, _)| Some(*dest) != down);
             first.map(|(id, dest, body)| (*from, id, dest, body))
         });
         let Some((from, id, dest, body)) = owed else {
@@ -174,8 +173,9 @@ fn deliver(logs: &mut HashMap<Id, Connection>, now: u64) {
         let to = logs
             .entry(dest)
             .or_insert_with(|| Connection::open_in_memory().unwrap());
+        // Only a folder owes a report, and only the team log the rest.
         match Report::from_bytes(&body) {
-            Ok(report) if dest == ORG => take_report(&SqliteSql(to), &report).unwrap(),
+            Ok(report) if report.log == from => take_report(&SqliteSql(to), &report).unwrap(),
             _ => take_order(&SqliteSql(to), now, &body).unwrap(),
         }
         acked(&SqliteSql(&logs[&from]), id).unwrap();
@@ -1019,11 +1019,11 @@ fn a_computer_removed_while_saves_went_on_still_learns_it() {
     assert_eq!(pulled.unwrap_err(), SyncError::Removed);
 }
 
-/// Raises the relay's epoch of the folder to `last` with writes of the access list alone, one
+/// Raises the relay's epoch of `log` to `last` with writes of the access list alone, one
 /// number a write, which is the most it takes.
-fn raise_alone(w: &World, last: u32) {
+pub(crate) fn raise_alone(w: &World, log: Id, last: u32) {
     let write = |raised: u32| {
-        let now: AccessState = get(&w.relay, &w.first, FOLDER, "access");
+        let now: AccessState = get(&w.relay, &w.first, log, "access");
         let write = Commit {
             entries: Vec::new(),
             access: Some(AccessWrite {
@@ -1033,7 +1033,7 @@ fn raise_alone(w: &World, last: u32) {
             }),
         };
         let body = write.to_bytes();
-        let reply = send(&w.relay, &w.first, FOLDER, "entries", Method::Post, body);
+        let reply = send(&w.relay, &w.first, log, "entries", Method::Post, body);
         (now.epoch + raised, reply.status)
     };
     assert_eq!(write(2).1, 400);
@@ -1054,7 +1054,7 @@ fn a_thousand_epoch_bumps_stop_no_writer() {
         let w = World::new();
         w.first.sync(&w.relay).unwrap();
         w.second.sync(&w.relay).unwrap();
-        raise_alone(&w, last);
+        raise_alone(&w, FOLDER, last);
 
         w.first.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
 
@@ -1407,7 +1407,7 @@ fn a_log_at_the_epoch_bound_still_follows_the_next_raise() {
         .execute("UPDATE log SET epoch = ?1", [bound])
         .unwrap();
     w.first.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
-    raise_alone(&w, bound + 1);
+    raise_alone(&w, FOLDER, bound + 1);
 
     w.first.push(&w.relay, &[put(2, "b.md", "two")]).unwrap();
 

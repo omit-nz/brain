@@ -1,7 +1,8 @@
 //! The receipt of a wipe against the bytes DESIGN.md writes.
 
 use brain_seal::{
-    Canonical, DeviceSeed, Error, IdentityKey, IdentitySignature, RECEIPT, Receipt, verify_identity,
+    Canonical, DeviceSeed, EpochKey, Error, IdentityKey, IdentitySignature, RECEIPT, Receipt,
+    verify_identity,
 };
 
 use crate::control::assert_summary;
@@ -140,5 +141,29 @@ fn a_receipt_signature_belongs_to_its_domain() {
     assert_eq!(
         verify_identity(&key().public(), b"brain op v1", &body, &signature),
         Err(Error::Signature)
+    );
+}
+
+#[test]
+fn a_sealed_receipt_opens_only_for_its_place_and_key() {
+    let (org, log) = ([0x22; 16], [0x33; 16]);
+    let key = EpochKey::random();
+    let signed = receipt(Some(1000)).sign(&self::key());
+    let sealed = signed.seal(org, 4, &key);
+    assert_eq!(sealed.len(), 4 + 4096 + 73);
+    assert_eq!(sealed[..4], 4u32.to_be_bytes());
+    let given = |epoch| (epoch == 4).then_some(&key);
+    assert_eq!(Receipt::open(org, log, &sealed, given), Ok(signed.clone()));
+
+    let other = EpochKey::random();
+    assert!(Receipt::open(org, log, &sealed, |_| Some(&other)).is_err());
+    assert!(Receipt::open([0x23; 16], log, &sealed, given).is_err());
+    assert!(Receipt::open(org, [0x34; 16], &sealed, given).is_err());
+    let mut moved = sealed.clone();
+    moved[..4].copy_from_slice(&5u32.to_be_bytes());
+    assert!(Receipt::open(org, log, &moved, |_| Some(&key)).is_err());
+    assert_eq!(
+        Receipt::open(org, log, &sealed[..3], given),
+        Err(Error::Malformed)
     );
 }

@@ -1,16 +1,20 @@
 //! A log as the client keeps it: pulled, verified and applied in order, and pushed in sealed
 //! batches. Nothing here writes a folder; `folder` does.
 
+mod held;
 mod pull;
 mod push;
 mod read;
+mod recipients;
 mod relay;
 mod replay;
 
+pub(crate) use held::held;
+pub(crate) use recipients::{let_go, recipients};
 pub(crate) use relay::{Relay, now_ms};
 pub(crate) use replay::Roster;
 
-use brain_seal::{ActorKind, Change, Op, Team, WrapPublic};
+use brain_seal::{ActorKind, Change, Op, Team};
 use brain_wire::Id;
 
 use crate::keys::{Access, Keys};
@@ -176,16 +180,16 @@ pub fn push(
     counted(state, log, || push::push(state, &relay, keys, changes))
 }
 
-/// Says what a control operation is, and who is new to the log's key, given the state it is made on.
-pub(crate) type Make<'a> = dyn Fn(&Roster) -> Result<(Op, Vec<WrapPublic>), SyncError> + 'a;
+/// Says what the control operations of a commit are, given the state the first is made on.
+pub(crate) type Make<'a> = dyn Fn(&Roster) -> Result<Vec<Op>, SyncError> + 'a;
 
 /// The team log as held, once read.
 pub(crate) fn team(state: &State, keys: &Keys) -> Result<Option<Team>, SyncError> {
     pull::team(state, keys)
 }
 
-/// One control operation on `log`, with the access list it leaves; see `push::control`. The log
-/// is pulled first by the caller.
+/// Control operations on `log`, with the access list they leave, in one commit; see
+/// `push::control`. The log is pulled first by the caller.
 pub(crate) fn commit_control(
     state: &State,
     transport: &dyn Transport,
@@ -194,7 +198,7 @@ pub(crate) fn commit_control(
     keys: &Keys,
     rotate: bool,
     make: &Make<'_>,
-) -> Result<u64, SyncError> {
+) -> Result<(), SyncError> {
     let relay = Relay {
         transport,
         access,
@@ -204,6 +208,24 @@ pub(crate) fn commit_control(
     counted(state, log, || {
         push::control(state, &relay, keys, rotate, make)
     })
+}
+
+/// Posts a removed computer's sealed receipt to `log`. Not counted as a pass: a removed key has
+/// nothing else to send there.
+pub(crate) fn post_receipt(
+    transport: &dyn Transport,
+    access: &Access,
+    org: Id,
+    log: Id,
+    receipt: &brain_wire::ReceiptBody,
+) -> Result<(), SyncError> {
+    Relay {
+        transport,
+        access,
+        org,
+        log,
+    }
+    .tell("removed", receipt)
 }
 
 /// `sync.db` could not be read or written: said as that, with every cause.

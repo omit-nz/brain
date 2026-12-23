@@ -9,7 +9,7 @@ pub mod removed;
 mod room;
 pub(crate) mod store;
 
-use brain_wire::{Id, Refused, Request, Response, TeamKeys};
+use brain_wire::{Id, Refused, Request, Response, TeamKeys, verify_request};
 use sha2::{Digest, Sha256};
 
 use crate::route::{Route, What};
@@ -83,7 +83,7 @@ pub fn handle(
     if crate::route::route(req) != Ok(*route) {
         return Ok(access::refuse(Refused::NotFound));
     }
-    match route.what {
+    let then = match route.what {
         What::PostEntries => entries::post_entries(db, now_ms, route, req, team),
         What::GetEntries => entries::get_entries(db, now_ms, route, req),
         What::PostOwners => owners::post_owners(db, now_ms, route, req),
@@ -106,7 +106,14 @@ pub fn handle(
             Ok(_) => access::refuse(Refused::Unlisted),
             Err(refused) => access::refuse(refused),
         }),
+    }?;
+    // The relay's own record that a removed computer was turned away, whatever its software says.
+    if let Then::Reply(Response { status: 403, .. }) = &then
+        && let Ok((key, _)) = verify_request(req, now_ms)
+    {
+        removed::note_refused(db, now_ms, &key)?;
     }
+    Ok(then)
 }
 
 /// Records that the log holds these blobs, once R2 has them.

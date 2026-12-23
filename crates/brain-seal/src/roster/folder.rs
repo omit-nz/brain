@@ -31,6 +31,8 @@ pub struct Folder {
     log: Id,
     name: String,
     epoch: u32,
+    /// The entry that began `epoch`: the `Create`, or the last `NewEpoch`.
+    epoch_seq: u64,
     last: Last,
     /// Every computer the log has listed, the revoked ones as `Held::Removed`.
     members: Vec<Member>,
@@ -153,6 +155,7 @@ impl Folder {
             log,
             name: name.clone(),
             epoch: 1,
+            epoch_seq: create.at.seq,
             last: create.at,
             members: members.clone(),
             taken: Arc::default(),
@@ -269,6 +272,7 @@ impl Folder {
             }
             FolderOp::NewEpoch { epoch, .. } => {
                 self.epoch = *epoch;
+                self.epoch_seq = taken.at.seq;
                 self.members.iter().filter(|m| is_listed(m)).count()
             }
             FolderOp::Create { .. } => return rule("genesis"),
@@ -366,6 +370,15 @@ impl Folder {
 
     pub fn epoch(&self) -> u32 {
         self.epoch
+    }
+
+    /// Whether a computer was revoked after the current epoch began: until a `NewEpoch`, what is
+    /// written is under a key the revoked computer holds.
+    pub fn revoked_in_epoch(&self) -> bool {
+        self.members.iter().any(|m| match m.right {
+            Held::Removed { until_seq } => until_seq > self.epoch_seq,
+            _ => false,
+        })
     }
 
     /// The id of the folder's log, which its `Create` entry sits in.

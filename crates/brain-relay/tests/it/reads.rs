@@ -148,8 +148,8 @@ fn only_an_admin_reads_receipts_and_only_a_removed_key_posts_one() {
     let post = |n| status(&log.call(n, What::PostRemoved, Method::Post, "/removed", Vec::new()));
     assert_eq!((get(2), get(3)), (403, 403));
     assert_eq!((post(1), post(2)), (403, 403));
-    // Taken, and nothing is kept until Task 14.
-    assert_eq!((get(1), post(3)), (404, 404));
+    // Taken: the owner reads, and the removed key's empty body is no receipt.
+    assert_eq!((get(1), post(3)), (200, 400));
 }
 
 #[test]

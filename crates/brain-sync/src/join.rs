@@ -460,7 +460,7 @@ impl Approving {
         };
         request.commit(transport, state, keys, keys.org, false, &|_| {
             let change = Op::Team(TeamOp::Change(add.clone()));
-            Ok((change, vec![reveal.device.wrap.clone()]))
+            Ok(vec![change])
         })?;
         let welcome = request.admit(transport, state, keys, &reveal.device, &codes.finish)?;
         request.grant(transport, state, keys, person, &reveal.device)?;
@@ -487,7 +487,7 @@ fn control(
         tries += 1;
         match done {
             Err(SyncError::Conflict) if tries < TRIES => {}
-            done => return done.map(drop),
+            done => return done,
         }
     }
 }
@@ -634,7 +634,7 @@ impl Request {
                     not_after: like.not_after,
                 };
                 let op = Op::Folder(FolderOp::Grant { member });
-                Ok((op, vec![device.wrap.clone()]))
+                Ok(vec![op])
             };
             // `Removed` says the person has no computer in this folder, and 403 that this one
             // may not write its members: either way there is nothing to grant from here.
@@ -708,7 +708,7 @@ impl Request {
     ) -> Result<(), JoinError> {
         let remove = TeamOp::Change(Proposable::RemoveDevice { device: device.id });
         self.commit(transport, state, keys, keys.org, true, &|_| {
-            Ok((Op::Team(remove.clone()), Vec::new()))
+            Ok(vec![Op::Team(remove.clone())])
         })
     }
 
@@ -736,7 +736,7 @@ impl Request {
             Ok(()) => {
                 let confirm = TeamOp::Confirm { device: device.id };
                 self.commit(transport, state, keys, keys.org, false, &|_| {
-                    Ok((Op::Team(confirm.clone()), Vec::new()))
+                    Ok(vec![Op::Team(confirm.clone())])
                 })
             }
             Err(error) => {

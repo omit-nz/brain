@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 
 use brain_seal::{
     Act, Canonical, Change, Changes, Clear, EpochKey, FileCtx, FolderOp, Held, IdentityKey,
-    Listing, MOST_CHANGES, Op, Payload, Sealed, SignedChanges, SignedOp, TeamOp, seal_file,
+    Listing, MOST_CHANGES, Op, Payload, Sealed, SignedChanges, SignedOp, Team, TeamOp, seal_file,
     seal_payload,
 };
 use brain_wire::{
@@ -15,6 +15,7 @@ use brain_wire::{
 use sha2::{Digest, Sha256};
 
 use super::read::Pages;
+use super::recipients::recipients;
 use super::relay::{PARALLEL, Relay, now_ms};
 use super::replay::{Replay, Roster, Step, position};
 use super::{Local, Make, Pushed, SyncError, store};
@@ -48,6 +49,8 @@ struct Writer<'a> {
     identity: IdentityKey,
     device: brain_seal::Id,
     head: Head,
+    /// The team as read last, for a folder. None on the team log, and for a partner.
+    team: Option<Team>,
 }
 
 /// What a push or a control commit does with a log read and found writable.
@@ -102,6 +105,7 @@ fn on_log<T>(
         identity: keys.seed.identity(keys.org.0),
         device: device.ok_or(SyncError::Removed)?,
         head,
+        team: team.clone(),
     };
     run(&mut writer, &mut replay)
 }
@@ -128,64 +132,49 @@ pub(super) fn push(
     })
 }
 
-/// Appends one control operation and the access list the log's state then leaves, in one commit,
-/// and returns its sequence. `make` sees the state the operation is made on and says what it is
-/// and who is new to the log's key. `rotate` raises the relay's epoch in the same commit, for a
-/// removal, and writes the `NewEpoch` after it.
+/// Appends the control operations `make` names and the access list the log's state then leaves, in
+/// one commit. `make` sees the state the first is made on, and says what each is. `rotate`, for a
+/// removal, ends the same commit with a `NewEpoch` and raises the relay's epoch with it, so no
+/// computer it removes is given a later key or left listed.
 pub(super) fn control(
     state: &State,
     relay: &Relay<'_>,
     keys: &Keys,
     rotate: bool,
     make: &Make<'_>,
-) -> Result<u64, SyncError> {
+) -> Result<(), SyncError> {
     on_log(state, relay, keys, false, &mut |writer, replay| {
         if !replay.is_admin(keys) {
             return Err(SyncError::Refused(403));
         }
         writer.catch_up(replay)?;
-        let roster = replay.roster.as_ref().ok_or(SyncError::Conflict)?;
-        let (op, to) = make(roster)?;
-        let epoch = replay.epoch().ok_or(SyncError::Conflict)?;
-        let key = replay.key(epoch).ok_or(SyncError::Conflict)?;
-        let (org, log) = (keys.org, relay.log);
-        let clear =
-            Clear::new(org.0, log.0, epoch, key, None, &to).map_err(|_| SyncError::Refused(400))?;
-        let entry = writer.entry(epoch, Vec::new(), |entry| {
-            let signed = SignedOp::new(
-                op,
-                writer.device,
-                &writer.identity,
-                &position(entry),
-                &clear,
-            );
-            let plain = Sealed::Op(signed).to_bytes();
-            Payload {
-                sealed: seal_payload(key, &entry.header_bytes(), &plain),
-                clear,
-            }
-        });
-        // Judged as every reader will judge it, before it is in the log for good.
-        if !matches!(replay.step(&entry), Step::Control) {
-            return Err(SyncError::Refused(403));
-        }
+        let ops = make(replay.roster.as_ref().ok_or(SyncError::Conflict)?)?;
+        let ours = replay.epoch().ok_or(SyncError::Conflict)?;
         let listed: AccessState = relay.get("access")?;
-        let held = state.control(log).map_err(store)?;
+        if listed.epoch != ours {
+            return Err(SyncError::Conflict);
+        }
+        let start = writer.head;
+        let mut entries = Vec::new();
+        for op in ops {
+            entries.push(writer.operation(replay, ours, op)?);
+        }
+        let mut epoch = ours;
+        if rotate {
+            // The relay takes a raise of one a commit, and no more.
+            epoch = ours.checked_add(1).ok_or(SyncError::Refused(400))?;
+            entries.push(writer.new_epoch(replay, epoch)?);
+        }
+        // Each entry was chained onto the one before; the head moves for good once they are taken.
+        writer.head = start;
+        let held = state.control(relay.log).map_err(store)?;
         let roster = replay.roster.as_ref().ok_or(SyncError::Conflict)?;
         let write = AccessWrite {
             replaces: listed.version,
-            epoch: listed
-                .epoch
-                .checked_add(u32::from(rotate))
-                .ok_or(SyncError::Refused(400))?,
-            keys: access(roster, &held, &entry)?,
+            epoch,
+            keys: access(roster, &held, &entries)?,
         };
-        let seq = entry.seq;
-        writer.send(vec![entry.clone()], Some(&entry), Some(write))?;
-        if rotate {
-            writer.catch_up(replay)?;
-        }
-        Ok(seq)
+        writer.send(entries, true, Some(write))
     })
 }
 
@@ -209,7 +198,7 @@ fn newest_removed(list: Vec<Listing>) -> Vec<Listing> {
 
 /// The list the relay is to hold for `roster`, with the hash of the last entry each removed key
 /// reads.
-fn access(roster: &Roster, held: &[Entry], new: &Entry) -> Result<Vec<Listed>, SyncError> {
+fn access(roster: &Roster, held: &[Entry], new: &[Entry]) -> Result<Vec<Listed>, SyncError> {
     let list = match roster {
         Roster::Team(team) => team.access_list(),
         Roster::Folder(folder) => folder.access_list(),
@@ -223,7 +212,7 @@ fn access(roster: &Roster, held: &[Entry], new: &Entry) -> Result<Vec<Listed>, S
                 Held::Admin => Right::Admin,
                 Held::Recover => Right::Recover,
                 Held::Removed { until_seq } => {
-                    let last = held.iter().chain([new]).find(|e| e.seq == until_seq);
+                    let last = held.iter().chain(new).find(|e| e.seq == until_seq);
                     Right::Removed {
                         until_seq,
                         hash: last.ok_or(SyncError::Conflict)?.hash(),
@@ -344,12 +333,12 @@ impl Writer<'_> {
         entry
     }
 
-    /// Commits `entries`. A control entry among them is kept before the high water passes it, so
-    /// a death between the two never leaves a head whose key change is not held.
+    /// Commits `entries`. Where they are `control` entries each is kept before the high water
+    /// passes it, so a death between the two never leaves a head whose key change is not held.
     fn send(
         &mut self,
         entries: Vec<Entry>,
-        control: Option<&Entry>,
+        control: bool,
         access: Option<AccessWrite>,
     ) -> Result<(), SyncError> {
         let last = entries.last().map(|e| Head {
@@ -358,10 +347,10 @@ impl Writer<'_> {
         });
         let commit = Commit { entries, access };
         self.relay.tell("entries", &commit)?;
-        if let Some(entry) = control
-            && !self.state.put_control(entry).map_err(store)?
-        {
-            return Err(SyncError::Forked);
+        for entry in commit.entries.iter().filter(|_| control) {
+            if !self.state.put_control(entry).map_err(store)? {
+                return Err(SyncError::Forked);
+            }
         }
         if let Some(head) = last {
             self.state
@@ -382,18 +371,36 @@ impl Writer<'_> {
         if listed.epoch > MOST_EPOCH && listed.epoch - ours > MOST_EPOCHS_AHEAD {
             return Err(SyncError::Refused(400));
         }
+        let entry = self.new_epoch(replay, listed.epoch)?;
+        let seq = entry.seq;
+        self.send(vec![entry], true, None)?;
+        Ok(Some(seq))
+    }
+
+    /// The next entry of a commit, `op` under `epoch`.
+    fn operation(
+        &mut self,
+        replay: &mut Replay<'_>,
+        epoch: u32,
+        op: Op,
+    ) -> Result<Entry, SyncError> {
+        let key = replay.key(epoch).ok_or(SyncError::Conflict)?;
+        let (org, log) = (self.keys.org, self.relay.log);
+        let to = recipients(&op, replay.roster.as_ref(), self.team.as_ref())?;
+        let clear =
+            Clear::new(org.0, log.0, epoch, key, None, &to).map_err(|_| SyncError::Refused(400))?;
+        let entry = self.signed(epoch, key, op, clear);
+        self.follow(replay, &entry, SyncError::Refused(403))?;
+        Ok(entry)
+    }
+
+    /// The next entry of a commit, a `NewEpoch`. A save writes one too, and may not have read who
+    /// the team let go, so the team log is read first.
+    fn new_epoch(&mut self, replay: &mut Replay<'_>, epoch: u32) -> Result<Entry, SyncError> {
+        let ours = replay.epoch().ok_or(SyncError::Conflict)?;
         let old = replay.key(ours).ok_or(SyncError::Conflict)?;
         let new = EpochKey::random();
-        let (org, log, epoch) = (self.keys.org, self.relay.log, listed.epoch);
-        let clear = Clear::new(
-            org.0,
-            log.0,
-            epoch,
-            &new,
-            Some((ours, old)),
-            &replay.recipients(),
-        )
-        .map_err(|_| SyncError::Conflict)?;
+        let (org, log) = (self.keys.org, self.relay.log);
         let op = if log == org {
             Op::Team(TeamOp::NewEpoch {
                 epoch,
@@ -405,22 +412,54 @@ impl Writer<'_> {
                 void_from: None,
             })
         };
-        let entry = self.entry(epoch, Vec::new(), |entry| {
+        if self.team.is_some() {
+            let Relay {
+                transport, access, ..
+            } = *self.relay;
+            match super::pull_control(self.state, transport, access, org, self.keys) {
+                // The caller's own reading of the team log says what a removal means.
+                Err(SyncError::Removed) => return Err(SyncError::Conflict),
+                read => read?,
+            };
+            self.team = super::pull::team(self.state, self.keys)?;
+        }
+        let to = recipients(&op, replay.roster.as_ref(), self.team.as_ref())?;
+        let clear = Clear::new(org.0, log.0, epoch, &new, Some((ours, old)), &to)
+            .map_err(|_| SyncError::Conflict)?;
+        let entry = self.signed(epoch, &new, op, clear);
+        replay.began(epoch, new);
+        self.follow(replay, &entry, SyncError::Conflict)?;
+        Ok(entry)
+    }
+
+    /// A control entry at the end of the log, `op` signed by this computer and sealed by `key`.
+    fn signed(&self, epoch: u32, key: &EpochKey, op: Op, clear: Clear) -> Entry {
+        self.entry(epoch, Vec::new(), |entry| {
             let signed = SignedOp::new(op, self.device, &self.identity, &position(entry), &clear);
             let plain = Sealed::Op(signed).to_bytes();
             Payload {
-                sealed: seal_payload(&new, &entry.header_bytes(), &plain),
+                sealed: seal_payload(key, &entry.header_bytes(), &plain),
                 clear,
             }
-        });
-        // Judged as every reader will judge it, before it is in the log for good.
-        replay.began(epoch, new);
-        if !matches!(replay.step(&entry), Step::Control) {
-            return Err(SyncError::Conflict);
+        })
+    }
+
+    /// Judges `entry` as every reader will, before it is in the log for good, and puts the next
+    /// one after it. One no reader would take is `refused`.
+    fn follow(
+        &mut self,
+        replay: &mut Replay<'_>,
+        entry: &Entry,
+        refused: SyncError,
+    ) -> Result<(), SyncError> {
+        if !matches!(replay.step(entry), Step::Control) {
+            return Err(refused);
         }
-        let seq = entry.seq;
-        self.send(vec![entry.clone()], Some(&entry), None)?;
-        Ok(Some(seq))
+        self.head = Head {
+            seq: entry.seq,
+            hash: entry.hash(),
+        };
+        Ok(())
     }
 
     /// Seals each body and uploads the blobs, as many to a request as it holds and `PARALLEL`
@@ -545,7 +584,7 @@ impl Writer<'_> {
             Err(SyncError::Refused(413))
         } else {
             self.mark_edited(&ready[..taken])?;
-            self.send(entries, None, None)
+            self.send(entries, false, None)
         };
         match sent {
             Ok(()) => {

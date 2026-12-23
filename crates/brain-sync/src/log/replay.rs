@@ -4,7 +4,6 @@
 use brain_seal::{
     Anchor, Canonical, Clear, EpochKey, Folder, FolderOp, Held, IdentityPublic, LogKeys, Logged,
     Op, Payload, Position, Refused, Role, Sealed, SignedChanges, SignedOp, Team, TeamOp,
-    WrapPublic,
 };
 use brain_wire::Entry;
 
@@ -339,23 +338,13 @@ impl<'a> Replay<'a> {
         }
     }
 
-    /// Who a new epoch's key is wrapped to: every computer the state lists, and the recovery kit.
-    pub fn recipients(&self) -> Vec<WrapPublic> {
-        match &self.roster {
-            None => Vec::new(),
-            Some(Roster::Team(team)) => team
-                .computers()
-                .into_iter()
-                .map(|c| c.device.wrap)
-                .chain([team.kit().wrap.clone()])
-                .collect(),
-            Some(Roster::Folder(folder)) => folder
-                .members()
-                .into_iter()
-                .filter(|m| !matches!(m.right, Held::Removed { .. }))
-                .map(|m| m.wrap)
-                .collect(),
-        }
+    /// The key of the latest epoch this computer holds, the last one it can seal for.
+    pub fn last_key(&self) -> Option<(u32, EpochKey)> {
+        let epoch = self.keys.epochs().max()?;
+        Some((
+            epoch,
+            EpochKey::from_bytes(&self.keys.key(epoch)?.to_bytes()),
+        ))
     }
 
     /// Keeps the key of an epoch this computer is about to begin.

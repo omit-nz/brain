@@ -1085,8 +1085,8 @@ mod actions {
         assert!(!b.db().exists());
     }
 
-    // Not on macOS, where with no stand-in a real window opens on the person's screen.
-    #[cfg(not(target_os = "macos"))]
+    // macOS always has a window to open; Linux has none once no desktop is named.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_waiting_request_is_refused_without_a_window_or_a_terminal() {
         let b = computer();
@@ -1096,6 +1096,9 @@ mod actions {
             b.h.command()
                 .args(["sync", "answer"])
                 .env("BRAIN_TEST_SECRETS", &b.secrets)
+                // No desktop for zenity to open on.
+                .env_remove("DISPLAY")
+                .env_remove("WAYLAND_DISPLAY")
                 .output()
                 .unwrap();
         assert!(!out.status.success(), "{out:?}");
