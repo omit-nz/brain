@@ -176,8 +176,8 @@ pub(super) fn find_urls(s: &str) -> Vec<Range<usize>> {
             url = &url[..url.len() - c.len_utf8()];
         }
         let end = start + url.len();
-        // A `://` that is no address is read past, not the token it is in.
-        if start < sep && end > sep + 3 {
+        // A `://` that is no address is read past, not the token it is in; one after `@` has one.
+        if (start < sep || s[..sep].ends_with('@')) && end > sep + 3 {
             urls.push(start..end);
         } else {
             at = sep + 3;

@@ -81,12 +81,13 @@ pub fn scrub_title(s: &str) -> String {
         .map(|(r, label)| (r, label.to_string()))
         .collect();
     spans.extend(urls.into_iter().map(|u| {
-        // Glued userinfo goes with the address, all a secret if it changes how the address reads.
-        let from = s[..u.start].strip_suffix('@').map_or(u.start, |head| {
+        // What `@` or `/` glues to a scheme goes with it, a secret if it changes or scans the read.
+        let glued = &s[..u.start];
+        let from = glued.strip_suffix(['@', '/']).map_or(u.start, |head| {
             head.trim_end_matches(|c: char| !c.is_whitespace()).len()
         });
         match scrub_url(&s[from..u.end]) {
-            read if read == scrub_url(&s[u.clone()]) => (from..u.end, read),
+            r if r == scrub_url(&s[u.clone()]) && scan(&r).is_empty() => (from..u.end, r),
             _ => (from..u.end, SECRET.into()),
         }
     }));
@@ -434,13 +435,12 @@ fn bearers(s: &str, spans: &mut Vec<Span>) {
             if gap.len() == after.len() {
                 continue;
             }
-            // A quoted token, escaped or not, starts after its quote.
+            // A token runs past any quote to a space or straight quote, less a closing curly one.
             let token = gap.trim_start_matches(|c: char| c == '\\' || is_quote(c));
             let start = s.len() - token.len();
-            // A token holds no quote, so one ends it as a space does.
-            let end = token
-                .find(|c: char| c.is_whitespace() || is_quote(c))
-                .map_or(s.len(), |k| start + k);
+            let stop = token.find(|c: char| c.is_whitespace() || "\"'".contains(c));
+            let word = &token[..stop.unwrap_or(token.len())];
+            let end = start + word.trim_end_matches(is_quote).len();
             // `basic` needs its header or a token's shape, a digit, `=`, `+`, `/` or a capital
             // after the first letter: `Basic JavaScript` loses its word, an accepted cost.
             let shaped = scheme != "basic"

@@ -293,6 +293,12 @@ fn rows() -> Vec<(As, String, String)> {
             "1111",
         ),
         (Title, "Your code is 482\u{3000}913", "482"),
+        // Round fourteen.
+        (Title, "://abc://4111111111111111", "4111111111111111"),
+        (Title, "x abc://4111111111111111", "4111111111111111"),
+        (Title, "://abc://h/data:,Sekrit9x", "Sekrit9x"),
+        (Title, "admin:hunter2@://4111111111111111 saved", "hunter2"),
+        (Title, "Bearer Sekrit9\u{2019}abcdefgh", "Sekrit9"),
         // Round thirteen.
         (Title, "bob@data:text/plain,page-words", "page-words"),
         (Title, "x@javascript:alert('Sekrit9x')", "Sekrit9x"),
@@ -426,6 +432,8 @@ fn rows() -> Vec<(As, String, String)> {
             "MIIEvQ".into(),
         ),
     ]);
+    let sk = ["s", "k-abcdefghijklmnopqrstuvwx"].concat();
+    rows.push((Title, format!("://abc://{sk}"), sk.clone()));
     let ghp = ["gh", "p_a1B2a1B2a1B2a1B2a1B2"].concat();
     rows.push((
         Title,
