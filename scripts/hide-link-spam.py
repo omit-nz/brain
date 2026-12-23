@@ -24,9 +24,10 @@ from html.parser import HTMLParser
 from urllib.parse import unquote, urlsplit
 
 PROXY = "camo.githubusercontent.com"
-GITHUB_FILES = ("private-user-images.githubusercontent.com", "github.githubassets.com")
+GITHUB_FILES = ("private-user-images.githubusercontent.com", "user-images.githubusercontent.com",
+                "github.githubassets.com")
 LOOPBACK = ("localhost", "127.0.0.1", "0.0.0.0", "[::1]")
-PAGES = ("issues", "pull", "discussions", "actions", "releases")
+PAGES = ("issues", "pull", "discussions", "actions", "releases", "assets")
 # What a browser takes off both ends of an address: the space and the control characters below it.
 ENDS = "".join(map(chr, range(33)))
 

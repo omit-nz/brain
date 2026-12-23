@@ -261,6 +261,7 @@ expect("an emoji image", "keep", p(
     '<img class="emoji" alt=":x:" src="https://github.githubassets.com/images/icons/emoji/unicode/274c.png">'))
 expect("a mail address", "keep", p(a("mailto:ana@example.com", "ana@example.com")))
 hide("a www. host", "http://www.example.com")
+keep("an upload at the older host", "https://user-images.githubusercontent.com/1/2-a.png")
 
 # Every address on the page is judged.
 expect("an image source", "hide", p('<img src="//example.com/ad.png">'))
@@ -320,7 +321,7 @@ for page in ("", "/", ".git", ".git/", "#readme", "?tab=readme", "/issues", "/is
              "/discussions/4", "/actions/runs/5", "/releases", "/releases/tag/v0.1.0",
              "/blob/main/README.md", "/blob/v0.1.0-rc.1/README.md", "/issues?q=a/../b",
              "/issues/12...", "/issues/x/..", "/commit/1a2b3c4", "/x/../issues", "/x/%2E%2e/issues",
-             "/./issues/.", "/blob/main/x/%2e", "/blob/main/x/.."):
+             "/./issues/.", "/blob/main/x/%2e", "/blob/main/x/..", "/assets/1/1b2c-3d"):
     keep(f"this repository, {page!r}", repo + page)
 keep("this repository in capitals", "https://GitHub.com/Ana/Brain")
 
@@ -330,6 +331,7 @@ for page in ("-deals", ".deals", "/raw/1a2b/setup.exe", "/compare/main...cy:brai
              f"/commit/{sha}/x", "/x.git/issues", ".git/issues"):
     hide(f"this repository, {page!r}", repo + page)
 hide("another owner", "https://github.com/cy/brain/issues/1")
+hide("another owner's upload", "https://github.com/cy/brain/assets/1/1b2c-3d")
 hide("an owner alone", "https://github.com/ana")
 hide("another user's attachments", "https://github.com/cy/user-attachments/assets/1")
 hide("the attachments' name alone", "https://github.com/user-attachments")
