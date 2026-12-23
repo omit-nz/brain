@@ -999,3 +999,55 @@ fn a_delete_tells_every_failure_after_its_segments_commit() {
     assert!(told.contains("the hours are held"), "{told}");
     assert!(told.contains("; and "), "{told}");
 }
+
+/// Today's copy is held until the record has been cut again, which a trigger in the record tells
+/// by a setting: the delete cuts the record again before the copies, so the copy is let go by
+/// the time it is cut and the delete goes through.
+#[test]
+fn a_delete_cuts_the_record_again_before_the_copies() {
+    let w = World::new();
+    let noon = now() / 1000;
+    let id = w.closed(
+        seg("test.notes", "Moonbeam", "", noon - 9 * HOUR),
+        610,
+        Signals::default(),
+    );
+    let holder = Connection::open(w.copy()).unwrap();
+    holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let record = w.dirs.data.join(files::BRAIN);
+    let told = format!(
+        "CREATE TRIGGER cut_again AFTER DELETE ON hour_spans
+         WHEN OLD.key = 'seg:screen:{id}:again'
+         BEGIN INSERT INTO settings(key, value) VALUES ('test_cut_again', '1'); END;"
+    );
+    Connection::open(&record)
+        .unwrap()
+        .execute_batch(&told)
+        .unwrap();
+    let watched = record.clone();
+    let letting_go = std::thread::spawn(move || {
+        let conn = Connection::open(watched).unwrap();
+        let seen = "SELECT EXISTS(SELECT 1 FROM settings WHERE key = 'test_cut_again')";
+        // A bound only so a broken delete cannot hold the test for ever.
+        for _ in 0..6_000 {
+            if conn.query_row(seen, [], |r| r.get::<_, bool>(0)).unwrap() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        holder.execute_batch("ROLLBACK").unwrap();
+    });
+    let signals = |_| {
+        w.hours.put_span(&ahead(format!("seg:screen:{id}:again")))?;
+        Ok(Signals::default())
+    };
+    let to = ToHours {
+        signals: &signals,
+        ..forget_to(&w.hours)
+    };
+    let gone = w
+        .store
+        .forget(noon - 8 * HOUR, noon + 16 * HOUR, &to, now());
+    letting_go.join().unwrap();
+    assert_eq!(gone.unwrap(), 0);
+}

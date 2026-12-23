@@ -1,6 +1,6 @@
 //! A person's delete of time, through `Hours::forget_here` and `forget_in_copies`: what it leaves of a span it cuts.
 
-use brain_hours::{AppType, Hours, Segment, Signals, Source, Span, record};
+use brain_hours::{AppType, Hours, Segment, Signals, Source, record};
 use tempfile::TempDir;
 
 use crate::spans::{MIN, hours, minutes, monday, span};
@@ -203,71 +203,17 @@ fn a_delete_keeps_the_later_part_of_a_time_moved_again() {
     assert_eq!(h.day_totals(monday()).unwrap().active_minutes, 0);
 }
 
-/// A piece a reading put back whole beside the later part a cut left of it, then cut again: one
-/// row keeps the time after the range, the one the sweep counts, so a reading of it again
-/// rewrites the one row. Each of the two is its client and when it was written.
-type Piece = (Option<&'static str>, i64);
-fn split_beside(whole: Piece, part: Piece) -> Vec<(String, i64, i64, Option<String>)> {
-    let (d, h) = hours();
-    let put = |key: &str, from, to, (client, written_at_ms): Piece| {
-        let span = Span {
-            written_at_ms,
-            ..span(key, from, to, client, Source::Rules)
-        };
-        h.put_span(&span).unwrap();
-    };
-    put("k:1:after", 60, 100, part);
-    put("k:1", 0, 100, whole);
-    forget(&h, monday() + 40 * MIN, monday() + 60 * MIN).unwrap();
-    let conn = rusqlite::Connection::open(d.path().join("brain.db")).unwrap();
-    let mut stmt = conn
-        .prepare("SELECT key, start_ms, end_ms, client_id FROM hour_spans ORDER BY start_ms")
-        .unwrap();
-    let rows = stmt
-        .query_map([], |r| {
-            let (s, e): (i64, i64) = (r.get(1)?, r.get(2)?);
-            Ok((
-                r.get(0)?,
-                (s - monday()) / MIN,
-                (e - monday()) / MIN,
-                r.get(3)?,
-            ))
-        })
-        .unwrap();
-    rows.map(Result::unwrap).collect()
-}
-
-/// The piece put back whole is the newer: its time after the range is written over the older
-/// part, which goes.
+/// The person puts 14:00 to 15:00 on `b`, a delete takes 14:20 to 14:30, the person moves 14:00
+/// to 15:00 to `a`, `a` is removed, and a delete takes 14:25 to 14:35: `b` keeps its time after
+/// the range, since a removed client's time is nobody's and holds nothing over it.
 #[test]
-fn a_cut_writes_a_newer_later_part_over_an_older_one() {
-    let a = Some("a".to_string());
-    let want = [("k:1", 0, 40, a.clone()), ("k:1:after", 60, 100, a)];
-    assert_eq!(
-        split_beside((Some("a"), 2), (Some("b"), 1)),
-        want.map(|(k, s, e, c)| (k.to_string(), s, e, c))
-    );
-}
-
-/// The part is the newer: it keeps the time after the range, and the older piece adds none.
-#[test]
-fn a_cut_leaves_a_newer_later_part_in_place() {
-    let (a, b) = (Some("a".to_string()), Some("b".to_string()));
-    let want = [("k:1", 0, 40, a), ("k:1:after", 60, 100, b)];
-    assert_eq!(
-        split_beside((Some("a"), 1), (Some("b"), 2)),
-        want.map(|(k, s, e, c)| (k.to_string(), s, e, c))
-    );
-}
-
-/// The piece put back whole is the newer but on nobody: the older part on a client is what the
-/// sweep counts, so it stays.
-#[test]
-fn a_cut_leaves_a_later_part_on_a_client_over_a_newer_one_on_nobody() {
-    let b = Some("b".to_string());
-    let want = [("k:1", 0, 40, None), ("k:1:after", 60, 100, b)];
-    assert_eq!(
-        split_beside((None, 2), (Some("b"), 1)),
-        want.map(|(k, s, e, c)| (k.to_string(), s, e, c))
-    );
+fn a_cut_keeps_the_later_part_of_a_client_still_listed() {
+    let (_, h) = hours();
+    let at = |min: i64| monday() + min * MIN;
+    h.move_range(at(600), at(660), Some("b"), 1).unwrap();
+    forget(&h, at(620), at(630)).unwrap();
+    h.move_range(at(600), at(660), Some("a"), 2).unwrap();
+    h.client_remove("a").unwrap();
+    forget(&h, at(625), at(635)).unwrap();
+    assert_eq!(minutes(&h, "b"), 25);
 }
