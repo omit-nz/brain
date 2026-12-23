@@ -3,6 +3,7 @@
 //! it makes of brain's MCP server. It judges nothing, so it is not a reflex and is not shadowed.
 
 use std::collections::BTreeSet;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use brain_index::Index;
@@ -11,7 +12,7 @@ use brain_index::sessions::project_name;
 use brain_index::store::{Door, Store, Updating};
 use brain_note::floor::{Caller, Floor, caller_satisfies, floors_enabled};
 use brain_note::norm::fold;
-use brain_note::{MAX_NOTE_BYTES, rel_key};
+use brain_note::rel_key;
 use brain_platform::fs::is_link;
 use brain_reflex::{Cx, Point, Standing};
 use jiff::civil::Date;
@@ -326,7 +327,7 @@ fn index_of(folder: &Path, hook: &Value) -> Option<Shown> {
                 let (Shown::Whole(words) | Shown::Less { less: words }) = &shown;
                 (!words.trim().is_empty()).then_some(shown)
             }
-            Err(e) => skipped(&format!("its memories cannot be listed: {e}")),
+            Err(e) => skipped(&format!("its memories cannot all be looked at: {e}")),
         },
         Err(e) => skipped(&format!("its MEMORY.md cannot be read: {e}")),
     }
@@ -351,175 +352,346 @@ fn depth(line: &str) -> usize {
     }
 }
 
-/// Whether `line` begins an entry of its own: a list item, a heading or a row of a table.
-fn begins(line: &str) -> bool {
-    let text = line.trim_start();
-    let number = text.trim_start_matches(|c: char| c.is_ascii_digit());
-    let numbered = number.len() < text.len() && number.starts_with(['.', ')']);
-    depth(line) < BODY || text.starts_with(['-', '*', '+', '|']) || numbered
+/// `text` past the mark of a list item, `- ` or `2. ` say, and the item's number where it has one.
+/// None where it is no item: a mark ends at a space, but for a dash straight before a link.
+fn item(text: &str) -> Option<(Option<u64>, &str)> {
+    let ends = |rest: &str| rest.is_empty() || rest.starts_with(char::is_whitespace);
+    if let Some(rest) = text.strip_prefix(['-', '*', '+']) {
+        let link = text.starts_with('-') && rest.starts_with('[');
+        return (link || ends(rest)).then_some((None, rest));
+    }
+    let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let number = text[..text.len() - rest.len()].parse().ok()?;
+    let rest = rest.strip_prefix(['.', ')'])?;
+    ends(rest).then_some((Some(number), rest))
 }
+
+/// The most files and folders looked at under one index's folder: a brief waits for them, so an
+/// index over more is left out.
+const LOOKED_AT: usize = 20_000;
+/// How much of a memory is read for the names it gives itself.
+const HEAD_BYTES: u64 = 64 * 1024;
 
 /// The memories under a folder that say `no-ai`, or may, by what an index may call them.
 #[derive(Default)]
 struct Tagged {
-    /// Their files' names, folded.
+    /// Their files' names, as `written` has them.
     files: BTreeSet<String>,
-    /// Their files' names with no extension, and the names they give themselves, each as `slug`
-    /// has it.
-    slugs: BTreeSet<String>,
+    /// Their files' names with no extension, and the names and titles they give themselves, as
+    /// `written` has them.
+    names: BTreeSet<String>,
 }
 
-/// `name` as two ways to write one link agree: folded, with a dash for all but letters and digits.
-fn slug(name: &str) -> String {
-    let dashed = |c: char| if c.is_alphanumeric() { c } else { '-' };
-    fold(name.trim()).chars().map(dashed).collect()
-}
-
-impl Tagged {
-    /// Those of every folder under `folder` but hidden ones and links. An error lists none, since
-    /// what could not be listed may hold one.
-    fn under(folder: &Path) -> std::io::Result<Tagged> {
-        let mut found = Tagged::default();
-        let mut folders = vec![folder.to_path_buf()];
-        while let Some(at) = folders.pop() {
-            for entry in std::fs::read_dir(at)? {
-                let entry = entry?;
-                let (path, name) = (entry.path(), entry.file_name());
-                let name = name.to_string_lossy();
-                if name.starts_with('.') {
-                    continue;
-                }
-                if entry.file_type()?.is_dir() {
-                    folders.push(path);
-                    continue;
-                }
-                let folded = fold(&name);
-                let Some(stem) = folded.strip_suffix(".md") else {
-                    continue;
-                };
-                if brain_index::file_tagged(&path) {
-                    found.slugs.insert(slug(stem));
-                    found.slugs.extend(own_name(&path).map(|own| slug(&own)));
-                    found.files.insert(folded);
-                }
+/// `text` as two ways to write one name agree: folded, a dash or an underscore inside a word a
+/// dash, and one at a word's edge, which is emphasis or a list's mark, a star.
+fn written(text: &str) -> String {
+    let text: Vec<char> = fold(text).chars().collect();
+    let joint = |c: char| matches!(c, '-' | '_');
+    let word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric());
+    let mut out = String::with_capacity(text.len());
+    for (at, &c) in text.iter().enumerate() {
+        out.push(if joint(c) {
+            let before = text[..at].iter().rev().find(|c| !joint(**c));
+            let after = text[at..].iter().find(|c| !joint(**c));
+            if word(before) && word(after) {
+                '-'
+            } else {
+                '*'
             }
-        }
-        Ok(found)
-    }
-
-    /// Whether `entry` names one, by its file's name anywhere in it or by a link's target.
-    fn named_in(&self, entry: &str) -> bool {
-        let plain = entry.replace('\\', "");
-        let decoded = unescaped(&plain);
-        let folded: Vec<String> = [Some(entry.to_string()), Some(plain), decoded]
-            .into_iter()
-            .flatten()
-            .map(|text| fold(&text))
-            .collect();
-        folded.iter().any(|text| {
-            self.files.iter().any(|name| holds_name(text, name))
-                || targets(text).any(|target| {
-                    let last = target.rsplit('/').next().unwrap_or_default();
-                    self.slugs.contains(&slug(last))
-                })
-        })
-    }
-}
-
-/// The name the memory at `path` gives itself, read as a line since its frontmatter may be broken.
-fn own_name(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_NOTE_BYTES {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();
-    let name = text.lines().find_map(|line| line.strip_prefix("name:"))?;
-    Some(name.trim().trim_matches(['"', '\'']).to_string())
-}
-
-/// What each link of `text` leads to, as written: `[[target|words]]` and `[words](target)`.
-fn targets(text: &str) -> impl Iterator<Item = &str> {
-    let wiki = text.split("[[").skip(1);
-    let inline = text.split("](").skip(1);
-    wiki.map(|link| link.split(['|', '#', ']']).next().unwrap_or_default())
-        .chain(inline.map(|link| {
-            let target = link.split([')', '#']).next().unwrap_or_default();
-            target.trim().trim_matches(['<', '>'])
-        }))
-}
-
-/// Whether `text` holds the file name `name`, both folded, as a name of its own: not as a part of
-/// a longer one, which marks of emphasis round it do not make it.
-fn holds_name(text: &str, name: &str) -> bool {
-    let joins = |c: char| c.is_alphanumeric() || c == '-';
-    text.match_indices(name).any(|(at, _)| {
-        let (before, after) = (&text[..at], &text[at + name.len()..]);
-        let before = before.trim_end_matches('_').chars().next_back();
-        let mut after = after.trim_start_matches('_').chars();
-        let next = after.next();
-        // A full stop ends a sentence, or goes on to another extension.
-        let next = if next == Some('.') {
-            after.next()
+        } else if c.is_whitespace() && c != '\n' {
+            ' '
         } else {
-            next
-        };
-        !before.is_some_and(joins) && !next.is_some_and(joins)
+            c
+        });
+    }
+    out
+}
+
+/// Each place `text` holds `name`, both as `written` has them, as what is before it and after it:
+/// not as a part of a longer name. A letter outside ASCII joins nothing, since some scripts put
+/// no space between words.
+fn places<'t>(text: &'t str, name: &str) -> impl Iterator<Item = (&'t str, &'t str)> {
+    let joins = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    text.match_indices(name)
+        .map(move |(at, name)| (&text[..at], &text[at + name.len()..]))
+        .filter(move |(before, after)| {
+            let mut next = after.chars();
+            // A full stop ends a sentence, or goes on to another extension.
+            let next = match next.next() {
+                Some('.') => next.next(),
+                next => next,
+            };
+            !before.ends_with(joins) && !next.is_some_and(joins)
+        })
+}
+
+/// Whether `text` calls a memory `name`, one of `Tagged::names`. A name of one word may be only a
+/// word, so it counts where an entry puts a name: first in a line, before a colon or in marks.
+fn calls(text: &str, name: &str) -> bool {
+    if name.contains(['-', ' ']) {
+        let spaced = name.replace('-', " ");
+        let dashed = name.replace(' ', "-");
+        return [name, &spaced, &dashed]
+            .iter()
+            .any(|name| places(text, name).next().is_some());
+    }
+    places(text, name).any(|(before, after)| {
+        let marks = ['*', '`', '"', '\''];
+        let line = before.rsplit('\n').next().unwrap_or_default();
+        let line = line.trim().trim_start_matches('|');
+        let first = line.is_empty() || item(line).is_some_and(|(_, rest)| rest.trim().is_empty());
+        first || before.ends_with(marks) || after.starts_with(marks) || after.starts_with(':')
     })
 }
 
-/// Whether `line` begins the definition of a link, `[label]: target`, in a quote or a list or not.
+impl Tagged {
+    /// Those of every folder under `folder`, hidden ones and links to one included, each once. An
+    /// error lists none, since what could not be looked at may hold one.
+    fn under(folder: &Path) -> anyhow::Result<Tagged> {
+        let mut found = Tagged::default();
+        let mut folders = vec![folder.to_path_buf()];
+        let mut seen = BTreeSet::new();
+        let mut looked = 0;
+        while let Some(at) = folders.pop() {
+            if !seen.insert(at.canonicalize()?) {
+                continue;
+            }
+            for entry in std::fs::read_dir(at)? {
+                looked += 1;
+                anyhow::ensure!(looked <= LOOKED_AT, "there are too many files under it");
+                let path = entry?.path();
+                match std::fs::metadata(&path) {
+                    Ok(meta) if meta.is_dir() => {
+                        folders.push(path);
+                        continue;
+                    }
+                    Ok(_) => {}
+                    // Gone since it was listed, or a link to nothing, whose name is still one.
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let name = fold(&name);
+                let Some(stem) = name.strip_suffix(".md") else {
+                    continue;
+                };
+                if brain_index::file_tagged(&path) {
+                    let own = own_names(&path)?;
+                    let names = own.iter().map(String::as_str).chain([stem]);
+                    found.names.extend(names.map(plain));
+                    found.files.insert(written(&name));
+                }
+            }
+        }
+        // A name of marks alone would be found everywhere.
+        found
+            .names
+            .retain(|name| name.contains(char::is_alphanumeric));
+        Ok(found)
+    }
+
+    /// Whether `entry` names one, by its file's name, a name it has, or a link's target.
+    fn named_in(&self, entry: &str) -> bool {
+        let bare = entry.replace('\\', "");
+        let decoded = unescaped(&bare);
+        [Some(entry.to_string()), Some(bare), decoded]
+            .into_iter()
+            .flatten()
+            .any(|text| {
+                let words = written(&text);
+                (self.files.iter()).any(|name| places(&words, name).next().is_some())
+                    || self.names.iter().any(|name| calls(&words, name))
+                    || targets(&text).any(|target| {
+                        let target = fold(target.rsplit('/').next().unwrap_or_default());
+                        let target = plain(target.strip_suffix(".md").unwrap_or(&target));
+                        let dashed = target.replace(' ', "-");
+                        (self.names.iter()).any(|name| name.replace(' ', "-") == dashed)
+                    })
+            })
+    }
+}
+
+/// `name` as `written` has it, with no mark round it.
+fn plain(name: &str) -> String {
+    let edges = |c: char| !c.is_alphanumeric();
+    written(name).trim_matches(edges).to_string()
+}
+
+/// The names the memory at `path` gives itself in its frontmatter, `name` and `title`, read as
+/// lines since it may be broken. A file of any size is read only so far.
+fn own_names(path: &Path) -> std::io::Result<Vec<String>> {
+    let mut head = Vec::new();
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => {
+            let file = std::fs::File::open(path)?;
+            file.take(HEAD_BYTES).read_to_end(&mut head)?;
+        }
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let head = String::from_utf8_lossy(&head);
+    let mut lines = head.trim_start_matches('\u{feff}').lines();
+    if lines.next().map(str::trim_end) != Some("---") {
+        return Ok(Vec::new());
+    }
+    let named = lines
+        .take_while(|line| line.trim_end() != "---")
+        .filter_map(|line| {
+            let line = line.trim_start();
+            line.strip_prefix("name:")
+                .or_else(|| line.strip_prefix("title:"))
+        })
+        .map(|name| name.split(" #").next().unwrap_or_default().to_string());
+    Ok(named.collect())
+}
+
+/// What each link of `text` leads to, as written: `[[target|words]]` and `[words](target "title")`.
+fn targets(text: &str) -> impl Iterator<Item = &str> {
+    // Up to the first space, and whole, since a name may be written with spaces in it.
+    let ends = |link: &str| link.find([')', '#', '\n']).unwrap_or(link.len());
+    let inline = text.split("](").skip(1).flat_map(move |link| {
+        let link = link.trim_start();
+        if let Some((target, _)) = link.strip_prefix('<').and_then(|l| l.split_once('>')) {
+            return [target, target];
+        }
+        let whole = &link[..ends(link)];
+        [whole.split_whitespace().next().unwrap_or_default(), whole]
+    });
+    let wiki = text.split("[[").skip(1);
+    wiki.map(|link| link.split(['|', '#', ']']).next().unwrap_or_default())
+        .chain(inline)
+}
+
+/// Whether `line` holds the definition of a link, `[label]: target`, in a quote or a list or not,
+/// or the end of one whose label began on a line before.
 fn defines(line: &str) -> bool {
-    let text = line.trim_start_matches(|c: char| c.is_whitespace() || ">-*+".contains(c));
-    (text
-        .strip_prefix('[')
-        .and_then(|label| label.split_once("]:")))
-    .is_some_and(|(label, _)| !label.starts_with('[') && !label.contains("]("))
+    let mut text = line.trim_start();
+    while let Some(rest) = (text.strip_prefix('>')).or_else(|| item(text).map(|(_, rest)| rest)) {
+        text = rest.trim_start();
+        if text.starts_with('[') {
+            break;
+        }
+    }
+    let Some((label, _)) = text.split_once("]:") else {
+        return false;
+    };
+    match label.strip_prefix('[') {
+        Some(label) => !label.starts_with('[') && !label.contains("]("),
+        None => !label.contains('['),
+    }
+}
+
+/// One entry of an index, with the lines it runs on over.
+struct Entry {
+    depth: usize,
+    /// The number of a numbered item.
+    number: Option<u64>,
+    text: String,
+}
+
+/// The entries of the index `text`, in order.
+fn entries(text: &str) -> Vec<Entry> {
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut blank = true;
+    for line in text.split_inclusive('\n') {
+        let words = line.trim();
+        let here = depth(line);
+        let mark = item(line.trim_start());
+        let number = mark.and_then(|(number, _)| number);
+        let before = entries.iter().rev().find_map(|entry| entry.number);
+        if let Some(last) = entries.last_mut() {
+            // A line under a paragraph makes it a heading.
+            let under = !words.is_empty() && words.bytes().all(|b| b == b'=' || b == b'-');
+            if !blank && under && last.depth == BODY && item(&last.text).is_none() {
+                last.depth = if words.starts_with('=') { 1 } else { 2 };
+                last.text.push_str(line);
+                continue;
+            }
+            // A number that does not begin a list, or go on with one, is a word of the entry.
+            let begins = here < BODY
+                || words.starts_with('|')
+                || mark.is_some_and(|(number, _)| {
+                    let next = before.map(|n| n + 1);
+                    blank || number.is_none_or(|n| n == 1 || Some(n) == next)
+                });
+            let goes_on = !begins && last.depth >= BODY && (!blank || here > last.depth);
+            if words.is_empty() || goes_on {
+                last.text.push_str(line);
+                blank = words.is_empty();
+                continue;
+            }
+        }
+        blank = words.is_empty();
+        entries.push(Entry {
+            depth: here,
+            number,
+            text: line.to_string(),
+        });
+    }
+    entries
 }
 
 /// The index `text` of `folder` without what it says of a memory that says `no-ai`, or may: each
-/// entry that names one, with the lines it runs on over and all that is nested under it. An index
-/// that names one in a link's definition, whose entry may be anywhere, is left out whole.
+/// entry that names one, with all that is nested under it, and the entry or heading it is a part
+/// of, whose words may be about it. With those goes what else is under them, unless a link there
+/// leads elsewhere: then they only gather entries, and the others stay. An index that names one
+/// in a link's definition, whose entry may be anywhere, is left out whole.
 fn without_tagged(folder: &Path, tagged: &Tagged, text: &str) -> String {
     let names = |words: &str| tagged.named_in(words) || names_tagged(folder, words);
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     // A definition's target may be on the line after it.
     let defined = (0..lines.len())
         .filter(|&i| defines(lines[i]))
-        .any(|i| names(&lines[i..lines.len().min(i + 2)].concat()));
+        .map(|i| lines[i..lines.len().min(i + 2)].concat())
+        .any(|words| {
+            // Its target is read as a link's own.
+            let target = words.split_once("]:").map_or("", |(_, target)| target);
+            names(&words) || names(&format!("]({}", target.trim_start()))
+        });
     if defined {
         return String::new();
     }
-    let mut entries: Vec<(usize, String)> = Vec::new();
-    let mut blank = false;
-    for line in lines {
-        let empty = line.trim().is_empty();
-        match entries.last_mut() {
-            Some((at, entry))
-                if empty || !begins(line) && *at >= BODY && (!blank || depth(line) > *at) =>
-            {
-                entry.push_str(line)
-            }
-            _ => entries.push((depth(line), line.to_string())),
-        }
-        blank = empty;
-    }
-    let mut out = String::new();
-    let mut dropped = None;
-    for (at, entry) in entries {
-        if dropped.is_some_and(|over| at > over) {
+    let entries = entries(text);
+    let named: Vec<bool> = entries.iter().map(|entry| names(&entry.text)).collect();
+    // The entries under `at`.
+    let under = |at: usize| {
+        let deeper = |entry: &&Entry| entry.depth > entries[at].depth;
+        at + 1..at + 1 + entries[at + 1..].iter().take_while(deeper).count()
+    };
+    let mut gone = vec![false; entries.len()];
+    for at in (0..entries.len()).filter(|&at| named[at]) {
+        gone[at] = true;
+        gone[under(at)].fill(true);
+        // What it is a part of: the item it is indented under, or the heading it comes first under.
+        let here = entries[at].depth;
+        let Some(over) = (0..at).rev().find(|&i| entries[i].depth < here) else {
+            continue;
+        };
+        let part = match entries[over].depth {
+            above if above < BODY => here >= BODY && over + 1 == at,
+            above => here >= above + 2,
+        };
+        if !part {
             continue;
         }
-        dropped = names(&entry).then_some(at);
-        if dropped.is_none() {
-            out.push_str(&entry);
+        gone[over] = true;
+        let elsewhere = under(over).any(|i| {
+            let text = &entries[i].text;
+            !named[i] && ["](", "[[", ".md"].iter().any(|link| text.contains(link))
+        });
+        if !elsewhere {
+            gone[under(over)].fill(true);
         }
     }
-    out
+    (entries.iter().zip(gone))
+        .filter(|(_, gone)| !gone)
+        .map(|(entry, _)| entry.text.as_str())
+        .collect()
 }
 
 /// Whether a link of `entry`, or a path in its words, leads to a file that says `no-ai` or may,
 /// wherever that is: `Tagged` knows only those under the index's folder. One that is not there
-/// does not.
+/// does not, and what can be no file's name is none.
 fn names_tagged(folder: &Path, entry: &str) -> bool {
     // Each place a file's name may end, since a name may hold an extension.
     let markdown = |words: &str| -> Vec<String> {
@@ -545,14 +717,27 @@ fn names_tagged(folder: &Path, entry: &str) -> bool {
         }
     }
     names.iter().any(|name| {
-        // An address or a pattern is no file, and some systems call it one that cannot be read.
-        !name.contains("://")
-            && !name.contains(['*', '?'])
-            && [Some(name.clone()), unescaped(name)]
-                .into_iter()
-                .flatten()
-                .any(|name| brain_index::file_tagged(&folder.join(name.trim())))
+        [Some(name.clone()), unescaped(name)]
+            .into_iter()
+            .flatten()
+            .map(|name| folder.join(name.trim()))
+            .any(|at| may_be_there(&at) && brain_index::file_tagged(&at))
     })
+}
+
+/// Whether a file may be at `at`: not where nothing is, nor where the system says that no file
+/// can have that name, as words read as one may not.
+fn may_be_there(at: &Path) -> bool {
+    use ErrorKind::{InvalidFilename, InvalidInput, NotADirectory, NotFound};
+    std::fs::symlink_metadata(at).map_or_else(
+        |e| {
+            !matches!(
+                e.kind(),
+                NotFound | NotADirectory | InvalidFilename | InvalidInput
+            )
+        },
+        |_| true,
+    )
 }
 
 /// Whether `folder` is the memory Claude Code keeps for this session's project, which sits beside
