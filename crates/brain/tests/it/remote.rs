@@ -187,14 +187,14 @@ fn the_address_says_where_to_sign_in_and_off_stops_it() {
     );
 
     let status = h.run(&["remote", "status"]);
-    assert!(status.contains("is reachable remotely"), "{status}");
+    assert!(status.starts_with("brain remote is running;"), "{status}");
     let again = h
         .brain()
         .args(["remote", "on", "--url", PUBLIC, "--port", "0"])
         .output()
         .unwrap();
     assert!(!again.status.success());
-    assert!(String::from_utf8_lossy(&again.stderr).contains("already reachable"));
+    assert!(String::from_utf8_lossy(&again.stderr).contains("already running"));
     let off = h.run(&["remote", "off"]);
     assert!(off.contains("no longer reachable remotely"), "{off}");
     assert!(s.stopped_within(Duration::from_secs(5)));

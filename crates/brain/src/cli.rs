@@ -551,7 +551,7 @@ enum RemoteAction {
     },
     /// Stop serving.
     Off,
-    /// Whether brain is reachable remotely now.
+    /// Whether brain remote is running now.
     Status,
 }
 

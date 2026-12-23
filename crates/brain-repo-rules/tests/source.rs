@@ -1289,6 +1289,74 @@ fn only_brain_lists_an_http_client() {
     }
 }
 
+/// `text` with each comment, line or block (nested too), as one space. What a string or a
+/// character literal holds is kept, so a `//` in an address cuts nothing.
+fn without_comments(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let at = |i: usize| chars.get(i).copied();
+    let in_name = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::new();
+    let mut i = 0;
+    while let Some(c) = at(i) {
+        let from = i;
+        match c {
+            '/' if at(i + 1) == Some('/') => {
+                while at(i).is_some_and(|c| c != '\n') {
+                    i += 1;
+                }
+                out.push(' ');
+                continue;
+            }
+            '/' if at(i + 1) == Some('*') => {
+                let mut depth = 1;
+                i += 2;
+                while depth > 0 && at(i).is_some() {
+                    match (at(i), at(i + 1)) {
+                        (Some('/'), Some('*')) => (depth, i) = (depth + 1, i + 2),
+                        (Some('*'), Some('/')) => (depth, i) = (depth - 1, i + 2),
+                        _ => i += 1,
+                    }
+                }
+                out.push(' ');
+                continue;
+            }
+            // A raw string, `br` and `cr` among them: it ends at a quote and as many `#`.
+            'r' if i == 0 || !in_name(chars[i - 1]) || "bc".contains(chars[i - 1]) => {
+                let hashes = (i + 1..).take_while(|&j| at(j) == Some('#')).count();
+                i += 1;
+                if at(i + hashes) == Some('"') {
+                    i += hashes + 1;
+                    while at(i).is_some()
+                        && !(at(i) == Some('"') && (1..=hashes).all(|n| at(i + n) == Some('#')))
+                    {
+                        i += 1;
+                    }
+                    i += hashes + 1;
+                }
+            }
+            '"' => {
+                i += 1;
+                while at(i).is_some_and(|c| c != '"') {
+                    i += if at(i) == Some('\\') { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            // A character, not a lifetime: escaped, or one long.
+            '\'' if at(i + 1) == Some('\\') => {
+                i += 3;
+                while at(i).is_some_and(|c| c != '\'') {
+                    i += 1;
+                }
+                i += 1;
+            }
+            '\'' if at(i + 2) == Some('\'') => i += 3,
+            _ => i += 1,
+        }
+        out.extend(&chars[from..i.min(chars.len())]);
+    }
+    out
+}
+
 /// No source reaches the client side of hyper or hyper-util. The manifests alone cannot say so:
 /// `reqwest` turns the client features on for the whole build. A glob or another name for either
 /// crate would hide the reach, so those are refused too.
@@ -1306,12 +1374,9 @@ fn hyper_clients(sources: &[Source]) -> Vec<String> {
     sources
         .iter()
         .filter(|s| {
-            // However it is spaced or broken into lines, comment lines aside.
-            let code = s.text.lines().filter(|l| !l.trim_start().starts_with("//"));
-            let mut text = code
-                .flat_map(str::split_whitespace)
-                .collect::<Vec<_>>()
-                .join(" ");
+            // However it is spaced or broken into lines, comments aside.
+            let code = without_comments(&s.text);
+            let mut text = code.split_whitespace().collect::<Vec<_>>().join(" ");
             for (spaced, tight) in [(" ::", "::"), (":: ", "::")] {
                 text = text.replace(spaced, tight);
             }
@@ -1335,6 +1400,11 @@ fn no_source_reaches_a_hyper_client() {
         "use hyper as web;",
         "use hyper_util::{self as util, rt::TokioIo};",
         "use hyper::{\n    // The server's; and\n    client::conn::http1,\n};",
+        "use hyper::{\n    Method, // the server's; only\n    client::conn::http1,\n};",
+        "use hyper::{Method, /* a; /* nested; */ b; */ client::conn::http1};",
+        "use hyper::/* between */client::conn;",
+        "let u = \"http://a.example\"; use hyper::client::conn;",
+        "let q = '\"'; let l: &'a str = r#\"/*\"#; use hyper::client::conn;",
     ] {
         assert_eq!(hyper_clients(&planted(reaching)).len(), 1, "{reaching}");
     }
@@ -1343,6 +1413,20 @@ fn no_source_reaches_a_hyper_client() {
     let said =
         "/// Built on hyper as a server only.\n    //! Never hyper::client.\n// Nor hyper_util::*.";
     assert_eq!(hyper_clients(&planted(said)), Vec::<String>::new());
+    for said in [
+        "let a = 1; // Never hyper::client.",
+        "use hyper::{\n    Method, // not client\n    body::Bytes,\n};",
+        "/* hyper::*\n   hyper as web */ let b = 2;",
+        "use hyper::{Method /* no client, /* nor */ self as */};",
+        "let q = '\"'; // hyper::client",
+        "let e = \"\\\"\"; /* hyper::client */",
+    ] {
+        assert_eq!(
+            hyper_clients(&planted(said)),
+            Vec::<String>::new(),
+            "{said}"
+        );
+    }
 }
 
 #[test]
