@@ -1284,6 +1284,44 @@ fn hours_name_no_client_to_a_caller_below_the_client_lists_floor() {
     }
 }
 
+/// A projects folder holds what a computer puts in any folder: a file there is no project, so it
+/// holds no memory and no floor, and a tool with nothing floored sets up and follows as before.
+#[test]
+fn a_file_among_the_projects_is_no_floor() {
+    let claude = Claude::new();
+    memory_fact(&claude, "-work-open", "peonymemory");
+    fs::write(claude.projects().join(".DS_Store"), "\0").unwrap();
+    let h = Home::with_floors();
+    h.init();
+    h.run(&["index"]);
+    let projects = claude.projects();
+    let follow = ["memory", "follow", projects.to_str().unwrap()];
+    assert!(person(&h, &follow, "").status.success());
+    let out = piped(&h, &follow);
+    assert!(out.status.success(), "{}", said(&out));
+    let from = tempfile::tempdir().unwrap();
+    let from = from.path().to_str().unwrap();
+    let import = [
+        "import",
+        "learning-loop",
+        "--from",
+        from,
+        "--memory",
+        follow[2],
+        "--dry-run",
+    ];
+    let out = piped(&h, &import);
+    assert!(out.status.success(), "{}", said(&out));
+    // A project whose memory is floored is one all the same.
+    let memory = projects.join("-work-open/memory");
+    fs::write(
+        memory.join(".brain-floor.toml"),
+        "id = \"f9\"\nmin_tier = \"owner\"\n",
+    )
+    .unwrap();
+    assert!(!piped(&h, &follow).status.success());
+}
+
 /// The memory of `project`, holding one fact about `word`.
 fn memory_fact(claude: &Claude, project: &str, word: &str) -> std::path::PathBuf {
     let dir = claude.memory(project, "- [fees](fees.md): fees\n");

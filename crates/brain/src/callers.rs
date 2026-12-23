@@ -150,7 +150,10 @@ fn outside_floors(dirs: &Dirs, config: &Config, also: Option<&Path>) -> anyhow::
         .filter_map(|projects| std::fs::read_dir(projects).ok())
         .flatten()
         .flatten()
-        .map(|project| project.path().join("memory"));
+        .map(|entry| entry.path())
+        // A file among the projects is none, and holds no floor; what cannot be told is looked at.
+        .filter(|project| std::fs::metadata(project).map_or(true, |m| m.is_dir()))
+        .map(|project| project.join("memory"));
     let indexes = config.session.indexes.iter().cloned();
     // One the vault's own floors reach is under those.
     for folder in indexes
