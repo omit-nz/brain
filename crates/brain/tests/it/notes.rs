@@ -877,6 +877,38 @@ fn a_folder_of_evicted_notes_is_not_refused() {
     assert_eq!(said, UNCHECKED);
 }
 
+/// A tagged note is left out as one is whose file can be read: not counted, nor named.
+#[test]
+fn a_tagged_note_whose_file_cannot_be_read_is_left_out_unsaid() {
+    let h = indexed(&[
+        ("open.md", &note("2026-10-01", "# Open")),
+        ("ledger/held.md", TAGGED),
+    ]);
+    let refusal = "no folder ledger holds a note brain can list";
+    let check = |evicted: &str, why: &str| {
+        let mut m = Mcp::start_with(&h, &[("BRAIN_TEST_EVICTED", evicted)]);
+        let (said, err) = asked(&mut m, json!({"folder": "ledger"}));
+        assert!(err, "{why}: {said}");
+        assert_eq!(said, refusal, "{why}");
+        let (said, err) = asked(&mut m, json!({"month": "2026-11"}));
+        assert!(!err, "{why}: {said}");
+        let none = format!("No note brain indexes matches.\n{BY_DAY}");
+        assert_eq!(said, none, "{why}");
+    };
+    check("held.md", "evicted");
+    fs::write(h.vault.path().join("ledger/held.md"), [0xff, 0xfe, 0x00]).unwrap();
+    check("", "unreadable");
+}
+
+#[test]
+fn a_tagged_note_whose_file_cannot_be_read_marks_nothing() {
+    let first = ("first.md", "2026-12-01", "first");
+    let tagged = ("tagged.md", "2026-12-02", "#no-ai");
+    assert_eq!(mark_by(&[tagged], "tagged.md"), None);
+    let mark = mark_by(&[first, tagged], "tagged.md");
+    assert_eq!(mark.as_deref(), Some("first.md"));
+}
+
 /// Bytes that are no text cannot be read as a note on any system, whoever runs the test.
 #[test]
 fn a_note_that_cannot_be_read_is_said_to_be_unchecked() {

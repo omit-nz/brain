@@ -151,13 +151,15 @@ fn days(ask: &Ask) -> anyhow::Result<(Option<Date>, Option<Date>)> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Seen {
     Named,
-    /// Its file reads and is tagged `no-ai`.
+    /// Tagged `no-ai`: its file reads as such, or it changed or could not be read and the index
+    /// holds it as such.
     Tagged,
     /// Not there any more, or a link is.
     Gone,
-    /// Changed since the index and not tagged now, so the row says nothing of the file.
+    /// Changed since the index and tagged in neither, so the row says nothing of the file.
     Edited,
-    /// Its file is not on this computer or could not be read, so whether it is tagged is not known.
+    /// Its file is not on this computer or could not be read, and the index does not hold it as
+    /// tagged, which is no promise that it is not.
     Unchecked,
 }
 
@@ -176,8 +178,9 @@ fn seen(
     read: impl FnOnce() -> Result<Option<String>, Skip>,
     gone: impl FnOnce() -> bool,
     indexed: impl FnOnce(&str) -> bool,
-) -> Seen {
-    match read() {
+    was_tagged: impl FnOnce() -> anyhow::Result<bool>,
+) -> anyhow::Result<Seen> {
+    let seen = match read() {
         Ok(None) => Seen::Unchecked,
         Ok(Some(text)) if kept_from_ai(&Split::parse(&text)) => Seen::Tagged,
         Ok(Some(text)) if !indexed(&text) => Seen::Edited,
@@ -185,7 +188,13 @@ fn seen(
         Err(Skip::Link) => Seen::Gone,
         Err(_) if gone() => Seen::Gone,
         Err(_) => Seen::Unchecked,
-    }
+    };
+    let in_doubt = matches!(seen, Seen::Edited | Seen::Unchecked);
+    Ok(if in_doubt && was_tagged()? {
+        Seen::Tagged
+    } else {
+        seen
+    })
 }
 
 /// `on_disk`, or in a debug build no for the file a test names as evicted, which no test can
@@ -199,18 +208,22 @@ fn here(path: &Path) -> bool {
 
 /// The first `limit` of `rows` that may be named, whether one more may, and how many on the way
 /// could not be checked. Nothing past that one more is judged.
-fn pick<T>(rows: Vec<T>, limit: usize, mut judge: impl FnMut(&T) -> Seen) -> (Vec<T>, bool, usize) {
+fn pick<T>(
+    rows: Vec<T>,
+    limit: usize,
+    mut judge: impl FnMut(&T) -> anyhow::Result<Seen>,
+) -> anyhow::Result<(Vec<T>, bool, usize)> {
     let mut named = Vec::new();
     let mut unchecked = 0;
     for row in rows {
-        match judge(&row) {
-            Seen::Named if named.len() == limit => return (named, true, unchecked),
+        match judge(&row)? {
+            Seen::Named if named.len() == limit => return Ok((named, true, unchecked)),
             Seen::Named => named.push(row),
             Seen::Unchecked => unchecked += 1,
             Seen::Tagged | Seen::Gone | Seen::Edited => {}
         }
     }
-    (named, false, unchecked)
+    Ok((named, false, unchecked))
 }
 
 /// What `pick` gives of the `rows` that are of the days asked for, or `None` when no row at all may
@@ -220,28 +233,32 @@ fn pick_asked<T>(
     rows: Vec<T>,
     asked: impl Fn(&T) -> bool,
     limit: usize,
-    mut judge: impl FnMut(&T) -> Seen,
-) -> Option<(Vec<T>, bool, usize)> {
+    mut judge: impl FnMut(&T) -> anyhow::Result<Seen>,
+) -> anyhow::Result<Option<(Vec<T>, bool, usize)>> {
     let (rows, others): (Vec<T>, Vec<T>) = rows.into_iter().partition(asked);
-    let picked = pick(rows, limit, &mut judge);
-    let tells = !picked.0.is_empty() || picked.2 > 0;
-    (tells || others.iter().any(|row| !judge(row).held())).then_some(picked)
+    let picked = pick(rows, limit, &mut judge)?;
+    let mut tells = !picked.0.is_empty() || picked.2 > 0;
+    for row in &others {
+        if tells {
+            break;
+        }
+        tells = !judge(row)?.held();
+    }
+    Ok(tells.then_some(picked))
 }
 
 /// What marks a note that the notes of `by`, newest first, correct or supersede: the newest, or
 /// `UNTOLD` when that one may yet be tagged `no-ai`, since an older one named in its place would
-/// read as current. One that is there no more overtakes nothing, and one tagged, now or when it
-/// was indexed, is not spoken of, so both are passed over.
+/// read as current. One that is there no more overtakes nothing, and one that is tagged is not
+/// spoken of, so both are passed over.
 fn mark<'a>(
     by: impl Iterator<Item = &'a Listed>,
-    judge: impl Fn(&'a Listed) -> Seen,
-    was_tagged: impl Fn(&Listed) -> anyhow::Result<bool>,
+    judge: impl Fn(&'a Listed) -> anyhow::Result<Seen>,
 ) -> anyhow::Result<Option<String>> {
     for by in by {
-        match judge(by) {
+        match judge(by)? {
             Seen::Named => return Ok(Some(by.path.clone())),
             Seen::Tagged | Seen::Gone => {}
-            Seen::Edited if was_tagged(by)? => {}
             Seen::Edited | Seen::Unchecked => return Ok(Some(UNTOLD.to_owned())),
         }
     }
@@ -260,9 +277,10 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
             || vault.read_if(path, here),
             || gone(vault, path),
             |text| n.is_of(text),
+            || index.was_tagged(n.note),
         )
     };
-    page_of(&every, (from, to), ask, judge, |n| index.was_tagged(n.note))
+    page_of(&every, (from, to), ask, judge)
 }
 
 /// The page `ask` asks for of the rows `every`, with each path judged once, so that a file changed
@@ -271,15 +289,16 @@ fn page_of<'a>(
     every: &'a [Listed],
     (from, to): (Option<Date>, Option<Date>),
     ask: &Ask,
-    judge: impl Fn(&Listed) -> Seen,
-    was_tagged: impl Fn(&Listed) -> anyhow::Result<bool>,
+    judge: impl Fn(&Listed) -> anyhow::Result<Seen>,
 ) -> anyhow::Result<Page> {
     let judged: RefCell<HashMap<&str, Seen>> = RefCell::default();
     let judge = |n: &'a Listed| {
-        *judged
-            .borrow_mut()
-            .entry(n.path.as_str())
-            .or_insert_with(|| judge(n))
+        if let Some(seen) = judged.borrow().get(n.path.as_str()) {
+            return Ok(*seen);
+        }
+        let seen = judge(n)?;
+        judged.borrow_mut().insert(&n.path, seen);
+        anyhow::Ok(seen)
     };
     let mut all: Vec<&Listed> = every.iter().collect();
     if let Some(asked) = &ask.folder {
@@ -305,11 +324,11 @@ fn page_of<'a>(
     };
     let limit = ask.limit.unwrap_or(DEFAULT_LIMIT) as usize;
     let (named, more, unchecked) = match &ask.folder {
-        Some(folder) => pick_asked(all, |n| asked(n), limit, |n| judge(n))
+        Some(folder) => pick_asked(all, |n| asked(n), limit, |n| judge(n))?
             .ok_or_else(|| NoFolder(folder.clone()))?,
         None => {
             all.retain(|n| asked(n));
-            pick(all, limit, |n| judge(n))
+            pick(all, limit, |n| judge(n))?
         }
     };
     let at: HashMap<&str, &Listed> = every.iter().map(|n| (n.path.as_str(), n)).collect();
@@ -317,7 +336,7 @@ fn page_of<'a>(
     for note in named {
         let by = note.overtakers.iter().filter_map(|by| at.get(by.as_str()));
         notes.push(Line {
-            overtaken_by: mark(by.copied(), judge, &was_tagged)?,
+            overtaken_by: mark(by.copied(), judge)?,
             note: note.clone(),
         });
     }
@@ -336,11 +355,11 @@ mod tests {
     #[test]
     fn a_file_that_is_there_and_cannot_be_read_is_unchecked() {
         let locked = || Err(Skip::Unreadable("locked".into()));
-        let judged = |gone| seen(locked, || gone, |_| true);
+        let judged = |gone| seen(locked, || gone, |_| true, || Ok(false)).unwrap();
         assert_eq!(judged(false), Seen::Unchecked);
         assert_eq!(judged(true), Seen::Gone);
         assert_eq!(
-            seen(|| Err(Skip::Link), || false, |_| true),
+            seen(|| Err(Skip::Link), || false, |_| true, || Ok(false)).unwrap(),
             Seen::Gone,
             "a link"
         );
@@ -367,14 +386,14 @@ mod tests {
         let looks = std::cell::Cell::new(0);
         let judge = |n: &Listed| {
             if n.path != "b.md" {
-                return Seen::Named;
+                return Ok(Seen::Named);
             }
             looks.set(looks.get() + 1);
-            if looks.get() == 1 {
+            Ok(if looks.get() == 1 {
                 Seen::Named
             } else {
                 Seen::Tagged
-            }
+            })
         };
         let ask = Ask {
             from: None,
@@ -383,7 +402,7 @@ mod tests {
             folder: None,
             limit: None,
         };
-        let page = page_of(&every, (None, None), &ask, judge, |_| Ok(false)).unwrap();
+        let page = page_of(&every, (None, None), &ask, judge).unwrap();
         let marks: Vec<_> = page
             .notes
             .iter()
@@ -400,8 +419,9 @@ mod tests {
         let mut judged = 0;
         let (named, more, unchecked) = pick(rows.to_vec(), 2, |row| {
             judged += 1;
-            *row
-        });
+            Ok(*row)
+        })
+        .unwrap();
         assert_eq!((named.len(), more, unchecked, judged), (2, true, 1, 6));
     }
 
@@ -417,9 +437,10 @@ mod tests {
                 5,
                 |row| {
                     judged += 1;
-                    row.1
+                    Ok(row.1)
                 },
-            );
+            )
+            .unwrap();
             (picked.map(|(named, ..)| named.len()), judged)
         };
         let told = [
@@ -444,7 +465,8 @@ mod tests {
     #[test]
     fn rows_left_that_cannot_be_named_are_not_more() {
         use Seen::{Named, Tagged, Unchecked};
-        let (named, more, unchecked) = pick(vec![Named, Tagged, Unchecked], 1, |row| *row);
+        let (named, more, unchecked) =
+            pick(vec![Named, Tagged, Unchecked], 1, |row| Ok(*row)).unwrap();
         assert_eq!((named.len(), more, unchecked), (1, false, 1));
     }
 }
