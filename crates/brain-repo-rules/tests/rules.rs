@@ -758,8 +758,9 @@ fn a_test_that_runs_alone_takes_every_test_thread() {
             .and_then(|f| f.as_str())
             .is_some_and(|f| f.contains("a_room_removed_while_it_is_listed_holds_no_posts"))
     });
-    assert!(
-        room.is_some_and(|o| o.get("threads-required").is_some()),
+    assert_eq!(
+        room.and_then(|o| o.get("threads-required")?.as_str()),
+        Some("num-test-threads"),
         "the room test does not run alone"
     );
     let taken: Vec<&str> = overrides
