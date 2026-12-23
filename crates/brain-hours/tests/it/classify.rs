@@ -132,9 +132,11 @@ fn fold_keeps_word_breaks() {
     assert_eq!(fold("  Müller-Łódź:  notes_v2 "), " muller lodz notes v2 ");
     assert_eq!(fold("ACME"), " acme ");
     assert_eq!(fold("..."), " ");
-    // A trade mark or service mark sign is no letter of the word before it.
+    // A sign that decomposes to letters is no letter of the word before it: a trade mark, a
+    // service mark, a square Co.
     assert_eq!(fold("Bolt™ x"), " bolt x ");
     assert_eq!(fold("Bolt℠ x"), " bolt x ");
+    assert_eq!(fold("Bolt\u{33C7} x"), " bolt x ");
 }
 
 #[test]

@@ -58,6 +58,13 @@ pub fn fold_chars(raw: &str, other: impl Fn(char) -> &'static str) -> String {
     folded
 }
 
+/// What shows as a sign yet decomposes to letters or digits (a trade mark, a square Co., a
+/// modifier letter), and U+20E3, which makes a key cap of the digit before it: none is part of
+/// the word it is typed against.
+pub fn is_sign(c: char) -> bool {
+    c == '\u{20e3}' || (!is_name_char(c) && std::iter::once(c).nfkd().any(is_name_char))
+}
+
 /// A letter that is not a modifier (an okina is an apostrophe to the person typing it), or a
 /// digit. The Hangul fillers are letters that show as nothing.
 fn is_name_char(c: char) -> bool {

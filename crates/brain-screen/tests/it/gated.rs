@@ -159,6 +159,16 @@ const ROWS: &[(&str, W, &[N], Gated)] = &[
     ("r11 M1", Doc("Moa SignsTM assets/quote.txt"), &[("client", "tm", &["Moa Signs™"])], G),
     ("r11 M2", Title("키위건\u{d7cb}의 견적"), &[("client", "k", &["키위건\u{d7cb}"])], G),
     ("r11 M2", Title("키위\u{a965}의 견적"), &[("client", "k", &["키위\u{a965}"])], G),
+    // Round 12: a sign that decomposes to letters or digits, typed against a name, and a name
+    // held as the letters of the sign a title writes.
+    ("r12 I1", Title("Tui Glassworks\u{33C7} - quote"), &[TUI], G),
+    ("r12 I1", Title("Tui Glassworks\u{32CF} - quote"), &[TUI], G),
+    ("r12 I1", Title("\u{33CD}Tui Glassworks - quote"), &[TUI], G),
+    ("r12 I1", Title("Tui Glassworks\u{1F16B} - quote"), &[TUI], G),
+    ("r12 I1", Title("Tui Glassworks\u{1D40}\u{1D39} - quote"), &[TUI], G),
+    ("r12 I1", Title("1\u{FE0F}\u{20E3}Tui Glassworks - Notes"), &[TUI], G),
+    ("r12 I1", Title("1\u{FE0F}\u{20E3}Private Letters"), &[LETTERS], F),
+    ("r12 I1", Title("Moa Signs™ - quote.md"), &[("client", "tm", &["Moa SignsTM"])], G),
 ];
 
 #[test]

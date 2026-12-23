@@ -2,9 +2,10 @@
 //! sensitive entries they turned on, and the client directory. Any of the three that cannot be
 //! read gates every window until it reads again.
 
+use std::collections::BTreeSet;
 use std::path::{Component, Path};
 
-use brain_hours::{Directory, MARK_SIGNS, fold};
+use brain_hours::{Directory, fold, fold_letters};
 use brain_note::norm::{self, normalise, within};
 use brain_note::script::written_unspaced;
 use brain_note::{MAX_NOTE_BYTES, Split, floor, kept_from_ai};
@@ -136,11 +137,7 @@ impl Rules {
 
     /// A never client, else a private folder, named in `text`.
     pub(crate) fn title(&self, text: &str) -> Option<Gated> {
-        // A trade mark sign is a space to the fold; a name may also hold it as the letters.
-        let folded = [
-            scripts_apart(&fold(text)),
-            scripts_apart(&fold(&as_letters(text))),
-        ];
+        let folded = readings(text);
         let written = norm::fold(text);
         let any = |words: &[String], marks: &[String]| {
             words
@@ -226,11 +223,16 @@ fn no_ai(doc: &Path) -> bool {
     std::fs::read_to_string(doc).map_or(true, |text| kept_from_ai(&Split::parse(&text)))
 }
 
-/// A name as it is found in folded text: its words folded as hours folds a title, with a space
-/// on each side that a word ends, and none beside a script written without spaces, so it is
-/// found whole. `None` for a name that folds to no word.
-fn words(name: &str) -> Option<String> {
-    let folded = scripts_apart(&fold(name));
+/// Every way `text` folds: a sign that decomposes to letters is a space, and a name may also
+/// hold it as the letters.
+fn readings(text: &str) -> BTreeSet<String> {
+    BTreeSet::from([fold(text), fold_letters(text)].map(|f| scripts_apart(&f)))
+}
+
+/// A name as it is found in folded text: a reading of it, with a space on each side that a word
+/// ends, and none beside a script written without spaces, so it is found whole. `None` for a
+/// reading with no word.
+fn words(folded: &str) -> Option<String> {
     let words = folded.trim();
     if words.is_empty() {
         return None;
@@ -289,24 +291,12 @@ fn scripts_apart(folded: &str) -> String {
 }
 
 /// A name's words, or when it has none and is not blank, its symbols as written.
-/// A name held with a mark sign is found by it as letters too (`Moa SignsTM`).
 fn found_by(name: &str, words_of: &mut Vec<String>, marks: &mut Vec<String>) {
-    match words(name) {
-        Some(w) => words_of.push(w),
-        None if name.trim().is_empty() => {}
-        None => marks.push(norm::fold(name.trim())),
+    let found: Vec<String> = readings(name).iter().filter_map(|f| words(f)).collect();
+    if found.is_empty() && !name.trim().is_empty() {
+        marks.push(norm::fold(name.trim()));
     }
-    let letters = as_letters(name);
-    if letters != name {
-        words_of.extend(words(&letters));
-    }
-}
-
-/// `text` with each mark sign the fold reads as a space written as its letters instead.
-fn as_letters(text: &str) -> String {
-    (MARK_SIGNS.iter()).fold(text.to_string(), |t, (sign, letters)| {
-        t.replace(*sign, letters)
-    })
+    words_of.extend(found);
 }
 
 /// Hangul as it folds: a syllable decomposes to the jamo, and the extended jamo of Old Korean
