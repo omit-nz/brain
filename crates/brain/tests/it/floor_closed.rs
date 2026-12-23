@@ -1598,6 +1598,34 @@ fn a_tightened_memory_floor_leaves_a_floor_file_changed_by_hand() {
     assert!(!found_below(&h, "quokkamemory", "-retainers-work"));
 }
 
+/// A projects folder brain cannot list may hold a floored memory, so a tool is not let past it.
+/// One that is not there holds none. Root lists any folder, so it says nothing there.
+#[cfg(unix)]
+#[test]
+fn a_projects_folder_that_cannot_be_listed_is_not_read_as_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let claude = Claude::new();
+    memory_fact(&claude, "-work-open", "peonymemory");
+    let h = Home::with_floors();
+    h.init();
+    h.run(&["index"]);
+    let projects = claude.projects();
+    let follow = ["memory", "follow", projects.to_str().unwrap()];
+    assert!(person(&h, &follow, "").status.success());
+    let mode = |m| fs::set_permissions(&projects, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o300);
+    let shut = fs::read_dir(&projects).is_err();
+    let out = piped(&h, &["memory", "unfollow"]);
+    mode(0o700);
+    if !shut {
+        return;
+    }
+    assert!(!out.status.success(), "{}", said(&out));
+    fs::remove_dir_all(&projects).unwrap();
+    let out = piped(&h, &["memory", "unfollow"]);
+    assert!(out.status.success(), "{}", said(&out));
+}
+
 /// A copy folder whose floor file is gone is not written back looser than the memory's floor
 /// because a looser one was accepted for it.
 #[test]

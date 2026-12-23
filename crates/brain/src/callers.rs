@@ -4,7 +4,7 @@
 //! at each call, so a revoke holds on the next one. Raising trust (a tier above `consumer`, a
 //! floor) takes the person at a terminal, who types `yes` and the label of what they allow.
 
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{BufRead, ErrorKind, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -144,13 +144,24 @@ impl Sight {
 fn outside_floors(dirs: &Dirs, config: &Config, also: Option<&Path>) -> anyhow::Result<Vec<Floor>> {
     let store = Store::open(&dirs.data)?;
     let mut floors = store.accepted_outside_floors()?;
-    let memories = [config.memory.projects.as_deref(), also]
+    let mut projects = Vec::new();
+    for folder in [config.memory.projects.as_deref(), also]
         .into_iter()
         .flatten()
-        .filter_map(|projects| std::fs::read_dir(projects).ok())
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
+    {
+        // Only one that is not there, or is a file, holds no project; any other may hold a floor.
+        match std::fs::read_dir(folder) {
+            Ok(entries) => {
+                for entry in entries {
+                    projects.push(entry?.path());
+                }
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let memories = projects
+        .into_iter()
         // A file among the projects is none, and holds no floor; what cannot be told is looked at.
         .filter(|project| std::fs::metadata(project).map_or(true, |m| m.is_dir()))
         .map(|project| project.join("memory"));
