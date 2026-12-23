@@ -1753,7 +1753,9 @@ fn a_folder_moved_into_the_trash_is_not_followed() {
     assert_eq!(configured(&h), root.join("old"));
     // Past two retries: a folder that is away is waited for, not passed over and failed.
     std::thread::sleep(Duration::from_secs(10));
-    assert!(!d.stderr().contains("failed"), "{}", d.stderr());
+    // The one line passed over says there is no reranker, in ll-core's words for a missing runtime.
+    let failed = |l: &str| l.contains("failed") && !l.starts_with("reranking off");
+    assert!(!d.stderr().lines().any(failed), "{}", d.stderr());
     #[cfg(target_os = "macos")]
     assert!(d.stderr().contains("is in the Trash"), "{}", d.stderr());
     // Back, and gone again: it is said again.

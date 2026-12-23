@@ -65,7 +65,9 @@ pub(crate) fn built() -> PathBuf {
 
 /// `program` as every test starts brain: `user` as its home folder, brain's folders under it and
 /// no launchd, so no run reads or changes anything of whoever runs the tests. Windows finds no
-/// data folder under a made-up profile, so `BRAIN_HOME` is always set.
+/// data folder under a made-up profile, so `BRAIN_HOME` is always set. A run given no ONNX Runtime
+/// has none: ll-core would fetch its own from GitHub, with no time limit, into a folder it makes, so
+/// it is given one that cannot be made, below a file.
 pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
     let mut c = std::process::Command::new(program);
     c.env("HOME", user)
@@ -74,6 +76,7 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("USERPROFILE", user)
         .env("BRAIN_HOME", user.join("brain-home"))
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
+        .env("LL_ORT_DIR", built().join("no-runtime"))
         // No test opens an app of whoever runs it.
         .env("BRAIN_OPEN", user.join("no-open"));
     c
@@ -251,6 +254,25 @@ impl Home {
             .collect();
         names.sort();
         names
+    }
+}
+
+/// A network where every download fails at once.
+pub(crate) const NO_NETWORK: [(&str, &str); 2] = [
+    ("https_proxy", "http://127.0.0.1:9"),
+    ("HTTPS_PROXY", "http://127.0.0.1:9"),
+];
+
+#[test]
+fn a_run_with_no_runtime_downloads_none() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "orchard pruning schedule\n");
+    for args in [&["index"][..], &["search", "orchard"]] {
+        let out = h.brain().args(args).envs(NO_NETWORK).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?} {said}");
+        assert!(!said.contains("Downloading"), "{args:?} {said}");
     }
 }
 

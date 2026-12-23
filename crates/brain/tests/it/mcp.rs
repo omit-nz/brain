@@ -600,6 +600,29 @@ fn ids_that_say_no_time_leave_one_days_notes_ordered_by_file_time() {
     assert_eq!(overtaker(&h, "plan.md"), "a.md");
 }
 
+/// A test home has the model before brain starts, so no test waits on a download or answers from
+/// words alone because one failed: with no network the search still judges the note it finds.
+#[test]
+fn a_test_home_needs_no_network_for_the_models() {
+    let h = indexed(&[(
+        "services.md",
+        "---\ntitle: Services we sell\n---\nWe sell website builds and monthly care plans.\n",
+    )]);
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    std::env::var("LL_MODELS_DIR").expect("set LL_MODELS_DIR (scripts/fetch-models.sh); CI does");
+    let mut env = vec![("ORT_DYLIB_PATH", ort.as_str())];
+    env.extend(crate::NO_NETWORK);
+    let mut m = Mcp::start_with(&h, &env);
+    let (said, _) = m.text(
+        "search_my_brain",
+        json!({"query": "Bayview Motors care plan monthly price"}),
+    );
+    assert!(said.contains("logged as a gap"), "{said}");
+    let err = fs::read_to_string(h.home.path().join("mcp.err")).unwrap();
+    assert!(!err.contains("Downloading"), "{err}");
+}
+
 #[test]
 fn a_search_before_a_save_leaves_no_gap_the_save_answers() {
     let h = indexed(&[(
