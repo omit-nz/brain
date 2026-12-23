@@ -3411,7 +3411,10 @@ while IFS= read -r line; do
         IFS= read -r err_reply
         printf "%s\n" "$err_reply" > "$STAND_IN_DIR/server_req.reply"
       fi
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"stand-in ok"}],"isError":false}}\n' "$id"
+      text="stand-in ok"
+      [ -n "${BIG_REPLY:-}" ] && text=$(head -c "$BIG_REPLY" /dev/zero | tr '\0' 'o')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"%s"}],"isError":false}}\n' "$id" "$text"
+      echo "$id" > "$STAND_IN_DIR/replied"
       ;;
   esac
 done

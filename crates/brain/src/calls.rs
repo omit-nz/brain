@@ -136,16 +136,8 @@ impl Records {
     }
 
     /// Waits for the records still queued, for one bounded time in all, and says how many calls
-    /// were left unwritten.
-    pub fn flush(&self) {
-        if let Some(line) = self.wait() {
-            // A client that has quit may have closed stderr, which is no reason to panic.
-            let _ = writeln!(std::io::stderr(), "{line}");
-        }
-    }
-
-    /// `flush`, for a process that nothing must keep from exiting: what it says is waited on for
-    /// at most `SAID_WAIT`.
+    /// were left unwritten. What it says is waited on for at most `SAID_WAIT`: the process is on
+    /// its way out, and nothing must keep it from exiting.
     pub fn flush_unheld(&self) {
         if let Some(line) = self.wait() {
             say_unheld(line, SAID_WAIT);

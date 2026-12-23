@@ -403,6 +403,10 @@ fn a_helper_whose_parent_had_gone_before_it_looked_keeps_running() {
     assert!(orphan.alive(), "brain listen ended as it began");
 }
 
+/// More than a pipe holds, on Linux and macOS.
+#[cfg(unix)]
+const BIG_REPLY: usize = 200_000;
+
 /// More than the 2 s between a helper's looks at its parent.
 const PARENT_LOOKS: Duration = Duration::from_millis(2500);
 
@@ -592,8 +596,11 @@ fn a_newer_brain_is_ended_when_input_ends_as_the_parent_goes() {
     );
 }
 
-/// A call handed to the newer brain is a call running: one in flight when the parent goes is
-/// answered before the server ends, and one that arrives once it is closing is never handed on.
+/// A call handed to the newer brain is a call running until its reply is written: one in flight
+/// when the parent goes is answered in full before the server ends, and one that arrives once it
+/// is closing is never handed on. The reply is more than a pipe holds and is read only once the
+/// newer brain has given it, so a server that took the call as done when it had the answer, not
+/// when it had written it, ends with the reply cut.
 #[cfg(unix)]
 #[test]
 fn a_call_handed_on_is_answered_and_none_is_handed_on_once_closing() {
@@ -601,7 +608,11 @@ fn a_call_handed_on_is_answered_and_none_is_handed_on_once_closing() {
     let (mut orphan, mut m, bin, err) = installed(&h, &[]);
     let newer = h.home.path().join("slow");
     // Longer than the server takes to see its parent gone.
-    install_stand_in(&bin, &newer, &[("SLOW_CALL", "4")]);
+    install_stand_in(
+        &bin,
+        &newer,
+        &[("SLOW_CALL", "4"), ("BIG_REPLY", &BIG_REPLY.to_string())],
+    );
     let first = m.next_id();
     m.send_call("room_own", json!({}));
     let end = Instant::now() + BOUND;
@@ -612,11 +623,21 @@ fn a_call_handed_on_is_answered_and_none_is_handed_on_once_closing() {
     orphan.lose_parent();
     closing(&err);
     m.send_call_if_open("room_own", json!({}));
+    let end = Instant::now() + BOUND;
+    while read(&newer, "replied").is_empty() {
+        assert!(Instant::now() < end, "the newer brain did not reply");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Time for a server that had ended its call to exit with the reply unwritten.
+    std::thread::sleep(PARENT_LOOKS);
     let said = m.read_until_closed();
+    let whole = "o".repeat(BIG_REPLY);
     assert!(
         said.iter()
-            .any(|r| r["id"] == first && r["result"]["content"][0]["text"] == "stand-in ok"),
-        "{said:?}"
+            .any(|r| r["id"] == first && r["result"]["content"][0]["text"] == whole.as_str()),
+        "the reply was cut: {} lines, {} bytes",
+        said.len(),
+        said.iter().map(|r| r.to_string().len()).sum::<usize>()
     );
     assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
     assert_eq!(read(&newer, "calls.count"), "1");
@@ -629,7 +650,7 @@ fn a_call_handed_on_is_answered_and_none_is_handed_on_once_closing() {
 fn a_server_whose_stderr_is_full_still_ends_when_its_parent_goes() {
     let h = Home::new();
     h.init();
-    full_stderr_ends(&h, false);
+    full_stderr_ends(&h, false, End::ParentGoes);
 }
 
 /// `a_server_whose_stderr_is_full_still_ends_when_its_parent_goes`, with a call's record still
@@ -638,7 +659,7 @@ fn a_server_whose_stderr_is_full_still_ends_when_its_parent_goes() {
 #[test]
 fn a_server_whose_stderr_is_full_and_store_is_busy_still_ends() {
     let h = one_note();
-    full_stderr_ends(&h, true);
+    full_stderr_ends(&h, true, End::ParentGoes);
 }
 
 /// `a_server_whose_stderr_is_full_still_ends_when_its_parent_goes`, with a call record left
@@ -649,13 +670,31 @@ fn a_server_whose_stderr_is_full_still_ends_with_a_record_unwritten() {
     let h = one_note();
     // A store that will not open records nothing.
     fs::create_dir_all(h.home.path().join("data").join(brain_reflex::TRACES)).unwrap();
-    full_stderr_ends(&h, false);
+    full_stderr_ends(&h, false, End::ParentGoes);
+}
+
+/// A server whose input ends with a call record left unwritten, and whose stderr is full, still
+/// ends: its parent is there, so no watch would end it, and what it says cannot hold it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_server_whose_input_ends_with_its_stderr_full_and_a_record_unwritten_still_ends() {
+    let h = one_note();
+    // A store that will not open records nothing.
+    fs::create_dir_all(h.home.path().join("data").join(brain_reflex::TRACES)).unwrap();
+    full_stderr_ends(&h, false, End::InputEnds);
+}
+
+/// How a server is brought to its end.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+enum End {
+    ParentGoes,
+    InputEnds,
 }
 
 /// Speaks to a server at home `h` once, with its store held when `busy`, fills its stderr, and
-/// has it end with its parent.
+/// brings it to its `end`.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn full_stderr_ends(h: &Home, busy: bool) {
+fn full_stderr_ends(h: &Home, busy: bool, end: End) {
     use std::io::{ErrorKind, Write};
     use std::os::unix::fs::OpenOptionsExt;
     #[cfg(target_os = "linux")]
@@ -703,10 +742,13 @@ fn full_stderr_ends(h: &Home, busy: bool) {
             }
         }
     }
-    orphan.lose_parent();
+    match end {
+        End::ParentGoes => orphan.lose_parent(),
+        End::InputEnds => m.hang_up(),
+    }
     assert!(
         orphan.ends_within(BOUND),
-        "brain mcp outlived its parent, held by its stderr"
+        "brain mcp did not end, held by its stderr"
     );
     drop(held);
 }
