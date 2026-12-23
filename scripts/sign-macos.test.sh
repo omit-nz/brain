@@ -129,6 +129,10 @@ released() {
     "$c/Resources/profile-expires" | LC_ALL=C sort | tr '\n' ' '
 }
 
+archive_holds_the_release() {
+  [ "$(listing)" = "$(released)" ]
+}
+
 a_run_with_every_secret_signs_notarises_and_staples() {
   setup
   if ! sign; then
@@ -150,7 +154,7 @@ a_run_with_every_secret_signs_notarises_and_staples() {
     fail "${FUNCNAME[0]}" "the signatures were not checked against the team"
   elif ! grep -q "^productsign --timestamp --keychain .* --sign Developer ID Installer: Someone ($team) " "$box/log"; then
     fail "${FUNCNAME[0]}" "brain.pkg was not signed with the Installer identity"
-  elif [ "$(listing)" != "$(released)" ]; then
+  elif ! archive_holds_the_release; then
     fail "${FUNCNAME[0]}" "the archive holds $(listing)"
   elif ! pkgutil --expand "$box/out/brain.pkg" "$box/expanded" 2>/dev/null; then
     fail "${FUNCNAME[0]}" "brain.pkg is not a package"
@@ -300,7 +304,7 @@ a_stray_file_in_the_release_folder_fails_the_archive_check() {
     fail "${FUNCNAME[0]}" "refused"
   elif ! grep -q " brain-$version/stray " <<<" $(listing)"; then
     fail "${FUNCNAME[0]}" "the stray file did not reach the archive: $(listing)"
-  elif [ "$(listing)" = "$(released)" ]; then
+  elif archive_holds_the_release; then
     fail "${FUNCNAME[0]}" "the archive check passed an archive holding a stray file"
   else
     echo "ok   ${FUNCNAME[0]}"

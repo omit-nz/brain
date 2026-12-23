@@ -43,3 +43,27 @@ fn a_changed_byte_inside_nested_code_is_refused() {
     drop(file);
     assert!(codesign::check(&bundle, ask).is_err());
 }
+
+/// The updater asks each Mach-O and program its own requirement, so a nested bundle of resources
+/// alone is checked only by `--deep`.
+#[test]
+fn a_changed_resource_inside_a_nested_bundle_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = dir.path().join("Brain.app");
+    let contents = bundle.join("Contents");
+    let plugin = contents.join("PlugIns/words.bundle");
+    fs::create_dir_all(contents.join("MacOS")).unwrap();
+    fs::create_dir_all(plugin.join("Contents/Resources")).unwrap();
+    fs::write(contents.join("Info.plist"), PLIST).unwrap();
+    fs::write(plugin.join("Contents/Info.plist"), PLIST).unwrap();
+    let word = plugin.join("Contents/Resources/word");
+    fs::write(&word, "as signed").unwrap();
+    fs::copy("/usr/bin/true", contents.join("MacOS/brain")).unwrap();
+    sign(&plugin, "nz.test.words");
+    sign(&bundle, "nz.test.brain");
+    let ask = r#"identifier "nz.test.brain""#;
+    codesign::check(&bundle, ask).unwrap();
+
+    fs::write(&word, "changed after").unwrap();
+    assert!(codesign::check(&bundle, ask).is_err());
+}
