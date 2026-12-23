@@ -1250,6 +1250,10 @@ fn two_signs_are_no_figure() {
         ("-+5.00", None),
         ("+5.00", Some(500)),
         ("+$5.00", Some(500)),
+        ("$+5.00", Some(500)),
+        ("++5.00", None),
+        ("+$+5.00", None),
+        ("-$+5.00", None),
         ("$-5.00", Some(-500)),
         ("-$5.00", Some(-500)),
     ] {
@@ -1317,4 +1321,31 @@ fn a_year_first_date_is_refused_by_a_day_first_format() {
         );
         assert_eq!(records(data.path()), before, "{format}");
     }
+}
+
+/// A side that does not read refuses its row whichever column it is in, with a negative figure
+/// in the other or not, and only a row whose one fault is a negative side is counted as one.
+#[test]
+fn an_unreadable_side_is_refused_beside_a_negative_one() {
+    let (_data, money) = made();
+    let file = "Date,Description,Debit,Credit\n\
+                02/11/2026,A,abc,-5.00\n\
+                03/11/2026,B,-5.00,abc\n\
+                04/11/2026,C,-,-5.00\n\
+                05/11/2026,D,-5.00,-\n\
+                06/11/2026,E,1.00,\n\
+                07/11/2026,F,-2.00,\n\
+                08/11/2026,G,,-2.00\n";
+    let mapping = Mapping {
+        amount: Amount::Split {
+            debit: "Debit".into(),
+            credit: "Credit".into(),
+        },
+        ..everyday()
+    };
+    let done = money
+        .import(file.as_bytes(), Some(mapping), "split", NOW)
+        .unwrap();
+    assert_eq!(done.refused, [2, 3, 4, 5, 7, 8]);
+    assert_eq!(done.negative_side, 2);
 }

@@ -143,18 +143,20 @@ pub struct Imported {
 /// digits or `decimals`. So `1.000`, a thousand where a point groups thousands, is no figure in
 /// a currency of two decimals. Anything else is `None`; no float is used.
 pub fn minor_units(cell: &str, decimals: u32) -> Option<i64> {
-    let mut s = cell.trim();
-    let (mut negative, mut signed) = (false, false);
-    if let Some(rest) = s.strip_prefix('-') {
-        (negative, signed, s) = (true, true, rest);
-    } else if let Some(rest) = s.strip_prefix('+') {
-        (signed, s) = (true, rest);
+    // One sign only, `-` or `+`, before the `$` or after it: `Some(true)` for a minus.
+    fn sign(s: &str) -> (Option<bool>, &str) {
+        match s.as_bytes().first() {
+            Some(b'-') => (Some(true), &s[1..]),
+            Some(b'+') => (Some(false), &s[1..]),
+            _ => (None, s),
+        }
     }
-    s = s.strip_prefix('$').unwrap_or(s);
-    // One sign only, before the `$` or after it.
-    if !signed && let Some(rest) = s.strip_prefix('-') {
-        (negative, s) = (true, rest);
-    }
+    let (before, s) = sign(cell.trim());
+    let (after, s) = sign(s.strip_prefix('$').unwrap_or(s));
+    let negative = match (before, after) {
+        (Some(_), Some(_)) => return None,
+        (one, other) => one.or(other) == Some(true),
+    };
     let (whole, fraction) = match s.split_once('.') {
         Some((_, "")) => return None,
         Some(split) => split,
@@ -399,7 +401,10 @@ impl Columns {
         let amount = match self.amount {
             (at, None, spend) => figure(at)? * if spend { -1 } else { 1 },
             // An empty side is none; both empty is no figure at all. A side is a positive
-            // figure: a negative debit is a reversal brain does not guess the meaning of.
+            // figure: a negative debit is a reversal brain does not guess the meaning of. Both
+            // sides are read before either answers, so a side that does not read refuses the
+            // row whichever column it is in, and a negative side is said only when it is all
+            // that is wrong.
             (credit, Some(debit), _) => {
                 let side = |i| match cell(i)? {
                     "" => Ok(None),
@@ -408,9 +413,12 @@ impl Columns {
                         f => Ok(Some(f)),
                     },
                 };
-                match (side(credit)?, side(debit)?) {
-                    (None, None) => return Err(Read::Refused),
-                    (c, d) => c.unwrap_or(0) - d.unwrap_or(0),
+                match (side(credit), side(debit)) {
+                    (Err(Read::Refused), _) | (_, Err(Read::Refused)) | (Ok(None), Ok(None)) => {
+                        return Err(Read::Refused);
+                    }
+                    (Err(negative), _) | (_, Err(negative)) => return Err(negative),
+                    (Ok(c), Ok(d)) => c.unwrap_or(0) - d.unwrap_or(0),
                 }
             }
         };
