@@ -54,7 +54,7 @@ Editing or closing another person's node, health or load across people, a view o
 5. A publish with no yes from the person writes nothing. A changed title asks again, and deleting the file before the yes brings back the old title.
 6. A file that claims a local node's id, or this person as `publisher`, neither hides a node nor closes one.
 7. A node that left `locked` or `active`, or was unpublished, is not closed by an answer.
-8. A removed member's unedited received files are wiped, and `brain-work/` files are sent but do not come back from search.
+8. A removed member's unedited received files are wiped, and the uuid-named files in `brain-work/` are sent but do not come back from search, while a person's own note in such a folder still does.
 9. An answer an agent gives is in no file until the person says yes to it; until then the file reads `done` with an empty `answer`, is readable, and closes nothing.
 10. A published node with no due date, owner or parent is listed on the other computer.
 
