@@ -89,8 +89,8 @@ pub fn notes(
 }
 
 /// Why a memory left as a later export wrote it may be the older one.
-const OLDER_MEMORY: &str = "when its file gives no date, a memory is dated by its export's latest \
-    conversation, so a newer one can look older";
+const OLDER_MEMORY: &str = "when its file does not say when it last changed, a memory is dated by its \
+    export's latest conversation, so a newer one can look older";
 
 pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
     let conversations = made.conversations;
@@ -425,13 +425,19 @@ mod tests {
         let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         claude_export(first.path(), "2026-01-03T00:00:00Z", "the old words");
         claude_export(second.path(), "2026-01-02T00:00:00Z", "the new words");
+        // The day it was created is a date in the file, but not the day it last changed.
+        put(
+            second.path(),
+            "memories.json",
+            br#"[{"conversations_memory":"the new words","created_at":"2025-12-01T00:00:00Z"}]"#,
+        );
         let first = notes(Provider::Claude, Some(first.path()), None, "me").unwrap();
         write(vault.path(), &first.notes).unwrap();
         let second = notes(Provider::Claude, Some(second.path()), None, "me").unwrap();
         let out = write(vault.path(), &second.notes).unwrap();
         let said = summary(Provider::Claude, &second, &out);
         assert_eq!(said.matches("import again").count(), 1, "{said}");
-        let why = "claude-export-memory.md (when its file gives no date";
+        let why = "claude-export-memory.md (when its file does not say when it last changed,";
         assert!(said.contains(why), "{said}");
 
         let note = vault
