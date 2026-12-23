@@ -112,6 +112,7 @@ fn start_on_linux_writes_the_user_unit() {
 }
 
 /// `Dirs::resolve` reads these, and the user manager has none of what only a shell profile sets.
+/// They are carried with `BRAIN_HOME` set too, as this run has it.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_unit_carries_the_xdg_folders_brain_start_was_given() {
@@ -140,6 +141,44 @@ fn the_unit_carries_the_xdg_folders_brain_start_was_given() {
     }
     let unit = start(&[]);
     assert!(!unit.contains("XDG_"), "{unit}");
+}
+
+/// Without `BRAIN_HOME` those folders hold brain's config and its install, so the unit is the
+/// only way the daemon finds either.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_brain_kept_under_the_xdg_folders_names_them_in_its_unit() {
+    let s = Setup::new(false);
+    let folders = tempfile::tempdir().unwrap();
+    let config = folders.path().join("my config");
+    let data = folders.path().join("data");
+    let exe = data
+        .join("brain/bin/brain-current")
+        .join(brain::update::exe_name());
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, "binary").unwrap();
+    let brain = |args: &[&str]| {
+        let mut brain = s.h.brain();
+        brain
+            .env_remove("BRAIN_HOME")
+            .env("HOME", s.user.path())
+            .env("XDG_CONFIG_HOME", &config)
+            .env("XDG_DATA_HOME", &data)
+            .env(TOOL, s.stub.path());
+        ok(&brain.args(args).output().unwrap());
+    };
+    let vault = s.h.vault.path().to_str().unwrap();
+    brain(&["init", "--me", "riley", "--vault", vault]);
+    brain(&["start"]);
+    let unit = item_text(s.user.path(), Item::Daemon);
+    for line in [
+        format!("\nExecStart=\"{}\" daemon\n", exe.display()),
+        format!("\nEnvironment=\"XDG_CONFIG_HOME={}\"\n", config.display()),
+        format!("\nEnvironment=\"XDG_DATA_HOME={}\"\n", data.display()),
+    ] {
+        assert!(unit.contains(&line), "{unit}");
+    }
+    assert!(!unit.contains("BRAIN_HOME"), "{unit}");
 }
 
 #[test]
