@@ -8,7 +8,8 @@
 #
 # Each cancelled run is noted in the name of its own artifact, keep-macs-<run>-<attempt>, which the workflow
 # uploads from the "runs" output. A note is written before its cancel so that none is lost; the price
-# is that a run whose cancel failed, and that a person later cancels, is rerun once.
+# is that a run whose cancel failed, and that a person later cancels, is rerun once. A rerun here counts
+# toward the three attempts rerun-unacquired.sh allows a run.
 set -eu
 
 repo=${GITHUB_REPOSITORY:-omit-nz/brain}
@@ -27,9 +28,10 @@ keep() {
       -q '.workflow_runs[] | "\(.id)-\(.run_attempt)"') || { failed=1; continue; }
     runs="$runs $some"
   done
-  # A run that starts between the two lists is in both.
+  # A run that starts between the two lists is in both, and one rerun between them at two attempts: the
+  # later is the one there to cancel.
   # shellcheck disable=SC2086
-  for one in $(printf '%s\n' $runs | sort -un); do
+  for one in $(printf '%s\n' $runs | sort -t- -k1,1n -k2,2nr | awk -F- '!seen[$1]++'); do
     run=${one%-*}
     case $cancelled in *" $one "*) continue ;; esac
     if ! waiting=$(gh api "repos/$repo/actions/runs/$run/jobs?per_page=100" -q "$waits"); then
@@ -49,18 +51,22 @@ keep() {
   done
 }
 
+# look <run> <filter>: the run through the filter, or nothing once it is deleted.
+look() {
+  if seen=$(gh api "repos/$repo/actions/runs/$1" -q "$2" 2>"$err"); then
+    printf '%s\n' "$seen"
+  elif ! grep -qF '(HTTP 404)' "$err"; then
+    cat "$err" >&2
+    return 1
+  fi
+}
+
 # again <run> <the attempt that was noted>: non-zero while the note is still needed. A real failure in a
 # noted run is rerun with the rest; the first attempt keeps its record.
 again() {
-  of=$(gh api "repos/$repo/actions/runs/$1" \
-    -q 'select(.event == "pull_request" and .path == ".github/workflows/ci.yml")
-      | "\(if .status != "completed" and .run_attempt > '"$2"' then "again" else .status end) \(.head_sha) \(.head_repository.full_name) \(.head_branch) \(.conclusion)"' 2>"$err") || {
-    # A deleted run has nothing left to redo.
-    ! grep -qF '(HTTP 404)' "$err" || return 0
-    cat "$err" >&2
-    failed=1
-    return 1
-  }
+  of=$(look "$1" 'select(.event == "pull_request" and .path == ".github/workflows/ci.yml")
+    | "\(if .status != "completed" and .run_attempt > '"$2"' then "again" else .status end) \(.head_sha) \(.head_repository.full_name) \(.head_branch) \(.conclusion)"') || { failed=1; return 1; }
+  # A deleted run, like any other that is not ci's, has nothing to redo.
   [ -n "$of" ] || return 0
   read -r status sha from branch conclusion <<OF
 $of
@@ -95,8 +101,8 @@ give_back() {
     case $trusted in
       *" $maker "*) ;;
       *)
-        ours=$(gh api "repos/$repo/actions/runs/$maker" \
-          -q 'select(.path == ".github/workflows/keep-macs.yml" and (.event == "workflow_run" or .event == "pull_request_target")) | .id' \
+        ours=$(look "$maker" \
+          'select(.path == ".github/workflows/keep-macs.yml" and (.event == "workflow_run" or .event == "pull_request_target")) | .id' \
           </dev/null) || { failed=1; continue; }
         [ -n "$ours" ] || { forgers="$forgers$maker "; continue; }
         trusted="$trusted$maker " ;;
@@ -128,6 +134,8 @@ while :; do
       keep
     else
       give_back
+      # What this call cancelled is noted only once it ends, so it does not wait on older notes.
+      [ -z "$noted" ] || break
     fi
   else
     failed=1

@@ -20,13 +20,14 @@ if [ "$1" = run ]; then
   echo "$3" >>"$here/cancelled"
   exit
 fi
-path='' filter='' query='' asked=''
+path='' filter='' query='' asked='' paged=''
 shift
 while [ $# -gt 0 ]; do
   case $1 in
     -q) filter=$2; shift ;;
     -f | -F) case $2 in query=*) query=$2 ;; *) asked="$asked $2" ;; esac; shift ;;
     -R) shift ;;
+    --paginate) paged=1 ;;
     *) path=$1 ;;
   esac
   shift
@@ -47,7 +48,8 @@ case $path in
   */annotations*) id=${path%/annotations}; reply=$here/said.${id##*/} ;;
   *) exit 1 ;;
 esac
-jq -r "$filter" "$reply"
+jq -r "$filter" "$reply" || exit
+case $paged$path in 1*filter=all*) [ ! -f "$here/page2.json" ] || jq -r "$filter" "$here/page2.json" ;; esac
 STUB
 chmod +x "$work/gh"
 
@@ -60,7 +62,7 @@ printf '[{"message":"%s"}]' "$lost" >"$work/said.5"
 
 # job <id>: 1 and 2 lost their runner, 3 failed, 4 was cancelled unexplained, 5 ran and quotes the lost
 # words, 6 is the Linux job reporting the tests, 7 is a macOS pkg that failed, 8 still waits for a
-# runner, 9 is still running.
+# runner, 9 is still running, 10 is running with no runner named yet.
 job() {
   case $1 in
     1 | 2) echo "{\"id\":$1,\"name\":\"test\",\"status\":\"completed\",\"conclusion\":\"cancelled\",\"runner_name\":\"\",\"labels\":[\"macos-15\"]}" ;;
@@ -71,6 +73,7 @@ job() {
     7) echo '{"id":7,"name":"pkg","status":"completed","conclusion":"failure","runner_name":"r","labels":["macos-15"]}' ;;
     8) echo '{"id":8,"name":"test","status":"queued","conclusion":null,"runner_name":null,"labels":["macos-15"]}' ;;
     9) echo '{"id":9,"name":"test","status":"in_progress","conclusion":null,"runner_name":"r","labels":["ubuntu-24.04"]}' ;;
+    10) echo '{"id":10,"name":"test","status":"in_progress","conclusion":null,"runner_name":null,"labels":["macos-15"]}' ;;
   esac
 }
 jobs() {
@@ -138,6 +141,12 @@ jobs 1 8
 check "a job still waiting for a runner has not failed" back
 jobs 1 9
 check "a job still running may yet be red" leave "still running"
+jobs 1 10
+check "a running job with no runner named is not a waiting one" leave "still running"
+jobs 1
+echo "{\"jobs\":[$(job 3)]}" >"$work/page2.json"
+check "a red job past the first page of jobs" leave "ran and did not pass"
+rm "$work/page2.json"
 
 jobs 1
 pr OPEN "$added" "$(removed old)"
@@ -190,8 +199,13 @@ entry() { echo "{\"headCommit\":$2,\"pullRequest\":{\"number\":$1}}"; }
 echo "{\"data\":{\"repository\":{\"mergeQueue\":{\"entries\":{\"nodes\":[$(entry 1 '{"oid":"live"}'),$(entry 2 null)]}}}}}" >"$work/queue.json"
 one() { echo "{\"id\":$1,\"status\":\"$2\",\"head_sha\":\"$4\",\"head_branch\":\"gh-readonly-queue/main/pr-$3-base\"}"; }
 echo "{\"workflow_runs\":[$(one 1 queued 1 live),$(one 2 in_progress 1 old),$(one 3 completed 1 old),$(one 4 queued 2 old),$(one 5 in_progress 3 dropped),$(one 6 queued 12 merged)]}" >"$work/runs.json"
+# The job list is still unreadable here: a failed read does not stop the cancel pass.
 run 5
 [ "$(tr '\n' ' ' <"$work/cancelled")" = "2 4 " ] || { echo "FAIL: replaced groups' runs: $(cat "$work/cancelled") $out"; failed=1; }
+# From here no pull request fails, so the exit status is the cancel pass's own.
+pr MERGED "$added" "$(removed head)"
+run 5
+[ "$status" = 0 ] || { echo "FAIL: nothing failed, yet exit $status: $out"; failed=1; }
 : >"$work/refuse.2"
 run 5
 [ "$(tr '\n' ' ' <"$work/cancelled")" = "4 " ] || { echo "FAIL: a refused cancel stops the rest: $out"; failed=1; }

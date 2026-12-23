@@ -27,8 +27,8 @@ dropped='.data.repository.pullRequest | .headRefOid as $head | .timelineItems.no
 # A job still waiting for a runner has not failed.
 unpassed='.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
   | select((.name == "pkg" and (.runner_name // "") != "" and any(.labels[]; startswith("ubuntu"))) | not)
-  | if (.runner_name // "") != "" then (if .status == "completed" then "ran" else "running" end)
-    elif .status == "completed" then .id else empty end'
+  | if .status == "completed" then (if (.runner_name // "") != "" then "ran" else .id end)
+    elif .status == "in_progress" then "running" else empty end'
 
 failed=0
 
@@ -45,7 +45,7 @@ FOUND
   runs=$(gh api "repos/$repo/actions/runs?head_sha=$group&event=merge_group&per_page=100" -q '.workflow_runs[].id')
   lost=''
   for run in $runs; do
-    jobs=$(gh api "repos/$repo/actions/runs/$run/jobs?filter=all&per_page=100" -q "$unpassed")
+    jobs=$(gh api --paginate "repos/$repo/actions/runs/$run/jobs?filter=all&per_page=100" -q "$unpassed")
     lost="$lost $jobs"
   done
   # shellcheck disable=SC2086,SC2116  # one line, one space between words

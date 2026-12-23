@@ -12,7 +12,10 @@ failed=0
 cat >"$work/gh" <<'STUB'
 #!/bin/sh
 here=$(dirname "$0")
+# As a gh that reads its input would.
+cat >/dev/null
 if [ "$1" = run ]; then
+  case "$*" in "run cancel $3 -R o/r" | "run rerun $3 --failed -R o/r") ;; *) exit 1 ;; esac
   # What was noted by the time of each cancel.
   [ "$2" != cancel ] || echo "$3:$(sed -n 's/^runs=//p' "$here/out" | tail -1)" >>"$here/noted_first"
   [ ! -f "$here/refuse.$3" ] || exit 1
@@ -65,7 +68,7 @@ case $path in
   */jobs*) id=${path%/jobs*}; reply=$here/jobs.${id##*/} ;;
   */actions/runs/*)
     echo "${path##*/}" >>"$here/looked"
-    [ ! -f "$here/gone.${path##*/}" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    [ ! -f "$here/gone.${path##*/}" ] || { echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
     [ ! -f "$here/noisy" ] || echo "a warning from gh" >&2
     reply=$here/run.${path##*/} ;;
   *) exit 1 ;;
@@ -146,7 +149,7 @@ first() { sed 's/"\([0-9]*\)-1"/\1/g'; }
 check() {
   status=0
   : >"$work/out"
-  PATH="$work:$PATH" GITHUB_REPOSITORY=o/r GITHUB_OUTPUT="$work/out" sh "$here/keep-macs.sh" >"$work/log" 2>&1 || status=$?
+  PATH="$work:$PATH" GITHUB_REPOSITORY=o/r GITHUB_OUTPUT="$work/out" sh "$here/keep-macs.sh" </dev/null >"$work/log" 2>&1 || status=$?
   got="$status|$(said cancel)|$(said rerun)|$(said deleted)|$(sed -n 's/^runs=//p' "$work/out" | tail -1 | first)"
   want="$2|$3|$4|$5|$6"
   if [ "$got" = "$want" ]; then
@@ -501,6 +504,49 @@ run 1 completed success
 run 3 completed success
 check "two notes of one maker are both dropped" 0 "" "" "100 101" ""
 [ "$(grep -c '^500$' "$work/looked")" = 1 ] || { echo "FAIL one lookup for each maker"; failed=1; }
+
+reset
+queue 0
+noted keep-macs-1-1@600 keep-macs-3-1
+: >"$work/gone.600"
+run 3 completed success
+check "a note whose maker is deleted is left to expire" 0 "" "" "101" ""
+[ ! -f "$work/slept" ] || { echo "FAIL no nap for a deleted maker"; failed=1; }
+
+reset
+queue 0
+noted keep-macs-1-1@600 keep-macs-3-1
+run 3 completed success
+check "a maker that cannot be read fails, and the next note is still served" 1 "" "" "101" ""
+
+reset
+queue 1
+echo '{"workflow_runs":[{"id":1,"run_attempt":1}]}' >"$work/queued.json"
+echo '{"workflow_runs":[{"id":1,"run_attempt":2}]}' >"$work/in_progress.json"
+jobs 1 "$(job macos-15 queued)"
+check "a run rerun between the two lists is noted at its later attempt" 0 "1" "" "" '["1-2"]'
+
+reset
+queue 1
+runs queued 1 3
+jobs 1 "$(job macos-15 queued)"
+jobs 3 "$(job macos-15 queued)"
+: >"$work/refuse.1"
+echo '{"data":{"repository":{"mergeQueue":{"entries":{"totalCount":0}}}}}' >"$work/later_queue"
+noted keep-macs-9-1
+run 9 in_progress ""
+check "what this call cancelled is noted at once, not after a wait on an older note" 0 "3" "" "" "[1,3]"
+[ "$(wc -l <"$work/slept" | tr -d ' ')" = 1 ] || { echo "FAIL no wait with notes to upload"; failed=1; }
+
+reset
+queue 0
+noted keep-macs-1-1
+run 1 in_progress ""
+sed 's/"run_attempt":1/"run_attempt":2/' "$work/run.1" >"$work/later.1"
+run 1 completed cancelled
+newest 1
+: >"$work/refuse.1"
+check "a rerun refused because a person got there first does not fail the call" 0 "" "" "" ""
 
 # The workflow uploads one note for each run the script names.
 yml=$here/../.github/workflows/keep-macs.yml
