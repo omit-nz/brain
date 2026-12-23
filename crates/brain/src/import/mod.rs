@@ -7,6 +7,7 @@
 mod archived;
 mod blocklist;
 mod follow;
+pub mod guided;
 mod hashes;
 mod memory;
 pub mod provider;

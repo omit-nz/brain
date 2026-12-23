@@ -1,7 +1,7 @@
 //! `brain setup`: what it takes, what it asks, and the order it writes in. The config is written
 //! last, so whoever finds it finds the folder and the index in place.
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
@@ -15,9 +15,9 @@ use brain_platform::fs::{Lock, create_dir_private, is_link};
 
 use crate::cli::{self, Switch};
 use crate::config::{Config, REVIEW_RANGE, review_range};
-use crate::connect;
+use crate::connect::{self, CodexEntry};
 use crate::daemon::writer_lock;
-use crate::import;
+use crate::import::{self, guided};
 use crate::offer;
 use crate::out::terminal;
 use crate::plugin;
@@ -25,9 +25,10 @@ use crate::room;
 use crate::sessions::{self, Choices, DAYS};
 use crate::usage;
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Default, PartialEq)]
 pub struct SetupArgs {
-    /// Take the defaults and ask nothing (what a bare `brain setup` does).
+    /// Take the defaults and ask nothing. A bare `brain setup` does the same, then, in a terminal,
+    /// the guided import.
     #[arg(long, conflicts_with = "guided")]
     auto: bool,
     /// Be asked each choice.
@@ -71,6 +72,7 @@ pub struct SetupArgs {
 
 pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()> {
     let guided = args.guided && !args.auto;
+    let bare = args == SetupArgs::default();
     // An unreadable config stops here, before anything is asked or written.
     let before = Config::find(dirs)?;
     let home = std::env::home_dir().context("this computer names no home folder")?;
@@ -176,6 +178,35 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
             Some(matches!(answer, Some(Switch::On)))
         }
         None => None,
+    };
+    // Asked of a person: `--guided`, or a bare setup at a terminal. One with any other flag, as
+    // `--memory on`, does what the flag says; that, `--auto` and a script are never asked, so
+    // nothing they run waits for input.
+    let at_terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let interactive = guided || (bare && at_terminal);
+    // Connecting writes into Codex's own folder, so it is only ever done by an answer to this
+    // question, as the Antigravity one is: Enter takes the default shown, which is on, or off over
+    // a `brain` entry connecting would replace, or may, where Codex's config cannot be read. One
+    // already as a connect would leave it is not asked about, and no more input connects nothing.
+    let codex = connect::codex_found().then(|| connect::codex_entry(dirs));
+    let connect_codex = match codex {
+        Some(entry) if interactive && entry != CodexEntry::Connected => {
+            let warning = match entry {
+                CodexEntry::Other => " (replaces your existing brain entry)",
+                CodexEntry::Unreadable => {
+                    " (its config.toml cannot be read, so a brain entry in it may be replaced)"
+                }
+                CodexEntry::Missing | CodexEntry::Connected => "",
+            };
+            let held = !warning.is_empty();
+            let asked = format!(
+                "Connect Codex to brain{warning}? It runs {}",
+                guided::this_brain("connect codex")
+            );
+            let on_enter = if held { Switch::Off } else { Switch::On };
+            matches!(ask_switch(&asked, !held, Some(on_enter))?, Some(Switch::On))
+        }
+        _ => false,
     };
 
     create_dir_private(&dirs.data)?;
@@ -304,6 +335,51 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
             None => println!("{hint}"),
         }
     }
+    let hint = guided::this_brain("connect codex");
+    if !connect_codex {
+        let line = match codex {
+            None => format!(
+                "Codex is not on this computer's PATH; once it is, run {hint} to connect it."
+            ),
+            Some(CodexEntry::Missing) => {
+                format!("To connect Codex, run {hint}, then start a new session.")
+            }
+            Some(CodexEntry::Unreadable) => format!(
+                "Codex's config.toml cannot be read, so brain cannot tell whether Codex is \
+                 connected. Once it can be, run {hint} to connect it, which replaces a brain \
+                 entry in it."
+            ),
+            Some(CodexEntry::Other) => format!(
+                "Codex has a brain entry of its own. To replace it, run {hint}, then start a new \
+                 session."
+            ),
+            Some(CodexEntry::Connected) => "Codex is already connected to brain.".into(),
+        };
+        println!("{}", terminal(&line));
+        // A connect says this too, and it is all that one would do to a Codex already connected.
+        if codex == Some(CodexEntry::Connected)
+            && let Some(said) = connect::codex_hooks_left_alone(dirs)
+        {
+            eprintln!("{}", terminal(&said));
+        }
+    } else if let Err(e) = connect::codex(dirs, None, &[], &connect::Seat::default()) {
+        eprintln!("{}", terminal(&format!("Codex was not connected: {e:#}")));
+        println!("{}", terminal(&format!("To connect Codex, run {hint}.")));
+    }
+    // Last, once the notes folder is there: it asks, so a script or `--auto` only hears how.
+    if interactive {
+        if let Err(e) = guided::run(dirs) {
+            eprintln!("{}", terminal(&format!("brain: {e:#}")));
+        }
+    } else {
+        println!(
+            "{}",
+            terminal(&format!(
+                "To bring in your ChatGPT, Claude and Gemini history, run {}",
+                guided::this_brain("import guided")
+            ))
+        );
+    }
     Ok(())
 }
 
@@ -403,7 +479,7 @@ fn ask_days(before: Option<&Config>) -> anyhow::Result<Option<u16>> {
 }
 
 /// A typed answer meets no shell.
-fn typed(home: &Path, given: PathBuf) -> PathBuf {
+pub(crate) fn typed(home: &Path, given: PathBuf) -> PathBuf {
     match given.strip_prefix("~") {
         Ok(under) => home.join(under),
         Err(_) => given,

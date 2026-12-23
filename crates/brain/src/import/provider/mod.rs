@@ -14,8 +14,8 @@ use std::fmt;
 
 use anyhow::Context;
 
-pub use render::{Rendered, conversation, memory};
-pub use run::run;
+pub use render::{Rendered, already_in, conversation, memory};
+pub use run::{NotIndexed, run};
 pub use write::Outcome;
 use write::write;
 

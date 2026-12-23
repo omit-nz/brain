@@ -1066,7 +1066,7 @@ fn confined_isolates_external_binaries() {
     let main = fs::read_to_string(root().join("crates/brain/tests/it/main.rs")).unwrap();
     let confined = main.split("fn confined").nth(1).expect("fn confined");
     let body = confined.split("\n}\n").next().unwrap();
-    for var in ["BRAIN_LAUNCHCTL", "BRAIN_OPEN", "BRAIN_AGY"] {
+    for var in ["BRAIN_LAUNCHCTL", "BRAIN_OPEN", "BRAIN_AGY", "BRAIN_CODEX"] {
         assert!(body.contains(&format!("\"{var}\"")), "{var}");
     }
 }
@@ -2965,6 +2965,72 @@ fn every_daemon_test_that_waits_on_a_report_runs_alone() {
         run_alone(&read(".config/nextest.toml")),
         "the daemon group in .config/nextest.toml holds exactly the tests that wait on a report"
     );
+}
+
+/// Releases with no Windows archive, so no Windows line may name one: 0.13.0 went out without,
+/// and 0.13.1 never went out.
+const NOT_ON_WINDOWS: &[&str] = &["0.13.0", "0.13.1"];
+
+/// The version the start page's PowerShell line installs, or why a person copying it gets none.
+fn windows_example(page: &str) -> Result<&str, String> {
+    let version = page
+        .lines()
+        .find(|l| l.contains("scripts/install.ps1"))
+        .and_then(|l| l.split_whitespace().last())
+        .ok_or("docs/start.md has no install.ps1 line")?;
+    if NOT_ON_WINDOWS.contains(&version) {
+        return Err(format!("{version} has no Windows archive"));
+    }
+    if !page.contains(&format!("in place of {version}:")) {
+        return Err(format!("the text above the line does not name {version}"));
+    }
+    Ok(version)
+}
+
+#[test]
+fn the_start_pages_windows_line_names_a_release_windows_has() {
+    let page = fs::read_to_string(root().join("docs/start.md")).unwrap();
+    assert!(
+        windows_example(&page).is_ok(),
+        "{:?}",
+        windows_example(&page)
+    );
+}
+
+#[test]
+fn a_windows_line_nobody_can_install_from_is_refused() {
+    let page = |prose: &str, version: &str| {
+        format!("in place of {prose}:\n\n& (irm https://x.invalid/scripts/install.ps1) {version}\n")
+    };
+    assert_eq!(windows_example(&page("0.13.2", "0.13.2")), Ok("0.13.2"));
+    for gone in NOT_ON_WINDOWS {
+        let why = windows_example(&page(gone, gone)).unwrap_err();
+        assert_eq!(why, format!("{gone} has no Windows archive"));
+    }
+    let why = windows_example(&page("0.13.2", "0.13.3")).unwrap_err();
+    assert_eq!(why, "the text above the line does not name 0.13.3");
+    let why = windows_example("in place of 0.13.2:\n").unwrap_err();
+    assert_eq!(why, "docs/start.md has no install.ps1 line");
+}
+
+/// Only a Mac runs the daemon as a service, and all three providers can be skipped.
+#[test]
+fn the_start_page_says_what_setup_does_on_each_system() {
+    let page = fs::read_to_string(root().join("docs/start.md")).unwrap();
+    for said in [
+        "On a Mac it starts brain too. On Windows and Linux, run `brain daemon` in a terminal",
+        "`skip` for any of the three you do not use",
+    ] {
+        assert!(page.contains(said), "{said}");
+    }
+}
+
+/// The guided import reads files on this computer, so it runs wherever brain was built, a release
+/// for it or none.
+#[test]
+fn the_guided_import_asks_for_no_release() {
+    let guided = fs::read_to_string(root().join("crates/brain/src/import/guided.rs")).unwrap();
+    assert!(!guided.contains("host_target"));
 }
 
 /// `word` as a version's first two numbers, where it has at least those.

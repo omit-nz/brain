@@ -291,17 +291,10 @@ pub fn codex(
         })
     };
     let caller = pin(dirs, tool, seat, "brain connect codex")?;
-    let registered = register("codex", &[], caller.id(), |add| {
+    let registered = register(codex_program(), &[], caller.id(), |add| {
         add.arg("brain");
-        for place in places() {
+        for place in codex_places(caller.id()) {
             add.args(["--env", &place]);
-        }
-        // Codex starts a server with few of its variables, and an id is good only on the folder
-        // the server is told it runs on.
-        if let Some(home) = caller.id().and(std::env::var("CODEX_HOME").ok())
-            && !home.is_empty()
-        {
-            add.args(["--env", &format!("CODEX_HOME={home}")]);
         }
         add.arg("--").arg(&exe);
         serve(add, "other", name, caller.id());
@@ -328,42 +321,248 @@ pub fn codex(
     Ok(())
 }
 
-/// Brain's hooks in `$CODEX_HOME/hooks.json`, the rest of the file as it was. Codex has no command
-/// to add one, and skips a hook until the person trusts it in `/hooks`. A file brain cannot read
-/// as Codex's hooks is left alone, and said.
-fn codex_hooks(exe: &Path, caller: Option<&str>) -> anyhow::Result<()> {
-    let command = |point: &str| -> anyhow::Result<String> {
-        let path = plugin::quotable(exe)?;
-        Ok(hook_command(
-            path,
-            point,
-            std::env::consts::FAMILY == "windows",
-            caller,
-        ))
+/// The variables a Codex entry carries. Codex starts a server with few of its variables, and an id
+/// is good only on the folder the server is told it runs on.
+fn codex_places(caller: Option<&str>) -> Vec<String> {
+    let home = caller.and(std::env::var("CODEX_HOME").ok());
+    let home = home.filter(|h| !h.is_empty());
+    let home = home.map(|h| format!("CODEX_HOME={h}"));
+    places().into_iter().chain(home).collect()
+}
+
+/// Codex's `codex`: the one `BRAIN_CODEX` names (so no test runs the real one), else the one on
+/// the PATH.
+fn codex_program() -> std::ffi::OsString {
+    std::env::var_os("BRAIN_CODEX").unwrap_or_else(|| "codex".into())
+}
+
+/// Whether Codex is on this computer, where a connect would run it.
+pub fn codex_found() -> bool {
+    process::found(codex_program()).is_some()
+}
+
+/// What Codex's own config holds under brain's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodexEntry {
+    Missing,
+    /// The config is there and cannot be read, so it may hold one.
+    Unreadable,
+    /// Made by hand, or by a connect that set it another way: a plain connect would change it.
+    Other,
+    /// As a plain `brain connect codex` would leave it, its instructions and hooks too.
+    Connected,
+}
+
+pub fn codex_entry(dirs: &Dirs) -> CodexEntry {
+    let Ok(home) = crate::codex_agents::home() else {
+        return CodexEntry::Missing;
     };
-    let (start, prompt) = (command("session-start")?, command("prompt")?);
-    knows_hooks(exe)?;
-    let home = crate::codex_agents::home()?;
+    match codex_brain(&home) {
+        Err(_) => CodexEntry::Unreadable,
+        Ok(None) => CodexEntry::Missing,
+        Ok(Some(entry)) if codex_as_set(dirs, &home, &entry) == Some(true) => CodexEntry::Connected,
+        Ok(Some(_)) => CodexEntry::Other,
+    }
+}
+
+/// The `brain` entry of Codex's `config.toml`, if it has one; an error when the file is there and
+/// cannot be read.
+fn codex_brain(home: &Path) -> anyhow::Result<Option<toml::Value>> {
+    let text = match std::fs::read_to_string(home.join("config.toml")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let config: toml::Table = text.trim_start_matches('\u{feff}').parse()?;
+    let servers = config.get("mcp_servers");
+    Ok(servers.and_then(|s| s.get("brain")).cloned())
+}
+
+/// The id `args` start brain's server with.
+fn caller_in<'a>(args: &[&'a str]) -> Option<&'a str> {
+    let at = args.iter().position(|a| *a == "--caller")?;
+    args.get(at + 1).copied()
+}
+
+/// Whether a plain connect would leave `entry`, brain's instructions and its hooks as they are,
+/// but for the id a pinned one is given anew. What the person set beside brain's own keys, such
+/// as `disabled_tools`, is theirs and does not count. `None` where brain cannot tell.
+fn codex_as_set(dirs: &Dirs, home: &Path, entry: &toml::Value) -> Option<bool> {
+    let exe = installed(dirs).ok()?;
+    let args: Vec<&str> = match entry.get("args") {
+        Some(args) => args
+            .as_array()?
+            .iter()
+            .map(|a| a.as_str())
+            .collect::<Option<_>>()?,
+        None => Vec::new(),
+    };
+    let caller = caller_in(&args);
+    let seated = match caller {
+        Some(id) if floors_enabled() => {
+            let row = Store::open(&dirs.data).ok()?.caller(id).ok()??;
+            !row.revoked && row.tool == "codex" && row.sits_on(home)
+        }
+        caller => caller.is_none() && !floors_enabled(),
+    };
+    let mut ours = Command::new(&exe);
+    serve(&mut ours, "other", None, caller);
+    let env: BTreeSet<String> = match entry.get("env") {
+        Some(env) => env
+            .as_table()?
+            .iter()
+            .map(|(name, value)| Some(format!("{name}={}", value.as_str()?)))
+            .collect::<Option<_>>()?,
+        None => BTreeSet::new(),
+    };
+    Some(
+        seated
+            && entry.get("command")?.as_str()? == exe.to_str()?
+            && ours.get_args().eq(args.iter().map(std::ffi::OsStr::new))
+            && env == codex_places(caller).into_iter().collect()
+            && entry.get("url").is_none()
+            && entry.get("enabled").and_then(toml::Value::as_bool) != Some(false)
+            && crate::codex_agents::connected()
+            && codex_hooks_as_set(&exe, home, caller)?,
+    )
+}
+
+/// Whether a connect would leave brain's hooks in Codex's `hooks.json` as they are: its two are
+/// there already, whatever hooks of the person's are around them, or brain leaves the file alone.
+fn codex_hooks_as_set(exe: &Path, home: &Path, caller: Option<&str>) -> Option<bool> {
+    let (start, prompt) = codex_hook_commands(exe, caller).ok()?;
+    Some(match codex_hooks_merged(home, &start, &prompt) {
+        Ok((Some(text), merged)) => same_brain_hooks(&text, &merged, &start, &prompt),
+        Ok((None, _)) => false,
+        Err(_) => true,
+    })
+}
+
+/// Whether `held` has brain's hooks just as `merged`, what a connect would write over it, does.
+fn same_brain_hooks(held: &str, merged: &str, start: &str, prompt: &str) -> bool {
+    let ours = |t: &str| Some(brains_codex_hooks(&hooks_root(t)?, start, prompt));
+    ours(merged) == ours(held)
+}
+
+/// Whether Codex, reading `held`, runs each hook `merged` has of brain's, at the same times.
+/// Another brain's beside them, or a timeout the person set, does not stop it.
+fn runs_brain_hooks(held: &str, merged: &str, start: &str, prompt: &str) -> bool {
+    let runs = |t: &str| -> Option<Vec<(String, Value, Value)>> {
+        let hooks = brains_codex_hooks(&hooks_root(t)?, start, prompt).into_iter();
+        Some(
+            hooks
+                .map(|(on, at, h)| (on, at, h["command"].clone()))
+                .collect(),
+        )
+    };
+    match (runs(held), runs(merged)) {
+        (Some(held), Some(wanted)) => wanted.iter().all(|hook| held.contains(hook)),
+        _ => false,
+    }
+}
+
+fn hooks_root(text: &str) -> Option<Value> {
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
+/// What Codex's `hooks.json` holds, if it is there, and what a connect would write in its place;
+/// or, where brain leaves the file alone, why, as the person is told.
+fn codex_hooks_merged(
+    home: &Path,
+    start: &str,
+    prompt: &str,
+) -> Result<(Option<String>, String), String> {
     let file = home.join("hooks.json");
     let alone = |what: &Path, why: &str| {
-        eprintln!(
+        format!(
             "{} {why}, so brain left it alone and Codex runs none of brain's hooks.",
             what.display()
-        );
-        Ok(())
+        )
     };
-    for link in [&home, &file] {
+    for link in [home, &file] {
         if is_link(link) {
-            return alone(link, "is a link");
+            return Err(alone(link, "is a link"));
         }
     }
     let kept = match std::fs::read_to_string(&file) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => return alone(&file, "cannot be read as text"),
+        Err(_) => return Err(alone(&file, "cannot be read as text")),
     };
-    let Some(merged) = merge_codex_hooks(kept.as_deref(), &start, &prompt, floors_enabled()) else {
-        return alone(&file, "is not a hooks file brain can read");
+    match merge_codex_hooks(kept.as_deref(), start, prompt, floors_enabled()) {
+        Some(merged) => Ok((kept, merged)),
+        None => Err(alone(&file, "is not a hooks file brain can read")),
+    }
+}
+
+/// What to tell the person of a connected Codex whose `hooks.json` a connect would leave alone, or
+/// `None` where there is nothing to: it would not, or the file is reached through a link and holds
+/// what a connect would write, whatever else is there.
+pub fn codex_hooks_left_alone(dirs: &Dirs) -> Option<String> {
+    let home = crate::codex_agents::home().ok()?;
+    let entry = codex_brain(&home).ok()??;
+    let args = entry.get("args").and_then(toml::Value::as_array);
+    let args: Vec<&str> = args
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a.as_str())
+        .collect();
+    let (start, prompt) = codex_hook_commands(&installed(dirs).ok()?, caller_in(&args)).ok()?;
+    let said = codex_hooks_merged(&home, &start, &prompt).err()?;
+    let file = home.join("hooks.json");
+    if !is_link(&home) && !is_link(&file) {
+        return Some(said);
+    }
+    let runs = std::fs::read_to_string(&file).is_ok_and(|held| {
+        merge_codex_hooks(Some(&held), &start, &prompt, floors_enabled())
+            .is_some_and(|merged| runs_brain_hooks(&held, &merged, &start, &prompt))
+    });
+    (!runs).then(|| {
+        format!(
+            "{} does not hold both of brain's hooks as this brain writes them, and brain writes \
+             none through a link, so Codex may run neither.",
+            file.display()
+        )
+    })
+}
+
+/// Brain's own hooks in `root`, each with its event and the matcher it runs under.
+fn brains_codex_hooks(root: &Value, start: &str, prompt: &str) -> Vec<(String, Value, Value)> {
+    let mut found = Vec::new();
+    for (event, command) in [("SessionStart", start), ("UserPromptSubmit", prompt)] {
+        for entry in root["hooks"][event].as_array().into_iter().flatten() {
+            for hook in entry["hooks"].as_array().into_iter().flatten() {
+                let runs = hook["command"].as_str();
+                if runs.is_some_and(|c| is_brains(c, command, floors_enabled())) {
+                    found.push((event.into(), entry["matcher"].clone(), hook.clone()));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The commands Codex runs at session start and at each prompt.
+fn codex_hook_commands(exe: &Path, caller: Option<&str>) -> anyhow::Result<(String, String)> {
+    let path = plugin::quotable(exe)?;
+    let windows = std::env::consts::FAMILY == "windows";
+    let command = |point| hook_command(path, point, windows, caller);
+    Ok((command("session-start"), command("prompt")))
+}
+
+/// Brain's hooks in `$CODEX_HOME/hooks.json`, the rest of the file as it was. Codex has no command
+/// to add one, and skips a hook until the person trusts it in `/hooks`. A file brain cannot read
+/// as Codex's hooks is left alone, and said.
+fn codex_hooks(exe: &Path, caller: Option<&str>) -> anyhow::Result<()> {
+    let (start, prompt) = codex_hook_commands(exe, caller)?;
+    knows_hooks(exe)?;
+    let home = crate::codex_agents::home()?;
+    let merged = match codex_hooks_merged(&home, &start, &prompt) {
+        Ok((_, merged)) => merged,
+        Err(said) => {
+            eprintln!("{said}");
+            return Ok(());
+        }
     };
     if !is_folder(&home) {
         create_dir_private(&home)?;
@@ -374,7 +573,7 @@ fn codex_hooks(exe: &Path, caller: Option<&str>) -> anyhow::Result<()> {
         merged.as_bytes(),
         Privacy::Normal,
     )
-    .with_context(|| format!("writing {}", file.display()))?;
+    .with_context(|| format!("writing {}", home.join("hooks.json").display()))?;
     println!("Open /hooks in Codex once and trust brain's two hooks; until then Codex skips them.");
     Ok(())
 }
@@ -504,11 +703,13 @@ pub fn disconnect_codex(dirs: &Dirs) -> anyhow::Result<()> {
 }
 
 fn remove_codex_server() -> anyhow::Result<()> {
-    let why = match process::tool("codex")
-        .args(["mcp", "remove", "brain"])
-        .stdout(Stdio::null())
-        .output()
-    {
+    let removed = process::tool(codex_program()).and_then(|mut codex| {
+        codex
+            .args(["mcp", "remove", "brain"])
+            .stdout(Stdio::null())
+            .output()
+    });
+    let why = match removed {
         Ok(out) if out.status.success() => return Ok(()),
         Ok(out) => format!(
             "{}: {}",
@@ -841,11 +1042,13 @@ fn gemini_config() -> anyhow::Result<PathBuf> {
 /// `brain connect gemini --remove`, offered with floors on: the server out of Gemini CLI, and
 /// its seat revoked.
 pub fn disconnect_gemini(dirs: &Dirs) -> anyhow::Result<()> {
-    let _ = process::tool("gemini")
-        .args(["mcp", "remove", "--scope", "user", "brain"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let _ = process::tool("gemini").and_then(|mut gemini| {
+        gemini
+            .args(["mcp", "remove", "--scope", "user", "brain"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+    });
     callers::revoke_seat(dirs, &gemini_config()?)?;
     println!("Gemini CLI no longer runs brain.");
     Ok(())
@@ -998,16 +1201,17 @@ fn register(
     entry: impl FnOnce(&mut Command),
 ) -> std::io::Result<ExitStatus> {
     let mcp = |verb| {
-        let mut command = process::tool(program.as_ref());
-        command.args(["mcp", verb]).args(scope);
-        command
+        process::tool(program.as_ref()).map(|mut command| {
+            command.args(["mcp", verb]).args(scope);
+            command
+        })
     };
-    let _ = mcp("remove")
+    let _ = mcp("remove")?
         .arg("brain")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-    let mut add = mcp("add");
+    let mut add = mcp("add")?;
     entry(&mut add);
     // With no id there is nothing to leave out, and the tool speaks for itself.
     let Some(id) = secret else {
@@ -1054,14 +1258,15 @@ fn hooks(dirs: &Dirs, exe: &Path, caller: Option<&str>) -> anyhow::Result<()> {
     plugin::quotable(exe)?;
     knows_hooks(exe)?;
     let folder = plugin::write(dirs, exe, caller)?;
-    let _ = process::tool("claude")
+    let tool = || process::tool("claude").context("running claude");
+    let _ = tool()?
         .args(["plugin", "marketplace", "remove", "brain"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
     let add = ["plugin", "marketplace", "add"];
-    claude(process::tool("claude").args(add).arg(folder))?;
-    claude(process::tool("claude").args(["plugin", "install", "brain@brain"]))
+    claude(tool()?.args(add).arg(folder))?;
+    claude(tool()?.args(["plugin", "install", "brain@brain"]))
 }
 
 /// An installed brain from before `hook` exits 2 on it, which blocks every prompt.

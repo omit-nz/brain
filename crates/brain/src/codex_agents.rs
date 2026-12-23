@@ -104,6 +104,14 @@ fn read(file: &std::path::Path) -> anyhow::Result<String> {
     }
 }
 
+/// Whether AGENTS.md holds the block as `connect` would write it.
+pub(crate) fn connected() -> bool {
+    located()
+        .and_then(|(_, file, _)| read(&file))
+        .and_then(|text| Ok(put(&text)? == text))
+        .unwrap_or(false)
+}
+
 /// Writes the block into Codex's AGENTS.md, and says so.
 pub fn connect() -> anyhow::Result<()> {
     let (home, file, _) = located()?;

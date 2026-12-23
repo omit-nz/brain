@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
 use super::Home;
+use super::guided_import::this_brain;
 use super::sessions::work;
 
 /// `brain setup` as the tests run it: git knows the person as Test Person and nothing of the
@@ -1469,4 +1470,799 @@ fn guided_setup_takes_enter_as_no_over_a_brain_entry_and_as_yes_otherwise() {
     let out = setup_with(&h, &args, "\n", &[("BRAIN_AGY", &agy)]);
     assert!(out.status.success());
     assert!(agy_calls(&agy).contains("plugin install"));
+}
+
+const IMPORT_LATER: &str = "To bring in your ChatGPT, Claude and Gemini history, run ";
+
+/// `brain setup` with `path` as its PATH and `stdin` typed into it.
+fn setup_on_path(h: &Home, args: &[&str], stdin: &str, path: &Path) -> Output {
+    let mut child = command(h, args)
+        .env("PATH", path)
+        .env_remove("BRAIN_CODEX")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+/// `--auto` asks nothing, even with input still open, and says how to import later.
+#[test]
+fn auto_setup_never_asks_for_exports_and_says_how_to_import_later() {
+    let h = Home::new();
+    let out = setup_held_open(&h, &["--auto"], None);
+    let said = String::from_utf8(out.stdout).unwrap();
+    let later = format!("{IMPORT_LATER}{}", this_brain("import guided"));
+    assert!(said.contains(&later), "{said}");
+    assert!(!said.contains("step 1 of 2"), "{said}");
+}
+
+#[test]
+fn guided_setup_ends_in_the_guided_import() {
+    let h = Home::new();
+    let said = ran(&h, &["--guided"], "");
+    let set_up = said.find("brain is set up for").unwrap();
+    let import = said.find("ChatGPT, step 1 of 2").unwrap();
+    assert!(set_up < import, "{said}");
+    assert!(said.contains("ChatGPT: not yet."), "{said}");
+    assert!(said.contains(&this_brain("import guided")), "{said}");
+    assert!(!said.contains(IMPORT_LATER), "{said}");
+}
+
+#[test]
+fn setup_with_no_codex_says_so_and_how_to_connect_it() {
+    let h = Home::new();
+    let empty = tempfile::tempdir().unwrap();
+    let out = setup_on_path(&h, &["--auto", "--me", "Ann Example"], "", empty.path());
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let said = String::from_utf8(out.stdout).unwrap();
+    let line = format!(
+        "Codex is not on this computer's PATH; once it is, run {} to connect it.",
+        this_brain("connect codex")
+    );
+    assert!(said.contains(&line), "{said}");
+}
+
+/// The stand-in `codex` is a shell script.
+#[cfg(unix)]
+#[test]
+fn guided_setup_connects_codex_on_a_yes_and_adds_it_once() {
+    let h = Home::new();
+    super::connect::install(&h);
+    let codex = super::connect::stub("codex");
+    let vault = h.user.path().join("notes");
+    let args = [
+        "--guided",
+        "--me",
+        "Ann Example",
+        "--vault",
+        vault.to_str().unwrap(),
+        "--memory",
+        "off",
+        "--usage",
+        "off",
+        "--sessions",
+        "off",
+        "--review-days",
+        "30",
+    ];
+    let out = setup_on_path(&h, &args, "on\n", codex.path());
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let said = String::from_utf8(out.stdout).unwrap();
+    let asked = format!(
+        "Connect Codex to brain? It runs {}",
+        this_brain("connect codex")
+    );
+    assert!(said.contains(&asked), "{said}");
+    let calls = fs::read_to_string(codex.path().join("calls")).unwrap();
+    let adds = calls.lines().filter(|l| l.starts_with("mcp add")).count();
+    assert_eq!(adds, 1, "{calls}");
+}
+
+/// `brain setup` with `args`, its input piped and left open, and `path` as PATH when given: it
+/// has to end of itself, within a deadline, or it was waiting for input.
+fn setup_held_open(h: &Home, args: &[&str], path: Option<&Path>) -> Output {
+    let mut c = command(h, args);
+    if let Some(path) = path {
+        c.env("PATH", path).env_remove("BRAIN_CODEX");
+    }
+    let mut child = c
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let open = child.stdin.take();
+    let started = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed().as_secs() >= 120 {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("setup {args:?} waited for input");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    drop(open);
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+/// What keeps a script from blocking: a bare setup whose input is no terminal asks nothing.
+#[test]
+fn bare_setup_without_a_terminal_asks_nothing_and_says_how_to_import_later() {
+    let h = Home::new();
+    let out = setup_held_open(&h, &[], None);
+    let said = String::from_utf8(out.stdout).unwrap();
+    let later = format!("{IMPORT_LATER}{}", this_brain("import guided"));
+    assert!(said.contains(&later), "{said}");
+    assert!(!said.contains("step 1 of 2"), "{said}");
+}
+
+/// Under `--auto`, a Codex on PATH is only named: the command is printed and nothing is run.
+#[cfg(unix)]
+#[test]
+fn auto_setup_with_codex_on_path_prints_the_command_and_runs_nothing() {
+    let h = Home::new();
+    let codex = super::connect::stub("codex");
+    let args = ["--auto", "--me", "Ann Example"];
+    let out = setup_held_open(&h, &args, Some(codex.path()));
+    let said = String::from_utf8(out.stdout).unwrap();
+    let line = format!(
+        "To connect Codex, run {}, then start a new session.",
+        this_brain("connect codex")
+    );
+    assert!(said.contains(&line), "{said}");
+    assert!(!said.contains("Connect Codex to brain?"), "{said}");
+    let calls = fs::read_to_string(codex.path().join("calls")).unwrap_or_default();
+    assert!(!calls.lines().any(|l| l.starts_with("mcp add")), "{calls}");
+}
+
+/// A bare `brain setup` at a terminal of its own, a stand-in `codex` first on its PATH, with
+/// `typed` typed into it: what the terminal showed, and the calls `codex` got.
+#[cfg(unix)]
+fn bare_setup_at_a_terminal(h: &Home, typed: &str) -> (String, Vec<String>) {
+    super::connect::install(h);
+    bare_setup_with_codex(h, &super::connect::stub("codex"), typed)
+}
+
+/// `bare_setup_at_a_terminal`, with a `codex` and an install made before.
+#[cfg(unix)]
+fn bare_setup_with_codex(
+    h: &Home,
+    codex: &tempfile::TempDir,
+    typed: &str,
+) -> (String, Vec<String>) {
+    setup_at_a_terminal(h, &[], codex, typed)
+}
+
+/// `bare_setup_with_codex`, with `args`.
+#[cfg(unix)]
+fn setup_at_a_terminal(
+    h: &Home,
+    args: &[&str],
+    codex: &tempfile::TempDir,
+    typed: &str,
+) -> (String, Vec<String>) {
+    use rustix::fs::{Mode, OFlags};
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+
+    let old = std::env::var_os("PATH").unwrap();
+    let path = std::iter::once(codex.path().to_path_buf()).chain(std::env::split_paths(&old));
+
+    let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    grantpt(&ours).unwrap();
+    unlockpt(&ours).unwrap();
+    let name = ptsname(&ours, Vec::new()).unwrap();
+    let theirs = rustix::fs::open(name, OFlags::RDWR | OFlags::NOCTTY, Mode::empty()).unwrap();
+    let mut child = command(h, args)
+        .env("PATH", std::env::join_paths(path).unwrap())
+        .env_remove("BRAIN_CODEX")
+        .stdin(theirs.try_clone().unwrap())
+        .stdout(theirs.try_clone().unwrap())
+        .stderr(theirs.try_clone().unwrap())
+        .spawn()
+        .unwrap();
+    let mut ours = fs::File::from(ours);
+    let mut shown = ours.try_clone().unwrap();
+    // Read as it comes, so a full terminal never holds setup up. Once nothing has the other end
+    // open, Linux says so with an error and macOS with an end of file.
+    let reader = std::thread::spawn(move || {
+        let mut said = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut shown, &mut said);
+        String::from_utf8_lossy(&said).into_owned()
+    });
+    ours.write_all(typed.as_bytes()).unwrap();
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if started.elapsed().as_secs() >= 120 {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    drop(theirs);
+    let said = reader.join().unwrap();
+    let status = status.unwrap_or_else(|| panic!("setup waited for more input: {said}"));
+    assert!(status.success(), "{said}");
+    (said, super::connect::calls(codex.path()))
+}
+
+/// Enter at each question of the guided import; what is left over is never read.
+#[cfg(unix)]
+const ENTERS: &str = "\n\n\n\n\n\n\n\n";
+
+/// With no flag at all, a terminal is enough to be asked, and a no connects nothing.
+#[cfg(unix)]
+#[test]
+fn bare_setup_at_a_terminal_offers_codex_and_the_guided_import() {
+    let h = Home::new();
+    let (said, calls) = bare_setup_at_a_terminal(&h, &format!("off\n{ENTERS}"));
+    let asked = format!(
+        "Connect Codex to brain? It runs {}",
+        this_brain("connect codex")
+    );
+    assert!(said.contains(&asked), "{said}");
+    assert!(said.contains("step 1 of 2"), "{said}");
+    assert!(!said.contains(IMPORT_LATER), "{said}");
+    assert!(!calls.iter().any(|c| c.starts_with("mcp add")), "{calls:?}");
+}
+
+/// Enter takes the default the question shows, which is on.
+#[cfg(unix)]
+#[test]
+fn enter_at_the_codex_question_takes_the_default_and_connects_it() {
+    let h = Home::new();
+    let (said, calls) = bare_setup_at_a_terminal(&h, &format!("\n{ENTERS}"));
+    let asked = format!("{} (on/off) [on]: ", this_brain("connect codex"));
+    assert!(said.contains(&asked), "{said}");
+    let adds = calls.iter().filter(|c| c.starts_with("mcp add")).count();
+    assert_eq!(adds, 1, "{calls:?}\n{said}");
+}
+
+/// Codex's `config.toml` with `entry` as its brain server, and the file.
+#[cfg(unix)]
+fn codex_holds(h: &Home, entry: toml::Table) -> PathBuf {
+    let file = h.user.path().join(".codex/config.toml");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let servers = toml::Table::from_iter([("brain".to_string(), entry.into())]);
+    let config = toml::Table::from_iter([("mcp_servers".to_string(), servers.into())]);
+    fs::write(&file, config.to_string()).unwrap();
+    file
+}
+
+/// `brain connect codex` with `more`, and Codex's config as the `mcp add` it ran leaves it.
+#[cfg(unix)]
+fn codex_connected(h: &Home, more: &[&str]) -> tempfile::TempDir {
+    super::connect::install(h);
+    let codex = super::connect::stub("codex");
+    let out = h
+        .command()
+        .env("PATH", codex.path())
+        .env_remove("BRAIN_CODEX")
+        .args(["connect", "codex"])
+        .args(more)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let calls = super::connect::calls(codex.path());
+    let add = calls.iter().find(|c| c.starts_with("mcp add")).unwrap();
+    let (flags, run) = add.split_once(" -- ").unwrap();
+    let env = flags.split(" --env ").skip(1).map(|e| {
+        let (name, value) = e.split_once('=').unwrap();
+        (name.to_string(), value.into())
+    });
+    let mut run = run.split(' ').map(toml::Value::from);
+    let entry = toml::Table::from_iter([
+        ("command".to_string(), run.next().unwrap()),
+        ("args".to_string(), run.collect::<Vec<_>>().into()),
+        ("env".to_string(), env.collect::<toml::Table>().into()),
+    ]);
+    codex_holds(h, entry);
+    fs::remove_file(codex.path().join("calls")).unwrap();
+    codex
+}
+
+/// How a Codex came to hold a `brain` entry, and what sets a home up so.
+#[cfg(unix)]
+type Case<'a> = (&'a str, &'a dyn Fn(&Home) -> tempfile::TempDir);
+
+/// Over a `brain` entry connecting would change, the question says so and Enter leaves it: one
+/// made by hand, one connected under a name, one turned off, and one whose hooks are gone, short
+/// of one, or run at other times than brain's.
+#[cfg(unix)]
+#[test]
+fn enter_leaves_a_codex_entry_connecting_would_replace() {
+    let by_hand = |h: &Home| {
+        super::connect::install(h);
+        codex_holds(h, toml::toml! { command = "mine" });
+        super::connect::stub("codex")
+    };
+    let named = |h: &Home| codex_connected(h, &["--as", "work"]);
+    let off = |h: &Home| {
+        let codex = codex_connected(h, &[]);
+        let file = h.user.path().join(".codex/config.toml");
+        let mut held: toml::Table = fs::read_to_string(&file).unwrap().parse().unwrap();
+        let entry = held["mcp_servers"]["brain"].as_table_mut().unwrap();
+        entry.insert("enabled".into(), false.into());
+        fs::write(&file, held.to_string()).unwrap();
+        codex
+    };
+    let no_hooks = |h: &Home| {
+        let codex = codex_connected(h, &[]);
+        fs::remove_file(h.user.path().join(".codex/hooks.json")).unwrap();
+        codex
+    };
+    let hooks_changed = |h: &Home, change: &dyn Fn(&mut serde_json::Value)| {
+        let codex = codex_connected(h, &[]);
+        let file = h.user.path().join(".codex/hooks.json");
+        let mut held = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        change(&mut held);
+        fs::write(&file, held.to_string()).unwrap();
+        codex
+    };
+    let no_prompt_hook = |h: &Home| {
+        hooks_changed(h, &|held| {
+            let events = held["hooks"].as_object_mut().unwrap();
+            events.remove("UserPromptSubmit").unwrap();
+        })
+    };
+    let other_matcher = |h: &Home| {
+        hooks_changed(h, &|held| {
+            let matcher = &mut held["hooks"]["SessionStart"][0]["matcher"];
+            assert!(matcher.is_string(), "{matcher}");
+            *matcher = "clear".into();
+        })
+    };
+    let cases: [Case; 6] = [
+        ("by hand", &by_hand),
+        ("named", &named),
+        ("off", &off),
+        ("no hooks", &no_hooks),
+        ("no prompt hook", &no_prompt_hook),
+        ("other matcher", &other_matcher),
+    ];
+    let asked = format!(
+        "Connect Codex to brain (replaces your existing brain entry)? It runs {} (on/off) [off]: ",
+        this_brain("connect codex")
+    );
+    for (case, held) in cases {
+        let h = Home::new();
+        let codex = held(&h);
+        let (said, calls) = bare_setup_with_codex(&h, &codex, &format!("\n{ENTERS}"));
+        assert!(said.contains(&asked), "{case}: {said}");
+        assert!(said.contains("To replace it, run "), "{case}: {said}");
+        assert_eq!(calls, Vec::<String>::new(), "{case}: {said}");
+        // Asked for in so many words, it is replaced.
+        let (said, calls) = bare_setup_with_codex(&h, &codex, &format!("on\n{ENTERS}"));
+        let adds = calls.iter().filter(|c| c.starts_with("mcp add")).count();
+        assert_eq!(adds, 1, "{case}: {said}");
+    }
+}
+
+/// A Codex connected as `connect codex` leaves it is not asked about again, pinned to a caller
+/// or not, and is left as it is.
+#[cfg(unix)]
+#[test]
+fn a_codex_already_connected_is_not_asked_about() {
+    for h in [Home::new(), Home::with_floors()] {
+        h.init();
+        let codex = codex_connected(&h, &[]);
+        let (said, calls) = bare_setup_with_codex(&h, &codex, ENTERS);
+        assert!(!said.contains("Connect Codex to brain"), "{said}");
+        assert!(
+            said.contains("Codex is already connected to brain."),
+            "{said}"
+        );
+        assert!(!said.contains("To connect Codex"), "{said}");
+        assert_eq!(calls, Vec::<String>::new(), "{said}");
+    }
+}
+
+/// Hooks of the person's own, before brain's, after them or beside one in its entry, do not make
+/// a connected Codex any less connected.
+#[cfg(unix)]
+#[test]
+fn a_persons_own_codex_hooks_leave_it_connected() {
+    use serde_json::{Value, json};
+    let mine = || json!({"type": "command", "command": "echo mine"});
+    type Place<'a> = (&'a str, &'a dyn Fn(&mut Vec<Value>));
+    let places: [Place; 3] = [
+        ("after", &|list| list.push(json!({"hooks": [mine()]}))),
+        ("before", &|list| list.insert(0, json!({"hooks": [mine()]}))),
+        ("beside", &|list| {
+            list[0]["hooks"].as_array_mut().unwrap().push(mine());
+        }),
+    ];
+    for (place, add) in places {
+        let h = Home::new();
+        let codex = codex_connected(&h, &[]);
+        let file = h.user.path().join(".codex/hooks.json");
+        let mut hooks: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        for event in ["SessionStart", "UserPromptSubmit"] {
+            add(hooks["hooks"][event].as_array_mut().unwrap());
+        }
+        hooks["hooks"]["Stop"] = json!([{"hooks": [mine()]}]);
+        fs::write(&file, hooks.to_string()).unwrap();
+        let (said, calls) = bare_setup_with_codex(&h, &codex, ENTERS);
+        assert!(
+            said.contains("Codex is already connected to brain."),
+            "{place}: {said}"
+        );
+        assert!(!said.contains("Connect Codex to brain"), "{place}: {said}");
+        assert_eq!(calls, Vec::<String>::new(), "{place}: {said}");
+    }
+}
+
+/// A Codex config brain cannot read may hold a `brain` entry, so the question says so and Enter
+/// connects nothing: one that is no TOML, one that is no text, and one that is a folder.
+#[cfg(unix)]
+#[test]
+fn enter_leaves_a_codex_whose_config_cannot_be_read() {
+    let asked = format!(
+        "Connect Codex to brain (its config.toml cannot be read, so a brain entry in it may be \
+         replaced)? It runs {} (on/off) [off]: ",
+        this_brain("connect codex")
+    );
+    let broken = b"[mcp_servers.brain\ncommand = \"mine\"\n";
+    for held in [Some(&broken[..]), Some(&b"\xff\xfe"[..]), None] {
+        let h = Home::new();
+        super::connect::install(&h);
+        let codex = super::connect::stub("codex");
+        let file = h.user.path().join(".codex/config.toml");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        match held {
+            Some(bytes) => fs::write(&file, bytes).unwrap(),
+            None => fs::create_dir(&file).unwrap(),
+        }
+        let (said, calls) = bare_setup_with_codex(&h, &codex, &format!("\n{ENTERS}"));
+        assert!(said.contains(&asked), "{held:?}: {said}");
+        assert!(
+            said.contains("Codex's config.toml cannot be read, so brain cannot tell"),
+            "{held:?}: {said}"
+        );
+        assert_eq!(calls, Vec::<String>::new(), "{held:?}: {said}");
+    }
+}
+
+/// Setup with any flag does what the flag says, at a terminal too: it asks nothing and starts no
+/// import, and says how to do both.
+#[cfg(unix)]
+#[test]
+fn setup_with_a_flag_at_a_terminal_asks_nothing() {
+    let vault = tempfile::tempdir().unwrap();
+    for args in [
+        ["--memory", "on"],
+        ["--usage", "off"],
+        ["--sessions", "off"],
+        ["--review-days", "30"],
+        ["--me", "Ann Example"],
+        ["--vault", vault.path().to_str().unwrap()],
+    ] {
+        let h = Home::new();
+        super::connect::install(&h);
+        fs::create_dir_all(h.user.path().join(".claude/projects")).unwrap();
+        let codex = super::connect::stub("codex");
+        let (said, calls) = setup_at_a_terminal(&h, &args, &codex, "");
+        assert!(
+            !said.contains("Connect Codex to brain?"),
+            "{args:?}: {said}"
+        );
+        assert!(!said.contains("step 1 of 2"), "{args:?}: {said}");
+        assert!(said.contains("To connect Codex, run "), "{args:?}: {said}");
+        assert!(said.contains(IMPORT_LATER), "{args:?}: {said}");
+        assert_eq!(calls, Vec::<String>::new(), "{args:?}: {said}");
+    }
+}
+
+/// The `codex` of whoever runs the tests, first on the PATH, is neither seen nor run.
+#[cfg(unix)]
+#[test]
+fn no_test_reaches_a_codex_on_path() {
+    let h = Home::new();
+    super::connect::install(&h);
+    let codex = super::connect::stub("codex");
+    let old = std::env::var_os("PATH").unwrap();
+    let path = std::iter::once(codex.path().to_path_buf()).chain(std::env::split_paths(&old));
+    let path = std::env::join_paths(path).unwrap();
+    let out = setup_with(&h, &["--guided"], "", &[("PATH", Path::new(&path))]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains("Codex is not on this computer's PATH"),
+        "{said}"
+    );
+    for more in [&[][..], &["--remove"]] {
+        let mut c = h.command();
+        let c = c.env("PATH", &path).args(["connect", "codex"]).args(more);
+        assert!(!c.output().unwrap().status.success(), "{more:?}");
+    }
+    assert_eq!(super::connect::calls(codex.path()), Vec::<String>::new());
+}
+
+/// A seat another tool sits in on the same folder is not Codex's.
+#[cfg(unix)]
+#[test]
+fn a_codex_entry_with_another_tools_id_is_not_connected() {
+    let h = Home::with_floors();
+    h.init();
+    let codex = codex_connected(&h, &[]);
+    let home = h.user.path().join(".codex");
+    let store = brain_index::store::Store::open(&h.home.path().join("data")).unwrap();
+    let old = store.callers().unwrap().remove(0).id;
+    let id = "cd".repeat(16);
+    let new = brain_index::callers::NewCaller {
+        provider: "anthropic",
+        tool: "claude-code",
+        tier: brain_note::floor::Tier::Consumer,
+        person: None,
+        config_dir: home.to_str(),
+        sessions_root: None,
+    };
+    store
+        .mint_caller(&id, &new, "2026-12-17T00:00:00Z")
+        .unwrap();
+    drop(store);
+    // All that a connect writes carries the other tool's id, so only whose it is differs.
+    for name in ["config.toml", "hooks.json"] {
+        let held = fs::read_to_string(home.join(name)).unwrap();
+        assert!(held.contains(&old), "{name}: {held}");
+        fs::write(home.join(name), held.replace(&old, &id)).unwrap();
+    }
+    let (said, calls) = bare_setup_with_codex(&h, &codex, ENTERS);
+    assert!(
+        said.contains("(replaces your existing brain entry)"),
+        "{said}"
+    );
+    assert_eq!(calls, Vec::<String>::new(), "{said}");
+}
+
+/// What the person set on brain's entry is theirs and leaves it connected; a `url` beside the
+/// command is an entry Codex does not start.
+#[cfg(unix)]
+#[test]
+fn a_persons_own_settings_on_the_codex_entry_leave_it_connected() {
+    for (key, value, connected) in [
+        (
+            "disabled_tools",
+            toml::Value::Array(vec!["due".into()]),
+            true,
+        ),
+        ("startup_timeout_sec", 30.into(), true),
+        ("url", "https://example.invalid/mcp".into(), false),
+    ] {
+        let h = Home::new();
+        let codex = codex_connected(&h, &[]);
+        let file = h.user.path().join(".codex/config.toml");
+        let mut held: toml::Table = fs::read_to_string(&file).unwrap().parse().unwrap();
+        let entry = held["mcp_servers"]["brain"].as_table_mut().unwrap();
+        entry.insert(key.into(), value);
+        fs::write(&file, held.to_string()).unwrap();
+        let (said, _) = bare_setup_with_codex(&h, &codex, ENTERS);
+        assert_eq!(
+            said.contains("Codex is already connected to brain."),
+            connected,
+            "{key}: {said}"
+        );
+    }
+}
+
+/// A hooks file brain leaves alone is said, as a connect says it, not passed off as connected.
+#[cfg(unix)]
+#[test]
+fn a_connected_codex_whose_hooks_file_brain_leaves_alone_is_told_so() {
+    for (held, why) in [
+        (&b"[1, 2"[..], "is not a hooks file brain can read"),
+        (&b"\xff\xfe"[..], "cannot be read as text"),
+    ] {
+        let h = Home::new();
+        let codex = codex_connected(&h, &[]);
+        let file = h.user.path().join(".codex/hooks.json");
+        fs::write(&file, held).unwrap();
+        let (said, calls) = bare_setup_with_codex(&h, &codex, ENTERS);
+        assert!(
+            said.contains("Codex is already connected to brain."),
+            "{said}"
+        );
+        let line = format!("{} {why}, so brain left it alone", file.display());
+        assert!(said.contains(&line), "{said}");
+        assert_eq!(calls, Vec::<String>::new(), "{said}");
+        assert_eq!(fs::read(&file).unwrap(), held);
+    }
+}
+
+/// A `codex` earlier on PATH that only someone else may run does not hide the one that runs.
+#[cfg(unix)]
+#[test]
+fn a_codex_someone_else_may_run_does_not_hide_one_that_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    super::connect::install(&h);
+    let (first, later) = (super::connect::stub("codex"), super::connect::stub("codex"));
+    let mode = fs::Permissions::from_mode(0o611);
+    fs::set_permissions(first.path().join("codex"), mode).unwrap();
+    let path = std::env::join_paths([first.path(), later.path()]).unwrap();
+    let out = h
+        .command()
+        .env("PATH", path)
+        .env_remove("BRAIN_CODEX")
+        .args(["connect", "codex"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let calls = super::connect::calls(later.path());
+    assert!(calls.iter().any(|c| c.starts_with("mcp add")), "{calls:?}");
+}
+
+/// Hooks kept in a dotfiles folder and linked back are hooks Codex reads, so nothing is said of
+/// them while they are as brain writes them, for a pinned Codex too. Short of one, or as another
+/// computer, another release or an earlier connect wrote them, the person is told.
+#[cfg(unix)]
+#[test]
+fn a_connected_codex_with_its_hooks_behind_a_link_is_told_when_they_are_not_brains_own() {
+    use std::os::unix::fs::symlink;
+    let no_prompt = |held: &str| {
+        let mut held: serde_json::Value = serde_json::from_str(held).unwrap();
+        let events = held["hooks"].as_object_mut().unwrap();
+        events.remove("UserPromptSubmit").unwrap();
+        held.to_string()
+    };
+    let elsewhere = |held: &str| {
+        let at = held.find("/data/bin/brain-current/brain'").unwrap();
+        let from = held[..at].rfind('\'').unwrap() + 1;
+        held.replace(&held[from..at], "/Users/other/brain")
+    };
+    let other_matcher = |held: &str| held.replace("startup|resume", "startup");
+    let other_id = |held: &str| {
+        let at = held.find("--caller ").unwrap() + "--caller ".len();
+        let id = held[at..].split(' ').next().unwrap();
+        held.replace(id, &"cd".repeat(16))
+    };
+    type Change<'a> = (&'a str, &'a dyn Fn(&str) -> String);
+    let every: [Change; 3] = [
+        ("no prompt hook", &no_prompt),
+        ("another computer", &elsewhere),
+        ("other matcher", &other_matcher),
+    ];
+    let pinned: [Change; 1] = [("other id", &other_id)];
+    for (linked, floors) in [("hooks.json", false), ("", false), ("hooks.json", true)] {
+        let h = if floors {
+            Home::with_floors()
+        } else {
+            Home::new()
+        };
+        h.init();
+        let codex = codex_connected(&h, &[]);
+        let link = match linked {
+            "" => h.user.path().join(".codex"),
+            name => h.user.path().join(".codex").join(name),
+        };
+        let kept = h.user.path().join("dotfiles");
+        fs::rename(&link, &kept).unwrap();
+        symlink(&kept, &link).unwrap();
+        let (said, calls) = bare_setup_with_codex(&h, &codex, ENTERS);
+        assert!(
+            said.contains("Codex is already connected to brain."),
+            "{linked}: {said}"
+        );
+        for told in ["is a link", "through a link"] {
+            assert!(!said.contains(told), "{linked}: {said}");
+        }
+        assert_eq!(calls, Vec::<String>::new(), "{linked}: {said}");
+
+        let file = h.user.path().join(".codex/hooks.json");
+        let written = fs::read_to_string(&file).unwrap();
+        for (case, change) in every.iter().chain(pinned.iter().filter(|_| floors)) {
+            let changed = change(&written);
+            assert_ne!(changed, written, "{case}");
+            fs::write(&file, &changed).unwrap();
+            let (said, _) = bare_setup_with_codex(&h, &codex, ENTERS);
+            let line = format!(
+                "{} does not hold both of brain's hooks as this brain writes them",
+                file.display()
+            );
+            assert!(said.contains(&line), "{case} {linked}: {said}");
+            assert_eq!(fs::read_to_string(&file).unwrap(), changed, "{case}");
+        }
+    }
+}
+
+/// A blank entry of PATH, which the system reads as the folder brain is run in, runs no tool that
+/// happens to be there.
+#[cfg(unix)]
+#[test]
+fn a_tool_in_the_folder_brain_is_run_in_is_not_run() {
+    let h = Home::new();
+    super::connect::install(&h);
+    let empty = tempfile::tempdir().unwrap();
+    let path = std::env::join_paths([Path::new(""), empty.path()]).unwrap();
+    for (program, args) in [
+        ("codex", &["connect", "codex"][..]),
+        ("codex", &["connect", "codex", "--remove"]),
+        ("gemini", &["connect", "gemini"]),
+        ("claude", &["connect", "claude-code"]),
+    ] {
+        let here = super::connect::stub(program);
+        let out = h
+            .command()
+            .env("PATH", &path)
+            .env_remove("BRAIN_CODEX")
+            .current_dir(here.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{args:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains(&format!("no {program} to run")),
+            "{args:?}: {err}"
+        );
+        let calls = super::connect::calls(here.path());
+        assert_eq!(calls, Vec::<String>::new(), "{args:?}");
+    }
+}
+
+/// Linked hooks that run brain's two are passed in silence whatever is beside them: another
+/// computer's pair, before or after, or a timeout the person raised.
+#[cfg(unix)]
+#[test]
+fn linked_codex_hooks_that_hold_brains_two_among_others_are_not_told() {
+    use serde_json::Value;
+    let h = Home::new();
+    let codex = codex_connected(&h, &[]);
+    let file = h.user.path().join(".codex/hooks.json");
+    let kept = h.user.path().join("dotfiles.json");
+    fs::rename(&file, &kept).unwrap();
+    std::os::unix::fs::symlink(&kept, &file).unwrap();
+    let written: Value = serde_json::from_slice(&fs::read(&kept).unwrap()).unwrap();
+    let theirs = |entry: &Value| {
+        let mut entry = entry.clone();
+        let command = entry["hooks"][0]["command"].as_str().unwrap();
+        let (_, point) = command.split_once(" hook ").unwrap();
+        entry["hooks"][0]["command"] = format!("'/Users/other/brain' hook {point}").into();
+        entry
+    };
+    type Change<'a> = (&'a str, &'a dyn Fn(&mut Vec<Value>));
+    let changes: [Change; 3] = [
+        ("after", &|list| list.push(theirs(&list[0]))),
+        ("before", &|list| list.insert(0, theirs(&list[0]))),
+        ("timeout", &|list| {
+            list[0]["hooks"][0]["timeout"] = 30.into()
+        }),
+    ];
+    for (case, change) in changes {
+        let mut held = written.clone();
+        for event in ["SessionStart", "UserPromptSubmit"] {
+            change(held["hooks"][event].as_array_mut().unwrap());
+        }
+        assert_ne!(held, written, "{case}");
+        fs::write(&kept, held.to_string()).unwrap();
+        let (said, calls) = bare_setup_with_codex(&h, &codex, ENTERS);
+        assert!(
+            said.contains("Codex is already connected to brain."),
+            "{case}: {said}"
+        );
+        assert!(!said.contains("through a link"), "{case}: {said}");
+        assert_eq!(calls, Vec::<String>::new(), "{case}: {said}");
+    }
 }
