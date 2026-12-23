@@ -440,11 +440,29 @@ fn codex_hooks_as_set(exe: &Path, home: &Path, caller: Option<&str>) -> Option<b
 
 /// Whether `held` has brain's hooks just as `merged`, what a connect would write over it, does.
 fn same_brain_hooks(held: &str, merged: &str, start: &str, prompt: &str) -> bool {
-    let ours = |t: &str| {
-        let root: Value = serde_json::from_str(t.trim_start_matches('\u{feff}')).ok()?;
-        Some(brains_codex_hooks(&root, start, prompt))
-    };
+    let ours = |t: &str| Some(brains_codex_hooks(&hooks_root(t)?, start, prompt));
     ours(merged) == ours(held)
+}
+
+/// Whether Codex, reading `held`, runs each hook `merged` has of brain's, at the same times.
+/// Another brain's beside them, or a timeout the person set, does not stop it.
+fn runs_brain_hooks(held: &str, merged: &str, start: &str, prompt: &str) -> bool {
+    let runs = |t: &str| -> Option<Vec<(String, Value, Value)>> {
+        let hooks = brains_codex_hooks(&hooks_root(t)?, start, prompt).into_iter();
+        Some(
+            hooks
+                .map(|(on, at, h)| (on, at, h["command"].clone()))
+                .collect(),
+        )
+    };
+    match (runs(held), runs(merged)) {
+        (Some(held), Some(wanted)) => wanted.iter().all(|hook| held.contains(hook)),
+        _ => false,
+    }
+}
+
+fn hooks_root(text: &str) -> Option<Value> {
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
 }
 
 /// What Codex's `hooks.json` holds, if it is there, and what a connect would write in its place;
@@ -479,7 +497,7 @@ fn codex_hooks_merged(
 
 /// What to tell the person of a connected Codex whose `hooks.json` a connect would leave alone, or
 /// `None` where there is nothing to: it would not, or the file is reached through a link and holds
-/// brain's hooks there just as a connect would write them.
+/// what a connect would write, whatever else is there.
 pub fn codex_hooks_left_alone(dirs: &Dirs) -> Option<String> {
     let home = crate::codex_agents::home().ok()?;
     let entry = codex_brain(&home).ok()??;
@@ -495,11 +513,11 @@ pub fn codex_hooks_left_alone(dirs: &Dirs) -> Option<String> {
     if !is_link(&home) && !is_link(&file) {
         return Some(said);
     }
-    let as_written = std::fs::read_to_string(&file).is_ok_and(|held| {
+    let runs = std::fs::read_to_string(&file).is_ok_and(|held| {
         merge_codex_hooks(Some(&held), &start, &prompt, floors_enabled())
-            .is_some_and(|merged| same_brain_hooks(&held, &merged, &start, &prompt))
+            .is_some_and(|merged| runs_brain_hooks(&held, &merged, &start, &prompt))
     });
-    (!as_written).then(|| {
+    (!runs).then(|| {
         format!(
             "{} does not hold both of brain's hooks as this brain writes them, and brain writes \
              none through a link, so Codex may run neither.",

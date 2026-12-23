@@ -2221,3 +2221,48 @@ fn a_tool_in_the_folder_brain_is_run_in_is_not_run() {
         assert_eq!(calls, Vec::<String>::new(), "{args:?}");
     }
 }
+
+/// Linked hooks that run brain's two are passed in silence whatever is beside them: another
+/// computer's pair, before or after, or a timeout the person raised.
+#[cfg(unix)]
+#[test]
+fn linked_codex_hooks_that_hold_brains_two_among_others_are_not_told() {
+    use serde_json::Value;
+    let h = Home::new();
+    let codex = codex_connected(&h, &[]);
+    let file = h.user.path().join(".codex/hooks.json");
+    let kept = h.user.path().join("dotfiles.json");
+    fs::rename(&file, &kept).unwrap();
+    std::os::unix::fs::symlink(&kept, &file).unwrap();
+    let written: Value = serde_json::from_slice(&fs::read(&kept).unwrap()).unwrap();
+    let theirs = |entry: &Value| {
+        let mut entry = entry.clone();
+        let command = entry["hooks"][0]["command"].as_str().unwrap();
+        let (_, point) = command.split_once(" hook ").unwrap();
+        entry["hooks"][0]["command"] = format!("'/Users/other/brain' hook {point}").into();
+        entry
+    };
+    type Change<'a> = (&'a str, &'a dyn Fn(&mut Vec<Value>));
+    let changes: [Change; 3] = [
+        ("after", &|list| list.push(theirs(&list[0]))),
+        ("before", &|list| list.insert(0, theirs(&list[0]))),
+        ("timeout", &|list| {
+            list[0]["hooks"][0]["timeout"] = 30.into()
+        }),
+    ];
+    for (case, change) in changes {
+        let mut held = written.clone();
+        for event in ["SessionStart", "UserPromptSubmit"] {
+            change(held["hooks"][event].as_array_mut().unwrap());
+        }
+        assert_ne!(held, written, "{case}");
+        fs::write(&kept, held.to_string()).unwrap();
+        let (said, calls) = bare_setup_with_codex(&h, &codex, ENTERS);
+        assert!(
+            said.contains("Codex is already connected to brain."),
+            "{case}: {said}"
+        );
+        assert!(!said.contains("through a link"), "{case}: {said}");
+        assert_eq!(calls, Vec::<String>::new(), "{case}: {said}");
+    }
+}
