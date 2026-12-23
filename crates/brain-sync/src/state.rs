@@ -31,6 +31,14 @@ const MARK_WAIT: Duration = Duration::from_millis(50);
 
 const OFF: &str = "off";
 const RESETS: &str = "resets";
+/// Of the team, as the last pass read them: how many owners it has, and when a recovery that waits
+/// is released, in milliseconds.
+const OWNERS: &str = "owners";
+const RELEASE: &str = "release";
+/// Set while a recovery begun on this computer is unfinished. No pass runs then.
+const RECOVERING: &str = "recovering";
+/// Before the id of a log that waits for the recovery kit.
+const WAITS: &str = "waits ";
 
 mod files;
 mod wipe;
@@ -261,13 +269,71 @@ impl State {
         Ok(())
     }
 
-    pub fn set_off(&self, off: bool) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO settings(key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![OFF, off],
-        )?;
+    /// Sets one setting, or drops it.
+    fn set(&self, key: &str, value: Option<i64>) -> Result<()> {
+        match value {
+            Some(value) => self.conn.execute(
+                "INSERT INTO settings(key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )?,
+            None => self
+                .conn
+                .execute("DELETE FROM settings WHERE key = ?1", [key])?,
+        };
         Ok(())
+    }
+
+    fn setting(&self, key: &str) -> Result<Option<i64>> {
+        let sql = "SELECT value FROM settings WHERE key = ?1";
+        Ok(self.conn.query_row(sql, [key], |r| r.get(0)).optional()?)
+    }
+
+    pub fn set_off(&self, off: bool) -> Result<()> {
+        self.set(OFF, Some(off.into()))
+    }
+
+    /// Notes how many owners the team has, for `status`, which reads no log.
+    pub fn set_owners(&self, owners: usize) -> Result<()> {
+        self.set(OWNERS, Some(i64::try_from(owners)?))
+    }
+
+    pub fn owners(&self) -> Result<Option<u64>> {
+        self.setting(OWNERS)?.map(count).transpose()
+    }
+
+    /// Notes when the recovery that waits is released, or that none waits.
+    pub fn set_release_ms(&self, release_ms: Option<u64>) -> Result<()> {
+        self.set(RELEASE, release_ms.map(int).transpose()?)
+    }
+
+    pub fn release_ms(&self) -> Result<Option<u64>> {
+        self.setting(RELEASE)?.map(count).transpose()
+    }
+
+    pub fn set_recovering(&self, recovering: bool) -> Result<()> {
+        self.set(RECOVERING, recovering.then_some(1))
+    }
+
+    pub fn recovering(&self) -> Result<bool> {
+        Ok(self.setting(RECOVERING)?.is_some())
+    }
+
+    /// Notes whether `log` waits for a change that takes the recovery kit.
+    pub fn set_waits_for_kit(&self, log: Id, waits: bool) -> Result<()> {
+        self.set(&format!("{WAITS}{}", log.hex()), waits.then_some(1))
+    }
+
+    /// Every log that waits for the recovery kit, the team log among them, in id order.
+    pub fn waiting_for_kit(&self) -> Result<Vec<Id>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT substr(key, ?2) FROM settings WHERE key GLOB ?1 ORDER BY key")?;
+        let after = i64::try_from(WAITS.len() + 1)?;
+        let rows = stmt.query_map(params![format!("{WAITS}*"), after], |r| {
+            r.get::<_, String>(0)
+        })?;
+        rows.map(|log| id(&log?)).collect()
     }
 
     /// Counts a folder set aside, so that a running sync sees it and starts over.
@@ -282,23 +348,11 @@ impl State {
 
     /// How many folders have been set aside.
     pub fn resets(&self) -> Result<i64> {
-        let value: Option<i64> = self
-            .conn
-            .query_row("SELECT value FROM settings WHERE key = ?1", [RESETS], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        Ok(value.unwrap_or(0))
+        Ok(self.setting(RESETS)?.unwrap_or(0))
     }
 
     pub fn is_off(&self) -> Result<bool> {
-        let value: Option<i64> = self
-            .conn
-            .query_row("SELECT value FROM settings WHERE key = ?1", [OFF], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        Ok(value.is_some_and(|v| v != 0))
+        Ok(self.setting(OFF)?.is_some_and(|v| v != 0))
     }
 
     /// Counts a refusal of `status` for `log`: the same one again adds to the count and another

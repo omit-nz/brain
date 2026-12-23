@@ -11,29 +11,33 @@ use std::path::Path;
 use brain_seal::codes::{RecoveryCode, check_name, computer_name};
 use brain_seal::{
     Anchor, Canonical, Clear, Device, DeviceSeed, EpochKey, Folder, FolderOp, Held, Listing,
-    Logged, Member, Op, Payload, Position, Role, Sealed, SignedOp, Team, TeamOp, log_keys,
-    open_payload, seal_payload,
+    Logged, Member, Op, Payload, Position, Proposable, Role, Sealed, SignedOp, Team, TeamOp,
+    log_keys, open_payload, seal_payload,
 };
-use brain_wire::{AccessWrite, Commit, Entry, Head, Id, Listed, Page, Right, SUITE, Ticket};
+use brain_wire::{
+    AccessState, AccessWrite, Commit, Entry, Head, Id, Listed, Page, Right, SUITE, Ticket,
+};
 use ed25519_dalek::SigningKey;
 use zeroize::Zeroizing;
 
 use crate::keys::{Access, Keys};
-use crate::log::{self, Relay, SyncError, now_ms};
+use crate::kit::role;
+use crate::log::{self, Relay, Roster, SyncError, now_ms};
+use crate::remove::commit;
 use crate::state::State;
 use crate::transport::Transport;
 
 mod pass;
 
-pub(crate) use pass::folder_pass;
 pub use pass::owner_pass;
+pub(crate) use pass::{folder_pass, note_waiting};
 
 /// The most members a `Create` lists, as `brain_seal` holds it: the rest are granted by the
 /// owner pass, one an entry.
 const MOST_CREATED: usize = 100;
 
 /// The name the recovery kit's computer has in the team log.
-const KIT_NAME: &str = "recovery-kit";
+pub(crate) const KIT_NAME: &str = "recovery-kit";
 
 const BAD_INPUT: SyncError = SyncError::Refused(400);
 const NOT_ALLOWED: SyncError = SyncError::Refused(403);
@@ -71,7 +75,7 @@ fn random_id() -> [u8; 16] {
     id
 }
 
-fn device(seed: &DeviceSeed, org: Id, computer: String) -> Device {
+pub(crate) fn device(seed: &DeviceSeed, org: Id, computer: String) -> Device {
     Device {
         id: random_id(),
         computer,
@@ -81,7 +85,7 @@ fn device(seed: &DeviceSeed, org: Id, computer: String) -> Device {
     }
 }
 
-fn member(device: &Device, right: Held) -> Member {
+pub(crate) fn member(device: &Device, right: Held) -> Member {
     Member {
         device: device.id,
         computer: device.computer.clone(),
@@ -302,6 +306,54 @@ impl Founding {
     }
 }
 
+/// The one person of the team named `name`; none where nobody or more than one is.
+pub fn person_named(p: &Party<'_>, name: &str) -> Result<Option<Id>, SyncError> {
+    let people = read_team(p)?.people().to_vec();
+    let mut named = people.iter().filter(|person| person.name == name);
+    let first = named.next().map(|person| Id(person.id));
+    Ok(first.filter(|_| named.next().is_none()))
+}
+
+/// Makes `person`, a member, an owner, and grants each of their computers every folder held here.
+/// False where the relay kept the right of a computer it once lowered: only `kit::change`, with
+/// the recovery kit, makes that one an owner's again.
+pub fn set_owner(p: &Party<'_>, person: Id) -> Result<bool, SyncError> {
+    let team = read_team(p)?;
+    owner_computer(&team, p.keys).ok_or(NOT_ALLOWED)?;
+    let role = role(&team, person.0).ok_or(NO_SUCH)?;
+    if role != Role::Owner {
+        let op = Op::Team(TeamOp::Change(Proposable::SetRole {
+            person: person.0,
+            role: Role::Owner,
+        }));
+        let made = commit(p, p.keys.org, &[], &|roster| match roster {
+            Roster::Team(team) if crate::kit::role(team, person.0) == Some(Role::Owner) => {
+                Vec::new()
+            }
+            _ => vec![op.clone()],
+        });
+        if !made {
+            return Err(SyncError::Offline);
+        }
+    }
+    owner_pass(p)?;
+    let team = read_team(p)?;
+    let relay = Relay {
+        transport: p.transport,
+        access: p.access,
+        org: p.keys.org,
+        log: p.keys.org,
+    };
+    let listed: AccessState = relay.get("access")?;
+    let is_admin = |key| {
+        let mut rows = listed.keys.iter();
+        rows.any(|l| l.key == key && l.right == Right::Admin)
+    };
+    let computers = team.computers();
+    let mut theirs = computers.iter().filter(|c| c.person == person.0);
+    Ok(theirs.all(|c| !c.confirmed || is_admin(c.device.access)))
+}
+
 /// Reads the team log to its head and takes it as applied: it has no files.
 pub(crate) fn read_team(p: &Party<'_>) -> Result<Team, SyncError> {
     let org = p.keys.org;
@@ -425,7 +477,7 @@ pub fn share(p: &Party<'_>, path: &Path, name: &str, people: &[String]) -> Resul
     p.state.set_folder(log, path).map_err(store)?;
     // The folder stands and is mapped: a grant that fails here is made by the next owner pass.
     if past_the_cap {
-        let _ = folder_pass(p, log);
+        let _ = folder_pass(p, log, &[]);
     }
     Ok(log)
 }

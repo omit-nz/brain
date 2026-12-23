@@ -5,6 +5,7 @@
 pub mod folder;
 pub mod join;
 pub mod keys;
+pub mod kit;
 pub mod log;
 pub mod merge;
 pub mod pass;

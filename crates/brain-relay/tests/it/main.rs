@@ -10,6 +10,7 @@ mod older;
 mod owners;
 mod reads;
 mod receipts;
+mod recovery;
 mod routes;
 mod support;
 

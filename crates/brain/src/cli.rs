@@ -351,6 +351,10 @@ enum SyncAction {
     On,
     /// Leave the team, keeping every file.
     Leave,
+    /// Make a member an owner, who can win the team back at once.
+    SecondOwner,
+    /// Use the recovery kit: win a team back, replace the kit, or take an owner's computer out.
+    Recover,
     /// What sync is doing.
     Status,
     /// Answer each waiting request here, in a window or at this terminal.
@@ -860,6 +864,8 @@ fn team_sync(dirs: &Dirs, action: SyncAction) -> anyhow::Result<()> {
         SyncAction::Off => (Action::Off, None, None),
         SyncAction::On => (Action::On, None, None),
         SyncAction::Leave => (Action::Leave, None, None),
+        SyncAction::SecondOwner => (Action::SecondOwner, None, None),
+        SyncAction::Recover => (Action::Recover, None, None),
         SyncAction::Status => (Action::Status, None, None),
     };
     let said = crate::sync::team_sync(

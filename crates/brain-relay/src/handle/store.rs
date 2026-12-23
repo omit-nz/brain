@@ -13,7 +13,7 @@ pub(crate) const MOST_INTEGER: u64 = (1 << 53) - 1;
 /// What an object is made of, each text as SQLite keeps it. `made` brings a change here to objects
 /// already made. A new table, index or constraint needs no more; a new column, or any change to a
 /// table with a counter, which a table made again starts over, needs its own step in `migrate`.
-const TABLES: [&str; 25] = [
+const TABLES: [&str; 26] = [
     "CREATE TABLE log(one INTEGER PRIMARY KEY CHECK(one = 1), org TEXT NOT NULL, id TEXT NOT NULL, \
      epoch INTEGER NOT NULL, access_version INTEGER NOT NULL, head_seq INTEGER NOT NULL, \
      head_hash BLOB NOT NULL)",
@@ -43,6 +43,8 @@ const TABLES: [&str; 25] = [
     "CREATE TABLE owners(one INTEGER PRIMARY KEY CHECK(one = 1), number INTEGER NOT NULL, \
      version INTEGER NOT NULL)",
     "CREATE TABLE lowered(key BLOB PRIMARY KEY)",
+    // The one recovery that waits, on the team log.
+    "CREATE TABLE recovery(one INTEGER PRIMARY KEY CHECK(one = 1), started INTEGER NOT NULL)",
     "CREATE TABLE spent(key BLOB PRIMARY KEY, day INTEGER NOT NULL, bytes INTEGER NOT NULL)",
     "CREATE TABLE room(key BLOB PRIMARY KEY, until INTEGER NOT NULL)",
     // Kept as rows are written, so a write need not read them all. After the tables it counts,

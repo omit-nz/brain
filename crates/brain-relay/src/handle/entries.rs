@@ -24,12 +24,13 @@ pub fn post_entries(
 
 /// `GET /entries?after={seq}`, a page of entries. A removed key's ends at its last.
 pub fn get_entries(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Result<Then> {
-    let _ = route;
     let (signed, right) = match access::admit(db, now_ms, req)? {
         Ok(admitted) => admitted,
         Err(refused) => return Ok(access::refuse(refused)),
     };
     let until = match right {
+        // The kit's holder reads who is in the team before it is released, and no folder.
+        Right::Recover if route.log == route.org => i64::MAX as u64,
         Right::Read | Right::Write | Right::Admin => i64::MAX as u64,
         Right::Removed { until_seq, .. } => until_seq,
         Right::Recover => return Ok(access::refuse(Refused::Unlisted)),

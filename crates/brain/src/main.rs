@@ -49,6 +49,8 @@ mod sync_asks;
 #[cfg(feature = "team-sync")]
 mod sync_http;
 #[cfg(feature = "team-sync")]
+mod sync_kit;
+#[cfg(feature = "team-sync")]
 mod sync_run;
 #[cfg(feature = "team-sync")]
 #[allow(dead_code)] // until Task 12 calls it

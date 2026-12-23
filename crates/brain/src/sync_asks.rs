@@ -29,6 +29,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::config::Config;
 use crate::share::REQUESTS;
 use crate::sync::{self, Net};
+use crate::sync_kit;
 
 /// The folder under `REQUESTS` that holds team sync's requests, one file each.
 const FOLDER: &str = "sync";
@@ -56,6 +57,8 @@ pub enum Request {
     },
     Leave,
     On,
+    SecondOwner,
+    Recover,
 }
 
 impl Request {
@@ -72,6 +75,8 @@ impl Request {
             Request::Reset { .. } => "reset",
             Request::Leave => "leave",
             Request::On => "on",
+            Request::SecondOwner => "second owner",
+            Request::Recover => "recover",
         }
     }
 }
@@ -218,10 +223,12 @@ fn answer(dirs: &Dirs, net: &Net, request: &Request) -> Result<String> {
         Request::Reset { folder } => reset(dirs, folder),
         Request::Leave => leave_team(dirs, net),
         Request::On => turn_on(dirs),
+        Request::SecondOwner => sync_kit::second_owner(dirs, net),
+        Request::Recover => sync_kit::recover(dirs, net),
     }
 }
 
-const NOT_NOW: &str = "not now: nothing was sent";
+pub(crate) const NOT_NOW: &str = "not now: nothing was sent";
 
 /// Held by a sync pass while it runs, and by what moves a synced folder or `sync.db` aside.
 const PASSING: &str = "pass.lock";
@@ -244,15 +251,15 @@ fn turn_on(dirs: &Dirs) -> Result<String> {
 
 /// A `sync.db` that was not there before a team was asked for, removed again unless the team
 /// was made or joined.
-struct NewDb(Option<PathBuf>);
+pub(crate) struct NewDb(Option<PathBuf>);
 
 impl NewDb {
-    fn of(dirs: &Dirs) -> Result<NewDb> {
+    pub(crate) fn of(dirs: &Dirs) -> Result<NewDb> {
         let db = sync::db(dirs);
         Ok(NewDb((!db.try_exists()?).then_some(db)))
     }
 
-    fn keep(mut self) {
+    pub(crate) fn keep(mut self) {
         self.0 = None;
     }
 }
@@ -271,11 +278,14 @@ impl Drop for NewDb {
 
 /// Each window is the system's own, or a terminal prompt where none can open (`dialog::typed`),
 /// so what is typed is zeroed when dropped.
-fn confirm(title: &str, text: &str, yes: &'static str) -> Result<bool> {
+pub(crate) fn confirm(title: &str, text: &str, yes: &'static str) -> Result<bool> {
     Ok(dialog::typed(&Ask::Confirm { title, text, yes })?.is_some())
 }
 
-fn typed(title: &str, text: &str) -> Result<Option<impl Deref<Target = String> + use<>>> {
+pub(crate) fn typed(
+    title: &str,
+    text: &str,
+) -> Result<Option<impl Deref<Target = String> + use<>>> {
     Ok(dialog::typed(&Ask::Type {
         title,
         text,
@@ -283,7 +293,7 @@ fn typed(title: &str, text: &str) -> Result<Option<impl Deref<Target = String> +
     })?)
 }
 
-fn show(title: &str, text: &str) -> Result<bool> {
+pub(crate) fn show(title: &str, text: &str) -> Result<bool> {
     Ok(dialog::typed(&Ask::Show {
         title,
         text,
@@ -297,7 +307,7 @@ fn keys(net: &Net) -> Result<Keys> {
     net.keys()?.context("this computer is in no team")
 }
 
-fn ticket_text(net: &Net) -> Result<String> {
+pub(crate) fn ticket_text(net: &Net) -> Result<String> {
     let held = net
         .secrets()
         .load(TICKET_ITEM)?
@@ -333,49 +343,8 @@ fn create(dirs: &Dirs, net: &Net) -> Result<String> {
     let founding = team::found(relay, ticket, &computer, &config.me)?;
     // Shown, then three of its groups typed back, before the team exists: a closed window
     // leaves no team without its kit.
-    let kit = Zeroizing::new(founding.kit().to_string());
-    // Groups of four apart by dashes, shown eight to a line.
-    let groups: Vec<&str> = kit
-        .split(['-', ' ', '\n'])
-        .filter(|g| !g.is_empty())
-        .collect();
-    let lines = Zeroizing::new(
-        groups
-            .chunks(8)
-            .map(|row| row.join(" "))
-            .collect::<Vec<_>>()
-            .join("\n"),
-    );
-    loop {
-        let text = Zeroizing::new(format!(
-            "Write down this recovery kit and keep it somewhere safe, away from this computer. \
-             With it a lost team can be recovered; without it, it cannot.\n\n{}\n\nbrain shows \
-             it once and keeps no copy.",
-            *lines
-        ));
-        if !show("Your recovery kit", &text)? {
-            return Ok("not now: no team was made".into());
-        }
-        let wanted = three(groups.len());
-        let asked = format!(
-            "To check you have it, type groups {}, {} and {} of the recovery kit, with a space \
-             between each.",
-            wanted[0] + 1,
-            wanted[1] + 1,
-            wanted[2] + 1
-        );
-        let Some(back) = typed("Your recovery kit", &asked)? else {
-            return Ok("not now: no team was made".into());
-        };
-        let back: Vec<&str> = back.split_whitespace().collect();
-        let right = back.len() == 3
-            && wanted
-                .iter()
-                .zip(&back)
-                .all(|(&n, typed)| groups[n].eq_ignore_ascii_case(typed));
-        if right {
-            break;
-        }
+    if !sync_kit::proved(founding.kit())? {
+        return Ok("not now: no team was made".into());
     }
     let transport = net.transport(relay)?;
     let new = NewDb::of(dirs)?;
@@ -402,11 +371,13 @@ fn create(dirs: &Dirs, net: &Net) -> Result<String> {
         return Err(error.into());
     }
     new.keep();
-    Ok("the team is made".into())
+    // Read by `status` until the first pass counts them.
+    state.set_owners(1)?;
+    Ok(format!("the team is made. {}", sync::ONE_OWNER))
 }
 
 /// Three different groups of `count`, in order; any three where there are fewer.
-fn three(count: usize) -> [usize; 3] {
+pub(crate) fn three(count: usize) -> [usize; 3] {
     let count = count.max(1);
     let mut picked = Vec::with_capacity(3);
     while picked.len() < 3.min(count) {

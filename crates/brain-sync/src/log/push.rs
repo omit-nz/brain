@@ -5,8 +5,8 @@ use std::cmp::Reverse;
 
 use brain_seal::{
     Act, Canonical, Change, Changes, Clear, EpochKey, FileCtx, FolderOp, Held, IdentityKey,
-    Listing, MOST_CHANGES, Op, Payload, Sealed, SignedChanges, SignedOp, Team, TeamOp, seal_file,
-    seal_payload,
+    Listing, MOST_CHANGES, Op, Payload, Proposable, Sealed, SignedChanges, SignedOp, Team, TeamOp,
+    seal_file, seal_payload,
 };
 use brain_wire::{
     AccessState, AccessWrite, Blobs, Commit, Entry, Head, Id, Listed, MOST_BLOB_BYTES, MOST_BLOBS,
@@ -46,6 +46,8 @@ struct Writer<'a> {
     state: &'a State,
     relay: &'a Relay<'a>,
     keys: &'a Keys,
+    /// The recovery kits typed, none for a push.
+    kits: &'a [&'a Keys],
     identity: IdentityKey,
     device: brain_seal::Id,
     head: Head,
@@ -63,6 +65,7 @@ fn on_log<T>(
     state: &State,
     relay: &Relay<'_>,
     keys: &Keys,
+    kits: &[&Keys],
     read_all: bool,
     run: &mut Run<'_, T>,
 ) -> Result<T, SyncError> {
@@ -102,6 +105,7 @@ fn on_log<T>(
         state,
         relay,
         keys,
+        kits,
         identity: keys.seed.identity(keys.org.0),
         device: device.ok_or(SyncError::Removed)?,
         head,
@@ -116,7 +120,7 @@ pub(super) fn push(
     keys: &Keys,
     changes: &[Local],
 ) -> Result<Pushed, SyncError> {
-    on_log(state, relay, keys, true, &mut |writer, replay| {
+    on_log(state, relay, keys, &[], true, &mut |writer, replay| {
         let mut pushed = nothing();
         if replay.is_admin(keys) {
             pushed.seqs.extend(writer.catch_up(replay)?);
@@ -133,17 +137,19 @@ pub(super) fn push(
 }
 
 /// Appends the control operations `make` names and the access list the log's state then leaves, in
-/// one commit. `make` sees the state the first is made on, and says what each is. `rotate`, for a
-/// removal, ends the same commit with a `NewEpoch` and raises the relay's epoch with it, so no
-/// computer it removes is given a later key or left listed.
+/// one commit. `make` sees the state the first is made on, and says what each is. Where one of
+/// them takes a key out, the same commit ends with a `NewEpoch` and raises the relay's epoch with
+/// it, so no computer it removes is given a later key or left listed. Where the log moves on under
+/// a removal, the keys it takes out are dropped by a list alone, which needs no head: whoever keeps
+/// writing cannot hold off their own removal, and the caller makes the commit again.
 pub(super) fn control(
     state: &State,
     relay: &Relay<'_>,
     keys: &Keys,
-    rotate: bool,
+    kits: &[&Keys],
     make: &Make<'_>,
 ) -> Result<(), SyncError> {
-    on_log(state, relay, keys, false, &mut |writer, replay| {
+    on_log(state, relay, keys, kits, false, &mut |writer, replay| {
         if !replay.is_admin(keys) {
             return Err(SyncError::Refused(403));
         }
@@ -156,6 +162,9 @@ pub(super) fn control(
         }
         let start = writer.head;
         let mut entries = Vec::new();
+        let roster = replay.roster.as_ref().ok_or(SyncError::Conflict)?;
+        let rotate = ops.iter().any(takes_out);
+        let gone: Vec<[u8; 32]> = ops.iter().filter_map(|op| key_out(roster, op)).collect();
         for op in ops {
             entries.push(writer.operation(replay, ours, op)?);
         }
@@ -163,7 +172,7 @@ pub(super) fn control(
         if rotate {
             // The relay takes a raise of one a commit, and no more.
             epoch = ours.checked_add(1).ok_or(SyncError::Refused(400))?;
-            entries.push(writer.new_epoch(replay, epoch)?);
+            entries.push(writer.new_epoch(replay, epoch, None)?);
         }
         // Each entry was chained onto the one before; the head moves for good once they are taken.
         writer.head = start;
@@ -174,8 +183,129 @@ pub(super) fn control(
             epoch,
             keys: access(roster, &held, &entries)?,
         };
-        writer.send(entries, true, Some(write))
+        let sent = writer.send(entries, true, Some(write));
+        if sent == Err(SyncError::Conflict) && !gone.is_empty() {
+            drop_keys(relay, &gone)?;
+        }
+        sent
     })
+}
+
+/// Whether `op` leaves someone out who holds the log's key.
+fn takes_out(op: &Op) -> bool {
+    match op {
+        Op::Team(TeamOp::Change(change)) => matches!(
+            change,
+            Proposable::RemoveDevice { .. } | Proposable::ReplaceRecovery { .. }
+        ),
+        Op::Folder(FolderOp::Revoke { .. }) => true,
+        Op::Folder(FolderOp::Grant { member }) => member.right == Held::Recover,
+        _ => false,
+    }
+}
+
+/// The access key of the computer `op` removes.
+fn key_out(roster: &Roster, op: &Op) -> Option<[u8; 32]> {
+    match (roster, op) {
+        (
+            Roster::Team(team),
+            Op::Team(TeamOp::Change(Proposable::RemoveDevice { device: gone })),
+        ) => {
+            let computers = team.computers();
+            let found = computers.iter().find(|c| c.device.id == *gone);
+            found.map(|c| c.device.access)
+        }
+        (Roster::Folder(folder), Op::Folder(FolderOp::Revoke { device: gone })) => {
+            let members = folder.members();
+            let found = members.iter().find(|m| m.device == *gone);
+            found.map(|m| m.access)
+        }
+        _ => None,
+    }
+}
+
+/// The relay's list as it is now less `gone`, written with no entry.
+fn drop_keys(relay: &Relay<'_>, gone: &[[u8; 32]]) -> Result<(), SyncError> {
+    let mut listed: AccessState = relay.get("access")?;
+    let before = listed.keys.len();
+    listed.keys.retain(|l| !gone.contains(&l.key));
+    if listed.keys.len() == before {
+        return Ok(());
+    }
+    let write = AccessWrite {
+        replaces: listed.version,
+        epoch: listed.epoch,
+        keys: listed.keys,
+    };
+    let commit = Commit {
+        entries: Vec::new(),
+        access: Some(write),
+    };
+    relay.tell("entries", &commit)
+}
+
+/// One `NewEpoch` signed by the kit, above every epoch there was. With `void_from` it is for
+/// whoever the log listed before that entry, and nothing from there up to it counts any more.
+pub(super) fn rotate(
+    state: &State,
+    relay: &Relay<'_>,
+    kit: &Keys,
+    void_from: Option<u64>,
+) -> Result<(), SyncError> {
+    let mut scan = super::pull::scan(state, relay, kit, void_from.unwrap_or(u64::MAX))?;
+    let (log, org) = (relay.log, kit.org);
+    let team = match log == org {
+        true => None,
+        false => super::pull::team(state, kit)?,
+    };
+    let device = match &scan.replay.roster {
+        Some(Roster::Team(team)) => kit.device_in_team(team),
+        Some(Roster::Folder(folder)) => kit.device_in_folder(folder),
+        None => None,
+    };
+    let mut writer = Writer {
+        state,
+        relay,
+        keys: kit,
+        kits: &[],
+        identity: kit.seed.identity(org.0),
+        device: device.ok_or(SyncError::Removed)?,
+        head: scan.head,
+        team,
+    };
+    let listed: AccessState = relay.get("access")?;
+    let epoch = listed.epoch.checked_add(1).ok_or(SyncError::Refused(400))?;
+    let entry = writer.new_epoch(&mut scan.replay, epoch, void_from)?;
+    let roster = scan.replay.roster.as_ref().ok_or(SyncError::Conflict)?;
+    let write = AccessWrite {
+        replaces: listed.version,
+        epoch,
+        keys: access(roster, &scan.taken, &[])?,
+    };
+    let commit = Commit {
+        entries: vec![entry],
+        access: Some(write),
+    };
+    // Kept by the pull after it, which reads it as everyone does.
+    relay.tell("entries", &commit)
+}
+
+/// The kit whose word `op` needs, if it was typed: the one `roster` lists now.
+fn kit_for(roster: &Roster, op: &Op, kits: &[&Keys]) -> Option<(brain_seal::Id, IdentityKey)> {
+    let (needs, id, access) = match (roster, op) {
+        (Roster::Team(team), Op::Team(op)) => {
+            (team.needs_kit(op), team.kit().id, team.kit().access)
+        }
+        (Roster::Folder(folder), Op::Folder(op)) => {
+            let members = folder.members();
+            let kit = members.iter().find(|m| m.right == Held::Recover)?;
+            (folder.needs_kit(op), kit.device, kit.access)
+        }
+        _ => return None,
+    };
+    let typed = |kit: &&&Keys| kit.access_key() == access;
+    let kit = kits.iter().find(typed).filter(|_| needs)?;
+    Some((id, kit.seed.identity(kit.org.0)))
 }
 
 /// How many removed keys a list carries, the newest. The relay takes 1600 rows, and an older one
@@ -371,7 +501,7 @@ impl Writer<'_> {
         if listed.epoch > MOST_EPOCH && listed.epoch - ours > MOST_EPOCHS_AHEAD {
             return Err(SyncError::Refused(400));
         }
-        let entry = self.new_epoch(replay, listed.epoch)?;
+        let entry = self.new_epoch(replay, listed.epoch, None)?;
         let seq = entry.seq;
         self.send(vec![entry], true, None)?;
         Ok(Some(seq))
@@ -389,28 +519,27 @@ impl Writer<'_> {
         let to = recipients(&op, replay.roster.as_ref(), self.team.as_ref())?;
         let clear =
             Clear::new(org.0, log.0, epoch, key, None, &to).map_err(|_| SyncError::Refused(400))?;
-        let entry = self.signed(epoch, key, op, clear);
+        let entry = self.signed(replay, epoch, key, op, clear);
         self.follow(replay, &entry, SyncError::Refused(403))?;
         Ok(entry)
     }
 
     /// The next entry of a commit, a `NewEpoch`. A save writes one too, and may not have read who
     /// the team let go, so the team log is read first.
-    fn new_epoch(&mut self, replay: &mut Replay<'_>, epoch: u32) -> Result<Entry, SyncError> {
+    fn new_epoch(
+        &mut self,
+        replay: &mut Replay<'_>,
+        epoch: u32,
+        void_from: Option<u64>,
+    ) -> Result<Entry, SyncError> {
         let ours = replay.epoch().ok_or(SyncError::Conflict)?;
         let old = replay.key(ours).ok_or(SyncError::Conflict)?;
         let new = EpochKey::random();
         let (org, log) = (self.keys.org, self.relay.log);
         let op = if log == org {
-            Op::Team(TeamOp::NewEpoch {
-                epoch,
-                void_from: None,
-            })
+            Op::Team(TeamOp::NewEpoch { epoch, void_from })
         } else {
-            Op::Folder(FolderOp::NewEpoch {
-                epoch,
-                void_from: None,
-            })
+            Op::Folder(FolderOp::NewEpoch { epoch, void_from })
         };
         if self.team.is_some() {
             let Relay {
@@ -426,16 +555,41 @@ impl Writer<'_> {
         let to = recipients(&op, replay.roster.as_ref(), self.team.as_ref())?;
         let clear = Clear::new(org.0, log.0, epoch, &new, Some((ours, old)), &to)
             .map_err(|_| SyncError::Conflict)?;
-        let entry = self.signed(epoch, &new, op, clear);
+        let entry = self.signed(replay, epoch, &new, op, clear);
         replay.began(epoch, new);
         self.follow(replay, &entry, SyncError::Conflict)?;
         Ok(entry)
     }
 
     /// A control entry at the end of the log, `op` signed by this computer and sealed by `key`.
-    fn signed(&self, epoch: u32, key: &EpochKey, op: Op, clear: Clear) -> Entry {
+    /// What needs the kit's word carries it where the log's kit was typed. The kit itself grants the
+    /// next one, which no folder is then too full for.
+    fn signed(
+        &self,
+        replay: &Replay<'_>,
+        epoch: u32,
+        key: &EpochKey,
+        op: Op,
+        clear: Clear,
+    ) -> Entry {
+        let kit = replay
+            .roster
+            .as_ref()
+            .and_then(|roster| kit_for(roster, &op, self.kits));
+        let grants_kit =
+            matches!(&op, Op::Folder(FolderOp::Grant { member }) if member.right == Held::Recover);
         self.entry(epoch, Vec::new(), |entry| {
-            let signed = SignedOp::new(op, self.device, &self.identity, &position(entry), &clear);
+            let at = position(entry);
+            let signed = match kit {
+                Some((id, kit)) if grants_kit => SignedOp::new(op, id, &kit, &at, &clear),
+                kit => {
+                    let mut signed = SignedOp::new(op, self.device, &self.identity, &at, &clear);
+                    if let Some((id, kit)) = kit {
+                        signed.approve(id, &kit, &at, &clear);
+                    }
+                    signed
+                }
+            };
             let plain = Sealed::Op(signed).to_bytes();
             Payload {
                 sealed: seal_payload(key, &entry.header_bytes(), &plain),
@@ -452,7 +606,7 @@ impl Writer<'_> {
         entry: &Entry,
         refused: SyncError,
     ) -> Result<(), SyncError> {
-        if !matches!(replay.step(entry), Step::Control) {
+        if !matches!(replay.step(entry), Step::Control | Step::Void { .. }) {
             return Err(refused);
         }
         self.head = Head {

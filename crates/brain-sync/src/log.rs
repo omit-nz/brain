@@ -189,14 +189,15 @@ pub(crate) fn team(state: &State, keys: &Keys) -> Result<Option<Team>, SyncError
 }
 
 /// Control operations on `log`, with the access list they leave, in one commit; see
-/// `push::control`. The log is pulled first by the caller.
+/// `push::control`. The log is pulled first by the caller. `kits` are the recovery kits typed, of
+/// which the one the log lists approves what needs it.
 pub(crate) fn commit_control(
     state: &State,
     transport: &dyn Transport,
     access: &Access,
     log: Id,
     keys: &Keys,
-    rotate: bool,
+    kits: &[&Keys],
     make: &Make<'_>,
 ) -> Result<(), SyncError> {
     let relay = Relay {
@@ -206,8 +207,30 @@ pub(crate) fn commit_control(
         log,
     };
     counted(state, log, || {
-        push::control(state, &relay, keys, rotate, make)
+        push::control(state, &relay, keys, kits, make)
     })
+}
+
+/// Where `log` leaves behind whoever holds `keys`: the first rotation they cannot follow that no
+/// later one makes up for. The whole log is read for it.
+pub(crate) fn lost(
+    state: &State,
+    relay: &Relay<'_>,
+    keys: &Keys,
+) -> Result<Option<u64>, SyncError> {
+    Ok(pull::scan(state, relay, keys, u64::MAX)?.lost)
+}
+
+/// The kit begins an epoch of `relay.log`, for whoever the log lists, or with `void_from` for
+/// whoever it listed before that entry, taking back every control entry from there on. The kit's
+/// holder commits it under `relay.access`.
+pub(crate) fn rotate(
+    state: &State,
+    relay: &Relay<'_>,
+    kit: &Keys,
+    void_from: Option<u64>,
+) -> Result<(), SyncError> {
+    push::rotate(state, relay, kit, void_from)
 }
 
 /// Posts a removed computer's sealed receipt to `log`. Not counted as a pass: a removed key has

@@ -13,7 +13,7 @@ use brain_sync::keys::{Access, Keys};
 use brain_sync::recovery;
 use brain_sync::remove::{Finding, Removal, audit, remove_device, remove_from_folder};
 use brain_sync::wipe::{receipt, wipe};
-use brain_sync::{State, Transport};
+use brain_sync::{State, SyncError, Transport};
 use brain_wire::{Id, RecoveryState};
 
 type Folders<'a> = &'a [(Id, PathBuf)];
@@ -103,7 +103,7 @@ fn removal_and_the_wipe_keep_their_signatures() {
 fn a_recovery_is_started_and_released() {
     let _ = recovery::start;
     let _ = recovery::release;
-    let _: fn(&dyn Transport, &Access) -> Result<RecoveryState> = recovery::status;
+    let _: fn(&dyn Transport, &Access, Id) -> Result<RecoveryState, SyncError> = recovery::status;
 }
 
 #[test]

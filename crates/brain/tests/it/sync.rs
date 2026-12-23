@@ -1304,6 +1304,143 @@ mod actions {
         }
     }
 
+    /// Runs `args` then answers its windows: `kits` in turn where a kit is asked for, `numbers`
+    /// where computers are picked, and yes to the rest. Gives the kit shown, if one was.
+    fn with_kits(b: &mut Box_, args: &[&str], kits: &[&str], numbers: &str) -> Option<String> {
+        ok(&b.run(args));
+        let child = b.answering();
+        let (mut shown, mut kits) = (None, kits.iter());
+        answered(b, child, |asked| match asked.kind.as_str() {
+            "show" => {
+                shown = Some(kit_groups(&asked.text));
+                "Done".into()
+            }
+            "type" if asked.text.contains("type groups") => {
+                let groups: &Vec<String> = shown.as_ref().unwrap();
+                let wanted = groups_asked(&asked.text).into_iter();
+                let back: Vec<_> = wanted.map(|n| groups[n - 1].clone()).collect();
+                back.join(" ")
+            }
+            "type" if asked.text.contains("numbers") => numbers.into(),
+            "type" => kits.next().expect("one kit too many was asked").to_string(),
+            _ => "Yes".into(),
+        });
+        shown.map(|groups| groups.join("-"))
+    }
+
+    /// A team made on a new computer through its windows, and its kit.
+    fn founded(relay: &Served) -> (Box_, String) {
+        let mut b = computer();
+        let (addr, ticket) = (relay.addr.clone(), ticket());
+        let kit = with_kits(&mut b, &["create"], &[&addr, &ticket], "0").unwrap();
+        (b, kit)
+    }
+
+    fn status(b: &Box_) -> String {
+        ok(&b.run(&["status"]))
+    }
+
+    #[test]
+    fn a_team_with_one_owner_is_told_to_add_a_second() {
+        let relay = served();
+        let (b, _) = founded(&relay);
+        let said = status(&b);
+        assert!(said.contains("Last team sync answer: the team is made"));
+        assert!(said.contains("The team: It has one owner"), "{said}");
+        let state = State::open(&b.db()).unwrap();
+        state.set_owners(2).unwrap();
+        assert!(!status(&b).contains("The team: It has one owner"));
+    }
+
+    #[test]
+    fn a_team_is_recovered_on_a_new_computer_and_its_owner_replaces_the_kit() {
+        let relay = served();
+        let (mut lost, kit) = founded(&relay);
+        let mut b = computer();
+        with_kits(&mut b, &["recover"], &[&kit], "");
+        assert!(
+            status(&b).contains("the recovery is started"),
+            "{}",
+            status(&b)
+        );
+        assert!(!b.db().exists() && !b.secrets.join("keys").exists());
+        with_kits(&mut b, &["recover"], &[&kit], "");
+        assert!(status(&b).contains("the recovery waits"), "{}", status(&b));
+
+        crate::sync_recovery::waits_out(&relay.relay);
+        let next = with_kits(&mut b, &["recover"], &[&kit], "1").unwrap();
+        assert_ne!(next, kit);
+        assert!(
+            status(&b).contains("the team is recovered"),
+            "{}",
+            status(&b)
+        );
+
+        // The lost computer changes nothing any more, whichever kit it has.
+        with_kits(&mut lost, &["recover"], &[&next], "0");
+        assert!(status(&lost).contains("did not work"), "{}", status(&lost));
+
+        // An owner's computer replaces the kit at once.
+        let third = with_kits(&mut b, &["recover"], &[&next], "0").unwrap();
+        let said = status(&b);
+        assert!(said.contains("the change is made everywhere"), "{said}");
+        with_kits(&mut b, &["recover"], &[&next], "0");
+        assert!(status(&b).contains("did not work"), "{}", status(&b));
+
+        // No kit is in a file, a reply or what `status` says.
+        for kit in [&kit, &next, &third] {
+            let plain = kit.replace('-', "");
+            for (path, bytes) in b.every_file().into_iter().chain(lost.every_file()) {
+                let text = String::from_utf8_lossy(&bytes);
+                assert!(!text.contains(kit.as_str()), "{path:?}");
+                assert!(!text.contains(&plain), "{path:?}");
+            }
+            assert!(!status(&b).contains(kit.as_str()));
+        }
+    }
+
+    #[test]
+    fn a_recovery_cut_short_is_finished_with_both_kits_typed_again() {
+        let relay = served();
+        let (_lost, kit) = founded(&relay);
+        let mut b = computer();
+        with_kits(&mut b, &["recover"], &[&kit], "");
+        crate::sync_recovery::waits_out(&relay.relay);
+        // The relay takes the new owners and then no commit.
+        relay.relay.next_commit.store(400, Ordering::SeqCst);
+        let next = with_kits(&mut b, &["recover"], &[&kit], "1").unwrap();
+        let said = status(&b);
+        assert!(
+            said.contains("A recovery begun here is unfinished"),
+            "{said}"
+        );
+        let shown = with_kits(&mut b, &["recover"], &[&kit, &next], "1");
+        assert!(shown.is_none(), "no third kit is made");
+        let said = status(&b);
+        assert!(said.contains("the team is recovered"), "{said}");
+        assert!(!said.contains("unfinished"), "{said}");
+    }
+
+    #[test]
+    fn a_recovery_that_waits_and_a_log_behind_are_in_the_status() {
+        let relay = counted();
+        let b = computer();
+        b.in_team(&relay.addr);
+        let state = State::open(&b.db()).unwrap();
+        let now = super::super::sync_log::now_ms();
+        state
+            .set_release_ms(Some(now + 5 * 3_600_000 - 60_000))
+            .unwrap();
+        state.set_waits_for_kit(ORG, true).unwrap();
+        let said = status(&b);
+        assert!(said.contains("in about 5 hours"), "{said}");
+        assert!(said.contains("Keep both kits until then"), "{said}");
+        state.set_release_ms(None).unwrap();
+        state.set_waits_for_kit(ORG, false).unwrap();
+        let said = status(&b);
+        assert!(!said.contains("recover"), "{said}");
+    }
+
     /// The groups a window asks for, as numbers from one.
     fn groups_asked(text: &str) -> Vec<usize> {
         let asked = text.split("groups").nth(1).unwrap();

@@ -10,6 +10,7 @@ use brain_wire::{
 
 use super::store::{self, State};
 use super::{Then, access, cut, room};
+use crate::recovery;
 use crate::route::Route;
 use crate::sql::{Result, Sql};
 
@@ -65,13 +66,16 @@ fn lowered(db: &dyn Sql, key: &[u8; 32]) -> Result<bool> {
     Ok(store::made(db)? && store::first(db, sql, &[store::blob(key)])?.is_some())
 }
 
-/// `keys` as the rows of a list.
-pub(crate) fn rows(keys: &TeamKeys) -> Vec<Listed> {
-    let row = |key: &[u8; 32], right| Listed {
+fn row(key: &[u8; 32], right: Right) -> Listed {
+    Listed {
         key: *key,
         right,
         not_after: None,
-    };
+    }
+}
+
+/// `keys` as the rows of a list.
+pub(crate) fn rows(keys: &TeamKeys) -> Vec<Listed> {
     let admins = keys.admins.iter().map(|key| row(key, Right::Admin));
     admins
         .chain([row(&keys.recovery, Right::Recover)])
@@ -133,14 +137,15 @@ pub(crate) fn hold(db: &dyn Sql, number: u64, version: u64) -> Result<()> {
 }
 
 /// `POST /owners`. The whole of what may change a guarded row that is there: signed by an `Admin`
-/// key that stays one, and by the kit the list has now. Taken at any access version and epoch, so
+/// key that stays one, and by the kit the list has now, or by a released kit alone. Taken at any access version and epoch, so
 /// a stolen computer that keeps writing cannot hold it off.
 pub fn post_owners(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Result<Then> {
     let (signed, right) = match access::admit(db, now_ms, req)? {
         Ok(admitted) => admitted,
         Err(refused) => return Ok(access::refuse(refused)),
     };
-    let state = store::state(db)?.filter(|_| right == Right::Admin);
+    let alone = right == Right::Recover && recovery::released(db, now_ms)?;
+    let state = store::state(db)?.filter(|_| right == Right::Admin || alone);
     let Some(state) = state else {
         return Ok(access::refuse(Refused::Unlisted));
     };
@@ -178,6 +183,10 @@ pub fn post_owners(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> R
     store::replace_access(db, now_ms, &with_rows(before.clone(), &keys))?;
     store::set_state(db, route.org, route.log, &next)?;
     hold(db, keys.number, 0)?;
+    // Released once, and the start of a kit no longer the team's counts for nothing.
+    if alone || !before.contains(&row(&keys.recovery, Right::Recover)) {
+        recovery::end(db)?;
+    }
     room::give(db, &keys.admins)?;
     cut::committed(db, now_ms, route, Some(&before))?;
     Ok(Then::Reply(brain_wire::Response {
@@ -203,9 +212,17 @@ fn judge(
     let kit = store::access_list(db)?
         .into_iter()
         .find(|listed| listed.right == Right::Recover);
-    let Some(kit) = kit.filter(|_| owners.admins.contains(signer)) else {
+    // A released kit names the computers it lets in, and stays the kit.
+    let may = |kit: &Listed| match kit.key == *signer {
+        true => owners.recovery == *signer,
+        false => owners.admins.contains(signer),
+    };
+    let Some(kit) = kit.filter(may) else {
         return Ok(Err(Refused::Unlisted));
     };
+    if owners.admins.is_empty() {
+        return Ok(Err(Refused::Malformed));
+    }
     if let Err(refused) = owners.verify(&kit.key, route.org) {
         return Ok(Err(refused));
     }

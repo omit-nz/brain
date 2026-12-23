@@ -458,7 +458,7 @@ impl Approving {
             name,
             device: reveal.device.clone(),
         };
-        request.commit(transport, state, keys, keys.org, false, &|_| {
+        request.commit(transport, state, keys, keys.org, &|_| {
             let change = Op::Team(TeamOp::Change(add.clone()));
             Ok(vec![change])
         })?;
@@ -476,14 +476,13 @@ fn control(
     access: &Access,
     keys: &Keys,
     log: Id,
-    rotate: bool,
     make: &Make<'_>,
 ) -> Result<(), SyncError> {
     let mut tries = 0;
     loop {
         // A folder's files are not taken as applied here: the folder's own pass does that.
         let done = pull(state, transport, access, log, keys)
-            .and_then(|_| commit_control(state, transport, access, log, keys, rotate, make));
+            .and_then(|_| commit_control(state, transport, access, log, keys, &[], make));
         tries += 1;
         match done {
             Err(SyncError::Conflict) if tries < TRIES => {}
@@ -589,10 +588,9 @@ impl Request {
         state: &State,
         keys: &Keys,
         log: Id,
-        rotate: bool,
         make: &Make<'_>,
     ) -> Result<(), JoinError> {
-        control(transport, state, &self.access, keys, log, rotate, make).map_err(refused)
+        control(transport, state, &self.access, keys, log, make).map_err(refused)
     }
 
     /// A grant in each folder held here that lists another computer of `person`, with the rights
@@ -638,7 +636,7 @@ impl Request {
             };
             // `Removed` says the person has no computer in this folder, and 403 that this one
             // may not write its members: either way there is nothing to grant from here.
-            match control(transport, state, &self.access, keys, log, false, &make) {
+            match control(transport, state, &self.access, keys, log, &make) {
                 Ok(()) | Err(SyncError::Removed | SyncError::Refused(403)) => {}
                 Err(_) => {
                     return Err(JoinError::Refused(
@@ -707,7 +705,7 @@ impl Request {
         device: &Device,
     ) -> Result<(), JoinError> {
         let remove = TeamOp::Change(Proposable::RemoveDevice { device: device.id });
-        self.commit(transport, state, keys, keys.org, true, &|_| {
+        self.commit(transport, state, keys, keys.org, &|_| {
             Ok(vec![Op::Team(remove.clone())])
         })
     }
@@ -735,7 +733,7 @@ impl Request {
         match proved {
             Ok(()) => {
                 let confirm = TeamOp::Confirm { device: device.id };
-                self.commit(transport, state, keys, keys.org, false, &|_| {
+                self.commit(transport, state, keys, keys.org, &|_| {
                     Ok(vec![Op::Team(confirm.clone())])
                 })
             }

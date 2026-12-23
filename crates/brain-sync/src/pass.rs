@@ -12,12 +12,16 @@ use sha2::{Digest, Sha256};
 
 use crate::folder::{Arrived, Here, apply, local_changes};
 use crate::log::{self, Local, SyncError, pull, push};
+use crate::recovery::note;
 use crate::team::{Party, owner_pass};
 use crate::threads::{Passes, Unsent, Work};
 use crate::{Access, FolderError, Keys, Offline, State, Transport};
 
 /// How many times a folder is pulled and pushed again after the log moved on under it.
 const TRIES: u32 = 5;
+
+/// What every member is told while a recovery waits.
+pub const RECOVERY_WAITS: &str = "someone started recovering this team with its recovery kit. If no owner did, an owner replaces the kit now, which ends it";
 
 /// One computer's passes.
 pub struct SyncPass<T> {
@@ -75,7 +79,7 @@ impl<T: Transport> SyncPass<T> {
             return Ok(true);
         }
         let state = State::open(&self.db)?;
-        if state.is_off()? {
+        if state.is_off()? || state.recovering()? {
             return Ok(true);
         }
         let mut done = true;
@@ -84,6 +88,7 @@ impl<T: Transport> SyncPass<T> {
             // With the team log unread there is nothing to bring the folders in step with.
             if done {
                 done = self.told(relay, None, self.owners(&state, relay));
+                done &= self.told(relay, None, self.waits(&state, relay));
             }
         }
         let folders = state.folders()?;
@@ -133,15 +138,28 @@ impl<T: Transport> SyncPass<T> {
         Ok(())
     }
 
-    /// Brings each folder's members in step with the team log, on an owner's computer.
-    fn owners(&self, state: &State, relay: &Until<'_, T>) -> Result<()> {
-        let party = Party {
+    fn party<'a>(&'a self, state: &'a State, relay: &'a Until<'_, T>) -> Party<'a> {
+        Party {
             transport: relay,
             state,
             access: &self.access,
             keys: &self.keys,
-        };
-        owner_pass(&party).context("bringing a shared folder's members in step")
+        }
+    }
+
+    /// Brings each folder's members in step with the team log, on an owner's computer.
+    fn owners(&self, state: &State, relay: &Until<'_, T>) -> Result<()> {
+        owner_pass(&self.party(state, relay)).context("bringing a shared folder's members in step")
+    }
+
+    /// Says that someone recovers the team with its kit, once for each time one is started.
+    fn waits(&self, state: &State, relay: &Until<'_, T>) -> Result<()> {
+        let before = state.release_ms()?;
+        note(&self.party(state, relay)).context("asking whether a recovery waits")?;
+        if state.release_ms()?.is_some_and(|now| before != Some(now)) {
+            (self.say)(RECOVERY_WAITS);
+        }
+        Ok(())
     }
 
     fn learn(&self, state: &State, relay: &Until<'_, T>, log: Id) -> Result<()> {

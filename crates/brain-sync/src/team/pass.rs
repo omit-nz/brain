@@ -7,6 +7,7 @@ use brain_seal::{Device, Folder, FolderOp, Held, MOST_LISTED, Member, Op, Role, 
 use brain_wire::{AccessState, Id};
 
 use super::{Party, folder_of, member, owner_computer, read_team, store};
+use crate::keys::Keys;
 use crate::log::{self, Relay, Roster, SyncError};
 
 /// How many times one log's pass pulls again after the relay says it moved on.
@@ -15,13 +16,6 @@ const MOST_CONFLICTS: u32 = 5;
 /// The most computers one commit grants a folder to. Each takes about 8 KB of the 2 MB the relay
 /// takes at once.
 const MOST_GRANTED: usize = 100;
-
-/// One commit the owner pass makes to a folder.
-struct Plan {
-    ops: Vec<Op>,
-    /// A removal, which rotates the folder's key in the same commit.
-    rotate: bool,
-}
 
 fn is_listed(m: &Member) -> bool {
     !matches!(m.right, Held::Removed { .. })
@@ -33,26 +27,59 @@ fn grant(device: &Device, right: Held) -> Op {
     })
 }
 
-/// The next commit `folder` needs to match `team`, or none. Every computer the team let go is
-/// revoked first, all in one commit; no key goes to any of them before that, as `log::recipients`
-/// holds. Then each owner computer is an admin, and each member's computer never listed is granted
-/// where another of that person's is listed. A computer revoked from the folder alone stays out.
-/// What takes the kit's approval, the team's new kit and an admin's right among it, is left to the
-/// one who types it.
-fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
+/// What `folder` must lose to match `team`: every computer the team let go, the `Admin` of whoever
+/// is no longer an owner, and a kit that was replaced, which goes when the next is granted.
+fn losses(team: &Team, folder: &Folder) -> Vec<FolderOp> {
     let members = folder.members();
-    let held = |id| members.iter().find(|m| m.device == id);
-    // The kit goes when the next is granted.
-    let ops: Vec<_> = members
+    let people = team.people();
+    let computers = team.computers();
+    let lowered = |m: &Member| {
+        let computer = computers.iter().find(|c| c.device.id == m.device)?;
+        let person = people.iter().find(|p| p.id == computer.person)?;
+        (m.right == Held::Admin && person.role == Role::Member).then_some(&computer.device)
+    };
+    let mut ops: Vec<_> = members
         .iter()
         .filter(|m| is_listed(m) && m.right != Held::Recover)
-        .filter(|m| log::let_go(team, m.device))
-        .map(|m| FolderOp::Revoke { device: m.device })
-        .filter(|revoke| !folder.needs_kit(revoke))
+        .filter_map(|m| match log::let_go(team, m.device) {
+            true => Some(FolderOp::Revoke { device: m.device }),
+            false => lowered(m).map(|device| FolderOp::Grant {
+                member: member(device, Held::Write),
+            }),
+        })
+        .collect();
+    let kit = members.iter().find(|m| m.right == Held::Recover);
+    if kit.is_some_and(|kit| log::let_go(team, kit.device)) {
+        ops.push(FolderOp::Grant {
+            member: member(team.kit(), Held::Recover),
+        });
+    }
+    ops
+}
+
+/// Whether `folder` is behind `team` in what only the recovery kit's holder can bring to it.
+pub(crate) fn waits_for_kit(team: &Team, folder: &Folder) -> bool {
+    let losses = losses(team, folder);
+    losses.iter().any(|op| folder.needs_kit(op))
+}
+
+/// The next commit `folder` needs to match `team`, or none. What it must lose goes first, all in
+/// one commit, and no key goes to anyone let go before that, as `log::recipients` holds. Then each
+/// owner computer is an admin, and each member's computer never listed is granted where another of
+/// that person's is listed. A computer revoked from the folder alone stays out. What takes the
+/// kit's approval is left to the one who types it, unless the folder's kit is among `kits`.
+fn plan(team: &Team, folder: &Folder, kits: &[&Keys]) -> Option<Vec<Op>> {
+    let members = folder.members();
+    let held = |id| members.iter().find(|m| m.device == id);
+    let kit = members.iter().find(|m| m.right == Held::Recover);
+    let typed = kit.is_some_and(|kit| kits.iter().any(|k| k.access_key() == kit.access));
+    let ops: Vec<_> = losses(team, folder)
+        .into_iter()
+        .filter(|op| typed || !folder.needs_kit(op))
         .map(Op::Folder)
         .collect();
     if !ops.is_empty() {
-        return Some(Plan { ops, rotate: true });
+        return Some(ops);
     }
     let people = team.people();
     let role = |person| people.iter().find(|p| p.id == person).map(|p| p.role);
@@ -86,16 +113,13 @@ fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
     // One past what a folder lists is refused alone, and holds back none before it.
     let listed = members.iter().filter(|m| is_listed(m)).count();
     grants.truncate(MOST_LISTED.saturating_sub(listed).clamp(1, MOST_GRANTED));
-    (!grants.is_empty()).then_some(Plan {
-        ops: grants,
-        rotate: false,
-    })
+    (!grants.is_empty()).then_some(grants)
 }
 
 /// Makes each commit `log` needs, at most five times over a log that moved on.
 /// The folder's control entries are pulled before the team log, so that the team a plan is made
 /// from is no older than what the folder says.
-pub(crate) fn folder_pass(p: &Party<'_>, log: Id) -> Result<(), SyncError> {
+pub(crate) fn folder_pass(p: &Party<'_>, log: Id, kits: &[&Keys]) -> Result<(), SyncError> {
     let mut conflicts = 0;
     loop {
         let pull = || log::pull_control(p.state, p.transport, p.access, log, p.keys);
@@ -115,28 +139,17 @@ pub(crate) fn folder_pass(p: &Party<'_>, log: Id) -> Result<(), SyncError> {
         if !admin {
             return Ok(());
         }
-        let Some(wanted) = plan(&team, &folder) else {
+        if plan(&team, &folder, kits).is_none() {
             return finish_rotation(p, log, folder.epoch());
-        };
+        }
         // The change is made again on the state the commit is chained onto, which may be newer.
         let make = |roster: &Roster| {
             let Roster::Folder(folder) = roster else {
                 return Err(SyncError::Conflict);
             };
-            match plan(&team, folder) {
-                Some(plan) if plan.rotate == wanted.rotate => Ok(plan.ops),
-                _ => Err(SyncError::Conflict),
-            }
+            plan(&team, folder, kits).ok_or(SyncError::Conflict)
         };
-        let done = log::commit_control(
-            p.state,
-            p.transport,
-            p.access,
-            log,
-            p.keys,
-            wanted.rotate,
-            &make,
-        );
+        let done = log::commit_control(p.state, p.transport, p.access, log, p.keys, kits, &make);
         match done {
             Ok(_) => {}
             Err(SyncError::Conflict) if conflicts < MOST_CONFLICTS => conflicts += 1,
@@ -164,7 +177,7 @@ fn finish_rotation(p: &Party<'_>, log: Id, epoch: u32) -> Result<(), SyncError> 
         written.set(true);
         Err(SyncError::Conflict)
     };
-    let done = log::commit_control(p.state, p.transport, p.access, log, p.keys, false, &nothing);
+    let done = log::commit_control(p.state, p.transport, p.access, log, p.keys, &[], &nothing);
     match done {
         Err(SyncError::Conflict) if written.get() => Ok(()),
         done => done,
@@ -173,8 +186,9 @@ fn finish_rotation(p: &Party<'_>, log: Id, epoch: u32) -> Result<(), SyncError> 
 
 /// Brings every folder log this owner computer can write in step with the team log: revokes a
 /// computer the team removed, rotating that folder, grants a computer that is missing, makes each
-/// owner's an admin, all but what takes the kit's approval. A member's computer does nothing. One
-/// folder that fails does not stop the others: the first error is returned once all are done.
+/// owner's an admin, all but what takes the kit's approval: a folder that waits for it is noted for
+/// `status`. A member's computer does nothing. One folder that fails does not stop the others: the
+/// first error is returned once all are done.
 pub fn owner_pass(p: &Party<'_>) -> Result<(), SyncError> {
     let team = read_team(p)?;
     if owner_computer(&team, p.keys).is_none() {
@@ -185,12 +199,22 @@ pub fn owner_pass(p: &Party<'_>) -> Result<(), SyncError> {
         if log == p.keys.org || p.state.stopped(log).map_err(store)?.is_some() {
             continue;
         }
-        match folder_pass(p, log) {
-            Ok(()) | Err(SyncError::Removed) => {}
+        match folder_pass(p, log, &[]) {
+            Ok(()) => drop(note_waiting(p, log)?),
+            Err(SyncError::Removed) => {}
             Err(error) => {
                 first.get_or_insert(error);
             }
         }
     }
     first.map_or(Ok(()), Err)
+}
+
+/// Notes for `status` whether `log` waits for the kit, as the logs held here say, and says so.
+pub(crate) fn note_waiting(p: &Party<'_>, log: Id) -> Result<bool, SyncError> {
+    let team = log::team(p.state, p.keys)?.ok_or(SyncError::Conflict)?;
+    let folder = folder_of(p.state, p.keys, Some(&team), log);
+    let waits = folder.is_some_and(|folder| waits_for_kit(&team, &folder));
+    p.state.set_waits_for_kit(log, waits).map_err(store)?;
+    Ok(waits)
 }

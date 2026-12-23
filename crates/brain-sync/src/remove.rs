@@ -8,6 +8,7 @@ use brain_seal::{Folder, FolderOp, Held, Op, Proposable, Role, Team, TeamOp};
 use brain_wire::Id;
 
 use crate::keys::{Access, Keys};
+use crate::kit::role;
 use crate::log::{self, Roster, SyncError};
 use crate::state::State;
 use crate::team::{Party, folder_of, folder_pass, owner_computer, read_team};
@@ -42,8 +43,8 @@ pub enum Finding {
 /// each in one commit: a `Revoke`, a `NewEpoch` and the list. A log that did not answer is
 /// `waiting`; the removal is done only when none is.
 ///
-/// Removing an owner's confirmed computer takes the recovery kit (the plan's section Owner
-/// rules), which is not asked for yet: it is refused here, and nothing is sent.
+/// Removing an owner's confirmed computer takes the recovery kit, through `kit::change`: it is
+/// refused here, and nothing is sent.
 pub fn remove_device(
     state: &State,
     transport: &dyn Transport,
@@ -81,7 +82,7 @@ pub fn remove_device(
         waiting: Vec::new(),
     };
     // Asked again of a removal already in the log, this finishes a rotation cut short.
-    let team_log = commit(&p, keys.org, &|roster| match roster {
+    let team_log = commit(&p, keys.org, &[], &|roster| match roster {
         Roster::Team(team) if team.computers().iter().any(|c| c.device.id == device.0) => {
             vec![Op::Team(TeamOp::Change(Proposable::RemoveDevice {
                 device: device.0,
@@ -96,7 +97,7 @@ pub fn remove_device(
     removal.done.push(keys.org);
     let team = log::team(state, keys)?;
     for folder in state.logs()?.into_iter().filter(|log| *log != keys.org) {
-        let passed = folder_pass(&p, folder).is_ok();
+        let passed = folder_pass(&p, folder, &[]).is_ok();
         let gone = folder_of(state, keys, team.as_ref(), folder)
             .is_some_and(|roster| listed(&roster, &[device.0]).is_empty());
         match passed && gone {
@@ -146,7 +147,7 @@ pub fn remove_from_folder(
                 .map(|r| r.device),
         )
         .collect();
-    let answered = commit(&p, folder, &|roster| match roster {
+    let answered = commit(&p, folder, &[], &|roster| match roster {
         Roster::Folder(folder) => listed(folder, &theirs)
             .into_iter()
             .map(|device| Op::Folder(FolderOp::Revoke { device }))
@@ -199,13 +200,6 @@ pub fn audit(team: &Team, folders: &[Folder]) -> Vec<Finding> {
     found
 }
 
-fn role(team: &Team, person: brain_seal::Id) -> Option<Role> {
-    team.people()
-        .into_iter()
-        .find(|p| p.id == person)
-        .map(|p| p.role)
-}
-
 /// Those of `devices` that `folder` still lists.
 fn listed(folder: &Folder, devices: &[brain_seal::Id]) -> Vec<brain_seal::Id> {
     let listed = |m: &brain_seal::Member| !matches!(m.right, Held::Removed { .. });
@@ -217,9 +211,14 @@ fn listed(folder: &Folder, devices: &[brain_seal::Id]) -> Vec<brain_seal::Id> {
 }
 
 /// Commits the operations `wanted` names of the log as it stands, all at once and with one
-/// rotation, and asks again while the log moves on under it. True when the log answered:
-/// committed, or nothing left to commit.
-fn commit(p: &Party<'_>, log: Id, wanted: &dyn Fn(&Roster) -> Vec<Op>) -> bool {
+/// rotation, and asks again while the log moves on under it. `kits` approve what needs one of
+/// them. True when the log answered: committed, or nothing left to commit.
+pub(crate) fn commit(
+    p: &Party<'_>,
+    log: Id,
+    kits: &[&Keys],
+    wanted: &dyn Fn(&Roster) -> Vec<Op>,
+) -> bool {
     for _ in 0..=TRIES {
         if log::pull_control(p.state, p.transport, p.access, log, p.keys).is_err() {
             return false;
@@ -233,7 +232,7 @@ fn commit(p: &Party<'_>, log: Id, wanted: &dyn Fn(&Roster) -> Vec<Op>) -> bool {
                 false => Ok(ops),
             }
         };
-        match log::commit_control(p.state, p.transport, p.access, log, p.keys, true, &make) {
+        match log::commit_control(p.state, p.transport, p.access, log, p.keys, kits, &make) {
             Ok(()) => return true,
             Err(SyncError::Conflict) if none_left.get() => return true,
             Err(SyncError::Conflict) => {}

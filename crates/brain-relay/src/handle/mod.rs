@@ -101,11 +101,7 @@ pub fn handle(
         | What::PostWelcome(_)
         | What::PostDone(_)
         | What::PostRefuse(_) => crate::join::serve(db, now_ms, route.what, req),
-        // Nothing is taken on these yet.
-        _ => Ok(match access::signed(db, now_ms, req)? {
-            Ok(_) => access::refuse(Refused::Unlisted),
-            Err(refused) => access::refuse(refused),
-        }),
+        What::PostRecovery | What::GetRecovery => crate::recovery::serve(db, now_ms, route, req),
     }?;
     // The relay's own record that a removed computer was turned away, whatever its software says.
     if let Then::Reply(Response { status: 403, .. }) = &then

@@ -75,7 +75,14 @@ fn a_removed_key_reads_up_to_its_last_entry_and_no_further() {
 }
 
 #[test]
-fn a_recover_key_reads_nothing() {
+fn a_recover_key_reads_only_the_team_log() {
+    let team = Log::new(ORG);
+    team.make(1, &[listed(3, Right::Recover)]);
+    assert_eq!(seqs(&page(&team, 3, 0)), [1]);
+    for (what, tail) in [(What::GetAccess, "/access"), (What::GetRemoved, "/removed")] {
+        let then = team.call(3, what, Method::Get, tail, Vec::new());
+        assert_eq!(status(&then), 403);
+    }
     let log = Log::new(FOLDER);
     log.make(1, &[listed(3, Right::Recover)]);
     let mut r2 = MemoryBlobs::default();

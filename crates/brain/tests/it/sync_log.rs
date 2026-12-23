@@ -47,7 +47,7 @@ pub(crate) struct Relay {
     /// Answered to the next request instead of the relay.
     pub(crate) next: AtomicU16,
     /// Answered to the next commit instead of the relay.
-    next_commit: AtomicU16,
+    pub(crate) next_commit: AtomicU16,
     /// A POST with a longer body is answered 413; 0 for none.
     pub(crate) most_bytes: AtomicUsize,
     /// The epoch `GET /access` claims in place of the log's; 0 for none.

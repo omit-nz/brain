@@ -109,20 +109,25 @@ impl Keys {
         })
     }
 
+    /// The key requests are signed with, which every roster lists.
+    pub fn access_key(&self) -> [u8; 32] {
+        self.seed.access(self.org.0).verifying_key().to_bytes()
+    }
+
     /// The id this computer has in a roster, found by its access key and never stored, so there
     /// is no copy to go stale. Every roster lists the access key of each computer it names.
     pub fn device_among(
         &self,
         listed: impl IntoIterator<Item = (brain_seal::Id, [u8; 32])>,
     ) -> Option<brain_seal::Id> {
-        let mine = self.seed.access(self.org.0).verifying_key().to_bytes();
+        let mine = self.access_key();
         listed
             .into_iter()
             .find_map(|(device, access)| (access == mine).then_some(device))
     }
 
     /// This computer's id in a team: its computers, and the ones it removed, since a removed
-    /// computer still signs its receipt.
+    /// computer still signs its receipt. The kit's own, where these are the kit's keys.
     pub fn device_in_team(&self, team: &Team) -> Option<brain_seal::Id> {
         let computers = team.computers();
         let removed = team.removed();
@@ -130,6 +135,7 @@ impl Keys {
             computers
                 .iter()
                 .map(|c| (c.device.id, c.device.access))
+                .chain([(team.kit().id, team.kit().access)])
                 .chain(removed.iter().map(|r| (r.device, r.access))),
         )
     }

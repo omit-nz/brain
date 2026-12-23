@@ -58,6 +58,64 @@ pub(super) fn team(state: &State, keys: &Keys) -> Result<Option<brain_seal::Team
     })
 }
 
+/// A log read whole, up to an entry, and judged with whatever keys it gives.
+pub(super) struct Scan {
+    /// Its state after the last entry before the bound.
+    pub replay: Replay<'static>,
+    /// The control entries the state took.
+    pub taken: Vec<Entry>,
+    /// The head of the whole log.
+    pub head: Head,
+    /// The first rotation past the last epoch reached, which these keys cannot follow.
+    pub lost: Option<u64>,
+}
+
+/// Reads `relay.log` from its first entry and judges every entry before `until`, writing nothing.
+pub(super) fn scan(
+    state: &State,
+    relay: &Relay<'_>,
+    keys: &Keys,
+    until: u64,
+) -> Result<Scan, SyncError> {
+    let mut found = LogKeys::new(&keys.seed, keys.org.0);
+    let mut pages = Pages::new(relay, 0, state.high_water(relay.log).map_err(store)?);
+    while let Some(page) = pages.next()? {
+        gather(&mut found, page.iter().filter(|entry| entry.seq < until));
+    }
+    let head = pages.head().ok_or(SyncError::Conflict)?;
+    found.settle(relay.log.0);
+    let team = match relay.log == keys.org {
+        true => None,
+        false => Some(team(state, keys)?.ok_or(SyncError::Conflict)?),
+    };
+    let anchor = match &team {
+        Some(team) => Anchor::Team(team),
+        None => Anchor::Pinned(keys.genesis),
+    };
+    let mut replay = Replay::new(found, anchor);
+    let (mut taken, mut lost) = (Vec::new(), Vec::new());
+    let mut pages = Pages::again(relay, 0, head);
+    while let Some(page) = pages.next()? {
+        for entry in page.into_iter().filter(|entry| entry.seq < until) {
+            match replay.step(&entry) {
+                Step::Control | Step::Void { .. } => taken.push(entry),
+                Step::Lost(_) => lost.push((entry.seq, entry.epoch)),
+                Step::Newer => return Err(SyncError::Outdated),
+                Step::Held => return Err(SyncError::Conflict),
+                Step::Changes(_) | Step::Skip(_) => {}
+            }
+        }
+    }
+    let reached = replay.epoch().ok_or(SyncError::Removed)?;
+    let past = lost.iter().find(|(_, epoch)| *epoch > reached);
+    Ok(Scan {
+        lost: past.map(|(seq, _)| *seq),
+        replay: replay.judged(),
+        taken,
+        head,
+    })
+}
+
 /// Which epochs this computer had a key of when it read a log before.
 type Had = HashSet<u32>;
 

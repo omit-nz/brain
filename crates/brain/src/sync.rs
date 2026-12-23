@@ -43,14 +43,11 @@ pub enum Action {
     Status,
     /// Removes a person from a folder, or a computer from the team (Task 14).
     Remove,
-    /// Adds a second owner (Task 16).
+    /// Makes a member an owner.
     SecondOwner,
-    /// The second yes to a change another owner proposed (Task 16).
-    ApproveChange,
+    /// Uses the recovery kit: to win a team back on a new computer, or on an owner's to replace the
+    /// kit, take an owner's lost computer out, or finish either.
     Recover,
-    Veto,
-    /// Takes back a change this owner proposed (Task 16).
-    WithdrawChange,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -66,6 +63,9 @@ pub struct TeamSync {
 pub const ASKED: &str = "brain is asking in a window on this person's screen, and nothing is sent until they say yes there.";
 /// The same where no window can open, or no daemon runs to open it.
 pub const AT_A_TERMINAL: &str = "nothing is sent until this person says yes: ask them to run `brain sync answer` in a terminal, which asks them there.";
+
+/// Said while a team has one owner.
+pub const ONE_OWNER: &str = "It has one owner: if that person's computer is lost, winning the team back takes 72 hours, so add a second owner";
 
 /// Does what `args` asks, and says what happened.
 pub fn team_sync(dirs: &Dirs, args: &TeamSync) -> Result<String> {
@@ -109,12 +109,12 @@ pub fn team_sync(dirs: &Dirs, args: &TeamSync) -> Result<String> {
                 folder: typed.trim_matches('/').to_string(),
             }
         }
-        Action::Remove
-        | Action::SecondOwner
-        | Action::ApproveChange
-        | Action::Recover
-        | Action::Veto
-        | Action::WithdrawChange => bail!("this team sync action is not built yet"),
+        Action::SecondOwner => {
+            ensure!(db(dirs).try_exists()?, "this computer is in no team");
+            Request::SecondOwner
+        }
+        Action::Recover => Request::Recover,
+        Action::Remove => bail!("this team sync action is not built yet"),
     };
     sync_asks::check(&request)?;
     sync_asks::leave(dirs, &request)?;
@@ -146,6 +146,7 @@ pub fn status_lines(dirs: &Dirs) -> Result<Vec<String>> {
         if lines.is_empty() {
             lines.push("In a team, with no folder synced yet.".into());
         }
+        lines.extend(team_lines(&state)?);
     }
     for (_, request) in sync_asks::waiting(dirs)? {
         lines.push(format!(
@@ -155,6 +156,39 @@ pub fn status_lines(dirs: &Dirs) -> Result<Vec<String>> {
     }
     if let Some(said) = sync_asks::last_result(dirs) {
         lines.push(format!("Last team sync answer: {said}."));
+    }
+    Ok(lines)
+}
+
+/// What `status` says of the team itself, as the last pass read it.
+fn team_lines(state: &State) -> Result<Vec<String>> {
+    let mut lines = Vec::new();
+    if state.owners()? == Some(1) {
+        lines.push(format!("The team: {ONE_OWNER}."));
+    }
+    if let Some(release_ms) = state.release_ms()? {
+        lines.push(format!(
+            "Someone is recovering this team with its recovery kit, which {}. If no owner did, an \
+             owner ends it now with the recover action.",
+            crate::sync_kit::waits(release_ms)
+        ));
+    }
+    if state.recovering()? {
+        lines.push(
+            "A recovery begun here is unfinished: the recover action finishes it, with both \
+             recovery kits."
+                .into(),
+        );
+    }
+    for log in state.waiting_for_kit()? {
+        let what = match state.folder(log)? {
+            Some(path) => format!("The folder {:?}", path.display().to_string()),
+            None => "Part of the team".into(),
+        };
+        lines.push(format!(
+            "{what} waits for a change that takes the recovery kit: the recover action finishes \
+             it. Keep both kits until then."
+        ));
     }
     Ok(lines)
 }
@@ -389,10 +423,10 @@ mod frozen {
     #[test]
     fn team_sync_takes_an_action_and_names_no_code() {
         let args: TeamSync = serde_json::from_str(
-            r#"{"action":"approve_change","folder":"clients","people":["Dana"]}"#,
+            r#"{"action":"second_owner","folder":"clients","people":["Dana"]}"#,
         )
         .unwrap();
-        assert_eq!(args.action, Action::ApproveChange);
+        assert_eq!(args.action, Action::SecondOwner);
         assert_eq!(args.people.as_deref(), Some(&["Dana".to_string()][..]));
         let _: fn(&Dirs, &TeamSync) -> Result<String> = team_sync;
         let _: fn(&Dirs) -> Result<Vec<String>> = status_lines;

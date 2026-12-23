@@ -224,7 +224,8 @@ struct Setup {
 
 /// None for a computer in no team, or with sync off.
 fn read(dirs: &Dirs, vault: &Path) -> Result<Option<(Stamp, Setup)>> {
-    if State::open(&dirs.data.join(files::SYNC))?.is_off()? {
+    let state = State::open(&dirs.data.join(files::SYNC))?;
+    if state.is_off()? || state.recovering()? {
         return Ok(None);
     }
     let net = Net::of(dirs);
@@ -232,7 +233,6 @@ fn read(dirs: &Dirs, vault: &Path) -> Result<Option<(Stamp, Setup)>> {
         return Ok(None);
     };
     let ticket = net.access(&keys)?.ticket;
-    let state = State::open(&dirs.data.join(files::SYNC))?;
     let (folders, resets) = (state.folders()?, state.resets()?);
     let store = Store::open(&dirs.data)?;
     let id = store

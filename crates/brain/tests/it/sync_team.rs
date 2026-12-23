@@ -10,6 +10,7 @@ use brain_seal::{
     Payload, Position, Proposable, Role, Sealed, SignedOp, Team, TeamOp, WrapPublic, log_keys,
     open_payload, seal_payload,
 };
+use brain_sync::kit::{Change, change};
 use brain_sync::remove::remove_from_folder;
 use brain_sync::team::{self, Party};
 use brain_sync::{Offline, State, SyncError, Transport, pull, push};
@@ -19,11 +20,12 @@ use brain_wire::{
 use ed25519_dalek::SigningKey;
 
 use crate::sync_log::{Computer, ORG, Relay, World, commit, get, now_ms, opened, put, raise_alone};
+use crate::sync_recovery::typed;
 
-const BEA: [u8; 16] = [5; 16];
+pub(crate) const BEA: [u8; 16] = [5; 16];
 const CY: [u8; 16] = [8; 16];
 
-fn party<'a>(world: &'a World, by: &'a Computer) -> Party<'a> {
+pub(crate) fn party<'a>(world: &'a World, by: &'a Computer) -> Party<'a> {
     party_on(&world.relay, by)
 }
 
@@ -36,7 +38,7 @@ fn party_on<'a>(relay: &'a Relay, by: &'a Computer) -> Party<'a> {
     }
 }
 
-fn ticket(org: Id) -> String {
+pub(crate) fn ticket(org: Id) -> String {
     let ticket = Ticket {
         org,
         not_after_ms: now_ms() + 86_400_000,
@@ -44,7 +46,7 @@ fn ticket(org: Id) -> String {
     ticket.sign(&SigningKey::from_bytes(&[4; 32]))
 }
 
-fn position(entry: &Entry) -> Position {
+pub(crate) fn position(entry: &Entry) -> Position {
     Position {
         org: entry.org.0,
         log: entry.log.0,
@@ -55,7 +57,7 @@ fn position(entry: &Entry) -> Position {
 }
 
 /// The team as the whole log the relay holds says it is, read with the first computer's key.
-fn team(world: &World) -> Team {
+pub(crate) fn team(world: &World) -> Team {
     let page: Page = get(&world.relay, &world.first, ORG, "entries?after=0");
     let read: Vec<(Vec<u8>, Payload)> = page
         .entries
@@ -95,7 +97,7 @@ fn team(world: &World) -> Team {
 
 /// Writes one team operation as the first computer, with the kit's approval where it takes one, and
 /// the access list it leaves.
-fn by_hand(world: &World, op: TeamOp, wraps: &[Device]) {
+pub(crate) fn by_hand(world: &World, op: TeamOp, wraps: &[Device]) {
     let by = &world.first;
     let page: Page = get(&world.relay, by, ORG, "entries?after=0");
     let before = page.entries.last().unwrap();
@@ -135,14 +137,14 @@ fn by_hand(world: &World, op: TeamOp, wraps: &[Device]) {
 }
 
 /// A computer of the team other than the first two, with the world's genesis.
-fn teammate(world: &World, n: u8) -> Computer {
+pub(crate) fn teammate(world: &World, n: u8) -> Computer {
     let mut computer = Computer::new(n);
     computer.keys.genesis = world.first.keys.genesis;
     computer
 }
 
 /// Adds `computer` to the team for `person`, confirmed.
-fn add(world: &World, person: [u8; 16], name: &str, computer: &Computer) {
+pub(crate) fn add(world: &World, person: [u8; 16], name: &str, computer: &Computer) {
     let device = computer.device();
     let added = Proposable::AddDevice {
         person,
@@ -161,14 +163,14 @@ fn add(world: &World, person: [u8; 16], name: &str, computer: &Computer) {
 
 /// The world's team with the owner's second computer confirmed, Bea with two computers and Cy
 /// with one, every one of them a member, and the first computer having read both logs.
-struct Team3 {
-    world: World,
-    bea: Computer,
-    bea2: Computer,
-    cy: Computer,
+pub(crate) struct Team3 {
+    pub(crate) world: World,
+    pub(crate) bea: Computer,
+    pub(crate) bea2: Computer,
+    pub(crate) cy: Computer,
 }
 
-fn team3() -> Team3 {
+pub(crate) fn team3() -> Team3 {
     let world = World::new();
     by_hand(
         &world,
@@ -193,11 +195,11 @@ fn team3() -> Team3 {
 }
 
 /// What the relay lists on `log`, each key with its right.
-fn access(world: &World, log: Id) -> AccessState {
+pub(crate) fn access(world: &World, log: Id) -> AccessState {
     get(&world.relay, &world.first, log, "access")
 }
 
-fn right_of(world: &World, log: Id, computer: &Computer) -> Option<Right> {
+pub(crate) fn right_of(world: &World, log: Id, computer: &Computer) -> Option<Right> {
     let key = computer.access.key.verifying_key().to_bytes();
     access(world, log)
         .keys
@@ -216,7 +218,7 @@ fn posts(relay: &Relay) -> usize {
         .count()
 }
 
-fn share(t: &Team3, people: &[&str]) -> (Id, tempfile::TempDir) {
+pub(crate) fn share(t: &Team3, people: &[&str]) -> (Id, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let people: Vec<String> = people.iter().map(|p| p.to_string()).collect();
     let log = team::share(
@@ -230,7 +232,7 @@ fn share(t: &Team3, people: &[&str]) -> (Id, tempfile::TempDir) {
 }
 
 /// Reads the team log then `log` on `by`, as the daemon does when the socket names it.
-fn reads(world: &World, by: &Computer, log: Id) -> Result<(), SyncError> {
+pub(crate) fn reads(world: &World, by: &Computer, log: Id) -> Result<(), SyncError> {
     let team = by.pull_log(&world.relay, ORG)?;
     by.state.written(ORG, &[], Some(team.cursor)).unwrap();
     pull(&by.state, &world.relay, &by.access, log, &by.keys).map(drop)
@@ -492,7 +494,7 @@ fn revoke_from_folder(world: &World, log: Id, computer: &Computer) {
 
 /// Writes one folder operation as the first computer, with the kit's approval where it takes one,
 /// its key wrapped to `to`, `list` changing the relay's list of keys to match.
-fn folder_by_hand(
+pub(crate) fn folder_by_hand(
     world: &World,
     log: Id,
     op: FolderOp,
@@ -781,7 +783,7 @@ fn a_rotation_writes_a_new_key_the_removed_computer_cannot_open() {
 }
 
 /// The relay, taking the first `most` commits to `log` and out of reach for every one after them.
-struct CutAfter<'a> {
+pub(crate) struct CutAfter<'a> {
     relay: &'a Relay,
     log: Id,
     most: usize,
@@ -789,7 +791,7 @@ struct CutAfter<'a> {
 }
 
 impl<'a> CutAfter<'a> {
-    fn new(relay: &'a Relay, log: Id, most: usize) -> CutAfter<'a> {
+    pub(crate) fn new(relay: &'a Relay, log: Id, most: usize) -> CutAfter<'a> {
         let commits = AtomicUsize::new(0);
         CutAfter {
             relay,
@@ -932,6 +934,14 @@ fn replaces_the_kit(world: &World) -> Computer {
     kit
 }
 
+/// The first computer's pass with the replaced kit and the new one typed.
+fn finishes_with_both_kits(world: &World, new_kit: &Computer) {
+    let kits = [&world.kit, new_kit].map(|kit| typed(world, kit));
+    let p = party(world, &world.first);
+    let done = change(&p, &[&kits[0], &kits[1]], &Change::default()).unwrap();
+    assert!(done.waiting.is_empty(), "{done:?}");
+}
+
 #[test]
 fn a_person_removed_from_a_folder_leaves_no_new_key_to_a_replaced_kit() {
     let t = team3();
@@ -949,8 +959,8 @@ fn a_person_removed_from_a_folder_leaves_no_new_key_to_a_replaced_kit() {
     }
     assert_eq!(epochs_opened_by(w, log, &t.cy), [1, 2]);
 
-    // The pass after it brings the new kit in and takes the old one out.
-    team::owner_pass(&party(w, by)).unwrap();
+    // The kits typed after it bring the new one in and take the old one out.
+    finishes_with_both_kits(w, &new_kit);
     assert_eq!(epochs_opened_by(w, log, &w.kit), [1], "the old kit");
     assert_eq!(epochs_opened_by(w, log, &new_kit), [1, 2, 3]);
     reads(w, &t.cy, log).unwrap();
@@ -985,7 +995,7 @@ fn a_missing_key_written_by_a_control_commit_goes_to_no_one_the_team_let_go() {
         assert_eq!(epochs_opened_by(w, log, gone), [1]);
     }
 
-    team::owner_pass(&party(w, &w.first)).unwrap();
+    finishes_with_both_kits(w, &new_kit);
     for gone in [&t.bea2, &w.kit] {
         assert_eq!(epochs_opened_by(w, log, gone), [1]);
         let right = right_of(w, log, gone);
@@ -1026,17 +1036,8 @@ fn a_replaced_kit_is_given_no_new_key_when_a_computer_goes_with_it() {
     by_hand(w, TeamOp::Change(Proposable::RemoveDevice { device }), &[]);
     let new_kit = replaces_the_kit(w);
 
-    // Stopped after its first commit, which must be the one that gives out no new key.
-    let cut = CutAfter::new(&w.relay, log, 1);
-    let mut p = party(w, &w.first);
-    p.transport = &cut;
-    let _ = team::owner_pass(&p);
-    assert_eq!(epochs(&w.kit), [1], "the old kit opens no new key");
-    assert_eq!(right_of(w, log, &new_kit), Some(Right::Recover));
-    assert_eq!(access(w, log).epoch, 1);
-
-    // The next pass takes out the computer and the old kit at once.
-    team::owner_pass(&party(w, &w.first)).unwrap();
+    // One commit takes out the computer and the old kit and brings the new one in.
+    finishes_with_both_kits(w, &new_kit);
     assert_eq!(epochs(&w.kit), [1], "the old kit opens no new key");
     assert_eq!(access(w, log).epoch, 2, "one new key for both");
     let ends = [&t.bea2, &w.kit].map(|gone| match right_of(w, log, gone) {

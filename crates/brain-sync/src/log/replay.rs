@@ -101,6 +101,16 @@ impl<'a> Replay<'a> {
         }
     }
 
+    /// The state past its first entry, which nothing judged by the anchor any more.
+    pub fn judged(self) -> Replay<'static> {
+        Replay {
+            anchor: Anchor::Pinned([0; 32]),
+            keys: self.keys,
+            roster: self.roster,
+            bad_start: self.bad_start,
+        }
+    }
+
     pub fn key(&self, epoch: u32) -> Option<&EpochKey> {
         self.keys.key(epoch)
     }
@@ -285,15 +295,18 @@ impl<'a> Replay<'a> {
         Step::Changes(signed.clone())
     }
 
-    /// Whether the state read lists this computer and has not removed it.
+    /// Whether the state read lists this computer, or the kit these are the keys of, and has not
+    /// removed it.
     pub fn lists(&self, keys: &Keys) -> bool {
         match &self.roster {
             None => false,
             Some(Roster::Team(team)) => keys
                 .device_among(
                     team.computers()
-                        .into_iter()
-                        .map(|c| (c.device.id, c.device.access)),
+                        .iter()
+                        .map(|c| &c.device)
+                        .chain([team.kit()])
+                        .map(|d| (d.id, d.access)),
                 )
                 .is_some(),
             Some(Roster::Folder(folder)) => keys
@@ -316,14 +329,15 @@ impl<'a> Replay<'a> {
         }
     }
 
-    /// Whether this computer is an owner's, which alone reads the access list and catches the
-    /// log's epoch up to it.
+    /// Whether these are the keys of an owner's computer, which alone reads the access list and
+    /// catches the log's epoch up to it, or of the kit, which signs what one commits.
     pub fn is_admin(&self, keys: &Keys) -> bool {
         match &self.roster {
             None => false,
             Some(Roster::Team(team)) => keys.device_in_team(team).is_some_and(|mine| {
                 let person = team.computers().into_iter().find(|c| c.device.id == mine);
-                person.is_some_and(|c| {
+                let kit = mine == team.kit().id;
+                kit || person.is_some_and(|c| {
                     team.people()
                         .iter()
                         .any(|p| p.id == c.person && p.role == Role::Owner)
@@ -333,7 +347,7 @@ impl<'a> Replay<'a> {
                 folder
                     .members()
                     .iter()
-                    .any(|m| m.device == mine && m.right == Held::Admin)
+                    .any(|m| m.device == mine && matches!(m.right, Held::Admin | Held::Recover))
             }),
         }
     }

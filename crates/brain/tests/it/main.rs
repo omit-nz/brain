@@ -57,6 +57,8 @@ mod sync_owners;
 #[cfg(feature = "team-sync")]
 mod sync_pass;
 #[cfg(feature = "team-sync")]
+mod sync_recovery;
+#[cfg(feature = "team-sync")]
 mod sync_remove;
 #[cfg(feature = "team-sync")]
 mod sync_team;
