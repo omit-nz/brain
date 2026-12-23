@@ -1,8 +1,11 @@
 //! Every title, address and document a review named as gated, with the never rows it was gated
 //! by: what the head at 31e13c04 gated and what each round since found. A window gated once
 //! stays gated, so a change that lets one through turns its row red. A new guard adds its rows
-//! here. The stops that need a second read of the window (one changed or a tab switched while
-//! it was read) are held in gate.rs, which drives the probe call by call.
+//! here. A row gives what the probe read, never what it failed to read, so the stops that turn on
+//! another probe answer are held in gate.rs, which drives the probe call by call: a missing
+//! title or a missing address, a locked or idle screen, secure input, a password field, a
+//! private window or one of unknown privacy, web in an uncatalogued app, and a window changed
+//! or a tab switched while it was read.
 
 use std::path::Path;
 
@@ -85,7 +88,7 @@ const ROWS: &[(&str, W, &[N], Gated)] = &[
     ("31e1", Title("Ruru Cartage - invoice.md"), &[GONE], G),
     ("31e1", Title("ssh desk@rurucartage.example"), &[GONE], G),
     ("31e1", Title("rurucartage.example - Files"), &[GONE], G),
-    // 31e13c04 and round 6 I1: no title, an empty one or a blank one.
+    // 31e13c04 and round 6 I1: an empty title or a blank one.
     ("31e1", Title(""), &[], Gated::NoTitle),
     ("r6 I1", Title("  "), &[], Gated::NoTitle),
     // Round 5 M2: a slug of a spaced name.
