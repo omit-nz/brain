@@ -1171,6 +1171,13 @@ fn a_folder_shared_with_over_a_hundred_computers_reaches_every_one() {
     let many: Vec<Computer> = (100..200).map(|n| teammate(w, n)).collect();
     add_many(w, [30; 16], "Eli", &many);
     let (log, _dir) = share(&t, &["Eli"]);
+    let commits = format!("{}/entries", log.hex());
+    let sent = w.relay.sent.lock().unwrap();
+    let of_folder =
+        |(method, path): &&(Method, String)| *method == Method::Post && path.ends_with(&commits);
+    // The first 100 with the folder, and all the rest in one more.
+    assert_eq!(sent.iter().filter(of_folder).count(), 2);
+    drop(sent);
     for computer in &many {
         assert_eq!(right_of(w, log, computer), Some(Right::Write));
     }

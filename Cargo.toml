@@ -60,8 +60,25 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 # CARGO_PROFILE_DEV_INCREMENTAL=true.
 incremental = false
 
-# Signature and key arithmetic and hashing, optimised in dev builds too: unoptimised,
+# Signatures, keys, ciphers and hashes, and the two crates generic ones are compiled into,
+# optimised in dev builds too: unoptimised,
 # one read of a team log of a few hundred entries takes seconds, and sync's tests time out.
+[profile.dev.package.brain-seal]
+opt-level = 3
+[profile.dev.package.brain-wire]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.poly1305]
+opt-level = 3
+[profile.dev.package.x-wing]
+opt-level = 3
+[profile.dev.package.ed25519-dalek]
+opt-level = 3
+[profile.dev.package.hybrid-array]
+opt-level = 3
 [profile.dev.package.ml-dsa]
 opt-level = 3
 [profile.dev.package.module-lattice]

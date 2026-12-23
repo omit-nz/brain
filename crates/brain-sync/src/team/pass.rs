@@ -1,9 +1,9 @@
 //! The owner pass: each folder log this owner computer administers is brought in step with the
-//! team log, one change a commit, and every removal in one.
+//! team log, all its removals in one commit and then what it grants, as many as fit in one.
 
 use std::cell::Cell;
 
-use brain_seal::{Device, Folder, FolderOp, Held, Member, Op, Role, Team};
+use brain_seal::{Device, Folder, FolderOp, Held, MOST_LISTED, Member, Op, Role, Team};
 use brain_wire::{AccessState, Id};
 
 use super::{Party, folder_of, member, owner_computer, read_team, store};
@@ -11,6 +11,10 @@ use crate::log::{self, Relay, Roster, SyncError};
 
 /// How many times one log's pass pulls again after the relay says it moved on.
 const MOST_CONFLICTS: u32 = 5;
+
+/// The most computers one commit grants a folder to. Each takes about 8 KB of the 2 MB the relay
+/// takes at once.
+const MOST_GRANTED: usize = 100;
 
 /// One commit the owner pass makes to a folder.
 struct Plan {
@@ -23,14 +27,10 @@ fn is_listed(m: &Member) -> bool {
     !matches!(m.right, Held::Removed { .. })
 }
 
-fn grant(device: &Device, right: Held) -> Plan {
-    let op = FolderOp::Grant {
+fn grant(device: &Device, right: Held) -> Op {
+    Op::Folder(FolderOp::Grant {
         member: member(device, right),
-    };
-    Plan {
-        ops: vec![Op::Folder(op)],
-        rotate: false,
-    }
+    })
 }
 
 /// The next commit `folder` needs to match `team`, or none. Every computer the team let go is
@@ -61,13 +61,14 @@ fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
         .into_iter()
         .filter(|c| c.confirmed)
         .collect();
+    let mut grants = Vec::new();
     for c in &computers {
         let at = held(c.device.id);
         match role(c.person) {
             // One listed as removed is never granted again: the team read here may be older than
             // the removal, and a relay chooses how old.
             Some(Role::Owner) if at.is_none_or(|m| is_listed(m) && m.right != Held::Admin) => {
-                return Some(grant(&c.device, Held::Admin));
+                grants.push(grant(&c.device, Held::Admin));
             }
             Some(Role::Member) => {
                 let theirs_listed = computers.iter().any(|o| {
@@ -76,13 +77,19 @@ fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
                         && held(o.device.id).is_some_and(is_listed)
                 });
                 if at.is_none() && theirs_listed {
-                    return Some(grant(&c.device, Held::Write));
+                    grants.push(grant(&c.device, Held::Write));
                 }
             }
             _ => {}
         }
     }
-    None
+    // One past what a folder lists is refused alone, and holds back none before it.
+    let listed = members.iter().filter(|m| is_listed(m)).count();
+    grants.truncate(MOST_LISTED.saturating_sub(listed).clamp(1, MOST_GRANTED));
+    (!grants.is_empty()).then_some(Plan {
+        ops: grants,
+        rotate: false,
+    })
 }
 
 /// Makes each commit `log` needs, at most five times over a log that moved on.

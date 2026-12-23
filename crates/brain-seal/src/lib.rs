@@ -24,7 +24,8 @@ pub use payload::{APPROVE, Approval, Clear, OP, Payload, Position, Sealed, Signe
 pub use receipt::{RECEIPT, Receipt};
 pub use roster::{
     ActorKind, Anchor, Computer, Device, Folder, FolderOp, Held, Listing, LogKeys, Logged,
-    MOST_DEVICES, Member, Op, Opened, Person, Proposable, Removed, Role, Team, TeamOp, log_keys,
+    MOST_DEVICES, MOST_LISTED, Member, Op, Opened, Person, Proposable, Removed, Role, Team, TeamOp,
+    log_keys,
 };
 pub use seal::{
     BackCtx, FileCtx, WrapCtx, WrapKind, open_back_link, open_file, open_payload, seal_back_link,

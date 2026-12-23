@@ -13,7 +13,7 @@ const MOST_CREATED: usize = 100;
 
 /// The most computers a folder lists at once. A `NewEpoch` wraps to each in one entry, 1173 bytes
 /// a wrap, so past this the folder could no longer rotate and a `Revoke` would shut no one out.
-const MOST_LISTED: usize = 400;
+pub const MOST_LISTED: usize = 400;
 
 /// What a folder log's first entry is judged against.
 pub enum Anchor<'a> {
