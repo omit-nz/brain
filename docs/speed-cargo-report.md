@@ -1,6 +1,6 @@
 # Shorter waits in cargo clippy and cargo test
 
-Measured on 2026-12-23 on one Linux machine: 4 cores, 15 GB of memory, Rust 1.99.1, cargo-nextest 0.9.154. Nothing has been run on a Mac.
+Measured on 2026-12-23 on one Linux machine: 4 cores, 15 GB of memory, Rust 1.99.1, cargo-nextest 0.9.154. The Mac was measured the next day; see "On the Mac".
 
 ## Result
 
@@ -75,7 +75,7 @@ A 15 core MacBook with sccache, one heavy slot for each step, other sessions run
 | `target/`, GB | 4.4 | 4.3 | 6.7 |
 
 - **The gain after an edit needs incremental builds.** Without them there is no gain to claim: the columns ran under different load.
-- **`-p` still compiled OpenSSL again.** The feature fix was not enough on macOS: `libc` was built once more for build scripts under `--workspace`, with other debug info. `[profile.dev.build-override] debug = false` fixes it, checked on the build graph for all 15 crates and by a test that counts a build script's runs. The times in the table are from before that line. With it, `-p brain-index` after a workspace build took 14 s and ran no C build script; cargo still rebuilt the two `-sys` bindings, which is seconds.
+- **`-p` still compiled OpenSSL again.** The feature fix was not enough on macOS: `libc` was built once more for build scripts under `--workspace`, with other debug info. `[profile.dev.build-override] debug = false` fixes it, checked once by comparing cargo's unit graph for each of the 15 crates with the workspace's. The test that holds it counts a build script's runs in a small workspace, so a new split in the real graph would pass it. The times in the table are from before that line. With it, `-p brain-index` after a workspace build took 14 s in one run (incremental off, load not recorded) and ran no C build script; cargo still rebuilt the two `-sys` bindings. A library a build script and a program both use is now built once for each. What that adds to a cold build was not measured.
 - **Cold builds are not compared.** sccache was warmer for each column than the one before.
 
 ## Checks run
@@ -84,18 +84,18 @@ A 15 core MacBook with sccache, one heavy slot for each step, other sessions run
 - Clippy with warnings refused: the workspace, the workspace with `team-sync`, and `brain-usage` for wasm32.
 - The doc tests, the fuzz crate's check and the script tests nearest the change.
 - The container runs as root, which ignores file permissions, so 19 permission tests fail there with or without this work. They pass, and are counted above, with that privilege dropped.
-- Not run: the release build of the Worker, the screen tests on a desktop, and anything on macOS or Windows.
+- Not run: the release build of the Worker, the screen tests on a desktop, and anything on Windows.
 
 The normal dependencies of the shipped `brain` differ by one feature: `limits` of `rusqlite`, which adds calls that brain does not make.
 
-## What this machine cannot say about a 15 core Mac
+## What the Linux machine could not say about a 15 core Mac
 
 - **How many seconds it saves.** The causes are in cargo and hold on both, but the Mac's times also hold many builds competing for cores, disk and memory.
 - **What the slowest tenth of clippy runs was.** 577 s could be new worktrees, OpenSSL compiled again, competing builds, or one command waiting for another in the same worktree. The log's own lines would tell: `Compiling openssl-sys`, or `Blocking waiting for file lock`.
 - **Linking and debug info.** macOS has another linker and keeps debug info another way.
 - **SHA-2.** The gain on Apple's processors may be larger or smaller.
 
-The graphs cargo resolves for macOS and Windows were checked from here: no crate builds a C library differently on either.
+The features cargo resolves for macOS and Windows were checked from here and matched. That check does not see debug info, and on macOS it differed (see "On the Mac"). Windows has had no other check.
 
 ## What to know before merging
 
