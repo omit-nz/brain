@@ -75,10 +75,14 @@ const READS: &[&str] = &[
     "kAXAttributedStringForRangeParameterizedAttribute",
 ];
 
-/// What the platform's screen code, which alone speaks AppleScript, must not name either:
-/// AppleScript runs a page's own script by this word, and a page's script reads its text.
-/// `brain-screen` names `javascript:` addresses to drop them, so the word is free there.
-const PLATFORM_READS: &[&str] = &["javascript"];
+/// What the platform's screen code, which alone may run AppleScript, must not name either:
+/// AppleScript runs a page's own script by `javascript`, and a page's script reads its text;
+/// `text of` and `source of` a document are a Safari page's text and markup.
+const PLATFORM_READS: &[&str] = &["javascript", "text of", "source of"];
+
+/// What `brain-screen` must not name either: the ways to run AppleScript, which it leaves to
+/// the platform. It names `javascript:` addresses to drop them, so that word is free there.
+const SCREEN_READS: &[&str] = &["osascript", "NSAppleScript"];
 
 /// Whether `text` holds `name` as a whole identifier, not as part of a longer one.
 fn names(text: &str, name: &str) -> bool {
@@ -95,8 +99,12 @@ fn screen_reads(sources: &[Source]) -> Vec<String> {
         }
         // The `windows` crate spells a namespace in lower case and with `::`.
         let text = s.text.replace("::", ".").to_ascii_lowercase();
-        let platform = s.path.starts_with(DIRS[0]).then_some(PLATFORM_READS);
-        for name in READS.iter().chain(platform.into_iter().flatten()) {
+        let own = if s.path.starts_with(DIRS[0]) {
+            PLATFORM_READS
+        } else {
+            SCREEN_READS
+        };
+        for name in READS.iter().chain(own) {
             if names(&text, &name.to_ascii_lowercase()) {
                 out.push(format!("{}: {name}", s.path));
             }
@@ -266,6 +274,8 @@ fn mac_reads_of_text_or_pixels_are_caught() {
         "let name = CFString::from_static_str(kAXStringForRangeParameterizedAttribute);",
         "let name = CFString::from_static_str(kAXAttributedStringForRangeParameterizedAttribute);",
         "self.ask(id, \"execute front window's active tab javascript \\\"document.title\\\"\")",
+        "tell(\"com.apple.Safari\", \"get text of front document\")",
+        "tell(\"com.apple.Safari\", \"get source of front document\")",
     ] {
         let planted = src(
             "brain-platform",
@@ -308,4 +318,22 @@ fn a_javascript_address_is_named_freely_outside_the_platform() {
         "for scheme in [\"data:\", \"javascript:\"] {",
     );
     assert_eq!(screen_reads(&[platform]).len(), 1);
+}
+
+#[test]
+fn brain_screen_runs_no_applescript() {
+    let path = "crates/brain-screen/src/capture.rs";
+    for (name, line) in [
+        (
+            "osascript",
+            r#"Command::new("osascript").args(["-e", "tell front window's active tab to execute javascript \"document.body.innerText\""])"#,
+        ),
+        (
+            "NSAppleScript",
+            "let script = NSAppleScript::initWithSource(NSAppleScript::alloc(), &said);",
+        ),
+    ] {
+        let planted = src("brain-screen", path, line);
+        assert_eq!(screen_reads(&[planted]), [format!("{path}: {name}")]);
+    }
 }
