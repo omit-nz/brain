@@ -115,6 +115,7 @@ fn a_mark_pressed_again_while_the_menu_is_read_runs_once() {
     until(&mut tray, |step| matches!(step, Step::Show(_)));
     let held = brain.held.lock().unwrap();
     tray.pressed();
+    until(&mut tray, |_| !brain.ran.lock().unwrap().is_empty());
     until(&mut tray, |_| brain.reads.load(Ordering::Relaxed) == 2);
     tray.pressed();
     tray.clicked(&words("tray off"));
@@ -194,6 +195,14 @@ fn the_shortcut_does_nothing_while_screen_context_is_off_or_unread() {
         until(&mut tray, |step| matches!(step, Step::Show(_)));
         assert!(!tray.wants_shortcut(), "{state}");
         tray.pressed();
+        wait(&mut tray, "start did not run", |_| {
+            brain
+                .ran
+                .lock()
+                .unwrap()
+                .contains(&"start".into())
+                .then_some(())
+        });
         settle();
         assert_eq!(*brain.ran.lock().unwrap(), ["start"]);
     }

@@ -24,6 +24,8 @@ fn a_line_clicked_again_on_the_old_menu_runs_once() {
     // ticks, so it is not taken.
     for (line, reads) in [("screen off", 2), ("stop", 3)] {
         tray.clicked(&words(line));
+        let ran = || brain.ran.lock().unwrap().contains(&line.to_string());
+        wait(&mut tray, "the line did not run", |_| ran().then_some(()));
         let read = || brain.reads.load(Ordering::Relaxed) == reads;
         wait(&mut tray, "the menu was not read again", |_| {
             read().then_some(())
@@ -45,7 +47,12 @@ fn a_line_clicked_on_the_new_menu_runs_again() {
     for times in 1..=2 {
         tray.clicked(&words("screen off"));
         until(&mut tray, |step| matches!(step, Step::Show(_)));
-        assert_eq!(brain.ran.lock().unwrap().len(), times);
+        let ran = || brain.ran.lock().unwrap().len();
+        wait(&mut tray, "the line did not run", |_| {
+            (ran() >= times).then_some(())
+        });
+        settle();
+        assert_eq!(ran(), times);
     }
 }
 
@@ -66,8 +73,13 @@ fn a_repeat_on_a_redrawn_menu_still_shows_it_again() {
     until(&mut tray, |step| matches!(step, Step::Show(_)));
     tray.clicked(&words("tray off"));
     until(&mut tray, |step| matches!(step, Step::Quit));
+    let stops = || {
+        let ran = brain.ran.lock().unwrap();
+        ran.iter().filter(|line| *line == "stop").count()
+    };
+    wait(&mut tray, "the stop did not run", |_| {
+        (stops() > 0).then_some(())
+    });
     settle();
-    let ran = brain.ran.lock().unwrap();
-    let stops = ran.iter().filter(|line| *line == "stop").count();
-    assert_eq!(stops, 1, "{ran:?}");
+    assert_eq!(stops(), 1);
 }
