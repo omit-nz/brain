@@ -17,11 +17,14 @@ const ASKING: Duration = Duration::from_secs(360);
 /// How long to read on after the exit, when something the command started still holds the output.
 const TRAILING: Duration = Duration::from_secs(1);
 
-/// What is sent until `end` and had been by then, that capped since a writer may never pause.
+/// The most kept of one command's output, near enough: a writer may never pause.
+const MOST: usize = 1 << 20;
+
+/// What is sent until `end` and had been by then.
 pub fn trailing(said: &mpsc::Receiver<Vec<u8>>, end: Instant) -> Vec<u8> {
     let left = || end.checked_duration_since(Instant::now());
     let read = std::iter::from_fn(|| said.recv_timeout(left()?).ok());
-    read.chain(said.try_iter().take(16)).flatten().collect()
+    read.chain(said.try_iter()).flatten().collect()
 }
 
 /// The `brain` at `program`, each command stopped after `limit`.
@@ -46,9 +49,13 @@ impl Brain for Installed {
         let (say, said) = mpsc::channel();
         std::thread::spawn(move || {
             let mut chunk = [0; 4096];
+            let mut sent = 0;
             // Read to the end even once nobody listens: what still holds the output may write.
             while let Ok(read @ 1..) = stdout.read(&mut chunk) {
-                let _ = say.send(chunk[..read].to_vec());
+                if sent < MOST {
+                    sent += read;
+                    let _ = say.send(chunk[..read].to_vec());
+                }
             }
         });
         let end = Instant::now() + limit;

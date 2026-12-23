@@ -90,15 +90,23 @@ fn the_trays_brain_opens_no_console() {
     assert!(process.contains("creation_flags(command, 0x0800_0000)"));
 }
 
-/// The reader may stall past the end, and what still holds the output may write without pause.
+/// The reader may stall past the end: what was already sent is all kept.
 #[test]
-fn what_was_already_sent_is_kept_after_the_end_up_to_a_bound() {
-    let end = Instant::now();
-    while Instant::now() == end {}
+fn what_was_already_sent_is_kept_after_the_end() {
+    let end = Instant::now()
+        .checked_sub(Duration::from_millis(1))
+        .unwrap();
     let (say, said) = mpsc::channel();
-    let send = |chunks: std::ops::Range<u8>| chunks.for_each(|n| say.send(vec![n]).unwrap());
-    send(0..3);
-    assert_eq!(trailing(&said, end), [0, 1, 2]);
-    send(0..20);
-    assert_eq!(trailing(&said, end), (0..16).collect::<Vec<u8>>());
+    (0..20u8).for_each(|n| say.send(vec![n]).unwrap());
+    assert_eq!(trailing(&said, end), (0..20).collect::<Vec<u8>>());
+}
+
+#[cfg(unix)]
+#[test]
+fn installed_keeps_only_so_much_of_what_is_printed() {
+    let script = "head -c 3000000 /dev/zero";
+    let out = installed("/bin/sh")
+        .run(&["-c".into(), script.into()])
+        .unwrap();
+    assert!(out.len() <= (1 << 20) + 4096, "{}", out.len());
 }
