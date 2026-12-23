@@ -147,6 +147,76 @@ mod unix {
         assert!(said.contains("Failed to connect to bus"), "{said}");
     }
 
+    /// Where this system keeps `item` under the stub's home.
+    fn item_file(stub: &Stub, item: Item) -> PathBuf {
+        let tray = item == Item::Tray;
+        stub.items().home.join(if cfg!(target_os = "macos") {
+            let tray = if tray { ".tray" } else { "" };
+            format!("Library/LaunchAgents/nz.omit.brain{tray}.plist")
+        } else {
+            let tray = if tray { "-tray" } else { "" };
+            format!(".config/systemd/user/brain{tray}.service")
+        })
+    }
+
+    /// The system's tool refusing to run an item. systemd has linked the unit by then, which
+    /// `disable` can only undo while the file is there.
+    const NO_LOAD: &str = if cfg!(target_os = "macos") {
+        "case \"$1\" in bootstrap) exit 5 ;; esac"
+    } else {
+        "case \"$2\" in\nrestart) exit 5 ;;\ndisable) ls home/.config/systemd/user >> calls ;;\nesac"
+    };
+
+    /// Left, a new file would read as an installed item: a scratch brain's would shut every
+    /// other one out, and an update would try to restart it.
+    #[test]
+    fn a_start_that_cannot_load_leaves_no_new_item() {
+        for item in [Item::Daemon, Item::Tray] {
+            let stub = Stub::new(NO_LOAD);
+            let said = stub.start(item).unwrap_err().to_string();
+            assert!(!item_file(&stub, item).exists(), "{item:?}");
+            assert!(!said.contains("next login"), "{said}");
+            let calls = stub.calls();
+            #[cfg(target_os = "linux")]
+            {
+                let file = item_file(&stub, item);
+                let name = file.file_name().unwrap().to_str().unwrap();
+                let undone = [
+                    format!("--user disable --now {name}"),
+                    name.to_string(),
+                    "--user daemon-reload".to_string(),
+                ];
+                assert!(calls.ends_with(&undone), "{calls:?}");
+            }
+            assert!(!stub.items().restart_if_loaded(item).unwrap(), "{calls:?}");
+            assert!(stub.calls().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_start_that_cannot_load_puts_back_the_item_that_was_there() {
+        let stub = Stub::new("exit 0");
+        let start = |exe| {
+            fs::create_dir_all(stub.items().home).unwrap();
+            stub.items()
+                .start(Item::Daemon, Path::new(exe), Path::new("log"))
+        };
+        start("old-brain").unwrap();
+        let before = fs::read_to_string(item_file(&stub, Item::Daemon)).unwrap();
+        stub.answers(NO_LOAD);
+        stub.calls();
+        start("new-brain").unwrap_err();
+        let after = fs::read_to_string(item_file(&stub, Item::Daemon)).unwrap();
+        assert_eq!(after, before);
+        // The manager rereads what was put back, and the item stays enabled.
+        #[cfg(target_os = "linux")]
+        {
+            let calls = stub.calls();
+            assert_eq!(calls.last().unwrap(), "--user daemon-reload", "{calls:?}");
+            assert!(!calls.iter().any(|c| c.contains("disable")), "{calls:?}");
+        }
+    }
+
     /// What systemd 255 answers: `is-active` exits 3 and prints `activating` for a daemon that
     /// waits to be started again after a crash, and `failed` for one it gave up on. Both are
     /// wanted. One the person stopped is `inactive`, and a tray that is not active stays so.

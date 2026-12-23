@@ -67,8 +67,17 @@ pub(super) fn user_bus(service: &Service) -> io::Result<()> {
     })
 }
 
+pub(super) fn reload(service: &Service) -> io::Result<()> {
+    service.run(&["--user", "daemon-reload"])
+}
+
+/// Unlinks and stops a unit that could not be loaded, while its file says where it is linked.
+pub(super) fn disable(service: &Service, item: Item) {
+    let _ = service.run(&["--user", "disable", "--now", name(item)]);
+}
+
 pub(super) fn load(service: &Service, item: Item) -> io::Result<()> {
-    service.run(&["--user", "daemon-reload"])?;
+    reload(service)?;
     service.run(&["--user", "enable", name(item)])?;
     // Starts one that does not run too, so `enable --now` would start it twice.
     service.run(&["--user", "restart", name(item)])

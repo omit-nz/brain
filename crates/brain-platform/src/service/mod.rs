@@ -6,7 +6,7 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use crate::fs::{Privacy, create_dir_private, write_atomic};
+use crate::fs::{Privacy, create_dir_private, remove, write_atomic};
 
 mod launchd;
 mod systemd;
@@ -109,7 +109,7 @@ pub struct Service {
 
 impl Service {
     /// Writes the item and loads it, replacing any loaded before, and lets it start at every
-    /// login again.
+    /// login again. One that cannot be loaded leaves the item's file as it was.
     pub fn start(&self, item: Item, exe: &Path, log: &Path) -> io::Result<()> {
         unsupported()?;
         self.check_owner(item)?;
@@ -128,10 +128,35 @@ impl Service {
         if !root.is_dir() {
             create_dir_private(&root)?;
         }
+        let before = std::fs::read(root.join(&rel)).ok();
         write_atomic(&root, &rel, &bytes, Privacy::Normal)?;
-        match OS {
+        let loaded = match OS {
             Os::Launchd => launchd::load(self, item),
             Os::Systemd => systemd::load(self, item),
+        };
+        if loaded.is_err() {
+            // The load's failure is the one to say, so what undoing meets is not.
+            let _ = self.put_back(item, before.as_deref());
+        }
+        loaded
+    }
+
+    /// Undoes what a `start` that could not load wrote. Left, a new file would read as an
+    /// installed item.
+    fn put_back(&self, item: Item, before: Option<&[u8]>) -> io::Result<()> {
+        let (root, rel) = self.place(item);
+        match before {
+            Some(before) => write_atomic(&root, &rel, before, Privacy::Normal)?,
+            None => {
+                if let Os::Systemd = OS {
+                    systemd::disable(self, item);
+                }
+                remove(&root.join(rel))?;
+            }
+        }
+        match OS {
+            Os::Launchd => Ok(()),
+            Os::Systemd => systemd::reload(self),
         }
     }
 

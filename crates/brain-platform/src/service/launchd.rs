@@ -77,7 +77,7 @@ pub(super) fn load(service: &Service, item: Item) -> io::Result<()> {
         .map_err(|e| {
             let next = item.said(
                 "run `brain start` in a new Terminal window",
-                "it starts at the next login",
+                "it cannot be started from there",
             );
             io::Error::other(format!(
                 "{e}. If this ran outside your desktop login (a background or SSH session, or one started before you last logged in), {next}"
