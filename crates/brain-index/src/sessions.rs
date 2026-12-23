@@ -751,11 +751,7 @@ impl Sessions {
         drop(held);
         // A copy held only in a kept store is refused and scrubbed by its records too, so one
         // that cannot be read refuses the delete before anything is taken.
-        kept_records(&self.data, which, &mut records).context(
-            "nothing was deleted: not all that is kept of past sessions can be read. Make what is \
-             named here readable, or delete it if it is a file you no longer need, then run this \
-             again",
-        )?;
+        kept_records(&self.data, which, &mut records)?;
         let made = now.as_millisecond();
         let removed = self.fence(|tx| {
             refuse_records(tx, &records, made)?;
@@ -919,9 +915,18 @@ pub(crate) fn take_out(
 /// Adds to `records` those of every exchange `which` names in the kept stores, reading only. A
 /// store or folder that cannot be read is the error: what it holds of what is named is unknown.
 fn kept_records(data: &Path, which: &Which, records: &mut BTreeSet<String>) -> anyhow::Result<()> {
-    for path in scrub::kept_sessions(data)? {
-        read_records(&path, which, records)
-            .with_context(|| format!("reading past sessions kept in {}", path.display()))?;
+    let paths = scrub::kept_sessions(data).context(
+        "nothing was deleted: a folder that may hold the words cannot be listed. Make it \
+         readable, then run this again",
+    )?;
+    for path in paths {
+        read_records(&path, which, records).with_context(|| {
+            format!(
+                "nothing was deleted: {} may still hold the words, and brain cannot take them \
+                 out of it. Remove that file, then run this again",
+                path.display()
+            )
+        })?;
     }
     Ok(())
 }
@@ -934,13 +939,13 @@ fn read_records(path: &Path, which: &Which, records: &mut BTreeSet<String>) -> a
         PlainTarget::Open(conn) => conn,
     };
     // Damage away from what is read below would keep words in the file that no scrub reaches.
-    let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+    let check: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
     ensure!(check == "ok", "it is damaged: {check}");
-    'names: for prefix in PREFIXES {
-        for table in ["exchanges", "records", "seen"] {
-            if !db::has_table(&conn, &format!("{prefix}{table}"))? {
-                continue 'names;
-            }
+    let mut held = false;
+    for prefix in PREFIXES {
+        // One with words and no record of them fails below: what it holds is not known.
+        if !db::has_table(&conn, &format!("{prefix}exchanges"))? {
+            continue;
         }
         let mut st = conn.prepare(&format!(
             "SELECT r.record, e.cwd, e.at, e.until,
@@ -953,9 +958,14 @@ fn read_records(path: &Path, which: &Which, records: &mut BTreeSet<String>) -> a
             let cwd: Option<String> = row.get(1)?;
             if which.names(cwd.as_deref(), row.get(2)?, row.get(3)?, row.get(4)?)? {
                 records.insert(row.get(0)?);
+                held = true;
             }
         }
     }
+    ensure!(
+        !held || !std::fs::metadata(path)?.permissions().readonly(),
+        "it is write protected"
+    );
     Ok(())
 }
 

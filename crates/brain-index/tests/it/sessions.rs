@@ -1499,27 +1499,53 @@ fn a_store_that_holds_no_session_record_does_not_hold_up_a_delete() {
     for path in unreadable {
         fs::write(path, "junk").unwrap();
     }
-    // Part of a store's tables, each of the three missing in turn: no record can be read
-    // through it.
-    for (day, tables) in [
-        (17, ["exchanges", "seen"]),
-        (18, ["records", "seen"]),
-        (19, ["exchanges", "records"]),
-    ] {
-        let partial = Connection::open(data.join(format!("transcripts-set-aside-{day}.db")));
-        let partial = partial.unwrap();
-        for table in tables {
-            partial
-                .execute_batch(&format!(
-                    "CREATE TABLE session_{table}(x); CREATE TABLE {table}(x);"
-                ))
-                .unwrap();
-        }
-    }
+    // A store with no table of words holds none.
+    let wordless = Connection::open(data.join("transcripts-set-aside-17.db")).unwrap();
+    wordless
+        .execute_batch("CREATE TABLE session_records(x); CREATE TABLE session_seen(x);")
+        .unwrap();
+    drop(wordless);
 
     delete_s1(&mut t.s).unwrap();
 
     assert!(t.find("glaze").is_empty());
+}
+
+#[test]
+fn a_delete_is_refused_while_a_kept_store_holds_words_and_not_what_names_them() {
+    for lost in ["session_records", "session_seen"] {
+        let mut t = split_between_stores();
+        let aside = Connection::open(t.path().join(ASIDE)).unwrap();
+        aside.execute_batch(&format!("DROP TABLE {lost};")).unwrap();
+        drop(aside);
+
+        let refused = format!("{:#}", delete_s1(&mut t.s).expect_err(lost));
+
+        assert!(refused.contains(ASIDE), "{lost}: {refused}");
+        assert_eq!(t.texts("firing"), ["firing log"], "{lost}");
+    }
+}
+
+/// A store that can be read and not written would keep the words a delete says it took.
+#[test]
+fn a_delete_is_refused_while_a_kept_store_that_holds_its_words_is_write_protected() {
+    let mut t = split_between_stores();
+    let aside = t.path().join(ASIDE);
+    let allow = |readonly| {
+        let mut permissions = fs::metadata(&aside).unwrap().permissions();
+        permissions.set_readonly(readonly);
+        fs::set_permissions(&aside, permissions).unwrap();
+    };
+    allow(true);
+
+    let refused = delete_s1(&mut t.s);
+    allow(false);
+    let refused = format!("{:#}", refused.unwrap_err());
+
+    assert!(refused.contains("write protected"), "{refused}");
+    assert_eq!(t.texts("firing"), ["firing log"]);
+    delete_s1(&mut t.s).unwrap();
+    assert_refused_elsewhere(&mut t, "u1");
 }
 
 #[cfg(unix)]

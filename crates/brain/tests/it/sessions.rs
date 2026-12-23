@@ -692,7 +692,11 @@ fn a_delete_names_the_kept_store_it_cannot_read_and_takes_nothing() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{said}");
     assert!(said.contains("nothing was deleted"), "{said}");
+    let named = fs::canonicalize(&kept).unwrap();
     assert!(said.contains(name), "{said}");
+    assert!(said.contains(kept.to_str().unwrap()) || said.contains(named.to_str().unwrap()));
+    assert!(said.contains("may still hold the words"), "{said}");
+    assert!(said.contains("Remove that file"), "{said}");
     assert!(!said.contains("scrubbing"), "{said}");
     assert!(found(&h, "celadon").contains("top shelf"));
 
