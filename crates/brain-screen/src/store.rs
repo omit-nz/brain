@@ -11,6 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use zeroize::Zeroizing;
 
 use crate::keys::Keys;
+use crate::rules::folder_holds;
 use crate::scrub::{scrub_title, scrub_url};
 use crate::types::{Kind, Never, NewSegment};
 
@@ -136,6 +137,10 @@ impl Store {
     /// Adds `row` to the never list, or writes its names again. A site is kept as its domain.
     pub fn set_never(&self, row: &Never) -> anyhow::Result<()> {
         let key = never_key(row.kind, &row.key)?;
+        // The rules would read such a row as an unreadable never list and gate every window.
+        if row.kind == Kind::Folder && folder_holds(&key).is_none() {
+            bail!("{key:?} names no folder");
+        }
         self.conn.execute(
             "INSERT INTO never (kind, key, names) VALUES (?1, ?2, ?3)
              ON CONFLICT (kind, key) DO UPDATE SET names = excluded.names",

@@ -437,6 +437,30 @@ fn client_line_by_name_folded() {
 }
 
 #[test]
+fn a_client_line_reads_a_sign_and_its_letters_as_one() {
+    let said = [line(100, "r1", "Ana 09:14: yes, ship it")];
+    for (name, value) in [
+        ("(株)山田商事", "㈱山田商事"),
+        ("㈱山田商事", "(株)山田商事"),
+        ("Kiwi", "Kiwi™"),
+        ("Kiwi™", "Kiwi"),
+    ] {
+        let mut dir = directory();
+        dir.clients.push(client("y", name));
+        let signals = Signals {
+            lines: said.to_vec(),
+            room_clients: vec![("r1".into(), value.into())],
+            typed: None,
+        };
+        assert_eq!(
+            classify(&terminal(), &dir, &signals),
+            by_line("y", None),
+            "{name} {value}"
+        );
+    }
+}
+
+#[test]
 fn relayed_line_in_two_rooms_decides_only_if_they_agree() {
     let relayed = [
         line(100, "r1", "Ana 09:14: yes, ship it"),

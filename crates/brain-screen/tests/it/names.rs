@@ -179,11 +179,105 @@ fn a_one_letter_name_with_symbols_is_held_as_written() {
         // A letter alone is the whole name, found as a word.
         ("Q - quote.md", Some(Gated::Folder)),
         ("quick.md - Editor", None),
+        ("i++ - Editor", None),
     ] {
         let mut p = probe(editor());
         p.window_title = [Some(title.into()), Some(title.into())].into();
         assert_eq!(read(&mut p, &on(), &rules).err(), gated, "{title}");
     }
+}
+
+/// What a window with this title is gated as, by these never rows.
+fn titled(never: Vec<Never>, title: &str) -> Option<Gated> {
+    let rules = rules(&Rows {
+        never,
+        ..Rows::default()
+    });
+    let mut p = probe(editor());
+    p.window_title = [Some(title.into()), Some(title.into())].into();
+    read(&mut p, &on(), &rules).err()
+}
+
+#[test]
+fn a_folder_path_is_held_by_its_own_name_not_its_parents() {
+    let notes = tempfile::tempdir().unwrap();
+    let root = notes.path().join("Documents");
+    std::fs::create_dir_all(root.join("🔒")).unwrap();
+    std::fs::write(root.join("🔒/bank.txt"), "x").unwrap();
+    std::fs::write(root.join("plan.txt"), "x").unwrap();
+    let rules = rules(&Rows {
+        never: vec![never(Kind::Folder, "Documents/🔒")],
+        ..Rows::default()
+    });
+    let mut p = probe(editor());
+    let title = "Documents - Files";
+    p.window_title = [Some(title.into()), Some(title.into())].into();
+    assert_eq!(read(&mut p, &on(), &rules).err(), None);
+    for (doc, gated) in [("plan.txt", None), ("🔒/bank.txt", Some(Gated::Folder))] {
+        let mut p = probe(editor());
+        p.document = [Some(root.join(doc))].into();
+        assert_eq!(read(&mut p, &on(), &rules).err(), gated, "{doc}");
+    }
+}
+
+#[test]
+fn a_folder_path_that_ends_in_a_dot_is_named_by_the_part_before_it() {
+    let notes = tempfile::tempdir().unwrap();
+    let archive = notes.path().join("Archive");
+    std::fs::create_dir_all(&archive).unwrap();
+    std::fs::write(archive.join("x.txt"), "x").unwrap();
+    let key = format!("{}/.", archive.display());
+    let row = || vec![never(Kind::Folder, &key)];
+    assert_eq!(titled(row(), "plan.md - Editor"), None);
+    assert_eq!(titled(row(), "Archive - Files"), Some(Gated::Folder));
+    let rules = rules(&Rows {
+        never: row(),
+        ..Rows::default()
+    });
+    let mut p = probe(editor());
+    p.document = [Some(archive.join("x.txt"))].into();
+    assert_eq!(read(&mut p, &on(), &rules), Err(Gated::Folder));
+}
+
+#[test]
+fn one_letter_with_a_symbol_is_no_word_in_another_alphabet() {
+    let row = || vec![never(Kind::Folder, "Я+")];
+    assert_eq!(titled(row(), "Я дома"), None);
+    assert_eq!(titled(row(), "Я+ - Files"), Some(Gated::Folder));
+}
+
+#[test]
+fn a_letter_beside_any_symbol_is_held_as_written() {
+    for name in ["Z#", "Z$", "Z^", "Z°", "Z:"] {
+        let row = || vec![never(Kind::Folder, name)];
+        assert_eq!(titled(row(), "z.md - Editor"), None, "{name}");
+        let title = format!("{name} - Files");
+        assert_eq!(titled(row(), &title), Some(Gated::Folder), "{name}");
+    }
+    // A longer name beside a symbol is a word of its own.
+    let row = vec![never(Kind::Folder, "Zed+")];
+    assert_eq!(titled(row, "zed - Files"), Some(Gated::Folder));
+}
+
+#[test]
+fn a_korean_name_is_joined_only_between_hangul() {
+    for (name, title) in [
+        ("Kea 키위 건설", "Kea 키위건설"),
+        ("키위 건설 Kea", "키위건설 Kea"),
+    ] {
+        let row = vec![client("k", &[name])];
+        assert_eq!(titled(row, title), Some(Gated::Client), "{name}");
+    }
+    let row = vec![client("k", &["Moa Signs"])];
+    assert_eq!(titled(row, "moasigns - Editor"), None);
+}
+
+#[test]
+fn a_korean_name_is_not_found_inside_another_word() {
+    // 기안서, a draft, begins with the jamo of 기아.
+    let row = || vec![client("k", &["기아"])];
+    assert_eq!(titled(row(), "기안서 - Editor"), None);
+    assert_eq!(titled(row(), "기아 - Editor"), Some(Gated::Client));
 }
 
 /// A never client row that keeps `names`, whose id the directory does not hold.

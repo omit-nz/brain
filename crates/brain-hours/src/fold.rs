@@ -7,8 +7,13 @@ pub fn fold(s: &str) -> String {
     fold_letters(&s.replace(is_sign, " "))
 }
 
-/// [`fold`] with such a sign read as its letters, as a name typed with them gives it.
-pub fn fold_letters(s: &str) -> String {
+/// Both ways such a sign is read: as a space, and as its letters, as a name typed with them
+/// gives it.
+pub fn fold_ways(s: &str) -> [String; 2] {
+    [fold(s), fold_letters(s)]
+}
+
+fn fold_letters(s: &str) -> String {
     let spaced = fold_chars(s, |c| if c == '&' { " and " } else { " " });
     let mut out = String::from(" ");
     for word in spaced.split_whitespace() {

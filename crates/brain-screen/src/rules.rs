@@ -5,7 +5,8 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path};
 
-use brain_hours::{Directory, fold, fold_letters};
+use brain_hours::{Directory, fold_ways};
+use brain_index::people::{is_filler, is_sign};
 use brain_note::norm::{self, normalise, within};
 use brain_note::script::written_unspaced;
 use brain_note::{MAX_NOTE_BYTES, Split, floor, kept_from_ai};
@@ -72,23 +73,11 @@ impl Rules {
                 Kind::App => rules.apps.push(row.key),
                 Kind::Site => rules.sites.push(row.key),
                 Kind::Folder => {
-                    // A blank folder row, written past the store, names nothing: unreadable.
-                    if row.key.trim().is_empty() {
-                        return Err(Unreadable { what: "never" });
-                    }
-                    let folder = unstarred(&row.key);
-                    if Path::new(folder).is_absolute() {
-                        // A path with no comparable form would hold nothing, silently.
-                        let path = normalise(Path::new(folder));
-                        rules
-                            .folder_paths
-                            .push(path.ok_or(Unreadable { what: "never" })?);
-                    }
-                    // A folder given as a path is found by its own name too, as a title gives it.
-                    let last = folder.trim_end_matches(['/', '\\']).rsplit(['/', '\\']);
-                    for name in [row.key.as_str()].into_iter().chain(last.take(1)) {
-                        found_by(name, &mut rules.folders, &mut rules.marks);
-                    }
+                    // Only a row written past the store's checks can hold nothing.
+                    let (path, name) =
+                        folder_holds(&row.key).ok_or(Unreadable { what: "never" })?;
+                    rules.folder_paths.extend(path);
+                    found_by(name, &mut rules.folders, &mut rules.marks);
                 }
                 Kind::Client => {
                     let mut said = row.names;
@@ -212,6 +201,21 @@ impl Rules {
     }
 }
 
+/// What a folder key holds by: its path when it is a full one, and the name a title gives it,
+/// the last part that is one, or a root as written. `None` for a key with no name, which would
+/// hold nothing, or a path with no comparable form: silently either way.
+pub(crate) fn folder_holds(key: &str) -> Option<(Option<String>, &str)> {
+    let folder = unstarred(key);
+    let path = match Path::new(folder).is_absolute() {
+        true => Some(normalise(Path::new(folder))?),
+        false => None,
+    };
+    let named = |part: &&str| !matches!(as_written(part.trim()).as_str(), "" | ".");
+    let root = || Path::new(folder).has_root().then_some(folder);
+    let name = folder.rsplit(['/', '\\']).find(named).or_else(root)?;
+    Some((path, name))
+}
+
 /// `path` without the `/private` that macOS keeps `tmp`, `var` and `etc` under: resolving its
 /// links adds it, and it is no part of a name the person gave.
 fn own_parts(path: &Path) -> &Path {
@@ -241,21 +245,39 @@ fn unstarred(mut key: &str) -> &str {
     }
 }
 
+/// A character that shows as nothing: a soft hyphen, a zero width space, a Hangul filler.
+fn hidden(c: char) -> bool {
+    is_filler(c) || get_general_category(c) == GeneralCategory::Format
+}
+
 /// Every way `text` folds: a sign that decomposes to letters as a space or as those letters, and
-/// a character that shows as nothing (a soft hyphen, a zero width space) as a space or not there.
+/// a hidden character as a space or not there. Hangul is put together again, so a syllable is
+/// compared whole: unfolded to jamo, 기아 begins 기안서.
 fn readings(text: &str) -> BTreeSet<String> {
-    let shown = text.replace(|c| get_general_category(c) == GeneralCategory::Format, "");
+    let shown = text.replace(hidden, "");
     [text, &shown]
         .iter()
-        .flat_map(|t| [fold(t), fold_letters(t)])
-        .map(|f| scripts_apart(&f))
+        .flat_map(|t| fold_ways(t))
+        .map(|f| scripts_apart(&norm::fold(&f)))
         .collect()
 }
 
-/// `text` as a name with no word is compared: as written, in either Unicode form, without the
+/// `text` as a name is held as written: in either Unicode form, without hidden characters or the
 /// selectors that only choose how a symbol is drawn.
 fn as_written(text: &str) -> String {
-    norm::fold(text).replace(|c| matches!(c, '\u{fe00}'..='\u{fe0f}'), "")
+    let drawn = |c| hidden(c) || matches!(c, '\u{fe00}'..='\u{fe0f}');
+    norm::fold(text).replace(drawn, "")
+}
+
+/// A symbol a name is told apart by (`C++`, `C#`, `A+`, the drive `C:`), as the punctuation
+/// around a name is not.
+fn symbol(c: char) -> bool {
+    use GeneralCategory::*;
+    matches!(c, '*' | '#' | ':')
+        || matches!(
+            get_general_category(c),
+            MathSymbol | CurrencySymbol | ModifierSymbol | OtherSymbol
+        )
 }
 
 /// A name as it is found in folded text: a reading of it, with a space on each side that a word
@@ -320,23 +342,43 @@ fn scripts_apart(folded: &str) -> String {
     out
 }
 
-/// A name's words, or when it has none, its symbols as written. One Latin letter or digit of a
-/// longer name (`C++`, `A+`) is no word of it, or it would gate every `main.c`.
+/// Folded text without the spaces between Hangul, which a Korean name is written with or without.
+fn hangul_joined(folded: &str) -> String {
+    let mut out = String::new();
+    for word in folded.split_whitespace() {
+        if !(out.ends_with(hangul) && word.starts_with(hangul)) {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
+}
+
+/// A name's words, or when it has none, its symbols as written. One letter or digit beside a
+/// symbol (`C++`, `A+`) is no word, or it would gate every `main.c`: the two are held as written,
+/// without the signs and punctuation around them. A letter that can be a word by itself, of
+/// Hangul or a script written without spaces, stays one.
 fn found_by(name: &str, words_of: &mut Vec<String>, marks: &mut Vec<String>) {
     let written = as_written(name.trim());
-    let lone = |w: &String| w.trim().len() == 1 && written.chars().count() > 1;
-    let found: Vec<String> = (readings(name).iter())
-        .filter_map(|f| words(f))
-        .filter(|w| !lone(w))
-        .collect();
-    if found.is_empty() && !written.is_empty() {
-        marks.push(written);
+    let bare = written.trim_matches(|c: char| is_sign(c) || !(c.is_alphanumeric() || symbol(c)));
+    let lone = |w: &String| {
+        let mut letters = w.trim().chars();
+        let one = letters.next().filter(|_| letters.next().is_none());
+        bare.contains(symbol) && one.is_some_and(|c| !written_unspaced(c) && !hangul(c))
+    };
+    let read = readings(name);
+    let joined = read.iter().map(|f| hangul_joined(f));
+    let (dropped, found): (BTreeSet<_>, BTreeSet<_>) = (read.iter().cloned().chain(joined))
+        .filter_map(|f| words(&f))
+        .partition(lone);
+    let mark = if dropped.is_empty() { &written } else { bare };
+    if (!dropped.is_empty() || found.is_empty()) && !mark.is_empty() {
+        marks.push(mark.to_string());
     }
     words_of.extend(found);
 }
 
-/// Hangul as it folds: a syllable decomposes to the jamo, and the extended jamo of Old Korean
-/// have no decomposition.
+/// Hangul as [`readings`] leaves it: syllables, and the jamo of Old Korean that make none.
 fn hangul(c: char) -> bool {
-    matches!(c as u32, 0x1100..=0x11FF | 0xA960..=0xA97F | 0xD7B0..=0xD7FF)
+    matches!(c as u32, 0x1100..=0x11FF | 0xA960..=0xA97F | 0xAC00..=0xD7FF)
 }

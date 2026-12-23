@@ -169,6 +169,25 @@ fn title_word_needs_exactly_one() {
 }
 
 #[test]
+fn a_sign_in_a_name_is_found_in_a_title_that_types_it() {
+    let dir = Directory {
+        clients: vec![client("y", "(株)山田商事")],
+        projects: Vec::new(),
+    };
+    let window = seg(AppType::Other, "㈱山田商事 - plan", "", 0, 1);
+    assert_eq!(
+        classify(&window, &dir, &Signals::default()),
+        placed("y", None, Rule::Title)
+    );
+    // And a sign typed against a name is no part of it.
+    let window = seg(AppType::Other, "Acme™ - plan", "", 0, 1);
+    assert_eq!(
+        classify(&window, &two(), &Signals::default()),
+        placed("a", None, Rule::Title)
+    );
+}
+
+#[test]
 fn an_app_sign_places_last_and_never_a_terminal_or_editor() {
     let mut dir = two();
     dir.projects = vec![project("chat", "b", &[(SignKind::App, "com.example.Chat")])];

@@ -3,9 +3,9 @@
 //! stays gated, so a change that lets one through turns its row red. A new guard adds its rows
 //! here. A row gives what the probe read, never what it failed to read, so the stops that turn on
 //! another probe answer are held in gate.rs, which drives the probe call by call: a missing
-//! title or a missing address, a locked or idle screen, secure input, a password field, a
-//! private window or one of unknown privacy, web in an uncatalogued app, and a window changed
-//! or a tab switched while it was read.
+//! title or a missing address, a locked or idle screen, secure input, a never app, a sensitive
+//! app, a password field, a private window or one of unknown privacy, web in an uncatalogued
+//! app, and a window changed or a tab switched while it was read.
 
 use std::path::Path;
 
@@ -185,7 +185,8 @@ const ROWS: &[(&str, W, &[N], Gated)] = &[
     ("r12 M1", UnixDoc("vault/x.txt"), &[("folder", "<root>/alias/**/", &[])], F),
     ("r12 M1", Title("x - sealed - Editor"), &[("folder", "jobs\\sealed\\*", &[])], F),
     ("r12 M1", UnixDoc("x.txt"), &[("folder", "/*", &[])], F),
-    ("r12 M1", UnixDoc("x.txt"), &[("folder", "<root>/Gone/..", &[])], Gated::Unreadable),
+    ("r12 M1", UnixDoc("x.txt"), &[("raw", "<root>/Gone/..", &[])], Gated::Unreadable),
+    ("r12 M1", Doc("Archive/x.txt"), &[("folder", "<root>/Archive/**/*", &[])], F),
     // Characters that show as nothing: inside a word, between two, in a name, and the selectors
     // of a symbol on either side.
     ("r12 M2", Title("Tui Glass\u{ad}works - Editor"), &[TUI], G),
@@ -196,6 +197,36 @@ const ROWS: &[(&str, W, &[N], Gated)] = &[
     ("r12 M2", Title("Tui Glassworks - Editor"), &[("client", "tg", &["Tui Glass\u{ad}works"])], G),
     ("r12 M2", Title("\u{2764} - Editor"), &[("folder", "\u{2764}\u{fe0f}", &[])], F),
     ("r12 M2", Title("\u{2764}\u{fe0f}\u{2764}\u{fe0f}"), &[("folder", "\u{2764}\u{2764}", &[])], F),
+    // Round 13: a note that cannot be read, and a document of any name that does not resolve.
+    ("r13", Doc("open/latin.md"), &[], F),
+    ("r13", Doc("open/missing.txt"), &[], F),
+    // A folder key with no name to hold it by.
+    ("r13", Title("Plan - Made Up"), &[("raw", "./", &[])], Gated::Unreadable),
+    ("r13", Title("Plan - Made Up"), &[("raw", "\u{200e}", &[])], Gated::Unreadable),
+    // A root folder has no part to name, and still holds the titles that show a path.
+    ("r13", Title("/etc/hosts - Editor"), &[("folder", "/", &[])], F),
+    // One letter with no symbol is the whole name, whatever is typed against it.
+    ("r13", Title("Q - quote.md"), &[("folder", "Q.", &[])], F),
+    ("r13", Title("Q - quote.md"), &[("folder", "Q\u{2122}", &[])], F),
+    ("r13", Title("Q - quote.md"), &[("folder", "Q\u{200e}", &[])], F),
+    ("r13", Title("Q - quote.md"), &[("folder", "(Q)", &[])], F),
+    // With a symbol it is held by the two together, without what else is typed against them.
+    ("r13", Title("C++ - q"), &[("client", "tm", &["C++\u{2122}"])], G),
+    ("r13", Title("C++ - q"), &[("folder", "C++\u{1D40}\u{1D39}", &[])], F),
+    ("r13", Title("C++ - q"), &[("folder", "C++.", &[])], F),
+    ("r13", Title("C\u{ad}++ - q"), &[("folder", "C++", &[])], F),
+    // One letter that can be a word stays one beside a symbol.
+    ("r13", Title("東の見積 - Editor"), &[("folder", "東+", &[])], F),
+    ("r13", Title("집 - Editor"), &[("folder", "집+", &[])], F),
+    // Hangul fillers show as nothing.
+    ("r13", Title("Tui Glass\u{115f}works - Editor"), &[TUI], G),
+    ("r13", Title("Tui Glass\u{1160}works - Editor"), &[TUI], G),
+    ("r13", Title("Tui Glass\u{3164}works - Editor"), &[TUI], G),
+    ("r13", Title("Tui Glass\u{ffa0}works - Editor"), &[TUI], G),
+    // A Korean name is found before a particle, and with or without its space.
+    ("r13", Title("기아의 견적"), &[("client", "k", &["기아"])], G),
+    ("r13", Title("키위건설의 견적"), &[("client", "k", &["키위 건설"])], G),
+    ("r13", Title("키위\u{119e}의 견적"), &[("client", "k", &["키위\u{119e}"])], G),
 ];
 
 #[test]
@@ -213,7 +244,7 @@ fn every_window_named_as_gated_stays_gated() {
                 "folder" => Kind::Folder,
                 "site" => Kind::Site,
                 "raw" => {
-                    store.raw.push(("folder", " "));
+                    store.raw.push(("folder", key));
                     continue;
                 }
                 other => panic!("{round}: no never row of kind {other}"),
@@ -273,6 +304,7 @@ fn tree(root: &Path) {
     std::fs::write(root.join("store/3f9a"), no_ai).unwrap();
     let big = "a".repeat(usize::try_from(brain_note::MAX_NOTE_BYTES).unwrap() + 1);
     std::fs::write(root.join("open/big.md"), big).unwrap();
+    std::fs::write(root.join("open/latin.md"), b"A made-up caf\xe9. #no-ai\n").unwrap();
     #[cfg(unix)]
     for (link, to) in [
         ("link", "clients/tui"),
@@ -286,7 +318,7 @@ fn tree(root: &Path) {
     for (_, window, _, _) in ROWS {
         if let Doc(d) | UnixDoc(d) = window {
             let path = root.join(d);
-            if *d != "open/missing.md" && std::fs::symlink_metadata(&path).is_err() {
+            if !d.starts_with("open/missing.") && std::fs::symlink_metadata(&path).is_err() {
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(&path, "x").unwrap();
             }

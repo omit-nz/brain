@@ -8,7 +8,7 @@ use brain_index::sessions::Typed;
 use brain_platform::screen::{domain_rule_matches, normalise_host, split_web_url};
 
 use crate::directory::{Directory, DirectoryClient, Project, SignKind};
-use crate::fold::fold;
+use crate::fold::{fold, fold_ways};
 use crate::lines::Line;
 use crate::repo::{remote_form, resolve};
 use crate::spans::{AppType, Put, Rule, Source, Span};
@@ -108,13 +108,14 @@ fn fit<'a>(len: usize, project: &'a Project) -> Fit<'a> {
     }
 }
 
-/// The clients and projects folded `text` names by a whole word: a client's name, or a
-/// project's word sign.
+/// The clients and projects `text` names by a whole word: a client's name, or a project's word
+/// sign.
 fn named<'a>(text: &str, dir: &'a Directory) -> Vec<Fit<'a>> {
+    let read = fold_ways(text);
     // A name of punctuation alone folds to one space, which every text holds.
     let holds = |name: &str| {
         let name = fold(name);
-        name.len() > 1 && text.contains(&name)
+        name.len() > 1 && read.iter().any(|t| t.contains(&name))
     };
     let clients = dir.clients.iter().filter(|c| c.active && holds(&c.name));
     let clients = clients.map(|c| Fit {
@@ -197,9 +198,9 @@ fn web<'a>(url: &str, dir: &'a Directory) -> Vec<Fit<'a>> {
 /// else its folded name.
 fn room_client<'a>(value: &str, dir: &'a Directory) -> Option<Fit<'a>> {
     let clients = || dir.clients.iter().filter(|c| c.active && value != "none");
-    let name = fold(value);
+    let name = fold_ways(value);
     let by_id = clients().filter(|c| c.id == value);
-    let by_name = clients().filter(|c| fold(&c.name) == name);
+    let by_name = clients().filter(|c| fold_ways(&c.name).iter().any(|n| name.contains(n)));
     let fit = |c: &'a DirectoryClient| Fit {
         len: 0,
         client: &c.id,
@@ -212,7 +213,7 @@ fn room_client<'a>(value: &str, dir: &'a Directory) -> Option<Fit<'a>> {
 /// they decide when those that give one give the same.
 fn lines<'a>(signals: &Signals, dir: &'a Directory) -> Vec<Fit<'a>> {
     let gives = |line: &Line| {
-        longest(named(&fold(&line.text), dir)).or_else(|| {
+        longest(named(&line.text, dir)).or_else(|| {
             let rooms = &signals.room_clients;
             let (_, value) = rooms.iter().find(|(room, _)| *room == line.room)?;
             room_client(value, dir)
@@ -236,7 +237,7 @@ pub fn classify(seg: &Segment, dir: &Directory, signals: &Signals) -> Decision {
         .or_else(|| by(repository(typed?, dir), Rule::Repository))
         .or_else(|| by(branch(typed?, dir), Rule::Branch))
         .or_else(|| by(web(&seg.url, dir), Rule::Web))
-        .or_else(|| by(named(&fold(&seg.title), dir), Rule::Title))
+        .or_else(|| by(named(&seg.title, dir), Rule::Title))
         .or_else(|| by(places(Rule::App).then(|| app(seg, dir))?, Rule::App))
         .unwrap_or_default()
 }

@@ -280,6 +280,40 @@ fn set_never_rejects_a_key_that_names_nothing() {
     assert!(o.store.never().unwrap().is_empty());
 }
 
+/// A folder key the rules cannot hold would gate every window, so it is refused while the person
+/// is there to hear it; a row already there is still taken off.
+#[test]
+fn set_never_rejects_a_folder_key_that_holds_nothing() {
+    let o = open();
+    let folder = |key: &str| Never {
+        kind: Kind::Folder,
+        key: key.into(),
+        names: vec![],
+    };
+    let home = tempfile::tempdir().unwrap();
+    let gone = format!("{}/Gone/..", home.path().display());
+    let mut keys = vec![".", "./", "\u{200e}"];
+    // Windows resolves `..` under a missing folder.
+    if cfg!(unix) {
+        keys.push(&gone);
+    }
+    for key in keys {
+        assert!(o.store.set_never(&folder(key)).is_err(), "{key:?}");
+    }
+    assert!(o.store.never().unwrap().is_empty());
+    o.store.set_never(&folder("clients/.")).unwrap();
+    // An app's id is no path, so it is not read as one.
+    let app = Never {
+        kind: Kind::App,
+        ..folder("./")
+    };
+    o.store.set_never(&app).unwrap();
+    raw(&o)
+        .execute("INSERT INTO never (kind, key) VALUES ('folder', './')", [])
+        .unwrap();
+    assert!(o.store.remove_never(Kind::Folder, "./").unwrap());
+}
+
 /// A site written as its hosts (`*.bank.example`, `.bank.example`) is kept as the domain, which
 /// gates the domain and every host under it; kept as written it would match no host.
 #[test]

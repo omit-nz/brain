@@ -65,11 +65,16 @@ pub fn is_sign(c: char) -> bool {
     c == '\u{20e3}' || (!is_name_char(c) && std::iter::once(c).nfkd().any(is_name_char))
 }
 
+/// The Hangul fillers: letters by category that show as nothing.
+pub fn is_filler(c: char) -> bool {
+    matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
+}
+
 /// A letter that is not a modifier (an okina is an apostrophe to the person typing it), or a
-/// digit. The Hangul fillers are letters that show as nothing.
+/// digit, and no filler.
 fn is_name_char(c: char) -> bool {
     use GeneralCategory::*;
-    !matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
+    !is_filler(c)
         && matches!(
             get_general_category(c),
             UppercaseLetter

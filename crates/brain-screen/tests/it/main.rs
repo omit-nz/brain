@@ -107,7 +107,7 @@ pub struct Rows {
     pub never_fails: bool,
     pub on_fails: bool,
     /// Never rows written past the store's checks, as `(kind, key)`.
-    pub raw: Vec<(&'static str, &'static str)>,
+    pub raw: Vec<(&'static str, String)>,
 }
 
 /// A key store that keeps its one key in memory.
@@ -143,7 +143,7 @@ impl Rows {
         }
         for (kind, key) in &self.raw {
             let add = "INSERT INTO never (kind, key) VALUES (?1, ?2)";
-            raw.execute(add, [kind, key]).unwrap();
+            raw.execute(add, [kind, key.as_str()]).unwrap();
         }
         if self.never_fails {
             let bad = "INSERT INTO never (kind, key, names) VALUES ('client', 'x', 'not json')";
