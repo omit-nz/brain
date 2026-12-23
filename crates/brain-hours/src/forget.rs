@@ -37,6 +37,25 @@ impl Hours {
         Ok(())
     }
 
+    /// Takes out of the record, in one change, every span starting from `from` and before `to`
+    /// whose key is `<key>:` and more for one of `keys`: what a reading of segments a delete ended or took
+    /// placed again while it ran. Nothing, and no wait for the record, without keys.
+    pub fn forget_keys(&self, keys: &[String], from: i64, to: i64) -> anyhow::Result<()> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        self.transaction(|| {
+            for key in keys {
+                self.conn.execute(
+                    "DELETE FROM hour_spans WHERE key >= ?1 || ':' AND key < ?1 || ';'
+                     AND start_ms >= ?2 AND start_ms < ?3",
+                    params![key, from, to],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
     /// The parts of `start..end` the person took back none of, in order.
     pub(crate) fn not_forgotten(&self, start: i64, end: i64) -> anyhow::Result<Vec<(i64, i64)>> {
         let mut stmt = self.conn.prepare(

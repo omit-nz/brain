@@ -136,3 +136,12 @@ fn a_delete_over_a_reviewed_week_keeps_the_span_around_it() {
     forget(&h, monday() - 7 * DAY, monday() + 14 * DAY).unwrap();
     assert_eq!(parts(&d), [(60 - week, 60 + week)]);
 }
+
+/// A cut of no keys changes nothing, so it takes no wait for a record another writer holds.
+#[test]
+fn a_cut_of_no_keys_waits_for_no_writer() {
+    let (d, h) = hours();
+    let holder = rusqlite::Connection::open(d.path().join("brain.db")).unwrap();
+    holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    h.forget_keys(&[], 0, i64::MAX).unwrap();
+}

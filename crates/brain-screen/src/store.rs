@@ -247,21 +247,23 @@ impl Store {
     /// Time after the range of a segment that reaches past it is lost from the store, as is a
     /// still open one's up to its next close. The store is held first, so a close placing
     /// meanwhile is waited for and its spans are found, and a failure in the record leaves the
-    /// segments and the copies. One in a copy, in cutting again what is still to come or in
-    /// owing again is returned once the record, the segments and the copies are done, so an
-    /// error then still means deleted. How many segments went.
+    /// segments and the copies. One after the segments commit is returned once every later step
+    /// has run: the segments are gone and the record is cut up to now, but a copy that failed,
+    /// or a span still to come placed again meanwhile, may still hold some of the range, and
+    /// running the delete again finishes it. How many segments went.
     pub fn forget(&self, start: i64, end: i64, to: &ToHours, now_ms: i64) -> anyhow::Result<usize> {
         let now = now_ms.div_euclid(1000);
         if start >= end {
             return Ok(0);
         }
         let tx = self.write()?;
-        // Each row across the start: id, start, end, whether moved in, brain's own next start.
-        type Across = (i64, i64, Option<i64>, bool, Option<i64>);
+        // Each row across the start: id, start, end, its id in the older capture's file if moved
+        // in, brain's own next start.
+        type Across = (i64, i64, Option<i64>, Option<String>, Option<i64>);
         let across: Vec<Across> = self
             .conn
             .prepare(
-                "SELECT id, started_at, ended_at, moved_uid IS NOT NULL,
+                "SELECT id, started_at, ended_at, moved_uid,
                      (SELECT min(n.started_at) FROM screen_segments n
                       WHERE n.started_at > s.started_at AND n.moved_uid IS NULL)
                  FROM screen_segments s
@@ -271,10 +273,13 @@ impl Store {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })?
             .collect::<Result<_, _>>()?;
+        // The keys of the rows this delete ends or takes that ended after now: a run's batch
+        // between the two commits reads them as they were and may place their time to come.
+        let mut taken = Vec::new();
         let mut kept = Vec::new();
-        for (id, began, ended, moved, next) in across {
+        for (id, began, ended, uid, next) in across {
             let at = match ended {
-                Some(ended) if moved && !countable(began, ended, now) => continue,
+                Some(ended) if uid.is_some() && !countable(began, ended, now) => continue,
                 Some(_) => start,
                 // An open row's end is not known yet when the range has not begun.
                 None if start >= now && began <= now => continue,
@@ -285,12 +290,22 @@ impl Store {
                 [id, at],
             )?;
             kept.push(id);
+            if ended.is_some_and(|ended| ended > now) {
+                taken.push(hours::keys_of(id, uid.as_deref()));
+            }
         }
-        let gone = tx.execute(
-            "DELETE FROM screen_segments
-             WHERE started_at < ?2 AND (ended_at > ?1 OR started_at >= ?1)",
-            [start, end],
-        )?;
+        let gone: Vec<(i64, Option<String>, Option<i64>)> = tx
+            .prepare(
+                "DELETE FROM screen_segments
+                 WHERE started_at < ?2 AND (ended_at > ?1 OR started_at >= ?1)
+                 RETURNING id, moved_uid, ended_at",
+            )?
+            .query_map([start, end], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        let after = gone
+            .iter()
+            .filter(|(.., ended)| ended.is_some_and(|ended| ended > now));
+        taken.extend(after.map(|(id, uid, _)| hours::keys_of(*id, uid.as_deref())));
         let ms = (start.saturating_mul(1000), end.saturating_mul(1000));
         let owed = to.hours.transaction(|| {
             to.hours.forget_here(ms.0, ms.1, now_ms)?;
@@ -303,19 +318,19 @@ impl Store {
         })?;
         tx.commit()?;
         // The copies only once both changes have committed, so a failure before leaves them be,
-        // and before the waits below, so a stop in one costs at most a mark.
+        // and before the waits below, so a stop in one leaves at most a mark, or a span still to
+        // come placed meanwhile.
         let copies = to.hours.forget_in_copies(ms.0, ms.1, now_ms);
-        // Again, each in one change: a run's batch between the two commits read the segments as
-        // they were, and may have placed a span still to come again, kept as taken back by no
-        // range; and a run begun then read an open row not yet closed, and would mark done a
-        // placing that missed it.
-        let later = to.hours.forget_here(ms.0.max(now_ms), ms.1, now_ms);
+        // Again, each in one change: what a run's batch between the two commits placed of the
+        // rows taken, which no kept range covers; and the placing owed, since a run begun then
+        // read an open row not yet closed, and would mark it done though it missed that row.
+        let later = to.hours.forget_keys(&taken, now_ms, ms.1);
         let again = match owed {
             true => to.hours.transaction(|| hours::owe(to.hours)),
             false => Ok(()),
         };
         copies.and(later).and(again)?;
-        Ok(gone)
+        Ok(gone.len())
     }
 
     /// A change that holds the store's write from its start, waiting for one under way.

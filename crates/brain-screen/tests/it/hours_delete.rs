@@ -704,21 +704,35 @@ fn a_delete_that_reads_the_turns_owes_nothing() {
     assert_eq!(marks(&w), before);
 }
 
-/// A span of a row dated after now placed again after the delete's cut, as a run's batch that
-/// read the segment before the segments committed does: the delete takes it out once more.
-#[test]
-fn a_delete_takes_again_what_is_still_to_come_placed_meanwhile() {
-    let w = World::new();
+/// A delete of the planned day whose own placing puts a span back at an hour after now under
+/// a key of its own under `key` of the segments' ids, as a run's batch that read the segments before they committed places
+/// one. A segment from 9 hours before now reaches into the range, so its placing reads the turns;
+/// another, dated an hour after now by a clock run ahead, is taken, as is one inside the range
+/// in the past. The ids of the three, and what the delete gave.
+fn placed_meanwhile(
+    w: &World,
+    key: impl Fn([i64; 3]) -> String,
+) -> ([i64; 3], anyhow::Result<usize>) {
     let noon = now() / 1000;
-    w.closed(
+    let before = w.closed(
         seg("test.notes", "Moonbeam", "", noon - 9 * HOUR),
         120,
+        Signals::default(),
+    );
+    let after = w.closed(
+        seg("test.notes", "Moonbeam", "", noon + HOUR),
+        10,
+        Signals::default(),
+    );
+    let past = w.closed(
+        seg("test.notes", "Moonbeam", "", noon - 6 * HOUR),
+        10,
         Signals::default(),
     );
     let ahead = (noon + HOUR) * 1000;
     let signals = |_| {
         let again = Span {
-            key: "seg:screen:9:ahead".into(),
+            key: format!("{}again", key([before, after, past])),
             start_ms: ahead,
             end_ms: ahead + 5 * MIN * 1000,
             client_id: Some("c1".into()),
@@ -736,8 +750,85 @@ fn a_delete_takes_again_what_is_still_to_come_placed_meanwhile() {
         signals: &signals,
         ..forget_to(&w.hours)
     };
-    w.store
-        .forget(noon - 8 * HOUR, noon + 16 * HOUR, &to, now())
-        .unwrap();
+    let gone = w
+        .store
+        .forget(noon - 8 * HOUR, noon + 16 * HOUR, &to, now());
+    ([before, after, past], gone)
+}
+
+/// The span placed again of the row the delete took is taken out once more.
+#[test]
+fn a_delete_takes_again_what_is_still_to_come_placed_meanwhile() {
+    let w = World::new();
+    let (_, gone) = placed_meanwhile(&w, |[_, id, _]| format!("seg:screen:{id}:"));
+    assert_eq!(gone.unwrap(), 2);
+    let noon = now() / 1000;
     assert!(spans(&w).iter().all(|s| s.1 <= noon - 8 * HOUR));
+}
+
+/// A span still to come of a segment the delete did not touch, as a capture that closed one
+/// after the delete began places, stays: the second cut is of the rows the delete took alone.
+#[test]
+fn a_delete_leaves_what_a_segment_it_did_not_take_placed_since() {
+    let w = World::new();
+    let (_, gone) = placed_meanwhile(&w, |[.., past]| format!("seg:screen:{}:", past + 1));
+    gone.unwrap();
+    assert_eq!(still_to_come(&w), [placed_ahead()]);
+}
+
+/// A row the delete ends or takes that ended by now has no time still to come, so it is not cut
+/// again: a delete of the past only waits for the hours when it owes them.
+#[test]
+fn a_delete_cuts_no_row_again_that_ended_by_now() {
+    for row in [0, 2] {
+        let w = World::new();
+        let (_, gone) = placed_meanwhile(&w, |ids| format!("seg:screen:{}:", ids[row]));
+        gone.unwrap();
+        assert_eq!(still_to_come(&w), [placed_ahead()], "row {row}");
+    }
+}
+
+/// The span `placed_meanwhile` puts back, as `spans` reads it.
+fn placed_ahead() -> (i64, i64, Option<String>) {
+    let ahead = now() / 1000 + HOUR;
+    (ahead, ahead + 5 * MIN, Some("c1".into()))
+}
+
+/// The spans of the record that start after now.
+fn still_to_come(w: &World) -> Vec<(i64, i64, Option<String>)> {
+    spans(w)
+        .into_iter()
+        .filter(|s| s.0 > now() / 1000)
+        .collect()
+}
+
+/// The second cut is refused, as when another writer holds the hours past the wait: the delete
+/// says it failed, with its segments done.
+#[test]
+fn a_delete_says_it_failed_when_what_is_still_to_come_cannot_be_cut_again() {
+    let w = World::new();
+    let refuse =
+        "CREATE TRIGGER held BEFORE DELETE ON hour_spans WHEN OLD.key = 'seg:screen:2:again'
+         BEGIN SELECT RAISE(ABORT, 'the hours are held'); END;";
+    let record = Connection::open(w.dirs.data.join(files::BRAIN)).unwrap();
+    record.execute_batch(refuse).unwrap();
+    let ([before, after, _], gone) = placed_meanwhile(&w, |[_, id, _]| format!("seg:screen:{id}:"));
+    assert_eq!(after, 2, "the trigger names the row taken");
+    assert!(gone.is_err());
+    assert_eq!(w.ends(), [Some(now() / 1000 - 8 * HOUR)]);
+    assert_eq!(before, 1);
+}
+
+/// A copy held by another writer, and a delete that owes a placing: owing again is not skipped
+/// for it, so a run begun between the two commits keeps no mark.
+#[test]
+fn a_delete_owes_its_placing_again_though_a_copy_cannot_be_cut() {
+    let w = World::new();
+    let (gone, _holder) = owing(&w, || {
+        let holder = Connection::open(w.copy()).unwrap();
+        holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        holder
+    });
+    assert!(gone.is_err());
+    assert_eq!(marks(&w), (None, None));
 }

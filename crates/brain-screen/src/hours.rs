@@ -206,6 +206,14 @@ fn place(to: &ToHours, prefix: &str, seg: &Segment, now_ms: i64) -> anyhow::Resu
     Ok(recorded.placed)
 }
 
+/// What every key `placed` puts segment `id`'s spans under starts with, before its `:`.
+pub(crate) fn keys_of(id: i64, moved_uid: Option<&str>) -> String {
+    match moved_uid {
+        None => format!("seg:screen:{id}"),
+        Some(uid) => format!("seg:old:{uid}"),
+    }
+}
+
 /// `placed` for a delete, which needs nothing the rules read: a segment whose signals cannot be
 /// read is left unplaced, its spans before the range as the cut left them, and a full placing is
 /// owed, so a later one places it; brain's own still keeps when brain's capture took over.
