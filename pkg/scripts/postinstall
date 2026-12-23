@@ -1,8 +1,8 @@
 #!/bin/sh
 # Runs as the person installing, with HOME their own, since the package installs into their home
 # only. Links brain into ~/.local/bin through the link scripts/install.sh makes, and puts that
-# folder on the PATH in ~/.zprofile (once, unless a PATH line for it is already there), so a new
-# Terminal finds brain. A profile that cannot be changed is said and left: the install never
+# folder on the PATH in ~/.zprofile (once, unless a PATH line for it is already there), which zsh
+# reads in a new Terminal. A profile that cannot be changed is said and left: the install never
 # fails for it. It starts nothing: the daemon starts when `brain setup` or `brain init` sets up
 # the notes folder.
 set -eu
@@ -18,7 +18,8 @@ if ! (
   fi
   if [ -f "$profile" ] && {
     grep -Fq '# added by brain.pkg' "$profile" ||
-      grep -Eq '^[[:space:]]*(export[[:space:]]+)?PATH=.*\.local/bin' "$profile"
+      # The folder itself, not a longer name, a comment or a later command that has it.
+      grep -Eq '^[[:space:]]*(export[[:space:]]+)?PATH=[^#;&|]*/\.local/bin/?([^[:alnum:]_./-]|$)' "$profile"
   }; then
     exit 0
   fi

@@ -84,6 +84,29 @@ run
 check "a PATH line the person wrote: nothing is added" "$(count "$home/.zprofile")" 0
 rm -rf "$home"
 
+# The folder in every way a PATH line ends it.
+# shellcheck disable=SC2016
+for line in 'export PATH="$PATH:$HOME/.local/bin"' 'PATH=~/.local/bin:$PATH' 'export PATH=$PATH:~/.local/bin' \
+  'export PATH="$HOME/.local/bin/:$PATH"' 'export PATH="$PATH:${HOME}/.local/bin" # mine'; do
+  home=$(mktemp -d)
+  printf '%s\n' "$line" >"$home/.zprofile"
+  run
+  check "$line: nothing is added" "$(count "$home/.zprofile")" 0
+  rm -rf "$home"
+done
+
+# A line that has the words and does not put the folder on the PATH.
+# shellcheck disable=SC2016
+for line in 'export PATH="$PATH:$HOME/.local/binaries"' 'export PATH="$PATH:$HOME/.local/bin-old"' \
+  'export PATH="$PATH:$HOME/.local/bin/tools"' 'export PATH="/opt/x:$PATH" # not ~/.local/bin' \
+  'export PATH="/opt/x:$PATH"; ls ~/.local/bin'; do
+  home=$(mktemp -d)
+  printf '%s\n' "$line" >"$home/.zprofile"
+  run
+  check "$line: the PATH line is added" "$(count "$home/.zprofile")" 1
+  rm -rf "$home"
+done
+
 home=$(mktemp -d)
 printf 'export FOO=1\n' >"$home/.zprofile"
 chmod 444 "$home/.zprofile"
