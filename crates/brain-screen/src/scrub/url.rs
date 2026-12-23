@@ -55,8 +55,9 @@ pub fn scrub_url(url: &str) -> String {
         _ => ("", url),
     };
     let userinfo = userinfo_at(rest);
-    // Two `@`s with a `/`, `?` or `#` between them, a `?` or `#` after a `/` before the `@`, or a
-    // clean host before the first of them: a password, or a path and query, and no telling which.
+    // Two `@`s with a `/`, `?` or `#` between them, a `?` or `#` after a `/` before the `@`, or
+    // what reads as a host before the first of them, a name then digits or nothing after its last
+    // `:`, whether a port or not: a password, or a path and query, and no telling which.
     let unsure = |at: usize| {
         let before = &rest[..at];
         before
@@ -65,9 +66,10 @@ pub fn scrub_url(url: &str) -> String {
             || before
                 .find(['?', '#'])
                 .is_some_and(|q| before[..q].contains('/'))
-            || before
-                .find(['/', '?', '#'])
-                .is_some_and(|k| clean_host(&before[..k]))
+            || before.find(['/', '?', '#']).is_some_and(|k| {
+                let (name, port) = before[..k].rsplit_once(':').unwrap_or((&before[..k], ""));
+                name.chars().all(name_char) && port.bytes().all(|c| c.is_ascii_digit())
+            })
     };
     if userinfo.is_some_and(unsure) {
         return SECRET.to_string();
@@ -101,14 +103,42 @@ pub fn scrub_url(url: &str) -> String {
         .filter_map(|(i, seg)| cut_keeping(seg).map(|o| i + o))
         .min()
         .unwrap_or(segments.len());
-    // What is kept is read whole too, as a code under its word or a key split over segments
-    // reads as one there: the cut moves to the segment the first one starts in.
-    let kept = segments[..keep].join("/");
+    // What is kept is read whole and decoded too, as a code under its word, a key split over
+    // segments or a card written `4111%201111` reads as one there: the cut moves to the segment
+    // the first one starts in. A long named path can read as a token and go whole, and
+    // `/acme/code/pull/2957` loses its number: accepted costs.
+    let kept = segments[..keep]
+        .iter()
+        .map(|s| decoded(s))
+        .collect::<Vec<_>>()
+        .join("/");
     let keep = scan(&kept)
         .iter()
         .map(|(r, _)| kept[..r.start].matches('/').count())
         .fold(keep, usize::min);
     format!("{scheme}{host}{}", segments[..keep].join("/"))
+}
+
+/// A path segment as it reads: `+` a space and each `%XX` its byte, but a `/`, so the segments
+/// stay where they were. A byte that is no character is left encoded.
+fn decoded(segment: &str) -> String {
+    let mut out = Vec::with_capacity(segment.len());
+    let mut b = segment.bytes();
+    while let Some(c) = b.next() {
+        let hex = b.clone().take(2).collect::<Vec<_>>();
+        let byte = std::str::from_utf8(&hex)
+            .ok()
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (c, byte) {
+            (b'+', _) => out.push(b' '),
+            (b'%', Some(x)) if hex.len() == 2 && x.is_ascii() && x != b'/' => {
+                out.push(x);
+                b.nth(1);
+            }
+            _ => out.push(c),
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The `@` ending userinfo: the last `@` before any whitespace, when the run before the first
@@ -154,11 +184,11 @@ fn clean_host(host: &str) -> bool {
         });
     }
     let (name, port) = host.rsplit_once(':').unwrap_or((host, "0"));
-    !name.is_empty()
-        && is_port(port)
-        && name
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    !name.is_empty() && is_port(port) && name.chars().all(name_char)
+}
+
+fn name_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '.' | '-' | '_')
 }
 
 /// How many segments survive when this one is the cut point: 1 keeps it, 0 drops it. A page
@@ -191,10 +221,17 @@ pub(super) fn find_urls(s: &str) -> Vec<Range<usize>> {
     let scheme_char = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
     while let Some(i) = s[at..].find("://") {
         let sep = at + i;
-        // A compound scheme, `jdbc:postgresql` or `my_app`, is walked back through whole.
-        let start = s[..sep]
+        // A compound scheme, `jdbc:postgresql` or `my_app`, is walked back through whole only when
+        // userinfo is glued before it: else `password:https://` would lose the name to the address.
+        let plain = s[..sep].trim_end_matches(scheme_char).len();
+        let whole = s[..sep]
             .trim_end_matches(|c| scheme_char(c) || c == ':' || c == '_')
             .len();
+        let start = if s[..whole].ends_with(['@', '/']) {
+            whole
+        } else {
+            plain
+        };
         let host = sep + 3 + userinfo_at(&s[sep + 3..]).map_or(0, |k| k + 1);
         let stop = url_stop(s, host);
         // Userinfo right before an address is left to it, which takes it as glued, so a value
