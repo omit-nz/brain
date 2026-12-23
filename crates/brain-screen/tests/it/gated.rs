@@ -171,6 +171,10 @@ const ROWS: &[(&str, W, &[N], Gated)] = &[
     ("r12 I1", Title("Moa Signs™ - quote.md"), &[("client", "tm", &["Moa SignsTM"])], G),
     ("r12 I3", Title("Kea Joinery의 견적"), &[("client", "kea", &[])], G),
     ("r12 I3", Title("견적Kea Joinery"), &[("client", "kea", &[])], G),
+    // A private folder given through a link holds by where it leads, and a domain typed in
+    // letters is found by its ASCII host.
+    ("r12 I4", UnixDoc("vault/x.txt"), &[("folder", "<root>/alias", &[])], F),
+    ("r12 I4", Title("ssh xn--kinga-fwa.example"), &[("client", "a", &["www.kāinga.example"])], G),
 ];
 
 #[test]
@@ -235,6 +239,7 @@ fn tree(root: &Path) {
         "store",
         "Archive",
         "work/tui-glassworks",
+        "vault",
     ] {
         std::fs::create_dir_all(root.join(dir)).unwrap();
     }
@@ -252,6 +257,7 @@ fn tree(root: &Path) {
         ("link", "clients/tui"),
         ("open/diary.md", "store/3f9a"),
         ("open/alias", "journal/today.md"),
+        ("alias", "vault"),
     ] {
         std::os::unix::fs::symlink(root.join(to), root.join(link)).unwrap();
     }
