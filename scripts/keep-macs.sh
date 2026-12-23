@@ -135,7 +135,7 @@ while :; do
     else
       give_back
       # What this call cancelled is noted only once it ends, so it does not wait on older notes.
-      [ -z "$noted" ] || break
+      [ "$cancelled" = ' ' ] || break
     fi
   else
     failed=1

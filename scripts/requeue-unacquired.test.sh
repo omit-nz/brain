@@ -16,6 +16,7 @@ here=$(dirname "$0")
 if [ "$1" = run ]; then
   # As a gh that reads its input would.
   cat >/dev/null
+  [ "$*" = "run cancel $3 -R o/r" ] || exit 1
   [ ! -f "$here/refuse.$3" ] || exit 1
   echo "$3" >>"$here/cancelled"
   exit

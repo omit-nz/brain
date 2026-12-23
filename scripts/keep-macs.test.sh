@@ -533,9 +533,10 @@ jobs 1 "$(job macos-15 queued)"
 jobs 3 "$(job macos-15 queued)"
 : >"$work/refuse.1"
 echo '{"data":{"repository":{"mergeQueue":{"entries":{"totalCount":0}}}}}' >"$work/later_queue"
-noted keep-macs-9-1
+noted keep-macs-9-1 keep-macs-8-1
 run 9 in_progress ""
-check "what this call cancelled is noted at once, not after a wait on an older note" 0 "3" "" "" "[1,3]"
+run 8 completed success
+check "what this call cancelled is noted at once, after the older notes are served" 0 "3" "" "101" "[1,3]"
 [ "$(wc -l <"$work/slept" | tr -d ' ')" = 1 ] || { echo "FAIL no wait with notes to upload"; failed=1; }
 
 reset
@@ -547,6 +548,19 @@ run 1 completed cancelled
 newest 1
 : >"$work/refuse.1"
 check "a rerun refused because a person got there first does not fail the call" 0 "" "" "" ""
+
+reset
+queue 1
+runs queued 1
+jobs 1 "$(job macos-15 queued)"
+: >"$work/refuse.1"
+echo '{"data":{"repository":{"mergeQueue":{"entries":{"totalCount":0}}}}}' >"$work/later_queue"
+noted keep-macs-9-1
+run 9 completed cancelled
+newest 9
+: >"$work/refuse.9"
+check "a call whose every cancel was refused still retries an older note to the end" 1 "" "" "" "[1]"
+[ "$(wc -l <"$work/slept" | tr -d ' ')" = 10 ] || { echo "FAIL every nap is taken for the refused rerun"; failed=1; }
 
 # The workflow uploads one note for each run the script names.
 yml=$here/../.github/workflows/keep-macs.yml
