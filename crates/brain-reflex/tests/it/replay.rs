@@ -15,7 +15,7 @@ fn a_recorded_run_replays_with_no_live_call() {
     let rows = home.verdicts().rows().unwrap();
     let id = home.runs()[0].0.clone();
     std::fs::remove_file(&file).unwrap();
-    std::fs::remove_file(env.data.join(brain_reflex::VERDICTS)).unwrap();
+    std::fs::remove_file(env.data.join(brain_index::files::CACHE)).unwrap();
 
     let store = Store::open(&env.data.join(TRACES)).unwrap();
     let mut run = Run::replay(&store, &id).unwrap();
@@ -45,7 +45,7 @@ fn a_recorded_run_replays_with_no_live_call() {
     assert_eq!(picks, logged);
     assert_eq!(d.say.as_deref(), Some("alpha,bravo"));
     assert!(
-        !env.data.join(brain_reflex::VERDICTS).exists(),
+        !env.data.join(brain_index::files::CACHE).exists(),
         "a replay writes nothing"
     );
 }

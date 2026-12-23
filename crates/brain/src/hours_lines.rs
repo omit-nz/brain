@@ -88,13 +88,13 @@ mod tests {
             create_dir_private(&dir.path().join("vault")).unwrap();
             create_dir_private(&dir.path().join("kiln")).unwrap();
             let vault = Vault::open(&dir.path().join("vault")).unwrap();
+            crate::usage::make(&dirs.data);
             let hours = Hours::open_in(&dirs.data, tz()).unwrap();
             hours.set_switch(Switch::On).unwrap();
             let acme = Client {
                 id: "a".into(),
                 name: "Acme".into(),
                 active: true,
-                no_ai: false,
             };
             hours.client_add(&acme).unwrap();
             hours.project_add("kiln", "a", "Kiln").unwrap();
@@ -147,7 +147,17 @@ mod tests {
         }
 
         fn post(&self, room: &str, time: &str, text: &str) {
-            room::post(&self.vault, room, "chief", at(time), text, None).unwrap();
+            room::write(
+                &self.vault,
+                &Default::default(),
+                room,
+                "manager",
+                at(time),
+                text,
+                None,
+                &[],
+            )
+            .unwrap();
         }
 
         /// One pass over the terminal segment: what it wrote, and the client its span was
@@ -202,11 +212,13 @@ mod tests {
     }
 
     #[test]
-    fn hours_never_creates_the_session_store() {
+    fn hours_never_records_a_session_choice() {
         let h = Home::new();
         assert_eq!(h.pass().0, UNPLACED);
-        let store = h.dirs.data.join("transcripts.db");
-        assert!(!store.exists(), "{} was made", store.display());
+        let switch = crate::sessions::recorded(&h.dirs)
+            .unwrap()
+            .and_then(|s| s.switch);
+        assert_eq!(switch, None, "hours switched sessions");
     }
 
     #[test]
@@ -217,7 +229,7 @@ mod tests {
         h.post(
             "squads",
             "09:20",
-            "From the chief, Ana 09:13: the Acme invoice goes out.",
+            "From the manager, Ana 09:13: the Acme invoice goes out.",
         );
         assert_eq!(h.pass(), (PLACED, Some("a".into())));
     }

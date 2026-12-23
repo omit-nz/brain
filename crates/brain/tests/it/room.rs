@@ -2,6 +2,7 @@
 //! set in brain's data folder.
 
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use super::Home;
@@ -70,7 +71,14 @@ fn a_post_lands_in_its_room_named_by_time_and_title() {
     let out = room(
         &h,
         T,
-        &["post", "Ship it", "--title", "Release go", "--as", "chief"],
+        &[
+            "post",
+            "Ship it",
+            "--title",
+            "Release go",
+            "--as",
+            "manager",
+        ],
     );
     assert_eq!(out.trim(), "rooms/squads/20261126T080000Z-release-go.md");
     assert!(
@@ -87,7 +95,14 @@ fn a_post_has_the_frontmatter_of_a_message() {
     let rel = room(
         &h,
         T,
-        &["post", "Ship it", "--title", "Release go", "--as", "chief"],
+        &[
+            "post",
+            "Ship it",
+            "--title",
+            "Release go",
+            "--as",
+            "manager",
+        ],
     );
     let text = read(&h, rel.trim());
     let (fm, body) = text
@@ -101,7 +116,7 @@ fn a_post_has_the_frontmatter_of_a_message() {
         &lines[1..],
         [
             "room: squads",
-            "author: chief",
+            "author: manager",
             "posted: 2026-11-26T08:00:00Z",
             "title: Release go",
             "visibility: private",
@@ -116,7 +131,7 @@ fn a_post_has_the_frontmatter_of_a_message() {
         "rooms/squads/20261126T080000Z-first-line-here.md"
     );
     let text = read(&h, rel.trim());
-    assert!(text.contains("\nauthor: robin\n"), "{text}");
+    assert!(text.contains("\nauthor: riley\n"), "{text}");
     assert!(text.contains("\ntitle: First line here\n"), "{text}");
     assert!(
         !text.contains("owner:") && !text.contains("review:"),
@@ -247,20 +262,27 @@ fn read_shows_the_last_posts_newest_last_and_marks_none_seen() {
         room(
             &h,
             &format!("2026-11-26T08:00:0{i}Z"),
-            &["post", &format!("{t} body"), "--title", t, "--as", "chief"],
+            &[
+                "post",
+                &format!("{t} body"),
+                "--title",
+                t,
+                "--as",
+                "manager",
+            ],
         );
     }
     let out = room(&h, T, &["read", "--last", "2"]);
     assert_eq!(titles(&out), ["B", "C"], "{out}");
     assert!(
-        out.contains("2026-11-26T08:00:01Z  chief  B\n    B body\n"),
+        out.contains("2026-11-26T08:00:01Z  manager [unstamped]  B\n    B body\n"),
         "{out}"
     );
     assert!(out.contains("1 older not shown"), "{out}");
     let all = room(&h, T, &["read"]);
     assert_eq!(titles(&all), ["A", "B", "C"], "{all}");
     // Reading is not being shown: `new` still has all three for a reader.
-    let new = room(&h, T, &["new", "--as", "chief"]);
+    let new = room(&h, T, &["new", "--as", "manager"]);
     assert_eq!(titles(&new), ["A", "B", "C"], "{new}");
     assert_eq!(
         room(&h, T, &["read", "--room", "ops"]).trim(),
@@ -273,25 +295,32 @@ fn read_shows_the_last_posts_newest_last_and_marks_none_seen() {
 #[test]
 fn new_shows_each_post_once_per_reader() {
     let h = home();
-    room(&h, T, &["post", "a body", "--title", "A", "--as", "chief"]);
+    room(
+        &h,
+        T,
+        &["post", "a body", "--title", "A", "--as", "manager"],
+    );
     room(
         &h,
         "2026-11-26T08:00:01Z",
         &["post", "b body", "--title", "B"],
     );
-    let out = room(&h, T, &["new", "--as", "chief"]);
+    let out = room(&h, T, &["new", "--as", "manager"]);
     assert_eq!(titles(&out), ["A", "B"], "{out}");
     assert!(
-        out.contains("2026-11-26T08:00:00Z  chief  A\n    a body\n"),
+        out.contains("2026-11-26T08:00:00Z  manager [unstamped]  A\n    a body\n"),
         "{out}"
     );
-    assert!(out.contains("2026-11-26T08:00:01Z  robin  B\n"), "{out}");
+    assert!(
+        out.contains("2026-11-26T08:00:01Z  riley [unstamped]  B\n"),
+        "{out}"
+    );
     assert_eq!(
-        room(&h, T, &["new", "--as", "chief"]).trim(),
+        room(&h, T, &["new", "--as", "manager"]).trim(),
         "nothing new in squads"
     );
     room(&h, "2026-11-26T08:00:02Z", &["post", "c", "--title", "C"]);
-    assert_eq!(titles(&room(&h, T, &["new", "--as", "chief"])), ["C"]);
+    assert_eq!(titles(&room(&h, T, &["new", "--as", "manager"])), ["C"]);
     assert_eq!(
         titles(&room(&h, T, &["new", "--as", "coo"])),
         ["A", "B", "C"]
@@ -300,18 +329,93 @@ fn new_shows_each_post_once_per_reader() {
     assert_eq!(titles(&room(&h, T, &["new"])), ["A", "B", "C"]);
     // Another room is read apart.
     assert_eq!(
-        room(&h, T, &["new", "--room", "ops", "--as", "chief"]).trim(),
+        room(&h, T, &["new", "--room", "ops", "--as", "manager"]).trim(),
         "nothing new in ops"
     );
+}
+
+/// The closed pipe is made in a process that runs nothing else: under `cargo test` a child another
+/// test starts can keep its read end open (macOS marks a new pipe close-on-exec only after making
+/// it), and the post then prints.
+#[test]
+fn new_leaves_a_post_unseen_when_it_could_not_be_printed() {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["room::unprinted_post_child", "--exact", "--ignored"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("1 passed"), "the child ran no test: {said}");
+}
+
+/// Run by `new_leaves_a_post_unseen_when_it_could_not_be_printed`.
+#[test]
+#[ignore = "run by new_leaves_a_post_unseen_when_it_could_not_be_printed"]
+fn unprinted_post_child() {
+    let h = home();
+    room(&h, T, &["post", "a", "--title", "A"]);
+    let (reader, closed) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = h
+        .command()
+        .args(["--now", T, "room", "new", "--as", "manager"])
+        .stdout(closed)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(titles(&room(&h, T, &["new", "--as", "manager"])), ["A"]);
+}
+
+#[test]
+fn a_new_nobody_drains_holds_up_no_watch_and_no_new_for_ever() {
+    let h = home();
+    // More than a pipe holds, so the first `new` blocks in its write.
+    // Written as files: a Windows command line holds no argument this long.
+    for (i, title) in ["A", "B", "C"].iter().enumerate() {
+        let name = format!("20261126T08000{i}Z-p.md");
+        put_post(&h, &name, title);
+        let at = h.vault.path().join("rooms/squads").join(name);
+        let text = fs::read_to_string(&at).unwrap() + &"x".repeat(100_000);
+        fs::write(at, text).unwrap();
+    }
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let mut stuck = h
+        .command()
+        .args(["--now", T, "room", "new", "--as", "manager"])
+        .stdout(writer)
+        .spawn()
+        .unwrap();
+    reader.read_exact(&mut [0]).unwrap();
+    let bounded = |args: &[&str]| {
+        h.brain()
+            .args(["--now", T, "room"])
+            .args(args)
+            .args(["--as", "manager"])
+            .timeout(std::time::Duration::from_secs(20))
+            .output()
+            .unwrap()
+    };
+    // A second `new` gives up rather than show a post twice or wait for ever.
+    let second = bounded(&["new"]);
+    // A watch takes no part in that wait.
+    let watch = bounded(&["watch", "--once"]);
+    stuck.kill().unwrap();
+    stuck.wait().unwrap();
+    assert_eq!(second.status.code(), Some(1), "{:?}", second.status);
+    let err = String::from_utf8_lossy(&second.stderr);
+    assert!(err.contains("still printing"), "{err}");
+    assert!(second.stdout.is_empty());
+    assert!(watch.status.success(), "{:?}", watch.status);
+    assert!(!watch.stdout.is_empty());
 }
 
 #[test]
 fn a_post_written_late_in_a_seen_second_is_still_new() {
     let h = home();
     room(&h, T, &["post", "z", "--title", "zeta"]);
-    assert_eq!(titles(&room(&h, T, &["new", "--as", "chief"])), ["zeta"]);
+    assert_eq!(titles(&room(&h, T, &["new", "--as", "manager"])), ["zeta"]);
     room(&h, T, &["post", "a", "--title", "alpha"]);
-    assert_eq!(titles(&room(&h, T, &["new", "--as", "chief"])), ["alpha"]);
+    assert_eq!(titles(&room(&h, T, &["new", "--as", "manager"])), ["alpha"]);
 }
 
 /// A post file put straight into the room, as another writer would leave it.
@@ -437,7 +541,9 @@ fn a_post_is_found_by_search_but_never_shared() {
     );
     h.run(&["index"]);
     h.share_all();
-    let mine = h.json(&["search", "--json", "zanzibar"]);
+    let unasked = h.json(&["search", "--json", "zanzibar"]);
+    assert_eq!(unasked["hits"].as_array().unwrap().len(), 0, "{unasked}");
+    let mine = h.json(&["search", "--json", "--rooms", "zanzibar"]);
     let paths: Vec<&str> = mine["hits"]
         .as_array()
         .unwrap()
@@ -445,7 +551,7 @@ fn a_post_is_found_by_search_but_never_shared() {
         .map(|x| x["path"].as_str().unwrap())
         .collect();
     assert_eq!(paths, [rel.trim()]);
-    let shared = h.json(&["search", "--json", "--shared-only", "zanzibar"]);
+    let shared = h.json(&["search", "--json", "--rooms", "--shared-only", "zanzibar"]);
     assert_eq!(shared["hits"].as_array().unwrap().len(), 0, "{shared}");
 }
 
@@ -496,7 +602,7 @@ fn a_post_without_frontmatter_is_shown_as_its_text() {
     );
     let out = room(&h, T, &["new"]);
     assert!(
-        out.starts_with("2026-11-26T08:00:00Z    just text\n    just text\n    more"),
+        out.starts_with("2026-11-26T08:00:00Z   [unstamped]  just text\n    just text\n    more"),
         "{out}"
     );
 }
@@ -584,8 +690,8 @@ fn two_readers_of_one_name_at_once_see_each_post_once() {
             );
         }
         let outs: Vec<String> = std::thread::scope(|s| {
-            let a = s.spawn(|| room(&h, T, &["new", "--as", "chief"]));
-            let b = s.spawn(|| room(&h, T, &["new", "--as", "chief"]));
+            let a = s.spawn(|| room(&h, T, &["new", "--as", "manager"]));
+            let b = s.spawn(|| room(&h, T, &["new", "--as", "manager"]));
             [a.join().unwrap(), b.join().unwrap()].into()
         });
         let mut all: Vec<String> = outs.iter().flat_map(|o| titles(o)).collect();
@@ -595,4 +701,904 @@ fn two_readers_of_one_name_at_once_see_each_post_once() {
         assert_eq!(all.len(), n, "round {round}: a post was shown twice");
         assert_eq!(n, 60, "round {round}: {outs:?}");
     }
+}
+
+const ASK: &str = "For ana, from bo: next job, the spring catalogue laid out for print.";
+const ASKED: &str = "2026-12-06T05:14:59Z";
+
+/// `reader` says it is up in `room` and reads it, at `at`.
+fn reads(h: &Home, room_name: &str, reader: &str, at: &str) {
+    room(h, at, &["post", "--room", room_name, "--as", reader, "up"]);
+    room(h, at, &["new", "--room", room_name, "--as", reader]);
+}
+
+/// The posts in a room, by file name.
+fn in_room(h: &Home, room_name: &str) -> Vec<String> {
+    files(&h.vault.path().join("rooms").join(room_name))
+}
+
+fn ask(h: &Home, at: &str) -> String {
+    room(
+        h,
+        at,
+        &["post", "--room", "lane-bo", "--as", "bo [c4e2a9]", ASK],
+    )
+}
+
+#[test]
+fn an_ask_in_a_room_its_addressee_left_days_ago_is_copied() {
+    let h = home();
+    reads(&h, "lane-bo", "ana", "2026-12-03T04:44:29Z");
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    let out = ask(&h, ASKED);
+    assert!(out.contains("copied to lane-ana"), "{out}");
+}
+
+#[test]
+fn an_ask_in_a_room_read_two_hours_before_the_last_read_is_not_copied() {
+    let h = home();
+    reads(&h, "lane-bo", "ana", "2026-12-06T02:44:29Z");
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    let out = ask(&h, ASKED);
+    assert!(!out.contains("copied"), "{out}");
+    assert_eq!(in_room(&h, "lane-ana").len(), 1);
+}
+
+#[test]
+fn an_ask_is_copied_to_the_room_its_addressee_reads() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    let out = ask(&h, ASKED);
+    assert!(out.contains("copied to lane-ana"), "{out}");
+    let new = room(&h, ASKED, &["new", "--room", "lane-ana", "--as", "ana"]);
+    assert!(new.contains("next job, the spring catalogue"), "{new}");
+    let copy = &in_room(&h, "lane-ana")[1];
+    let text = read(&h, &format!("rooms/lane-ana/{copy}"));
+    let original = read(&h, &format!("rooms/lane-bo/{}", in_room(&h, "lane-bo")[0]));
+    let id = original
+        .lines()
+        .find_map(|l| l.strip_prefix("id: "))
+        .unwrap();
+    assert!(text.contains(&format!("copy_of: {id}")), "{text}");
+    assert!(text.contains("posted_in: lane-bo"), "{text}");
+    assert!(text.contains("author: bo [c4e2a9]"), "{text}");
+}
+
+#[test]
+fn a_reader_last_read_1h59_ago_gets_a_copy() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T03:16:00Z");
+    assert!(ask(&h, ASKED).contains("copied to lane-ana"));
+}
+
+#[test]
+fn an_ask_for_the_person_is_never_copied_or_refused() {
+    let h = home();
+    // The terminal reads as the person's own name, riley, three hours before.
+    room(
+        &h,
+        "2026-12-06T02:14:59Z",
+        &["post", "--room", "lane-riley", "--as", "x", "up"],
+    );
+    room(&h, "2026-12-06T02:14:59Z", &["new", "--room", "lane-riley"]);
+    let out = room(
+        &h,
+        ASKED,
+        &[
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "bo",
+            "For riley: the export is in.",
+        ],
+    );
+    assert!(!out.contains("copied"), "{out}");
+    assert_eq!(in_room(&h, "lane-riley").len(), 1);
+}
+
+#[test]
+fn a_gone_reader_is_said_to_read_each_room_it_last_read_once() {
+    let h = home();
+    reads(&h, "lane-old", "ana", "2026-12-03T03:13:58Z");
+    reads(&h, "lane-ana", "ana [a1b2c3]", "2026-12-06T03:12:58Z");
+    reads(&h, "lane-ana", "ana [d4e5f6]", "2026-12-06T03:13:58Z");
+    let out = h
+        .brain()
+        .args([
+            "--now", ASKED, "room", "post", "--room", "lane-bo", "--as", "bo", ASK,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("ana has read nothing since 2026-12-06T03:13:58Z (it reads lane-ana)"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_reader_last_read_exactly_two_hours_ago_is_not_gone() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T03:14:59Z");
+    assert!(ask(&h, ASKED).lines().any(|l| l == "copied to lane-ana"));
+}
+
+#[test]
+fn a_bad_room_name_is_refused_as_one_before_any_addressee() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T03:13:58Z");
+    let out = h
+        .brain()
+        .args([
+            "--now", ASKED, "room", "post", "--room", "Lane Bo", "--as", "bo", ASK,
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("is not a room name"), "{err}");
+}
+
+#[test]
+fn a_reader_last_read_2h01_ago_is_gone() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T03:13:58Z");
+    let out = h
+        .brain()
+        .args([
+            "--now", ASKED, "room", "post", "--room", "lane-bo", "--as", "bo", ASK,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("ana has read nothing since 2026-12-06T03:13:58Z (it reads lane-ana)"),
+        "{err}"
+    );
+    assert!(in_room(&h, "lane-bo").is_empty());
+}
+
+#[test]
+fn a_reader_of_the_room_gets_no_copy() {
+    let h = home();
+    reads(&h, "inbox", "ana", "2026-12-06T04:52:36Z");
+    reads(&h, "lane-ana", "ana", "2026-12-06T05:02:36Z");
+    let out = room(
+        &h,
+        ASKED,
+        &["post", "--room", "inbox", "--as", "bo", "For the ana. x"],
+    );
+    assert!(!out.contains("copied"), "{out}");
+    assert_eq!(in_room(&h, "lane-ana").len(), 1);
+}
+
+#[test]
+fn a_name_nobody_reads_is_no_address() {
+    let h = home();
+    let out = room(
+        &h,
+        ASKED,
+        &["post", "--room", "inbox", "--as", "bo", "For every lane, x"],
+    );
+    assert!(!out.contains("copied"), "{out}");
+    assert_eq!(in_room(&h, "inbox").len(), 1);
+}
+
+#[test]
+fn an_unknown_reader_is_copied_not_refused() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T00:52:36Z");
+    // What a reader on a brain that kept no stamp leaves: its lock alone.
+    for e in fs::read_dir(h.home.path().join("data/room-readers")).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_some_and(|x| x == "read") {
+            fs::remove_file(p).unwrap();
+        }
+    }
+    assert!(ask(&h, ASKED).contains("copied to lane-ana"));
+}
+
+#[test]
+fn no_copy_into_a_removed_room() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:52:36Z");
+    fs::remove_dir_all(h.vault.path().join("rooms/lane-ana")).unwrap();
+    let out = ask(&h, ASKED);
+    assert!(out.contains("not copied to lane-ana"), "{out}");
+    assert_eq!(in_room(&h, "lane-bo").len(), 1);
+    assert!(!h.vault.path().join("rooms/lane-ana").exists());
+}
+
+#[test]
+fn a_reader_silent_five_hours_whose_watch_has_just_read_is_not_refused() {
+    let h = home();
+    let back = (brain_platform::clock::Clock::now(&brain_platform::clock::SystemClock)
+        - jiff::SignedDuration::from_hours(5))
+    .to_string();
+    reads(&h, "lane-other", "ana", &back);
+    // A lane's first post makes its room's folder, which a watch never does.
+    room(
+        &h,
+        &back,
+        &["post", "--room", "lane-ana", "--as", "ana", "up"],
+    );
+    let mut watch = h
+        .command()
+        .args(["room", "watch", "--room", "lane-ana", "--as", "ana"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(watch.stderr.take().unwrap()),
+        &mut said,
+    )
+    .unwrap();
+    assert!(said.starts_with("watching"), "{said}");
+    let out = h.run(&["room", "post", "--room", "lane-bo", "--as", "bo", ASK]);
+    let _ = watch.kill();
+    let _ = watch.wait();
+    assert!(out.lines().any(|l| l == "copied to lane-ana"), "{out}");
+}
+
+#[test]
+fn removing_the_original_leaves_the_copy() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:52:36Z");
+    ask(&h, ASKED);
+    fs::remove_dir_all(h.vault.path().join("rooms/lane-bo")).unwrap();
+    let new = room(&h, ASKED, &["new", "--room", "lane-ana", "--as", "ana"]);
+    assert!(new.contains("next job, the spring catalogue"), "{new}");
+}
+
+#[test]
+fn a_copy_never_shows_beside_its_original_in_search() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:52:36Z");
+    ask(&h, ASKED);
+    assert_eq!(in_room(&h, "lane-ana").len(), 2, "the copy is made");
+    h.run(&["index"]);
+    let unasked = h.json(&["search", "--json", "spring catalogue print"]);
+    assert_eq!(unasked["hits"].as_array().unwrap().len(), 0, "{unasked}");
+    let found = h.json(&["search", "--json", "--rooms", "spring catalogue print"]);
+    let paths: Vec<&str> = found["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    assert!(paths[0].starts_with("rooms/lane-bo/"), "{paths:?}");
+}
+
+/// A post's time is a moment; the day it was said is the person's own.
+#[test]
+fn a_post_is_said_on_the_local_day() {
+    for (tz, day) in [("Pacific/Auckland", "2026-11-20"), ("UTC", "2026-11-19")] {
+        let h = home();
+        h.put(
+            "rooms/r/20261119T200000Z-bond.md",
+            "---\nroom: r\nauthor: a\nposted: 2026-11-19T20:00:00Z\ntitle: bond\n---\nhall rental bond fee\n",
+        );
+        let indexed = h.command().env("TZ", tz).arg("index").output().unwrap();
+        assert!(indexed.status.success(), "{indexed:?}");
+        let found = h.json(&["search", "--json", "--rooms", "hall rental bond"]);
+        assert_eq!(found["hits"][0]["said"], day, "{tz}");
+    }
+}
+
+#[test]
+fn a_post_with_a_kind_keeps_it_in_its_frontmatter_and_read_shows_it() {
+    let h = home();
+    let rel = room(&h, T, &["post", "all quiet", "--kind", "status"]);
+    assert!(
+        read(&h, rel.trim()).contains("\npost_kind: status\n"),
+        "{}",
+        read(&h, rel.trim())
+    );
+    // `kind` is a note's own key; a post's lives under another so no note reads it.
+    assert!(!read(&h, rel.trim()).contains("\nkind:"));
+    let plain = room(&h, T, &["post", "no kind given"]);
+    assert!(
+        !read(&h, plain.trim()).contains("post_kind:"),
+        "{}",
+        read(&h, plain.trim())
+    );
+    let shown = room(&h, T, &["read"]);
+    assert!(shown.contains("  [status]  all quiet"), "{shown}");
+    assert!(
+        shown.contains("  no kind given") && !shown.contains("[status]  no kind given"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn an_unknown_kind_is_refused_at_post_and_read_as_an_ask() {
+    let h = home();
+    let out = h
+        .brain()
+        .args(["room", "post", "x", "--kind", "urgent"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let dir = h.vault.path().join("rooms/squads");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("20261126T080000Z-odd.md"),
+        "---\nid: a\nroom: squads\nauthor: w\nposted: 2026-11-26T08:00:00Z\ntitle: Odd\npost_kind: urgent\n---\nbody\n",
+    )
+    .unwrap();
+    let shown = room(&h, T, &["read"]);
+    assert!(shown.contains("  w [unstamped]  Odd"), "{shown}");
+}
+
+#[test]
+fn the_copy_of_an_ask_carries_its_kind() {
+    let h = home();
+    reads(&h, "lane-bo", "ana", "2026-12-03T04:44:29Z");
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    let out = room(
+        &h,
+        ASKED,
+        &[
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "bo [c4e2a9]",
+            ASK,
+            "--kind",
+            "red",
+        ],
+    );
+    assert!(out.contains("copied to lane-ana"), "{out}");
+    let copy = in_room(&h, "lane-ana")
+        .into_iter()
+        .map(|f| read(&h, &format!("rooms/lane-ana/{f}")))
+        .find(|t| t.contains("\ncopy_of: "))
+        .expect("no copy");
+    assert!(copy.contains("\npost_kind: red\n"), "{copy}");
+}
+
+const OPENED: &str = "2026-12-15T06:21:00Z";
+const ANSWERED: &str = "2026-12-15T06:26:00Z";
+const TIMED_ASK: &str = "19:21 For bo, from ana: the heads moved";
+
+/// `asker` posts a time-prefixed ask for bo in lane-bo, having a room of its own.
+fn asks_bo(h: &Home, asker: &str, at: &str) {
+    asks_bo_having_read_at(h, asker, "2026-12-15T06:00:00Z", at);
+}
+
+/// The same, the asker's own room last read at `read_at`.
+fn asks_bo_having_read_at(h: &Home, asker: &str, read_at: &str, at: &str) {
+    reads(h, &format!("lane-{asker}"), asker, read_at);
+    room(
+        h,
+        at,
+        &["post", "--room", "lane-bo", "--as", asker, TIMED_ASK],
+    );
+}
+
+/// `brain room post` at `at` expected to fail; its stderr.
+fn refused_at(h: &Home, at: &str, room_name: &str, author: &str, text: &str) -> String {
+    let out = h
+        .brain()
+        .args([
+            "--now", at, "room", "post", "--room", room_name, "--as", author, text,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+fn bo_posts(h: &Home, at: &str, text: &str) -> String {
+    room(h, at, &["post", "--room", "lane-bo", "--as", "bo", text])
+}
+
+#[test]
+fn a_verdict_in_the_answerers_room_reaches_the_asker_whose_ask_has_a_time_in_front() {
+    let h = home();
+    asks_bo(&h, "ana", OPENED);
+    let out = bo_posts(&h, ANSWERED, "HAPPY PR 42");
+    assert!(out.contains("copied to lane-ana"), "{out}");
+    assert_eq!(in_room(&h, "lane-ana").len(), 2);
+}
+
+#[test]
+fn the_copy_lands_though_the_asker_read_the_answerers_room_after_asking() {
+    let h = home();
+    asks_bo(&h, "ana", OPENED);
+    room(
+        &h,
+        "2026-12-15T06:22:00Z",
+        &["new", "--room", "lane-bo", "--as", "ana"],
+    );
+    let out = bo_posts(&h, ANSWERED, "HAPPY PR 42");
+    assert!(out.contains("copied to lane-ana"), "{out}");
+}
+
+#[test]
+fn each_open_asker_gets_the_verdict_in_its_own_room() {
+    let h = home();
+    asks_bo(&h, "ana", OPENED);
+    asks_bo(&h, "cy", "2026-12-15T06:22:00Z");
+    bo_posts(&h, ANSWERED, "HAPPY PR 42");
+    assert_eq!(in_room(&h, "lane-ana").len(), 2);
+    assert_eq!(in_room(&h, "lane-cy").len(), 2);
+}
+
+#[test]
+fn a_claim_line_and_the_verdict_after_it_are_both_copied() {
+    let h = home();
+    asks_bo(&h, "ana", OPENED);
+    bo_posts(&h, "2026-12-15T06:23:00Z", "claiming the read");
+    bo_posts(&h, ANSWERED, "HAPPY PR 42");
+    assert_eq!(in_room(&h, "lane-ana").len(), 3);
+}
+
+#[test]
+fn an_addressed_verdict_reaches_an_open_asker_who_read_the_room_since() {
+    let h = home();
+    asks_bo(&h, "ana", OPENED);
+    room(
+        &h,
+        "2026-12-15T06:22:00Z",
+        &["new", "--room", "lane-bo", "--as", "ana"],
+    );
+    let out = bo_posts(&h, ANSWERED, "For ana, from bo: HAPPY");
+    assert!(out.contains("copied to lane-ana"), "{out}");
+    assert_eq!(in_room(&h, "lane-ana").len(), 2);
+}
+
+#[test]
+fn an_ask_older_than_two_hours_is_not_open() {
+    let h = home();
+    asks_bo(&h, "ana", OPENED);
+    let out = bo_posts(&h, "2026-12-15T08:21:01Z", "HAPPY PR 42");
+    assert!(!out.contains("copied"), "{out}");
+    assert_eq!(in_room(&h, "lane-ana").len(), 1);
+}
+
+#[test]
+fn a_post_addressed_to_another_lane_goes_there_and_not_to_the_asker() {
+    let h = home();
+    asks_bo(&h, "ana", OPENED);
+    reads(&h, "lane-cy", "cy", "2026-12-15T06:20:00Z");
+    let out = bo_posts(&h, ANSWERED, "For cy: HAPPY PR 42");
+    assert!(out.contains("copied to lane-cy"), "{out}");
+    assert_eq!(in_room(&h, "lane-ana").len(), 1);
+}
+
+#[test]
+fn a_post_by_someone_else_in_the_answerers_room_is_not_copied_to_the_asker() {
+    let h = home();
+    asks_bo(&h, "ana", OPENED);
+    room(
+        &h,
+        ANSWERED,
+        &["post", "--room", "lane-bo", "--as", "cy", "HAPPY"],
+    );
+    assert_eq!(in_room(&h, "lane-ana").len(), 1);
+}
+
+#[test]
+fn an_open_asker_who_read_nothing_for_hours_never_refuses_the_answer() {
+    let h = home();
+    asks_bo_having_read_at(&h, "ana", "2026-12-15T04:00:00Z", OPENED);
+    for text in ["HAPPY", "For ana, from bo: HAPPY"] {
+        let out = bo_posts(&h, "2026-12-15T07:50:00Z", text);
+        assert!(out.contains("copied to lane-ana"), "{out}");
+    }
+}
+
+#[test]
+fn an_addressee_who_never_asked_and_read_nothing_for_hours_is_still_refused() {
+    let h = home();
+    asks_bo_having_read_at(&h, "ana", "2026-12-15T04:00:00Z", OPENED);
+    reads(&h, "lane-cy", "cy", "2026-12-15T04:00:00Z");
+    let err = refused_at(&h, "2026-12-15T07:50:00Z", "lane-bo", "bo", "For cy: HAPPY");
+    assert!(err.contains("cy has read nothing since"), "{err}");
+}
+
+#[test]
+fn a_slip_naming_the_author_is_no_ask() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-15T06:00:00Z");
+    let dir = h.vault.path().join("rooms/lane-bo");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("20261215T062100Z-slip.md"),
+        "---\nid: 0193a000-0000-7000-8000-000000000001\nauthor: ana\nslip_of: 0193a000-0000-7000-8000-000000000002\nowes: bo\n---\nFor bo: a slip that quotes the ask.\n",
+    )
+    .unwrap();
+    bo_posts(&h, ANSWERED, "HAPPY");
+    assert_eq!(in_room(&h, "lane-ana").len(), 1);
+}
+
+#[test]
+fn an_asker_with_no_room_folder_is_skipped_and_the_post_still_lands() {
+    let h = home();
+    room(
+        &h,
+        OPENED,
+        &["post", "--room", "lane-bo", "--as", "ana", TIMED_ASK],
+    );
+    let out = bo_posts(&h, ANSWERED, "HAPPY");
+    assert!(!out.contains("copied"), "{out}");
+    assert!(in_room(&h, "lane-ana").is_empty());
+}
+
+#[test]
+fn an_author_with_a_session_suffix_still_finds_its_asker() {
+    let h = home();
+    asks_bo(&h, "ana", OPENED);
+    room(
+        &h,
+        ANSWERED,
+        &["post", "--room", "lane-bo", "--as", "bo [c4e2a9]", "HAPPY"],
+    );
+    assert_eq!(in_room(&h, "lane-ana").len(), 2);
+}
+
+#[test]
+fn a_one_digit_hour_opens_the_ask_and_an_hour_past_23_does_not() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-15T06:00:00Z");
+    reads(&h, "lane-cy", "cy", "2026-12-15T06:00:00Z");
+    for (asker, ask) in [("ana", "9:05 For bo: moved"), ("cy", "25:05 For bo: moved")] {
+        room(
+            &h,
+            OPENED,
+            &["post", "--room", "lane-bo", "--as", asker, ask],
+        );
+    }
+    bo_posts(&h, ANSWERED, "HAPPY");
+    assert_eq!(in_room(&h, "lane-ana").len(), 2);
+    assert_eq!(in_room(&h, "lane-cy").len(), 1);
+}
+
+#[test]
+fn an_asker_whose_name_maps_to_the_authors_own_room_is_not_copied_into_it() {
+    let h = home();
+    reads(&h, "lane-foo-bar", "foo-bar", "2026-12-15T06:00:00Z");
+    room(
+        &h,
+        OPENED,
+        &[
+            "post",
+            "--room",
+            "lane-foo-bar",
+            "--as",
+            "foo bar",
+            "For foo-bar: moved",
+        ],
+    );
+    let before = in_room(&h, "lane-foo-bar").len();
+    let out = room(
+        &h,
+        ANSWERED,
+        &["post", "--room", "lane-foo-bar", "--as", "foo-bar", "HAPPY"],
+    );
+    assert!(!out.contains("copied"), "{out}");
+    assert_eq!(in_room(&h, "lane-foo-bar").len(), before + 1);
+}
+
+#[test]
+fn an_asker_whose_name_is_no_room_name_is_skipped() {
+    let h = home();
+    fs::create_dir_all(h.vault.path().join("rooms/lane-ana.x")).unwrap();
+    room(
+        &h,
+        OPENED,
+        &["post", "--room", "lane-bo", "--as", "ana.x", TIMED_ASK],
+    );
+    let out = bo_posts(&h, ANSWERED, "HAPPY");
+    assert!(!out.contains("copied"), "{out}");
+    assert!(in_room(&h, "lane-ana.x").is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_asker_whose_room_folder_is_a_link_is_skipped() {
+    let h = home();
+    let elsewhere = tempfile::tempdir().unwrap();
+    fs::create_dir_all(h.vault.path().join("rooms")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), h.vault.path().join("rooms/lane-ana")).unwrap();
+    room(
+        &h,
+        OPENED,
+        &["post", "--room", "lane-bo", "--as", "ana", TIMED_ASK],
+    );
+    let out = bo_posts(&h, ANSWERED, "HAPPY");
+    assert!(!out.contains("copied"), "{out}");
+    assert_eq!(files(elsewhere.path()).len(), 0);
+}
+
+const SESSION: &str = "0a1b2c3d-1111-4222-8333-444455556666";
+
+/// `brain --now <at> room <args>` run inside Claude Code session `session`, whatever it exits as.
+fn room_in(h: &Home, session: &str, at: &str, args: &[&str]) -> std::process::Output {
+    h.command()
+        .args(["--now", at, "room"])
+        .args(args)
+        .env("CLAUDE_CODE_SESSION_ID", session)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_post_made_in_a_session_carries_its_session() {
+    let h = home();
+    let out = room_in(&h, SESSION, T, &["post", "hi", "--as", "manager"]);
+    assert!(out.status.success(), "{out:?}");
+    let rel = String::from_utf8(out.stdout).unwrap();
+    let text = read(&h, rel.trim());
+    assert!(text.contains(&format!("\nsession: {SESSION}\n")), "{text}");
+}
+
+#[test]
+fn a_post_through_mcp_carries_its_session() {
+    let h = home();
+    let mut lane = super::mcp::Mcp::spawn(
+        &h,
+        &[("CLAUDE_CODE_SESSION_ID", SESSION)],
+        &["--as", "manager"],
+    );
+    let (text, err) = lane.text("room_post", serde_json::json!({"text": "hi"}));
+    assert!(!err, "{text}");
+    let posts = in_room(&h, "squads");
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    let text = read(&h, &format!("rooms/squads/{}", posts[0]));
+    assert!(text.contains(&format!("\nsession: {SESSION}\n")), "{text}");
+}
+
+/// A session posting as the owner's own name is how one command forges the owner.
+#[test]
+fn a_session_cannot_post_as_the_owner() {
+    let h = home();
+    for args in [
+        &["post", "hi"][..],
+        &["post", "hi", "--as", "riley"],
+        &["post", "hi", "--as", "RILEY"],
+        &["post", "hi", "--as", " Riley "],
+        &["post", "hi", "--as", "ri\u{200c}ley"],
+        &["post", "hi", "--as", "riley\u{200d}"],
+        &["post", "hi", "--as", "ri\u{fe0f}ley"],
+        &["post", "hi", "--as", "ri\u{e0100}ley"],
+        &["post", "hi", "--as", "ri\u{180b}ley"],
+    ] {
+        let out = room_in(&h, SESSION, T, args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(why.contains("--as <lane name>"), "{args:?}: {why}");
+    }
+    assert!(in_room(&h, "squads").is_empty());
+    // Another name goes through, and the owner outside a session posts as before.
+    let ok = room_in(&h, SESSION, T, &["post", "hi", "--as", "manager"]);
+    assert!(ok.status.success(), "{ok:?}");
+    let rel = room(&h, T, &["post", "mine"]);
+    assert!(read(&h, rel.trim()).contains("\nauthor: riley\n"));
+}
+
+#[test]
+fn a_copy_carries_the_session_of_the_post_it_copies() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    let out = room_in(
+        &h,
+        SESSION,
+        ASKED,
+        &["post", "--room", "lane-bo", "--as", "bo [c4e2a9]", ASK],
+    );
+    assert!(out.status.success(), "{out:?}");
+    // Both are written by the one call, so the copy cannot take another session than its
+    // original's; the test pins that they agree and that neither goes unstamped.
+    let stamp = format!("\nsession: {SESSION}\n");
+    let original = read(&h, &format!("rooms/lane-bo/{}", in_room(&h, "lane-bo")[0]));
+    assert!(original.contains(&stamp), "{original}");
+    let copy = &in_room(&h, "lane-ana")[1];
+    let text = read(&h, &format!("rooms/lane-ana/{copy}"));
+    assert!(text.contains("copy_of: "), "{text}");
+    assert!(text.contains(&stamp), "{text}");
+}
+
+#[test]
+fn a_session_cannot_post_as_the_owner_through_mcp() {
+    let h = home();
+    let mut lane = super::mcp::Mcp::spawn(&h, &[("CLAUDE_CODE_SESSION_ID", SESSION)], &[]);
+    for args in [
+        serde_json::json!({"text": "hi"}),
+        serde_json::json!({"text": "hi", "author": "Riley"}),
+    ] {
+        let (text, err) = lane.text("room_post", args);
+        assert!(
+            err && text.contains("a session cannot post as riley"),
+            "{text}"
+        );
+    }
+    assert!(in_room(&h, "squads").is_empty());
+}
+
+#[test]
+fn a_name_with_an_invisible_character_is_refused() {
+    let h = home();
+    for mark in [
+        '\u{ad}',
+        '\u{34f}',
+        '\u{61c}',
+        '\u{115f}',
+        '\u{180e}',
+        '\u{200b}',
+        '\u{200e}',
+        '\u{200f}',
+        '\u{202e}',
+        '\u{2062}',
+        '\u{2066}',
+        '\u{206a}',
+        '\u{3164}',
+        '\u{feff}',
+        '\u{fff9}',
+        '\u{e0041}',
+    ] {
+        let why = refused(&h, &["post", "hi", "--as", &format!("ri{mark}ley")]);
+        assert!(
+            why.contains("a name is 1 to 60 characters"),
+            "{mark:?}: {why}"
+        );
+    }
+    assert!(in_room(&h, "squads").is_empty());
+    // A joiner some scripts need in a person's name stays allowed.
+    room(&h, T, &["post", "hi", "--as", "my\u{200c}name"]);
+    assert_eq!(in_room(&h, "squads").len(), 1);
+}
+
+#[test]
+fn read_shows_the_session_beside_the_author_and_unstamped_where_there_is_none() {
+    let h = home();
+    room_in(&h, SESSION, T, &["post", "signed", "--as", "manager"]);
+    put_post(&h, "20261126T080001Z-old.md", "written before stamps");
+    let out = room(&h, T, &["read"]);
+    assert!(out.contains("manager [0a1b2c3d]  signed"), "{out}");
+    assert!(out.contains("[unstamped]"), "{out}");
+}
+
+/// `brain --now T room post <args>` with `input` on stdin.
+fn post_stdin(h: &Home, args: &[&str], input: impl Into<Vec<u8>>) -> std::process::Output {
+    let mut all = vec!["--now", T, "room", "post"];
+    all.extend_from_slice(args);
+    h.brain().args(&all).write_stdin(input).output().unwrap()
+}
+
+#[test]
+fn room_post_stdin_reads_the_text() {
+    let h = home();
+    let out = post_stdin(
+        &h,
+        &["--stdin", "--room", "lane-bo", "--as", "bo"],
+        "Release go\nship it tonight\n",
+    );
+    assert!(out.status.success(), "{out:?}");
+    let shown = room(&h, T, &["read", "--room", "lane-bo"]);
+    assert!(shown.contains("bo [unstamped]  Release go"), "{shown}");
+    assert!(shown.contains("ship it tonight"), "{shown}");
+}
+
+#[test]
+fn room_post_stdin_drops_a_leading_byte_order_mark() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-11-26T07:00:00Z");
+    let out = post_stdin(
+        &h,
+        &["--stdin", "--room", "lane-bo", "--as", "bo"],
+        "\u{feff}For ana: is the catalogue in?",
+    );
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(said.lines().any(|l| l == "copied to lane-ana"), "{said}");
+}
+
+#[test]
+fn room_post_stdin_not_utf8_posts_nothing() {
+    let h = home();
+    let out = post_stdin(&h, &["--stdin"], vec![0xff, 0xfe, b'a']);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(files(&h.vault.path().join("rooms")).is_empty());
+}
+
+#[test]
+fn room_post_text_dash_is_posted_as_given() {
+    let h = home();
+    let rel = room(&h, T, &["post", "-", "--as", "bo"]);
+    let note = read(&h, rel.trim());
+    assert!(note.ends_with("---\n-\n"), "{note}");
+}
+
+#[test]
+fn room_post_stdin_with_text_is_refused() {
+    let h = home();
+    let out = post_stdin(&h, &["x", "--stdin"], "y");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(files(&h.vault.path().join("rooms")).is_empty());
+}
+
+#[test]
+fn room_post_without_text_or_stdin_is_refused() {
+    let h = home();
+    let out = post_stdin(&h, &["--as", "bo"], "");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(files(&h.vault.path().join("rooms")).is_empty());
+}
+
+#[test]
+fn room_post_stdin_empty_posts_nothing() {
+    let h = home();
+    for input in ["", "  \n"] {
+        let out = post_stdin(&h, &["--stdin"], input);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("empty"),
+            "{out:?}"
+        );
+    }
+    assert!(files(&h.vault.path().join("rooms")).is_empty());
+}
+
+#[test]
+fn room_post_stdin_over_the_note_cap_posts_nothing() {
+    let cap = brain_note::MAX_NOTE_BYTES as usize;
+    let mut cut_in_spaces = vec![b'a'; cap - 2000];
+    cut_in_spaces.extend(vec![b' '; 4000]);
+    cut_in_spaces.extend(b"the tail");
+    let inputs: [Vec<u8>; 3] = [
+        vec![b'a'; cap + 1],
+        cut_in_spaces,
+        "\u{e9}".repeat(cap / 2 + 1).into_bytes(),
+    ];
+    for input in inputs {
+        let h = home();
+        let out = post_stdin(&h, &["--stdin"], input);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(&format!("at most {} MiB", cap >> 20)),
+            "{out:?}"
+        );
+        assert!(files(&h.vault.path().join("rooms")).is_empty());
+    }
+}
+
+#[test]
+fn room_post_stdin_stops_reading_at_the_cap() {
+    use std::io::Write;
+    let h = home();
+    let mut child = h
+        .command()
+        .args(["--now", T, "room", "post", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // Past the cap, and the pipe stays open: only a bounded read can end.
+    let mut stdin = child.stdin.take().unwrap();
+    stdin
+        .write_all(&vec![b'a'; brain_note::MAX_NOTE_BYTES as usize + 1])
+        .unwrap();
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if started.elapsed().as_secs() >= 30 {
+            let _ = child.kill();
+            panic!("it kept reading past the cap");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    drop(stdin);
+    assert_eq!(status.code(), Some(1));
+    assert!(files(&h.vault.path().join("rooms")).is_empty());
 }

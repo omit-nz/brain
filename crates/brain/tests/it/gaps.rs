@@ -6,7 +6,7 @@ use brain_platform::clock::{Clock, SystemClock};
 use brain_report::Event;
 use serde_json::{Value, json};
 
-use super::Home;
+use super::{Home, modelled};
 
 fn open_gaps(h: &Home) -> Vec<Value> {
     h.json(&["gaps", "--json"])["open"]
@@ -43,17 +43,11 @@ fn search_with_the_runtime_lists_only_what_answers() {
     h.run(&["index"]);
     let search = || {
         let out = h
-            .brain()
-            .env("ORT_DYLIB_PATH", &ort)
+            .brain_with_runtime(&ort)
             .args(["search", "--json", "what is the capital of France"])
             .output()
             .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+        serde_json::from_str::<Value>(&modelled(out)).unwrap()
     };
     let missed = search();
     assert_eq!(missed["gap"], true, "{missed}");
@@ -87,17 +81,11 @@ fn a_one_word_search_with_the_runtime_lists_the_note_holding_it() {
     );
     h.run(&["index"]);
     let out = h
-        .brain()
-        .env("ORT_DYLIB_PATH", &ort)
+        .brain_with_runtime(&ort)
         .args(["search", "--json", "meeting"])
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let found: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let found: Value = serde_json::from_str(&modelled(out)).unwrap();
     assert_eq!(found["gap"], false, "{found}");
     assert_eq!(found["hits"][0]["path"], "meeting.md", "{found}");
     assert!(open_gaps(&h).is_empty());
@@ -132,10 +120,7 @@ fn a_gap_names_the_closest_notes() {
         "# Orchard pruning\n\nPrune the apple trees in July while they are dormant.\n",
     );
     h.run(&["index"]);
-    let run = |args: &[&str]| {
-        let out = h.brain().env("ORT_DYLIB_PATH", &ort).args(args).output();
-        String::from_utf8(out.unwrap().stdout).unwrap()
-    };
+    let run = |args: &[&str]| modelled(h.brain_with_runtime(&ort).args(args).output().unwrap());
     let words = "orchard pruning frost spray diary harvest";
     let out = run(&["search", words]);
     assert!(
@@ -244,7 +229,7 @@ fn a_gap_is_filled_when_a_note_answers_it() {
     assert_eq!(g["open"].as_array().unwrap().len(), 0);
     assert_eq!(g["filled_last_30_days"], 1);
     assert!(h.run(&["gaps"]).contains("1 filled in the last 30 days"));
-    let activity = Activity::open(&h.home.path().join("data/activity.db")).unwrap();
+    let activity = Activity::open(&h.home.path().join("data")).unwrap();
     let today = activity.day(SystemClock.today()).unwrap();
     let filled: u64 = today
         .iter()
@@ -262,20 +247,7 @@ fn with_the_runtime_a_gap_is_filled_only_by_an_answer() {
         .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
     let h = Home::new();
     h.init();
-    let run = |args: &[&str]| {
-        let out = h
-            .brain()
-            .env("ORT_DYLIB_PATH", &ort)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).to_string()
-    };
+    let run = |args: &[&str]| modelled(h.brain_with_runtime(&ort).args(args).output().unwrap());
     h.put(
         "recipe.md",
         "French toast: bread soaked in eggs and milk, fried in butter, a breakfast in France.\n",
@@ -316,7 +288,7 @@ fn a_gap_taken_back_while_a_recheck_holds_it_is_not_counted_filled() {
         .unwrap();
     // The recheck has read the gap and is held before it searches.
     std::thread::sleep(std::time::Duration::from_millis(2500));
-    let activity = Activity::open(&h.home.path().join("data/activity.db")).unwrap();
+    let activity = Activity::open(&h.home.path().join("data")).unwrap();
     let today = SystemClock.today();
     let gap = activity.open_gaps(1).unwrap().remove(0);
     activity.withdraw_gap(gap.id, today, gap.door).unwrap();

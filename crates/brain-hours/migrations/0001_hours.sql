@@ -7,8 +7,7 @@ CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE clients(
     id     TEXT PRIMARY KEY,
     name   TEXT NOT NULL,
-    active INTEGER NOT NULL DEFAULT 1,
-    no_ai  INTEGER NOT NULL DEFAULT 0
+    active INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE client_domains(
@@ -32,28 +31,19 @@ CREATE TABLE projects(
 );
 
 -- What tells a project's work apart: a repository (remote or path prefix), a site (host and path
--- prefix), a word in a window title, or a branch name prefix.
+-- prefix), a word in a window title, a branch name prefix, or an app's bundle id.
 CREATE TABLE project_signs(
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    kind       TEXT NOT NULL CHECK (kind IN ('repo', 'url', 'word', 'branch')),
+    kind       TEXT NOT NULL CHECK (kind IN ('repo', 'url', 'word', 'branch', 'app')),
     value      TEXT NOT NULL,
     PRIMARY KEY(project_id, kind, value)
-);
-
--- A request to loosen a no-ai mark, which only the person's yes in a window carries out.
-CREATE TABLE loosen_requests(
-    id        INTEGER PRIMARY KEY,
-    client_id TEXT NOT NULL,
-    kind      TEXT NOT NULL CHECK (kind IN ('unmark', 'remove')),
-    at_ms     INTEGER NOT NULL,
-    answer    TEXT CHECK (answer IN ('yes', 'no'))
 );
 
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 -- Whatever places hours, counted as it changes: hours already placed are read again once the
--- count has moved. A contact and a no-ai mark place nothing. A client's domains, projects and
--- signs go only with the client.
+-- count has moved. A contact places nothing. A client's domains, projects and signs go only with
+-- the client.
 INSERT INTO settings(key, value) VALUES ('directory_version', '0');
 CREATE TRIGGER client_added AFTER INSERT ON clients BEGIN
     UPDATE settings SET value = value + 1 WHERE key = 'directory_version';

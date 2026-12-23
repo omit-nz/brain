@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use brain_index::sessions::project_name;
 use brain_platform::clock::{Clock, SystemClock};
 use serde_json::{Value, json};
 
@@ -160,6 +161,30 @@ fn a_pass_reads_no_session_until_switched_on() {
     let said = h.run(&["transcripts", "run"]);
     assert!(said.contains("1 exchange"), "{said}");
     assert!(found(&h, "celadon").contains("top shelf"));
+}
+
+/// The copy of the fences beside the words is written again by every pass, so one a write could
+/// not reach is not left behind.
+#[test]
+fn a_pass_writes_the_fence_copy_again() {
+    let h = ready();
+    let kiln = work("kiln");
+    h.run(&["transcripts", "skip", &kiln]);
+    let cache =
+        rusqlite::Connection::open(h.home.path().join("data").join(brain_index::files::CACHE))
+            .unwrap();
+    let skips = || -> i64 {
+        cache
+            .query_row("SELECT count(*) FROM fence_session_skips", [], |r| r.get(0))
+            .unwrap()
+    };
+    let held = skips();
+    assert!(held > 0);
+    cache
+        .execute("DELETE FROM fence_session_skips", [])
+        .unwrap();
+    h.run(&["transcripts", "run"]);
+    assert_eq!(skips(), held);
 }
 
 #[test]
@@ -431,7 +456,7 @@ fn a_key_is_never_in_the_store() {
         let word = format!("celadon{i}");
         assert!(found(&h, &word).contains("top shelf"), "{row}: not read");
     }
-    for file in ["transcripts.db", "transcripts.db-wal"] {
+    for file in ["cache.db", "cache.db-wal", "brain.db", "brain.db-wal"] {
         let bytes = fs::read(h.home.path().join("data").join(file)).unwrap_or_default();
         assert!(
             !bytes.windows(key.len()).any(|w| w == key.as_bytes()),
@@ -440,35 +465,24 @@ fn a_key_is_never_in_the_store() {
     }
 }
 
+/// The words are a cache: one that cannot be read is made again by the next writer start, and
+/// the switch, which is not in it, holds.
 #[test]
-fn a_garbage_store_is_named_and_notes_still_answer() {
-    let h = Home::new();
-    h.init();
+fn a_garbage_cache_is_made_again_and_the_switch_holds() {
+    let h = ready();
     fs::write(
         h.vault.path().join("kiln.md"),
         "the kiln log is by the door\n",
     )
     .unwrap();
+    let data = h.home.path().join("data");
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(data.join(format!("cache.db{end}")));
+    }
+    fs::write(data.join("cache.db"), "not a database".repeat(300)).unwrap();
     h.run(&["index"]);
-    fs::create_dir_all(h.home.path().join("data")).unwrap();
-    fs::write(
-        h.home.path().join("data/transcripts.db"),
-        "not a database".repeat(300),
-    )
-    .unwrap();
-    let status = h.run(&["status"]);
-    assert!(status.contains("brain transcripts reset"), "{status}");
+    assert_eq!(sessions_json(&h)["reading"], "on");
     assert!(h.run(&["search", "kiln log"]).contains("kiln.md"));
-    assert!(sessions_json(&h)["unreadable"].is_string());
-    let said = h.run(&["transcripts", "reset"]);
-    assert!(said.contains("off"), "{said}");
-    assert_eq!(sessions_json(&h)["reading"], "off");
-    // The old file is moved aside, not removed.
-    let kept = fs::read_dir(h.home.path().join("data"))
-        .unwrap()
-        .filter_map(Result::ok)
-        .any(|e| fs::read(e.path()).is_ok_and(|b| b.starts_with(b"not a database")));
-    assert!(kept);
 }
 
 #[test]
@@ -779,6 +793,22 @@ fn delete_s1(h: &Home) -> String {
     h.run(&["transcripts", "delete", "--session", "s1", "--apply"])
 }
 
+#[test]
+fn deleting_a_session_removes_its_push_live_follows_and_staged_post_write_files() {
+    let h = ready();
+    let push = h.home.path().join("data/push");
+    fs::create_dir_all(&push).unwrap();
+    let staged = "conv-del.post-write.0123456789abcdef0123456789abcdef";
+    for name in ["conv-del.live", "conv-del.json", staged, "conv-keep.live"] {
+        fs::write(push.join(name), "").unwrap();
+    }
+    h.run(&["transcripts", "delete", "--session", "conv-del", "--apply"]);
+    for gone in ["conv-del.live", "conv-del.json", staged] {
+        assert!(!push.join(gone).exists(), "{gone}");
+    }
+    assert!(push.join("conv-keep.live").exists());
+}
+
 /// Claude Code copies a resumed or forked session's records into a new file under a new session
 /// id. A delete holds against that copy, whatever had been read of the session by then.
 #[test]
@@ -922,10 +952,12 @@ fn a_delete_says_what_it_could_not_cover() {
 }
 
 fn store_holds(h: &Home, needle: &str) -> bool {
-    ["transcripts.db", "transcripts.db-wal"].iter().any(|file| {
-        let bytes = fs::read(h.home.path().join("data").join(file)).unwrap_or_default();
-        bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
-    })
+    ["cache.db", "cache.db-wal", "brain.db", "brain.db-wal"]
+        .iter()
+        .any(|file| {
+            let bytes = fs::read(h.home.path().join("data").join(file)).unwrap_or_default();
+            bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+        })
 }
 
 /// A session is titled from its first question. Deleted or aged out, that question goes with the
@@ -974,10 +1006,12 @@ fn a_title_never_outlives_the_words_it_was_made_from() {
 
 /// Holds a read of the store open, so its log cannot be emptied.
 pub(crate) fn reader(h: &Home) -> rusqlite::Connection {
-    let conn = rusqlite::Connection::open(h.home.path().join("data/transcripts.db")).unwrap();
+    let conn = rusqlite::Connection::open(h.home.path().join("data/cache.db")).unwrap();
     conn.execute_batch("BEGIN").unwrap();
-    conn.query_row("SELECT count(*) FROM exchanges", [], |r| r.get::<_, i64>(0))
-        .unwrap();
+    conn.query_row("SELECT count(*) FROM session_exchanges", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .unwrap();
     conn
 }
 
@@ -1022,11 +1056,12 @@ fn a_delete_leaves_no_list_of_what_it_took() {
 #[test]
 fn a_store_from_a_newer_brain_is_never_set_aside() {
     let h = ready();
-    let store = h.home.path().join("data/transcripts.db");
+    let store = h.home.path().join("data/brain.db");
     rusqlite::Connection::open(&store)
         .unwrap()
         .execute(
-            "UPDATE meta SET value = '99' WHERE key = 'schema_version'",
+            "INSERT INTO schema_migrations(namespace, id, applied_at)
+             VALUES ('sessions', '9999_newer', '2026-12-11T00:00:00Z')",
             [],
         )
         .unwrap();
@@ -1060,14 +1095,6 @@ fn a_reset_keeps_what_was_deleted_and_left_out() {
     assert_eq!(exchanges(&h), 0);
     let status = h.run(&["transcripts", "status"]);
     assert!(status.contains("left out"), "{status}");
-    // A store that cannot be read gives nothing back, and the reset says so.
-    let data = h.home.path().join("data");
-    for end in ["-wal", "-shm"] {
-        let _ = fs::remove_file(data.join(format!("transcripts.db{end}")));
-    }
-    fs::write(data.join("transcripts.db"), "not a database".repeat(300)).unwrap();
-    let said = h.run(&["transcripts", "reset"]);
-    assert!(said.contains("can be read again"), "{said}");
 }
 
 /// Windows matches a folder whatever its case; the folders a session records have the case they
@@ -1207,4 +1234,444 @@ fn a_delete_of_today_says_nothing_later_today_is_read() {
         &today(1),
     ]);
     assert!(!said.contains("later today"), "{said}");
+}
+
+/// A no-copy promise rests on this: brain reads one folder of sessions, whatever the variable that
+/// moves Claude Code's own says.
+#[test]
+fn a_session_kept_under_another_config_folder_is_never_read() {
+    let h = ready();
+    let other = h.user.path().join(".claude-other");
+    let folder = other.join("projects/-work-kiln");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("s1.jsonl"), glaze("s1", "celadon")).unwrap();
+    session(&h, "-work-kiln", "s2", &glaze("s2", "tenmoku"));
+    h.brain()
+        .args(["transcripts", "run"])
+        .env("CLAUDE_CONFIG_DIR", &other)
+        .assert()
+        .success();
+    assert!(!found(&h, "celadon").contains("top shelf"));
+    assert!(found(&h, "tenmoku").contains("top shelf"));
+}
+
+/// What `skip` says, from a home whose memory is followed.
+fn skipped(h: &Home, folder: &Path) -> String {
+    h.run(&["transcripts", "skip", folder.to_str().unwrap()])
+}
+
+const MEMORY_TOO: &str = "its auto-memory is left out too";
+
+#[test]
+fn skip_says_the_memory_goes_too() {
+    let h = ready();
+    fs::create_dir_all(projects(&h)).unwrap();
+    h.run(&["memory", "follow", projects(&h).to_str().unwrap()]);
+    let work = tempfile::tempdir().unwrap();
+    let real = work.path().canonicalize().unwrap();
+    let said = skipped(&h, &real);
+    assert!(said.contains(MEMORY_TOO), "{said}");
+    // Windows may name the notes folder by another spelling than the one the test made.
+    let name = h.vault.path().file_name().unwrap();
+    let archive = Path::new(name).join("_archive").join("working-memory");
+    assert!(said.contains(archive.to_str().unwrap()), "{said}");
+    // A folder in no repository has its own memory.
+    assert!(!said.contains("repository"), "{said}");
+    let status = h.run(&["transcripts", "status"]);
+    let line = format!("left out: {}", real.display());
+    assert!(status.lines().any(|l| l == line), "{status}");
+}
+
+#[test]
+fn skip_help_names_auto_memory() {
+    let said = Home::new().run(&["transcripts", "skip", "--help"]);
+    assert!(said.contains("auto-memory"), "{said}");
+}
+
+#[test]
+fn skip_with_no_notes_folder_still_says_memory_is_left_out() {
+    let h = Home::new();
+    let work = tempfile::tempdir().unwrap();
+    h.init();
+    let unfollowed = skipped(&h, work.path());
+    fs::write(h.home.path().join("config/config.toml"), "not [ toml").unwrap();
+    let unreadable = skipped(&h, work.path());
+    for said in [unfollowed, unreadable] {
+        assert!(said.contains(MEMORY_TOO), "{said}");
+        assert!(!said.contains("_archive"), "{said}");
+    }
+}
+
+#[test]
+fn skipping_a_folder_inside_a_repository_says_its_memory_stays() {
+    let h = ready();
+    let work = tempfile::tempdir().unwrap();
+    let repo = work.path().canonicalize().unwrap().join("kiln");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(repo.join("glazes")).unwrap();
+    let project = project_name(&repo);
+    let memory = projects(&h).join(&project).join("memory");
+    fs::create_dir_all(&memory).unwrap();
+    fs::write(memory.join("one.md"), "---\nname: one\n---\n").unwrap();
+    h.run(&["memory", "follow", projects(&h).to_str().unwrap()]);
+    let said = skipped(&h, &repo.join("glazes"));
+    // Windows prints the folder without the prefix `repo` carries.
+    let tail = Path::new(work.path().file_name().unwrap()).join("kiln");
+    let stays = format!("{}, so that memory stays", tail.display());
+    assert!(said.contains(&stays), "{said}");
+    assert!(!said.contains(MEMORY_TOO), "{said}");
+    h.run(&["memory", "run"]);
+    let copy = h.vault.path().join("working-memory").join(&project);
+    assert!(copy.join("one.md").is_file());
+}
+
+#[test]
+fn skipping_a_folder_of_a_left_out_repository_says_its_memory_goes() {
+    let h = ready();
+    let work = tempfile::tempdir().unwrap();
+    let repo = work.path().canonicalize().unwrap().join("kiln");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(repo.join("glazes")).unwrap();
+    skipped(&h, &repo);
+    let said = skipped(&h, &repo.join("glazes"));
+    assert!(said.contains(MEMORY_TOO), "{said}");
+    assert!(!said.contains("stays;"), "{said}");
+}
+
+#[test]
+fn skip_with_a_missing_notes_folder_names_no_archive() {
+    let h = ready();
+    fs::create_dir_all(projects(&h)).unwrap();
+    h.run(&["memory", "follow", projects(&h).to_str().unwrap()]);
+    // The config names a notes folder that is not there, as when its drive is not mounted.
+    let config = h.home.path().join("config/config.toml");
+    let gone: String = fs::read_to_string(&config)
+        .unwrap()
+        .lines()
+        .map(|line| match line.starts_with("vault =") {
+            true => "vault = \"/not/there\"\n".to_string(),
+            false => format!("{line}\n"),
+        })
+        .collect();
+    fs::write(&config, gone).unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let said = skipped(&h, work.path());
+    assert!(said.contains(MEMORY_TOO), "{said}");
+    assert!(!said.contains("_archive"), "{said}");
+}
+
+/// A wide match is seen where the person leaves a folder out, not only at a pass.
+#[test]
+fn skip_names_the_other_projects_it_takes_in() {
+    let h = ready();
+    let work = tempfile::tempdir().unwrap();
+    let kiln = work.path().canonicalize().unwrap().join("kiln");
+    fs::create_dir_all(&kiln).unwrap();
+    let own = project_name(&kiln);
+    for project in [own.clone(), format!("{own}-shed"), "-loom".to_string()] {
+        let memory = projects(&h).join(project).join("memory");
+        fs::create_dir_all(memory).unwrap();
+    }
+    h.run(&["memory", "follow", projects(&h).to_str().unwrap()]);
+    let said = skipped(&h, &kiln);
+    let line = format!("also left out: the memory of {own}-shed.");
+    assert!(said.lines().any(|l| l == line), "{said}");
+}
+
+/// A followed folder holding a memory for each project named.
+fn memories(h: &Home, names: &[&str]) {
+    for name in names {
+        fs::create_dir_all(projects(h).join(name).join("memory")).unwrap();
+    }
+    h.run(&["memory", "follow", projects(h).to_str().unwrap()]);
+}
+
+fn takes_in(said: &str, names: &str) -> bool {
+    let line = format!("also left out: the memory of {names}.");
+    said.lines().any(|l| l == line)
+}
+
+#[cfg(unix)]
+#[test]
+fn skipping_a_linked_folder_names_what_its_typed_spelling_takes_in() {
+    let h = ready();
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path().canonicalize().unwrap();
+    fs::create_dir_all(root.join("real/kiln")).unwrap();
+    std::os::unix::fs::symlink(root.join("real"), root.join("lnk")).unwrap();
+    let shed = format!("{}-shed", project_name(&root.join("lnk/kiln")));
+    memories(&h, &[&shed]);
+    let said = skipped(&h, &root.join("lnk/kiln"));
+    assert!(takes_in(&said, &shed), "{said}");
+}
+
+#[test]
+fn skipping_a_folder_inside_a_repository_names_what_it_takes_in() {
+    let h = ready();
+    let work = tempfile::tempdir().unwrap();
+    let repo = work.path().canonicalize().unwrap().join("repo");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(repo.join("kiln")).unwrap();
+    // The folder's own project, if it has one, is not the repository's memory that stays.
+    let own = project_name(&repo.join("kiln"));
+    let nested = format!("{own}-lib");
+    memories(&h, &[&project_name(&repo), &own, &nested]);
+    let said = skipped(&h, &repo.join("kiln"));
+    assert!(said.contains("that memory stays"), "{said}");
+    assert!(takes_in(&said, &format!("{own}, {nested}")), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn skipping_a_folder_names_a_project_whose_memory_is_a_link_into_it() {
+    let h = ready();
+    let work = tempfile::tempdir().unwrap();
+    let kiln = work.path().canonicalize().unwrap().join("kiln");
+    fs::create_dir_all(&kiln).unwrap();
+    let own = projects(&h).join(project_name(&kiln)).join("memory");
+    fs::create_dir_all(&own).unwrap();
+    fs::create_dir_all(projects(&h).join("-loom")).unwrap();
+    std::os::unix::fs::symlink(&own, projects(&h).join("-loom/memory")).unwrap();
+    memories(&h, &[]);
+    let said = skipped(&h, &kiln);
+    assert!(takes_in(&said, "-loom"), "{said}");
+}
+
+/// Past what Claude Code keeps of a name, the folder's own project cannot be told from another
+/// that shares it, so each is named.
+#[test]
+fn skipping_a_very_long_folder_names_every_project_sharing_its_name() {
+    let h = ready();
+    let work = tempfile::tempdir().unwrap();
+    let repo = work.path().canonicalize().unwrap().join("k".repeat(210));
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(repo.join("glazes")).unwrap();
+    let kept = project_name(&repo);
+    let (own, sibling) = (format!("{kept}-1a2b3c"), format!("{kept}-9z8y7x"));
+    memories(&h, &[&own, &sibling]);
+    let said = skipped(&h, &repo);
+    assert!(takes_in(&said, &format!("{own}, {sibling}")), "{said}");
+    let said = skipped(&h, &repo.join("glazes"));
+    assert!(said.contains(MEMORY_TOO), "{said}");
+    assert!(!said.contains("stays;"), "{said}");
+}
+
+/// One linked memory file is archived by the pass, so the reply names it.
+#[cfg(unix)]
+#[test]
+fn skipping_a_folder_names_a_memory_file_that_is_a_link_into_it() {
+    let h = ready();
+    let work = tempfile::tempdir().unwrap();
+    let kiln = work.path().canonicalize().unwrap().join("kiln");
+    fs::create_dir_all(&kiln).unwrap();
+    let own = projects(&h).join(project_name(&kiln)).join("memory");
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.join("one.md"), "one\n").unwrap();
+    let loom = projects(&h).join("-loom/memory");
+    fs::create_dir_all(&loom).unwrap();
+    fs::write(loom.join("two.md"), "two\n").unwrap();
+    std::os::unix::fs::symlink(own.join("one.md"), loom.join("one.md")).unwrap();
+    memories(&h, &[]);
+    let said = skipped(&h, &kiln);
+    assert!(takes_in(&said, "-loom/one.md"), "{said}");
+}
+
+const CODEX: &str = include_str!("../fixtures/sessions/codex-rollout.jsonl");
+const ANTIGRAVITY: &str = include_str!("../fixtures/sessions/antigravity-transcript.jsonl");
+
+/// A fixture of session `id` in `cwd`, said an hour ago. The key is built here, so none sits in
+/// the source.
+fn filled(fixture: &str, id: &str, cwd: &str) -> String {
+    let escaped = |s: &str| {
+        let quoted = Value::from(s).to_string();
+        quoted[1..quoted.len() - 1].to_string()
+    };
+    fixture
+        // Inside a string that is itself JSON, as Antigravity writes a tool's argument.
+        .replace("\\\"__CWD__", &format!("\\\"{}", escaped(&escaped(cwd))))
+        .replace("__CWD__", &escaped(cwd))
+        .replace("__ID__", id)
+        .replace("__AT__", &ago(HOUR).to_string())
+        .replace("__KEY__", &"q7".repeat(6))
+}
+
+fn put(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+    settle(path, HOUR as u64);
+}
+
+/// A Codex rollout of session `id`.
+fn rollout(h: &Home, id: &str, cwd: &str) -> PathBuf {
+    let path = h
+        .user
+        .path()
+        .join(format!(".codex/sessions/2026/12/11/rollout-{id}.jsonl"));
+    put(&path, &filled(CODEX, id, cwd));
+    path
+}
+
+fn antigravity_home(h: &Home) -> PathBuf {
+    h.user.path().join(".gemini/antigravity-cli")
+}
+
+/// An Antigravity conversation `id` holding `text`.
+fn conversation(h: &Home, id: &str, text: &str) -> PathBuf {
+    let path = antigravity_home(h)
+        .join("brain")
+        .join(id)
+        .join(".system_generated/logs/transcript.jsonl");
+    put(&path, text);
+    path
+}
+
+/// Antigravity's own record of where each conversation works.
+fn summaries(h: &Home, rows: &[(&str, &Path)]) {
+    fs::create_dir_all(antigravity_home(h)).unwrap();
+    let db =
+        rusqlite::Connection::open(antigravity_home(h).join("conversation_summaries.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY,
+             workspace_uris TEXT NOT NULL)",
+    )
+    .unwrap();
+    for (id, folder) in rows {
+        let uri = reqwest::Url::from_file_path(folder).unwrap().to_string();
+        db.execute(
+            "INSERT INTO conversation_summaries VALUES (?1, ?2)",
+            [*id, &json!([uri]).to_string()],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn codex_and_antigravity_sessions_are_read_as_claude_codes_are() {
+    let h = ready();
+    session(&h, "-work-kiln", "s1", &glaze("s1", "shino"));
+    rollout(&h, "c1", "/work/kiln");
+    conversation(&h, "a1", &filled(ANTIGRAVITY, "a1", "/work/kiln"));
+    // A second file beside the transcript, which holds the same words unshortened.
+    put(
+        &antigravity_home(&h).join("brain/a1/.system_generated/logs/transcript_full.jsonl"),
+        &filled(ANTIGRAVITY, "a1", "/work/kiln"),
+    );
+    let said = h.run(&["transcripts", "run"]);
+    assert!(said.contains("read 3 session files:"), "{said}");
+    assert!(said.contains("2 turns left out"), "{said}");
+    let celadon = found(&h, "celadon");
+    assert!(
+        celadon.contains("top shelf") && celadon.contains("c1  /work/kiln"),
+        "{celadon}"
+    );
+    let tenmoku = found(&h, "tenmoku");
+    assert!(
+        tenmoku.contains("bottom shelf") && tenmoku.contains("a1  "),
+        "{tenmoku}"
+    );
+    assert!(found(&h, "shino").contains("top shelf"));
+    // Neither what a tool was given or gave back, nor what was injected, is stored.
+    for word in [
+        "tool",
+        "thought",
+        "sandbox",
+        "house",
+        "environment_context",
+        "noon",
+        "system",
+    ] {
+        let hits = found(&h, word);
+        assert!(hits.contains("nothing said"), "{word}: {hits}");
+    }
+    let status = h.run(&["transcripts", "status"]);
+    assert!(
+        status.contains(".codex") && status.contains("antigravity-cli"),
+        "{status}"
+    );
+}
+
+#[test]
+fn a_left_out_folder_holds_for_codex_and_antigravity() {
+    let h = ready();
+    let work = tempfile::tempdir().unwrap();
+    let real = work.path().canonicalize().unwrap();
+    let kiln = real.join("kiln");
+    fs::create_dir_all(&kiln).unwrap();
+    // As a session records it: without the prefix Windows resolves to.
+    let cwd = kiln.display().to_string().replace(r"\\?\", "");
+    rollout(&h, "c1", &cwd);
+    // Antigravity's own record says it works in the kiln, though the first file it opened is
+    // elsewhere.
+    let recorded = Path::new(&cwd);
+    summaries(&h, &[("a1", recorded)]);
+    conversation(&h, "a1", &filled(ANTIGRAVITY, "a1", "/elsewhere"));
+    h.run(&["transcripts", "skip", &cwd]);
+    h.run(&["transcripts", "run"]);
+    assert!(found(&h, "celadon").contains("nothing said"));
+    assert!(found(&h, "tenmoku").contains("nothing said"));
+    h.run(&["transcripts", "unskip", &cwd]);
+    h.run(&["transcripts", "run"]);
+    assert!(found(&h, "celadon").contains("top shelf"));
+    assert!(found(&h, "tenmoku").contains("bottom shelf"));
+}
+
+/// Where Antigravity's record cannot be read, no folder is guessed past a left out one.
+#[test]
+fn an_antigravity_record_that_cannot_be_read_holds_its_conversations_back() {
+    let h = ready();
+    put(
+        &antigravity_home(&h).join("conversation_summaries.db"),
+        "not a database, though it is named as one and long enough to be opened",
+    );
+    conversation(&h, "a1", &filled(ANTIGRAVITY, "a1", "/work/kiln"));
+    let said = h.run(&["transcripts", "run"]);
+    assert!(said.contains("could not read"), "{said}");
+    assert!(found(&h, "tenmoku").contains("nothing said"));
+}
+
+#[test]
+fn a_deleted_codex_or_antigravity_session_stays_deleted() {
+    let h = ready();
+    let first = rollout(&h, "c1", "/work/kiln");
+    conversation(&h, "a1", &filled(ANTIGRAVITY, "a1", "/work/kiln"));
+    h.run(&["transcripts", "run"]);
+    for id in ["c1", "a1"] {
+        let said = h.run(&["transcripts", "delete", "--session", id, "--apply"]);
+        assert!(said.contains("2 exchanges from 1 session"), "{said}");
+    }
+    assert!(found(&h, "celadon").contains("nothing said"));
+    assert!(found(&h, "tenmoku").contains("nothing said"));
+    // A resumed copy: the same records in a new rollout, under an id of its own.
+    let copy = first.with_file_name("rollout-c2.jsonl");
+    let text = fs::read_to_string(&first)
+        .unwrap()
+        .replace("\"id\":\"c1\"", "\"id\":\"c2\"");
+    put(&copy, &text);
+    h.run(&["transcripts", "run"]);
+    assert!(found(&h, "celadon").contains("nothing said"));
+}
+
+/// A conversation another agent started, and a Codex subagent's rollout, are what agents said.
+#[test]
+fn what_codex_and_antigravity_agents_said_waits_for_the_tick() {
+    let h = ready();
+    let path = rollout(&h, "c1", "/work/kiln");
+    let spawned = fs::read_to_string(&path)
+        .unwrap()
+        .replace("\"source\":\"cli\"", "\"source\":{\"subagent\":\"review\"}");
+    put(&path, &spawned);
+    let briefed = json!({
+        "step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE",
+        "created_at": ago(HOUR).to_string(), "content": "you are a subagent"
+    });
+    let text = filled(ANTIGRAVITY, "a1", "/work/kiln");
+    let (_, replies) = text.split_once('\n').unwrap();
+    conversation(&h, "a1", &format!("{briefed}\n{replies}"));
+    h.run(&["transcripts", "run"]);
+    assert!(found(&h, "celadon").contains("nothing said"));
+    assert!(found(&h, "bottom").contains("nothing said"));
+    h.run(&["transcripts", "agents", "on"]);
+    h.run(&["transcripts", "run"]);
+    assert!(found(&h, "celadon").contains("(agent)"));
+    assert!(found(&h, "bottom").contains("(agent)"));
 }

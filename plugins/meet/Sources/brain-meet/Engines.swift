@@ -8,8 +8,7 @@ struct NoEnglish: LocalizedError {
     var errorDescription: String? { "this Mac has no on-device transcriber for English" }
 }
 
-/// Apple's on-device transcriber. Its assets are the system's and install on first use. Started
-/// from the omit iPhone app.
+/// Apple's on-device transcriber. Its assets are the system's and install on first use.
 struct AppleTranscriber: Transcriber {
     private func module(_ locale: Locale) async throws -> SpeechTranscriber {
         guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else { throw NoEnglish() }

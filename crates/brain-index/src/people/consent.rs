@@ -5,11 +5,11 @@ use std::collections::HashMap;
 use std::str::FromStr;
 
 use jiff::Timestamp;
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use super::Name;
-use crate::store::Store;
+use crate::store::{FENCE_LOSS, Store, notice_key};
 
 /// A word this release does not know, so nothing is written or asked under it.
 #[derive(Debug, PartialEq, Eq)]
@@ -104,7 +104,8 @@ pub fn may_record(store: &Store, names: &[Name], scope: Scope) -> Verdict {
 }
 
 fn any_declined(conn: &Connection, names: &[Name], scope: Scope) -> rusqlite::Result<bool> {
-    let mut declined = false;
+    // Anyone may have said a no that was lost.
+    let mut declined = lost(conn)?;
     // Every name is read even after a no, so an unreadable record is never half an answer.
     for name in names {
         for person in people_named(conn, name)? {
@@ -143,6 +144,26 @@ fn stands_declined(conn: &Connection, person: &str, scope: Scope) -> rusqlite::R
     Ok(!lifted && latest.into_values().any(|declined| declined))
 }
 
+/// The person's yes to the `fence_loss` notice: people may be recorded again, apart from those
+/// known to have said no. `false` when no loss waited for it. Past sessions stay as they are.
+pub fn acknowledge_loss(store: &Store) -> anyhow::Result<bool> {
+    crate::sessions::fenced(&store.data, &store.conn, |_| {
+        let waiting = lost(&store.conn)?;
+        store.withdraw(FENCE_LOSS)?;
+        Ok(waiting)
+    })
+}
+
+/// Whether a lost record came back without all of who had said no, and the person has not yet
+/// answered that.
+fn lost(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM meta WHERE key = ?1)",
+        [notice_key(FENCE_LOSS)],
+        |r| r.get(0),
+    )
+}
+
 /// Writes that someone going by `names` said no, on every person of each name, making one when
 /// there is none, all in one transaction. Saying it again while it stands writes nothing.
 pub fn note_decline(
@@ -153,13 +174,25 @@ pub fn note_decline(
     evidence: &str,
     now: Timestamp,
 ) -> anyhow::Result<()> {
-    let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)?;
+    crate::sessions::fenced(&store.data, &store.conn, |tx| {
+        write_decline(tx, names, scope, source, evidence, now)
+    })
+}
+
+fn write_decline(
+    tx: &Connection,
+    names: &[Name],
+    scope: Scope,
+    source: Source,
+    evidence: &str,
+    now: Timestamp,
+) -> anyhow::Result<()> {
     let now = now.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let mut people = Vec::new();
     for name in names {
-        let found = people_named(&tx, name)?;
+        let found = people_named(tx, name)?;
         if found.is_empty() {
-            people.push(make(&tx, name, &now)?);
+            people.push(make(tx, name, &now)?);
         }
         people.extend(found);
     }
@@ -194,12 +227,11 @@ pub fn note_decline(
             ],
         )?;
     }
-    tx.commit()?;
     Ok(())
 }
 
 /// A person a source named, new to brain.
-fn make(tx: &Transaction, name: &Name, now: &str) -> rusqlite::Result<String> {
+fn make(tx: &Connection, name: &Name, now: &str) -> rusqlite::Result<String> {
     let id = Uuid::now_v7().to_string();
     tx.execute(
         "INSERT INTO people(id, display_name, kind, made_by, created_at)
@@ -228,7 +260,7 @@ mod tests {
     fn may_record_uses_the_indexes() {
         let dir = tempfile::tempdir().unwrap();
         let conn = db::open(
-            &dir.path().join(crate::files::STORE),
+            &dir.path().join(crate::files::BRAIN),
             crate::store::MIGRATIONS,
             Durability::Full,
         )

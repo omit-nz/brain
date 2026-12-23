@@ -6,7 +6,6 @@ pub struct Client {
     pub id: String,
     pub name: String,
     pub active: bool,
-    pub no_ai: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -19,14 +18,17 @@ pub enum SignKind {
     Word,
     /// A branch name prefix.
     Branch,
+    /// An app's bundle id, whole.
+    App,
 }
 
 impl SignKind {
-    pub const ALL: [SignKind; 4] = [
+    pub const ALL: [SignKind; 5] = [
         SignKind::Repo,
         SignKind::Url,
         SignKind::Word,
         SignKind::Branch,
+        SignKind::App,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -35,6 +37,7 @@ impl SignKind {
             SignKind::Url => "url",
             SignKind::Word => "word",
             SignKind::Branch => "branch",
+            SignKind::App => "app",
         }
     }
 
@@ -63,7 +66,6 @@ pub struct DirectoryClient {
     pub id: String,
     pub name: String,
     pub active: bool,
-    pub no_ai: bool,
     pub domains: Vec<String>,
     pub contacts: Vec<String>,
 }

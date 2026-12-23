@@ -27,7 +27,6 @@ fn client(id: &str, name: &str) -> DirectoryClient {
         id: id.into(),
         name: name.into(),
         active: true,
-        no_ai: false,
         domains: Vec::new(),
         contacts: Vec::new(),
     }
@@ -99,7 +98,7 @@ fn repo(at: &Path, remote: &str) {
 }
 
 fn hours() -> (TempDir, Hours) {
-    let dir = TempDir::new().unwrap();
+    let dir = crate::data();
     let h = Hours::open_in(dir.path(), tz()).unwrap();
     h.set_switch(Switch::On).unwrap();
     for (id, name) in [("a", "Acme"), ("b", "Bolt & Co")] {
@@ -107,7 +106,6 @@ fn hours() -> (TempDir, Hours) {
             id: id.into(),
             name: name.into(),
             active: true,
-            no_ai: false,
         })
         .unwrap();
     }
@@ -163,6 +161,79 @@ fn title_word_needs_exactly_one() {
         classify(&window, &dots, &Signals::default()),
         Decision::default()
     );
+}
+
+#[test]
+fn an_app_sign_places_last_and_never_a_terminal_or_editor() {
+    let mut dir = two();
+    dir.projects = vec![project("chat", "b", &[(SignKind::App, "com.example.Chat")])];
+    let of = |dir: &Directory, app_type, bundle: &str, title: &str| {
+        let s = Segment {
+            bundle_id: bundle.into(),
+            ..seg(app_type, title, "", 0, 1)
+        };
+        classify(&s, dir, &Signals::default())
+    };
+    let chat = "com.example.Chat";
+    let bolt = placed("b", Some("chat"), Rule::App);
+    assert_eq!(of(&dir, AppType::Other, chat, "inbox"), bolt);
+    assert_eq!(
+        of(&dir, AppType::Browser, "COM.EXAMPLE.CHAT", "inbox"),
+        bolt
+    );
+    // A title naming a client is the stronger sign.
+    let acme = placed("a", None, Rule::Title);
+    assert_eq!(of(&dir, AppType::Other, chat, "Acme thread"), acme);
+    let other = of(&dir, AppType::Other, "com.example.Chatter", "inbox");
+    assert_eq!(other, Decision::default());
+    // The app never places terminal or editor time.
+    for app_type in [AppType::Terminal, AppType::Editor] {
+        assert_eq!(of(&dir, app_type, chat, "inbox"), Decision::default());
+    }
+    // A segment with no app is in no sign's app, a blank one included.
+    let blank = Directory {
+        projects: vec![project("blank", "a", &[(SignKind::App, "")])],
+        ..two()
+    };
+    assert_eq!(of(&blank, AppType::Other, "", "inbox"), Decision::default());
+    // A browser's address is the stronger sign.
+    let mut web = two();
+    web.projects = vec![
+        project("chat", "b", &[(SignKind::App, chat)]),
+        project("site", "a", &[(SignKind::Url, "acme.example.test")]),
+    ];
+    let page = Segment {
+        bundle_id: chat.into(),
+        ..seg(
+            AppType::Browser,
+            "inbox",
+            "https://acme.example.test/x",
+            0,
+            1,
+        )
+    };
+    let by_web = placed("a", Some("site"), Rule::Web);
+    assert_eq!(classify(&page, &web, &Signals::default()), by_web);
+    // Two clients signing one app decide nothing.
+    let talk = project("talk", "a", &[(SignKind::App, "com.example.chat")]);
+    dir.projects.push(talk);
+    assert_eq!(of(&dir, AppType::Other, chat, "inbox"), Decision::default());
+}
+
+/// A page with no host is no site's, whatever a domain or url sign holds.
+#[test]
+fn a_page_with_no_host_is_no_sites() {
+    let hostless = seg(AppType::Browser, "inbox", "https:///x", 0, 1);
+    for domain in [".", ":443", "/", "./"] {
+        let mut odd = two();
+        odd.clients[0].domains = vec![domain.into()];
+        let got = classify(&hostless, &odd, &Signals::default());
+        assert_eq!(got, Decision::default(), "{domain}");
+    }
+    let mut slash = two();
+    slash.projects = vec![project("slash", "b", &[(SignKind::Url, "/")])];
+    let got = classify(&hostless, &slash, &Signals::default());
+    assert_eq!(got, Decision::default());
 }
 
 #[test]
@@ -223,6 +294,27 @@ fn web_longest_match_wins() {
         page("https://git.example.test/bolt/kiln/pull/3"),
         placed("b", Some("kiln"), Rule::Web)
     );
+    // A browser reads a backslash in the path as a slash.
+    for url in [
+        r"https://git.example.test\bolt",
+        r"https://git.example.test/bolt\kiln\pull",
+    ] {
+        assert_eq!(page(url), placed("b", Some("kiln"), Rule::Web), "{url}");
+    }
+    // So is one in a rule the person typed.
+    let mut typed = dir.clone();
+    typed.projects[0].signs[0].value = r"git.example.test\Bolt".into();
+    let under = seg(
+        AppType::Browser,
+        "a page",
+        "https://git.example.test/bolt/1",
+        0,
+        1,
+    );
+    assert_eq!(
+        classify(&under, &typed, &Signals::default()),
+        placed("b", Some("kiln"), Rule::Web)
+    );
     // Under the same host, a path the sign does not cover goes to the domain's client.
     assert_eq!(
         page("https://git.example.test/boltcutters"),
@@ -235,6 +327,65 @@ fn web_longest_match_wins() {
     assert_eq!(
         classify(&acme_page, &dir, &Signals::default()),
         placed("a", None, Rule::Web)
+    );
+}
+
+#[test]
+fn an_ipv6_page_is_its_whole_address_with_or_without_a_port() {
+    let mut dir = two();
+    dir.clients[0].domains = vec!["[::1]".into()];
+    dir.projects = vec![project(
+        "kiln",
+        "b",
+        &[(SignKind::Url, "[2001:db8::1]/bolt")],
+    )];
+    let page = |url: &str| {
+        classify(
+            &seg(AppType::Browser, "a page", url, 0, 1),
+            &dir,
+            &Signals::default(),
+        )
+    };
+    assert_eq!(page("http://[::1]/x"), placed("a", None, Rule::Web));
+    assert_eq!(page("http://[::1]:8080/x"), placed("a", None, Rule::Web));
+    assert_eq!(
+        page("http://[2001:db8::1]:8080/bolt/kiln"),
+        placed("b", Some("kiln"), Rule::Web)
+    );
+    assert_eq!(
+        page("http://[2001:db8::1]:8080/boltcutters"),
+        Decision::default()
+    );
+    assert_eq!(page("http://[::2]/x"), Decision::default());
+}
+
+#[test]
+fn an_ipv6_rule_is_its_address_however_it_is_written() {
+    let mut dir = two();
+    dir.clients[0].domains = vec!["::1".into()];
+    dir.projects = vec![project(
+        "kiln",
+        "b",
+        &[
+            (SignKind::Url, "[2001:0DB8:0:0:0:0:0:1]:443/bolt"),
+            (SignKind::Url, "2001:0db8::2./x"),
+        ],
+    )];
+    let page = |url: &str| {
+        classify(
+            &seg(AppType::Browser, "a page", url, 0, 1),
+            &dir,
+            &Signals::default(),
+        )
+    };
+    assert_eq!(page("http://[::1]/x"), placed("a", None, Rule::Web));
+    assert_eq!(
+        page("https://[2001:db8::1]/bolt/kiln"),
+        placed("b", Some("kiln"), Rule::Web)
+    );
+    assert_eq!(
+        page("http://[2001:db8::2]/x/y"),
+        placed("b", Some("kiln"), Rule::Web)
     );
 }
 

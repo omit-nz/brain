@@ -1,18 +1,45 @@
+mod fs_frozen;
+mod ipc;
+#[cfg(target_os = "linux")]
+mod screen_linux;
+mod screen_probe;
+#[cfg(target_os = "linux")]
+mod screen_wayland;
+mod secret;
+
 use std::cell::RefCell;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 use brain_platform::clock::{Clock, FixedClock};
 use brain_platform::dirs::{Dirs, parse_brain_home};
 use brain_platform::fs::{
     DirId, Lock, Privacy, archive, create_dir_private, create_new, dir_id, ensure_private_file,
-    file_id, remove, rename_within, replace_file, replace_unchanged, stable_ids, write_atomic,
+    file_id, file_stamp, remove, rename_within, replace_file, replace_unchanged, stable_ids,
+    tighten_private_file, write_atomic,
 };
 
+/// macOS marks a new pipe close-on-exec only after making it, and `cargo test` runs this binary's
+/// tests on threads of one process, so a child another test starts can keep the read end open.
+/// The pipe is made in a process that runs nothing else.
 #[cfg(unix)]
 #[test]
 fn a_closed_pipe_reader_is_gone() {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["closed_pipe_child", "--exact", "--ignored"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("1 passed"), "the child ran no test: {said}");
+}
+
+/// Run by `a_closed_pipe_reader_is_gone`.
+#[cfg(unix)]
+#[test]
+#[ignore = "run by a_closed_pipe_reader_is_gone"]
+fn closed_pipe_child() {
     let (reader, writer) = std::io::pipe().unwrap();
     assert!(!brain_platform::process::reader_gone(&writer));
     drop(reader);
@@ -501,6 +528,9 @@ fn a_killed_holder_frees_the_lock() {
     assert!(!Lock::is_held(&lock));
 }
 
+/// brain probes a lock when a tool call or command runs, never by polling it. Four probers pausing
+/// 1 ms make about 2,500 probes a second, far above that; probing with no pause can starve a writer
+/// past `try_acquire`'s deadline on a fast disk, which is no load brain makes.
 #[test]
 fn a_probe_never_takes_the_lock_from_a_writer() {
     let dir = tempfile::tempdir().unwrap();
@@ -512,11 +542,12 @@ fn a_probe_never_takes_the_lock_from_a_writer() {
             std::thread::spawn(move || {
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                     Lock::is_held(&lock);
+                    std::thread::sleep(std::time::Duration::from_millis(1));
                 }
             })
         })
         .collect();
-    let refused = (0..500)
+    let refused = (0..5000)
         .filter(|_| Lock::try_acquire(&lock).unwrap().is_none())
         .count();
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -701,6 +732,57 @@ fn a_link_is_not_followed() {
     assert_ne!(l.file, t.file);
 }
 
+/// The stamp of an installed binary moves when it is written in place, replaced, or its link is
+/// pointed elsewhere, so a running server sees an update however the install made it.
+#[test]
+fn file_stamp_changes_across_in_place_write_atomic_replace_and_symlink_repoint() {
+    let dir = main_disk();
+    let at = |name: &str| dir.path().join(name);
+    fs::write(at("v1"), b"one").unwrap();
+    let before = file_stamp(&at("v1")).unwrap();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(at("v1"))
+        .unwrap()
+        .write_all(b" more")
+        .unwrap();
+    assert_ne!(file_stamp(&at("v1")).unwrap(), before);
+
+    fs::write(at("v1"), b"aaa").unwrap();
+    fs::write(at("v2"), b"bbb").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(at("v1"), at("link")).unwrap();
+    #[cfg(windows)]
+    if let Err(e) = std::os::windows::fs::symlink_file(at("v1"), at("link")) {
+        println!("skipped: this runner may not make a symbolic link: {e}");
+        return;
+    }
+    let linked = file_stamp(&at("link")).unwrap();
+    fs::rename(at("v2"), at("v1")).unwrap();
+    assert_ne!(file_stamp(&at("link")).unwrap(), linked, "target replaced");
+    assert_eq!(
+        file_stamp(&at("link")).unwrap(),
+        file_stamp(&at("v1")).unwrap(),
+        "a link's stamp is its target's"
+    );
+
+    fs::write(at("v3"), b"ccc").unwrap();
+    fs::remove_file(at("link")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(at("v3"), at("link")).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(at("v3"), at("link")).unwrap();
+    assert_eq!(
+        file_stamp(&at("link")).unwrap(),
+        file_stamp(&at("v3")).unwrap(),
+        "link repointed"
+    );
+
+    assert!(file_stamp(&at("missing")).is_err());
+    fs::remove_file(at("v3")).unwrap();
+    assert!(file_stamp(&at("link")).is_err(), "a broken link");
+}
+
 #[test]
 fn file_systems_without_stable_ids_fall_back_to_bytes() {
     for name in [
@@ -849,4 +931,273 @@ fn a_write_under_a_folder_that_is_gone_makes_nothing() {
     let rel = std::path::Path::new("a/b/c.md");
     write_atomic(dir.path(), rel, b"words\n", Privacy::Normal).unwrap();
     assert!(dir.path().join(rel).is_file());
+}
+
+/// Opens `path` as a holder Windows lets nothing replace: reading and writing shared, deleting not.
+#[cfg(windows)]
+fn hold(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (read_shared, write_shared) = (1, 2);
+    fs::File::options()
+        .read(true)
+        .write(true)
+        .share_mode(read_shared | write_shared)
+        .open(path)
+        .unwrap()
+}
+
+/// A reader holding the old file, as the slip tick does with a seen set, or a program that lets
+/// nobody delete it, delays a replace on Windows and never fails it.
+#[cfg(windows)]
+#[test]
+fn write_atomic_waits_for_a_reader_to_let_go() {
+    let root = tempfile::tempdir().unwrap();
+    let rel = Path::new("seen");
+    let path = root.path().join(rel);
+    for open in [|p: &Path| fs::File::open(p).unwrap(), hold] {
+        write_atomic(root.path(), rel, b"old", Privacy::Private).unwrap();
+        let held = open(&path);
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            drop(held);
+        });
+        write_atomic(root.path(), rel, b"new", Privacy::Private).unwrap();
+        reader.join().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_save_made_while_a_replace_waits_stands() {
+    use std::io::Write;
+    let root = tempfile::tempdir().unwrap();
+    let rel = Path::new("note.md");
+    let path = root.path().join(rel);
+    write_atomic(root.path(), rel, b"old", Privacy::Normal).unwrap();
+    let mut held = hold(&path);
+    let person = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        held.set_len(0).unwrap();
+        held.write_all(b"the person's save").unwrap();
+    });
+    let unchanged = |now: Option<&[u8]>| now == Some(b"old".as_slice());
+    let done = replace_unchanged(root.path(), rel, unchanged, b"new", Privacy::Normal);
+    person.join().unwrap();
+    let err = done.unwrap_err().to_string();
+    assert!(err.contains("changed since it was read"), "{err}");
+    assert_eq!(fs::read(&path).unwrap(), b"the person's save");
+}
+
+#[test]
+fn tighten_private_file_makes_nothing_and_tightens_what_is_there() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("index.db");
+    assert!(!tighten_private_file(&path).unwrap());
+    assert!(!path.exists());
+    fs::write(&path, b"kept").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    assert!(tighten_private_file(&path).unwrap());
+    assert_eq!(fs::read(&path).unwrap(), b"kept");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let folder = root.path().join("folder.db");
+    fs::create_dir(&folder).unwrap();
+    let e = tighten_private_file(&folder).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o700, 0o700, "the folder lost its owner's way in");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn tighten_private_file_refuses_a_link_at_the_file_or_its_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let real = root.path().join("real");
+    fs::create_dir(&real).unwrap();
+    fs::write(real.join("x.db"), b"").unwrap();
+    fs::set_permissions(real.join("x.db"), fs::Permissions::from_mode(0o644)).unwrap();
+    std::os::unix::fs::symlink(real.join("x.db"), root.path().join("x.db")).unwrap();
+    std::os::unix::fs::symlink(&real, root.path().join("link")).unwrap();
+    for path in [
+        root.path().join("x.db"),
+        root.path().join("link").join("x.db"),
+    ] {
+        let e = tighten_private_file(&path).unwrap_err();
+        assert!(e.to_string().contains("is a link"), "{e}");
+    }
+    let mode = fs::metadata(real.join("x.db"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o644);
+}
+
+/// A gate set for one thread holds that thread's run and no other: tests that share a process
+/// each gate their own run.
+#[test]
+fn a_gate_set_for_a_thread_holds_no_other_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = dir.path().join("gate");
+    fs::write(&gate, b"").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let gated = std::thread::spawn({
+        let gate = gate.clone();
+        move || {
+            let _gated = brain_platform::fs::gate_this_thread("BRAIN_TEST_THREAD_GATE", &gate);
+            brain_platform::fs::wait_at_gate("BRAIN_TEST_THREAD_GATE");
+        }
+    });
+    while !waiting.exists() {
+        assert!(!gated.is_finished(), "the run never reached its gate");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // Another thread's run at the same name goes straight on, and leaves the gate as it was.
+    std::thread::spawn(|| brain_platform::fs::wait_at_gate("BRAIN_TEST_THREAD_GATE"))
+        .join()
+        .unwrap();
+    assert!(waiting.exists() && !gated.is_finished());
+    fs::remove_file(&waiting).unwrap();
+    gated.join().unwrap();
+}
+
+/// A thread's gate is gone once its guard is dropped, on return or on a panic, so a thread that
+/// is used again is not held by the last test's gate.
+#[test]
+fn a_thread_gate_is_gone_once_its_guard_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = dir.path().join("gate");
+    let waiting = gate.with_extension("waiting");
+    let var = "BRAIN_TEST_DROPPED_GATE";
+    fs::write(&gate, b"").unwrap();
+    let used_again = std::thread::spawn({
+        let gate = gate.clone();
+        move || {
+            drop(brain_platform::fs::gate_this_thread(var, &gate));
+            brain_platform::fs::wait_at_gate(var);
+            let unwound = std::panic::catch_unwind(|| {
+                let _gated = brain_platform::fs::gate_this_thread(var, &gate);
+                panic!("a test failed at its gate");
+            });
+            assert!(unwound.is_err());
+            brain_platform::fs::wait_at_gate(var);
+        }
+    });
+    // A run held at a gate says so by its `.waiting` file: let it go and note it, so a gate that
+    // outlived its guard fails the test and never hangs it.
+    let mut held = false;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !used_again.is_finished() && std::time::Instant::now() < until {
+        if waiting.exists() {
+            held = true;
+            let _ = fs::remove_file(&waiting);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    used_again.join().unwrap();
+    assert!(!held, "a gate outlived its guard");
+}
+
+/// A guard truncates its own thread's gates, so it must never be dropped on another thread.
+#[test]
+fn a_thread_gate_guard_cannot_cross_threads() {
+    trait Fallback {
+        const IS_SEND: bool = false;
+    }
+    impl<T> Fallback for T {}
+    struct Probe<T>(std::marker::PhantomData<T>);
+    #[allow(dead_code)]
+    impl<T: Send> Probe<T> {
+        const IS_SEND: bool = true;
+    }
+    macro_rules! is_send {
+        ($t:ty) => {
+            <Probe<$t>>::IS_SEND
+        };
+    }
+    let (plain, guard) = (is_send!(u8), is_send!(brain_platform::fs::ThreadGate));
+    assert!(plain, "the probe sees a Send type");
+    assert!(!guard);
+}
+
+/// What cutting a mapped file called `name` at `at` bytes answers, through the call brain gives
+/// SQLite for it, and what it leaves of the file's 16 bytes.
+#[cfg(windows)]
+fn cut_while_mapped(name: &str, at: u64) -> (i32, Option<i32>, Vec<u8>) {
+    use std::io::Seek;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+
+    let (called, call) = brain_platform::shared_memory::system_calls()[0];
+    assert_eq!(called, c"SetEndOfFile");
+    // SAFETY: the pointer stands in for `SetEndOfFile`, whose shape this is.
+    let call: unsafe extern "system" fn(HANDLE) -> i32 = unsafe { std::mem::transmute(call) };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(name);
+    fs::write(&path, [7u8; 16]).unwrap();
+    let mut file = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    // SAFETY: the bytes are never read or written through the mapping.
+    let mapped = unsafe { memmap2::MmapMut::map_mut(&file) }.unwrap();
+    file.seek(std::io::SeekFrom::Start(at)).unwrap();
+    // SAFETY: `file` is open.
+    let answer = unsafe { call(file.as_raw_handle()) };
+    let error = std::io::Error::last_os_error().raw_os_error();
+    drop(mapped);
+    (answer, error, fs::read(&path).unwrap())
+}
+
+#[cfg(windows)]
+#[test]
+fn a_mapped_shared_memory_file_has_its_header_zeroed() {
+    let (answer, _, left) = cut_while_mapped("brain.db-shm", 0);
+    assert_eq!(answer, 1);
+    assert_eq!(left, [[0u8; 8], [7u8; 8]].concat());
+}
+
+/// Windows names are the same file in any case, and the name it gives back is the one on disk.
+#[cfg(windows)]
+#[test]
+fn a_mapped_shared_memory_file_is_known_in_any_case() {
+    let (answer, _, left) = cut_while_mapped("BRAIN.DB-SHM", 0);
+    assert_eq!(answer, 1);
+    assert_eq!(left, [[0u8; 8], [7u8; 8]].concat());
+}
+
+/// Zeroes over a file that is not built again would be a loss, so the refusal stands.
+#[cfg(windows)]
+#[test]
+fn any_other_mapped_file_is_refused_as_windows_does() {
+    use windows_sys::Win32::Foundation::ERROR_USER_MAPPED_FILE;
+
+    let (answer, error, left) = cut_while_mapped("brain.db", 0);
+    assert_eq!((answer, error), (0, Some(ERROR_USER_MAPPED_FILE as i32)));
+    assert_eq!(left, [7u8; 16]);
+}
+
+/// A cut further on keeps what is before it, so it is not the start of a new shared memory.
+#[cfg(windows)]
+#[test]
+fn a_mapped_shared_memory_file_cut_past_its_start_is_refused() {
+    use windows_sys::Win32::Foundation::ERROR_USER_MAPPED_FILE;
+
+    let (answer, error, left) = cut_while_mapped("brain.db-shm", 8);
+    assert_eq!((answer, error), (0, Some(ERROR_USER_MAPPED_FILE as i32)));
+    assert_eq!(left, [7u8; 16]);
 }

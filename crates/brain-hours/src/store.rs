@@ -1,53 +1,39 @@
-//! `hours.db`: the client directory, the requests to loosen a no-ai mark, and the switch.
+//! The hours namespace of `brain.db`: the client directory and the switch.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::bail;
 use brain_index::db::{self, Durability};
+use brain_index::{files, scrub};
 use jiff::tz::TimeZone;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Params, params};
 
 use crate::directory::{Client, Directory, DirectoryClient, Project, Sign, SignKind};
 
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_hours.sql")];
+/// The hours steps of brain 0.9.0's own file, frozen as that release shipped them.
+pub const LEGACY_HOURS_MIGRATIONS: &db::Migrations = &db::Migrations {
+    namespace: "hours",
+    steps: &[("0001_hours", include_str!("../migrations/0001_hours.sql"))],
+};
 
-pub const FILE: &str = "hours.db";
+/// The hours namespace of `files::BRAIN`.
+pub const BRAIN_HOURS_MIGRATIONS: &db::Migrations = &db::Migrations {
+    namespace: "hours",
+    steps: &[(
+        "0001_hours_truth",
+        include_str!("../migrations/brain_hours/0001_hours_truth.sql"),
+    )],
+};
+
+/// How long a change waits for another, as a writer's open does.
+const BUSY: Duration = Duration::from_secs(5);
 
 pub struct Hours {
     pub(crate) conn: Connection,
+    data: PathBuf,
     /// Where days and weeks start: 04:00 and Monday 04:00 here.
     pub(crate) tz: TimeZone,
-}
-
-/// What came of a change to a no-ai mark.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Loosen {
-    Done,
-    /// It loosens a mark, so it waits for the person's yes in a window.
-    Asked,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoosenKind {
-    Unmark,
-    Remove,
-}
-
-impl LoosenKind {
-    fn as_str(self) -> &'static str {
-        match self {
-            LoosenKind::Unmark => "unmark",
-            LoosenKind::Remove => "remove",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LoosenRequest {
-    pub id: i64,
-    pub client_id: String,
-    pub name: String,
-    pub kind: LoosenKind,
 }
 
 /// Whether hours are kept: never asked, or the person's last answer.
@@ -60,40 +46,64 @@ pub enum Switch {
 
 const SWITCH: &str = "hours";
 
+/// Counts a change to whatever places hours, so hours already placed are read again.
+const COUNT: &str = "UPDATE settings SET value = value + 1 WHERE key = 'directory_version'";
+
 impl Hours {
     pub fn open(data: &Path) -> anyhow::Result<Hours> {
         Hours::open_in(data, TimeZone::system())
     }
 
-    /// `open`, with days and weeks counted in `tz`.
+    /// `open`, with days and weeks counted in `tz`. Never made here: until a writer has made the
+    /// store, `store::Updating`.
     pub fn open_in(data: &Path, tz: TimeZone) -> anyhow::Result<Hours> {
+        let conn = db::open_made(
+            data,
+            files::BRAIN,
+            BRAIN_HOURS_MIGRATIONS,
+            Durability::Full,
+            BUSY,
+        )?;
         Ok(Hours {
-            conn: db::open(&data.join(FILE), MIGRATIONS, Durability::Full)?,
+            conn,
+            data: data.to_path_buf(),
             tz,
         })
     }
 
-    /// Adds a client, or updates one with this id; a no-ai mark it has is kept whatever `client`
-    /// says, since only the person loosens a mark, and so is a marked client's name: it is what
-    /// the person knows the mark by, and what their window asks about.
+    /// Makes a change that may place hours differently, and counts it in the same change when it
+    /// wrote something. A contact places nothing, and a client's domains, projects and signs go
+    /// only with the client.
+    fn placing(&self, sql: &str, params: impl Params) -> anyhow::Result<()> {
+        self.transaction(|| {
+            if self.conn.execute(sql, params)? > 0 {
+                self.conn.execute(COUNT, [])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Adds a client, or updates one with this id.
     pub fn client_add(&self, client: &Client) -> anyhow::Result<()> {
-        self.conn.execute(
-            "INSERT INTO clients(id, name, active, no_ai) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(id) DO UPDATE SET
-                 name = CASE WHEN clients.no_ai THEN clients.name ELSE excluded.name END,
-                 active = excluded.active, no_ai = clients.no_ai OR excluded.no_ai",
-            params![client.id, client.name, client.active, client.no_ai],
-        )?;
-        Ok(())
+        self.placing(
+            "INSERT INTO clients(id, name, active) VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, active = excluded.active
+             WHERE name IS NOT excluded.name OR active IS NOT excluded.active",
+            params![client.id, client.name, client.active],
+        )
     }
 
     pub fn domain_add(&self, client_id: &str, domain: &str) -> anyhow::Result<()> {
         self.known_client(client_id)?;
-        self.conn.execute(
+        // A blank domain would match a page whose address has no host.
+        let domain = domain.trim();
+        if domain.is_empty() {
+            bail!("a domain cannot be blank");
+        }
+        self.placing(
             "INSERT OR IGNORE INTO client_domains(client_id, domain) VALUES (?1, ?2)",
-            params![client_id, domain.trim().to_lowercase()],
-        )?;
-        Ok(())
+            params![client_id, domain.to_lowercase()],
+        )
     }
 
     pub fn contact_add(&self, client_id: &str, contact: &str) -> anyhow::Result<()> {
@@ -107,12 +117,12 @@ impl Hours {
 
     pub fn project_add(&self, id: &str, client_id: &str, name: &str) -> anyhow::Result<()> {
         self.known_client(client_id)?;
-        self.conn.execute(
+        self.placing(
             "INSERT INTO projects(id, client_id, name) VALUES (?1, ?2, ?3)
-             ON CONFLICT(id) DO UPDATE SET client_id = excluded.client_id, name = excluded.name",
+             ON CONFLICT(id) DO UPDATE SET client_id = excluded.client_id, name = excluded.name
+             WHERE client_id IS NOT excluded.client_id OR name IS NOT excluded.name",
             params![id, client_id, name],
-        )?;
-        Ok(())
+        )
     }
 
     pub fn sign_add(&self, project_id: &str, kind: SignKind, value: &str) -> anyhow::Result<()> {
@@ -124,159 +134,110 @@ impl Hours {
         if !known {
             bail!("no project {project_id}");
         }
-        self.conn.execute(
+        // A blank sign would match whatever a segment leaves blank.
+        let value = value.trim();
+        if value.is_empty() {
+            bail!("a sign cannot be blank");
+        }
+        self.placing(
             "INSERT OR IGNORE INTO project_signs(project_id, kind, value) VALUES (?1, ?2, ?3)",
-            params![project_id, kind.as_str(), value.trim()],
-        )?;
-        Ok(())
-    }
-
-    /// Marks a client no-ai at once; unmarking a marked one waits for the person's yes.
-    pub fn client_mark(&self, id: &str, no_ai: bool, now_ms: i64) -> anyhow::Result<Loosen> {
-        let marked = self.known_client(id)?;
-        if no_ai {
-            self.conn
-                .execute("UPDATE clients SET no_ai = 1 WHERE id = ?1", [id])?;
-            return Ok(Loosen::Done);
-        }
-        if !marked {
-            return Ok(Loosen::Done);
-        }
-        self.ask(id, LoosenKind::Unmark, now_ms)
-    }
-
-    /// Removes a client at once; removing a marked one waits for the person's yes.
-    pub fn client_remove(&self, id: &str, now_ms: i64) -> anyhow::Result<Loosen> {
-        if self.known_client(id)? {
-            return self.ask(id, LoosenKind::Remove, now_ms);
-        }
-        self.transaction(|| self.remove(id))?;
-        Ok(Loosen::Done)
+            params![project_id, kind.as_str(), value],
+        )
     }
 
     /// Takes a client off the list, and off what the rules placed on it in weeks still open: a
     /// domain or a sign added in error goes only with its client, so that time is read afresh
     /// even when the client is back on the list by the next reading.
-    fn remove(&self, id: &str) -> anyhow::Result<()> {
-        let placed: Vec<(String, i64, i64)> = self
-            .conn
-            .prepare(
-                "SELECT key, start_ms, end_ms FROM hour_spans
-                 WHERE client_id = ?1 AND source = 'rules'",
-            )?
-            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<Result<_, _>>()?;
-        for (key, start, end) in placed {
-            if !self.locked(start, end)? {
-                self.conn.execute(
-                    "UPDATE hour_spans SET client_id = NULL, project_id = NULL, rule = NULL
-                     WHERE key = ?1",
-                    [key],
-                )?;
-            }
+    /// One taken off the list already is taken out of any copy that still holds it, so a removal a
+    /// copy failed is finished by running it again.
+    pub fn client_remove(&self, id: &str) -> anyhow::Result<()> {
+        let known = self.is_client(id)?;
+        if known {
+            self.remove_listed(id)?;
         }
-        // A request still waiting was about this client, not one added back under its id.
-        self.conn.execute(
-            "DELETE FROM loosen_requests WHERE client_id = ?1 AND answer IS NULL",
-            [id],
-        )?;
-        self.conn
-            .execute("DELETE FROM clients WHERE id = ?1", [id])?;
+        // A copy the client is taken out of is counted too, so one brought back is read again.
+        let scrubbed = self.in_every_copy("clients", |copy| {
+            let removed = copy.execute("DELETE FROM clients WHERE id = ?1", [id])?;
+            if removed > 0 {
+                copy.execute(COUNT, [])?;
+            }
+            Ok(removed)
+        })?;
+        if !known && scrubbed == 0 {
+            bail!("no client {id}");
+        }
         Ok(())
     }
 
-    fn ask(&self, id: &str, kind: LoosenKind, now_ms: i64) -> anyhow::Result<Loosen> {
-        self.conn.execute(
-            "INSERT INTO loosen_requests(client_id, kind, at_ms)
-             SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM loosen_requests
-                 WHERE client_id = ?1 AND kind = ?2 AND answer IS NULL)",
-            params![id, kind.as_str(), now_ms],
-        )?;
-        Ok(Loosen::Asked)
-    }
-
-    /// The oldest request still waiting for an answer, about a client still there.
-    pub fn loosen_waiting(&self) -> anyhow::Result<Option<LoosenRequest>> {
-        Ok(self.loosen_all_waiting()?.into_iter().next())
-    }
-
-    /// Every request still waiting for an answer, about a client still there, oldest first.
-    pub fn loosen_all_waiting(&self) -> anyhow::Result<Vec<LoosenRequest>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT r.id, r.client_id, c.name, r.kind FROM loosen_requests r
-             JOIN clients c ON c.id = r.client_id
-             WHERE r.answer IS NULL ORDER BY r.id",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(LoosenRequest {
-                id: r.get(0)?,
-                client_id: r.get(1)?,
-                name: r.get(2)?,
-                kind: if r.get::<_, String>(3)? == "remove" {
-                    LoosenKind::Remove
-                } else {
-                    LoosenKind::Unmark
-                },
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
-    /// The person's answer to a request: only a yes carries it out.
-    pub fn loosen_answer(&self, request: i64, yes: bool) -> anyhow::Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
-        let Some((client_id, kind)) = tx
-            .query_row(
-                "SELECT client_id, kind FROM loosen_requests WHERE id = ?1 AND answer IS NULL",
-                [request],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-            )
-            .optional()?
-        else {
-            // Answered already, or its client removed while the window was open.
-            return Ok(());
-        };
-        tx.execute(
-            "UPDATE loosen_requests SET answer = ?2 WHERE id = ?1",
-            params![request, if yes { "yes" } else { "no" }],
-        )?;
-        if yes {
-            match kind.as_str() {
-                "remove" => self.remove(&client_id)?,
-                _ => {
-                    tx.execute("UPDATE clients SET no_ai = 0 WHERE id = ?1", [&client_id])?;
+    fn remove_listed(&self, id: &str) -> anyhow::Result<()> {
+        self.transaction(|| {
+            let placed: Vec<(String, i64, i64)> = self
+                .conn
+                .prepare(
+                    "SELECT key, start_ms, end_ms FROM hour_spans
+                     WHERE client_id = ?1 AND source = 'rules'",
+                )?
+                .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<_, _>>()?;
+            for (key, start, end) in placed {
+                if !self.locked(start, end)? {
+                    self.conn.execute(
+                        "UPDATE hour_spans SET client_id = NULL, project_id = NULL, rule = NULL
+                         WHERE key = ?1",
+                        [key],
+                    )?;
                 }
             }
+            self.placing("DELETE FROM clients WHERE id = ?1", [id])
+        })
+    }
+
+    /// Runs `work` in every copy and archived record holding `table`, once the change has
+    /// committed, so one brought back never undoes it. What `work` does to one is kept together.
+    /// The rows it says it changed, in all of them.
+    fn in_every_copy(
+        &self,
+        table: &str,
+        work: impl Fn(&Connection) -> rusqlite::Result<usize>,
+    ) -> anyhow::Result<usize> {
+        let outcome = scrub::in_every_target(&self.data, |conn| {
+            if !db::has_table(conn, table)? {
+                return Ok(0);
+            }
+            let change = conn.unchecked_transaction()?;
+            let changed = work(&change)?;
+            change.commit()?;
+            Ok(changed)
+        })?;
+        Ok(outcome.changed)
+    }
+
+    /// Refuses an id no client has.
+    pub(crate) fn known_client(&self, id: &str) -> anyhow::Result<()> {
+        if !self.is_client(id)? {
+            bail!("no client {id}");
         }
-        tx.commit()?;
         Ok(())
     }
 
-    /// Whether the client is marked no-ai; an unknown id is an error.
-    pub(crate) fn known_client(&self, id: &str) -> anyhow::Result<bool> {
-        match self
-            .conn
-            .query_row("SELECT no_ai FROM clients WHERE id = ?1", [id], |r| {
-                r.get::<_, bool>(0)
-            })
-            .optional()?
-        {
-            Some(marked) => Ok(marked),
-            None => bail!("no client {id}"),
-        }
+    fn is_client(&self, id: &str) -> anyhow::Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM clients WHERE id = ?1)",
+            [id],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn directory(&self) -> anyhow::Result<Directory> {
         let mut clients = Vec::new();
         let mut stmt = self
             .conn
-            .prepare("SELECT id, name, active, no_ai FROM clients ORDER BY id")?;
+            .prepare("SELECT id, name, active FROM clients ORDER BY id")?;
         for row in stmt.query_map([], |r| {
             Ok(DirectoryClient {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 active: r.get(2)?,
-                no_ai: r.get(3)?,
                 domains: Vec::new(),
                 contacts: Vec::new(),
             })
@@ -334,12 +295,29 @@ impl Hours {
         Ok(Directory { clients, projects })
     }
 
-    /// Runs `work` as one change: everything it writes is kept, or on a failure none of it.
+    /// Runs `work` as one change: everything it writes is kept, or on a failure none of it. One
+    /// inside another is part of it. The write is taken at the start: one taken after a read
+    /// fails at once, with no wait, when another writer got in between.
     pub fn transaction<T>(&self, work: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
-        let tx = self.conn.unchecked_transaction()?;
-        let out = work()?;
-        tx.commit()?;
-        Ok(out)
+        let (begin, keep, undo) = if self.conn.is_autocommit() {
+            ("BEGIN IMMEDIATE", "COMMIT", "ROLLBACK")
+        } else {
+            (
+                "SAVEPOINT hours",
+                "RELEASE hours",
+                "ROLLBACK TO hours; RELEASE hours",
+            )
+        };
+        self.conn.execute_batch(begin)?;
+        let done = work().and_then(|out| {
+            self.conn.execute_batch(keep)?;
+            Ok(out)
+        });
+        if done.is_err() {
+            // The failure that brought us here is the one to say.
+            let _ = self.conn.execute_batch(undo);
+        }
+        done
     }
 
     /// One kept value, by its key.
@@ -376,6 +354,7 @@ impl Hours {
     }
 
     /// Keeps the person's answer. `Unasked` forgets it, so the window may ask again.
+    /// Off reaches every copy too, so a restored record never turns hours back on.
     pub fn set_switch(&self, switch: Switch) -> anyhow::Result<()> {
         self.set_setting(
             SWITCH,
@@ -384,6 +363,113 @@ impl Hours {
                 Switch::On => Some("on"),
                 Switch::Off => Some("off"),
             },
-        )
+        )?;
+        if switch == Switch::Off {
+            self.in_every_copy("settings", |copy| {
+                copy.execute(
+                    "INSERT INTO settings(key, value) VALUES (?1, 'off')
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    [SWITCH],
+                )
+            })?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every table, index and trigger of `conn`, by name.
+    fn names(conn: &Connection) -> Vec<String> {
+        let mut st = conn
+            .prepare("SELECT name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY name")
+            .unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    /// A commit refused leaves no change open, and nothing of it kept.
+    #[test]
+    fn a_change_refused_at_its_commit_is_rolled_back() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join(files::BRAIN);
+        let h = Hours {
+            conn: db::open(&path, BRAIN_HOURS_MIGRATIONS, Durability::Full).unwrap(),
+            data: data.path().to_path_buf(),
+            tz: TimeZone::UTC,
+        };
+        // A foreign key checked only at the commit, so the commit is what fails.
+        let failed = h.transaction(|| {
+            h.conn.execute_batch(
+                "PRAGMA defer_foreign_keys = ON;
+                 INSERT INTO client_domains VALUES ('nobody', 'a.example')",
+            )?;
+            Ok(())
+        });
+        assert!(failed.is_err());
+        assert!(h.conn.is_autocommit(), "the change is still open");
+        let domains = "SELECT count(*) FROM client_domains";
+        let held: i64 = h.conn.query_row(domains, [], |r| r.get(0)).unwrap();
+        assert_eq!(held, 0);
+    }
+
+    #[test]
+    fn fresh_brain_db_applies_hours_beside_the_other_namespaces_without_meta_collision() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join(files::BRAIN);
+        for migrations in [
+            brain_index::store::MIGRATIONS,
+            brain_index::sessions::BRAIN_SESSIONS_MIGRATIONS,
+            brain_index::activity::BRAIN_ACTIVITY_MIGRATIONS,
+        ] {
+            drop(db::open(&path, migrations, Durability::Full).unwrap());
+        }
+        let before =
+            names(&db::open(&path, brain_index::store::MIGRATIONS, Durability::Full).unwrap());
+        let conn = db::open(&path, BRAIN_HOURS_MIGRATIONS, Durability::Full).unwrap();
+
+        let added: Vec<String> = names(&conn)
+            .into_iter()
+            .filter(|n| !before.contains(n))
+            .collect();
+        assert_eq!(
+            added,
+            [
+                "client_contacts",
+                "client_domains",
+                "clients",
+                "hour_spans",
+                "hour_spans_start",
+                "hours_meta",
+                "project_signs",
+                "projects",
+                "settings",
+                "weeks",
+            ]
+        );
+        let steps: String = conn
+            .query_row(
+                "SELECT group_concat(id) FROM schema_migrations WHERE namespace = 'hours'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(steps, "0001_hours_truth");
+
+        // The count starts at nothing, and no trigger moves it: a client added here is not counted.
+        conn.execute("INSERT INTO clients(id, name) VALUES ('c', 'C')", [])
+            .unwrap();
+        let version: String = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'directory_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, "0");
     }
 }

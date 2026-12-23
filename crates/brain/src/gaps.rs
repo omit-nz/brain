@@ -3,13 +3,17 @@
 
 use crate::daemon::test_ms;
 use brain_index::activity::Activity;
-use brain_index::{Hit, Index, Query, Scope, Scores, embed, is_gap};
+use brain_index::rerank::Reranker;
+use brain_index::{Hit, Index, Query, Scope, Scores, is_gap};
 use brain_platform::clock::Clock;
 use brain_report::Event;
 use ll_core::embed::EmbeddingProvider;
 
 /// How many of the newest open gaps a recheck searches again.
 const RECHECK: usize = 200;
+
+/// How long a recheck waits between looks at whether a person is searching.
+const YIELD: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// The top hit's first folder, when it sits in one: the area a gap is nearest.
 pub fn area(hits: &[Hit]) -> Option<String> {
@@ -32,22 +36,29 @@ pub fn recheck(
     index: &Index,
     activity: &Activity,
     provider: Option<&dyn EmbeddingProvider>,
+    reranker: Option<&dyn Reranker>,
     clock: &dyn Clock,
     scores: &mut Scores,
+    interactive: &dyn Fn() -> bool,
 ) -> anyhow::Result<usize> {
     scores.keep_asked();
     let mut filled = 0;
     for gap in activity.open_gaps(RECHECK)? {
         pause();
+        // A person's search is waited on and a recheck is not.
+        while interactive() {
+            std::thread::sleep(YIELD);
+        }
         let q = Query {
             text: &gap.query,
             limit: 1,
             kinds: None,
             scope: Scope::Mine,
-            rerank: embed::runtime().is_ok(),
+            rerank: reranker.is_some(),
+            include_rooms: false,
             today: clock.today(),
         };
-        if !is_gap(&index.search_remembering(&q, provider, scores)?) {
+        if !is_gap(&index.search_remembering(&q, provider, reranker, scores)?) {
             // A save may have taken the gap back since it was read.
             if activity.fill_gap(gap.id, clock.now())? {
                 activity.count(clock.today(), Event::GapFilled, Some(gap.door))?;
@@ -56,4 +67,43 @@ pub fn recheck(
         }
     }
     Ok(filled)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brain_platform::clock::FixedClock;
+    use brain_report::Door;
+    use std::cell::Cell;
+
+    /// A recheck makes no search while a person's is waiting, and goes on when it is not.
+    #[test]
+    fn a_recheck_waits_while_a_person_is_searching() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::usage::make(dir.path());
+        let activity = Activity::open(dir.path()).unwrap();
+        let at = "2026-12-05T03:00:00Z".parse().unwrap();
+        activity
+            .log_gap(at, Door::Cli, "what colour is the kiln door", None)
+            .unwrap();
+        let index = Index::building(dir.path()).unwrap();
+        let waiting = Cell::new(5u32);
+        let interactive = || {
+            let left = waiting.get();
+            waiting.set(left.saturating_sub(1));
+            left > 0
+        };
+        recheck(
+            &index,
+            &activity,
+            None,
+            None,
+            &FixedClock(at),
+            &mut Scores::default(),
+            &interactive,
+        )
+        .unwrap();
+        // Asked six times: five of them held it back, and the sixth let it search.
+        assert_eq!(waiting.get(), 0);
+    }
 }

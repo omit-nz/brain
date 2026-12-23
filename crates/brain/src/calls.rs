@@ -101,7 +101,7 @@ impl Records {
     ) {
         for (key, value) in args.as_object_mut().into_iter().flatten() {
             // A refused room or name may be anything, a note's words among them.
-            let refused = failed && matches!(key.as_str(), "room" | "as");
+            let refused = failed && matches!(key.as_str(), "room" | "as" | "owes");
             if let Value::String(text) = value
                 && (refused || text.chars().count() > LONGEST)
             {

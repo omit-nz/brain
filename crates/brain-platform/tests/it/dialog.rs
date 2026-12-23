@@ -1,6 +1,4 @@
-#[cfg(not(target_os = "macos"))]
-use brain_platform::dialog::ask;
-use brain_platform::dialog::{Ask, can_ask, osascript_args, supported};
+use brain_platform::dialog::{Ask, ask, can_ask, osascript_args, osascript_command, supported};
 
 #[test]
 fn the_script_does_not_depend_on_the_text() {
@@ -8,12 +6,14 @@ fn the_script_does_not_depend_on_the_text() {
         title: "one",
         text: "first text",
         yes: "Share",
-    });
+    })
+    .unwrap();
     let b = osascript_args(&Ask::Confirm {
         title: "two\" & do shell script \"x",
         text: "second",
         yes: "Go",
-    });
+    })
+    .unwrap();
     assert_eq!(a[0], "-e");
     assert_eq!(a[1], b[1], "nothing a caller passes reaches the script");
     assert_eq!(a[a.len() - 3..], ["one", "first text", "Share"]);
@@ -21,6 +21,110 @@ fn the_script_does_not_depend_on_the_text() {
         b[b.len() - 3..],
         ["two\" & do shell script \"x", "second", "Go"]
     );
+}
+
+/// What another account's `ps` shows of a window is the script and a path: no word of the window.
+#[test]
+fn no_word_of_a_window_is_an_argument_of_osascript() {
+    let (args, words) = osascript_command(&Ask::Confirm {
+        title: "Which folder",
+        text: "Share Dana Fox's notes",
+        yes: "Share them\u{1f}now",
+    })
+    .unwrap();
+    for word in ["Which folder", "Dana", "Share them"] {
+        assert!(!args.iter().any(|a| a.contains(word)), "{word}");
+    }
+    assert_eq!(args[2], words.path().to_string_lossy());
+    assert_eq!(
+        std::fs::read_to_string(words.path()).unwrap(),
+        "Which folder\u{1f}Share Dana Fox's notes\u{1f}Share them now"
+    );
+}
+
+/// The wrapped script hands the words back as they were written, a text of two lines included.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_words_read_from_the_file_arrive_as_they_were_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("words");
+    std::fs::write(
+        &file,
+        "title\u{1f}two\nlines \"quoted\" \u{e9}\u{1f}\u{1f}last",
+    )
+    .unwrap();
+    let script = "on run argv\n    return (count of argv as text) & \"|\" & (item 2 of argv) & \"|\" & (item 4 of argv)\nend run";
+    let out = std::process::Command::new("/usr/bin/osascript")
+        .args(brain_platform::dialog::osascript_file_args(script, &file))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim_end_matches('\n'),
+        "4|two\nlines \"quoted\" \u{e9}|last"
+    );
+}
+
+/// The recovery kit and a code are never written to a file or put in an argument, and the file
+/// builder is all `ask` has, so `ask` takes neither of them: they go to a window that reads them on
+/// standard input (`osascript_window`).
+#[test]
+fn a_window_of_words_is_refused_not_given_a_file() {
+    let show = Ask::Show {
+        title: "Your kit",
+        text: "WORDS TO COPY DOWN",
+        done: "Done",
+    };
+    let take = Ask::Type {
+        title: "Your code",
+        text: "type it",
+        ok: "Continue",
+    };
+    for window in [&show, &take] {
+        let err = ask(window).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+        let err = osascript_command(window).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+    }
+}
+
+/// The file builder has no script for a window of words, and says so rather than panicking, so no
+/// caller can reach a panic through it.
+#[test]
+fn the_file_builder_has_no_args_for_a_window_of_words() {
+    let show = Ask::Show {
+        title: "Your kit",
+        text: "WORDS TO COPY DOWN",
+        done: "Done",
+    };
+    let take = Ask::Type {
+        title: "Your code",
+        text: "type it",
+        ok: "Continue",
+    };
+    assert_eq!(osascript_args(&show), None);
+    assert_eq!(osascript_args(&take), None);
+}
+
+/// A stand-in program is given the window's words as arguments, so a window of words is refused
+/// before it can reach one. The variable is set for this test's process alone: nextest runs each
+/// test in its own.
+#[cfg(debug_assertions)]
+#[test]
+fn a_window_of_words_is_refused_before_a_stand_in_gets_its_arguments() {
+    // SAFETY: nothing else in this process reads or writes the environment.
+    unsafe { std::env::set_var("BRAIN_TEST_DIALOG", "/usr/bin/true") };
+    let err = ask(&Ask::Show {
+        title: "Your kit",
+        text: "WORDS TO COPY DOWN",
+        done: "Done",
+    })
+    .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
 }
 
 #[test]
@@ -107,5 +211,45 @@ mod stubbed {
         assert_eq!(std::fs::read_to_string(&out).unwrap(), text);
         assert!(!dir.path().join("pwned").exists());
         assert!(!std::path::Path::new("pwned").exists());
+    }
+}
+
+mod frozen {
+    use std::io;
+
+    use brain_platform::dialog::{
+        Ask, Window, osascript_window, powershell_window, terminal_prompt, typed, zenity_window,
+    };
+    use zeroize::Zeroizing;
+
+    type Typed = io::Result<Option<Zeroizing<String>>>;
+
+    #[test]
+    fn a_window_that_shows_or_takes_words_keeps_its_signatures() {
+        let _ = Ask::Show {
+            title: "t",
+            text: "words to copy down",
+            done: "Done",
+        };
+        let _ = Ask::Type {
+            title: "t",
+            text: "type the code",
+            ok: "Continue",
+        };
+        let _: fn(&Ask<'_>) -> Typed = typed;
+        let _: fn(&Ask<'_>) -> Typed = terminal_prompt;
+        let _: fn(&Ask<'_>) -> Window = osascript_window;
+        let _: fn(&Ask<'_>) -> Window = powershell_window;
+        let _: fn(&Ask<'_>) -> Window = zenity_window;
+    }
+
+    #[test]
+    fn a_built_window_names_its_program_arguments_and_the_words_it_reads() {
+        let window = Window {
+            program: "p".into(),
+            args: vec!["a".to_string()],
+            stdin: b"words".to_vec(),
+        };
+        assert_eq!(window.stdin, b"words");
     }
 }

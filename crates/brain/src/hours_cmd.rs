@@ -1,13 +1,14 @@
 //! Hours as the person and their agent see them: a week's minutes per client, the person's
 //! fixes, the switch, and the windows only the person answers (whether hours are kept at all,
-//! whether a client marked no-ai is loosened, whether a reviewed week is opened again). `brain
-//! hours on` asks the same window the daemon does; an agent has no door to a yes.
+//! whether a reviewed week is opened again). `brain hours on` asks the same window the daemon
+//! does; an agent has no door to a yes.
 
 use std::io;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use anyhow::{Context, bail};
-use brain_hours::{FILE, Hours, LoosenKind, Put, Switch, Week};
+use brain_hours::{Hours, Put, Switch, Week};
+use brain_index::store::Updating;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
 use jiff::Timestamp;
@@ -18,7 +19,7 @@ use crate::config::Config;
 use crate::{hours_bridge, sessions};
 
 const TITLE: &str = "brain";
-const QUESTION: &str = "Let brain keep track of which client you are working on, from the apps and sites in front of you, so your hours fill in themselves? You check them once a week.";
+const QUESTION: &str = "Let brain keep track of which client you are working on, from the apps and sites in front of you, so your hours fill in themselves?";
 const SESSIONS_OFF: &str = "Reading your Claude Code sessions is off, so terminal work is placed only from your decisions in rooms.";
 const YES: &str = "Keep my hours";
 
@@ -31,30 +32,15 @@ pub fn question(sessions_on: bool) -> String {
     }
 }
 
-pub fn loosen_question(name: &str, kind: LoosenKind) -> (String, &'static str) {
-    match kind {
-        LoosenKind::Unmark => (
-            format!("Let an AI model read screens about {name} when it sorts your hours?"),
-            "Let it",
-        ),
-        LoosenKind::Remove => (
-            format!(
-                "Take {name} off your client list? It is marked to keep it from AI models, and the mark goes with it."
-            ),
-            "Take it off",
-        ),
-    }
-}
-
-fn sessions_on(dirs: &Dirs, now: Timestamp) -> bool {
+fn sessions_on(dirs: &Dirs) -> bool {
     matches!(
-        sessions::recorded(dirs, now),
+        sessions::recorded(dirs),
         Ok(Some(s)) if s.switch == Some(brain_index::sessions::Switch::On) && !s.paused
     )
 }
 
 /// `brain hours on`: the window, here and now; only a yes turns hours on.
-pub fn on(dirs: &Dirs, now: Timestamp) -> anyhow::Result<String> {
+pub fn on(dirs: &Dirs) -> anyhow::Result<String> {
     let hours = Hours::open(&dirs.data)?;
     if hours.is_on()? {
         return Ok("hours: on".into());
@@ -63,7 +49,7 @@ pub fn on(dirs: &Dirs, now: Timestamp) -> anyhow::Result<String> {
         dialog::can_ask(),
         "hours turn on only with the person's yes in a window, and this computer cannot open one"
     );
-    let text = question(sessions_on(dirs, now));
+    let text = question(sessions_on(dirs));
     let answer = dialog::ask(&Ask::Confirm {
         title: TITLE,
         text: &text,
@@ -295,7 +281,6 @@ fn reopen_question(monday: jiff::civil::Date) -> String {
 
 enum Asked {
     Switch,
-    Loosen(i64),
     Reopen(jiff::civil::Date),
 }
 
@@ -312,23 +297,20 @@ impl Turn {
         self.asking.is_some()
     }
 
-    /// Takes the open window's answer, or opens the next one: a waiting loosen request first,
-    /// then a reviewed week asked to be opened again, then the switch when it was never answered and there is something to count from. Opens
-    /// nothing while `another_window` is open.
-    pub fn turn(
-        &mut self,
-        dirs: &Dirs,
-        now: Timestamp,
-        another_window: bool,
-    ) -> anyhow::Result<()> {
+    /// Takes the open window's answer, or opens the next one: a reviewed week asked to be opened
+    /// again first, then the switch when it was never answered and there is something to count
+    /// from. Opens nothing while `another_window` is open.
+    pub fn turn(&mut self, dirs: &Dirs, another_window: bool) -> anyhow::Result<()> {
         let source = Config::load(dirs)?
             .hours
             .old_capture
             .is_some_and(|p| p.is_file());
-        if !source && !dirs.data.join(FILE).is_file() {
-            return Ok(());
-        }
-        let hours = Hours::open(&dirs.data)?;
+        let hours = match Hours::open(&dirs.data) {
+            Ok(hours) => hours,
+            // No writer has made the store yet: there is nothing to ask about.
+            Err(e) if e.is::<Updating>() => return Ok(()),
+            Err(e) => return Err(e),
+        };
         if let Some((asked, answer)) = self.asking.take() {
             match answer.try_recv() {
                 Err(TryRecvError::Empty) => self.asking = Some((asked, answer)),
@@ -338,7 +320,6 @@ impl Turn {
                         Asked::Switch => {
                             hours.set_switch(if yes { Switch::On } else { Switch::Off })?
                         }
-                        Asked::Loosen(id) => hours.loosen_answer(id, yes)?,
                         Asked::Reopen(week) => hours.reopen_answer(week, yes)?,
                     }
                 }
@@ -354,13 +335,10 @@ impl Turn {
         if another_window || self.no_window || !dialog::can_ask() {
             return Ok(());
         }
-        let (asked, text, yes) = if let Some(req) = hours.loosen_waiting()? {
-            let (text, yes) = loosen_question(&req.name, req.kind);
-            (Asked::Loosen(req.id), text, yes)
-        } else if let Some(week) = hours.reopen_waiting()? {
+        let (asked, text, yes) = if let Some(week) = hours.reopen_waiting()? {
             (Asked::Reopen(week), reopen_question(week), "Open it")
         } else if source && hours.switch()? == Switch::Unasked {
-            (Asked::Switch, question(sessions_on(dirs, now)), YES)
+            (Asked::Switch, question(sessions_on(dirs)), YES)
         } else {
             return Ok(());
         };
@@ -374,5 +352,44 @@ impl Turn {
         });
         self.asking = Some((asked, answer));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brain_index::files;
+    use brain_platform::fs::create_dir_private;
+
+    fn home() -> (tempfile::TempDir, Dirs) {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(&dir.path().join("home"));
+        create_dir_private(&dirs.data).unwrap();
+        Config::update(&dirs, |_| {
+            Ok(Config {
+                vault: dir.path().join("vault"),
+                me: "t".into(),
+                usage: Default::default(),
+                session: Default::default(),
+                memory: Default::default(),
+                setup: Default::default(),
+                meetings: Default::default(),
+                review: Default::default(),
+                guards: Default::default(),
+                rooms: Default::default(),
+                hours: Default::default(),
+                rerank: Default::default(),
+                guard: Default::default(),
+            })
+        })
+        .unwrap();
+        (dir, dirs)
+    }
+
+    #[test]
+    fn a_turn_before_brain_made_says_nothing_and_makes_nothing() {
+        let (_dir, dirs) = home();
+        Turn::default().turn(&dirs, false).unwrap();
+        assert!(!dirs.data.join(files::BRAIN).exists());
     }
 }

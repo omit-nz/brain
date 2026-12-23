@@ -1,26 +1,44 @@
 mod activity;
+mod coreml;
+mod db_keyed;
+mod due_perf_timing;
 mod edges;
 mod embed;
+#[cfg(debug_assertions)]
+mod floor_view;
+#[cfg(debug_assertions)]
+mod floors;
+mod fold;
 mod identity;
+mod infer;
 mod latest;
+mod migrations;
+mod newer;
+mod opening;
 mod people_consent;
 mod people_store;
 mod pool;
+mod profiles;
+mod profiles_measure;
+mod rerank;
 mod search;
 mod sessions;
 mod sharing;
+mod stems;
 mod store;
 mod upgrade;
 mod vaults;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use brain_index::db::{self, Durability};
 use brain_index::{Index, Reindexed, files};
 use brain_note::Vault;
 use brain_platform::clock::{Clock, SystemClock};
 use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use rusqlite::Connection;
 
 fn now() -> Timestamp {
@@ -31,18 +49,47 @@ fn today() -> jiff::civil::Date {
     SystemClock.today()
 }
 
+/// A clock that passes midnight between its first read and any later one.
+#[derive(Default)]
+struct Midnight(AtomicBool);
+
+impl Clock for Midnight {
+    fn now(&self) -> Timestamp {
+        let at = match self.0.swap(true, Ordering::Relaxed) {
+            false => jiff::civil::date(2026, 11, 30).at(23, 59, 59, 0),
+            true => jiff::civil::date(2026, 12, 1).at(0, 0, 1, 0),
+        };
+        at.to_zoned(TimeZone::system()).unwrap().timestamp()
+    }
+
+    fn today(&self) -> jiff::civil::Date {
+        self.now().to_zoned(TimeZone::system()).date()
+    }
+}
+
 /// Makes the store and the index in `data`, as setup and the upgrade do; a reader never makes them.
 fn make(data: &Path) {
     let store = brain_index::store::MIGRATIONS;
-    drop(db::open(&data.join(files::STORE), store, Durability::Full).unwrap());
-    drop(
-        db::open(
-            &data.join(files::INDEX),
-            db::INDEX_MIGRATIONS,
-            Durability::Normal,
+    drop(db::open(&data.join(files::BRAIN), store, Durability::Full).unwrap());
+    let index = db::open(
+        &data.join(files::CACHE),
+        db::INDEX_MIGRATIONS,
+        Durability::Normal,
+    )
+    .unwrap();
+    // Ignored once there, so a second make writes nothing.
+    index
+        .execute(
+            "INSERT OR IGNORE INTO meta(key, value) VALUES ('index_ready', '1')",
+            [],
         )
-        .unwrap(),
-    );
+        .unwrap();
+    drop(index);
+    if !data.join(files::BRAIN_MADE).exists() {
+        let made = Path::new(files::BRAIN_MADE);
+        brain_platform::fs::write_atomic(data, made, b"", brain_platform::fs::Privacy::Private)
+            .unwrap();
+    }
 }
 
 struct Fixture {
@@ -69,11 +116,11 @@ impl Fixture {
     }
 
     fn db(&self) -> PathBuf {
-        self.data.path().join(files::INDEX)
+        self.data.path().join(files::CACHE)
     }
 
     fn store_db(&self) -> PathBuf {
-        self.data.path().join(files::STORE)
+        self.data.path().join(files::BRAIN)
     }
 
     fn index(&self) -> Index {
@@ -81,8 +128,24 @@ impl Fixture {
         Index::open(self.data.path()).unwrap()
     }
 
+    /// `index`, with floors counting: the gate is off in a build that does not ask for it, and an
+    /// index each test sets for itself leaves no test depending on another's environment. Debug
+    /// builds only, like `with_floors`; a release test build does not compile the floor tests.
+    #[cfg(debug_assertions)]
+    fn index_with_floors(&self) -> Index {
+        self.index().with_floors(true).unwrap()
+    }
+
     fn pass(&self, idx: &mut Index) -> Reindexed {
-        idx.reindex(&self.vault(), now()).unwrap()
+        self.pass_on(idx, &SystemClock).0
+    }
+
+    /// A pass, and the day it wrote. The clock is read once, so a test that asserts the day holds
+    /// across midnight.
+    fn pass_on(&self, idx: &mut Index, clock: &dyn Clock) -> (Reindexed, jiff::civil::Date) {
+        let at = clock.now();
+        let done = idx.reindex(&self.vault(), at).unwrap();
+        (done, at.to_zoned(TimeZone::system()).date())
     }
 
     fn store(&self) -> Connection {
@@ -391,6 +454,33 @@ fn skipped_files_are_reported_and_recorded() {
     assert!(!why.is_empty());
 }
 
+/// A post written again from another, as a copy to its addressee's room or a reminder of an ask,
+/// is its original's words twice: only the original is searched, and only in a room.
+#[test]
+fn room_posts_written_again_are_not_indexed() {
+    let f = Fixture::new();
+    f.put("rooms/a/one.md", "id: x\n");
+    f.put("rooms/a/ask.md", "---\nid: ask\n---\nwho owns the rota\n");
+    f.put(
+        "rooms/b/copy.md",
+        "---\nid: c\ncopy_of: ask\n---\nwho owns the rota\n",
+    );
+    f.put(
+        "rooms/b/slip.md",
+        "---\nid: s\nslip_of: ask\nowes: bo\n---\nno one answered who owns the rota\n",
+    );
+    f.put(
+        "kept.md",
+        "---\nid: k\nslip_of: ask\n---\na note that names a slip\n",
+    );
+    let mut idx = f.index();
+    let r = f.pass(&mut idx);
+    let mut skipped: Vec<_> = r.skipped.iter().map(|(p, _)| p.as_str()).collect();
+    skipped.sort_unstable();
+    assert_eq!(skipped, ["rooms/b/copy.md", "rooms/b/slip.md"]);
+    assert_eq!(idx.note_count().unwrap(), 3);
+}
+
 fn rows(c: &Connection) -> Vec<Vec<String>> {
     let mut st = c
         .prepare(
@@ -416,7 +506,7 @@ fn the_index_rebuilds_from_the_vault_and_the_store() {
     let f = Fixture::new();
     f.put(
         "a.md",
-        "---\ntitle: A\nowner: robin\nreview: 2027-02-22\n---\nalpha [[b]]\n",
+        "---\ntitle: A\nowner: riley\nreview: 2027-02-22\n---\nalpha [[b]]\n",
     );
     f.put("b.md", "beta\n");
     f.put("0-inbox/c.md", "gamma\n");
@@ -430,7 +520,7 @@ fn the_index_rebuilds_from_the_vault_and_the_store() {
             .file_name()
             .unwrap()
             .to_string_lossy()
-            .starts_with(files::INDEX)
+            .starts_with(files::CACHE)
         {
             fs::remove_file(path).unwrap();
         }
@@ -559,13 +649,14 @@ fn a_newer_schema_is_refused() {
     drop(f.index());
     f.sql()
         .execute(
-            "UPDATE meta SET value = '99' WHERE key = 'schema_version'",
+            "INSERT INTO schema_migrations(namespace, id, applied_at)
+             VALUES ('index', '9999_newer', '2026-12-11T00:00:00Z')",
             [],
         )
         .unwrap();
     let err = format!("{:#}", Index::open(f.data.path()).err().unwrap());
     assert!(
-        err.contains("schema version 99") && err.contains("brain's 2"),
+        err.contains("9999_newer") && err.contains("update brain"),
         "{err}"
     );
 }
@@ -576,21 +667,21 @@ fn due_lists_my_kept_notes_by_review_date() {
     let note = |owner: &str, review: &str| {
         format!("---\ntitle: t {owner} {review}\nowner: {owner}\nreview: {review}\n---\nbody\n")
     };
-    f.put("later.md", &note("robin", "2026-12-01"));
+    f.put("later.md", &note("riley", "2026-12-01"));
     f.put(
         "sooner.md",
-        &note("robin", "2026-11-20").replacen("---\n", &format!("---\nid: {ID_A}\n"), 1),
+        &note("riley", "2026-11-20").replacen("---\n", &format!("---\nid: {ID_A}\n"), 1),
     );
     f.put("hers.md", &note("dana", "2026-11-01"));
-    f.put("0-inbox/new.md", &note("robin", "2026-11-01"));
-    f.put("not-yet.md", &note("robin", "2027-01-01"));
+    f.put("0-inbox/new.md", &note("riley", "2026-11-01"));
+    f.put("not-yet.md", &note("riley", "2027-01-01"));
     let mut idx = f.index();
     f.pass(&mut idx);
-    let due = idx.due("robin", jiff::civil::date(2026, 12, 1)).unwrap();
+    let due = idx.due("riley", jiff::civil::date(2026, 12, 1)).unwrap();
     let paths: Vec<&str> = due.iter().map(|d| d.path.as_str()).collect();
     assert_eq!(paths, vec!["sooner.md", "later.md"]);
     assert_eq!(due[0].review, jiff::civil::date(2026, 11, 20));
-    assert_eq!(due[0].title, "t robin 2026-11-20");
+    assert_eq!(due[0].title, "t riley 2026-11-20");
 }
 
 #[test]
@@ -609,4 +700,40 @@ fn the_index_file_is_private() {
             assert_eq!(mode & 0o077, 0, "{} is {mode:o}", p.display());
         }
     }
+}
+
+#[test]
+fn records_come_in_rowid_order() {
+    let f = Fixture::new();
+    let mut idx = f.index();
+    let id = "0195f2e0-0000-7000-8000-0000000000b1";
+    f.put("b.md", &format!("---\nid: {id}\n---\nthe heron price\n"));
+    f.pass(&mut idx);
+    fs::remove_file(f.vault.path().join("b.md")).unwrap();
+    f.pass(&mut idx);
+    f.pass(&mut idx);
+    // A later record that sorts first by path and also answers to the same id.
+    f.store()
+        .execute_batch(&format!(
+            "CREATE TEMP TABLE twin AS SELECT * FROM notes WHERE path = 'b.md';
+             UPDATE twin SET id = '0195f2e0-0000-7000-8000-0000000000a9', path = 'a.md';
+             INSERT INTO notes SELECT * FROM twin;
+             INSERT INTO ids(id, note) VALUES('{id}', '0195f2e0-0000-7000-8000-0000000000a9');"
+        ))
+        .unwrap();
+    f.put(
+        "c.md",
+        &format!("---\nid: {id}\n---\nthe heron price, rewritten\n"),
+    );
+    f.pass(&mut idx);
+    let held: String = f
+        .store()
+        .query_row("SELECT id FROM notes WHERE path = 'c.md'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(held, id);
+}
+
+/// What `brain floor accept` does: reads the floor `folder`'s file asks for, and records it.
+fn accept(idx: &Index, vault: &Vault, folder: &str) -> anyhow::Result<()> {
+    idx.accept_floor(vault, folder, &idx.floor_file(vault, folder)?)
 }

@@ -1,10 +1,19 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use brain_index::sessions::{Exchange, Hit, Parsed, Sessions, Switch, Taken, Which};
+use brain_index::db::{self, Durability};
+use brain_index::files;
+use brain_index::people::{Name, Scope, Source, note_decline};
+use brain_index::sessions::{
+    BRAIN_SESSIONS_MIGRATIONS, CACHE_SESSIONS_MIGRATIONS, Exchange, Hit,
+    LEGACY_SESSIONS_MIGRATIONS, Parsed, Sessions, Switch, Taken, Which, project_name,
+    project_under,
+};
+use brain_index::store;
 use jiff::Timestamp;
 use jiff::civil::{Date, date};
 use jiff::tz::TimeZone;
+use rusqlite::Connection;
 
 /// Noon here on a day of November 2026.
 fn at(day: i8) -> Timestamp {
@@ -32,6 +41,41 @@ fn ex(uuid: &str, session: &str, on: i8, text: &str) -> Exchange {
     }
 }
 
+/// A data folder as a writer's start leaves it: both files, every sessions step, and the marker.
+fn ready() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let brain = dir.path().join(files::BRAIN);
+    for migrations in [store::MIGRATIONS, BRAIN_SESSIONS_MIGRATIONS] {
+        drop(db::open(&brain, migrations, Durability::Full).unwrap());
+    }
+    drop(
+        db::open(
+            &dir.path().join(files::CACHE),
+            CACHE_SESSIONS_MIGRATIONS,
+            Durability::Normal,
+        )
+        .unwrap(),
+    );
+    fs::write(dir.path().join(files::BRAIN_MADE), "").unwrap();
+    dir
+}
+
+fn sql(data: &Path, file: &str) -> Connection {
+    Connection::open(data.join(file)).unwrap()
+}
+
+fn count(data: &Path, file: &str, sql_of: &str) -> i64 {
+    sql(data, file).query_row(sql_of, [], |r| r.get(0)).unwrap()
+}
+
+fn mirror_complete(data: &Path) -> bool {
+    count(
+        data,
+        files::CACHE,
+        "SELECT count(*) FROM fence_meta WHERE key = 'fence_mirror_complete' AND value = '1'",
+    ) == 1
+}
+
 struct Store {
     dir: tempfile::TempDir,
     s: Sessions,
@@ -40,14 +84,14 @@ struct Store {
 impl Store {
     /// A store switched on, today the 28th.
     fn new() -> Store {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = Sessions::open(&dir.path().join("transcripts.db"), at(28), "1").unwrap();
+        let dir = ready();
+        let mut s = Sessions::open(dir.path(), at(28), "1").unwrap();
         s.set_switch(Switch::On).unwrap();
         Store { dir, s }
     }
 
     fn path(&self) -> PathBuf {
-        self.dir.path().join("transcripts.db")
+        self.dir.path().to_path_buf()
     }
 
     fn take(&mut self, file: &str, exchanges: Vec<Exchange>) -> Taken {
@@ -70,20 +114,27 @@ impl Store {
     }
 
     fn find(&self, query: &str) -> Vec<Hit> {
-        self.s.search(query, 10, false, None).unwrap()
+        self.s.search(query, 10, None, None).unwrap()
     }
 
     fn texts(&self, query: &str) -> Vec<String> {
         self.find(query).into_iter().map(|h| h.text).collect()
     }
 
-    /// Whether the store's file or its log holds `needle` anywhere in its bytes.
+    /// Whether any file in the data folder, however deep, holds `needle` in its bytes.
     fn holds(&self, needle: &str) -> bool {
-        ["transcripts.db", "transcripts.db-wal"]
-            .iter()
-            .filter_map(|name| fs::read(self.dir.path().join(name)).ok())
-            .any(|bytes| bytes.windows(needle.len()).any(|w| w == needle.as_bytes()))
+        held_under(self.dir.path(), needle)
     }
+}
+
+fn held_under(dir: &Path, needle: &str) -> bool {
+    fs::read_dir(dir).unwrap().flatten().any(|e| {
+        if e.path().is_dir() {
+            return held_under(&e.path(), needle);
+        }
+        let bytes = fs::read(e.path()).unwrap_or_default();
+        bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+    })
 }
 
 #[test]
@@ -117,7 +168,7 @@ fn a_search_leaves_out_the_session_asking() {
             ex("u2", "s2", 21, "where is the glaze\n\nin the kiln shed"),
         ],
     );
-    let hits = t.s.search("glaze", 10, false, Some("s1")).unwrap();
+    let hits = t.s.search("glaze", 10, None, Some("s1")).unwrap();
     let sessions: Vec<&str> = hits.iter().map(|h| h.session.as_str()).collect();
     assert_eq!(sessions, ["s2"]);
 }
@@ -162,7 +213,7 @@ fn an_unrelated_exchange_falls_below_the_floor() {
         t.s.search(
             "what temperature is the glaze fired at in the kiln",
             10,
-            true,
+            Some(brain_index::rerank::local().unwrap()),
             None,
         )
         .unwrap();
@@ -194,7 +245,9 @@ fn a_short_search_keeps_the_exchanges_holding_its_words() {
         ],
     );
     let found = |words: &str| -> Vec<String> {
-        let hits = t.s.search(words, 10, true, None).unwrap();
+        let hits =
+            t.s.search(words, 10, Some(brain_index::rerank::local().unwrap()), None)
+                .unwrap();
         assert!(hits.iter().all(|h| h.score.is_some()), "{words}");
         hits.into_iter().map(|h| h.session).collect()
     };
@@ -321,8 +374,8 @@ fn a_paused_store_marks_no_file_read() {
 
 #[test]
 fn off_or_paused_refuses_every_row() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = Sessions::open(&dir.path().join("transcripts.db"), at(28), "1").unwrap();
+    let dir = ready();
+    let mut s = Sessions::open(dir.path(), at(28), "1").unwrap();
     let read = Parsed {
         exchanges: vec![ex("u1", "s1", 20, "glaze")],
         titles: vec![("s1".into(), "Glazes".into(), 1)],
@@ -342,16 +395,18 @@ fn off_or_paused_refuses_every_row() {
     s.set_paused(true).unwrap();
     let taken = s.take_file(Path::new("a.jsonl"), (1, 1), &read).unwrap();
     assert_eq!(taken, Taken::Off);
-    assert!(s.search("glaze", 10, false, None).unwrap().is_empty());
+    assert!(s.search("glaze", 10, None, None).unwrap().is_empty());
 }
 
 #[test]
 fn a_deleted_exchange_leaves_no_bytes_in_the_store_or_its_log() {
     let mut t = Store::new();
     // Held open, so closing the writer never folds the log away by itself.
-    let other = rusqlite::Connection::open(t.path()).unwrap();
+    let other = sql(t.dir.path(), files::CACHE);
     other
-        .query_row("SELECT count(*) FROM exchanges", [], |r| r.get::<_, i64>(0))
+        .query_row("SELECT count(*) FROM session_exchanges", [], |r| {
+            r.get::<_, i64>(0)
+        })
         .unwrap();
     t.take(
         "a.jsonl",
@@ -555,9 +610,9 @@ fn a_new_version_drops_what_now_holds_a_secret() {
         vec![("s3".into(), format!("about {secret}"), 2)],
     );
     let again = Sessions::open(&t.path(), at(28), "1").unwrap();
-    assert_eq!(again.search("glaze", 10, false, None).unwrap().len(), 3);
+    assert_eq!(again.search("glaze", 10, None, None).unwrap().len(), 3);
     let newer = Sessions::open(&t.path(), at(28), "2").unwrap();
-    let mut left = newer.search("glaze", 10, false, None).unwrap();
+    let mut left = newer.search("glaze", 10, None, None).unwrap();
     left.sort_by(|a, b| a.session.cmp(&b.session));
     let kept: Vec<_> = left
         .iter()
@@ -652,9 +707,9 @@ fn reading_the_same_words_again_rewrites_no_index() {
     ];
     t.take("a.jsonl", said.clone());
     let index = |t: &Store| -> Vec<(i64, Vec<u8>)> {
-        let conn = rusqlite::Connection::open(t.path()).unwrap();
+        let conn = sql(t.dir.path(), files::CACHE);
         let mut st = conn
-            .prepare("SELECT id, block FROM exchanges_fts_data ORDER BY id")
+            .prepare("SELECT id, block FROM session_exchanges_fts_data ORDER BY id")
             .unwrap();
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         rows.map(Result::unwrap).collect()
@@ -730,14 +785,20 @@ fn a_copy_never_takes_the_typed_flag_away() {
     }
 }
 
-const FIRST_SCHEMA: &str = include_str!("../../migrations/sessions/0001_sessions.sql");
+/// The sessions store as the release before the typed migration made it.
+const FIRST: &brain_index::db::Migrations = &brain_index::db::Migrations {
+    namespace: "sessions",
+    steps: &[(
+        "0001_sessions",
+        include_str!("../../migrations/sessions/0001_sessions.sql"),
+    )],
+};
 
 #[test]
 fn typed_migration_reads_every_file_again() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("transcripts.db");
-    let old =
-        brain_index::db::open(&path, &[FIRST_SCHEMA], brain_index::db::Durability::Normal).unwrap();
+    let old = db::open(&path, FIRST, Durability::Normal).unwrap();
     old.execute_batch(
         "INSERT INTO reads(file, size, mtime_ns, withheld) VALUES ('a.jsonl', 1, 1, 0);
          INSERT INTO exchanges(uuid, session, at, until, agent, text)
@@ -745,43 +806,1059 @@ fn typed_migration_reads_every_file_again() {
     )
     .unwrap();
     drop(old);
-    let s = Sessions::open(&path, at(28), "1").unwrap();
-    assert_eq!(s.read_state(Path::new("a.jsonl")).unwrap(), None);
+    let new = db::open(&path, LEGACY_SESSIONS_MIGRATIONS, Durability::Normal).unwrap();
+    let rows = |table: &str| -> i64 {
+        new.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(rows("reads"), 0);
     // What was stored before is kept, typed by nobody until its file is read again.
-    assert_eq!(s.counts().unwrap().exchanges, 1);
-    assert!(s.typed_before(1, 1).unwrap().is_none());
+    assert_eq!(rows("exchanges WHERE typed = 0"), 1);
 }
 
 /// The last released brain knows one migration: it refuses the store.
 #[test]
 fn old_daemon_refuses_typed_store() {
-    let store = Store::new();
-    let err = brain_index::db::open(
-        &store.path(),
-        &[FIRST_SCHEMA],
-        brain_index::db::Durability::Normal,
-    )
-    .unwrap_err();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcripts.db");
+    drop(db::open(&path, LEGACY_SESSIONS_MIGRATIONS, Durability::Normal).unwrap());
+    let err = db::open(&path, FIRST, Durability::Normal).unwrap_err();
     assert!(
         err.downcast_ref::<brain_index::sessions::Newer>().is_some(),
         "{err:#}"
     );
 }
 
+/// A store a person has never switched on is none, and looking makes nothing.
 #[test]
-fn opening_only_an_existing_store_makes_none() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("transcripts.db");
+fn looking_for_a_store_nobody_switched_on_makes_nothing() {
+    let none = tempfile::tempdir().unwrap();
     assert!(
-        Sessions::open_existing(&path, at(28), "1")
+        Sessions::open_existing(none.path(), at(28), "1")
             .unwrap()
             .is_none()
     );
-    assert!(!path.exists());
-    drop(Sessions::open(&path, at(28), "1").unwrap());
+    assert_eq!(fs::read_dir(none.path()).unwrap().count(), 0);
+
+    let dir = ready();
     assert!(
-        Sessions::open_existing(&path, at(28), "1")
+        Sessions::open_existing(dir.path(), at(28), "1")
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        count(
+            dir.path(),
+            files::BRAIN,
+            "SELECT count(*) FROM session_meta WHERE key = 'switch'"
+        ),
+        0
+    );
+    Sessions::open(dir.path(), at(28), "1")
+        .unwrap()
+        .set_switch(Switch::Off)
+        .unwrap();
+    assert!(
+        Sessions::open_existing(dir.path(), at(28), "1")
             .unwrap()
             .is_some()
+    );
+}
+
+#[test]
+fn opening_a_store_a_writer_has_not_made_makes_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let err = Sessions::open(dir.path(), at(28), "1").err().unwrap();
+    assert!(err.downcast_ref::<store::Updating>().is_some(), "{err:#}");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+const FUTURE: &db::Migrations = &db::Migrations {
+    namespace: "sessions",
+    steps: &[
+        (
+            "0001_sessions_truth",
+            include_str!("../../migrations/brain_sessions/0001_sessions_truth.sql"),
+        ),
+        ("0099_future", "CREATE TABLE future(x);"),
+    ],
+};
+
+/// A store a newer brain moved on is refused, not read as none.
+#[test]
+fn opening_an_existing_store_from_a_newer_brain_is_refused() {
+    let dir = ready();
+    drop(db::open(&dir.path().join(files::BRAIN), FUTURE, Durability::Full).unwrap());
+    let err = Sessions::open_existing(dir.path(), at(28), "1")
+        .err()
+        .expect("a newer store opened");
+    assert!(
+        err.downcast_ref::<brain_index::sessions::Newer>().is_some(),
+        "{err:#}"
+    );
+}
+
+/// Every way of taking words out leaves none in `cache.db`, `brain.db`, their copies, or a
+/// store set aside before.
+#[test]
+fn a_delete_leaves_no_byte_in_cache_brain_or_copies() {
+    let mut t = Store::new();
+    t.titled(
+        "a.jsonl",
+        vec![ex("u1", "s1", 20, "the qzvx7word is kept here")],
+        vec![("s1".into(), "about vhk9title".into(), 1)],
+    );
+    t.take("b.jsonl", vec![ex("u2", "s2", 20, "an unrelated line")]);
+    let aside = t.path().join("transcripts-set-aside-2026-11-20.db");
+    t.s.set_aside(&aside).unwrap();
+    t.s.set_switch(Switch::On).unwrap();
+    t.take(
+        "a.jsonl",
+        vec![ex("u1", "s1", 20, "the qzvx7word is kept here")],
+    );
+    t.take("b.jsonl", vec![ex("u2", "s2", 20, "an unrelated line")]);
+    fs::create_dir(t.path().join(files::BRAIN_COPIES)).unwrap();
+    fs::copy(
+        t.path().join(files::BRAIN),
+        t.path().join(files::BRAIN_COPIES).join("1.2026-11-20.db"),
+    )
+    .unwrap();
+    assert!(t.holds("qzvx7word") && t.holds("vhk9title"));
+    let gone =
+        t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+            .unwrap();
+    assert!(!gone.log_kept);
+    assert!(!t.holds("qzvx7word"), "the words are still on disk");
+    assert!(!t.holds("vhk9title"), "the title is still on disk");
+    assert!(mirror_complete(t.dir.path()));
+    assert_eq!(t.texts("unrelated").len(), 1);
+}
+
+/// The process a cut delete runs in; it does nothing unless a test starts it.
+#[test]
+fn the_cut_delete_child() {
+    if let Ok(data) = std::env::var("BRAIN_TEST_FENCE_CRASH") {
+        let mut s = Sessions::open(Path::new(&data), at(28), "1").unwrap();
+        s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+            .unwrap();
+    }
+}
+
+/// Deletes `s1` from the store at `data` in a process that dies once `brain.db` has the fence.
+fn cut_delete(data: &Path) {
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["sessions::the_cut_delete_child", "--exact"])
+        .env("BRAIN_TEST_FENCE_CRASH", data)
+        .env("BRAIN_TEST_ABORT_AT", "fence-committed")
+        .status()
+        .unwrap();
+    assert!(!status.success(), "the child did not stop at the gate");
+}
+
+/// A fence that reached `brain.db` with no mirror written leaves the mirror marked incomplete,
+/// and the next open puts it right before anything is searched.
+#[test]
+fn a_cut_delete_is_finished_at_the_next_open() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    assert!(mirror_complete(t.dir.path()));
+    cut_delete(t.dir.path());
+    let data = t.path();
+    assert!(!mirror_complete(&data));
+    let again = Sessions::open(&data, at(28), "1").unwrap();
+    assert!(again.search("glaze", 10, None, None).unwrap().is_empty());
+    assert!(mirror_complete(&data));
+    assert_eq!(
+        count(
+            &data,
+            files::CACHE,
+            "SELECT count(*) FROM fence_session_tombstones WHERE kind = 'session'"
+        ),
+        1
+    );
+}
+
+const ASIDE: &str = "transcripts-set-aside-2026-11-20.db";
+
+/// `u1` of `s1` both set aside and held again, then deleted by a run cut short.
+fn cut_delete_over_a_set_aside_store() -> Store {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let aside = t.path().join(ASIDE);
+    t.s.set_aside(&aside).unwrap();
+    t.s.set_switch(Switch::On).unwrap();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    cut_delete(t.dir.path());
+    t
+}
+
+fn decline(data: &Path) -> anyhow::Result<()> {
+    let held = store::Store::open(data)?;
+    let name = Name::new("Sam Potter").unwrap();
+    note_decline(&held, &[name], Scope::Record, Source::Told, "", at(28))
+}
+
+/// A no heard after a cut delete does not mark as done the scrub that delete still owes.
+#[test]
+fn a_decline_after_a_cut_delete_leaves_the_scrub_owed() {
+    let t = cut_delete_over_a_set_aside_store();
+    decline(t.dir.path()).unwrap();
+    assert!(!mirror_complete(t.dir.path()));
+    Sessions::open(t.dir.path(), at(28), "1").unwrap();
+    assert_eq!(
+        count(&t.path(), ASIDE, "SELECT count(*) FROM session_exchanges"),
+        0
+    );
+}
+
+fn facts(data: &Path) -> i64 {
+    count(data, files::BRAIN, "SELECT count(*) FROM person_facts")
+}
+
+#[test]
+fn a_no_is_kept_while_the_cache_is_locked() {
+    let t = Store::new();
+    let data = t.path();
+    let held = sql(&data, files::CACHE);
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    decline(&data).unwrap();
+    assert_eq!(facts(&data), 1);
+    held.execute_batch("ROLLBACK").unwrap();
+    Sessions::open(&data, at(28), "1")
+        .unwrap()
+        .reconcile()
+        .unwrap();
+    assert_eq!(
+        count(
+            &data,
+            files::CACHE,
+            "SELECT count(*) FROM fence_declined_people"
+        ),
+        1
+    );
+}
+
+/// The recorder gives up after a second, so a no is in `brain.db` long before the copy beside
+/// the words stops being waited for.
+#[test]
+fn a_no_does_not_wait_out_a_locked_cache() {
+    let t = Store::new();
+    let data = t.path();
+    let held = sql(&data, files::CACHE);
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| decline(&data).unwrap());
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert_eq!(facts(&data), 1);
+        assert!(running.is_finished());
+        held.execute_batch("ROLLBACK").unwrap();
+        running.join().unwrap();
+    });
+}
+
+#[test]
+fn a_no_is_kept_over_a_cache_that_cannot_be_read() {
+    let t = Store::new();
+    let data = t.path();
+    drop(t.s);
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(data.join(format!("{}{end}", files::CACHE)));
+    }
+    fs::write(
+        data.join(files::CACHE),
+        "not a database, but long enough to be read as one",
+    )
+    .unwrap();
+    decline(&data).unwrap();
+    assert_eq!(facts(&data), 1);
+}
+
+/// Whether `run`, started while `brain.db`'s write lock is held elsewhere, leaves the mirror's
+/// mark as it finds it until the lock is let go.
+fn waits_for_the_truth(data: &Path, run: impl FnOnce(&mut Sessions) + Send) {
+    let mut s = Sessions::open(data, at(28), "1").unwrap();
+    let before = mirror_complete(data);
+    let held = sql(data, files::BRAIN);
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(move || run(&mut s));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert_eq!(mirror_complete(data), before);
+        held.execute_batch("ROLLBACK").unwrap();
+        running.join().unwrap();
+    });
+}
+
+/// Unmarking before the lock is had leaves a gap in which a reconcile marks the old truth.
+#[test]
+fn a_fence_change_waits_before_it_unmarks() {
+    let t = Store::new();
+    waits_for_the_truth(t.dir.path(), |s| s.set_paused(true).unwrap());
+}
+
+#[test]
+fn a_reconcile_waits_for_a_fence_change() {
+    let t = Store::new();
+    let data = t.path();
+    // Opened before the mark goes, so the open does not mark it again.
+    let mut s = Sessions::open(&data, at(28), "1").unwrap();
+    let held = sql(&data, files::BRAIN);
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    sql(&data, files::CACHE)
+        .execute(
+            "DELETE FROM fence_meta WHERE key = 'fence_mirror_complete'",
+            [],
+        )
+        .unwrap();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(move || s.reconcile().unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!mirror_complete(&data));
+        held.execute_batch("ROLLBACK").unwrap();
+        running.join().unwrap();
+    });
+}
+
+/// Waiting on `brain.db` with `cache.db` held would deadlock against a fence change, which
+/// holds them the other way about.
+#[test]
+fn a_take_waits_for_the_truth_before_it_locks_the_words() {
+    let mut t = Store::new();
+    let data = t.path();
+    let held = sql(&data, files::BRAIN);
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!running.is_finished());
+        let cache = sql(&data, files::CACHE);
+        cache
+            .busy_timeout(std::time::Duration::from_millis(200))
+            .unwrap();
+        cache.execute_batch("BEGIN IMMEDIATE; COMMIT").unwrap();
+        held.execute_batch("ROLLBACK").unwrap();
+        running.join().unwrap();
+    });
+}
+
+/// A kept file the scrub fails on stops nothing else: the live words and their log go, and the
+/// mirror stays marked until the file can be done.
+#[test]
+fn a_kept_file_that_cannot_be_scrubbed_does_not_stop_a_delete() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "the qzvx7word shelf")]);
+    let archive = t.path().join(files::LEGACY_ARCHIVE);
+    fs::create_dir(&archive).unwrap();
+    let odd = archive.join("odd.db");
+    Connection::open(&odd)
+        .unwrap()
+        .execute_batch("CREATE TABLE exchanges(x); CREATE TABLE records(x)")
+        .unwrap();
+    // Another reader keeps the log from being dropped on close.
+    let _open = Sessions::open(t.dir.path(), at(28), "1").unwrap();
+    let gone =
+        t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+            .unwrap();
+    assert_eq!(gone.exchanges, 1);
+    assert!(!t.holds("qzvx7word"), "the words are still on disk");
+    assert!(!mirror_complete(t.dir.path()));
+    t.s.skip(Path::new("/work/shed")).unwrap();
+    fs::remove_file(&odd).unwrap();
+    t.s.reconcile().unwrap();
+    assert!(mirror_complete(t.dir.path()));
+}
+
+/// A copy owed after a held search database is tried again while a kept file cannot be scrubbed.
+#[test]
+fn a_copy_owed_stays_owed_while_a_kept_file_cannot_be_scrubbed() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "the qzvx7word shelf")]);
+    t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+        .unwrap();
+    assert!(mirror_complete(t.dir.path()));
+    let archive = t.path().join(files::LEGACY_ARCHIVE);
+    fs::create_dir(&archive).unwrap();
+    let odd = archive.join("odd.db");
+    Connection::open(&odd)
+        .unwrap()
+        .execute_batch("CREATE TABLE exchanges(x); CREATE TABLE records(x)")
+        .unwrap();
+    let owed = t.path().join(files::MIRROR_OWED);
+    fs::write(&owed, "").unwrap();
+
+    t.s.reconcile().unwrap();
+    assert!(owed.exists(), "the kept file is still to be done");
+
+    fs::remove_file(&odd).unwrap();
+    t.s.reconcile().unwrap();
+    assert!(!owed.exists());
+}
+
+/// A copy of a session held only in a store set aside goes with the session it copied, and is
+/// not read again.
+#[test]
+fn a_delete_takes_a_fork_copy_set_aside_before() {
+    let mut t = Store::new();
+    t.take("fork.jsonl", vec![ex("u1", "s2", 20, "glaze shelf")]);
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let aside = t.path().join(ASIDE);
+    t.s.set_aside(&aside).unwrap();
+    t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+        .unwrap();
+    assert_eq!(
+        count(&t.path(), ASIDE, "SELECT count(*) FROM session_exchanges"),
+        0
+    );
+    t.s.set_switch(Switch::On).unwrap();
+    assert_eq!(
+        t.take("fork.jsonl", vec![ex("u1", "s2", 20, "glaze shelf")]),
+        Taken::Read {
+            stored: 0,
+            refused: 1
+        }
+    );
+}
+
+#[test]
+fn the_cut_set_aside_child() {
+    if let Ok(data) = std::env::var("BRAIN_TEST_ASIDE_CRASH") {
+        let data = Path::new(&data);
+        let mut s = Sessions::open(data, at(28), "1").unwrap();
+        s.set_aside(&data.join(ASIDE)).unwrap();
+    }
+}
+
+/// The copy is committed before the words are taken, so a cut leaves them in at least one of
+/// the two, and setting aside again finishes.
+#[test]
+fn a_set_aside_cut_after_the_copy_finishes_when_run_again() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["sessions::the_cut_set_aside_child", "--exact"])
+        .env("BRAIN_TEST_ASIDE_CRASH", t.path())
+        .env("BRAIN_TEST_ABORT_AT", "set-aside-copied")
+        .status()
+        .unwrap();
+    assert!(!status.success(), "the child did not stop at the gate");
+    let held = "SELECT count(*) FROM session_exchanges";
+    assert_eq!(count(&t.path(), files::CACHE, held), 1);
+    assert_eq!(count(&t.path(), ASIDE, held), 1);
+    let aside = t.path().join(ASIDE);
+    t.s.set_aside(&aside).unwrap();
+    assert_eq!(count(&t.path(), files::CACHE, held), 0);
+    assert_eq!(count(&t.path(), ASIDE, held), 1);
+}
+
+#[test]
+fn a_decline_reaches_the_mirror() {
+    let t = Store::new();
+    let data = t.path();
+    fs::write(data.join(files::BRAIN_MADE), "").unwrap();
+    let held = store::Store::open(&data).unwrap();
+    note_decline(
+        &held,
+        &[Name::new("Sam Potter").unwrap()],
+        Scope::Record,
+        Source::Told,
+        "",
+        at(28),
+    )
+    .unwrap();
+    for table in [
+        "fence_declined_people",
+        "fence_declined_person_names",
+        "fence_declined_person_facts",
+    ] {
+        assert_eq!(
+            count(
+                &data,
+                files::CACHE,
+                &format!("SELECT count(*) FROM {table}")
+            ),
+            1,
+            "{table}"
+        );
+    }
+    assert!(mirror_complete(&data));
+}
+
+#[test]
+fn reset_keeps_what_was_deleted() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    t.take("b.jsonl", vec![ex("u2", "s2", 20, "glaze kiln")]);
+    t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+        .unwrap();
+    t.s.skip(Path::new("/work/shed")).unwrap();
+    let aside = t.path().join("transcripts-set-aside-2026-11-28.db");
+    t.s.set_aside(&aside).unwrap();
+    assert_eq!(t.s.settings().unwrap().switch, Some(Switch::Off));
+    assert_eq!(t.s.counts().unwrap().exchanges, 0);
+    assert_eq!(t.s.skipped().unwrap(), [PathBuf::from("/work/shed")]);
+    assert_eq!(t.s.deleted_sessions().unwrap(), ["s1".to_string()].into());
+    assert_eq!(
+        count(
+            &t.path(),
+            "transcripts-set-aside-2026-11-28.db",
+            "SELECT count(*) FROM session_exchanges WHERE uuid = 'u2'"
+        ),
+        1
+    );
+    assert!(mirror_complete(&t.path()));
+}
+
+#[test]
+fn a_project_is_named_as_claude_code_names_it() {
+    // Folder names as Claude Code writes them.
+    for (folder, name) in [
+        (
+            "/private/tmp/kiln-probe.Ab1Cd2",
+            "-private-tmp-kiln-probe-Ab1Cd2",
+        ),
+        (
+            "/private/tmp/glaze-tests/round-4/_mark/0a1b2c3d",
+            "-private-tmp-glaze-tests-round-4--mark-0a1b2c3d",
+        ),
+        (
+            "/Users/a/Downloads/Kiln Logs Jan 5 2024/r2",
+            "-Users-a-Downloads-Kiln-Logs-Jan-5-2024-r2",
+        ),
+        ("/Users/a/.config/glaze", "-Users-a--config-glaze"),
+        // A folder typed with a trailing separator names the same project.
+        ("/work/kiln/", "-work-kiln"),
+        // The root keeps its separator: Claude Code names its project `-`.
+        ("/", "-"),
+        // Claude Code counts UTF-16 units: a character outside them all is two dashes.
+        ("/w/\u{1F600}kiln", "-w---kiln"),
+    ] {
+        assert_eq!(project_name(Path::new(folder)), name);
+    }
+}
+
+#[test]
+fn a_project_belongs_to_its_folder_and_what_is_below_it() {
+    let f = Path::new("/work/kiln");
+    assert!(project_under("-work-kiln", f));
+    assert!(project_under("-work-kiln-glazes-2026", f));
+    assert!(!project_under("-work-kil", f));
+    assert!(!project_under("-work-kilns", f));
+    assert!(!project_under("", f));
+    assert!(!project_under("-work-kiln", Path::new("")));
+    // The root leaves out every session, so every memory with it.
+    assert!(project_under("-work-kiln", Path::new("/")));
+}
+
+#[test]
+fn a_name_claude_code_cut_short_is_still_left_out() {
+    // Past 200 characters it keeps the first 200 and adds a suffix of its own.
+    let folder = format!("/work/{}", "k".repeat(250));
+    let cut = format!("-work-{}-1a2b3c", "k".repeat(194));
+    assert!(project_under(&cut, Path::new(&folder)));
+    // The name brain works out for it is cut the same way, so the two match.
+    let folder = Path::new(&folder);
+    assert!(project_under(&project_name(folder), folder));
+    assert!(!project_under("-work-kk-1a2b3c", folder));
+}
+
+#[test]
+fn a_dashed_sibling_is_left_out_too() {
+    // The name cannot tell `/` from `-`, and the wide reading is the safe one.
+    assert!(project_under("-work-kiln-shed", Path::new("/work/kiln")));
+}
+
+/// A delete whose fence lands while a no is being copied beside the words, and dies before its
+/// own copy, is still owed: the no does not mark it done.
+#[test]
+fn a_no_does_not_mark_complete_over_a_later_delete() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let data = t.path();
+    crate::migrations::at_gate(
+        "BRAIN_TEST_FENCED_COMMITTED_GATE",
+        || decline(&data).unwrap(),
+        || cut_delete(&data),
+    );
+    assert!(!mirror_complete(&data));
+    let again = Sessions::open(&data, at(28), "1").unwrap();
+    assert!(again.search("glaze", 10, None, None).unwrap().is_empty());
+}
+
+/// A fork's copy goes with a session tombstone alone, whichever of the two it is held under.
+#[test]
+fn a_session_fence_takes_an_exchange_seen_under_it() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    t.take("fork.jsonl", vec![ex("u1", "s2", 20, "glaze shelf")]);
+    let data = t.path();
+    sql(&data, files::BRAIN)
+        .execute(
+            "INSERT INTO session_tombstones(kind, value, made) VALUES ('session', 's1', 1)",
+            [],
+        )
+        .unwrap();
+    sql(&data, files::CACHE)
+        .execute(
+            "DELETE FROM fence_meta WHERE key = 'fence_mirror_complete'",
+            [],
+        )
+        .unwrap();
+    let again = Sessions::open(&data, at(28), "1").unwrap();
+    assert!(again.search("glaze", 10, None, None).unwrap().is_empty());
+}
+
+/// Judges every passage below the floor, as a cross-encoder does a question about nothing said.
+struct Unconvinced;
+
+impl brain_index::rerank::Reranker for Unconvinced {
+    fn score(&self, _: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+        Ok(passages.iter().map(|_| Some(-1.0)).collect())
+    }
+
+    fn fingerprint(&self) -> &str {
+        "unconvinced"
+    }
+}
+
+fn said_in(uuid: &str, session: &str, on: i8, cwd: &str, text: &str) -> Exchange {
+    Exchange {
+        cwd: Some(cwd.into()),
+        ..ex(uuid, session, on, text)
+    }
+}
+
+fn judged_sessions(t: &Store, query: &str) -> Vec<String> {
+    t.s.search(query, 10, Some(&Unconvinced), None)
+        .unwrap()
+        .into_iter()
+        .map(|h| h.session)
+        .collect()
+}
+
+/// A question that names the work a folder is named for asks about the sessions working there,
+/// whatever was said in them.
+#[test]
+fn a_question_naming_a_sessions_folder_finds_the_sessions_working_there() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            said_in(
+                "u1",
+                "s1",
+                20,
+                "/work/deck-process",
+                "nudge the margins\n\ndone",
+            ),
+            said_in(
+                "u2",
+                "s2",
+                21,
+                "/work/deck-process",
+                "recolour the title slide\n\ndone",
+            ),
+            said_in(
+                "u3",
+                "s2",
+                22,
+                "/work/deck-process",
+                "and the footer\n\ndone",
+            ),
+            said_in(
+                "u4",
+                "s3",
+                22,
+                "/work/elsewhere",
+                "the deck process doc is long\n\nyes",
+            ),
+        ],
+    );
+    // Newest first, each session once; what was said elsewhere is under the floor.
+    assert_eq!(
+        judged_sessions(&t, "who is working on deck process right now"),
+        ["s2", "s1"]
+    );
+}
+
+/// Folder words are matched as the index matches words.
+#[test]
+fn a_folder_is_named_as_the_index_reads_words() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![said_in(
+            "u1",
+            "s1",
+            20,
+            "/work/cafe_roster",
+            "swap the shifts\n\ndone",
+        )],
+    );
+    assert_eq!(
+        judged_sessions(&t, "who is on cafe rosters this week"),
+        ["s1"]
+    );
+}
+
+/// A folder named in one word is a common word, not the name of a piece of work; a question that
+/// names only part of a folder's name does not name it.
+#[test]
+fn one_word_of_a_folders_name_keeps_the_floor() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            said_in("u1", "s1", 20, "/work/kiln", "swap the shifts\n\ndone"),
+            said_in(
+                "u2",
+                "s2",
+                20,
+                "/work/deck-process",
+                "nudge the margins\n\ndone",
+            ),
+        ],
+    );
+    for query in [
+        "who is working on the kiln right now",
+        "who is working on the deck today",
+    ] {
+        assert_eq!(judged_sessions(&t, query), Vec::<String>::new(), "{query}");
+    }
+}
+
+/// A repository's main checkout holds a `.git` folder where a worktree holds a `.git` file, and
+/// every session there would match the repository's name.
+#[test]
+fn a_main_checkout_names_no_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let checkout = dir.path().join("deck-process");
+    fs::create_dir_all(checkout.join(".git")).unwrap();
+    let worktree = dir.path().join("deck-notes");
+    fs::create_dir_all(&worktree).unwrap();
+    fs::write(worktree.join(".git"), "gitdir: elsewhere").unwrap();
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            said_in(
+                "u1",
+                "s1",
+                20,
+                checkout.to_str().unwrap(),
+                "nudge the margins\n\ndone",
+            ),
+            said_in(
+                "u2",
+                "s2",
+                20,
+                worktree.to_str().unwrap(),
+                "swap the shifts\n\ndone",
+            ),
+        ],
+    );
+    assert_eq!(
+        judged_sessions(&t, "who is working on deck process right now"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        judged_sessions(&t, "who is working on deck notes right now"),
+        ["s2"]
+    );
+}
+
+/// The session asking is no answer to its own question.
+#[test]
+fn the_session_asking_is_not_found_by_its_folder() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![said_in(
+            "u1",
+            "s1",
+            20,
+            "/work/deck-process",
+            "nudge the margins\n\ndone",
+        )],
+    );
+    let hits =
+        t.s.search(
+            "who is working on deck process",
+            10,
+            Some(&Unconvinced),
+            Some("s1"),
+        )
+        .unwrap();
+    assert!(hits.is_empty(), "{hits:?}");
+}
+
+/// Scores by what a passage says: the answer above the floor, a near miss and the rest below it.
+struct ByText;
+
+impl brain_index::rerank::Reranker for ByText {
+    fn score(&self, _: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+        Ok(passages
+            .iter()
+            .map(|p| {
+                Some(if p.contains("ledger") {
+                    1.0
+                } else if p.contains("slightly") {
+                    -0.5
+                } else {
+                    -1.0
+                })
+            })
+            .collect())
+    }
+
+    fn fingerprint(&self) -> &str {
+        "by-text"
+    }
+}
+
+/// Nothing scored: the judging leaves the word order, and a folder adds nothing to it.
+struct Silent;
+
+impl brain_index::rerank::Reranker for Silent {
+    fn score(&self, _: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+        Ok(passages.iter().map(|_| None).collect())
+    }
+
+    fn fingerprint(&self) -> &str {
+        "silent"
+    }
+}
+
+const WORKING: &str = "who is working on deck process right now";
+
+#[test]
+fn what_a_folder_keeps_follows_what_was_judged_and_runs_newest_first_whatever_it_scored() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            said_in(
+                "u1",
+                "s1",
+                20,
+                "/work/deck-process",
+                "slightly off the margins\n\ndone",
+            ),
+            said_in(
+                "u2",
+                "s2",
+                22,
+                "/work/deck-process",
+                "recolour the title slide\n\ndone",
+            ),
+            said_in(
+                "u3",
+                "s3",
+                21,
+                "/work/elsewhere",
+                "the deck process ledger\n\nyes",
+            ),
+            said_in(
+                "u4",
+                "s4",
+                21,
+                "/work/deck-process",
+                "the deck process ledger\n\nyes",
+            ),
+        ],
+    );
+    let found = |limit| -> Vec<String> {
+        t.s.search(WORKING, limit, Some(&ByText), None)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.session)
+            .collect()
+    };
+    // The judged answers first (s4 said it in the folder and is listed once, among them), then
+    // the folder's other sessions, the newer first although the older scored higher.
+    assert_eq!(found(10), ["s3", "s4", "s2", "s1"]);
+    assert_eq!(found(3), ["s3", "s4", "s2"]);
+}
+
+#[test]
+fn a_folder_adds_at_most_ten_sessions() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        (0..12)
+            .map(|i| {
+                said_in(
+                    &format!("u{i}"),
+                    &format!("s{i}"),
+                    10 + i as i8,
+                    "/work/deck-process",
+                    "nudge the margins\n\ndone",
+                )
+            })
+            .collect(),
+    );
+    let hits = t.s.search(WORKING, 20, Some(&Unconvinced), None).unwrap();
+    assert_eq!(hits.len(), 10);
+    assert_eq!(hits[0].session, "s11");
+}
+
+#[test]
+fn a_cross_encoder_that_scored_nothing_leaves_the_word_order_with_no_folder_hits() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            said_in(
+                "u1",
+                "s1",
+                20,
+                "/work/deck-process",
+                "nudge the margins\n\ndone",
+            ),
+            said_in(
+                "u2",
+                "s2",
+                21,
+                "/work/elsewhere",
+                "the deck process doc\n\nyes",
+            ),
+        ],
+    );
+    let hits = t.s.search(WORKING, 10, Some(&Silent), None).unwrap();
+    let sessions: Vec<&str> = hits.iter().map(|h| h.session.as_str()).collect();
+    assert_eq!(sessions, ["s2"]);
+}
+
+/// A folder's session the cross-encoder puts above the floor is judged as any answer is, ahead of
+/// what the folder alone keeps.
+#[test]
+fn a_folders_session_that_scores_above_the_floor_is_judged_not_merely_kept() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            said_in(
+                "u1",
+                "s1",
+                22,
+                "/work/deck-process",
+                "nudge the margins\n\ndone",
+            ),
+            said_in(
+                "u2",
+                "s2",
+                19,
+                "/work/deck-process",
+                "the quarterly ledger\n\nyes",
+            ),
+        ],
+    );
+    let hits = t.s.search(WORKING, 10, Some(&ByText), None).unwrap();
+    let sessions: Vec<&str> = hits.iter().map(|h| h.session.as_str()).collect();
+    assert_eq!(sessions, ["s2", "s1"]);
+}
+
+/// A folder's session that also shares a common word with the question is found by the words, and
+/// under the floor: the folder still keeps it.
+#[test]
+fn a_folders_session_the_words_found_below_the_floor_is_still_kept_by_its_folder() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![said_in(
+            "u1",
+            "s1",
+            20,
+            "/work/deck-process",
+            "working on the margins right now\n\ndone",
+        )],
+    );
+    assert_eq!(judged_sessions(&t, WORKING), ["s1"]);
+}
+
+/// A session that worked in two named folders is listed once, by its newest exchange.
+#[test]
+fn a_session_in_two_named_folders_is_kept_by_its_newest_exchange() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            said_in("u1", "s1", 20, "/work/deck-process", "older\n\ndone"),
+            said_in("u4", "s1", 19, "/old/deck_process", "oldest\n\ndone"),
+            said_in("u2", "s1", 22, "/old/deck_process", "newer\n\ndone"),
+            said_in("u3", "s2", 21, "/work/deck-process", "between\n\ndone"),
+        ],
+    );
+    let hits = t.s.search(WORKING, 10, Some(&Unconvinced), None).unwrap();
+    let kept: Vec<(&str, &str)> = hits
+        .iter()
+        .map(|h| (h.session.as_str(), h.text.as_str()))
+        .collect();
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[0].0, "s1");
+    assert!(kept[0].1.contains("newer"));
+    assert_eq!(kept[1].0, "s2");
+}
+
+/// A session whose words and whose folder both answer is listed once.
+#[test]
+fn a_session_the_words_and_its_folder_both_answer_is_listed_once() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            said_in(
+                "u1",
+                "s1",
+                20,
+                "/work/elsewhere",
+                "the deck process ledger\n\nyes",
+            ),
+            said_in(
+                "u2",
+                "s1",
+                22,
+                "/work/deck-process",
+                "the ledger again\n\nyes",
+            ),
+        ],
+    );
+    let hits = t.s.search(WORKING, 10, Some(&ByText), None).unwrap();
+    let sessions: Vec<&str> = hits.iter().map(|h| h.session.as_str()).collect();
+    assert_eq!(sessions, ["s1"]);
+}
+
+#[test]
+fn with_floors_off_a_session_folder_is_under_another_by_components_as_it_always_was() {
+    use brain_index::sessions::under_with;
+    use std::path::Path;
+    let under = |cwd, folder| under_with(false, cwd, Path::new(folder));
+    assert!(under("/work/clients/acme", "/work/clients"));
+    assert!(!under("/Work/Clients/acme", "/work/clients"));
+    assert!(!under("/work/clients-old", "/work/clients"));
+    assert!(!under("/a/../work/clients", "/work/clients"));
+    assert!(!under("", "/work/clients"));
+}
+
+#[test]
+fn with_floors_on_a_session_folder_is_under_a_floor_whatever_its_case() {
+    use brain_index::sessions::under_with;
+    use std::path::Path;
+    let under = |cwd, folder| under_with(true, cwd, Path::new(folder));
+    assert!(under("/Work/Clients/acme", "/work/clients"));
+    assert!(!under("/work/clients-old", "/work/clients"));
+    assert!(under("/a/../work/clients", "/work/clients"));
+    assert!(!under("", "/work/clients"));
+}
+
+#[test]
+fn the_session_folder_match_follows_the_gate() {
+    // Whatever the gate says, a session in a folder is under it.
+    assert!(brain_index::sessions::under(
+        "/work/clients/acme",
+        std::path::Path::new("/work/clients")
+    ));
+    assert_eq!(
+        brain_index::sessions::under("/Work/Clients/acme", std::path::Path::new("/work/clients")),
+        brain_note::floor::floors_enabled()
     );
 }

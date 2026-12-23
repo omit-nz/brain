@@ -2,12 +2,17 @@
 //! and crates depend only downward. Each scan is a function over files read in, so a fixture can
 //! show it fails on a violation.
 
+#[path = "source/screen_read.rs"]
+mod screen_read;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The crates in layer order; each may depend only on crates before it.
 const LAYERS: &[&str] = &[
     "brain-report",
+    "brain-seal",
+    "brain-wire",
     "brain-platform",
     "brain-note",
     "brain-index",
@@ -15,6 +20,8 @@ const LAYERS: &[&str] = &[
     "brain-release",
     "brain-serve",
     "brain-reflex",
+    "brain-sync",
+    "brain-relay",
     "brain",
     "brain-usage",
 ];
@@ -22,6 +29,7 @@ const DB_RS: &str = "crates/brain-index/src/db.rs";
 const VAULT_RS: &str = "crates/brain-note/src/vault.rs";
 
 const PLATFORM: &str = "brain-platform";
+const SEAL: &str = "brain-seal";
 const FS_RS: &str = "crates/brain-platform/src/fs.rs";
 const CLOCK_RS: &str = "crates/brain-platform/src/clock.rs";
 
@@ -383,10 +391,39 @@ fn clock_allows(sources: &[Source]) -> Vec<String> {
         .collect()
 }
 
+/// Every dependency of a manifest, of any kind and for any target, renamed or not, as the table
+/// it is in, the name it is given, the package it names and its spec.
+fn dependency_specs(m: &toml::Table) -> Vec<(&'static str, &str, &str, &toml::Value)> {
+    let targets = m.get("target").and_then(|t| t.as_table());
+    let tables = std::iter::once(m).chain(
+        targets
+            .into_iter()
+            .flat_map(|t| t.values().filter_map(|v| v.as_table())),
+    );
+    let mut out = Vec::new();
+    for table in tables {
+        for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            let deps = table.get(kind).and_then(|d| d.as_table());
+            for (key, spec) in deps.into_iter().flatten() {
+                let package = spec.get("package").and_then(|p| p.as_str());
+                out.push((kind, key.as_str(), package.unwrap_or(key), spec));
+            }
+        }
+    }
+    out
+}
+
+/// Every dependency of a manifest, as the table it is in and the package it names.
+fn dependencies(m: &toml::Table) -> Vec<(&'static str, &str)> {
+    dependency_specs(m)
+        .into_iter()
+        .map(|(kind, _, package, _)| (kind, package))
+        .collect()
+}
+
 /// Every crate is in `LAYERS` (or is this rules crate), and every dependency of any kind, renamed
-/// or per-target, points to a crate below it.
+/// or per-target, points to a crate below it. A crate's own dev-dependency is no edge.
 fn layers(manifests: &[(String, toml::Table)]) -> Vec<String> {
-    const KINDS: &[&str] = &["dependencies", "dev-dependencies", "build-dependencies"];
     let mut out = Vec::new();
     for (name, m) in manifests {
         let Some(rank) = LAYERS.iter().position(|l| l == name) else {
@@ -395,29 +432,29 @@ fn layers(manifests: &[(String, toml::Table)]) -> Vec<String> {
             }
             continue;
         };
-        let targets = m.get("target").and_then(|t| t.as_table());
-        let tables = std::iter::once(m).chain(
-            targets
-                .into_iter()
-                .flat_map(|t| t.values().filter_map(|v| v.as_table())),
-        );
-        for table in tables {
-            for kind in KINDS {
-                let deps = table.get(*kind).and_then(|d| d.as_table());
-                for (key, spec) in deps.into_iter().flatten() {
-                    let dep = spec.get("package").and_then(|p| p.as_str()).unwrap_or(key);
-                    if LAYERS
-                        .iter()
-                        .position(|l| *l == dep)
-                        .is_some_and(|d| d >= rank)
-                    {
-                        out.push(format!("{name} depends on {dep}, which is not below it"));
-                    }
-                }
+        for (kind, dep) in dependencies(m) {
+            if LAYERS
+                .iter()
+                .position(|l| *l == dep)
+                .is_some_and(|d| d >= rank)
+                && (kind, dep) != ("dev-dependencies", name.as_str())
+            {
+                out.push(format!("{name} depends on {dep}, which is not below it"));
             }
         }
     }
     out
+}
+
+/// The brain crates `brain-seal` depends on, itself aside.
+fn brain_dependencies(manifests: &[(String, toml::Table)]) -> Vec<String> {
+    manifests
+        .iter()
+        .filter(|(name, _)| name == SEAL)
+        .flat_map(|(_, m)| dependencies(m))
+        .filter(|(_, dep)| dep.starts_with("brain") && *dep != SEAL)
+        .map(|(kind, dep)| format!("{SEAL} has {dep} in its {kind}"))
+        .collect()
 }
 
 #[test]
@@ -593,6 +630,10 @@ fn the_layer_scan_catches_an_upward_or_unlisted_dependency() {
             "[target.'cfg(test)'.dependencies]\nbrain = { path = \"../brain\" }\n",
         ),
         manifest("brain-notes", "[dependencies]\n"),
+        manifest(
+            "brain-seal",
+            "[dependencies]\nbrain-seal = { path = \".\" }\n",
+        ),
     ];
     for (name, m) in &cases {
         assert!(
@@ -606,8 +647,152 @@ fn the_layer_scan_catches_an_upward_or_unlisted_dependency() {
             "[dependencies]\nbrain-platform = { path = \"../brain-platform\" }\n",
         ),
         manifest("brain-repo-rules", "[dev-dependencies]\ntoml = \"0.9\"\n"),
+        // A crate turns its own test features on this way, which is no edge between layers.
+        manifest(
+            "brain-seal",
+            "[dev-dependencies]\nbrain-seal = { path = \".\", features = [\"testing\"] }\n",
+        ),
     ];
     assert_eq!(layers(&fine), Vec::<String>::new());
+}
+
+/// `brain-seal` is meant to be read and published on its own, so it names no other brain crate.
+#[test]
+fn brain_seal_depends_on_no_brain_crate() {
+    let manifests = repo_manifests();
+    assert!(manifests.iter().any(|(name, _)| name == SEAL));
+    assert_eq!(brain_dependencies(&manifests), Vec::<String>::new());
+    for table in [
+        "dependencies",
+        "dev-dependencies",
+        "build-dependencies",
+        "target.'cfg(test)'.dependencies",
+    ] {
+        let renamed = format!("[{table}]\nx = {{ package = \"brain-report\" }}\n");
+        assert!(
+            !brain_dependencies(&[manifest(SEAL, &renamed)]).is_empty(),
+            "{table}"
+        );
+    }
+}
+
+/// `brain-seal`'s `testing` feature seals with a chosen nonce, which a release must never do. It
+/// is turned on in a dev-dependency alone: not in another kind of dependency, not forwarded by a
+/// feature, and not by one of `brain-seal`'s own features.
+fn testing_outside_dev_dependencies(manifests: &[(String, toml::Table)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, m) in manifests {
+        let mut names = Vec::new();
+        for (kind, key, package, spec) in dependency_specs(m) {
+            if package != SEAL {
+                continue;
+            }
+            names.push(key);
+            let features = spec.get("features").and_then(|f| f.as_array());
+            let on = features.is_some_and(|f| f.iter().any(|f| f.as_str() == Some("testing")));
+            if on && kind != "dev-dependencies" {
+                out.push(format!("{name} turns {SEAL}'s testing on in its {kind}"));
+            }
+        }
+        let features = m.get("features").and_then(|f| f.as_table());
+        for (feature, list) in features.into_iter().flatten() {
+            for item in list
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|i| i.as_str())
+            {
+                let forwarded = item
+                    .strip_suffix("/testing")
+                    .map(|dep| dep.trim_end_matches('?'))
+                    .is_some_and(|dep| names.contains(&dep));
+                let own = name == SEAL && item == "testing";
+                if forwarded || own {
+                    out.push(format!(
+                        "{name}: feature {feature} turns {SEAL}'s testing on"
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn brain_seal_testing_is_for_dev_dependencies_alone() {
+    let mut manifests = repo_manifests();
+    let workspace: toml::Table = fs::read_to_string(root().join("Cargo.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    // The root's `[workspace.dependencies]` are dependencies of whoever inherits them.
+    manifests.push((
+        "workspace".into(),
+        workspace["workspace"].as_table().unwrap().clone(),
+    ));
+    assert_eq!(
+        testing_outside_dev_dependencies(&manifests),
+        Vec::<String>::new()
+    );
+
+    let on = "{ path = \"../brain-seal\", features = [\"testing\"] }";
+    for text in [
+        format!("[dependencies]\nbrain-seal = {on}\n"),
+        format!("[build-dependencies]\nbrain-seal = {on}\n"),
+        format!("[target.'cfg(unix)'.dependencies]\nbrain-seal = {on}\n"),
+        "[dependencies]\nseal = { package = \"brain-seal\", features = [\"testing\"] }\n".into(),
+        "[dependencies]\nbrain-seal = { workspace = true, features = [\"a\", \"testing\"] }\n"
+            .into(),
+        "[dependencies.brain-seal]\nworkspace = true\nfeatures = [\"testing\"]\n".into(),
+        "[dependencies]\nbrain-seal = { path = \"../brain-seal\", optional = true }\n\
+         [features]\nsync = [\"brain-seal/testing\"]\n"
+            .into(),
+        "[dependencies]\nbrain-seal = { path = \"../brain-seal\", optional = true }\n\
+         [features]\nsync = [\"brain-seal?/testing\"]\n"
+            .into(),
+        "[dependencies]\nseal = { package = \"brain-seal\", path = \"../brain-seal\" }\n\
+         [features]\nsync = [\"seal/testing\"]\n"
+            .into(),
+        "[features]\ndefault = [\"testing\"]\ntesting = []\n".into(),
+    ] {
+        let seal = text.contains("testing = []");
+        let name = if seal { SEAL } else { "brain-sync" };
+        assert_eq!(
+            testing_outside_dev_dependencies(&[manifest(name, &text)]).len(),
+            1,
+            "{text}"
+        );
+    }
+    let workspace =
+        "[dependencies]\nbrain-seal = { path = \"crates/brain-seal\", features = [\"testing\"] }\n";
+    assert_eq!(
+        testing_outside_dev_dependencies(&[manifest("workspace", workspace)]).len(),
+        1
+    );
+
+    for text in [
+        format!("[dev-dependencies]\nbrain-seal = {on}\n"),
+        format!("[target.'cfg(unix)'.dev-dependencies]\nbrain-seal = {on}\n"),
+        "[dependencies]\nbrain-seal = { path = \"../brain-seal\" }\n".into(),
+        "[dependencies]\nbrain-seal = { path = \"../brain-seal\", features = [\"other\"] }\n"
+            .into(),
+        "[dependencies]\nother = { path = \"../other\", features = [\"testing\"] }\n".into(),
+        "[dependencies]\nbrain-seal = { path = \"../brain-seal\", optional = true }\n\
+         [features]\nsync = [\"brain-seal\"]\nother = [\"other/testing\"]\n"
+            .into(),
+        "[features]\ntesting = []\n".into(),
+    ] {
+        let name = if text.starts_with("[features]") {
+            SEAL
+        } else {
+            "brain-sync"
+        };
+        assert_eq!(
+            testing_outside_dev_dependencies(&[manifest(name, &text)]),
+            Vec::<String>::new(),
+            "{text}"
+        );
+    }
 }
 
 /// The folders `Layout` names, each compared only through its case-folding methods: macOS and
@@ -744,6 +929,211 @@ fn model_doors(sources: &[Source]) -> Vec<String> {
         }
     }
     out
+}
+
+/// brain scores pairs with its own reranker, so no source reaches ll-core's, by its path or in a
+/// `use` group: that one runs a pair at a time on one session, and calling it would compile the
+/// model in a second time.
+fn ll_reranks(sources: &[Source]) -> Vec<String> {
+    let in_a_group = |text: &str| {
+        text.split("ll_core::{")
+            .skip(1)
+            .any(|rest| rest.split(';').next().is_some_and(|g| g.contains("rerank")))
+    };
+    sources
+        .iter()
+        .filter(|s| s.text.contains("ll_core::rerank") || in_a_group(&s.text))
+        .map(|s| s.path.clone())
+        .collect()
+}
+
+#[test]
+fn no_source_reaches_ll_cores_reranker() {
+    assert_eq!(ll_reranks(&repo_sources()), Vec::<String>::new());
+    let planted = |text| [src("brain-index", "crates/brain-index/src/a.rs", text)];
+    for reaching in [
+        "use ll_core::rerank::rerank;",
+        "let r = ll_core::rerank::rerank(q, &docs, 1);",
+        "use ll_core::{\n    embed::EmbeddingProvider,\n    rerank::rerank,\n};",
+    ] {
+        assert_eq!(ll_reranks(&planted(reaching)).len(), 1, "{reaching}");
+    }
+    let fine = "use ll_core::{embed::EmbeddingProvider, scoring};\nuse crate::rerank;";
+    assert_eq!(ll_reranks(&planted(fine)), Vec::<String>::new());
+}
+
+/// brain never downloads ONNX Runtime, so no source reaches ll-core's `dylib` module or the
+/// bge-small `load` that calls it. Its reranker, the other way in, is held out by `ll_reranks`.
+fn ll_runtime_fetches(sources: &[Source]) -> Vec<String> {
+    let in_a_group = |text: &str, path: &str, name: &str| {
+        text.split(path)
+            .skip(1)
+            .any(|rest| rest.split(';').next().is_some_and(|g| names(g, name)))
+    };
+    sources
+        .iter()
+        .filter(|s| {
+            s.text.contains("ll_core::dylib")
+                || s.text.contains("bge_small::load")
+                || in_a_group(&s.text, "ll_core::{", "dylib")
+                || in_a_group(&s.text, "bge_small::{", "load")
+        })
+        .map(|s| s.path.clone())
+        .collect()
+}
+
+#[test]
+fn no_source_reaches_ll_cores_runtime_download() {
+    assert_eq!(ll_runtime_fetches(&repo_sources()), Vec::<String>::new());
+    let planted = |text| [src("brain-index", "crates/brain-index/src/a.rs", text)];
+    for reaching in [
+        "ll_core::dylib::ensure_dylib()?;",
+        "use ll_core::{\n    embed::EmbeddingProvider,\n    dylib,\n};",
+        "let p = ll_core::models::bge_small::load()?;",
+        "use ll_core::models::bge_small::{ensure_model, load};",
+    ] {
+        assert_eq!(
+            ll_runtime_fetches(&planted(reaching)).len(),
+            1,
+            "{reaching}"
+        );
+    }
+    let fine = "use ll_core::models::bge_small::{BgeSmallProvider, ensure_model};";
+    assert_eq!(ll_runtime_fetches(&planted(fine)), Vec::<String>::new());
+}
+
+const EMBED_RS: &str = "crates/brain-index/src/embed.rs";
+const RERANK_RS: &str = "crates/brain-index/src/rerank.rs";
+const DAEMON_RS: &str = "crates/brain/src/daemon.rs";
+const CLI_RS: &str = "crates/brain/src/cli.rs";
+
+/// Whether `text` names `token` as a whole path, not as the tail of another name (`report::` is
+/// not `ort::`).
+fn names(text: &str, token: &str) -> bool {
+    text.match_indices(token).any(|(at, _)| {
+        !text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+    })
+}
+
+/// A model is loaded by one of two homes. The runtime (`ort`, `libloading`) is named only in
+/// `embed.rs` and `rerank.rs`, and the embedder's type only in `embed.rs`. In `brain` the models
+/// are built only by the daemon, which serves them, and by `brain index`, which runs with no
+/// daemon; every other caller asks the daemon through `InferClient`, which loads nothing while a
+/// daemon answers. A caller that builds its own would be the copy of the model this is here to
+/// stop.
+fn model_homes(sources: &[Source]) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in sources {
+        if ![EMBED_RS, RERANK_RS].contains(&s.path.as_str())
+            && ["ort::", "libloading::"].iter().any(|t| names(&s.text, t))
+        {
+            out.push(format!("{}: names the ONNX runtime", s.path));
+        }
+        if s.path != EMBED_RS && names(&s.text, "BgeSmallProvider") {
+            out.push(format!("{}: names BgeSmallProvider", s.path));
+        }
+        if s.path.starts_with("crates/brain/src/")
+            && ![DAEMON_RS, CLI_RS].contains(&s.path.as_str())
+        {
+            for call in [
+                "embed::load(",
+                "embed::runtime(",
+                "rerank::local(",
+                "LocalReranker::load(",
+            ] {
+                if names(&s.text, call) {
+                    out.push(format!("{}: loads a model with {call}", s.path));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn models_load_in_their_two_homes() {
+    assert_eq!(model_homes(&repo_sources()), Vec::<String>::new());
+    let planted = |krate: &str, path: &str, text: &str| [src(krate, path, text)];
+    for (krate, path, text) in [
+        (
+            "brain",
+            "crates/brain/src/mcp.rs",
+            "let r = ort::session::Session::builder();",
+        ),
+        (
+            "brain-serve",
+            "crates/brain-serve/src/a.rs",
+            "use libloading::Library;",
+        ),
+        (
+            "brain-index",
+            "crates/brain-index/src/search.rs",
+            "let p = BgeSmallProvider::from_files(a, b);",
+        ),
+        ("brain", "crates/brain/src/mcp.rs", "let p = embed::load();"),
+        (
+            "brain",
+            "crates/brain/src/usage.rs",
+            "if embed::runtime().is_err() {}",
+        ),
+        (
+            "brain",
+            "crates/brain/src/gaps.rs",
+            "let r = rerank::local()?;",
+        ),
+        (
+            "brain",
+            "crates/brain/src/hook.rs",
+            "let r = LocalReranker::load(4);",
+        ),
+        (
+            "brain",
+            "crates/brain/src/new_command.rs",
+            "let p = brain_index::embed::load();",
+        ),
+    ] {
+        assert_eq!(
+            model_homes(&planted(krate, path, text)).len(),
+            1,
+            "{path}: {text}"
+        );
+    }
+    for (krate, path, text) in [
+        (
+            "brain",
+            "crates/brain/src/daemon.rs",
+            "let p = embed::load(); LocalReranker::load(8);",
+        ),
+        (
+            "brain",
+            "crates/brain/src/cli.rs",
+            "let p = embed::load(); rerank::local();",
+        ),
+        (
+            "brain-index",
+            "crates/brain-index/src/rerank.rs",
+            "use ort::session::Session;",
+        ),
+        (
+            "brain-index",
+            "crates/brain-index/src/embed.rs",
+            "BgeSmallProvider::new(); libloading::Library::new(p);",
+        ),
+        (
+            "brain",
+            "crates/brain/src/usage.rs",
+            "use brain_report::Event; report::send(); embed::runtime_loaded();",
+        ),
+    ] {
+        assert_eq!(
+            model_homes(&planted(krate, path, text)),
+            Vec::<String>::new(),
+            "{path}: {text}"
+        );
+    }
 }
 
 /// Crates that speak HTTP as a client.
@@ -887,4 +1277,531 @@ fn no_model_endpoint_in_sources() {
         src("brain", USAGE_RS, "reqwest::blocking::Client::builder()"),
     ];
     assert_eq!(model_doors(&kept), Vec::<String>::new());
+}
+
+/// The version `RELEASED` was taken at, which must be the workspace's: the pull request that sets
+/// a new version adds every step the release ships.
+const RELEASED_IN: &str = "0.9.0";
+
+/// The steps of each namespace as brain `RELEASED_IN` ships them. A file from before names is
+/// given the first of these by its count, and a named file holds them, so each stays among the
+/// first steps of its namespace, in this order, under this id. A namespace no release has shipped
+/// yet has no steps here, so it is still declared once.
+const RELEASED: &[(&str, &[&str])] = &[
+    ("index", &["0001_index", "0002_drop_unscoped_view"]),
+    ("store", &["0001_store", "0002_shown", "0003_people"]),
+    ("sessions", &[]),
+    ("activity", &[]),
+    ("hours", &[]),
+    ("sessions_cache", &[]),
+    ("verdicts", &[]),
+];
+
+/// The steps of the files brain 0.9.0 kept apart, which `LEGACY_*` constants keep to bring such a
+/// file up to date before it is folded: exactly these, never more.
+const LEGACY_RELEASED: &[(&str, &[&str])] = &[
+    (
+        "activity",
+        &[
+            "0001_activity",
+            "0002_sends",
+            "0003_misses",
+            "0004_one_gap_a_question",
+            "0005_slips",
+        ],
+    ),
+    ("sessions", &["0001_sessions", "0002_typed"]),
+    ("hours", &["0001_hours"]),
+    ("verdicts", &["0001_verdicts"]),
+];
+
+/// A `Migrations { namespace: "..", steps }` written out in a source.
+struct Declared {
+    /// Held by a `LEGACY_` constant: the steps of a file brain kept apart before.
+    legacy: bool,
+    namespace: String,
+    /// `(id, file the step includes)`.
+    steps: Vec<(String, String)>,
+}
+
+/// Every `Migrations { namespace: "..", steps }` written out in `text`.
+fn declared_migrations(text: &str) -> Vec<Declared> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("Migrations {") {
+        let legacy = rest[..at]
+            .rsplit('\n')
+            .next()
+            .is_some_and(|line| line.contains("const LEGACY_"));
+        rest = &rest[at + "Migrations {".len()..];
+        let Some(named) = rest.trim_start().strip_prefix("namespace: \"") else {
+            continue;
+        };
+        let namespace = named[..named.find('"').unwrap()].to_string();
+        let block = &named[..named.find("};").unwrap_or(named.len())];
+        let pieces: Vec<&str> = block.split("include_str!(\"").collect();
+        let steps = pieces
+            .windows(2)
+            .map(|w| {
+                let before = w[0].trim_end().trim_end_matches(',');
+                let id = before[..before.len() - 1].rsplit('"').next().unwrap();
+                (id.to_string(), w[1][..w[1].find('"').unwrap()].to_string())
+            })
+            .collect();
+        out.push(Declared {
+            legacy,
+            namespace,
+            steps,
+        });
+    }
+    out
+}
+
+/// A step whose id is not its file's name or is listed twice, and a namespace whose released
+/// steps are no longer its first (a legacy one's, no longer all of it), or that is declared
+/// other than once.
+fn released_migrations(sources: &[Source]) -> Vec<String> {
+    let mut bad = Vec::new();
+    let mut found: Vec<(bool, String, Vec<String>)> = Vec::new();
+    for s in sources {
+        for Declared {
+            legacy,
+            namespace,
+            steps,
+        } in declared_migrations(&s.text)
+        {
+            for (n, (id, file)) in steps.iter().enumerate() {
+                let stem = file.rsplit('/').next().unwrap().trim_end_matches(".sql");
+                if stem != id {
+                    bad.push(format!("{}: step {id} includes {file}", s.path));
+                }
+                if steps[..n].iter().any(|(earlier, _)| earlier == id) {
+                    bad.push(format!("{}: step {id} is listed twice", s.path));
+                }
+            }
+            found.push((
+                legacy,
+                namespace,
+                steps.into_iter().map(|(id, _)| id).collect(),
+            ));
+        }
+    }
+    let pins = RELEASED.iter().map(|pin| (false, pin));
+    let pins = pins.chain(LEGACY_RELEASED.iter().map(|pin| (true, pin)));
+    for (legacy, (namespace, released)) in pins {
+        let label = if legacy {
+            format!("legacy {namespace}")
+        } else {
+            namespace.to_string()
+        };
+        let ids: Vec<&Vec<String>> = found
+            .iter()
+            .filter(|(l, n, _)| *l == legacy && n == namespace)
+            .map(|(_, _, ids)| ids)
+            .collect();
+        match ids[..] {
+            [ids]
+                if ids.len() >= released.len()
+                    && ids[..released.len()] == **released
+                    && (!legacy || ids.len() == released.len()) => {}
+            [ids] => bad.push(format!("{label}: {ids:?} does not keep {released:?}")),
+            _ => bad.push(format!("{label}: declared {} times", ids.len())),
+        }
+    }
+    bad
+}
+
+#[test]
+fn released_migrations_keep_their_names_and_places() {
+    assert_eq!(released_migrations(&repo_sources()), Vec::<String>::new());
+}
+
+#[test]
+fn released_migrations_are_this_versions() {
+    let text = fs::read_to_string(root().join("Cargo.toml")).unwrap();
+    let manifest: toml::Table = text.parse().unwrap();
+    assert_eq!(
+        manifest["workspace"]["package"]["version"].as_str(),
+        Some(RELEASED_IN),
+        "a new version sets RELEASED_IN and adds every step it ships to RELEASED"
+    );
+}
+
+/// Each migration file that is not the include of exactly one declared step, each declaration
+/// whose step ids do not ascend or whose steps span directories, and each directory holding
+/// steps of more than one namespace: any of these, and the files of a directory in name order
+/// would not be the steps a database runs. `files` are paths from the repo root with `/`.
+fn undeclared_migrations(sources: &[Source], files: &[String]) -> Vec<String> {
+    let mut bad = Vec::new();
+    let mut included: Vec<String> = Vec::new();
+    let mut homes: Vec<(String, String)> = Vec::new();
+    for s in sources {
+        for Declared {
+            legacy,
+            namespace,
+            steps,
+        } in declared_migrations(&s.text)
+        {
+            if steps.windows(2).any(|w| w[0].0 >= w[1].0) {
+                bad.push(format!("{}: {namespace} steps do not ascend", s.path));
+            }
+            let home = if legacy {
+                format!("legacy {namespace} ({})", s.path)
+            } else {
+                format!("{namespace} ({})", s.path)
+            };
+            let mut dirs: Vec<String> = Vec::new();
+            for (_, file) in steps {
+                let mut path: Vec<&str> = s.path.split('/').collect();
+                path.pop();
+                for part in file.split('/') {
+                    match part {
+                        "." => {}
+                        ".." => drop(path.pop()),
+                        part => path.push(part),
+                    }
+                }
+                let file = path.join("/");
+                let dir = file.rsplit_once('/').map_or("", |(dir, _)| dir).to_string();
+                if !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
+                included.push(file);
+            }
+            if dirs.len() > 1 {
+                bad.push(format!("{}: {namespace} steps span directories", s.path));
+            }
+            for dir in dirs {
+                homes.push((dir, home.clone()));
+            }
+        }
+    }
+    for file in files {
+        let n = included.iter().filter(|i| *i == file).count();
+        if n != 1 {
+            bad.push(format!("{file} is the step of {n} declarations"));
+        }
+    }
+    homes.sort();
+    for shared in homes.chunk_by(|a, b| a.0 == b.0).filter(|c| c.len() > 1) {
+        let names: Vec<&str> = shared.iter().map(|(_, n)| n.as_str()).collect();
+        bad.push(format!(
+            "{} holds steps of {}",
+            shared[0].0,
+            names.join(", ")
+        ));
+    }
+    bad
+}
+
+/// The directories, from the repo root with a closing `/`, whose migrations wrangler applies to
+/// a Worker's D1 databases, as the crate `name`'s `wrangler.toml` names them.
+fn d1_migrations(name: &str, wrangler: &str) -> Vec<String> {
+    let wrangler: toml::Table = wrangler.parse().unwrap();
+    let dbs = wrangler.get("d1_databases").and_then(|d| d.as_array());
+    dbs.into_iter()
+        .flatten()
+        .map(|db| {
+            // wrangler's own default when a database names no directory.
+            let dir = db.get("migrations_dir").and_then(|d| d.as_str());
+            let dir = dir.unwrap_or("migrations");
+            let dir = dir.trim_start_matches("./").trim_end_matches('/');
+            format!("crates/{name}/{dir}/")
+        })
+        .collect()
+}
+
+fn migration_files(dir: &Path, out: &mut Vec<String>) {
+    for e in fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            migration_files(&p, out);
+        } else if p.extension().is_some_and(|x| x == "sql") {
+            let rel = p.strip_prefix(root()).unwrap();
+            let rel: Vec<_> = rel.iter().map(|c| c.to_string_lossy()).collect();
+            out.push(rel.join("/"));
+        }
+    }
+}
+
+#[test]
+fn every_migration_file_is_a_declared_step() {
+    let mut files = Vec::new();
+    let mut d1 = Vec::new();
+    for (name, dir) in crate_dirs() {
+        if dir.join("migrations").is_dir() {
+            migration_files(&dir.join("migrations"), &mut files);
+        }
+        // A Worker's D1 migrations are applied by wrangler, not declared as steps.
+        let Ok(text) = fs::read_to_string(dir.join("wrangler.toml")) else {
+            continue;
+        };
+        d1.extend(d1_migrations(&name, &text));
+    }
+    assert_eq!(
+        d1,
+        ["crates/brain-usage/migrations/"],
+        "a Worker's D1 migrations moved; this list is all the rule leaves out"
+    );
+    assert_eq!(
+        d1_migrations(
+            "w",
+            "[[d1_databases]]\nmigrations_dir = \"./d1/\"\n[[d1_databases]]\nbinding = \"B\""
+        ),
+        ["crates/w/d1/", "crates/w/migrations/"]
+    );
+    assert_eq!(d1_migrations("w", "name = \"w\""), Vec::<String>::new());
+    files.retain(|f| !d1.iter().any(|d| f.starts_with(d)));
+    assert!(!files.is_empty(), "no migration files found");
+    let sources = repo_sources();
+    assert_eq!(
+        undeclared_migrations(&sources, &files),
+        Vec::<String>::new()
+    );
+
+    let stray = "crates/brain-hours/migrations/brain_hours/0002_stray.sql".to_string();
+    let mut planted = files.clone();
+    planted.push(stray.clone());
+    assert_eq!(
+        undeclared_migrations(&sources, &planted),
+        [format!("{stray} is the step of 0 declarations")]
+    );
+
+    let declared = |path: &str, steps: &str| {
+        src(
+            "brain-x",
+            path,
+            &format!(
+                "const M: &db::Migrations = &db::Migrations {{ namespace: \"x\", steps: &[{steps}] }};"
+            ),
+        )
+    };
+    let dotted = declared(
+        "crates/brain-x/src/a.rs",
+        "(\"0001_a\", include_str!(\"./../migrations/x/0001_a.sql\"))",
+    );
+    assert_eq!(
+        undeclared_migrations(
+            &[dotted],
+            &["crates/brain-x/migrations/x/0001_a.sql".into()]
+        ),
+        Vec::<String>::new()
+    );
+
+    let mut more = repo_sources();
+    more.push(declared(
+        "crates/brain-hours/src/twice.rs",
+        "(\"0001_hours_truth\", include_str!(\"../migrations/brain_hours/0001_hours_truth.sql\"))",
+    ));
+    more.push(declared(
+        "crates/brain-x/src/backwards.rs",
+        "(\"0002_b\", include_str!(\"../migrations/back/0002_b.sql\")), \
+         (\"0001_a\", include_str!(\"../migrations/back/0001_a.sql\"))",
+    ));
+    more.push(declared(
+        "crates/brain-x/src/split.rs",
+        "(\"0001_a\", include_str!(\"../migrations/one/0001_a.sql\")), \
+         (\"0002_b\", include_str!(\"../migrations/two/0002_b.sql\"))",
+    ));
+    more.push(declared(
+        "crates/brain-x/src/again.rs",
+        "(\"0003_c\", include_str!(\"../migrations/one/0003_c.sql\"))",
+    ));
+    more.push(src(
+        "brain-hours",
+        "crates/brain-hours/src/old.rs",
+        "pub const LEGACY_HOURS_MIGRATIONS: &db::Migrations = &db::Migrations { namespace: \"hours\", \
+         steps: &[(\"0000_old\", include_str!(\"../migrations/brain_hours/0000_old.sql\"))] };",
+    ));
+    assert_eq!(
+        undeclared_migrations(&more, &files),
+        [
+            "crates/brain-x/src/backwards.rs: x steps do not ascend",
+            "crates/brain-x/src/split.rs: x steps span directories",
+            "crates/brain-hours/migrations/brain_hours/0001_hours_truth.sql is the step of 2 \
+             declarations",
+            "crates/brain-hours/migrations/brain_hours holds steps of hours \
+             (crates/brain-hours/src/store.rs), legacy hours (crates/brain-hours/src/old.rs), \
+             x (crates/brain-hours/src/twice.rs)",
+            "crates/brain-x/migrations/one holds steps of x (crates/brain-x/src/again.rs), \
+             x (crates/brain-x/src/split.rs)",
+        ]
+    );
+}
+
+/// Every declared step `RELEASED`, or `LEGACY_RELEASED` for a `LEGACY_` constant, does not
+/// hold: at a tag, a step that ships unpinned.
+fn unreleased_steps(sources: &[Source]) -> Vec<String> {
+    let mut bad = Vec::new();
+    for s in sources {
+        for Declared {
+            legacy,
+            namespace,
+            steps,
+        } in declared_migrations(&s.text)
+        {
+            let (list, pins) = if legacy {
+                ("LEGACY_RELEASED", LEGACY_RELEASED)
+            } else {
+                ("RELEASED", RELEASED)
+            };
+            let released = pins
+                .iter()
+                .find(|(n, _)| *n == namespace)
+                .map_or(&[][..], |(_, ids)| *ids);
+            for (id, _) in steps {
+                if !released.contains(&id.as_str()) {
+                    bad.push(format!("{namespace}: {id} ships and is not in {list}"));
+                }
+            }
+        }
+    }
+    bad
+}
+
+/// Run by the release workflow on its tag, where every step ships; between releases a merged
+/// step waits for the next version's `RELEASED`. `the_release_checks_every_shipped_step` keeps
+/// the workflow running it by this name.
+#[test]
+#[ignore = "run by the release workflow on its tag"]
+fn every_shipped_step_is_released() {
+    assert_eq!(unreleased_steps(&repo_sources()), Vec::<String>::new());
+}
+
+#[test]
+fn the_shipped_scan_catches_a_step_not_released() {
+    let text = "const LEGACY_HOURS_MIGRATIONS: &db::Migrations = &db::Migrations {\n \
+                namespace: \"hours\", steps: &[\
+                (\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\")), \
+                (\"0002_more\", include_str!(\"../migrations/0002_more.sql\"))] };\n\
+                Migrations {\n namespace: \"hours\", steps: &[\
+                (\"0001_hours_truth\", include_str!(\"../migrations/0001_hours_truth.sql\"))] };\n\
+                Migrations {\n namespace: \"new\", steps: &[\
+                (\"0001_new\", include_str!(\"../migrations/0001_new.sql\"))] };";
+    let found = unreleased_steps(&[src("a", "crates/a/src/a.rs", text)]);
+    assert_eq!(
+        found,
+        [
+            "hours: 0002_more ships and is not in LEGACY_RELEASED",
+            "hours: 0001_hours_truth ships and is not in RELEASED",
+            "new: 0001_new ships and is not in RELEASED"
+        ]
+    );
+}
+
+#[test]
+fn the_migration_scan_catches_a_renamed_moved_or_mismatched_step() {
+    let hours = |legacy: &str, active: &str| {
+        let text = format!(
+            "pub const LEGACY_HOURS_MIGRATIONS: &db::Migrations = &db::Migrations {{\n    \
+             namespace: \"hours\",\n    steps: &[{legacy}],\n}};\n\n\
+             pub const BRAIN_HOURS_MIGRATIONS: &db::Migrations = &db::Migrations {{\n    \
+             namespace: \"hours\",\n    steps: &[{active}],\n}};"
+        );
+        let mut all: Vec<Source> = repo_sources()
+            .into_iter()
+            .filter(|s| !s.text.contains("namespace: \"hours\""))
+            .collect();
+        all.push(src("brain-hours", "crates/brain-hours/src/store.rs", &text));
+        released_migrations(&all)
+    };
+    let released = "(\n \"0001_hours\",\n include_str!(\"../migrations/0001_hours.sql\"),\n )";
+    let truth =
+        "(\"0001_hours_truth\", include_str!(\"../migrations/brain_hours/0001_hours_truth.sql\"))";
+    let grown = format!(
+        "{truth}, (\"0002_more\", include_str!(\"../migrations/brain_hours/0002_more.sql\"))"
+    );
+    assert_eq!(hours(released, &grown), Vec::<String>::new());
+    assert_eq!(hours(released, truth), Vec::<String>::new());
+    let kept = |steps: &str| format!("legacy hours: {steps} does not keep [\"0001_hours\"]");
+    for (wrong, errors) in [
+        (
+            "(\"0001_clients\", include_str!(\"../migrations/0001_clients.sql\"))",
+            vec![kept("[\"0001_clients\"]")],
+        ),
+        (
+            "(\"0001_hours\", include_str!(\"../migrations/0001_other.sql\"))",
+            vec![
+                "crates/brain-hours/src/store.rs: step 0001_hours includes ../migrations/0001_other.sql"
+                    .to_string(),
+            ],
+        ),
+        (
+            "(\"0000_first\", include_str!(\"../migrations/0000_first.sql\")), \
+             (\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\"))",
+            vec![kept("[\"0000_first\", \"0001_hours\"]")],
+        ),
+        (
+            "(\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\")), \
+             (\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\"))",
+            vec![
+                "crates/brain-hours/src/store.rs: step 0001_hours is listed twice".to_string(),
+                kept("[\"0001_hours\", \"0001_hours\"]"),
+            ],
+        ),
+        (
+            "(\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\")), \
+             (\"0002_more\", include_str!(\"../migrations/0002_more.sql\"))",
+            vec![kept("[\"0001_hours\", \"0002_more\"]")],
+        ),
+    ] {
+        assert_eq!(hours(wrong, truth), errors, "{wrong}");
+    }
+    let moved =
+        "(\"0001_hours_truth\", include_str!(\"../migrations/brain_hours/0001_other.sql\"))";
+    assert_eq!(hours(released, moved).len(), 1);
+
+    // A frozen copy and the namespace it became are declared side by side, and each is held to
+    // its own release.
+    let mut all = repo_sources();
+    assert_eq!(released_migrations(&all), Vec::<String>::new());
+    let sessions = all
+        .iter_mut()
+        .find(|s| s.path == "crates/brain-index/src/sessions.rs")
+        .unwrap();
+    sessions.text = sessions.text.replace("0002_typed", "0002_kind");
+    assert_eq!(
+        released_migrations(&all),
+        [
+            "legacy sessions: [\"0001_sessions\", \"0002_kind\"] does not keep [\"0001_sessions\", \"0002_typed\"]"
+        ]
+    );
+    // Only its name sets a frozen copy apart: under another, its namespace is declared twice and
+    // the frozen one not at all.
+    for (path, name, namespace) in [
+        ("crates/brain-index/src/activity.rs", "ACTIVITY", "activity"),
+        ("crates/brain-index/src/sessions.rs", "SESSIONS", "sessions"),
+        ("crates/brain-hours/src/store.rs", "HOURS", "hours"),
+        ("crates/brain-reflex/src/store.rs", "VERDICTS", "verdicts"),
+    ] {
+        let mut all = repo_sources();
+        let file = all.iter_mut().find(|s| s.path == path).unwrap();
+        file.text = file
+            .text
+            .replace(&format!("const LEGACY_{name}_"), &format!("const {name}_"));
+        assert_eq!(
+            released_migrations(&all),
+            [
+                format!("{namespace}: declared 2 times"),
+                format!("legacy {namespace}: declared 0 times")
+            ]
+        );
+    }
+    let twice = [
+        src(
+            "a",
+            "crates/a/src/a.rs",
+            "Migrations {\n namespace: \"sessions_cache\", steps: &[] };",
+        ),
+        src(
+            "b",
+            "crates/b/src/b.rs",
+            "Migrations {\n namespace: \"sessions_cache\", steps: &[] };",
+        ),
+    ];
+    assert!(
+        released_migrations(&twice)
+            .iter()
+            .any(|f| f == "sessions_cache: declared 2 times")
+    );
 }

@@ -43,12 +43,12 @@ fn line_parse_shapes() {
     let plain = "Ana 09:14 wants the Acme invoice out today";
     assert_eq!(of(plain), one("07 09:14", plain));
     assert_eq!(
-        of("From the chief, Ana 09:14: ship Bolt first. Then the rest."),
-        one("07 09:14", "From the chief, Ana 09:14: ship Bolt first.")
+        of("From the manager, Ana 09:14: ship Bolt first. Then the rest."),
+        one("07 09:14", "From the manager, Ana 09:14: ship Bolt first.")
     );
     assert_eq!(
-        of("Ana 09:14, at the desk: go\nNot this line."),
-        one("07 09:14", "Ana 09:14, at the desk: go")
+        of("Ana 09:14, at the office: go\nNot this line."),
+        one("07 09:14", "Ana 09:14, at the office: go")
     );
     assert_eq!(
         of("Before; Ana's 09:14 ask is explicit; the rest waits"),
@@ -58,11 +58,11 @@ fn line_parse_shapes() {
         of("Ana’s 09:14 ask stands"),
         one("07 09:14", "Ana’s 09:14 ask stands")
     );
-    let via = "Ana 09:14 (via the desk): every review hangs on v1.2 of acme.example.test";
+    let via = "Ana 09:14 (via the office): every review hangs on v1.2 of acme.example.test";
     assert_eq!(of(via), one("07 09:14", via));
     assert_eq!(
-        of("Old news. Acme goes first (chief, on Ana 09:14). Later things."),
-        one("07 09:14", "Acme goes first (chief, on Ana 09:14).")
+        of("Old news. Acme goes first (manager, on Ana 09:14). Later things."),
+        one("07 09:14", "Acme goes first (manager, on Ana 09:14).")
     );
     assert_eq!(
         of("Ana 09:14: Acme first. Ana 09:20: then Bolt."),
@@ -298,7 +298,6 @@ fn client(id: &str, name: &str) -> DirectoryClient {
         id: id.into(),
         name: name.into(),
         active: true,
-        no_ai: false,
         domains: Vec::new(),
         contacts: Vec::new(),
     }
@@ -504,15 +503,14 @@ fn a_line_decides_before_the_repository() {
 }
 
 #[test]
-fn line_text_never_reaches_hours_db() {
-    let dir = TempDir::new().unwrap();
+fn line_text_never_reaches_brain_db() {
+    let dir = crate::data();
     let h = Hours::open_in(dir.path(), tz()).unwrap();
     h.set_switch(Switch::On).unwrap();
     h.client_add(&Client {
         id: "a".into(),
         name: "Acme".into(),
         active: true,
-        no_ai: false,
     })
     .unwrap();
     let canary = "plover-quartz-seven";

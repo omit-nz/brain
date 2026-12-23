@@ -98,7 +98,7 @@ INSERT INTO history VALUES(1,'01938a2f-0d11-7b02-8e45-1f3c2a9b6d40','2026-11-01T
 INSERT INTO history VALUES(2,'01938a2f-0d11-7b02-8e45-1f3c2a9b6d40','2026-11-20T08:00:02Z','told',NULL,NULL,NULL,NULL,NULL,'command');
 INSERT INTO history VALUES(3,'01938a2f-6b2c-7d11-a9e8-3c4d5e6f7a8b','2026-11-09T07:00:00Z','moved','4b8e2f6a0c4e8b2f6a0c4e8b2f6a0c4e8b2f6a0c4e8b2f6a0c4e8b2f6a0c4e8b','7f3e9a1c5b2d8e4f6a0c3b7d1e9f5a2c8b4d0e6f3a9c7b5d1e8f2a4c6b0d9e3f',NULL,88,1762000000000000000,'pass');
 INSERT INTO history VALUES(4,'01938a2f-6b2c-7d11-a9e8-3c4d5e6f7a8b','2026-11-10T07:00:00Z','gone','7f3e9a1c5b2d8e4f6a0c3b7d1e9f5a2c8b4d0e6f3a9c7b5d1e8f2a4c6b0d9e3f',NULL,NULL,NULL,NULL,'pass');
-INSERT INTO confirmed_words VALUES('01938a2f-0d11-7b02-8e45-1f3c2a9b6d40','Pricing','We charge a fixed fee per project, half up front.');
+INSERT INTO confirmed_words VALUES('01938a2f-0d11-7b02-8e45-1f3c2a9b6d40','Pricing','Glaze orders are collected on Fridays.');
 INSERT INTO supersessions VALUES(1,'01938a2f-3a90-7c4e-b1d2-7e8f9a0b1c2d','01938a2f-0d11-7b02-8e45-1f3c2a9b6d40','corrects','command','accepted','2026-11-21T09:00:00Z');
 INSERT INTO supersessions VALUES(2,'01938a2f-6b2c-7d11-a9e8-3c4d5e6f7a8b','01938a2f-0d11-7b02-8e45-1f3c2a9b6d40','supersedes','proposal','proposed','2026-11-22T09:00:00Z');
 INSERT INTO supersessions VALUES(3,'01938a2f-3a90-7c4e-b1d2-7e8f9a0b1c2d','01938a2f-6b2c-7d11-a9e8-3c4d5e6f7a8b','copy_of','proposal','refused','2026-11-23T09:00:00Z');

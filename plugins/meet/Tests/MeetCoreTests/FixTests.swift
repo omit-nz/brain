@@ -90,7 +90,7 @@ private final class Counter: @unchecked Sendable {
     track.write(buffer(1), hostTime: AVAudioTime.hostTime(forSeconds: 10 + 179))
     track.close()
     // The process died, so there is no `ended`.
-    try Session(started: Date(), consentAt: Date(), me: "robin", with: [], notes: folders.env.notes.path).save(folder)
+    try Session(started: Date(), consentAt: Date(), me: "riley", with: [], notes: folders.env.notes.path).save(folder)
     let finisher = Engines(transcriber: Nothing(), diariser: Nothing(), timeZone: .current)
     #expect(await retry(env: folders.env, terminal: FakeTerminal(), finisher: finisher) == 0)
     let name = try #require(try FileManager.default.contentsOfDirectory(atPath: folders.env.notes.path).first)
@@ -111,7 +111,7 @@ private struct Nothing: Transcriber, Diariser {
     track.write(buffer(1), hostTime: AVAudioTime.hostTime(forSeconds: 10))
     track.close()
     let note = try await Engines(transcriber: Nothing(), diariser: Nothing()).finish(
-        folder, Session(started: Date(), consentAt: Date(), me: "robin", with: [], notes: folders.env.notes.path))
+        folder, Session(started: Date(), consentAt: Date(), me: "riley", with: [], notes: folders.env.notes.path))
     #expect(try String(contentsOf: note, encoding: .utf8).contains("Nothing was heard."))
 }
 
@@ -152,4 +152,30 @@ private struct Nothing: Transcriber, Diariser {
     #expect(folders.sessions == ["broken"])
     expire(in: folders.env.work, now: Date() + 8 * 86400)
     #expect(folders.sessions.isEmpty)
+}
+
+/// Voice processing hands the microphone over as nine channels with the voice on the first.
+@Test func aVoiceProcessedMicrophoneIsHeardOnItsFirstChannel() {
+    let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_Unknown | 9)!
+    let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, interleaved: false, channelLayout: layout)
+    let multi = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000)!
+    multi.frameLength = 48_000
+    for channel in 1..<9 { memset(multi.floatChannelData![channel], 0, Int(multi.frameLength) * MemoryLayout<Float>.size) }
+    for i in 0..<Int(multi.frameLength) { multi.floatChannelData![0][i] = 0.5 }
+    let peaks = Peaks()
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("track-\(UUID().uuidString).caf")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let track = try? TrackWriter(url, side: .you, zero: 0, events: { peaks.note($0) })
+    track?.write(multi, hostTime: AVAudioTime.hostTime(forSeconds: 1))
+    track?.close()
+    #expect(peaks.top > 0.4)
+}
+
+private final class Peaks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var peak: Float = 0
+    func note(_ event: CaptureEvent) {
+        if case .level(_, let value) = event { lock.withLock { peak = max(peak, value) } }
+    }
+    var top: Float { lock.withLock { peak } }
 }

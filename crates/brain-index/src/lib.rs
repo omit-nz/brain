@@ -4,14 +4,26 @@
 //! (counts and gaps) and what was said in past sessions.
 
 pub mod activity;
+mod caller_view;
+pub mod callers;
+pub mod copies;
+pub mod coreml;
 pub mod db;
 pub mod embed;
 pub mod files;
+pub mod floors;
+pub mod fold;
 pub mod identity;
+pub mod infer;
 mod links;
+mod matrix;
 pub mod people;
+pub mod profiles;
 mod recent;
 mod reindex;
+pub mod rerank;
+mod resolve;
+pub mod scrub;
 mod search;
 pub mod sessions;
 mod sharing;
@@ -29,6 +41,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 pub use embed::{Embedded, HashEmbedder, TokenCount};
 pub use reindex::Reindexed;
+pub use resolve::{CORRECTION_LABEL, Unresolved};
 pub use search::{Found, Hit, Query, RERANK_FLOOR, Scope, Scores, answers, is_gap};
 pub use sharing::NOTHING_SHARED;
 
@@ -55,42 +68,94 @@ impl std::error::Error for OtherVault {}
 
 pub struct Index {
     conn: Connection,
+    /// What `visible_notes` hides: nothing until a door calls `as_caller`.
+    hidden: caller_view::Shared,
+    /// Whether floors count at all: `brain_note::floor::floors_enabled` at open. Off, every path is
+    /// the open floor and nothing is recorded.
+    floors: bool,
+    /// The data folder, whose copies a pass scrubs of what it forgets.
+    data: PathBuf,
+}
+
+/// The views every reader selects from, made again when the gate changes.
+fn views(conn: &Connection, floors: bool) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "DROP VIEW IF EXISTS temp.shared_notes;
+         DROP VIEW IF EXISTS temp.known;
+         DROP VIEW IF EXISTS temp.visible_notes;",
+    )?;
+    conn.execute_batch(caller_view::view(floors))?;
+    conn.execute_batch(
+        "CREATE TEMP VIEW known AS
+         SELECT n.*, COALESCE(s.owner, n.owner) AS told_owner, s.review AS told_review,
+                s.confirmed,
+                s.confirmed_hash, s.kept, s.status, s.status_at, s.first_seen, s.changed,
+                s.changed_file_ns, s.said AS told_said, s.birth_ns
+         FROM visible_notes n JOIN store.notes s ON s.id = n.note",
+    )?;
+    conn.execute_batch(&sharing::view(floors))
 }
 
 impl Index {
-    /// The index and the store in the data folder `data`. Neither is made here: until both exist
-    /// the answer is `Updating`.
+    /// The index and the store in the data folder `data`. Neither is made here: until a writer
+    /// has made the store here and a pass has filled the index, the answer is `Updating`.
     pub fn open(data: &Path) -> anyhow::Result<Index> {
-        let conn = db::open_existing(
-            &data.join(files::INDEX),
+        if !data.join(files::BRAIN_MADE).exists() {
+            return Err(store::Updating.into());
+        }
+        let conn = db::open_current(
+            &data.join(files::CACHE),
             db::INDEX_MIGRATIONS,
             db::Durability::Normal,
-        )?
-        .ok_or(store::Updating)?;
+            Duration::from_millis(db::BUSY_MS),
+        )?;
+        if !index_ready(&conn)? {
+            return Err(store::Updating.into());
+        }
         Index::with_store(conn, data)
     }
 
     /// A new index beside the store, built under a temporary name that the upgrade renames into
     /// place once a pass has filled it; a leftover from a cut run is started again.
     pub fn building(data: &Path) -> anyhow::Result<Index> {
-        let built = data.join(files::building(files::INDEX));
+        Index::building_with(data, &[])
+    }
+
+    /// `building`, with the namespaces `extra` that share the index's file made first.
+    pub(crate) fn building_with(data: &Path, extra: &[&db::Migrations]) -> anyhow::Result<Index> {
+        let built = data.join(files::building(files::CACHE));
         db::clear(&built)?;
+        for migrations in extra {
+            drop(db::open(&built, migrations, db::Durability::Normal)?);
+        }
         let conn = db::open(&built, db::INDEX_MIGRATIONS, db::Durability::Normal)?;
         Index::with_store(conn, data)
     }
 
     fn with_store(conn: Connection, data: &Path) -> anyhow::Result<Index> {
-        db::attach(&conn, &data.join(files::STORE), "store", store::MIGRATIONS)?;
-        conn.execute_batch(
-            "CREATE TEMP VIEW known AS
-             SELECT n.*, COALESCE(s.owner, n.owner) AS told_owner, s.review AS told_review,
-                    s.confirmed,
-                    s.confirmed_hash, s.kept, s.status, s.status_at, s.first_seen, s.changed,
-                    s.changed_file_ns, s.said AS told_said, s.birth_ns
-             FROM main.notes n JOIN store.notes s ON s.id = n.note",
-        )?;
+        db::attach(&conn, &data.join(files::BRAIN), "store", store::MIGRATIONS)?;
+        let hidden = caller_view::Shared::default();
+        caller_view::attach(&conn, &hidden)?;
         sharing::attach(&conn)?;
-        Ok(Index { conn })
+        let floors = brain_note::floor::floors_enabled();
+        views(&conn, floors)?;
+        let index = Index {
+            conn,
+            hidden,
+            floors,
+            data: data.to_path_buf(),
+        };
+        index.load_floored()?;
+        Ok(index)
+    }
+
+    /// Floors on or off whatever the build and the environment say, for tests in a debug build.
+    #[cfg(debug_assertions)]
+    pub fn with_floors(mut self, on: bool) -> anyhow::Result<Index> {
+        self.floors = on;
+        views(&self.conn, on)?;
+        self.load_floored()?;
+        Ok(self)
     }
 
     /// The notices `door` has not said, each with its kind.
@@ -192,7 +257,7 @@ impl Index {
     pub fn note_count(&self) -> anyhow::Result<usize> {
         let n: i64 = self
             .conn
-            .query_row("SELECT count(*) FROM notes", [], |r| r.get(0))?;
+            .query_row("SELECT count(*) FROM visible_notes", [], |r| r.get(0))?;
         Ok(n as usize)
     }
 
@@ -234,6 +299,7 @@ impl Index {
             skipped,
             withheld,
             behind_rules: rules.is_some_and(|rules| rules != brain_note::RULES.to_string()),
+            search_indexes_built: store::due_indexes_present(&self.conn, "store")?,
         })
     }
 
@@ -252,10 +318,10 @@ impl Index {
     /// The indexed note `target` names, by id or by vault path; only notes the index holds,
     /// never another file in the vault.
     pub fn lookup(&self, target: &str) -> anyhow::Result<Option<Noted>> {
-        let by = if uuid::Uuid::parse_str(target).is_ok() {
-            "note"
-        } else {
-            "path"
+        // An id as the index writes it, however it was typed.
+        let (by, target) = match uuid::Uuid::parse_str(target) {
+            Ok(id) => ("note", id.to_string()),
+            Err(_) => ("path", target.to_string()),
         };
         Ok(self
             .conn
@@ -294,11 +360,7 @@ impl Index {
 
     /// `owner`'s kept notes whose review falls on or before `by`, oldest review first.
     pub fn due(&self, owner: &str, by: jiff::civil::Date) -> anyhow::Result<Vec<Due>> {
-        let mut st = self.conn.prepare(
-            "SELECT note, path, title, told_review, kind FROM known
-             WHERE place = 'kept' AND told_owner = ?1 AND told_review <= ?2
-             ORDER BY told_review, path",
-        )?;
+        let mut st = self.conn.prepare_cached(DUE_SQL)?;
         let rows = st.query_map([owner, &by.to_string()], |r| {
             Ok((
                 record_id(r, 0)?,
@@ -385,30 +447,41 @@ impl Index {
         since: jiff::civil::Date,
         today: jiff::civil::Date,
     ) -> anyhow::Result<Vec<Written>> {
-        let mut st = self.conn.prepare(
-            "SELECT note, path, title, told_said FROM known
-             WHERE place = 'kept' AND told_owner = ?1 AND told_said IS NOT NULL",
-        )?;
-        let rows = st.query_map([owner], |r| {
-            Ok((
-                record_id(r, 0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-            ))
-        })?;
+        if since > today {
+            return Ok(Vec::new());
+        }
+        // The candidates start with the day a note was written when that is not in the future, so
+        // a string below `since` is below it; a year below 0 does not sort as a string, so it reads
+        // every dated note.
+        let (mut st, bound) = if since.year() >= 0 {
+            (
+                self.conn.prepare_cached(WRITTEN_SINCE_SQL)?,
+                Some(since.to_string()),
+            )
+        } else {
+            (self.conn.prepare_cached(WRITTEN_SINCE_ALL_SQL)?, None)
+        };
+        let params: &[&dyn rusqlite::ToSql] = match &bound {
+            Some(bound) => &[&owner, bound],
+            None => &[&owner],
+        };
+        let mut rows = st.query(params)?;
         let mut out = Vec::new();
-        for row in rows {
-            let (note, path, title, said) = row?;
-            let Some(said) = recent::said(Some(&said), today).filter(|d| *d >= since) else {
+        while let Some(r) = rows.next()? {
+            let Some(said) =
+                recent::said(Some(r.get_ref(3)?.as_str()?), today).filter(|d| *d >= since)
+            else {
                 continue;
             };
             out.push(Written {
-                note,
-                path,
-                title,
+                note: record_id(r, 0)?,
+                path: r.get(1)?,
+                title: r.get(2)?,
                 said,
             });
+        }
+        if out.is_empty() {
+            return Ok(out);
         }
         let named = self.named("notes", today)?;
         let overtaken = recent::overtakers(&named);
@@ -417,6 +490,16 @@ impl Index {
         Ok(out)
     }
 }
+
+const DUE_SQL: &str = "SELECT note, path, title, told_review, kind FROM known
+     WHERE place = 'kept' AND told_owner = ?1 AND told_review <= ?2
+     ORDER BY told_review, path";
+
+const WRITTEN_SINCE_SQL: &str = "SELECT note, path, title, told_said FROM known
+     WHERE place = 'kept' AND told_owner = ?1 AND told_said >= ?2";
+
+const WRITTEN_SINCE_ALL_SQL: &str = "SELECT note, path, title, told_said FROM known
+     WHERE place = 'kept' AND told_owner = ?1 AND told_said IS NOT NULL";
 
 /// A kept note as it is shown to the person, room posts apart: its body is the indexed one, never
 /// read again.
@@ -467,6 +550,21 @@ pub(crate) fn record_id(r: &rusqlite::Row, i: usize) -> rusqlite::Result<uuid::U
     })
 }
 
+/// Whether a pass has filled the index in `conn`'s main database: only then is it answered from.
+pub(crate) fn index_ready(conn: &Connection) -> rusqlite::Result<bool> {
+    if !db::has_table(conn, "meta")? {
+        return Ok(false);
+    }
+    let ready: Option<String> = conn
+        .query_row(
+            "SELECT value FROM main.meta WHERE key = 'index_ready'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(ready.as_deref() == Some("1"))
+}
+
 /// What the index holds, for `brain status`.
 #[derive(Debug)]
 pub struct Stats {
@@ -480,4 +578,80 @@ pub struct Stats {
     pub withheld: Vec<String>,
     /// Another brain's reading rules built the index, and no pass has read it since.
     pub behind_rules: bool,
+    /// The store has the indexes `due` and `written_since` search by; a writer's start builds them.
+    pub search_indexes_built: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use brain_note::Vault;
+    use brain_platform::clock::{Clock, SystemClock};
+    use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
+
+    use super::{DUE_SQL, Index, WRITTEN_SINCE_SQL, upgrade};
+
+    fn plan(idx: &Index, sql: &str) -> String {
+        let mut st = idx
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        st.query_map(rusqlite::params!["riley", "2026-12-12"], |r| {
+            r.get::<_, String>(3)
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect::<Vec<_>>()
+        .join("\n")
+    }
+
+    #[test]
+    fn due_and_written_since_search_the_stores_partial_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, data) = (dir.path().join("vault"), dir.path().join("data"));
+        create_dir_private(&vault).unwrap();
+        create_dir_private(&data).unwrap();
+        let text = b"---\nowner: riley\nreview: 2026-01-01\ndate: 2026-01-01\n---\nbody\n";
+        write_atomic(&vault, "a.md".as_ref(), text, Privacy::Private).unwrap();
+        let v = Vault::open(&vault).unwrap();
+        upgrade::ready(&data, &v, SystemClock.now()).unwrap();
+        let mut idx = Index::open(&data).unwrap();
+        idx.reindex(&v, SystemClock.now()).unwrap();
+        let (due, written) = (plan(&idx, DUE_SQL), plan(&idx, WRITTEN_SINCE_SQL));
+        assert!(due.contains("USING INDEX notes_review"), "{due}");
+        assert!(written.contains("USING INDEX notes_said"), "{written}");
+        for plan in [&due, &written] {
+            assert!(!plan.contains("SCAN s"), "{plan}");
+        }
+    }
+
+    fn view_sql(idx: &Index, name: &str) -> String {
+        idx.conn
+            .query_row(
+                "SELECT sql FROM sqlite_temp_master WHERE name = ?1",
+                [name],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn with_floors_off_no_reader_runs_a_callback_per_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, data) = (dir.path().join("vault"), dir.path().join("data"));
+        create_dir_private(&vault).unwrap();
+        create_dir_private(&data).unwrap();
+        upgrade::ready(&data, &Vault::open(&vault).unwrap(), SystemClock.now()).unwrap();
+        let off = Index::open(&data).unwrap();
+        for view in ["visible_notes", "known", "shared_notes"] {
+            let sql = view_sql(&off, view);
+            assert!(!sql.contains("hidden("), "{view}: {sql}");
+            assert!(!sql.contains("floored("), "{view}: {sql}");
+        }
+        #[cfg(debug_assertions)]
+        {
+            let on = off.with_floors(true).unwrap();
+            assert!(view_sql(&on, "visible_notes").contains("hidden("));
+            assert!(view_sql(&on, "shared_notes").contains("floored("));
+        }
+    }
 }

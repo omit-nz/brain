@@ -6,14 +6,18 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
 use brain::update;
 use brain_index::activity::Activity;
+use brain_index::coreml;
+use brain_index::infer::{InferHost, Limits};
+use brain_index::rerank::{self, LocalReranker, Reranker, Swappable, WordOverlap};
 use brain_index::store::{DOUBT, MOVED, Store, Updating};
 use brain_index::vaults::Doubted;
 use brain_index::{Index, Reindexed, Scores, embed};
@@ -22,14 +26,16 @@ use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{DirId, Lock, is_folder};
+use brain_platform::ipc;
 use brain_platform::process;
 use brain_report::Event;
 use ll_core::embed::EmbeddingProvider;
 use notify::event::ModifyKind;
 use notify::{EventKind, EventKindMask, RecursiveMode};
-use notify_debouncer_full::{DebounceEventResult, NoCache};
+use notify_debouncer_full::{DebounceEventResult, Debouncer, NoCache};
 
 use crate::config::Config;
+use crate::held_watch::Held;
 use crate::import::wait_at_gate;
 use crate::import::{self, Archive, Followed, Written};
 use crate::memory_trim::Trimmer;
@@ -37,7 +43,7 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
-use crate::{gaps, hours_bridge, hours_cmd, plugin, usage};
+use crate::{gaps, hours_bridge, hours_cmd, plugin, scheduled, slips, usage};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -48,6 +54,17 @@ const IDLE_PER_PASS: u32 = 50;
 /// When a pass failed, or missed a note it will call gone on the next, the next pass comes this
 /// soon.
 const RETRY: Duration = Duration::from_secs(6);
+/// How long the watcher holds an event, so what one save does in a burst (a temporary file, a
+/// rename) is one pass. It counts from the first event and never waits for quiet: a longer one
+/// only delays every save. What a pass catches halfway, the event of the next step puts right.
+const DEBOUNCE: Duration = Duration::from_millis(50);
+/// How long the watcher has to report a save a pass found first, before it is judged deaf. It
+/// holds a save for `DEBOUNCE`, so a shorter wait would judge one that hears.
+const JUDGED_AFTER: Duration = Duration::from_millis(200);
+const _: () = assert!(JUDGED_AFTER.as_millis() > DEBOUNCE.as_millis());
+/// After a pass first misses a note, or fails, the next one, which would call it gone and purge
+/// it, waits this long: a sync or an editor putting it back must not lose to another file's save.
+const MISSED_HOLD: Duration = Duration::from_secs(1);
 const EMBED_BATCH: usize = 32;
 const RECHECK_EVERY: Duration = Duration::from_secs(3600);
 const SEND_EVERY: Duration = Duration::from_secs(3600);
@@ -58,6 +75,8 @@ const REQUESTS_EVERY: Duration = Duration::from_secs(1);
 const BATCH_APART: Duration = Duration::from_secs(1);
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 const BRIDGE_EVERY: Duration = Duration::from_secs(3600);
+/// How often held room posts are looked at.
+const SCHEDULED_EVERY: Duration = Duration::from_secs(30);
 
 pub fn writer_lock(dirs: &Dirs) -> PathBuf {
     dirs.data.join(brain_index::files::WRITER_LOCK)
@@ -151,17 +170,14 @@ fn share_turn(
 
 /// Keeps what came of a request for the person to be told, with no window waiting any more.
 fn keep(dirs: &Dirs, outcome: anyhow::Result<&str>, now: jiff::Timestamp) {
-    let outcome = outcome.map_or_else(
-        |e| {
-            eprintln!("{}", terminal(&format!("share: {e:#}")));
-            share::failed(&e)
-        },
-        str::to_string,
-    );
+    let held = outcome
+        .as_ref()
+        .map_or_else(share::failed, |o| o.to_string());
     // One commit: a stop between the two would be told next serve as a window left unanswered.
-    let result = share::result(&outcome, now);
+    let result = share::result(&held, now);
     let kept = Store::open(&dirs.data).and_then(|s| s.set_metas(&share::closed(&result)));
-    if let Err(e) = kept {
+    // Kept before it is said, so whoever reads the line finds it.
+    for e in [kept.err(), outcome.err()].into_iter().flatten() {
         eprintln!("{}", terminal(&format!("share: {e:#}")));
     }
 }
@@ -292,8 +308,8 @@ fn answered(
 /// One batch of past sessions, and how long to wait for the next. Each failure is said once,
 /// and none stops anything else.
 fn read_sessions(dirs: &Dirs, clock: &dyn Clock, said: &mut HashSet<String>) -> Duration {
-    let passed = sessions::projects()
-        .and_then(|projects| sessions::pass(dirs, &projects, clock.now(), sessions::BATCH_BYTES));
+    let passed = sessions::sources()
+        .and_then(|sources| sessions::pass(dirs, &sources, clock.now(), sessions::BATCH_BYTES));
     let (news, failures, left) = match &passed {
         Ok(p) => (p.news(), p.failures().collect(), p.left),
         Err(e) => (None, vec![format!("{e:#}")], 0),
@@ -330,7 +346,22 @@ fn deaf_watch() -> bool {
 /// The index, for the holder of `writer.lock`: the store and the index are made, or upgraded from
 /// an older release's, before it opens.
 pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow::Result<Index> {
-    if let Some(u) = brain_index::upgrade::ready(&dirs.data, vault, now)? {
+    let namespace = |migrations, carry_on_rebuild| brain_index::upgrade::ExtraFold {
+        migrations,
+        carry_on_rebuild,
+        legacy: None,
+    };
+    let verdicts: &brain_index::upgrade::Carry = &brain_reflex::carry;
+    if let Some(u) = brain_index::upgrade::ready_with(
+        &dirs.data,
+        vault,
+        now,
+        &[namespace(brain_hours::BRAIN_HOURS_MIGRATIONS, None)],
+        &[namespace(
+            brain_reflex::CACHE_VERDICTS_MIGRATIONS,
+            Some(verdicts),
+        )],
+    )? {
         eprintln!(
             "brain upgraded its record of your notes: {} notes, {} ids kept, {} vectors kept",
             u.records, u.ids_kept, u.vectors_kept
@@ -339,12 +370,34 @@ pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow:
     Index::open(&dirs.data)
 }
 
+/// `Index::reindex`, held back while `missed` is recent. Events wait in the channel meanwhile.
+fn pass(
+    idx: &mut Index,
+    vault: &Vault,
+    clock: &dyn Clock,
+    missed: &mut Option<Instant>,
+) -> anyhow::Result<Reindexed> {
+    if let Some(at) = *missed {
+        let hold = test_ms("BRAIN_TEST_MISSED_HOLD_MS").unwrap_or(MISSED_HOLD);
+        std::thread::sleep(hold.saturating_sub(at.elapsed()));
+    }
+    let done = idx.reindex(vault, clock.now());
+    *missed = holds_the_next(&done).then(Instant::now);
+    done
+}
+
+/// A failed pass may have committed a first miss before it failed, so it holds as a miss does.
+fn holds_the_next(done: &anyhow::Result<Reindexed>) -> bool {
+    !done.as_ref().is_ok_and(|r| r.removed == 0)
+}
+
 /// One pass over the followed auto-memory, when one is followed and no other command holds the
 /// import ledger. The config is read each time, so following starts without a restart.
 fn follow_memory(
     dirs: &Dirs,
     idx: &mut Index,
     clock: &dyn Clock,
+    missed: &mut Option<Instant>,
 ) -> anyhow::Result<Option<Followed>> {
     let config = Config::load(dirs)?;
     let Some(followed) = &config.memory.projects else {
@@ -356,7 +409,7 @@ fn follow_memory(
     let vault = Vault::open(&config.vault)?;
     let w = Written::for_memory(&config.me, &vault);
     let done = import::sync(dirs, &vault, followed, &w, clock.today(), |vault| {
-        let r = idx.reindex(vault, clock.now())?;
+        let r = pass(idx, vault, clock, missed)?;
         forget(dirs, &r, clock.now());
         Ok(())
     })?;
@@ -422,12 +475,7 @@ pub fn purge(dirs: &Dirs, ids: impl Iterator<Item = String>) -> bool {
 /// Installs a newer signed release over the install this daemon runs from, through the same
 /// checks `brain update` makes, and returns its version. A failure leaves this version running; a
 /// brain run from anywhere but its install (a dev build) never replaces anything.
-fn update_self(
-    dirs: &Dirs,
-    store: &Path,
-    clock: &dyn Clock,
-    from_dir: Option<&Path>,
-) -> Option<String> {
+fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Option<String> {
     let current = update::install_dir(&dirs.bin);
     if !update::runs_from(&current) {
         eprintln!("update: this brain was not run from its install, so it never updates itself");
@@ -449,7 +497,7 @@ fn update_self(
     installed
         .map_err(|e| {
             eprintln!("{}", terminal(&format!("update failed: {e:#}")));
-            usage::count(store, clock.today(), Event::ErrorUpdate, None);
+            usage::count(&dirs.data, clock.today(), Event::ErrorUpdate, None);
         })
         .ok()
         .flatten()
@@ -462,7 +510,7 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
     if let Err(e) = plugin::refresh(dirs) {
         eprintln!(
             "{}",
-            terminal(&format!("the Claude Code plugin was not updated: {e:#}"))
+            terminal(&format!("an editor plugin was not updated: {e:#}"))
         );
     }
     // A `brain init` over another folder ends one service and starts the next on that vault.
@@ -517,22 +565,72 @@ fn serve(
         }
         std::thread::sleep(RETRY);
     }
-    let (vault, mut idx, provider, rx, mut watcher) = match start(dirs, &root, &**clock) {
+    // `tx` stays here, so the channel never closes: a watch that is missing or dead is a loop with
+    // no events, and the passes by the clock carry on.
+    let (tx, rx) = mpsc::channel();
+    let mut watch: Held<Debouncer<notify::RecommendedWatcher, NoCache>> = Held::new();
+    let (vault, mut idx, provider, reranker) = match start(dirs, &root, &**clock) {
         // Moved while this started: the wait above finds it.
         Err(_) if !root.is_dir() => return Ok(None),
         started => started?,
     };
-    let store = usage::store(dirs);
+    // Every session on this computer asks these two models, so none loads its own. Served until
+    // this returns, which is before the daemon lock is let go.
+    // One slot for the host and the rechecks, so both score on whatever scores best now.
+    // Kept from one recheck to the next, so each asks the cross-encoder only for what is new.
+    let scores = Arc::new(Mutex::new(Scores::default()));
+    let reranker = reranker.map(|(scorer, workers)| {
+        let held = Arc::clone(&scores);
+        let rebuild = Box::new(move || {
+            let first = build_reranker(workers)?;
+            forget_held(&held);
+            Ok(first)
+        });
+        (Arc::new(Swappable::new(scorer, rebuild)), workers)
+    });
+    let stop_core_ml = StopOnDrop::default();
+    let host = match (&provider, &reranker) {
+        (Some(embedder), Some((slot, workers))) => InferHost::start(
+            &dirs.data,
+            Arc::clone(embedder),
+            Arc::clone(slot) as Arc<dyn Reranker>,
+            *workers,
+            Limits::default(),
+        )
+        .inspect_err(|e| {
+            eprintln!(
+                "{}",
+                terminal(&format!("sessions load their own models: {e:#}"))
+            )
+        })
+        .ok()
+        .inspect(|host| {
+            start_core_ml(
+                dirs,
+                Arc::clone(slot),
+                host.interactive_rerank_waiting(),
+                Arc::clone(&stop_core_ml.0),
+                Arc::clone(&scores),
+            )
+        }),
+        _ => {
+            let _ = ipc::clear(&dirs.data);
+            None
+        }
+    };
     let mut passes = 0u64;
     let mut due = true;
+    // When the last pass missed a note or failed.
+    let mut missed = None;
     let mut embedding = false;
-    let mut rewatch = false;
+    let mut heard = false;
     let mut changed = false;
     let mut last_recheck: Option<Instant> = None;
     let mut rechecking: Option<JoinHandle<()>> = None;
     let recheck_every = test_ms("BRAIN_TEST_RECHECK_EVERY_MS").unwrap_or(RECHECK_EVERY);
-    // Kept from one recheck to the next, so each asks the cross-encoder only for what is new.
-    let scores = Arc::new(Mutex::new(Scores::default()));
+    let mut last_slips: Option<Instant> = None;
+    let mut slipping: Option<JoinHandle<()>> = None;
+    let slips_every = test_ms("BRAIN_TEST_SLIPS_EVERY_MS").unwrap_or(slips::EVERY);
     let mut last_send: Option<Instant> = None;
     let mut last_update: Option<Instant> = None;
     let mut last_follow: Option<Instant> = None;
@@ -541,6 +639,7 @@ fn serve(
     let mut trim_said = None;
     let mut hours = hours_cmd::Turn::default();
     let mut hours_said = None;
+    let send_every = test_ms("BRAIN_TEST_SEND_EVERY_MS").unwrap_or(SEND_EVERY);
     let bridge_every = test_ms("BRAIN_TEST_BRIDGE_EVERY_MS").unwrap_or(BRIDGE_EVERY);
     let mut last_bridge: Option<Instant> = None;
     let mut bridging: Option<JoinHandle<Option<String>>> = None;
@@ -548,6 +647,11 @@ fn serve(
     let mut mark_said = None;
     let mut next_sessions = Instant::now();
     let mut sessions_said = HashSet::new();
+    // Wall clock decides what is due; this is only how often to look, so a sleep makes a post
+    // late by at most one look once the machine wakes.
+    let scheduled_every = test_ms("BRAIN_TEST_SCHEDULED_EVERY_MS").unwrap_or(SCHEDULED_EVERY);
+    let mut next_scheduled = Instant::now();
+    let mut scheduled_said = None;
     let mut next = Instant::now();
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
@@ -563,6 +667,7 @@ fn serve(
     // A doubt may be left by an earlier daemon, so the first pass that goes through takes it back.
     let mut doubted = true;
     loop {
+        let mut events = Vec::new();
         // An unreadable config is a passing state, not another vault.
         if Config::load(dirs).is_ok_and(|c| c.vault != root) {
             eprintln!("the vault has changed; starting over on it");
@@ -578,8 +683,7 @@ fn serve(
             // Back from away: some systems report nothing of the return, and their watch went
             // with the folder.
             missing.clear();
-            let _ = watcher.unwatch(&vault.root);
-            rewatch = true;
+            watch.close();
             due = true;
             routine = false;
         }
@@ -590,12 +694,25 @@ fn serve(
         due |= request;
         routine &= !request;
         if due {
-            if rewatch && watcher.watch(&vault.root, RecursiveMode::Recursive).is_ok() {
-                rewatch = false;
-            }
+            // The watch first, then the pass: what was saved before is found by the pass, what
+            // comes after is heard by the watch.
+            // Not while the folder is away: there is nothing to watch, and nothing to say of it.
+            let mut opened = false;
+            let up = !away
+                && watch
+                    .ensure(|| {
+                        opened = true;
+                        open_watch(&vault.root, tx.clone())
+                    })
+                    .is_some();
+            let was_open = up && !opened;
+            let led_by_event = std::mem::take(&mut heard);
             let started = Instant::now();
+            if routine {
+                wait_at_gate("BRAIN_TEST_ROUTINE_GATE");
+            }
             // A folder that is away is sought above and waited for: there is nothing to pass over.
-            match (!away).then(|| idx.reindex(&vault, clock.now())) {
+            match (!away).then(|| pass(&mut idx, &vault, &**clock, &mut missed)) {
                 None => next = Instant::now() + RETRY,
                 Some(Ok(r)) => {
                     let took = started.elapsed();
@@ -639,6 +756,30 @@ fn serve(
                     // And a pass comes when that falls due, however dear passes are.
                     let wait = wait.min(retries_every.saturating_sub(tidied.elapsed()));
                     next = Instant::now() + if routine { wait } else { RETRY };
+                    // A pass found notes no event reported: the watch is dead or was slow. A new
+                    // one costs nothing, and the pass after it, which is no routine one, finds
+                    // what was saved while it opened.
+                    if found && !led_by_event && was_open {
+                        // A save made while the pass ran is found by it before its event is read,
+                        // so what comes next says whether the watcher is deaf.
+                        if cfg!(debug_assertions)
+                            && std::env::var_os("BRAIN_TEST_WATCH_ERROR").is_some()
+                        {
+                            let error = notify::Error::generic("a watcher error");
+                            let _ = tx.send(Err(vec![error]));
+                        }
+                        if !reports_within(JUDGED_AFTER, &vault.root, &rx, &mut events) {
+                            eprintln!(
+                                "{}",
+                                terminal(
+                                    "the watcher reported nothing of the notes just found; watching the notes folder again"
+                                )
+                            );
+                            watch.close();
+                            routine = false;
+                            next = Instant::now();
+                        }
+                    }
                     changed |= r.added + r.changed + r.removed > 0;
                 }
                 Some(Err(e)) => {
@@ -650,19 +791,19 @@ fn serve(
                         report(Store::open(&dirs.data).and_then(|s| s.raise(DOUBT, question)));
                     }
                     eprintln!("{}", terminal(&format!("pass {passes} failed: {e:#}")));
-                    usage::count(&store, clock.today(), Event::ErrorIndex, None);
+                    usage::count(&dirs.data, clock.today(), Event::ErrorIndex, None);
                     next = Instant::now() + RETRY;
                     routine = false;
                     // A vault folder that went away and came back is a new folder to the
                     // watcher on some systems; watching it again costs nothing when it is not.
-                    let _ = watcher.unwatch(&vault.root);
-                    rewatch = true;
+                    watch.close();
                     embedding = provider.is_some();
                 }
             }
             // At start and hourly; a pass comes at least every BACKSTOP, so the hour holds.
-            if last_send.is_none_or(|t: Instant| t.elapsed() >= SEND_EVERY) {
+            if last_send.is_none_or(|t: Instant| t.elapsed() >= send_every) {
                 last_send = Some(Instant::now());
+                crate::push::sweep(&dirs.data, clock.now().into());
                 if let Err(e) = brain_reflex::prune(&dirs.data, clock.now()) {
                     eprintln!("{}", terminal(&format!("pruning traces failed: {e:#}")));
                 }
@@ -681,22 +822,28 @@ fn serve(
                 && last_update.is_none_or(|t: Instant| t.elapsed() >= UPDATE_EVERY)
             {
                 last_update = Some(Instant::now());
-                if let Some(v) = update_self(dirs, &store, &**clock, from_dir) {
+                if let Some(v) = update_self(dirs, &**clock, from_dir) {
                     return Ok(Some(v));
                 }
             }
         }
         if last_follow.is_none_or(|t: Instant| t.elapsed() >= follow_every()) {
             last_follow = Some(Instant::now());
-            let said = match follow_memory(dirs, &mut idx, &**clock) {
+            let said = match follow_memory(dirs, &mut idx, &**clock, &mut missed) {
                 Ok(Some(done)) => {
                     changed |= done.changed();
                     embedding |= done.changed() && provider.is_some();
-                    let news = done.changed() || !done.kept.is_empty() || !done.skipped.is_empty();
+                    let news = done.changed()
+                        || !done.kept.is_empty()
+                        || !done.skipped.is_empty()
+                        || done.lost.is_some();
                     news.then(|| {
                         let mut said = format!("memory: {}", done.summary());
                         for path in &done.kept {
                             said.push_str(&format!("\nmemory: kept as it is: {path}"));
+                        }
+                        if let Some(why) = &done.lost {
+                            said.push_str(&format!("\nmemory: {why}"));
                         }
                         said
                     })
@@ -737,7 +884,7 @@ fn serve(
             // taken from its window and not kept would be asked for again.
             if bridging.is_none() {
                 let said = hours
-                    .turn(dirs, clock.now(), asking.is_some() || trimmer.is_asking())
+                    .turn(dirs, asking.is_some() || trimmer.is_asking())
                     .err()
                     .map(|e| format!("{e:#}"));
                 if said.is_some() && said != hours_said {
@@ -758,17 +905,24 @@ fn serve(
         }
         // One batch a turn, so a save made during a long first embed waits for one batch only.
         if embedding && let Some(p) = &provider {
+            // A person's search is waiting on the embedder: it goes first.
+            if host
+                .as_ref()
+                .is_some_and(|h| h.interactive_embed_waiting().load(Ordering::Relaxed) > 0)
+            {
+                std::thread::sleep(YIELD);
+            }
             embedding = match idx.embed_batch(&**p, EMBED_BATCH, clock.today()) {
                 Ok(e) => {
                     if let Some(why) = &e.stopped {
                         eprintln!("{}", terminal(&format!("embedding stopped: {why}")));
-                        usage::count(&store, clock.today(), Event::ErrorEmbed, None);
+                        usage::count(&dirs.data, clock.today(), Event::ErrorEmbed, None);
                     }
                     e.pending > 0 && e.stopped.is_none()
                 }
                 Err(e) => {
                     eprintln!("{}", terminal(&format!("embedding failed: {e:#}")));
-                    usage::count(&store, clock.today(), Event::ErrorEmbed, None);
+                    usage::count(&dirs.data, clock.today(), Event::ErrorEmbed, None);
                     false
                 }
             };
@@ -783,51 +937,239 @@ fn serve(
             changed = false;
             last_recheck = Some(Instant::now());
             let (provider, clock, scores) = (provider.clone(), clock.clone(), scores.clone());
-            rechecking = Some(recheck(&dirs.data, &store, provider, clock, scores));
+            let scorer = reranker
+                .as_ref()
+                .map(|(slot, _)| Arc::clone(slot) as Arc<dyn Reranker>);
+            let waiting = host.as_ref().map(InferHost::interactive_rerank_waiting);
+            rechecking = Some(recheck(
+                &dirs.data, provider, scorer, waiting, clock, scores,
+            ));
         }
-        let wait = if embedding {
+        // While the vault is away too: a post due then is held with why.
+        if Instant::now() >= next_scheduled {
+            let said = post_scheduled(dirs, &vault.root, &**clock);
+            if said.is_some() && said != scheduled_said {
+                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
+            }
+            scheduled_said = said;
+            next_scheduled = Instant::now() + scheduled_every;
+        }
+        if last_slips.is_none_or(|t: Instant| t.elapsed() >= slips_every)
+            && slipping.as_ref().is_none_or(JoinHandle::is_finished)
+        {
+            last_slips = Some(Instant::now());
+            slipping = Some(raise_slips(dirs, &vault.root, clock.clone()));
+        }
+        let wait = if embedding || !events.is_empty() {
             Duration::ZERO
         } else {
+            // A tick still running is no reason to wake: the next starts only once it ends.
+            let slipped = last_slips
+                .filter(|_| slipping.as_ref().is_none_or(JoinHandle::is_finished))
+                .map(|t| slips_every.saturating_sub(t.elapsed()));
             let followed = last_follow.map(|t| follow_every().saturating_sub(t.elapsed()));
             let asked = last_request.map(|t| requests_every().saturating_sub(t.elapsed()));
             next.saturating_duration_since(Instant::now())
                 .min(followed.unwrap_or_default())
                 .min(asked.unwrap_or_default())
                 .min(next_sessions.saturating_duration_since(Instant::now()))
+                .min(next_scheduled.saturating_duration_since(Instant::now()))
+                .min(slipped.unwrap_or(Duration::MAX))
         };
-        let mut events = Vec::new();
-        match rx.recv_timeout(wait) {
-            Ok(event) => events.push(event),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => anyhow::bail!("the vault watcher stopped"),
+        // `tx` is held above, so the channel only ever times out.
+        if let Ok(event) = rx.recv_timeout(wait) {
+            events.push(event);
         }
-        events.extend(rx.try_iter());
-        if deaf_watch() {
-            events.clear();
-        }
+        take_queued(&rx, &mut events);
         due = Instant::now() >= next;
         for event in &events {
             if event.is_err() {
-                usage::count(&store, clock.today(), Event::ErrorWatch, None);
+                usage::count(&dirs.data, clock.today(), Event::ErrorWatch, None);
             }
             if matters(&vault.root, event) {
+                say(&woken_lines(event));
                 due = true;
+                heard = true;
                 routine = false;
             }
         }
     }
 }
 
+/// Every event waiting, onto `events`.
+fn take_queued(rx: &Receiver<DebounceEventResult>, events: &mut Vec<DebounceEventResult>) {
+    take_at_most(usize::MAX, rx, events);
+}
+
+/// The first `most` events waiting, onto `events`. A test can make the watch deaf, and then only
+/// errors come.
+fn take_at_most(
+    most: usize,
+    rx: &Receiver<DebounceEventResult>,
+    events: &mut Vec<DebounceEventResult>,
+) {
+    events.extend(rx.try_iter().take(most));
+    if deaf_watch() {
+        events.retain(Result::is_err);
+    }
+}
+
+/// The most of what the watcher has sent that `reports_within` reads between two looks at the time.
+const MOST_QUEUED: usize = 1024;
+
+/// Whether the watcher reports a save under `root` within `wait`. Returns as soon as it does. What
+/// it sends goes onto `events`, and an error of its own is no report. What is queued when the time
+/// is up still counts, up to `MOST_QUEUED`.
+fn reports_within(
+    wait: Duration,
+    root: &Path,
+    rx: &Receiver<DebounceEventResult>,
+    events: &mut Vec<DebounceEventResult>,
+) -> bool {
+    let deadline = Instant::now() + wait;
+    let time_left = || deadline.saturating_duration_since(Instant::now());
+    // How many of `events` have been looked at. A deaf watch may have dropped some of them since.
+    let mut seen = 0;
+    loop {
+        // Read before the queue is, so what was queued by the deadline is always read after it.
+        let left = time_left();
+        take_at_most(MOST_QUEUED, rx, events);
+        let mut unseen = events.iter().skip(seen);
+        if unseen.any(|e| e.is_ok() && matters(root, e)) {
+            return true;
+        }
+        seen = events.len();
+        if left.is_zero() {
+            return false;
+        }
+        // Asked again, since the reading took some of it.
+        match rx.recv_timeout(time_left()) {
+            Ok(event) => events.push(event),
+            // The next turn reads the queue once more: a report may have come as time ran out.
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return false,
+        }
+    }
+}
+
+/// Raised when the daemon's loop ends, so the thread that loads Core ML starts nothing more.
+#[derive(Default)]
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Where Core ML's files go, or nothing when this computer has no Core ML GPU or a setting keeps
+/// the CPU pool. A debug build with the test embedder never has one, so no test downloads a model.
+fn core_ml_root(
+    dirs: &Dirs,
+    env: Option<&str>,
+    config: Option<&str>,
+    test_build: bool,
+    supported: bool,
+) -> Option<PathBuf> {
+    coreml::enabled(supported && !test_build, env, config).then(|| dirs.models.join("coreml"))
+}
+
+/// Starts the thread that moves the reranker onto Core ML where `core_ml_root` says. Searches are
+/// answered by the pool until it swaps in, and a failure is said once. A compile already running
+/// when the daemon ends is not interrupted.
+fn start_core_ml(
+    dirs: &Dirs,
+    slot: Arc<Swappable>,
+    searching: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    scores: Arc<Mutex<Scores>>,
+) {
+    let config = Config::load(dirs).ok().map(|c| c.rerank.backend);
+    let Some(root) = core_ml_root(
+        dirs,
+        std::env::var("BRAIN_RERANK_BACKEND").ok().as_deref(),
+        config.as_deref(),
+        cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some(),
+        brain_platform::SUPPORTS_COREML,
+    ) else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("rerank-coreml".into())
+        .spawn(move || {
+            // The first compile takes a gigabyte for ten seconds: not while a search is asked.
+            while searching.load(Ordering::SeqCst) > 0 && !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
+            match coreml::run(&slot, &root) {
+                Ok(()) => forget_held(&scores),
+                Err(e) => eprintln!(
+                    "{}",
+                    terminal(&format!("reranking stays on the CPU: {e:#}"))
+                ),
+            }
+        });
+}
+
+/// What is held was scored by the other model, and is not the new one's to repeat.
+fn forget_held(scores: &Mutex<Scores>) {
+    scores
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .forget();
+}
+
+/// The reranker and how many workers it was loaded with.
+type Scorer = (Arc<dyn Reranker>, usize);
+
 type Service = (
     Vault,
     Index,
     Option<Arc<dyn EmbeddingProvider>>,
-    Receiver<DebounceEventResult>,
-    notify_debouncer_full::Debouncer<notify::RecommendedWatcher, NoCache>,
+    Option<Scorer>,
 );
 
-/// What the daemon serves the notes folder at `root` with: the vault, its index, the embedder and
-/// the watcher.
+/// How long background work waits for a person's request to the models.
+const YIELD: Duration = Duration::from_millis(10);
+
+/// The reranker the daemon holds. A debug build told to use the test embedder, with no ONNX
+/// Runtime to load the model in, scores by shared words instead, so a test needs no model.
+fn load_reranker() -> Option<Scorer> {
+    let workers = if cfg!(debug_assertions)
+        && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some()
+        && std::env::var_os("ORT_DYLIB_PATH").is_none()
+    {
+        1
+    } else {
+        rerank::host_workers()
+    };
+    build_reranker(workers)
+        .map_err(|e| {
+            eprintln!(
+                "{}",
+                terminal(&format!("reranking off, search is not judged: {e:#}"))
+            )
+        })
+        .ok()
+        .map(|scorer| (scorer, workers))
+}
+
+/// The reranker on the CPU with `workers` threads, or the test one that scores by shared words
+/// where a debug build told to use the test embedder has no ONNX Runtime to load the model in.
+fn build_reranker(workers: usize) -> anyhow::Result<Arc<dyn Reranker>> {
+    if cfg!(debug_assertions)
+        && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some()
+        && std::env::var_os("ORT_DYLIB_PATH").is_none()
+    {
+        return Ok(Arc::new(WordOverlap));
+    }
+    Ok(Arc::new(LocalReranker::load(workers)?))
+}
+
+/// What the daemon serves the notes folder at `root` with: the vault, its index and the models.
 fn start(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> anyhow::Result<Service> {
     let vault = Vault::open(root)?;
     wait_at_gate("BRAIN_TEST_START_GATE");
@@ -843,19 +1185,93 @@ fn start(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> anyhow::Result<Service>
         })
         .ok()
         .map(Arc::<dyn EmbeddingProvider>::from);
-    let (tx, rx) = mpsc::channel();
+    Ok((vault, idx, provider, load_reranker()))
+}
+
+/// A watch of the notes folder at `root`, feeding `tx`.
+fn open_watch(
+    root: &Path,
+    tx: mpsc::Sender<DebounceEventResult>,
+) -> notify::Result<Debouncer<notify::RecommendedWatcher, NoCache>> {
+    if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_NO_WATCHER").is_some() {
+        return Err(notify::Error::generic("a watcher that cannot be made"));
+    }
     // The default file-id cache walks the tree following links; the daemon needs no rename
     // pairing, so it keeps none, and the watcher itself follows no link, as the vault walk does not.
-    let config = notify_debouncer_full::Config::default().with_notify_config(
-        notify::Config::default()
-            .with_event_kinds(EventKindMask::CORE)
-            .with_follow_symlinks(false),
-    );
+    let config = notify_debouncer_full::Config::default()
+        .with_timeout(DEBOUNCE)
+        .with_notify_config(
+            notify::Config::default()
+                .with_event_kinds(EventKindMask::CORE)
+                .with_follow_symlinks(false),
+        );
+    let heard = move |result: DebounceEventResult| {
+        let lines = heard_lines(&result);
+        // Sent first, so a test that reads the line knows the loop has the report.
+        let _ = tx.send(result);
+        say(&lines);
+    };
     let mut watcher = notify_debouncer_full::new_debouncer_opt::<_, notify::RecommendedWatcher, _>(
-        config, tx, NoCache,
+        config, heard, NoCache,
     )?;
-    watcher.watch(&vault.root, RecursiveMode::Recursive)?;
-    Ok((vault, idx, provider, rx, watcher))
+    watcher.watch(root, RecursiveMode::Recursive)?;
+    Ok(watcher)
+}
+
+// What a test asks a debug build to say of its watcher. A release build says nothing, and holds
+// none of the words.
+
+/// One line for each path of each event in `result`, whether or not it matters, with how long the
+/// debouncer held it.
+#[cfg(debug_assertions)]
+fn heard_lines(result: &DebounceEventResult) -> Vec<String> {
+    if std::env::var_os("BRAIN_TEST_SAY_REPORTS").is_none() {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    for event in result.iter().flatten() {
+        let held = event.time.elapsed().as_millis();
+        for path in &event.paths {
+            lines.push(format!("reported after {held} ms: {}", path.display()));
+        }
+    }
+    lines
+}
+
+/// One line for a report the loop woke for: how long after the debouncer first had it, and every
+/// path in it, whether or not that path matters.
+#[cfg(debug_assertions)]
+fn woken_lines(result: &DebounceEventResult) -> Vec<String> {
+    if std::env::var_os("BRAIN_TEST_SAY_REPORTS").is_none() {
+        return Vec::new();
+    }
+    let events: Vec<_> = result.iter().flatten().collect();
+    let waited = events.iter().map(|e| e.time.elapsed().as_millis()).max();
+    let paths: Vec<String> = events
+        .iter()
+        .flat_map(|e| &e.paths)
+        .map(|p| p.display().to_string())
+        .collect();
+    waited
+        .map(|ms| format!("woken after {ms} ms by {}", paths.join(" | ")))
+        .into_iter()
+        .collect()
+}
+
+#[cfg(not(debug_assertions))]
+fn heard_lines(_: &DebounceEventResult) -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(not(debug_assertions))]
+fn woken_lines(_: &DebounceEventResult) -> Vec<String> {
+    Vec::new()
+}
+
+fn say(lines: &[String]) {
+    for line in lines {
+        eprintln!("{}", terminal(line));
+    }
 }
 
 /// One pass of hours' bridge beside the daemon's loop, on its own read of the notes folder: over
@@ -877,26 +1293,81 @@ fn bridge(dirs: &Dirs, root: &Path, clock: Arc<dyn Clock>) -> JoinHandle<Option<
 /// reranked search, and a few hundred in turn would keep every save waiting for minutes.
 fn recheck(
     data: &Path,
-    store: &Path,
     provider: Option<Arc<dyn EmbeddingProvider>>,
+    reranker: Option<Arc<dyn Reranker>>,
+    waiting: Option<Arc<AtomicUsize>>,
     clock: Arc<dyn Clock>,
     scores: Arc<Mutex<Scores>>,
 ) -> JoinHandle<()> {
-    let (data, store) = (data.to_path_buf(), store.to_path_buf());
+    let data = data.to_path_buf();
     std::thread::spawn(move || {
         // Taken out and put back, as only one recheck runs at a time: the lock is never held
         // across one, so a recheck that panics loses the memory and no more.
-        let mut told = std::mem::take(&mut *scores.lock().unwrap());
+        let mut told = scores.lock().unwrap().take();
         let before = told.pairs_scored();
         let filled = Index::open(&data).and_then(|idx| {
-            let activity = Activity::open(&store)?;
-            gaps::recheck(&idx, &activity, provider.as_deref(), &*clock, &mut told)
+            let activity = Activity::open(&data)?;
+            let interactive = || {
+                waiting
+                    .as_ref()
+                    .is_some_and(|w| w.load(Ordering::Relaxed) > 0)
+            };
+            gaps::recheck(
+                &idx,
+                &activity,
+                provider.as_deref(),
+                reranker.as_deref(),
+                &*clock,
+                &mut told,
+                &interactive,
+            )
         });
         let scored = told.pairs_scored() - before;
-        *scores.lock().unwrap() = told;
+        scores.lock().unwrap().restore(told);
         match filled {
             Ok(n) => eprintln!("recheck: {n} gaps filled, {scored} pairs scored"),
             Err(e) => eprintln!("{}", terminal(&format!("recheck failed: {e:#}"))),
+        }
+    })
+}
+
+/// One look for held room posts that are due. What failed as a whole is returned, to be said
+/// once; a post that fails is said by `scheduled::fire` itself.
+fn post_scheduled(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> Option<String> {
+    let fired = Config::load(dirs).and_then(|config| {
+        scheduled::fire(
+            &dirs.data,
+            root,
+            &config,
+            clock.now(),
+            &jiff::tz::TimeZone::system(),
+        )
+    });
+    match fired {
+        Ok(0) => None,
+        Ok(n) => {
+            eprintln!("scheduled posts: {n} posted");
+            None
+        }
+        Err(e) => Some(format!("scheduled posts: {e:#}")),
+    }
+}
+
+/// Raises the asks nobody was shown beside the daemon's loop: a tick reads a week of rooms and
+/// every reader's seen sets, which no save should wait on.
+fn raise_slips(dirs: &Dirs, root: &Path, clock: Arc<dyn Clock>) -> JoinHandle<()> {
+    let (dirs, root) = (dirs.clone(), root.to_path_buf());
+    std::thread::spawn(move || {
+        let raised = Vault::open(&root).and_then(|vault| {
+            let config = Config::load(&dirs)?;
+            slips::tick(&dirs.data, &vault, &config, clock.now())
+        });
+        match raised {
+            Ok(0) => {}
+            Ok(n) => eprintln!("unread asks: {n} posted"),
+            // A folder that is away is waited for, and said once, by the loop.
+            Err(_) if !is_folder(&root) => {}
+            Err(e) => eprintln!("{}", terminal(&format!("unread asks failed: {e:#}"))),
         }
     })
 }
@@ -1022,6 +1493,11 @@ fn report(done: anyhow::Result<()>) {
 /// or removal, which can bring or take a folder of notes (Windows reports a folder moved in as
 /// one creation); nothing inside a hidden folder does.
 fn matters(root: &Path, result: &DebounceEventResult) -> bool {
+    matters_with(brain_note::floor::floors_enabled(), root, result)
+}
+
+/// `matters` with the gate given: a floor file's edit counts only while floors are on.
+fn matters_with(floors: bool, root: &Path, result: &DebounceEventResult) -> bool {
     let Ok(events) = result else {
         return true;
     };
@@ -1031,11 +1507,19 @@ fn matters(root: &Path, result: &DebounceEventResult) -> bool {
                 let Ok(rel) = p.strip_prefix(root) else {
                     return true;
                 };
-                let hidden = rel.components().any(
+                // A folder's floor file is the one hidden name that counts: it changes who may read.
+                let floor = floors && p.file_name().is_some_and(|n| n == brain_note::floor::FILE);
+                let shown = if floor {
+                    rel.parent().unwrap_or(rel)
+                } else {
+                    rel
+                };
+                let hidden = shown.components().any(
                     |c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')),
                 );
                 !hidden
-                    && (p.extension().is_some_and(|x| x == "md")
+                    && (floor
+                        || p.extension().is_some_and(|x| x == "md")
                         || matches!(
                             e.kind,
                             EventKind::Create(_)
@@ -1049,6 +1533,165 @@ fn matters(root: &Path, result: &DebounceEventResult) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn saved(path: &str) -> DebounceEventResult {
+        use notify::event::{DataChange, ModifyKind};
+        let event = notify::Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)))
+            .add_path(Path::new("/v").join(path));
+        Ok(vec![notify_debouncer_full::DebouncedEvent::new(
+            event,
+            std::time::Instant::now(),
+        )])
+    }
+
+    fn a_watcher_error() -> DebounceEventResult {
+        Err(vec![notify::Error::generic("a watcher error")])
+    }
+
+    /// The wait is a minute, so only a loop that gives up early can miss the report, and only one
+    /// that sleeps the whole of it can take half.
+    #[test]
+    fn a_report_still_on_its_way_is_waited_for_and_no_longer() {
+        // Holds nothing, so each send returns only once it is read.
+        let (tx, rx) = mpsc::sync_channel(0);
+        let sending = std::thread::spawn(move || {
+            for sent in [a_watcher_error(), saved(".git/a.md"), saved("a.md")] {
+                // Long enough for a loop that had stopped waiting to be gone.
+                std::thread::sleep(Duration::from_millis(50));
+                if tx.send(sent).is_err() {
+                    break;
+                }
+            }
+            tx
+        });
+        let mut events = Vec::new();
+        let minute = Duration::from_secs(60);
+        let started = Instant::now();
+        assert!(reports_within(minute, Path::new("/v"), &rx, &mut events));
+        assert!(started.elapsed() < minute / 2, "{:?}", started.elapsed());
+        assert_eq!(events.len(), 3, "what was read is kept for the loop");
+        drop(sending.join().unwrap());
+    }
+
+    #[test]
+    fn a_silent_watcher_or_one_with_nothing_that_matters_reports_nothing() {
+        let (tx, rx) = mpsc::channel();
+        let mut events = Vec::new();
+        let wait = Duration::from_millis(1);
+        assert!(!reports_within(wait, Path::new("/v"), &rx, &mut events));
+        tx.send(a_watcher_error()).unwrap();
+        assert!(!reports_within(wait, Path::new("/v"), &rx, &mut events));
+        tx.send(saved(".git/a.md")).unwrap();
+        assert!(!reports_within(wait, Path::new("/v"), &rx, &mut events));
+        assert_eq!(events.len(), 2);
+    }
+
+    /// The wait is a minute, so only one that goes on with nobody left to report can take half.
+    #[test]
+    fn a_watcher_that_is_gone_ends_the_wait() {
+        let (tx, rx) = mpsc::channel();
+        drop(tx);
+        let mut events = Vec::new();
+        let minute = Duration::from_secs(60);
+        let started = Instant::now();
+        assert!(!reports_within(minute, Path::new("/v"), &rx, &mut events));
+        assert!(started.elapsed() < minute / 2, "{:?}", started.elapsed());
+    }
+
+    /// With no time left, a report already queued still counts, and more than `MOST_QUEUED` of what
+    /// does not matter is not read through: a watcher that never stops sending cannot hold this wait.
+    #[test]
+    fn a_wait_that_is_over_reads_what_is_queued_and_returns() {
+        let (tx, rx) = mpsc::channel();
+        let mut events = Vec::new();
+        tx.send(saved(".git/a.md")).unwrap();
+        tx.send(saved("a.md")).unwrap();
+        assert!(reports_within(
+            Duration::ZERO,
+            Path::new("/v"),
+            &rx,
+            &mut events
+        ));
+
+        events.clear();
+        for _ in 0..=MOST_QUEUED {
+            tx.send(saved(".git/a.md")).unwrap();
+        }
+        assert!(!reports_within(
+            Duration::ZERO,
+            Path::new("/v"),
+            &rx,
+            &mut events
+        ));
+        assert_eq!(events.len(), MOST_QUEUED);
+        assert!(rx.try_recv().is_ok(), "the rest is left for the loop");
+    }
+
+    #[test]
+    fn a_floor_file_edit_matters_as_the_gate_says() {
+        // Whatever the gate says, a note's edit wakes the daemon.
+        assert!(matters(Path::new("/v"), &saved("retainers/case.md")));
+        assert_eq!(
+            matters(Path::new("/v"), &saved("retainers/.brain-floor.toml")),
+            brain_note::floor::floors_enabled()
+        );
+    }
+
+    #[test]
+    fn a_floor_file_edit_matters_only_with_floors_on_and_another_hidden_file_never_does() {
+        let root = Path::new("/v");
+        for on in [true, false] {
+            assert_eq!(
+                matters_with(on, root, &saved("retainers/.brain-floor.toml")),
+                on
+            );
+            assert_eq!(matters_with(on, root, &saved(".brain-floor.toml")), on);
+            assert!(!matters_with(on, root, &saved(".hidden/.brain-floor.toml")));
+            assert!(!matters_with(on, root, &saved("retainers/.other")));
+        }
+    }
+
+    #[test]
+    fn the_core_ml_thread_is_told_to_stop_when_the_loop_ends() {
+        let stop = StopOnDrop::default();
+        let flag = Arc::clone(&stop.0);
+        assert!(!flag.load(Ordering::SeqCst));
+        drop(stop);
+        assert!(flag.load(Ordering::SeqCst));
+    }
+
+    /// Core ML's folder is named only where the computer has Core ML and nothing keeps the pool:
+    /// not under a test build, not on `cpu` from the environment or the config.
+    #[test]
+    fn core_ml_starts_only_where_it_is_supported_and_not_switched_off() {
+        let dirs = Dirs::from_home(Path::new("/brain"));
+        let root = |env, config, test_build, supported| {
+            core_ml_root(&dirs, env, config, test_build, supported)
+        };
+        assert_eq!(
+            root(None, Some("auto"), false, true),
+            Some(dirs.models.join("coreml"))
+        );
+        assert_eq!(root(None, None, true, true), None);
+        assert_eq!(root(None, None, false, false), None);
+        assert_eq!(root(Some("cpu"), None, false, true), None);
+        assert_eq!(root(None, Some("cpu"), false, true), None);
+        assert!(root(Some("auto"), Some("cpu"), false, true).is_some());
+    }
+
+    #[test]
+    fn a_miss_or_a_failed_pass_holds_the_next_one() {
+        let whole = Reindexed::default();
+        let missed = Reindexed {
+            removed: 1,
+            ..Reindexed::default()
+        };
+        assert!(!holds_the_next(&Ok(whole)));
+        assert!(holds_the_next(&Ok(missed)));
+        assert!(holds_the_next(&Err(anyhow::anyhow!(
+            "after the first write"
+        ))));
+    }
     use brain_platform::clock::SystemClock;
     use brain_platform::fs::{Privacy, create_dir_private, rename_within, write_atomic};
 
@@ -1094,7 +1737,7 @@ mod tests {
         let old = root.join("old");
         put(&old, "a.md");
         let dirs = Dirs::from_home(&root.join("home"));
-        Config::update(&dirs, |_| Ok(Config::new(old.clone(), "robin".into()))).unwrap();
+        Config::update(&dirs, |_| Ok(Config::new(old.clone(), "riley".into()))).unwrap();
         let vault = Vault::open(&old).unwrap();
         let now = SystemClock.now();
         writer_index(&dirs, &vault, now)
@@ -1116,7 +1759,7 @@ mod tests {
         store.set_meta(share::OPEN, "yes").unwrap();
         // A stop between the two writes, as a window that cannot clear.
         brain_index::db::open(
-            &dirs.data.join(brain_index::files::STORE),
+            &dirs.data.join(brain_index::files::BRAIN),
             brain_index::store::MIGRATIONS,
             brain_index::db::Durability::Full,
         )
@@ -1139,7 +1782,7 @@ mod tests {
         let store = Store::open(&dirs.data).unwrap();
         store.set_meta(share::OPEN, "yes").unwrap();
         let conn = brain_index::db::open(
-            &dirs.data.join(brain_index::files::STORE),
+            &dirs.data.join(brain_index::files::BRAIN),
             brain_index::store::MIGRATIONS,
             brain_index::db::Durability::Full,
         )

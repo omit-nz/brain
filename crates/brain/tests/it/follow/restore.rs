@@ -484,7 +484,7 @@ fn an_archived_memory_is_in_no_search_due_or_brief() {
     let path = copy_path(h.vault.path(), "one");
     // Due now: a copy has no review date until someone gives it one.
     let text = fs::read_to_string(&path).unwrap();
-    let dated = text.replacen("owner: robin\n", "owner: robin\nreview: 2020-01-01\n", 1);
+    let dated = text.replacen("owner: riley\n", "owner: riley\nreview: 2020-01-01\n", 1);
     assert_ne!(text, dated);
     fs::write(&path, dated).unwrap();
     h.run(&["index"]);
@@ -525,7 +525,7 @@ fn status_counts_what_is_archived() {
     archive_one(&h, &p);
     let said = h.run(&["status"]);
     assert!(
-        said.contains("1 followed memory is gone from Claude Code and out of search"),
+        said.contains("1 followed memory is gone from Claude Code or left out, and out of search"),
         "{said}"
     );
     assert_eq!(h.json(&["status", "--json"])["memories_archived"], 1);
@@ -567,7 +567,7 @@ fn another_vault_restores_nothing_and_switching_back_restores() {
     let (h, p, source, copied) = archived_one();
     let next = tempfile::tempdir().unwrap();
     let init = |vault: &Path| {
-        h.run(&["init", "--me", "robin", "--vault", vault.to_str().unwrap()]);
+        h.run(&["init", "--me", "riley", "--vault", vault.to_str().unwrap()]);
     };
     init(next.path());
     for _ in 0..3 {
@@ -652,7 +652,7 @@ fn rename_vault(h: &Home) -> (tempfile::TempDir, PathBuf) {
         .args([
             "init",
             "--me",
-            "robin",
+            "riley",
             "--vault",
             renamed.to_str().unwrap(),
         ])

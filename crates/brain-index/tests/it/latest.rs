@@ -2,6 +2,7 @@
 //! another one corrects or supersedes. Ranking needs the cross-encoder, so ONNX Runtime.
 
 use brain_index::{Found, Hit, Query, Scope, is_gap};
+use brain_platform::clock::SystemClock;
 use jiff::civil::{Date, date};
 
 use super::Fixture;
@@ -27,6 +28,7 @@ fn query(text: &str) -> Query<'_> {
         kinds: None,
         scope: Scope::Mine,
         rerank: true,
+        include_rooms: false,
         today: TODAY,
     }
 }
@@ -34,7 +36,7 @@ fn query(text: &str) -> Query<'_> {
 fn search(f: &Fixture, q: &Query<'_>) -> Found {
     let mut idx = f.index();
     f.pass(&mut idx);
-    idx.search(q, None).unwrap()
+    idx.search(q, None, judge(q)).unwrap()
 }
 
 /// `search` with the whole vault chosen as the shared folder.
@@ -42,7 +44,7 @@ fn company_search(f: &Fixture, q: &Query<'_>) -> Found {
     let mut idx = f.index();
     f.pass(&mut idx);
     f.share_all();
-    idx.search(q, None).unwrap()
+    idx.search(q, None, judge(q)).unwrap()
 }
 
 fn ask(f: &Fixture, text: &str) -> Found {
@@ -76,9 +78,12 @@ fn hit<'a>(found: &'a Found, path: &str) -> &'a Hit {
 fn a_query_for_the_latest_orders_by_date() {
     let f = Fixture::new();
     rental(&f);
+    // A question about now on the subject both notes name: the newer goes first already.
+    let now = ask(&f, "decision on hall rental");
+    assert_eq!(paths(&now), ["working-memory/p/direction.md", "rental.md"]);
     assert_eq!(
-        paths(&ask(&f, "decision on hall rental")),
-        ["rental.md", "working-memory/p/direction.md"]
+        now.hits[1].older_than.as_deref(),
+        Some("working-memory/p/direction.md")
     );
     let latest = ask(&f, "latest decision on hall rental");
     assert_eq!(
@@ -143,6 +148,7 @@ fn a_future_date_counts_from_its_day() {
     let on = |today| {
         let q = Query {
             rerank: false,
+            include_rooms: false,
             today,
             ..query("quince")
         };
@@ -172,11 +178,12 @@ fn an_undated_note_shows_first_seen_and_is_never_latest() {
         "notes/watering.md",
         "watering decision: water the tomatoes at dusk, every day.\n",
     );
+    let (_, day) = f.pass_on(&mut f.index(), &SystemClock);
     let latest = ask(&f, "latest decision on watering");
     assert_eq!(paths(&latest), ["watering.md", "notes/watering.md"]);
     let undated = hit(&latest, "notes/watering.md");
     assert_eq!(undated.said, None);
-    assert_eq!(undated.first_seen, super::today());
+    assert_eq!(undated.first_seen, day);
 }
 
 #[test]
@@ -186,11 +193,12 @@ fn a_restored_folder_does_not_read_as_news() {
     f.put("a.md", text);
     words(&f, "quince");
     f.put("restored/a.md", text);
+    let (_, day) = f.pass_on(&mut f.index(), &SystemClock);
     let found = words(&f, "quince");
     let copy = hit(&found, "restored/a.md");
     assert_eq!(copy.said, Some(date(2026, 3, 2)));
     assert_eq!(copy.changed, None);
-    assert_eq!(copy.first_seen, super::today());
+    assert_eq!(copy.first_seen, day);
 }
 
 #[test]
@@ -199,7 +207,8 @@ fn changed_is_the_day_brain_saw_the_words_change() {
     f.put("a.md", "quince cuttings go in the shade house\n");
     words(&f, "quince");
     f.put("a.md", "quince cuttings go in the glasshouse\n");
-    assert_eq!(words(&f, "quince").hits[0].changed, Some(super::today()));
+    let (_, day) = f.pass_on(&mut f.index(), &SystemClock);
+    assert_eq!(words(&f, "quince").hits[0].changed, Some(day));
 }
 
 const OLD_ID: &str = "0195f2e0-0000-7000-8000-0000000000d1";
@@ -652,4 +661,193 @@ fn the_topic_is_also_judged_against_what_the_whole_question_found() {
     }
     let framed = ask(&f, "most recent decision about hall rental");
     assert_eq!(paths(&framed)[0], "direction.md", "{:?}", paths(&framed));
+}
+
+const POST: &str = "rooms/r/20261120T100000Z-bond.md";
+
+/// A post as brain writes one, with `more` frontmatter lines after its own. 10:00 UTC is the 20th
+/// from UTC-10 to UTC+13, so the test holds wherever it runs.
+fn post(f: &Fixture, more: &str) {
+    f.put(
+        POST,
+        &format!(
+            "---\nroom: r\nauthor: a\nposted: 2026-11-20T10:00:00Z\ntitle: bond\n{more}---\nhall rental bond fee\n"
+        ),
+    );
+}
+
+/// `words` with room posts asked for; unasked, the post is not listed.
+fn post_words(f: &Fixture, text: &str) -> Found {
+    assert!(!paths(&words(f, text)).contains(&POST));
+    search(
+        f,
+        &Query {
+            rerank: false,
+            include_rooms: true,
+            ..query(text)
+        },
+    )
+}
+
+#[test]
+fn a_room_post_is_said_on_the_day_it_was_posted() {
+    let f = Fixture::new();
+    post(&f, "");
+    assert_eq!(
+        hit(&post_words(&f, "hall rental bond"), POST).said,
+        Some(date(2026, 11, 20))
+    );
+}
+
+#[test]
+fn a_post_holding_both_keys_is_said_when_posted() {
+    let f = Fixture::new();
+    post(&f, "date: 2026-11-02\n");
+    assert_eq!(
+        hit(&post_words(&f, "hall rental bond"), POST).said,
+        Some(date(2026, 11, 20))
+    );
+}
+
+#[test]
+fn a_note_saying_posted_keeps_its_date() {
+    let f = Fixture::new();
+    f.put(
+        "notes/bond.md",
+        "---\nposted: 2026-11-20T10:00:00Z\ndate: 2026-11-02\n---\nhall rental bond fee\n",
+    );
+    assert_eq!(
+        hit(&words(&f, "hall rental bond"), "notes/bond.md").said,
+        Some(date(2026, 11, 2))
+    );
+}
+
+/// The reranker a query asks for: the process's own, as a test with no daemon has.
+fn judge(q: &Query<'_>) -> Option<&'static dyn brain_index::rerank::Reranker> {
+    q.rerank.then(|| {
+        brain_index::rerank::local().expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does")
+            as &dyn brain_index::rerank::Reranker
+    })
+}
+
+#[test]
+fn a_name_in_another_case_or_script_finds_its_note() {
+    let f = Fixture::new();
+    f.put("Klienten/Über Plan.md", "quince\n");
+    f.put(
+        "b.md",
+        "---\nsupersedes: \"[[über plan|the plan]]\"\n---\npear\n",
+    );
+    let found = words(&f, "quince");
+    assert_eq!(
+        hit(&found, "Klienten/Über Plan.md").overtaken_by.as_deref(),
+        Some("b.md")
+    );
+}
+
+#[test]
+fn a_name_two_notes_answer_to_marks_neither() {
+    let f = Fixture::new();
+    f.put("x/plan.md", "quince\n");
+    f.put("y/Plan.md", "quince\n");
+    f.put("b.md", "---\nsupersedes: plan\n---\npear\n");
+    let found = words(&f, "quince");
+    assert!(found.hits.iter().all(|h| h.overtaken_by.is_none()));
+}
+
+#[test]
+fn a_file_name_a_path_and_an_id_each_name_their_note() {
+    let f = Fixture::new();
+    f.put("x/one.md", "quince\n");
+    f.put("x/two.md", "quince\n");
+    f.put(
+        "x/three.md",
+        "---\nid: 0195f2e0-0000-7000-8000-0000000000aa\n---\nquince\n",
+    );
+    f.put(
+        "b.md",
+        "---\nsupersedes: [one.md, x/two.md, 0195F2E0-0000-7000-8000-0000000000AA]\n---\npear\n",
+    );
+    let found = words(&f, "quince");
+    for path in ["x/one.md", "x/two.md", "x/three.md"] {
+        assert_eq!(
+            hit(&found, path).overtaken_by.as_deref(),
+            Some("b.md"),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_root_note_is_named_by_its_path_and_by_a_heading_link() {
+    let f = Fixture::new();
+    f.put("one.md", "quince\n");
+    f.put("two.md", "quince\n");
+    f.put(
+        "b.md",
+        "---\nsupersedes: [one.md, \"[[two#History]]\"]\n---\npear\n",
+    );
+    let found = words(&f, "quince");
+    for path in ["one.md", "two.md"] {
+        assert_eq!(
+            hit(&found, path).overtaken_by.as_deref(),
+            Some("b.md"),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_file_name_two_notes_answer_to_marks_neither() {
+    let f = Fixture::new();
+    f.put("x/plan.md", "quince\n");
+    f.put("y/plan.md", "quince\n");
+    f.put("b.md", "---\nsupersedes: plan.md\n---\npear\n");
+    let found = words(&f, "quince");
+    assert!(found.hits.iter().all(|h| h.overtaken_by.is_none()));
+}
+
+#[test]
+fn a_greek_name_ending_in_sigma_finds_its_note() {
+    let f = Fixture::new();
+    f.put("ΟΔΟΣ.md", "quince\n");
+    f.put("b.md", "---\nsupersedes: ΟΔΟΣ.md\n---\npear\n");
+    let found = words(&f, "quince");
+    assert_eq!(hit(&found, "ΟΔΟΣ.md").overtaken_by.as_deref(), Some("b.md"));
+}
+
+/// A name with the final sigma finds the note whose file name holds a plain one.
+#[test]
+fn a_final_sigma_name_finds_a_plain_sigma_note() {
+    let f = Fixture::new();
+    f.put("οδοσ.md", "quince\n");
+    f.put("b.md", "---\nsupersedes: οδος.md\n---\npear\n");
+    let found = words(&f, "quince");
+    assert_eq!(hit(&found, "οδοσ.md").overtaken_by.as_deref(), Some("b.md"));
+}
+
+/// Two notes whose names differ only in the final sigma are one name to a declaration, so it
+/// marks neither.
+#[test]
+fn two_notes_differing_only_in_the_final_sigma_answer_to_neither() {
+    let f = Fixture::new();
+    // In two folders: a case-insensitive disk holds one file for the two.
+    f.put("one/οδος.md", "quince\n");
+    f.put("two/οδοσ.md", "quince\n");
+    f.put("b.md", "---\nsupersedes: οδος.md\n---\npear\n");
+    let found = words(&f, "quince");
+    for path in ["one/οδος.md", "two/οδοσ.md"] {
+        assert_eq!(hit(&found, path).overtaken_by, None, "{path}");
+    }
+}
+
+/// A name typed with a plain sigma at the end still finds the note whose file name ends in a
+/// final one, as the other way round does.
+#[test]
+fn a_plain_sigma_name_finds_a_final_sigma_note() {
+    let f = Fixture::new();
+    f.put("ΟΔΟΣ.md", "quince\n");
+    f.put("b.md", "---\nsupersedes: οδοσ.md\n---\npear\n");
+    let found = words(&f, "quince");
+    assert_eq!(hit(&found, "ΟΔΟΣ.md").overtaken_by.as_deref(), Some("b.md"));
 }

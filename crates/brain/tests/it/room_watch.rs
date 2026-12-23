@@ -6,6 +6,8 @@ use std::process::{Child, ChildStderr, Stdio};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
+use brain_platform::clock::{Clock, SystemClock};
+
 use super::Home;
 
 const T: &str = "2026-11-26T08:00:00Z";
@@ -32,6 +34,8 @@ struct Watch {
     child: Child,
     lines: Receiver<String>,
     err: BufReader<ChildStderr>,
+    /// What it said on stderr before it said it was watching.
+    said: String,
 }
 
 impl Watch {
@@ -47,9 +51,15 @@ impl Watch {
             .spawn()
             .unwrap();
         let mut err = BufReader::new(child.stderr.take().unwrap());
-        let mut first = String::new();
-        err.read_line(&mut first).unwrap();
-        assert!(first.starts_with("watching "), "{first:?}");
+        let mut said = String::new();
+        loop {
+            let mut line = String::new();
+            assert_ne!(err.read_line(&mut line).unwrap(), 0, "{said:?}");
+            if line.starts_with("watching ") {
+                break;
+            }
+            said += &line;
+        }
         let out = BufReader::new(child.stdout.take().unwrap());
         let (tx, lines) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -59,7 +69,12 @@ impl Watch {
                 }
             }
         });
-        Watch { child, lines, err }
+        Watch {
+            child,
+            lines,
+            err,
+            said,
+        }
     }
 
     fn next(&self, within: Duration) -> Option<String> {
@@ -99,10 +114,74 @@ fn a_watch_hears_a_post_as_it_lands() {
     assert!(line.contains(">hello there</post>"), "{line}");
 }
 
+/// A post that borrows the reader's name is not the reader's own unless it came from the
+/// reader's session.
+#[test]
+fn a_post_signed_with_the_readers_name_from_another_session_wakes_it() {
+    let h = home();
+    let post_in = |session: &str, text: &str| {
+        let out = h
+            .command()
+            .args(["--now", T, "room", "post", text, "--as", "lead"])
+            .env("CLAUDE_CODE_SESSION_ID", session)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let w = Watch::start(
+        &h,
+        &["--as", "lead"],
+        &[("CLAUDE_CODE_SESSION_ID", "aaaaaaaa-1")],
+    );
+    post_in("aaaaaaaa-1", "a post by the reader");
+    post_in("bbbbbbbb-1", "b post from another session");
+    let line = w.next(BOUND).expect("the post never arrived");
+    assert!(
+        line.contains(">b post from another session</post>"),
+        "{line}"
+    );
+    assert!(line.contains("session=\"bbbbbbbb\""), "{line}");
+}
+
+/// A post with no session may come from anyone who unset the variable or wrote the file, so a
+/// reader in a session is woken by it even under its own name.
+#[test]
+fn a_reader_in_a_session_is_woken_by_an_unstamped_post_that_carries_its_name() {
+    let h = home();
+    let w = Watch::start(
+        &h,
+        &["--as", "lead"],
+        &[("CLAUDE_CODE_SESSION_ID", "aaaaaaaa-1")],
+    );
+    post(&h, "lead", "a post with no session");
+    let line = w.next(BOUND).expect("the post never arrived");
+    assert!(line.contains(">a post with no session</post>"), "{line}");
+    assert!(line.contains("session=\"unstamped\""), "{line}");
+}
+
+/// With no session on either side the name alone says whose post it is, as it did before posts
+/// were stamped.
+#[test]
+fn a_reader_with_no_session_skips_a_post_that_carries_its_name() {
+    let h = home();
+    let w = Watch::start(&h, &["--as", "lead"], &[]);
+    post(&h, "lead", "a post by the reader");
+    post(&h, "writer", "b post by someone else");
+    let line = w.next(BOUND).expect("the post never arrived");
+    assert!(line.contains(">b post by someone else</post>"), "{line}");
+}
+
 #[test]
 fn a_deaf_watch_hears_nothing_until_its_reread() {
     let h = home();
-    let deaf = Watch::start(&h, &["--as", "a"], &[("BRAIN_TEST_DEAF_WATCH", "1")]);
+    let deaf = Watch::start(
+        &h,
+        &["--as", "a"],
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_REREAD_MS", "60000"),
+        ],
+    );
     post(&h, "writer", "one");
     assert_eq!(deaf.next(Duration::from_secs(5)), None, "it polled");
     let rereads = Watch::start(
@@ -119,6 +198,174 @@ fn a_deaf_watch_hears_nothing_until_its_reread() {
         got.push(rereads.next(BOUND).expect("the re-read never came"));
     }
     assert!(got[1].contains(">two</post>"), "{got:?}");
+}
+
+/// A post made as a watch comes up, that no event wakes it for, is read soon and not a minute on.
+#[test]
+fn a_watch_with_no_event_for_a_new_post_reads_it_within_seconds() {
+    let h = home();
+    let w = Watch::start(&h, &["--as", "a"], &[("BRAIN_TEST_DEAF_WATCH", "1")]);
+    post(&h, "writer", "just after");
+    let line = w
+        .next(Duration::from_secs(10))
+        .expect("it waited for the minute");
+    assert!(line.contains(">just after</post>"), "{line}");
+}
+
+/// A session that ends leaves its background shell to launchd, and a `--once` watch waits on
+/// for ever. With its parent gone it exits on its next tick after its first read.
+#[cfg(unix)]
+#[test]
+fn a_once_watch_exits_when_its_parent_is_gone() {
+    let h = home();
+    let watch = h.command();
+    let mut shell = std::process::Command::new("sh");
+    shell
+        .arg("-c")
+        .arg(r#""$@" >/dev/null 2>&1 & echo $!; wait"#)
+        .arg("sh")
+        .arg(watch.get_program())
+        .args(["room", "watch", "--as", "orphan", "--once"])
+        .current_dir(watch.get_current_dir().unwrap())
+        .env("BRAIN_TEST_REREAD_MS", "300")
+        .stdout(Stdio::piped());
+    for (key, value) in watch.get_envs() {
+        match value {
+            Some(v) => shell.env(key, v),
+            None => shell.env_remove(key),
+        };
+    }
+    let mut shell = shell.spawn().unwrap();
+    let mut pid = String::new();
+    BufReader::new(shell.stdout.take().unwrap())
+        .read_line(&mut pid)
+        .unwrap();
+    assert!(!pid.trim().is_empty(), "the shell named no watch");
+    let alive = || {
+        std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    // Past the first read, in the wait it never leaves.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(alive(), "the watch ended with its parent still there");
+    shell.kill().unwrap();
+    shell.wait().unwrap();
+    let end = std::time::Instant::now() + BOUND;
+    while alive() && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let outlived = alive();
+    // An orphan the old code leaves is stopped before the verdict, so a red run leaks none.
+    let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+    assert!(!outlived, "the watch outlived its parent");
+}
+
+/// A watch that cannot start is said once, and the timed re-read carries on alone.
+#[test]
+fn a_watch_that_cannot_start_goes_on_reading_by_the_clock() {
+    let h = home();
+    post(&h, "writer", "before");
+    let mut w = Watch::start(
+        &h,
+        &["--as", "a"],
+        &[
+            ("BRAIN_TEST_WATCH_FAILS", "1"),
+            ("BRAIN_TEST_REREAD_MS", "300"),
+        ],
+    );
+    assert!(
+        w.next(BOUND)
+            .expect("the first read")
+            .contains(">before</post>")
+    );
+    post(&h, "writer", "after");
+    assert!(
+        w.next(BOUND)
+            .expect("the re-read")
+            .contains(">after</post>")
+    );
+    assert_eq!(w.exits_within(Duration::from_millis(500)), None, "it ended");
+    assert_eq!(w.said.matches("could not watch").count(), 1, "{}", w.said);
+}
+
+/// A watcher that cannot be made at all (Linux out of inotify instances) is said once, and the
+/// timed re-read carries on alone.
+#[test]
+fn a_watcher_that_cannot_be_made_goes_on_reading_by_the_clock() {
+    let h = home();
+    post(&h, "writer", "before");
+    let mut w = Watch::start(
+        &h,
+        &["--as", "a"],
+        &[
+            ("BRAIN_TEST_NO_WATCHER", "1"),
+            ("BRAIN_TEST_REREAD_MS", "300"),
+        ],
+    );
+    assert!(
+        w.next(BOUND)
+            .expect("the first read")
+            .contains(">before</post>")
+    );
+    post(&h, "writer", "after");
+    assert!(
+        w.next(BOUND)
+            .expect("the re-read")
+            .contains(">after</post>")
+    );
+    assert_eq!(w.exits_within(Duration::from_millis(500)), None, "it ended");
+    assert_eq!(
+        w.said.matches("could not open a watch").count(),
+        1,
+        "{}",
+        w.said
+    );
+}
+
+/// Events that never stop, from a room nobody follows, must not hold the clock off: a post a
+/// deaf watch can only find by its re-read is still found.
+#[test]
+fn a_flood_of_events_does_not_hold_the_re_read_off() {
+    let h = home();
+    let flood = h.vault.path().join("rooms/noise");
+    fs::create_dir_all(&flood).unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writers: Vec<_> = (0..4)
+        .map(|t| {
+            let stop = stop.clone();
+            let flood = flood.clone();
+            std::thread::spawn(move || {
+                let mut n = 0u64;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = fs::write(flood.join(format!(".scratch-{t}-{}", n % 8)), n.to_string());
+                    n += 1;
+                }
+            })
+        })
+        .collect();
+    let w = Watch::start(
+        &h,
+        &["--as", "a"],
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_REREAD_MS", "500"),
+            ("BRAIN_TEST_EVENT_MS", "20"),
+        ],
+    );
+    post(&h, "writer", "through the flood");
+    let got = w.next(BOUND);
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for w in writers {
+        w.join().unwrap();
+    }
+    assert!(
+        got.expect("the flood held the re-read off")
+            .contains(">through the flood</post>")
+    );
 }
 
 /// A post made once a watch says it is watching is never caught mid-write by the read it starts
@@ -211,6 +458,144 @@ fn a_named_watch_prints_only_posts_naming_it() {
 }
 
 #[test]
+fn a_named_watch_under_a_suffixed_name_keeps_a_post_for_it() {
+    let h = home();
+    post(&h, "writer", "For ana, from bo: a job");
+    let w = Watch::start(&h, &["--as", "ana [c4e2a9]", "--named"], &[]);
+    assert!(w.next(BOUND).unwrap().contains("For ana, from bo"));
+}
+
+#[test]
+fn a_named_watch_keeps_a_slip_for_an_earlier_session_of_its_name() {
+    let h = home();
+    put(
+        &h,
+        "20261206T072436Z-slip.md",
+        b"---\nid: 0193a000-0000-7000-8000-000000000001\nauthor: brain\nslip_of: 0193a000-0000-7000-8000-000000000002\nowes: ana\n---\nSlip: bo [c4e2a9] asked ana in lane-bo at 2026-12-06T05:13:42Z, and ana has not been shown it.\n",
+    );
+    let w = Watch::start(&h, &["--as", "bo [d1e2f3]", "--named"], &[]);
+    assert!(
+        w.next(BOUND)
+            .unwrap()
+            .contains("Slip: bo [c4e2a9] asked ana")
+    );
+}
+
+#[test]
+fn a_named_watch_whose_name_is_only_a_suffix_keeps_no_slip() {
+    let h = home();
+    put(
+        &h,
+        "20261206T072436Z-slip.md",
+        b"---\nid: 0193a000-0000-7000-8000-000000000001\nauthor: brain\nslip_of: 0193a000-0000-7000-8000-000000000002\nowes: ana\n---\nSlip: bo [c4e2a9] asked ana in lane-bo at 2026-12-06T05:13:42Z, and ana has not been shown it.\n",
+    );
+    let w = Watch::start(&h, &["--as", "[d1e2f3]", "--named"], &[]);
+    assert_eq!(w.next(Duration::from_secs(2)), None);
+}
+
+/// A slip is written as `brain`, which is no session's own post, even one that reads as `brain`.
+#[test]
+fn a_watch_as_brain_hears_a_slip_that_names_it_and_no_other() {
+    let h = home();
+    put(
+        &h,
+        "20261206T072436Z-other.md",
+        b"---\nid: 0193a000-0000-7000-8000-000000000001\nauthor: brain\nslip_of: 0193a000-0000-7000-8000-000000000002\nowes: ana\n---\nSlip: bo asked ana in lane-bo at 2026-12-06T05:13:42Z, and ana has not been shown it.\n",
+    );
+    put(
+        &h,
+        "20261206T072437Z-mine.md",
+        b"---\nid: 0193a000-0000-7000-8000-000000000003\nauthor: brain\nslip_of: 0193a000-0000-7000-8000-000000000004\nowes: ana\n---\nSlip: brain asked ana in lane-brain at 2026-12-06T05:13:42Z, and ana has not been shown it.\n",
+    );
+    let w = Watch::start(&h, &["--as", "brain", "--named"], &[]);
+    let line = w.next(BOUND).expect("its own slip was not printed");
+    assert!(line.contains("Slip: brain asked ana"), "{line}");
+    assert_eq!(w.next(Duration::from_secs(1)), None);
+}
+
+/// A watch keeps what it printed, as any read does: the copy may be gone before the next tick.
+#[test]
+fn a_copy_a_watch_printed_and_since_deleted_raises_no_slip() {
+    let h = home();
+    let now = SystemClock.now();
+    let ago = |hours: i64| (now - jiff::SignedDuration::from_hours(hours)).to_string();
+    let at = |t: &str, args: &[&str]| h.run(&[&["--now", t], args].concat());
+    at(&ago(2), &["unread-asks", "tick"]);
+    let ana = ["--room", "lane-ana", "--as", "ana"];
+    at(&ago(1), &[&["room", "post", "up"][..], &ana].concat());
+    at(&ago(1), &[&["room", "new"][..], &ana].concat());
+    let asked = at(
+        &ago(1),
+        &[
+            "room",
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "bo",
+            "For ana: the export is in.",
+        ],
+    );
+    assert!(asked.contains("copied to lane-ana"), "{asked}");
+    let mut w = Watch::start(&h, &["--room", "lane-ana", "--as", "ana", "--once"], &[]);
+    assert!(w.next(BOUND).unwrap().contains("the export is in"));
+    assert!(w.exits_within(BOUND).expect("it kept watching").success());
+    for entry in fs::read_dir(h.vault.path().join("rooms/lane-ana")).unwrap() {
+        let path = entry.unwrap().path();
+        if fs::read_to_string(&path).unwrap().contains("copy_of: ") {
+            fs::remove_file(path).unwrap();
+        }
+    }
+    let tick = at(&ago(-3), &["unread-asks", "tick"]);
+    assert_eq!(tick.trim(), "0 unread asks posted");
+}
+
+#[test]
+fn a_watch_given_one_kind_gives_the_posts_with_no_kind_or_an_unknown_one_only_if_it_is_ask() {
+    let h = home();
+    post(&h, "writer", "no kind");
+    put(
+        &h,
+        "20261126T080001Z-odd.md",
+        b"---\nid: a\nroom: squads\nauthor: w\nposted: 2026-11-26T08:00:01Z\ntitle: Odd\npost_kind: urgent\n---\nodd kind\n",
+    );
+    h.run(&[
+        "--now", T, "room", "post", "marker", "--as", "writer", "--kind", "status",
+    ]);
+    let status = once(&h, &["--as", "status-reader", "--kind", "status"]);
+    assert_eq!(status.len(), 1, "{status:?}");
+    assert!(status[0].contains(">marker</post>"), "{status:?}");
+    let asks = once(&h, &["--as", "ask-reader", "--kind", "ask"]);
+    let text = asks.join("\n");
+    assert!(
+        text.contains(">no kind</post>") && text.contains(">odd kind</post>"),
+        "{asks:?}"
+    );
+}
+
+#[test]
+fn an_ask_passed_over_for_its_kind_is_not_shown_and_leaves_no_unread_ask_record() {
+    let h = home();
+    h.run(&[
+        "--now",
+        T,
+        "room",
+        "post",
+        "For reader: routine",
+        "--as",
+        "writer",
+        "--kind",
+        "status",
+    ]);
+    post(&h, "writer", "marker");
+    let got = once(&h, &["--as", "reader", "--kind", "ask"]);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].contains(">marker</post>"), "{got:?}");
+    assert_eq!(asks_shown(&h), 0, "an ask never given was not shown");
+    assert_eq!(new_titles(&h, "reader").trim(), "nothing new in squads");
+}
+
+#[test]
 fn an_empty_post_is_read_again_once_written() {
     let h = home();
     let w = Watch::start(&h, &["--as", "reader"], &[]);
@@ -218,6 +603,38 @@ fn an_empty_post_is_read_again_once_written() {
     assert_eq!(w.next(Duration::from_secs(2)), None);
     put(&h, "20260101T000001Z-late.md", b"late words\n");
     assert!(w.next(BOUND).unwrap().contains("late words"));
+}
+
+/// A room made between the watch looking for it and the folder above it being watched has no event
+/// to announce it. The gap is held open here: the rooms folder, the room and its post are made
+/// while the first arming waits, so only the look after the vault is watched can find them; the
+/// post's later words must still wake the watch.
+#[test]
+fn a_room_made_while_its_folder_is_being_armed_is_heard() {
+    let h = home();
+    let rooms = h.vault.path().join("rooms");
+    let _ = fs::remove_dir_all(&rooms);
+    let squad = rooms.join("squads");
+    let made = std::thread::spawn(move || {
+        // Past the process start and the first look, and well inside the gap.
+        std::thread::sleep(Duration::from_millis(1500));
+        fs::create_dir_all(&squad).unwrap();
+        fs::write(squad.join("20260101T000001Z-late.md"), b"").unwrap();
+    });
+    let w = Watch::start(
+        &h,
+        &["--as", "reader"],
+        &[("BRAIN_TEST_ARM_GAP_MS", "3000")],
+    );
+    made.join().unwrap();
+    // Past the arming, which reads the post empty and already settled, so nothing re-reads soon.
+    std::thread::sleep(Duration::from_secs(5));
+    put(&h, "20260101T000001Z-late.md", b"late words\n");
+    assert!(
+        w.next(BOUND)
+            .expect("the room was never watched")
+            .contains("late words")
+    );
 }
 
 #[test]
@@ -531,4 +948,271 @@ fn a_watch_refuses_a_bad_room_name() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(!h.vault.path().join("rooms").exists());
+}
+
+/// The time each `.read` stamp under the data folder holds.
+fn stamps(h: &Home) -> Vec<String> {
+    let readers = h.home.path().join("data/room-readers");
+    let mut out: Vec<String> = fs::read_dir(&readers)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "read"))
+        // The watch replaces its stamp as it goes, and Windows refuses an open mid-replace.
+        .filter_map(|p| fs::read_to_string(p).ok())
+        .map(|t| t.lines().next().unwrap().to_string())
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn an_open_watch_keeps_its_reader_stamped() {
+    let h = home();
+    let _w = Watch::start(&h, &["--as", "reader"], &[("BRAIN_TEST_REREAD_MS", "200")]);
+    let first = stamps(&h);
+    assert_eq!(first.len(), 1, "{first:?}");
+    let end = std::time::Instant::now() + BOUND;
+    // One stamp, and a new one: a read that lost the race above is not a new stamp.
+    while !matches!(stamps(&h), now if now.len() == 1 && now != first) {
+        assert!(
+            std::time::Instant::now() < end,
+            "the watch never read again"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn post_in(h: &Home, room: &str, text: &str) {
+    h.run(&[
+        "--now", T, "room", "post", text, "--room", room, "--as", "writer",
+    ]);
+}
+
+/// What `brain room watch <args> --once` prints before it stops.
+fn once(h: &Home, args: &[&str]) -> Vec<String> {
+    let mut w = Watch::start(h, &[args, &["--once"]].concat(), &[]);
+    let status = w.exits_within(BOUND).expect("--once never stopped");
+    assert!(status.success(), "{status:?}");
+    w.lines.iter().collect()
+}
+
+/// Every file of what readers have seen and hold, with its bytes.
+fn reader_state(h: &Home) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<(String, Vec<u8>)> = ["rooms", "room-readers"]
+        .iter()
+        .flat_map(|d| fs::read_dir(h.home.path().join("data").join(d)))
+        .flatten()
+        .map(|e| e.unwrap().path())
+        // A write in flight is a `.brain-` file until it is renamed: gone by the time it is read.
+        .filter(|path| {
+            !path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".brain-")
+        })
+        .map(|path| {
+            let bytes = fs::read(&path).unwrap();
+            (path.display().to_string(), bytes)
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn asks_shown(h: &Home) -> usize {
+    let data = h.home.path().join("data");
+    let activity = brain_index::activity::Activity::open(&data).unwrap();
+    activity.shown().unwrap().len()
+}
+
+/// What readers keep, bar the time each live reader last stamped itself: a watch that is still
+/// running stamps `.read` with the clock on every read, so its bytes change when the second turns.
+fn without_stamps(mut files: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
+    for (path, bytes) in &mut files {
+        if path.ends_with(".read") {
+            bytes.clear();
+        }
+    }
+    files
+}
+
+fn kept_state(h: &Home) -> Vec<(String, Vec<u8>)> {
+    without_stamps(reader_state(h))
+}
+
+#[test]
+fn a_stamp_a_second_later_or_a_write_in_flight_is_not_a_change_in_what_a_reader_keeps() {
+    let h = home();
+    post(&h, "writer", "For reader: one");
+    let _ = once(&h, &["--as", "reader"]);
+    let before = reader_state(&h);
+    let stamp = before
+        .iter()
+        .find(|(p, _)| p.ends_with(".read"))
+        .expect("a read leaves its stamp")
+        .0
+        .clone();
+    let text = fs::read_to_string(&stamp).unwrap();
+    // The stamp is `YYYY-MM-DDTHH:MM:SSZ` then the room and the reader: move its seconds.
+    let seconds = if &text[17..19] == "58" { "57" } else { "58" };
+    fs::write(&stamp, format!("{}{seconds}{}", &text[..17], &text[19..])).unwrap();
+    assert_ne!(reader_state(&h), before);
+    assert_eq!(kept_state(&h), without_stamps(before));
+    // The stamp's atomic write leaves its temporary file beside it until the rename.
+    let kept = kept_state(&h);
+    fs::write(
+        std::path::Path::new(&stamp).with_file_name(".brain-inflight"),
+        "x",
+    )
+    .unwrap();
+    assert_eq!(kept_state(&h), kept);
+}
+
+#[test]
+fn a_peek_changes_nothing_a_reader_keeps() {
+    let h = home();
+    post(&h, "writer", "For reader: one");
+    for _ in 0..2 {
+        let got = once(&h, &["--as", "reader", "--peek"]);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].contains(">For reader: one</post>"), "{got:?}");
+    }
+    assert_eq!(reader_state(&h), []);
+    assert_eq!(asks_shown(&h), 0);
+    let got = once(&h, &["--as", "reader"]);
+    assert!(got[0].contains(">For reader: one</post>"), "{got:?}");
+}
+
+#[test]
+fn a_peek_takes_no_watch_from_another() {
+    let h = home();
+    post(&h, "writer", "one");
+    let mut owner = Watch::start(&h, &["--as", "reader", "--named"], &[]);
+    let held = kept_state(&h);
+    let got = once(&h, &["--as", "reader", "--peek"]);
+    assert!(got[0].contains(">one</post>"), "{got:?}");
+    assert_eq!(kept_state(&h), held);
+    post(&h, "writer", "reader, two");
+    let line = owner.next(BOUND).expect("the watch gave way to a peek");
+    assert!(line.contains(">reader, two</post>"), "{line}");
+    assert_eq!(owner.exits_within(Duration::from_secs(1)), None);
+}
+
+#[test]
+fn a_running_peek_gives_each_post_once() {
+    let h = home();
+    post(&h, "writer", "one");
+    post(&h, "writer", "[Keepalive] alive");
+    let w = Watch::start(
+        &h,
+        &["--as", "reader", "--peek", "--ignore", "[keepalive]"],
+        &[("BRAIN_TEST_REREAD_MS", "200")],
+    );
+    assert!(w.next(BOUND).unwrap().contains(">one</post>"));
+    assert_eq!(w.next(Duration::from_secs(1)), None, "given twice");
+    post(&h, "writer", "two");
+    assert!(w.next(BOUND).unwrap().contains(">two</post>"));
+    assert_eq!(w.next(Duration::from_secs(1)), None);
+    assert_eq!(reader_state(&h), []);
+}
+
+#[test]
+fn a_running_peek_goes_past_a_full_page() {
+    let h = home();
+    for i in 0..60 {
+        post(&h, "writer", &format!("note {i}"));
+    }
+    let got = once(&h, &["--as", "reader", "--peek"]);
+    assert_eq!(got.len(), 60);
+    assert!(got[59].contains(">note 59</post>"), "{}", got[59]);
+}
+
+#[test]
+fn a_watch_of_several_rooms_hears_each_and_no_other() {
+    let h = home();
+    let w = Watch::start(
+        &h,
+        &["--as", "reader", "--room", "alpha", "--room", "beta"],
+        &[],
+    );
+    post_in(&h, "alpha", "in alpha");
+    assert!(w.next(BOUND).unwrap().contains(">in alpha</post>"));
+    post_in(&h, "gamma", "in gamma");
+    post_in(&h, "beta", "in beta");
+    assert!(w.next(BOUND).unwrap().contains(">in beta</post>"));
+    assert_eq!(w.next(Duration::from_secs(1)), None);
+    drop(w);
+    let left = h.run(&["room", "new", "--room", "gamma", "--as", "reader"]);
+    assert!(left.contains("in gamma"), "{left}");
+}
+
+#[test]
+fn a_watch_refused_for_one_room_takes_no_other() {
+    let h = home();
+    for args in [
+        &["--room", "alpha", "--room", "../x"][..],
+        &["--ignore", ""][..],
+    ] {
+        let mut w = h.command();
+        let out = w
+            .args(["room", "watch", "--as", "reader"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{args:?} {out:?}");
+        assert_eq!(reader_state(&h), [], "{args:?}");
+    }
+}
+
+#[test]
+fn an_ignored_post_is_not_given_and_counts_as_seen() {
+    let h = home();
+    post(&h, "writer", "For reader: [Keepalive] alive");
+    h.run(&[
+        "--now",
+        T,
+        "room",
+        "post",
+        "ping",
+        "--title",
+        "[KEEPALIVE] ping",
+        "--as",
+        "writer",
+    ]);
+    post(&h, "writer", "real work");
+    let got = once(&h, &["--as", "reader", "--ignore", "[keepalive]"]);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].contains(">real work</post>"), "{got:?}");
+    assert_eq!(asks_shown(&h), 0, "an ask never given was not shown");
+    assert_eq!(new_titles(&h, "reader").trim(), "nothing new in squads");
+}
+
+#[test]
+fn a_watch_given_kinds_passes_over_the_rest_and_a_missing_or_unknown_kind_is_an_ask() {
+    let h = home();
+    for (kind, text) in [
+        ("status", "routine"),
+        ("red", "broken"),
+        ("person", "for them"),
+    ] {
+        h.run(&[
+            "--now", T, "room", "post", text, "--as", "writer", "--kind", kind,
+        ]);
+    }
+    post(&h, "writer", "no kind");
+    put(
+        &h,
+        "20261126T080001Z-odd.md",
+        b"---\nid: a\nroom: squads\nauthor: w\nposted: 2026-11-26T08:00:01Z\ntitle: Odd\npost_kind: urgent\n---\nodd kind\n",
+    );
+    let got = once(&h, &["--as", "reader", "--kind", "ask", "--kind", "red"]);
+    let text = got.join("\n");
+    for given in ["broken", "no kind", "odd kind"] {
+        assert!(text.contains(&format!(">{given}</post>")), "{got:?}");
+    }
+    for passed in ["routine", "for them"] {
+        assert!(!text.contains(passed), "{got:?}");
+    }
+    assert_eq!(new_titles(&h, "reader").trim(), "nothing new in squads");
 }
