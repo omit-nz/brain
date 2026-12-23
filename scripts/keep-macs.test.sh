@@ -108,14 +108,14 @@ noted() {
     case $name in *@*) maker=${name#*@} name=${name%@*} ;; esac
     expired=false
     case $name in old:*) expired=true name=${name#old:} ;; esac
-    list="$list${list:+,}{\"id\":$n,\"name\":\"$name\",\"expired\":$expired,\"workflow_run\":{\"id\":$maker}}"
+    list="$list${list:+,}{\"id\":$n,\"name\":\"$name\",\"expired\":$expired,\"created_at\":\"2026-01-02T00:00:00Z\",\"workflow_run\":{\"id\":$maker}}"
     n=$((n + 1))
   done
   echo "{\"artifacts\":[$list]}" >"$work/artifacts.json"
 }
-# run <id> <status> <conclusion> [event] [path]
+# run <id> <status> <conclusion> [event] [path], its attempt started before any note.
 run() {
-  echo "{\"id\":$1,\"status\":\"$2\",\"conclusion\":\"$3\",\"event\":\"${4:-pull_request}\",\"path\":\"${5:-.github/workflows/ci.yml}\",\"head_sha\":\"s1\",\"head_branch\":\"b\",\"head_repository\":{\"full_name\":\"fork/r\"}}" >"$work/run.$1"
+  echo "{\"id\":$1,\"status\":\"$2\",\"conclusion\":\"$3\",\"event\":\"${4:-pull_request}\",\"path\":\"${5:-.github/workflows/ci.yml}\",\"head_sha\":\"s1\",\"run_started_at\":\"2026-01-01T00:00:00Z\",\"head_branch\":\"b\",\"head_repository\":{\"full_name\":\"fork/r\"}}" >"$work/run.$1"
 }
 newest() { echo "{\"workflow_runs\":[{\"id\":$1}]}" >"$work/newest.json"; }
 
@@ -237,6 +237,14 @@ run 1 in_progress ""
 run 3 in_progress ""
 check "two runs that do not end share one wait" 0 "" "" "" ""
 [ "$(wc -l <"$work/slept" | tr -d ' ')" = 10 ] || { echo "FAIL one wait for all notes"; failed=1; }
+
+reset
+queue 0
+noted keep-macs-1
+run 1 in_progress ""
+sed -i.bak 's/2026-01-01/2026-01-03/' "$work/run.1"
+check "a run already started again since its note is given back, with no wait" 0 "" "" "100" ""
+[ ! -f "$work/slept" ] || { echo "FAIL no nap for a rerun in progress"; failed=1; }
 
 reset
 queue 0

@@ -44,15 +44,18 @@ keep() {
   done
 }
 
-# Returns non-zero while the run's note is still needed.
+# again <run> <when its note was written>: non-zero while the note is still needed. A real failure in a
+# noted run is rerun with the rest; the first attempt keeps its record.
 again() {
   of=$(gh api "repos/$repo/actions/runs/$1" \
     -q 'select(.event == "pull_request" and .path == ".github/workflows/ci.yml")
-      | "\(.status) \(.head_sha) \(.head_repository.full_name) \(.head_branch) \(.conclusion)"') || { failed=1; return 1; }
+      | "\(if .run_started_at > "'"$2"'" then "again" else .status end) \(.head_sha) \(.head_repository.full_name) \(.head_branch) \(.conclusion)"') || { failed=1; return 1; }
   [ -n "$of" ] || return 0
   read -r status sha from branch conclusion <<OF
 $of
 OF
+  # Started since the note: a rerun has it.
+  [ "$status" != again ] || return 0
   [ "$status" = completed ] || { echo "run $1 has not ended"; unended=1; return 1; }
   [ "$conclusion" = cancelled ] || return 0
   # A newer run of the commit, or a pull request that has moved on or closed, leaves nothing to redo.
@@ -70,8 +73,8 @@ OF
 give_back() {
   unended=0
   notes=$(gh api --paginate "repos/$repo/actions/artifacts?per_page=100" \
-    -q '.artifacts[] | select((.expired | not) and (.name | test("^keep-macs(-[0-9]+)+$"))) | "\(.id) \(.name) \(.workflow_run.id)"')
-  while read -r id name maker; do
+    -q '.artifacts[] | select((.expired | not) and (.name | test("^keep-macs(-[0-9]+)+$"))) | "\(.id) \(.name) \(.workflow_run.id) \(.created_at)"')
+  while read -r id name maker written; do
     [ -n "$id" ] || continue
     # Anyone's pull request can upload an artifact of any name from its own ci run. Only main's copy of
     # this workflow is believed, and a maker that is not is asked about once.
@@ -82,7 +85,7 @@ give_back() {
     [ -n "$ours" ] || { forgers="$forgers$maker "; continue; }
     done=1
     for run in $(echo "${name#keep-macs-}" | tr - ' '); do
-      again "$run" </dev/null || done=0
+      again "$run" "$written" </dev/null || done=0
     done
     [ "$done" = 0 ] || gh api -X DELETE "repos/$repo/actions/artifacts/$id" </dev/null || failed=1
   done <<NOTES
