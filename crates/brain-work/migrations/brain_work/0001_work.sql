@@ -7,12 +7,14 @@ CREATE TABLE work_pools(
     name TEXT NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('agent', 'human', 'external')),
     -- Nodes active at once. An external pool has no cap, written 0.
-    cap  INTEGER NOT NULL CHECK (cap >= 0)
+    cap  INTEGER NOT NULL CHECK (cap >= 0),
+    CHECK (kind <> 'external' OR cap = 0)
 ) STRICT;
 
 CREATE TABLE work_nodes(
     id             TEXT PRIMARY KEY,
-    title          TEXT NOT NULL,
+    title          TEXT NOT NULL
+                   CHECK (trim(title, ' ' || char(9) || char(10) || char(13)) <> ''),
     tier           TEXT NOT NULL DEFAULT 'brief' CHECK (tier IN ('direct', 'brief', 'full')),
     state          TEXT NOT NULL DEFAULT 'queued'
                    CHECK (state IN ('queued', 'locked', 'active', 'blocked', 'done', 'dropped')),
@@ -28,15 +30,16 @@ CREATE TABLE work_nodes(
     blocker_class  TEXT CHECK (blocker_class IN ('owner_decision', 'external_wait', 'dependency',
                                                  'missing_ruling', 'tooling_ci', 'tooling_access')),
     -- The blocking node's id for the first three classes, else a reason.
-    blocker_ref    TEXT NOT NULL DEFAULT '',
+    blocker_ref    TEXT NOT NULL DEFAULT '' CHECK (blocker_ref <> id),
     follow_up_at   INTEGER,
     -- The held room post that nudges at `follow_up_at`.
     follow_up_post TEXT NOT NULL DEFAULT '',
     adapter_kind   TEXT NOT NULL DEFAULT '',
     adapter_ref    TEXT NOT NULL DEFAULT '',
-    -- An adapter's own data, never read by this crate.
-    extensions     TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(extensions)),
-    version        INTEGER NOT NULL DEFAULT 0,
+    -- An adapter's own data, an object never read by this crate.
+    extensions     TEXT NOT NULL DEFAULT '{}'
+                   CHECK (iif(json_valid(extensions), json_type(extensions) = 'object', 0)),
+    version        INTEGER NOT NULL DEFAULT 0 CHECK (version >= 0),
     created_at     INTEGER NOT NULL,
     -- Claimed work has an owner, a target and a date.
     CHECK (state NOT IN ('locked', 'active', 'blocked')
@@ -55,6 +58,8 @@ CREATE TABLE work_nodes(
            OR (blocker_class IS NULL AND blocker_ref = '' AND follow_up_at IS NULL
                AND follow_up_post = ''))
 ) STRICT;
+-- What the open list reads, so closed nodes cost it nothing.
+CREATE INDEX work_nodes_open ON work_nodes(owner) WHERE state NOT IN ('done', 'dropped');
 
 -- `serves`: `from_node` is part of `to_node`. `blocks`: `from_node` finishes before `to_node`
 -- starts.
@@ -77,13 +82,15 @@ CREATE TABLE work_moves(
                   CHECK (from_state IN ('queued', 'locked', 'active', 'blocked', 'done', 'dropped')),
     to_state      TEXT NOT NULL
                   CHECK (to_state IN ('queued', 'locked', 'active', 'blocked', 'done', 'dropped')),
-    -- The class in force on the side being left.
+    -- The class in force on the side being left, when that is `blocked`.
     blocker_class TEXT CHECK (blocker_class IN ('owner_decision', 'external_wait', 'dependency',
                                                 'missing_ruling', 'tooling_ci', 'tooling_access')),
     at            INTEGER NOT NULL,
     -- What closed it: a room post, an adapter's reference, or who did it by hand.
     evidence      TEXT NOT NULL DEFAULT '',
-    batch         TEXT NOT NULL
+    batch         TEXT NOT NULL,
+    CHECK (from_state <> to_state),
+    CHECK ((from_state = 'blocked') = (blocker_class IS NOT NULL))
 ) STRICT;
 CREATE INDEX work_moves_node ON work_moves(node, at);
 

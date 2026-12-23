@@ -198,6 +198,83 @@ fn blocker_fields_left_after_leaving_blocked_are_refused() {
 }
 
 #[test]
+fn a_blank_title_is_refused() {
+    let mut g = graph();
+    g.plant("n", "queued");
+    for blank in ["''"].iter().chain(&BLANK) {
+        g.refused("n", &format!("title = {blank}"));
+    }
+}
+
+#[test]
+fn a_node_blocked_on_itself_is_refused() {
+    let mut g = graph();
+    g.plant("n", "blocked");
+    g.refused("n", "blocker_class = 'dependency', blocker_ref = 'n'");
+}
+
+#[test]
+fn extensions_that_are_not_an_object_are_refused() {
+    let mut g = graph();
+    g.plant("n", "queued");
+    for other in ["[]", "1", "null", "\"words\"", "{", ""] {
+        g.refused("n", &format!("extensions = '{other}'"));
+    }
+    g.set("n", "extensions = '{\"list\": [1]}'").unwrap();
+}
+
+#[test]
+fn a_version_below_zero_is_refused() {
+    let mut g = graph();
+    g.plant("n", "queued");
+    g.refused("n", "version = -1");
+}
+
+#[test]
+fn an_external_pool_with_a_cap_is_refused() {
+    let mut g = graph();
+    let mut pool = |kind: &str, cap: i64| {
+        g.conn().execute(
+            "INSERT INTO work_pools VALUES (?1 || ?2, 'reviewers', ?1, ?2)",
+            params![kind, cap],
+        )
+    };
+    let done = pool("external", 1);
+    assert!(is_check(&done), "{done:?}");
+    pool("external", 0).unwrap();
+    pool("human", 1).unwrap();
+}
+
+/// A move of node `n` between the two states, with the class it is said to leave.
+fn step(g: &mut Graph, from: &str, to: &str, class: Option<&str>) -> rusqlite::Result<usize> {
+    g.conn().execute(
+        "INSERT INTO work_moves(id, node, from_state, to_state, blocker_class, at, batch)
+         VALUES (?1 || ?2, 'n', ?1, ?2, ?3, 1, 'b')",
+        params![from, to, class],
+    )
+}
+
+#[test]
+fn a_move_names_a_blocker_class_only_when_it_leaves_blocked() {
+    let mut g = graph();
+    g.plant("n", "active");
+    for (from, class) in [("blocked", None), ("active", Some("dependency"))] {
+        let done = step(&mut g, from, "queued", class);
+        assert!(is_check(&done), "{from}, {class:?}: {done:?}");
+    }
+    step(&mut g, "blocked", "active", Some("dependency")).unwrap();
+    step(&mut g, "active", "blocked", None).unwrap();
+}
+
+#[test]
+fn a_move_to_the_state_it_left_is_refused() {
+    let mut g = graph();
+    g.plant("n", "active");
+    let done = step(&mut g, "active", "active", None);
+    assert!(is_check(&done), "{done:?}");
+}
+
+#[test]
 fn self_edge_is_refused() {
     let mut g = graph();
     g.plant("n", "queued");
@@ -609,12 +686,14 @@ fn open_marks_a_node_past_its_target_date() {
 #[test]
 fn open_marks_a_blocked_node_with_no_post_or_a_past_follow_up() {
     let mut g = graph();
-    for id in ["a", "b", "c"] {
+    for id in ["a", "b", "c", "e"] {
         g.plant(id, "blocked");
     }
     g.plant("d", "active");
     g.set("b", "follow_up_post = 'p'").unwrap();
     g.set("c", &format!("follow_up_at = {}", NOW - 1)).unwrap();
+    // Due at its own moment, as a held post is.
+    g.set("e", &format!("follow_up_at = {NOW}")).unwrap();
     let marks: Vec<(Option<i64>, bool, bool)> = g
         .open(Some("sam"))
         .into_iter()
@@ -627,6 +706,7 @@ fn open_marks_a_blocked_node_with_no_post_or_a_past_follow_up() {
             (Some(NOW + 1), true, false),
             (Some(NOW - 1), false, true),
             (None, false, false),
+            (Some(NOW), false, true),
         ]
     );
 }
@@ -723,6 +803,6 @@ fn every_work_schema_upgrades_with_what_it_was_told() {
         }
     }
     // The check goes red when a migration loses what was told.
-    let loses = ("9999_lose_titles", "UPDATE work_nodes SET title = '';");
+    let loses = ("9999_lose_titles", "UPDATE work_nodes SET title = 'lost';");
     assert!(!keeps_what_it_was_told(&fixtures[0], &[adds, loses]));
 }

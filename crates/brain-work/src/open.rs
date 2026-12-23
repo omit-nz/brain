@@ -75,7 +75,7 @@ const NODE: &str = "
            coalesce((SELECT max(at) FROM work_moves WHERE node = n.id), n.created_at) AS last_moved,
            coalesce(n.target_date < ?1, 0) AS past_date,
            n.follow_up_at, n.follow_up_post <> '' AS follow_up_scheduled,
-           coalesce(n.follow_up_at < ?1, 0) AS follow_up_due,
+           coalesce(n.follow_up_at <= ?1, 0) AS follow_up_due,
            n.tier, n.target, n.target_date, n.due, n.done_check
       FROM work_nodes n
       LEFT JOIN work_nodes b ON b.id = n.blocker_ref
@@ -109,13 +109,18 @@ fn open_node(r: &Row) -> rusqlite::Result<OpenNode> {
     })
 }
 
+/// Named so a test can ask how it is read.
+fn open_sql() -> String {
+    format!(
+        "{NODE} WHERE n.state NOT IN ('done', 'dropped') AND (?2 IS NULL OR n.owner = ?2)
+         ORDER BY last_moved, n.id"
+    )
+}
+
 /// Every node of `owner`, or of everyone, that is neither done nor dropped.
 pub fn open_for(conn: &Connection, owner: Option<&str>, now_ms: i64) -> anyhow::Result<OpenList> {
     let nodes = conn
-        .prepare(&format!(
-            "{NODE} WHERE n.state NOT IN ('done', 'dropped') AND (?2 IS NULL OR n.owner = ?2)
-             ORDER BY last_moved, n.id"
-        ))?
+        .prepare(&open_sql())?
         .query_map(params![now_ms, owner], open_node)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(OpenList {
@@ -212,4 +217,31 @@ fn chain(conn: &Connection, id: &str) -> rusqlite::Result<Vec<ChainNode>> {
         }
     }
     Ok(chain)
+}
+
+#[cfg(test)]
+mod tests {
+    use brain_index::db::{self, Durability};
+
+    use super::*;
+    use crate::BRAIN_WORK_MIGRATIONS;
+
+    /// Closed nodes only grow in number, and the open list is read again and again.
+    #[test]
+    fn open_nodes_are_read_without_the_closed_ones() {
+        let data = tempfile::tempdir().unwrap();
+        let brain = data.path().join("brain.db");
+        let conn = db::open(&brain, BRAIN_WORK_MIGRATIONS, Durability::Full).unwrap();
+        for owner in [None, Some("sam")] {
+            let plan: Vec<String> = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {}", open_sql()))
+                .unwrap()
+                .query_map(params![1, owner], |r| r.get("detail"))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            let nodes = plan.iter().find(|step| step.contains(" n ")).unwrap();
+            assert!(nodes.contains("INDEX work_nodes_open"), "{plan:?}");
+        }
+    }
 }
