@@ -410,10 +410,11 @@ fn urls_cut_inside_a_password_still_hide_it() {
 }
 
 #[test]
-fn numeric_password_before_a_delimiter_still_routes_via_the_last_at() {
-    assert_eq!(scrub_url("postgres://u:123/x@host"), "postgres://host");
-    assert_eq!(scrub_url("postgres://u:5432#x@db/app"), "postgres://db");
-    assert_eq!(scrub_url("postgres://u:5432?x@db"), "postgres://db");
+fn numeric_password_before_a_delimiter_hides_the_address() {
+    // A clean host before the first `/`, `?` or `#` leaves no telling a password from a path.
+    assert_eq!(scrub_url("postgres://u:123/x@host"), "[SECRET]");
+    assert_eq!(scrub_url("postgres://u:5432#x@db/app"), "[SECRET]");
+    assert_eq!(scrub_url("postgres://u:5432?x@db"), "[SECRET]");
     assert_eq!(
         scrub_url("https://a.com:8080/users/@bob/x"),
         "https://a.com:8080/users/@bob/x"
@@ -554,7 +555,7 @@ fn a_slash_before_the_at_is_a_path_only_after_a_clean_host() {
         ("pa\"ss/", "postgres://db.internal:5432/app"),
         ("hunter2/", "postgres://db.internal:5432/app"),
         ("p/ss/", "postgres://db.internal:5432/app"),
-        ("9#'X/", "postgres://db.internal:5432"),
+        ("9#'X/", "[SECRET]"),
     ] {
         let got = scrub_title(&format!("x postgres://admin:{pw}@db.internal:5432/app y"));
         assert_eq!(got, format!("x {want} y"), "{pw}");
@@ -562,16 +563,13 @@ fn a_slash_before_the_at_is_a_path_only_after_a_clean_host() {
     for (line, want) in [
         (
             "x postgres://admin:12/x\"y/@db.internal:5432/app y",
-            "x postgres://db.internal:5432/app y",
+            "x [SECRET] y",
         ),
-        ("x postgres://admin:9/p'ss/@db y", "x postgres://db y"),
+        ("x postgres://admin:9/p'ss/@db y", "x [SECRET] y"),
     ] {
         assert_eq!(scrub_title(line), want, "{line}");
     }
-    assert_eq!(
-        scrub_url("postgres://admin:12/x\"y/@db/app"),
-        "postgres://db/app"
-    );
+    assert_eq!(scrub_url("postgres://admin:12/x\"y/@db/app"), "[SECRET]");
 }
 
 #[test]
