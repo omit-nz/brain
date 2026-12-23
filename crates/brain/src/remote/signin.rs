@@ -62,6 +62,13 @@ fn escape_html(s: &str) -> String {
     out
 }
 
+/// A character that shows as nothing, or turns what stands around it: a control, one of no width
+/// or a mark of direction.
+fn unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
 /// A sign-in page, which no other page can frame. Its form posts to this server, which answers
 /// with a redirect to one of `to`, the allowed callbacks: Chromium holds that redirect to
 /// `form-action` too, so each is named there.
@@ -113,6 +120,8 @@ fn short_of_a_parameter() -> Response<Body> {
 /// What an authorization request carries, checked against the registered app.
 pub(super) struct Asked {
     pub(super) client: String,
+    /// The app's name, read with the rest, so the page needs no second look for it.
+    pub(super) name: String,
     pub(super) redirect: String,
     pub(super) state: Option<String>,
     pub(super) challenge: String,
@@ -158,13 +167,13 @@ impl App {
                 "brain registers public clients only (token_endpoint_auth_method none)",
             );
         }
-        let name: String = asked["client_name"]
-            .as_str()
-            .unwrap_or("an app")
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(60)
-            .collect();
+        let given = asked["client_name"].as_str().unwrap_or_default();
+        let name: String = given.chars().filter(|c| !unseen(*c)).take(60).collect();
+        let name = match name.trim() {
+            "" => "an app",
+            name => name,
+        }
+        .to_string();
         let registered = (self.auth()).register(name.clone(), redirects.clone(), Instant::now());
         let Some(id) = registered else {
             return oauth_error(
@@ -216,8 +225,13 @@ impl App {
         if !resource.is_empty() && canonical(resource) != canonical(&self.resource) {
             return Err("This sign-in is for another address.".into());
         }
+        // A form sends a line break back changed (RFC 6749, A.5, has a state printable).
+        if get("state").chars().any(char::is_control) {
+            return Err("brain cannot send back a state with control characters in it.".into());
+        }
         Ok(Asked {
             client: client.to_string(),
+            name: c.name.clone(),
             redirect: redirect.to_string(),
             state: q.get("state").cloned(),
             challenge: challenge.to_string(),
@@ -231,7 +245,6 @@ impl App {
         asked: &Asked,
         wrong: Option<&str>,
     ) -> Response<Body> {
-        let name = self.auth().clients[&asked.client].name.clone();
         let to = origin_of(&asked.redirect).unwrap_or_default();
         let mut hidden = String::new();
         for k in [
@@ -258,7 +271,7 @@ impl App {
             StatusCode::OK,
             &format!(
                 "<h1>Let {} reach your brain?</h1><p>It signs in for {}. It may {}. Your notes stay on your computer; what it searches for and the notes it is shown go to that app.</p>{wrong}<form method=\"post\" action=\"/authorize\">{hidden}<p><label>Pairing code from <code>brain remote on</code><br><input name=\"pairing_code\" autocomplete=\"off\" autofocus required size=\"12\"></label></p><p><button name=\"answer\" value=\"allow\">Allow</button> <button name=\"answer\" value=\"deny\" formnovalidate>Deny</button></p></form>",
-                escape_html(&name),
+                escape_html(&asked.name),
                 escape_html(&to),
                 if self.writes {
                     "search your notes, list what is due, save new notes and correct them"
@@ -403,7 +416,15 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
+    use brain_platform::clock::SystemClock;
+    use brain_platform::dirs::Dirs;
+
+    use super::super::auth::{Auth, Time};
     use super::*;
+    use crate::mcp;
+    use crate::remote::CLAUDE_CALLBACK;
 
     #[test]
     fn a_resource_compares_as_rfc_8707_canonical() {
@@ -423,6 +444,48 @@ mod tests {
             escape_html("<b a=\"x\">'&\u{7}"),
             "&lt;b a=&quot;x&quot;&gt;&#39;&amp;"
         );
+    }
+
+    /// The page is written from what `asked` read, so a registration that takes the app's place
+    /// between the two cannot break it.
+    #[test]
+    fn a_page_for_an_app_pushed_out_since_it_was_checked_is_still_written() {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            config: home.path().join("config"),
+            data: home.path().join("data"),
+            models: home.path().join("models"),
+            bin: home.path().join("bin"),
+        };
+        crate::usage::make(&dirs.data);
+        let clock = Box::new(SystemClock);
+        let mcp = mcp::Remote::new(&dirs, clock, false, Vec::new(), Vec::new()).unwrap();
+        let app = App {
+            base: "https://brain.example".into(),
+            resource: "https://brain.example/mcp".into(),
+            hosts: Vec::new(),
+            origins: Vec::new(),
+            redirects: vec![CLAUDE_CALLBACK.into()],
+            writes: false,
+            auth: Mutex::new(Auth::new(Time::now())),
+            mcp,
+        };
+        let id = (app.auth())
+            .register("Claude".into(), app.redirects.clone(), Instant::now())
+            .unwrap();
+        let q: HashMap<String, String> = [
+            ("client_id", id.as_str()),
+            ("redirect_uri", CLAUDE_CALLBACK),
+            ("response_type", "code"),
+            ("code_challenge", &"a".repeat(43)),
+            ("code_challenge_method", "S256"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let asked = app.asked(&q).ok().unwrap();
+        app.auth().clients.clear();
+        assert_eq!(app.pairing_page(&q, &asked, None).status(), StatusCode::OK);
     }
 
     #[test]

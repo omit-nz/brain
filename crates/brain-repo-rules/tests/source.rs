@@ -1306,8 +1306,12 @@ fn hyper_clients(sources: &[Source]) -> Vec<String> {
     sources
         .iter()
         .filter(|s| {
-            // However it is spaced or broken into lines.
-            let mut text = s.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            // However it is spaced or broken into lines, comment lines aside.
+            let code = s.text.lines().filter(|l| !l.trim_start().starts_with("//"));
+            let mut text = code
+                .flat_map(str::split_whitespace)
+                .collect::<Vec<_>>()
+                .join(" ");
             for (spaced, tight) in [(" ::", "::"), (":: ", "::")] {
                 text = text.replace(spaced, tight);
             }
@@ -1330,11 +1334,15 @@ fn no_source_reaches_a_hyper_client() {
         "use hyper::*;",
         "use hyper as web;",
         "use hyper_util::{self as util, rt::TokioIo};",
+        "use hyper::{\n    // The server's; and\n    client::conn::http1,\n};",
     ] {
         assert_eq!(hyper_clients(&planted(reaching)).len(), 1, "{reaching}");
     }
     let fine = "use hyper::{Method, body::Bytes};\nuse hyper_util::rt::{TokioIo, TokioTimer};\nhyper::server::conn::http1::Builder::new();\nlet client = other::client::new();";
     assert_eq!(hyper_clients(&planted(fine)), Vec::<String>::new());
+    let said =
+        "/// Built on hyper as a server only.\n    //! Never hyper::client.\n// Nor hyper_util::*.";
+    assert_eq!(hyper_clients(&planted(said)), Vec::<String>::new());
 }
 
 #[test]

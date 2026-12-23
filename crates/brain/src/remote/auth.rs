@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 pub(super) use self::tokens::Redeem;
 use self::tokens::{Access, Code, Grant};
 
-/// How long a pairing code works, and an authorization code after it.
+/// How long a pairing code works.
 const PAIRING_LIFE: Duration = Duration::from_secs(10 * 60);
 
 /// Wrong pairing codes before the code is replaced with a new one on the person's screen.

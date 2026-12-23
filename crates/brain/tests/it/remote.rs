@@ -31,17 +31,12 @@ pub(crate) struct Serving {
 }
 
 impl Serving {
-    /// Started with `args` after `remote on --port <a free port>`, waiting for `ready`.
+    /// Started with `args` after `remote on --port 0`, waiting for `ready`.
     pub(crate) fn start(h: &Home, args: &[&str], env: &[(&str, &str)], ready: &str) -> Serving {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
         super::seed_models_for_runtime(h.home.path(), env);
         let mut child = h
             .command()
-            .args(["remote", "on", "--port", &port.to_string()])
+            .args(["remote", "on", "--port", "0"])
             .args(args)
             .envs(env.iter().copied())
             // Open for as long as this is, so a child that reads it waits.
@@ -63,8 +58,8 @@ impl Serving {
             child,
             lines,
             said: Vec::new(),
-            port,
-            local: format!("http://127.0.0.1:{port}"),
+            port: 0,
+            local: String::new(),
             http: Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -73,6 +68,13 @@ impl Serving {
                 .unwrap(),
         };
         s.wait_for(ready);
+        // The one the system picked, as brain says it: one picked here could be taken before
+        // the child binds it.
+        s.port = (s.said.iter())
+            .find_map(|l| l.strip_prefix("It listens on http://127.0.0.1:"))
+            .and_then(|rest| rest.split_once(',')?.0.parse().ok())
+            .unwrap_or_else(|| panic!("no port in {:?}", s.said));
+        s.local = format!("http://127.0.0.1:{}", s.port);
         s
     }
 
@@ -387,7 +389,7 @@ fn the_address_says_where_to_sign_in_and_off_stops_it() {
     assert!(
         s.said
             .iter()
-            .any(|l| l == "brain is reachable at https://brain.example/mcp"),
+            .any(|l| l == "brain's address is https://brain.example/mcp"),
         "{:?}",
         s.said
     );
@@ -527,6 +529,44 @@ fn stalled_bodies_hold_their_connections_only_for_the_read_time() {
     }
 }
 
+/// A connection does not last for ever, however busy: what is in flight is answered and it is
+/// closed.
+#[test]
+fn a_connection_gives_its_place_back_after_its_life() {
+    let h = gardened();
+    let s = Serving::start(
+        &h,
+        &["--url", PUBLIC],
+        &[
+            ("BRAIN_TEST_REMOTE_LIFE_MS", "1000"),
+            ("BRAIN_TEST_REMOTE_READ_MS", "3000"),
+        ],
+        READY,
+    );
+    let connect = || {
+        let c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        c
+    };
+    let mut slow = connect();
+    let head = "POST /elsewhere HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-length: 2\r\n\r\n";
+    slow.write_all(head.as_bytes()).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    slow.write_all(b"ab").unwrap();
+    let mut back = String::new();
+    let _ = slow.read_to_string(&mut back);
+    assert!(back.starts_with("HTTP/1.1 404"), "{back}");
+
+    let get = "GET /.well-known/oauth-protected-resource HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n";
+    let mut busy = connect();
+    let started = Instant::now();
+    let mut answer = [0; 4096];
+    while busy.write_all(get.as_bytes()).is_ok() && busy.read(&mut answer).is_ok_and(|n| n > 0) {
+        assert!(started.elapsed() < Duration::from_secs(3), "still served");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 #[test]
 fn a_body_past_the_cap_is_refused() {
     let h = gardened();
@@ -632,6 +672,11 @@ case "$*" in
     if [ -f client ] && kill -0 "$(cat client)" 2>/dev/null; then
       echo '{"Foreground":{"s":{"Web":{"desk.tail1.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:'"$(cat port)"'"}}}}}}}'
     else
+      if [ -f hold ]; then
+        : > holding
+        n=0
+        while [ -f hold ] && [ $n -lt 60 ]; do sleep 0.05; n=$((n + 1)); done
+      fi
       echo 'HELD'
     fi ;;
   'funnel '*)
@@ -719,7 +764,7 @@ fn tailscale_funnel_runs_as_a_child_for_as_long_as_it_serves() {
     assert!(
         s.said
             .iter()
-            .any(|l| l == "brain is reachable at https://desk.tail1.ts.net/mcp"),
+            .any(|l| l == "brain's address is https://desk.tail1.ts.net/mcp"),
         "{:?}",
         s.said
     );
@@ -778,7 +823,6 @@ fn every_stop_ends_the_funnel_client() {
     }
 }
 
-/// With no client there is no Funnel, so brain says so and ends.
 /// A stopped or signed out Tailscale still names this computer, and its client would end at once,
 /// so it is said before any address is.
 #[cfg(unix)]
@@ -801,6 +845,63 @@ fn a_tailscale_that_is_not_running_is_said_before_any_address() {
     assert_eq!(ts.asked(), "status --json\n");
 }
 
+/// A `tailscale` that does not answer is given up on, whether it hangs or leaves something it
+/// started holding its output, so brain never waits on it while the stop signals are its own.
+#[cfg(unix)]
+#[test]
+fn a_tailscale_that_does_not_answer_is_given_up_on() {
+    let h = gardened();
+    for stuck in ["exec sleep 8", "sleep 8 & exit 0"] {
+        let ts = Tailscale::fake(&h, "exit 1", "{}");
+        let script = std::fs::read_to_string(&ts.bin).unwrap();
+        let script = script.replace(
+            "'status --json') ",
+            &format!("'status --json') {stuck} ;;\n  'never') "),
+        );
+        std::fs::write(&ts.bin, script).unwrap();
+        let started = Instant::now();
+        let out = h
+            .brain()
+            .args(["remote", "on", "--tailscale"])
+            .env("BRAIN_TAILSCALE", &ts.bin)
+            .env("BRAIN_TEST_TAILSCALE_MS", "1000")
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{stuck}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            said.contains("tailscale status --json did not answer within 1s"),
+            "{stuck}: {said}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(6), "{stuck}");
+    }
+}
+
+/// Until the Funnel is down the port is brain's, so nothing else on this computer can take it and
+/// be served at the public address.
+#[cfg(unix)]
+#[test]
+fn the_port_is_held_until_the_funnel_is_down() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    let mut s = ts.serve(&h);
+    ts.client();
+    let hold = ts.dir.join("hold");
+    std::fs::write(&hold, "").unwrap();
+    s.signal("TERM");
+    // Asked once the client has ended, to see that the Funnel went with it.
+    let until = Instant::now() + Duration::from_secs(10);
+    while !ts.dir.join("holding").is_file() {
+        assert!(Instant::now() < until, "{}", ts.asked());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let taken = TcpListener::bind(("127.0.0.1", s.port));
+    std::fs::remove_file(&hold).unwrap();
+    assert!(taken.is_err(), "the port was let go first");
+    assert!(s.child.wait().unwrap().success());
+}
+
+/// With no client there is no Funnel, so brain says so and ends.
 #[cfg(unix)]
 #[test]
 fn a_funnel_client_that_ends_ends_it() {
@@ -1739,6 +1840,60 @@ fn no_reply_names_a_tool_the_app_does_not_have() {
     }
 }
 
+/// A name an app gives is shown as it reads: nothing in it turns the line around or hides in it,
+/// and one with nothing left to show is called an app.
+#[test]
+fn an_apps_name_shows_only_what_can_be_read() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let unseen =
+        "\u{ad}\u{61c}\u{200b}\u{200f}\u{202a}\u{202e}\u{2060}\u{2066}\u{2069}\u{206f}\u{feff}";
+    for (given, shown) in [
+        (format!("Cl{unseen}aude"), "Claude"),
+        (String::new(), "an app"),
+        ("   ".into(), "an app"),
+        (unseen.to_string(), "an app"),
+        ("  Claude ".into(), "Claude"),
+    ] {
+        let app = json!({"client_name": given, "redirect_uris": [CALLBACK]});
+        let r = (s.http.post(format!("{}/register", s.local)))
+            .json(&app)
+            .send()
+            .unwrap();
+        let said = r.json::<Value>().unwrap();
+        assert_eq!(said["client_name"], shown, "{given:?}");
+        let page = s.page(said["client_id"].as_str().unwrap()).text().unwrap();
+        let heading = format!("<h1>Let {shown} reach your brain?</h1>");
+        assert!(page.contains(&heading), "{page}");
+    }
+}
+
+/// A form sends a line break back changed, so a state that holds one is refused on the page
+/// rather than returned as another (RFC 6749, A.5, has a state printable).
+#[test]
+fn a_state_that_could_not_go_back_unchanged_is_refused() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let client = s.client(CALLBACK);
+    for state in ["a\nb", "a\rb", "a\u{0}b", "a\u{7f}b"] {
+        let mut q = asked(&client).to_vec();
+        q.retain(|(k, _)| *k != "state");
+        q.push(("state", state.into()));
+        let query = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(&q)
+            .finish();
+        assert_eq!(
+            s.get(&format!("/authorize?{query}")).status(),
+            400,
+            "{state:?}"
+        );
+        q.push(("answer", "deny".into()));
+        let r = s.post_form("/authorize", &q);
+        assert_eq!(r.status(), 400, "{state:?}");
+        assert!(r.headers().get("location").is_none());
+    }
+}
+
 /// Another app's allowed redirect is not this app's: each is sent back only to what it registered.
 #[test]
 fn an_app_is_sent_back_only_to_its_own_redirect() {
@@ -1828,24 +1983,22 @@ fn a_pairing_code_left_past_its_life_is_replaced_on_screen() {
 #[test]
 fn a_sign_in_is_answered_with_the_screen_closed() {
     let h = gardened();
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
     let mut brain = h
         .command()
-        .args(["remote", "on", "--url", PUBLIC, "--port", &port.to_string()])
+        .args(["remote", "on", "--url", PUBLIC, "--port", "0"])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     let mut out = BufReader::new(brain.stdout.take().unwrap());
-    let (mut line, mut code) = (String::new(), String::new());
+    let (mut line, mut code, mut local) = (String::new(), String::new(), String::new());
     while !line.starts_with(READY) {
         line.clear();
         assert!(out.read_line(&mut line).unwrap() > 0);
         if let Some(shown) = line.strip_prefix("Pairing code to type when it asks: ") {
             code = shown.trim().to_string();
+        }
+        if let Some(rest) = line.strip_prefix("It listens on ") {
+            local = rest.split_once(',').unwrap().0.to_string();
         }
     }
     drop(out);
@@ -1854,7 +2007,6 @@ fn a_sign_in_is_answered_with_the_screen_closed() {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
-    let local = format!("http://127.0.0.1:{port}");
     let app = json!({"redirect_uris": [CALLBACK]});
     let r = http.post(format!("{local}/register")).json(&app).send();
     let id = r.unwrap().json::<Value>().unwrap()["client_id"].clone();
@@ -1983,6 +2135,31 @@ fn off_gives_up_on_a_server_that_does_not_stop() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("did not stop within 10 seconds"), "{err}");
     assert!(started.elapsed() >= Duration::from_secs(10));
+}
+
+/// An `on` that has just taken the lock removes a stop it finds, so `off` says it again.
+#[test]
+fn off_asks_again_where_its_stop_was_removed() {
+    let h = gardened();
+    let data = h.home.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let held = brain_platform::fs::Lock::try_acquire(&data.join("remote.lock"))
+        .unwrap()
+        .unwrap();
+    let mut off = h.command().args(["remote", "off"]).spawn().unwrap();
+    let stop = data.join("remote.stop");
+    let written = || {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !stop.is_file() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        stop.is_file()
+    };
+    assert!(written());
+    std::fs::remove_file(&stop).unwrap();
+    assert!(written(), "not asked again");
+    drop(held);
+    assert!(off.wait().unwrap().success());
 }
 
 #[test]
