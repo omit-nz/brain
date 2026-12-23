@@ -7,8 +7,8 @@ use std::process::Output;
 
 use serde_json::Value;
 
-use super::Home;
 use super::daemon::{Daemon, trash, until};
+use super::{Home, texts_in};
 
 /// The time every command but the daemon's runs at.
 const T: &str = "2026-11-26T08:00:00Z";
@@ -69,13 +69,14 @@ fn refused_with(h: &Home, tz: &str, args: &[&str], env: &[(&str, &str)]) -> Stri
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
-/// The held files, by name, sorted.
+/// The held files, by name, sorted: not a writer's temporary file, which starts with a dot.
 fn held(h: &Home) -> Vec<String> {
     let Ok(entries) = fs::read_dir(data(h).join("room-scheduled")) else {
         return Vec::new();
     };
     let mut names: Vec<String> = entries
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| !name.starts_with('.'))
         .collect();
     names.sort();
     names
@@ -186,6 +187,34 @@ fn a_local_time_is_held_as_its_instant() {
     assert!(away.contains("the vault is missing"), "{away}");
 }
 
+/// `--stdin` with `--at` holds the text read from stdin, so a held post's words stay out of `ps`.
+#[test]
+fn a_post_read_from_stdin_is_held_with_its_text() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let h = home();
+    let mut c = h.command();
+    c.current_dir(h.vault.path())
+        .env("TZ", UTC)
+        .args(["--now", T, "room", "post", "--stdin", "--at", T1])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"For ana: pelicans at nine\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let names = held(&h);
+    assert_eq!(names.len(), 1, "{out:?}");
+    let listed = ok(&h, &["room", "scheduled"]);
+    assert!(listed.contains("For ana: pelicans at nine"), "{listed}");
+}
+
 #[test]
 fn a_vault_with_no_mark_refuses() {
     let h = home();
@@ -248,10 +277,14 @@ fn a_session_cannot_schedule_as_the_owner() {
 /// Three minutes after `T1`: due, and not late.
 const DUE: &str = "2026-11-26T09:03:00Z";
 const EVERY: (&str, &str) = ("BRAIN_TEST_SCHEDULED_EVERY_MS", "100");
+/// A posted post's held file is removed after it: this wide gap makes a test that reads the held
+/// folder as soon as it sees the post fail every time, not once in a while.
+const REMOVE_GAP: (&str, &str) = ("BRAIN_TEST_HELD_REMOVE_MS", "500");
 
-/// A daemon whose clock stands at `now`, in UTC, looking for due posts every 100 ms.
+/// A daemon whose clock stands at `now`, in UTC, looking for due posts every 100 ms, and slow to
+/// remove a posted post's held file.
 fn daemon_at(h: &Home, now: &str, env: &[(&str, &str)]) -> Daemon {
-    let mut all = vec![EVERY, ("TZ", UTC)];
+    let mut all = vec![EVERY, REMOVE_GAP, ("TZ", UTC)];
     all.extend_from_slice(env);
     Daemon::start_at(h, now, &all)
 }
@@ -276,16 +309,33 @@ fn hold_with(h: &Home, text: &str, at: &str, args: &[&str], env: &[(&str, &str)]
 
 /// The posts in `room` of the vault at `root`, as text, oldest first.
 fn posts_at(root: &Path, room: &str) -> Vec<String> {
-    let dir = root.join("rooms").join(room);
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut names: Vec<_> = entries.map(|e| e.unwrap().path()).collect();
-    names.sort();
-    names
-        .iter()
-        .map(|p| fs::read_to_string(p).unwrap())
-        .collect()
+    texts_in(&root.join("rooms").join(room))
+}
+
+/// A post the daemon moves between the listing and the read is gone by then, not a fault. A link
+/// to nothing lists but cannot be read, as that post does.
+#[cfg(unix)]
+#[test]
+fn a_post_gone_before_it_is_read_is_left_out() {
+    let root = tempfile::tempdir().unwrap();
+    let room = root.path().join("rooms").join("squads");
+    fs::create_dir_all(&room).unwrap();
+    fs::write(room.join("a.md"), "ana was here\n").unwrap();
+    std::os::unix::fs::symlink(root.path().join("moved"), room.join("b.md")).unwrap();
+    assert_eq!(posts_at(root.path(), "squads"), vec!["ana was here\n"]);
+}
+
+/// A writer's temporary file holds the whole post before it is renamed into place, and is gone
+/// for good if the writer is killed first: a wait that took it as the post would wait for a post
+/// that may never be made.
+#[test]
+fn a_writer_s_temporary_file_is_not_a_post() {
+    let root = tempfile::tempdir().unwrap();
+    let room = root.path().join("rooms").join("squads");
+    fs::create_dir_all(&room).unwrap();
+    fs::write(room.join("a.md"), "ana was here\n").unwrap();
+    fs::write(room.join(".brain-a1b2c3"), "For ana: feed the pelicans\n").unwrap();
+    assert_eq!(posts_at(root.path(), "squads"), vec!["ana was here\n"]);
 }
 
 fn posts(h: &Home, room: &str) -> Vec<String> {
@@ -403,7 +453,12 @@ fn a_post_not_yet_due_waits() {
     wait_for_post(&h, &d, "squads", "kiln");
     witness(&h, &d, "a later look");
     assert_eq!(posts_with(&h, "squads", "pelicans"), Vec::<String>::new());
-    assert_eq!(held(&h).len(), 1);
+    // The witness's file goes only after its post is seen.
+    until(
+        "the witness's held file to go",
+        || held(&h).len() == 1,
+        || d.stderr(),
+    );
 }
 
 #[test]
@@ -571,7 +626,12 @@ fn another_vault_leaves_it_held() {
     assert_eq!(all.len(), 1, "{all:?}");
     assert!(all[0].contains("the kiln is hot"));
     assert_eq!(posts(&h, "squads"), Vec::<String>::new());
-    assert_eq!(held(&h), [format!("{first}.json")]);
+    // The witness's file goes only after its post is seen.
+    until(
+        "the witness's held file to go",
+        || held(&h) == [format!("{first}.json")],
+        || d.stderr(),
+    );
     let listed = ok(&h, &["room", "scheduled"]);
     assert!(
         listed.contains(&format!("waits for vault {first_vault}")),
@@ -761,6 +821,24 @@ fn a_held_file_that_cannot_be_read_stops_nothing() {
     wait_for_post(&h, &d, "squads", "pelicans");
     let listed = ok(&h, &["room", "scheduled"]);
     assert!(listed.contains("x.json"), "{listed}");
+}
+
+/// A held file posted or cancelled between the listing and its read is gone, not broken: it is
+/// neither held nor unreadable. A link to nothing lists but cannot be read, as that file does.
+/// Control: a file that is there and not a held post is still said.
+#[cfg(unix)]
+#[test]
+fn a_held_file_gone_before_it_is_read_is_not_said_to_be_unreadable() {
+    let h = home();
+    hold(&h, "the pelicans are fed", T1, &[]);
+    let dir = data(&h).join("room-scheduled");
+    let gone = "01a29660-0000-7000-8000-000000000000.json";
+    std::os::unix::fs::symlink(dir.join("posted"), dir.join(gone)).unwrap();
+    fs::write(dir.join("x.json"), "{").unwrap();
+    let listed = ok(&h, &["room", "scheduled"]);
+    assert!(listed.contains("the pelicans are fed"), "{listed}");
+    assert!(!listed.contains(gone), "{listed}");
+    assert!(listed.contains("x.json  unreadable"), "{listed}");
 }
 
 #[test]

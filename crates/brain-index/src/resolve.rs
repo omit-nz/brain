@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use brain_note::norm::fold;
+use brain_note::norm;
 
 use crate::{Index, Noted, recent};
 
@@ -63,6 +63,11 @@ impl fmt::Display for Unresolved {
 
 impl std::error::Error for Unresolved {}
 
+/// A name as `recent` matches it, its accents composed as well.
+fn fold(name: &str) -> String {
+    recent::plain_sigma(&norm::fold(name))
+}
+
 impl Index {
     /// The indexed note `target` names; an `Unresolved` error when it names none or several.
     pub fn resolve(&self, target: &str, today: jiff::civil::Date) -> anyhow::Result<Noted> {
@@ -89,13 +94,12 @@ impl Index {
         let mut same: Vec<&str> = notes
             .iter()
             .filter(|(path, title, post)| {
-                // Stripped before it is folded: how a word lowercases depends on what follows.
-                let bare = path.strip_suffix(".md").unwrap_or(path);
                 if wanted.trim().is_empty() {
                     return false;
                 }
-                if fold(path) == wanted || fold(bare) == wanted || (!post && fold(title) == wanted)
-                {
+                let held = fold(path);
+                let bare = held.strip_suffix(".md").unwrap_or(&held);
+                if held == wanted || bare == wanted || (!post && fold(title) == wanted) {
                     return true;
                 }
                 // Labelled once for each correction of a correction.
