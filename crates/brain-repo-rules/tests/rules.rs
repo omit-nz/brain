@@ -1564,10 +1564,16 @@ fn takes_the_saved_models(ci: &str, release: &str) -> Result<(), String> {
                     })
                 })
             };
-            let builds = steps.iter().position(|s| runs(s, &["-p", "brain"]));
+            // wasm builds brain-usage alone, which compiles no model in.
+            let builds = steps.iter().position(|s| {
+                (file, name) != ("ci", "wasm")
+                    && ["build", "test", "nextest", "run", "clippy", "check"]
+                        .iter()
+                        .any(|verb| runs(s, &["cargo", verb]))
+            });
             let upgrades = steps
                 .iter()
-                .position(|s| runs(s, &["bash", "scripts/upgrade-check.sh"]));
+                .position(|s| runs(s, &["scripts/upgrade-check.sh"]));
             let Some(first) = builds.or(upgrades) else {
                 continue;
             };
@@ -1636,6 +1642,43 @@ fn a_job_that_builds_or_runs_brain_takes_the_saved_models() {
             assert!(takes_the_saved_models(&ci, &planted).is_err(), "{to} {nth}");
         }
     }
+    let older = "\n          restore-keys: ll-core-models-0.2.3-bge-small\n";
+    let path = "path: .model-cache\n";
+    let skipped = format!("if: false\n        {restore}");
+    // The test job holds the first of ci.yml's two copies; pkg the second.
+    for (from, to) in [
+        (older, "\n"),
+        (path, "path: .elsewhere\n"),
+        (restore, skipped.as_str()),
+    ] {
+        let nth = usize::from(from != restore);
+        let planted = planted_nth(&ci, from, to, nth);
+        assert!(takes_the_saved_models(&planted, &release).is_err(), "{to}");
+        for nth in 0..3 {
+            let planted = planted_nth(&release, from, to, nth);
+            assert!(takes_the_saved_models(&ci, &planted).is_err(), "{to} {nth}");
+        }
+    }
+    let unrelated = |w: &str| w.replace(older, "\n          restore-keys: another\n");
+    assert!(takes_the_saved_models(&unrelated(&ci), &unrelated(&release)).is_err());
+    for command in [
+        "cargo build --locked --package brain",
+        "cargo build --workspace --locked",
+        "cargo nextest run -p brain-index --locked",
+        "scripts/upgrade-check.sh a b",
+    ] {
+        let added = format!("{ci}\n  another:\n    steps:\n      - run: {command}\n");
+        assert!(
+            takes_the_saved_models(&added, &release).is_err(),
+            "{command}"
+        );
+    }
+    let models_skipped = planted(
+        &release,
+        &format!("run: {FETCH_MODELS}\n"),
+        &format!("if: false\n        run: {FETCH_MODELS}\n"),
+    );
+    assert!(takes_the_saved_models(&ci, &models_skipped).is_err());
     let homeless = planted(&release, "LL_MODELS_DIR:", "LL_UNRELATED:");
     assert!(takes_the_saved_models(&ci, &homeless).is_err());
     let unstaged = planted(&release, &format!("run: {FETCH_MODELS}\n"), "run: true\n");

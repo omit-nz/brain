@@ -66,6 +66,13 @@ both || fail "a stale file stays"
 echo "ok: a stale file is replaced"
 
 clear_all
+mkdir -p "$dir"
+printf theirs >"$dir/model_quantized.onnx.part"
+fetch || fail "a fetch beside another run's download fails"
+[ "$(cat "$dir/model_quantized.onnx.part")" = theirs ] || fail "another run's download is touched"
+echo "ok: another run's download is left alone"
+
+clear_all
 : >"$box/wrong"
 ! fetch || fail "wrong bytes pass"
 [ -z "$(ls "$dir")" ] || fail "wrong bytes are left behind"

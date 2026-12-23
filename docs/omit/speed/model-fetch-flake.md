@@ -21,8 +21,9 @@ So every run on every system could start with no bge-small, and any reset during
 - `crates/brain-repo-rules/tests/rules.rs`: `the_test_job_stages_the_model_before_the_tests` fails if that step is missing, skippable, or after the tests.
 - `crates/brain/tests/it/main.rs`: `the_staged_model_is_the_one_ll_core_reads` fails if the script's revision is not ll-core's.
 - `ARCHITECTURE.md` says where the model comes from.
+- `pkg` in `ci.yml` and `build`, `upgrade` and `verify` in `release.yml` restore the test job's copy and save none. `upgrade` also stages bge-small, and `scripts/upgrade-check.sh` puts it in the home both brains start on. `a_job_that_builds_or_runs_brain_takes_the_saved_models` holds this.
 
-No test was skipped or dropped and no assertion changed. `release.yml` and the shipped code are untouched.
+No test was skipped or dropped and no assertion changed. The shipped code is untouched.
 
 ## Ran, on Linux
 
@@ -34,6 +35,7 @@ No test was skipped or dropped and no assertion changed. `release.yml` and the s
 
 ## Not verified
 
+- `release.yml` has not run with these changes: it runs only on a tag.
 - The CI job itself, on Windows, macOS or Linux: this branch has no pull request, so CI has not run on it.
 - The log of the reported failure was not found; the cause is read from the code and from the cache lines of other runs.
 - The whole workspace suite was not run, as asked.
