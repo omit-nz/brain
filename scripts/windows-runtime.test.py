@@ -38,41 +38,55 @@ def pe(*needs, delayed=()):
     return bytes(head) + body
 
 
-def run(exe_needs, library_needs, redist=RUNTIME, delayed=()):
+def run(exe=(), library=(), delayed=(), beside=()):
     with tempfile.TemporaryDirectory() as box:
-        folder, source = Path(box, "brain"), Path(box, "redist")
+        folder = Path(box, "brain")
         (folder / "lib").mkdir(parents=True)
-        source.mkdir()
-        (folder / "brain.exe").write_bytes(pe(*exe_needs, delayed=delayed))
-        (folder / "lib" / "onnxruntime.dll").write_bytes(pe(*library_needs))
-        for name in redist:
-            (source / name).write_bytes(pe("KERNEL32.dll"))
-        done = subprocess.run(
-            [sys.executable, "-I", SCRIPT, folder, source], capture_output=True, text=True
-        )
-        return done, {p.name for p in folder.glob("*.dll")}
+        (folder / "brain.exe").write_bytes(pe("KERNEL32.dll", *exe, delayed=delayed))
+        (folder / "lib/onnxruntime.dll").write_bytes(pe("KERNEL32.dll", *library))
+        for name in beside:
+            (folder / name).write_bytes(pe("KERNEL32.dll"))
+        return check_folder(folder)
+
+
+def check_folder(folder):
+    return subprocess.run([sys.executable, "-I", SCRIPT, folder], capture_output=True, text=True)
+
+
+passed = []
 
 
 def check(label, ok):
+    passed.append(ok)
     print(("ok   " if ok else "FAIL ") + label)
-    return ok
 
 
-done, beside = run(["KERNEL32.dll", "VCRUNTIME140.dll"], ["MSVCP140.dll", "VCRUNTIME140_1.dll"])
-passed = [
-    check("a folder whose runtime imports are all met passes", done.returncode == 0),
-    check("the runtime lands beside brain.exe", beside == set(RUNTIME)),
-]
-done, _ = run(["VCRUNTIME140.dll"], ["VCOMP140.DLL"])
-passed.append(check("a library's unmet runtime import is refused", "VCOMP140.DLL" in done.stderr))
-done, _ = run(["concrt140.dll"], [])
-passed.append(check("an unmet import of brain.exe is refused", "concrt140.dll" in done.stderr))
-done, _ = run([], ["MSVCP140_2.dll"])
-passed.append(check("an unmet msvcp import is refused", "MSVCP140_2.dll" in done.stderr))
-done, _ = run([], [], delayed=["vcomp140.dll"])
-passed.append(check("a delay import of vcomp140.dll is refused", "vcomp140.dll" in done.stderr))
-done, _ = run(["msvcp_win.dll"], [])
-passed.append(check("Windows' own msvcp_win.dll is not asked for", done.returncode == 0))
-done, _ = run([], [], redist=RUNTIME[:3])
-passed.append(check("a runtime folder short a file is refused", "has no vcruntime140_1.dll" in done.stderr))
+def refused(label, done, *why):
+    check(label, done.returncode == 1 and all(w in done.stderr for w in why))
+
+
+done = run(["api-ms-win-crt-runtime-l1-1-0.dll", "WS2_32.dll", "ntdll.dll"], ["SETUPAPI.dll", "dxgi.dll"])
+check("a folder that loads only what Windows brings passes", done.returncode == 0)
+# What reading the screen loads: windows, the session, UI Automation and its strings.
+screen = ["combase.dll", "OLEAUT32.dll", "propsys.dll", "RPCRT4.dll", "USER32.dll", "WTSAPI32.dll"]
+check("a brain.exe that reads the screen passes", run(screen).returncode == 0)
+refused("the C runtime of an older Windows is refused", run(["msvcrt.dll"]), "brain.exe loads msvcrt.dll")
+for name in RUNTIME:
+    refused(f"brain.exe loading {name} is refused", run([name]), f"brain.exe loads {name}")
+    refused(f"a library loading {name} is refused", run((), [name]), f"lib/onnxruntime.dll loads {name}")
+refused("a runtime DLL packed beside does not excuse it", run(["VCRUNTIME140.dll"], beside=RUNTIME), "VCRUNTIME140.dll")
+refused("a delay import is refused", run(delayed=["vcomp140.dll"]), "brain.exe loads vcomp140.dll")
+refused("a DLL no one named is refused", run(["another.dll"]), "another.dll")
+refused("every one is named at once", run(["VCRUNTIME140.dll"], ["MSVCP140.dll"]), "VCRUNTIME140.dll", "MSVCP140.dll")
+with tempfile.TemporaryDirectory() as box:
+    folder = Path(box)
+    refused("a folder with no brain.exe is refused", check_folder(folder), "no brain.exe")
+    (folder / "brain.exe").write_bytes(pe("KERNEL32.dll"))
+    refused("a folder with no library is refused", check_folder(folder), "no lib/onnxruntime.dll")
+    (folder / "lib/onnxruntime.dll").mkdir(parents=True)
+    refused("a folder named as the library is not one", check_folder(folder), "no lib/onnxruntime.dll")
+    (folder / "lib/onnxruntime.dll").rmdir()
+    (folder / "lib/onnxruntime.dll").write_bytes(pe("KERNEL32.dll"))
+    (folder / "another.dll").mkdir()
+    check("a folder named as a library is passed over", check_folder(folder).returncode == 0)
 sys.exit(0 if all(passed) else 1)

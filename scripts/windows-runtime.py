@@ -1,41 +1,43 @@
 #!/usr/bin/env python3
-"""Puts the Visual C++ runtime beside brain.exe, and refuses a folder that still lacks a part of it.
+"""Refuses a Windows release folder that needs anything a clean Windows does not have.
 
-A clean Windows has none of it, so brain.exe there cannot start. The folder of the program is where
-Windows looks first, for brain.exe and for the libraries it loads.
+brain.exe and lib/onnxruntime.dll must be in it. They have the Visual C++ runtime linked in
+(.cargo/config.toml, build-ort.sh), so no part of it is packed or has to be installed. A program or
+library that loads a DLL not in WINDOWS below cannot start on such a machine, even when the DLL is packed beside it:
+a folder that ships one is refused too.
 
-Usage: windows-runtime.py <folder holding brain.exe> [<folder holding the runtime>]
-The second is found in the installed Visual Studio when not given.
+Usage: windows-runtime.py <folder holding brain.exe>
 """
 
-import os
-import shutil
 import struct
-import subprocess
 import sys
 from pathlib import Path
 
-RUNTIME = ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")
-# What the redistributable brings and Windows does not.
-# msvcp1xx only: Windows ships its own msvcp_win.dll and msvcp60.dll.
-NOT_WINDOWS = ("msvcp1", "vcruntime", "concrt", "vcomp", "vccorlib")
-
-
-def redist():
-    vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
-    studio = subprocess.run(
-        [vswhere, "-latest", "-products", "*", "-property", "installationPath"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    found = sorted(
-        Path(studio).glob("VC/Redist/MSVC/[0-9]*/x64/Microsoft.VC*.CRT"),
-        key=lambda p: [int(n) for n in p.parts[-3].split(".")],
-    )
-    if not found:
-        sys.exit(f"windows-runtime.py: no Visual C++ runtime under {studio}")
-    return found[-1]
+# What Windows brings, of what brain and ONNX Runtime load. Add a name only for a DLL that is part
+# of Windows itself: a build machine has more in System32, the Visual C++ runtime among it.
+WINDOWS = {
+    "advapi32.dll",
+    "bcrypt.dll",
+    "bcryptprimitives.dll",
+    "combase.dll",
+    "crypt32.dll",
+    "dbghelp.dll",
+    "dxgi.dll",
+    "kernel32.dll",
+    "ntdll.dll",
+    "ole32.dll",
+    "oleaut32.dll",
+    "propsys.dll",
+    "rpcrt4.dll",
+    "setupapi.dll",
+    "shell32.dll",
+    "user32.dll",
+    "userenv.dll",
+    "ws2_32.dll",
+    "wtsapi32.dll",
+}
+# Windows' own names for parts of itself, the C runtime of Windows 10 and later among them.
+WINDOWS_SETS = ("api-ms-win-", "ext-ms-win-")
 
 
 def imports(path):
@@ -71,20 +73,21 @@ def imports(path):
 
 
 def main():
-    if len(sys.argv) not in (2, 3):
+    if len(sys.argv) != 2:
         sys.exit(__doc__)
     folder = Path(sys.argv[1])
-    source = Path(sys.argv[2]) if len(sys.argv) == 3 else redist()
-    for name in RUNTIME:
-        if not (source / name).is_file():
-            sys.exit(f"windows-runtime.py: {source} has no {name}")
-        shutil.copyfile(source / name, folder / name)
-
-    beside = {p.name.lower() for p in folder.glob("*.dll")}
-    for path in [folder / "brain.exe", *folder.glob("*.dll"), *folder.glob("lib/*.dll")]:
-        for name in imports(path):
-            if name.lower().startswith(NOT_WINDOWS) and name.lower() not in beside:
-                sys.exit(f"windows-runtime.py: {path.name} needs {name}, which is not beside brain.exe")
+    code = sorted(p for p in folder.rglob("*") if p.suffix.lower() in (".exe", ".dll") and p.is_file())
+    for needed in ("brain.exe", "lib/onnxruntime.dll"):
+        if folder / needed not in code:
+            sys.exit(f"windows-runtime.py: there is no {needed} in {folder}")
+    wrong = [
+        f"windows-runtime.py: {path.relative_to(folder).as_posix()} loads {name}, which is not named as part of Windows"
+        for path in code
+        for name in imports(path)
+        if name.lower() not in WINDOWS and not name.lower().startswith(WINDOWS_SETS)
+    ]
+    if wrong:
+        sys.exit("\n".join(wrong))
 
 
 if __name__ == "__main__":

@@ -2,8 +2,11 @@
 # Stage the ONNX Runtime library ll-core loads, from NuGet's Microsoft.ML.OnnxRuntime package.
 # GitHub's microsoft/onnxruntime releases have returned 404 since 2026-11-18, and ll-core's own
 # download points there. One package carries every platform's library; its SHA-256 is pinned here.
+# Its LICENSE and ThirdPartyNotices.txt are staged beside the library, as they are in the package.
+# The package's Windows library needs the Visual C++ runtime, so for Windows build-ort.sh builds the
+# same version from source instead.
 #
-# Needs curl and python3.
+# Needs curl and python3; for Windows, what build-ort.sh needs.
 #
 # Usage: fetch-ort.sh <target triple> <dir>
 # Prints the path of the staged library; point ORT_DYLIB_PATH at it.
@@ -17,7 +20,7 @@ dir=${2:?usage: fetch-ort.sh <target> <dir>}
 case "$target" in
   aarch64-apple-darwin) member=runtimes/osx-arm64/native/libonnxruntime.dylib ;;
   x86_64-unknown-linux-gnu) member=runtimes/linux-x64/native/libonnxruntime.so ;;
-  x86_64-pc-windows-msvc) member=runtimes/win-x64/native/onnxruntime.dll ;;
+  x86_64-pc-windows-msvc) exec "$(dirname "$0")/build-ort.sh" "$dir" ;;
   *) echo "fetch-ort.sh: no ONNX Runtime for $target" >&2; exit 2 ;;
 esac
 
@@ -34,7 +37,10 @@ if [ "$got" != "$sha256" ]; then
 fi
 
 out="$dir/$(basename "$member")"
-# Python reads the zip, since Git Bash on the 20261207 Windows runner image has no unzip.
-python3 -c 'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' "$pkg" "$member" >"$out"
-[ -s "$out" ] || { echo "fetch-ort.sh: $member missing from the package" >&2; exit 1; }
+# Python reads the zip, so no unzip is needed.
+for part in "$member" LICENSE ThirdPartyNotices.txt; do
+  to="$dir/$(basename "$part")"
+  python3 -c 'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' "$pkg" "$part" >"$to"
+  [ -s "$to" ] || { echo "fetch-ort.sh: $part missing from the package" >&2; exit 1; }
+done
 echo "$out"

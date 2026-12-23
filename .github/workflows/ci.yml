@@ -39,6 +39,7 @@ jobs:
     env:
       LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache
       LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models
+      ORT_BUILT: ${{ github.workspace }}/.ort-built
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Toolchain
@@ -54,6 +55,19 @@ jobs:
         with:
           path: .model-cache
           key: ll-core-models-0.2.3-bge-small
+      # On Windows build-ort.sh builds the library, which takes long, so the build is kept, under a
+      # name that has the toolset too: a runner that lost it fails here, not on the release's tag.
+      - if: runner.os == 'Windows'
+        id: toolset
+        run: |
+          version=$(scripts/build-ort.sh toolset)
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      - if: runner.os == 'Windows'
+        id: ort
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .ort-built
+          key: ort-${{ matrix.os }}-${{ steps.toolset.outputs.version }}-${{ hashFiles('scripts/build-ort.sh', 'scripts/fetch-ort.sh') }}
       - name: ONNX Runtime
         run: |
           case "${{ matrix.os }}" in
@@ -63,6 +77,12 @@ jobs:
           esac
           lib=$(scripts/fetch-ort.sh "$target" "$RUNNER_TEMP/ort")
           echo "ORT_DYLIB_PATH=$lib" >>"$GITHUB_ENV"
+          echo "TARGET=$target" >>"$GITHUB_ENV"
+      - if: runner.os == 'Windows' && steps.ort.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .ort-built
+          key: ort-${{ matrix.os }}-${{ steps.toolset.outputs.version }}-${{ hashFiles('scripts/build-ort.sh', 'scripts/fetch-ort.sh') }}
       # The tests make their homes in the temporary folder, and a flushed save costs far more on
       # the runner's C: than on its D:.
       - name: Temporary files on D
@@ -136,14 +156,15 @@ jobs:
       # the library that breaks one.
       - if: matrix.os == 'ubuntu-24.04'
         run: cargo check --locked --manifest-path crates/brain-seal/fuzz/Cargo.toml
-      # The release's own step, against this runner's Visual Studio.
-      - if: matrix.os == 'windows-2025'
+      # The release's own step. It refuses a file with no notice and, on Windows, a program or a
+      # library that a Windows with no Visual C++ runtime cannot load. Built again first, as
+      # release.yml builds it: the brain the tests left has team sync in it.
+      - name: Pack as the release does
         run: |
-          dir="$RUNNER_TEMP/runtime-check"
-          mkdir -p "$dir/lib"
-          cp target/debug/brain.exe "$dir/"
-          cp "$ORT_DYLIB_PATH" "$dir/lib/"
-          python3 -I scripts/windows-runtime.py "$dir"
+          exe=brain
+          if [ "$TARGET" = x86_64-pc-windows-msvc ]; then exe=brain.exe; fi
+          cargo build --locked -p brain
+          scripts/pack-release.sh "$TARGET" "target/debug/$exe" "$RUNNER_TEMP/packed"
 
   # brain.pkg, unsigned, built from pkg/ and installed the way a person installs it: into the
   # runner's own home, with no admin password.
@@ -167,14 +188,17 @@ jobs:
         run: |
           set -euo pipefail
           release="$RUNNER_TEMP/brain-0.0.1"
-          mkdir -p "$release/lib"
-          cp target/debug/brain "$release/"
+          scripts/pack-release.sh aarch64-apple-darwin target/debug/brain "$release"
           scripts/build-pkg.sh "$release" 0.0.1 "$RUNNER_TEMP/brain.pkg"
           pkgutil --expand "$RUNNER_TEMP/brain.pkg" "$RUNNER_TEMP/expanded"
           if lsbom "$RUNNER_TEMP/expanded/brain-component.pkg/Bom" | grep -q '/\._'; then
             echo "the payload carries ._ files" >&2
             exit 1
           fi
+          # As the release's verify job reads what brain.pkg installs.
+          pkgutil --expand-full "$RUNNER_TEMP/brain.pkg" "$RUNNER_TEMP/pkg"
+          python3 -I scripts/check-notices.py files \
+            "$RUNNER_TEMP/pkg/brain-component.pkg/Payload/Library/Application Support/nz.omit.brain/bin/brain-current"
           installer -pkg "$RUNNER_TEMP/brain.pkg" -target CurrentUserHomeDirectory
           grep -q 'added by brain.pkg' "$HOME/.zprofile"
           "$HOME/.local/bin/brain" --version
@@ -286,7 +310,11 @@ jobs:
       - run: bash scripts/install.test.sh
       - run: sh scripts/postinstall.test.sh
       - run: bash scripts/fetch-ort.test.sh
+      - run: bash scripts/build-ort.test.sh
+      - run: bash scripts/pack-release.test.sh
+      - run: bash scripts/crate-notices.test.sh
       - run: python3 -I scripts/windows-runtime.test.py
+      - run: python3 -I scripts/check-notices.test.py
       - run: bash scripts/ci-queue.test.sh
       - run: sh scripts/changed.test.sh
       - run: bash scripts/upgrade-check.test.sh
@@ -297,6 +325,12 @@ jobs:
       - run: python3 -I scripts/clearing-rollback-check.test.py
       - run: python3 -I scripts/perf-bench.test.py
       - run: sh scripts/rerun-unacquired.test.sh
+      # The notices of the crates brain is built from, for all three release targets, asked here
+      # because this job is a required check: a change of dependencies cannot merge with stale ones.
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - run: python3 -I scripts/check-notices.py crates
+      - run: scripts/crate-notices.sh check
 
   gitleaks:
     runs-on: ubuntu-24.04

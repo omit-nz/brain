@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds brain.pkg, unsigned, from a release folder (brain and lib/, as in a release archive).
+# Builds brain.pkg, unsigned, from a release folder (as scripts/pack-release.sh lays it out).
 # The package installs into the current person's home: the folder becomes brain-current in brain's
 # data folder, and pkg/scripts/postinstall links ~/.local/bin/brain to it and puts ~/.local/bin on
 # the PATH in ~/.zprofile (scripts/postinstall.test.sh). scripts/sign-macos.sh

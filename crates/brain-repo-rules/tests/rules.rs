@@ -1493,6 +1493,303 @@ fn a_release_that_skips_the_shipped_step_check_is_found() {
     assert!(checks_every_shipped_step(&workflow, &renamed).is_err());
 }
 
+/// A release is verified only when every crate built in and every asset a person gets has passed
+/// the notice check, and the Windows archive the check of what it loads, in a step that cannot be
+/// passed over.
+fn ships_what_it_may(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let job = &docs[0]["jobs"]["verify"];
+    let runs: Vec<&str> = job["steps"]
+        .as_vec()
+        .into_iter()
+        .flatten()
+        .filter(|s| s["if"].is_badvalue() && s["continue-on-error"].is_badvalue())
+        .filter_map(|s| s["run"].as_str())
+        .collect();
+    if !(job["if"].is_badvalue() && job["continue-on-error"].is_badvalue()) {
+        return Err("the verify job can be passed over".into());
+    }
+    for check in [
+        "python3 -I ../scripts/check-notices.py crates\n",
+        "python3 -I ../scripts/check-notices.py files ./*.tar.gz ./*.mcpb \\\n  \"pkg/brain-component.pkg/Payload/Library/Application Support/nz.omit.brain/bin/brain-current\"\n",
+        "tar -xzf \"brain-$version-x86_64-pc-windows-msvc.tar.gz\" -C windows\npython3 -I ../scripts/windows-runtime.py \"windows/brain-$version\"\n",
+    ] {
+        // At the start of a line, so one behind a `#` or another command is not taken for it.
+        if !runs
+            .iter()
+            .any(|run| format!("\n{run}").contains(&format!("\n{check}")))
+        {
+            return Err(format!("verify does not run {check}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_release_ships_what_it_may() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert_eq!(ships_what_it_may(&workflow), Ok(()));
+}
+
+#[test]
+fn a_release_that_skips_a_check_of_what_ships_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    for (from, to) in [
+        (
+            "check-notices.py crates\n",
+            "check-notices.py crates || true\n",
+        ),
+        ("files ./*.tar.gz ./*.mcpb", "files ./*.tar.gz"),
+        ("bin/brain-current\"\n", "bin/brain-current\" || true\n"),
+        (
+            "windows-runtime.py \"windows/brain-$version\"\n",
+            "windows-runtime.py \"windows/brain-$version\" || true\n",
+        ),
+        ("brain-$version-x86_64-pc-windows-msvc.tar.gz", "old.tar.gz"),
+        ("  verify:\n", "  verify:\n    if: false\n"),
+        ("  verify:\n", "  verify:\n    continue-on-error: true\n"),
+        (
+            "python3 -I ../scripts/check-notices.py crates\n",
+            "# python3 -I ../scripts/check-notices.py crates\n",
+        ),
+        (
+            "python3 -I ../scripts/check-notices.py files",
+            "true || python3 -I ../scripts/check-notices.py files",
+        ),
+        (
+            "tar -xzf \"brain-$version-x86_64-pc-windows-msvc.tar.gz\"",
+            "# tar -xzf \"brain-$version-x86_64-pc-windows-msvc.tar.gz\"",
+        ),
+    ] {
+        assert!(workflow.contains(from), "nothing to plant on: {from}");
+        let planted = workflow.replace(from, to);
+        assert!(ships_what_it_may(&planted).is_err(), "{to} passed");
+    }
+}
+
+/// ci.yml packs a brain with the features that ship. Its tests build others over the same path, so
+/// the last thing cargo is asked before one is packed is the build release.yml makes, in the same
+/// step or in the one before it.
+fn packs_what_ships(workflow: &str) -> Result<(), String> {
+    const BUILD: &str = "cargo build --locked -p brain";
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let jobs = docs[0]["jobs"].as_hash().ok_or("no jobs")?;
+    let mut packed = 0;
+    for (name, job) in jobs {
+        let mut before = "";
+        for step in job["steps"].as_vec().into_iter().flatten() {
+            let run = step["run"].as_str().unwrap_or("");
+            let mut built = before == BUILD;
+            for line in run.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
+                if line.contains("scripts/pack-release.sh ") {
+                    packed += 1;
+                    if !built {
+                        return Err(format!("{name:?} packs what something else built"));
+                    }
+                }
+                if line.contains("cargo ") {
+                    built = line == BUILD;
+                }
+            }
+            before = run.trim();
+        }
+    }
+    if packed == 0 {
+        return Err("no step packs a release".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn ci_packs_what_ships() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(packs_what_ships(&workflow), Ok(()));
+}
+
+#[test]
+fn a_packed_brain_of_other_features_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    for (from, to) in [
+        ("          cargo build --locked -p brain\n", ""),
+        ("      - run: cargo build --locked -p brain\n", ""),
+        (
+            "          cargo build --locked -p brain\n",
+            "          cargo build --locked -p brain --features team-sync\n",
+        ),
+        (
+            "          cargo build --locked -p brain\n",
+            "          cargo build --locked -p brain\n          cargo build --locked -p brain --features team-sync\n",
+        ),
+        (
+            "          cargo build --locked -p brain\n",
+            "          cargo build --locked -p brain\n          cargo test -p brain --features team-sync\n",
+        ),
+        ("scripts/pack-release.sh ", "scripts/other.sh "),
+    ] {
+        assert!(workflow.contains(from), "nothing to plant on: {from}");
+        let planted = workflow.replace(from, to);
+        assert!(packs_what_ships(&planted).is_err(), "{to:?} passed");
+    }
+}
+
+/// A release signs the ONNX Runtime it built itself: nothing checks what a cache holds, so the
+/// models, which the build checks by hash, are the only thing release.yml takes from one.
+fn builds_its_own_runtime(workflow: &str) -> Result<(), String> {
+    if workflow.contains("ORT_BUILT") {
+        return Err("a kept ONNX Runtime can be packed".into());
+    }
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let jobs = docs[0]["jobs"].as_hash().ok_or("no jobs")?;
+    for step in jobs
+        .values()
+        .filter_map(|job| job["steps"].as_vec())
+        .flatten()
+    {
+        let uses = step["uses"].as_str().unwrap_or("");
+        if uses.contains("cache") && step["with"]["path"].as_str() != Some(".model-cache") {
+            return Err(format!("{uses} keeps more than the models"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_release_builds_its_own_runtime() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert_eq!(builds_its_own_runtime(&workflow), Ok(()));
+}
+
+#[test]
+fn a_release_that_takes_its_runtime_from_a_cache_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    let models = "path: .model-cache\n";
+    for (from, to) in [
+        (models, "path: .ort-built\n"),
+        (
+            models,
+            "path: |\n            .model-cache\n            .ort-built\n",
+        ),
+        ("    env:\n", "    env:\n      ORT_BUILT: kept\n"),
+    ] {
+        assert!(workflow.contains(from), "nothing to plant on: {from}");
+        let planted = workflow.replacen(from, to, 1);
+        assert!(builds_its_own_runtime(&planted).is_err(), "{to} passed");
+    }
+}
+
+/// CI keeps the ONNX Runtime that build-ort.sh builds for Windows. The version it builds is in
+/// fetch-ort.sh, and a cache is saved under a name once, so a name that leaves either script out
+/// brings back a build that is not used and builds it again on every run. One that leaves out the
+/// runner or its toolset keeps CI green with a build the release can no longer make.
+fn keeps_the_runtime_by_both_scripts(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let keys: Vec<&str> = docs[0]["jobs"]["test"]["steps"]
+        .as_vec()
+        .into_iter()
+        .flatten()
+        .filter(|s| s["with"]["path"].as_str() == Some(".ort-built"))
+        .filter_map(|s| s["with"]["key"].as_str())
+        .collect();
+    let [restored, saved] = keys[..] else {
+        return Err(format!("{} steps keep the runtime, not two", keys.len()));
+    };
+    if restored != saved {
+        return Err(format!(
+            "it is saved as {saved} and looked for as {restored}"
+        ));
+    }
+    for part in [
+        "'scripts/build-ort.sh'",
+        "'scripts/fetch-ort.sh'",
+        "${{ matrix.os }}",
+        "${{ steps.toolset.outputs.version }}",
+    ] {
+        if !restored.contains(part) {
+            return Err(format!("{restored} leaves out {part}"));
+        }
+    }
+    // An output no step wrote is empty, so the step is asked for whole, and before the key is used.
+    let names_it = |s: &Yaml| {
+        s["id"].as_str() == Some("toolset")
+            && s["if"].as_str() == Some("runner.os == 'Windows'")
+            && s["continue-on-error"].is_badvalue()
+            && s["run"].as_str().map(str::trim_end)
+                == Some(
+                    "version=$(scripts/build-ort.sh toolset)\n\
+                     echo \"version=$version\" >>\"$GITHUB_OUTPUT\"",
+                )
+    };
+    let named = docs[0]["jobs"]["test"]["steps"]
+        .as_vec()
+        .into_iter()
+        .flatten()
+        .take_while(|s| s["with"]["path"].as_str() != Some(".ort-built"))
+        .any(names_it);
+    if !named {
+        return Err("no step names the toolset before its use, or it can fail unseen".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn ci_keeps_the_runtime_by_both_scripts() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(keeps_the_runtime_by_both_scripts(&workflow), Ok(()));
+}
+
+#[test]
+fn a_kept_runtime_named_by_one_script_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    let both = "'scripts/build-ort.sh', 'scripts/fetch-ort.sh'";
+    assert!(workflow.contains(both), "nothing to plant on");
+    for one in ["'scripts/build-ort.sh'", "'scripts/fetch-ort.sh'"] {
+        let planted = workflow.replace(both, one);
+        assert!(keeps_the_runtime_by_both_scripts(&planted).is_err());
+        let planted = workflow.replacen(both, one, 1);
+        assert!(keeps_the_runtime_by_both_scripts(&planted).is_err());
+    }
+    for (from, to) in [
+        ("ort-${{ matrix.os }}-", "ort-windows-"),
+        ("-${{ steps.toolset.outputs.version }}-", "-"),
+        ("$(scripts/build-ort.sh toolset)", "14.44"),
+        (
+            "        id: toolset\n",
+            "        id: toolset\n        continue-on-error: true\n",
+        ),
+        (
+            "      - if: runner.os == 'Windows'\n        id: toolset\n",
+            "      - if: false\n        id: toolset\n",
+        ),
+        (
+            "          echo \"version=$version\" >>\"$GITHUB_OUTPUT\"\n",
+            "",
+        ),
+        (
+            "echo \"version=$version\" >>\"$GITHUB_OUTPUT\"",
+            "echo \"version=\" >>\"$GITHUB_OUTPUT\"",
+        ),
+    ] {
+        assert!(workflow.contains(from), "nothing to plant on: {from}");
+        let planted = workflow.replace(from, to);
+        assert!(
+            keeps_the_runtime_by_both_scripts(&planted).is_err(),
+            "{to:?} passed"
+        );
+    }
+    let step = "      - if: runner.os == 'Windows'\n        id: toolset\n        run: |\n          \
+                version=$(scripts/build-ort.sh toolset)\n          \
+                echo \"version=$version\" >>\"$GITHUB_OUTPUT\"\n";
+    let after = "      - name: Temporary files on D\n";
+    assert!(workflow.contains(step) && workflow.contains(after));
+    let planted = workflow
+        .replace(step, "")
+        .replace(after, &format!("{step}{after}"));
+    assert!(
+        keeps_the_runtime_by_both_scripts(&planted).is_err(),
+        "a toolset named after its use passed"
+    );
+}
+
 #[test]
 fn a_release_is_drafted_with_notes() {
     let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
@@ -1611,12 +1908,14 @@ fn the_release_checks_what_an_update_checks() {
 }
 
 /// SQLCipher's licence asks a binary release to carry its notice, so what a release packs brain
-/// into takes it: the archive, which the package is built from, and the `.mcpb`.
-fn packs_the_notice(workflow: &str) -> Result<(), String> {
-    for copy in [
-        r#"cp NOTICE LICENSE "$dir/""#,
-        r#"cp NOTICE LICENSE "$ext/""#,
-    ] {
+/// into takes every one: the archive, which the package is built from, and the `.mcpb`.
+const PACKS_THE_NOTICES: [&str; 2] = [
+    r#"scripts/pack-release.sh "$TARGET" "target/release/$EXE" "$RUNNER_TEMP/pack/brain-$VERSION""#,
+    r#"(cd "$RUNNER_TEMP/unpack/brain-$version" && cp NOTICE LICENSE THIRD-PARTY-CRATES.txt COPYRIGHT-library.html "$ext/")"#,
+];
+
+fn packs_the_notices(workflow: &str) -> Result<(), String> {
+    for copy in PACKS_THE_NOTICES {
         if !workflow.lines().any(|l| l.trim() == copy) {
             return Err(format!("no line reads {copy}"));
         }
@@ -1625,12 +1924,14 @@ fn packs_the_notice(workflow: &str) -> Result<(), String> {
 }
 
 #[test]
-fn a_release_carries_the_notice() {
+fn a_release_carries_the_notices() {
     let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
-    assert_eq!(packs_the_notice(&workflow), Ok(()));
-    for into in ["$dir/", "$ext/"] {
-        let planted = workflow.replace(&format!("cp NOTICE LICENSE \"{into}\""), "true");
-        assert!(packs_the_notice(&planted).is_err(), "{into} passed");
+    assert_eq!(packs_the_notices(&workflow), Ok(()));
+    for copy in PACKS_THE_NOTICES {
+        assert!(
+            packs_the_notices(&workflow.replace(copy, "true")).is_err(),
+            "without {copy} it passed"
+        );
     }
 }
 
