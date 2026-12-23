@@ -10,11 +10,14 @@ use hyper::header::{self, HeaderValue};
 use hyper::{Response, StatusCode};
 use serde_json::{Value, json};
 
-use super::auth::{CODE_LIFE, Client, Code, digest, new_token};
+use super::auth::{CODE_LIFE, Code, digest, new_token};
 use super::{App, Body, json_reply, oauth_error, origin_of, reply, too_many};
 
 /// Calls a minute for each sign-in step, in all.
 const SIGN_IN_PER_MINUTE: u32 = 20;
+
+/// Said of a request that repeats a parameter (RFC 6749, 3.2): which value was meant is a guess.
+const TWICE: &str = "This sign-in names a parameter twice.";
 
 /// A resource as RFC 8707 compares it: scheme and host in lower case, no default port, no
 /// trailing slash.
@@ -30,15 +33,15 @@ fn canonical(resource: &str) -> String {
     )
 }
 
-pub(super) fn form(bytes: &[u8]) -> HashMap<String, String> {
+/// A form's or a query's parameters; `None` when a name is given twice.
+fn form(bytes: &[u8]) -> Option<HashMap<String, String>> {
     let mut out = HashMap::new();
     for (k, v) in form_urlencoded::parse(bytes) {
-        // A name given twice is refused by keeping neither.
-        if out.insert(k.to_string(), v.to_string()).is_some() {
-            out.insert(k.to_string(), String::new());
+        if out.insert(k.into_owned(), v.into_owned()).is_some() {
+            return None;
         }
     }
-    out
+    Some(out)
 }
 
 fn escape_html(s: &str) -> String {
@@ -89,7 +92,7 @@ fn page(status: StatusCode, inner: &str, to: &[String]) -> Response<Body> {
     r
 }
 
-pub(super) fn refused_page(said: &str) -> Response<Body> {
+fn refused_page(said: &str) -> Response<Body> {
     page(
         StatusCode::BAD_REQUEST,
         &format!("<p>{}</p>", escape_html(said)),
@@ -98,7 +101,7 @@ pub(super) fn refused_page(said: &str) -> Response<Body> {
 }
 
 /// What an authorization request carries, checked against the registered app.
-pub(super) struct Asked {
+struct Asked {
     client: String,
     redirect: String,
     state: Option<String>,
@@ -149,17 +152,7 @@ impl App {
             .filter(|c| !c.is_control())
             .take(60)
             .collect();
-        let client = Client {
-            name: name.clone(),
-            redirects: redirects.clone(),
-        };
-        let Some(id) = self.auth().register(client) else {
-            return oauth_error(
-                StatusCode::BAD_REQUEST,
-                "invalid_client_metadata",
-                "too many apps registered; restart brain remote to clear them",
-            );
-        };
+        let id = (self.auth()).register(name.clone(), redirects.clone(), Instant::now());
         json_reply(
             StatusCode::CREATED,
             &json!({
@@ -175,7 +168,7 @@ impl App {
 
     /// The parts of an authorization request every step checks; an error here is shown on the
     /// page, never sent to a redirect that is not the app's own.
-    pub(super) fn asked(&self, q: &HashMap<String, String>) -> Result<Asked, String> {
+    fn asked(&self, q: &HashMap<String, String>) -> Result<Asked, String> {
         let get = |k: &str| q.get(k).map(String::as_str).unwrap_or_default();
         let (client, redirect) = (get("client_id"), get("redirect_uri"));
         let auth = self.auth();
@@ -205,7 +198,7 @@ impl App {
         })
     }
 
-    pub(super) fn pairing_page(
+    fn pairing_page(
         &self,
         q: &HashMap<String, String>,
         asked: &Asked,
@@ -264,10 +257,24 @@ impl App {
         r
     }
 
-    pub(super) fn authorize(&self, f: &HashMap<String, String>) -> Response<Body> {
+    /// The sign-in page an app sends the person's browser to with `query`.
+    pub(super) fn authorize_page(&self, query: &str) -> Response<Body> {
+        let Some(q) = form(query.as_bytes()) else {
+            return refused_page(TWICE);
+        };
+        match self.asked(&q) {
+            Ok(asked) => self.pairing_page(&q, &asked, None),
+            Err(said) => refused_page(&said),
+        }
+    }
+
+    pub(super) fn authorize(&self, body: &[u8]) -> Response<Body> {
         if let Some(r) = self.refused("authorize") {
             return r;
         }
+        let Some(f) = &form(body) else {
+            return refused_page(TWICE);
+        };
         let asked = match self.asked(f) {
             Ok(asked) => asked,
             Err(said) => return refused_page(&said),
@@ -326,9 +333,8 @@ mod tests {
     }
 
     #[test]
-    fn a_name_given_twice_in_a_form_is_kept_empty() {
-        let f = form(b"code=a&code=b&state=s");
-        assert_eq!(f["code"], "");
-        assert_eq!(f["state"], "s");
+    fn a_form_that_gives_a_name_twice_is_refused() {
+        assert_eq!(form(b"code=a&code=b&state=s"), None);
+        assert_eq!(form(b"code=a&state=s").unwrap()["state"], "s");
     }
 }

@@ -11,16 +11,24 @@ use sha2::{Digest, Sha256};
 
 /// How long a pairing code works, and an authorization code after it.
 const PAIRING_LIFE: Duration = Duration::from_secs(10 * 60);
-
 pub(super) const CODE_LIFE: Duration = Duration::from_secs(60);
 
 /// Wrong pairing codes before the code is replaced with a new one on the person's screen.
 const WRONG_CODES: u8 = 5;
 
-/// The most apps registered in a run; more is refused, so registering cannot fill memory.
+/// The most apps registered at once, so registering cannot fill memory.
 const CLIENTS: usize = 32;
-
 const MINUTE: Duration = Duration::from_secs(60);
+
+/// `PAIRING_LIFE`, which a test shortens.
+fn pairing_life() -> Duration {
+    crate::daemon::test_ms("BRAIN_TEST_REMOTE_PAIRING_MS").unwrap_or(PAIRING_LIFE)
+}
+
+/// To the person's screen, if there is one left: a closed terminal ends no sign-in.
+fn say(line: &str) {
+    let _ = writeln!(std::io::stdout(), "{line}");
+}
 
 fn random_bytes() -> [u8; 32] {
     let mut bytes = [0u8; 32];
@@ -77,6 +85,7 @@ fn same(a: &str, b: &str) -> bool {
 pub(super) struct Client {
     pub(super) name: String,
     pub(super) redirects: Vec<String>,
+    registered: Instant,
 }
 
 pub(super) struct Pairing {
@@ -97,10 +106,6 @@ pub(super) struct Limits(HashMap<String, (Instant, u32)>);
 impl Limits {
     /// `Err` with the wait when `key` has had `most` in the window.
     pub(super) fn take(&mut self, key: &str, most: u32, now: Instant) -> Result<(), Duration> {
-        if self.0.len() > 1_000 {
-            self.0
-                .retain(|_, (start, _)| now.duration_since(*start) < MINUTE);
-        }
         let (start, used) = self.0.entry(key.to_string()).or_insert((now, 0));
         if now.duration_since(*start) >= MINUTE {
             *start = now;
@@ -128,7 +133,7 @@ impl Auth {
             clients: HashMap::new(),
             pairing: Pairing {
                 code: new_pairing_code(),
-                until: now + PAIRING_LIFE,
+                until: now + pairing_life(),
                 wrong: 0,
             },
             codes: HashMap::new(),
@@ -140,22 +145,29 @@ impl Auth {
     fn next_code(&mut self, now: Instant) {
         self.pairing = Pairing {
             code: new_pairing_code(),
-            until: now + PAIRING_LIFE,
+            until: now + pairing_life(),
             wrong: 0,
         };
-        println!(
+        say(&format!(
             "Pairing code for the next app: {}",
             show_code(&self.pairing.code)
-        );
-        let _ = std::io::stdout().flush();
+        ));
+    }
+
+    /// Replaces a pairing code past its life, so the one on screen works; whether it did.
+    pub(super) fn run_out(&mut self, now: Instant) -> bool {
+        let ran_out = now >= self.pairing.until;
+        if ran_out {
+            say("The pairing code ran out.");
+            self.next_code(now);
+        }
+        ran_out
     }
 
     /// Checks a typed pairing code. The right one is used up, and one past its life or too many
     /// wrong ones replace it.
     pub(super) fn pair(&mut self, typed: &str, now: Instant) -> bool {
-        if now >= self.pairing.until {
-            println!("The pairing code ran out.");
-            self.next_code(now);
+        if self.run_out(now) {
             return false;
         }
         if same(&typed_code(typed), &self.pairing.code) {
@@ -164,20 +176,34 @@ impl Auth {
         }
         self.pairing.wrong += 1;
         if self.pairing.wrong >= WRONG_CODES {
-            println!("Too many wrong pairing codes; that one no longer works.");
+            say("Too many wrong pairing codes; that one no longer works.");
             self.next_code(now);
         }
         false
     }
 
-    /// Registers `client` under a new id, unless `CLIENTS` are already registered.
-    pub(super) fn register(&mut self, client: Client) -> Option<String> {
-        if self.clients.len() >= CLIENTS {
-            return None;
+    /// Registers an app under a new id. Past `CLIENTS` it takes the place of the oldest.
+    pub(super) fn register(
+        &mut self,
+        name: String,
+        redirects: Vec<String>,
+        now: Instant,
+    ) -> String {
+        if self.clients.len() >= CLIENTS
+            && let Some(oldest) = (self.clients.iter())
+                .min_by_key(|(_, c)| c.registered)
+                .map(|(id, _)| id.clone())
+        {
+            self.clients.remove(&oldest);
         }
         let id = new_token();
+        let client = Client {
+            name,
+            redirects,
+            registered: now,
+        };
         self.clients.insert(id.clone(), client);
-        Some(id)
+        id
     }
 }
 
@@ -186,17 +212,23 @@ mod tests {
     use super::*;
     use crate::remote::CLAUDE_CALLBACK;
 
+    /// Registering cannot fill memory, nor lock out the person's own app: the oldest makes room.
     #[test]
-    fn a_33rd_app_is_refused() {
-        let mut auth = Auth::new(Instant::now());
-        let app = || Client {
-            name: "app".into(),
-            redirects: vec![CLAUDE_CALLBACK.into()],
+    fn a_33rd_app_takes_the_place_of_the_oldest_that_never_signed_in() {
+        let start = Instant::now();
+        let mut auth = Auth::new(start);
+        let register = |auth: &mut Auth, n: u64| {
+            let redirects = vec![CLAUDE_CALLBACK.to_string()];
+            auth.register("app".into(), redirects, start + Duration::from_millis(n))
         };
-        for _ in 0..CLIENTS {
-            assert!(auth.register(app()).is_some());
-        }
-        assert!(auth.register(app()).is_none());
+        let ids: Vec<String> = (0..CLIENTS as u64)
+            .map(|n| register(&mut auth, n))
+            .collect();
+        assert_eq!(auth.clients.len(), CLIENTS);
+        let next = register(&mut auth, 100);
+        assert_eq!(auth.clients.len(), CLIENTS);
+        assert!(!auth.clients.contains_key(&ids[0]), "the oldest");
+        assert!(auth.clients.contains_key(&ids[1]) && auth.clients.contains_key(&next));
     }
 
     #[test]

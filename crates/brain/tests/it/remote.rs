@@ -775,6 +775,8 @@ fn a_sign_in_goes_back_only_to_an_allowed_app_and_only_with_the_code_on_screen()
         csp.contains(&format!("form-action 'self' {CALLBACK};")),
         "{csp}"
     );
+    assert!(csp.contains("default-src 'none';"), "{csp}");
+    assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
     let page = page.text().unwrap();
     assert!(page.contains("Let Claude reach your brain?"), "{page}");
     assert!(
@@ -794,6 +796,10 @@ fn a_sign_in_goes_back_only_to_an_allowed_app_and_only_with_the_code_on_screen()
         q
     };
     for (k, v) in [
+        ("response_type", None),
+        ("response_type", Some("token")),
+        ("code_challenge", None),
+        ("code_challenge", Some("short")),
         ("code_challenge_method", None),
         ("code_challenge_method", Some("plain")),
         (
@@ -969,4 +975,139 @@ fn an_apps_name_is_shown_as_text() {
         "{page}"
     );
     assert!(!page.contains("<img"), "{page}");
+}
+
+/// Another app's allowed redirect is not this app's: each is sent back only to what it registered.
+#[test]
+fn an_app_is_sent_back_only_to_its_own_redirect() {
+    let h = gardened();
+    let other = "https://app.example/oauth/callback";
+    let args = ["--url", PUBLIC, "--allow-redirect", other];
+    let s = Serving::start(&h, &args, &[], READY);
+    let client = s.client(other);
+    let mut allowed = asked(&client).to_vec();
+    allowed.extend([("pairing_code", s.code()), ("answer", "allow".into())]);
+    let r = s.post_form("/authorize", &allowed);
+    assert_eq!(r.status(), 400);
+    assert!(r.headers().get("location").is_none());
+}
+
+/// An app brain does not know gets nothing, and the code on screen is not used up by it.
+#[test]
+fn an_unregistered_app_is_refused() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let code = s.code();
+    let mut allowed = asked("nobody").to_vec();
+    allowed.extend([("pairing_code", code.clone()), ("answer", "allow".into())]);
+    let r = s.post_form("/authorize", &allowed);
+    assert_eq!(r.status(), 400);
+    assert!(r.headers().get("location").is_none());
+    let client = s.client(CALLBACK);
+    s.allow(&client, &code);
+}
+
+#[test]
+fn a_registration_is_json_and_its_name_is_cut() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let at = format!("{}/register", s.local);
+    let r = s.http.post(&at).body("not json").send().unwrap();
+    assert_eq!(r.status(), 400);
+    assert_eq!(
+        r.json::<Value>().unwrap()["error"],
+        "invalid_client_metadata"
+    );
+    let name = format!("\u{7}{}b", "a".repeat(60));
+    let app = json!({"client_name": name, "redirect_uris": [CALLBACK]});
+    let r = s.http.post(&at).json(&app).send().unwrap();
+    assert_eq!(r.status(), 201);
+    assert_eq!(r.json::<Value>().unwrap()["client_name"], "a".repeat(60));
+}
+
+/// A second value cannot slip past what the first is checked for (RFC 6749, 3.2).
+#[test]
+fn a_parameter_given_twice_is_refused() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let client = s.client(CALLBACK);
+    let mut allowed: Vec<_> = asked(&client).to_vec();
+    allowed.retain(|(k, _)| *k != "resource");
+    allowed.extend([
+        ("resource", "https://elsewhere.example/mcp".into()),
+        ("resource", "x".into()),
+        ("pairing_code", s.code()),
+        ("answer", "allow".into()),
+    ]);
+    let r = s.post_form("/authorize", &allowed);
+    assert_eq!(r.status(), 400);
+    assert!(r.headers().get("location").is_none());
+    let mut twice = asked(&client).to_vec();
+    twice.push(("state", "another".into()));
+    let query = form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(twice)
+        .finish();
+    assert_eq!(s.get(&format!("/authorize?{query}")).status(), 400);
+}
+
+/// The code on screen is one that works: past its life a new one is printed, unasked.
+#[test]
+fn a_pairing_code_left_past_its_life_is_replaced_on_screen() {
+    let h = gardened();
+    let env = [("BRAIN_TEST_REMOTE_PAIRING_MS", "1000")];
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &env, READY);
+    let first = s.code();
+    s.wait_for("The pairing code ran out.");
+    s.wait_for("Pairing code for the next app: ");
+    assert_ne!(s.code(), first);
+}
+
+/// A terminal that closed takes no sign-in with it: what cannot be printed is dropped.
+#[test]
+fn a_sign_in_is_answered_with_the_screen_closed() {
+    let h = gardened();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut brain = h
+        .command()
+        .args(["remote", "on", "--url", PUBLIC, "--port", &port.to_string()])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(brain.stdout.take().unwrap());
+    let (mut line, mut code) = (String::new(), String::new());
+    while !line.starts_with(READY) {
+        line.clear();
+        assert!(out.read_line(&mut line).unwrap() > 0);
+        if let Some(shown) = line.strip_prefix("Pairing code to type when it asks: ") {
+            code = shown.trim().to_string();
+        }
+    }
+    drop(out);
+    let http = Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let local = format!("http://127.0.0.1:{port}");
+    let app = json!({"redirect_uris": [CALLBACK]});
+    let r = http.post(format!("{local}/register")).json(&app).send();
+    let id = r.unwrap().json::<Value>().unwrap()["client_id"].clone();
+    let mut allowed = asked(id.as_str().unwrap()).to_vec();
+    allowed.extend([("pairing_code", code), ("answer", "allow".into())]);
+    let body = form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(allowed)
+        .finish();
+    let answered = http
+        .post(format!("{local}/authorize"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(body)
+        .send();
+    h.run(&["remote", "off"]);
+    let ended = brain.wait().unwrap();
+    assert_eq!(answered.unwrap().status(), 303);
+    assert!(ended.success(), "{ended}");
 }

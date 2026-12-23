@@ -35,7 +35,6 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
 
 use self::auth::{Auth, show_code};
-use self::signin::{form, refused_page};
 use crate::config::Config;
 
 /// The port on `127.0.0.1` a person's own tunnel forwards to, unless `--port` names another.
@@ -544,13 +543,9 @@ impl App {
             }
             (&Method::POST, "/register") => self.register(&body),
             (&Method::GET, "/authorize") => {
-                let query = form(parts.uri.query().unwrap_or_default().as_bytes());
-                match self.asked(&query) {
-                    Ok(asked) => self.pairing_page(&query, &asked, None),
-                    Err(said) => refused_page(&said),
-                }
+                self.authorize_page(parts.uri.query().unwrap_or_default())
             }
-            (&Method::POST, "/authorize") => self.authorize(&form(&body)),
+            (&Method::POST, "/authorize") => self.authorize(&body),
             _ => reply(StatusCode::NOT_FOUND, "text/plain", "not found"),
         }
     }
@@ -608,6 +603,7 @@ async fn serve(
             }
             _ = &mut asked => return Ok(()),
             _ = look.tick() => {
+                app.auth().run_out(Instant::now());
                 if stop.is_file() {
                     return Ok(());
                 }
