@@ -90,8 +90,8 @@ pub fn writer_lock(dirs: &Dirs) -> PathBuf {
     dirs.data.join(brain_index::files::WRITER_LOCK)
 }
 
-/// Whether a daemon serves: one whose start went through. Any writer holds `writer.lock`, and a
-/// daemon whose start keeps failing holds neither between its tries.
+/// Whether a daemon runs. Any writer holds `writer.lock`; only a daemon holds this one, and one
+/// whose start keeps failing holds neither between its tries.
 pub fn running(dirs: &Dirs) -> bool {
     Lock::is_held(&dirs.data.join(brain_index::files::DAEMON_LOCK))
 }
@@ -556,6 +556,8 @@ fn serve(
     // A dead daemon's socket, beside a held lock, reads as a daemon busy for as long as this one
     // serves nothing, the wait for another writer too. Only this lock's holder serves one.
     let _ = ipc::clear(&dirs.data);
+    // Running from here, waiting for another writer too, until a start fails.
+    let mut daemon = Some(wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?);
     let mut lock = Some(wait_for(&writer_lock(dirs))?);
     // A vault on a disk not yet mounted at login is waited for, not exited on, so launchd never
     // restarts the daemon into the same failure every few seconds.
@@ -590,9 +592,14 @@ fn serve(
     let mut next_check = Instant::now();
     // The writer's start upgrades the record. One that fails is tried again rather than exited on:
     // only macOS restarts the daemon, and only a running one takes the release that mends it.
-    // Between tries it holds no writer lock, so another writer takes the start and says why it
-    // fails, and readers are not told it is at work.
-    let (vault, mut idx, _lock) = loop {
+    // Between the tries of a start that fails it holds neither lock: another writer takes the
+    // start and says why it fails, readers are not told a writer is at work, and nothing that asks
+    // whether a daemon runs is told one serves.
+    let (vault, mut idx, _daemon, _lock) = loop {
+        let serving = match daemon.take() {
+            Some(serving) => serving,
+            None => wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?,
+        };
         let held = match lock.take() {
             Some(held) => held,
             None => wait_for(&writer_lock(dirs))?,
@@ -604,10 +611,11 @@ fn serve(
         };
         wait_at_gate("BRAIN_TEST_START_GATE");
         let e = match writer_index(dirs, &vault, clock.now()) {
-            Ok(idx) => break (vault, idx, held),
+            Ok(idx) => break (vault, idx, serving, held),
             Err(e) => e,
         };
         drop(held);
+        drop(serving);
         // Moved, a link left where it was too, or another folder named: the next look finds it.
         if !is_folder(&root) || another_vault(dirs, &root) {
             return Ok(None);
@@ -635,8 +643,6 @@ fn serve(
             return Ok(None);
         }
     };
-    // Only now does it serve: what asks whether a daemon runs is told so from here.
-    let _daemon = wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
     let (provider, reranker) = load_models();
     // Every session on this computer asks these two models, so none loads its own. Served until
     // this returns, which is before the daemon lock is let go.
