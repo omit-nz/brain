@@ -3,13 +3,13 @@
 //! settings. The two files it writes in another app's folder are Codex's: a marked block in
 //! AGENTS.md, and brain's own entries in `hooks.json`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
 use anyhow::Context;
 use brain::update;
-use brain_index::callers::{CallerRow, NewCaller};
+use brain_index::callers::{CallerRow, NewCaller, seat_key};
 use brain_index::store::{Store, Updating};
 use brain_note::floor::{Tier, floors_enabled};
 use brain_note::norm::normalise;
@@ -705,6 +705,8 @@ fn desktop_manifests(home: &Path) -> Result<Vec<PathBuf>, ()> {
     match std::fs::read_dir(desktop_extensions(home)) {
         Ok(entries) => Ok(entries
             .flatten()
+            // A stray file such as `.DS_Store` is no extension, and reading in it would fail.
+            .filter(|entry| entry.path().is_dir())
             .map(|entry| entry.path().join("manifest.json"))
             .collect()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -816,22 +818,25 @@ fn claude_folder_guard(folder: &Path) -> Option<Guard> {
 /// where there is more than one.
 fn claude_guarded(dirs: &Dirs, home: &Path, rows: &[CallerRow]) -> Vec<String> {
     let called: Vec<&CallerRow> = rows.iter().filter(|r| r.tool == "claude-code").collect();
-    let folders: BTreeSet<PathBuf> = [Some(home.join(".claude")), callers::claude_folder().ok()]
-        .into_iter()
-        .flatten()
-        .chain(
-            called
-                .iter()
-                .filter_map(|r| r.config_dir.as_ref().map(PathBuf::from)),
-        )
-        .collect();
+    // Keyed so that one folder written two ways is one line.
+    let folders: BTreeMap<String, PathBuf> =
+        [Some(home.join(".claude")), callers::claude_folder().ok()]
+            .into_iter()
+            .flatten()
+            .chain(
+                called
+                    .iter()
+                    .filter_map(|r| r.config_dir.as_ref().map(PathBuf::from)),
+            )
+            .map(|folder| (seat_key(&folder), folder))
+            .collect();
     let mut found: Vec<(&PathBuf, Guard)> = folders
-        .iter()
+        .values()
         .filter_map(|folder| {
             let here = claude_folder_guard(folder).or_else(|| {
                 called
                     .iter()
-                    .any(|r| r.config_dir.is_some() && r.sits_on(folder))
+                    .any(|r| r.sits_on(folder))
                     .then_some(Guard::No)
             })?;
             Some((folder, here))

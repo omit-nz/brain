@@ -60,6 +60,11 @@ pub const CACHE_SESSIONS_MIGRATIONS: &db::Migrations = &db::Migrations {
     )],
 };
 
+/// The names Codex and Antigravity turns carry ahead of the `:` in their ids; Claude Code's ids
+/// carry none.
+pub const CODEX: &str = "codex";
+pub const ANTIGRAVITY: &str = "antigravity";
+
 /// Days kept when the person has set none, and the least and most they can set.
 pub const DAYS: u16 = 90;
 const DAYS_ALLOWED: (u16, u16) = (7, 365);
@@ -872,8 +877,8 @@ fn keep_found(truth: &Connection, cache: &Connection, ids: &[i64]) -> anyhow::Re
         };
         let at = Timestamp::from_millisecond(at)?;
         let app = match uuid.split_once(':') {
-            Some(("codex", _)) => "Codex",
-            Some(("antigravity", _)) => "Antigravity",
+            Some((CODEX, _)) => "Codex",
+            Some((ANTIGRAVITY, _)) => "Antigravity",
             _ => "Claude Code",
         };
         for kind in found.kinds {

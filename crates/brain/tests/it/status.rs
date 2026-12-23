@@ -180,3 +180,88 @@ fn each_claude_folder_with_brain_has_its_own_line() {
     expected.sort();
     assert_eq!(said, expected);
 }
+
+#[test]
+fn a_staged_plugin_alone_is_not_said_to_be_guarded() {
+    let h = Home::new();
+    h.init();
+    fs::create_dir_all(h.home.path().join("data/claude-plugin")).unwrap();
+    assert_eq!(guarded(&h), [NOT_GUARDED]);
+}
+
+#[test]
+fn settings_or_an_install_alone_show_that_a_folder_has_brain() {
+    for (file, text) in [
+        (".claude/settings.json", ENABLED),
+        (".claude/plugins/installed_plugins.json", INSTALLED),
+    ] {
+        let h = Home::new();
+        h.init();
+        put(&h, file, text);
+        assert_eq!(guarded(&h), [NOT_GUARDED], "{file}");
+    }
+}
+
+#[test]
+fn claude_desktop_with_brain_is_not_guarded() {
+    let extensions = "Library/Application Support/Claude/Claude Extensions";
+    for (manifest, said) in [
+        (
+            r#"{"name":"brain","author":{"name":"omit"}}"#,
+            "Claude Desktop: pasted secrets are not guarded",
+        ),
+        (
+            "{ brain",
+            "Claude Desktop: brain cannot tell whether pasted secrets are guarded",
+        ),
+    ] {
+        let h = Home::new();
+        h.init();
+        put(&h, &format!("{extensions}/x/manifest.json"), manifest);
+        assert_eq!(guarded(&h), [said]);
+    }
+    // A plain file among the extensions is not one that cannot be read.
+    let h = Home::new();
+    h.init();
+    put(&h, &format!("{extensions}/.DS_Store"), "x");
+    assert_eq!(guarded(&h), Vec::<String>::new());
+}
+
+/// A second Claude Code caller, on `folder`.
+fn called_on(h: &Home, folder: &str) {
+    let store = Store::open(&h.home.path().join("data")).unwrap();
+    let new = NewCaller {
+        provider: "anthropic",
+        tool: "claude-code",
+        tier: Tier::Consumer,
+        person: None,
+        config_dir: Some(folder),
+        sessions_root: None,
+    };
+    store
+        .mint_caller("a1", &new, "2026-12-01T00:00:00Z")
+        .unwrap();
+}
+
+#[test]
+fn a_folder_with_a_line_break_adds_no_line() {
+    let h = Home::new();
+    h.init();
+    claude(&h, Some(ENABLED), Some(INSTALLED));
+    called_on(&h, &format!("{}/a\nforged", h.user.path().display()));
+    let status = h.run(&["status"]);
+    assert!(!status.lines().any(|l| l.starts_with("forged")), "{status}");
+    assert_eq!(guarded(&h).len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn one_folder_under_two_names_is_one_line() {
+    let h = Home::new();
+    h.init();
+    claude(&h, Some(ENABLED), Some(INSTALLED));
+    let link = h.user.path().join("linked");
+    std::os::unix::fs::symlink(h.user.path().join(".claude"), &link).unwrap();
+    called_on(&h, link.to_str().unwrap());
+    assert_eq!(guarded(&h), [GUARDED]);
+}
