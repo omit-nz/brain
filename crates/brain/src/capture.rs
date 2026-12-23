@@ -1,6 +1,7 @@
 //! New notes: a capture lands in the inbox and a correction is a note that names the note it
 //! corrects, under that note's title and kind. The CLI and the MCP server both write through here.
 
+use std::fmt;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -25,6 +26,19 @@ pub struct Capture<'a> {
     /// The id, or the path, of the note this one corrects.
     pub corrects: Option<&'a str>,
 }
+
+/// A refusal in brain's own words, which names nothing on this computer, so an app elsewhere is
+/// told it as it is.
+#[derive(Debug)]
+pub struct Said(pub String);
+
+impl fmt::Display for Said {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Said {}
 
 /// Lowercase words of `text` joined by `-`, at most 60 characters.
 pub(crate) fn slug(text: &str) -> String {
@@ -82,7 +96,7 @@ pub fn write(
     }
     for (key, value) in fields {
         fm.set(key, &value)
-            .map_err(|_| anyhow::anyhow!("{key} cannot hold a line break"))?;
+            .map_err(|_| Said(format!("{key} cannot hold a line break")))?;
     }
     let body = format!("{}\n", c.text.trim_end());
     let note = Split {

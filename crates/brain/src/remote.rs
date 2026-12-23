@@ -475,8 +475,10 @@ fn too_many(wait: Duration) -> Response<Body> {
 fn bearer(headers: &mut header::HeaderMap) -> Option<String> {
     let sent = headers.remove(header::AUTHORIZATION)?;
     let sent = sent.to_str().ok()?;
-    let token = (sent.strip_prefix("Bearer ")).or_else(|| sent.strip_prefix("bearer "))?;
-    Some(token.trim().to_string())
+    let (scheme, token) = sent.split_once(' ')?;
+    scheme
+        .eq_ignore_ascii_case("bearer")
+        .then(|| token.trim().to_string())
 }
 
 /// A refusal after which the connection is closed, since what is left of its body is unread.
@@ -811,5 +813,10 @@ mod tests {
         assert!(headers.is_empty());
         headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Basic t"));
         assert_eq!(bearer(&mut headers), None);
+        // A scheme is named in any case (RFC 9110, 11.1).
+        for sent in ["BEARER v", "bEaReR v"] {
+            headers.insert(header::AUTHORIZATION, HeaderValue::from_static(sent));
+            assert_eq!(bearer(&mut headers).as_deref(), Some("v"), "{sent}");
+        }
     }
 }

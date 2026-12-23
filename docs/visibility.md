@@ -54,13 +54,13 @@ Nothing sends a listed note yet. What builds its summary has to read the whole b
 
 ## Past sessions
 
-What was said in past sessions is not a note. It is held apart, private to the person: `search_my_brain` may answer from it, inside `<session>` tags, and `search_company` never does. It is never shared, and leaves the machine only as a private note does: in an answer to an AI tool of theirs, which from the next release may be an app they signed in through `brain remote`.
+What was said in past sessions is not a note. It is held apart, private to the person: `search_my_brain` may answer from it, inside `<session>` tags, and `search_company` never does. It is never shared or sent. `brain remote`, from the next release, leaves it out of every answer.
 
 ## The `no-ai` tag
 
 A note tagged `no-ai` is one its writer marked as reaching no model (`brain_note::kept_from_ai`). The tag is read from the frontmatter's `tags`, or the older `tag` (a block list, an inline list, or one string parted by commas or spaces, in any case, with or without `#`), as YAML reads the whole frontmatter in one pass over its events, under a key however it is spelled; from a comment in the frontmatter that names it, such as `tags: #no-ai`; and from `#no-ai` anywhere in the body. Doubt keeps the note back: frontmatter that does not close or that YAML cannot read (`tags: [#a, #b]` is one: write `tags: [a, b]` to release it); `tags` written twice or in another case; a block scalar or a mapping under the tag key; nesting deeper than 32 levels; and an alias anywhere in the frontmatter, which is never expanded.
 
-From the next release `brain remote` reads this rule: an app signed in through it is answered as though a tagged note or room post were not there. Publishing to a knowledge service, which is designed and not built, will read it too. Search and the other ways in are unchanged by it.
+From the next release `brain remote` reads this rule: an app signed in through it is answered as though a tagged note or room post, and any correction of a tagged note, were not there. Publishing to a knowledge service, which is designed and not built, will read it too. Search and the other ways in are unchanged by it.
 
 ## Folder floors
 

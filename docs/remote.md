@@ -26,8 +26,9 @@ No other brain tool is reachable from outside.
 
 ## What leaves your computer
 
-- The words Claude searches for, and what brain answers with: the notes that match, including private ones, the closest notes when nothing answers, matching lines of past sessions and, when asked, room posts. They go to Claude and so to Anthropic, as anything you show Claude does. `search_company` answers from shared notes only.
-- A note or a room post tagged `no-ai` is never sent, and neither is the short brief brain gives a session at its start.
+- The words Claude searches for, and what brain answers with: the notes that match, including private ones, the closest notes when nothing answers and, when asked, room posts. They go to Claude and so to Anthropic, as anything you show Claude does. `search_company` answers from shared notes only.
+- A note or a room post tagged `no-ai` is never sent, nor is a correction of one, and neither is the short brief brain gives a session at its start.
+- Past sessions are left out, even with reading of them switched on: a session may have read or been told what a `no-ai` note holds, and what was said then carries no tag.
 - Nothing else: your notes folder, the index and every other note stay here.
 - With Tailscale Funnel, the connection is encrypted all the way to this computer; Tailscale's servers carry it without reading it.
 - brain's daily count of its own use counts these calls as another app's, with no note or question in it; `brain usage off` stops it.
@@ -50,6 +51,7 @@ Any tunnel you run that serves `https://<your name>` on port 443 and forwards to
 
 - claude.ai reaches port 443 only, and a name with an IPv4 address. Whether a Tailscale Funnel name has one is not known yet.
 - A restart of `brain remote on` signs every app out.
-- Up to 120 requests a minute for each connected app, and 20 a minute for each sign-in step. Up to 32 apps can sign in while it runs.
+- Up to 120 requests a minute for each access token, and 20 a minute for each sign-in step. Up to 32 apps can sign in while it runs.
+- If the reply that renews an app's sign-in is lost on the way, brain ends that sign-in, since it cannot tell a retry from a stolen copy. Sign in again with the code on screen.
 - After brain updates, restart `brain remote on`.
 - If Tailscale already serves something on this computer, brain leaves it alone and will not start with `--tailscale`.
