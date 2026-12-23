@@ -81,7 +81,7 @@ function Install-Brain([string]$Version) {
         Copy-Item -LiteralPath $new -Destination "$stage\brain" -Recurse
         if (Test-Path -LiteralPath $dest) {
             try { Move-Item -LiteralPath $dest -Destination "$stage\old" } catch {
-                throw "could not replace the old install; close brain and any window open in $dest, then run this again: $_"
+                throw "could not replace the old install; run `brain stop` and close any window open in $dest, then run this again: $_"
             }
         }
         try {

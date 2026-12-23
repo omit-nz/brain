@@ -62,7 +62,7 @@ pub fn unit(item: Item, exe: &Path, brain_home: Option<&Path>) -> io::Result<Str
 pub(super) fn user_bus(service: &Service) -> io::Result<()> {
     service.run(&["--user", "show-environment"]).map_err(|e| {
         io::Error::other(format!(
-            "there is no systemd user session to run brain in, so it was not started: {e}"
+            "there is no systemd user session to run brain in, so it was not started; run `brain daemon` in a terminal instead: {e}"
         ))
     })
 }

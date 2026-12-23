@@ -290,6 +290,7 @@ fn no_user_bus_keeps_it_off() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{said}");
     assert!(said.contains("no systemd user session"), "{said}");
+    assert!(said.contains("run `brain daemon` in a terminal"), "{said}");
     assert!(said.contains("No medium found"), "{said}");
     assert!(!item_file(s.user.path(), Item::Daemon).exists());
 }
