@@ -80,8 +80,9 @@ echo '[{"message":"Process completed with exit code 101."}]' >"$work/said.3"
 echo '[]' >"$work/said.4"
 printf '[{"message":"%s"}]' "$lost" >"$work/said.5"
 printf '[{"message":"%s"}]' "$lost" >"$work/said.6"
+printf '[{"message":"%s"}]' "$lost" >"$work/said.7"
 
-# 1, 2 and 6 lost their runner, 3 failed, 4 was cancelled unexplained, 5 ran and quotes the lost words.
+# 1, 2, 6 and 7 lost their runner, 3 failed, 4 was cancelled unexplained, 5 ran and quotes the lost words.
 job() {
   case $1 in
     1 | 2) echo "{\"id\":$1,\"status\":\"completed\",\"conclusion\":\"cancelled\",\"runner_name\":\"\"}" ;;
@@ -89,6 +90,9 @@ job() {
     4) echo '{"id":4,"status":"completed","conclusion":"cancelled","runner_name":""}' ;;
     5) echo '{"id":5,"status":"completed","conclusion":"failure","runner_name":"r"}' ;;
     6) echo '{"id":6,"status":"completed","conclusion":"failure","runner_name":""}' ;;
+    7) echo '{"id":7,"status":"completed","name":"pkg","conclusion":"cancelled","runner_name":"","labels":["ubuntu-24.04"]}' ;;
+    10) echo '{"id":10,"status":"completed","name":"pkg","conclusion":"failure","runner_name":"r","labels":["macos-15"]}' ;;
+    11) echo '{"id":11,"status":"completed","name":"pkg","conclusion":"failure","runner_name":"r","labels":["ubuntu-24.04"]}' ;;
   esac
 }
 # jobs <run> <job id...>: those beside one green and one skipped.
@@ -180,6 +184,18 @@ jobs 77 1 4
 reruns "a job cancelled with nothing said" none
 jobs 77 5
 reruns "a job that ran and quotes the lost words" none
+# pkg only reports how the test matrix ended, so it goes red with a test job that lost its runner.
+jobs 77 1 11
+reruns "a lost job and the pkg report it turned red" 77
+jobs 77 3 11
+reruns "a real failure and its pkg report" none
+jobs 77 11
+reruns "the pkg report alone" none
+# A branch from before the report still builds the package in pkg, so there its failure is its own.
+jobs 77 1 10
+reruns "a package build that failed beside a lost job" none
+jobs 77 7
+reruns "a pkg report that never got a runner itself" 77
 jobs 77
 reruns "no job ended badly" none
 

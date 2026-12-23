@@ -43,8 +43,9 @@ lost_job() {
   esac
 }
 
-# The jobs that did not end well, each as its attempt and its id, or "ran" if it had a runner.
-unwell='.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
+# The jobs that did not end well, each as its attempt and its id, or "ran" if it had a runner. The Linux
+# pkg is left out: it only reports how the test matrix ended, and is rerun with it.
+unwell='.jobs[] | select(.conclusion != "success" and .conclusion != "skipped" and (.name != "pkg" or .runner_name == "" or .labels != ["ubuntu-24.04"]))
   | "\(.run_attempt) \(if .runner_name == "" then .id else "ran" end)"'
 
 # 0: there are such jobs, and every one lost its runner. 1: not so. 2: could not be read.
