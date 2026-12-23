@@ -41,6 +41,7 @@ use std::time::Duration;
 use brain_note::Kind;
 use rusqlite::{Connection, OptionalExtension};
 
+pub use caller_view::Asker;
 pub use embed::{Embedded, HashEmbedder, TokenCount};
 pub use reindex::Reindexed;
 pub use resolve::{CORRECTION_LABEL, Unresolved};

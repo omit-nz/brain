@@ -10,13 +10,55 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
-use brain_note::floor::{Caller, Tier, caller_satisfies};
+use brain_note::floor::{Caller, Floor, Tier, caller_satisfies, strictest};
 use brain_note::norm::{normalise, within};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::Index;
 use crate::floors::InForce;
+
+/// Who is asking, as a door sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asker {
+    /// The person at a terminal, who reads everything.
+    Person,
+    /// A tool the person connected.
+    Tool(Caller),
+    /// No id, a revoked one or one brain never minted: meets only the open floor.
+    Unknown,
+}
+
+impl Asker {
+    pub fn is_person(&self) -> bool {
+        matches!(self, Asker::Person)
+    }
+
+    /// The connected tool asking; none for the person, or for one brain cannot place.
+    pub fn caller(&self) -> Option<&Caller> {
+        match self {
+            Asker::Tool(caller) => Some(caller),
+            _ => None,
+        }
+    }
+
+    /// Has `index` answer as this asker: the one call every door makes before it reads.
+    pub fn apply(&self, index: &Index) -> anyhow::Result<()> {
+        match self {
+            Asker::Person => {
+                index.as_person();
+                Ok(())
+            }
+            Asker::Tool(caller) => index.as_caller(Some(caller)),
+            Asker::Unknown => index.as_caller(None),
+        }
+    }
+
+    /// Whether this asker meets `floor`: the person always does.
+    pub fn meets(&self, floor: &Floor) -> bool {
+        self.is_person() || caller_satisfies(floor, self.caller())
+    }
+}
 
 /// What the registered scalars judge by, replaced by `as_caller` and `as_person`.
 #[derive(Default)]
@@ -121,6 +163,12 @@ impl Index {
         };
     }
 
+    /// Whether no folder and no note is kept from the caller this index answers.
+    pub fn hides_nothing(&self) -> bool {
+        let h = self.hidden.read().unwrap_or_else(|e| e.into_inner());
+        h.folders.is_empty() && h.stamped_notes.is_empty() && h.stamped_paths.is_empty()
+    }
+
     /// Whether the caller reads what is at the vault path `rel`, a note indexed or not, or a
     /// folder. An index that cannot say is one that does not.
     pub fn sees(&self, rel: &str) -> bool {
@@ -153,6 +201,19 @@ impl Index {
             }
         }
         Ok(false)
+    }
+
+    /// The floor in force at `rel`: the strictest of every folder's floor it is in, the open
+    /// floor where there is none, and owner only for a path no normal form can be made of.
+    pub fn floor_of(&self, rel: &str) -> anyhow::Result<Floor> {
+        let Some(path) = normalise(Path::new(rel)) else {
+            return Ok(Floor::owner_only());
+        };
+        Ok(self
+            .floors_in_force()?
+            .iter()
+            .filter(|f| within(&path, &f.folder))
+            .fold(Floor::open(), |floor, f| strictest(&floor, &f.floor)))
     }
 
     /// Whether the vault folder `rel` is under a floor, whoever asks.

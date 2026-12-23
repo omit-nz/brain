@@ -64,7 +64,7 @@ pub(crate) fn view(floors: bool) -> String {
 
 impl Index {
     /// The folder the person chose for the index's vault, relative to it; the empty string is the
-    /// whole vault and `None` is nothing shared.
+    /// whole vault and `None` is nothing shared, as is a folder the caller does not see.
     pub fn shared_folder(&self) -> anyhow::Result<Option<String>> {
         Ok(self
             .conn
@@ -74,7 +74,8 @@ impl Index {
                 |r| r.get(0),
             )
             .optional()?
-            .flatten())
+            .flatten()
+            .filter(|folder: &String| self.sees(folder)))
     }
 
     /// The sharing of the vault `vault` as the store holds it now; a vault with no row shares

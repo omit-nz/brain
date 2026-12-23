@@ -51,7 +51,7 @@ impl Index {
         }
         self.refuse_shared_id_outside(folder, shown)?;
         let tx = self.conn.unchecked_transaction()?;
-        record(&tx, OUTSIDE, &key(folder)?, shown)?;
+        record(&tx, OUTSIDE, &key(folder)?, shown, false)?;
         Ok(tx.commit()?)
     }
 }
@@ -69,6 +69,18 @@ impl Store {
                 |r| Ok(floor_of(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?)
+    }
+
+    /// Every floor the person accepted for a folder outside the vault, whichever it is.
+    pub fn accepted_outside_floors(&self) -> anyhow::Result<Vec<Floor>> {
+        let mut st = self.conn.prepare(
+            "SELECT a.tier, a.providers, a.people, a.id FROM floor_paths p
+             JOIN floors_accepted a ON a.id = p.id WHERE p.vault = ?1",
+        )?;
+        let rows = st.query_map([OUTSIDE], |r| {
+            Ok(floor_of(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The floor in force for `folder`, outside the vault, and how its file has come apart from

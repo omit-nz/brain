@@ -1,17 +1,27 @@
 //! Claude Code auto-memory: `<projects>/*/memory/*.md`, each a small note with `name`,
 //! `description` and a `type` either at the top or under `metadata`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use brain_index::Index;
 use brain_index::sessions::project_under;
+use brain_index::store::Store;
+use brain_note::floor::{Floor, floors_enabled, no_lower, strictest};
 use brain_note::memory_trim::{Facts, Group, is_memory};
 use brain_note::{
-    Frontmatter, Kind, MAX_NOTE_BYTES, Skip, Split, Value, WITHHELD, holds_secret, text_of,
+    Frontmatter, Kind, MAX_NOTE_BYTES, Skip, Split, Value, Vault, WITHHELD, holds_secret, rel_key,
+    text_of,
 };
+use brain_platform::dirs::Dirs;
 use brain_platform::fs::is_link;
 
-use super::{Source, Written, follow::source_of};
+use super::{
+    Source, Written,
+    follow::{project_behind, source_of},
+};
+use crate::floor_cmd;
 
 /// The folder in `left_out` that leaves out what is at `path` in the project `name`: by the
 /// project's own name, or by the project's under `from` that `path` is a link into.
@@ -36,6 +46,104 @@ pub(super) fn leads_into(from: &Path, path: &Path) -> Option<(String, PathBuf)> 
     let mut parts = target.strip_prefix(from).ok()?.components();
     let project = parts.next()?.as_os_str().to_str()?.to_string();
     (parts.next()?.as_os_str() == "memory").then(|| (project, parts.as_path().to_path_buf()))
+}
+
+/// `all` once the folder under the notes of each project holds the floor the person put on its
+/// memory: the one on its memory index, and for a renamed project the one its old copies are
+/// under. It is written and accepted before a copy is, so no copy of a floored memory is open. A
+/// project whose folder cannot hold it is named in `skipped`, and none of its memory is copied.
+pub(super) fn hold(
+    dirs: &Dirs,
+    vault: &Vault,
+    followed: &Path,
+    mut all: Vec<Source>,
+    skipped: &mut Vec<(String, Skip)>,
+) -> anyhow::Result<Vec<Source>> {
+    if !floors_enabled() {
+        return Ok(all);
+    }
+    let copies = &vault.layout.memory;
+    let mut wanted = floors_of_memories(dirs, vault, followed, &all)?;
+    let renames: Vec<(&str, String)> = skipped
+        .iter()
+        .filter(|(_, why)| matches!(why, Skip::Link))
+        .filter_map(|(key, _)| Some((key.strip_prefix("memory/")?, project_behind(followed, key)?)))
+        .collect();
+    if wanted.values().all(Floor::is_open) && renames.is_empty() {
+        return Ok(all);
+    }
+    let index = Index::open_as_owner(&dirs.data)?;
+    index.check(&vault.root)?;
+    for (old, new) in renames {
+        let before = index.floor_of(&rel_key(&copies.join(old)))?;
+        let floor = wanted.entry(new).or_default();
+        *floor = strictest(floor, &before);
+    }
+    let mut held_back = Vec::new();
+    for (project, floor) in wanted {
+        let folder = copies.join(&project);
+        if let Err(e) = hold_one(&index, vault, &rel_key(&folder), floor) {
+            let why = format!("not copied, under a floor: {e:#}");
+            skipped.push((format!("memory/{project}"), Skip::Unreadable(why)));
+            held_back.push(folder);
+        }
+    }
+    all.retain(|s| {
+        !s.memory
+            || !held_back
+                .iter()
+                .any(|folder| s.dst_rel.parent() == Some(folder))
+    });
+    Ok(all)
+}
+
+/// The floor on the memory of each project whose memories are read in `all` and each brain holds copies of.
+fn floors_of_memories(
+    dirs: &Dirs,
+    vault: &Vault,
+    followed: &Path,
+    all: &[Source],
+) -> anyhow::Result<BTreeMap<String, Floor>> {
+    let store = Store::open(&dirs.data)?;
+    let read = all
+        .iter()
+        .filter(|s| s.memory)
+        .filter_map(|s| s.dst_rel.parent()?.file_name())
+        .map(|name| name.to_owned());
+    let held = fs::read_dir(vault.root.join(&vault.layout.memory))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name());
+    read.chain(held)
+        .filter_map(|name| name.into_string().ok())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|name| {
+            // The store reads a path through its links, so however the person listed the folder.
+            let (floor, _) = store.outside_floor(&followed.join(&name).join("memory"))?;
+            Ok((name, floor))
+        })
+        .collect()
+}
+
+/// Gives the vault folder `rel` the floor `wanted`, or tightens the one brain gave it before,
+/// unless it is held that high already.
+fn hold_one(index: &Index, vault: &Vault, rel: &str, wanted: Floor) -> anyhow::Result<()> {
+    if !no_lower(&index.floor_of(rel)?, &wanted) {
+        let written = match floor_cmd::give(index, vault, rel, wanted.clone())? {
+            None => floor_cmd::tighten(index, vault, rel, &wanted)?,
+            given => given,
+        };
+        if let Some(written) = written {
+            index.accept_given(vault, rel, &written)?;
+        }
+    }
+    anyhow::ensure!(
+        no_lower(&index.floor_of(rel)?, &wanted),
+        "{rel} holds a floor lower than its memory's; set it with `brain floor set {rel}`"
+    );
+    Ok(())
 }
 
 /// Every memory file to import, in a stable order. A project or memory folder that is a link is
@@ -123,12 +231,14 @@ pub fn sources(
     Ok(out)
 }
 
-/// Whether a project under `root` holds a memory file, by names alone.
-pub fn any(root: &Path) -> bool {
+/// Whether a project under `root` holds a memory file, by names alone, of those whose name and
+/// memory folder `may` passes.
+pub fn any(root: &Path, may: impl Fn(&Path, &Path) -> bool) -> bool {
     let listed = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
     listed(root).any(|project| {
-        listed(&project.path().join("memory"))
-            .any(|file| is_memory(&file.file_name().to_string_lossy()))
+        let memory = project.path().join("memory");
+        listed(&memory).any(|file| is_memory(&file.file_name().to_string_lossy()))
+            && may(Path::new(&project.file_name()), &memory)
     })
 }
 

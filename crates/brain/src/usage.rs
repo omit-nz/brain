@@ -7,6 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context;
+use brain_index::Asker;
 use brain_index::activity::{self, Activity};
 use brain_index::infer::InferBusy;
 use brain_index::rerank::Reranker;
@@ -103,6 +104,7 @@ pub fn searched(
     query: &str,
     found: &Found,
     ms: u128,
+    by: &Asker,
 ) -> Option<Asked> {
     let today = clock.today();
     let mut asked = None;
@@ -117,7 +119,7 @@ pub fn searched(
             };
             let area = gaps::area(shown);
             let at = clock.now();
-            let (id, new) = a.log_gap(at, door, query, area.as_deref())?;
+            let (id, new) = a.log_gap(at, door, query, area.as_deref(), by)?;
             asked = Some(Asked {
                 gap: Logged {
                     id,

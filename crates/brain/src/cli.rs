@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use brain_index::activity::{Activity, Reported};
+use brain_index::activity::{Activity, Reported, readable};
 use brain_index::infer::{self, InferBusy, InferClient};
 use brain_index::rerank::{self, Reranker};
 use brain_index::store::{self, Updating};
@@ -12,7 +12,7 @@ use brain_note::floor::floors_enabled;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::Lock;
+use brain_platform::fs::{Lock, wait_at_gate};
 use brain_platform::service::{self, Launchctl};
 use brain_report::{Door, Event};
 use clap::builder::NonEmptyStringValueParser;
@@ -22,11 +22,11 @@ use serde_json::json;
 
 use brain::update;
 
-use crate::callers;
+use crate::callers::{self, Sight};
 use crate::calls;
 use crate::capture::{self, Capture};
 use crate::clients_cmd;
-use crate::config::Config;
+use crate::config::{Config, FloorsConfig};
 use crate::connect;
 use crate::daemon::{self, writer_lock};
 use crate::floor_cmd;
@@ -409,7 +409,12 @@ enum InboxAction {
 enum RoomAction {
     /// Write a post into a room.
     Post {
-        text: String,
+        /// The post; give `--stdin` instead to keep it out of the process's arguments.
+        #[arg(required_unless_present = "stdin")]
+        text: Option<String>,
+        /// Read the post from stdin, where no other user on the machine can see it in `ps`.
+        #[arg(long, conflicts_with = "text")]
+        stdin: bool,
         #[arg(long, default_value = room::DEFAULT_ROOM)]
         room: String,
         /// One line; the text's first line unless given.
@@ -719,6 +724,23 @@ impl Subcommand for Floors {
     }
 }
 
+/// Every command this build knows as its path (`memory trim on`), those only floors give among
+/// them.
+#[cfg(test)]
+pub(crate) fn command_names() -> Vec<String> {
+    fn paths(at: &clap::Command, above: &str, out: &mut Vec<String>) {
+        for sub in at.get_subcommands() {
+            let path = format!("{above} {}", sub.get_name()).trim().to_string();
+            paths(sub, &path, out);
+            out.push(path);
+        }
+    }
+    let cli = FloorCommand::augment_subcommands(<Cli as clap::CommandFactory>::command());
+    let mut out = Vec::new();
+    paths(&cli, "", &mut out);
+    out
+}
+
 #[derive(Subcommand)]
 enum FloorAction {
     /// Write the folder's floor file and keep it as the floor you chose.
@@ -789,9 +811,15 @@ fn index(dirs: &Dirs) -> anyhow::Result<Index> {
 /// The index, to answer `asking` from: refused while it holds another vault's notes. With no id a
 /// person at a terminal is read as themselves, and a pipe as no one in particular.
 fn reader(dirs: &Dirs, config: &Config, asking: Option<&str>) -> anyhow::Result<Index> {
+    let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    reader_for(dirs, config, &asker)
+}
+
+/// `reader`, for an asker already resolved.
+fn reader_for(dirs: &Dirs, config: &Config, asker: &callers::Asker) -> anyhow::Result<Index> {
     let idx = index(dirs)?;
     idx.check(&config.vault)?;
-    callers::resolve(&dirs.data, asking, callers::at_terminal()).apply(&idx)?;
+    asker.apply(&idx)?;
     Ok(idx)
 }
 
@@ -824,20 +852,25 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     let flag = cli.caller;
     let asking = flag.clone().or_else(|| std::env::var("BRAIN_CALLER").ok());
     let asking = asking.as_deref();
+    let asker = || callers::resolve(&dirs.data, asking, callers::at_terminal());
     match cli.command {
-        Command::Init { me, vault } => init(dirs, me, vault),
+        Command::Init { me, vault } => init(dirs, me, vault, &asker()),
         Command::Index => reindex(dirs, &*clock, asking),
         Command::Hook { .. } => anyhow::bail!("`brain hook` takes no option before it"),
         Command::Daemon { from_dir } => daemon::run(dirs, clock.into(), from_dir.as_deref()),
         Command::Search { text, s } => search(dirs, &*clock, &text.join(" "), s, asking),
-        Command::Gaps { json } => list_gaps(dirs, &*clock, json),
-        Command::Calls { last, json } => list_calls(dirs, last, json, asking),
+        Command::Gaps { json } => list_gaps(dirs, &*clock, json, &asker()),
+        Command::Calls { last, json } => list_calls(dirs, last, json, &asker()),
         Command::Misses { json, action } => misses_cmd(dirs, &*clock, json, action, asking),
         Command::Meetings { action } => {
             let config = Config::load(dirs)?;
+            let asker = asker();
+            let sight = Sight::of(&dirs.data, &asker, &config.vault);
             match action {
-                None => meetings::list(dirs, &config),
-                Some(MeetingsAction::Open { n }) => meetings::open(dirs, &config, n.unwrap_or(1))?,
+                None => meetings::list(dirs, &config, &asker, &sight),
+                Some(MeetingsAction::Open { n }) => {
+                    meetings::open(dirs, &config, &asker, &sight, n.unwrap_or(1))?
+                }
             }
             Ok(())
         }
@@ -891,8 +924,9 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             flag.as_deref(),
             &mut std::io::stdout().lock(),
         ),
-        Command::UnreadAsks { json, action } => slips_cmd(dirs, &*clock, json, action),
+        Command::UnreadAsks { json, action } => slips_cmd(dirs, &*clock, json, action, &asker()),
         Command::Clients { action } => {
+            Config::admit(dirs, &asker(), FloorsConfig::clients, clients_cmd::CLOSED)?;
             let hours = brain_hours::Hours::open(&dirs.data)?;
             let action = clients_action(action.unwrap_or(ClientsAction::List));
             let said = clients_cmd::apply(&hours, action)?;
@@ -900,8 +934,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Hours { action, week, json } => {
+            let asker = asker();
+            Config::admit(dirs, &asker, FloorsConfig::hours, hours_cmd::CLOSED)?;
             let said = match action {
-                None => hours_cmd::show(dirs, clock.now(), week.flatten().as_deref(), json)?,
+                None => {
+                    hours_cmd::show(dirs, &asker, clock.now(), week.flatten().as_deref(), json)?
+                }
                 Some(HoursAction::On) => hours_cmd::on(dirs)?,
                 Some(HoursAction::Off) => hours_cmd::off(dirs)?,
                 Some(HoursAction::Bridge) => {
@@ -912,7 +950,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             println!("{}", terminal(&said));
             Ok(())
         }
-        Command::Setup { args, action: None } => setup::run(dirs, &*clock, args),
+        Command::Setup { args, action: None } => setup::run(dirs, &*clock, args, &asker()),
         Command::Setup {
             action: Some(SetupAction::Reminders { state }),
             ..
@@ -923,7 +961,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Usage { action } => match action {
-            None => usage::show(dirs, clock.today()),
+            // What was sent counts the notes due under every floor.
+            None => {
+                callers::need_every_floor(dirs, &asker(), None)?;
+                usage::show(dirs, clock.today())
+            }
             Some(UsageAction::On) => usage::set(dirs, &*clock, true),
             Some(UsageAction::Off) => usage::set(dirs, &*clock, false),
             Some(UsageAction::Send) => {
@@ -934,10 +976,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 Ok(())
             }
         },
-        Command::Memory { action } => {
-            let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
-            memory_cmd(dirs, &*clock, action, &asker)
-        }
+        Command::Memory { action } => memory_cmd(dirs, &*clock, action, &asker()),
         Command::Transcripts { action } => sessions::command(dirs, clock.now(), action),
         Command::Due { all, within, json } => due(dirs, &*clock, within, all, json, asking),
         Command::Mcp {
@@ -1031,30 +1070,36 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::PluginRefresh => plugin::refresh(dirs),
-        Command::Import {
-            from: ImportFrom::LearningLoop(args),
-        } => import_learning_loop(dirs, clock.today(), args),
-        Command::Import {
-            from: ImportFrom::Chatgpt(a),
-        } => provider_import(dirs, import::provider::Provider::ChatGpt, &a),
-        Command::Import {
-            from: ImportFrom::Claude(a),
-        } => provider_import(dirs, import::provider::Provider::Claude, &a),
-        Command::Import {
-            from: ImportFrom::Gemini(a),
-        } => provider_import(dirs, import::provider::Provider::Gemini, &a),
-        Command::Import {
-            from: ImportFrom::ClearReviewDates(args),
-        } => clear_review_dates(dirs, clock.today(), args),
+        Command::Import { from } => {
+            let memories = match &from {
+                ImportFrom::LearningLoop(args) => args.memory.as_deref(),
+                _ => None,
+            };
+            callers::need_every_floor(dirs, &asker(), memories)?;
+            match from {
+                ImportFrom::LearningLoop(args) => import_learning_loop(dirs, clock.today(), args),
+                ImportFrom::Chatgpt(a) => {
+                    provider_import(dirs, import::provider::Provider::ChatGpt, &a)
+                }
+                ImportFrom::Claude(a) => {
+                    provider_import(dirs, import::provider::Provider::Claude, &a)
+                }
+                ImportFrom::Gemini(a) => {
+                    provider_import(dirs, import::provider::Provider::Gemini, &a)
+                }
+                ImportFrom::ClearReviewDates(args) => clear_review_dates(dirs, clock.today(), args),
+            }
+        }
         Command::Inbox { action } => {
             let vault = Vault::open(&Config::load(dirs)?.vault)?;
+            let sight = Sight::of(&dirs.data, &asker(), &vault.root);
             let (result, event) = match action {
-                None => return inbox::list(&vault),
+                None => return inbox::list(&vault, &sight),
                 Some(InboxAction::Keep { target, to }) => {
-                    (inbox::keep(&vault, &target, to), Event::CaptureKept)
+                    (inbox::keep(&vault, &sight, &target, to), Event::CaptureKept)
                 }
                 Some(InboxAction::Skip { target }) => {
-                    (inbox::skip(&vault, &target), Event::CaptureSkipped)
+                    (inbox::skip(&vault, &sight, &target), Event::CaptureSkipped)
                 }
             };
             result?;
@@ -1070,6 +1115,9 @@ fn memory_cmd(
     action: MemoryAction,
     asker: &callers::Asker,
 ) -> anyhow::Result<()> {
+    if !matches!(action, MemoryAction::Run) {
+        callers::need_person_where_floored(dirs, asker)?;
+    }
     let config = match action {
         MemoryAction::Unfollow => {
             Config::edit(dirs, |config| config.memory.off())?;
@@ -1088,7 +1136,11 @@ fn memory_cmd(
                 TrimAction::Off => memory_trim::off(dirs)?,
                 TrimAction::Undo => memory_trim::undo(dirs)?,
             };
-            println!("{}", terminal(&said));
+            if asker.is_person() {
+                println!("{}", terminal(&said));
+            } else {
+                println!("done; what it moved is said only at your terminal");
+            }
             return Ok(());
         }
     };
@@ -1175,7 +1227,12 @@ pub(crate) fn restart_daemon(dirs: &Dirs) -> bool {
     restarted.unwrap_or(false)
 }
 
-fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
+fn init(
+    dirs: &Dirs,
+    me: String,
+    vault: Option<PathBuf>,
+    asker: &callers::Asker,
+) -> anyhow::Result<()> {
     let me = me.trim().to_string();
     room::check_name(&me)?;
     let named = vault.is_some();
@@ -1184,7 +1241,7 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
         None => std::env::current_dir()?,
     };
     let configured = Config::find(dirs)?.map(|config| config.vault);
-    let recorded = setup::take_folder(dirs, &root, named, configured.as_deref())?;
+    let recorded = setup::take_folder(dirs, &root, named, configured.as_deref(), asker)?;
     let vault = setup::make_vault(&root)?;
     let kept = setup::keep_record(dirs, &vault.root, &recorded)?;
     // A second init keeps everything else the person set; an unreadable config fails rather than
@@ -1264,7 +1321,7 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock, asking: Option<&str>) -> anyhow::Resu
         // No daemon runs, which is why this holds the writer lock: the models load here.
         let reranker = rerank::local().ok().map(|r| r as &dyn Reranker);
         let filled = gaps::recheck(
-            &idx,
+            idx,
             &activity(dirs)?,
             provider.as_deref(),
             reranker,
@@ -1296,9 +1353,21 @@ fn misses_cmd(
 ) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let a = activity(dirs)?;
+    let by = callers::resolve(&dirs.data, asking, callers::at_terminal());
     match action {
         None => {
-            let misses = a.misses()?;
+            let mut misses = a.misses()?;
+            misses.retain(|m| readable(m.by.as_ref(), &by));
+            // A miss may quote a note: only the person reads the words, others a count.
+            if !by.is_person() {
+                let n = misses.len();
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&json!({ "misses": n }))?);
+                } else {
+                    println!("{} reported", miss_count(n));
+                }
+                return Ok(());
+            }
             if as_json {
                 let rows: Vec<_> = misses
                     .iter()
@@ -1347,11 +1416,22 @@ fn misses_cmd(
                 source: &source,
                 shown: shown.as_deref(),
             };
-            println!("miss {}", a.report_miss(clock.now(), Door::Cli, &r)?);
+            let n = a.report_miss(clock.now(), Door::Cli, &r, &by)?;
+            println!("{}", callers::recorded(&by, format!("miss {n}")));
         }
         Some(MissesAction::Cases { into }) => {
+            if !by.is_person() {
+                let mut misses = a.misses()?;
+                misses.retain(|m| readable(m.by.as_ref(), &by));
+                println!(
+                    "{} reported; the cases hold what was asked, which is for the person at a \
+                     terminal",
+                    miss_count(misses.len())
+                );
+                return Ok(());
+            }
             let vault = Vault::open(&config.vault)?;
-            let index = reader(dirs, &config, asking)?;
+            let index = reader_for(dirs, &config, &by)?;
             let held = match &into {
                 Some(path) => match std::fs::read_to_string(path) {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -1376,18 +1456,39 @@ fn misses_cmd(
     Ok(())
 }
 
+fn miss_count(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "miss" } else { "misses" })
+}
+
 fn slips_cmd(
     dirs: &Dirs,
     clock: &dyn Clock,
     as_json: bool,
     action: Option<SlipsAction>,
+    asker: &callers::Asker,
 ) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
     let a = activity(dirs)?;
+    // What a caller reads of a slip is judged by its post, as of any note.
+    let sight = Sight::of(&dirs.data, asker, &vault.root);
+    let may_read = |s: &brain_index::activity::Slip| slips::may_read(&sight, asker, s);
     match action {
         None => {
-            let slips = a.slips()?;
+            let mut slips = a.slips()?;
+            slips.retain(|s| may_read(s));
+            // A slip quotes a post: only the person reads the words, others a count.
+            if !asker.is_person() {
+                let counted = plural(slips.len(), "unread ask");
+                if !as_json {
+                    println!("{}", sight.none(&counted));
+                } else if matches!(sight, Sight::Nothing) {
+                    println!("{}", json!({ "note": sight.none(&counted) }));
+                } else {
+                    println!("{}", json!({ "unread_asks": slips.len() }));
+                }
+                return Ok(());
+            }
             if as_json {
                 let rows: Vec<_> = slips.iter().map(slips::row).collect();
                 println!("{}", serde_json::to_string_pretty(&rows)?);
@@ -1429,11 +1530,21 @@ fn slips_cmd(
                 post: &post,
                 owes: &owes,
                 what: what.as_deref(),
+                by: asker,
             };
-            let n = slips::report(&vault, &a, clock.now(), source, &r)?;
-            println!("unread ask {n}");
+            let n = slips::report(&vault, &a, clock.now(), source, &r, &sight)?;
+            println!("{}", callers::recorded(asker, format!("unread ask {n}")));
         }
         Some(SlipsAction::Cases { into }) => {
+            if !asker.is_person() {
+                let n = a.slips()?.iter().filter(|s| may_read(s)).count();
+                let counted = format!(
+                    "{}; the cases hold what was asked, which is for the person at a terminal",
+                    plural(n, "unread ask")
+                );
+                println!("{}", sight.none(&counted));
+                return Ok(());
+            }
             let held = match &into {
                 Some(path) => match std::fs::read_to_string(path) {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -1455,18 +1566,45 @@ fn slips_cmd(
             }
         }
         Some(SlipsAction::Tick) => {
-            let n = slips::tick(&dirs.data, &vault, &config, clock.now())?;
-            println!("{} posted", plural(n, "unread ask"));
+            let tell = |line| {
+                if asker.is_person() {
+                    slips::say(line);
+                }
+            };
+            let n = slips::tick(&dirs.data, &vault, &config, clock.now(), &tell)?;
+            // How many were due is counted over every floor, so only the person is told.
+            if asker.is_person() {
+                println!("{} posted", plural(n, "unread ask"));
+            } else {
+                println!("the unread asks due now were raised");
+            }
         }
     }
     Ok(())
 }
 
-fn list_gaps(dirs: &Dirs, clock: &dyn Clock, as_json: bool) -> anyhow::Result<()> {
+fn list_gaps(
+    dirs: &Dirs,
+    clock: &dyn Clock,
+    as_json: bool,
+    asker: &callers::Asker,
+) -> anyhow::Result<()> {
     Config::load(dirs)?;
     let a = activity(dirs)?;
-    let open = a.open_gaps(usize::MAX)?;
-    let filled = a.filled_since(clock.now() - jiff::SignedDuration::from_hours(30 * 24))?;
+    let mut open = a.open_gaps(usize::MAX)?;
+    open.retain(|g| readable(g.by.as_ref(), asker));
+    let month = clock.now() - jiff::SignedDuration::from_hours(30 * 24);
+    let filled = a.filled_since(month, asker)?;
+    // A question may name a folder or a client: only the person reads the words, others a count.
+    if !asker.is_person() {
+        if as_json {
+            let v = json!({ "open": open.len(), "filled_last_30_days": filled });
+            println!("{}", serde_json::to_string_pretty(&v)?);
+        } else {
+            println!("{} open; {filled} filled in the last 30 days", open.len());
+        }
+        return Ok(());
+    }
     if as_json {
         let rows: Vec<_> = open
             .iter()
@@ -1511,7 +1649,9 @@ fn search(
     asking: Option<&str>,
 ) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
-    let idx = reader(dirs, &config, asking)?;
+    // Who asks, read once: what is kept of the search is kept as the one it answered.
+    let by = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    let idx = reader_for(dirs, &config, &by)?;
     if s.shared_only && idx.shared_folder()?.is_none() {
         let said = if s.json {
             serde_json::to_string_pretty(
@@ -1559,7 +1699,9 @@ fn search(
         found => found?,
     };
     let ms = started.elapsed().as_millis();
-    usage::searched(&dirs.data, clock, Door::Cli, text, &found, ms);
+    // A test that revokes the caller of a search that has read the notes makes this gate's file.
+    wait_at_gate("BRAIN_TEST_SEARCHED_GATE");
+    usage::searched(&dirs.data, clock, Door::Cli, text, &found, ms, &by);
     let gap = is_gap(&found);
     let answers = found.hits.len();
     let hits: Vec<_> = found.hits.into_iter().chain(found.near).collect();
@@ -1700,6 +1842,27 @@ fn clients_action(action: ClientsAction) -> clients_cmd::Action {
     }
 }
 
+/// A post's text: as given, or read from stdin when it was not (clap asks for one or the other).
+fn post_text(text: Option<String>) -> anyhow::Result<String> {
+    if let Some(t) = text {
+        return Ok(t);
+    }
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .take(brain_note::MAX_NOTE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .context("reading the post from stdin")?;
+    // Measured before the trim and the decode, which could hide a cut.
+    anyhow::ensure!(
+        bytes.len() as u64 <= brain_note::MAX_NOTE_BYTES,
+        "a post is at most {} MiB",
+        brain_note::MAX_NOTE_BYTES >> 20
+    );
+    let t = String::from_utf8(bytes).context("the post on stdin is not UTF-8")?;
+    // A file saved with a byte order mark would hide its address line.
+    Ok(t.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(t))
+}
+
 fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     // Held posts live in the data folder, so they can be listed while the vault is away.
@@ -1718,6 +1881,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
     match action {
         RoomAction::Post {
             text,
+            stdin: _,
             room: name,
             title,
             author,
@@ -1725,6 +1889,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             at: Some(at),
         } => {
             let author = author.unwrap_or_else(|| config.me.clone());
+            let text = post_text(text)?;
             let tz = jiff::tz::TimeZone::system();
             let held = scheduled::schedule(
                 &vault,
@@ -1749,6 +1914,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
         }
         RoomAction::Post {
             text,
+            stdin: _,
             room: name,
             title,
             author,
@@ -1756,6 +1922,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             at: None,
         } => {
             let author = author.unwrap_or_else(|| config.me.clone());
+            let text = post_text(text)?;
             let p = room::post(
                 &vault,
                 &dirs.data,
@@ -1949,13 +2116,31 @@ fn list_scheduled(
     Ok(())
 }
 
-fn list_calls(dirs: &Dirs, last: u32, as_json: bool, asking: Option<&str>) -> anyhow::Result<()> {
-    // It holds what every tool asked, and says of a note under any floor whether it is there.
-    anyhow::ensure!(
-        callers::resolve(&dirs.data, asking, callers::at_terminal()).is_person(),
-        "the calls your tools made are listed only at your terminal"
-    );
-    let calls = calls::last(dirs, usize::try_from(last)?)?;
+fn list_calls(dirs: &Dirs, last: u32, as_json: bool, asker: &callers::Asker) -> anyhow::Result<()> {
+    let calls = calls::last(dirs, usize::try_from(last)?, asker)?;
+    // What was asked and which notes came back are the person's: others get how many, per tool.
+    if !asker.is_person() {
+        let mut per_tool = BTreeMap::new();
+        for call in &calls {
+            *per_tool
+                .entry(call["tool"].as_str().unwrap_or_default())
+                .or_insert(0usize) += 1;
+        }
+        if as_json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({ "calls": per_tool }))?
+            );
+            return Ok(());
+        }
+        if per_tool.is_empty() {
+            println!("no calls recorded");
+        }
+        for (tool, n) in per_tool {
+            println!("{}", terminal(&format!("{tool}: {n}")));
+        }
+        return Ok(());
+    }
     if as_json {
         println!("{}", serde_json::to_string_pretty(&calls)?);
         return Ok(());
@@ -2072,7 +2257,15 @@ fn due(
 fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
-    let resolved = reader(dirs, &config, asking).and_then(|idx| idx.resolve(target, clock.today()));
+    // Who asks and what they read, once for the whole answer.
+    let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    let (idx, resolved) = match reader_for(dirs, &config, &asker) {
+        Ok(idx) => {
+            let resolved = idx.resolve(target, clock.today());
+            (Some(idx), resolved)
+        }
+        Err(e) => (None, Err(e)),
+    };
     let path = match resolved {
         Ok(noted) => noted.path,
         // The person is also shown a file they name that the index does not hold, or cannot yet.
@@ -2084,14 +2277,21 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
             {
                 return Err(e);
             }
-            let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
             let file = vault.root.join(target).symlink_metadata();
-            if !matches!(asker, callers::Asker::Person) || !file.is_ok_and(|m| !m.is_dir()) {
+            if !asker.is_person() || !file.is_ok_and(|m| !m.is_dir()) {
                 return Err(e);
             }
             target.to_string()
         }
     };
+    // A name the index answered, for a file that may not be read out: the miss a name no note has
+    // gets, with that note left out of the near ones.
+    if let Some(idx) = idx.filter(|_| !asker.is_person()) {
+        let missed = idx.missed(target, &path)?;
+        if !Sight::Index(Box::new(idx)).shows(&vault, Path::new(&path)) {
+            return Err(missed.into());
+        }
+    }
     let text = vault
         .read(Path::new(&path))
         .map_err(|why| anyhow::anyhow!("cannot show {path}: {why:?}"))?;
@@ -2557,8 +2757,11 @@ fn status(
         Ok(held) => lines.extend(held.lines()),
         Err(e) => lines.push(sessions::unreadable(e)),
     }
-    lines.extend(config.out_of_bounds());
-    lines.extend(config.guard.status());
+    // Both name folders, rooms and lists as they are configured.
+    if asker.is_person() {
+        lines.extend(config.out_of_bounds());
+        lines.extend(config.guard.status());
+    }
     // Only what `connect` wrote can be seen, not whether Claude Code still runs it.
     if !plugin::any_written(dirs) {
         lines.push(
@@ -2656,6 +2859,7 @@ fn import_learning_loop(
         // The ledger already holds every copy written before a failure; keeping it lets the next
         // run see those copies as its own instead of as conflicts.
         match import::apply(
+            dirs,
             &src,
             a.memory.as_deref(),
             &dst,
@@ -2904,12 +3108,23 @@ mod tests {
             .any(|e| span == *e || span.starts_with(&format!("{e} ")))
     }
 
-    /// Every `` `brain ...` `` in `text`, without the backticks.
+    /// Every `` `brain ...` `` in `text`, without the backticks, and without the folder the Mac
+    /// and Linux install link brain into, where a page gives the full path.
     fn spans(text: &str) -> impl Iterator<Item = &str> {
         text.split('`')
             .skip(1)
             .step_by(2)
+            .map(|s| s.strip_prefix("~/.local/bin/").unwrap_or(s))
             .filter(|s| s.starts_with("brain "))
+    }
+
+    /// Every span in `pages` that names no command brain has.
+    fn unknown<'a>(cli: &clap::Command, pages: &[&'a str]) -> Vec<&'a str> {
+        pages
+            .iter()
+            .flat_map(|page| spans(page))
+            .filter(|s| !runs_an_extension(s) && named(cli, s).is_none())
+            .collect()
     }
 
     /// The command `span` names, as its path; `None` when a word where a command goes is none.
@@ -2970,16 +3185,21 @@ mod tests {
     #[test]
     fn the_docs_name_the_commands_the_cli_has() {
         let cli = Cli::command();
-        let unknown: Vec<&str> = PAGES
-            .iter()
-            .flat_map(|page| spans(page))
-            .filter(|s| !runs_an_extension(s) && named(&cli, s).is_none())
-            .collect();
-        assert_eq!(unknown, Vec::<&str>::new(), "named, and not a command");
+        assert_eq!(
+            unknown(&cli, PAGES),
+            Vec::<&str>::new(),
+            "named, and not a command"
+        );
         let listed: Vec<String> = spans(COMMANDS).filter_map(|s| named(&cli, s)).collect();
         let mut commands = Vec::new();
         runnable(&cli, "", &mut commands);
         commands.retain(|c| !listed.contains(c));
         assert_eq!(commands, Vec::<String>::new(), "a command, and not listed");
+    }
+
+    #[test]
+    fn a_command_given_by_its_full_path_is_checked() {
+        let page = "Run `~/.local/bin/brain mend`, then `~/.local/bin/brain status`.";
+        assert_eq!(unknown(&Cli::command(), &[page]), ["brain mend"]);
     }
 }

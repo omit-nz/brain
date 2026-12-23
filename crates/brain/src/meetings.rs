@@ -10,11 +10,13 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use brain_note::floor::floors_enabled;
 use brain_note::{Split, Value};
 use brain_platform::dirs::Dirs;
 use brain_platform::editor;
 use brain_platform::fs::is_link;
 
+use crate::callers::{self, Asker, Sight};
 use crate::config::Config;
 use crate::extension;
 
@@ -46,6 +48,11 @@ pub fn notes_dir(
 ) -> anyhow::Result<PathBuf> {
     let given = args.len();
     args.retain(|a| a != "--no-ai");
+    // `retry` writes up held calls, deletes their audio and says how many there were. brain-meet
+    // holds `check` and `drop` to a terminal itself.
+    if floors_enabled() && args.first().is_some_and(|a| a == "retry") && !callers::at_terminal() {
+        bail!("brain meet retry writes up held recordings, so run it in a terminal");
+    }
     let held_back = args.len() < given
         || args
             .first()
@@ -129,16 +136,25 @@ impl Meeting {
     }
 }
 
-/// Every meeting note, held or in the vault, newest first.
-fn all(dirs: &Dirs, config: &Config) -> Vec<Meeting> {
-    let mut found: Vec<Meeting> = [held(dirs), readable(config)]
-        .iter()
+/// Every meeting note in the vault that `sight` sees, and for the person the held ones too,
+/// newest first.
+fn all(dirs: &Dirs, config: &Config, asker: &Asker, sight: &Sight) -> Vec<Meeting> {
+    // A held note was kept from every AI, so only the person is told of it.
+    let held = asker.is_person().then(|| held(dirs));
+    let mut found: Vec<Meeting> = held
+        .into_iter()
+        .chain([readable(config)])
         .filter(|folder| !is_link(folder))
         .filter_map(|folder| std::fs::read_dir(folder).ok())
         .flatten()
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path())
         .filter(|path| !is_link(path))
+        // A held note is in no folder of the vault, so no floor is on it.
+        .filter(|path| {
+            path.strip_prefix(&config.vault)
+                .map_or(true, |rel| sight.sees(rel))
+        })
         .filter_map(|path| Meeting::named(&path))
         .collect();
     found.sort_by(|a, b| (&b.stamp, b.nth).cmp(&(&a.stamp, a.nth)));
@@ -146,10 +162,10 @@ fn all(dirs: &Dirs, config: &Config) -> Vec<Meeting> {
 }
 
 /// `brain meetings`: date, time and length, and nothing a meeting holds.
-pub fn list(dirs: &Dirs, config: &Config) {
-    let meetings = all(dirs, config);
+pub fn list(dirs: &Dirs, config: &Config, asker: &Asker, sight: &Sight) {
+    let meetings = all(dirs, config, asker, sight);
     if meetings.is_empty() {
-        println!("no meetings yet");
+        println!("{}", sight.none("no meetings yet"));
     }
     for (i, meeting) in meetings.iter().enumerate() {
         println!("{}", meeting.line(i + 1));
@@ -157,12 +173,21 @@ pub fn list(dirs: &Dirs, config: &Config) {
 }
 
 /// `brain meetings open`: the nth newest, in TextEdit.
-pub fn open(dirs: &Dirs, config: &Config, n: u32) -> anyhow::Result<()> {
-    let meetings = all(dirs, config);
+pub fn open(
+    dirs: &Dirs,
+    config: &Config,
+    asker: &Asker,
+    sight: &Sight,
+    n: u32,
+) -> anyhow::Result<()> {
+    let meetings = all(dirs, config, asker, sight);
     let meeting = usize::try_from(n)
         .ok()
         .and_then(|n| meetings.get(n.checked_sub(1)?))
-        .with_context(|| format!("there is no meeting {n}; `brain meetings` lists them"))?;
+        .with_context(|| {
+            let none = format!("there is no meeting {n}; `brain meetings` lists them");
+            sight.none(&none).to_string()
+        })?;
     // Debug builds only, so no installed brain can be told to run something on a transcript.
     let instead = cfg!(debug_assertions)
         .then(|| std::env::var_os("BRAIN_OPEN"))

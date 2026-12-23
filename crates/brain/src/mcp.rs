@@ -32,7 +32,9 @@ use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{FileStamp, Privacy, create_dir_private, file_stamp, write_atomic};
+use brain_platform::fs::{
+    FileStamp, Privacy, create_dir_private, file_stamp, wait_at_gate, write_atomic,
+};
 use brain_platform::{process, service};
 use brain_report::{Door, Event};
 use jiff::ToSpan;
@@ -52,10 +54,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::callers;
+use crate::callers::{self, Sight};
 use crate::calls;
 use crate::capture::{self, Capture};
-use crate::config::Config;
+use crate::config::{Config, FloorsConfig};
 use crate::daemon;
 use crate::import::{self, Ledger, VaultId};
 use crate::misses;
@@ -468,6 +470,11 @@ impl State {
         usage::let_go(&mut self.gaps(), &judged, &kept);
     }
 
+    /// Who this server answers, read afresh at each call, so a revoke holds on the next one.
+    fn asker(&self) -> callers::Asker {
+        callers::resolve(&self.data, self.caller.as_deref(), false)
+    }
+
     /// Whether this server answers Antigravity, whose calls are counted as another tool's.
     fn antigravity(&self) -> bool {
         self.door_name == "antigravity"
@@ -476,14 +483,13 @@ impl State {
     /// What a session starts with, for the first call from a tool that runs no session start
     /// hook. Claude Code's hook gives it, so its calls never do. A brief that cannot be read is
     /// said on stderr and takes nothing from the call.
-    fn brief(&self) -> Option<String> {
+    fn brief(&self, asker: &callers::Asker) -> Option<String> {
         // Antigravity's session start hook gives it too, once its plugin is installed.
         let hooked = self.door == Door::ClaudeCode
             || (self.antigravity() && plugin::installed_antigravity());
         if hooked || self.brief_sent.swap(true, Ordering::Relaxed) {
             return None;
         }
-        let asker = callers::resolve(&self.data, self.caller.as_deref(), false);
         let made = Config::load(&self.dirs).and_then(|config| {
             brief::first_call(
                 &self.data,
@@ -928,6 +934,8 @@ struct TurnUpdatingOnArgs {
 /// brief, given after the call, opens its own.
 struct Call<'a> {
     state: &'a State,
+    /// Who this call answers, from its first read to what is kept of it.
+    asker: callers::Asker,
     index: Cell<Option<Index>>,
 }
 
@@ -950,6 +958,11 @@ fn past_failed(e: &anyhow::Error) -> Vec<String> {
 }
 
 impl Call<'_> {
+    /// Who this call answers: a revoke holds on the next one, never part way through.
+    fn asker(&self) -> callers::Asker {
+        self.asker.clone()
+    }
+
     /// The index to answer from: refused while it holds another vault's notes.
     fn index_of(&self, vault: &Vault) -> anyhow::Result<Index> {
         let index = match self.index.take() {
@@ -957,7 +970,7 @@ impl Call<'_> {
             None => Index::open(&self.data)?,
         };
         index.check(&vault.root)?;
-        callers::resolve(&self.data, self.caller.as_deref(), false).apply(&index)?;
+        self.asker().apply(&index)?;
         Ok(index)
     }
 
@@ -1033,7 +1046,17 @@ impl Call<'_> {
             )?
         };
         let ms = started.elapsed().as_millis();
-        let gap = usage::searched(&self.activity, &*self.clock, self.door, query, &found, ms);
+        wait_at_gate("BRAIN_TEST_SEARCHED_GATE");
+        let by = self.asker();
+        let gap = usage::searched(
+            &self.activity,
+            &*self.clock,
+            self.door,
+            query,
+            &found,
+            ms,
+            &by,
+        );
         // A save lands in the inbox, which a shared-only search may never read.
         if let (Scope::Mine, Some(gap)) = (scope, gap) {
             gap.hold(&mut self.gaps());
@@ -1122,6 +1145,7 @@ impl Server {
         let state = self.state.clone();
         tokio::task::spawn_blocking(move || {
             let args = json!(&asked);
+            let asker = state.asker();
             let opened = open(&state);
             let set_up = !matches!(opened, Ok(None));
             // An error can repeat what was asked, however long that was.
@@ -1145,6 +1169,7 @@ impl Server {
             };
             let call = |index| Call {
                 state: &state,
+                asker: asker.clone(),
                 index: Cell::new(index),
             };
             let out = match opened {
@@ -1169,20 +1194,16 @@ impl Server {
             if !set_up {
                 return out;
             }
-            let (reply, failed) = match &out {
-                Ok(text) => (text, false),
-                Err(text) => (text, true),
-            };
             state.records.record(
                 &state.dirs.data,
                 state.door.as_str(),
                 tool,
                 args,
-                reply,
-                failed,
+                &out,
+                &asker,
             );
             // After the record, which counts what the tool itself said.
-            match state.brief() {
+            match state.brief(&asker) {
                 Some(brief) => {
                     let ahead = |said: String| format!("{brief}\n\n{said}");
                     out.map(ahead).map_err(ahead)
@@ -1193,6 +1214,16 @@ impl Server {
         .await
         .unwrap_or_else(|e| Err(format!("brain failed: {e}")))
     }
+}
+
+/// The name of every tool this server offers.
+#[cfg(test)]
+pub(crate) fn tool_names() -> Vec<String> {
+    Server::tool_router()
+        .list_all()
+        .iter()
+        .map(|t| t.name.to_string())
+        .collect()
 }
 
 #[tool_router]
@@ -1344,8 +1375,12 @@ impl Server {
                 source: &a.source,
                 shown: a.shown.as_deref(),
             };
-            let n = Activity::open(&s.activity)?.report_miss(s.clock.now(), s.door, &r)?;
-            let mut said = format!("Recorded as miss {n}; it joins brain's search test set.");
+            let by = s.asker();
+            let n = Activity::open(&s.activity)?.report_miss(s.clock.now(), s.door, &r, &by)?;
+            let mut said = callers::recorded(
+                &by,
+                format!("Recorded as miss {n}; it joins brain's search test set."),
+            );
             // The report is kept whatever this finds; a failure here only leaves out the advice.
             let advice = || -> anyhow::Result<(bool, bool)> {
                 let (vault, _) = s.current()?;
@@ -1470,15 +1505,28 @@ impl Server {
     ) -> Result<String, String> {
         self.blocking("report_slip", a, |s, a| {
             let (vault, _) = s.current()?;
+            let by = s.asker();
             let r = slips::Report {
                 room: &a.room,
                 post: &a.post,
                 owes: &a.owes,
                 what: a.what.as_deref(),
+                by: &by,
             };
+            let sight = Sight::of(&s.data, &by, &vault.root);
             let activity = Activity::open(&s.activity)?;
-            let n = slips::report(&vault, &activity, s.clock.now(), s.door.as_str(), &r)?;
-            Ok(format!("Recorded as unread ask {n}."))
+            let n = slips::report(
+                &vault,
+                &activity,
+                s.clock.now(),
+                s.door.as_str(),
+                &r,
+                &sight,
+            )?;
+            Ok(callers::recorded(
+                &by,
+                format!("Recorded as unread ask {n}."),
+            ))
         })
         .await
     }
@@ -1689,6 +1737,7 @@ impl Server {
                 &config,
                 &vault,
                 &s.index_of(&vault)?,
+                &s.asker,
                 s.clock.today(),
                 a.step,
             )?;
@@ -1706,7 +1755,7 @@ impl Server {
     async fn share(&self, Parameters(a): Parameters<ShareArgs>) -> Result<String, String> {
         self.blocking("share", a, |s, a| {
             let vault = Vault::open(&Config::load(&s.dirs)?.vault)?;
-            let asker = callers::resolve(&s.dirs.data, s.caller.as_deref(), false);
+            let asker = s.asker();
             let said = share::last_failure(&s.dirs, &asker)?
                 .map(|failed| cut(&failed, ERROR_BYTES) + "\n");
             share::ask(&s.dirs, &vault, &a.folder, s.clock.now(), &asker, || {
@@ -1782,7 +1831,8 @@ impl Server {
     )]
     async fn clients(&self, Parameters(a): Parameters<ClientsArgs>) -> Result<String, String> {
         self.blocking("clients", a, |s, a| {
-            use crate::clients_cmd::Action;
+            use crate::clients_cmd::{Action, CLOSED};
+            Config::admit(&s.dirs, &s.asker(), FloorsConfig::clients, CLOSED)?;
             let need = |v: Option<String>, what: &str| {
                 v.with_context(|| format!("{} needs {what}", a.action))
             };
@@ -1829,14 +1879,17 @@ impl Server {
     async fn hours(&self, Parameters(a): Parameters<HoursArgs>) -> Result<String, String> {
         self.blocking("hours", a, |s, a| {
             use crate::hours_cmd;
+            let asker = s.asker();
+            Config::admit(&s.dirs, &asker, FloorsConfig::hours, hours_cmd::CLOSED)?;
             let now = s.clock.now();
             let need = |v: &Option<String>, what: &str| {
                 v.clone().with_context(|| format!("move needs {what}"))
             };
             match a.action.as_str() {
-                "week" => hours_cmd::tool_week(&s.dirs, now, a.week.as_deref()),
+                "week" => hours_cmd::tool_week(&s.dirs, &asker, now, a.week.as_deref()),
                 "move" => hours_cmd::tool_move(
                     &s.dirs,
+                    &asker,
                     now,
                     &need(&a.start, "start")?,
                     &need(&a.end, "end")?,

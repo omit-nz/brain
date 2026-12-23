@@ -7,7 +7,7 @@ use std::io;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use anyhow::{Context, bail};
-use brain_hours::{Hours, Put, Switch, Week};
+use brain_hours::{ClientMinutes, Hours, Put, Switch, Week};
 use brain_index::store::Updating;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
@@ -15,9 +15,12 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 
-use crate::config::Config;
-use crate::{hours_bridge, sessions};
+use crate::callers::Asker;
+use crate::config::{Config, FloorsConfig};
+use crate::{clients_cmd, hours_bridge, sessions};
 
+/// What a caller below the floor of the hours is told.
+pub const CLOSED: &str = "the hours are not open to this tool";
 const TITLE: &str = "brain";
 const QUESTION: &str = "Let brain keep track of which client you are working on, from the apps and sites in front of you, so your hours fill in themselves?";
 const SESSIONS_OFF: &str = "Reading your Claude Code sessions is off, so terminal work is placed only from your decisions in rooms.";
@@ -96,9 +99,39 @@ fn hm(minutes: u32) -> String {
     format!("{} h {} min", minutes / 60, minutes % 60)
 }
 
+/// The clients as one asker is told them: every id and name the hours say comes through here, and
+/// is under the floor of the client list as well as that of the hours.
+struct Clients {
+    named: bool,
+}
+
+impl Clients {
+    fn told(dirs: &Dirs, asker: &Asker) -> Clients {
+        Clients {
+            named: Config::admit(dirs, asker, FloorsConfig::clients, clients_cmd::CLOSED).is_ok(),
+        }
+    }
+
+    /// The id and name of the client of `c`, where the asker is told them.
+    fn id_and_name<'a>(&self, c: &'a ClientMinutes) -> Option<(&'a str, &'a str)> {
+        self.named.then_some((&c.client_id, &c.name))
+    }
+
+    /// The name of the client `id`, where the asker is told it and the list holds it.
+    fn name(&self, hours: &Hours, id: &str) -> Option<String> {
+        let directory = self.named.then(|| hours.directory().ok())??;
+        directory.client(id).map(|c| c.name.clone())
+    }
+}
+
 /// A week as `brain hours --json` and the `hours` tool give it: names and minutes, nothing a
 /// window showed.
-fn week_json(hours: &Hours, week: &Week, tz: &TimeZone) -> anyhow::Result<Value> {
+fn week_json(
+    hours: &Hours,
+    week: &Week,
+    tz: &TimeZone,
+    clients: &Clients,
+) -> anyhow::Result<Value> {
     let mut days = Vec::new();
     for (start, day) in &week.days {
         let clients: Vec<Value> = day
@@ -106,12 +139,15 @@ fn week_json(hours: &Hours, week: &Week, tz: &TimeZone) -> anyhow::Result<Value>
             .iter()
             .map(|c| {
                 let [rules, model, person, import] = c.by_source;
-                json!({
-                    "id": c.client_id, "name": c.name, "minutes": c.minutes,
-                    "by_source": {
-                        "rules": rules, "model": model, "person": person, "import": import,
-                    },
-                })
+                let by_source = json!({
+                    "rules": rules, "model": model, "person": person, "import": import,
+                });
+                match clients.id_and_name(c) {
+                    Some((id, name)) => json!({
+                        "id": id, "name": name, "minutes": c.minutes, "by_source": by_source,
+                    }),
+                    None => json!({"minutes": c.minutes, "by_source": by_source}),
+                }
             })
             .collect();
         days.push(json!({
@@ -136,7 +172,12 @@ fn week_json(hours: &Hours, week: &Week, tz: &TimeZone) -> anyhow::Result<Value>
     }))
 }
 
-fn week_text(hours: &Hours, week: &Week, tz: &TimeZone) -> anyhow::Result<String> {
+fn week_text(
+    hours: &Hours,
+    week: &Week,
+    tz: &TimeZone,
+    clients: &Clients,
+) -> anyhow::Result<String> {
     let mut lines = vec![format!(
         "hours: the week of {}, {}",
         day_of(week.start_ms, tz)?,
@@ -150,7 +191,10 @@ fn week_text(hours: &Hours, week: &Week, tz: &TimeZone) -> anyhow::Result<String
         let mut parts: Vec<String> = day
             .clients
             .iter()
-            .map(|c| format!("{} {}", c.name, hm(c.minutes)))
+            .map(|c| {
+                let name = clients.id_and_name(c).map_or("a client", |(_, name)| name);
+                format!("{name} {}", hm(c.minutes))
+            })
             .collect();
         if day.unassigned_minutes > 0 {
             parts.push(format!("unassigned {}", hm(day.unassigned_minutes)));
@@ -174,6 +218,7 @@ fn week_text(hours: &Hours, week: &Week, tz: &TimeZone) -> anyhow::Result<String
 /// `brain hours`: the week of the day named, or this one.
 pub fn show(
     dirs: &Dirs,
+    asker: &Asker,
     now: Timestamp,
     day: Option<&str>,
     as_json: bool,
@@ -181,22 +226,28 @@ pub fn show(
     let tz = TimeZone::system();
     let hours = Hours::open(&dirs.data)?;
     let week = hours.week(week_at(day, now, &tz)?)?;
+    let clients = Clients::told(dirs, asker);
     if as_json {
         Ok(serde_json::to_string_pretty(&week_json(
-            &hours, &week, &tz,
+            &hours, &week, &tz, &clients,
         )?)?)
     } else {
-        week_text(&hours, &week, &tz)
+        week_text(&hours, &week, &tz, &clients)
     }
 }
 
 /// The tool's week: what `brain hours --json` gives, and the longest stretches nothing placed,
 /// each with the kind of app that was in front of the person.
-pub fn tool_week(dirs: &Dirs, now: Timestamp, day: Option<&str>) -> anyhow::Result<String> {
+pub fn tool_week(
+    dirs: &Dirs,
+    asker: &Asker,
+    now: Timestamp,
+    day: Option<&str>,
+) -> anyhow::Result<String> {
     let tz = TimeZone::system();
     let hours = Hours::open(&dirs.data)?;
     let week = hours.week(week_at(day, now, &tz)?)?;
-    let mut shown = week_json(&hours, &week, &tz)?;
+    let mut shown = week_json(&hours, &week, &tz, &Clients::told(dirs, asker))?;
     let mut stretches = week.unassigned.clone();
     stretches.sort_by_key(|s| (s.start_ms - s.end_ms, s.start_ms));
     let left_out = stretches.len().saturating_sub(STRETCHES);
@@ -223,6 +274,7 @@ pub fn tool_week(dirs: &Dirs, now: Timestamp, day: Option<&str>) -> anyhow::Resu
 /// was not work.
 pub fn tool_move(
     dirs: &Dirs,
+    asker: &Asker,
     now: Timestamp,
     start: &str,
     end: &str,
@@ -247,12 +299,12 @@ pub fn tool_move(
         Put::Locked => bail!("that week is reviewed; reopen asks the person to open it again"),
         Put::Off => bail!("hours are off, so nothing is counted or moved"),
     }
-    Ok(
-        match client.and_then(|id| hours.directory().ok()?.client(id).map(|c| c.name.clone())) {
-            Some(name) => format!("hours: that time is now {name}'s"),
-            None => "hours: that time is out of the count".into(),
-        },
-    )
+    let clients = Clients::told(dirs, asker);
+    Ok(match client.map(|id| clients.name(&hours, id)) {
+        Some(Some(name)) => format!("hours: that time is now {name}'s"),
+        Some(None) => "hours: that time is now that client's".into(),
+        None => "hours: that time is out of the count".into(),
+    })
 }
 
 /// The tool's reopen: a request the daemon puts to the person in a window.
@@ -379,6 +431,7 @@ mod tests {
                 rooms: Default::default(),
                 hours: Default::default(),
                 rerank: Default::default(),
+                floors: Default::default(),
                 guard: Default::default(),
             })
         })

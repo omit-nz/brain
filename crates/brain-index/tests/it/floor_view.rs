@@ -5,7 +5,7 @@ use std::path::Path;
 
 use brain_index::floors::Drift;
 use brain_index::store::Store;
-use brain_index::{Index, Query, Scope};
+use brain_index::{Asker, Index, Query, Scope};
 use brain_note::floor::{Caller, Floor, Tier, caller_satisfies};
 
 use super::{Fixture, accept};
@@ -116,6 +116,20 @@ fn the_owner_reads_everything_and_the_person_applied_after_a_caller_does_again()
     assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 1);
     idx.as_person();
     assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 2);
+}
+
+#[test]
+fn the_person_meets_every_floor_and_a_tool_only_what_its_seat_reaches() {
+    let floor = |tier| Floor {
+        tier: Some(tier),
+        ..Floor::open()
+    };
+    assert!(Asker::Person.meets(&Floor::owner_only()));
+    let tool = Asker::Tool(caller(Tier::Commercial, "other"));
+    assert!(tool.meets(&floor(Tier::Commercial)));
+    assert!(!tool.meets(&floor(Tier::Owner)));
+    assert!(Asker::Unknown.meets(&Floor::open()));
+    assert!(!Asker::Unknown.meets(&floor(Tier::Consumer)));
 }
 
 #[test]
@@ -662,6 +676,51 @@ fn a_floor_file_written_after_the_pass_hides_its_folder_from_a_consumer_at_once(
     idx.as_caller(Some(&caller(Tier::Owner, "anthropic")))
         .unwrap();
     assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 2);
+}
+
+#[test]
+fn the_floor_of_a_path_is_the_strictest_of_its_folders() {
+    let (f, mut idx) = firm();
+    f.put("retainers/vip/x.md", "quokka vip\n");
+    f.put(
+        "retainers/vip/.brain-floor.toml",
+        "id = \"f2\"\nmin_tier = \"owner\"\n",
+    );
+    f.pass(&mut idx);
+    accept(&idx, &f.vault(), "retainers/vip").unwrap();
+    assert_eq!(idx.floor_of("notes/open.md").unwrap().tier, None);
+    assert_eq!(
+        idx.floor_of("retainers/case.md").unwrap().tier,
+        Some(Tier::Commercial)
+    );
+    assert_eq!(
+        idx.floor_of("retainers/vip/x.md").unwrap().tier,
+        Some(Tier::Owner)
+    );
+    // A path no normal form can be made of is under the strictest floor.
+    assert_eq!(idx.floor_of("../x.md").unwrap(), Floor::owner_only());
+}
+
+#[test]
+fn a_skipped_file_under_a_floor_is_not_named_or_counted_to_a_caller_below_it() {
+    let (f, idx) = firm();
+    let c = f.sql();
+    for path in ["notes/bad.md", "retainers/bad.md"] {
+        c.execute(
+            "INSERT INTO skipped(path, why) VALUES (?1, 'not utf-8')",
+            [path],
+        )
+        .unwrap();
+    }
+    let skipped = |idx: &Index| idx.stats().unwrap().skipped["not utf-8"];
+    idx.as_caller(Some(&caller(Tier::Consumer, "google")))
+        .unwrap();
+    assert_eq!(skipped(&idx), 1);
+    idx.as_caller(Some(&caller(Tier::Commercial, "google")))
+        .unwrap();
+    assert_eq!(skipped(&idx), 2);
+    idx.as_person();
+    assert_eq!(skipped(&idx), 2);
 }
 
 /// A folder outside the vault whose floor the person accepted for `local` and `riley` alone.

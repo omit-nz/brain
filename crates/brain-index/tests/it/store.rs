@@ -395,6 +395,8 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
         applied(&brain),
         pairs(&[
             ("activity", "0001_activity_truth"),
+            ("activity", "0002_row_callers"),
+            ("activity", "0003_a_gap_for_each_asker"),
             ("sessions", "0001_sessions_truth"),
             ("store", "0001_store"),
             ("store", "0002_shown"),
@@ -402,6 +404,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("store", "0004_narrow_indexes"),
             ("store", "0005_floors_callers_stamps"),
             ("store", "0006_callers_tool"),
+            ("store", "0007_floors_given"),
         ])
     );
     assert_eq!(

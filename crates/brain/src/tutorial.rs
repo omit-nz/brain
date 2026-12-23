@@ -4,11 +4,12 @@
 
 use anyhow::{Context, ensure};
 use brain_index::{Index, Shown};
-use brain_note::{Entry, Place, Vault, holds_secret, is_withheld};
+use brain_note::{Entry, Place, Vault, holds_secret, is_withheld, rel_key};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
 use jiff::civil::Date;
 
+use crate::callers::{self, Asker};
 use crate::config::Config;
 use crate::daemon::writer_lock;
 use crate::import;
@@ -34,6 +35,7 @@ pub fn step(
     config: &Config,
     vault: &Vault,
     index: &Index,
+    asker: &Asker,
     today: Date,
     asked: Option<u8>,
 ) -> anyhow::Result<Said> {
@@ -52,7 +54,8 @@ pub fn step(
                      with search_my_brain and name the note. Then call tutorial with step 2.",
                     refs.join("\n")
                 )
-            } else if index.stats()?.notes == 0 && still_reading(dirs, config, vault) {
+            } else if index.stats()?.notes == 0 && still_reading(dirs, config, vault, index, asker)
+            {
                 remember = None;
                 "Step 1 of 4: brain is still reading what is on this computer. Say so, and call \
                  tutorial with step 1 again in a few minutes."
@@ -98,8 +101,14 @@ fn named(note: &Shown) -> String {
 }
 
 /// Whether the daemon has something to fill an empty index with: a note the index will take, or,
-/// with none in the vault yet, a memory to copy.
-fn still_reading(dirs: &Dirs, config: &Config, vault: &Vault) -> bool {
+/// with none in the vault yet, a memory to copy. What `asker` may not read is neither.
+fn still_reading(
+    dirs: &Dirs,
+    config: &Config,
+    vault: &Vault,
+    index: &Index,
+    asker: &Asker,
+) -> bool {
     if !Lock::is_held(&writer_lock(dirs)) {
         return false;
     }
@@ -109,13 +118,15 @@ fn still_reading(dirs: &Dirs, config: &Config, vault: &Vault) -> bool {
             Entry::Note { rel, .. } => Some(rel),
             _ => None,
         })
+        .filter(|rel| index.sees(&rel_key(rel)))
         .peekable();
     if notes.peek().is_none() {
-        return config
-            .memory
-            .projects
-            .as_deref()
-            .is_some_and(import::any_memory);
+        return config.memory.projects.as_deref().is_some_and(|projects| {
+            import::any_memory(projects, |project, memory| {
+                let copies = vault.layout.memory.join(project);
+                callers::may_read_outside(dirs, asker, memory) && index.sees(&rel_key(&copies))
+            })
+        });
     }
     // The index never takes a memory that holds a key, or the note saying one was withheld.
     notes.any(|rel| {
@@ -153,9 +164,9 @@ fn stands(
             matches!(
                 e,
                 Entry::Note {
+                    rel,
                     place: Place::Inbox,
-                    ..
-                }
+                } if index.sees(&rel_key(rel))
             )
         })
         .count();

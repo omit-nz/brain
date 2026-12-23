@@ -107,11 +107,9 @@ fn id_in(reply: &str) -> String {
     reply[at..at + 36].to_string()
 }
 
-/// `reply` with the id it was asked about and the number brain counts a miss by made alike.
+/// `reply` with the id it was asked about made alike.
 fn alike(reply: &str, id: &str) -> String {
-    let miss = regex::Regex::new(r"miss \d+").unwrap();
-    miss.replace_all(&reply.replace(id, "ID"), "miss N")
-        .into_owned()
+    reply.replace(id, "ID")
 }
 
 #[test]
@@ -683,6 +681,101 @@ fn a_write_into_a_vault_the_index_does_not_hold_is_not_quoted() {
     assert_eq!(hooked(&h, Some(&low), &["post-write"], &payload), "");
 }
 
+/// The lists a command reads out, as a seat below a floor and one that meets it get them: each
+/// counts and shows what was asked at its own tier or below.
+#[test]
+fn a_seat_counts_and_shows_what_its_floors_let_it_read() {
+    let h = firm();
+    h.put("0-inbox/clients/draft.md", "quokkadraft\n");
+    h.run(&["index"]);
+    let mut set = h.command();
+    set.args([
+        "floor",
+        "set",
+        "0-inbox/clients",
+        "--min-tier",
+        "commercial",
+    ]);
+    let out = typed(set, "yes 0-inbox/clients\n");
+    assert!(out.status.success(), "{}", said(&out));
+    h.share(Some("retainers"));
+    let (low, high) = seats(&h);
+    let (mut low_m, mut high_m) = (low.served(&h), high.served(&h));
+    search(&mut low_m, "zebrafinch");
+    search(&mut high_m, "alpacawidget");
+    let (reply, err) = high_m.text(
+        "report_miss",
+        json!({"kind": "missing", "query": "the fee", "expected": "the fee",
+               "truth": "monthly", "source": "retainers/fees.md"}),
+    );
+    assert!(!err, "{reply}");
+    let read = |seat: &Seat, args: &[&str]| said(&piped(&h, Some(seat), args));
+    let counted =
+        |seat: &Seat, args: &[&str]| -> Value { serde_json::from_str(&read(seat, args)).unwrap() };
+    // The newest calls it may read, however many newer ones it may not.
+    assert_eq!(
+        counted(&low, &["calls", "--last", "1", "--json"]),
+        json!({"calls": {"search_my_brain": 1}})
+    );
+    assert_eq!(counted(&low, &["gaps", "--json"])["open"], 1);
+    assert_eq!(counted(&high, &["gaps", "--json"])["open"], 2);
+    assert_eq!(read(&low, &["misses"]), "0 misses reported\n");
+    assert_eq!(read(&high, &["misses"]), "1 miss reported\n");
+    h.put(
+        "suppliers/words.md",
+        "The zebrafinch and the alpacawidget.\n",
+    );
+    h.run(&["index"]);
+    assert_eq!(counted(&low, &["gaps", "--json"])["filled_last_30_days"], 1);
+    assert_eq!(
+        counted(&high, &["gaps", "--json"])["filled_last_30_days"],
+        2
+    );
+    for (seat, meets) in [(&low, false), (&high, true)] {
+        let shown = read(seat, &["show", "retainers/fees.md"]);
+        assert_eq!(shown.contains(RETAINER), meets, "{shown}");
+        let inbox = read(seat, &["inbox"]);
+        assert_eq!(inbox.contains("draft.md"), meets, "{inbox}");
+        let status = read(seat, &["status"]);
+        assert_eq!(status.contains("retainers"), meets, "{status}");
+    }
+}
+
+#[test]
+fn a_seat_that_meets_the_floor_of_the_client_list_or_the_hours_reads_it() {
+    let h = firm();
+    configure(
+        &h,
+        "[floors.clients]\nmin_tier = \"commercial\"\n\n[floors.hours]\nmin_tier = \"commercial\"",
+    );
+    let (low, high) = seats(&h);
+    for (tool, action) in [("clients", "list"), ("hours", "week")] {
+        for (seat, meets) in [(&low, false), (&high, true)] {
+            let (reply, err) = seat.served(&h).text(tool, json!({"action": action}));
+            assert_eq!(!err, meets, "{reply}");
+            let out = piped(&h, Some(seat), &[tool]);
+            assert_eq!(out.status.success(), meets, "{}", said(&out));
+        }
+    }
+}
+
+/// What reaches all of the notes at once is for a caller that meets every floor on them.
+#[test]
+fn a_seat_that_meets_every_floor_imports_and_one_below_does_not() {
+    let h = firm();
+    let (low, high) = seats(&h);
+    let args = [
+        "import",
+        "clear-review-dates",
+        "--imported-on",
+        "2026-04-02",
+    ];
+    let out = piped(&h, Some(&low), &args);
+    assert!(!out.status.success(), "{}", said(&out));
+    let out = piped(&h, Some(&high), &args);
+    assert!(out.status.success(), "{}", said(&out));
+}
+
 /// The vault walk passes over dot and underscore folders, so no pass sees a floor file in one: a
 /// memory index there has a floor of its own, as one outside the vault has.
 #[test]
@@ -754,9 +847,10 @@ fn a_memory_index_is_named_through_a_link_or_in_another_case() {
     }
 }
 
-/// The list holds what was asked of brain by every tool, under any floor.
+/// The list holds what was asked of brain by every tool, under any floor: a tool is told how many
+/// calls it may read of each, and no word of one.
 #[test]
-fn the_calls_list_is_told_to_the_person_alone() {
+fn the_words_of_the_calls_list_are_told_to_the_person_alone() {
     let h = firm();
     let (low, high) = seats(&h);
     let mut m = high.served(&h);
@@ -770,9 +864,15 @@ fn the_calls_list_is_told_to_the_person_alone() {
     for seat in [None, Some(&low), Some(&high)] {
         for args in [&["calls"][..], &["calls", "--json"]] {
             let out = piped(&h, seat, args);
-            assert!(!out.status.success(), "{}", said(&out));
+            assert!(out.status.success(), "{}", said(&out));
             assert!(!said(&out).contains("wombat"), "{}", said(&out));
-            assert!(said(&out).contains("at your terminal"), "{}", said(&out));
+            let meets = seat.is_some_and(|seat| seat.id == high.id);
+            assert_eq!(
+                said(&out).contains("search_my_brain"),
+                meets,
+                "{}",
+                said(&out)
+            );
         }
     }
 }

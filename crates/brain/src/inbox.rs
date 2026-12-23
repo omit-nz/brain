@@ -9,6 +9,7 @@ use brain_note::{Entry, Note, Place, Split, Value, Vault, rel_key};
 use brain_platform::fs::{archive, rename_within};
 use clap::ValueEnum;
 
+use crate::callers::Sight;
 use crate::out::terminal;
 
 /// learning-loop's folders a kept note moves to.
@@ -40,8 +41,8 @@ struct Item {
     broken: bool,
 }
 
-/// Inbox notes, oldest `date` first, then by path.
-fn items(vault: &Vault) -> Vec<Item> {
+/// Inbox notes `sight` may be shown, oldest `date` first, then by path.
+fn items(vault: &Vault, sight: &Sight) -> Vec<Item> {
     let mut out: Vec<Item> = vault
         .walk()
         .filter_map(|e| match e {
@@ -51,6 +52,7 @@ fn items(vault: &Vault) -> Vec<Item> {
             } => Some(rel),
             _ => None,
         })
+        .filter(|rel| sight.sees(rel))
         .filter_map(|rel| {
             let raw = vault.read(&rel).ok()?;
             let split = Split::parse(&raw);
@@ -75,21 +77,24 @@ fn items(vault: &Vault) -> Vec<Item> {
 }
 
 /// The inbox note `target` names, by id or by its path in the vault.
-fn find(vault: &Vault, target: &str) -> anyhow::Result<Item> {
+fn find(vault: &Vault, sight: &Sight, target: &str) -> anyhow::Result<Item> {
     let id = uuid::Uuid::parse_str(target).ok();
-    items(vault)
+    items(vault, sight)
         .into_iter()
         .find(|i| match id {
             Some(id) => i.id == Some(id),
             None => rel_key(&i.rel) == target,
         })
-        .with_context(|| format!("no note in the inbox is {target}"))
+        .with_context(|| {
+            let none = format!("no note in the inbox is {target}");
+            sight.none(&none).to_string()
+        })
 }
 
-pub fn list(vault: &Vault) -> anyhow::Result<()> {
-    let items = items(vault);
+pub fn list(vault: &Vault, sight: &Sight) -> anyhow::Result<()> {
+    let items = items(vault, sight);
     if items.is_empty() {
-        println!("the inbox is empty");
+        println!("{}", sight.none("the inbox is empty"));
     }
     for i in &items {
         let f = &i.facts;
@@ -129,20 +134,32 @@ pub fn list(vault: &Vault) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn keep(vault: &Vault, target: &str, to: Dest) -> anyhow::Result<()> {
-    let item = find(vault, target)?;
+/// Refuses a move into a folder the asker may not read, or out from under the note's floor, before
+/// the disk is asked what is there.
+fn may_move(sight: &Sight, item: &Item, dest: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        sight.may_move(&item.rel, dest),
+        "brain moves nothing there for this tool; run it yourself at a terminal"
+    );
+    Ok(())
+}
+
+pub fn keep(vault: &Vault, sight: &Sight, target: &str, to: Dest) -> anyhow::Result<()> {
+    let item = find(vault, sight, target)?;
     let Some(name) = item.rel.file_name() else {
         bail!("{} has no file name", rel_key(&item.rel));
     };
     let dest = Path::new(to.folder()).join(name);
+    may_move(sight, &item, &dest)?;
     rename_within(&vault.root, &item.rel, &dest)
         .with_context(|| format!("moving {} to {}", rel_key(&item.rel), rel_key(&dest)))?;
     println!("{}", terminal(&format!("kept: {}", rel_key(&dest))));
     Ok(())
 }
 
-pub fn skip(vault: &Vault, target: &str) -> anyhow::Result<()> {
-    let item = find(vault, target)?;
+pub fn skip(vault: &Vault, sight: &Sight, target: &str) -> anyhow::Result<()> {
+    let item = find(vault, sight, target)?;
+    may_move(sight, &item, &vault.layout.archive.join(&item.rel))?;
     let moved = archive(&vault.root, &item.rel, &vault.layout.archive)?;
     println!("{}", terminal(&format!("archived: {}", rel_key(&moved))));
     Ok(())

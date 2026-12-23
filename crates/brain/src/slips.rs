@@ -5,12 +5,18 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::Context;
-use brain_index::activity::{Activity, NewSlip, Slip};
+use brain_index::Asker;
+use brain_index::Index;
+pub use brain_index::activity::REPORTED;
+use brain_index::activity::{Activity, NewSlip, Slip, readable};
+use brain_index::store::Updating;
 use brain_note::Vault;
+use brain_note::floor::{floors_enabled, no_lower};
 use brain_platform::fs::Lock;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 
+use crate::callers::Sight;
 use crate::config::Config;
 use crate::{asks, room};
 
@@ -23,7 +29,6 @@ pub const UNANSWERED_AFTER: SignedDuration = SignedDuration::from_hours(12);
 /// `UNANSWERED_AFTER`, and told to brain by a session.
 pub const UNSHOWN: &str = "unshown";
 pub const UNANSWERED: &str = "unanswered";
-pub const REPORTED: &str = "reported";
 /// How far back a tick looks for asks.
 pub const WINDOW: SignedDuration = SignedDuration::from_hours(7 * 24);
 /// How often the daemon ticks.
@@ -51,6 +56,7 @@ pub struct Due {
 /// addressee was not shown, in its room or as brain's copy, `SLIP_AFTER` after it was posted;
 /// or one shown with no post from its addressee in any room `UNANSWERED_AFTER` after it. With
 /// them, what is now known shown: what `kept` gave and what this look adds.
+#[allow(clippy::too_many_arguments)]
 pub fn due(
     vault: &Vault,
     data: &Path,
@@ -58,13 +64,14 @@ pub fn due(
     me: &str,
     now: Timestamp,
     since: Timestamp,
+    tell: Tell<'_>,
     kept: impl FnOnce() -> anyhow::Result<Shown>,
 ) -> anyhow::Result<(Vec<Due>, Shown)> {
     let from = since.max(now - WINDOW);
     // Every post in the window: (time, room, post), oldest first.
     let mut posts = Vec::new();
     for name in room::room_names(vault)? {
-        for p in posts_in(vault, &name, from).into_iter().flatten() {
+        for p in posts_in(vault, &name, from, tell).into_iter().flatten() {
             let Some(at) = room::posted_at(&p.file) else {
                 continue;
             };
@@ -113,7 +120,7 @@ pub fn due(
                     let at = (r.to_string(), reading.reader.clone());
                     let seen = seen.entry(at).or_insert_with(|| {
                         room::seen_by(data, r, &reading.reader)
-                            .map_err(|e| eprintln!("unread asks: {e:#}"))
+                            .map_err(|e| tell(format!("unread asks: {e:#}")))
                             .ok()
                     });
                     match seen {
@@ -172,6 +179,9 @@ pub fn due(
     Ok((out, known))
 }
 
+/// Who hears what a look at the rooms could not do, which may name a room or an ask.
+pub type Tell<'a> = &'a dyn Fn(String);
+
 /// Each ask and name it owes that was seen shown, with when it was asked.
 pub type Shown = HashMap<(String, String), Timestamp>;
 
@@ -207,27 +217,47 @@ pub(crate) fn keep_asked(data: &Path, asked: impl Iterator<Item = ((String, Stri
 
 /// The posts of `room` from `from`, or none for a room that cannot be read, which is said: it
 /// costs its own asks, never every slip.
-fn posts_in(vault: &Vault, room: &str, from: Timestamp) -> Option<Vec<room::Post>> {
+fn posts_in(vault: &Vault, room: &str, from: Timestamp, tell: Tell<'_>) -> Option<Vec<room::Post>> {
     room::posts_since(vault, room, from)
-        .map_err(|e| eprintln!("unread asks: {e:#}"))
+        .map_err(|e| tell(format!("unread asks: {e:#}")))
         .ok()
 }
 
 /// Keeps every slip due at `now`, then posts up to `MOST_POSTED` unshown slips not yet posted,
 /// each as author `brain`; returns how many it posted. A slip whose post a crash left unmarked is
-/// marked, not posted again. A post that fails is said and the rest go on.
-pub fn tick(data: &Path, vault: &Vault, config: &Config, now: Timestamp) -> anyhow::Result<usize> {
+/// marked, not posted again. A post that fails is told to `tell` and the rest go on.
+pub fn tick(
+    data: &Path,
+    vault: &Vault,
+    config: &Config,
+    now: Timestamp,
+    tell: Tell<'_>,
+) -> anyhow::Result<usize> {
     let _one_tick = Lock::acquire(&data.join(LOCK))?;
+    // The floors a slip is held to, asked for before anything is kept, so a look at a vault the
+    // index does not hold leaves nothing. While the index is being made or brought up to date
+    // there are none to hold a slip to, so the slips are kept and a later tick posts them.
+    let floors = match floors_enabled()
+        .then(|| Index::open_as_owner(data))
+        .transpose()
+    {
+        Ok(index) => Some(index),
+        Err(e) if e.is::<Updating>() => None,
+        Err(e) => return Err(e),
+    };
+    if let Some(Some(index)) = &floors {
+        index.check(&vault.root)?;
+    }
     let activity = Activity::open(data)?;
     let since = activity.slips_since(now)?;
     // Pruning only keeps the stamps few: one that cannot go costs the tick nothing.
     if let Err(e) = asks::prune(vault, data, now - WINDOW) {
-        eprintln!("unread asks: stamps not pruned: {e:#}");
+        tell(format!("unread asks: stamps not pruned: {e:#}"));
     }
     // Every stamp read once a tick, however many asks look and slips post.
     let readers = asks::Readers::load(vault, data)?;
     let kept = || activity.shown();
-    let (due, shown) = due(vault, data, &readers, &config.me, now, since, kept)?;
+    let (due, shown) = due(vault, data, &readers, &config.me, now, since, tell, kept)?;
     activity.keep_shown(&shown, now - WINDOW)?;
     for d in &due {
         activity.record_slip(
@@ -243,6 +273,7 @@ pub fn tick(data: &Path, vault: &Vault, config: &Config, now: Timestamp) -> anyh
                 title: &d.title,
                 rel: &d.rel,
                 what: None,
+                by: &Asker::Unknown,
             },
         )?;
     }
@@ -250,6 +281,9 @@ pub fn tick(data: &Path, vault: &Vault, config: &Config, now: Timestamp) -> anyh
     if (config.rooms.unread_asks.as_deref()).is_some_and(|r| room::check_room(r).is_err()) {
         return Ok(0);
     }
+    let Some(floors) = floors else {
+        return Ok(0);
+    };
     // Only a slip still due: one held back by the cap or a failed post may have been shown since.
     let still = |s: &Slip| {
         due.iter()
@@ -261,20 +295,42 @@ pub fn tick(data: &Path, vault: &Vault, config: &Config, now: Timestamp) -> anyh
         if posted == MOST_POSTED {
             break;
         }
-        match post(vault, data, &readers, config, &activity, now, &slip) {
-            Ok(wrote) => {
+        match post(
+            vault,
+            data,
+            &readers,
+            config,
+            &activity,
+            now,
+            &slip,
+            floors.as_ref(),
+        ) {
+            // Held back, it is not posted: the next tick looks again, in case a floor moved.
+            Ok(Posted::Held) => {}
+            Ok(done) => {
                 activity.mark_slip_posted(slip.id, now)?;
-                posted += usize::from(wrote);
+                posted += usize::from(done == Posted::Wrote);
             }
-            Err(e) => eprintln!("unread ask {} not posted: {e:#}", slip.id),
+            Err(e) => tell(format!("unread ask {} not posted: {e:#}", slip.id)),
         }
     }
     Ok(posted)
 }
 
+/// What came of posting a slip.
+#[derive(PartialEq)]
+enum Posted {
+    Wrote,
+    /// The room an earlier tick was posting it to holds it already.
+    There,
+    /// The room it would go to is read by some who may not read its post.
+    Held,
+}
+
 /// Posts `slip` to the slips room, unless the room an earlier tick was posting it to holds it
-/// already: true when it wrote. The room is kept before the write, so a crash between posting and
-/// marking never posts it twice, and a room that cannot be looked in holds the slip back.
+/// already. The room is kept before the write, so a crash between posting and marking never posts
+/// it twice, and a room that cannot be looked in holds the slip back.
+#[allow(clippy::too_many_arguments)]
 fn post(
     vault: &Vault,
     data: &Path,
@@ -283,12 +339,13 @@ fn post(
     activity: &Activity,
     now: Timestamp,
     slip: &Slip,
-) -> anyhow::Result<bool> {
+    floors: Option<&Index>,
+) -> anyhow::Result<Posted> {
     let key = Some((slip.ask.clone(), slip.owes.clone()));
     if let Some(r) = &slip.posting {
         for p in room::posts_since(vault, r, slip.asked_at)? {
             if p.read.is_ok_and(|m| m.slip_of == key) {
-                return Ok(false);
+                return Ok(Posted::There);
             }
         }
     }
@@ -300,6 +357,14 @@ fn post(
             .find(|r| vault.root.join(room::folder(r)).is_dir())
             .unwrap_or_else(|| slip.room.clone()),
     };
+    // A slip names the asker, the addressee and the room and quotes the title, so it is written
+    // only where no one reads who could not read the post: nowhere else, and nothing in its place.
+    if let Some(index) = floors {
+        let there = index.floor_of(&brain_note::rel_key(&room::folder(&to)))?;
+        if !no_lower(&there, &index.floor_of(&slip.rel)?) {
+            return Ok(Posted::Held);
+        }
+    }
     activity.mark_slip_posting(slip.id, Some(&to))?;
     let text = format!(
         "Unread ask: {} asked {} in {} at {}, and {} has not seen it yet. {}. Post: {}",
@@ -325,7 +390,7 @@ fn post(
         // Nothing is there, so the next tick looks nowhere and picks its room afresh.
         activity.mark_slip_posting(slip.id, None)?;
     }
-    written.map(|_| true)
+    written.map(|_| Posted::Wrote)
 }
 
 /// An ask a session says slipped.
@@ -336,33 +401,42 @@ pub struct Report<'a> {
     pub post: &'a str,
     pub owes: &'a str,
     pub what: Option<&'a str>,
+    pub by: &'a Asker,
 }
 
 /// Keeps a slip a session reported, from `source`, its door; returns its number, the one it was
-/// kept under already when it was reported before. It never stops the daemon raising its own.
+/// kept under already when the same asker reported it before. It never stops the daemon raising its own.
 pub fn report(
     vault: &Vault,
     activity: &Activity,
     now: Timestamp,
     source: &str,
     r: &Report,
+    sight: &Sight,
 ) -> anyhow::Result<i64> {
     room::check_room(r.room)?;
+    // A post the asker may not read is a post that is not there.
     let find = |room: &str, from: Timestamp, hit: &dyn Fn(&str, &room::Message) -> bool| {
         anyhow::Ok(
             room::posts_since(vault, room, from)?
                 .into_iter()
                 .find_map(|p| {
                     let m = p.read.ok()?;
-                    hit(&p.rel, &m).then(|| (room.to_string(), p.file, p.rel, m))
+                    let found = sight.sees(Path::new(&p.rel)) && hit(&p.rel, &m);
+                    found.then(|| (room.to_string(), p.file, p.rel, m))
                 }),
         )
     };
     let found = find(r.room, Timestamp::MIN, &|rel, m| {
         rel == r.post || (!m.id.is_empty() && m.id == r.post)
     })?;
+    let none = || {
+        sight
+            .none(&format!("no post {} in {}", r.post, r.room))
+            .to_string()
+    };
     let Some(mut found) = found else {
-        anyhow::bail!("no post {} in {}", r.post, r.room);
+        anyhow::bail!(none());
     };
     // A post with no id (written by hand) cannot be told apart from another: no ask, as in `due`.
     anyhow::ensure!(
@@ -376,11 +450,16 @@ pub fn report(
         let asked_in = found.3.posted_in.clone().unwrap_or_default();
         room::check_room(&asked_in)?;
         let at = room::posted_at(&found.1).unwrap_or(Timestamp::MIN);
+        // Whoever may not read the original is told neither where it was nor that it is one.
         found = find(&asked_in, at, &|_, m| m.id == of)?.with_context(|| {
-            format!(
-                "{} is a copy of {of}, which {asked_in} no longer holds",
-                r.post
-            )
+            if r.by.is_person() {
+                format!(
+                    "{} is a copy of {of}, which {asked_in} no longer holds",
+                    r.post
+                )
+            } else {
+                none()
+            }
         })?;
     }
     let (asked_in, file, rel, m) = found;
@@ -398,15 +477,22 @@ pub fn report(
         title: &m.title,
         rel: &rel,
         what: r.what,
+        by: r.by,
     };
     if let Some(n) = activity.record_slip(now, &slip)? {
         return Ok(n);
     }
-    let kept = activity
-        .slips()?
-        .into_iter()
-        .find(|s| s.kind == REPORTED && s.ask == m.id && s.owes == owes);
+    let kept = activity.slips()?.into_iter().find(|s| {
+        let by = s.by.as_ref().unwrap_or(&Asker::Person);
+        s.kind == REPORTED && s.ask == m.id && s.owes == owes && by == r.by
+    });
     Ok(kept.map(|s| s.id).unwrap_or_default())
+}
+
+/// Whether `asker` may read `slip`: a row no stricter than itself, about a post it may read, which
+/// for the person is every one.
+pub fn may_read(sight: &Sight, asker: &Asker, slip: &Slip) -> bool {
+    readable(slip.by.as_ref(), asker) && sight.sees(Path::new(&slip.rel))
 }
 
 /// A slip as `brain slips --json` lists it.
@@ -426,6 +512,11 @@ pub fn row(s: &Slip) -> Value {
         "what": s.what,
         "posted": s.posted.map(|t| t.to_string()),
     })
+}
+
+/// Says a line on stderr, to the person or the daemon's log.
+pub fn say(line: String) {
+    eprintln!("{line}");
 }
 
 /// Every slip as a case, oldest first, leaving out those `held` (a cases file's text) has
@@ -452,7 +543,7 @@ pub fn cases(
         }
         // A case is folded once: one whose ask cannot be read now, its room or its file, waits
         // for a later run.
-        let Some(asked_in) = posts_in(vault, &s.room, s.asked_at) else {
+        let Some(asked_in) = posts_in(vault, &s.room, s.asked_at, &say) else {
             continue;
         };
         if let Some(Err(e)) = asked_in.iter().find(|p| p.rel == s.rel).map(|p| &p.read) {
@@ -462,7 +553,10 @@ pub fn cases(
         // Every post from the ask to the slip, in any room.
         let mut window = Vec::new();
         for name in room::room_names(vault)? {
-            for p in posts_in(vault, &name, s.asked_at).into_iter().flatten() {
+            for p in posts_in(vault, &name, s.asked_at, &say)
+                .into_iter()
+                .flatten()
+            {
                 let at = room::posted_at(&p.file);
                 if let Ok(m) = p.read
                     && at.is_some_and(|t| t <= s.at)
@@ -524,6 +618,7 @@ mod tests {
             "",
             now,
             since,
+            &say,
             || Ok(Shown::new()),
         )
         .map(|(due, _)| due)
@@ -638,9 +733,10 @@ mod tests {
             post: &id,
             owes: "ana",
             what: None,
+            by: &Asker::Person,
         };
         let now = ts("2026-12-06T07:14:58Z");
-        report(&vault, &activity, now, "cli", &report_of).unwrap();
+        report(&vault, &activity, now, "cli", &report_of, &Sight::All).unwrap();
         room::LISTINGS.with(|n| n.set(0));
         assert_eq!(cases(&activity, &vault, data.path(), "").unwrap().len(), 1);
         assert_eq!(room::LISTINGS.with(|n| n.get()), 3);
@@ -965,6 +1061,7 @@ mod tests {
             "",
             ts("2026-12-06T07:52:36Z"),
             ts("2026-12-06T04:52:36Z"),
+            &say,
             || Ok(Shown::new()),
         )
         .unwrap();
@@ -997,7 +1094,14 @@ mod tests {
         reads(&vault, data.path(), "five", "bo", "2026-12-05T08:00:00Z");
         assert_eq!(stamps(data.path()), 5);
         let config = Config::new(dir.path().to_path_buf(), "me".into());
-        tick(data.path(), &vault, &config, ts("2026-12-06T08:00:00Z")).unwrap();
+        tick(
+            data.path(),
+            &vault,
+            &config,
+            ts("2026-12-06T08:00:00Z"),
+            &say,
+        )
+        .unwrap();
         // Ana's newest stays, though old, so ana can still be told gone; bo's old one goes.
         assert_eq!(stamps(data.path()), 2);
         let ana = asks::readers(&vault, data.path(), "ana").unwrap();
@@ -1011,9 +1115,23 @@ mod tests {
     fn a_tick_reads_each_stamp_once_however_many_slips_it_posts() {
         let (dir, data, vault) = two_asks();
         let config = Config::new(dir.path().to_path_buf(), "me".into());
-        tick(data.path(), &vault, &config, ts("2026-12-06T04:52:36Z")).unwrap();
+        tick(
+            data.path(),
+            &vault,
+            &config,
+            ts("2026-12-06T04:52:36Z"),
+            &say,
+        )
+        .unwrap();
         asks::STAMP_READS.with(|n| n.set(0));
-        let posted = tick(data.path(), &vault, &config, ts("2026-12-06T07:24:36Z")).unwrap();
+        let posted = tick(
+            data.path(),
+            &vault,
+            &config,
+            ts("2026-12-06T07:24:36Z"),
+            &say,
+        )
+        .unwrap();
         assert_eq!(posted, 2);
         // One stamp, read by the prune and once by the tick.
         assert_eq!(stamps(data.path()), 1);
