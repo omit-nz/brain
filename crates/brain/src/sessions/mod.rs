@@ -70,7 +70,7 @@ pub enum TranscriptsAction {
     Status,
     /// Read past sessions, newest first, while the daemon runs.
     On,
-    /// Read no session any more; what was read stays, unused, until the window passes.
+    /// Read no session any more; what was read stays, unused, until the window passes (not so in a store set aside by reset).
     Off,
     /// Stop reading for now.
     Pause,
@@ -496,7 +496,8 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
         TranscriptsAction::Off => {
             store.set_switch(Switch::Off)?;
             "brain reads no session any more; what it read stays, unused, until the window passes, \
-             or until `brain transcripts delete` takes it out."
+             or until `brain transcripts delete` takes it out. None of this reaches a store set aside by \
+             `brain transcripts reset`."
                 .into()
         }
         TranscriptsAction::Pause => {
