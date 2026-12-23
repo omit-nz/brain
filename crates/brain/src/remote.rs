@@ -81,8 +81,9 @@ fn connection_life() -> Duration {
     crate::daemon::test_ms("BRAIN_TEST_REMOTE_LIFE_MS").unwrap_or(Duration::from_secs(5 * 60))
 }
 
-/// How long `off` waits for the serving process to stop.
-const OFF_WAIT: Duration = Duration::from_secs(10);
+/// How long `off` waits for the serving process to stop: longer than a stop takes at its worst,
+/// `Funnel::end` first.
+const OFF_WAIT: Duration = Duration::from_secs(20);
 
 /// How long a stop waits for the calls still running. With the wait for their records after it,
 /// it is inside `OFF_WAIT`. A test shortens it.
@@ -914,10 +915,12 @@ mod tests {
         });
     }
 
-    /// `off` waits long enough for a stop that has calls to wait for and their records to write.
+    /// `off` waits long enough for a stop at its worst: a Funnel still served up to its last
+    /// `tailscale` call, then calls to wait for and their records to write.
     #[test]
     fn off_waits_longer_than_a_stop_takes() {
-        assert!(stop_time() + crate::calls::LAST_WAIT < OFF_WAIT);
+        let funnel = FUNNEL_GONE + tailscale_time();
+        assert!(funnel + stop_time() + crate::calls::LAST_WAIT < OFF_WAIT);
     }
 
     #[test]

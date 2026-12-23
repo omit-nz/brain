@@ -2155,8 +2155,8 @@ fn off_gives_up_on_a_server_that_does_not_stop() {
     let out = h.brain().args(["remote", "off"]).output().unwrap();
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("did not stop within 10 seconds"), "{err}");
-    assert!(started.elapsed() >= Duration::from_secs(10));
+    assert!(err.contains("did not stop within 20 seconds"), "{err}");
+    assert!(started.elapsed() >= Duration::from_secs(20));
 }
 
 /// An `on` that has just taken the lock removes a stop it finds, so `off` says it again.
@@ -3449,6 +3449,9 @@ fn a_call_in_flight_at_a_stop_is_recorded_before_brain_says_it_stopped() {
     let calls = h.run(&["calls", "--json"]);
     assert!(off.wait().unwrap().success());
     assert!(calls.contains("\"capture\""), "{calls}");
+    assert!(s.stopped_within(Duration::from_secs(5)));
+    let err = s.stderr();
+    assert!(!err.contains("cut off"), "{err}");
 }
 
 /// A call that does not finish does not keep brain from stopping: it has a few seconds.
@@ -3464,6 +3467,11 @@ fn a_stop_does_not_wait_for_a_call_that_does_not_finish() {
     let _call = capturing(&h, &s, &token);
     h.run(&["remote", "off"]);
     assert!(s.stopped_within(Duration::from_secs(5)), "still running");
+    let err = s.stderr();
+    assert!(
+        err.contains("cut off at exit, whose notes may be saved with no record: 1"),
+        "{err}"
+    );
 }
 
 /// The terminal `brain remote on` runs in says each tool an app calls, and which app.

@@ -17,7 +17,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -463,6 +463,8 @@ struct State {
     upgraded: Mutex<Option<(FileStamp, UpgradedChild)>>,
     clock: Box<dyn Clock>,
     records: calls::Records,
+    /// The saving calls of a remote app now running.
+    writing: AtomicUsize,
     gaps: Mutex<Vec<usage::Logged>>,
     /// The hashes of the corrections apps saved through this server.
     saved: Mutex<HashSet<[u8; 32]>>,
@@ -1295,6 +1297,9 @@ impl Server {
         let signed = self.signed.clone();
         tokio::task::spawn_blocking(move || {
             let args = json!(&asked);
+            // Held until the call is recorded, so a stop that cuts it off can count it.
+            let _writing = (state.remote && REMOTE_WRITES.contains(&tool))
+                .then(|| Writing::start(&state.writing));
             let opened = open(&state);
             let set_up = !matches!(opened, Ok(None));
             // An error can repeat what was asked, however long that was.
@@ -2523,6 +2528,7 @@ fn open_state(dirs: &Dirs, clock: Box<dyn Clock>, o: Opened) -> anyhow::Result<S
         upgraded: Mutex::new(None),
         clock,
         records: calls::Records::start()?,
+        writing: AtomicUsize::new(0),
         gaps: Mutex::default(),
         saved: Mutex::default(),
         remote,
@@ -2651,7 +2657,34 @@ impl Remote {
     /// Writes what is still to be written of the calls' record, as a stdio server does at its end.
     pub fn finish(&self) {
         self.state.records.flush();
+        // A call the stop did not wait for is still running, and its record is not queued yet.
+        let cut = self.state.writing.load(Ordering::SeqCst);
+        if cut > 0 {
+            // The terminal may have closed, which is no reason to panic.
+            let _ = std::io::Write::write_fmt(
+                &mut std::io::stderr(),
+                format_args!(
+                    "brain: saving calls cut off at exit, whose notes may be saved with no record: {cut}\n"
+                ),
+            );
+        }
         audit(&self.state.infer);
+    }
+}
+
+/// One saving call, counted for as long as this is held.
+struct Writing<'a>(&'a AtomicUsize);
+
+impl<'a> Writing<'a> {
+    fn start(count: &'a AtomicUsize) -> Writing<'a> {
+        count.fetch_add(1, Ordering::SeqCst);
+        Writing(count)
+    }
+}
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
