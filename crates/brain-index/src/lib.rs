@@ -36,7 +36,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use brain_note::Kind;
+use brain_note::{Kind, is_post};
 use rusqlite::{Connection, OptionalExtension};
 
 pub use embed::{Embedded, HashEmbedder, TokenCount};
@@ -415,14 +415,17 @@ impl Index {
     pub fn listed(&self, today: jiff::civil::Date) -> anyhow::Result<Vec<Listed>> {
         let named = self.named("notes", today)?;
         let overtaken = recent::overtakers(&named);
-        let mut st = self.conn.prepare_cached(
-            "SELECT note, path, title, told_said, first_seen, hash FROM known
-             WHERE path NOT LIKE 'rooms/%'",
-        )?;
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT note, path, title, told_said, first_seen, hash FROM known")?;
         let mut rows = st.query([])?;
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
             let path: String = r.get(1)?;
+            // Not by `LIKE`, which would take a person's own `Rooms` folder for the rooms.
+            if is_post(Path::new(&path)) {
+                continue;
+            }
             out.push(Listed {
                 note: record_id(r, 0)?,
                 title: r.get(2)?,

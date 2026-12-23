@@ -249,6 +249,14 @@ fn the_list_is_of_the_index_and_holds_no_room_post() {
     assert_eq!(listed(&h, &[]), ["kiln.md"]);
 }
 
+/// A folder of the person's own, on a disk that tells the two apart or not.
+#[test]
+fn a_folder_called_rooms_with_a_capital_is_listed() {
+    let h = indexed(&[("Rooms/kitchen.md", &note("2026-12-01", "# Kitchen"))]);
+    assert_eq!(listed(&h, &[]), ["Rooms/kitchen.md"]);
+    assert_eq!(listed(&h, &["--folder", "Rooms"]), ["Rooms/kitchen.md"]);
+}
+
 #[test]
 fn a_note_that_states_no_day_shows_when_brain_first_saw_it() {
     let h = indexed(&[
