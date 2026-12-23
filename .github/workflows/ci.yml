@@ -37,6 +37,8 @@ jobs:
           path: .model-cache
           # A saved cache is never saved again under its key, so a new key when what it holds changes.
           key: ll-core-models-0.2.3-bge-small-2
+          # Until a run saves under the new key, main's cache still has the reranker the build needs.
+          restore-keys: ll-core-models-0.2.3-bge-small
       # Once and with retries, whatever the cache held: a test that finds no model fetches its own.
       - name: Models
         run: scripts/fetch-models.sh "$LL_MODELS_DIR"

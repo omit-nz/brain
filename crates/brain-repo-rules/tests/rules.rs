@@ -1138,6 +1138,49 @@ fn a_test_job_that_refetches_the_model_is_found() {
     assert!(caches_the_models_folder(&elsewhere).is_err());
 }
 
+/// The test job's model cache falls back to the one main saved under the key before, and does so
+/// before cargo runs. ll-core's build fetches the reranker when it is not there and fails on a bad
+/// answer, so a new key alone starts every system with that download.
+fn falls_back_to_the_saved_models(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let steps = docs[0]["jobs"]["test"]["steps"]
+        .as_vec()
+        .ok_or("test: no steps")?;
+    let falls_back = steps
+        .iter()
+        .take_while(|s| !s["run"].as_str().is_some_and(|r| r.contains("cargo ")))
+        .filter(|s| {
+            s["uses"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("actions/cache@"))
+        })
+        .map(|s| &s["with"])
+        .filter(|with| with["path"].as_str() == Some(".model-cache"))
+        .filter_map(|with| with["restore-keys"].as_str())
+        .any(|keys| keys.lines().any(|k| k.trim() == SAVED_MODELS));
+    if falls_back {
+        Ok(())
+    } else {
+        Err(format!(
+            "the model cache does not fall back to {SAVED_MODELS}"
+        ))
+    }
+}
+
+const SAVED_MODELS: &str = "ll-core-models-0.2.3-bge-small";
+
+#[test]
+fn the_test_job_falls_back_to_the_models_main_saved() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(falls_back_to_the_saved_models(&workflow), Ok(()));
+    let line = format!("          restore-keys: {SAVED_MODELS}\n");
+    assert!(workflow.contains(&line), "nothing to plant on");
+    for planted in ["", "          restore-keys: ll-core-models-0.2.2\n"] {
+        let planted = workflow.replace(&line, planted);
+        assert!(falls_back_to_the_saved_models(&planted).is_err());
+    }
+}
+
 const FETCH_MODELS: &str = r#"scripts/fetch-models.sh "$LL_MODELS_DIR""#;
 
 /// The test job stages bge-small after the cache is restored and before the first test runs, in a
