@@ -5,20 +5,15 @@
 //! owns carries it to a public HTTPS address: Tailscale Funnel, which `--tailscale` runs as a
 //! child for as long, or any other they name with `--url`. It answers the protected resource
 //! metadata (RFC 9728) and the authorization server metadata (RFC 8414), which say where a
-//! connector signs in.
-//!
-//! The sign-in is the smallest authorization server the connector specs ask for: dynamic client
-//! registration (RFC 7591) for the redirect addresses the person allows, and the authorization
-//! code grant with PKCE S256 behind a pairing code this command prints on the person's own
-//! screen, so the address alone opens nothing and no secret is ever part of it. `/token` trades
-//! a code for an access token (an hour) and a refresh token that rotates; both are held in this
-//! process alone, as SHA-256 digests, so stopping it signs every app out.
+//! connector signs in (`signin`, with what it gives out in `auth`).
 //!
 //! A request names the public host or loopback, and its Origin, if any, is allowed. Its headers,
 //! then its whole body (at most `BODY`), each arrive within `read_time`, so a stalled client
 //! holds a connection no longer; one past `CONNECTIONS` is closed unanswered.
 
-use std::collections::HashMap;
+mod auth;
+mod signin;
+
 use std::convert::Infallible;
 use std::ffi::OsStr;
 use std::io::Write as _;
@@ -29,8 +24,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, write_atomic};
 use http_body_util::combinators::BoxBody;
@@ -40,38 +33,31 @@ use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
+use self::auth::{Auth, show_code};
 use crate::config::Config;
 
 /// The port on `127.0.0.1` a person's own tunnel forwards to, unless `--port` names another.
 const PORT: u16 = 8787;
+
 /// Where claude.ai, Claude Desktop and the mobile apps finish a connector's sign-in.
 pub const CLAUDE_CALLBACK: &str = "https://claude.ai/api/mcp/auth_callback";
+
 /// Held while a remote connection is served, and freed by the system however the process ends.
 const LOCK: &str = "remote.lock";
+
 /// Left by `brain remote off` for the serving process to find.
 const STOP: &str = "remote.stop";
 
 /// The largest request body taken.
 const BODY: usize = 16 * 1024;
+
 /// Connections open at once; one more is closed unanswered.
 const CONNECTIONS: usize = 32;
-/// How long a pairing code works, and an authorization code after it.
-const PAIRING_LIFE: Duration = Duration::from_secs(10 * 60);
-const CODE_LIFE: Duration = Duration::from_secs(60);
-const ACCESS_LIFE: Duration = Duration::from_secs(60 * 60);
-/// Refresh tokens kept at once, the oldest dropped past it.
-const GRANTS: usize = 64;
-/// Wrong pairing codes before the code is replaced with a new one on the person's screen.
-const WRONG_CODES: u8 = 5;
-/// The most apps registered at once, so registering cannot fill memory.
-const CLIENTS: usize = 32;
-/// Calls a minute for each sign-in step, in all, and for the refreshes of each sign-in.
-const SIGN_IN_PER_MINUTE: u32 = 20;
-const MINUTE: Duration = Duration::from_secs(60);
+
 /// How long after a failed accept the next is tried, so an error that stays does not spin.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
+
 /// How long Tailscale has to let a Funnel go once its client has ended, before it is said.
 const FUNNEL_GONE: Duration = Duration::from_secs(2);
 
@@ -153,6 +139,10 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     let mut funnel = tailscale.map(|ts| ts.start(port)).transpose()?;
     let code = app.auth().pairing.code.clone();
     println!("brain is reachable at {}", app.resource);
+    println!(
+        "It listens on http://{}, where your tunnel forwards.",
+        listener.local_addr()?
+    );
     println!("Add it as a custom connector in claude.ai.");
     println!("Pairing code to type when it asks: {}", show_code(&code));
     println!("Stop with Ctrl-C or brain remote off.");
@@ -391,338 +381,6 @@ fn redirect_allowed(url: &str) -> bool {
         .all(|b| b.is_ascii_graphic() && !b"?#;,'".contains(&b))
 }
 
-/// A resource as RFC 8707 compares it: scheme and host in lower case, no default port, no
-/// trailing slash.
-fn canonical(resource: &str) -> String {
-    let (scheme, rest) = resource.split_once("://").unwrap_or(("", resource));
-    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-    let host = host.to_ascii_lowercase();
-    let host = host.strip_suffix(":443").unwrap_or(&host);
-    format!(
-        "{}://{host}{}",
-        scheme.to_ascii_lowercase(),
-        path.trim_end_matches('/')
-    )
-}
-
-fn random_bytes() -> [u8; 32] {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).expect("the system's random source");
-    bytes
-}
-
-fn new_token() -> String {
-    URL_SAFE_NO_PAD.encode(random_bytes())
-}
-
-/// What a token or code is kept as, so a copy of memory holds none that works.
-fn digest(token: &str) -> String {
-    Sha256::digest(token.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-/// Letters and digits that cannot be read as one another.
-const CODE_LETTERS: &[u8] = b"ABCDEFGHJKMNPQRSTVWXYZ23456789";
-
-fn new_pairing_code() -> String {
-    let mut code = String::new();
-    while code.len() < 8 {
-        for b in random_bytes() {
-            // Below the largest multiple of the alphabet, so every letter is as likely.
-            if (b as usize) < 256 - 256 % CODE_LETTERS.len() && code.len() < 8 {
-                code.push(CODE_LETTERS[b as usize % CODE_LETTERS.len()] as char);
-            }
-        }
-    }
-    code
-}
-
-fn show_code(code: &str) -> String {
-    format!("{}-{}", &code[..4], &code[4..])
-}
-
-/// What a person typed, as a code compares: case, spaces and the dash dropped.
-fn typed_code(typed: &str) -> String {
-    typed
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_uppercase())
-        .collect()
-}
-
-/// Equal without saying, by its time, how much of it was.
-fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
-}
-
-struct Client {
-    name: String,
-    redirects: Vec<String>,
-    registered: Instant,
-    /// Whether it ever got a token, after which no other app takes its place.
-    signed_in: bool,
-}
-
-struct Pairing {
-    code: String,
-    until: Instant,
-    wrong: u8,
-}
-
-/// PKCE S256 (RFC 7636): the challenge is the base64url SHA-256 of the verifier.
-fn pkce_matches(verifier: &str, challenge: &str) -> bool {
-    (43..=128).contains(&verifier.len())
-        && verifier
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
-        && same(
-            &URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())),
-            challenge,
-        )
-}
-
-/// An authorization code given out, kept by its digest until it is used or runs out, with what
-/// the request that earns it must repeat.
-struct Code {
-    client: String,
-    redirect: String,
-    challenge: String,
-    /// The resource the sign-in named, canonical; `None` when it named none.
-    resource: Option<String>,
-    until: Instant,
-}
-
-/// What a token request carries, as the token endpoint reads it.
-struct Redeem<'a> {
-    code: &'a str,
-    client: &'a str,
-    redirect: &'a str,
-    verifier: &'a str,
-    resource: Option<String>,
-}
-
-/// An access token's life and the sign-in it came from.
-struct Access {
-    until: Instant,
-    family: String,
-}
-
-/// A refresh token's app, the sign-in it came from (its family) and when it was made.
-struct Grant {
-    client: String,
-    family: String,
-    made: Instant,
-}
-
-/// Counts in fixed windows, per key.
-#[derive(Default)]
-struct Limits(HashMap<String, (Instant, u32)>);
-
-impl Limits {
-    /// `Err` with the wait when `key` has had `most` in the window.
-    fn take(&mut self, key: &str, most: u32, now: Instant) -> Result<(), Duration> {
-        if self.0.len() > 1_000 {
-            self.0
-                .retain(|_, (start, _)| now.duration_since(*start) < MINUTE);
-        }
-        let (start, used) = self.0.entry(key.to_string()).or_insert((now, 0));
-        if now.duration_since(*start) >= MINUTE {
-            *start = now;
-            *used = 0;
-        }
-        if *used >= most {
-            return Err(MINUTE.saturating_sub(now.duration_since(*start)));
-        }
-        *used += 1;
-        Ok(())
-    }
-}
-
-/// Every sign-in this process gave out.
-struct Auth {
-    clients: HashMap<String, Client>,
-    pairing: Pairing,
-    codes: HashMap<String, Code>,
-    access: HashMap<String, Access>,
-    refresh: HashMap<String, Grant>,
-    /// Refresh tokens already traded, by digest, with their family: one shown again is stolen
-    /// or replayed, and ends the family.
-    used: HashMap<String, (String, Instant)>,
-    limits: Limits,
-}
-
-impl Auth {
-    fn new(now: Instant) -> Auth {
-        Auth {
-            clients: HashMap::new(),
-            pairing: Pairing {
-                code: new_pairing_code(),
-                until: now + PAIRING_LIFE,
-                wrong: 0,
-            },
-            codes: HashMap::new(),
-            access: HashMap::new(),
-            refresh: HashMap::new(),
-            used: HashMap::new(),
-            limits: Limits::default(),
-        }
-    }
-
-    /// A fresh pairing code, said on the person's screen, never anywhere else.
-    fn next_code(&mut self, now: Instant) {
-        self.pairing = Pairing {
-            code: new_pairing_code(),
-            until: now + PAIRING_LIFE,
-            wrong: 0,
-        };
-        println!(
-            "Pairing code for the next app: {}",
-            show_code(&self.pairing.code)
-        );
-        let _ = std::io::stdout().flush();
-    }
-
-    /// Checks a typed pairing code. The right one is used up, and one past its life or too many
-    /// wrong ones replace it.
-    fn pair(&mut self, typed: &str, now: Instant) -> bool {
-        if now >= self.pairing.until {
-            println!("The pairing code ran out.");
-            self.next_code(now);
-            return false;
-        }
-        if same(&typed_code(typed), &self.pairing.code) {
-            self.next_code(now);
-            return true;
-        }
-        self.pairing.wrong += 1;
-        if self.pairing.wrong >= WRONG_CODES {
-            println!("Too many wrong pairing codes; that one no longer works.");
-            self.next_code(now);
-        }
-        false
-    }
-
-    /// A one-time code for the sign-in `asked`, kept with what its trade must repeat.
-    fn issue(&mut self, asked: &Asked, now: Instant) -> String {
-        let code = new_token();
-        self.codes.retain(|_, c| c.until > now);
-        self.codes.insert(
-            digest(&code),
-            Code {
-                client: asked.client.clone(),
-                redirect: asked.redirect.clone(),
-                challenge: asked.challenge.clone(),
-                resource: asked.resource.clone(),
-                until: now + CODE_LIFE,
-            },
-        );
-        code
-    }
-
-    /// Tokens for a code, which is used up whatever the answer: only for the same app, redirect
-    /// and resource, with the verifier of its challenge, within its life.
-    fn redeem(&mut self, r: &Redeem<'_>, now: Instant) -> Option<Value> {
-        let code = self.codes.remove(&digest(r.code))?;
-        let good = code.until > now
-            && code.client == r.client
-            && code.redirect == r.redirect
-            && code.resource == r.resource
-            && pkce_matches(r.verifier, &code.challenge);
-        if !good {
-            return None;
-        }
-        self.clients.get_mut(r.client)?.signed_in = true;
-        Some(self.tokens(r.client, &new_token(), now))
-    }
-
-    /// The sign-in a refresh token not yet used came from.
-    fn family(&self, refresh: &str) -> Option<String> {
-        let grant = self.refresh.get(&digest(refresh))?;
-        Some(grant.family.clone())
-    }
-
-    /// New tokens for `refresh`, which is used up: only for its own app. A token traded before
-    /// ends its whole family, every refresh and access token of that sign-in.
-    fn rotate(&mut self, refresh: &str, client: &str, now: Instant) -> Option<Value> {
-        let key = digest(refresh);
-        if let Some((family, _)) = self.used.get(&key).cloned() {
-            self.refresh.retain(|_, g| g.family != family);
-            self.access.retain(|_, a| a.family != family);
-            return None;
-        }
-        if self.refresh.get(&key)?.client != client {
-            return None;
-        }
-        let grant = self.refresh.remove(&key)?;
-        if self.used.len() >= 4 * GRANTS
-            && let Some(oldest) = (self.used.iter())
-                .min_by_key(|(_, (_, at))| *at)
-                .map(|(k, _)| k.clone())
-        {
-            self.used.remove(&oldest);
-        }
-        self.used.insert(key, (grant.family.clone(), now));
-        Some(self.tokens(client, &grant.family, now))
-    }
-
-    fn tokens(&mut self, client: &str, family: &str, now: Instant) -> Value {
-        let access = new_token();
-        let refresh = new_token();
-        self.access.retain(|_, a| a.until > now);
-        self.access.insert(
-            digest(&access),
-            Access {
-                until: now + ACCESS_LIFE,
-                family: family.to_string(),
-            },
-        );
-        if self.refresh.len() >= GRANTS
-            && let Some(oldest) = (self.refresh.iter())
-                .min_by_key(|(_, g)| g.made)
-                .map(|(k, _)| k.clone())
-        {
-            self.refresh.remove(&oldest);
-        }
-        self.refresh.insert(
-            digest(&refresh),
-            Grant {
-                client: client.to_string(),
-                family: family.to_string(),
-                made: now,
-            },
-        );
-        json!({
-            "access_token": access,
-            "token_type": "Bearer",
-            "expires_in": ACCESS_LIFE.as_secs(),
-            "refresh_token": refresh,
-        })
-    }
-
-    /// Registers an app under a new id. Past `CLIENTS` it takes the place of the oldest that
-    /// never got a token, and is refused when every one has.
-    fn register(&mut self, name: String, redirects: Vec<String>, now: Instant) -> Option<String> {
-        if self.clients.len() >= CLIENTS {
-            let oldest = (self.clients.iter())
-                .filter(|(_, c)| !c.signed_in)
-                .min_by_key(|(_, c)| c.registered)
-                .map(|(id, _)| id.clone())?;
-            self.clients.remove(&oldest);
-            self.codes.retain(|_, c| c.client != oldest);
-        }
-        let id = new_token();
-        let client = Client {
-            name,
-            redirects,
-            registered: now,
-            signed_in: false,
-        };
-        self.clients.insert(id.clone(), client);
-        Some(id)
-    }
-}
 /// The name a `Host` header gives, without its port.
 fn host_name(host: &str) -> &str {
     match host.rsplit_once(':') {
@@ -782,83 +440,6 @@ fn too_many(wait: Duration) -> Response<Body> {
     r
 }
 
-fn form(bytes: &[u8]) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    for (k, v) in form_urlencoded::parse(bytes) {
-        // A name given twice is refused by keeping neither.
-        if out.insert(k.to_string(), v.to_string()).is_some() {
-            out.insert(k.to_string(), String::new());
-        }
-    }
-    out
-}
-
-fn escape_html(s: &str) -> String {
-    let mut out = String::new();
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            c if c.is_control() => {}
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// A sign-in page, which no other page can frame. Its form posts to this server, which answers
-/// with a redirect to one of `to`, the allowed callbacks: Chromium holds that redirect to
-/// `form-action` too, so each is named there.
-fn page(status: StatusCode, inner: &str, to: &[String]) -> Response<Body> {
-    let mut r = reply(
-        status,
-        "text/html; charset=utf-8",
-        format!(
-            "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>brain</title></head><body style=\"font-family:system-ui;max-width:32em;margin:3em auto;padding:0 1em\">{inner}</body></html>"
-        ),
-    );
-    let form_action = std::iter::once("'self'")
-        .chain(to.iter().map(String::as_str))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let h = r.headers_mut();
-    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_str(&format!(
-            "default-src 'none'; style-src 'unsafe-inline'; form-action {form_action}; frame-ancestors 'none'"
-        ))
-        .expect("an origin is ascii"),
-    );
-    // Not no-referrer: a browser then posts the form with `Origin: null`, which is refused.
-    h.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("same-origin"),
-    );
-    r
-}
-
-fn refused_page(said: &str) -> Response<Body> {
-    page(
-        StatusCode::BAD_REQUEST,
-        &format!("<p>{}</p>", escape_html(said)),
-        &[],
-    )
-}
-
-/// What an authorization request carries, checked against the registered app.
-struct Asked {
-    client: String,
-    redirect: String,
-    state: Option<String>,
-    challenge: String,
-    /// The resource it named, canonical, kept with the code.
-    resource: Option<String>,
-}
-
 /// A refusal after which the connection is closed, since what is left of its body is unread.
 fn closing(status: StatusCode, said: &'static str) -> Response<Body> {
     let mut r = reply(status, "text/plain", said);
@@ -886,15 +467,6 @@ async fn read(body: Incoming, most: usize) -> Result<Bytes, (StatusCode, &'stati
 impl App {
     fn auth(&self) -> MutexGuard<'_, Auth> {
         self.auth.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The refusal when a sign-in step has been asked too often this minute.
-    fn refused(&self, step: &str) -> Option<Response<Body>> {
-        self.auth()
-            .limits
-            .take(step, SIGN_IN_PER_MINUTE, Instant::now())
-            .err()
-            .map(too_many)
     }
 
     fn metadata_resource(&self) -> Value {
@@ -927,8 +499,7 @@ impl App {
         let named = req
             .headers()
             .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .or_else(|| req.uri().authority().map(|a| a.as_str()));
+            .and_then(|h| h.to_str().ok());
         named.is_some_and(|h| {
             let name = host_name(h);
             self.hosts.iter().any(|a| a.eq_ignore_ascii_case(name))
@@ -975,241 +546,11 @@ impl App {
             }
             (&Method::POST, "/register") => self.register(&body),
             (&Method::GET, "/authorize") => {
-                let query = form(parts.uri.query().unwrap_or_default().as_bytes());
-                match self.asked(&query) {
-                    Ok(asked) => self.pairing_page(&query, &asked, None),
-                    Err(said) => refused_page(&said),
-                }
+                self.authorize_page(parts.uri.query().unwrap_or_default())
             }
-            (&Method::POST, "/authorize") => self.authorize(&form(&body)),
-            (&Method::POST, "/token") => self.token(&form(&body)),
+            (&Method::POST, "/authorize") => self.authorize(&body),
+            (&Method::POST, "/token") => self.token(&body),
             _ => reply(StatusCode::NOT_FOUND, "text/plain", "not found"),
-        }
-    }
-
-    fn register(&self, body: &[u8]) -> Response<Body> {
-        if let Some(r) = self.refused("register") {
-            return r;
-        }
-        let Ok(asked) = serde_json::from_slice::<Value>(body) else {
-            return oauth_error(
-                StatusCode::BAD_REQUEST,
-                "invalid_client_metadata",
-                "the registration is not JSON",
-            );
-        };
-        let redirects: Vec<String> =
-            serde_json::from_value(asked["redirect_uris"].clone()).unwrap_or_default();
-        if redirects.is_empty() || !redirects.iter().all(|r| self.redirects.contains(r)) {
-            return oauth_error(
-                StatusCode::BAD_REQUEST,
-                "invalid_redirect_uri",
-                "brain sends a sign-in back only to an app the person allowed with brain remote on",
-            );
-        }
-        let method = &asked["token_endpoint_auth_method"];
-        if !method.is_null() && method != "none" {
-            return oauth_error(
-                StatusCode::BAD_REQUEST,
-                "invalid_client_metadata",
-                "brain registers public clients only (token_endpoint_auth_method none)",
-            );
-        }
-        let name: String = asked["client_name"]
-            .as_str()
-            .unwrap_or("an app")
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(60)
-            .collect();
-        let registered = (self.auth()).register(name.clone(), redirects.clone(), Instant::now());
-        let Some(id) = registered else {
-            return oauth_error(
-                StatusCode::BAD_REQUEST,
-                "invalid_client_metadata",
-                "too many apps registered; restart brain remote to clear them",
-            );
-        };
-        json_reply(
-            StatusCode::CREATED,
-            &json!({
-                "client_id": id,
-                "client_name": name,
-                "redirect_uris": redirects,
-                "grant_types": ["authorization_code", "refresh_token"],
-                "response_types": ["code"],
-                "token_endpoint_auth_method": "none",
-            }),
-        )
-    }
-
-    /// The parts of an authorization request every step checks; an error here is shown on the
-    /// page, never sent to a redirect that is not the app's own.
-    fn asked(&self, q: &HashMap<String, String>) -> Result<Asked, String> {
-        let get = |k: &str| q.get(k).map(String::as_str).unwrap_or_default();
-        let (client, redirect) = (get("client_id"), get("redirect_uri"));
-        let auth = self.auth();
-        let Some(c) = auth.clients.get(client) else {
-            return Err(
-                "This app is not registered with brain. Remove the connector and add it again."
-                    .into(),
-            );
-        };
-        if !c.redirects.iter().any(|r| r == redirect) {
-            return Err("This sign-in names an address that is not the app's own.".into());
-        }
-        if get("response_type") != "code" {
-            return Err("brain answers only the authorization code flow.".into());
-        }
-        if get("code_challenge_method") != "S256" || get("code_challenge").len() != 43 {
-            return Err("brain needs PKCE with S256.".into());
-        }
-        let resource = get("resource");
-        if !resource.is_empty() && canonical(resource) != canonical(&self.resource) {
-            return Err("This sign-in is for another address.".into());
-        }
-        Ok(Asked {
-            client: client.to_string(),
-            redirect: redirect.to_string(),
-            state: q.get("state").cloned(),
-            challenge: get("code_challenge").to_string(),
-            resource: (!resource.is_empty()).then(|| canonical(resource)),
-        })
-    }
-
-    fn pairing_page(
-        &self,
-        q: &HashMap<String, String>,
-        asked: &Asked,
-        wrong: Option<&str>,
-    ) -> Response<Body> {
-        let name = self.auth().clients[&asked.client].name.clone();
-        let to = origin_of(&asked.redirect).unwrap_or_default();
-        let mut hidden = String::new();
-        for k in [
-            "client_id",
-            "redirect_uri",
-            "response_type",
-            "code_challenge",
-            "code_challenge_method",
-            "state",
-            "resource",
-            "scope",
-        ] {
-            if let Some(v) = q.get(k) {
-                hidden.push_str(&format!(
-                    "<input type=\"hidden\" name=\"{k}\" value=\"{}\">",
-                    escape_html(v)
-                ));
-            }
-        }
-        let wrong = wrong
-            .map(|w| format!("<p><strong>{}</strong></p>", escape_html(w)))
-            .unwrap_or_default();
-        page(
-            StatusCode::OK,
-            &format!(
-                "<h1>Let {} reach your brain?</h1><p>It signs in for {}. It may search your notes and list what is due. It cannot change anything. Your notes stay on your computer; what it searches for and the notes it is shown go to that app.</p>{wrong}<form method=\"post\" action=\"/authorize\">{hidden}<p><label>Pairing code from <code>brain remote on</code><br><input name=\"pairing_code\" autocomplete=\"off\" autofocus required size=\"12\"></label></p><p><button name=\"answer\" value=\"allow\">Allow</button> <button name=\"answer\" value=\"deny\" formnovalidate>Deny</button></p></form>",
-                escape_html(&name),
-                escape_html(&to),
-            ),
-            &self.redirects,
-        )
-    }
-
-    /// The redirect back to the app, with `pairs`, its state and this server as the issuer.
-    fn back_to(&self, asked: &Asked, pairs: &[(&str, &str)]) -> Response<Body> {
-        let mut query = form_urlencoded::Serializer::new(String::new());
-        for (k, v) in pairs {
-            query.append_pair(k, v);
-        }
-        if let Some(state) = &asked.state {
-            query.append_pair("state", state);
-        }
-        query.append_pair("iss", &self.base);
-        let mut r = reply(StatusCode::SEE_OTHER, "text/plain", "");
-        r.headers_mut().insert(
-            header::LOCATION,
-            HeaderValue::from_str(&format!("{}?{}", asked.redirect, query.finish()))
-                .expect("an encoded address"),
-        );
-        r
-    }
-
-    fn authorize(&self, f: &HashMap<String, String>) -> Response<Body> {
-        if let Some(r) = self.refused("authorize") {
-            return r;
-        }
-        let asked = match self.asked(f) {
-            Ok(asked) => asked,
-            Err(said) => return refused_page(&said),
-        };
-        if f.get("answer").map(String::as_str) != Some("allow") {
-            return self.back_to(&asked, &[("error", "access_denied")]);
-        }
-        let typed = f
-            .get("pairing_code")
-            .map(String::as_str)
-            .unwrap_or_default();
-        let now = Instant::now();
-        if !self.auth().pair(typed, now) {
-            return self.pairing_page(
-                f,
-                &asked,
-                Some("That is not the pairing code brain remote on shows. Look again on your computer."),
-            );
-        }
-        let code = self.auth().issue(&asked, now);
-        self.back_to(&asked, &[("code", &code)])
-    }
-
-    fn token(&self, f: &HashMap<String, String>) -> Response<Body> {
-        let get = |k: &str| f.get(k).map(String::as_str).unwrap_or_default();
-        // A live refresh token is counted by its sign-in alone, so nothing sent by those who hold
-        // none can use up a signed-in app's.
-        let family = (get("grant_type") == "refresh_token")
-            .then(|| self.auth().family(get("refresh_token")))
-            .flatten();
-        let step = family.map_or("token".to_string(), |f| format!("token {f}"));
-        if let Some(r) = self.refused(&step) {
-            return r;
-        }
-        let resource = get("resource");
-        if !resource.is_empty() && canonical(resource) != canonical(&self.resource) {
-            return oauth_error(
-                StatusCode::BAD_REQUEST,
-                "invalid_target",
-                "brain serves only its own address",
-            );
-        }
-        let now = Instant::now();
-        let given = match get("grant_type") {
-            "authorization_code" => self.auth().redeem(
-                &Redeem {
-                    code: get("code"),
-                    client: get("client_id"),
-                    redirect: get("redirect_uri"),
-                    verifier: get("code_verifier"),
-                    resource: (!resource.is_empty()).then(|| canonical(resource)),
-                },
-                now,
-            ),
-            "refresh_token" => (self.auth()).rotate(get("refresh_token"), get("client_id"), now),
-            _ => {
-                return oauth_error(
-                    StatusCode::BAD_REQUEST,
-                    "unsupported_grant_type",
-                    "brain takes authorization_code and refresh_token",
-                );
-            }
-        };
-        match given {
-            Some(tokens) => json_reply(StatusCode::OK, &tokens),
-            None => oauth_error(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "the code or refresh token is unknown, used, expired or not this app's; sign in again",
-            ),
         }
     }
 }
@@ -1266,6 +607,7 @@ async fn serve(
             }
             _ = &mut asked => return Ok(()),
             _ = look.tick() => {
+                app.auth().run_out(Instant::now());
                 if stop.is_file() {
                     return Ok(());
                 }
@@ -1305,38 +647,6 @@ mod tests {
         }
     }
 
-    /// Registering cannot fill memory, nor lock out the person's own app: a waiting one makes
-    /// room, and one that signed in does not.
-    #[test]
-    fn a_33rd_app_takes_the_place_of_the_oldest_that_never_signed_in() {
-        let start = Instant::now();
-        let mut auth = Auth::new(start);
-        let register = |auth: &mut Auth, n: u64| {
-            let redirects = vec![CLAUDE_CALLBACK.to_string()];
-            auth.register("app".into(), redirects, start + Duration::from_millis(n))
-        };
-        let ids: Vec<String> = (0..CLIENTS as u64)
-            .map(|n| register(&mut auth, n).unwrap())
-            .collect();
-        let sign_in = |auth: &mut Auth, id: &str| {
-            let code = signed_in(auth, id, start);
-            auth.redeem(&redeem(&code, id), start)
-        };
-        assert!(sign_in(&mut auth, &ids[0]).is_some());
-        let waiting = signed_in(&mut auth, &ids[1], start);
-        let next = register(&mut auth, 100).unwrap();
-        assert_eq!(auth.clients.len(), CLIENTS);
-        assert!(auth.clients.contains_key(&ids[0]), "one that signed in");
-        assert!(!auth.clients.contains_key(&ids[1]), "the oldest waiting");
-        assert!(auth.clients.contains_key(&ids[2]) && auth.clients.contains_key(&next));
-        // The code it was given goes with it.
-        assert!(auth.redeem(&redeem(&waiting, &ids[1]), start).is_none());
-        for id in ids[2..].iter().chain([&next]) {
-            assert!(sign_in(&mut auth, id).is_some());
-        }
-        assert!(register(&mut auth, 101).is_none(), "all have a token");
-    }
-
     #[test]
     fn the_mac_apps_own_tailscale_comes_before_the_path() {
         let dir = tempfile::tempdir().unwrap();
@@ -1361,18 +671,6 @@ mod tests {
     }
 
     #[test]
-    fn a_resource_compares_as_rfc_8707_canonical() {
-        assert_eq!(
-            canonical("HTTPS://Brain.Example:443/mcp/"),
-            "https://brain.example/mcp"
-        );
-        assert_ne!(
-            canonical("https://brain.example/other"),
-            canonical("https://brain.example/mcp")
-        );
-    }
-
-    #[test]
     fn an_origin_is_an_https_host_with_no_user() {
         assert_eq!(
             origin_of("https://App.Example/cb?x#y").as_deref(),
@@ -1385,45 +683,6 @@ mod tests {
         ] {
             assert_eq!(origin_of(bad), None, "{bad}");
         }
-    }
-
-    #[test]
-    fn a_pairing_code_is_read_as_a_person_types_it() {
-        let code = new_pairing_code();
-        assert_eq!(code.len(), 8);
-        assert!(code.bytes().all(|b| CODE_LETTERS.contains(&b)));
-        let typed = format!(" {} ", show_code(&code).to_lowercase());
-        assert_eq!(typed_code(&typed), code);
-    }
-
-    #[test]
-    fn a_window_refuses_past_its_count_and_says_how_long_to_wait() {
-        let mut limits = Limits::default();
-        let now = Instant::now();
-        for _ in 0..3 {
-            assert!(limits.take("k", 3, now).is_ok());
-        }
-        let wait = limits
-            .take("k", 3, now + Duration::from_secs(20))
-            .unwrap_err();
-        assert_eq!(wait, Duration::from_secs(40));
-        assert!(limits.take("other", 3, now).is_ok());
-        assert!(limits.take("k", 3, now + MINUTE).is_ok());
-    }
-
-    #[test]
-    fn html_is_escaped_on_the_pairing_page() {
-        assert_eq!(
-            escape_html("<b a=\"x\">'&\u{7}"),
-            "&lt;b a=&quot;x&quot;&gt;&#39;&amp;"
-        );
-    }
-
-    #[test]
-    fn a_name_given_twice_in_a_form_is_kept_empty() {
-        let f = form(b"code=a&code=b&state=s");
-        assert_eq!(f["code"], "");
-        assert_eq!(f["state"], "s");
     }
 
     #[test]
@@ -1448,138 +707,5 @@ mod tests {
         ];
         let taken: Vec<_> = refused.iter().filter(|r| redirect_allowed(r)).collect();
         assert!(taken.is_empty(), "{taken:?}");
-    }
-
-    #[test]
-    fn a_pairing_code_works_once_and_not_past_ten_minutes_or_five_wrong_tries() {
-        let start = Instant::now();
-        let mut auth = Auth::new(start);
-        let first = auth.pairing.code.clone();
-        for _ in 0..WRONG_CODES - 1 {
-            assert!(!auth.pair("AAAA-AAAA", start));
-        }
-        assert_eq!(auth.pairing.code, first);
-        assert!(!auth.pair("AAAA-AAAA", start));
-        assert_ne!(auth.pairing.code, first, "five wrong tries replace it");
-        let now = auth.pairing.code.clone();
-        assert!(auth.pair(&now, start));
-        assert!(!auth.pair(&now, start), "a code pairs once");
-        let late = auth.pairing.code.clone();
-        assert!(!auth.pair(&late, start + PAIRING_LIFE));
-        assert_ne!(auth.pairing.code, late, "a code past its life is replaced");
-        let fresh = auth.pairing.code.clone();
-        assert!(auth.pair(&fresh, start + PAIRING_LIFE));
-    }
-
-    /// RFC 7636, appendix B.
-    #[test]
-    fn pkce_takes_the_rfc_example_and_refuses_a_plain_challenge() {
-        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-        let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
-        assert!(pkce_matches(verifier, challenge));
-        assert!(!pkce_matches(verifier, verifier));
-        assert!(!pkce_matches("short", challenge));
-    }
-
-    const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-
-    fn signed_in(auth: &mut Auth, client: &str, now: Instant) -> String {
-        auth.clients.entry(client.into()).or_insert(Client {
-            name: "app".into(),
-            redirects: vec![CLAUDE_CALLBACK.into()],
-            registered: now,
-            signed_in: false,
-        });
-        let asked = Asked {
-            client: client.into(),
-            redirect: CLAUDE_CALLBACK.into(),
-            state: None,
-            challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into(),
-            resource: Some("https://brain.example/mcp".into()),
-        };
-        auth.issue(&asked, now)
-    }
-
-    fn redeem<'a>(code: &'a str, client: &'a str) -> Redeem<'a> {
-        Redeem {
-            code,
-            client,
-            redirect: CLAUDE_CALLBACK,
-            verifier: VERIFIER,
-            resource: Some("https://brain.example/mcp".into()),
-        }
-    }
-
-    #[test]
-    fn a_code_is_used_once_by_its_own_sign_in_within_a_minute() {
-        let now = Instant::now();
-        let mut auth = Auth::new(now);
-        let code = signed_in(&mut auth, "c", now);
-        assert!(auth.redeem(&redeem(&code, "c"), now).is_some());
-        assert!(auth.redeem(&redeem(&code, "c"), now).is_none(), "used once");
-        let late = signed_in(&mut auth, "c", now);
-        assert!(auth.redeem(&redeem(&late, "c"), now + CODE_LIFE).is_none());
-        let wrongs: [fn(&mut Redeem<'_>); 5] = [
-            |r| r.client = "another",
-            |r| r.redirect = "https://claude.ai/api/mcp/auth_callback/",
-            |r| r.resource = None,
-            |r| r.resource = Some("https://elsewhere.example/mcp".into()),
-            |r| r.verifier = "another-verifier-of-forty-three-characters-x",
-        ];
-        for wrong in wrongs {
-            let code = signed_in(&mut auth, "c", now);
-            let mut r = redeem(&code, "c");
-            wrong(&mut r);
-            assert!(auth.redeem(&r, now).is_none());
-            // A wrong try uses the code up.
-            assert!(auth.redeem(&redeem(&code, "c"), now).is_none());
-        }
-    }
-
-    #[test]
-    fn a_refresh_token_is_its_apps_once_and_a_second_use_ends_its_family() {
-        let now = Instant::now();
-        let mut auth = Auth::new(now);
-        let code = signed_in(&mut auth, "c", now);
-        let first = auth.redeem(&redeem(&code, "c"), now).unwrap();
-        assert_eq!(first["expires_in"], 3600);
-        let old = first["refresh_token"].as_str().unwrap();
-        assert!(
-            auth.rotate(old, "another", now).is_none(),
-            "not another app's"
-        );
-        let next = auth.rotate(old, "c", now).unwrap();
-        let second = signed_in(&mut auth, "c", now);
-        let other = auth.redeem(&redeem(&second, "c"), now);
-        assert_eq!(auth.access.len(), 3);
-        // The old one again: the family that holds it is ended, and no other.
-        assert!(auth.rotate(old, "c", now).is_none());
-        let newest = next["refresh_token"].as_str().unwrap();
-        assert!(auth.rotate(newest, "c", now).is_none());
-        assert_eq!(auth.access.len(), 1);
-        let kept = other.unwrap();
-        assert!(
-            auth.rotate(kept["refresh_token"].as_str().unwrap(), "c", now)
-                .is_some()
-        );
-    }
-
-    #[test]
-    fn tokens_are_kept_as_digests_and_the_newest_refresh_tokens_alone() {
-        let start = Instant::now();
-        let mut auth = Auth::new(start);
-        let first = auth.tokens("c", "f", start);
-        let (access, refresh) = (&first["access_token"], &first["refresh_token"]);
-        assert!(!auth.access.contains_key(access.as_str().unwrap()));
-        assert!(!auth.refresh.contains_key(refresh.as_str().unwrap()));
-        for n in 1..=GRANTS as u64 {
-            auth.tokens("c", "f", start + Duration::from_millis(n));
-        }
-        assert_eq!(auth.refresh.len(), GRANTS);
-        assert!(
-            !auth
-                .refresh
-                .contains_key(&digest(refresh.as_str().unwrap()))
-        );
     }
 }
