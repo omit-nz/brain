@@ -1014,11 +1014,14 @@ fn only_the_daemon_grants_a_share() {
 /// skip the door's version check and its batch.
 fn writing_work(files: &[(PathBuf, String)]) -> Vec<String> {
     let writes = |text: &str| {
-        // A quote or a line's trailing backslash ends no SQL word.
-        let text = text.to_lowercase().replace(['"', '`', '\\'], " ");
-        let words: Vec<&str> = text.split_whitespace().collect();
+        // An escape in a string literal is a space in its SQL.
+        let text = text.replace("\\n", " ").replace("\\t", " ").to_lowercase();
+        let words: Vec<&str> = text
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|w| !matches!(*w, "" | "main" | "temp" | "store"))
+            .collect();
         words.iter().enumerate().any(|(i, word)| {
-            (word.starts_with("work_") || word.contains(".work_"))
+            word.starts_with("work_")
                 && matches!(
                     &words[..i],
                     [.., "insert" | "replace", "into"]
@@ -1058,6 +1061,13 @@ fn only_the_work_applier_writes_work_tables() {
         "conn.execute(\"DELETE FROM work_nodes\", [])",
         "conn.execute(\"DELETE FROM \\\n    work_clears WHERE node = ?1\", [id])",
         "conn.execute(r#\"UPDATE \"work_nodes\" SET state = 'done'\"#, [])",
+        "conn.execute(\"UPDATE [work_nodes] SET state = 'done'\", [])",
+        "conn.execute(\"UPDATE 'work_nodes' SET state = 'done'\", [])",
+        "conn.execute(r#\"UPDATE \"store\".\"work_nodes\" SET state = 'done'\"#, [])",
+        "conn.execute(\"UPDATE \\\"main\\\".\\\"work_nodes\\\" SET state = 'done'\", [])",
+        "conn.execute_batch(\"DELETE FROM notes;UPDATE work_nodes SET state = 'done'\")",
+        "conn.execute(\"UPDATE\\nwork_nodes SET state = 'done'\", [])",
+        "conn.execute(\"UPDATE\\twork_nodes SET state = 'done'\", [])",
     ] {
         assert_eq!(
             writing_work(&at("crates/brain-work/src/open.rs", planted)).len(),
