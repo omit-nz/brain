@@ -27,6 +27,9 @@ const NONE: &str = "No note brain indexes matches.";
 const BY_DAY: &str =
     "Notes that state no day, or only a day still to come, are not in a list by date.";
 
+/// What stands in a mark for the name of a note that may be tagged `no-ai`.
+const UNTOLD: &str = "a note that could not be checked";
+
 const DEFAULT_LIMIT: u32 = 20;
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
@@ -121,10 +124,19 @@ fn days(ask: &Ask) -> anyhow::Result<(Option<Date>, Option<Date>)> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Seen {
     Named,
-    /// Tagged `no-ai`, a link, or gone or changed since the index.
-    Held,
+    /// Its file reads and is tagged `no-ai`.
+    Tagged,
+    /// A link, or gone or changed since the index, so the row says nothing of the file.
+    Stale,
     /// Its file is not on this computer or could not be read, so whether it is tagged is not known.
     Unchecked,
+}
+
+impl Seen {
+    /// Whether the list leaves the note out and says nothing of it.
+    fn held(self) -> bool {
+        matches!(self, Seen::Tagged | Seen::Stale)
+    }
 }
 
 /// Whether a note may be named to an AI. A file that is not on disk is not opened, since opening
@@ -141,10 +153,11 @@ fn seen(
         return Seen::Unchecked;
     }
     match read() {
-        Ok(text) if !indexed(&text) || kept_from_ai(&Split::parse(&text)) => Seen::Held,
+        Ok(text) if kept_from_ai(&Split::parse(&text)) => Seen::Tagged,
+        Ok(text) if !indexed(&text) => Seen::Stale,
         Ok(_) => Seen::Named,
-        Err(Skip::Link) => Seen::Held,
-        Err(_) if gone() => Seen::Held,
+        Err(Skip::Link) => Seen::Stale,
+        Err(_) if gone() => Seen::Stale,
         Err(_) => Seen::Unchecked,
     }
 }
@@ -171,7 +184,7 @@ fn pick<T>(rows: Vec<T>, limit: usize, mut judge: impl FnMut(&T) -> Seen) -> (Ve
             Seen::Named if named.len() == limit => return (named, true, unchecked),
             Seen::Named => named.push(row),
             Seen::Unchecked => unchecked += 1,
-            Seen::Held => {}
+            Seen::Tagged | Seen::Stale => {}
         }
     }
     (named, false, unchecked)
@@ -189,7 +202,7 @@ fn pick_asked<T>(
     let (rows, others): (Vec<T>, Vec<T>) = rows.into_iter().partition(asked);
     let picked = pick(rows, limit, &mut judge);
     let tells = !picked.0.is_empty() || picked.2 > 0;
-    (tells || others.iter().any(|row| judge(row) != Seen::Held)).then_some(picked)
+    (tells || others.iter().any(|row| !judge(row).held())).then_some(picked)
 }
 
 /// The indexed notes `ask` matches, newest first. Only the files of the notes named are read,
@@ -239,13 +252,18 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
         }
     };
     let mut notes: Vec<Listed> = named.into_iter().cloned().collect();
-    // A mark names the note that overtakes, so one that may not be named leaves no mark.
+    // A mark names the note that overtakes, so one tagged `no-ai` leaves none, and one whose tag
+    // cannot be told is marked without its name.
     let at: HashMap<&str, &Listed> = every.iter().map(|n| (n.path.as_str(), n)).collect();
     for note in &mut notes {
-        note.overtaken_by = note
-            .overtaken_by
-            .take()
-            .filter(|by| at.get(by.as_str()).is_some_and(|n| judge(n) == Seen::Named));
+        note.overtaken_by =
+            note.overtaken_by
+                .take()
+                .and_then(|by| match judge(at.get(by.as_str())?) {
+                    Seen::Named => Some(by),
+                    Seen::Tagged => None,
+                    Seen::Stale | Seen::Unchecked => Some(UNTOLD.to_owned()),
+                });
     }
     Ok(Page {
         notes,
@@ -271,18 +289,18 @@ mod tests {
         let locked = || Err(Skip::Unreadable("locked".into()));
         let judged = |gone| seen(|| true, locked, || gone, |_| true);
         assert_eq!(judged(false), Seen::Unchecked);
-        assert_eq!(judged(true), Seen::Held);
+        assert_eq!(judged(true), Seen::Stale);
         assert_eq!(
             seen(|| true, || Err(Skip::Link), || false, |_| true),
-            Seen::Held,
+            Seen::Stale,
             "a link"
         );
     }
 
     #[test]
     fn only_the_rows_named_and_one_more_that_could_be_are_judged() {
-        use Seen::{Held, Named, Unchecked};
-        let rows = [Held, Named, Unchecked, Named, Held, Named, Named];
+        use Seen::{Named, Tagged, Unchecked};
+        let rows = [Tagged, Named, Unchecked, Named, Tagged, Named, Named];
         let mut judged = 0;
         let (named, more, unchecked) = pick(rows.to_vec(), 2, |row| {
             judged += 1;
@@ -293,7 +311,7 @@ mod tests {
 
     #[test]
     fn a_folder_is_judged_past_the_days_asked_only_when_they_do_not_tell() {
-        use Seen::{Held, Named, Unchecked};
+        use Seen::{Named, Tagged, Unchecked};
         // Each row's day is asked for or not, then how it is judged.
         let judged = |rows: &[(bool, Seen)]| {
             let mut judged = 0;
@@ -308,19 +326,29 @@ mod tests {
             );
             (picked.map(|(named, ..)| named.len()), judged)
         };
-        let told = [(false, Named), (true, Named), (true, Held), (false, Named)];
+        let told = [
+            (false, Named),
+            (true, Named),
+            (true, Tagged),
+            (false, Named),
+        ];
         assert_eq!(judged(&told), (Some(1), 2));
         assert_eq!(judged(&[(true, Unchecked), (false, Named)]), (Some(0), 1));
-        let past = [(true, Held), (false, Held), (false, Named), (false, Named)];
+        let past = [
+            (true, Tagged),
+            (false, Tagged),
+            (false, Named),
+            (false, Named),
+        ];
         assert_eq!(judged(&past), (Some(0), 3));
-        assert_eq!(judged(&[(true, Held), (false, Held)]), (None, 2));
+        assert_eq!(judged(&[(true, Tagged), (false, Tagged)]), (None, 2));
         assert_eq!(judged(&[]), (None, 0));
     }
 
     #[test]
     fn rows_left_that_cannot_be_named_are_not_more() {
-        use Seen::{Held, Named, Unchecked};
-        let (named, more, unchecked) = pick(vec![Named, Held, Unchecked], 1, |row| *row);
+        use Seen::{Named, Tagged, Unchecked};
+        let (named, more, unchecked) = pick(vec![Named, Tagged, Unchecked], 1, |row| *row);
         assert_eq!((named.len(), more, unchecked), (1, false, 1));
     }
 }

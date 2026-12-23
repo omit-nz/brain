@@ -420,6 +420,37 @@ fn the_tool_marks_a_note_another_supersedes_and_not_the_other() {
     assert!(!listed.contains("overtaken"), "{listed}");
 }
 
+/// Whether such a note is tagged is not known, so the mark stands and does not name it.
+#[test]
+fn a_note_that_supersedes_one_and_cannot_be_checked_is_marked_without_its_name() {
+    let untold = " overtaken_by=\"a note that could not be checked\" />";
+    let later = "---\ndate: 2026-12-01\nsupersedes: old\n---\n# Quince ledger\n";
+    let h = indexed(&[
+        ("old.md", &note("2026-11-01", "# Old")),
+        ("later.md", later),
+    ]);
+    let november = json!({"month": "2026-11"});
+    let marked = |h: &Home, evicted: &str| {
+        let mut m = Mcp::start_with(h, &[("BRAIN_TEST_EVICTED", evicted)]);
+        let (said, err) = m.text("list_notes", november.clone());
+        assert!(!err, "{said}");
+        assert!(
+            !said.contains("later.md") && !said.contains("Quince"),
+            "{said}"
+        );
+        line_of(&said, "old.md").ends_with(untold)
+    };
+    assert!(marked(&h, "later.md"), "evicted");
+    let file = h.vault.path().join("later.md");
+    fs::write(&file, [0xff, 0xfe, 0x00]).unwrap();
+    assert!(marked(&h, ""), "unreadable");
+    h.put("later.md", &format!("{later}more\n"));
+    assert!(marked(&h, ""), "edited since the index");
+    // The file as it is now says that it is tagged, so nothing is said of it.
+    h.put("later.md", &format!("{later}#no-ai\n"));
+    assert!(!marked(&h, ""), "edited and tagged");
+}
+
 #[test]
 fn a_tagged_note_that_supersedes_one_is_not_named_by_its_mark() {
     let h = indexed(&[
@@ -432,6 +463,7 @@ fn a_tagged_note_that_supersedes_one_is_not_named_by_its_mark() {
     let (said, _) = tool(&h, json!({}));
     assert!(said.contains("path=\"old.md\""), "{said}");
     assert!(!said.contains("tagged"), "{said}");
+    assert!(!said.contains("overtaken_by"), "{said}");
 }
 
 #[test]
