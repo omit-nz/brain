@@ -138,9 +138,93 @@ out "a URL glued to an allowed one" 'https://github.com/ana/brain,https://exampl
 out "a spam link behind one of ours" '[https://github.com/ana/brain/](https://example.com)' hide
 out "a spam link beside a screenshot" "![i]($assets) https://example.com" hide
 
+# A target is judged to its own delimiter, so a quote, a bracket or a space in it hides no host.
+# shellcheck disable=SC2016 # The backticks are part of the targets.
+{
+  out "an apostrophe in a markdown target" "[x](http://localhost'@example.com/)" hide
+  out "a double quote in a markdown target" '[x](http://localhost"@example.com/)' hide
+  out "a backtick in a markdown target" '[x](http://localhost`@example.com/)' hide
+  out "an apostrophe in an autolink" "<http://localhost'@example.com/>" hide
+  out "a parenthesis in an href" '<a href="http://localhost)@example.com/">x</a>' hide
+  out "a space in an href" '<a href="http://localhost @example.com/">x</a>' hide
+}
+out "a less-than in a markdown target" '[x](http://localhost<@example.com/)' hide
+out "a greater-than in a bare URL" 'http://localhost>@example.com/' hide
+out "a less-than in an href" "<a href='http://localhost<@example.com/'>x</a>" hide
+out "a space in an angled target" '[x](<http://localhost @example.com/>)' hide
+out "an href longer than the part that is read" "<a href=\"http://localhost$(printf '%5000s' '')@example.com/\">x</a>" hide
+out "a link around a screenshot" '[![i](https://github.com/user-attachments/assets/1b)](//example.com)' hide
+
+out "three slashes" '[x](///example.com)' hide
+out "a space inside the angle" '[x](< //example.com>)' hide
+out "a space inside the quote" '<a href=" //example.com">x</a>' hide
+out "a scheme with no slashes" '<a href="http:example.com">x</a>' hide
+out "a scheme with no slashes in capitals" '<a href="HTTPS:example.com">x</a>' hide
+out "an image from another host" '<img src="//example.com/ad.png">' hide
+out "a source set from another host" '<source srcset="//example.com/ad.png">' hide
+out "a www. host in emphasis" '_www.example.com_' hide
+out "an allowed URL at the end of a target" '<a href="//example.com/http://localhost">x</a>' hide
+out "a capital URL glued to an allowed one" 'http://localhost/,HTTPS://example.com' hide
+out "a protocol-relative prefix in code" 'url.href = "//" + host' keep
+out "a source map comment after a colon" '[vite]: //# sourceMappingURL' keep
+out "a Rust path after a colon" '[1]: http::Error, then let src = https::Client;' keep
+
+# shellcheck disable=SC2016 # The dollar signs are the placeholders.
+{
+  out "a loopback port from a variable" 'open http://localhost:$PORT then http://127.0.0.1:${PORT}/x' keep
+  out "a variable port and a user name" 'http://localhost:$PORT@example.com' hide
+}
+out "a loopback port from a template" 'open http://localhost:{port}/ first' keep
+out "a template port and a longer host" 'http://localhost:{port}.example.com' hide
+out "a quoted loopback address in a log" "url='http://localhost:3000', (\"http://[::1]\")" keep
+out "a loopback address in JSON and in angles" '{"url":"http://localhost:3000"} <http://localhost>' keep
+later="$(printf '%5000s' '')and then it stopped"
+out "a quoted target with much text after it" "<a href=\"http://localhost:3000/\">x</a> $later" keep
+out "a markdown target with much text after it" "[x](http://localhost:3000) $later" keep
+out "an angled loopback target" '[x](<http://localhost>) works' keep
+out "a scheme alone after a colon" '[1]: http: Server closed' keep
+
+file=https://github.com/user-attachments/files/12
+out "an attached log named like a host" "see [www.access.log]($file/www.access.log) here" keep
+out "an escaped bracket before an attachment" "\\[a_www.example.com]($file/x)" hide
+out "a www. host beside an attachment" "www.example.com [log.txt]($file/log.txt)" hide
+
+repo=https://github.com/ana/brain
+for page in issues/12 pull/3/files discussions/4 actions/runs/5 releases releases/tag/v0.1.0 \
+  blob/main/README.md blob/v0.1.0-rc.1/README.md '#readme' '?tab=readme' \
+  'issues?q=a/../b' ... 'issues/12...'; do
+  case $page in
+    [#?]*) out "this repository, $page" "see $repo$page" keep ;;
+    *) out "this repository, $page" "see $repo/$page" keep ;;
+  esac
+done
+out "a git error that quotes the clone URL" "unable to access '$repo.git/': refused" keep
+for page in raw/1a2b/setup.exe compare/main...cy:brain:x commit/1a2b tree/main blob/1a2b/x \
+  blob/main-x/y issues-x; do
+  out "this repository, $page" "see $repo/$page" hide
+done
+for page in issues/../../../cy/x 'issues/%2e%2E/x' 'issues/.%2E/x' 'issues/%2e./x' 'issues/x%2f..%2fy' \
+  'issues/x%5c..%5cy' 'issues/http://localhost/../../../../../cy/x' 'blob/main/..' '..'; do
+  out "a path that climbs, $page" "see $repo/$page" hide
+done
+out "a climb after a URL, in capitals" 'HTTPS://GITHUB.COM/ana/brain/issues/http://localhost/../../../../../cy' hide
+out "a tab between the dots in an href" "$(printf '<a href="%s/issues/.\t./.\t./.\t./cy">x</a>' "$repo")" hide
+out "an attachment path that climbs" "$file/../../../../cy/x" hide
+out "escaped dots in a markdown target" "[x]($repo/issues/\\.\\./\\.\\./x)" hide
+out "backslashes in an href" "<a href=\"$repo/issues/x\\..\\..\">x</a>" hide
+out "a climb after a space in an href" "<a href=\"$repo/issues/a b/../../../../cy\">x</a>" hide
+
 check "an edit that adds a link" NONE read "$link" hide User 'thanks ana'
 check "an edit of a comment already unhidden" NONE read "- [x] done, $link" keep User "- [ ] done, $link"
 check "an edit that adds a link to a screenshot" NONE read "$link" hide User "![i]($assets)"
+check "an edit that swaps a link" NONE read 'new https://example.com/pills' hide User 'see https://example.org/docs'
+# shellcheck disable=SC2016 # The backticks are markdown.
+check "an edit beside a link in code" NONE read 'new https://example.com/pills' hide User 'run `curl https://x.test`'
+check "an edit that changes a link's capitals" NONE read "$link/aBc" hide User "$link/abc"
+check "an edit that changes what follows a space" NONE read '<a href="http://localhost @example.org/">x</a>' hide \
+  User '<a href="http://localhost @example.com/">x</a>'
+check "an edit that only marks up a link" NONE read '[docs](https://example.org/docs). (www.example.org)' keep \
+  User 'https://example.org/docs www.example.org'
 
 # 40000 four-byte characters are past the 131072 bytes Linux takes in one environment variable.
 pad=$(awk 'BEGIN { for (i = 0; i < 40000; i++) printf "\360\237\230\200" }')
