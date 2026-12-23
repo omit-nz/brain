@@ -55,6 +55,7 @@ pub(super) fn items(s: &Setup, brain_home: Option<&Path>) -> Service {
         program: s.stub.path(),
         home: s.user.path().to_path_buf(),
         brain_home: brain_home.map(Path::to_path_buf),
+        xdg: Vec::new(),
     }
 }
 
@@ -222,7 +223,7 @@ fn each_item_restarts_after_a_crash() {
             flat.contains("<key>KeepAlive</key> <dict> <key>SuccessfulExit</key> <false/>"),
             "{plist}"
         );
-        let unit = service::unit(item, exe, None).unwrap();
+        let unit = service::unit(item, exe, None, &[]).unwrap();
         assert!(unit.contains("\nRestart=on-failure\n"), "{unit}");
     }
 }
@@ -290,7 +291,7 @@ fn the_tray_item_is_a_second_item() {
         "{tray}"
     );
     let exe = Path::new("/opt/brain-tray");
-    let unit = service::unit(Item::Tray, exe, None).unwrap();
+    let unit = service::unit(Item::Tray, exe, None, &[]).unwrap();
     assert!(unit.contains("PartOf=graphical-session.target\n"), "{unit}");
     assert!(unit.contains("After=graphical-session.target\n"), "{unit}");
     assert!(unit.contains("\nRestartSec=10\n"), "{unit}");

@@ -1,5 +1,6 @@
 //! `systemd --user` units. Their output goes to the person's journal.
 
+use std::ffi::OsString;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
@@ -44,7 +45,12 @@ pub(super) fn rel(item: Item) -> PathBuf {
 
 /// The unit: starts at login, the tray with the graphical session, and again after a crash.
 /// Refuses a path a unit file cannot hold.
-pub fn unit(item: Item, exe: &Path, brain_home: Option<&Path>) -> io::Result<String> {
+pub fn unit(
+    item: Item,
+    exe: &Path,
+    brain_home: Option<&Path>,
+    xdg: &[(&str, OsString)],
+) -> io::Result<String> {
     let held = |path: &Path| match path.to_str() {
         Some(p) if !p.contains(char::is_control) => Ok(quoted(p)),
         _ => Err(io::Error::new(
@@ -58,13 +64,11 @@ pub fn unit(item: Item, exe: &Path, brain_home: Option<&Path>) -> io::Result<Str
         Some(h) => format!("{HOME_LINE}{}\"\n", held(h)?),
         None => String::new(),
     };
-    // Where brain's folders are without `BRAIN_HOME`. The user manager has none of what only a
-    // shell profile sets.
-    for key in ["XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
-        if let Some(value) = std::env::var_os(key) {
-            let value = held(Path::new(&value))?;
-            env.push_str(&format!("Environment=\"{key}={value}\"\n"));
-        }
+    // Where brain's folders are without `BRAIN_HOME`, carried whenever set, as `brain connect`
+    // carries them. The user manager has none of what only a shell profile sets.
+    for (key, value) in xdg {
+        let value = held(Path::new(value))?;
+        env.push_str(&format!("Environment=\"{key}={value}\"\n"));
     }
     let (about, args, part_of, wanted_by) = match item {
         Item::Daemon => ("brain's daemon", " daemon", "", "default.target"),

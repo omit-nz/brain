@@ -2,6 +2,7 @@
 //! item's definition is a file under the person's home, so whose it is reads one way on both.
 //! Windows has none yet.
 
+use std::ffi::OsString;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -105,6 +106,8 @@ pub struct Service {
     pub home: PathBuf,
     /// The `BRAIN_HOME` this brain runs under, if any.
     pub brain_home: Option<PathBuf>,
+    /// The XDG folder variables this brain runs under, by name, for its unit to carry.
+    pub xdg: Vec<(&'static str, OsString)>,
 }
 
 impl Service {
@@ -123,7 +126,7 @@ impl Service {
                 create_dir_private(&self.home.join("Library/Logs/brain"))?;
                 plist(item, exe, log, brain_home).into_bytes()
             }
-            Os::Systemd => unit(item, exe, brain_home)?.into_bytes(),
+            Os::Systemd => unit(item, exe, brain_home, &self.xdg)?.into_bytes(),
         };
         let (root, rel) = self.place(item);
         if !root.is_dir() {

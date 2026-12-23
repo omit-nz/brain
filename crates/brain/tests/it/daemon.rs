@@ -1269,6 +1269,7 @@ fn registered_tray(h: &Home, exe: &std::path::Path) -> (super::service::Stub, us
         program: stub.path(),
         home: h.user.path().to_path_buf(),
         brain_home: Some(h.home.path().to_path_buf()),
+        xdg: Vec::new(),
     };
     let tray = brain_platform::service::Item::Tray;
     items.start(tray, exe, &h.user.path().join("log")).unwrap();

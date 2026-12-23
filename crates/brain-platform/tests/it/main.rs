@@ -1149,6 +1149,7 @@ fn a_unit_keeps_a_path_with_specifier_characters() {
         Item::Daemon,
         Path::new("/a $x %y/brain"),
         Some(Path::new("/h $x %y")),
+        &[],
     )
     .unwrap();
     assert!(
@@ -1161,9 +1162,26 @@ fn a_unit_keeps_a_path_with_specifier_characters() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_unit_carries_the_xdg_folders_it_is_handed() {
+    let xdg = [
+        ("XDG_CONFIG_HOME", "/my config".into()),
+        ("XDG_DATA_HOME", "/data%".into()),
+    ];
+    let unit =
+        brain_platform::service::unit(Item::Daemon, Path::new("/brain"), None, &xdg).unwrap();
+    for line in [
+        "\nEnvironment=\"XDG_CONFIG_HOME=/my config\"\n",
+        "\nEnvironment=\"XDG_DATA_HOME=/data%%\"\n",
+    ] {
+        assert!(unit.contains(line), "{unit}");
+    }
+}
+
 #[test]
 fn a_unit_escapes_backslash_and_quote_and_refuses_a_newline() {
-    let unit = |exe| brain_platform::service::unit(Item::Daemon, Path::new(exe), None);
+    let unit = |exe| brain_platform::service::unit(Item::Daemon, Path::new(exe), None, &[]);
     let kept = unit("/a\\b\"c/brain").unwrap();
     assert!(
         kept.contains("ExecStart=\"/a\\\\b\\\"c/brain\" daemon\n"),

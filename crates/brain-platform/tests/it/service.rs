@@ -14,6 +14,7 @@ fn windows_has_no_login_item_yet() {
         program: home.path().join("no-tool"),
         home: home.path().to_path_buf(),
         brain_home: None,
+        xdg: Vec::new(),
     };
     for item in [Item::Daemon, Item::Tray] {
         let started = items.start(item, Path::new("brain"), Path::new("log"));
@@ -66,6 +67,7 @@ mod unix {
                 program: self.program(),
                 home: self.dir.path().join("home"),
                 brain_home: None,
+                xdg: Vec::new(),
             }
         }
 

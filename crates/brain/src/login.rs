@@ -21,6 +21,10 @@ fn items() -> anyhow::Result<Service> {
         program: service::tool(),
         home: std::env::home_dir().context("no home folder for the login item")?,
         brain_home: std::env::var_os("BRAIN_HOME").map(PathBuf::from),
+        xdg: ["XDG_CONFIG_HOME", "XDG_DATA_HOME"]
+            .into_iter()
+            .filter_map(|name| Some((name, std::env::var_os(name)?)))
+            .collect(),
     })
 }
 
