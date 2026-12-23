@@ -124,8 +124,18 @@ pub fn open_for(conn: &Connection, owner: Option<&str>, now_ms: i64) -> anyhow::
     })
 }
 
-/// One node in any state, `None` when there is none by that id.
+/// One node in any state, `None` when there is none by that id. Its edges and chain are of the
+/// same moment as the node.
 pub fn show(conn: &Connection, id: &str, now_ms: i64) -> anyhow::Result<Option<NodeView>> {
+    conn.execute_batch("SAVEPOINT work_show")?;
+    let view = view(conn, id, now_ms);
+    let released = conn.execute_batch("RELEASE work_show");
+    let view = view?;
+    released?;
+    Ok(view)
+}
+
+fn view(conn: &Connection, id: &str, now_ms: i64) -> rusqlite::Result<Option<NodeView>> {
     let found = conn
         .query_row(
             &format!("{NODE} WHERE n.id = ?2"),

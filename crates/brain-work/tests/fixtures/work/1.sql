@@ -7,8 +7,8 @@ CREATE TABLE work_clears(
     room   TEXT NOT NULL,
     author TEXT NOT NULL,
     since  INTEGER NOT NULL
-);
-INSERT INTO "work_clears" VALUES('0194f000-0000-7000-8000-000000000002','menus','robin',1791000000);
+) STRICT;
+INSERT INTO "work_clears" VALUES('0194f000-0000-7000-8000-000000000002','menus','noor',1791000000);
 CREATE TABLE work_edges(
     id        TEXT PRIMARY KEY,
     from_node TEXT NOT NULL REFERENCES work_nodes(id),
@@ -16,7 +16,7 @@ CREATE TABLE work_edges(
     kind      TEXT NOT NULL CHECK (kind IN ('serves', 'blocks')),
     UNIQUE (from_node, to_node, kind),
     CHECK (from_node <> to_node)
-);
+) STRICT;
 INSERT INTO "work_edges" VALUES('0194f000-0000-7000-8000-000000000005','0194f000-0000-7000-8000-000000000002','0194f000-0000-7000-8000-000000000003','blocks');
 INSERT INTO "work_edges" VALUES('0194f000-0000-7000-8000-000000000006','0194f000-0000-7000-8000-000000000003','0194f000-0000-7000-8000-000000000004','serves');
 CREATE TABLE work_moves(
@@ -27,12 +27,13 @@ CREATE TABLE work_moves(
     to_state      TEXT NOT NULL
                   CHECK (to_state IN ('queued', 'locked', 'active', 'blocked', 'done', 'dropped')),
     -- The class in force on the side being left.
-    blocker_class TEXT,
+    blocker_class TEXT CHECK (blocker_class IN ('owner_decision', 'external_wait', 'dependency',
+                                                'missing_ruling', 'tooling_ci', 'tooling_access')),
     at            INTEGER NOT NULL,
     -- What closed it: a room post, an adapter's reference, or who did it by hand.
     evidence      TEXT NOT NULL DEFAULT '',
     batch         TEXT NOT NULL
-);
+) STRICT;
 INSERT INTO "work_moves" VALUES('0194f000-0000-7000-8000-000000000007','0194f000-0000-7000-8000-000000000003','active','blocked',NULL,1791000000000,'','0194f000-0000-7000-8000-000000000008');
 CREATE TABLE work_nodes(
     id             TEXT PRIMARY KEY,
@@ -78,8 +79,8 @@ CREATE TABLE work_nodes(
     CHECK (state = 'blocked'
            OR (blocker_class IS NULL AND blocker_ref = '' AND follow_up_at IS NULL
                AND follow_up_post = ''))
-);
-INSERT INTO "work_nodes" VALUES('0194f000-0000-7000-8000-000000000002','Which oven to buy','direct','active','0194f000-0000-7000-8000-000000000001','robin','the new oven',1800000000000,NULL,'answer recorded',NULL,'',NULL,'','','','{}',3,1790000000000);
+) STRICT;
+INSERT INTO "work_nodes" VALUES('0194f000-0000-7000-8000-000000000002','Which oven to buy','direct','active','0194f000-0000-7000-8000-000000000001','noor','the new oven',1800000000000,NULL,'answer recorded',NULL,'',NULL,'','','','{}',3,1790000000000);
 INSERT INTO "work_nodes" VALUES('0194f000-0000-7000-8000-000000000004','The bakery opens','full','queued',NULL,'sam','the bakery',NULL,1810000000000,'',NULL,'',NULL,'','checklist','opening','{"checklist":{"page":2}}',1,1790000000000);
 INSERT INTO "work_nodes" VALUES('0194f000-0000-7000-8000-000000000003','Fit the oven','brief','blocked',NULL,'sam','the kitchen',1800000000000,NULL,'the oven heats','owner_decision','0194f000-0000-7000-8000-000000000002',1795000000000,'0194f000-0000-7000-8000-000000000009','','','{}',4,1790000000000);
 CREATE TABLE work_pools(
@@ -88,7 +89,7 @@ CREATE TABLE work_pools(
     kind TEXT NOT NULL CHECK (kind IN ('agent', 'human', 'external')),
     -- Nodes active at once. An external pool has no cap, written 0.
     cap  INTEGER NOT NULL CHECK (cap >= 0)
-);
+) STRICT;
 INSERT INTO "work_pools" VALUES('0194f000-0000-7000-8000-000000000001','reviewers','human',3);
 CREATE INDEX work_edges_to ON work_edges(to_node);
 CREATE INDEX work_moves_node ON work_moves(node, at);
