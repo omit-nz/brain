@@ -499,7 +499,11 @@ fn set_takes_no_id_from_a_floor_file_over_the_size_brain_reads() {
     floor_file(&suppliers, &text);
     set(&h, "suppliers");
     let now = fs::read_to_string(suppliers.join(".brain-floor.toml")).unwrap();
-    assert!(now.contains("commercial") && !now.contains("f1"), "{now}");
+    // Quoted whole: a new id is random and may hold those letters.
+    assert!(
+        now.contains("commercial") && !now.contains("\"f1\""),
+        "{now}"
+    );
 }
 
 #[test]
