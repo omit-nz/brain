@@ -39,6 +39,7 @@ mod resolve;
 mod room;
 mod room_guard;
 mod room_watch;
+mod scheduled;
 mod service;
 mod sessions;
 mod setup;
@@ -62,6 +63,30 @@ fn digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The text of each file in `dir`, by name; none when there is no `dir`. A writer's temporary
+/// file, named with a leading dot, is passed over as brain's own readers pass it: it is not a post
+/// until it is renamed into place. A file gone between the listing and its read is left out,
+/// since a running daemon may move it; any other read fails.
+pub(crate) fn texts_in(dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<_> = entries
+        .map(|e| e.unwrap())
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| e.path())
+        .collect();
+    names.sort();
+    names
+        .iter()
+        .filter_map(|p| match fs::read_to_string(p) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => panic!("{}: {e}", p.display()),
+        })
         .collect()
 }
 
@@ -313,6 +338,22 @@ pub(crate) fn seed_models_from_env(home: &Path) {
             .map(PathBuf::from)
             .as_deref(),
     );
+}
+
+/// What a search says, on stderr, when it could not load a model and matched words only.
+pub(crate) const WORDS_ONLY: &str = "could not use its models";
+
+/// The stdout of a run that needs the models. A search or an index that could not load the
+/// embedder still exits zero: the search says so on stderr, the index on stdout.
+pub(crate) fn modelled(out: std::process::Output) -> String {
+    let err = String::from_utf8_lossy(&out.stderr);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && !err.contains(WORDS_ONLY) && !said.contains("embeddings skipped"),
+        "{}: {err}{said}",
+        out.status
+    );
+    said.into_owned()
 }
 
 /// `seed_models_from_env` for a process started with `env`, only when that gives it the runtime.

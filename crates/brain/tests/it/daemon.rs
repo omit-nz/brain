@@ -71,6 +71,15 @@ impl Daemon {
     }
 
     pub(crate) fn start_with(h: &Home, env: &[(&str, &str)]) -> Daemon {
+        Daemon::spawn(h, &[], env)
+    }
+
+    /// `brain --now <now> daemon`: a daemon whose clock stands at `now`.
+    pub(crate) fn start_at(h: &Home, now: &str, env: &[(&str, &str)]) -> Daemon {
+        Daemon::spawn(h, &["--now", now], env)
+    }
+
+    fn spawn(h: &Home, before: &[&str], env: &[(&str, &str)]) -> Daemon {
         crate::seed_models_for_runtime(h.home.path(), env);
         let mut cmd = crate::confined(&crate::built(), h.user.path());
         // With no runtime to load a model in, the test embedder and its word-overlap reranker
@@ -79,6 +88,7 @@ impl Daemon {
             cmd.env("BRAIN_TEST_EMBEDDER", "1");
         }
         let mut child = cmd
+            .args(before)
             .arg("daemon")
             // A watch can be dead from the start, so a test that is not about the watcher
             // does not wait on it alone.
@@ -160,13 +170,9 @@ impl Daemon {
                     .then(|| ms.parse().unwrap())
             })
         };
-        // Polled closer than `until` does: a test releases the daemon on this line while the report
-        // is still on its way to the loop.
-        until_stalled(
-            Duration::from_millis(5),
+        until(
             &format!("report of {name}"),
             || held().is_some(),
-            || "not watched",
             || self.stderr(),
         );
         held().unwrap()
@@ -613,6 +619,38 @@ fn a_second_daemon_waits_for_the_first() {
     wait_for_notes(&h, &second, 1);
 }
 
+/// `a_second_daemon_waits_for_the_first`, with the first's shared memory still mapped when the
+/// second takes over, as Windows can leave it for a moment after a kill.
+#[test]
+fn a_second_daemon_takes_over_while_the_firsts_shared_memory_is_mapped() {
+    let h = Home::new();
+    h.init();
+    let mut first = Daemon::start(&h);
+    first.wait_for_passes(1);
+    let second = Daemon::start(&h);
+    until(
+        "the wait line",
+        || second.stderr().contains("waiting for another brain writer"),
+        || second.stderr(),
+    );
+    let mapped = [h.store_db(), h.index_db()].map(|db| {
+        let mut name = db.into_os_string();
+        name.push("-shm");
+        let file = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&name)
+            .unwrap();
+        // SAFETY: the bytes are never read or written through the mapping.
+        unsafe { memmap2::MmapMut::map_mut(&file) }.unwrap()
+    });
+    first.kill();
+    second.wait_for_passes(1);
+    h.put("a.md", &note_with_id(1, "after the hand-over"));
+    wait_for_notes(&h, &second, 1);
+    drop(mapped);
+}
+
 #[test]
 fn a_killed_daemon_leaves_no_lock_behind() {
     let h = Home::new();
@@ -750,9 +788,6 @@ fn a_save_during_a_routine_pass_is_no_deaf_watch() {
             ("BRAIN_TEST_ROUTINE_GATE", gate.to_str().unwrap()),
             ("BRAIN_TEST_BACKSTOP_MS", "500"),
             ("BRAIN_TEST_SAY_REPORTS", "1"),
-            // The report is said, then reaches the loop 100 ms later: inside the wait it gives a
-            // queued report before judging the watch, and after a pass released when it was said.
-            ("BRAIN_TEST_LATE_REPORT_MS", "100"),
         ],
     );
     d.wait_for_passes(1);
@@ -760,7 +795,7 @@ fn a_save_during_a_routine_pass_is_no_deaf_watch() {
     let waiting = gate.with_extension("waiting");
     until("the held routine pass", || waiting.exists(), || d.stderr());
     h.put("a.md", &note_with_id(1, "a note about pelicans"));
-    // Released once the report is in, so the pass that finds the note has it to judge by,
+    // Released once the report is queued, so the pass that finds the note has it to judge by,
     // however long the system took to deliver it.
     d.wait_for_report("a.md");
     fs::remove_file(&waiting).unwrap();
@@ -1853,7 +1888,7 @@ fn an_update_alone_follows_nothing() {
 // A notes folder that moved while brain runs, or while it did not.
 
 /// A Trash of the home's own, which brain never follows a folder into.
-fn trash(h: &Home) -> PathBuf {
+pub(crate) fn trash(h: &Home) -> PathBuf {
     let trash = h.user.path().join(".Trash");
     fs::create_dir_all(&trash).unwrap();
     trash
