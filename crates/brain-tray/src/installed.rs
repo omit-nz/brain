@@ -35,18 +35,13 @@ impl Brain for Installed {
         let line = args.join(" ");
         let asks = ["screen on", "screen off", "uninstall"].contains(&line.as_str());
         let limit = if asks { ASKING } else { self.limit };
-        let spawned = process::no_window(&mut Command::new(&self.program))
+        let mut child = process::no_window(&mut Command::new(&self.program))
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .spawn();
-        let mut child = match spawned {
-            Ok(child) => child,
-            Err(e) => {
-                eprintln!("{}: {e}", self.program.display());
-                return None;
-            }
-        };
+            .spawn()
+            .inspect_err(|e| eprintln!("{}: {e}", self.program.display()))
+            .ok()?;
         let mut stdout = child.stdout.take()?;
         let (say, said) = mpsc::channel();
         std::thread::spawn(move || {
