@@ -747,6 +747,9 @@ fn another_spelling_of_a_name_brain_keeps_is_that_name() {
 #[test]
 fn two_dots_stop_at_a_drive_and_a_folder_can_be_the_root() {
     assert_eq!(normalise("C:/../a/./b/../c"), "C:/a/c");
+    // `C:` alone is the folder last used there.
+    assert_eq!(normalise("C:/a/.."), "C:/");
+    assert_eq!(below("C:/a", "C:/"), Some("a"));
     assert_eq!(normalise("../a/../../b"), "../../b");
     assert_eq!(below("/a/b", "/"), Some("a/b"));
     assert_eq!(below("/ab", "/a"), None);
@@ -1054,4 +1057,41 @@ fn a_kept_folder_at_the_root_of_a_drive_or_a_disk_is_kept() {
         let said = decide(&guard, &payload.to_string(), |_| false, through);
         assert_eq!(said, Decision::Deny(Kind::Folder), "{command}");
     }
+}
+
+#[test]
+fn a_kept_folder_removed_by_another_spelling_is_refused() {
+    let said = |command: &str| {
+        // A disk that ignores case: a folder comes back as it is spelled there, as Windows says it.
+        let through = |p: &str| p.replace("/home/pat/NOTES", VAULT).replace('/', "\\");
+        let input = json!({ "command": command });
+        let payload = json!({"tool_name": "Bash", "tool_input": input, "cwd": SHOP});
+        decide(&guard(), &payload.to_string(), |_| false, through)
+    };
+    for command in ["rm -rf /home/pat/NOTES", "mv /home/pat/NOTES /tmp/gone"] {
+        assert_eq!(said(command), Decision::Deny(Kind::Vault), "{command}");
+    }
+}
+
+#[test]
+fn a_comment_after_a_separator_in_a_substitution_is_one() {
+    let after = |start: &str| format!("echo \"$({start}# \"note\nls)\"; rm @V/a.md");
+    let refused = ["ls;", "ls|", "ls&", "", "ls; (ls);"].map(after);
+    shell(SHOP, &refused.each_ref().map(String::as_str), &[]);
+    // In a word it is none.
+    shell(SHOP, &[], &["echo \"$(echo $(ls)#a \"b > @V/a.md\")\""]);
+}
+
+#[test]
+fn an_escaped_backtick_does_not_end_a_substitution() {
+    shell(SHOP, &["echo `echo \\`date\\``; rm @V/a.md"], &[]);
+}
+
+#[test]
+fn an_empty_word_before_a_redirect_is_a_word() {
+    shell(
+        SHOP,
+        &["touch -d ''>/tmp/log @V/a.md"],
+        &["cp @V/a.md \"\">/tmp/log", "rm /tmp/a 2>/tmp/log"],
+    );
 }

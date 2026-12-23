@@ -7,6 +7,7 @@
 //! for the `.brain` and `.brain-floor.toml` brain itself reads there. A path is judged where it
 //! leads. A link that `sed -i` replaces is judged by its own name instead, and the target of a `mv`
 //! and a memory folder by both. One that is removed or moved is refused only when both are kept.
+//! With a `/` or `/.` after it, a link is the folder it leads to in all of these.
 //!
 //! A new file is refused, and so is an edit of a memory index (`MEMORY.md`, or a name that starts
 //! with `_`). Any other `Edit`, and a `Write` over a file that exists, pass, so a correction made
@@ -15,7 +16,7 @@
 
 mod shell;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use brain_note::norm::fold;
 use brain_note::{Layout, floor, mark};
@@ -203,7 +204,13 @@ fn normalise(path: &str) -> String {
             part => parts.push(part),
         }
     }
-    format!("{root}{}", parts.join("/"))
+    // `C:` alone is the folder last used on that drive, not its root.
+    let end = if (drive, parts.len()) == (1, 1) {
+        "/"
+    } else {
+        ""
+    };
+    format!("{root}{}{end}", parts.join("/"))
 }
 
 /// What Claude Code passes a `PreToolUse` hook.
@@ -271,16 +278,17 @@ const LONGEST: usize = 4096;
 /// it was, so a folder reached through a link is the folder it is. A link to a file that is not
 /// there yet is that file: a write through it makes it.
 pub fn resolved(path: &str) -> String {
-    if path.len() > LONGEST {
-        return path.to_string();
-    }
-    let mut at = setup::resolved(Path::new(path));
-    // As many as Linux follows, so a link to itself ends.
-    for _ in 0..40 {
+    let mut at = PathBuf::from(path);
+    // As many links as Linux follows, so a link to itself ends.
+    for _ in 0..=40 {
+        if at.as_os_str().len() > LONGEST {
+            break;
+        }
+        at = setup::resolved(&at);
         let (Ok(to), Some(folder)) = (at.read_link(), at.parent()) else {
             break;
         };
-        at = setup::resolved(&folder.join(to));
+        at = folder.join(to);
     }
     at.to_string_lossy().into_owned()
 }

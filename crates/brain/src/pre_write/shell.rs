@@ -8,6 +8,8 @@
 use std::iter::Peekable;
 use std::str::Chars;
 
+use brain_note::norm::fold;
+
 use super::{Guard, Kind, from, slashed};
 
 #[derive(Debug, PartialEq)]
@@ -40,7 +42,13 @@ pub fn judge(
     let itself = |path: &str| {
         // The slash stays on the folder: `D:` alone is not the root of the drive.
         let (folder, name) = path.split_at(path.rfind('/').map_or(0, |at| at + 1));
-        format!("{}/{name}", resolve(folder).trim_end_matches(['/', '\\']))
+        let named = format!("{}/{name}", resolve(folder).trim_end_matches(['/', '\\']));
+        // A disk that ignores case names a folder as it is spelled there: no link.
+        let (led, named) = (slashed(&resolve(path)), slashed(&named));
+        match fold(&led) == fold(&named) {
+            true => led,
+            false => named,
+        }
     };
     let at = |word: &str, cwd: &str, resolve: &dyn Fn(&str) -> String| {
         let word = expand(&slashed(word), home);
@@ -213,6 +221,7 @@ fn commands(line: &str) -> Option<Vec<Vec<Token>>> {
                 loop {
                     match chars.next()? {
                         q if q == c => break,
+                        '\\' if c == '`' => w.push(chars.next()?),
                         q => w.push(q),
                     }
                 }
@@ -292,7 +301,7 @@ fn commands(line: &str) -> Option<Vec<Vec<Token>>> {
                 // `2>`: the digits before it name a stream, not a word.
                 if word
                     .as_ref()
-                    .is_some_and(|w| w.chars().all(|c| c.is_ascii_digit()))
+                    .is_some_and(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_digit()))
                 {
                     word = None;
                 }
@@ -364,7 +373,9 @@ fn group<'a>(chars: &Peekable<Chars<'a>>, before: char) -> (End, Peekable<Chars<
             (Some('"'), _) | (_, ')') => _ = waiting.pop(),
             (_, '"') => waiting.push('"'),
             (_, '\'') => _ = chars.find(|c| *c == '\''),
-            (_, '#') if last.is_whitespace() => while chars.next_if(|c| *c != '\n').is_some() {},
+            (_, '#') if last.is_whitespace() || "(;|&".contains(last) => {
+                while chars.next_if(|c| *c != '\n').is_some() {}
+            }
             (Some(ARITHMETIC), '(') if last != '$' => waiting.push(ARITHMETIC),
             (_, '(') => waiting.push(if last == '(' { ARITHMETIC } else { '(' }),
             // `<<`, but neither `<<<` nor a shift.

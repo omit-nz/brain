@@ -168,6 +168,29 @@ fn a_link_to_itself_ends_within_the_budget() {
     assert!(out.stderr.is_empty(), "{out:?}");
 }
 
+/// A link can name a path too long for any disk, from a folder deep enough that looking for each
+/// part of it takes many times the budget. Only Linux takes paths this long.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_link_to_a_path_too_long_to_open_is_not_looked_for() {
+    let h = Home::new();
+    h.init();
+    let deep = h.vault.path().join("_ops").join("b/".repeat(1000));
+    fs::create_dir_all(&deep).unwrap();
+    let link = deep.join("a.md");
+    std::os::unix::fs::symlink("a/".repeat(2000), &link).unwrap();
+    let payload = json!({"tool_name": "Write", "tool_input": {"file_path": link}});
+    let out = h
+        .brain()
+        .env("BRAIN_TEST_HOOK_BUDGET_MS", "5000")
+        .args(["hook", "pre-write"])
+        .write_stdin(payload.to_string())
+        .output()
+        .unwrap();
+    passed(&out);
+    assert!(out.stderr.is_empty(), "{out:?}");
+}
+
 /// Claude Code's config folder can be anywhere: `CLAUDE_CONFIG_DIR` names it.
 #[test]
 fn the_memory_folders_of_the_config_folder_claude_code_runs_on_are_kept() {
