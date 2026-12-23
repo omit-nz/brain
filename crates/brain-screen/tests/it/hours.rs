@@ -167,8 +167,7 @@ impl World {
 
     /// Deletes segment `id` through a connection of its own, as another process would.
     pub(crate) fn drop_segment(&self, id: i64) {
-        let path = self.dirs.data.join(files::SCREEN_DIR).join("screen.db");
-        let conn = db::open_keyed(&path, MIGRATIONS, &KEY).unwrap();
+        let conn = self.screen();
         conn.execute("DELETE FROM screen_segments WHERE id = ?1", [id])
             .unwrap();
     }
@@ -176,8 +175,7 @@ impl World {
     /// Writes `n` closed segments a minute long, two minutes apart from Monday, straight into
     /// the store, as a capture of weeks would leave them, none placed yet.
     pub(crate) fn many(&self, n: i64) {
-        let path = self.dirs.data.join(files::SCREEN_DIR).join("screen.db");
-        let mut conn = db::open_keyed(&path, MIGRATIONS, &KEY).unwrap();
+        let mut conn = self.screen();
         let tx = conn.transaction().unwrap();
         for i in 0..n {
             let at = monday() + i * 2 * MIN;
