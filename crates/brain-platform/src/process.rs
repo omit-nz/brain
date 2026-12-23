@@ -4,7 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::Path;
 use std::process::Command;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 /// Runs `program` with `args` in place of this process, so whoever started this one (an AI app
@@ -38,13 +38,27 @@ pub fn replace_with(program: &Path, args: &[OsString], envs: &[(&str, OsString)]
 /// `replace`, for a helper that ends with whoever started it. Outside Unix this process waits as
 /// `program`'s parent, so the helper would watch it in place of whoever started this one: it ends
 /// when that has gone, as `program` would, and the helper, watching it, ends then too.
+/// The watch is dropped before this process exits with `program`'s code, so a parent going as
+/// `program` ends cannot make that code 0.
 pub fn replace_ending_with_parent(program: &Path, args: &[OsString]) -> io::Error {
+    #[cfg(unix)]
+    {
+        replace(program, args)
+    }
     #[cfg(not(unix))]
-    let _watch = match end_with_parent(PARENT_EVERY, || {}) {
-        Ok(watch) => watch,
-        Err(e) => return e,
-    };
-    replace(program, args)
+    {
+        let watch = match end_with_parent(PARENT_EVERY, || {}) {
+            Ok(watch) => watch,
+            Err(e) => return e,
+        };
+        match Command::new(program).args(args).status() {
+            Ok(status) => {
+                drop(watch);
+                std::process::exit(status.code().unwrap_or(1))
+            }
+            Err(e) => e,
+        }
+    }
 }
 
 /// Whether the reader at the other end of `fd`, a pipe this process writes, has gone, asked
@@ -120,11 +134,23 @@ pub fn end_with_grandparent(
 /// it ends the usual way, so the watch cannot exit under that end: once the drop returns, it never
 /// will. One already ending the process finishes first, and the drop does not return.
 #[must_use = "the watch stops when this is dropped"]
-pub struct Watch(Arc<Mutex<bool>>);
+pub struct Watch(Arc<Stop>);
+
+/// Whether a watch has stopped, and what wakes its thread to see it at once.
+#[derive(Default)]
+struct Stop {
+    stopped: Mutex<bool>,
+    changed: Condvar,
+}
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        *self
+            .0
+            .stopped
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = true;
+        self.0.changed.notify_all();
     }
 }
 
@@ -133,28 +159,36 @@ fn end_when_gone(
     every: Duration,
     last: impl FnOnce() + Send + 'static,
 ) -> io::Result<Watch> {
-    let stopped = Arc::new(Mutex::new(false));
-    let watching = stopped.clone();
+    let stop = Arc::new(Stop::default());
+    let watching = stop.clone();
     std::thread::Builder::new()
         .name("parent".into())
         .spawn(move || {
             loop {
+                // Held until the exit, so a drop of the watch waits for this end.
+                let stopped = watching
+                    .stopped
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if *stopped {
+                    return;
+                }
                 if parent.gone() {
-                    // Held until the exit, so a drop of the watch waits for this end.
-                    let stopped = watching.lock().unwrap_or_else(PoisonError::into_inner);
-                    if *stopped {
-                        return;
-                    }
                     last();
                     std::process::exit(0)
                 }
-                if *watching.lock().unwrap_or_else(PoisonError::into_inner) {
+                // Woken by a drop, so the thread, and on Windows the parent it holds open, goes
+                // with the watch.
+                let (stopped, _) = watching
+                    .changed
+                    .wait_timeout_while(stopped, every, |stopped| !*stopped)
+                    .unwrap_or_else(PoisonError::into_inner);
+                if *stopped {
                     return;
                 }
-                std::thread::sleep(every);
             }
         })?;
-    Ok(Watch(stopped))
+    Ok(Watch(stop))
 }
 
 #[cfg(unix)]
@@ -272,10 +306,11 @@ mod sys {
         }
         // An id taken by a process started after the child is not its parent, which has gone.
         // The times are the wall clock's, so one set back between the two starts can make a
-        // parent look later: that parent is not watched, which never ends a helper early.
+        // parent look later: that parent is not watched, which never ends a helper early. Nor is
+        // one whose start, or the child's, cannot be read.
         match (started(raw), started(child)) {
-            (Some(theirs), Some(child)) if theirs > child => None,
-            _ => Some(held),
+            (Some(theirs), Some(child)) if theirs <= child => Some(held),
+            _ => None,
         }
     }
 
@@ -323,6 +358,8 @@ mod sys {
         /// A process started after the one asking cannot be its parent: its id was taken since.
         #[test]
         fn a_parent_that_looks_newer_than_its_child_is_not_watched() {
+            // Past the clock's tick of about 16 ms, so the two starts cannot read the same.
+            std::thread::sleep(std::time::Duration::from_millis(50));
             let mut newer = lasting();
             // SAFETY: the pseudo handle of this process needs no closing.
             let held = hold(newer.id(), unsafe { GetCurrentProcess() });
@@ -345,6 +382,22 @@ mod sys {
             let _ = later.kill();
             let _ = later.wait();
             assert!(held.is_none());
+        }
+
+        /// A parent is not watched when the child's start cannot be read, so it cannot be told
+        /// from a process that took a gone parent's id.
+        #[test]
+        fn a_parent_is_not_watched_when_the_childs_start_cannot_be_read() {
+            // SAFETY: plain calls; this process is there to be opened.
+            let me = unsafe { GetCurrentProcessId() };
+            let parent = parent_of(me).expect("this process has a parent");
+            // SAFETY: as above; the handle, opened to wait on alone, cannot be asked its times.
+            let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, me) };
+            assert!(!raw.is_null());
+            // SAFETY: `raw` was just opened and is owned by nothing else.
+            let child = unsafe { OwnedHandle::from_raw_handle(raw) };
+            assert!(started(child.as_raw_handle()).is_none());
+            assert!(hold(parent, child.as_raw_handle()).is_none());
         }
 
         /// A process that runs for up to 30 s, alone: killing it leaves nothing running.
@@ -455,5 +508,26 @@ mod tool_tests {
             .unwrap();
         assert!(status.success());
         assert!(std::fs::read_to_string(said).unwrap().contains("mcp add"));
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::*;
+
+    /// A watch's thread goes when the watch is dropped, not at its next look: on Windows it holds
+    /// the parent open while it runs.
+    #[test]
+    fn a_dropped_watch_ends_its_thread_at_once() {
+        let (alive, gone) = std::sync::mpsc::channel::<()>();
+        // Dropped with the thread, which owns it until it ends.
+        let watch = end_with_parent(Duration::from_secs(60), move || drop(alive)).unwrap();
+        // Into its wait.
+        std::thread::sleep(Duration::from_millis(200));
+        drop(watch);
+        assert_eq!(
+            gone.recv_timeout(Duration::from_secs(2)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
     }
 }
