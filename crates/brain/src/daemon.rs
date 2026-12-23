@@ -638,6 +638,7 @@ fn serve(
     let mut follow_said = None;
     let mut trimmer = Trimmer::default();
     let mut fence = fence_loss::Turn::default();
+    let mut fence_said = None;
     let mut trim_said = None;
     let mut hours = hours_cmd::Turn::default();
     let mut hours_said = None;
@@ -913,9 +914,11 @@ fn serve(
             // After the share's turn, so a share window it just opened holds the fence's back.
             let others = asking.is_some() || trimmer.is_asking() || hours.is_asking();
             let said = fence.turn(dirs, clock.now(), others);
-            if let Some(said) = said.unwrap_or_else(|e| Some(format!("{e:#}"))) {
-                eprintln!("{}", terminal(&said));
+            let said = said.unwrap_or_else(|e| Some(format!("{e:#}")));
+            if said.is_some() && said != fence_said {
+                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
             }
+            fence_said = said;
         }
         if Instant::now() >= next_sessions {
             next_sessions = Instant::now() + read_sessions(dirs, &**clock, &mut sessions_said);

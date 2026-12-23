@@ -7,7 +7,8 @@ use std::time::{Duration, SystemTime};
 use brain_index::callers::NewCaller;
 use brain_index::db::{self, Durability, Migrations};
 use brain_index::people::{
-    Name, Scope, Source, Verdict, acknowledge_loss, may_record, note_decline,
+    Name, Scope, Source, Verdict, acknowledge_loss, acknowledge_loss_shown, loss_waiting,
+    may_record, note_decline,
 };
 use brain_index::sessions::{Sessions, Switch, Which};
 use brain_index::store::{self, Door, MIGRATIONS, Store, Updating};
@@ -3695,6 +3696,29 @@ fn acknowledging_fence_loss_allows_facts_again() {
     lose_store(&f);
     start(&f);
     assert_eq!(asked(&f, &sam()), Verdict::Allow);
+}
+
+/// A yes given for one loss is no yes to a loss that came after it.
+#[test]
+fn a_yes_for_a_shown_loss_leaves_a_later_one_waiting() {
+    let f = told_since_the_copy();
+    lose_store(&f);
+    lose_mirror(&f);
+    start(&f);
+    let first = loss_waiting(&open_store(&f)).unwrap().unwrap();
+    lose_store(&f);
+    lose_mirror(&f);
+    start(&f);
+    let later = loss_waiting(&open_store(&f)).unwrap().unwrap();
+    assert!(!first.is_empty() && first != later, "{first} {later}");
+
+    assert!(!acknowledge_loss_shown(&open_store(&f), &first).unwrap());
+    assert_eq!(asked(&f, &sam()), Verdict::Declined);
+    assert_eq!(unsaid(&f), BOTH_DOORS);
+
+    assert!(acknowledge_loss_shown(&open_store(&f), &later).unwrap());
+    assert_eq!(asked(&f, &sam()), Verdict::Allow);
+    assert_eq!(loss_waiting(&open_store(&f)).unwrap(), None);
 }
 
 /// With no copy to put back, the record made anew takes the same fences, and says the same when

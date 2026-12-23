@@ -7,11 +7,11 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use anyhow::{Context, bail, ensure};
-use brain_index::people::{acknowledge_loss, loss_waiting};
+use brain_index::people::{acknowledge_loss_shown, loss_waiting};
 use brain_index::store::Store;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, read_regular, remove_any, write_atomic};
+use brain_platform::fs::{Privacy, remove_any, write_atomic};
 use jiff::{SignedDuration, Timestamp};
 
 use crate::daemon;
@@ -19,11 +19,13 @@ use crate::share::REQUESTS;
 
 /// The request the daemon looks for. What it holds is never read.
 pub const REQUEST: &str = "fence_loss";
-/// What came of the last window that gave no yes, said once by the next reply or `brain status`.
+/// The store's key for what came of the last request that brought no yes: a code, a space and the
+/// loss it was about. In the store and not in the folder anyone may leave a request in.
 const SAID: &str = "fence_loss.said";
-/// There while a window is open, so a daemon that starts and finds it knows that window's answer
-/// went nowhere.
+/// The store's key that is not empty while a window is open, so a daemon that starts and finds it
+/// knows that window's answer went nowhere. It holds `OPENED` and the loss it is about.
 const OPEN: &str = "fence_loss.open";
+const OPENED: &str = "open ";
 /// What whoever asked is told once the window is asked for. The daemon opens it after this is
 /// said, or drops the request within `QUIET`, which only it knows. So this claims neither that the
 /// window is up nor that it will be: one that did not open is said by the next reply.
@@ -48,8 +50,6 @@ pub const NOT_THEIR_TERMINAL: &str = "brain cannot open a window on this compute
 pub const NO_DAEMON: &str = "brain's background updating is not running, so it cannot ask the \
     person on their screen, and nobody is recorded. Say so in plain words.";
 
-/// The most of `SAID` that is read: more than any code, so a longer file is none.
-const SAID_BYTES: u64 = 64;
 /// How long after a window that gave no yes no other one opens, so a request left over and over
 /// cannot keep asking. Kept in the daemon's memory; the terminal is never held by it.
 const QUIET: SignedDuration = SignedDuration::from_mins(10);
@@ -60,26 +60,18 @@ enum Said {
     No,
     NotOpened,
     AskedAlready,
-    NotKept,
     Lost,
 }
 
 impl Said {
-    const ALL: [Said; 5] = [
-        Said::No,
-        Said::NotOpened,
-        Said::AskedAlready,
-        Said::NotKept,
-        Said::Lost,
-    ];
+    const ALL: [Said; 4] = [Said::No, Said::NotOpened, Said::AskedAlready, Said::Lost];
 
-    /// What `SAID` holds for it. The words are never in the file, so no other words are said.
+    /// What `SAID` holds for it. The words are never kept, so no other words are said.
     fn code(self) -> &'static str {
         match self {
             Said::No => "no",
             Said::NotOpened => "not-opened",
             Said::AskedAlready => "asked-already",
-            Said::NotKept => "not-kept",
             Said::Lost => "lost",
         }
     }
@@ -92,12 +84,8 @@ impl Said {
                  by typing `brain confirm fence_loss` in a terminal on this computer"
             }
             Said::AskedAlready => {
-                "brain asked in a window less than 10 minutes ago and was not told yes, so it has \
-                 not asked again yet; recording stays paused"
-            }
-            Said::NotKept => {
-                "the person said yes in the window, but brain could not keep it, so recording \
-                 stays paused until brain asks again and they say yes"
+                "brain was asked again within 10 minutes of a window that brought no yes, so it \
+                 opened no other; recording stays paused"
             }
             Said::Lost => {
                 "brain restarted while its window was open, so an answer given there does not \
@@ -121,66 +109,58 @@ pub fn ask(
     no_window: &'static str,
     no_daemon: impl FnOnce() -> String,
 ) -> anyhow::Result<String> {
-    ensure!(loss_waiting(&Store::open(&dirs.data)?)?, NONE_WAITING);
+    ensure!(
+        loss_waiting(&Store::open(&dirs.data)?)?.is_some(),
+        NONE_WAITING
+    );
     ensure!(dialog::can_ask(), no_window);
     if !daemon::running(dirs) {
         bail!(no_daemon());
     }
-    leave(dirs, REQUEST, b"")?;
-    Ok(match take_said(dirs) {
+    let rel = Path::new(REQUESTS).join(REQUEST);
+    write_atomic(&dirs.data, &rel, b"", Privacy::Private)?;
+    // Not used up here: whoever asks is not the person.
+    Ok(match said(dirs, false) {
         Some(said) => format!("Last time: {said}.\n{ASKED}"),
         None => ASKED.to_string(),
     })
 }
 
-/// Takes the person's yes, and drops what an earlier window came to: it no longer holds. `false`
-/// when no notice waited for it.
-pub fn take_yes(data: &Path) -> anyhow::Result<bool> {
-    let waited = acknowledge_loss(&Store::open(data)?)?;
-    // One that stays is not said: `take_said` asks whether the notice still waits.
-    let _ = remove_any(&data.join(REQUESTS).join(SAID));
-    Ok(waited)
-}
-
-/// What came of the last window that gave no yes, once: it is gone when read, and not said when
-/// the person has said yes since. One that cannot be read is left for the next time, and so is one
-/// the daemon writes after this found none.
-pub fn take_said(dirs: &Dirs) -> Option<&'static str> {
-    let path = dirs.data.join(REQUESTS).join(SAID);
-    // Only a code the daemon leaves is said, in brain's own words. A link, a pipe or anything else there is dropped unread,
-    // and the read never waits.
-    let Some(read) = read_regular(&path, SAID_BYTES).ok()? else {
-        if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
-            let _ = remove_any(&path);
-        }
+/// What came of the last request that brought no yes, while the loss it was about still waits.
+/// `seen` when the person is the one told: it is not said again then.
+pub fn said(dirs: &Dirs, seen: bool) -> Option<&'static str> {
+    let store = Store::open(&dirs.data).ok()?;
+    let waits = loss_waiting(&store).ok()??;
+    let kept = store.meta(SAID).ok()??;
+    let (code, about) = kept.split_once(' ')?;
+    let said = Said::ALL.into_iter().find(|s| s.code() == code)?;
+    if about != waits {
         return None;
-    };
-    let waits = loss_waiting(&Store::open(&dirs.data).ok()?).ok()?;
-    remove_any(&path).ok()?;
-    let said = Said::ALL
-        .into_iter()
-        .find(|s| s.code().as_bytes() == read)?;
-    waits.then(|| said.text())
+    }
+    if seen {
+        store.set_meta(SAID, "").ok()?;
+    }
+    Some(said.text())
 }
 
-fn leave(dirs: &Dirs, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
-    let rel = Path::new(REQUESTS).join(name);
-    Ok(write_atomic(&dirs.data, &rel, bytes, Privacy::Private)?)
+/// Keeps what came of a request about the loss `about`, with no window open any more.
+fn keep(store: &Store, about: &str, said: Said) -> anyhow::Result<()> {
+    let kept = format!("{} {about}", said.code());
+    store.set_metas(&[(SAID, &kept), (OPEN, "")])
 }
 
-fn leave_said(dirs: &Dirs, said: Said) -> anyhow::Result<()> {
-    leave(dirs, SAID, said.code().as_bytes())
-}
-
-/// Leaves it to be said that a window open when an earlier daemon ended has nobody to take its
+/// Keeps it to be said that a window open when an earlier daemon ended has nobody to take its
 /// answer. For a daemon that starts, before its first `Turn`.
 pub fn say_lost(dirs: &Dirs) -> anyhow::Result<()> {
-    let open = dirs.data.join(REQUESTS).join(OPEN);
-    if std::fs::symlink_metadata(&open).is_ok() {
-        leave_said(dirs, Said::Lost)?;
-        remove_any(&open)?;
+    let store = Store::open(&dirs.data)?;
+    match store
+        .meta(OPEN)?
+        .as_deref()
+        .and_then(|o| o.strip_prefix(OPENED))
+    {
+        Some(about) => keep(&store, about, Said::Lost),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Whether a request is left for the daemon.
@@ -193,10 +173,43 @@ fn drop_request(dirs: &Dirs) -> anyhow::Result<()> {
     Ok(remove_any(&dirs.data.join(REQUESTS).join(REQUEST))?)
 }
 
-/// The daemon's side: the one window open about the notice, if any, and until when none opens.
+/// What a window came to.
+enum Outcome {
+    Yes,
+    Not(Said),
+}
+
+/// A window's outcome until the store has it, with the loss the window was shown for.
+struct Owed {
+    about: String,
+    outcome: Outcome,
+    line: String,
+}
+
+impl Owed {
+    /// Puts it in the store, and gives the line to log.
+    fn settle(&self, dirs: &Dirs) -> anyhow::Result<String> {
+        let store = Store::open(&dirs.data)?;
+        match self.outcome {
+            Outcome::Yes => {
+                let taken = acknowledge_loss_shown(&store, &self.about)?;
+                store.set_meta(OPEN, "")?;
+                if !taken {
+                    return Ok("fence_loss: the loss the window was about no longer waits".into());
+                }
+            }
+            Outcome::Not(said) => keep(&store, &self.about, said)?,
+        }
+        Ok(self.line.clone())
+    }
+}
+
+/// The daemon's side: the one window open about the notice, if any, with the loss it is about,
+/// what an answered one came to until that is kept, and until when none opens.
 #[derive(Default)]
 pub struct Turn {
-    asking: Option<Receiver<io::Result<Answer>>>,
+    asking: Option<(String, Receiver<io::Result<Answer>>)>,
+    owed: Option<Owed>,
     quiet_until: Option<Timestamp>,
 }
 
@@ -215,10 +228,10 @@ impl Turn {
         now: Timestamp,
         another_window: bool,
     ) -> anyhow::Result<Option<String>> {
-        if let Some(answer) = self.asking.take() {
+        if let Some((about, answer)) = self.asking.take() {
             let got = match answer.try_recv() {
                 Err(TryRecvError::Empty) => {
-                    self.asking = Some(answer);
+                    self.asking = Some((about, answer));
                     if waiting(dirs) {
                         drop_request(dirs)?;
                     }
@@ -226,54 +239,56 @@ impl Turn {
                 }
                 got => got.context("the window's thread stopped"),
             };
-            let (said, line) = match got.and_then(|got| Ok(got?)) {
+            let (outcome, line) = match got.and_then(|got| Ok(got?)) {
                 // Only the click: what the request held, or that it was left, counts for nothing.
-                Ok(Answer::Yes) => match take_yes(&dirs.data) {
-                    Ok(waited) => (
-                        None,
-                        waited.then(|| {
-                            "fence_loss: the person said yes in the window; people may be \
-                             recorded again"
-                                .into()
-                        }),
-                    ),
-                    Err(e) => (
-                        Some(Said::NotKept),
-                        Some(format!("fence_loss: the yes could not be kept: {e:#}")),
-                    ),
-                },
+                Ok(Answer::Yes) => (
+                    Outcome::Yes,
+                    "fence_loss: the person said yes in the window; people may be recorded again"
+                        .into(),
+                ),
                 Ok(Answer::No) => (
-                    Some(Said::No),
-                    Some(format!("fence_loss: {}", Said::No.text())),
+                    Outcome::Not(Said::No),
+                    format!("fence_loss: {}", Said::No.text()),
                 ),
                 Err(e) => (
-                    Some(Said::NotOpened),
-                    Some(format!("fence_loss: the window did not open: {e:#}")),
+                    Outcome::Not(Said::NotOpened),
+                    format!("fence_loss: the window did not open: {e:#}"),
                 ),
             };
-            // A yes that was not kept is asked for again as soon as anyone asks.
-            if matches!(said, Some(Said::No | Said::NotOpened)) {
+            if matches!(outcome, Outcome::Not(_)) {
                 self.quiet_until = Some(now + QUIET);
             }
-            if let Some(said) = said {
-                leave_said(dirs, said)?;
-            }
-            remove_any(&dirs.data.join(REQUESTS).join(OPEN))?;
-            return Ok(line);
+            self.owed = Some(Owed {
+                about,
+                outcome,
+                line,
+            });
+        }
+        // Tried at each look until the store takes it, so an answer is not lost to a busy store.
+        if let Some(owed) = &self.owed {
+            let line = owed
+                .settle(dirs)
+                .context("fence_loss: what the window came to could not be kept yet")?;
+            self.owed = None;
+            return Ok(Some(line));
         }
         if another_window || !waiting(dirs) {
             return Ok(None);
         }
         drop_request(dirs)?;
-        if !dialog::can_ask() || !loss_waiting(&Store::open(&dirs.data)?)? {
+        if !dialog::can_ask() {
             return Ok(None);
         }
+        let store = Store::open(&dirs.data)?;
+        let Some(about) = loss_waiting(&store)? else {
+            return Ok(None);
+        };
         if self.quiet_until.is_some_and(|until| now < until) {
-            leave_said(dirs, Said::AskedAlready)?;
+            keep(&store, &about, Said::AskedAlready)?;
             return Ok(None);
         }
         // On record first, so a stop while it is open is told from one that never opened.
-        leave(dirs, OPEN, b"")?;
+        store.set_meta(OPEN, &format!("{OPENED}{about}"))?;
         let (tx, answer) = mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(dialog::ask(&Ask::Confirm {
@@ -282,7 +297,7 @@ impl Turn {
                 yes: YES,
             }));
         });
-        self.asking = Some(answer);
+        self.asking = Some((about, answer));
         Ok(None)
     }
 }

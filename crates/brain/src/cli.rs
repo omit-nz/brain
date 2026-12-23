@@ -2496,8 +2496,9 @@ fn status(
     lines.extend(aside_store_lines);
     // A store that cannot be read is named further down.
     lines.extend(share::last_failure(dirs).ok().flatten());
-    // Said once: what came of the last fence_loss window that gave no yes.
-    lines.extend(fence_loss::take_said(dirs).map(|said| format!("fence_loss: {said}")));
+    // Said until the person has seen it typed: what came of the last fence_loss request.
+    let seen = callers::person_typing(asking);
+    lines.extend(fence_loss::said(dirs, seen).map(|said| format!("fence_loss: {said}")));
     lines.extend(mark);
     for (reason, n) in &s.skipped {
         lines.push(format!("skipped, {reason}: {n}"));

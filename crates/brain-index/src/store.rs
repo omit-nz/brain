@@ -76,6 +76,9 @@ pub(crate) fn said_key(kind: &str, door: Door) -> String {
     format!("{}.said.{door}", notice_key(kind))
 }
 
+/// The `meta` key of what tells one raising of the `fence_loss` notice from the next.
+pub(crate) const FENCE_LOSS_ID: &str = "notice.fence_loss.id";
+
 /// Forgets that either door said the notice `kind`, so each says it again.
 pub(crate) fn unsay(conn: &Connection, kind: &str) -> rusqlite::Result<()> {
     conn.execute(

@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use super::Name;
-use crate::store::{FENCE_LOSS, Store, notice_key};
+use crate::store::{FENCE_LOSS, FENCE_LOSS_ID, Store, notice_key};
 
 /// A word this release does not know, so nothing is written or asked under it.
 #[derive(Debug, PartialEq, Eq)]
@@ -147,16 +147,42 @@ fn stands_declined(conn: &Connection, person: &str, scope: Scope) -> rusqlite::R
 /// The person's yes to the `fence_loss` notice: people may be recorded again, apart from those
 /// known to have said no. `false` when no loss waited for it. Past sessions stay as they are.
 pub fn acknowledge_loss(store: &Store) -> anyhow::Result<bool> {
+    acknowledge(store, None)
+}
+
+/// As `acknowledge_loss`, for the loss `loss_waiting` named `shown` and no other: `false`, and
+/// nothing changes, when another waits by now.
+pub fn acknowledge_loss_shown(store: &Store, shown: &str) -> anyhow::Result<bool> {
+    acknowledge(store, Some(shown))
+}
+
+fn acknowledge(store: &Store, shown: Option<&str>) -> anyhow::Result<bool> {
     crate::sessions::fenced(&store.data, &store.conn, |_| {
-        let waiting = lost(&store.conn)?;
+        let waiting = waiting(&store.conn)?;
+        if waiting.is_none() || shown.is_some_and(|shown| waiting.as_deref() != Some(shown)) {
+            return Ok(false);
+        }
         store.withdraw(FENCE_LOSS)?;
-        Ok(waiting)
+        store
+            .conn
+            .execute("DELETE FROM meta WHERE key = ?1", [FENCE_LOSS_ID])?;
+        Ok(true)
     })
 }
 
-/// Whether the `fence_loss` notice waits for the person's yes. It only reads.
-pub fn loss_waiting(store: &Store) -> anyhow::Result<bool> {
-    Ok(lost(&store.conn)?)
+/// The loss whose `fence_loss` notice waits for the person's yes, by its id: empty for one that a
+/// release without ids left. It only reads.
+pub fn loss_waiting(store: &Store) -> anyhow::Result<Option<String>> {
+    Ok(waiting(&store.conn)?)
+}
+
+fn waiting(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT COALESCE((SELECT value FROM meta WHERE key = ?2), '') FROM meta WHERE key = ?1",
+        [notice_key(FENCE_LOSS).as_str(), FENCE_LOSS_ID],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 /// Whether a lost record came back without all of who had said no, and the person has not yet
