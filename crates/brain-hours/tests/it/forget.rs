@@ -187,3 +187,18 @@ fn a_cut_of_no_time_waits_for_no_writer() {
     holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
     h.forget_keys(&["k".to_string()], 10, 10).unwrap();
 }
+
+/// The person puts 10:00 to 11:00 on a client, a delete takes 10:20 to 10:30, the person moves
+/// 10:00 to 11:00 out of the count, and a delete takes 10:25 to 10:35: the time after the second
+/// delete is the newer entry's, out, not the client's of the part the first delete left.
+#[test]
+fn a_delete_keeps_the_later_part_of_a_time_moved_again() {
+    let (_, h) = hours();
+    let at = |min: i64| monday() + min * MIN;
+    h.move_range(at(600), at(660), Some("a"), 1).unwrap();
+    forget(&h, at(620), at(630)).unwrap();
+    h.move_range(at(600), at(660), None, 2).unwrap();
+    forget(&h, at(625), at(635)).unwrap();
+    assert_eq!(minutes(&h, "a"), 0);
+    assert_eq!(h.day_totals(monday()).unwrap().active_minutes, 0);
+}

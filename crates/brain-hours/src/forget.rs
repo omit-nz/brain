@@ -147,17 +147,9 @@ impl Hours {
             let Some((start, end)) = self.open_part(conn, start.max(s), end.min(e))? else {
                 continue;
             };
-            let held = match s < start && e > end {
-                true => family(conn, &key)?,
-                false => Vec::new(),
-            };
-            // A row of its family over all the later part already, as a reading that rewrote a
-            // piece a cut had split leaves, holds it: it is not put in twice.
-            let covered = held
-                .iter()
-                .any(|(k, a, b)| *k != key && *a <= end && *b >= e);
-            if s < start && e > end && !covered {
+            if s < start && e > end {
                 // The later part takes the first name of its family no row holds.
+                let held = family(conn, &key)?;
                 let later = free(&key, |name| held.iter().any(|(k, ..)| k == name));
                 conn.execute(
                     "INSERT INTO hour_spans(key, start_ms, end_ms, client_id, project_id,
