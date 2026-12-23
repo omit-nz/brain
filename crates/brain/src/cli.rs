@@ -2780,7 +2780,8 @@ fn status(
     lines.extend(floors);
     lines.extend(connect::unpinned(dirs));
     lines.extend(aside_lines);
-    if s.notes == 0 {
+    // A caller's count leaves out what it may not read, so only the person's says it is empty.
+    if s.notes == 0 && asker.is_person() {
         lines.push("the index is empty; run `brain index`".into());
     }
     println!("{}", terminal(&lines.join("\n")));

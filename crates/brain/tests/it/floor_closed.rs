@@ -2505,7 +2505,11 @@ fn set_takes_no_id_from_a_floor_file_over_the_size_brain_reads() {
     floor_file(&suppliers, &text);
     set(&h, "suppliers");
     let now = fs::read_to_string(suppliers.join(".brain-floor.toml")).unwrap();
-    assert!(now.contains("commercial") && !now.contains("f1"), "{now}");
+    // Quoted whole: a new id is random and may hold those letters.
+    assert!(
+        now.contains("commercial") && !now.contains("\"f1\""),
+        "{now}"
+    );
 }
 
 #[test]
@@ -2521,4 +2525,128 @@ fn the_command_offered_for_a_folder_named_like_a_flag_runs() {
     let out = floored(&h, &["accept", "./-retainers"], "-retainers");
     assert!(out.status.success(), "{}", said(&out));
     assert_eq!(floors_said(&h, true), "");
+}
+
+/// The firm with a followed memory of its retainers work, its copy floored by the person.
+fn following(claude: &Claude) -> (Home, std::path::PathBuf) {
+    let fact = claude
+        .memory("-retainers-work", "- [fees](fees.md): fees\n")
+        .join("fees.md");
+    fs::write(
+        &fact,
+        "---\nname: fees\ndescription: the fees are monthly\ntype: project\n---\n",
+    )
+    .unwrap();
+    let h = firm();
+    let projects = fact.ancestors().nth(3).unwrap().to_str().unwrap();
+    let out = person(&h, &["memory", "follow", projects], "");
+    assert!(out.status.success(), "{}", said(&out));
+    set(&h, "working-memory/-retainers-work");
+    (h, fact)
+}
+
+#[test]
+fn status_counts_copies_behind_or_archived_to_the_person_alone() {
+    let claude = Claude::new();
+    let (h, fact) = following(&claude);
+    let counts = |out: Output| -> (Value, Value) {
+        let status: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (
+            status["behind_source"].clone(),
+            status["memories_archived"].clone(),
+        )
+    };
+    let args = ["status", "--json"];
+    fs::write(&fact, "the fees are weekly\n").unwrap();
+    assert_eq!(counts(person(&h, &args, "")), (json!(1), json!(0)));
+    assert_eq!(counts(piped(&h, &args)), (Value::Null, Value::Null));
+    assert!(said(&person(&h, &["status"], "")).contains("behind its source"));
+    assert!(!said(&piped(&h, &["status"])).contains("behind its source"));
+}
+
+#[test]
+fn how_the_last_window_failed_is_told_to_the_person_alone() {
+    let h = firm();
+    brain_index::store::Store::open(&h.home.path().join("data"))
+        .unwrap()
+        .set_meta("share.result", "failed: \"retainers\" is gone")
+        .unwrap();
+    for args in [&["share", "suppliers"][..], &["status"]] {
+        let below = said(&piped(&h, args));
+        assert!(
+            below.contains("the last window did not work;") && !below.contains("retainers"),
+            "{args:?}: {below}"
+        );
+        let all = said(&person(&h, args, ""));
+        assert!(all.contains("\"retainers\" is gone"), "{args:?}: {all}");
+    }
+}
+
+#[test]
+fn a_memory_pass_tells_only_the_person_what_it_did() {
+    let claude = Claude::new();
+    let (h, fact) = following(&claude);
+    // One is left, or the folder itself would be taken for lost.
+    fs::copy(&fact, fact.with_file_name("hours.md")).unwrap();
+    fs::remove_file(&fact).unwrap();
+    // A source is only taken for gone when two passes in a row find it so.
+    for _ in 0..2 {
+        let out = piped(&h, &["memory", "run"]);
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(
+            said(&out),
+            "brain made a pass over your auto-memory; what it did is said only at your terminal\n"
+        );
+    }
+    let copy = "_archive/working-memory/-retainers-work/fees.md";
+    assert!(h.vault.path().join(copy).exists());
+    let all = said(&person(&h, &["memory", "run"], ""));
+    assert!(all.contains("copied"), "{all}");
+}
+
+#[test]
+fn an_index_with_no_note_for_the_caller_is_not_called_empty() {
+    let h = firm();
+    set_whole(&h);
+    let below = said(&piped(&h, &["status"]));
+    assert!(below.contains("0 notes"), "{below}");
+    assert!(!below.contains("the index is empty"), "{below}");
+    let new = Home::with_floors();
+    new.init();
+    new.run(&["index"]);
+    let all = said(&person(&new, &["status"], ""));
+    assert!(all.contains("the index is empty"), "{all}");
+}
+
+/// The vault's floors hold over a memory index in a folder its walk passes over, so a looser floor
+/// there is said to be held tighter, as for any folder.
+#[test]
+fn a_floor_on_a_memory_index_says_when_the_vault_holds_it_tighter() {
+    let h = firm();
+    for rel in ["retainers/.x/memory", "suppliers/.x/memory"] {
+        h.put(
+            &format!("{rel}/MEMORY.md"),
+            "- [wombat](wombat.md): the merger\n",
+        );
+    }
+    let root = h.vault.path().canonicalize().unwrap();
+    let held = root.join("retainers/.x/memory");
+    let free = root.join("suppliers/.x/memory");
+    configure(&h, &format!("[session]\nindexes = {}", json!([held, free])));
+    let (held, free) = (held.to_str().unwrap(), free.to_str().unwrap());
+    let loosened = |path: &str| said(&floored(&h, &["set", path, "--min-tier", "consumer"], path));
+    let told = loosened(held);
+    assert!(
+        told.contains("but commercial and above is in force"),
+        "{told}"
+    );
+    assert!(!told.contains("is now"), "{told}");
+    let told = said(&floored(&h, &["accept", held], held));
+    assert!(
+        told.contains("but commercial and above is in force"),
+        "{told}"
+    );
+    let told = loosened(free);
+    assert!(told.contains("is now consumer and above"), "{told}");
+    assert!(!told.contains("in force"), "{told}");
 }
