@@ -18,8 +18,9 @@ use crate::store::Store;
 /// The vault column of a record about a folder outside every vault.
 const OUTSIDE: &str = "";
 
+/// One key for a folder however its path is written, from the folder brain is run in too.
 fn key(folder: &Path) -> anyhow::Result<String> {
-    normalise(folder)
+    normalise(&std::path::absolute(folder)?)
         .with_context(|| format!("{}: brain cannot compare that path", folder.display()))
 }
 

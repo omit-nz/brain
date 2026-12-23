@@ -1599,6 +1599,129 @@ fn a_tightened_memory_floor_leaves_a_floor_file_changed_by_hand() {
     assert!(!found_below(&h, "quokkamemory", "-retainers-work"));
 }
 
+/// A floor file changed by hand is read as owner only until a pass sees it, and holds no copy for
+/// longer: a new memory waits until the folder is held as high as its memory for good.
+#[test]
+fn a_copy_folder_changed_by_hand_takes_no_memory_its_accepted_floor_would_let_out() {
+    let claude = Claude::new();
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    let h = indexing(&[&secret]);
+    let memory = secret.to_str().unwrap();
+    let set_to = |tier: &str| {
+        let out = floored(&h, &["set", memory, "--min-tier", tier], memory);
+        assert!(out.status.success(), "{}", said(&out));
+    };
+    set_to("consumer");
+    let id = connected(&h, brain_note::floor::Tier::Consumer);
+    let found = |word: &str| {
+        let out = piped(&h, &["--caller", &id, "search", word]);
+        said(&out).contains("working-memory/-retainers-work/")
+    };
+    follow(&h, &claude);
+    let given = copy_floor(&h, "-retainers-work").unwrap();
+    let folder = h.vault.path().join("working-memory/-retainers-work");
+    floor_file(&folder, &format!("{given}# mine\n"));
+    h.run(&["index"]);
+    assert!(found("quokkamemory"));
+    floor_file(&folder, &format!("{given}# mine, again\n"));
+    set_to("commercial");
+    fs::write(secret.join("plans.md"), "the numbat plan\n").unwrap();
+    let out = person(&h, &["memory", "run"], "");
+    assert!(out.status.success(), "{}", said(&out));
+    h.run(&["index"]);
+    assert!(!found("numbat"));
+    assert!(!copied(&h, "-retainers-work", "plans.md"));
+    // Put back as brain wrote it, it is tightened and takes the memory.
+    floor_file(&folder, &given);
+    let out = person(&h, &["memory", "run"], "");
+    assert!(copied(&h, "-retainers-work", "plans.md"), "{}", said(&out));
+    h.run(&["index"]);
+    assert!(!found("numbat"));
+}
+
+/// A floor the person accepted on a folder above holds a memory's copy as one on its own would.
+#[test]
+fn a_copy_under_a_floor_above_it_needs_none_of_its_own() {
+    let claude = Claude::new();
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    let h = indexing(&[&secret]);
+    set_whole(&h);
+    folder(&h, "working-memory/-retainers-work");
+    let copy = "working-memory/-retainers-work";
+    let out = floored(&h, &["set", copy, "--min-tier", "consumer"], copy);
+    assert!(out.status.success(), "{}", said(&out));
+    let before = copy_floor(&h, "-retainers-work");
+    set(&h, secret.to_str().unwrap());
+    let out = follow(&h, &claude);
+    assert!(copied(&h, "-retainers-work", "fees.md"), "{}", said(&out));
+    assert_eq!(copy_floor(&h, "-retainers-work"), before);
+    assert!(!found_below(&h, "quokkamemory", "-retainers-work"));
+}
+
+/// So does the memory of a renamed project keep the floor of its old copies, by a relative path too.
+#[cfg(unix)]
+#[test]
+fn an_import_by_a_relative_path_keeps_a_renamed_projects_floor() {
+    let claude = Claude::new();
+    memory_fact(&claude, "-retainers-old", "quokkamemory");
+    let h = firm();
+    let from = tempfile::tempdir().unwrap();
+    let projects = claude.projects();
+    learn(&h, from.path(), &claude);
+    set(&h, "working-memory/-retainers-old");
+    let (old, new) = (
+        projects.join("-retainers-old"),
+        projects.join("-retainers-new"),
+    );
+    fs::rename(&old, &new).unwrap();
+    std::os::unix::fs::symlink(&new, &old).unwrap();
+    let from = from.path().to_str().unwrap();
+    let args = ["import", "learning-loop", "--no-ll-config", "--from", from];
+    let mut c = h.brain();
+    c.env("BRAIN_TEST_TERMINAL", "1")
+        .args(args)
+        .args(["--memory", "projects"]);
+    let out = c.current_dir(projects.parent().unwrap()).output().unwrap();
+    assert!(copied(&h, "-retainers-new", "fees.md"), "{}", said(&out));
+    assert!(copy_floor(&h, "-retainers-new").is_some(), "{}", said(&out));
+}
+
+/// An import finds the floor of a memory by any path to it: one written from the folder brain is
+/// run in too, and with the floor's file gone.
+#[test]
+fn an_import_by_a_relative_path_lands_under_the_memorys_floor() {
+    for path in ["projects", "./projects", "projects/../projects"] {
+        let claude = Claude::new();
+        let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+        let h = indexing(&[&secret]);
+        set(&h, secret.to_str().unwrap());
+        fs::remove_file(secret.join(".brain-floor.toml")).unwrap();
+        let from = tempfile::tempdir().unwrap();
+        let args = [
+            "import",
+            "learning-loop",
+            "--no-ll-config",
+            "--from",
+            from.path().to_str().unwrap(),
+            "--memory",
+            path,
+        ];
+        let mut c = h.brain();
+        c.env("BRAIN_TEST_TERMINAL", "1").args(args);
+        let out = c.current_dir(claude.projects().parent().unwrap()).output();
+        let told = said(&out.unwrap());
+        assert!(copied(&h, "-retainers-work", "fees.md"), "{path}: {told}");
+        assert!(
+            copy_floor(&h, "-retainers-work").is_some(),
+            "{path}: {told}"
+        );
+        assert!(
+            !found_below(&h, "quokkamemory", "-retainers-work"),
+            "{path}"
+        );
+    }
+}
+
 /// A projects folder brain cannot list may hold a floored memory, so a tool is not let past it.
 /// One that is not there holds none. Root lists any folder, so it says nothing there.
 #[cfg(unix)]

@@ -43,6 +43,8 @@ pub fn left_out_by<'a>(
 /// The project under `from` whose memory `path` leads into, and what is left of the way there.
 pub(super) fn leads_into(from: &Path, path: &Path) -> Option<(String, PathBuf)> {
     let target = path.canonicalize().ok()?;
+    // Both as the disk has them, since `from` may be written from the folder brain is run in.
+    let from = from.canonicalize().ok()?;
     let mut parts = target.strip_prefix(from).ok()?.components();
     let project = parts.next()?.as_os_str().to_str()?.to_string();
     (parts.next()?.as_os_str() == "memory").then(|| (project, parts.as_path().to_path_buf()))
@@ -131,10 +133,22 @@ fn floors_of_memories(
         .collect()
 }
 
+/// The floor the person accepted over the vault folder `rel`, on it and on each folder above. It is
+/// the least a later pass leaves in force, where a floor file changed by hand reads as owner only
+/// until one sees it.
+fn accepted_over(index: &Index, rel: &str) -> anyhow::Result<Floor> {
+    Path::new(rel)
+        .ancestors()
+        .try_fold(Floor::open(), |floor, folder| {
+            let accepted = index.accepted_floor(&rel_key(folder))?;
+            Ok(strictest(&floor, &accepted.unwrap_or_default()))
+        })
+}
+
 /// Gives the vault folder `rel` the floor `wanted`, or tightens the one brain gave it before,
 /// unless it is held that high already.
 fn hold_one(index: &Index, vault: &Vault, rel: &str, wanted: Floor) -> anyhow::Result<()> {
-    if !no_lower(&index.floor_of(rel)?, &wanted) {
+    if !no_lower(&accepted_over(index, rel)?, &wanted) {
         let written = match floor_cmd::give(index, vault, rel, wanted.clone())? {
             None => floor_cmd::tighten(index, vault, rel, &wanted)?,
             given => given,
@@ -144,7 +158,7 @@ fn hold_one(index: &Index, vault: &Vault, rel: &str, wanted: Floor) -> anyhow::R
         }
     }
     anyhow::ensure!(
-        no_lower(&index.floor_of(rel)?, &wanted),
+        no_lower(&accepted_over(index, rel)?, &wanted),
         "{rel} holds a floor lower than its memory's; set it with `brain floor set {rel}`"
     );
     Ok(())
