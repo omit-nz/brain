@@ -1231,16 +1231,17 @@ fn the_daemons_own_update_restarts_the_tray() {
 }
 
 /// Nothing was replaced, by a release that fails its check or by one that is no newer, so the
-/// tray runs on as it is.
+/// tray runs on as it is. The one that is no newer is signed with the trusted key: only its
+/// version keeps it out.
 #[cfg(unix)]
 #[test]
 fn a_daemon_that_installs_nothing_leaves_the_tray() {
-    for version in ["9.9.9", "0.0.1"] {
+    for (version, signer) in [("9.9.9", 8), ("0.0.1", 7)] {
         let (h, exe) = installed_home();
-        let (dir, hex) = releases(8);
-        let target = brain::update::host_target().unwrap();
-        let archive = |v: &str| dir.path().join(format!("brain-{v}-{target}.tar.gz"));
-        std::fs::rename(archive("9.9.9"), archive(version)).unwrap();
+        let before_exe = std::fs::read(&exe).unwrap();
+        let (_, hex) = releases(7);
+        let dir = tempfile::tempdir().unwrap();
+        super::update::archive(dir.path(), version, &[super::update::key(signer)]);
         let (stub, before) = registered_tray(&h, &exe);
         let path = stub.path();
         let env = [(super::service::TOOL, path.as_path())];
@@ -1251,8 +1252,11 @@ fn a_daemon_that_installs_nothing_leaves_the_tray() {
             // The release is looked for after the first pass, so before the second.
             stderr_with(&h, "pass 1:");
             wake_pass(&h, 2);
+            let err = std::fs::read_to_string(h.home.path().join("daemon.err")).unwrap();
+            assert!(!err.contains("update failed"), "{err}");
         }
         drop(d);
+        assert!(std::fs::read(&exe).unwrap() == before_exe, "{version}");
         assert_eq!(stub.calls().len(), before, "{version}: {:?}", stub.calls());
     }
 }
