@@ -26,8 +26,9 @@ pub(crate) const TOOL: &str = if cfg!(target_os = "macos") {
     "BRAIN_SYSTEMCTL"
 };
 
-/// A stub in its own folder: appends each call's arguments as one line to `calls`, and answers
-/// `print` as loaded until a `bootout` with no `bootstrap` after it.
+/// A stub in its own folder: appends each call's arguments as one line to `calls`. It answers
+/// launchd's `print` as loaded until a `bootout` with no `bootstrap` after it, and systemd's
+/// `is-active` as active until a `disable` with no `restart` after it.
 pub(crate) struct Stub {
     dir: tempfile::TempDir,
 }
@@ -43,6 +44,11 @@ impl Stub {
                  bootout) : > '{out}' ;;\n\
                  bootstrap) rm -f '{out}' ;;\n\
                  print) [ ! -e '{out}' ] || exit 1; printf '\\tstate = running\\n' ;;\n\
+                 --user) case \"$2\" in\n\
+                 disable) : > '{out}' ;;\n\
+                 restart) rm -f '{out}' ;;\n\
+                 is-active) [ ! -e '{out}' ] || {{ echo inactive; exit 3; }} ;;\n\
+                 esac ;;\n\
                  esac\nexit 0\n",
                 calls = dir.path().join("calls").display(),
                 out = dir.path().join("booted-out").display()
@@ -768,6 +774,20 @@ fn setup_starts_the_daemon_on_a_new_brain_and_restarts_a_running_one() {
     assert!(out.contains("brain's daemon restarted"), "{out}");
 }
 
+/// A stopped daemon is asked after and nothing more.
+#[cfg(unix)]
+fn only_asked(calls: &[String]) {
+    let asked = if cfg!(target_os = "macos") {
+        "print "
+    } else {
+        "--user is-active "
+    };
+    assert!(
+        !calls.is_empty() && calls.iter().all(|c| c.starts_with(asked)),
+        "{calls:?}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn init_over_a_stopped_brain_starts_nothing() {
@@ -778,8 +798,7 @@ fn init_over_a_stopped_brain_starts_nothing() {
     installed(&s, &["stop"]);
     let before = s.stub.calls().len();
     let out = installed(&s, &init);
-    let calls = s.stub.calls().split_off(before);
-    assert!(calls.iter().all(|c| c.starts_with("print ")), "{calls:?}");
+    only_asked(&s.stub.calls().split_off(before));
     assert!(out.contains("brain's daemon is not running"), "{out}");
 }
 
@@ -792,7 +811,6 @@ fn setup_leaves_a_stopped_daemon_stopped() {
     installed(&s, &["stop"]);
     let before = s.stub.calls().len();
     let out = installed(&s, &["setup", "--auto"]);
-    let calls = s.stub.calls().split_off(before);
-    assert!(calls.iter().all(|c| c.starts_with("print ")), "{calls:?}");
+    only_asked(&s.stub.calls().split_off(before));
     assert!(out.contains("`brain start`"), "{out}");
 }

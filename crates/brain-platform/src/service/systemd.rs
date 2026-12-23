@@ -4,7 +4,6 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use super::{Item, Service};
-use crate::fs::remove;
 
 /// What precedes `BRAIN_HOME` in a unit.
 pub(super) const HOME_LINE: &str = "Environment=\"BRAIN_HOME=";
@@ -95,6 +94,11 @@ pub(super) fn reload(service: &Service) -> io::Result<()> {
     service.run(&["--user", "daemon-reload"])
 }
 
+/// Whether the unit starts at login.
+pub(super) fn enabled(service: &Service, item: Item) -> bool {
+    service.run(&["--user", "is-enabled", name(item)]).is_ok()
+}
+
 /// Unlinks and stops a unit that could not be loaded, while its file says where it is linked.
 pub(super) fn disable(service: &Service, item: Item) {
     let _ = service.run(&["--user", "disable", "--now", name(item)]);
@@ -107,6 +111,8 @@ pub(super) fn load(service: &Service, item: Item) -> io::Result<()> {
     service.run(&["--user", "restart", name(item)])
 }
 
+/// The file stays, as launchd's does: it says whose the login item is. Disabled, it starts at no
+/// login.
 pub(super) fn unload(service: &Service, item: Item) -> io::Result<()> {
     let disabled = service.run(&["--user", "disable", "--now", name(item)]);
     if disabled.is_err() {
@@ -117,7 +123,9 @@ pub(super) fn unload(service: &Service, item: Item) -> io::Result<()> {
         // that works shows there was something to stop.
         service.run(&["--user", "stop", name(item)])?;
     }
-    remove(&service.file(item))?;
+    // A daemon that had failed stays `failed` through a stop, which `restart` takes for one that
+    // is still wanted. Refused where there is nothing to reset.
+    let _ = service.run(&["--user", "reset-failed", name(item)]);
     service.run(&["--user", "daemon-reload"])
 }
 

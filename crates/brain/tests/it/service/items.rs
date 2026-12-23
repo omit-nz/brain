@@ -142,7 +142,7 @@ fn the_unit_carries_the_xdg_folders_brain_start_was_given() {
 }
 
 #[test]
-fn stop_removes_the_item_on_each_os() {
+fn stop_keeps_the_item_on_each_os() {
     let s = Setup::new(true);
     s.h.init();
     ok(&s.brain(&["start"]));
@@ -154,14 +154,30 @@ fn stop_removes_the_item_on_each_os() {
     #[cfg(target_os = "linux")]
     assert_eq!(
         calls,
-        ["--user disable --now brain.service", "--user daemon-reload"]
+        [
+            "--user disable --now brain.service",
+            "--user reset-failed brain.service",
+            "--user daemon-reload",
+        ]
     );
-    // launchd keeps a disabled agent's file; elsewhere the file is the item.
-    assert_eq!(
-        item_file(s.user.path(), Item::Daemon).exists(),
-        cfg!(target_os = "macos"),
-        "{calls:?}"
-    );
+    assert!(item_file(s.user.path(), Item::Daemon).exists(), "{calls:?}");
+}
+
+/// The item says whose it is, so it outlives a stop: another brain is still refused it.
+#[test]
+fn a_stopped_item_is_still_refused_to_another_brain() {
+    let s = Setup::new(true);
+    s.h.init();
+    register(&s, None, Item::Daemon);
+    let own = item_text(s.user.path(), Item::Daemon);
+    items(&s, None).stop(Item::Daemon).unwrap();
+    let before = s.stub.calls().len();
+    let out = s.brain(&["start"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("belongs to another brain"), "{said}");
+    assert_eq!(item_text(s.user.path(), Item::Daemon), own);
+    assert_eq!(s.stub.calls().len(), before, "{:?}", s.stub.calls());
 }
 
 #[test]
@@ -392,6 +408,7 @@ fn stop_after_the_unit_is_gone_stops_what_still_runs() {
         [
             "--user disable --now brain.service",
             "--user stop brain.service",
+            "--user reset-failed brain.service",
             "--user daemon-reload",
         ]
     );

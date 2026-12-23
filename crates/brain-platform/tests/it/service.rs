@@ -217,6 +217,38 @@ mod unix {
         }
     }
 
+    /// Stopped, an item is disabled with its file kept. A start that then fails must leave it
+    /// that way, or the next login starts what the person stopped.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_start_that_cannot_load_a_stopped_item_leaves_it_off() {
+        let stub = Stub::new("exit 0");
+        stub.start(Item::Daemon).unwrap();
+        stub.answers("case \"$2\" in is-enabled) exit 1 ;; restart) exit 5 ;; esac");
+        stub.calls();
+        stub.start(Item::Daemon).unwrap_err();
+        let calls = stub.calls();
+        let undone = ["--user disable --now brain.service", "--user daemon-reload"];
+        assert!(calls.ends_with(&undone.map(String::from)), "{calls:?}");
+        assert!(item_file(&stub, Item::Daemon).exists());
+    }
+
+    /// A stop leaves a unit that had failed as `failed`, which an update takes for a daemon
+    /// that is still wanted.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_daemon_stopped_after_it_failed_is_not_restarted() {
+        let stub = Stub::new("exit 0");
+        stub.start(Item::Daemon).unwrap();
+        stub.answers(
+            "case \"$2\" in\nreset-failed) : > reset ;;\nis-active) if [ -e reset ]; then echo inactive; else echo failed; fi; exit 3 ;;\nesac",
+        );
+        stub.items().stop(Item::Daemon).unwrap();
+        stub.calls();
+        assert!(!stub.items().restart_if_loaded(Item::Daemon).unwrap());
+        assert_eq!(stub.calls(), ["--user is-active brain.service"]);
+    }
+
     /// Taken for none, a failed load would disable and remove the item that was there.
     #[test]
     fn a_start_over_an_item_that_cannot_be_read_leaves_it() {

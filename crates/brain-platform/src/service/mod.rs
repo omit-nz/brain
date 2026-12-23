@@ -109,7 +109,8 @@ pub struct Service {
 
 impl Service {
     /// Writes the item and loads it, replacing any loaded before, and lets it start at every
-    /// login again. One that cannot be loaded leaves the item's file as it was.
+    /// login again. One that cannot be loaded leaves the item's file as it was, and on Linux a
+    /// stopped item stopped.
     pub fn start(&self, item: Item, exe: &Path, log: &Path) -> io::Result<()> {
         unsupported()?;
         self.check_owner(item)?;
@@ -129,6 +130,7 @@ impl Service {
             create_dir_private(&root)?;
         }
         let before = self.read(item)?;
+        let enabled = matches!(OS, Os::Systemd) && before.is_some() && systemd::enabled(self, item);
         write_atomic(&root, &rel, &bytes, Privacy::Normal)?;
         let loaded = match OS {
             Os::Launchd => launchd::load(self, item),
@@ -136,23 +138,21 @@ impl Service {
         };
         if loaded.is_err() {
             // The load's failure is the one to say, so what undoing meets is not.
-            let _ = self.put_back(item, before.as_deref());
+            let _ = self.put_back(item, before.as_deref(), enabled);
         }
         loaded
     }
 
     /// Undoes what a `start` that could not load wrote. Left, a new file would read as an
-    /// installed item.
-    fn put_back(&self, item: Item, before: Option<&[u8]>) -> io::Result<()> {
+    /// installed item. A unit that did not start at login before must not after.
+    fn put_back(&self, item: Item, before: Option<&[u8]>, enabled: bool) -> io::Result<()> {
         let (root, rel) = self.place(item);
+        if matches!(OS, Os::Systemd) && !enabled {
+            systemd::disable(self, item);
+        }
         match before {
             Some(before) => write_atomic(&root, &rel, before, Privacy::Normal)?,
-            None => {
-                if let Os::Systemd = OS {
-                    systemd::disable(self, item);
-                }
-                remove(&root.join(rel))?;
-            }
+            None => remove(&root.join(rel))?,
         }
         match OS {
             Os::Launchd => Ok(()),
@@ -160,7 +160,7 @@ impl Service {
         }
     }
 
-    /// Stops the item and keeps it from starting at the next login.
+    /// Stops the item and keeps it from starting at the next login. Its file stays.
     pub fn stop(&self, item: Item) -> io::Result<()> {
         unsupported()?;
         self.check_owner(item)?;
