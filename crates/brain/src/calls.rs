@@ -183,10 +183,22 @@ pub fn last(dirs: &Dirs, n: usize, reader: &Asker) -> anyhow::Result<Vec<Value>>
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let store = Store::open(&path)?;
+    listed(dirs, &path, &Index::open(&dirs.data)?, n, reader)
+}
+
+/// `last`, from the traces at `path` and the notes `index` holds.
+fn listed(
+    dirs: &Dirs,
+    path: &Path,
+    index: &Index,
+    n: usize,
+    reader: &Asker,
+) -> anyhow::Result<Vec<Value>> {
+    // What is under a floor the reader does not meet is as gone to it as what is not there.
+    reader.apply(index)?;
+    let store = Store::open(path)?;
     let archive = Archive::load(dirs)?;
-    let index = Index::open_as_owner(&dirs.data)?;
-    // Archived: set aside by brain and held by no note now.
+    // Archived: set aside by brain and held by no note the reader may read now.
     let archived = |id: &str| -> anyhow::Result<bool> {
         Ok(match uuid::Uuid::parse_str(id) {
             Ok(uuid) if archive.names(id) => index.path_of(&uuid)?.is_none(),
@@ -241,7 +253,75 @@ pub fn last(dirs: &Dirs, n: usize, reader: &Asker) -> anyhow::Result<Vec<Value>>
 
 #[cfg(test)]
 mod tests {
-    use super::Records;
+    use brain_note::Vault;
+    use brain_platform::clock::{Clock, SystemClock};
+    use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
+
+    use super::*;
+
+    /// A note set aside once, back since and now under a floor, is told from one still set aside
+    /// by the person alone: to a tool below the floor both are gone.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_note_under_a_floor_is_listed_to_a_caller_below_as_one_that_is_gone() {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(&home.path().join("home"));
+        create_dir_private(&dirs.data).unwrap();
+        let root = home.path().join("vault");
+        create_dir_private(&root).unwrap();
+        let put = |rel: &str, text: &str| {
+            write_atomic(&root, Path::new(rel), text.as_bytes(), Privacy::Normal).unwrap();
+        };
+        let (floored, gone) = (
+            "0195f2e0-0000-7000-8000-000000000001",
+            "0195f2e0-0000-7000-8000-000000000002",
+        );
+        put(
+            "retainers/fees.md",
+            &format!("---\nid: {floored}\n---\nPaid monthly.\n"),
+        );
+        put(
+            "retainers/.brain-floor.toml",
+            "id = \"f1\"\nmin_tier = \"commercial\"\n",
+        );
+        let vault = Vault::open(&root).unwrap();
+        let now = SystemClock.now();
+        crate::daemon::writer_index(&dirs, &vault, now)
+            .unwrap()
+            .reindex(&vault, now)
+            .unwrap();
+        let aside = [floored, gone].map(|id| {
+            json!({ "key": format!("memory/desk/{id}.md"), "path": format!("_archive/{id}.md"),
+                    "id": id, "src_hash": "a", "dst_hash": "a", "was": "", "from": home.path(),
+                    "vault": root })
+        });
+        write_atomic(
+            &dirs.data,
+            Path::new("follow-archive.json"),
+            json!(aside).to_string().as_bytes(),
+            Privacy::Private,
+        )
+        .unwrap();
+        let request = json!({ "door": "other", "args": {}, "by": { "tier": "unknown" } });
+        let sources = [format!("note:{floored}"), format!("note:{gone}")];
+        let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
+        let mut call = Call::new(Kind::Tool, "search_my_brain", &request);
+        call.sources = &sources;
+        let mut run = brain_reflex::record(&dirs.data, RUN);
+        run.call(call, || {
+            Ok(Reply::new(json!({ "bytes": 1, "error": false })))
+        })
+        .unwrap();
+        run.finish().unwrap();
+
+        let archived = |reader: &Asker| {
+            let index = Index::open(&dirs.data).unwrap().with_floors(true).unwrap();
+            let calls = listed(&dirs, &dirs.data.join(TRACES), &index, 1, reader).unwrap();
+            calls[0]["archived"].clone()
+        };
+        assert_eq!(archived(&Asker::Person), json!([gone]));
+        assert_eq!(archived(&Asker::Unknown), json!([floored, gone]));
+    }
 
     #[test]
     fn a_record_that_panics_leaves_the_writer_for_the_next() {
