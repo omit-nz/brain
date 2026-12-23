@@ -170,7 +170,7 @@ check_extension() {
 }
 
 # Whether brain's index is built and can be used: an index brain cannot use is said in an
-# "index" key, with search_indexes_built perhaps still true.
+# "index" key, with search_indexes_built perhaps still true. Its words are read by said_in.
 index_ready() {
   [ "$(field search_indexes_built)" = true ] && [ -z "$(field index)" ]
 }
@@ -180,18 +180,19 @@ field() {
   printf '%s\n' "$status_json" | sed -n "s/^  \"$1\": //p" | sed 's/,$//; s/^"//; s/"$//'
 }
 
-# The notices in `brain status --json`, one a line. brain gives most in one answer only, so every
-# poll is read, and some, as the fence that lost notes, in every answer until the person answers
-# them, so each line is printed once. Read as JSON, with every control character made a space.
-notices_of() {
-  case "$1" in *'"notices": []'*) return 0 ;; *'"notices": ['*) ;; *) return 0 ;; esac
+# What key $1 of the `brain status --json` in $2 says, one a line: each of its notices, or why
+# its index cannot be used. Read as JSON, with every control character made a space. brain gives
+# most notices in one answer only, so every poll is read, and some, as the fence that lost notes,
+# in every answer until the person answers them, so each line is printed once.
+said_in() {
+  case "$2" in *"\"$1\": []"*) return 0 ;; *"\"$1\": "*) ;; *) return 0 ;; esac
   local js='function run(argv) {
-    var notices = JSON.parse(argv[0]).notices || [];
-    return notices.map(function (n) {
+    var said = JSON.parse(argv[1])[argv[0]];
+    return [].concat(said == null ? [] : said).map(function (n) {
       return String(n).replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
     }).filter(function (n) { return n !== ""; }).join("\n");
   }'
-  osascript -l JavaScript -e "$js" -- "$1" 2>/dev/null </dev/null || true
+  osascript -l JavaScript -e "$js" -- "$1" "$2" 2>/dev/null </dev/null || true
 }
 
 main() {
@@ -230,14 +231,14 @@ main() {
   # included, is left.
   set_up=
   if [ -e "$config" ] || [ -L "$config" ]; then
-    local named_in
+    local named_in folder
     named_in=$(configured "$config" 2>/dev/null || true)
     [ -n "$named_in" ] ||
       stop "brain is already set up on this Mac, but its config at $config could not be read, so setup stopped without changing it."
     # Trailing slashes aside, so ~/brain/ is ~/brain; the folder test then holds for whichever
     # spelling is the same place, ~/Brain on a Mac's disk too.
-    named_in=${named_in%"${named_in##*[!/]}"}
-    same_folder "$named_in" "$vault" ||
+    folder=${named_in%"${named_in##*[!/]}"}
+    same_folder "$folder" "$vault" ||
       stop "brain is already set up on this Mac with its notes at $named_in, so setup stopped without changing it."
     [ -d "$vault" ] ||
       stop "brain is already set up on this Mac with its notes at $vault, but there is no folder there now, so setup stopped without changing anything; put that folder back, then $again."
@@ -345,7 +346,7 @@ main() {
   local tries=0 notices='' new
   while :; do
     status_json=$(brain status --json 2>/dev/null </dev/null || true)
-    new=$(notices_of "$status_json")
+    new=$(said_in notices "$status_json")
     [ -z "$new" ] || notices="$notices$new
 "
     [ "$(field daemon)" = true ] && index_ready && break
@@ -363,9 +364,7 @@ main() {
     say "$line"
     case "$line" in FAIL*) failed=1 ;; esac
   done
-  # Why the index cannot be used, as brain said it, with no control character.
-  [ -z "$(field index)" ] ||
-    say "brain says of its index: $(field index | LC_ALL=C tr -d '\000-\037\177')"
+  [ -z "$(field index)" ] || say "brain says of its index: $(said_in index "$status_json")"
   # Each once, in the order first seen.
   [ -z "$notices" ] || printf '%s' "$notices" | awk '!seen[$0]++'
   if [ "$(field daemon)" != true ] || [ "$started" != 1 ]; then
