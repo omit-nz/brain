@@ -437,6 +437,27 @@ fn show_reads_one_moment() {
 }
 
 #[test]
+fn a_failed_show_leaves_no_transaction_open() {
+    let mut g = graph();
+    g.plant("menu", "queued");
+    g.plant("opening", "queued");
+    g.edge("menu", "serves", "opening");
+    let conn = g.conn();
+    conn.create_scalar_function("fails", 0, FunctionFlags::SQLITE_UTF8, |_| {
+        Err::<i64, _>(rusqlite::Error::UserFunctionError("no edges today".into()))
+    })
+    .unwrap();
+    // Stands in front of the table for this connection alone.
+    conn.execute_batch(
+        "CREATE TEMP VIEW work_edges AS SELECT * FROM main.work_edges WHERE fails() = 1",
+    )
+    .unwrap();
+    let err = show(conn, "menu", NOW).unwrap_err();
+    assert!(err.to_string().contains("no edges today"), "{err:#}");
+    assert!(conn.is_autocommit());
+}
+
+#[test]
 fn show_reads_inside_a_callers_transaction() {
     let mut g = graph();
     g.plant("n", "queued");

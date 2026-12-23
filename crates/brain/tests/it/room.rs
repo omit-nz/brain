@@ -1705,6 +1705,36 @@ fn addressee_copies_carry_supersedes() {
     assert!(copy.contains(&format!("\nsupersedes: {a}\n")), "{copy}");
 }
 
+/// The copy supersedes what its original does and is minted later, so it would win the mark if
+/// search held it.
+#[test]
+fn search_marks_the_replaced_post_with_the_original_not_its_copy() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    let bo = ["--room", "lane-bo", "--as", "bo"];
+    let a = post_id(&h, ASKED, &[&bo[..], &["the first almanac"]].concat());
+    let b = post_id(
+        &h,
+        ASKED,
+        &[&bo[..], &["For ana: the second plan", "--replaces", &a]].concat(),
+    );
+    holding(&h, "lane-ana", &format!("copy_of: {b}"));
+    let path = in_room(&h, "lane-bo")
+        .into_iter()
+        .map(|f| format!("rooms/lane-bo/{f}"))
+        .find(|p| read(&h, p).contains(&format!("\nid: {b}\n")))
+        .unwrap();
+    h.run(&["index"]);
+    let found = h.json(&["search", "--json", "--rooms", "first almanac"]);
+    let old = found["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["path"].as_str().unwrap().contains("almanac"))
+        .unwrap_or_else(|| panic!("{found}"));
+    assert_eq!(old["overtaken_by"], path.as_str(), "{found}");
+}
+
 /// The copy keeps its own id, so the replacement names the original alone.
 #[test]
 fn replacing_a_post_that_has_a_copy_still_marks_the_original() {

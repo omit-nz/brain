@@ -497,6 +497,24 @@ fn undo_is_refused_when_a_later_batch_touched_the_record() {
 }
 
 #[test]
+fn a_refused_write_says_what_stands() {
+    let (_dir, _, mut conn) = fresh();
+    conn.execute("INSERT INTO fixture_records VALUES ('a', 3, 'now')", [])
+        .unwrap();
+    let stale = write(&mut conn, vec![set("a", 2, "old", "mine")]).unwrap_err();
+    assert_eq!(
+        stale.to_string(),
+        "a has changed since; it is now at version 3: now"
+    );
+    let gone = write(&mut conn, vec![set("gone", 1, "x", "y")]).unwrap_err();
+    assert_eq!(gone.to_string(), "there is no record gone");
+    let first = write(&mut conn, vec![create("b", "two")]).unwrap();
+    write(&mut conn, vec![set("b", 1, "two", "dos")]).unwrap();
+    let blocked = undo(&mut conn, &first, Writer::Person).unwrap_err();
+    assert_eq!(blocked.to_string(), "a later batch changed b");
+}
+
+#[test]
 fn a_later_batch_on_another_kinds_record_of_the_same_id_does_not_refuse_undo() {
     let (_dir, _, mut conn) = fresh();
     let batch = write(&mut conn, vec![create("a", "one")]).unwrap();
