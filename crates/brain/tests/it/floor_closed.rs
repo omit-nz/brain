@@ -593,3 +593,17 @@ fn a_memory_pass_tells_only_the_person_what_it_did() {
     let all = said(&person(&h, &["memory", "run"], ""));
     assert!(all.contains("copied"), "{all}");
 }
+
+#[test]
+fn an_index_with_no_note_for_the_caller_is_not_called_empty() {
+    let h = firm();
+    set_whole(&h);
+    let below = said(&piped(&h, &["status"]));
+    assert!(below.contains("0 notes"), "{below}");
+    assert!(!below.contains("the index is empty"), "{below}");
+    let new = Home::with_floors();
+    new.init();
+    new.run(&["index"]);
+    let all = said(&person(&new, &["status"], ""));
+    assert!(all.contains("the index is empty"), "{all}");
+}
