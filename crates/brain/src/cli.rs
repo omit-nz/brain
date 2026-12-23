@@ -165,8 +165,8 @@ enum Command {
         #[command(subcommand)]
         action: Option<ClientsAction>,
     },
-    /// Reach your brain from a web chat app such as claude.ai, through a tunnel you own, while
-    /// your notes stay here: on, off, or whether it is on.
+    /// For a web chat app such as claude.ai, through a tunnel you own: on, off, or whether it is
+    /// on. Not usable yet: no app can sign in or search.
     Remote {
         #[command(subcommand)]
         action: Option<RemoteAction>,
@@ -540,7 +540,7 @@ enum HoursAction {
 
 #[derive(Subcommand)]
 enum RemoteAction {
-    /// Serve brain to web chat apps for as long as this runs.
+    /// Listen for your tunnel for as long as this runs.
     On {
         /// The public https address your own tunnel serves (host name only, port 443).
         #[arg(long, conflicts_with = "tailscale")]

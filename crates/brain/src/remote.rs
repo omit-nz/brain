@@ -110,6 +110,10 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     let port = listener.local_addr()?.port();
     let mut funnel = tailscale.map(|ts| ts.start(port)).transpose()?;
     println!("brain is reachable at {}", app.resource);
+    println!(
+        "It listens on http://{}, where your tunnel forwards.",
+        listener.local_addr()?
+    );
     println!("Stop with Ctrl-C or brain remote off.");
     let _ = std::io::stdout().flush();
     let served = runtime.block_on(serve(listener, app, &dirs.data, stop, funnel.as_mut()));
@@ -417,8 +421,7 @@ impl App {
         let named = req
             .headers()
             .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .or_else(|| req.uri().authority().map(|a| a.as_str()));
+            .and_then(|h| h.to_str().ok());
         named.is_some_and(|h| {
             let name = host_name(h);
             self.hosts.iter().any(|a| a.eq_ignore_ascii_case(name))
