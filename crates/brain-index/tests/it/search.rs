@@ -604,18 +604,44 @@ fn a_close_note_lists_what_overtakes_it_above_it() {
 #[test]
 fn only_the_three_closest_are_named() {
     let (f, mut idx) = orchard();
-    for n in 1..5 {
-        f.put(
-            &format!("block{n}.md"),
-            &format!("# Orchard pruning\n\nPrune block {n} of the apple trees in July.\n"),
-        );
+    f.put(
+        "ladder.md",
+        "# Orchard ladder\n\nThe orchard ladder needs a new rung before apple picking.\n",
+    );
+    f.pass(&mut idx);
+    let near = judged(&idx, BARELY).near;
+    let ladder = near.iter().find(|h| h.path == "ladder.md");
+    let left_out = ladder.expect("ladder.md is close").score;
+    assert!(
+        left_out >= NEAR_FLOOR + 2.0,
+        "ladder.md score {left_out:.2}"
+    );
+    for (path, text) in [
+        (
+            "block3.md",
+            "# Orchard pruning\n\nPrune block 3 of the apple trees in July.\n",
+        ),
+        (
+            "block4.md",
+            "# Orchard pruning\n\nPrune block 4 of the apple trees in July.\n",
+        ),
+        (
+            "spraying.md",
+            "# Orchard spraying\n\nSpray the apple trees in the orchard in spring.\n",
+        ),
+    ] {
+        f.put(path, text);
     }
     f.pass(&mut idx);
     let near = judged(&idx, BARELY).near;
-    assert_eq!(near.len(), 3);
-    // Clear of the near floor, so the two left out, much the same text, are cut by the count.
+    let scores: Vec<(&str, f64)> = near.iter().map(|h| (h.path.as_str(), h.score)).collect();
+    assert_eq!(near.len(), 3, "{scores:?}");
+    // Each named note scores well above ladder.md, itself close enough to be named.
     for hit in &near {
-        assert!(hit.score >= NEAR_FLOOR + 2.0, "{hit:?}");
+        assert!(
+            hit.score >= left_out + 1.0,
+            "ladder.md score {left_out:.2}, named {scores:?}"
+        );
     }
 }
 
