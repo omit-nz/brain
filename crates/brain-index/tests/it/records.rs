@@ -21,6 +21,8 @@ const NOW: i64 = 1_790_000_000_000;
 struct Records {
     refuse_apply_of: Option<&'static str>,
     refuse_check: bool,
+    /// The kind and record `invert` answers with, in place of the change's own.
+    invert_to: Option<(&'static str, &'static str)>,
     /// Where `handles` meets another thread, then gives it time to write.
     meet: Option<Arc<Barrier>>,
     applied: Vec<(Batch, Change)>,
@@ -35,7 +37,13 @@ impl Applier for Records {
         record_kind == "fixture"
     }
 
-    fn current(&self, tx: &Transaction, record: &str) -> Result<Option<RecordState>, WriteError> {
+    fn current(
+        &self,
+        tx: &Transaction,
+        record_kind: &str,
+        record: &str,
+    ) -> Result<Option<RecordState>, WriteError> {
+        assert_eq!(record_kind, "fixture");
         Ok(tx
             .query_row(
                 "SELECT version, body FROM fixture_records WHERE id = ?1",
@@ -93,7 +101,13 @@ impl Applier for Records {
     }
 
     fn invert(&self, change: &Change) -> Change {
+        let (record_kind, record) = match self.invert_to {
+            Some((kind, record)) => (kind.into(), record.into()),
+            None => (change.record_kind.clone(), change.record.clone()),
+        };
         Change {
+            record_kind,
+            record,
             verb: format!("un{}", change.verb),
             before: change.after.clone(),
             after: change.before.clone(),
@@ -340,7 +354,7 @@ fn two_connections_racing_one_record_give_one_winner() {
                     |tx| {
                         // Long enough that a write which did not hold the lock while it read
                         // would read beside the other.
-                        Records::default().current(tx, "a")?;
+                        Records::default().current(tx, "fixture", "a")?;
                         thread::sleep(Duration::from_millis(100));
                         Ok(vec![set("a", 1, "one", body)])
                     },
@@ -617,6 +631,18 @@ fn an_agent_with_no_session_undoes_nothing() {
 }
 
 #[test]
+fn a_bridge_with_no_name_undoes_nothing() {
+    let (_dir, _, mut conn) = fresh();
+    let bridge = |name: &str| Writer::Bridge(name.into());
+    let unnamed = write_as(&mut conn, bridge(""), vec![create("a", "one")]).unwrap();
+    refused(undo(&mut conn, &unnamed, bridge("")));
+    assert_eq!(held(&conn, "a"), Some((1, "one".into())));
+    let named = write_as(&mut conn, bridge("forms"), vec![create("b", "two")]).unwrap();
+    undo(&mut conn, &named, bridge("forms")).unwrap();
+    assert_eq!(held(&conn, "b"), None);
+}
+
+#[test]
 fn person_may_undo_any_batch() {
     let (_dir, _, mut conn) = fresh();
     for (i, writer) in [
@@ -691,4 +717,179 @@ fn apply_is_told_its_batch_and_the_batch_undone() {
     assert_eq!((&second.id, &second.undoes), (&undone, &Some(made.clone())));
     // The door names the version an inverse is made against.
     assert_eq!(inverse.expect_version, Some(1));
+}
+
+#[test]
+fn undo_of_a_batch_with_no_changes_is_refused() {
+    let (_dir, _, mut conn) = fresh();
+    conn.execute(
+        "INSERT INTO batches(id, seq, writer_kind, writer, at, label)
+         VALUES ('empty', 1, 'person', '', 0, 'x')",
+        [],
+    )
+    .unwrap();
+    let why = refused(undo(&mut conn, &BatchId("empty".into()), Writer::Person));
+    assert_eq!(why, "batch empty has no changes to undo");
+    assert_eq!(count(&conn, "batches"), 1);
+}
+
+#[test]
+fn an_inverse_of_another_record_or_kind_is_refused() {
+    let (_dir, _, mut conn) = fresh();
+    write(&mut conn, vec![create("b", "two")]).unwrap();
+    let batch = write(&mut conn, vec![create("a", "one")]).unwrap();
+    for elsewhere in [("fixture", "b"), ("other", "a")] {
+        let mut applier = Records {
+            invert_to: Some(elsewhere),
+            ..Records::default()
+        };
+        let result = records::undo(&mut conn, &mut applier, NOW, &batch, Writer::Person);
+        let why = refused(result);
+        assert!(why.contains("the inverse of a change to a"), "{why}");
+        assert!(applier.applied.is_empty(), "{elsewhere:?}");
+    }
+    assert_eq!(count(&conn, "batches"), 2);
+    assert_eq!(count(&conn, "fixture_records"), 2);
+}
+
+/// Only a write past the door can leave a record so.
+#[test]
+fn undo_is_refused_when_the_record_is_not_there_or_gone_as_its_change_left_it() {
+    let (_dir, _, mut conn) = fresh();
+    let made = write(&mut conn, vec![create("a", "one")]).unwrap();
+    conn.execute("DELETE FROM fixture_records", []).unwrap();
+    let why = refused(undo(&mut conn, &made, Writer::Person));
+    assert_eq!(why, format!("a is gone, which batch {} left there", made.0));
+    assert_eq!(held(&conn, "a"), None);
+
+    write(&mut conn, vec![create("b", "two")]).unwrap();
+    let remove = Change {
+        after: None,
+        ..set("b", 1, "two", "")
+    };
+    let removed = write(&mut conn, vec![remove]).unwrap();
+    conn.execute("INSERT INTO fixture_records VALUES ('b', 7, 'new')", [])
+        .unwrap();
+    let why = refused(undo(&mut conn, &removed, Writer::Person));
+    assert_eq!(
+        why,
+        format!("b is there, which batch {} removed", removed.0)
+    );
+    assert_eq!(held(&conn, "b"), Some((7, "new".into())));
+    assert_eq!(count(&conn, "batches"), 3);
+
+    // Left as the batch left it, the removal is taken back.
+    conn.execute("DELETE FROM fixture_records", []).unwrap();
+    undo(&mut conn, &removed, Writer::Person).unwrap();
+    assert_eq!(held(&conn, "b"), Some((1, "two".into())));
+}
+
+fn undo_row(conn: &Connection, id: &str, seq: i64, undoes: &str) -> Option<i32> {
+    let done = conn.execute(
+        "INSERT INTO batches(id, seq, writer_kind, writer, at, label, undoes)
+         VALUES (?1, ?2, 'person', '', 0, 'undo', ?3)",
+        params![id, seq, undoes],
+    );
+    match done {
+        Err(rusqlite::Error::SqliteFailure(e, _)) => Some(e.extended_code),
+        done => {
+            done.unwrap();
+            None
+        }
+    }
+}
+
+#[test]
+fn two_batches_that_undo_one_are_refused_by_the_database() {
+    let (_dir, _, mut conn) = fresh();
+    let first = write(&mut conn, vec![create("a", "one")]).unwrap();
+    let second = write(&mut conn, vec![create("b", "two")]).unwrap();
+    assert_eq!(undo_row(&conn, "u1", 3, &first.0), None);
+    assert_eq!(
+        undo_row(&conn, "u2", 4, &first.0),
+        Some(rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE)
+    );
+    assert_eq!(undo_row(&conn, "u2", 4, &second.0), None);
+}
+
+#[test]
+fn a_batch_that_undoes_itself_is_refused_by_the_database() {
+    let (_dir, _, conn) = fresh();
+    assert_eq!(
+        undo_row(&conn, "u", 1, "u"),
+        Some(rusqlite::ffi::SQLITE_CONSTRAINT_CHECK)
+    );
+}
+
+/// Two kinds that may share an id, each record kept under both.
+struct TwoKinds(Records);
+
+impl TwoKinds {
+    fn keyed(change: &Change) -> Change {
+        Change {
+            record: format!("{}/{}", change.record_kind, change.record),
+            ..change.clone()
+        }
+    }
+}
+
+impl Applier for TwoKinds {
+    fn handles(&self, record_kind: &str) -> bool {
+        ["cup", "plate"].contains(&record_kind)
+    }
+
+    fn current(
+        &self,
+        tx: &Transaction,
+        record_kind: &str,
+        record: &str,
+    ) -> Result<Option<RecordState>, WriteError> {
+        self.0
+            .current(tx, "fixture", &format!("{record_kind}/{record}"))
+    }
+
+    fn apply(
+        &mut self,
+        tx: &Transaction,
+        batch: &Batch,
+        change: &Change,
+    ) -> Result<(), WriteError> {
+        self.0.apply(tx, batch, &TwoKinds::keyed(change))
+    }
+
+    fn check(&self, tx: &Transaction) -> Result<(), WriteError> {
+        self.0.check(tx)
+    }
+
+    fn invert(&self, change: &Change) -> Change {
+        self.0.invert(change)
+    }
+}
+
+#[test]
+fn records_of_two_kinds_with_one_id_are_kept_apart() {
+    let (_dir, _, mut conn) = fresh();
+    let mut applier = TwoKinds(Records::default());
+    let of = |kind: &str, change: Change| Change {
+        record_kind: kind.into(),
+        ..change
+    };
+    let mut write = |conn: &mut Connection, changes: Vec<Change>| {
+        records::write(conn, &mut applier, NOW, Writer::Person, "x", |_| {
+            Ok(changes)
+        })
+        .unwrap()
+    };
+    write(
+        &mut conn,
+        vec![
+            of("cup", create("a", "one")),
+            of("cup", set("a", 1, "one", "two")),
+        ],
+    );
+    let plate = write(&mut conn, vec![of("plate", create("a", "flat"))]);
+    assert_eq!(held(&conn, "plate/a"), Some((1, "flat".into())));
+    records::undo(&mut conn, &mut applier, NOW, &plate, Writer::Person).unwrap();
+    assert_eq!(held(&conn, "plate/a"), None);
+    assert_eq!(held(&conn, "cup/a"), Some((2, "two".into())));
 }

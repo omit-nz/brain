@@ -10,8 +10,13 @@ use uuid::Uuid;
 /// What reads and writes the tables of the record kinds it handles, inside the door's transaction.
 pub trait Applier {
     fn handles(&self, record_kind: &str) -> bool;
-    /// The record as it is now, or none when there is no such record.
-    fn current(&self, tx: &Transaction, record: &str) -> Result<Option<RecordState>, WriteError>;
+    /// The record as it is now, or none when there is no such record. Two kinds may share an id.
+    fn current(
+        &self,
+        tx: &Transaction,
+        record_kind: &str,
+        record: &str,
+    ) -> Result<Option<RecordState>, WriteError>;
     /// Makes `change`. A record it keeps is left one version higher, by an inverse too: a version
     /// is never restored. It raises the version of no record but `change.record`: each record a
     /// write raises needs a change of its own, or the log and an undo would miss it.
@@ -19,8 +24,8 @@ pub trait Applier {
     -> Result<(), WriteError>;
     /// Refuses what the batch as a whole may not leave behind; asked once, after its last change.
     fn check(&self, tx: &Transaction) -> Result<(), WriteError>;
-    /// The change that takes `change` back; of a create, one that removes the record. `change` is
-    /// as the log holds it, with no `expect_version`, and the door sets the inverse's.
+    /// The change that takes `change` back, to the same record; of a create, one that removes it.
+    /// `change` is as the log holds it, with no `expect_version`, and the door sets the inverse's.
     fn invert(&self, change: &Change) -> Change;
 }
 
@@ -40,7 +45,7 @@ pub enum Writer {
     Person,
     /// An agent by its session id; one with none may undo nothing.
     Agent(Option<String>),
-    /// A bridge by its name.
+    /// A bridge by its name; one with none may undo nothing.
     Bridge(String),
     Import,
     Daemon,
@@ -147,7 +152,7 @@ pub fn write(
     refuse_unhandled(applier, &changes)?;
     let batch = open_batch(&tx, now_ms, &writer, label, None)?;
     for change in &changes {
-        let current = applier.current(&tx, &change.record)?;
+        let current = applier.current(&tx, &change.record_kind, &change.record)?;
         if current.as_ref().map(|c| c.version) != change.expect_version {
             return Err(WriteError::Stale {
                 record: change.record.clone(),
@@ -181,7 +186,7 @@ pub fn undo(
         .ok_or_else(|| WriteError::Refused(format!("there is no batch {}", batch.0)))?;
     let may = match by.columns() {
         ("person", _) => true,
-        ("agent", "") => false,
+        ("agent" | "bridge", "") => false,
         own => own == (kind.as_str(), name.as_str()),
     };
     if !may {
@@ -197,6 +202,12 @@ pub fn undo(
         )));
     }
     let changes = changes_of(&tx, batch)?;
+    if changes.is_empty() {
+        return Err(WriteError::Refused(format!(
+            "batch {} has no changes to undo",
+            batch.0
+        )));
+    }
     refuse_unhandled(applier, &changes)?;
     let touched: Option<String> = tx
         .query_row(
@@ -215,9 +226,29 @@ pub fn undo(
     }
     let undoing = open_batch(&tx, now_ms, &by, "undo", Some(batch))?;
     for change in changes.iter().rev() {
+        // No later batch touched the record, so unless something wrote past the door it stands
+        // where this one left it.
+        let current = applier.current(&tx, &change.record_kind, &change.record)?;
+        let stands = match (&current, &change.after) {
+            (None, Some(_)) => Some(("gone", "left there")),
+            (Some(_), None) => Some(("there", "removed")),
+            _ => None,
+        };
+        if let Some((is, was)) = stands {
+            return Err(WriteError::Refused(format!(
+                "{} is {is}, which batch {} {was}",
+                change.record, batch.0
+            )));
+        }
         let mut inverse = applier.invert(change);
-        // No later batch touched the record, so where it stands is where this one left it.
-        inverse.expect_version = applier.current(&tx, &inverse.record)?.map(|c| c.version);
+        // Its kind is then one the applier handles, as the change's is.
+        if (&inverse.record_kind, &inverse.record) != (&change.record_kind, &change.record) {
+            return Err(WriteError::Refused(format!(
+                "the inverse of a change to {} is to another record, {} {}",
+                change.record, inverse.record_kind, inverse.record
+            )));
+        }
+        inverse.expect_version = current.map(|c| c.version);
         apply(&tx, applier, &undoing, &inverse)?;
     }
     applier.check(&tx)?;

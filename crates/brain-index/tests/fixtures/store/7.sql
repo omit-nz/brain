@@ -183,8 +183,9 @@ CREATE TABLE batches (
     writer TEXT NOT NULL,
     at INTEGER NOT NULL,
     label TEXT NOT NULL,
+    -- Nothing writes it yet.
     request TEXT,
-    undoes TEXT REFERENCES batches(id)
+    undoes TEXT REFERENCES batches(id) CHECK (undoes <> id)
 );
 CREATE TABLE changes (
     id INTEGER PRIMARY KEY,
@@ -195,6 +196,7 @@ CREATE TABLE changes (
     before TEXT,
     after TEXT
 );
+CREATE UNIQUE INDEX batches_undoes ON batches(undoes) WHERE undoes IS NOT NULL;
 CREATE INDEX changes_by_batch ON changes(batch);
 CREATE INDEX changes_by_record ON changes(record_kind, record);
 INSERT INTO batches VALUES('01941f00-3333-7a51-9d3e-6b2f0c8e4a17',1,'agent','s1',1798000000000,'add a node',NULL,NULL);

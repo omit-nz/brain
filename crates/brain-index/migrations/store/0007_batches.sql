@@ -10,9 +10,12 @@ CREATE TABLE batches (
     writer TEXT NOT NULL,
     at INTEGER NOT NULL,
     label TEXT NOT NULL,
+    -- Nothing writes it yet.
     request TEXT,
-    undoes TEXT REFERENCES batches(id)
+    undoes TEXT REFERENCES batches(id) CHECK (undoes <> id)
 );
+-- A batch is undone once.
+CREATE UNIQUE INDEX batches_undoes ON batches(undoes) WHERE undoes IS NOT NULL;
 -- Each record as a batch found it and left it, by `id` in write order.
 CREATE TABLE changes (
     id INTEGER PRIMARY KEY,
