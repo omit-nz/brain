@@ -422,9 +422,6 @@ fn self_hosted_labels_are_refused() {
 
 const SAVE_FROM_MAIN: &str = "${{ github.ref == 'refs/heads/main' }}";
 
-/// The one job condition a compiling job may carry: it holds on every push.
-const PKG_IF: &str = "${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}";
-
 /// The action a step runs, lower-cased as GitHub resolves it, and the ref it is taken at.
 fn action(step: &Yaml) -> Option<(String, &str)> {
     let (name, at) = step["uses"].as_str()?.split_once('@')?;
@@ -465,7 +462,7 @@ fn compiles_from_the_cache(workflow: &str) -> Result<(), String> {
                 if with.is_none() || step["with"]["save-if"].as_str() != Some(SAVE_FROM_MAIN) {
                     return Err(format!("{name} may set save-if to main and nothing else"));
                 }
-                if !step["if"].is_badvalue() || !matches!(job["if"].as_str(), None | Some(PKG_IF)) {
+                if !step["if"].is_badvalue() || !job["if"].is_badvalue() {
                     return Err(format!("{name} may skip its cache on main"));
                 }
                 cached = true;

@@ -107,6 +107,10 @@ if ! awk '/run: cargo build --locked -p brain$/{b=1} /scripts\/build-pkg.sh "\$r
   echo "brain.pkg is packaged before brain is built again" >&2
   exit 1
 fi
+if ! section jobs test | awk '/--features team-sync$/{t=1} /run: cargo build --locked -p brain$/{exit !t}'; then
+  echo "brain is built for the package before team sync's tests replace it" >&2
+  exit 1
+fi
 if { section jobs test; section jobs pkg; } | grep -E "^ +(- )?[\"']?continue-on-error[\"']? *:"; then
   echo "a failure in test or pkg would not turn its check red" >&2
   exit 1
@@ -152,6 +156,7 @@ if [ -z "${CI_YML:-}" ]; then
     's/^          test "$("$HOME.*install-dir.*$/          true/' \
     '/^    needs: test$/,/runs-on/s/runs-on: ubuntu-24.04/runs-on: macos-15/' \
     '/run: cargo build --locked -p brain$/d' \
+    '/^      - run: cargo nextest run -p brain --locked --features team-sync$/d' \
     's/= success$/!= failure/' \
     '/scripts\/build-pkg.sh/d' \
     "s/^      - if: matrix.os == 'macos-15'\$/      - if: matrix.os == 'macos-15' \&\& github.event_name == 'pull_request'/" \
