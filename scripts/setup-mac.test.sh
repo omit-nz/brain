@@ -2,7 +2,8 @@
 # Tests for setup-mac.sh with every macOS command it runs stubbed on PATH: uname, sysctl, sw_vers,
 # curl (serving a fake release from a folder), pkgutil, installer (which drops a stub brain where
 # brain.pkg puts the real one), open, sleep, osascript (running the script's JavaScript with node)
-# and a sudo that only records it was called. The extension is a real zip, read with unzip, and
+# and a sudo that only records it was called. The installer and brain stubs refuse a standard
+# input that is the script's own pipe, as one that reads it would take the rest of the script. The extension is a real zip, read with unzip, and
 # needs zip to make. No network, and it runs on Linux as well as on a Mac. The script runs under the bash running this
 # test, so `/bin/bash setup-mac.test.sh` on a Mac tries the bash 3.2 that `curl | bash` gets there.
 #
@@ -96,6 +97,7 @@ EOF
   cat >"$box/bin/installer" <<EOF
 #!/usr/bin/env bash
 echo "ran installer \$*" >>"\$LOG"
+if [ -p /dev/stdin ]; then cat >/dev/null; echo "ran installer reading the script" >>"\$LOG"; exit 1; fi
 [ "\$4" = CurrentUserHomeDirectory ] || exit 1
 data="\$HOME/Library/Application Support/nz.omit.brain"
 mkdir -p "\$data/bin/brain-current" "\$HOME/.local/bin"
@@ -105,11 +107,14 @@ EOF
   cat >"$box/brain" <<'EOF'
 #!/usr/bin/env bash
 echo "ran brain $*" >>"$LOG"
+if [ -p /dev/stdin ]; then cat >/dev/null; echo "ran brain reading the script" >>"$LOG"; exit 1; fi
+# As brain reads it: BRAIN_HOME first.
 config="$HOME/Library/Application Support/nz.omit.brain/config.toml"
+[ -z "${BRAIN_HOME:-}" ] || config="$BRAIN_HOME/config/config.toml"
 case "$1" in
   --version) echo "brain $version_said (protocol 1)" ;;
   start)
-    [ "$START" = works ] || exit 1
+    [ "$START" = works ] || { echo "brain start: launchctl could not load the daemon (example)"; exit 1; }
     touch "$HOME/.daemon-started"
     ;;
   setup)
@@ -123,9 +128,10 @@ case "$1" in
       echo "brain setup needs your name: run brain setup --me <name>"
       exit 1
     fi
-    mkdir -p "$vault"
+    mkdir -p "$vault" "${config%/*}"
     printf 'id = "00000000-0000-0000-0000-000000000000"\nmade = true\n' >"$vault/.brain"
     printf 'vault = "%s"\n' "$vault" >"$config"
+    [ "$STATUS_DAEMON" = true ] || echo "The daemon did not load: launchctl said 5 (example)."
     echo "brain is set up."
     echo "To connect Claude Code, run \`brain connect claude-code\`, then start a new session."
     ;;
@@ -133,12 +139,14 @@ case "$1" in
     [ -f "$config" ] || exit 1
     daemon=$STATUS_DAEMON
     [ ! -f "$HOME/.daemon-started" ] || daemon=true
+    # The folder as the config spells it, as brain says it.
+    vault=$(sed -n 's/^vault = "\(.*\)"$/\1/p' "$config")
     cat <<JSON
 {
   "daemon": $daemon,
   "notes": 0,
   "search_indexes_built": $STATUS_INDEX,
-  "vault": "$HOME/brain",
+  "vault": "$vault",
   "version": "$version_said"
 }
 JSON
@@ -179,7 +187,7 @@ EOF
   printf '#!/bin/sh\necho "ran sleep $*" >>"$LOG"\n' >"$box/bin/sleep"
   chmod +x "$box/bin/"* "$box/brain"
   ARCH=arm64 ARM=1 MACOS=26.0 SIGNATURE=good STATUS_DAEMON=true STATUS_INDEX=true
-  OPEN_PAGE=works OPEN_MCPB=works STALL=0 NAME="Test Person" START=works
+  OPEN_PAGE=works OPEN_MCPB=works STALL=0 NAME="Test Person" START=works OTHER_HOME=
   : >"$box/tty"
 }
 
@@ -215,11 +223,7 @@ installed() {
   mkdir -p "$box/home/.local/bin" "${config%/*}"
   sed "s/version_said=.*//; s/\$version_said/$1/; s/$version/$1/g" "$box/brain" >"$box/home/.local/bin/brain"
   chmod +x "$box/home/.local/bin/brain"
-  if [ -n "${2:-}" ]; then
-    printf 'vault = "%s"\n' "$2" >"$config"
-    sed -i.bak "s|\"vault\": \"\$HOME/brain\"|\"vault\": \"$2\"|" "$box/home/.local/bin/brain"
-    rm "$box/home/.local/bin/brain.bak"
-  fi
+  [ -z "${2:-}" ] || printf 'vault = "%s"\n' "$2" >"$config"
 }
 
 run_setup() {
@@ -228,7 +232,7 @@ run_setup() {
     RELEASE="$box/release" OPENED="$box/opened" ARCH="$ARCH" ARM="$ARM" MACOS="$MACOS"
     SIGNATURE="$SIGNATURE" STATUS_DAEMON="$STATUS_DAEMON" STATUS_INDEX="$STATUS_INDEX"
     BRAIN_NAME="$NAME" BRAIN_SETUP_TTY="$box/tty" OPEN_PAGE="$OPEN_PAGE" OPEN_MCPB="$OPEN_MCPB"
-    STALL="$STALL" START="$START")
+    STALL="$STALL" START="$START" ${OTHER_HOME:+BRAIN_HOME="$OTHER_HOME"})
   if [ "${PIPED:-}" = 1 ]; then
     # As the docs line runs it: the script is bash's standard input, through a pipe, as curl
     # gives it, and not a redirect.
@@ -492,6 +496,8 @@ opens_no_page_when_a_check_fails() {
     check "$t" '[ "$status" != 0 ]'
     check "$t" "grep -q '^FAIL ' '$box/all'"
     check "$t" "! grep -q '^ran open -g' '$box/all'"
+    # open's own words stay off the screen: the FAIL line says it.
+    check "$t" "! grep -q 'Unable to find application' '$box/all'"
     check "$t" "! grep -q 'brain.omit.nz' '$box/all'"
     rm -rf "$box"
   done
@@ -524,7 +530,8 @@ a_second_run_passes_and_asks_no_name_again() {
   run_setup "$version"
   check "$t" '[ "$status" = 0 ]'
   check "$t" "! grep -q 'Type your name' '$box/all'"
-  check "$t" "grep -qx 'ran brain setup --vault $box/home/brain' '$box/all'"
+  check "$t" "! grep -q '^ran brain setup' '$box/all'"
+  check "$t" "grep -qx 'ran brain start' '$box/all'"
   check "$t" "grep -qx 'PASS Claude Desktop opened the extension' '$box/all'"
 }
 
@@ -577,6 +584,7 @@ an_older_brain_is_brought_up_to_this_version() {
   local t=${FUNCNAME[0]}
   setup
   installed 0.12.1 "$box/home/brain"
+  mkdir -p "$box/home/brain"
   NAME=
   run_setup "$version"
   check "$t" '[ "$status" = 0 ]'
@@ -640,7 +648,7 @@ a_second_run_keeps_their_choices() {
   NAME=
   run_setup "$version"
   check "$t" '[ "$status" = 0 ]'
-  check "$t" "grep -qx 'ran brain setup --vault $box/home/brain' '$box/all'"
+  check "$t" "! grep -q '^ran brain setup' '$box/all'"
   check "$t" "! grep -q -- '--sessions\\|--memory\\|--me' '$box/all'"
 }
 
@@ -677,20 +685,21 @@ a_missing_program_with_other_notes_is_left_as_it_is() {
   check "$t" "[ ! -e '$box/home/brain' ]"
 }
 
-# Setup restarts only a daemon that is loaded; one that was stopped is started.
+# A daemon setup left stopped is said, with what setup said, and the same line pasted again
+# starts it.
 a_stopped_daemon_is_started() {
   local t=${FUNCNAME[0]}
   setup
   STATUS_DAEMON=false
   run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -qx 'FAIL daemon running' '$box/all'"
+  check "$t" "! grep -q '^ran brain start' '$box/all'"
+  : >"$box/all"
+  run_setup "$version"
   check "$t" '[ "$status" = 0 ]'
   check "$t" "[ \"\$(grep -c '^ran brain start' '$box/all')\" = 1 ]"
   check "$t" "grep -qx 'PASS daemon running' '$box/all'"
-  # One that runs is left alone.
-  rm -rf "$box"
-  setup
-  run_setup "$version"
-  check "$t" "! grep -q '^ran brain start' '$box/all'"
 }
 
 refuses_a_signer_that_only_holds_the_team_in_its_name() {
@@ -743,6 +752,15 @@ refuses_an_extension_with_another_manifest() {
   check "$t" '[ "$status" != 0 ]'
   check "$t" "grep -q 'as its manifest is not the one brain $version was tagged with, so it was not opened' '$box/all'"
   check "$t" "! grep -q '^ran open' '$box/all'"
+  # A key named __proto__ added is a difference too.
+  rm -rf "$box"
+  setup
+  sed -e "s/\"0.0.0\"/\"$version\"/" -e 's/^{/{ "__proto__": { "x": 1 },/' \
+    "$here/../mcpb/manifest.json" >"$box/manifest"
+  pack "" "$box/manifest"
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -q 'as its manifest is not the one brain $version was tagged with' '$box/all'"
   # The tag's own, with only its version set, written another way, passes.
   rm -rf "$box"
   setup
@@ -830,9 +848,182 @@ runs_through_a_pipe() {
   printf 'Test Person\n' >"$box/tty"
   PIPED=1 run_setup "$version"
   check "$t" '[ "$status" = 0 ]'
+  check "$t" "! grep -q 'reading the script' '$box/all'"
   check "$t" "grep -qF -- '--me=Test Person ' '$box/all'"
   check "$t" "grep -qx 'PASS brain $version' '$box/all'"
   check "$t" "grep -qx 'PASS Claude Desktop opened the extension' '$box/all'"
+}
+
+# A config that names ~/brain is the same person again: brain is installed and started, and setup
+# is not run, so a config `brain init` made keeps sessions and auto-memory as they are.
+a_brain_already_set_up_is_only_started() {
+  local t=${FUNCNAME[0]}
+  setup
+  installed 0.12.1 "$box/home/brain"
+  mkdir -p "$box/home/brain"
+  printf 'id = "x"\nmade = true\n' >"$box/home/brain/.brain"
+  cp "$box/home/Library/Application Support/nz.omit.brain/config.toml" "$box/before"
+  NAME=
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "grep -q '^ran installer' '$box/all'"
+  check "$t" "! grep -q '^ran brain setup' '$box/all'"
+  check "$t" "[ \"\$(grep -c '^ran brain start' '$box/all')\" = 1 ]"
+  check "$t" "[ \"\$(line_of 'ran installer')\" -lt \"\$(line_of 'ran brain start')\" ]"
+  check "$t" "grep -q '^step 4 of 6: starting brain over your notes folder at $box/home/brain' '$box/all'"
+  check "$t" "cmp -s '$box/home/Library/Application Support/nz.omit.brain/config.toml' '$box/before'"
+  check "$t" "grep -qx 'PASS brain $version' '$box/all'"
+  # The script holds one `brain setup`, with one set of flags.
+  check "$t" "[ \"\$(grep -c 'brain setup --vault' '$here/setup-mac.sh')\" = 1 ]"
+  check "$t" "grep -qF 'brain setup --vault \"\$vault\" --me=\"\$name\" --sessions off --memory off' '$here/setup-mac.sh'"
+}
+
+the_counts_are_said_on_a_new_setup_only() {
+  local t=${FUNCNAME[0]}
+  setup
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "[ \"\$(grep -cxF \"\$usage_line\" '$box/all')\" = 1 ]"
+  : >"$box/all"
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "! grep -q 'counts of its own use' '$box/all'"
+}
+
+# On a Mac's disk ~/brain and ~/Brain are one folder, and brain writes the spelling it finds.
+a_folder_in_another_spelling_is_the_same_folder() {
+  local t=${FUNCNAME[0]}
+  setup
+  installed "$version" "$box/home/./brain"
+  mkdir -p "$box/home/brain"
+  printf 'id = "x"\nmade = true\n' >"$box/home/brain/.brain"
+  NAME=
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "! grep -q 'already set up on this Mac with its notes at' '$box/all'"
+  check "$t" "grep -qx 'ran brain start' '$box/all'"
+  check "$t" "grep -qx 'PASS notes folder $box/home/brain' '$box/all'"
+}
+
+a_daemon_that_does_not_start_says_why() {
+  local t=${FUNCNAME[0]}
+  setup
+  STATUS_DAEMON=false
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -qx 'FAIL daemon running' '$box/all'"
+  check "$t" "grep -qx 'What brain said as it set up:' '$box/all'"
+  check "$t" "grep -qx '  The daemon did not load: launchctl said 5 (example).' '$box/all'"
+  check "$t" "[ \"\$(line_of 'FAIL daemon running')\" -lt \"\$(line_of '  The daemon did not load')\" ]"
+  # And on a second paste, what start said.
+  : >"$box/all"
+  START=fails
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -qx 'What brain said as it started:' '$box/all'"
+  check "$t" "grep -qx '  brain start: launchctl could not load the daemon (example)' '$box/all'"
+  # Running, it says nothing of either.
+  rm -rf "$box"
+  setup
+  run_setup "$version"
+  check "$t" "! grep -q 'What brain said' '$box/all'"
+}
+
+# A config that names ~/brain is what says the folder is brain's, whatever its mark says now.
+a_lost_mark_does_not_block_its_own_brain() {
+  local t=${FUNCNAME[0]}
+  setup
+  installed "$version" "$box/home/brain"
+  mkdir -p "$box/home/brain"
+  echo "my own words" >"$box/home/brain/today.md"
+  NAME=
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "! grep -q 'brain did not make' '$box/all'"
+  check "$t" "grep -qx 'ran brain start' '$box/all'"
+  check "$t" "[ \"\$(cat '$box/home/brain/today.md')\" = 'my own words' ]"
+}
+
+a_set_up_brain_whose_folder_is_gone_is_told_so() {
+  local t=${FUNCNAME[0]}
+  setup
+  installed "$version" "$box/home/brain"
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -qx 'brain is already set up on this Mac with its notes at $box/home/brain, but there is no folder there now, so setup stopped without changing anything; put that folder back, then paste the same line again in Terminal on this Mac.' '$box/all'"
+  says_one_sentence "$t"
+  check "$t" "! grep -q '^ran curl\\|^ran installer\\|^ran brain setup\\|^ran brain start' '$box/all'"
+  check "$t" "[ ! -e '$box/home/brain' ]"
+}
+
+# Finder leaves .DS_Store in a folder it has shown; it is no note.
+a_finder_file_is_no_note() {
+  local t=${FUNCNAME[0]}
+  setup
+  mkdir -p "$box/home/brain/inbox"
+  echo finder >"$box/home/brain/.DS_Store"
+  echo finder >"$box/home/brain/inbox/.DS_Store"
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "grep -qx 'PASS notes folder $box/home/brain' '$box/all'"
+  # Beside a file of the person's, the folder is still theirs.
+  rm -rf "$box"
+  setup
+  mkdir -p "$box/home/brain"
+  echo finder >"$box/home/brain/.DS_Store"
+  echo "my own words" >"$box/home/brain/today.md"
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -q 'brain did not make' '$box/all'"
+}
+
+# A find that fails has not shown the folder empty.
+a_folder_find_fails_on_is_not_empty() {
+  local t=${FUNCNAME[0]}
+  setup
+  printf '#!/bin/sh\nexit 1\n' >"$box/bin/find"
+  chmod +x "$box/bin/find"
+  mkdir -p "$box/home/brain"
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -q 'brain did not make' '$box/all'"
+  check "$t" "! grep -q '^ran ' '$box/all'"
+}
+
+an_unreadable_extension_is_refused_in_words() {
+  local t=${FUNCNAME[0]}
+  setup
+  echo "not a zip" >"$box/release/$mcpb"
+  (cd "$box/release" && { sha brain.pkg; sha "$mcpb"; } >SHA256SUMS)
+  run_setup "$version"
+  check "$t" '[ "$status" != 0 ]'
+  check "$t" "grep -qx '$mcpb is not the extension brain $version releases, as it cannot be read as one, so it was not opened; paste the same line again in Terminal on this Mac.' '$box/all'"
+  check "$t" "! grep -q '^ran open' '$box/all'"
+}
+
+# A BRAIN_HOME of the shell's is not where this setup reads or writes.
+another_brain_home_is_not_touched() {
+  local t=${FUNCNAME[0]}
+  setup
+  mkdir -p "$box/other/config"
+  printf 'vault = "/elsewhere/notes"\n' >"$box/other/config/config.toml"
+  cp "$box/other/config/config.toml" "$box/before"
+  OTHER_HOME="$box/other"
+  run_setup "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "cmp -s '$box/other/config/config.toml' '$box/before'"
+  check "$t" "grep -qx 'vault = \"$box/home/brain\"' '$box/home/Library/Application Support/nz.omit.brain/config.toml'"
+  check "$t" "grep -qx 'PASS notes folder $box/home/brain' '$box/all'"
+}
+
+# What the script checks a release against is what the release is made from.
+the_lists_match_the_release() {
+  local t=${FUNCNAME[0]} listed
+  setup
+  listed=$(sed -n "s/^diff <(printf '%s\\\\n' \(.*\)) <(.*/\1/p" "$here/verify-mcpb.sh")
+  check "$t" "[ -n '$listed' ]"
+  check "$t" "[ \"\$(sed -n 's/^packed=\"\\(.*\\)\"\$/\\1/p' '$here/setup-mac.sh')\" = ' $listed ' ]"
+  check "$t" "[ \"\$(sed -n 's/^team=//p' '$here/setup-mac.sh')\" = \"\$(cat '$here/../crates/brain/src/keys/team_id')\" ]"
 }
 
 for t in sets_up_a_new_mac refuses_without_a_version refuses_intel_mac refuses_a_bad_checksum \
@@ -849,7 +1040,12 @@ for t in sets_up_a_new_mac refuses_without_a_version refuses_intel_mac refuses_a
   refuses_a_package_that_is_not_notarised refuses_an_extension_with_another_program \
   refuses_an_extension_with_another_manifest the_ready_page_stays_behind \
   refuses_a_version_that_is_not_three_numbers refuses_an_empty_obsidian_folder \
-  a_blank_name_is_asked_again runs_through_a_pipe; do
+  a_blank_name_is_asked_again runs_through_a_pipe a_brain_already_set_up_is_only_started \
+  the_counts_are_said_on_a_new_setup_only a_folder_in_another_spelling_is_the_same_folder \
+  a_daemon_that_does_not_start_says_why a_lost_mark_does_not_block_its_own_brain \
+  a_set_up_brain_whose_folder_is_gone_is_told_so a_finder_file_is_no_note \
+  a_folder_find_fails_on_is_not_empty an_unreadable_extension_is_refused_in_words \
+  another_brain_home_is_not_touched the_lists_match_the_release; do
   this_failed=0
   "$t"
   [ "$this_failed" = 0 ] && echo "ok $t"
