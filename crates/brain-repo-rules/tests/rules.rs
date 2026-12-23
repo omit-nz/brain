@@ -3026,6 +3026,9 @@ fn runtime_pins(path: &str, text: &str) -> Vec<(u64, u64)> {
                         // `python3.12` is a name; `v1.29` and `1.29.0.nupkg` are versions.
                         .filter_map(|word| {
                             let word = word.trim_start_matches('v');
+                            let digits = |s: &&str| s.bytes().all(|b| b.is_ascii_digit());
+                            let named = word.split('.').take_while(|s| !digits(s));
+                            let word = word.get(named.map(|s| s.len() + 1).sum()..)?;
                             let end = word.find(|c: char| c.is_ascii_alphabetic());
                             version(&word[..end.unwrap_or(word.len())])
                         })
@@ -3220,6 +3223,12 @@ fn an_onnx_runtime_that_sends_telemetry_itself_is_found() {
         ("scripts/install.sh", "brew upgrade onnxruntime"),
         ("scripts/install.ps1", "pip install `\n  onnxruntime"),
         ("scripts/fetch-ort.ps1", "$version = '1.29.0'"),
+        // A version glued to a dotted name.
+        (
+            "scripts/fetch-ort.sh",
+            "f=microsoft.ml.onnxruntime.1.29.0.nupkg",
+        ),
+        ("scripts/fetch-ort.sh", "lib=libonnxruntime.so.1.29.0"),
         (
             "scripts/fetch-ort.sh",
             "# staged into lib\\\nversion=1.29.0",
