@@ -275,6 +275,43 @@ pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
         .collect()
 }
 
+/// What goes with the notes at `kept` for a reader who is to know nothing of them. First, every
+/// note that declares one, directly or through others, and every correction of a name no one note
+/// answers to, since it may be of one of them. Second, every note that shares a history with any
+/// of those: what one of them replaces, and whatever else replaces that.
+pub(crate) fn kept_with<'a>(
+    notes: &'a [Named],
+    kept: &HashSet<String>,
+) -> (HashSet<&'a str>, HashSet<&'a str>) {
+    let declared = declarations(notes);
+    let corrected: HashSet<usize> = (declared.iter())
+        .filter(|&(_, &correction)| correction)
+        .map(|(&(over, _), _)| over)
+        .collect();
+    // `set` and all it leads to: up to what declares each, or down to what each declares.
+    let grown = |mut set: HashSet<usize>, up: bool| loop {
+        let more: Vec<usize> = (declared.keys())
+            .map(|&(over, target)| if up { (target, over) } else { (over, target) })
+            .filter(|(from, to)| set.contains(from) && !set.contains(to))
+            .map(|(_, to)| to)
+            .collect();
+        if more.is_empty() {
+            return set;
+        }
+        set.extend(more);
+    };
+    let marked = (0..notes.len())
+        .filter(|&i| {
+            let unnamed = notes[i].corrects.is_some() && !corrected.contains(&i);
+            unnamed || kept.contains(&notes[i].path)
+        })
+        .collect();
+    let held = grown(marked, true);
+    let shared = grown(grown(held.clone(), false), true);
+    let paths = |set: HashSet<usize>| set.into_iter().map(|i| notes[i].path.as_str()).collect();
+    (paths(held), paths(shared))
+}
+
 /// The notes of `paths` that stand now. One that declares another, directly or through notes of
 /// any name, shares its history, and so do two that correct one note. The newest that none of them
 /// declares stands for a history. Superseding a common note outside `paths` joins nothing.

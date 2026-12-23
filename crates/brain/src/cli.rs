@@ -901,7 +901,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let today = clock.today();
             let idx = reader(dirs, &config, asking)?;
             let days = config.review_days();
-            let (w, _) = capture::correct(&vault, &idx, &config.me, today, days, &target, &text)?;
+            let noted = idx.resolve(&target, today)?;
+            let w = capture::correct(&vault, &config.me, today, days, &noted, &text)?;
             println!("{}", terminal(&w.rel));
             usage::count(&dirs.data, today, Event::Correction, Some(Door::Cli));
             Ok(())

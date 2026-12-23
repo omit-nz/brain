@@ -91,11 +91,9 @@ impl Auth {
     /// and resource, with the verifier of its challenge, within its life. A code shown again
     /// ends what it was traded for (RFC 6749, 4.1.2).
     pub(in crate::remote) fn redeem(&mut self, r: &Redeem<'_>, now: Time) -> Option<Value> {
+        self.replayed(r.code);
         let family = digest(r.code);
-        let Some(code) = self.codes.remove(&family) else {
-            self.end(&family);
-            return None;
-        };
+        let code = self.codes.remove(&family)?;
         let good = !now.reached(code.until)
             && code.client == r.client
             && code.redirect == r.redirect
@@ -110,6 +108,12 @@ impl Auth {
             origin: origin_of(&code.redirect)?,
         };
         Some(self.tokens(app, &family, now))
+    }
+
+    /// Ends what `code` was traded for, which only a code already used has. Like a traded refresh
+    /// token, one shown again is ended ahead of any limit.
+    pub(in crate::remote) fn replayed(&mut self, code: &str) {
+        self.end(&digest(code));
     }
 
     /// The sign-in `refresh` is the working token of. One already traded ends its sign-in here,
@@ -169,7 +173,7 @@ impl Auth {
                 .min_by_key(|(_, g)| g.made)
                 .map(|(k, _)| k.clone())
         {
-            self.grants.remove(&oldest);
+            self.end(&oldest);
         }
         self.grants.insert(
             family.to_string(),
@@ -417,6 +421,10 @@ mod tests {
         auth.tokens(app(), "new", start + Duration::from_secs(1));
         assert_eq!(auth.grants.len(), GRANTS);
         assert!(!auth.grants.contains_key("f"), "the oldest");
+        assert!(
+            auth.access.values().all(|a| a.family != "f"),
+            "and its access tokens with it"
+        );
     }
 
     #[test]

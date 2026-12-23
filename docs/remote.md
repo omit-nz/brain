@@ -27,7 +27,9 @@ No other brain tool is reachable from outside.
 ## What leaves your computer
 
 - The words Claude searches for, and what brain answers with: the notes that match, including private ones, the closest notes when nothing answers and, when asked, room posts. They go to Claude and so to Anthropic, as anything you show Claude does. `search_company` answers from shared notes only.
-- A note or a room post tagged `no-ai` is never sent, nor is a correction of one, and neither is the short brief brain gives a session at its start.
+- A note or a room post tagged `no-ai` is never sent, nor is a note that corrects or supersedes one, directly or through others, or a correction of a note brain cannot find, and neither is the short brief brain gives a session at its start. Such notes are left out before a search matches, so they take no place in it.
+- An app cannot correct a note that one of those corrects or supersedes: its correction would replace one it was never shown.
+- A note in your inbox is named to the app by its id, with no path, since the file name counts the notes of that name already there.
 - Past sessions are left out, even with reading of them switched on: a session may have read or been told what a `no-ai` note holds, and what was said then carries no tag.
 - Nothing else: your notes folder, the index and every other note stay here.
 - With Tailscale Funnel, the connection is encrypted all the way to this computer; Tailscale's servers carry it without reading it.

@@ -986,7 +986,11 @@ impl Index {
     /// The notes that declare a correction or supersession, and every note one of them can name:
     /// what `recent::overtakers` needs for the same marks as over every note, in the time it
     /// takes to read the declarations and look their names up.
-    fn declarations(&self, view: &str, today: jiff::civil::Date) -> anyhow::Result<Vec<Named>> {
+    pub(crate) fn declarations(
+        &self,
+        view: &str,
+        today: jiff::civil::Date,
+    ) -> anyhow::Result<Vec<Named>> {
         let mut notes = self.named_where(view, today, DECLARES, [])?;
         let (stems, ids) = recent::named_by(&notes);
         if stems.is_empty() && ids.is_empty() {

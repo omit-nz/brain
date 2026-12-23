@@ -340,7 +340,10 @@ impl Index {
                         note: record_id(r, 0)?,
                         path: r.get(1)?,
                         title: r.get(2)?,
-                        frontmatter_id: r.get::<_, Option<String>>(3)?.and_then(|u| u.parse().ok()),
+                        // An id a left out note holds too would name neither of them.
+                        frontmatter_id: (r.get::<_, Option<String>>(3)?)
+                            .filter(|id| !self.left_out_holds(id))
+                            .and_then(|u| u.parse().ok()),
                         kind: Kind::parse(&r.get::<_, String>(4)?),
                     })
                 },

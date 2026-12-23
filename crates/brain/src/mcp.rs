@@ -11,7 +11,6 @@
 //! tools, and saving once the person chose it. Each of its calls carries the `Signed` app.
 
 use std::cell::Cell;
-use std::collections::HashSet;
 use std::convert::Infallible;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
@@ -983,36 +982,21 @@ struct Call<'a> {
     index: Cell<Option<Index>>,
 }
 
-/// Whether the note or post at `path` in `root`, or its indexed `body`, is tagged no-ai, or is
-/// a correction of one that is, since brain gives a correction its target's title and file name.
-/// Read from the files now; one that cannot be read is held back too. The remote door's own
-/// check, until every tool caller is judged a model and the index leaves such notes out.
-fn kept_from_models(index: &Index, root: &Path, path: &str, body: &str) -> bool {
+/// Whether the note or post at `path` in `root`, or its indexed `body`, is tagged no-ai. Read
+/// from the file now; one that cannot be read is held back too.
+fn kept_from_models(root: &Path, path: &str, body: &str) -> bool {
     let tagged = |raw: &str| brain_note::kept_from_ai(&brain_note::Split::parse(raw));
-    if tagged(body) {
-        return true;
+    tagged(body) || std::fs::read_to_string(root.join(path)).map_or(true, |raw| tagged(&raw))
+}
+
+/// The path of the note at `path` as it is told: none to a remote app for one in the inbox, whose
+/// file name counts the notes of that name already there, ones the app is not shown among them.
+fn told_path<'a>(remote: bool, vault: &Vault, path: &'a str) -> &'a str {
+    if remote && vault.layout.place(Path::new(path)) == brain_note::Place::Inbox {
+        ""
+    } else {
+        path
     }
-    let mut path = path.to_string();
-    let mut seen = HashSet::new();
-    // A correction of a correction is followed to the note first corrected; a ring ends.
-    while seen.insert(path.clone()) {
-        let Ok(raw) = std::fs::read_to_string(root.join(&path)) else {
-            return true;
-        };
-        if tagged(&raw) {
-            return true;
-        }
-        let note = brain_note::Split::parse(&raw);
-        let fm = note.fm.as_ref().ok().and_then(Option::as_ref);
-        let Some(target) = fm.and_then(|fm| brain_note::text_of(fm.get("corrects"))) else {
-            break;
-        };
-        let Ok(Some(corrected)) = index.lookup(&target) else {
-            return true;
-        };
-        path = corrected.path;
-    }
-    false
 }
 
 impl std::ops::Deref for Call<'_> {
@@ -1056,6 +1040,12 @@ impl Call<'_> {
         };
         index.check(&vault.root)?;
         callers::resolve(&self.data, self.caller.as_deref(), false).apply(&index)?;
+        // The remote door's own rule, until every tool caller is judged a model.
+        if self.remote {
+            index.leave_out(self.clock.today(), |path, body| {
+                kept_from_models(&vault.root, path, body)
+            })?;
+        }
         Ok(index)
     }
 
@@ -1106,13 +1096,10 @@ impl Call<'_> {
             Said("the query is longer than 2,000 characters".into())
         );
         let rerank = self.infer.can_rerank();
-        // What a remote app is not shown is dropped before the limit, so it crowds out no
-        // answer.
         let remote = self.state.remote;
-        let limit = args.limit.unwrap_or(5).clamp(1, 20) as usize;
         let q = Query {
             text: query,
-            limit: if remote { usize::MAX } else { limit },
+            limit: args.limit.unwrap_or(5).clamp(1, 20) as usize,
             kinds: None,
             scope,
             rerank,
@@ -1134,22 +1121,14 @@ impl Call<'_> {
                 || self.find(&index, &q),
                 || state.past(query),
             )?;
-            if remote {
-                let kept =
-                    |path: &str, body: &str| kept_from_models(&index, &vault.root, path, body);
-                for hits in [&mut found.hits, &mut found.near] {
-                    hits.retain(|h| !kept(&h.path, &h.body));
-                    hits.truncate(limit);
-                    // Nor is one named as what replaced or is newer than a note shown.
-                    for hit in hits {
-                        hit.overtaken_by.take_if(|p| kept(p, ""));
-                        hit.older_than.take_if(|p| kept(p, ""));
+            for hit in found.hits.iter_mut().chain(&mut found.near) {
+                let marks = [&mut hit.overtaken_by, &mut hit.older_than];
+                for mark in marks.into_iter().flatten() {
+                    if told_path(remote, &vault, mark).is_empty() {
+                        let noted = index.lookup(mark)?;
+                        let noted = noted.context("a note left the index as it was read")?;
+                        *mark = noted.note.to_string();
                     }
-                }
-                // Words only a note it is not shown holds are words brain has not: an empty list
-                // would say that one matched.
-                if found.hits.is_empty() {
-                    found.words = false;
                 }
             }
             (found, past)
@@ -1189,6 +1168,17 @@ impl Call<'_> {
                 .and_then(|l| l.moved_on(&vault, of.as_ref()?, &hit.path));
             // What is left, shared among the hits still to come: a short note leaves more for them.
             let share = REPLY_BYTES.saturating_sub(bytes + MORE_BYTES) / (shown.len() - i);
+            let bare;
+            let hit = if told_path(remote, &vault, &hit.path).is_empty() {
+                let path = String::new();
+                bare = Hit {
+                    path,
+                    ..(*hit).clone()
+                };
+                &bare
+            } else {
+                *hit
+            };
             match fence(hit, newer.is_some(), share.saturating_sub(1)) {
                 Some(note) => {
                     bytes += note.len() + 1;
@@ -1404,9 +1394,10 @@ impl Server {
                 Event::CaptureWritten,
                 Some(s.door),
             );
+            let path = told_path(s.state.remote, &vault, &w.rel);
             Ok(format!(
                 "Saved to the inbox: {}{told}",
-                fence_ref(w.id, &w.rel, &w.title, kind)
+                fence_ref(w.id, path, &w.title, kind)
             ))
         })
         .await
@@ -1421,22 +1412,24 @@ impl Server {
             let config = Config::load(&s.dirs)?;
             let (correction, told) = kept_to_dash_rule(&config, a.correction);
             let index = s.index_of(&vault)?;
-            // A remote app corrects only a note it could be shown, and is not told of another.
-            if s.state.remote {
-                let named = index.resolve(&a.target, s.clock.today()).ok();
-                if named.is_none_or(|n| kept_from_models(&index, &vault.root, &n.path, "")) {
-                    anyhow::bail!(Said(
-                        "no one note answers to that; search for it and use its id".into()
-                    ));
-                }
-            }
-            let (w, wrong) = capture::correct(
+            let noted = index.resolve(&a.target, s.clock.today());
+            let remote = s.state.remote;
+            // A remote app corrects only a note it could be shown and that no note it is not
+            // shown replaces, and is not told which.
+            let wrong = if remote {
+                let shown = noted.ok().filter(|n| !index.shadows_left_out(&n.path));
+                shown.ok_or_else(|| {
+                    Said("no one note answers to that; search for it and use its id".into())
+                })?
+            } else {
+                noted?
+            };
+            let w = capture::correct(
                 &vault,
-                &index,
                 &me,
                 s.clock.today(),
                 config.review_days(),
-                &a.target,
+                &wrong,
                 &correction,
             )?;
             s.withdraw(&w);
@@ -1446,10 +1439,12 @@ impl Server {
                 Event::Correction,
                 Some(s.door),
             );
+            let path = told_path(remote, &vault, &w.rel);
+            let old = told_path(remote, &vault, &wrong.path);
             Ok(format!(
                 "Saved the correction to the inbox: {}, correcting {}{told}",
-                fence_ref(w.id, &w.rel, &w.title, Some(wrong.kind)),
-                fence_ref(wrong.note, &wrong.path, &wrong.title, None)
+                fence_ref(w.id, path, &w.title, Some(wrong.kind)),
+                fence_ref(wrong.note, old, &wrong.title, None)
             ))
         })
         .await
@@ -1540,8 +1535,8 @@ impl Server {
             let by = today.checked_add(within.days())?;
             let (vault, me) = s.current()?;
             let index = s.index_of(&vault)?;
-            let mut due = index.due(&me, by)?;
-            let mut open = open::notes(&index, &vault, &me, today)?;
+            let due = index.due(&me, by)?;
+            let open = open::notes(&index, &vault, &me, today)?;
             let remote = s.state.remote;
             // A note gone from the disk cannot be read for its tag, so an app is told of none.
             let lost = if remote {
@@ -1549,11 +1544,6 @@ impl Server {
             } else {
                 index.lost_told(s.clock.now())?
             };
-            if remote {
-                let kept = |path: &str| kept_from_models(&index, &vault.root, path, "");
-                due.retain(|d| !kept(&d.path));
-                open.notes.retain(|n| !kept(&n.path));
-            }
             Ok(due_reply(&due, today, within, &open, &lost, remote))
         })
         .await

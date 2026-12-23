@@ -332,6 +332,7 @@ impl App {
                 .unwrap_or_else(|| oauth_error(StatusCode::BAD_REQUEST, "invalid_request", TWICE));
         };
         let get = |k: &str| f.get(k).map(String::as_str).unwrap_or_default();
+        self.auth().replayed(get("code"));
         // A live refresh token is counted by its sign-in alone, so nothing sent by those who hold
         // none can use up a signed-in app's.
         let family = (get("grant_type") == "refresh_token")

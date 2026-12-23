@@ -1391,7 +1391,9 @@ fn a_no_ai_note_or_post_never_reaches_a_signed_in_app() {
     let asked = json!({"query": "tomato kelp mix", "include_rooms": true});
     let found = s.call(&token, "search_my_brain", asked);
     assert!(!found.contains("kelp"), "{found}");
-    // Only what it is not shown holds those words, so it reads as any gap does.
+    // Only what it is not shown holds these words, so it reads as any gap does.
+    let asked = json!({"query": "kelp mix", "include_rooms": true});
+    let found = s.call(&token, "search_my_brain", asked);
     assert!(found.contains("logged as a gap"), "{found}");
     assert!(!found.contains("Notes from your brain:"), "{found}");
     let asked = json!({"query": "tomato", "include_rooms": true});
@@ -2440,4 +2442,320 @@ fn a_remote_app_is_told_nothing_worded_for_this_computer() {
         due.contains("`brain due --within 14 --all` on their computer prints them all."),
         "{due}"
     );
+}
+
+/// A correction the index applies reaches the app, however it names its target: by an id the note
+/// gained after the index first read it, or by its path in another case.
+#[test]
+fn a_correction_the_index_applies_is_sent_to_a_remote_app() {
+    let h = gardened();
+    let id = "01920000-0000-7000-8000-000000000003";
+    h.put("pump.md", "The quince pump runs at dawn.\n");
+    h.put("feed.md", "The quince feed is mixed on Fridays.\n");
+    h.run(&["index"]);
+    h.put(
+        "pump.md",
+        &format!("---\nid: {id}\n---\nThe quince pump runs at dawn.\n"),
+    );
+    h.put(
+        "pump-now.md",
+        &format!("---\ncorrects: {id}\n---\nThe quince pump runs at dusk.\n"),
+    );
+    h.put(
+        "feed-now.md",
+        "---\ncorrects: Feed.md\n---\nThe quince feed is mixed on Mondays.\n",
+    );
+    h.run(&["index"]);
+    let said = searched(&h, &[], "quince");
+    for by in ["pump-now.md", "feed-now.md"] {
+        assert!(said.contains(&format!("path=\"{by}\"")), "{by}: {said}");
+        assert!(
+            said.contains(&format!("overtaken_by=\"{by}\"")),
+            "{by}: {said}"
+        );
+    }
+}
+
+/// An app cannot put its own correction in the place of one it is not shown: of the note itself,
+/// of a correction of it, or beside one.
+#[test]
+fn a_correction_a_remote_app_cannot_see_is_not_replaced_by_it() {
+    let h = gardened();
+    h.put("feed.md", "# Feed\n\nThe beds are fed on Fridays.\n");
+    h.put(
+        "feed-first.md",
+        "---\ncorrects: feed.md\n---\n# Feed\n\nThe beds are fed on Saturdays.\n",
+    );
+    h.put(
+        "feed-second.md",
+        "---\ncorrects: feed-first.md\ntags: [no-ai]\n---\n# Feed\n\nThe beds are fed on Sundays.\n",
+    );
+    h.put("hose.md", "# Hose\n\nThe hose is green.\n");
+    h.put(
+        "hose-shown.md",
+        "---\ncorrects: hose.md\n---\n# Hose\n\nThe hose is blue.\n",
+    );
+    h.put(
+        "hose-unseen.md",
+        "---\ncorrects: hose.md\ntags: [no-ai]\n---\n# Hose\n\nThe hose is red.\n",
+    );
+    h.run(&["index"]);
+    let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &[], READY);
+    let token = s.sign_in();
+    let fix = |target: &str| {
+        s.call(
+            &token,
+            "correct",
+            json!({"target": target, "correction": "On Mondays."}),
+        )
+    };
+    for target in [
+        "feed.md",
+        "Feed",
+        "feed-first.md",
+        "hose.md",
+        "hose-shown.md",
+    ] {
+        let said = fix(target);
+        assert!(
+            said.contains("no one note answers to that"),
+            "{target}: {said}"
+        );
+    }
+    assert_eq!(h.inbox(), Vec::<String>::new());
+    // One that nothing unseen replaces is still corrected.
+    let said = fix("watering.md");
+    assert!(said.starts_with("Saved the correction"), "{said}");
+}
+
+/// A note that replaces a tagged one often says what it said, so neither is sent: nor is a
+/// correction of the replacement.
+#[test]
+fn a_note_that_replaces_a_tagged_one_is_held_back() {
+    let h = gardened();
+    h.put("old.md", "the quince price is forty #no-ai\n");
+    h.put(
+        "new.md",
+        "---\nsupersedes: \"[[old]]\"\nowner: riley\nreview: 2020-01-01\n---\nIt costs fifty now.\n",
+    );
+    h.put(
+        "newer.md",
+        "---\ncorrects: new.md\n---\nIt costs sixty now.\n",
+    );
+    h.run(&["index"]);
+    assert!(h.run(&["search", "quince price"]).contains("new.md"));
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let token = s.sign_in();
+    let asked = json!({"query": "quince price", "limit": 20});
+    let found = s.call(&token, "search_my_brain", asked);
+    let due = s.call(&token, "due", json!({}));
+    for said in [found, due] {
+        for held in ["old.md", "new.md", "newer.md", "fifty", "sixty"] {
+            assert!(!said.contains(held), "{held}: {said}");
+        }
+    }
+}
+
+/// The name of an inbox file counts the notes of that name already there, so an app is told such
+/// a note by its id alone: when it saves one and whenever it reads one.
+#[test]
+fn a_remote_app_is_told_an_inbox_note_by_its_id_alone() {
+    let h = gardened();
+    for name in ["acme-price-rise.md", "acme-price-rise-1.md"] {
+        h.put(&format!("0-inbox/{name}"), "seven #no-ai\n");
+    }
+    h.run(&["index"]);
+    let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &[], READY);
+    let token = s.sign_in();
+    let saved = s.call(
+        &token,
+        "capture",
+        json!({"text": "The quince price rises.", "title": "Acme price rise"}),
+    );
+    let fixed = s.call(
+        &token,
+        "correct",
+        json!({"target": "watering.md", "correction": "Tomato beds: Mondays."}),
+    );
+    for said in [&saved, &fixed] {
+        assert!(said.starts_with("Saved"), "{said}");
+        assert!(said.contains("<note id="), "{said}");
+        assert!(!said.contains("inbox/"), "{said}");
+    }
+    assert!(!saved.contains("path="), "{saved}");
+    assert_eq!(fixed.matches("path=").count(), 1, "{fixed}");
+    assert!(fixed.contains("path=\"watering.md\""), "{fixed}");
+    h.run(&["index"]);
+    // A correction of the capture, so both kinds of note are named as what replaced one.
+    let id = |said: &str| {
+        said.split("id=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    let again = s.call(
+        &token,
+        "correct",
+        json!({"target": id(&saved), "correction": "The quince price falls."}),
+    );
+    assert!(
+        again.starts_with("Saved") && !again.contains("inbox/"),
+        "{again}"
+    );
+    h.run(&["index"]);
+    for query in ["quince price", "tomato beds"] {
+        let asked = json!({"query": query, "limit": 20});
+        let found = s.call(&token, "search_my_brain", asked);
+        assert!(found.contains("overtaken_by="), "{found}");
+        assert!(!found.contains("inbox/"), "{found}");
+    }
+    let found = s.call(
+        &token,
+        "search_my_brain",
+        json!({"query": "tomato beds", "limit": 20}),
+    );
+    assert!(
+        found.contains(&format!("overtaken_by=\"{}\"", id(&fixed))),
+        "{found}"
+    );
+    assert!(
+        h.run(&["search", "quince price"])
+            .contains("inbox/acme-price-rise-2.md")
+    );
+}
+
+/// Without a reranker a search is a gap when no word matched, and a word only a tagged note holds
+/// is one no note holds, though the vectors still find neighbours.
+#[test]
+fn a_word_only_a_tagged_note_holds_is_a_gap_without_a_reranker() {
+    let h = gardened();
+    h.put("secret.md", "zeppelin #no-ai\n");
+    let out = (h.brain().env("BRAIN_TEST_EMBEDDER", "1").arg("index"))
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let said = searched(&h, &[("BRAIN_TEST_EMBEDDER", "1")], "zeppelin");
+    assert!(said.contains("watering.md"), "{said}");
+    assert!(said.contains("logged as a gap"), "{said}");
+}
+
+/// A search asks for every word and, finding none, for any. A tagged note that holds them all
+/// must not decide which, or two queries would tell an app it is there.
+#[test]
+fn a_tagged_note_holding_every_word_does_not_hide_the_looser_matches() {
+    let h = gardened();
+    h.put("secret.md", "quince tonic #no-ai\n");
+    h.put("plain.md", "the quince is ripe\n");
+    h.run(&["index"]);
+    let said = searched(&h, &[], "quince tonic");
+    assert!(said.contains("plain.md"), "{said}");
+    assert!(!said.contains("logged as a gap"), "{said}");
+}
+
+/// A tagged note takes no place among the notes the cross-encoder judges.
+#[test]
+fn tagged_notes_take_no_place_among_the_judged() {
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    let h = gardened();
+    for n in 0..34 {
+        let words = format!("What is the kiln firing price? Kiln firing price {n}. #no-ai\n");
+        h.put(&format!("asked-{n}.md"), &words);
+    }
+    h.put(
+        "answer.md",
+        "Our records, kept in the shed beside the twine, stakes, hoses, netting, seed trays and \
+         spare gloves, note what a load costs: the price of a kiln firing is NZ$40.\n",
+    );
+    let out = h.brain_with_runtime(&ort).arg("index").output().unwrap();
+    super::modelled(out);
+    let env = [("ORT_DYLIB_PATH", ort.as_str())];
+    let said = searched(&h, &env, "what is the kiln firing price");
+    assert!(said.contains("answer.md"), "{said}");
+    assert!(!said.contains("asked-"), "{said}");
+}
+
+/// Nor among the closest notes a gap names.
+#[test]
+fn tagged_notes_take_no_place_among_the_closest() {
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    let h = gardened();
+    h.put(
+        "pruning.md",
+        "# Orchard pruning\n\nPrune the apple trees in July while they are dormant.\n",
+    );
+    for n in 0..3 {
+        let words = format!(
+            "# Orchard pruning, frost spray and harvest diary\n\nOrchard pruning, frost spray and harvest diary for block {n}. #no-ai\n"
+        );
+        h.put(&format!("block-{n}.md"), &words);
+    }
+    let out = h.brain_with_runtime(&ort).arg("index").output().unwrap();
+    super::modelled(out);
+    let env = [("ORT_DYLIB_PATH", ort.as_str())];
+    let said = searched(&h, &env, "orchard pruning frost spray diary harvest");
+    assert!(said.contains("pruning.md"), "{said}");
+    assert!(!said.contains("block-"), "{said}");
+}
+
+/// An app's correction of a note whose id a tagged copy also holds names it by its path, so it
+/// applies.
+#[test]
+fn a_correction_of_a_note_whose_id_a_tagged_copy_holds_applies() {
+    let h = gardened();
+    let id = "01920000-0000-7000-8000-000000000004";
+    let note = format!("---\nid: {id}\n---\nThe quince is netted in May.\n");
+    h.put("net.md", &note);
+    h.put("copy.md", &format!("{note}#no-ai\n"));
+    h.run(&["index"]);
+    let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &[], READY);
+    let token = s.sign_in();
+    let fix = json!({"target": "net.md", "correction": "The quince is netted in June."});
+    let said = s.call(&token, "correct", fix);
+    assert!(said.starts_with("Saved the correction"), "{said}");
+    h.run(&["index"]);
+    let found = s.call(&token, "search_my_brain", json!({"query": "quince netted"}));
+    assert!(found.contains("overtaken_by="), "{found}");
+    assert!(found.contains("netted in June"), "{found}");
+}
+
+/// A code shown again ends its sign-in ahead of the limit, so no flood keeps a stolen one alive.
+#[test]
+fn a_code_shown_again_ends_its_sign_in_past_a_used_up_limit() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let client = s.client(CALLBACK);
+    let code = s.code();
+    let code = s.allow(&client, &code);
+    let resource = format!("{PUBLIC}/mcp");
+    let trade = [
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("redirect_uri", CALLBACK),
+        ("client_id", client.as_str()),
+        ("code_verifier", VERIFIER),
+        ("resource", resource.as_str()),
+    ];
+    let first: Value = s.post_form("/token", &trade).json().unwrap();
+    let refresh = first["refresh_token"].as_str().unwrap();
+    // The trade was one of the twenty.
+    for _ in 1..20 {
+        let junk = s.post_form("/token", &[("grant_type", "x")]);
+        assert_eq!(junk.status(), 400);
+    }
+    assert_eq!(s.post_form("/token", &trade).status(), 429);
+    let again = s.post_form(
+        "/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh),
+            ("client_id", client.as_str()),
+        ],
+    );
+    // Ended: its token is no sign-in's now, so it is counted with the junk.
+    assert_eq!(again.status(), 429);
 }

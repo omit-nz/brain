@@ -140,18 +140,16 @@ pub fn write(
     unreachable!("a name is always free")
 }
 
-/// Writes a note correcting the indexed note `target` names (`Index::resolve`) with `text`;
-/// the target itself is never edited.
+/// Writes a note correcting `noted`, as `Index::resolve` gave it, with `text`; the target itself
+/// is never edited.
 pub fn correct(
     vault: &Vault,
-    index: &Index,
     me: &str,
     today: Date,
     days: i64,
-    target: &str,
+    noted: &Noted,
     text: &str,
-) -> anyhow::Result<(Written, Noted)> {
-    let noted = index.resolve(target, today)?;
+) -> anyhow::Result<Written> {
     let stem = Path::new(&noted.path)
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
@@ -160,7 +158,7 @@ pub fn correct(
         .frontmatter_id
         .map_or_else(|| noted.path.clone(), |u| u.to_string());
     let title = noted.title.trim_start_matches(CORRECTION_LABEL);
-    let written = write(
+    write(
         vault,
         me,
         today,
@@ -171,8 +169,7 @@ pub fn correct(
             kind: Some(noted.kind),
             corrects: Some(&corrects),
         },
-    )?;
-    Ok((written, noted))
+    )
 }
 
 /// Records the person's word that the indexed note `target` names still holds:
