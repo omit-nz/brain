@@ -19,9 +19,9 @@ Before brain is set up neither a hook nor a tool call is recorded. On a brain ma
   - in every call, the text and title of a capture, a correction and a room post; the text of a
     `report_miss` call (its kind is kept as asked); the note a correction names; the name and value
     of a `clients` call; and the post and what of a `report_slip`;
-  - in a call that failed, also the room and session names, a `report_slip`'s `owes` among them;
-  - in a `list_notes` call that gave no list, because it failed or brain was updating, the folder
-    and days;
+  - in a call that failed, or that was answered only that brain is updating, also the room and
+    session names, a `report_slip`'s `owes` among them, and the folder and days of a `list_notes`
+    call;
   - anything over 2,000 characters.
 
   No reply is kept. A question is kept as asked, so it holds whatever words were put

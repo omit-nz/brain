@@ -2,6 +2,7 @@
 //! words of a note.
 
 use std::fs;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use brain_platform::clock::{Clock, SystemClock};
@@ -571,17 +572,54 @@ fn the_folder_and_days_of_a_refused_list_are_kept_as_their_length() {
     }
 }
 
+/// The file that says brain's record is made, without which every tool answers that brain is
+/// updating, and where to set it aside.
+fn record_made(h: &Home) -> (PathBuf, PathBuf) {
+    let data = h.home.path().join("data");
+    let made = data.join(brain_index::files::BRAIN_MADE);
+    let aside = made.with_extension("aside");
+    (made, aside)
+}
+
+/// The same answer comes before a tool looks at a room or a name.
+#[test]
+fn the_rooms_and_names_of_a_call_made_while_brain_updates_are_kept_as_their_length() {
+    let h = one_note();
+    let (made, aside) = record_made(&h);
+    fs::rename(&made, &aside).unwrap();
+    let mut m = Mcp::start(&h);
+    for (tool, args) in [
+        (
+            "room_new",
+            json!({"room": "the ferret owes", "as": "gibbon words"}),
+        ),
+        (
+            "report_slip",
+            json!({"room": "marmot words", "post": "none", "owes": "stoat words"}),
+        ),
+    ] {
+        let (said, err) = m.text(tool, args);
+        assert!(!err && said.contains("updat"), "{tool}: {said}");
+    }
+    drop(m);
+    fs::rename(&aside, &made).unwrap();
+    let held = written(&h, 2);
+    assert_eq!(held[0]["args"]["room"], "12 characters");
+    assert_eq!(held[0]["args"]["owes"], "11 characters");
+    assert_eq!(held[1]["args"]["room"], "15 characters");
+    assert_eq!(held[1]["args"]["as"], "12 characters");
+    let kept = kept(&h);
+    for words in ["ferret", "gibbon", "marmot", "stoat"] {
+        assert!(!kept.contains(words), "{words} was kept");
+    }
+}
+
 /// brain answers that it is updating before it looks at a folder or a day, so either may be
 /// anything, and that answer is no failure.
 #[test]
 fn the_folder_and_days_of_a_list_asked_while_brain_updates_are_kept_as_their_length() {
     let h = one_note();
-    let made = h
-        .home
-        .path()
-        .join("data")
-        .join(brain_index::files::BRAIN_MADE);
-    let aside = made.with_extension("aside");
+    let (made, aside) = record_made(&h);
     fs::rename(&made, &aside).unwrap();
     let mut m = Mcp::start(&h);
     let args = json!({"folder": "the ferret owes", "from": "gibbon words", "to": "marmot words",

@@ -111,15 +111,14 @@ impl Records {
     ) {
         let failed = came == Came::Failed;
         for (key, value) in args.as_object_mut().into_iter().flatten() {
-            // A refused room, name, folder or day may be anything, a note's words among them, and
-            // so may a folder or day that nothing has looked at.
-            let refused = match key.as_str() {
-                "room" | "as" | "owes" => failed,
-                "folder" | "from" | "to" | "month" => {
-                    tool == "list_notes" && came != Came::Answered
-                }
-                _ => false,
-            };
+            // A room, name, folder or day that was refused, or that nothing has looked at, may be
+            // anything, a note's words among them.
+            let refused = came != Came::Answered
+                && match key.as_str() {
+                    "room" | "as" | "owes" => true,
+                    "folder" | "from" | "to" | "month" => tool == "list_notes",
+                    _ => false,
+                };
             if let Value::String(text) = value
                 && (refused || text.chars().count() > LONGEST)
             {
