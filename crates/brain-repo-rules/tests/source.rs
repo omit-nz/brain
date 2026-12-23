@@ -801,18 +801,24 @@ fn unasked_models(files: &[(String, String)]) -> Vec<String> {
             .filter(|line| !line.trim_start().starts_with("//"))
             .map(|line| format!("{line}\n"))
             .collect();
-        let imported = code.contains("use ll_core::rerank::rerank");
+        let imported = code.contains("use ll_core::rerank::rerank")
+            || code.split("use ll_core::{").skip(1).any(|group| {
+                group
+                    .split(';')
+                    .next()
+                    .is_some_and(|g| g.contains("rerank::rerank"))
+            });
         code.split("#[test]").any(|test| {
             let first = |calls: &[&str]| calls.iter().filter_map(|c| test.find(c)).min();
             let model = first(&[
-                "ll_core::rerank::rerank(",
+                "rerank::rerank(",
                 "rerank::rerank_with_report(",
                 "BgeSmallProvider::from_files",
                 "bge_small::load(",
                 if imported {
                     " rerank("
                 } else {
-                    "ll_core::rerank::rerank("
+                    "rerank::rerank("
                 },
             ]);
             let asked = first(&["embed::runtime(", "rerank::local("]);
@@ -901,6 +907,8 @@ fn a_test_asks_for_the_runtime_before_ll_cores_models() {
         format!("#[test]\nfn a() {{\n    // embed::runtime()\n    {rerank}\n}}"),
         "#[test]\nfn a() { bge_small::load(); }".to_string(),
         "#[test]\nfn a() { ll_core::rerank::rerank_with_report(q, &d, 1); }".to_string(),
+        "use ll_core::rerank;\n#[test]\nfn a() { rerank::rerank(q, &d, 1); }".to_string(),
+        "use ll_core::{rerank::rerank};\n#[test]\nfn a() { rerank(q, &d, 1); }".to_string(),
         // Another test's ask is in another process.
         format!("#[test]\nfn a() {{ rerank::local(); }}\n#[test]\nfn b() {{ {rerank} }}"),
     ] {
