@@ -555,20 +555,36 @@ fn later(path: &Path, secs: u64) {
 }
 
 #[test]
-fn a_pass_counts_what_it_found_in_the_root() {
+fn a_pass_counts_the_notes_it_found_by_place() {
     let f = Fixture::new();
+    // With an id of its own, it is known after a move and an edit on any file system.
+    let bravo = |word| {
+        let id = "0195f2e0-0000-7000-8000-000000000001";
+        format!("---\nid: {id}\n---\n{}", long(word))
+    };
     f.put("a.md", &long("alpha"));
-    f.put("birds/b.md", &long("bravo"));
+    f.put("birds/b.md", &bravo("bravo"));
     f.put("birds/c.md", &long("charlie"));
     let r = pass(&f);
-    assert_eq!((r.added, r.in_root), (3, 1));
+    assert_eq!((r.added, r.in_root, r.in_folders), (3, 1, 2));
     // One moved out of its folder, one changed in it, and one gone from the root.
     let v = f.vault.path();
     fs::rename(v.join("birds/b.md"), v.join("b.md")).unwrap();
-    f.put("birds/c.md", &long("changed"));
+    f.put("birds/c.md", &long("a changed charlie"));
     fs::remove_file(v.join("a.md")).unwrap();
     let r = pass(&f);
-    assert_eq!((r.moved, r.changed, r.removed, r.in_root), (1, 1, 1, 2));
+    assert_eq!((r.moved, r.changed, r.removed), (1, 1, 1));
+    assert_eq!((r.in_root, r.in_folders), (2, 1));
+    // Changed where it is, in the root.
+    f.put("b.md", &bravo("a changed bravo"));
+    let r = pass(&f);
+    assert_eq!((r.changed, r.in_root, r.in_folders), (1, 1, 0));
+    // Moved and changed at once: two changes, one note.
+    fs::rename(v.join("b.md"), v.join("birds/b.md")).unwrap();
+    f.put("birds/b.md", &bravo("echo"));
+    let r = pass(&f);
+    assert_eq!((r.moved, r.changed, r.found()), (1, 1, 2));
+    assert_eq!((r.in_root, r.in_folders), (0, 1));
 }
 
 #[test]

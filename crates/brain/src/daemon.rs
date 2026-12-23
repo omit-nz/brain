@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::fmt::Display;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -364,13 +365,28 @@ impl Ear {
         }
     }
 
-    /// A new watch is open, which has reported nothing yet.
-    fn open(&mut self, now: Instant) {
-        self.opened = now;
-        self.last = None;
+    /// Whether `watch` was open already. If not it is opened, and has reported nothing yet.
+    fn ensure<W, E: Display>(
+        &mut self,
+        watch: &mut Held<W>,
+        open: impl FnOnce() -> Result<W, E>,
+    ) -> bool {
+        let mut opened = false;
+        let up = watch
+            .ensure(|| {
+                opened = true;
+                open()
+            })
+            .is_some();
+        if opened {
+            self.opened = Instant::now();
+            self.last = None;
+        }
+        up && !opened
     }
 
-    /// Whether `result` asks for a pass. An error asks for one, and is no word that the watch hears.
+    /// Whether `result` asks for a pass. An error asks for one, and so does a notice to look again
+    /// (`need_rescan`), but neither is word that the watch hears: the notice says reports were lost.
     fn take_in(&mut self, root: &Path, result: &DebounceEventResult, now: Instant) -> bool {
         let mut kinds = Vec::new();
         for event in result.iter().flatten() {
@@ -378,16 +394,19 @@ impl Ear {
                 kinds.push(event.kind);
             }
         }
+        // When the last of them came, not when the loop got to it. An error says no time.
+        let came = result.iter().flatten().map(|event| event.time).max();
         self.last = Some(LastReport {
-            at: now,
+            at: came.unwrap_or(now),
             events: result.as_ref().map_or_else(Vec::len, Vec::len),
             kinds,
         });
-        let matters = matters(root, result);
-        if matters && result.is_ok() {
+        let floors = brain_note::floor::floors_enabled();
+        let mut reports = result.iter().flatten().filter(|event| !event.need_rescan());
+        if reports.any(|event| event_matters(floors, root, event)) {
             self.deaf = None;
         }
-        matters
+        matters(root, result)
     }
 
     fn was_deaf_lately(&self, now: Instant) -> bool {
@@ -395,11 +414,37 @@ impl Ear {
             .is_some_and(|at| now.saturating_duration_since(at) < BACKSTOP)
     }
 
-    /// What to say of a watch that reported nothing of what `r` found: no name, path or word of a
-    /// note, for a log a person may pass on.
-    fn missed(&self, r: &Reindexed, now: Instant) -> String {
+    /// How long the routine pass waits: `usual` if a test set it, or by what a pass costs, and
+    /// sooner than that while a watch was lately deaf.
+    fn wait(
+        &self,
+        usual: Option<Duration>,
+        took: Duration,
+        before: Duration,
+        now: Instant,
+    ) -> Duration {
+        let usual = usual.unwrap_or_else(|| backstop(took, before, BACKSTOP_FLOOR));
+        if self.was_deaf_lately(now) {
+            usual.min(backstop(took, before, RETRY))
+        } else {
+            usual
+        }
+    }
+
+    /// The watch is deaf: it reported nothing of what `r` found, only `events`. Gives what to say
+    /// of it, with no name, path or word of a note, for a log a person may pass on.
+    fn miss(
+        &mut self,
+        root: &Path,
+        events: &[DebounceEventResult],
+        r: &Reindexed,
+        now: Instant,
+    ) -> String {
+        for event in events {
+            self.take_in(root, event, now);
+        }
+        self.deaf = Some(now);
         let since = |at| now.saturating_duration_since(at).as_secs();
-        let folders = r.added + r.changed + r.moved + r.removed - r.in_root;
         let last = match &self.last {
             None => format!(
                 "had received nothing in the {} s since it was opened",
@@ -420,8 +465,8 @@ impl Ear {
             }
         };
         format!(
-            "the watcher reported nothing of the notes just found ({} in the root, {folders} in a subfolder) and {last}; watching the notes folder again",
-            r.in_root
+            "the watcher reported nothing of the changes just found (notes added, changed, moved or removed: {} in the root, {} in a subfolder) and {last}; watching the notes folder again",
+            r.in_root, r.in_folders
         )
     }
 }
@@ -786,18 +831,7 @@ fn serve(
             // The watch first, then the pass: what was saved before is found by the pass, what
             // comes after is heard by the watch.
             // Not while the folder is away: there is nothing to watch, and nothing to say of it.
-            let mut opened = false;
-            let up = !away
-                && watch
-                    .ensure(|| {
-                        opened = true;
-                        open_watch(&vault.root, tx.clone())
-                    })
-                    .is_some();
-            if opened {
-                ear.open(Instant::now());
-            }
-            let was_open = up && !opened;
+            let was_open = !away && ear.ensure(&mut watch, || open_watch(&vault.root, tx.clone()));
             let led_by_event = std::mem::take(&mut heard);
             let started = Instant::now();
             if routine {
@@ -811,7 +845,7 @@ fn serve(
                     if std::mem::take(&mut doubted) {
                         report(Store::open(&dirs.data).and_then(|s| s.withdraw(DOUBT)));
                     }
-                    let found = r.added + r.changed + r.moved + r.removed > 0;
+                    let found = r.found() > 0;
                     // A routine pass with nothing new is a look and no more, so what failed is
                     // tried again no sooner than every `BACKSTOP`.
                     let newly_owed = r.gone.iter().any(|id| !owed.contains(id));
@@ -844,11 +878,8 @@ fn serve(
                     }
                     routine = r.removed == 0;
                     let before = std::mem::replace(&mut took_before, took);
-                    let mut wait = test_ms("BRAIN_TEST_BACKSTOP_MS")
-                        .unwrap_or_else(|| backstop(took, before, BACKSTOP_FLOOR));
-                    if ear.was_deaf_lately(Instant::now()) {
-                        wait = wait.min(backstop(took, before, RETRY));
-                    }
+                    let usual = test_ms("BRAIN_TEST_BACKSTOP_MS");
+                    let wait = ear.wait(usual, took, before, Instant::now());
                     // And a pass comes when that falls due, however dear passes are.
                     let wait = wait.min(retries_every.saturating_sub(tidied.elapsed()));
                     next = Instant::now() + if routine { wait } else { RETRY };
@@ -865,12 +896,8 @@ fn serve(
                             let _ = tx.send(Err(vec![error]));
                         }
                         if !reports_within(JUDGED_AFTER, &vault.root, &rx, &mut events) {
-                            let now = Instant::now();
-                            for event in &events {
-                                ear.take_in(&vault.root, event, now);
-                            }
-                            eprintln!("{}", terminal(&ear.missed(&r, now)));
-                            ear.deaf = Some(now);
+                            let said = ear.miss(&vault.root, &events, &r, Instant::now());
+                            eprintln!("{}", terminal(&said));
                             watch.close();
                             routine = false;
                             next = Instant::now();
@@ -1597,33 +1624,35 @@ fn matters_with(floors: bool, root: &Path, result: &DebounceEventResult) -> bool
     let Ok(events) = result else {
         return true;
     };
-    events.iter().any(|e| {
-        e.need_rescan()
-            || e.paths.iter().any(|p| {
-                let Ok(rel) = p.strip_prefix(root) else {
-                    return true;
-                };
-                // A folder's floor file is the one hidden name that counts: it changes who may read.
-                let floor = floors && p.file_name().is_some_and(|n| n == brain_note::floor::FILE);
-                let shown = if floor {
-                    rel.parent().unwrap_or(rel)
-                } else {
-                    rel
-                };
-                let hidden = shown.components().any(
-                    |c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')),
-                );
-                !hidden
-                    && (floor
-                        || p.extension().is_some_and(|x| x == "md")
-                        || matches!(
-                            e.kind,
-                            EventKind::Create(_)
-                                | EventKind::Modify(ModifyKind::Name(_))
-                                | EventKind::Remove(_)
-                        ))
-            })
-    })
+    events.iter().any(|e| event_matters(floors, root, e))
+}
+
+fn event_matters(floors: bool, root: &Path, e: &notify::Event) -> bool {
+    e.need_rescan()
+        || e.paths.iter().any(|p| {
+            let Ok(rel) = p.strip_prefix(root) else {
+                return true;
+            };
+            // A folder's floor file is the one hidden name that counts: it changes who may read.
+            let floor = floors && p.file_name().is_some_and(|n| n == brain_note::floor::FILE);
+            let shown = if floor {
+                rel.parent().unwrap_or(rel)
+            } else {
+                rel
+            };
+            let hidden = shown
+                .components()
+                .any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')));
+            !hidden
+                && (floor
+                    || p.extension().is_some_and(|x| x == "md")
+                    || matches!(
+                        e.kind,
+                        EventKind::Create(_)
+                            | EventKind::Modify(ModifyKind::Name(_))
+                            | EventKind::Remove(_)
+                    ))
+        })
 }
 
 #[cfg(test)]
@@ -2017,39 +2046,76 @@ mod tests {
         }
     }
 
+    /// A report of a file made at `path`, which came at `at`.
+    fn made(path: &str, at: Instant) -> DebounceEventResult {
+        let kind = EventKind::Create(notify::event::CreateKind::File);
+        let event = notify::Event::new(kind).add_path(path.into());
+        Ok(vec![notify_debouncer_full::DebouncedEvent::new(event, at)])
+    }
+
     /// The sooner passes last a `BACKSTOP` from the last miss and no longer, and a watch that never
     /// missed gets none.
     #[test]
     fn a_deaf_watch_brings_passes_sooner_for_a_while() {
         let start = Instant::now();
+        let cheap = Duration::ZERO;
         let mut ear = Ear::new(start);
-        assert!(!ear.was_deaf_lately(start));
-        ear.deaf = Some(start);
-        ear.open(start);
-        let just = Duration::from_millis(1);
-        assert!(ear.was_deaf_lately(start + BACKSTOP - just));
-        assert!(!ear.was_deaf_lately(start + BACKSTOP));
+        assert_eq!(ear.wait(None, cheap, cheap, start), BACKSTOP_FLOOR);
+        ear.miss(Path::new("/v"), &[], &Reindexed::default(), start);
+        let last = start + BACKSTOP - Duration::from_millis(1);
+        assert_eq!(ear.wait(None, cheap, cheap, last), RETRY);
+        assert_eq!(
+            ear.wait(None, cheap, cheap, start + BACKSTOP),
+            BACKSTOP_FLOOR
+        );
     }
 
-    /// Only a report of what a pass would look at ends them: not an error, nor a hidden folder's.
+    /// Only a report of what a pass would look at ends them: not an error, a notice to look again,
+    /// nor a hidden folder's.
     #[test]
     fn a_watch_that_hears_brings_the_usual_passes_back() {
         let root = Path::new("/v");
         let start = Instant::now();
         let mut ear = Ear::new(start);
         ear.deaf = Some(start);
-        let made = |path: &str| {
-            let kind = EventKind::Create(notify::event::CreateKind::File);
-            let event = notify::Event::new(kind).add_path(path.into());
-            Ok(vec![notify_debouncer_full::DebouncedEvent::new(
-                event, start,
-            )])
-        };
         assert!(ear.take_in(root, &Err(vec![notify::Error::generic("x")]), start));
-        assert!(!ear.take_in(root, &made("/v/.obsidian/a.md"), start));
+        let rescan = || {
+            let event = notify::Event::new(EventKind::Other)
+                .add_path(root.into())
+                .set_flag(notify::event::Flag::Rescan);
+            notify_debouncer_full::DebouncedEvent::new(event, start)
+        };
+        assert!(ear.take_in(root, &Ok(vec![rescan()]), start));
+        assert!(!ear.take_in(root, &made("/v/.obsidian/a.md", start), start));
         assert!(ear.was_deaf_lately(start));
-        assert!(ear.take_in(root, &made("/v/a.md"), start));
+        assert!(ear.take_in(root, &made("/v/a.md", start), start));
         assert!(!ear.was_deaf_lately(start));
+        // A report beside such a notice is a report all the same.
+        ear.deaf = Some(start);
+        let mut both = made("/v/a.md", start).unwrap();
+        both.push(rescan());
+        assert!(ear.take_in(root, &Ok(both), start));
+        assert!(!ear.was_deaf_lately(start));
+    }
+
+    /// What the watch before it reported is not said of a new one, and one still open keeps its own.
+    #[test]
+    fn a_new_watch_has_received_nothing() {
+        let root = Path::new("/v");
+        let start = Instant::now();
+        let mut ear = Ear::new(start);
+        let mut watch = Held::new();
+        let open = || Ok::<_, notify::Error>(());
+        assert!(!ear.ensure(&mut watch, open));
+        ear.take_in(root, &made("/v/a.md", start), start);
+        assert!(ear.ensure(&mut watch, open));
+        let r = Reindexed::default();
+        let said = ear.miss(root, &[], &r, start);
+        assert!(said.contains("last received a report"), "{said}");
+        watch.close();
+        assert!(!ear.ensure(&mut watch, open));
+        let said = ear.miss(root, &[], &r, start);
+        assert!(said.contains("had received nothing in the"), "{said}");
     }
 
     #[test]
@@ -2061,38 +2127,41 @@ mod tests {
             added: 1,
             changed: 2,
             in_root: 1,
+            in_folders: 2,
             ..Reindexed::default()
         };
         let mut ear = Ear::new(start);
-        let said = ear.missed(&r, after(9));
-        assert!(said.contains("(1 in the root, 2 in a subfolder)"), "{said}");
+        let said = ear.miss(root, &[], &r, after(9));
+        assert!(
+            said.contains("removed: 1 in the root, 2 in a subfolder)"),
+            "{said}"
+        );
         assert!(said.contains("received nothing in the 9 s since"), "{said}");
-        let event = |kind| {
-            let event = notify::Event::new(kind).add_path("/v/secret/plan.md".into());
-            notify_debouncer_full::DebouncedEvent::new(event, start)
+        // What came while the watch was judged, and was of no note, is said by when it came.
+        let event = |kind, at| {
+            let event = notify::Event::new(kind).add_path("/v/.secret/plan.md".into());
+            notify_debouncer_full::DebouncedEvent::new(event, at)
         };
         let made = EventKind::Create(notify::event::CreateKind::File);
         let gone = EventKind::Remove(notify::event::RemoveKind::File);
-        ear.take_in(
-            root,
-            &Ok(vec![event(made), event(gone), event(made)]),
-            after(10),
-        );
-        let said = ear.missed(&r, after(15));
+        let came = Ok(vec![
+            event(made, after(8)),
+            event(gone, after(10)),
+            event(made, after(9)),
+        ]);
+        let said = ear.miss(root, &[came], &r, after(15));
         let last =
             "last received a report 5 s before (events: 3, kinds: Create(File), Remove(File));";
         assert!(said.contains(last), "{said}");
         assert!(!said.contains("secret") && !said.contains("plan"), "{said}");
-        // A path the watcher's own error names stays out as well.
+        // An error says no time of its own, and a path it names stays out as well.
         let error = notify::Error::generic("x").add_path("/v/secret".into());
         ear.take_in(root, &Err(vec![error]), after(16));
-        let said = ear.missed(&r, after(17));
+        let said = ear.miss(root, &[], &r, after(17));
         assert!(
             said.contains("a report 1 s before (events: 1, kinds: an error);"),
             "{said}"
         );
         assert!(!said.contains("secret"), "{said}");
-        ear.open(after(20));
-        assert!(ear.missed(&r, after(21)).contains("in the 1 s since"));
     }
 }

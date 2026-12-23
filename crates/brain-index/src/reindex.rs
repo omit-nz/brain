@@ -46,17 +46,29 @@ pub struct Reindexed {
     pub changed: usize,
     pub moved: usize,
     pub removed: usize,
-    /// How many of the four above were in the vault's root, not in a folder of it.
+    /// How many notes the four above are of, in the vault's root and in a folder of it: one moved
+    /// and changed counts once, where it is now.
     pub in_root: usize,
+    pub in_folders: usize,
     pub skipped: Vec<(String, Skip)>,
     /// Records owed a purge, gone or no longer shared, until `Store::mark_purged` says it was
     /// done: whatever was kept of their text elsewhere should go.
     pub gone: Vec<Uuid>,
 }
 
-/// One for a note in the vault's root, none for one in a folder of it.
-fn in_root(path: &str) -> usize {
-    usize::from(!path.contains('/'))
+impl Reindexed {
+    /// The changes the pass found. A note moved and changed is two.
+    pub fn found(&self) -> usize {
+        self.added + self.changed + self.moved + self.removed
+    }
+
+    fn count_place(&mut self, path: &str) {
+        if path.contains('/') {
+            self.in_folders += 1;
+        } else {
+            self.in_root += 1;
+        }
+    }
 }
 
 /// A record of this vault's home source, as the store holds it.
@@ -396,7 +408,7 @@ impl Index {
             } else {
                 tx.execute("UPDATE store.notes SET missed = 1 WHERE id = ?1", [&id])?;
                 out.removed += 1;
-                out.in_root += in_root(&rec.path);
+                out.count_place(&rec.path);
             }
         }
         for &(r, _) in &moves {
@@ -405,6 +417,7 @@ impl Index {
                 [records[r].id.to_string()],
             )?;
         }
+        let mut moved_notes = HashSet::new();
         for &(r, s) in &moves {
             let (rec, to) = (&records[r], &seen[s].path);
             let id = rec.id.to_string();
@@ -424,7 +437,8 @@ impl Index {
             if rec.path != place {
                 history(&tx, &id, &at, "moved", Some(&rec.path), Some(to))?;
                 out.moved += 1;
-                out.in_root += in_root(to);
+                out.count_place(to);
+                moved_notes.insert(r);
             }
         }
         for id in &unworded {
@@ -542,12 +556,14 @@ impl Index {
                         let now = shown_as(&seen[c.seen].path, note.disclosure);
                         show(&tx, &c.id, now.as_deref())?;
                         out.added += 1;
-                        out.in_root += in_root(&seen[c.seen].path);
+                        out.count_place(&seen[c.seen].path);
                     }
                     Some(&r) => {
                         if records[r].file_hash != note.hash {
                             out.changed += 1;
-                            out.in_root += in_root(&seen[c.seen].path);
+                            if !moved_notes.contains(&r) {
+                                out.count_place(&seen[c.seen].path);
+                            }
                         }
                         update(&tx, &records[r], note, file, today, &at)?;
                     }
