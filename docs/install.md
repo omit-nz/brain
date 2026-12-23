@@ -37,6 +37,7 @@ Install and set up brain first (above), then pick your app. On a Mac, if Termina
 
 - **You need:** a Mac and Claude Desktop.
 - **Do this:** download `brain-<version>.mcpb` from the [releases page](https://github.com/omit-nz/brain/releases), open it and click Install.
+- **From the next release, without Terminal:** open `brain.pkg`, open `brain-<version>.mcpb` and click Install, then tell Claude "set up brain". A window on your screen says what a yes does; brain is set up only once you click "Set up brain" there, and a second window says brain sends omit one report a day of counts of its own use, never note text, titles, questions or paths: "Keep on" keeps it, "Turn off" turns it off, and `brain usage off` turns it off later.
 - **It worked when:** "brain, by omit" is listed under Settings, Extensions, and Claude can answer from your notes.
 - **Undo:** remove "brain, by omit" under Settings, Extensions.
 

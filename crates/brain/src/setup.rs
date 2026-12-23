@@ -486,7 +486,7 @@ fn notes_folder(
 }
 
 /// `~/brain`, or `~/brain-notes`, whichever is first free to be brain's.
-fn default_folder(home: &Path) -> anyhow::Result<PathBuf> {
+pub(crate) fn default_folder(home: &Path) -> anyhow::Result<PathBuf> {
     let layout = Layout::default();
     let free = |root: &Path| match std::fs::read_dir(root) {
         _ if is_link(root) => false,

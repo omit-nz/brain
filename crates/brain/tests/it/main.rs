@@ -39,6 +39,9 @@ mod scheduled;
 mod service;
 mod sessions;
 mod setup;
+// The windows in the tests are shell scripts.
+#[cfg(unix)]
+mod setup_window;
 mod share;
 mod slips;
 mod tls;

@@ -37,6 +37,7 @@ mod runtime;
 mod scheduled;
 mod sessions;
 mod setup;
+mod setup_window;
 mod share;
 mod slips;
 #[cfg(feature = "team-sync")]

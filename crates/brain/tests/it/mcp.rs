@@ -14,7 +14,7 @@ use super::brief::{Claude, brain as brain_showing, note};
 use super::sessions::{ago, session, turn};
 use super::{Home, modelled};
 
-const INSTRUCTIONS: &str = "brain holds this person's own notes, kept on this computer.
+pub(crate) const INSTRUCTIONS: &str = "brain holds this person's own notes, kept on this computer.
 Before you answer or write about their work, their business, their clients or how something is done here, call search_my_brain (or search_company for only the folder they chose to share), answer from the notes you find, and name the note you used.
 When the conversation settles something worth keeping (a decision, a fact, how a job is done, a preference, a call, a person), search for what it replaces and offer capture; save only if they agree.
 When they tell you a note is wrong, use correct. When they say a note brain showed is still true, call confirm; never confirm on your own judgment. Ask before calling share or share_off. When they ask what needs their attention, call due. A note it lists as left open may have been settled since: look for what was said later before calling it waiting, and if it was settled, offer correct.
@@ -30,7 +30,7 @@ pub(crate) struct Mcp {
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     next: u64,
-    init: Value,
+    pub(crate) init: Value,
     /// The server's stderr, when it was given the runtime and so must load the models.
     modelled: Option<std::path::PathBuf>,
 }
@@ -320,13 +320,7 @@ fn the_server_lists_the_twenty_one_tools() {
     // ChatGPT asks before every call of a tool without the read only hint.
     assert_eq!(
         read_only(tools),
-        [
-            "due",
-            "room_list",
-            "search_company",
-            "search_my_brain",
-            "setup"
-        ]
+        ["due", "room_list", "search_company", "search_my_brain"]
     );
     for t in tools {
         if read_only(tools).contains(&t["name"].as_str().unwrap()) {
@@ -2311,9 +2305,9 @@ fn no_tool_can_flood_a_session() {
     assert!(sessions_shown > 0, "no session text was flooding anything");
 }
 
-const OFFER: &str = "brain's setup has not run on this computer. Ask the person whether to run it now: auto (recommended) or guided. In Claude Code, /brain:setup starts it; elsewhere they run `brain setup` in a terminal. If they want no more reminders, run `brain setup reminders off`. If the shell does not find brain, it is in ~/.local/bin.";
+pub(crate) const OFFER: &str = "brain's setup has not run on this computer. Ask the person whether to run it now: auto (recommended) or guided. In Claude Code, /brain:setup starts it; elsewhere they run `brain setup` in a terminal. If they want no more reminders, run `brain setup reminders off`. If the shell does not find brain, it is in ~/.local/bin.";
 const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup` starts it.";
-const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
+pub(crate) const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
 fn each_tool(word: &str) -> [(&'static str, Value); 17] {
