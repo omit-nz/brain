@@ -174,7 +174,7 @@ runs queued 1 4
 runs in_progress 2 3
 jobs 1 "$(job ubuntu-24.04 in_progress)" "$(job macos-15 queued)"
 jobs 2 "$(job macos-15 in_progress)" "$(job macos-26 queued)"
-jobs 3 "$(job macos-15 completed success)" "$(job macos-26 queued)"
+jobs 3 '{"status":"completed","runner_name":"r","labels":["macos-15"]}' "$(job macos-26 queued)"
 jobs 4 "$(job ubuntu-24.04 queued)"
 check "only a run waiting for a Mac and holding none is cancelled" 0 "1 3" "" "" "[1,3]"
 [ "$(first <"$work/noted_first" | xargs)" = "1:[1] 3:[1,3]" ] || { echo "FAIL a run is noted before it is cancelled: $(xargs <"$work/noted_first")"; failed=1; }
