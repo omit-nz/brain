@@ -89,6 +89,7 @@ fn check(asked: &Asked) -> Result<ExitCode, Failed> {
         config: config.as_deref(),
         lists: &asked.lists,
         rev: asked.rev.as_deref(),
+        records: &|| Err("cannot read the client records"),
     };
     let sources = load(&wanted).map_err(|e| {
         if e.is::<NoGitSource>() {

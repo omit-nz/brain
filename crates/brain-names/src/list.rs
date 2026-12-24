@@ -16,6 +16,11 @@ static RULE: LazyLock<Regex> =
 static LETTER_OR_DIGIT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]").expect("a fixed pattern"));
 
+/// Every break an editor shows, or two names would read as one.
+pub(crate) const BREAKS: [char; 7] = [
+    '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+];
+
 /// Why a list cannot be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unusable {
@@ -62,23 +67,26 @@ impl Names {
             return Err(Unusable::Nul);
         }
         let mut any = false;
-        // Every break an editor shows, or two names would read as one.
-        let breaks = [
-            '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
-        ];
-        for line in text.split(breaks) {
+        for line in text.split(BREAKS) {
             let written = line.trim_start_matches(|c: char| c == '\u{feff}' || c.is_whitespace());
             if written.starts_with('#') {
                 continue;
             }
-            for form in fold_str(line) {
-                if !RULE.is_match(&form) {
-                    self.add(&parts(&form));
-                    any = true;
-                }
-            }
+            any |= self.add_entry(line);
         }
         any.then_some(()).ok_or(Unusable::NoEntry)
+    }
+
+    /// Adds one entry, a `#` at its start and all, and whether it is one.
+    pub(crate) fn add_entry(&mut self, entry: &str) -> bool {
+        let mut any = false;
+        for form in fold_str(entry) {
+            if !RULE.is_match(&form) {
+                self.add(&parts(&form));
+                any = true;
+            }
+        }
+        any
     }
 
     fn add(&mut self, parts: &[&str]) {
@@ -117,7 +125,7 @@ impl Names {
 
 /// The parts of an entry, split where signs may join them. An entry with no letter or digit is one
 /// part, as written, and so is a single letter with signs, or "A+" would be every "a".
-fn parts(entry: &str) -> Vec<&str> {
+pub(crate) fn parts(entry: &str) -> Vec<&str> {
     let written = entry.trim();
     if !LETTER_OR_DIGIT.is_match(written) {
         return vec![written];

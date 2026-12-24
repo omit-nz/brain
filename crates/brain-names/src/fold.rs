@@ -74,13 +74,17 @@ const FORMS: [fn(&str) -> String; 3] = [|t| t.nfd().collect(), |t| t.nfkd().coll
 
 /// `text` in one of `FORMS`, without what does not show and without accents, in lower case.
 fn fold(text: &str, form: fn(&str) -> String) -> String {
+    fold_as(text, form, false)
+}
+
+fn fold_as(text: &str, form: fn(&str) -> String, keep_accents: bool) -> String {
     let shown = UNSEEN.replace_all(text, "");
     let mut drops = false;
     let lower: String = form(&shown)
         .chars()
         .filter(|&c| {
             if is_combining_mark(c) {
-                return !drops;
+                return keep_accents || !drops;
             }
             drops = ACCENTED.is_match(c.encode_utf8(&mut [0; 4]));
             true
@@ -181,6 +185,11 @@ fn bytes(run: &str) -> Vec<u8> {
 /// A list entry folded as a text is, in every form, with no escape written out.
 pub(crate) fn fold_str(entry: &str) -> [String; 3] {
     FORMS.map(|form| fold(entry, form))
+}
+
+/// The compatibility form of `entry` folded, with every accent kept.
+pub(crate) fn fold_compatible_keeping_accents(entry: &str) -> String {
+    fold_as(entry, FORMS[1], true)
 }
 
 /// The lines of `bytes`, decoded.

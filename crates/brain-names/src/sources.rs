@@ -12,8 +12,9 @@ use anyhow::{anyhow, bail};
 use serde::Deserialize;
 
 use crate::git::{self, NoCommit};
-use crate::list::{Names, Unusable};
+use crate::list::{BREAKS, Names, Unusable};
 use crate::paths::expand;
+use crate::records::{Record, Records, entries, key};
 
 /// The file of brain's config folder that configures the sources.
 pub const SOURCES_FILE: &str = "names.toml";
@@ -47,6 +48,8 @@ pub struct Wanted<'a> {
     pub lists: &'a [PathBuf],
     /// One more rev every `git` source that has it is read at.
     pub rev: Option<&'a str>,
+    /// Called only where a source is `records = true`.
+    pub records: Records<'a>,
 }
 
 /// One configured source or `--list` path.
@@ -74,6 +77,9 @@ impl std::error::Error for NoGitSource {}
 struct File {
     #[serde(default)]
     source: Vec<Written>,
+    /// Entries of records that are not names.
+    #[serde(default)]
+    except: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -83,9 +89,11 @@ struct Written {
     git: Option<String>,
     #[serde(rename = "ref")]
     rev: Option<String>,
+    records: Option<bool>,
 }
 
 enum Configured {
+    Records,
     Files(String),
     Git {
         repo: String,
@@ -103,7 +111,7 @@ pub fn error_line(text: &str, error: &toml::de::Error) -> Option<usize> {
     Some(1 + text[..span.start].matches('\n').count())
 }
 
-fn configured(config: &Path) -> anyhow::Result<Vec<Configured>> {
+fn configured(config: &Path) -> anyhow::Result<(Vec<Configured>, Vec<String>)> {
     let text = fs::read_to_string(config.join(SOURCES_FILE)).map_err(|e| {
         let why = if e.kind() == ErrorKind::NotFound {
             "is missing"
@@ -114,24 +122,48 @@ fn configured(config: &Path) -> anyhow::Result<Vec<Configured>> {
     })?;
     let file: File = toml::from_str(&text).map_err(|e| {
         let at = error_line(&text, &e).map_or(String::new(), |line| format!("line {line} of "));
-        anyhow!("{at}{SOURCES_FILE} is not read: it holds [[source]] tables of files, or of git, ref and files")
+        anyhow!("{at}{SOURCES_FILE} is not read: it holds [[source]] tables of files, of git, ref and files, or of records = true, and except")
     })?;
     if file.source.is_empty() {
         bail!("{SOURCES_FILE} holds no source");
     }
-    file.source
+    let sources = file
+        .source
         .into_iter()
-        .map(|w| match (w.git, w.rev, w.files) {
-            (None, None, Some(files)) => Ok(Configured::Files(files)),
-            (Some(repo), Some(rev), Some(files)) => Ok(Configured::Git { repo, rev, files }),
-            _ => bail!("a source of {SOURCES_FILE} holds files alone, or git, ref and files"),
+        .map(|w| match (w.records, w.git, w.rev, w.files) {
+            (None, None, None, Some(files)) => Ok(Configured::Files(files)),
+            (None, Some(repo), Some(rev), Some(files)) => Ok(Configured::Git { repo, rev, files }),
+            (Some(true), None, None, None) => Ok(Configured::Records),
+            _ => bail!(
+                "a source of {SOURCES_FILE} holds files alone, git, ref and files, or records = \
+                 true alone"
+            ),
         })
-        .collect()
+        .collect::<anyhow::Result<_>>()?;
+    Ok((sources, file.except))
+}
+
+fn of_records(records: &[Record], except: &[String]) -> Result<Names, &'static str> {
+    let except: Vec<_> = except.iter().map(|name| key(name)).collect();
+    let mut names = Names::empty();
+    let mut any = false;
+    for entry in entries(records) {
+        if entry.contains('\0') {
+            return Err("holds a NUL byte");
+        }
+        if except.contains(&key(&entry)) {
+            continue;
+        }
+        for line in entry.split(BREAKS) {
+            any |= names.add_entry(line);
+        }
+    }
+    any.then_some(names).ok_or("holds no name")
 }
 
 /// The sources of one call. The error is what belongs to no one source.
 pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
-    let configured = wanted
+    let (configured, except) = wanted
         .config
         .map(configured)
         .transpose()?
@@ -146,6 +178,10 @@ pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
     let mut sources: Vec<Source> = Vec::new();
     for source in &configured {
         sources.push(match source {
+            Configured::Records => Source {
+                shown: "records = true".into(),
+                names: (wanted.records)().and_then(|records| of_records(&records, &except)),
+            },
             Configured::Files(files) => Source {
                 shown: format!("files = \"{files}\""),
                 names: of_files(Path::new(files)),

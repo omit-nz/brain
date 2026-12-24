@@ -7,6 +7,7 @@ mod git;
 mod legacy;
 mod list;
 mod paths;
+mod records;
 mod sources;
 
 use std::sync::LazyLock;
@@ -18,6 +19,7 @@ pub use fold::{UNSEEN, UNSEEN_CLASS, plain_letter};
 pub use legacy::{Listed, Said, UNREAD};
 pub use list::{Names, Unusable};
 pub use paths::expand;
+pub use records::{Record, Records};
 pub use sources::{NoGitSource, SOURCES_FILE, Source, Wanted, error_line, load};
 
 /// What may stand between the parts of a name, and the only signs a name wraps over lines across.

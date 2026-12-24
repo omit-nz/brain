@@ -43,6 +43,7 @@ impl Rules {
             config: Some(&self.config),
             lists: &[],
             rev: None,
+            records: &|| Err("cannot read the client records"),
         })
     }
 
