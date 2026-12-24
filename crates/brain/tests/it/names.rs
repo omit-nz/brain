@@ -160,8 +160,6 @@ fn usage_is_exit_2() {
         &[][..],
         &["chek"],
         &["check", "--allow", "x"],
-        &["check", "--paths"],
-        &["check", "--batch"],
         &["check", "--only-lists"],
         &["check", "--list"],
         &["check", "--ref", "a", "--ref", "b"],
@@ -278,6 +276,24 @@ fn no_output_names_an_entry_or_a_folder() {
     let status = h.run(&["status"]);
     assert!(status.contains("no post goes into them"), "{status}");
     said.push(status);
+    // A file that is named, and one that cannot be read.
+    let named = h.home.path().join("zorblat.txt");
+    fs::write(&named, "Ysolde Partners").unwrap();
+    for text in [
+        format!("{}\0", named.display()),
+        format!("{}\0", h.home.path().join("ysolde-gone").display()),
+    ] {
+        toml(&h, records);
+        let ran = check(&h, &["--paths"], &text);
+        said.push(ran.out + &ran.err);
+    }
+    for text in [
+        batch(&[("zorblat", "Ysolde Partners")]),
+        "9 zorblat\n".into(),
+    ] {
+        let ran = check(&h, &["--batch"], &text);
+        said.push(ran.out + &ran.err);
+    }
     for said in said {
         let low = said.to_lowercase();
         for secret in ["zorblat", "quillon", "vantablue", "ysolde"] {
@@ -372,4 +388,89 @@ fn a_store_from_a_newer_brain_exits_3() {
     let ran = check(&h, &[], "a job");
     answers(&ran, 3, "");
     assert!(ran.err.contains("newer brain"), "{}", ran.err);
+}
+
+/// The `--batch` form of `records`, each a label and a content.
+fn batch(records: &[(&str, &str)]) -> String {
+    records
+        .iter()
+        .map(|(label, content)| format!("{} {}\n{label}{content}", label.len(), content.len()))
+        .collect()
+}
+
+/// The `--paths` form of `paths`, with the trailing NUL `git diff -z` writes.
+fn nul_ended(paths: &[&Path]) -> String {
+    paths.iter().map(|p| format!("{}\0", p.display())).collect()
+}
+
+#[test]
+fn paths_name_each_file_by_content_and_by_path() {
+    let h = home();
+    let clean = h.home.path().join("a.txt");
+    let inside = h.home.path().join("b.txt");
+    let by_name = h.home.path().join("zorblat-widgets.txt");
+    put(&clean, "a job");
+    put(&inside, "the Zorblat Widgets job");
+    put(&by_name, "a job");
+    let ran = check(&h, &["--paths"], &nul_ended(&[&clean, &inside, &by_name]));
+    answers(&ran, 1, "0 clean\n1 named\n2 named\nchecked 3\n");
+}
+
+#[test]
+fn batch_names_each_record() {
+    let h = home();
+    let text = batch(&[("a.txt", "a job"), ("zorblat-widgets.txt", "")]);
+    answers(
+        &check(&h, &["--batch"], &text),
+        1,
+        "0 clean\n1 named\nchecked 2\n",
+    );
+    let text = batch(&[("a.txt", "a job"), ("b.txt", "two\nlines\n")]);
+    answers(
+        &check(&h, &["--batch"], &text),
+        0,
+        "0 clean\n1 clean\nchecked 2\n",
+    );
+}
+
+#[test]
+fn an_input_that_cannot_be_checked_exits_3() {
+    let h = home();
+    let good = h.home.path().join("a.txt");
+    put(&good, "a job");
+    let folder = h.home.path().join("clients");
+    let gone = h.home.path().join("gone");
+    for text in [
+        nul_ended(&[&good, &folder]),
+        nul_ended(&[&good, &gone]),
+        format!("{}\0\0", good.display()),
+        "\0".to_string(),
+    ] {
+        answers(&check(&h, &["--paths"], &text), 3, "");
+    }
+    let whole = batch(&[("a.txt", "a job")]);
+    for text in [
+        "5\n".to_string(),
+        format!("{whole}5 5\na.txtjob"),
+        format!("{whole}5 5"),
+        "+1 0\na".to_string(),
+        "1 0 0\na".to_string(),
+        "18446744073709551615 1\na".to_string(),
+    ] {
+        answers(&check(&h, &["--batch"], &text), 3, "");
+    }
+}
+
+#[test]
+fn empty_input_is_checked_0() {
+    let h = home();
+    for how in ["--paths", "--batch"] {
+        answers(&check(&h, &[how], ""), 0, "checked 0\n");
+    }
+}
+
+#[test]
+fn paths_and_batch_together_are_wrong_usage() {
+    let h = home();
+    answers(&check(&h, &["--paths", "--batch"], ""), 2, "");
 }

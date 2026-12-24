@@ -25,6 +25,7 @@ mod meetings;
 mod memory_trim;
 mod misses;
 mod names;
+mod names_inputs;
 mod offer;
 mod open;
 mod people;

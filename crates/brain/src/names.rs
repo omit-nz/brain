@@ -10,9 +10,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use brain::out;
-use brain_names::{Edge, NoGitSource, Wanted, load};
+use brain_names::{Edge, Names, NoGitSource, Wanted, load};
 use brain_platform::dirs::Dirs;
 
+use crate::names_inputs::{Input, from_batch, from_paths};
 use crate::records::records;
 
 const NAMED: u8 = 1;
@@ -20,8 +21,8 @@ const USAGE: u8 = 2;
 const NO_ANSWER: u8 = 3;
 
 /// Fixed, since an argument may be a folder the shell wrote out from a `*`.
-const HOW: &str = "usage: brain names check [--word] [--list <path>]... [--ref <rev>] \
-                   [--only-lists], with the text on stdin";
+const HOW: &str = "usage: brain names check [--paths | --batch] [--word] [--list <path>]... \
+                   [--ref <rev>] [--only-lists], with the text, paths or records on stdin";
 
 #[derive(Default)]
 struct Asked {
@@ -29,6 +30,13 @@ struct Asked {
     lists: Vec<PathBuf>,
     rev: Option<String>,
     only_lists: bool,
+    many: Option<Many>,
+}
+
+#[derive(Clone, Copy)]
+enum Many {
+    Paths,
+    Batch,
 }
 
 enum Failed {
@@ -68,6 +76,8 @@ fn asked(args: Vec<OsString>) -> Option<Asked> {
         match arg.to_str()? {
             "--word" => asked.word = true,
             "--only-lists" => asked.only_lists = true,
+            "--paths" if asked.many.is_none() => asked.many = Some(Many::Paths),
+            "--batch" if asked.many.is_none() => asked.many = Some(Many::Batch),
             "--list" => asked.lists.push(args.next()?.into()),
             "--ref" if asked.rev.is_none() => asked.rev = Some(args.next()?.into_string().ok()?),
             _ => return None,
@@ -114,16 +124,52 @@ fn check(asked: &Asked) -> Result<ExitCode, Failed> {
         .read_to_end(&mut text)
         .map_err(|_| cannot("the text cannot be read"))?;
     let edge = if asked.word { Edge::Word } else { Edge::Inside };
-    let lines: BTreeSet<u32> = matchers
-        .iter()
-        .flat_map(|names| names.find(&text, edge))
-        .collect();
-    say(&lines).map_err(|_| cannot("the answer cannot be written"))?;
-    Ok(if lines.is_empty() {
-        ExitCode::SUCCESS
-    } else {
+    let unsaid = |_| cannot("the answer cannot be written");
+    let named = match asked.many {
+        None => {
+            let lines: BTreeSet<u32> = matchers
+                .iter()
+                .flat_map(|names| names.find(&text, edge))
+                .collect();
+            say(&lines).map_err(unsaid)?;
+            !lines.is_empty()
+        }
+        Some(many) => {
+            let inputs = match many {
+                Many::Paths => from_paths(&text),
+                Many::Batch => from_batch(&text),
+            }
+            .map_err(cannot)?;
+            let named = judge(&matchers, &inputs, edge);
+            say_each(&named).map_err(unsaid)?;
+            named.contains(&true)
+        }
+    };
+    Ok(if named {
         ExitCode::from(NAMED)
+    } else {
+        ExitCode::SUCCESS
     })
+}
+
+/// Whether each input names an entry, in its label or its content.
+fn judge(matchers: &[&Names], inputs: &[Input], edge: Edge) -> Vec<bool> {
+    let named = |input: &Input| {
+        matchers
+            .iter()
+            .any(|names| names.is_in(&input.label, edge) || names.is_in(&input.content, edge))
+    };
+    inputs.iter().map(named).collect()
+}
+
+fn say_each(named: &[bool]) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
+    for (index, named) in named.iter().enumerate() {
+        let how = if *named { "named" } else { "clean" };
+        writeln!(out, "{index} {how}")?;
+    }
+    writeln!(out, "checked {}", named.len())?;
+    out.flush()
 }
 
 fn say(lines: &BTreeSet<u32>) -> std::io::Result<()> {
