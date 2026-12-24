@@ -65,6 +65,34 @@ fn connect_to(
         .unwrap()
 }
 
+/// A folder someone else filled, such as a clone, is not where a tool is looked for: not through
+/// a relative `PATH` entry, nor through a name `BRAIN_AGY` gives without its folders.
+#[test]
+fn a_tool_in_the_current_folder_is_not_run() {
+    let (codex, agy) = (stub("codex"), stub("agy"));
+    for (dir, tool, named) in [
+        (&codex, "codex", None),
+        (&agy, "antigravity", None),
+        (&agy, "antigravity", Some("agy")),
+    ] {
+        let h = Home::new();
+        h.init();
+        let home = tempfile::tempdir().unwrap();
+        let mut brain = h.brain();
+        brain
+            .current_dir(dir.path())
+            .env("PATH", ".")
+            .env("HOME", home.path())
+            .env_remove("BRAIN_AGY")
+            .args(["connect", tool, "--remove"]);
+        if let Some(named) = named {
+            brain.env("BRAIN_AGY", named);
+        }
+        brain.output().unwrap();
+        assert!(!dir.path().join("calls").exists(), "{tool} {named:?}");
+    }
+}
+
 fn connect(h: &Home, path: &Path, home: &Path) -> std::process::Output {
     connect_to(h, path, home, "claude-code", &[])
 }
