@@ -2515,7 +2515,10 @@ fn status_held_at_mark(h: &Home, env: &[(&str, &str)]) -> (Reaped, PathBuf) {
         if status.try_wait().unwrap().is_some() {
             panic!("status ended before its mark: {:?}", ended(status));
         }
-        assert!(started.elapsed() < LIMIT, "status never reached its mark");
+        if started.elapsed() >= LIMIT {
+            let _ = status.kill();
+            panic!("status never reached its mark: {:?}", ended(status));
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
     (status, waiting)

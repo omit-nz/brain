@@ -743,15 +743,23 @@ fn a_raised_notice_is_said_once_until_its_words_change_or_it_is_withdrawn() {
 /// A session start has five seconds in all, so its mark gives a held store up far sooner than a
 /// writer's wait.
 #[test]
-fn a_session_marks_a_notice_without_waiting_out_a_writer() {
+fn a_session_gives_up_its_mark_without_waiting_out_a_writer() {
     let m = Moved::new(1);
     let index = m.f.index();
     let held = Connection::open(m.f.store_db()).unwrap();
     held.execute_batch("BEGIN IMMEDIATE").unwrap();
     let from = Instant::now();
-    let marked = index.said(MOVED, Door::Session, "moved");
+    let refused = index
+        .said(MOVED, Door::Session, "moved")
+        .expect_err("the store is held");
     let waited = from.elapsed();
-    assert!(marked.is_err(), "{marked:?}");
+    assert_eq!(
+        refused
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(rusqlite::Error::sqlite_error_code),
+        Some(rusqlite::ErrorCode::DatabaseBusy),
+        "{refused}"
+    );
     // Under the five seconds a wait as long as any writer's would take.
     assert!(waited < Duration::from_secs(4), "{waited:?}");
 }
