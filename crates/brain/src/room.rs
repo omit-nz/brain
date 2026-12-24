@@ -258,7 +258,7 @@ pub(crate) fn home_of<'a>(readings: &'a [asks::Reading], room: &str) -> Option<&
 }
 
 /// The room a lane named `name` reads: `lane-` and the name with its spaces as dashes.
-fn lane_room(name: &str) -> String {
+pub(crate) fn lane_room(name: &str) -> String {
     format!("lane-{}", name.replace(' ', "-"))
 }
 
@@ -695,7 +695,7 @@ pub fn read_new<T>(
     keep: impl Fn(&Post) -> bool,
     render: impl FnOnce(&Page) -> (T, usize),
 ) -> anyhow::Result<T> {
-    read_new_stamped(vault, data, room, reader, now, true, keep, render)
+    read_new_stamped(vault, data, room, reader, now, true, keep, PAGE, render)
 }
 
 /// `read_new`, stamping the reader only when `stamp` is true, for a caller that stamps the reader
@@ -709,6 +709,7 @@ pub(crate) fn read_new_stamped<T>(
     now: Timestamp,
     stamp: bool,
     keep: impl Fn(&Post) -> bool,
+    limit: usize,
     render: impl FnOnce(&Page) -> (T, usize),
 ) -> anyhow::Result<T> {
     check_room(room)?;
@@ -727,7 +728,7 @@ pub(crate) fn read_new_stamped<T>(
     }
     let seen = seen_by(data, room, reader)?;
     let names = post_names(vault, room)?;
-    let page = page_of(vault, room, &names, |n| seen.contains(n), keep);
+    let page = page_of(vault, room, &names, |n| seen.contains(n), keep, limit);
     let (out, shown) = render(&page);
     let shown = &page.posts[..shown];
     let files: BTreeSet<&String> = shown.iter().map(|p| &p.file).collect();
@@ -745,23 +746,25 @@ pub(crate) fn peek_new(
     reader: &str,
     passed: impl Fn(&str) -> bool,
     keep: impl Fn(&Post) -> bool,
+    limit: usize,
 ) -> anyhow::Result<Page> {
     check_room(room)?;
     check_name(reader)?;
     let seen = seen_by(data, room, reader)?;
     let names = post_names(vault, room)?;
     let skip = |n: &str| seen.contains(n) || passed(n);
-    Ok(page_of(vault, room, &names, skip, keep))
+    Ok(page_of(vault, room, &names, skip, keep, limit))
 }
 
 /// The posts among `names` that `skip` does not name and `keep` wants, oldest first, at most
-/// `PAGE`.
+/// `limit`.
 fn page_of(
     vault: &Vault,
     room: &str,
     names: &[String],
     skip: impl Fn(&str) -> bool,
     keep: impl Fn(&Post) -> bool,
+    limit: usize,
 ) -> Page {
     let mut posts: Vec<Post> = names
         .iter()
@@ -773,8 +776,8 @@ fn page_of(
         })
         .filter(|p| keep(p))
         .collect();
-    let more = posts.len().saturating_sub(PAGE);
-    posts.truncate(PAGE);
+    let more = posts.len().saturating_sub(limit);
+    posts.truncate(limit);
     Page { posts, more }
 }
 
@@ -1280,6 +1283,7 @@ mod tests {
             AT.parse().unwrap(),
             false,
             keep_all,
+            PAGE,
             |page| (page.posts.len(), page.posts.len()),
         )
         .unwrap();
@@ -1296,6 +1300,7 @@ mod tests {
             AT.parse().unwrap(),
             true,
             keep_all,
+            PAGE,
             |page| (page.posts.len(), page.posts.len()),
         )
         .unwrap();
@@ -1321,6 +1326,7 @@ mod tests {
                 AT.parse().unwrap(),
                 stamp,
                 keep_all,
+                PAGE,
                 |page| ((), page.posts.len()),
             )
             .unwrap();

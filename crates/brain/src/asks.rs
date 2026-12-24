@@ -98,6 +98,25 @@ pub fn addressees(body: &str, me: &str) -> Vec<String> {
     names
 }
 
+/// A body's address split at its first "cc" or "copy to": who it is to, and who is copied.
+pub fn address(body: &str) -> (Vec<String>, Vec<String>) {
+    fn marked(part: &str) -> Option<&str> {
+        if part == "cc" {
+            return Some("");
+        }
+        part.strip_prefix("cc ")
+            .or_else(|| part.strip_prefix("copy to "))
+    }
+    let mut to = addressees(body, "");
+    let Some(at) = to.iter().position(|p| marked(p).is_some()) else {
+        return (to, Vec::new());
+    };
+    let mut cc = to.split_off(at);
+    cc[0] = marked(&cc[0]).map(name).unwrap_or_default();
+    cc.retain(|n| !n.is_empty());
+    (to, cc)
+}
+
 /// How long since its last read a reader still counts as there.
 pub const LIVE: SignedDuration = SignedDuration::from_hours(2);
 
@@ -620,6 +639,24 @@ mod tests {
     fn authors_normalise_the_same() {
         assert_eq!(name("bo [c4e2a9]"), name("The BO"));
         assert_eq!(name("ana"), "ana");
+    }
+
+    #[test]
+    fn address_splits_off_cc() {
+        let body = "For ana, cc the bo, carol: x";
+        assert_eq!(
+            address(body),
+            (vec!["ana".into()], vec!["bo".into(), "carol".into()])
+        );
+        assert_eq!(addressees(body, ""), ["ana", "cc the bo", "carol"]);
+        assert_eq!(address("For ana, copy to bo: x").1, ["bo"]);
+        assert_eq!(address("For ana and cc: x").1, Vec::<String>::new());
+        assert_eq!(
+            address("For ana, cc, bo: x"),
+            (vec!["ana".into()], vec!["bo".into()])
+        );
+        assert_eq!(address("For copy desk: x").0, ["copy desk"]);
+        assert_eq!(address("hello"), (Vec::new(), Vec::new()));
     }
 
     #[test]

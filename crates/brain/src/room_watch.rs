@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use brain_note::Vault;
 use brain_platform::clock::Clock;
 use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
+use jiff::Timestamp;
 use notify::{EventKindMask, RecursiveMode, Watcher};
 
 use crate::daemon::test_ms;
@@ -20,6 +21,7 @@ use crate::held_watch::Held;
 use crate::mcp::fence_post;
 use crate::room::{self, Post};
 use crate::slips;
+use crate::wake::{self, Batch};
 
 /// How long a watch sleeps with no event before it reads the room again.
 const REREAD: Duration = Duration::from_secs(60);
@@ -115,6 +117,48 @@ pub(crate) struct Follow {
     pub reader: String,
     pub named: bool,
     pub mark: Option<String>,
+    /// Its posts are held until one is due.
+    pub batch: Option<Batch>,
+}
+
+/// Whether the follow's watch mark is still its own.
+fn holds_mark(data: &Path, f: &Follow) -> bool {
+    f.mark.as_ref().is_none_or(|mark| {
+        let marked = room::reader_file(&f.room, &f.reader, "watch");
+        fs::read(data.join(marked)).ok().as_deref() == Some(mark.as_bytes())
+    })
+}
+
+/// When each post a batched follow would print now is due.
+fn dues(
+    vault: &Vault,
+    data: &Path,
+    f: &Follow,
+    pass: Pass,
+    peeked: &std::collections::HashSet<PathBuf>,
+) -> Vec<Timestamp> {
+    let Some(batch) = f.batch.as_ref().filter(|_| holds_mark(data, f)) else {
+        return Vec::new();
+    };
+    let folder = room::folder(&f.room);
+    let page = room::peek_new(
+        vault,
+        data,
+        &f.room,
+        &f.reader,
+        |file| peeked.contains(&folder.join(file)),
+        |p| settled(vault, p) && keep(p, &f.reader, f.named),
+        usize::MAX,
+    );
+    // A room that does not read is said by the read that follows.
+    let Ok(page) = page else {
+        return Vec::new();
+    };
+    page.posts
+        .iter()
+        .filter(|p| !ignored(p, pass) && !own(p, &f.reader))
+        .filter_map(|p| wake::due_at(p, &f.room, &f.reader, batch))
+        .collect()
 }
 
 /// The longest a watch goes between writing its liveness stamps while events keep arriving.
@@ -369,6 +413,8 @@ pub struct Watching<'a> {
     pub ignore: &'a [String],
     /// Posts of any other kind are not given; none given means every kind.
     pub kinds: &'a [room::Kind],
+    /// Hold posts until one is due.
+    pub batch: Option<Batch>,
 }
 
 /// Writes each unseen post `keep` takes to `out` as one line, then again on every change to its
@@ -411,6 +457,7 @@ pub fn watch(
             reader: w.reader.to_string(),
             named: w.named,
             mark: mark.clone(),
+            batch: w.batch.clone(),
         })
         .collect();
     hear(
@@ -547,6 +594,8 @@ pub(crate) fn hear(
     // A test that names the re-read gap gets that gap throughout.
     let mut rereads = if named_reread.is_some() { u32::MAX } else { 0 };
     let mut next_reread = Instant::now() + reread_gap(rereads, reread);
+    // When a post held by a batch comes due.
+    let mut batch_at: Option<Instant>;
     // When the watch was last armed, and whether an error event asked for it again.
     let mut armed = Instant::now();
     let mut errored = false;
@@ -575,11 +624,26 @@ pub(crate) fn hear(
             errored = false;
             rearm = false;
         }
-        let indices = to_read(
+        let mut indices = to_read(
             std::mem::replace(&mut pending, Pending::Rooms(BTreeSet::new())),
             &by_room,
             current.len(),
         );
+        // A batched follow is read on every pass, whichever room changed.
+        indices.extend((0..current.len()).filter(|&i| current[i].batch.is_some()));
+        indices.sort_unstable();
+        indices.dedup();
+        // One gate for every batched follow: a due post in any prints what all of them hold.
+        let opens = wake::opens_in(
+            current
+                .iter()
+                .flat_map(|f| dues(vault, data, f, pass, &peeked)),
+            clock.now(),
+        );
+        let shut = opens != Some(Duration::ZERO);
+        batch_at = opens
+            .filter(|wait| !wait.is_zero())
+            .map(|wait| Instant::now() + wait.min(reread));
         // Follows whose first read is still to come on this pass.
         let mut to_read = indices.len();
         let mut scanned_rooms: BTreeSet<String> = BTreeSet::new();
@@ -594,11 +658,12 @@ pub(crate) fn hear(
             let mut want_stamp = f.mark.is_some()
                 && should_stamp(last_stamp.get(&key).copied(), Instant::now(), reread);
             let mut first = true;
-            let marked = room::reader_file(&f.room, &f.reader, "watch");
-            let ours = || {
-                f.mark.as_ref().is_none_or(|mark| {
-                    fs::read(data.join(&marked)).ok().as_deref() == Some(mark.as_bytes())
-                })
+            let ours = || holds_mark(data, f);
+            let held = shut && f.batch.is_some();
+            let limit = if f.batch.is_some() {
+                usize::MAX
+            } else {
+                room::PAGE
             };
             let gave_way =
                 |said: &mut std::collections::HashSet<(String, String, &'static str)>| {
@@ -640,6 +705,8 @@ pub(crate) fn hear(
                             let ask = slips::asked_of(p, &f.reader).filter(|_| !skipped);
                             (p.file.clone(), line, ask)
                         })
+                        // A held post is neither printed nor marked seen.
+                        .filter(|(_, line, _)| !held || line.is_none())
                         .collect();
                     (lines, page.more)
                 };
@@ -652,6 +719,7 @@ pub(crate) fn hear(
                         clock.now(),
                         want_stamp,
                         wanted,
+                        limit,
                         |page| (lines(page), 0),
                     ),
                     None => room::peek_new(
@@ -661,6 +729,7 @@ pub(crate) fn hear(
                         &f.reader,
                         |file| peeked.contains(&room::folder(&f.room).join(file)),
                         wanted,
+                        limit,
                     )
                     .map(|page| lines(&page)),
                 };
@@ -793,13 +862,14 @@ pub(crate) fn hear(
                 settle_at = None;
                 due.extend(std::mem::take(&mut unsettled_rooms));
             }
-            if !due.is_empty() {
+            if !due.is_empty() || batch_at.is_some_and(|b| now >= b) {
                 pending = Pending::Rooms(due);
                 break;
             }
             let until = next_reread
                 .min(settle_at.unwrap_or(next_reread))
-                .min(next_dir_due(&dir_due).unwrap_or(next_reread));
+                .min(next_dir_due(&dir_due).unwrap_or(next_reread))
+                .min(batch_at.unwrap_or(next_reread));
             match rx.recv_timeout(until.saturating_duration_since(now)) {
                 Ok(_) if deaf => {
                     if let Some(cost) = event_cost {
@@ -964,10 +1034,17 @@ pub(crate) fn poll_follows(
                 .collect();
             (posts, page.more)
         };
-        let mut read =
-            room::read_new_stamped(vault, data, name, reader, clock.now(), stamp, wanted, |p| {
-                (page(p), 0)
-            });
+        let mut read = room::read_new_stamped(
+            vault,
+            data,
+            name,
+            reader,
+            clock.now(),
+            stamp,
+            wanted,
+            room::PAGE,
+            |p| (page(p), 0),
+        );
         loop {
             let Ok((posts, more)) = read else { break };
             let mut full = false;
@@ -988,7 +1065,8 @@ pub(crate) fn poll_follows(
             }
             // More than a page of posts: the rest are peeked at, apart from those taken so far.
             let taken: std::collections::HashSet<_> = now.files.iter().cloned().collect();
-            read = room::peek_new(vault, data, name, reader, |f| taken.contains(f), wanted)
+            let passed = |f: &str| taken.contains(f);
+            read = room::peek_new(vault, data, name, reader, passed, wanted, room::PAGE)
                 .map(|p| page(&p));
         }
         heard.push(now);
@@ -1083,6 +1161,7 @@ mod tests {
             peek: false,
             ignore: &[],
             kinds: &[],
+            batch: None,
         };
         watch(vault, data, &watching, &SystemClock, &mut OneLine(false)).unwrap();
     }
@@ -1139,6 +1218,7 @@ mod tests {
             reader: reader.to_string(),
             named: false,
             mark: Some("m".to_string()),
+            batch: None,
         }
     }
 

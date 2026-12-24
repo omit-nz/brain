@@ -318,6 +318,7 @@ pub fn listen(
                         reader,
                         named,
                         mark: Some(mark.clone()),
+                        batch: None,
                     },
                 )
                 .collect()

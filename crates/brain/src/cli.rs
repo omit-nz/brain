@@ -491,7 +491,23 @@ enum RoomAction {
         /// with a missing or unknown kind is an ask. With none given, every post is heard.
         #[arg(long, value_enum)]
         kind: Vec<room::Kind>,
+        /// Wake only for a post that needs the reader: hold posts until one for it has waited this
+        /// long, so those that arrive together come as one wake.
+        #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u32).range(1..=3600))]
+        batch: Option<u32>,
+        /// With `--batch`, whose `red` posts go through at once; give it again for more. With none
+        /// given, anyone's do.
+        #[arg(long = "red-from", value_name = "NAME", requires = "batch", value_parser = sender)]
+        red_from: Vec<String>,
     },
+}
+
+/// A sender's name, refused when nothing of it is left once read as names are compared.
+fn sender(raw: &str) -> Result<String, String> {
+    match crate::asks::name(raw).as_str() {
+        "" | "the" => Err("it names nobody".to_string()),
+        _ => Ok(raw.to_string()),
+    }
 }
 
 #[derive(Subcommand)]
@@ -1858,6 +1874,8 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             peek,
             ignore,
             kind,
+            batch,
+            red_from,
         } => {
             let watching = crate::room_watch::Watching {
                 rooms: &rooms,
@@ -1867,6 +1885,10 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 peek,
                 ignore: &ignore,
                 kinds: &kind,
+                batch: batch.map(|seconds| crate::wake::Batch {
+                    window: jiff::SignedDuration::from_secs(seconds.into()),
+                    red_from,
+                }),
             };
             crate::room_watch::watch(
                 &vault,
