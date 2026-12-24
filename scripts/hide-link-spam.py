@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Judges the comment of the event at $GITHUB_EVENT_PATH, prints "<login>: hide" or "<login>: keep",
 and on hide minimizes it as spam. It hides a comment that holds a link that is not allowed when its
-author cannot push to $GITHUB_REPOSITORY.
+author cannot push to $GITHUB_REPOSITORY, whose default branch is $BRANCH.
 
 A link is what GitHub's own rendering of the comment (body_html, read with the comment) makes one:
 an href, a src, a source of a srcset or a data-canonical-src. An address shown as plain text or in
@@ -53,9 +53,11 @@ def read(address, page):
     # A backslash is a slash in an http address.
     rest = (url[len(scheme) + 1:] if scheme else url).replace("\\", "/")
     base = urlsplit(page)
+    port_of_scheme = {"http": ":80", "https": ":443"}.get(scheme or base.scheme, "")
     # A host follows // or a scheme that is not the page's. Anything else is a path on its site.
     if rest.startswith("//") or scheme not in ("", base.scheme):
-        return urlsplit(f"{scheme or base.scheme}://{rest.lstrip('/')}")
+        url = urlsplit(f"{scheme or base.scheme}://{rest.lstrip('/')}")
+        return url._replace(netloc=url.netloc.lower().removesuffix(port_of_scheme))
     if not rest.startswith("/"):
         # Not urljoin: it drops an empty segment that a browser's .. would take.
         rest = base.path.rsplit("/", 1)[0] + "/" + rest
@@ -83,11 +85,12 @@ def port(text):
     name = text.removeprefix("$")
     if name.startswith("{") and name.endswith("}"):
         name = name[1:-1]
-    return not text or text.isdecimal() or (name != text and name.isidentifier())
+    return not text or (text.isascii() and text.isdecimal()) or (name != text and name.isidentifier())
 
 
-def ours(path, repo):
-    """Whether this github.com path is an attachment or a page of `repo` a bug report needs."""
+def ours(path, repo, branch):
+    """Whether this github.com path is an attachment or a page of `repo`, whose default branch is
+    `branch`, that a bug report needs."""
     # The server may decode %2f and %5c, and climb.
     if ".." in unquote("/".join(path)).replace("\\", "/").split("/"):
         return False
@@ -106,14 +109,14 @@ def ours(path, repo):
     kind, rest = lower[2], lower[3:]
     if kind == "blob":
         tag = rest[0] if len(rest) > 1 else ""
-        return tag == "main" or (tag[:1] == "v" and tag[1:2].isdecimal()
-                                 and all(c.isalnum() or c in ".+-" for c in tag))
+        return tag == branch.lower() or (tag.isascii() and tag[:1] == "v" and tag[1:2].isdecimal()
+                                         and all(c.isalnum() or c in ".+-" for c in tag))
     if kind == "commit":
         return len(rest) == 1 and 7 <= len(rest[0]) <= 40 and not rest[0].strip("0123456789abcdef")
     return kind in PAGES
 
 
-def allowed(address, page, repo):
+def allowed(address, page, repo, branch):
     try:
         url = read(address, page)
     except ValueError:
@@ -123,11 +126,11 @@ def allowed(address, page, repo):
     if url.scheme not in ("http", "https"):
         return False
     # A host is compared whole, so no address that names a user before it is allowed.
-    netloc = url.netloc.lower()
+    netloc = url.netloc
     if netloc in GITHUB_FILES:
         return True
     if netloc == "github.com":
-        return ours(segments(url.path), repo)
+        return ours(segments(url.path), repo, branch)
     host, colon, number = netloc.rpartition(":")
     if not colon or netloc.endswith("]"):
         host, number = netloc, ""
@@ -174,12 +177,12 @@ class Addresses(HTMLParser):
                 self.found.extend(sources(value))
 
 
-def links(html, page, repo):
+def links(html, page, repo, branch):
     """The addresses in `html` that are not allowed. The image proxy's own address stands for the
     original GitHub names beside it, which is judged."""
     parser = Addresses(page)
     parser.feed(html)
-    return [a for a in parser.found if a not in parser.proxied and not allowed(a, page, repo)]
+    return [a for a in parser.found if a not in parser.proxied and not allowed(a, page, repo, branch)]
 
 
 def gh(*args):
@@ -213,7 +216,7 @@ def main():
                 raise ValueError("body_html is empty and the body is not")
             # The login as it is now: the event still names the old one after a rename.
             login = read_back["user"]["login"]
-            outside = links(html, comment["html_url"], repo)
+            outside = links(html, comment["html_url"], repo, os.environ["BRANCH"])
         except Exception as error:
             sys.exit(f"could not read {comment.get('html_url')}: {error!r}")
     verdict = "keep"

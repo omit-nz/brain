@@ -353,6 +353,16 @@ for page in ("", "/", ".git", ".git/", "#readme", "?tab=readme", "/issues", "/is
              "/issues/12...", "/issues/x/..", "/commit/1a2b3c4", "/x/../issues", "/x/%2E%2e/issues",
              "/./issues/.", "/blob/main/x/%2e", "/blob/main/x/..", "/assets/1/1b2c-3d"):
     keep(f"this repository, {page!r}", repo + page)
+keep("this repository with its scheme's port", "https://github.com:443/ana/brain/issues/1")
+keep("this repository with its scheme's port, over http", "http://github.com:80/ana/brain/issues/1")
+keep("an upload with its scheme's port", "https://user-images.githubusercontent.com:443/1/2-a.png")
+hide("the other scheme's port", "https://github.com:80/ana/brain/issues/1")
+hide("another repository with the scheme's port", "https://github.com:443/cy/brain/issues/1")
+expect("a file on a default branch of another name", "keep", p(a(f"{repo}/blob/trunk/x")), BRANCH="trunk")
+expect("a file on a main that is not the default branch", "hide", p(a(f"{repo}/blob/main/x")), BRANCH="trunk")
+hide("a tag with a digit that is not ASCII", f"{repo}/blob/v\u0663/x")
+hide("a tag with a letter that is not ASCII", f"{repo}/blob/v1\u00e9/x")
+hide("a port with a digit that is not ASCII", "http://localhost:\u0663")
 keep("this repository in capitals", "https://GitHub.com/Ana/Brain")
 
 for page in ("-deals", ".deals", "/raw/1a2b/setup.exe", "/compare/main...cy:brain:x", "/tree/main",
