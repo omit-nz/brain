@@ -18,6 +18,7 @@ use brain::update;
 use brain_index::activity::Activity;
 use brain_index::coreml;
 use brain_index::infer::{InferHost, Limits};
+use brain_index::records::WriteError;
 use brain_index::rerank::{self, LocalReranker, Reranker, Swappable, WordOverlap};
 use brain_index::store::{DOUBT, MOVED, Store, Updating};
 use brain_index::vaults::Doubted;
@@ -1417,6 +1418,7 @@ fn close_answered(
     for (node, close) in swept.closes {
         match close {
             Ok(done) => {
+                refused.remove(&node);
                 for post in done.cancel_follow_ups {
                     if let Err(e) = scheduled::cancel(&dirs.data, root, &post) {
                         let said = format!("answers: the follow-up {post} is not cancelled: {e:#}");
@@ -1424,6 +1426,8 @@ fn close_answered(
                     }
                 }
             }
+            // Someone else changed the node while its room was read; the next sweep reads anew.
+            Err(WriteError::Stale { .. }) => {}
             Err(why) => {
                 let now = show(work.conn(), &node, now_ms).ok().flatten();
                 let state = now.map(|view| view.node.state).unwrap_or_default();
@@ -1450,6 +1454,7 @@ struct VaultRooms<'a> {
 
 impl RoomPosts for VaultRooms<'_> {
     fn posts_since(&self, room: &str, since_s: i64) -> anyhow::Result<Vec<RoomPost>> {
+        room::check_room(room)?;
         let from = jiff::Timestamp::from_second(since_s)?;
         let posts = room::posts_since(self.vault, room, from)?.into_iter();
         Ok(posts

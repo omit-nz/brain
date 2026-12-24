@@ -1536,3 +1536,28 @@ fn undo_of_an_event_close_does_not_restore_the_clears_row() {
     );
     assert!(logged[0].contains("\"waits_on\":null"), "{}", logged[0]);
 }
+
+/// A nudge with no room to go to is never held, so the block itself is refused.
+#[test]
+fn a_block_with_a_blank_follow_up_room_is_refused() {
+    let mut g = graph();
+    let id = g.add("print the menu");
+    g.lock(&id).unwrap();
+    g.start(&id).unwrap();
+    let at = g.version(&id);
+    let before = g.everything();
+    let on = Blocker {
+        class: "tooling_access",
+        by: "no printer",
+    };
+    let nowhere = FollowUp {
+        at_ms: NOW + 1,
+        room: "  ",
+    };
+    let refused = verbs::block(g.conn(), me(), NOW, &id, at, on, nowhere);
+    assert!(
+        matches!(refused, Err(WriteError::Refused(_))),
+        "{refused:?}"
+    );
+    assert_eq!(g.everything(), before);
+}

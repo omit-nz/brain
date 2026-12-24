@@ -166,6 +166,15 @@ pub fn block(
             "a follow-up is set for a time still to come".into(),
         ));
     }
+    let follow_up = FollowUp {
+        room: follow_up.room.trim(),
+        ..follow_up
+    };
+    if follow_up.room.is_empty() {
+        return Err(WriteError::Refused(
+            "a follow-up is posted in a room".into(),
+        ));
+    }
     let on = Blocker {
         by: on.by.trim(),
         ..on

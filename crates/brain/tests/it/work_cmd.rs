@@ -464,6 +464,30 @@ fn await_arms_a_clear_without_raw_sql() {
 }
 
 #[test]
+fn await_refuses_an_author_no_post_could_carry() {
+    let h = home();
+    let node = step(&h, "print the menu", "sam");
+    let v = version(&h, &node);
+    let long = "n".repeat(61);
+    for author in ["no\u{7}or", long.as_str()] {
+        refused(
+            &h,
+            &[
+                "await",
+                &node,
+                "--version",
+                &v,
+                "--room",
+                "review",
+                "--author",
+                author,
+            ],
+        );
+    }
+    assert_eq!(version(&h, &node), v);
+}
+
+#[test]
 fn a_wrong_room_is_taken_back_by_release_lock_await() {
     let h = home();
     let node = step(&h, "print the menu", "sam");
@@ -674,8 +698,11 @@ fn sam_sees_only_the_two_steps_still_open() {
 
     let left = work(&h, &["open", "--owner", "sam"]);
     assert!(left.starts_with("2 open"), "{left}");
-    assert!(left.contains(&untouched), "{left}");
-    assert!(left.contains("locked"), "{left}");
+    let still = left.lines().find(|l| l.contains(&untouched)).unwrap();
+    assert!(
+        still.contains("locked") && !still.contains("blocked"),
+        "{left}"
+    );
     assert!(left.contains(&held_up), "{left}");
     assert!(
         left.contains(&format!("blocked on owner_decision {decision}")),

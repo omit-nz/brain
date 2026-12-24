@@ -1726,6 +1726,19 @@ fn only_a_post_by_the_same_author_marks_the_one_it_replaces() {
     assert_eq!(text.matches("overtaken_by").count(), 1, "{text}");
 }
 
+/// Two posts written by hand name no author, and no one is the same author as no one.
+#[test]
+fn a_post_with_no_author_marks_no_other_with_none() {
+    let h = home();
+    h.put("rooms/squads/20261126T080000Z-one.md", "plan one\n");
+    h.put(
+        "rooms/squads/20261126T080100Z-two.md",
+        "---\nsupersedes: rooms/squads/20261126T080000Z-one.md\n---\nplan two\n",
+    );
+    let shown = room(&h, T2, &["read"]);
+    assert!(!shown.contains("overtaken by"), "{shown}");
+}
+
 #[test]
 fn addressee_copies_carry_supersedes() {
     let h = home();

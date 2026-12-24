@@ -76,6 +76,8 @@ pub fn sweep(conn: &mut Connection, rooms: &dyn RoomPosts, now_ms: i64) -> anyho
             let answer = posts
                 .iter()
                 .filter(|p| p.at_s > w.since_s && p.author == w.author && holds(&p.text, &line))
+                // Evidence names a post, so one with no id is none.
+                .filter(|p| !p.copy_of.as_ref().unwrap_or(&p.uuid).trim().is_empty())
                 .min_by_key(|p| (p.at_s, &p.uuid));
             let Some(answer) = answer else {
                 continue;

@@ -932,23 +932,25 @@ pub fn overtaken<'a>(posts: &[&'a Post]) -> HashMap<&'a str, String> {
         let Ok(m) = &p.read else {
             continue;
         };
-        by_author
-            .entry(asks::name(&m.author))
-            .or_default()
-            .push(Named {
-                path: p.rel.clone(),
-                id: Some(m.id.clone()).filter(|id| !id.is_empty()),
-                said: posted_day(&m.posted),
-                corrects: None,
-                supersedes: m.supersedes.clone(),
-                seen: true,
-                file_ns: m
-                    .posted
-                    .parse::<Timestamp>()
-                    .ok()
-                    .and_then(|t| i64::try_from(t.as_nanosecond()).ok())
-                    .unwrap_or(0),
-            });
+        let by = asks::name(&m.author);
+        // A post that names no author shares one with no other post.
+        if by.is_empty() {
+            continue;
+        }
+        by_author.entry(by).or_default().push(Named {
+            path: p.rel.clone(),
+            id: Some(m.id.clone()).filter(|id| !id.is_empty()),
+            said: posted_day(&m.posted),
+            corrects: None,
+            supersedes: m.supersedes.clone(),
+            seen: true,
+            file_ns: m
+                .posted
+                .parse::<Timestamp>()
+                .ok()
+                .and_then(|t| i64::try_from(t.as_nanosecond()).ok())
+                .unwrap_or(0),
+        });
     }
     let mut marks: HashMap<&str, String> = HashMap::new();
     for named in by_author.values() {
@@ -971,7 +973,7 @@ pub fn overtaken<'a>(posts: &[&'a Post]) -> HashMap<&'a str, String> {
 pub fn unmark_other_authors(vault: &Vault, found: &mut Found) {
     let author = |rel: &str| {
         let (room, file) = rel.strip_prefix("rooms/")?.split_once('/')?;
-        Some(asks::name(&read_post(vault, room, file).ok()?.author))
+        Some(asks::name(&read_post(vault, room, file).ok()?.author)).filter(|by| !by.is_empty())
     };
     for hit in found.hits.iter_mut().chain(&mut found.near) {
         if let Some(by) = &hit.overtaken_by

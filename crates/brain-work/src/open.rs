@@ -210,7 +210,7 @@ fn close(conn: &Connection, id: &str) -> rusqlite::Result<Option<Close>> {
     conn.query_row(
         "SELECT b.writer_kind, b.writer,
                 (SELECT c.before ->> '$.waits_on.author' FROM changes c
-                  WHERE c.batch = b.id AND c.record = m.node)
+                  WHERE c.batch = b.id AND c.record_kind = 'work' AND c.record = m.node)
            FROM work_moves m
            JOIN work_nodes n ON n.id = m.node AND n.state IN ('done', 'dropped')
            JOIN batches b ON b.id = m.batch

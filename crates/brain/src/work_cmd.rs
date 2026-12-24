@@ -238,6 +238,7 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
         Action::Unblock(on) => verbs::unblock(conn, writer(), now_ms, &on.node, on.version)?,
         Action::Await { on, room, author } => {
             room::check_room(&room)?;
+            room::check_name(&author)?;
             let outcome =
                 verbs::wait_for(conn, writer(), now_ms, &on.node, on.version, &room, &author)?;
             print_wrote(&outcome);

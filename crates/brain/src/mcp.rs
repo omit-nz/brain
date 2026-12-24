@@ -2462,14 +2462,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         create_dir_private(&dir.path().join("rooms/r")).unwrap();
         for (file, keys) in [
-            ("20261126T120001Z-a.md".to_string(), "id: p1"),
+            ("20261126T120001Z-a.md".to_string(), "author: a\nid: p1"),
             (
                 format!("20261126T120002Z-{}.md", "&".repeat(120)),
-                "supersedes: p1",
+                "author: a\nsupersedes: p1",
             ),
             (
                 "20261126T120003Z-c.md".to_string(),
-                "id: p3\nsupersedes: p1",
+                "author: a\nid: p3\nsupersedes: p1",
             ),
         ] {
             let text = format!("---\n{keys}\nposted: 2026-11-26T12:00:00Z\n---\nwords\n");

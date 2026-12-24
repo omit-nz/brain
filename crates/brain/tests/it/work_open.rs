@@ -920,3 +920,33 @@ fn work_tool_cut_reply_still_says_how_many_are_open() {
     let last = said.lines().last().unwrap();
     assert_eq!(last, format!("{} more not shown.", 100 - shown));
 }
+
+/// A hand-written post with no id names no evidence, so it closes nothing and hides no later answer.
+#[test]
+fn an_answer_with_no_id_is_passed_over_for_one_that_has_one() {
+    let mut g = graph();
+    let id = g.waiting("choose the cover");
+    let unnamed = RoomPost {
+        uuid: String::new(),
+        ..answer(&id)
+    };
+    g.leaves_open(&id, vec![unnamed.clone()]);
+    let swept = g.sweep(&rooms(ROOM, vec![unnamed, answer(&id)]));
+    assert_eq!(closed(&swept), [id.as_str()]);
+    assert_eq!(g.closed_by(&id).unwrap().0, "room:p1");
+}
+
+/// The graph is a table any writer of it can fill, so the room it names is checked before a read.
+#[test]
+fn a_waited_room_that_is_no_room_name_is_not_read() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let id = step(g.conn(), "noor", "choose the cover");
+    await_in(g.conn(), &id, "../inbox");
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY]);
+    until(
+        "the room refused",
+        || said(&d, "answers: room ../inbox: ") > 0,
+        || d.stderr(),
+    );
+}
