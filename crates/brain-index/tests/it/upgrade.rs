@@ -2387,6 +2387,28 @@ fn a_cut_start_after_a_lost_record_leaves_sharing_off() {
     assert_failed_closed(&f, "a cut run");
 }
 
+/// What the person answers once a door may write holds: the marks are gone before `brain.made`,
+/// so a run cut there does not fail closed a second time.
+#[test]
+fn a_run_cut_once_the_doors_open_keeps_what_the_person_chose_since() {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    daily_copy(&f, files::HOURS, files::HOURS_COPIES, 3);
+    fs::write(data_file(&f, files::HOURS_MADE), "").unwrap();
+    lose(&f, files::HOURS);
+
+    cut_in(&f, "upgrade::start_child", "brain-made");
+    assert!(acknowledge_loss(&store::Store::open(f.data.path()).unwrap()).unwrap());
+    f.store()
+        .execute("UPDATE vaults SET shared_folder = 'work'", [])
+        .unwrap();
+    start(&f);
+
+    assert_eq!(recording(&f), Verdict::Allow);
+    let shared: Option<String> = one(&f.store(), "SELECT shared_folder FROM vaults", []);
+    assert_eq!(shared.as_deref(), Some("work"));
+}
+
 /// A store another holds cannot be read, which is not a store that holds nothing: the start
 /// fails and makes no `brain.db` from the vault over it. With no marker and no copies, nothing
 /// reads the store before the start asks whether it holds a record.

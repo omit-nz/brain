@@ -151,11 +151,13 @@ pub fn ready_with(
     for migrations in &brain {
         drop(db::open(&at(files::BRAIN), migrations, Durability::Full)?);
     }
-    made(data)?;
-    // Kept until now, so the run after a cut one still fails closed for what was lost.
+    // Kept until every name is a stub, so a run cut before then still fails closed for what was
+    // lost, and gone before a door may write, so none after takes back what the person then chose.
     for record in &legacy {
         remove(&data.join(files::lost(record.file)))?;
     }
+    made(data)?;
+    abort_at("brain-made");
     let store = store::Store::open(data)?;
     store::ensure_due_indexes(&store.conn);
     fold::tell_rebuilt(data, &store.conn)?;
