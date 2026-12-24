@@ -26,6 +26,7 @@ mod sessions;
 mod sharing;
 mod stems;
 mod store;
+mod telemetry;
 mod upgrade;
 mod vaults;
 
