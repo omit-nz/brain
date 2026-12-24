@@ -322,8 +322,12 @@ pub fn read_directory(data: &Path) -> anyhow::Result<Directory> {
 }
 
 fn directory_of(conn: &Connection) -> anyhow::Result<Directory> {
-    // One read of one state, or a project moved to a client added meanwhile is in neither.
-    let conn = conn.unchecked_transaction()?;
+    // One read of one state, or a project moved to a client added meanwhile is in neither. A
+    // caller already in a transaction has that.
+    let _one_state = conn
+        .is_autocommit()
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
     let mut clients = Vec::new();
     let mut stmt = conn.prepare("SELECT id, name, active FROM clients ORDER BY id")?;
     for row in stmt.query_map([], |r| {
