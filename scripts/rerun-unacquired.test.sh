@@ -62,7 +62,11 @@ case $path in
     [ -z "$created" ] || [ -n "$paged" ] || exit 1
     listing "$here/runs.json"; exit ;;
   */actions/runs) listing "$here/runs.json" "$here/other.json"; exit ;;
-  */pulls) if grep -qx "$head" "$here/closed" 2>/dev/null; then echo 0; else echo 1; fi; exit ;;
+  */pulls)
+    pulls='[{"draft":false}]'
+    ! grep -qx "$head" "$here/drafts" 2>/dev/null || pulls='[{"draft":true}]'
+    ! grep -qx "$head" "$here/closed" 2>/dev/null || pulls='[]'
+    echo "$pulls" | jq -r "$filter"; exit ;;
   *) exit 1 ;;
 esac
 jq -r "$filter" "$reply"
@@ -81,12 +85,16 @@ echo '[]' >"$work/said.4"
 printf '[{"message":"%s"}]' "$lost" >"$work/said.5"
 printf '[{"message":"%s"}]' "$lost" >"$work/said.6"
 printf '[{"message":"%s"}]' "$lost" >"$work/said.7"
+printf '[{"message":"%s"}]' "$lost" >"$work/said.12"
+printf '[{"message":"%s"}]' "$lost" >"$work/said.13"
 
 # 1, 2, 6 and 7 lost their runner, 3 failed, 4 was cancelled unexplained, 5 ran and quotes the lost words.
 job() {
   case $1 in
     1 | 2) echo "{\"id\":$1,\"status\":\"completed\",\"conclusion\":\"cancelled\",\"runner_name\":\"\"}" ;;
     3) echo '{"id":3,"status":"completed","conclusion":"failure","runner_name":"r"}' ;;
+    12) echo '{"id":12,"status":"completed","conclusion":"cancelled","runner_name":null}' ;;
+    13) echo '{"id":13,"status":"completed","name":"pkg","conclusion":"cancelled","runner_name":null,"labels":["ubuntu-24.04"]}' ;;
     4) echo '{"id":4,"status":"completed","conclusion":"cancelled","runner_name":""}' ;;
     5) echo '{"id":5,"status":"completed","conclusion":"failure","runner_name":"r"}' ;;
     6) echo '{"id":6,"status":"completed","conclusion":"failure","runner_name":""}' ;;
@@ -200,6 +208,10 @@ jobs 77 7
 reruns "a pkg report that never got a runner itself" 77
 jobs 77
 reruns "no job ended badly" none
+jobs 77 12
+reruns "a lost job with a null runner name" 77
+jobs 77 13
+reruns "a lost pkg report with a null runner name" 77
 
 jobs 77 1
 echo o:b >"$work/closed"
@@ -207,6 +219,10 @@ reruns "a closed pull request" none
 listed "$(ci_run 77 completed cancelled 1 b o/r push)"
 reruns "a push has no pull request to close" 77
 rm "$work/closed"
+listed "$(ci_run 77)"
+echo o:b >"$work/drafts"
+reruns "a pull request moved back to draft" none
+rm "$work/drafts"
 
 jobs 77 1
 listed "$(ci_run 90 completed success)" "$(ci_run 77)"
@@ -232,6 +248,15 @@ reruns "a running run whose Mac job is done" 77
 listed "$(ci_run 90 pending '' 1 other)" "$(ci_run 77)"
 reruns "a pending ci run, which has no job yet" none
 listed "$(ci_run 77)"
+# A run just asked for, or just rerun, lists no job yet, or only its last attempt's.
+for status_of in requested queued; do
+  echo '{"jobs":[]}' >"$work/jobs.90"
+  listed "$(ci_run 90 "$status_of" '' 1 other)" "$(ci_run 77)"
+  reruns "a $status_of ci run with no job listed" none
+  live 90 completed macos-15
+  reruns "a $status_of ci run that lists only finished jobs" none
+done
+listed "$(ci_run 77)"
 # A job behind needs: is not listed until what it needs is done: here macos-sign, which waits for Windows.
 for status_of in queued in_progress; do
   others "$(release_run 91 "$status_of")"
@@ -254,12 +279,12 @@ reruns "an older superseded run does not hold up a lost run" 77
 
 # A read that fails never counts as a free Mac or a newest run, and it turns the ask red.
 listed "$(ci_run 77)"
-for word in status=pending status=queued status=in_progress created= annotations jobs /pulls event=pull_request; do
+for word in status=pending status=requested status=queued status=in_progress created= annotations jobs /pulls event=pull_request; do
   echo "$word" >"$work/broken"
   reruns "$word cannot be read" none 1
 done
 live 90 queued macos-15
-listed "$(ci_run 90 queued '' 1 other)" "$(ci_run 77)"
+listed "$(ci_run 90 in_progress '' 1 other)" "$(ci_run 77)"
 echo actions/runs/90/jobs >"$work/broken"
 reruns "a running run's jobs cannot be read" none 1
 jobs 66 1

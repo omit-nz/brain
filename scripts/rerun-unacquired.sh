@@ -13,13 +13,16 @@ repo=repos/$GITHUB_REPOSITORY
 ci=$repo/actions/workflows/ci.yml/runs
 
 # Prints a run that comes before any rerun, if there is one: a run with a Mac job still to go. A job is
-# listed only once what it needs is done, so a pending ci run and a live release count without their
-# jobs, and so does a live merge queue run, whose entry the queue drops if it waits too long.
+# listed only once what it needs is done, and a run just asked for or just rerun lists none, or only its
+# last attempt's. So a pending, requested or queued ci run and a live release count without their jobs,
+# and so does a live merge queue run, whose entry the queue drops if it waits too long.
 holder() {
-  pending=$(gh api -X GET "$ci" -f status=pending -f per_page=100 -q '.workflow_runs[].id') || return 1
-  for other in $pending; do
-    echo "$other"
-    return 0
+  for status in pending requested queued; do
+    waiting=$(gh api -X GET "$ci" -f status="$status" -f per_page=100 -q '.workflow_runs[].id') || return 1
+    for other in $waiting; do
+      echo "$other"
+      return 0
+    done
   done
   for status in queued in_progress; do
     live=$(gh api -X GET "$repo/actions/runs" -f status="$status" -f per_page=100 \
@@ -45,8 +48,8 @@ lost_job() {
 
 # The jobs that did not end well, each as its attempt and its id, or "ran" if it had a runner. The Linux
 # pkg is left out: it only reports how the test matrix ended, and is rerun with it.
-unwell='.jobs[] | select(.conclusion != "success" and .conclusion != "skipped" and (.name != "pkg" or .runner_name == "" or .labels != ["ubuntu-24.04"]))
-  | "\(.run_attempt) \(if .runner_name == "" then .id else "ran" end)"'
+unwell='.jobs[] | select(.conclusion != "success" and .conclusion != "skipped" and (.name != "pkg" or (.runner_name // "") == "" or .labels != ["ubuntu-24.04"]))
+  | "\(.run_attempt) \(if (.runner_name // "") == "" then .id else "ran" end)"'
 
 # 0: there are such jobs, and every one lost its runner. 1: not so. 2: could not be read.
 all_lost() {
@@ -63,8 +66,8 @@ unacquired() {
   all_lost $(printf '%s\n' "$jobs" | awk '{ print $2 }')
 }
 
-# 0: fewer than three attempts of the run could have been rerun here. An attempt a person or keep-macs
-# cancelled is not one of them, so the attempt number alone does not say. 1: three or more. 2: could not
+# 0: fewer than three attempts of the run could have been rerun here. A cancelled attempt that lost no
+# runner is not one of them, so the attempt number alone does not say. 1: three or more. 2: could not
 # be read.
 may_rerun() {
   every=$(gh api --paginate "$repo/actions/runs/$1/jobs?filter=all&per_page=100" -q "$unwell") || return 2
@@ -108,7 +111,9 @@ while read -r run attempt event branch from _; do
   for try in 1 2 3 4 5; do
     [ "$try" = 1 ] || sleep 60
     if [ "$event" = pull_request ]; then
-      open=$(gh api -X GET "$repo/pulls" -f state=open -f head="${from%/*}:$branch" -q length) || continue
+      # A draft takes no Mac, but a rerun keeps what its run was asked with, from before it was a draft.
+      open=$(gh api -X GET "$repo/pulls" -f state=open -f head="${from%/*}:$branch" \
+        -q '[.[] | select(.draft | not)] | length') || continue
       [ "$open" != 0 ] || continue 2
     fi
     held=$(holder) || continue
