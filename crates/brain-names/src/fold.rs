@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
@@ -35,6 +34,8 @@ static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
             r"&(shy|zwnj|zwj|nbsp|amp|apos);",
             r"\\([nrt/])",
             &format!("((?:{BYTE})+)"),
+            // A NUL as `printf` writes it, after the octal escapes, which start the same.
+            r"\\(?<nul>0)",
         ]
         .join("|"),
     )
@@ -54,14 +55,16 @@ impl Folded {
     }
 }
 
-/// `text` with look-alikes made plain, bar a sign that would become letters or digits, such as a
-/// trade mark: those would run on from a name beside it.
+/// `text` with look-alikes made plain, bar a sign that would become letters, digits or marks, such
+/// as a trade mark: those would run on from a name beside it.
 fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         let from = out.len();
         decompose_compatible(c, |part| out.push(part));
-        if !c.is_alphanumeric() && out[from..].chars().any(char::is_alphanumeric) {
+        // A mark counts as a letter does: a word holds it, so it would run on from a name too.
+        let joins = |part: char| part.is_alphanumeric() || is_combining_mark(part);
+        if !c.is_alphanumeric() && out[from..].chars().any(joins) {
             out.truncate(from);
             out.push(c);
         }
@@ -152,6 +155,9 @@ fn written_out(found: &Captures) -> String {
         }
         .to_string();
     }
+    if found.name("nul").is_some() {
+        return "\0".to_string();
+    }
     if let Some(run) = found.get(10) {
         return decode(&bytes(run.as_str()));
     }
@@ -188,9 +194,36 @@ fn lines_of(bytes: &[u8]) -> Vec<String> {
     bytes.split(|&b| b == b'\n').map(decode).collect()
 }
 
+/// The lines with their escapes written out once.
+fn unescaped(lines: &[String]) -> Vec<String> {
+    let write_out = |line: &String| ESCAPE.replace_all(line, written_out).into_owned();
+    lines.iter().map(write_out).collect()
+}
+
+fn without_nul(mut lines: Vec<String>) -> Vec<String> {
+    for line in &mut lines {
+        if line.contains('\0') {
+            *line = line.replace('\0', "");
+        }
+    }
+    lines
+}
+
+/// The lines with a byte order mark that was written as escapes, decoded as Latin-1, made a space.
+fn without_marks(mut lines: Vec<String>) -> Vec<String> {
+    for line in &mut lines {
+        for mark in ["\u{ff}\u{fe}", "\u{fe}\u{ff}"] {
+            if line.contains(mark) {
+                *line = line.replace(mark, " ");
+            }
+        }
+    }
+    lines
+}
+
 /// Every way `text` is read: as written and with its escapes written out once, with and without
-/// NUL bytes, in every form. Each character keeps the number of the line it was written on, so an
-/// escaped line break adds none.
+/// NUL bytes, escaped ones too, in every form. Each character keeps the number of the line it was
+/// written on, so an escaped line break adds none.
 pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
     // The reading without NUL bytes is how UTF-16 is read, so its byte order mark goes too, or the
     // mark's two bytes are letters that run on into the first word.
@@ -198,33 +231,35 @@ pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
         .strip_prefix(b"\xff\xfe")
         .or_else(|| text.strip_prefix(b"\xfe\xff"))
         .unwrap_or(text);
-    let mut without_nul = lines_of(unmarked);
-    for line in &mut without_nul {
-        *line = line.replace('\0', "");
+    let written = lines_of(text);
+    let bare = without_nul(lines_of(unmarked));
+    let written_out = unescaped(&written);
+    let bare_out = unescaped(&bare);
+    let barer_out = without_marks(without_nul(bare_out.clone()));
+    let mut distinct: Vec<Vec<String>> = Vec::new();
+    for reading in [written, written_out, bare, bare_out, barer_out] {
+        // Most texts read the same every way, and folding is what costs.
+        if !distinct.contains(&reading) {
+            distinct.push(reading);
+        }
     }
     let mut out: Vec<Folded> = Vec::new();
-    for written in [lines_of(text), without_nul] {
-        for unescaped in [false, true] {
-            for form in FORMS {
-                let mut folded = Folded {
-                    chars: Vec::new(),
-                    lines: Vec::new(),
-                };
-                for (number, line) in (1..).zip(&written) {
-                    let mut line = Cow::from(line.as_str());
-                    if unescaped {
-                        line = ESCAPE.replace_all(&line, written_out).into_owned().into();
-                    }
-                    if number > 1 {
-                        folded.push('\n', number - 1);
-                    }
-                    for c in fold(&line, form).chars() {
-                        folded.push(c, number);
-                    }
+    for reading in &distinct {
+        for form in FORMS {
+            let mut folded = Folded {
+                chars: Vec::new(),
+                lines: Vec::new(),
+            };
+            for (number, line) in (1..).zip(reading) {
+                if number > 1 {
+                    folded.push('\n', number - 1);
                 }
-                if !out.contains(&folded) {
-                    out.push(folded);
+                for c in fold(line, form).chars() {
+                    folded.push(c, number);
                 }
+            }
+            if !out.contains(&folded) {
+                out.push(folded);
             }
         }
     }

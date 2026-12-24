@@ -99,11 +99,18 @@ impl Names {
         // walks the whole of a post.
         let first = &self.nodes[0].next;
         let starts = (0..reading.chars.len()).filter(|&at| first.contains_key(&reading.chars[at]));
+        // A line is given once, and the rest of it is passed over.
+        let mut given = None;
         starts.filter_map(move |start| {
             let bounded = edge == Edge::Inside || start == 0 || !is_word(reading.chars[start - 1]);
             let line = reading.lines[start];
-            (bounded && self.starts_at(&reading.chars, start, edge, line, &mut walked))
-                .then_some(line)
+            let found = given != Some(line)
+                && bounded
+                && self.starts_at(&reading.chars, start, edge, line, &mut walked);
+            found.then(|| {
+                given = Some(line);
+                line
+            })
         })
     }
 
@@ -120,11 +127,11 @@ impl Names {
     ) -> bool {
         let mut stack: Vec<State> = vec![(0, None, start)];
         while let Some(state) = stack.pop() {
-            if !walked.is_new(state, line) {
-                continue;
-            }
             let (at, gap, place) = state;
             let node = &self.nodes[at];
+            if node.gapped && !walked.is_new(state, line) {
+                continue;
+            }
             let c = chars.get(place).copied();
             if node.ends && (edge == Edge::Inside || !c.is_some_and(is_word)) {
                 return true;
@@ -148,7 +155,9 @@ impl Names {
     }
 
     pub fn is_in(&self, text: &[u8], edge: Edge) -> bool {
-        !self.find(text, edge).is_empty()
+        variants(text)
+            .iter()
+            .any(|reading| self.lines_in(reading, edge).next().is_some())
     }
 }
 
@@ -361,6 +370,61 @@ pub(crate) mod tests {
         assert_eq!(walked.states.len(), 1);
         // The room a long line took goes with it.
         assert!(walked.states.capacity() < 1000);
+    }
+
+    #[test]
+    fn a_sign_that_holds_a_mark_hides_no_look_alike() {
+        assert_in("Zorb", Edge::Word, &["\u{b4}\u{ff3a}orb"], &[]);
+        assert_in(
+            "Acme Widgets",
+            Edge::Inside,
+            &["Acme \u{b4} \u{ff37}idgets"],
+            &[],
+        );
+    }
+
+    #[test]
+    fn an_escaped_nul_is_removed_too() {
+        let written = [
+            r"Zor\x00blat",
+            r"Zor\u0000blat",
+            r"Zor\000blat",
+            "Zor%00blat",
+            "Zor&#0;blat",
+        ];
+        assert_in("Zorblat", Edge::Word, &written, &[]);
+        assert_in("Zorblat", Edge::Word, &[r"Zor\0blat"], &[]);
+        // Also read with it, or one that parts two words joins them, in UTF-16 too.
+        assert_in("Zorb", Edge::Word, &[r"a\x00zorb", r"a\0zorb"], &[]);
+        let wide: Vec<u8> = r"a\x00zorb".bytes().flat_map(|b| [b, 0]).collect();
+        assert!(names("Zorb").is_in(&wide, Edge::Word));
+    }
+
+    #[test]
+    fn a_byte_order_mark_written_as_escapes_runs_on_into_no_word() {
+        let written = r"b'\xff\xfeZ\x00o\x00r\x00b\x00'";
+        assert_in("Zorb", Edge::Word, &[written], &[]);
+    }
+
+    #[test]
+    fn a_line_with_several_matches_is_given_once() {
+        let names = names("Zorb");
+        let reading = &variants(b"zorb zorb\nzorb")[0];
+        let lines: Vec<u32> = names.lines_in(reading, Edge::Word).collect();
+        assert_eq!(lines, [1, 2]);
+    }
+
+    /// No other start reaches a place before the first gap, so a long run of letters keeps
+    /// nothing.
+    #[test]
+    fn nothing_is_kept_before_a_name_crosses_a_gap() {
+        let names = names("aaaa beta");
+        let chars = vec!['a'; 100];
+        let mut walked = Walked::default();
+        assert!(!names.starts_at(&chars[..3], 0, Edge::Inside, 1, &mut walked));
+        assert!(walked.states.is_empty());
+        assert!(!names.starts_at(&chars, 0, Edge::Inside, 1, &mut walked));
+        assert!(!walked.states.is_empty());
     }
 
     /// A guard has a list for each client, and each walks every reading of a post.
