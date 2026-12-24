@@ -259,6 +259,10 @@ fn another_host_or_origin_is_refused_on_every_path() {
         .send()
         .unwrap();
     assert_eq!(r.status(), 200);
+    // HTTP lets the port be empty.
+    let raw = format!("GET {resource} HTTP/1.1\r\nhost: localhost:\r\nconnection: close\r\n\r\n");
+    let back = s.raw(&raw, Duration::from_secs(10));
+    assert!(back.starts_with("HTTP/1.1 200"), "{back}");
 }
 
 /// A header named twice is not judged by its first value alone.
@@ -270,6 +274,7 @@ fn a_second_host_or_origin_is_not_passed_over() {
         "host: 127.0.0.1\r\nhost: rebound.example\r\n",
         "host: 127.0.0.1\r\norigin: https://brain.example\r\norigin: https://elsewhere.example\r\n",
         "host: 127.0.0.1:99999\r\n",
+        "host: 127.0.0.1:+80\r\n",
     ] {
         let raw = format!(
             "GET /.well-known/oauth-protected-resource HTTP/1.1\r\n{twice}connection: close\r\n\r\n"
