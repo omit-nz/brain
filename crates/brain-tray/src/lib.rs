@@ -81,8 +81,11 @@ pub struct Tray {
     can_mark: bool,
     /// How asking for the shortcut went, which the menu says.
     shortcut: Option<Shortcut>,
+    /// The answer to a mark that the icon has yet to say: whether it was recorded.
+    marked: Option<bool>,
     flash: Duration,
-    flashed: Option<Instant>,
+    /// When the icon began to say an answer, and which.
+    flashed: Option<(Instant, bool)>,
     ended: Ended,
 }
 
@@ -147,6 +150,7 @@ impl Tray {
             can_mark: false,
             shortcut: None,
             flash,
+            marked: None,
             flashed: None,
             ended: Ended::Quit,
         }
@@ -174,11 +178,12 @@ impl Tray {
         menu
     }
 
-    /// Has `args` run, unless they already are.
+    /// Has `args` run, unless they already are and once is enough.
     fn send(&mut self, args: &[String]) {
         // A line offered ever since it was clicked is impatience when clicked again, not a second
-        // wish. A delete again covers the time since the first.
-        if args.iter().any(|a| a == "forget") || !self.running.iter().any(|line| **line == *args) {
+        // wish. A delete again covers the time since the first, and each mark is of its own moment.
+        let again = marks(args) || args.iter().any(|a| a == "forget");
+        if again || !self.running.iter().any(|line| **line == *args) {
             let line: Arc<[String]> = args.into();
             self.running.push(line.clone());
             (self.run)(line);
@@ -215,7 +220,6 @@ impl App for Tray {
     }
 
     fn tick(&mut self) -> Step {
-        let mut marked = None;
         while let Ok(update) = self.updates.try_recv() {
             match update {
                 Update::Menu(menu, ran) => {
@@ -225,18 +229,25 @@ impl App for Tray {
                     self.unshown = Some(menu);
                 }
                 // One cross among them is what the icon says.
-                Update::Marked(recorded) => marked = Some(recorded && marked != Some(false)),
+                Update::Marked(recorded) => {
+                    self.marked = Some(recorded && self.marked != Some(false));
+                }
                 Update::Quit(ended) => {
                     self.ended = ended;
                     return Step::Quit;
                 }
             }
         }
-        if let Some(recorded) = marked {
-            self.flashed = Some(Instant::now());
+        let over = self
+            .flashed
+            .is_some_and(|(at, _)| at.elapsed() >= self.flash);
+        // A cross stays its full time, so a tick waits until it is over.
+        let waits = self.marked == Some(true) && matches!(self.flashed, Some((_, false))) && !over;
+        if !waits && let Some(recorded) = self.marked.take() {
+            self.flashed = Some((Instant::now(), recorded));
             return Step::Face(if recorded { Face::Tick } else { Face::Cross });
         }
-        if self.flashed.is_some_and(|at| at.elapsed() >= self.flash) {
+        if over {
             self.flashed = None;
             return Step::Face(Face::Ring);
         }

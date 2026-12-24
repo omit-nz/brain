@@ -143,7 +143,7 @@ fn a_line_offered_anew_runs_while_its_old_question_is_open() {
 /// Another command's menu still offers the line, so it is the old wish.
 #[test]
 fn a_line_still_offered_while_it_runs_runs_once() {
-    for line in ["screen off", "screen mark --tag=alpha", "start"] {
+    for line in ["screen off", "screen again --site=example.test", "start"] {
         let mut brain = stub("on\n");
         brain.holds = line;
         let brain: &'static Stub = Box::leak(Box::new(brain));
@@ -178,10 +178,10 @@ fn a_line_runs_again_once_its_menu_is_read() {
     let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
     next_shown(&mut tray);
     for times in 1..=2 {
-        tray.clicked(&words("screen mark"));
+        tray.clicked(&words("screen pause --for 1h"));
         next_shown(&mut tray);
         let ran = || brain.ran.lock().unwrap().len();
-        wait(&mut tray, "the mark did not run", |_| {
+        wait(&mut tray, "the pause did not run", |_| {
             (ran() >= times).then_some(())
         });
         settle();
@@ -256,7 +256,7 @@ fn clicks_that_end_together_share_one_read() {
     wait(&mut tray, "the menu was not read for the stop", |_| {
         (reads() == 4).then_some(())
     });
-    for line in others.into_iter().chain(["screen mark"]) {
+    for line in others {
         let late = format!("{line} did not run again");
         wait(&mut tray, &late, |tray| {
             tray.tick();

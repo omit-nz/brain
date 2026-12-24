@@ -105,24 +105,31 @@ pub(super) fn until(tray: &mut Tray, done: impl Fn(&Step) -> bool) -> Step {
     })
 }
 
-/// A double tap is one mark.
+/// Each press is a mark of its own moment, while the first still runs or its menu is still read.
 #[test]
-fn a_mark_pressed_again_while_the_menu_is_read_runs_once() {
-    let mut brain = stub("on\n");
-    brain.holds = "screen state";
-    let brain: &'static Stub = Box::leak(Box::new(brain));
-    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
-    until(&mut tray, |step| matches!(step, Step::Show(_)));
-    let held = brain.held.lock().unwrap();
-    tray.pressed();
-    until(&mut tray, |_| !brain.ran.lock().unwrap().is_empty());
-    until(&mut tray, |_| brain.reads.load(Ordering::Relaxed) == 2);
-    tray.pressed();
-    tray.clicked(&words("tray off"));
-    drop(held);
-    until(&mut tray, |step| matches!(step, Step::Quit));
-    settle();
-    assert_eq!(*brain.ran.lock().unwrap(), ["screen mark", "tray off"]);
+fn a_mark_pressed_again_at_once_is_recorded_too() {
+    for holds in ["screen mark", "screen state"] {
+        let mut brain = stub("on\n");
+        brain.holds = holds;
+        let brain: &'static Stub = Box::leak(Box::new(brain));
+        let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
+        until(&mut tray, |step| matches!(step, Step::Show(_)));
+        let held = brain.held.lock().unwrap();
+        for times in 1..=2 {
+            tray.pressed();
+            wait(&mut tray, "the press did not run", |_| {
+                (brain.ran.lock().unwrap().len() == times).then_some(())
+            });
+            if holds == "screen state" {
+                wait(&mut tray, "the menu was not read again", |_| {
+                    (brain.reads.load(Ordering::Relaxed) == 2).then_some(())
+                });
+            }
+        }
+        drop(held);
+        assert_eq!(face(&mut tray), Face::Tick);
+        assert_eq!(*brain.ran.lock().unwrap(), ["screen mark", "screen mark"]);
+    }
 }
 
 /// A mark is of the moment it was pressed, so it does not wait for the answer.
@@ -151,19 +158,6 @@ fn a_press_leaves_the_menu_as_it_is() {
     until(&mut tray, |step| matches!(step, Step::Show(_)));
     tray.pressed();
     assert!(!tray.menu().is_empty());
-}
-
-/// A press leaves the menu as it was, and the line is still free to run again.
-#[test]
-fn a_mark_pressed_after_its_menu_is_taken_runs_again() {
-    let brain: &'static Stub = Box::leak(Box::new(stub("on\n")));
-    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
-    until(&mut tray, |step| matches!(step, Step::Show(_)));
-    wait(&mut tray, "the second press did not run", |tray| {
-        tray.tick();
-        tray.pressed();
-        (brain.ran.lock().unwrap().len() >= 2).then_some(())
-    });
 }
 
 /// A person can only press, or free, a shortcut they are told.
@@ -372,4 +366,29 @@ fn a_cross_behind_a_tick_is_still_shown() {
     click_and_wait(brain, &mut tray, "screen mark");
     click_and_wait(brain, &mut tray, brain.fails);
     assert!(matches!(tray.tick(), Step::Face(Face::Cross)));
+}
+
+/// A tray with a cross on its icon for `flash`, and the answer to a mark that was recorded waiting.
+fn crossed(flash: Duration) -> Tray {
+    let mut brain = stub("on\n");
+    brain.fails = "screen mark --tag=alpha";
+    let brain: &'static Stub = Box::leak(Box::new(brain));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, flash);
+    tray.clicked(&words(brain.fails));
+    assert_eq!(face(&mut tray), Face::Cross);
+    click_and_wait(brain, &mut tray, "screen mark");
+    tray
+}
+
+#[test]
+fn a_tick_does_not_replace_a_cross() {
+    let mut tray = crossed(Duration::from_secs(3600));
+    assert!(!matches!(tray.tick(), Step::Face(_)));
+}
+
+#[test]
+fn a_tick_that_waited_for_a_cross_is_shown_after_it() {
+    let mut tray = crossed(Duration::from_millis(100));
+    assert_eq!(face(&mut tray), Face::Tick);
+    assert_eq!(face(&mut tray), Face::Ring);
 }
