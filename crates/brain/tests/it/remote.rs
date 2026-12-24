@@ -1169,6 +1169,7 @@ fn another_apps_redirect_is_allowed_only_once_named() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("not an https address"), "{err}");
     assert!(err.contains("a port from 1 to 65535"), "{err}");
+    assert!(err.contains("a full IPv4 address"), "{err}");
 }
 
 /// Each sign-in step takes twenty a minute, in all, and then says how long to wait.
