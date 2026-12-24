@@ -111,8 +111,12 @@ fn screen_reads(sources: &[Source]) -> Vec<String> {
             continue;
         }
         // The `windows` crate spells a namespace in lower case and with `::`.
-        // The probe holds the asker by its type, `Osascript`, which is not the program.
-        let text = s.text.replace("::", ".").replace("Osascript", "Asker");
+        // The probe holds the asker by its type, `Osascript`, which is not the program. After a
+        // slash it is the program's path, which macOS finds however it is capitalised.
+        let text = s.text.replace("::", ".");
+        let text = text
+            .replace("/Osascript", "/osascript")
+            .replace("Osascript", "Asker");
         let text = text.to_ascii_lowercase();
         let platform = s.path.starts_with(DIRS[0]).then_some(PLATFORM_READS);
         let script = (s.path != ASKER).then_some(APPLESCRIPT);
@@ -366,6 +370,7 @@ fn only_one_file_runs_applescript() {
     let every_app = "tell application \\\"System Events\\\" to get value of every text area";
     for (name, line) in [
         ("osascript", "const SYSTEM: &str = \"/usr/bin/osascript\";"),
+        ("osascript", "Command::new(\"/usr/bin/Osascript\")"),
         ("tell application", every_app),
         (
             "tell application",
@@ -410,7 +415,8 @@ fn applescript_is_asked_for_an_address_and_a_mode_alone() {
     let mut found = given(&asker.text, "ask(");
     found.sort();
     assert_eq!(found, asked);
-    // Nothing else is run, and nothing else goes into the script.
+    // Nothing else is run, and the script is built from these two. That it is sent as built,
+    // with nothing added, is held by the probe's test `an_ask_sends_exactly_its_one_line`.
     assert_eq!(given(&asker.text, "Command::new("), ["&self.program"]);
     assert_eq!(given(&asker.text, ".args("), ["[\"-e\", &script]"]);
     assert_eq!(given(&asker.text, ".arg("), Vec::<String>::new());
