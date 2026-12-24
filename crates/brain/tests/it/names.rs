@@ -113,7 +113,7 @@ fn every_source_that_cannot_be_used_exits_3() {
     for text in [
         files(&missing),
         "[[source]".to_string(),
-        "[[source]]\nrecords = true\n".to_string(),
+        "[[source]]\nrecords = true\nfiles = '/n'\n".to_string(),
     ] {
         toml(&h, &text);
         for said in ["a job", ""] {
@@ -266,4 +266,92 @@ fn no_output_names_an_entry_or_a_folder() {
             assert!(!low.contains(secret), "{said}");
         }
     }
+}
+
+/// A home whose one source is the client records.
+fn records_home() -> Home {
+    let h = Home::new();
+    h.init();
+    toml(&h, "[[source]]\nrecords = true\n");
+    h
+}
+
+fn add_client(h: &Home, id: &str, name: &str) {
+    let hours = brain_hours::Hours::open(&h.home.path().join("data")).unwrap();
+    hours
+        .client_add(&brain_hours::Client {
+            id: id.into(),
+            name: name.into(),
+            active: true,
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_check_reads_records_with_no_daemon_and_a_read_only_data_folder() {
+    let h = records_home();
+    add_client(&h, "zorblat", "Zorblat Widgets");
+    let data = h.home.path().join("data");
+    let mut paths: Vec<_> = fs::read_dir(&data)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_file())
+        .collect();
+    paths.push(data);
+    let modes = || -> Vec<fs::Permissions> {
+        paths
+            .iter()
+            .map(|p| fs::metadata(p).unwrap().permissions())
+            .collect()
+    };
+    let before = modes();
+    for (path, mut mode) in paths.iter().zip(modes()) {
+        mode.set_readonly(true);
+        fs::set_permissions(path, mode).unwrap();
+    }
+    let shut = modes();
+    let ran = check(&h, &[], "the Zorblat Widgets job");
+    let left = modes();
+    // Put back before any assert, so the folder can be removed.
+    for (path, mode) in paths.iter().zip(before).rev() {
+        fs::set_permissions(path, mode).unwrap();
+    }
+    answers(&ran, 1, "1\n");
+    assert!(left == shut, "a mode was changed");
+}
+
+#[test]
+fn records_that_were_never_made_exit_3() {
+    let h = Home::new();
+    toml(&h, "[[source]]\nrecords = true\n");
+    let ran = check(&h, &[], "a job");
+    answers(&ran, 3, "");
+    assert!(ran.err.contains("records = true"), "{}", ran.err);
+    assert!(ran.err.contains("daemon"), "{}", ran.err);
+    let h = records_home();
+    drop(brain_hours::Hours::open(&h.home.path().join("data")).unwrap());
+    let ran = check(&h, &[], "a job");
+    answers(&ran, 3, "");
+    assert!(
+        ran.err.contains("records = true holds no name"),
+        "{}",
+        ran.err
+    );
+}
+
+#[test]
+fn a_store_from_a_newer_brain_exits_3() {
+    let h = records_home();
+    add_client(&h, "zorblat", "Zorblat Widgets");
+    rusqlite::Connection::open(h.home.path().join("data/brain.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO schema_migrations (namespace, id, applied_at) \
+             VALUES ('hours', '9999_future', '2026-12-11T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+    let ran = check(&h, &[], "a job");
+    answers(&ran, 3, "");
+    assert!(ran.err.contains("newer brain"), "{}", ran.err);
 }

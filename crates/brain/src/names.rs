@@ -13,6 +13,8 @@ use brain::out;
 use brain_names::{Edge, NoGitSource, Wanted, load};
 use brain_platform::dirs::Dirs;
 
+use crate::records::records;
+
 const NAMED: u8 = 1;
 const USAGE: u8 = 2;
 const NO_ANSWER: u8 = 3;
@@ -76,20 +78,21 @@ fn asked(args: Vec<OsString>) -> Option<Asked> {
 
 fn check(asked: &Asked) -> Result<ExitCode, Failed> {
     let cannot = |why: &str| Failed::Cannot(why.to_string());
-    let config = if asked.only_lists {
+    let dirs = if asked.only_lists {
         None
     } else {
-        Some(
-            Dirs::resolve()
-                .map_err(|_| cannot("brain's folders cannot be told"))?
-                .config,
-        )
+        Some(Dirs::resolve().map_err(|_| cannot("brain's folders cannot be told"))?)
+    };
+    let config = dirs.as_ref().map(|dirs| dirs.config.clone());
+    let read = || {
+        let dirs = dirs.as_ref().ok_or("cannot read the client records")?;
+        records(&dirs.data)
     };
     let wanted = Wanted {
         config: config.as_deref(),
         lists: &asked.lists,
         rev: asked.rev.as_deref(),
-        records: &|| Err("cannot read the client records"),
+        records: &read,
     };
     let sources = load(&wanted).map_err(|e| {
         if e.is::<NoGitSource>() {

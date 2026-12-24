@@ -18,7 +18,10 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, ffi};
 
 mod keyed;
+mod made_read_only;
 pub use keyed::open_keyed;
+use made_read_only::keep_log;
+pub use made_read_only::open_made_read_only;
 
 /// A database's migrations: steps known by name within `namespace`, in the order they run. Each
 /// step that has run is a row of `schema_migrations`, so several namespaces can share one file,
@@ -145,10 +148,17 @@ impl From<Refused> for rusqlite::Error {
 /// SQLite's own open of the file at `path`, once it makes the system calls brain answers for it.
 fn open_file(path: &Path, flags: OpenFlags) -> Result<Connection, Refused> {
     install_system_calls();
-    Connection::open_with_flags(path, flags).map_err(|error| Refused {
-        system: std::io::Error::last_os_error().raw_os_error(),
-        error,
-    })
+    Connection::open_with_flags(path, flags)
+        .and_then(|conn| {
+            if flags.contains(OpenFlags::SQLITE_OPEN_READ_WRITE) {
+                keep_log(&conn, "main")?;
+            }
+            Ok(conn)
+        })
+        .map_err(|error| Refused {
+            system: std::io::Error::last_os_error().raw_os_error(),
+            error,
+        })
 }
 
 /// `result`, an open of `path`, its error naming the file and the thread's last error.
@@ -357,6 +367,7 @@ pub fn attach(
         Err(e) if gone(&e, path) => return Err(crate::store::Updating.into()),
         result => named(conn, path, "attaching", result)?,
     };
+    named(conn, path, "keeping the log of", keep_log(conn, schema))?;
     let full = conn.pragma_update(Some(schema), "synchronous", "FULL");
     named(conn, path, "PRAGMA synchronous on", full)?;
     if Applied::read_at(conn, path, schema, migrations)?.behind() {
