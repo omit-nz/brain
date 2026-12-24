@@ -1664,7 +1664,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("b".repeat(250));
 
-        assert!(rebuild(dir.path(), &path).is_err());
+        let said = format!("{:#}", rebuild(dir.path(), &path).unwrap_err());
+        // What Windows answers for such a name has not been seen.
+        assert!(!cfg!(unix) || said.contains("looking for"), "{said}");
     }
 
     /// SQLite's check names what it faults, and a damaged name need not be text.
