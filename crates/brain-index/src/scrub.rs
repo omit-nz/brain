@@ -219,6 +219,23 @@ pub fn read_every_target(
     failed.map_or(Ok(()), Err)
 }
 
+/// Whether `held` answers yes for any target in `data`, opened only to read. Unlike
+/// `read_every_target`, what cannot be listed or read is an error: it has not answered.
+pub(crate) fn any_target(
+    data: &Path,
+    mut held: impl FnMut(&Connection) -> rusqlite::Result<bool>,
+) -> anyhow::Result<bool> {
+    for (path, found) in walk(data) {
+        found.with_context(|| format!("looking at {}", path.display()))?;
+        if let Some(conn) = db::open_read_only(&path)?
+            && held(&conn)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Runs `work` on every target in `data`, which says how many rows it changed and begins no
 /// transaction of its own, since it may be inside one. A target SQLite cannot read is deleted
 /// where brain makes copies; where brain keeps it, it is said, as is a damaged one no rebuild
