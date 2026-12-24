@@ -954,7 +954,14 @@ fn scrub_kept(data: &Path, truth: &Connection) -> anyhow::Result<()> {
         }
         Ok(removed)
     })?;
-    done.all_read(&[])
+    if !done.unread.is_empty() {
+        let unread = done.unread.iter().map(|path| {
+            let path = path.display();
+            format!("brain cannot read {path}, which may still hold the words. {REMOVE}")
+        });
+        bail!(unread.collect::<Vec<_>>().join("; "));
+    }
+    Ok(())
 }
 
 /// Takes what `truth` fences out of the word tables of `conn` whose names start `prefix`, and
@@ -988,10 +995,13 @@ fn kept_said(data: &Path, said: &mut Vec<Said>) -> anyhow::Result<()> {
     Ok(())
 }
 
+const REMOVE: &str =
+    "Remove that file, and any beside it named the same with -wal, -shm or -journal";
+
 /// What a person does about a kept store `error` kept brain from reading.
 fn step(error: &anyhow::Error) -> &'static str {
     if !fixable(error) {
-        scrub::REMOVE
+        REMOVE
     } else if scrub::passing(error) {
         "Clear what stopped it, named below"
     } else {

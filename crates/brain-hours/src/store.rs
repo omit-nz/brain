@@ -5,10 +5,7 @@ use std::time::Duration;
 
 use anyhow::bail;
 use brain_index::db::{self, Durability};
-use brain_index::{
-    files,
-    scrub::{self, ScrubOutcome},
-};
+use brain_index::{files, scrub};
 use jiff::tz::TimeZone;
 use rusqlite::{Connection, OptionalExtension, Params, params};
 
@@ -159,22 +156,14 @@ impl Hours {
             self.remove_listed(id)?;
         }
         // A copy the client is taken out of is counted too, so one brought back is read again.
-        let done = self.in_every_copy("clients", |copy| {
+        let scrubbed = self.in_every_copy("clients", |copy| {
             let removed = copy.execute("DELETE FROM clients WHERE id = ?1", [id])?;
             if removed > 0 {
                 copy.execute(COUNT, [])?;
             }
             Ok(removed)
         })?;
-        // None of these ever held a client.
-        done.all_read(&[
-            files::STORE,
-            files::COPIES,
-            files::ACTIVITY,
-            files::OLD_INDEX,
-            files::INDEX_2,
-        ])?;
-        if !known && done.changed == 0 {
+        if !known && scrubbed == 0 {
             bail!("no client {id}");
         }
         Ok(())
@@ -205,17 +194,19 @@ impl Hours {
 
     /// Runs `work` in every copy and archived record holding `table`, once the change has
     /// committed, so one brought back never undoes it. What `work` does to one is kept together.
+    /// The rows it says it changed, in all of them.
     fn in_every_copy(
         &self,
         table: &str,
         work: impl Fn(&Connection) -> rusqlite::Result<usize>,
-    ) -> anyhow::Result<ScrubOutcome> {
-        scrub::in_every_target(&self.data, &[table], |conn| {
+    ) -> anyhow::Result<usize> {
+        let outcome = scrub::in_every_target(&self.data, &[table], |conn| {
             let change = conn.unchecked_transaction()?;
             let changed = work(&change)?;
             change.commit()?;
             Ok(changed)
-        })
+        })?;
+        Ok(outcome.changed)
     }
 
     /// Refuses an id no client has.

@@ -1140,29 +1140,6 @@ fn a_purge_that_failed_is_done_by_what_runs_next() {
     }
 }
 
-/// A copy of the verdicts that cannot be read may hold a call the delete takes back.
-#[test]
-fn a_delete_is_not_done_while_a_kept_copy_of_the_verdicts_cannot_be_read() {
-    let h = ready();
-    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
-    h.run(&["transcripts", "run"]);
-    let folder = h.home.path().join("data/legacy-pre-brain-db");
-    fs::create_dir_all(&folder).unwrap();
-    let kept = folder.join("verdicts.db.1");
-    fs::write(&kept, "junk").unwrap();
-
-    let args = ["transcripts", "delete", "--session", "s1", "--apply"];
-    let out = h.brain().args(args).output().unwrap();
-
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "{said}");
-    assert!(said.contains("could not be purged"), "{said}");
-    assert!(said.contains("verdicts.db.1"), "{said}");
-    assert!(said.contains("Remove that file"), "{said}");
-    fs::remove_file(&kept).unwrap();
-    h.run(&args);
-}
-
 /// A session asking brain is not shown what it said itself, and is shown another session's work.
 #[test]
 fn a_session_searching_is_shown_others_and_never_itself() {

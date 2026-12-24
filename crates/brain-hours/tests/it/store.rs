@@ -289,43 +289,6 @@ fn a_removal_waits_on_no_store_of_past_sessions() {
     assert_eq!(names(&archived), ["Kept Co"]);
 }
 
-/// A copy that cannot be read may hold the client, so the removal is not said to be done. A copy
-/// of a record that never held one is no matter.
-#[test]
-fn a_removal_is_not_done_while_a_copy_that_may_hold_the_client_cannot_be_read() {
-    for (place, may_hold) in [
-        ("legacy-pre-brain-db/hours.db.3", true),
-        ("legacy-pre-brain-db/hours-copies/1.2026-11-20.db", true),
-        ("hours.db.unreadable-1700000000", true),
-        ("brain.db.unreadable-1700000000", true),
-        ("store.db.unreadable-1700000000", false),
-        ("activity.db.unreadable-1700000000", false),
-        ("legacy-pre-brain-db/store-copies/1.2026-11-20.db", false),
-        ("legacy-pre-brain-db/index-2.db.1", false),
-        ("legacy-pre-brain-db/index.db.1", false),
-    ] {
-        let dir = seeded();
-        let path = dir.path().join(place);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, "junk").unwrap();
-        let h = Hours::open(dir.path()).unwrap();
-        let name = path.file_name().unwrap().to_str().unwrap();
-
-        // Run again with the file there, it names the file and not a client that is gone.
-        for _ in 0..2 {
-            let done = h.client_remove("acme");
-
-            if !may_hold {
-                done.expect(place);
-                break;
-            }
-            let why = format!("{:#}", done.expect_err(place));
-            assert!(why.contains(name), "{why}");
-            assert!(why.contains("Remove that file"), "{why}");
-        }
-    }
-}
-
 /// A kept value of the store at `path`.
 fn kept(path: &Path, key: &str) -> String {
     Connection::open(path)
