@@ -9,7 +9,7 @@ use crate::fold::fold_str;
 /// A line of white space, controls, rules, bullets and punctuation alone.
 static RULE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"^[\s\p{Cc}\p{Pd}\x{2212}_./+'=*~#|<>`",
+        r"^[\s\p{Cc}\p{Pd}\x{2212}_./+'\x{2019}=*~#|<>`",
         r"\x{2500}-\x{259f}\x{2022}\x{2023}\x{2043}\x{25e6}\x{b7}]*$",
     ))
     .expect("a fixed pattern")
@@ -71,7 +71,8 @@ impl Names {
 
     fn add(&mut self, parts: &[&str]) {
         // Two single letters need something between them, or "I.T." is the word "it".
-        let initials = parts.len() == 2 && parts.iter().all(|p| p.chars().count() == 1);
+        let letter = |p: &&str| p.chars().count() == 1 && p.chars().all(char::is_alphabetic);
+        let initials = parts.len() == 2 && parts.iter().all(letter);
         let mut at = 0;
         for (index, part) in parts.iter().enumerate() {
             if index > 0 {
@@ -155,6 +156,7 @@ mod tests {
             "```",
             "\u{2500}\u{2502}\u{2550}\u{259f}",
             "\u{2022}\u{2023}\u{2043}\u{25e6}\u{b7}",
+            "\u{2019}\u{2019}",
             "\u{200b}\u{ad}\u{feff}",
         ] {
             let list = format!("Zorb\n{line}");

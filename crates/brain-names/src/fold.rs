@@ -146,13 +146,27 @@ pub(crate) fn fold_str(entry: &str) -> [String; 2] {
     [fold(entry, false), fold(entry, true)]
 }
 
+/// The lines of `bytes`, decoded.
+fn lines_of(bytes: &[u8]) -> Vec<String> {
+    bytes.split(|&b| b == b'\n').map(decode).collect()
+}
+
 /// Every way `text` is read: as written and with its escapes written out once, with and without
 /// NUL bytes, in both forms. Each character keeps the number of the line it was written on, so an
 /// escaped line break adds none.
 pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
-    let written: Vec<String> = text.split(|&b| b == b'\n').map(decode).collect();
+    // The reading without NUL bytes is how UTF-16 is read, so its byte order mark goes too, or the
+    // mark's two bytes are letters that run on into the first word.
+    let unmarked = text
+        .strip_prefix(b"\xff\xfe")
+        .or_else(|| text.strip_prefix(b"\xfe\xff"))
+        .unwrap_or(text);
+    let mut without_nul = lines_of(unmarked);
+    for line in &mut without_nul {
+        *line = line.replace('\0', "");
+    }
     let mut out: Vec<Folded> = Vec::new();
-    for without_nul in [false, true] {
+    for written in [lines_of(text), without_nul] {
         for unescaped in [false, true] {
             for compat in [false, true] {
                 let mut folded = Folded {
@@ -161,9 +175,6 @@ pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
                 };
                 for (number, line) in (1..).zip(&written) {
                     let mut line = Cow::from(line.as_str());
-                    if without_nul {
-                        line = line.replace('\0', "").into();
-                    }
                     if unescaped {
                         line = ESCAPE.replace_all(&line, written_out).into_owned().into();
                     }
@@ -273,6 +284,8 @@ mod tests {
         assert_variant(b"z\0o\0r\0", "zor");
         // Also read with them, or one that parts two words joins them.
         assert_variant(b"a\0zor", "a\0zor");
+        // As written, a byte order mark is two bytes like any other.
+        assert_variant(b"\xff\xfez\0", "y\u{fe}z\0");
         // UTF-16, its escapes written out too.
         assert_variant(b"&\0a\0m\0p\0;\0", "&");
     }

@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -47,6 +47,26 @@ impl Gap {
 /// A node, the gap being walked if any, and the place in the text.
 type State = (usize, Option<Gap>, usize);
 
+/// The states walked from the starts of one line.
+#[derive(Default)]
+struct Walked {
+    line: u32,
+    states: HashSet<State>,
+}
+
+impl Walked {
+    /// Whether no earlier start of `line` walked `state`. Starts come in the order of their lines,
+    /// so a new line forgets the last one's states and no more than one line's are kept.
+    fn is_new(&mut self, state: State, line: u32) -> bool {
+        if line != self.line {
+            self.line = line;
+            // A new set, not a cleared one: clearing costs the room the longest line took.
+            self.states = HashSet::new();
+        }
+        self.states.insert(state)
+    }
+}
+
 /// Where a name may match: anywhere, also inside a longer word, or as whole words only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edge {
@@ -59,8 +79,7 @@ impl Names {
     pub fn find(&self, text: &[u8], edge: Edge) -> Vec<u32> {
         let mut found = BTreeSet::new();
         for folded in variants(text) {
-            // The line of the start that last walked each state.
-            let mut walked = HashMap::new();
+            let mut walked = Walked::default();
             for start in 0..folded.chars.len() {
                 let bounded =
                     edge == Edge::Inside || start == 0 || !is_word(folded.chars[start - 1]);
@@ -82,11 +101,11 @@ impl Names {
         start: usize,
         edge: Edge,
         line: u32,
-        walked: &mut HashMap<State, u32>,
+        walked: &mut Walked,
     ) -> bool {
         let mut stack: Vec<State> = vec![(0, None, start)];
         while let Some(state) = stack.pop() {
-            if walked.insert(state, line) == Some(line) {
+            if !walked.is_new(state, line) {
                 continue;
             }
             let (at, gap, place) = state;
@@ -120,6 +139,8 @@ impl Names {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     pub(crate) fn names(list: &str) -> Names {
@@ -138,6 +159,17 @@ pub(crate) mod tests {
                 "should not match {text:?}"
             );
         }
+    }
+
+    /// Far above what a walk here takes, so a loaded machine stays under it, and far under what one
+    /// that grows with the square of its input takes.
+    const SLOW: Duration = Duration::from_secs(60);
+
+    #[track_caller]
+    fn assert_quick(walks: impl FnOnce()) {
+        let began = Instant::now();
+        walks();
+        assert!(began.elapsed() < SLOW, "{:?}", began.elapsed());
     }
 
     #[test]
@@ -214,6 +246,10 @@ pub(crate) mod tests {
         );
         assert_in("A+", Edge::Word, &["A+", "grade a+."], &["a", "a plus"]);
         assert_in("J.S. Holdings", Edge::Word, &["JS Holdings"], &[]);
+        // A digit is no letter, so these join like any other parts.
+        assert_in("7 K", Edge::Word, &["7K"], &[]);
+        assert_in("K 7", Edge::Word, &["K7"], &[]);
+        assert_in("2 4", Edge::Word, &["24"], &[]);
     }
 
     #[test]
@@ -226,8 +262,10 @@ pub(crate) mod tests {
         );
         assert_in("(x) Ltd", Edge::Word, &["(x) ltd"], &["x ltd"]);
         let run = format!("a{}", "&".repeat(100_000));
-        assert_in("Zorb & Sons", Edge::Inside, &[], &[&run]);
-        assert_in("& &&", Edge::Inside, &[], &[&run]);
+        assert_quick(|| {
+            assert_in("Zorb & Sons", Edge::Inside, &[], &[&run]);
+            assert_in("& &&", Edge::Inside, &[], &[&run]);
+        });
     }
 
     /// Every sign of the run starts the name, and each walks the same gap.
@@ -235,7 +273,7 @@ pub(crate) mod tests {
     fn a_run_walked_from_every_place_in_it_is_walked_once() {
         let names = names("& Sons");
         let run = "&".repeat(8_000);
-        let began = std::time::Instant::now();
+        let began = Instant::now();
         assert!(!names.is_in(run.as_bytes(), Edge::Inside));
         assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
     }
@@ -268,12 +306,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn only_the_states_of_one_line_are_kept() {
+        let mut walked = Walked::default();
+        for place in 0..1000 {
+            assert!(walked.is_new((1, None, place), 1));
+        }
+        assert!(!walked.is_new((1, None, 0), 1));
+        assert!(walked.is_new((1, None, 0), 2));
+        assert_eq!(walked.states.len(), 1);
+        // The room a long line took goes with it.
+        assert!(walked.states.capacity() < 1000);
+    }
+
+    #[test]
     fn a_long_list_and_a_long_run_of_signs_stay_quick() {
         let list: String = (0..3000)
             .map(|n| format!("alpha{n} beta{n} gamma{n} delta{n}\n"))
             .collect();
         let text = format!("alpha1{}beta1 gamma1 delta1", "-".repeat(100_000));
-        assert_in(&list, Edge::Word, &[&text], &["alpha1 beta2 gamma1 delta1"]);
+        assert_quick(|| assert_in(&list, Edge::Word, &[&text], &["alpha1 beta2 gamma1 delta1"]));
     }
 
     #[test]
@@ -311,5 +362,13 @@ pub(crate) mod tests {
         assert_in("\u{ff3a}orb", Edge::Word, &["zorb"], &[]);
         // The sign turns into letters that run on from the name in one form only.
         assert_in("Zorb\u{2122}", Edge::Word, &["\u{2122}Zorb\u{2122}"], &[]);
+    }
+
+    #[test]
+    fn a_utf16_byte_order_mark_does_not_hide_the_first_word() {
+        let names = names("Zorb");
+        for text in [&b"\xff\xfez\0o\0r\0b\0"[..], b"\xfe\xff\0z\0o\0r\0b"] {
+            assert_eq!(names.find(text, Edge::Word), [1], "{text:?}");
+        }
     }
 }
