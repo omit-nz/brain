@@ -1,9 +1,10 @@
 //! Telling a vault moved from a vault copied.
 
 use std::fs;
+use std::time::{Duration, Instant};
 
 use brain_index::HashEmbedder;
-use brain_index::store::Store;
+use brain_index::store::{Door, MOVED, Store};
 use brain_index::vaults::{Doubt, Doubted, Recognised, Row, recognise};
 use brain_note::mark::Mark;
 use brain_platform::fs::dir_id;
@@ -384,7 +385,7 @@ fn a_pass_answered_while_it_reads_the_folder_goes_through() {
     let gate = m.f.data.path().join("overlap-gate");
     fs::write(&gate, "").unwrap();
     let waiting = gate.with_extension("waiting");
-    let (store, id) = (m.store(), m.id());
+    let (store, id, copy) = (m.store(), m.id(), m.at("copy"));
     let (answered, passed) = std::thread::scope(|s| {
         let pass = s.spawn(|| {
             let _held = brain_platform::fs::gate_this_thread("BRAIN_TEST_OVERLAP_GATE", &gate);
@@ -395,7 +396,7 @@ fn a_pass_answered_while_it_reads_the_folder_goes_through() {
             std::thread::yield_now();
         }
         // The pass is let go before a refused answer can panic: the scope joins it.
-        let answered = store.move_vault(&id, &m.at("copy"));
+        let answered = store.move_vault(&id, &copy);
         fs::remove_file(&waiting).unwrap();
         (answered, pass.join().unwrap())
     });
@@ -737,4 +738,20 @@ fn a_raised_notice_is_said_once_until_its_words_change_or_it_is_withdrawn() {
     assert_eq!(said(), ["which folder, now?"]);
     store.withdraw(DOUBT).unwrap();
     assert!(said().is_empty());
+}
+
+/// A session start has five seconds in all, so its mark gives a held store up far sooner than a
+/// writer's wait.
+#[test]
+fn a_session_marks_a_notice_without_waiting_out_a_writer() {
+    let m = Moved::new(1);
+    let index = m.f.index();
+    let held = Connection::open(m.f.store_db()).unwrap();
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let from = Instant::now();
+    let marked = index.said(MOVED, Door::Session, "moved");
+    let waited = from.elapsed();
+    assert!(marked.is_err(), "{marked:?}");
+    // Under the five seconds a wait as long as any writer's would take.
+    assert!(waited < Duration::from_secs(4), "{waited:?}");
 }

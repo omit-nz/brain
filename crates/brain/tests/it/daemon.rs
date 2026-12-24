@@ -4,7 +4,7 @@
 //! watches any.
 
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::{Child, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
@@ -2392,14 +2392,9 @@ fn a_doubt_status_marks_while_the_daemon_copies_the_store_is_not_said_again() {
     );
     drop(other);
     let (status, mark_held) = status_held_at_mark(&h, &[]);
-    until("status about to mark", || mark_held.exists(), || d.stderr());
     // A session start gives up its mark of the same notice once its short wait is over. It runs
     // before status marks, so however long it takes is not part of status's wait.
-    let from = std::time::Instant::now();
     let session = doubt_session_start(&h, &root);
-    // Under the five seconds a wait as long as any writer's would take.
-    let started_in = from.elapsed();
-    assert!(started_in < Duration::from_secs(4), "{started_in:?}");
     assert!(session.contains("looks like your vault moved"), "{session}");
     fs::remove_file(&mark_held).unwrap();
     // Status now marks while the copy still holds the store, for longer than a session start's
@@ -2448,10 +2443,9 @@ fn status_gives_up_its_marks_at_the_first_one_the_store_refuses() {
         .unwrap();
     drop(store);
     let (status, mark_held) = status_held_at_mark(&h, &[("BRAIN_TEST_STATUS_WAIT_MS", "300")]);
-    until("status about to mark", || mark_held.exists(), String::new);
     let held = rusqlite::Connection::open(h.store_db()).unwrap();
     held.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let marking_from = std::time::Instant::now();
+    let marking_from = Instant::now();
     fs::remove_file(&mark_held).unwrap();
     let (exit, said, told) = ended(status);
     let marked_in = marking_from.elapsed();
@@ -2500,11 +2494,12 @@ fn a_doubt_said_by_status_while_a_pass_reads_the_folder_is_not_said_again() {
     assert!(!again.contains("looks like your vault moved"), "{again}");
 }
 
-/// `brain status`, held before it marks what it printed until the file returned is removed.
+/// `brain status`, held before it marks what it printed until the file returned is removed. It is
+/// at that mark when this returns.
 fn status_held_at_mark(h: &Home, env: &[(&str, &str)]) -> (Reaped, PathBuf) {
     let marking = h.user.path().join("mark-gate");
     fs::write(&marking, "").unwrap();
-    let status = h
+    let mut status = h
         .command()
         .arg("status")
         .env("BRAIN_TEST_STATUS_MARK_GATE", &marking)
@@ -2512,15 +2507,34 @@ fn status_held_at_mark(h: &Home, env: &[(&str, &str)]) -> (Reaped, PathBuf) {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
+        .map(Reaped)
         .unwrap();
-    (Reaped(status), marking.with_extension("waiting"))
+    let waiting = marking.with_extension("waiting");
+    let started = Instant::now();
+    while !waiting.exists() {
+        if status.try_wait().unwrap().is_some() {
+            panic!("status ended before its mark: {:?}", ended(status));
+        }
+        assert!(started.elapsed() < LIMIT, "status never reached its mark");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    (status, waiting)
 }
 
 /// How `child` ended, with what it printed to stdout and to stderr.
 fn ended(mut child: Reaped) -> (ExitStatus, String, String) {
-    let said = std::io::read_to_string(child.stdout.take().unwrap()).unwrap();
-    let told = std::io::read_to_string(child.stderr.take().unwrap()).unwrap();
-    (child.wait().unwrap(), said, told)
+    // Both pipes at once: a child that fills one while the other is read never ends.
+    let stderr = child.stderr.take().unwrap();
+    let told = std::thread::spawn(move || lossy(stderr));
+    let said = lossy(child.stdout.take().unwrap());
+    (child.wait().unwrap(), said, told.join().unwrap())
+}
+
+/// All of `pipe`, whatever bytes a path in it holds.
+fn lossy(mut pipe: impl Read) -> String {
+    let mut bytes = Vec::new();
+    pipe.read_to_end(&mut bytes).unwrap();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// What a session is given at its start, with its folder at `cwd`.
