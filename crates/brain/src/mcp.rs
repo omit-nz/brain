@@ -813,6 +813,9 @@ struct RoomPostArgs {
     /// Who is posting, when this session posts under a name of its own.
     #[serde(rename = "as")]
     author: Option<String>,
+    /// What the post is for, so a watch can tell the routine ones: an ask unless given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<room::Kind>,
     /// Post it then instead of now: "YYYY-MM-DD HH:MM" in this computer's time, or RFC 3339.
     /// Open a reminder to yourself with "For <your name>".
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1418,7 +1421,7 @@ impl Server {
                         me: &me,
                         text: &a.text,
                         title: a.title.as_deref(),
-                        kind: None,
+                        kind: a.kind,
                         at,
                     },
                 )?;
@@ -1442,7 +1445,7 @@ impl Server {
                 s.clock.now(),
                 &a.text,
                 a.title.as_deref(),
-                None,
+                a.kind,
             )?;
             let mut reply = format!(
                 "Posted to {name}: {}",

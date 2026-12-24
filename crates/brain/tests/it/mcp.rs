@@ -3730,3 +3730,36 @@ fn calls_queued_behind_a_failing_newer_brain_start_it_no_more_than_twice() {
     }
     assert_eq!(read(&dir, "spawns.count"), "2");
 }
+
+#[test]
+fn a_post_from_the_tool_carries_its_kind() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start_with(&h, &[("TZ", "UTC")]);
+    let (text, err) = m.text("room_post", json!({"text": "alarm", "kind": "red"}));
+    assert!(!err, "{text}");
+    let shown = h.run(&["room", "new", "--as", "someone"]);
+    assert!(shown.contains("[red]"), "{shown}");
+
+    let (text, err) = m.text(
+        "room_post",
+        json!({"text": "later", "kind": "status", "at": "2099-01-01T09:00:00Z"}),
+    );
+    assert!(!err, "{text}");
+    let held = fs::read_dir(h.home.path().join("data/room-scheduled"))
+        .unwrap()
+        .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect::<String>();
+    let held: Value = serde_json::from_str(&held).unwrap();
+    assert_eq!(held["kind"], "status", "{held}");
+
+    for args in [
+        json!({"text": "no", "kind": "loud"}),
+        json!({"text": "no", "kind": "loud", "at": "2099-01-01T09:00:00Z"}),
+    ] {
+        let r = m.call("room_post", args);
+        let refused = !r["error"].is_null() || r["result"]["isError"] == true;
+        assert!(refused, "{r}");
+    }
+    assert_eq!(posts_in(&h, "squads").len(), 1);
+    assert_eq!(held_posts(&h), 1);
+}

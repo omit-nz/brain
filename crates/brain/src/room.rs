@@ -19,6 +19,8 @@ use brain_platform::fs::{
 use clap::ValueEnum;
 use jiff::Timestamp;
 use regex::Regex;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::asks;
@@ -43,7 +45,8 @@ pub(crate) const OWES: &str = "owes";
 
 /// What a post is for, so a watch can pass over the routine ones. A post with none, or one this
 /// release does not know, is an ask: it is never passed over by a watch that gives asks.
-#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Status,
     Ask,
