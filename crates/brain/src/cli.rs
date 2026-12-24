@@ -1377,8 +1377,12 @@ fn slips_cmd(
                         k => k.to_string(),
                     };
                     let mut line = format!(
-                        "{day}  {kind}  {} asked {} in {}: {}",
-                        s.asker, s.owes, s.room, s.title
+                        "{day}  {}  {kind}  {} asked {} in {}: {}",
+                        s.state.as_str(),
+                        s.asker,
+                        s.owes,
+                        s.room,
+                        s.title
                     );
                     if let Some(what) = &s.what {
                         line.push_str(&format!("  ({what})"));
