@@ -1100,8 +1100,27 @@ fn status_says_whether_the_daemon_runs() {
     assert!(h.run(&["status"]).contains("daemon: not running"));
     let d = Daemon::start(&h);
     d.wait_for_passes(1);
-    assert_eq!(h.json(&["status", "--json"])["daemon"], true);
+    let status = h.json(&["status", "--json"]);
+    assert_eq!(status["daemon"], true);
+    assert_eq!(status["daemon_retrying"], false, "{status}");
     assert!(h.run(&["status"]).contains("daemon: running"));
+
+    drop(d);
+    // The shape status takes over another vault's index says it too.
+    let other = tempfile::tempdir().unwrap();
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let changed: String = config
+        .lines()
+        .map(|l| match l.starts_with("vault = ") {
+            true => format!("vault = {:?}\n", other.path().to_str().unwrap()),
+            false => format!("{l}\n"),
+        })
+        .collect();
+    fs::write(&path, changed).unwrap();
+    let status = h.json(&["status", "--json"]);
+    assert!(status["index"].is_string(), "{status}");
+    assert_eq!(status["daemon_retrying"], false, "{status}");
 }
 
 // The daemon's own updates. Each home's install holds a copy of this build, so a daemon run from
@@ -1340,6 +1359,13 @@ fn a_daemon_whose_start_fails_lets_others_write_and_reads_as_not_running() {
     // The reason the daemon gives too.
     let why = said.trim().trim_start_matches("brain: ");
     assert!(!why.is_empty() && d.stderr().contains(why), "{said}");
+    // With no record made yet, status still says the daemon is there, and tries again.
+    let status = h.run(&["status"]);
+    assert!(status.contains("daemon: not started yet"), "{status}");
+    assert!(!status.contains("brain start"), "{status}");
+    let status = h.json(&["status", "--json"]);
+    assert_eq!(status["daemon"], false);
+    assert_eq!(status["daemon_retrying"], true);
     // What share, search, held posts, status and the model host ask of a daemon.
     assert!(
         !brain_platform::fs::Lock::is_held(&stage_a::data(&h).join(files::DAEMON_LOCK)),
