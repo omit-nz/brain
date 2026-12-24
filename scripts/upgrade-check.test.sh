@@ -514,19 +514,25 @@ is "brain.db.unreadable-$sec" older
 }
 
 # One brain had set aside and taken in before is kept in the archive: the record coming forward
-# no longer says it was taken, and the new release would hold it lost.
+# no longer says it was taken, and the new release would hold it lost. brain writes their names
+# with no newline after the last.
 layout taken-before
 again going-back
-echo older >"$d/brain.db.unreadable-1"
-echo "older log" >"$d/brain.db.unreadable-1-wal"
-echo brain.db.unreadable-1 >"$d/brain.made"
+for n in 1 2; do
+  echo "older $n" >"$d/brain.db.unreadable-$n"
+  echo "older log $n" >"$d/brain.db.unreadable-$n-wal"
+done
+printf 'brain.db.unreadable-1\nbrain.db.unreadable-2' >"$d/brain.made"
 again coming-forward
-is brain.db.unreadable-1 -
-is brain.db.unreadable-1-wal -
-[ "$(cat "$a/brain.db.unreadable-1" 2>/dev/null)" = older ] && [ "$(cat "$a/brain.db.unreadable-1-wal" 2>/dev/null)" = "older log" ] || {
-  echo "FAIL: a record taken in before is not kept in the archive"
-  failures=1
-}
+for n in 1 2; do
+  is "brain.db.unreadable-$n" -
+  is "brain.db.unreadable-$n-wal" -
+  if [ "$(cat "$a/brain.db.unreadable-$n" 2>/dev/null)" != "older $n" ] ||
+    [ "$(cat "$a/brain.db.unreadable-$n-wal" 2>/dev/null)" != "older log $n" ]; then
+    echo "FAIL: record $n, taken in before, is not kept in the archive"
+    failures=1
+  fi
+done
 set_aside
 
 # Neither touches a folder it was not written for.

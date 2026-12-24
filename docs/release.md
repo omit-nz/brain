@@ -60,7 +60,7 @@ Before 1.0, a feature (`feat`) or a breaking change bumps the minor and anything
 
 Every commit subject and PR title reads `type: summary` or `type(scope): summary`, with type one of `feat`, `fix`, `test`, `refactor`, `docs`, `style`, `perf`, `chore`, `ci`, `build`, `revert`, `spec` or `plan`. CI's `semver` job refuses a PR with any other, or with a title that asks for a smaller bump than its commits. A subject with no type that is already on `main` counts as a feature. The same job refuses a `Cargo.toml` version that is not yet tagged and is not the next one, and `release.yml` asks again of the tag.
 
-v0.11.0 was cut from a branch off v0.10.0, not from main, so it holds only the connect fixes and not the other changes on main. v0.11.1 is v0.11.0 plus the Visual C++ runtime in the Windows archive, and v0.12.0 is v0.11.1 plus the room names guard. Main's next release is 0.13.0 or later: `scripts/semver.sh` measures from the highest release tag, on main or not, and counts the commits main holds that it does not. So a release with the upgrade into `brain.db` cannot be numbered at or below one without it.
+v0.11.0 was cut from a branch off v0.10.0, not from main, so it holds only the connect fixes and not the other changes on main. v0.11.1 is v0.11.0 plus the Visual C++ runtime in the Windows archive, and v0.12.0 is v0.11.1 plus the room names guard. v0.13.0 to v0.13.2 came after and have no `brain.db` either. `scripts/semver.sh` measures from the highest release tag, on main or not, and counts the commits main holds that it does not. So a release with the upgrade into `brain.db` cannot be numbered at or below one without it.
 
 ## Checking a brain release yourself
 
@@ -85,9 +85,9 @@ The release key's public half is `crates/brain/src/keys/release.pub`, 32 bytes, 
 
 ## Rolling back
 
-`brain update` only moves to a newer version. To roll back, fix forward: take the bad change out of a commit that still has the upgrade into `brain.db`, and release that as the next version, so every install moves onto it. Never release a commit from before the upgrade, v0.12.0 and every tag under it included: it meets the stubs the upgrade left and refuses every install that has upgraded. Its notes list only what is new since the bad tag, so say in its pull request what was taken out. To take a bad release away before many installs reach it, mark it a draft again in GitHub; installs and updates then see the release before it as the newest.
+`brain update` only moves to a newer version. To roll back, fix forward: take the bad change out of a commit that still has the upgrade into `brain.db`, and release that as the next version, so every install moves onto it. Never release a commit without the upgrade, as every release up to v0.13.2 is: it meets the stubs the upgrade left and refuses every install that has upgraded. Its notes list only what is new since the bad tag, so say in its pull request what was taken out. To take a bad release away before many installs reach it, mark it a draft again in GitHub; installs and updates then see the release before it as the newest.
 
-`scripts/install.sh <older version>` installs an older release on one machine, whose daemon updates it again at its first check. To go back across the upgrade into `brain.db`, to v0.12.0 or earlier, do not use `install.sh`: follow `docs/going-back.md`, which puts the old files back and runs the old release from an unpacked folder.
+`scripts/install.sh <older version>` installs an older release on one machine, whose daemon updates it again at its first check. To go back across the upgrade into `brain.db`, to v0.13.2 or earlier, do not use `install.sh`: follow `docs/going-back.md`, which puts the old files back and runs the old release from an unpacked folder.
 
 After `brain import clear-review-dates`, before going back past 0.2.7, run `scripts/clearing-rollback-check.py`: it exits 1 and names the copies an older brain would take for the person's edits, and says what to do. It also refuses when it cannot look at the data folder, the records or the vault, and it needs Python 3.11 or newer.
 

@@ -1,6 +1,6 @@
 # Going back past the upgrade to brain.db
 
-brain 0.12.0 and earlier keep their records in `store.db`, `hours.db`, `transcripts.db` and `activity.db`. The first start of a later release moves what they hold into `brain.db` and `cache.db`, keeps a copy of each file in `legacy-pre-brain-db/`, and leaves a stub under each old name that every earlier release refuses. So putting an earlier release back is not enough: the old files have to be put back first. These are the steps for that, on one machine. The normal way out of a bad release is still a newer one (`docs/release.md`, Rolling back).
+brain 0.13.2 and earlier keep their records in `store.db`, `hours.db`, `transcripts.db` and `activity.db`. The first start of a later release moves what they hold into `brain.db` and `cache.db`, keeps a copy of each file in `legacy-pre-brain-db/`, and leaves a stub under each old name that every earlier release refuses. So putting an earlier release back is not enough: the old files have to be put back first. These are the steps for that, on one machine. The normal way out of a bad release is still a newer one (`docs/release.md`, Rolling back).
 
 ## When the upgrade does not finish
 
@@ -76,7 +76,7 @@ Then run `brain index` with the earlier release, from where you unpacked it. It 
 
 If you only start the new release again, it keeps what the earlier one wrote in `legacy-pre-brain-db/`, takes from it only what keeps things from being read or recorded, turns sharing off and says so.
 
-To take in what the earlier release wrote instead, run this after the steps above, before the new release first starts, with the earlier one stopped. Save it as `coming-forward.sh` and run `sh coming-forward.sh "<data folder>"`; pasted into zsh, which reads `#` as a comment only in a script, its comments are read as commands and `$1` is empty. It refuses a folder those steps have not finished on: a stub left, or a record, a copy folder or a marker not yet put back. If it stops, run it again before the new release starts. Records only the new release could hold then leave the live record. What keeps things from being read or recorded, such as a left out folder or a deleted session, is read back from the record set aside, and sharing is off. What past sessions said since the upgrade is only in `cache.db`, which the steps keep: the new release adds what the earlier one recorded beside it, and leaves out a session either one deleted.
+To take in what the earlier release wrote instead, run this after the steps above, before the new release first starts, with the earlier one stopped. Save it as `coming-forward.sh` and run `sh coming-forward.sh "<data folder>"`; pasted into zsh, which reads `#` as a comment only in a script, its comments are read as commands and `$1` is empty. It refuses a folder those steps have not finished on: a stub left, or a record, a copy folder or a marker not yet put back. If it stops, run it again before the new release starts. Records only the new release could hold then leave the live record. What keeps things from being read or recorded, such as a left out folder or a deleted session, is read back from the record set aside, and sharing is off. What past sessions said since the upgrade is only in `cache.db`, which the steps keep: the new release adds what the earlier one recorded beside it, and leaves out a session either one deleted, what agents said once you unticked them, and what was said before a `brain transcripts reset`.
 
 ```sh
 set -eu
@@ -104,7 +104,8 @@ if [ -d brain-copies ]; then mv brain-copies "legacy-pre-brain-db/brain-copies.$
 # A record set aside before, whose fences brain.db took in, is kept in the archive too: without
 # brain.made, which says it was taken, the new release would hold it lost and pause sessions.
 if [ -f brain.made ]; then
-  while IFS= read -r taken; do
+  # The last name has no newline after it.
+  while IFS= read -r taken || [ -n "$taken" ]; do
     case $taken in brain.db.unreadable-*[0-9]) ;; *) continue ;; esac
     for end in '' -wal -shm; do
       if [ -e "$taken$end" ]; then mv "$taken$end" legacy-pre-brain-db/; fi
