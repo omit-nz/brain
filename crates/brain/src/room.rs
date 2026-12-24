@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use brain_names::{UNSEEN, UNSEEN_CLASS};
 pub(crate) use brain_note::SLIP_OF;
 use brain_note::{COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, Split, Vault, rel_key, text_of};
 use brain_platform::fs::{
@@ -87,15 +88,8 @@ pub fn check_room(name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What shows nothing or reorders what does, by Unicode's own property and the three
-/// interlinear annotation marks it leaves out: the inside of a regex class.
-const UNSEEN_CLASS: &str = r"\p{Default_Ignorable_Code_Point}\x{fff9}-\x{fffb}";
-
-pub(crate) static UNSEEN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!("[{UNSEEN_CLASS}]")).expect("a fixed pattern"));
-
-/// Those no name may hold: all but the joiners and variation selectors, which some scripts need
-/// in a person's name.
+/// Of what does not show (`UNSEEN_CLASS`), what no name may hold: all but the joiners and
+/// variation selectors, which some scripts need in a person's name.
 static REFUSED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"[[{UNSEEN_CLASS}]--[\x{{200c}}\x{{200d}}\p{{Variation_Selector}}]]"

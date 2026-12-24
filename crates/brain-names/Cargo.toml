@@ -16,3 +16,8 @@ unicode-normalization = "0.1"
 [dev-dependencies]
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

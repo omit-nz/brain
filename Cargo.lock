@@ -434,6 +434,7 @@ dependencies = [
  "assert_cmd",
  "brain-hours",
  "brain-index",
+ "brain-names",
  "brain-note",
  "brain-platform",
  "brain-reflex",
@@ -522,6 +523,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "tempfile",
  "unicode-normalization",
 ]
 

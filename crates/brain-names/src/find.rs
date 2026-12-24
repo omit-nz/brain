@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::SEPARATORS;
-use crate::fold::variants;
+use crate::fold::{Folded, variants};
 use crate::list::Names;
 
 /// What carries a word on.
@@ -77,19 +77,23 @@ pub enum Edge {
 impl Names {
     /// The numbers of the lines of `text` on which a name starts, sorted, from 1.
     pub fn find(&self, text: &[u8], edge: Edge) -> Vec<u32> {
-        let mut found = BTreeSet::new();
-        for folded in variants(text) {
-            let mut walked = Walked::default();
-            for start in 0..folded.chars.len() {
-                let bounded =
-                    edge == Edge::Inside || start == 0 || !is_word(folded.chars[start - 1]);
-                let line = folded.lines[start];
-                if bounded && self.starts_at(&folded.chars, start, edge, line, &mut walked) {
-                    found.insert(line);
-                }
-            }
-        }
-        found.into_iter().collect()
+        let readings = variants(text);
+        let lines: BTreeSet<u32> = readings
+            .iter()
+            .flat_map(|reading| self.lines_in(reading, edge))
+            .collect();
+        lines.into_iter().collect()
+    }
+
+    /// The line of each place in `reading` where a name starts, found as they are asked for.
+    pub(crate) fn lines_in(&self, reading: &Folded, edge: Edge) -> impl Iterator<Item = u32> {
+        let mut walked = Walked::default();
+        (0..reading.chars.len()).filter_map(move |start| {
+            let bounded = edge == Edge::Inside || start == 0 || !is_word(reading.chars[start - 1]);
+            let line = reading.lines[start];
+            (bounded && self.starts_at(&reading.chars, start, edge, line, &mut walked))
+                .then_some(line)
+        })
     }
 
     /// Whether an entry matches `chars` from `start`, on `line`. A state an earlier start of the
