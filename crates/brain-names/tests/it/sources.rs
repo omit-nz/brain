@@ -354,3 +354,107 @@ fn a_link_under_the_star_is_refused() {
     link_dir(&h.path("elsewhere"), &h.path("clients/two"));
     assert_eq!(failures(h.load(&[], None)).len(), 1);
 }
+
+#[test]
+fn a_ref_that_a_branch_or_tag_shadows_is_refused() {
+    let h = Home::new();
+    let repo = h.repo("repo", &[("names.txt", "Zorblat\n")]);
+    git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    h.toml(&from_git(&repo, "origin/main", "names.txt"));
+    assert_eq!(named(&h.load(&[], None).unwrap(), "zorblat"), [1]);
+    for shadow in ["branch", "tag"] {
+        git(&repo, &[shadow, "origin/main"]);
+        assert_eq!(failures(h.load(&[], None)).len(), 1, "{shadow}");
+        h.toml(&from_git(&repo, "main", "names.txt"));
+        assert_eq!(
+            failures(h.load(&[], Some("origin/main"))).len(),
+            1,
+            "{shadow}"
+        );
+        h.toml(&from_git(&repo, "origin/main", "names.txt"));
+        git(&repo, &[shadow, "-d", "origin/main"]);
+    }
+}
+
+#[test]
+fn a_large_file_pointer_is_no_list() {
+    let pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 9\n";
+    let h = Home::new();
+    let repo = h.repo("repo", &[("names.txt", pointer)]);
+    let tree = h.put("tree.txt", pointer);
+    h.toml(&format!(
+        "{}{}",
+        from_git(&repo, "main", "names.txt"),
+        files(&tree)
+    ));
+    assert_eq!(failures(h.load(&[], None)).len(), 2);
+}
+
+#[test]
+fn a_replaced_commit_is_still_read_as_it_is() {
+    let h = Home::new();
+    let repo = h.repo("repo", &[("names.txt", "Globex\n")]);
+    h.put("repo/names.txt", "Zorblat\n");
+    commit(&repo);
+    git(&repo, &["replace", "HEAD", "HEAD~1"]);
+    h.toml(&from_git(&repo, "main", "names.txt"));
+    assert_eq!(named(&h.load(&[], None).unwrap(), "zorblat"), [1]);
+}
+
+#[test]
+fn a_folder_inside_a_repo_is_not_that_repo() {
+    let h = Home::new();
+    let repo = h.repo("repo", &[("names.txt", "Zorblat\n")]);
+    fs::create_dir_all(repo.join("inner")).unwrap();
+    h.toml(&from_git(&repo.join("inner"), "main", "names.txt"));
+    assert_eq!(failures(h.load(&[], None)).len(), 1);
+}
+
+#[test]
+fn a_partial_clone_is_not_fetched_into() {
+    let h = Home::new();
+    let origin = h.repo("origin", &[("names.txt", "Zorblat\n")]);
+    git(&origin, &["config", "uploadpack.allowfilter", "true"]);
+    let path = origin.display().to_string().replace('\\', "/");
+    let url = format!("file:///{}", path.trim_start_matches('/'));
+    let clone = h.path("clone");
+    let to = clone.display().to_string();
+    git(
+        &h.path(""),
+        &[
+            "clone",
+            "-q",
+            "--no-checkout",
+            "--filter=blob:none",
+            &url,
+            &to,
+        ],
+    );
+    h.toml(&from_git(&clone, "main", "names.txt"));
+    assert_eq!(failures(h.load(&[], None)).len(), 1);
+}
+
+#[test]
+fn a_list_given_to_one_call_is_named_by_its_place() {
+    let h = Home::new();
+    let empty = h.put("clients/quillon/names.txt", "");
+    let loaded = load(&Wanted {
+        config: None,
+        lists: &[empty],
+        rev: None,
+    });
+    let said = failures(loaded);
+    assert!(said[0].starts_with("--list number 1"), "{said:?}");
+    assert!(!said[0].contains("quillon"), "{said:?}");
+}
+
+#[test]
+fn every_kind_of_line_break_parts_two_names() {
+    let h = Home::new();
+    for parted in ["\u{2028}", "\u{2029}", "\u{b}", "\u{c}", "\u{85}"] {
+        let list = h.put("list.txt", &format!("Zorblat{parted}Quillon"));
+        h.toml(&files(&list));
+        let sources = h.load(&[], None).unwrap();
+        assert_eq!(named(&sources, "quillon"), [1], "{parted:?}");
+    }
+}

@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{anyhow, bail};
 use serde::Deserialize;
 
-use crate::git;
+use crate::git::{self, NoCommit};
 use crate::list::{Names, Unusable};
 use crate::paths::expand;
 
@@ -27,6 +27,8 @@ const LINK: &str = "meets a link, a submodule or something that is not a plain f
 const RELATIVE: &str = "is not a full path";
 const NO_COMMIT: &str = "has a ref that names no commit of a repo there";
 const GIT_FAILED: &str = "cannot be read by git";
+const AMBIGUOUS: &str = "has a ref that more than one branch or tag goes by";
+const POINTER: &str = "has a file that is a Git LFS pointer, not the list";
 
 /// What one call asks for.
 pub struct Wanted<'a> {
@@ -144,8 +146,9 @@ pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
             },
         });
     }
-    sources.extend(wanted.lists.iter().map(|list| Source {
-        shown: format!("--list {}", list.display()),
+    // By its place, since the shell may have written the path out from a `*`.
+    sources.extend((1..).zip(wanted.lists).map(|(number, list)| Source {
+        shown: format!("--list number {number}"),
         names: of_files(list),
     }));
     if sources.is_empty() {
@@ -160,6 +163,10 @@ pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
 
 fn add(names: &mut Names, bytes: Vec<u8>) -> Result<(), &'static str> {
     let text = String::from_utf8(bytes).map_err(|_| UNREADABLE)?;
+    // Its own three lines would be read as names, and none of the list's.
+    if text.starts_with("version https://git-lfs.github.com/spec/") {
+        return Err(POINTER);
+    }
     names.add_list(&text).map_err(|why| match why {
         Unusable::NoEntry => NO_ENTRY,
         Unusable::Nul => NUL,
@@ -223,10 +230,17 @@ fn of_git(
         return Err("names files that are not a path under the repo root");
     }
     let star = star(&parts)?;
-    let mut commits = vec![git::commit(repo, rev).ok_or(NO_COMMIT)?];
-    if let Some(also) = also.and_then(|also| git::commit(repo, also)) {
-        *had_also = true;
-        commits.push(also);
+    let mut commits = vec![git::commit(repo, rev).map_err(|why| match why {
+        NoCommit::Missing => NO_COMMIT,
+        NoCommit::Ambiguous => AMBIGUOUS,
+    })?];
+    match also.map(|also| git::commit(repo, also)) {
+        Some(Ok(also)) => {
+            *had_also = true;
+            commits.push(also);
+        }
+        Some(Err(NoCommit::Ambiguous)) => return Err(AMBIGUOUS),
+        Some(Err(NoCommit::Missing)) | None => {}
     }
     let mut names = Names::empty();
     for commit in commits {

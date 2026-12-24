@@ -21,32 +21,58 @@ pub(crate) struct Entry {
     pub path: Vec<u8>,
 }
 
-/// `git -C repo args`, or None when it did not run or failed. What it says of a failure can hold
-/// a path, so it is never passed on.
-fn git(repo: &Path, args: &[&str]) -> Option<Vec<u8>> {
+/// What `git -C repo args` printed. It reads `repo` itself, never a repo above it, and the
+/// commits as they are, with nothing put in their place.
+fn run(repo: &Path, args: &[&str]) -> Option<Output> {
     let mut command: Command = brain_platform::process::tool("git");
     for name in INHERITED {
         command.env_remove(name);
     }
-    let out: Output = command
+    if let Some(above) = repo.parent() {
+        command.env("GIT_CEILING_DIRECTORIES", above);
+    }
+    command
         .env("GIT_NO_LAZY_FETCH", "1")
-        .arg("-C")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        // So its warning of an ambiguous ref can be told.
+        .env("LC_ALL", "C")
+        .args(["-c", "core.warnAmbiguousRefs=true", "-C"])
         .arg(repo)
         .args(args)
         .stdin(Stdio::null())
         .output()
-        .ok()?;
+        .ok()
+}
+
+/// What it printed, or None when it did not run or failed. What it says of a failure can hold a
+/// path, so it is never passed on.
+fn git(repo: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let out = run(repo, args)?;
     out.status.success().then_some(out.stdout)
 }
 
+/// Why `rev` names no one commit.
+#[derive(Debug)]
+pub(crate) enum NoCommit {
+    Missing,
+    /// A branch and a tag, or either and a remote's branch, go by the name.
+    Ambiguous,
+}
+
 /// The commit `rev` names in `repo`.
-pub(crate) fn commit(repo: &Path, rev: &str) -> Option<String> {
+pub(crate) fn commit(repo: &Path, rev: &str) -> Result<String, NoCommit> {
     if rev.starts_with('-') {
-        return None;
+        return Err(NoCommit::Missing);
     }
     let rev = format!("{rev}^{{commit}}");
-    let out = git(repo, &["rev-parse", "--verify", "--end-of-options", &rev])?;
-    Some(String::from_utf8(out).ok()?.trim().to_string())
+    let out = run(repo, &["rev-parse", "--verify", "--end-of-options", &rev])
+        .filter(|out| out.status.success())
+        .ok_or(NoCommit::Missing)?;
+    if String::from_utf8_lossy(&out.stderr).contains("ambiguous") {
+        return Err(NoCommit::Ambiguous);
+    }
+    let oid = String::from_utf8(out.stdout).map_err(|_| NoCommit::Missing)?;
+    Ok(oid.trim().to_string())
 }
 
 /// Every entry of the whole tree of `commit`, folders included.

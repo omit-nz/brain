@@ -15,7 +15,8 @@ use serde::Deserialize;
 use crate::room::check_room;
 
 pub(crate) const FILE: &str = "rooms-guard.toml";
-const EMPTY: &str = "guarded and names_lists each need an entry";
+const EMPTY: &str =
+    "guarded and names_lists each need an entry, or names.toml in place of names_lists";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,20 +36,14 @@ impl Rules {
             .is_err_and(|e| e.kind() == ErrorKind::NotFound)
     }
 
-    /// The sources of `names.toml`, or why they cannot be told. None without the file.
-    fn sources(&self) -> Option<anyhow::Result<Vec<Source>>> {
-        self.has_sources().then(|| {
-            load(&Wanted {
-                config: Some(&self.config),
-                lists: &[],
-                rev: None,
-            })
+    /// The sources of `names.toml`, or why they cannot be told. Called only where the file was
+    /// seen, so one gone since is an error, never no source.
+    fn sources(&self) -> anyhow::Result<Vec<Source>> {
+        load(&Wanted {
+            config: Some(&self.config),
+            lists: &[],
+            rev: None,
         })
-    }
-
-    /// Whether nothing says which names to refuse: `names_lists` left out with no `names.toml`.
-    fn names_nothing(&self) -> bool {
-        self.names_lists.is_empty() && !self.has_sources()
     }
 
     fn guards(&self, room: &str) -> bool {
@@ -100,7 +95,7 @@ impl Guard {
             }
         };
         rules.config = config_dir.to_path_buf();
-        if rules.guarded.is_empty() || rules.names_nothing() {
+        if rules.guarded.is_empty() || (rules.names_lists.is_empty() && !rules.has_sources()) {
             return broken(EMPTY);
         }
         let is_pattern = |g: &String| {
@@ -121,7 +116,9 @@ impl Guard {
             State::Broken(why) => return vec![format!("brain posts in no room: {why}")],
             State::Rules(rules) => rules,
         };
-        if rules.names_nothing() {
+        // Looked for once, so it cannot be there for one question and gone for the next.
+        let there = rules.has_sources();
+        if rules.names_lists.is_empty() && !there {
             return vec![format!(
                 "brain posts in no room: {FILE} cannot be used: {EMPTY}"
             )];
@@ -144,7 +141,7 @@ impl Guard {
                 }
             }
         }
-        let unusable: Vec<String> = match rules.sources() {
+        let unusable: Vec<String> = match there.then(|| rules.sources()) {
             None => Vec::new(),
             Some(Err(e)) => vec![e.to_string()],
             Some(Ok(sources)) => sources
@@ -171,12 +168,16 @@ impl Guard {
         let rules = match &self.0 {
             State::Open => return Ok(()),
             State::Broken(why) => bail!("refused: {why}"),
-            State::Rules(rules) if rules.names_nothing() => {
-                bail!("refused: {FILE} cannot be used: {EMPTY}")
-            }
-            State::Rules(rules) if !rules.guards(room) => return Ok(()),
             State::Rules(rules) => rules,
         };
+        // Looked for once, so it cannot be there for one question and gone for the next.
+        let there = rules.has_sources();
+        if rules.names_lists.is_empty() && !there {
+            bail!("refused: {FILE} cannot be used: {EMPTY}");
+        }
+        if !rules.guards(room) {
+            return Ok(());
+        }
         let said = Said::new(said);
         for pattern in &rules.names_lists {
             let shown = pattern.display();
@@ -192,10 +193,10 @@ impl Guard {
                 }
             }
         }
-        let Some(sources) = rules.sources() else {
+        if !there {
             return Ok(());
-        };
-        for source in sources.map_err(|e| anyhow!("refused: {e}"))? {
+        }
+        for source in rules.sources().map_err(|e| anyhow!("refused: {e}"))? {
             let shown = source.shown;
             match source.names {
                 Err(why) => bail!("refused: {shown} {why}"),

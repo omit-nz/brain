@@ -62,7 +62,11 @@ impl Names {
             return Err(Unusable::Nul);
         }
         let mut any = false;
-        for line in text.split(['\n', '\r']) {
+        // Every break an editor shows, or two names would read as one.
+        let breaks = [
+            '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+        ];
+        for line in text.split(breaks) {
             let written = line.trim_start_matches(|c: char| c == '\u{feff}' || c.is_whitespace());
             if written.starts_with('#') {
                 continue;
