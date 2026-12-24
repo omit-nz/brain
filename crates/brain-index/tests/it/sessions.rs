@@ -2031,3 +2031,34 @@ fn a_kept_store_being_written_still_gives_up_its_records() {
         1
     );
 }
+
+/// A delete learns a session's records from the kept stores too. One it cannot read may hold a
+/// copy under another id, so nothing is deleted and nothing says it was.
+#[test]
+fn a_delete_that_cannot_read_a_kept_store_deletes_nothing() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let archive = t.path().join(files::LEGACY_ARCHIVE);
+    fs::create_dir(&archive).unwrap();
+    let kept = archive.join(format!("{}.1", files::TRANSCRIPTS));
+    let held = Connection::open(&kept).unwrap();
+    held.execute_batch(
+        "CREATE TABLE seen(exchange INTEGER, session TEXT);
+         CREATE TABLE records(exchange INTEGER, record TEXT);
+         PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT",
+    )
+    .unwrap();
+    let which = Which::Session("s1".into());
+
+    let done = t.s.delete(&which, &Default::default(), at(28));
+
+    let said = format!(
+        "{:#}",
+        done.expect_err("deleted over a store it could not read")
+    );
+    assert!(said.contains("nothing was deleted"), "{said}");
+    assert_eq!(t.find("glaze").len(), 1);
+    drop(held);
+    t.s.delete(&which, &Default::default(), at(28)).unwrap();
+    assert!(t.find("glaze").is_empty());
+}
