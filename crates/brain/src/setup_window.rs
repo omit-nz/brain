@@ -296,7 +296,8 @@ fn ask_and_set_up(dirs: &Dirs, name: &str, folder: &Path, state: &Path) -> (Stri
         }
     }
     let counted = format!("Usage counts are {usage}.");
-    let said = match settled() {
+    let status = settled();
+    let said = match running_and_built(&status) {
         (true, true) => {
             open_page(READY);
             format!(
@@ -307,8 +308,8 @@ fn ask_and_set_up(dirs: &Dirs, name: &str, folder: &Path, state: &Path) -> (Stri
         }
         (true, false) => format!(
             "brain is set up for {name}, with its notes at {folder}, and its background updating \
-             runs, but its first index was not built within 30 seconds; it goes on building. \
-             {counted} Say so plainly: answers from their notes may take a few minutes."
+             runs, but {} {counted} Say so plainly.",
+            unbuilt(&status)
         ),
         (false, _) => format!(
             "brain is set up for {name}, with its notes at {folder}, but its background updating \
@@ -332,8 +333,9 @@ fn brain(args: &[&str]) -> Command {
     c
 }
 
-/// Whether the daemon runs and the first index is built, waiting up to 30 seconds for both.
-fn settled() -> (bool, bool) {
+/// `brain status --json` once the daemon runs and the first index is built, or as it last read
+/// after waiting up to 30 seconds for both.
+fn settled() -> serde_json::Value {
     let wait =
         crate::daemon::test_ms("BRAIN_TEST_SETUP_WAIT_MS").unwrap_or(Duration::from_secs(30));
     let until = Instant::now() + wait;
@@ -342,9 +344,8 @@ fn settled() -> (bool, bool) {
         let status: serde_json::Value = read
             .and_then(|out| serde_json::from_slice(&out.stdout).ok())
             .unwrap_or_default();
-        let both = running_and_built(&status);
-        if both == (true, true) || Instant::now() >= until {
-            return both;
+        if running_and_built(&status) == (true, true) || Instant::now() >= until {
+            return status;
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -352,12 +353,22 @@ fn settled() -> (bool, bool) {
 
 /// Whether `brain status --json` says the daemon runs and the index is built. An index brain
 /// cannot use, as one built for another notes folder, is said in an `index` key while
-/// `search_indexes_built` can stay true, so it counts as built only without that key, the rule
-/// scripts/setup-mac.sh has too.
+/// `search_indexes_built` can stay true, so it counts as built only without that key.
 fn running_and_built(status: &serde_json::Value) -> (bool, bool) {
     (
         status["daemon"] == true,
         status["search_indexes_built"] == true && status.get("index").is_none(),
+    )
+}
+
+/// Why the index is not built, from a status whose daemon runs: the reason brain gives for an
+/// index it cannot use, or else that the first one goes on building.
+fn unbuilt(status: &serde_json::Value) -> String {
+    status["index"].as_str().map_or(
+        "its first index was not built within 30 seconds; it goes on building, so answers from \
+         their notes may take a few minutes."
+            .to_string(),
+        |why| format!("brain cannot use its index: {why}."),
     )
 }
 
@@ -421,6 +432,26 @@ mod tests {
         assert_eq!(running_and_built(&status), (true, false));
         let status = serde_json::json!({"daemon": true, "search_indexes_built": true});
         assert_eq!(running_and_built(&status), (true, true));
+    }
+
+    /// Not built: the reason in the `index` key where there is one, else that it goes on.
+    #[test]
+    fn an_index_not_built_says_why() {
+        let status = serde_json::json!({
+            "daemon": true,
+            "index": "the index was built for another notes folder",
+            "search_indexes_built": true,
+        });
+        assert_eq!(
+            unbuilt(&status),
+            "brain cannot use its index: the index was built for another notes folder."
+        );
+        let status = serde_json::json!({"daemon": true, "search_indexes_built": false});
+        assert_eq!(
+            unbuilt(&status),
+            "its first index was not built within 30 seconds; it goes on building, so answers \
+             from their notes may take a few minutes."
+        );
     }
 
     #[test]

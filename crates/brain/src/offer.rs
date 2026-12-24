@@ -38,8 +38,9 @@ pub fn offer(window: bool, due: bool) -> &'static str {
 
 /// What a tool says before setup once the offer is snoozed or switched off.
 pub const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup` starts it.";
-/// `NOT_SET_UP` where the setup tool opens a window: they wanted no reminders, so it is not asked.
-const NOT_SET_UP_WINDOW: &str = "brain is not set up yet. If the person asks to set brain up, call the setup tool; do not ask them, as they wanted no reminders.";
+/// `NOT_SET_UP` where the setup tool opens a window: the setup tool on their asking, never raised
+/// unasked.
+const NOT_SET_UP_WINDOW: &str = "brain is not set up yet. If the person asks to set brain up, call the setup tool; do not bring it up yourself.";
 pub const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// What an unreadable file is set aside as, with the day.

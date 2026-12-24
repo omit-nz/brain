@@ -700,11 +700,41 @@ fn another_door_opens_no_window() {
     }
 }
 
+const QUIET: &str = "brain is not set up yet. If the person asks to set brain up, call the setup tool; do not bring it up yourself.";
+
+/// The offer once a Claude Code session has started: the hook took it, which snoozed it, so the
+/// door where the window opens gives the quiet line, with no reminder ever switched off.
+#[test]
+fn an_offer_the_hook_took_is_quiet_where_the_window_opens() {
+    use std::io::Write;
+    let h = Home::new();
+    let mut hook = h
+        .command()
+        .args(["hook", "session-start"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = hook
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"session_id":"s-1"}"#);
+    let out = hook.wait_with_output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("brain's setup has not run"),
+        "the hook made the offer"
+    );
+    let w = Windows::new(0, 0, "");
+    let mut m = w.server(&h, "1000");
+    assert_eq!(m.text("due", json!({})).0, QUIET);
+}
+
 /// Reminders off or snoozed: the door where the window opens gives no command and does not ask,
 /// and another door keeps its words.
 #[test]
 fn a_quiet_offer_gives_no_command_where_the_window_opens() {
-    let quiet = "brain is not set up yet. If the person asks to set brain up, call the setup tool; do not ask them, as they wanted no reminders.";
+    let quiet = QUIET;
     for state in [
         r#"{"reminders_off":true}"#,
         r#"{"snoozed_until":"2999-01-01T00:00:00Z"}"#,
