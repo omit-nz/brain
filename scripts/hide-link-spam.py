@@ -20,6 +20,7 @@ look up."""
 
 import json
 import os
+import re
 import subprocess
 import sys
 from html.parser import HTMLParser
@@ -37,6 +38,12 @@ PROGRAMS = (".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst",
             ".com", ".lnk", ".jse", ".wsf", ".reg", ".command", ".tbz2", ".lzma", ".whl")
 # What a browser takes off both ends of an address: the space and the control characters below it.
 ENDS = "".join(map(chr, range(33)))
+
+
+# One source of a srcset, and its descriptors up to the comma that ends them. A comma in parentheses
+# ends nothing. A browser breaks words at ASCII whitespace only; \s would break at more.
+SOURCE = re.compile(r"[ \t\n\f\r,]*([^ \t\n\f\r,][^ \t\n\f\r]*)")
+DESCRIPTORS = re.compile(r"(?:[^(,]|\([^)]*(?:\)|\Z))*,?")
 
 
 def read(address, page):
@@ -128,19 +135,14 @@ def allowed(address, page, repo):
 
 
 def sources(srcset):
-    """The address of each source. A comma ends one at the end of a word or among its descriptors."""
-    # A browser breaks words at ASCII whitespace only; str.split would break at more.
-    for space in "\t\n\f\r":
-        srcset = srcset.replace(space, " ")
-    wanted = True
-    for word in filter(None, srcset.split(" ")):
-        if not wanted:
-            _, comma, word = word.partition(",")
-            wanted = bool(comma)
-        address = word.strip(",")
-        if address:
-            yield address
-            wanted = word.endswith(",")
+    """The address of each source, by the HTML standard's steps to parse a srcset attribute."""
+    at = 0
+    while match := SOURCE.match(srcset, at):
+        yield match[1].rstrip(",")
+        at = match.end()
+        # A source that ends in a comma has no descriptors.
+        if not match[1].endswith(","):
+            at = DESCRIPTORS.match(srcset, at).end()
 
 
 class Addresses(HTMLParser):

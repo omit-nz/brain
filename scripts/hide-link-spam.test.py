@@ -284,6 +284,11 @@ for name, srcset, verdict in (
     ("descriptors are no source", "a.png 100w //example.com/x", "keep"),
     ("a source after a tab and its descriptor", "a.png&#9;1x,//example.com/b.png", "hide"),
     ("a comma after a source is not part of it", "http://localhost, a.png", "keep"),
+    ("a comma in a descriptor's parentheses ends no source", "a.png (x,y),//example.com/b.png", "hide"),
+    ("a space and a comma in parentheses", "a.png (x, y) 1x, //example.com/b.png", "hide"),
+    ("a comma in parentheses starts no source", "a.png (x,//example.com/b.png) 1x", "keep"),
+    ("parentheses left open run to the end", "a.png (x,//example.com/b.png", "keep"),
+    ("parentheses in a source are part of it", "http://localhost/(a, //example.com/b.png", "hide"),
     ("a comma before a source hides nothing", ",//example.com/b.png", "hide"),
 ):
     expect(name, verdict, p(f'<picture><source srcset="{srcset}"></picture>'))
