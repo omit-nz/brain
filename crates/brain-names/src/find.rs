@@ -384,7 +384,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_entry_is_matched_in_both_forms() {
+    fn an_entry_is_matched_in_every_form() {
         assert_in("\u{ff3a}orb", Edge::Word, &["zorb"], &[]);
         // A sign that spells letters stays a sign, so they do not run on from the name.
         assert_in("Zorb\u{2122}", Edge::Word, &["\u{2122}Zorb\u{2122}"], &[]);
@@ -399,7 +399,12 @@ pub(crate) mod tests {
             &[],
         );
         // A look-alike sign that spells no letters is still made plain.
-        assert_in("Zorb & Sons", Edge::Word, &["zorb \u{ff06} sons"], &[]);
+        assert_in(
+            "Zorb & Sons",
+            Edge::Word,
+            &["zorb \u{ff06} sons", "zorb \u{ff06} sons\u{2122}"],
+            &[],
+        );
     }
 
     #[test]
