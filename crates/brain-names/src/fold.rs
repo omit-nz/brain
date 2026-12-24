@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
@@ -61,7 +60,9 @@ fn plain(text: &str) -> String {
     for c in text.chars() {
         let from = out.len();
         decompose_compatible(c, |part| out.push(part));
-        if !c.is_alphanumeric() && out[from..].chars().any(char::is_alphanumeric) {
+        // A mark counts as a letter does: a word holds it, so it would run on from a name too.
+        let joins = |part: char| part.is_alphanumeric() || is_combining_mark(part);
+        if !c.is_alphanumeric() && out[from..].chars().any(joins) {
             out.truncate(from);
             out.push(c);
         }
@@ -162,9 +163,24 @@ fn lines_of(bytes: &[u8]) -> Vec<String> {
     bytes.split(|&b| b == b'\n').map(decode).collect()
 }
 
+/// The lines with their escapes written out once.
+fn unescaped(lines: &[String]) -> Vec<String> {
+    let write_out = |line: &String| ESCAPE.replace_all(line, written_out).into_owned();
+    lines.iter().map(write_out).collect()
+}
+
+fn without_nul(mut lines: Vec<String>) -> Vec<String> {
+    for line in &mut lines {
+        if line.contains('\0') {
+            *line = line.replace('\0', "");
+        }
+    }
+    lines
+}
+
 /// Every way `text` is read: as written and with its escapes written out once, with and without
-/// NUL bytes, in every form. Each character keeps the number of the line it was written on, so an
-/// escaped line break adds none.
+/// NUL bytes, escaped ones too, in every form. Each character keeps the number of the line it was
+/// written on, so an escaped line break adds none.
 pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
     // The reading without NUL bytes is how UTF-16 is read, so its byte order mark goes too, or the
     // mark's two bytes are letters that run on into the first word.
@@ -172,33 +188,34 @@ pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
         .strip_prefix(b"\xff\xfe")
         .or_else(|| text.strip_prefix(b"\xfe\xff"))
         .unwrap_or(text);
-    let mut without_nul = lines_of(unmarked);
-    for line in &mut without_nul {
-        *line = line.replace('\0', "");
+    let written = lines_of(text);
+    let bare = without_nul(lines_of(unmarked));
+    let written_out = unescaped(&written);
+    let bare_out = without_nul(unescaped(&bare));
+    let mut distinct: Vec<Vec<String>> = Vec::new();
+    for reading in [written, written_out, bare, bare_out] {
+        // Most texts read the same every way, and folding is what costs.
+        if !distinct.contains(&reading) {
+            distinct.push(reading);
+        }
     }
     let mut out: Vec<Folded> = Vec::new();
-    for written in [lines_of(text), without_nul] {
-        for unescaped in [false, true] {
-            for form in FORMS {
-                let mut folded = Folded {
-                    chars: Vec::new(),
-                    lines: Vec::new(),
-                };
-                for (number, line) in (1..).zip(&written) {
-                    let mut line = Cow::from(line.as_str());
-                    if unescaped {
-                        line = ESCAPE.replace_all(&line, written_out).into_owned().into();
-                    }
-                    if number > 1 {
-                        folded.push('\n', number - 1);
-                    }
-                    for c in fold(&line, form).chars() {
-                        folded.push(c, number);
-                    }
+    for reading in &distinct {
+        for form in FORMS {
+            let mut folded = Folded {
+                chars: Vec::new(),
+                lines: Vec::new(),
+            };
+            for (number, line) in (1..).zip(reading) {
+                if number > 1 {
+                    folded.push('\n', number - 1);
                 }
-                if !out.contains(&folded) {
-                    out.push(folded);
+                for c in fold(line, form).chars() {
+                    folded.push(c, number);
                 }
+            }
+            if !out.contains(&folded) {
+                out.push(folded);
             }
         }
     }

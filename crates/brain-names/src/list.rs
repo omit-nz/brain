@@ -33,6 +33,8 @@ pub(crate) struct Node {
     /// Where the next part starts, after a gap: between two single letters.
     pub apart: Option<usize>,
     pub ends: bool,
+    /// Whether the path here crosses a gap. Before one, a place is reached from one start alone.
+    pub gapped: bool,
 }
 
 /// The entries of one list.
@@ -55,9 +57,15 @@ impl Names {
             if written.starts_with('#') {
                 continue;
             }
-            for form in fold_str(line) {
-                if !RULE.is_match(&form) {
-                    names.add(&parts(&form));
+            // A rule in one form is a rule: in another it may be look-alike signs, an entry
+            // that would leave a list of rules usable and match drawn lines.
+            let forms = fold_str(line);
+            if forms.iter().any(|form| RULE.is_match(form)) {
+                continue;
+            }
+            for (index, form) in forms.iter().enumerate() {
+                if !forms[..index].contains(form) {
+                    names.add(&parts(form));
                 }
             }
         }
@@ -82,6 +90,7 @@ impl Names {
                     };
                     *gap.get_or_insert(new)
                 });
+                self.nodes[at].gapped = true;
             }
             for c in part.chars() {
                 at = self.step(at, |node, new| *node.next.entry(c).or_insert(new));
@@ -95,7 +104,11 @@ impl Names {
         let new = self.nodes.len();
         let to = edge(&mut self.nodes[at], new);
         if to == new {
-            self.nodes.push(Node::default());
+            let gapped = self.nodes[at].gapped;
+            self.nodes.push(Node {
+                gapped,
+                ..Node::default()
+            });
         }
         to
     }
@@ -173,6 +186,11 @@ mod tests {
     #[test]
     fn each_folded_form_is_tested_for_being_a_rule() {
         assert_in("Zorb\n\u{ff1d}\u{ff1d}", Edge::Inside, &[], &["a == b"]);
+    }
+
+    #[test]
+    fn a_line_that_is_a_rule_in_any_form_is_no_entry() {
+        assert_eq!(unusable("\u{ff1d}\u{ff1d}"), Some(Unusable::NoEntry));
     }
 
     #[test]
