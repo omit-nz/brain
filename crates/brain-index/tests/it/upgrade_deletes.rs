@@ -18,6 +18,7 @@ use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 
 use crate::fold::{column, holding, said};
+use crate::upgrade::cut;
 use crate::{Fixture, now, today};
 
 const VAULT: &str = "0190a000-0000-7000-8000-0000000000f0";
@@ -90,11 +91,16 @@ fn released(f: &Fixture, file: &str, list: &db::Migrations, steps: usize) -> Con
     c
 }
 
+/// Where the release's daily copy `number`, of `days` ago, is.
+fn copy_at(f: &Fixture, number: u64, days: i64) -> PathBuf {
+    let dir = f.data.path().join(files::COPIES);
+    dir.join(format!("{number}.{}.db", day_of(days_ago(days))))
+}
+
 /// A daily copy as the release made one, of `store.db` as it stands.
 fn copied(f: &Fixture, store: &Connection, number: u64, days: i64) {
-    let dir = f.data.path().join(files::COPIES);
-    fs::create_dir_all(&dir).unwrap();
-    let to = dir.join(format!("{number}.{}.db", day_of(days_ago(days))));
+    fs::create_dir_all(f.data.path().join(files::COPIES)).unwrap();
+    let to = copy_at(f, number, days);
     store
         .execute("VACUUM INTO ?1", [to.to_str().unwrap()])
         .unwrap();
@@ -488,7 +494,16 @@ fn an_upgrade_from_0_13_2_keeps_deleted_sessions_deleted() {
 fn an_upgrade_from_0_13_2_keeps_no_words_of_a_deleted_note() {
     let f = as_0_13_2_left_it();
     let data = f.data.path();
-    for word in ["walrus", "narwhal"] {
+    // bo's note is still there, and the release has since taken its confirmed words out of the
+    // store, as for a note that took a secret for a while: only the older copy holds them.
+    Connection::open(copy_at(&f, 1, 3))
+        .unwrap()
+        .execute(
+            "INSERT INTO confirmed_words(note, title, body) VALUES (?1, 'bo-key', 'the gecko')",
+            [BO],
+        )
+        .unwrap();
+    for word in ["walrus", "narwhal", "gecko"] {
         assert!(!holding(data, word).is_empty(), "a copy holds {word}");
     }
 
@@ -496,7 +511,46 @@ fn an_upgrade_from_0_13_2_keeps_no_words_of_a_deleted_note() {
     next_daily_copy(&f);
 
     assert!(!holding(data, "heron").is_empty());
-    for word in ["narwhal", "walrus"] {
+    for word in ["narwhal", "walrus", "gecko"] {
         assert_eq!(holding(data, word), Vec::<PathBuf>::new(), "{word}");
     }
+    // ana's note is confirmed still, so the release's copies keep its words.
+    for copy in [copy_at(&f, 1, 3), copy_at(&f, 2, 1)] {
+        let kept = data.join(files::LEGACY_ARCHIVE).join(files::COPIES);
+        let c = Connection::open(kept.join(copy.file_name().unwrap())).unwrap();
+        assert_eq!(column(&c, "SELECT note FROM confirmed_words"), [ANA]);
+    }
+}
+
+/// No later start comes back to the copies once `brain.db` says they are done.
+#[test]
+fn an_upgrade_cut_once_marked_done_has_taken_the_deleted_words_out() {
+    let f = as_0_13_2_left_it();
+
+    cut(&f, "legacy-folded");
+
+    assert_eq!(holding(f.data.path(), "walrus"), Vec::<PathBuf>::new());
+}
+
+/// bo's file is back before the update, so only the upgrade itself has words to take out.
+#[test]
+fn an_upgrade_names_the_kept_copy_it_cannot_take_words_out_of_and_goes_on() {
+    let f = Fixture::new();
+    old_notes(&f);
+    f.put("bo-move.md", NOTES[4].2);
+    let copy = copy_at(&f, 1, 3);
+    let mut kept = fs::metadata(&copy).unwrap().permissions();
+    kept.set_readonly(true);
+    fs::set_permissions(&copy, kept).unwrap();
+
+    upgraded(&f);
+
+    let c = Connection::open(f.store_db()).unwrap();
+    let said = column(&c, "SELECT value FROM meta WHERE key = 'notice.unscrubbed'");
+    let name = copy.file_name().unwrap().to_str().unwrap();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("store-copies") && said[0].contains(name),
+        "{said:?}"
+    );
 }

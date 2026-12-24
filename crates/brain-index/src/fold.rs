@@ -24,13 +24,14 @@ use rusqlite::{
     Connection, ErrorCode, OptionalExtension, TransactionBehavior, params, params_from_iter,
 };
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::db::{self, Durability};
 use crate::reindex::abort_at;
 use crate::sessions::{FACTS, FENCES, Fence};
 use crate::store;
 use crate::upgrade::{self, ExtraFold};
-use crate::{Index, activity, copies, files, sessions};
+use crate::{Index, activity, copies, files, scrub, sessions};
 
 /// A file a release before `brain.db` kept, and what `brain.db` takes of it.
 #[derive(Clone, Copy)]
@@ -663,6 +664,17 @@ pub fn cache(
         store::MIGRATIONS,
         Durability::Full,
     )?;
+    // A release took words out of its live store alone, and its daily copies are in the archive
+    // now: what `brain.db` holds no words of leaves every kept copy. One that cannot be changed
+    // is named, and holds up no start.
+    let unworded = brain
+        .prepare("SELECT id FROM notes WHERE id NOT IN (SELECT note FROM confirmed_words)")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
+    let unworded: Vec<Uuid> = unworded.iter().filter_map(|id| id.parse().ok()).collect();
+    if let Err(e) = scrub::tell(scrub::confirmed_words(data, &unworded), &brain, "main") {
+        eprintln!("brain: could not finish scrubbing daily copies: {e:#}");
+    }
     brain.execute(
         "INSERT OR REPLACE INTO meta(key, value) VALUES ('legacy_folded', '1')",
         [],
