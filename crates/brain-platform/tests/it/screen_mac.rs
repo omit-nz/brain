@@ -13,12 +13,13 @@ use brain_platform::screen::mac::{
 use brain_platform::screen::{Frontmost, Privacy, Probe};
 
 /// One element of a made-up accessibility tree: its attributes, its children by index, and
-/// whether reading it, or only its children, fails.
+/// whether reading it, only its file, or only its children, fails.
 #[derive(Clone, Default)]
 struct Node {
     attrs: Vec<(&'static str, String)>,
     children: Vec<usize>,
     unreadable: bool,
+    document_unreadable: bool,
     children_unreadable: bool,
 }
 
@@ -95,7 +96,7 @@ impl Mac for FakeMac {
     }
     fn attribute(&self, e: &usize, name: &str) -> Result<Option<String>, Unread> {
         let n = &self.nodes[*e];
-        if n.unreadable {
+        if n.unreadable || (n.document_unreadable && name == "AXDocument") {
             return Err(Unread);
         }
         Ok(n.attrs
@@ -225,6 +226,28 @@ fn ax_document_is_read() {
     }
     // A window that names no file has none.
     assert_eq!(probe(FakeMac::default()).document(&a), None);
+}
+
+#[test]
+fn a_document_that_cannot_be_read_ends_the_window_id() {
+    let a = app("com.example.Writer");
+    for unread in [false, true] {
+        let window = Node {
+            document_unreadable: unread,
+            ..node(&[("AXRole", "AXWindow"), ("AXTitle", "a b.md")], &[])
+        };
+        let mac = FakeMac {
+            nodes: vec![window],
+            ..FakeMac::default()
+        };
+        let mut p = probe(mac);
+        let id = p.window_id(&a);
+        assert!(id.is_some());
+        assert_eq!(p.document(&a), None);
+        // A window that names no file keeps its id. One whose file is not known gets a new id,
+        // so a sample that compares the two gates.
+        assert_eq!(p.window_id(&a) != id, unread, "unread: {unread}");
+    }
 }
 
 #[test]

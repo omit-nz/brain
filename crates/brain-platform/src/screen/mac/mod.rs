@@ -275,9 +275,16 @@ impl<M: Mac> Probe for MacProbe<M> {
         Some(self.name(app.pid, now))
     }
 
+    /// The file the window names. A read that fails is not known to name none, so the window
+    /// is forgotten: its next id is a new one, and the sample gates as one whose window changed.
     fn document(&mut self, app: &Frontmost) -> Option<PathBuf> {
         let (window, _) = self.window(app)?;
-        let url = self.mac.attribute(&window, ax::DOCUMENT).ok()??;
-        document_path(&url)
+        match self.mac.attribute(&window, ax::DOCUMENT) {
+            Ok(url) => document_path(&url?),
+            Err(Unread) => {
+                self.window = None;
+                None
+            }
+        }
     }
 }
