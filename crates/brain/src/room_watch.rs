@@ -517,6 +517,20 @@ mod tests {
         }
     }
 
+    /// Waits for an event on `late`, past any on another folder.
+    fn heard(rx: &mpsc::Receiver<notify::Result<notify::Event>>, late: &Path) {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let event = rx
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|_| panic!("{} was not heard", late.display()))
+                .unwrap();
+            if event.paths.iter().any(|p| p.ends_with(late)) {
+                break;
+            }
+        }
+    }
+
     /// A folder made between the look for it and the watch above it would be neither found nor heard,
     /// and its posts left for the minute's re-read.
     #[test]
@@ -534,16 +548,7 @@ mod tests {
             w.late = at.clone();
             watch_down(&mut w, dir.path(), &rooms, &[root]).unwrap();
             assert!(at.is_dir(), "{} was not made", late.display());
-            let end = Instant::now() + Duration::from_secs(20);
-            loop {
-                let event = rx
-                    .recv_timeout(end.saturating_duration_since(Instant::now()))
-                    .unwrap_or_else(|_| panic!("{} was not heard", late.display()))
-                    .unwrap();
-                if event.paths.iter().any(|p| p.ends_with(&late)) {
-                    break;
-                }
-            }
+            heard(&rx, &late);
         }
     }
 
@@ -553,14 +558,16 @@ mod tests {
         let rooms = dir.path().join(room::ROOMS);
         let root = dir.path().join(room::folder("r"));
         let (tx, rx) = mpsc::channel();
+        // macOS also tells of a folder made just before its watch.
+        let made = notify::Event::new(notify::EventKind::Any).add_path(rooms.clone());
+        tx.send(Ok(made)).unwrap();
         let mut w = MadeLate::new(tx, notify::Config::default()).unwrap();
         w.refused = dir.path().into();
         assert!(watch_down(&mut w, dir.path(), &rooms, std::slice::from_ref(&root)).is_err());
         create_dir_private(&rooms).unwrap();
         watch_down(&mut w, dir.path(), &rooms, std::slice::from_ref(&root)).unwrap();
         create_dir_private(&root).unwrap();
-        let event = rx.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
-        assert!(event.paths[0].ends_with(room::folder("r")), "{event:?}");
+        heard(&rx, &room::folder("r"));
     }
 
     /// Takes one line, then fails, as a pipe whose reader left does.
